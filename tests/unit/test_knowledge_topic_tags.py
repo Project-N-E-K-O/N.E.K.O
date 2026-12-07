@@ -144,11 +144,15 @@ async def test_slow_optional_refill_preserves_rendered_hits(tmp_path, monkeypatc
 
 @pytest.mark.parametrize(("disable", "exhaust_budget"), [
     ("pack", False), ("pack", True), ("entry", False), ("reenable_pending", False), ("library", True),
+    ("disable_pending", False), ("disable_pending", True),
 ])
 async def test_refill_does_not_return_a_card_disabled_while_waiting(tmp_path, monkeypatch, disable, exhaust_budget):
     service = await _started(tmp_path)
     entered = threading.Event()
     resume = threading.Event()
+    saving = threading.Event()
+    finish_save = threading.Event()
+    toggle = None
     try:
         monkeypatch.setattr(querying, "LEXICAL_CANDIDATES", 3)
         for pack, titles in [("catalog", [("Loan", "en"), ("Prêt", "fr")]), ("desk", [("Hours", "en")])]:
@@ -168,6 +172,17 @@ async def test_refill_does_not_return_a_card_disabled_while_waiting(tmp_path, mo
         assert await asyncio.to_thread(entered.wait, 2)
         if disable == "library":
             await service.set_enabled(False)
+        elif disable == "disable_pending":
+            save = service_module.save_registry
+
+            def delayed_save(*args):
+                saving.set()
+                finish_save.wait(3)
+                return save(*args)
+
+            monkeypatch.setattr(service_module, "save_registry", delayed_save)
+            toggle = asyncio.create_task(service.set_entry_disabled("catalog", "Loan", True))
+            assert await asyncio.to_thread(saving.wait, 2)
         elif disable in ("entry", "reenable_pending"):
             await service.set_entry_disabled("catalog", "Loan", True)
             if disable == "reenable_pending":
@@ -186,6 +201,9 @@ async def test_refill_does_not_return_a_card_disabled_while_waiting(tmp_path, mo
             assert "catalog reference material" not in result["context"]
     finally:
         resume.set()
+        finish_save.set()
+        if toggle is not None:
+            await toggle
         await service.stop()
 
 

@@ -119,6 +119,15 @@ def test_korean_proactive_chat_instructions_use_the_popup_label():
 
 
 @pytest.mark.parametrize(("language", "question", "expected"), [
+    ("en", "I don't want to enable proactive chat.", "Pausing unsolicited conversation"),
+    ("en", "I don’t want to turn on proactive chat.", "Pausing unsolicited conversation"),
+    ("en", "I'm not sure if I should turn on proactive chat.", None),
+    ("en", "I'm not sure if I should disable proactive chat.", None),
+    ("en", "I don't want to disable proactive chat.", None),
+    ("en", "I want to enable proactive chat.", "Enabling proactive chat"),
+    ("en", "Can you turn on proactive chat?", "Enabling proactive chat"),
+    ("en", "Can you turn the proactive chat switch off?", "Pausing unsolicited conversation"),
+    ("en", "Not sure yet. Please turn on proactive chat.", "Enabling proactive chat"),
     ("en", "Please, how can I get her to talk to me first?", "Enabling proactive chat"),
     ("en", "Please can my companion be the first to say hello?", "Enabling proactive chat"),
     ("en", "Please, how do I get her to stop starting chats?", "Pausing unsolicited conversation"),

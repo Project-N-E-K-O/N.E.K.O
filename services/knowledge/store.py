@@ -270,6 +270,8 @@ class KnowledgeStore:
         # Bumped after every write that can change the name surfaces; the
         # longest-name cache (``_name_lengths``) is valid for one generation.
         self._names_generation = 0
+        self._visibility_commit = threading.Lock()
+        self._visibility_revision = 0
         self._name_lengths_cache: tuple[int, tuple[int, int]] | None = None
         self._choice_cache: tuple[int, dict[tuple[str, str], dict[int, tuple[str, ...]]]] | None = None
         # The connection the reads of one thread share inside ``reading()``.
@@ -318,10 +320,14 @@ class KnowledgeStore:
             self._shared.conn = None
             conn.close()
 
+    @property
+    def visibility_revision(self) -> int | None:
+        """A cached page is reusable only across the same completed visibility commit."""
+        return None if self._visibility_commit.locked() else self._visibility_revision
+
     @contextmanager
-    def _write(self, *, names: bool = False) -> Iterator[sqlite3.Connection]:
-        """One write transaction; ``names`` marks one that may change the
-        name surfaces, so the longest-name cache is dropped once it ends."""
+    def _write(self, *, names: bool = False, visibility: bool = False) -> Iterator[sqlite3.Connection]:
+        """Invalidate cached pages on a name or visibility commit, and name caches on name writes."""
         conn = self._connect()
         try:
             conn.execute("BEGIN IMMEDIATE")
@@ -330,7 +336,12 @@ class KnowledgeStore:
             except BaseException:
                 conn.execute("ROLLBACK")
                 raise
-            conn.execute("COMMIT")
+            if names or visibility:
+                with self._visibility_commit:
+                    conn.execute("COMMIT")
+                    self._visibility_revision += 1
+            else:
+                conn.execute("COMMIT")
         finally:
             conn.close()
             if names:
@@ -586,7 +597,7 @@ class KnowledgeStore:
             self._delete_pack_rows(conn, pack_id)
 
     def set_disabled(self, pack_id: str, title: str, disabled: bool) -> bool:
-        with self._write() as conn:
+        with self._write(visibility=True) as conn:
             cursor = conn.execute(
                 "UPDATE entries SET disabled=? WHERE pack_id=? AND title_key=?",
                 (1 if disabled else 0, pack_id, title_key(title)),
@@ -596,7 +607,7 @@ class KnowledgeStore:
     def sync_disabled(self, pack_id: str, disabled_keys: Iterable[str]) -> int:
         """Make the pack's disabled flags exactly ``disabled_keys``; return rows changed."""
         keys = sorted(set(disabled_keys))
-        with self._write() as conn:
+        with self._write(visibility=True) as conn:
             conn.execute("CREATE TEMP TABLE IF NOT EXISTS wanted_disabled (title_key TEXT PRIMARY KEY)")
             conn.execute("DELETE FROM wanted_disabled")
             conn.executemany("INSERT INTO wanted_disabled (title_key) VALUES (?)", [(k,) for k in keys])

@@ -761,6 +761,7 @@ class QueryEngine:
         mode = "hybrid" if query_vector is not None else "bm25"
         if not ranked:
             return [], "", mode
+        checked_index = self._runtime._store.visibility_revision
         hits, context = await self._runtime._query_thread(self._render, ranked, query, language, registry)
         cutoff = deadline - QUERY_RENDER_RESERVE_SECONDS
         remaining = cutoff - time.monotonic()
@@ -788,11 +789,14 @@ class QueryEngine:
                 live = self._runtime._registry
                 if not live.enabled:
                     return [], "", mode
-                if live is checked or all(
+                index = self._runtime._store.visibility_revision
+                packs_unchanged = live is checked or all(
                     live.packs.get(hit["pack_id"]) is checked.packs.get(hit["pack_id"]) for hit in hits
-                ):
+                )
+                if packs_unchanged and index is not None and index == checked_index:
                     break
                 checked = live
+                checked_index = index
                 hits, context = await self._runtime._query_thread(self._render, ranked, query, language, registry)
         return hits, context, mode
 
