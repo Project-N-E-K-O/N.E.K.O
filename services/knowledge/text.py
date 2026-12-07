@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Iterable, Iterator
 
 from utils.prompt_fence import neutralize_fence, strip_chat_markup  # noqa: F401 - re-exported
 
@@ -102,10 +103,22 @@ def strict_surface(value: object) -> str:
 _KOREAN_PARTICLES = frozenset(
     "은 는 이 가 을 를 의 와 과 도 만 에 에서 에게 한테 으로 로 부터 까지 에서는 에도 으로는 랑 이랑 하고 처럼 에는".split()
 )
+_MAX_KOREAN_SUFFIX = max(map(len, _KOREAN_PARTICLES)) + 1  # optional polite ending
 
 
 def is_korean_name_suffix(suffix: str) -> bool:
     return suffix == "요" or suffix.removesuffix("요") in _KOREAN_PARTICLES
+
+
+def has_hangul(word: str) -> bool:
+    return any("가" <= ch <= "힣" for ch in word)
+
+
+def korean_word_bases(word: str) -> Iterator[str]:
+    """Possible nouns before a recognized particle or polite ending."""
+    for size in range(1, min(len(word) - 1, _MAX_KOREAN_SUFFIX) + 1):
+        if is_korean_name_suffix(word[-size:]):
+            yield word[:-size]
 
 
 def korean_topic_question_bases(query: str) -> list[str]:
@@ -386,7 +399,7 @@ def _unglued_runs(text: str, gap: str | None = None) -> list[str]:
     return runs
 
 
-def unglued_tokens(value: object, *, unigrams: bool = True) -> list[str]:
+def unglued_tokens(value: object, *, unigrams: bool = True, whole_hangul: bool = False) -> list[str]:
     """Query tokens of word runs not touching a symbol.
 
     In "c++tutorial" or "c#developer" the "c" belongs to another name, so it
@@ -395,7 +408,10 @@ def unglued_tokens(value: object, *, unigrams: bool = True) -> list[str]:
     text = unicodedata.normalize("NFKC", str(value or "")).casefold()
     tokens: list[str] = []
     for run in _unglued_runs(text):
-        tokens.extend(search_tokens(run, unigrams=unigrams))
+        if whole_hangul and has_hangul(run):
+            tokens.append(run)
+        else:
+            tokens.extend(search_tokens(run, unigrams=unigrams))
     return tokens
 
 
@@ -494,6 +510,11 @@ def passage_view(value: object) -> str:
     return unicodedata.normalize("NFKC", str(value or "")).casefold()
 
 
+def coverage_tokens(value: str) -> list[str]:
+    """Keep Hangul words intact when deciding whether an FTS candidate qualifies."""
+    return _bounded_tokens(unglued_tokens(value, unigrams=False, whole_hangul=True))
+
+
 def query_tokens(value: object, *, unigrams: bool = False, unglued: bool = False) -> list[str]:
     """Distinct query tokens, at most ``MAX_QUERY_TOKENS`` of them.
 
@@ -502,6 +523,10 @@ def query_tokens(value: object, *, unigrams: bool = False, unglued: bool = False
     to a symbol (see ``unglued_tokens``).
     """
     tokens = unglued_tokens(value, unigrams=unigrams) if unglued else search_tokens(value, unigrams=unigrams)
+    return _bounded_tokens(tokens)
+
+
+def _bounded_tokens(tokens: Iterable[str]) -> list[str]:
     unique = list(dict.fromkeys(tokens))
     if len(unique) <= MAX_QUERY_TOKENS:
         return unique

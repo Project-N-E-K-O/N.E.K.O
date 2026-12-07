@@ -372,11 +372,12 @@ def select_hits(
     if explicit_ids or contrary_ids:
         # Keep the original candidate cut: dropping a conflicting card must
         # not promote a weak runner-up into a newly vacated slot.
-        explicit = sorted(set(explicit_ids).intersection(usable))
+        explicit = topics.representatives(sorted(set(explicit_ids).intersection(usable)), language)
         for i in explicit:
             chosen[i] = PassiveHit(i, 4, chosen[i].score if i in chosen else 0.0, None)
         ordered = dict.fromkeys([*explicit, *(i for i in ranked if i not in contrary_ids)])
-        ranked = topics.representatives(ordered, language)
+        # Both lists already chose their locale. Keep an explicit topic's winner first.
+        ranked = topics.representatives(ordered)
     return [chosen[i] for i in ranked[:limit]]
 
 

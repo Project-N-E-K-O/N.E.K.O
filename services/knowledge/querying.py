@@ -874,12 +874,14 @@ class QueryEngine:
     ) -> tuple[list[dict[str, Any]], str]:
         entries = self._runtime._store.fetch_entries([hit.entry_id for hit in ranked])
         current = self._runtime._current_packs([entry.pack_id for entry in entries.values()], registry)
+        live = self._runtime._registry
         cards: list[RenderCard] = []
         hits: list[dict[str, Any]] = []
         for ranked_hit in ranked:
             entry = entries.get(ranked_hit.entry_id)
             record = registry.packs.get(entry.pack_id) if entry is not None else None
-            if entry is None or record is None or _disabled_in(entry, registry) or entry.pack_id not in current:
+            if (entry is None or record is None or entry.pack_id not in current or _disabled_in(entry, registry)
+                    or (live is not registry and _disabled_in(entry, live))):
                 continue
             # Show the passage that matched, not just the start of the entry.
             bodies = self._excerpt_bodies(entry, ranked_hit.semantic_chunk)

@@ -143,7 +143,7 @@ async def test_slow_optional_refill_preserves_rendered_hits(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize(("disable", "exhaust_budget"), [
-    ("pack", False), ("pack", True), ("entry", False), ("library", True),
+    ("pack", False), ("pack", True), ("entry", False), ("reenable_pending", False), ("library", True),
 ])
 async def test_refill_does_not_return_a_card_disabled_while_waiting(tmp_path, monkeypatch, disable, exhaust_budget):
     service = await _started(tmp_path)
@@ -168,8 +168,11 @@ async def test_refill_does_not_return_a_card_disabled_while_waiting(tmp_path, mo
         assert await asyncio.to_thread(entered.wait, 2)
         if disable == "library":
             await service.set_enabled(False)
-        elif disable == "entry":
+        elif disable in ("entry", "reenable_pending"):
             await service.set_entry_disabled("catalog", "Loan", True)
+            if disable == "reenable_pending":
+                # Re-enabling writes the index before publishing the registry.
+                await asyncio.to_thread(service._store.sync_disabled, "catalog", [])
         else:
             await service.set_pack_enabled("catalog", False)
         if not exhaust_budget:
@@ -513,5 +516,57 @@ async def test_korean_name_with_particle_but_not_inside_a_compound(tmp_path):
             ids = [] if suffix == "문을" else ["orchard/사과"]
             assert (await service.query(query=text))["card_ids"] == ids
             assert (await service.turn_context(text=text))["knowledge"]["card_ids"] == ids
+    finally:
+        await service.stop()
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("Enable paper notices", {"library/subscribe"}),
+    ("Pause notices", {"library/unsubscribe", "desk/bulletin"}),
+    ("Enable paper notices here. Stop paper notices there.", {"library/subscribe", "library/unsubscribe"}),
+])
+async def test_choice_precedes_locale_and_excludes_opposing_translations(tmp_path, text, expected):
+    service = await _started(tmp_path)
+    try:
+        await _import(service, _pack("desk", entries=[
+            {"title": "Bulletin", "content": "Other pack", "terms": {"alias": ["Pause notices"]},
+             "tags": ["translation:subscribe:fr"]},
+        ]))
+        await _import(service, _pack("library", entries=[
+            {"title": "Subscribe", "content": "Start", "tags": [
+                "translation:subscribe:en", "match:action:paper notices", "match:choice:delivery:enable"]},
+            {"title": "Abonnement", "content": "Start", "terms": {"alias": ["Enable paper notices", "Pause notices"]},
+             "tags": ["translation:subscribe:fr"]},
+            {"title": "Unsubscribe", "content": "Stop", "terms": {"recognition": ["Pause notices"]}, "tags": [
+                "translation:unsubscribe:en", "match:action:paper notices", "match:choice:delivery:stop"]},
+        ]))
+        for pack in ("library", "desk"):
+            await service.set_pack_auto_context(pack, True)
+        result = await service.turn_context(text=text, language="fr")
+        assert set(result["knowledge"]["card_ids"]) == expected
+    finally:
+        await service.stop()
+
+
+def test_locale_prefers_the_closest_explicitly_selected_translation():
+    entries = {i: StoredEntry(i, "library", lang, {}, [f"translation:notices:{lang}"], "", "", False)
+               for i, lang in enumerate(("en", "fr", "fr-ca"))}
+    hits = select_hits(
+        "notices", entries=entries, usable=set(entries), exact_ids=list(entries), lexical_ids=[], packs={}, scores={},
+        explicit_ids=[0, 1], language="fr-CA",
+    )
+    assert [(hit.entry_id, hit.strength) for hit in hits] == [(1, 4)]
+
+
+async def test_korean_lexical_coverage_requires_a_whole_word(tmp_path):
+    service = await _started(tmp_path)
+    try:
+        await _import(service, _pack("orchard", entries=[{"title": "Fruit", "content": "복숭아"}]))
+        assert (await service.query(query="복숭아"))["card_ids"] == ["orchard/fruit"]
+        assert (await service.query(query="복숭아뼈"))["card_ids"] == []
+        assert (await service.query(query="복숭아를"))["card_ids"] == ["orchard/fruit"]
+        await _import(service, _pack("orchard", entries=[{"title": "Fruit", "content": "fresh 복숭아가 사과"}]))
+        assert (await service.query(query="복숭아를"))["card_ids"] == ["orchard/fruit"]
+        assert (await service.query(query="fresh 사랑"))["card_ids"] == []
     finally:
         await service.stop()

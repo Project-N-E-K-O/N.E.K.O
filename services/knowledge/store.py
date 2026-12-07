@@ -817,6 +817,7 @@ class KnowledgeStore:
             if generation == self._names_generation:
                 self._choice_cache = (generation, families)
         selected, rejected = set(), set()
+        directions = {}
         query = strict_surface(text)
         forms = (text, *korean_topic_question_bases(query))
         with self._read() as conn:
@@ -834,6 +835,16 @@ class KnowledgeStore:
                 yes, no = resolve_choices(query, members, set(exact))
                 selected.update(yes)
                 rejected.update(no)
+                for i, tags in members.items():
+                    if edition := translation(tags):
+                        directions[i] = (group[0], edition[0])
+        blocked_topics = {directions[i] for i in rejected if i in directions}
+        blocked_topics.difference_update(directions[i] for i in selected if i in directions)
+        if blocked_topics:
+            rejected.update(
+                i for i, entry in entries.items()
+                if (edition := translation(entry.tags)) and (entry.pack_id, edition[0]) in blocked_topics
+            )
         missing = selected - entries.keys()
         if missing:
             entries.update(self.fetch_entries(sorted(missing)))

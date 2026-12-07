@@ -36,11 +36,13 @@ import numpy as np
 from .store import StoredEntry, VectorSnapshot
 from .topics import TopicGroups, content_tags, whole_names_only
 from .text import (
+    coverage_tokens,
     drop_trailing_decoration,
+    has_hangul,
     is_cjk_token,
     is_korean_name_suffix,
     loose_surface,
-    query_tokens,
+    korean_word_bases,
     search_tokens,
     search_view,
     strict_surface,
@@ -82,15 +84,13 @@ class SemanticMatch:
 def token_coverage(query: str, entry: StoredEntry) -> float:
     """Share of the query's distinct tokens that also occur in the entry.
 
-    Content can be long (all of it is indexed), so instead of tokenizing it
-    each token is looked up as a substring of the normalized text. The query
-    side is bounded like the FTS query, so a long query cannot multiply that
-    work.
+    Match whole words, allowing particles on Hangul nouns. Other CJK
+    tokens may occur inside a run. The query is bounded like the FTS query.
 
     Words glued to a symbol count on neither side: "C" does not cover "C++"
     (whose "c" FTS indexes all the same), nor "C++" a plain "C".
     """
-    wanted = set(query_tokens(query, unglued=True))
+    wanted = coverage_tokens(query)
     if not wanted:
         return 0.0
     parts = [entry.title, entry.summary, entry.content, *content_tags(entry.tags)]
@@ -99,12 +99,19 @@ def token_coverage(query: str, entry: StoredEntry) -> float:
     haystack = search_view("\n".join(parts))
     words = unglued_word_runs(haystack)
     cjk = unglued_cjk_text(haystack)
-    # CJK bigrams may sit anywhere inside a run; other tokens are whole words,
-    # matching how FTS indexed them ("he" is not in "the"). Either way, runs
-    # glued to a symbol do not count.
+    korean = {token for token in wanted if has_hangul(token)}
     present = sum(
-        1 for token in wanted if (token in cjk if is_cjk_token(token) else token in words)
+        token in cjk if is_cjk_token(token) else token in words for token in wanted if token not in korean
     )
+    if korean:
+        bases = {base for word in words if has_hangul(word) for base in korean_word_bases(word)}
+        for token in korean:
+            # Two distinct words can lose a particle and leave the same single
+            # syllable. Count such a short noun only if one side spells it out.
+            if token in words or token in bases or any(
+                base in words or (len(base) > 1 and base in bases) for base in korean_word_bases(token)
+            ):
+                present += 1
     return present / len(wanted)
 
 
@@ -213,7 +220,7 @@ def _phrase_in(name_runs: list[str], query_runs: list[str]) -> bool:
 
 
 def _run_matches(name_run: str, query_run: str, *, first: bool, last: bool) -> bool:
-    if any("가" <= ch <= "힣" for ch in name_run):
+    if has_hangul(name_run):
         if name_run == query_run:
             return True
         if not last or not query_run.startswith(name_run):
