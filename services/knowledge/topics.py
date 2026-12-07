@@ -31,6 +31,7 @@ _WHOLE_NAME = "match:whole-name"
 _SENTENCE_START = "match:sentence-start"
 _SENTENCE_PREFIX = "match:sentence-prefix:"
 _SENTENCE_PREFIXES = "match:sentence-prefixes:"
+_LEAD_INS = "match:lead-ins:"
 _LOCALE = r"[a-z]{2,3}(?:-[a-z0-9]{1,8})*"
 _TRANSLATION = re.compile(rf"translation:([a-z0-9][a-z0-9._-]*):({_LOCALE})", re.ASCII)
 _CHOICE = re.compile(r"match:choice(?:-stem)?:([a-z0-9][a-z0-9._-]*):(.+)", re.ASCII)
@@ -45,7 +46,7 @@ def content_tags(tags: Sequence[str]) -> Iterable[str]:
         key = tag.lower()
         if (key in {_WHOLE_NAME, _SENTENCE_START} or _TRANSLATION.fullmatch(key)
                 or _CHOICE.fullmatch(key)
-                or key.startswith((_ACTION, _UNLESS_FOLLOWED, _UNLESS_PRECEDED, _SENTENCE_PREFIX, _SENTENCE_PREFIXES))):
+                or key.startswith((_ACTION, _UNLESS_FOLLOWED, _UNLESS_PRECEDED, _SENTENCE_PREFIX, _SENTENCE_PREFIXES, _LEAD_INS))):
             continue
         yield tag
 
@@ -68,26 +69,36 @@ def choice_group(tags: tuple[str, ...]) -> str | None:
 
 
 @lru_cache(maxsize=512)
-def _choice_prefixes(tags: tuple[str, ...]) -> tuple[str, ...]:
+def _choice_prefixes(tags: tuple[str, ...]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    lead_ins = []
     prefixes = []
     for tag in tags:
         key = strict_surface(tag)
-        if key.startswith(_SENTENCE_PREFIX):
+        if key.startswith(_LEAD_INS):
+            lead_ins.extend(key[len(_LEAD_INS):].split("|"))
+        elif key.startswith(_SENTENCE_PREFIX):
             prefixes.append(key[len(_SENTENCE_PREFIX):])
         elif key.startswith(_SENTENCE_PREFIXES):
             prefixes.extend(key[len(_SENTENCE_PREFIXES):].split("|"))
-    return tuple(prefix.strip() for prefix in prefixes if prefix.strip())
+    return (tuple(p.strip() for p in lead_ins if p.strip()),
+            tuple(p.strip() for p in prefixes if p.strip()))
 
 
 def prefixed_choice_names(text: str, members: Mapping[int, tuple[str, ...]]) -> dict[str, set[int]]:
     """Remainders eligible for a whole-name lookup after an authored opening."""
+    def strip_prefixes(value: str, prefixes: tuple[str, ...]) -> set[str]:
+        return {rest for p in prefixes if value.startswith((p + ",", p + " "))
+                and (rest := value[len(p) + 1:].strip())}
+
     names: dict[str, set[int]] = {}
     for i, tags in members.items():
-        for prefix in _choice_prefixes(tags):
-            if text.startswith((prefix + ",", prefix + " ")):
-                name = text[len(prefix) + 1:].strip()
-                if name:
-                    names.setdefault(name, set()).add(i)
+        lead_ins, prefixes = _choice_prefixes(tags)
+        after_lead = strip_prefixes(text, lead_ins)
+        candidates = after_lead | strip_prefixes(text, prefixes)
+        for rest in after_lead:
+            candidates.update(strip_prefixes(rest, prefixes))
+        for name in candidates:
+            names.setdefault(name, set()).add(i)
     return names
 
 
@@ -121,10 +132,11 @@ def _choice_phrases(tags: tuple[str, ...]) -> tuple[tuple[re.Pattern, ...], re.P
                                       if (key := strict_surface(tag)).startswith(_UNLESS_FOLLOWED))
     prefix = ""
     if any(tag.lower() == _SENTENCE_START for tag in tags):
-        prefixes = literals_with_boundaries(_choice_prefixes(tags))
-        if prefixes:
-            prefix = rf"(?:(?:{'|'.join(prefixes)})(?:, ?| ))?"
-        prefix = rf"(?:^|(?<=[.!?。！？]) ?){prefix}"
+        prefix = r"(?:^|(?<=[.!?。！？]) ?)"
+        for openings in _choice_prefixes(tags):
+            forms = literals_with_boundaries(openings)
+            if forms:
+                prefix += rf"(?:(?:{'|'.join(forms)})(?:, ?| ))?"
     suffix = re.compile(f" ?(?:{'|'.join(suffixes)})") if suffixes else None
     preceding = literals_with_boundaries(key[len(_UNLESS_PRECEDED):].strip() for tag in tags
                                          if (key := strict_surface(tag)).startswith(_UNLESS_PRECEDED))

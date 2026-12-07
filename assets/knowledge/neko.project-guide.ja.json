@@ -663,7 +663,9 @@
         "match:action:自発的な会話の",
         "match:choice:proactive-chat:オン",
         "match:choice:proactive-chat:有効に",
-        "match:choice:proactive-chat:設定はどこ"
+        "match:choice:proactive-chat:設定はどこ",
+        "match:unless-followed-by:にしないで",
+        "match:unless-followed-by:しないで"
       ],
       "summary": "通常の声かけには「自発的会話」と一つ以上の話題をオンにします。「プライバシーモード」はオンのままで使えます。",
       "content": "キャラクター横の「設定」を開き、まず「自発的会話」のスイッチをオンにします。次にその行にマウスを重ね、開いたサイドバーで「音楽提案」や「ニュースサイト」などを一つ以上オンにします。条件が整うと話しかけてきます。音楽やニュースなどの声かけは「プライバシーモード」をオンにしたまま、画面を共有せずに使えます。"
@@ -800,6 +802,10 @@
         "match:choice:proactive-chat:止めたい",
         "match:choice:proactive-chat:オンにしないで",
         "match:choice:proactive-chat:有効にしないで",
+        "match:choice:proactive-chat:オンにしないでほしい",
+        "match:choice:proactive-chat:有効にしないでほしい",
+        "match:choice:proactive-chat:オンにしないで欲しい",
+        "match:choice:proactive-chat:有効にしないで欲しい",
         "match:unless-followed-by:わけではない",
         "match:unless-followed-by:わけじゃない",
         "match:unless-followed-by:わけではありません",

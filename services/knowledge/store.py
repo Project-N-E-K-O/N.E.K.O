@@ -330,7 +330,12 @@ class KnowledgeStore:
     @property
     def visibility_revision(self) -> int | None:
         """A cached page is reusable only across the same completed visibility commit."""
-        return None if self._visibility_commit.locked() else self._visibility_revision
+        if not self._visibility_commit.acquire(blocking=False):
+            return None
+        try:
+            return self._visibility_revision
+        finally:
+            self._visibility_commit.release()
 
     @contextmanager
     def _write(self, *, names: bool = False, visibility: bool = False) -> Iterator[sqlite3.Connection]:

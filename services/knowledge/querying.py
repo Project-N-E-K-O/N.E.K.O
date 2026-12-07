@@ -451,7 +451,7 @@ class QueryEngine:
             packs = {
                 pack_id: PackEvidence(
                     thresholds=thresholds_for(material_type, backgrounds.get(pack_id)),
-                    lexical=lexical.pack_lexical.get(pack_id, ()),
+                    lexical=[i for i in lexical.pack_lexical.get(pack_id, ()) if i in usable],
                     leaders=semantics.leaders.get(pack_id, ()) if semantics is not None else (),
                 )
                 for pack_id in sorted(type_set)

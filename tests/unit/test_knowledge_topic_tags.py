@@ -275,6 +275,37 @@ def test_independently_supported_second_topic_can_accompany_an_explicit_choice()
     assert pick([0, 2]) == [0, 2]
 
 
+async def test_disabled_between_keyword_search_and_selection_leaves_the_window(tmp_path, monkeypatch):
+    service = await _started(tmp_path)
+    try:
+        titles = [f"bulletin {i}" for i in range(PASSIVE_LEXICAL_TOP + 1)]
+        await _import(service, _pack("library", entries=[
+            {"title": title, "content": "Library bulletin", "terms": {"alias": ["bulletin"]}} for title in titles
+        ]))
+        await service.set_pack_auto_context("library", True)
+        read = service._store.passive_entries
+
+        def disable_before_read(ids, text):
+            service._store.sync_disabled("library", titles[:-1])
+            return read(ids, text)
+
+        monkeypatch.setattr(service._store, "passive_entries", disable_before_read)
+        select = querying.select_hits
+        windows = []
+
+        def record(text, **kwargs):
+            for evidence in kwargs["packs"].values():
+                windows.append([kwargs["entries"][i].title for i in evidence.lexical])
+            return select(text, **kwargs)
+
+        monkeypatch.setattr(querying, "select_hits", record)
+        result = await service.turn_context(text="bulletin")
+        assert result["knowledge"]["card_ids"] == [f"library/{titles[-1]}"]
+        assert windows == [[titles[-1]]]
+    finally:
+        await service.stop()
+
+
 @pytest.mark.parametrize("query,expected", [
     ("add a calendar rule", []),
     ("add an annotation to my calendar", [2]),
@@ -495,12 +526,16 @@ async def test_authored_choice_prefix_needs_an_unambiguous_whole_name(tmp_path):
 
 
 def test_grouped_prefixes_are_literal_and_do_not_supply_search_keywords():
-    tags = ("catalog", "match:sentence-prefix:foo|bar", "match:sentence-prefixes:could you | kindly ||")
+    tags = ("catalog", "match:sentence-prefix:foo|bar", "match:sentence-prefixes:could you | kindly ||",
+            "match:lead-ins:hello|reader", "match:sentence-start", "match:action:paper notices", "match:choice:mail:stop")
     assert list(content_tags(tags)) == ["catalog"]
     for opening in ("foo|bar", "could you", "kindly"):
         assert prefixed_choice_names(f"{opening}, subscribe", {1: tags}) == {"subscribe": {1}}
     assert prefixed_choice_names("foo, subscribe", {1: tags}) == {}
     assert prefixed_choice_names("unkindly, subscribe", {1: tags}) == {}
+    assert prefixed_choice_names("reader, kindly subscribe", {1: tags})["subscribe"] == {1}
+    assert resolve_choices("reader, kindly stop paper notices", {1: tags}, set()) == ({1}, set())
+    assert resolve_choices("later, kindly stop paper notices", {1: tags}, set()) == (set(), {1})
 
 
 async def test_korean_polite_choice_name_keeps_the_authored_direction(tmp_path):
