@@ -70,6 +70,7 @@ class _FakeModelConfig:
             "base_url": "https://api.deepseek.com/v1",
             "api_key": "test-key",
             "provider_type": None,
+            "api_protocol": "deepseek",
         }
 
 

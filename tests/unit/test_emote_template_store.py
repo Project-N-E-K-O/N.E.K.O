@@ -733,7 +733,7 @@ def test_template_upload_body_is_capped_before_route_processing(monkeypatch, kno
 
 def test_production_app_registers_the_emote_body_limit_and_export_preflight():
     from app.main_server import app, _emote_template_multipart_preflight
-    from main_routers.emote_template_router import MAX_MULTIPART_BODY_BYTES
+    import main_routers.emote_template_router as routes
     from utils.asgi_body_limit import InboundBodySizeLimitMiddleware
 
     guards = [item for item in app.user_middleware
@@ -741,7 +741,7 @@ def test_production_app_registers_the_emote_body_limit_and_export_preflight():
               and item.kwargs.get('multipart_path_prefix') == '/api/emote-maker']
     assert len(guards) == 1
     assert guards[0].kwargs['multipart_methods'] == ('POST',)
-    assert guards[0].kwargs['max_multipart_body_bytes'] == MAX_MULTIPART_BODY_BYTES
+    assert guards[0].kwargs['max_multipart_body_bytes'] == routes.MAX_MULTIPART_BODY_BYTES
     assert guards[0].kwargs['multipart_preflight'] is _emote_template_multipart_preflight
 
 
@@ -908,9 +908,9 @@ def test_builtin_assets_use_separate_immutable_source_and_keep_session_images(cl
 
 def test_builtin_archive_keeps_existing_generated_texture_overrides(client, builtin_emote_template_dir):
     from PIL import Image
-    from main_routers.emote_template_router import _archive_store, _builtin_texture_overrides
+    import main_routers.emote_template_router as routes
 
-    wardrobe = _builtin_texture_overrides(builtin_emote_template_dir)
+    wardrobe = routes._builtin_texture_overrides(builtin_emote_template_dir)
     assert len(wardrobe.parts) == 53
     assert wardrobe.parts["yanjing_1--yanjing_1_A"].attachment == "yanjing_1_A"
     part = wardrobe.parts["liuhai_1--liuhai_1"]
@@ -927,7 +927,7 @@ def test_builtin_archive_keeps_existing_generated_texture_overrides(client, buil
         Image.new("RGBA", old_size, "#1d79ca").save(legacy, "PNG")
         legacy_eye_parts[eye.storage_path] = legacy.getvalue()
     key = "builtin:yui-0.2"
-    store = _archive_store()
+    store = routes._archive_store()
     store.save(key, wardrobe.archive, [(part.storage_path, saved.getvalue()), *legacy_eye_parts.items()], filename="yui-0.4.zip")
     response = client.get("/api/emote-maker/library/archive", params={"key": key})
     assert response.is_success
@@ -1271,17 +1271,36 @@ async def test_wardrobe_vision_uses_same_region_for_configured_dashscope(provide
     class Config:
         async def aget_model_api_config(self, kind):
             if kind == "vision":
-                return {"model": "free-vision-model", "api_key": "free-key"}
+                return {"model": "", "api_key": ""}
             assert kind == "image"
             return {"enabled": True, "provider": provider, "base_url": f"https://{host}", "api_key": "image-key"}
 
-    selected = await routes._wardrobe_vision_config(Config())
     if provider == "custom":
-        assert selected == {"model": "free-vision-model", "api_key": "free-key"}
+        with pytest.raises(routes.WardrobeError, match="wardrobe_vision_unavailable"):
+            await routes._wardrobe_vision_config(Config())
         return
+    selected = await routes._wardrobe_vision_config(Config())
     assert selected["model"] == "qwen3.8-flash"
     assert selected["base_url"] == f"https://{host}/compatible-mode/v1"
     assert selected["api_key"] == "image-key"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("vision", [
+    {"model": "free-model", "api_key": "free-access", "api_protocol": "free"},
+    {"model": "free-vision-model", "api_key": "free-key"},
+    {"model": "qwen3.8-omni-flash", "api_key": "k", "api_protocol": "qwen"},
+])
+async def test_wardrobe_uses_a_configured_vision_model_whatever_its_name(vision):
+    """The model name does not pick the provider: a configured vision slot is used as is."""
+    import main_routers.emote_template_router as routes
+
+    class Config:
+        async def aget_model_api_config(self, kind):
+            assert kind == "vision", "the image slot is only a stand-in for a missing vision model"
+            return dict(vision)
+
+    assert await routes._wardrobe_vision_config(Config()) == vision
 
 
 def test_router_rejects_texture_escape_and_missing_archive(client):
@@ -1622,7 +1641,7 @@ def test_texture_storage_operations_run_outside_the_event_loop(client, tmp_path,
 async def test_cancelled_storage_transaction_keeps_ownership_until_worker_finishes():
     import asyncio
     import threading
-    from main_routers.emote_template_router import _storage_transaction
+    import main_routers.emote_template_router as routes
 
     entered, release = threading.Event(), threading.Event()
     lock = asyncio.Lock()
@@ -1634,11 +1653,11 @@ async def test_cancelled_storage_transaction_keeps_ownership_until_worker_finish
         assert release.wait(5)
         order.append("first-finish")
 
-    first = asyncio.create_task(_storage_transaction(lock, first_write))
+    first = asyncio.create_task(routes._storage_transaction(lock, first_write))
     try:
         assert await asyncio.to_thread(entered.wait, 5)
         first.cancel()
-        second = asyncio.create_task(_storage_transaction(lock, lambda: order.append("second")))
+        second = asyncio.create_task(routes._storage_transaction(lock, lambda: order.append("second")))
         await asyncio.sleep(.02)
         first.cancel()
         await asyncio.sleep(.02)

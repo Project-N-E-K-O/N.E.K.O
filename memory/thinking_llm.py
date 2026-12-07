@@ -213,8 +213,12 @@ async def _acreate(api_config: dict, *, timeout: float, output_cap: int):
         max_completion_tokens=output_cap,  # thinking shares this cap with the JSON answer
         # None = no extra_body = the model's native thinking; a few endpoints get
         # an explicit lower-effort form because their native thinking is unbounded.
-        extra_body=memory_thinking_extra_body(api_config['base_url'], output_cap),
+        extra_body=memory_thinking_extra_body(api_config.get('api_protocol'), output_cap),
         provider_type=api_config.get('provider_type'),
+        api_protocol=api_config.get('api_protocol'),
+        # These memory calls think on purpose: a chat_template slot must send
+        # enable_thinking=true, not the normal-turn false.
+        thinking_on=True,
     )
 
 

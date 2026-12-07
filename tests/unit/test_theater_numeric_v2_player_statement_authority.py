@@ -596,7 +596,7 @@ async def test_evaluator_audits_every_plain_body_block_without_a_runtime_blocker
             return SimpleNamespace(content=json.dumps(contract_audit_payload(result, messages), ensure_ascii=False))
 
     async def model_config(_):
-        return {"model": "qwen3.8-flash", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1"}
+        return {"model": "qwen3.8-flash", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "api_protocol": "qwen"}
 
     async def create_client(*args, **kwargs):
         return ContractClient()

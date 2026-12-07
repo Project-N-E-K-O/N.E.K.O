@@ -461,6 +461,7 @@ class NekoPowerHost:
         self.governance.set_hooks(
             on_owner_notify=self.channel_adapter.deliver_governance_notice,
             on_requester_wake=self.channel_adapter.wake_after_approval,
+            on_budget_changed=self._on_governance_budget_changed,
         )
         self.task_agents.set_cross_session_hooks(
             memory_bridge=self.memory_bridge,
@@ -480,6 +481,8 @@ class NekoPowerHost:
         self._cron_kicked = False
         # What goes through the git worktrees an earlier run left, once it was begun (``_first_use``).
         self._trees_looked_at: asyncio.Future[None] | None = None
+        # What sweeps stale side-ask and unrecorded fork directories left by a killed host (``_first_use``).
+        self._orphan_dirs_looked_at: asyncio.Future[None] | None = None
         self._shutdown_task: asyncio.Future[None] | None = None
 
     def _restart_report(self, commission: Commission) -> tuple[str, dict[str, Any]] | None:
@@ -581,12 +584,15 @@ class NekoPowerHost:
             self.cron.kick()
             self.channel_adapter.kick_recovery()
             self._start_governance_reaper()
-        if self._trees_looked_at is not None:
-            return
-        # Likewise the git worktrees an earlier run left: gone through in the
-        # background (it runs git once for every repository a project is in),
-        # as a task the task agents stop with the rest when the host shuts down.
-        self._trees_looked_at = self.task_agents._tree_task(self._look_at_trees_left())
+        if self._trees_looked_at is None:
+            # Likewise the git worktrees an earlier run left: gone through in the
+            # background (it runs git once for every repository a project is in),
+            # as a task the task agents stop with the rest when the host shuts down.
+            self._trees_looked_at = self.task_agents._tree_task(self._look_at_trees_left())
+        if self._orphan_dirs_looked_at is None:
+            # Sweep stale side-ask temp dirs and unrecorded fork directories left by an
+            # earlier killed host process, in the background on first use (never at startup).
+            self._orphan_dirs_looked_at = self.task_agents._tree_task(self._look_at_orphan_dirs_left())
 
     def _start_governance_reaper(self) -> None:
         """Start the host-managed periodic sweep for expired governance rows and shared artifacts."""
@@ -659,6 +665,21 @@ class NekoPowerHost:
             except Exception:  # noqa: BLE001 - best-effort bounded shutdown stop
                 pass
 
+    async def _on_governance_budget_changed(self) -> None:
+        """Wake both held-back channels and queued task agents when a budget or concurrency limit changes."""
+        try:
+            await self.channel_adapter.kick_pending_channels()
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - channel wake failure must not skip task-agent limit refresh
+            logger.warning("waking pending channels on governance budget change failed", exc_info=True)
+        try:
+            await self.task_agents.on_budget_changed()
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - task-agent refresh failure must not propagate to governance commit
+            logger.warning("refreshing task-agent concurrency limit on governance budget change failed", exc_info=True)
+
     async def _look_at_trees_left(self) -> None:
         try:
             found = await self.task_agents.reconcile_trees()
@@ -671,6 +692,21 @@ class NekoPowerHost:
             logger.info(
                 "git worktrees an earlier run left: %d removed, %d kept for the user",
                 len(found["removed"]), len(found["kept"]),
+            )
+
+    async def _look_at_orphan_dirs_left(self) -> None:
+        try:
+            found = await self.task_agents.reconcile_orphan_dirs()
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - non-fatal background cleanup; retried on next host run
+            logger.warning("sweeping orphaned side-ask and fork directories failed", exc_info=True)
+            return
+        if found["side_ask_removed"] or found["fork_removed"]:
+            logger.info(
+                "orphaned task-agent directories removed: %d side-ask, %d unrecorded session/fork",
+                len(found["side_ask_removed"]),
+                len(found["fork_removed"]),
             )
 
     # -- what the main dialogue uses --------------------------------------

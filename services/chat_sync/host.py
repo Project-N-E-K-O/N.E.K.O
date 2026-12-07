@@ -20,6 +20,7 @@ get_init_one_catgirl        shared_state
 conversation_busy           shared_state (``session_state.conversation_busy``)
 rename_character            characters_router.crud (``_rename_catgirl_serialized``)
 delete_character            characters_router.crud (``_delete_synced_character``)
+mark_persona_runtime_unsynced characters_router.persona (``_mark_persona_runtime_unsynced``)
 ==========================  =====================================================
 
 An accessor whose capability is missing raises :class:`CapabilityNotInstalled`,
@@ -49,6 +50,8 @@ _get_init_one_catgirl: Callable[[], Callable[..., Awaitable[Any]]] | None = None
 _conversation_busy: Callable[[Any], bool] | None = None
 _rename_character: Callable[..., Awaitable[Any]] | None = None
 _delete_character: Callable[..., Awaitable[Any]] | None = None
+_mark_persona_runtime_unsynced: Callable[[str], Any] | None = None
+_clear_persona_runtime_unsynced: Callable[[str, Any], None] | None = None
 _resolve_model_file: Callable[..., Any] | None = None
 
 
@@ -122,6 +125,21 @@ def install_delete_transaction(*, delete_character) -> None:
     _delete_character = _callable(delete_character, "delete_character")
 
 
+def install_persona_runtime_unsynced_marker(
+    *, mark_persona_runtime_unsynced, clear_persona_runtime_unsynced=None
+) -> None:
+    """Installed by the persona router so profile pulls track runtime sync accurately."""
+    global _mark_persona_runtime_unsynced, _clear_persona_runtime_unsynced
+    mark_fn = _callable(mark_persona_runtime_unsynced, "mark_persona_runtime_unsynced")
+    clear_fn = (
+        _callable(clear_persona_runtime_unsynced, "clear_persona_runtime_unsynced")
+        if clear_persona_runtime_unsynced is not None
+        else None
+    )
+    _mark_persona_runtime_unsynced = mark_fn
+    _clear_persona_runtime_unsynced = clear_fn
+
+
 def saved_session_snapshot() -> dict | None:
     """Read the normalized saved desktop session; None when nobody is logged in."""
     return _installed(_saved_session_snapshot, "saved_session_snapshot")()
@@ -165,3 +183,16 @@ def rename_character(old_name: str, new_name: str, *, sync_commit=None) -> Await
 def delete_character(uid: str, before_delete) -> Awaitable[bool]:
     """Resolve the immutable identity and guard immediately before local cleanup."""
     return _installed(_delete_character, "delete_character")(uid, before_delete)
+
+
+def mark_persona_runtime_unsynced(name: str) -> Any:
+    """Record that ``name``'s live runtime may not match its saved persona; no-op if uninstalled."""
+    if _mark_persona_runtime_unsynced is not None:
+        return _mark_persona_runtime_unsynced(name)
+    return None
+
+
+def clear_persona_runtime_unsynced(name: str, token: Any) -> None:
+    """Clear a runtime-unsynced mark created by this pull if no newer mark superseded it."""
+    if token is not None and _clear_persona_runtime_unsynced is not None:
+        _clear_persona_runtime_unsynced(name, token)

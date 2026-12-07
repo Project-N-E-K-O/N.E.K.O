@@ -10,6 +10,41 @@
     --neko-model-visibility-delay: 400ms;
 }
 
+/* Fixed children of the translated Pet body use virtual coordinates.
+   Intersect the native window with the display, including when it overhangs. */
+html.neko-niri-pet-physical-crop {
+    --neko-pet-crop-x: calc(var(--neko-niri-pet-crop-offset-x, 0) * 1px);
+    --neko-pet-crop-y: calc(var(--neko-niri-pet-crop-offset-y, 0) * 1px);
+    --neko-pet-visible-left: max(0px, var(--neko-pet-crop-x));
+    --neko-pet-visible-top: max(0px, var(--neko-pet-crop-y));
+    --neko-pet-visible-right: min(var(--neko-niri-pet-virtual-width, 100vw), calc(var(--neko-pet-crop-x) + 100vw));
+    --neko-pet-visible-bottom: min(var(--neko-niri-pet-virtual-height, 100vh), calc(var(--neko-pet-crop-y) + 100vh));
+    --neko-pet-visible-width: max(0px, calc(var(--neko-pet-visible-right) - var(--neko-pet-visible-left)));
+    --neko-pet-visible-height: max(0px, calc(var(--neko-pet-visible-bottom) - var(--neko-pet-visible-top)));
+    --neko-pet-visible-right-inset: calc(var(--neko-niri-pet-virtual-width, 100vw) - var(--neko-pet-visible-right));
+    --neko-pet-visible-bottom-inset: calc(var(--neko-niri-pet-virtual-height, 100vh) - var(--neko-pet-visible-bottom));
+}
+
+#neko-feedback-upgrade-notice {
+    --feedback-notice-inset: min(16px, calc(var(--neko-pet-visible-width, 100vw) / 10), calc(var(--neko-pet-visible-height, 100vh) / 10));
+    position: fixed;
+    left: calc(var(--neko-pet-visible-left, 0px) + var(--feedback-notice-inset));
+    right: calc(var(--neko-pet-visible-right-inset, 0px) + var(--feedback-notice-inset));
+    bottom: calc(var(--neko-pet-visible-bottom-inset, 0px) + var(--feedback-notice-inset));
+    max-height: calc(var(--neko-pet-visible-height, 100vh) - 2 * var(--feedback-notice-inset));
+    box-sizing: border-box;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    z-index: 10020;
+    padding: 12px 16px;
+    border-radius: 12px;
+    background: #fff4dd;
+    color: #183b55;
+    box-shadow: 0 3px 18px #0002;
+    font: 14px system-ui;
+    pointer-events: auto;
+}
+
 /* 小剧场结束确认框只保留玻璃卡片，不给透明桌面窗口铺黑色遮罩。 */
 .modal-overlay.modal-overlay-theater {
     background: transparent !important;

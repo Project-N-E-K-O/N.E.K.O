@@ -291,6 +291,7 @@ export default {
       package_capacity_exceeded: "The package exceeds capacity limits.",
       package_unsupported_format: "This knowledge package format is not supported.",
       package_embedding_identity_mismatch: "The package vectors do not match the required model specification.",
+      package_unsupported_embedding_spec: "This package's vectors use a model specification that is unsupported or invalid. If it was made by a newer version of the app, update the app first.",
       market_auth_required: "Sign in to the market first.",
       market_not_connected: "Connect to a market before publishing.",
       market_publication_not_confirmed: "Confirm the public sharing scope before publishing.",

@@ -3050,6 +3050,11 @@ STAFF_OPENED = (
     "report your commission done before it is back."
 )
 # Rendered with str.format (name, reason).
+STAFF_OPEN_BRIEF_FAILED = (
+    "Could not open {name}: its brief could not be handed to it ({reason}), so the empty member "
+    "was removed and does not take a project slot. Try again, or do the work yourself."
+)
+# Fallback when cleanup could not remove the unbriefed member shell. Rendered with str.format (name, reason).
 STAFF_OPENED_NOT_BRIEFED = (
     "Opened {name}, but its brief could not be handed to it ({reason}). It is a member of your "
     "project now and has no work: write to it with message_session, or do the work yourself."

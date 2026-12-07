@@ -466,23 +466,23 @@ def test_focus_stream_overrides_decision():
     from main_logic.omni_offline_client import OmniOfflineClient as _C
     # thinking.type provider (GLM/Kimi/Doubao) → flipped to enabled (not dropped to None)
     assert _C._focus_stream_overrides(True, "glm-5.2") == {
-        "extra_body": {"thinking": {"type": "enabled"}}
+        "extra_body": {"thinking": {"type": "enabled"}}, "thinking_on": True,
     }
     # Anthropic claude: enabling requires {type:adaptive} through OpenAI compatibility; this PR leaves it unchanged →
     # retain disabled as a safe fallback without 400; adaptive integration is follow-up work
     assert _C._focus_stream_overrides(True, "claude-opus-4-7") == {
-        "extra_body": {"thinking": {"type": "disabled"}}
+        "extra_body": {"thinking": {"type": "disabled"}}, "thinking_on": True,
     }
     # The free provider retains the thinking.type dialect; Focus switches disabled to enabled.
     assert _C._focus_stream_overrides(True, "free-model") == {
-        "extra_body": {"thinking": {"type": "enabled"}}
+        "extra_body": {"thinking": {"type": "enabled"}}, "thinking_on": True,
     }
     # OpenAI-shape bool knob flips False→True
     assert _C._focus_stream_overrides(True, "qwen-flash") == {
-        "extra_body": {"enable_thinking": True}
+        "extra_body": {"enable_thinking": True}, "thinking_on": True,
     }
     # unknown model → no resolved extra_body → None
-    assert _C._focus_stream_overrides(True, "test-model") == {"extra_body": None}
+    assert _C._focus_stream_overrides(True, "test-model") == {"extra_body": None, "thinking_on": True}
     # step-2-mini ships a web_search tool → it MUST survive (not nuked to None)
     so = _C._focus_stream_overrides(True, "step-2-mini")
     assert so["extra_body"] is not None and "tools" in so["extra_body"]
@@ -494,6 +494,7 @@ def test_focus_stream_overrides_decision():
     # thinking-on WITH a base ceiling → bump layered on top, extra_body untouched
     assert _C._focus_stream_overrides(True, "qwen-flash", base_max_tokens=500) == {
         "extra_body": {"enable_thinking": True},
+        "thinking_on": True,
         "max_completion_tokens": 500 + FOCUS_THINKING_EXTRA_TOKENS,
     }
     # base None (unlimited budget) → field omitted, request stays uncapped
@@ -505,7 +506,7 @@ def test_focus_stream_overrides_decision():
     # Headroom only when Focus actually flips thinking ON: Claude is kept
     # disabled (focus form == regular) → base provided but NO bump…
     assert _C._focus_stream_overrides(True, "claude-opus-4-7", base_max_tokens=500) == {
-        "extra_body": {"thinking": {"type": "disabled"}}
+        "extra_body": {"thinking": {"type": "disabled"}}, "thinking_on": True,
     }
     # …and an unknown model (focus form == regular == None) likewise no bump
     assert "max_completion_tokens" not in _C._focus_stream_overrides(
@@ -609,8 +610,8 @@ def test_minimax_m31_flash_never_sends_thinking_disabled():
     for routed in ("minimax/minimax-m3.1-flash", "minimax/MiniMax-M3.1-Flash"):
         assert clamp_reasoning_effort(routed, "none") == "low", routed
     # Plan gateways that list it under a lowercase id resolve to the same body.
-    assert get_extra_body("minimax-m3.1-flash", "https://ollama.com/v1") == body
-    assert get_extra_body("minimax-m3.1-flash", "https://tokenhub.tencentmaas.com/plan/v3") == body
+    assert get_extra_body("minimax-m3.1-flash", "ollama_cloud") == body
+    assert get_extra_body("minimax-m3.1-flash", "tencent_token_plan") == body
     # M3 still turns thinking off; only the Flash floor moved.
     assert get_extra_body("MiniMax-M3") == {"thinking": {"type": "disabled"}}
 
@@ -699,7 +700,7 @@ def test_silicon_preset_slots_send_the_thinking_params_each_model_accepts():
     base_url = shipped["assist_api_providers"]["silicon"]["openrouter_url"]
     decision = json_slots["decision_model"]
     assert decision == py_slots["DECISION_MODEL"]
-    assert infer_decision_protocol(decision, base_url) == "systemone"
+    assert infer_decision_protocol(decision, base_url, dialect="silicon") == "systemone"
     for model in set(json_slots.values()) | set(py_slots.values()):
         if model in (recognition, decision):
             assert model not in MODELS_EXTRA_BODY_MAP

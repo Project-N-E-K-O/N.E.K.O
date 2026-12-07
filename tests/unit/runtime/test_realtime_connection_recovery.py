@@ -272,13 +272,10 @@ async def test_peer_policy_close_preserves_existing_1008_classification():
         ("quota exceeded", "API_QUOTA_TIME", {}),
         ("too many requests", "API_RATE_LIMIT", {}),
         ("unauthorized", "API_KEY_REJECTED", {}),
-        # Every code whose i18n string interpolates {{msg}} must carry one, or
-        # the toast renders the raw placeholder. The substitute names the close
-        # by its code, never by the peer-controlled reason text.
         (
             "safety policy violation",
             "API_POLICY_VIOLATION",
-            {"msg": "WebSocket close code 4000"},
+            {},
         ),
         ("unclassified provider close", "CHARACTER_DISCONNECTED", {}),
     ),
@@ -319,7 +316,6 @@ def test_every_msg_interpolating_code_is_given_a_msg_by_the_close_classifier(cod
     # missing `msg` ships a literal "{{msg}}" to the user. Any close reason
     # that maps to one of them must therefore arrive with the detail attached.
     reasons = {
-        "API_POLICY_VIOLATION": (1000, "blocked for safety"),
         "API_1008_FALLBACK": (1008, "unclassifiable"),
         "API_UNKNOWN_ERROR": None,
     }

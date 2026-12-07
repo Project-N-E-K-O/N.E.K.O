@@ -18,6 +18,10 @@ from utils.screen_comment_guard import project_screen_history, strip_screen_labe
 from ._turn_context import _TurnContextMixin, is_turn_context_message
 from ._shared import (
     _chat_route_config,
+    _clean_safety_reason_token,
+    _extract_safety_violation_error_code,
+    _is_api_key_rejected_error,
+    _is_safety_violation_signal,
     _note_legacy_vision,
     _answered_chunk,
     _generation_check,
@@ -782,14 +786,17 @@ class _ToolingMixin(_TurnContextMixin):
             getattr(self, "base_url", None),
             getattr(self, "api_key", None),
             getattr(self, "provider_type", None),
-        ):
+        ) and str(getattr(self, "vision_api_protocol", "") or "") == str(getattr(self, "api_protocol", "") or ""):
             _note_legacy_vision(self, "offline tool image")
             return True
         on_genai = bool(
             getattr(self, "_use_genai_sdk", False)
             and not getattr(self, "_genai_tools_unsupported", False)
         )
-        if _should_use_genai_sdk(vision_model, self.vision_base_url) != on_genai:
+        if _should_use_genai_sdk(
+            vision_model, self.vision_base_url,
+            dialect=getattr(self, "vision_api_protocol", ""),
+        ) != on_genai:
             logger.warning(
                 "Tool image: not switching to vision model %s mid tool loop, "
                 "it sits on the other transport (current=%s)",
@@ -1159,6 +1166,17 @@ class _ToolingMixin(_TurnContextMixin):
                 if tool_leak_filter is not None:
                     tool_leak_filter.reset()
             except Exception as e:
+                # Account/safety rejections apply to the upstream provider itself;
+                # do not double-submit the same blocked request via OpenAI-compat
+                # fallback before surfacing the failure cleanly.
+                err_lower = str(e).lower()
+                if (
+                    _is_api_key_rejected_error(e)
+                    or _extract_safety_violation_error_code(e) is not None
+                    or "欠费" in err_lower
+                    or "standing" in err_lower
+                ):
+                    raise
                 # Don't break user requests on transient genai SDK errors —
                 # log loudly and fall through. ``_genai_tools_unsupported``
                 # stays False so the next turn retries genai (transient
@@ -1169,6 +1187,11 @@ class _ToolingMixin(_TurnContextMixin):
                     # clear bubbles and restart at attempt+1. Next attempt still tries
                     # genai because transient failures do not flip _genai_tools_unsupported.
                     raise
+                generation_is_active = _generation_check(self, response_generation)
+                if not generation_is_active():
+                    return
+                self._last_finish_reason = None
+                self._last_block_reason = None
                 if tool_leak_filter is not None:
                     tool_leak_filter.reset()
             if callable(before_fallback_request):
@@ -1388,7 +1411,8 @@ class _ToolingMixin(_TurnContextMixin):
                 if chunk.tool_call_deltas:
                     deltas_per_chunk.append(chunk.tool_call_deltas)
                 if chunk.finish_reason:
-                    finish_reason = chunk.finish_reason
+                    if not (_is_safety_violation_signal(finish_reason) and chunk.finish_reason == "stop"):
+                        finish_reason = chunk.finish_reason
                 # Empty-completion diagnostics: record latest finish_reason and prompt_tokens
                 # for upper stream_text / prompt_ephemeral fallback warnings.
                 # Only terminal usage chunks contain prompt_tokens, not earlier text chunks.
@@ -1579,7 +1603,8 @@ class _ToolingMixin(_TurnContextMixin):
                 yield _answered_chunk()
                 return
             if chunk.finish_reason:
-                final_finish_reason = chunk.finish_reason
+                if not (_is_safety_violation_signal(final_finish_reason) and chunk.finish_reason == "stop"):
+                    final_finish_reason = chunk.finish_reason
             if chunk.usage_metadata:
                 pt = chunk.usage_metadata.get("prompt_tokens")
                 if pt:

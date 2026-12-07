@@ -1979,6 +1979,27 @@ def test_import_keeps_local_accounting_outside_the_protocol():
     assert moved['user_confirm_count'] == 2
 
 
+def test_rebuilt_fact_keeps_its_synthesis_carry():
+    """A fact this device already showed to one synthesis batch must not count
+    as unseen again just because a peer changed its metadata."""
+    fact = {'id': 'f1', 'text': 'switched to pilates', 'entity': 'master', 'source': 'user_observation',
+            'importance': 5, 'hash': 'x', 'created_at': '2026-10-01T00:00:00', 'synthesis_carried': 'ref_batch1'}
+    existing = {'persona': {}, 'facts': [fact], 'archive': [], 'reflections': []}
+    assert 'synthesis_carried' not in json.dumps(export_document(existing, 3000))
+
+    incoming = export_document(existing, 3000)
+    next(row for row in incoming['entries'] if row['id'] == 'f1')['metadata']['importance'] = 8
+    rebuilt = merged_import(incoming, existing)['facts'][0]
+    assert rebuilt['importance'] == 8
+    assert rebuilt['synthesis_carried'] == 'ref_batch1'
+
+    # A peer's rewrite is new wording this device has not shown to any batch.
+    next(row for row in incoming['entries'] if row['id'] == 'f1')['text'] = 'switched to yoga'
+    rewritten = import_document(incoming, existing)['facts'][0]
+    assert rewritten['text'] == 'switched to yoga'
+    assert 'synthesis_carried' not in rewritten
+
+
 def test_first_import_counts_the_facts_the_snapshot_carries():
     """An AI-only line new to this device must not count as backed."""
     from memory.evidence import awaits_user_signal

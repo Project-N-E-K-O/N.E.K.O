@@ -13,6 +13,15 @@ TTS_FRAME_WRITE_TIMEOUT_SECONDS = 5.0
 TTS_SOCKET_CLOSE_TIMEOUT_SECONDS = 1.0
 TTS_HANDLER_CANCEL_GRACE_SECONDS = 2.0
 
+# Following the "disable TTS" switch in a live session (TtsLifecycleMixin.
+# schedule_tts_switch_follow). The switch has to stay put for the cooldown
+# before anything happens, so a mute clicked on and off again changes nothing;
+# then the session has to stay idle for the settle time, so a reply whose
+# audio has not reached the speakers yet is not cut.
+TTS_SWITCH_COOLDOWN_SECONDS = 5.0
+TTS_SWITCH_SETTLE_SECONDS = 1.0
+TTS_SWITCH_POLL_SECONDS = 0.25
+
 
 class TtsCapacityError(RuntimeError):
     """The bounded main TTS worker pool cannot admit another runtime."""

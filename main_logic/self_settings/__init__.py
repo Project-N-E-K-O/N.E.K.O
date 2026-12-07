@@ -15,7 +15,7 @@
 
 """Main-server self-settings engine (built-in 2-param tool, extractor, cards, and ledger)."""
 
-from main_logic.self_settings import cards, conflicts, extractor, ledger, registry, service
+from main_logic.self_settings import cards, conflicts, extractor, ledger, reconcile, registry, service
 from main_logic.self_settings.cards import (
     CARD_SECONDS,
     TASK_ID_PREFIX,
@@ -40,6 +40,11 @@ from main_logic.self_settings.extractor import (
     extract_self_settings_intent,
 )
 from main_logic.self_settings.ledger import SelfSettingsLedger, get_default_ledger, set_default_ledger
+from main_logic.self_settings.reconcile import (
+    aclose_self_settings_reconciliation,
+    reconcile_self_settings_ledger,
+    schedule_self_settings_reconciliation,
+)
 from main_logic.self_settings.registry import (
     PROACTIVE_PRESETS,
     PROACTIVE_WRITABLE_FIELDS,
@@ -83,6 +88,7 @@ __all__ = [
     "UI_LOCATIONS",
     "USER_OWNED_FIELDS",
     "WRITABLE_CONVERSATION_SETTING_KEYS",
+    "aclose_self_settings_reconciliation",
     "answer_card",
     "build_tool_definition",
     "card_frames_for",
@@ -101,10 +107,13 @@ __all__ = [
     "ledger",
     "parse_strict_seconds",
     "parse_task_id",
+    "reconcile",
+    "reconcile_self_settings_ledger",
     "registry",
     "resolve_exact_canonical_key",
     "resolve_setting_spec",
     "rollback_change",
+    "schedule_self_settings_reconciliation",
     "service",
     "set_default_ledger",
     "waiting_rows",

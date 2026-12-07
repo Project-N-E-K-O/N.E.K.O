@@ -420,6 +420,19 @@
       "vision_model": "google/gemini-3.1-flash-lite",
       "agent_model": "google/gemini-3-flash-preview"
     },
+    "worldrouter": {
+      "key": "worldrouter",
+      "name": "WorldRouter",
+      "description": "多模型 AI 网关，OpenAI 兼容接口，一个 Key 调用 Claude、GPT、DeepSeek、GLM 等模型，国内版不支持",
+      "openrouter_url": "https://inference-api.worldrouter.ai/v1",
+      "conversation_model": "claude-sonnet-4-6:value-lite",
+      "memory_model": "deepseek-v4-flash",
+      "recognition_model": "deepseek-v4-flash",
+      "decision_model": "deepseek-v4-flash",
+      "decision_protocol": "chat_fallback",
+      "vision_model": "claude-sonnet-4-6:value-lite",
+      "agent_model": "claude-sonnet-4-6:value-lite"
+    },
     "vllm_omni": {
       "key": "vllm_omni",
       "name": "vLLM-Omni (TTS)",
@@ -504,6 +517,7 @@
     "standardcompute": "ASSIST_API_KEY_STANDARDCOMPUTE",
     "cheaperinference": "ASSIST_API_KEY_CHEAPERINFERENCE",
     "martllm": "ASSIST_API_KEY_MARTLLM",
+    "worldrouter": "ASSIST_API_KEY_WORLDROUTER",
     "qwen_token_plan": "ASSIST_API_KEY_QWEN_TOKEN_PLAN"
   },
   "api_key_registry": {
@@ -605,6 +619,10 @@
     },
     "martllm": {
       "config_field": "assistApiKeyMartllm",
+      "restricted": true
+    },
+    "worldrouter": {
+      "config_field": "assistApiKeyWorldrouter",
       "restricted": true
     },
     "vllm_omni": {

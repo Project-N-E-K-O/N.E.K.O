@@ -473,7 +473,7 @@ class ConfiguredTurnCheckLLM:
             or (not config.get("api_key") and config.get("provider_type") != "chatgpt")
         ):
             raise _TurnCheckUnconfiguredError("recognition model slot is not configured")
-        key = ("recognition", config.get("api_key"), config.get("base_url"), config.get("model"), config.get("provider_type"), budget)
+        key = ("recognition", config.get("api_key"), config.get("base_url"), config.get("model"), config.get("provider_type"), config.get("api_protocol"), budget)
         cached = self._clients.get(budget)
         if cached is not None and cached[0] == key:
             chosen = cached[1]
@@ -490,6 +490,7 @@ class ConfiguredTurnCheckLLM:
             timeout=120.0,
             keepalive_expiry=DEFAULT_HTTP_KEEPALIVE_EXPIRY_SECONDS,
             provider_type=config.get("provider_type"),
+            api_protocol=config.get("api_protocol"),
         )
         previous = self._clients.get(budget)
         if previous is not None and previous[0] == key:

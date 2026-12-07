@@ -1038,8 +1038,9 @@ class TurnMixin:
         Not a ``turn end``: the reply was cut mid-stream, and the frontend
         seals whatever bubble is current on a turn end, which the
         interrupting turn is about to take over. This only releases what was
-        held for ``request_id`` (its rollback draft and the last-submitted
-        marker), which the skipped completion's turn end used to do. Best
+        held for ``request_id``: its rollback draft and last-submitted marker
+        (which the skipped completion's turn end used to clear), and any
+        deferred partial policy notice (dropped rather than shown). Best
         effort.
         """
         try:

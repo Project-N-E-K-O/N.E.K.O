@@ -6,6 +6,7 @@ from queue import Queue
 from main_logic import tts_client
 from main_logic.core import LLMSessionManager
 from main_logic.core import lifecycle, manager as manager_module
+from main_logic.core._shared import OpeningPromptParts
 
 
 class MemoryConfig:
@@ -114,8 +115,8 @@ async def make_full_manager(monkeypatch):
 
     # Only external prompt/memory services and persisted settings are supplied;
     # the actual start, end, prepare, install, activation and callbacks run.
-    async def prompt():
-        return "test prompt"
+    async def prompt_parts():
+        return OpeningPromptParts(head="test prompt", volatile="")
 
     async def memory(*args):
         return ""
@@ -130,7 +131,7 @@ async def make_full_manager(monkeypatch):
     async def default_voice(*args, **kwargs):
         return None
 
-    manager._build_initial_prompt = prompt
+    manager._build_initial_prompt_parts = prompt_parts
     manager._start_session_fetch_new_dialog = memory
     # No memory server listens on memory_server_port in unit tests; without
     # stubbing turn context, offline text turns hit an unbound localhost port

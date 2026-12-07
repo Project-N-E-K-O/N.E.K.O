@@ -720,7 +720,7 @@ async def test_a_member_opened_by_one_that_had_to_do_without_a_worktree_starts_a
     assert "two fonts: Inter and Lora" in json.dumps(second.requests[-1])
 
 
-async def test_a_member_whose_brief_could_not_be_handed_to_it_is_there_and_the_call_counts_as_failed(hosts, tmp_path, monkeypatch):
+async def test_a_member_whose_brief_could_not_be_handed_to_it_is_removed_and_the_call_counts_as_failed(hosts, tmp_path, monkeypatch):
     lead = ScriptedLLM(_hand_over(description="fixes the header", brief="Fix it. PART-HEADER"))
     member = ScriptedLLM([[more("open", OPEN), finish("tool_calls")], _report("the header is fixed")])
     host, _trees, _workdir = await _shop(hosts, tmp_path, _by_role(lead, member))
@@ -733,10 +733,13 @@ async def test_a_member_whose_brief_could_not_be_handed_to_it_is_there_and_the_c
     receipt = await _dispatch(host, "fix the header of the shop site")
     await wait_status(host, receipt.commission_id, "done")
 
-    # It is a member now, with no work; its opener is told so, and why.
-    assert sorted(item.preset for item in await host.ledger.members("Lan", "Shop site")) == ["scout", "worker"]
+    # The empty member shell is removed immediately so it does not hold a project slot,
+    # no member_opened event is emitted, and the opener is told why briefing failed.
+    assert sorted(item.preset for item in await host.ledger.members("Lan", "Shop site")) == ["worker"]
+    assert await _event_payloads(host, receipt.commission_id, "member_opened") == []
     said = next(message["content"] for message in member.requests[1] if message.get("role") == "tool")
-    assert "but its brief could not be handed to it (you wrote 30 notes this hour)" in said
+    assert "its brief could not be handed to it (you wrote 30 notes this hour)" in said
+    assert "empty member was removed" in said
     # As a call that failed: nothing was set going that could be waited for, so a turn that
     # ended with nothing said after it would be one that came to nothing (the runtime looks
     # past calls that failed when it tells whether only waiting remains).

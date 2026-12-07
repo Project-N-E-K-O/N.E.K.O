@@ -35,6 +35,18 @@ const _aliyunUsApiWarningShownKeys = new Set();
 // A follower slot comes after the slot it follows: loading a saved config walks this list, and a
 // follower copies its source's fields when its own provider is applied.
 const MODEL_TYPES = ['conversation', 'memory', 'recognition', 'omni', 'agent', 'agentAdvanced', 'agentSmall', 'tts', 'gameMain', 'gameSummary', 'gameRecognition', 'decision'];
+// Text-model slots that offer an "API protocol" choice when their provider is "custom".
+// Values match config.providers.API_PROTOCOLS: '' = OpenAI-compatible (no rewriting),
+// 'anthropic' / 'gemini' / 'dashscope' = speaks like that vendor's official API,
+// 'chat_template' = llama.cpp / vLLM / SGLang (thinking switch in chat_template_kwargs).
+const API_PROTOCOL_MODEL_TYPES = ['conversation', 'memory', 'recognition', 'decision', 'agent', 'agentAdvanced', 'agentSmall', 'gameMain', 'gameSummary', 'gameRecognition'];
+const API_PROTOCOL_OPTIONS = [
+    ['', 'api.apiProtocolOpenAI', 'OpenAI-compatible (default, no rewriting)'],
+    ['anthropic', 'api.apiProtocolAnthropic', 'Anthropic Messages'],
+    ['gemini', 'api.apiProtocolGemini', 'Google Gemini (native)'],
+    ['dashscope', 'api.apiProtocolDashscope', 'Alibaba Cloud Bailian (DashScope)'],
+    ['chat_template', 'api.apiProtocolChatTemplate', 'llama.cpp / vLLM / SGLang (thinking switch in chat_template_kwargs)'],
+];
 // Model types that support connectivity testing.
 // All model types including TTS are testable — TTS follows the same
 // provider resolution logic (follow_core/follow_assist/custom).
@@ -247,20 +259,6 @@ function setInputValue(elementId, value, placeholder) {
             element.placeholder = stringValue || placeholder;
         }
     }
-}
-
-function looksLikeLegacyGptSovitsConfig(ttsModelUrl, ttsModelId = '', ttsModelApiKey = '') {
-    const normalizedUrl = (ttsModelUrl || '').trim();
-    if (!/^https?:\/\//i.test(normalizedUrl)) return false;
-    if ((ttsModelId || '').trim() || (ttsModelApiKey || '').trim()) return false;
-
-    const lowerUrl = normalizedUrl.replace(/\/+$/, '').toLowerCase();
-    return lowerUrl === 'http://127.0.0.1:9881'
-        || lowerUrl === 'http://localhost:9881'
-        || lowerUrl.startsWith('http://127.0.0.1:')
-        || lowerUrl.startsWith('http://localhost:')
-        || lowerUrl.startsWith('https://127.0.0.1:')
-        || lowerUrl.startsWith('https://localhost:');
 }
 
 function getProviderResolvedUrl(scope, providerKey) {
@@ -1057,6 +1055,8 @@ function buildProviderSelectDropdownMenu(select) {
             syncProviderSelectDropdowns(select);
             select.dispatchEvent(new Event('change', { bubbles: true }));
             closeProviderSelectDropdown(wrapper);
+            // Keep keyboard focus on the dropdown instead of losing it with the hidden menu.
+            wrapper.querySelector('.api-provider-dropdown-trigger')?.focus();
         });
 
         menuScroll.appendChild(item);
@@ -1158,6 +1158,16 @@ function initProviderSelectDropdown(select) {
         menu.id = `${select.id}-menu`;
         trigger.id = `${select.id}-dropdown-trigger`;
         trigger.setAttribute('aria-controls', menu.id);
+        // Name the button after its label and the current option, so screen readers
+        // announce both; aria-label alone would hide the current value.
+        const labelSpan = document.querySelector(`label[for="${select.id}"] span`);
+        if (labelSpan) {
+            if (!labelSpan.id) labelSpan.id = `${select.id}-label-text`;
+            const current = trigger.querySelector('.api-provider-dropdown-current');
+            current.id = `${select.id}-dropdown-current`;
+            trigger.removeAttribute('aria-label');
+            trigger.setAttribute('aria-labelledby', `${labelSpan.id} ${current.id}`);
+        }
     }
 
     menu.appendChild(menuScroll);
@@ -1722,6 +1732,194 @@ function getResolvedCustomModelId(modelType, providerMode) {
     return typed;
 }
 
+function normalizeApiProtocol(value) {
+    const v = String(value || '').trim().toLowerCase();
+    return API_PROTOCOL_OPTIONS.some(([key]) => key === v) ? v : '';
+}
+
+function translateOr(key, fallback) {
+    if (!window.t) return fallback;
+    const translated = window.t(key);
+    return (translated && translated !== key) ? translated : fallback;
+}
+
+// The protocol row sits right under the provider row of each text slot and is
+// built once; its visibility follows the provider (shown only for "custom").
+function ensureApiProtocolRow(modelType) {
+    if (!API_PROTOCOL_MODEL_TYPES.includes(modelType)) return null;
+    const existing = document.getElementById(`${modelType}ModelApiProtocol`);
+    if (existing) return existing;
+    const providerSel = document.getElementById(`${modelType}ModelProvider`);
+    const providerRow = providerSel ? providerSel.closest('.field-row') : null;
+    if (!providerRow || !providerRow.parentNode) return null;
+
+    const row = document.createElement('div');
+    row.className = 'field-row';
+    row.id = `${modelType}ModelApiProtocolRow`;
+    row.style.display = 'none';
+
+    const label = document.createElement('label');
+    label.setAttribute('for', `${modelType}ModelApiProtocol`);
+    // Text in a span like the provider labels, so the enhanced dropdown names its button after it.
+    const labelText = document.createElement('span');
+    labelText.setAttribute('data-i18n', 'api.apiProtocolLabel');
+    labelText.textContent = translateOr('api.apiProtocolLabel', 'API protocol');
+    label.appendChild(labelText);
+    row.appendChild(label);
+
+    const sel = document.createElement('select');
+    sel.id = `${modelType}ModelApiProtocol`;
+    sel.className = 'api-provider-select';
+    sel.style.maxWidth = '600px';
+    API_PROTOCOL_OPTIONS.forEach(([value, key, fallback]) => {
+        const opt = document.createElement('option');
+        opt.value = value;
+        opt.setAttribute('data-i18n', key);
+        opt.textContent = translateOr(key, fallback);
+        sel.appendChild(opt);
+    });
+    // The protocol changes how the slot's endpoint is probed and listed: refresh
+    // both the way an endpoint edit does.
+    sel.addEventListener('change', () => {
+        const urlInput = document.getElementById(`${modelType}ModelUrl`);
+        if (urlInput) {
+            urlInput.dispatchEvent(new Event('input', { bubbles: true }));
+            urlInput.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+    });
+    row.appendChild(sel);
+
+    const hint = document.createElement('em');
+    hint.setAttribute('data-i18n', 'api.apiProtocolHint');
+    hint.style.fontWeight = 'normal';
+    hint.style.color = '#888';
+    hint.style.fontSize = '0.85em';
+    hint.textContent = translateOr('api.apiProtocolHint', 'If you use a provider\'s official URL, pick that provider in the provider list instead; "Custom API" is only for relays, self-hosted services and local inference engines');
+    row.appendChild(hint);
+
+    providerRow.parentNode.insertBefore(row, providerRow.nextSibling);
+    // Built after initProviderSelectDropdowns(), so enhance it here to match the provider dropdowns.
+    initProviderSelectDropdown(sel);
+    return sel;
+}
+
+function updateApiProtocolVisibility(modelType) {
+    const row = document.getElementById(`${modelType}ModelApiProtocolRow`);
+    if (!row) return;
+    const provider = document.getElementById(`${modelType}ModelProvider`)?.value || '';
+    row.style.display = provider === 'custom' ? '' : 'none';
+}
+
+// Slots whose old address the upgrade could not turn into a provider choice by
+// itself ({slot, provider}): shown once under the slot, cleared with the next save.
+let _apiProtocolMigrationNotices = [];
+// Whether the server held notices when the page loaded (only then does a save post the list).
+let _apiProtocolMigrationNoticesLoaded = false;
+// Slots whose notice the user actually saw (or dismissed): a notice inside a
+// hidden custom-API section stays saved until it is shown.
+const _apiProtocolMigrationNoticesSeen = new Set();
+
+function apiProtocolNoticeVisible(box) {
+    return !!box && box.getClientRects().length > 0;
+}
+
+function apiProtocolNoticeProviderName(provider) {
+    const translationKey = `api.assistProviderNames.${provider}`;
+    const translated = window.t ? window.t(translationKey) : translationKey;
+    if (translated && translated !== translationKey) return translated;
+    const planKey = `api.subscriptions.plans.${provider}`;
+    const plan = window.t ? window.t(planKey) : planKey;
+    if (plan && plan !== planKey) return plan;
+    return (getProviderInfo(provider) || {}).name || provider;
+}
+
+// Subscription plans are set up in their own panel, not in a slot's provider list.
+function apiProtocolNoticeIsPlan(provider) {
+    return !_assistApiProviders[provider] && !!window.t
+        && window.t(`api.subscriptions.plans.${provider}`) !== `api.subscriptions.plans.${provider}`;
+}
+
+function renderApiProtocolMigrationNotices() {
+    API_PROTOCOL_MODEL_TYPES.forEach(mt => {
+        const row = document.getElementById(`${mt}ModelApiProtocolRow`);
+        if (!row) return;
+        let box = document.getElementById(`${mt}ApiProtocolMigrationNotice`);
+        const notice = _apiProtocolMigrationNotices.find(n => n && n.slot === mt);
+        if (!notice) {
+            if (box) box.remove();
+            return;
+        }
+        if (!box) {
+            box = document.createElement('div');
+            box.id = `${mt}ApiProtocolMigrationNotice`;
+            box.className = 'api-protocol-migration-notice';
+            box.style.flexBasis = '100%';
+            box.style.color = '#b26a00';
+            box.style.fontSize = '0.85em';
+            const text = document.createElement('span');
+            text.className = 'api-protocol-migration-notice-text';
+            box.appendChild(text);
+            const dismiss = document.createElement('button');
+            dismiss.type = 'button';
+            dismiss.className = 'btn-link';
+            dismiss.setAttribute('data-i18n', 'api.apiProtocolMigrationDismiss');
+            dismiss.textContent = translateOr('api.apiProtocolMigrationDismiss', 'Got it');
+            dismiss.addEventListener('click', () => {
+                _apiProtocolMigrationNoticesSeen.add(mt);
+                _apiProtocolMigrationNotices = _apiProtocolMigrationNotices.filter(n => n.slot !== mt);
+                renderApiProtocolMigrationNotices();
+            });
+            box.appendChild(dismiss);
+            row.appendChild(box);
+        }
+        const name = apiProtocolNoticeProviderName(notice.provider);
+        const noticeKey = apiProtocolNoticeIsPlan(notice.provider)
+            ? 'api.apiProtocolMigrationNoticePlan' : 'api.apiProtocolMigrationNotice';
+        box.querySelector('.api-protocol-migration-notice-text').textContent = window.t
+            ? window.t(noticeKey, { provider: name })
+            : `This slot used to be treated as ${name} because of its address. To keep ${name}'s settings, pick "${name}" in the provider list. `;
+        if (apiProtocolNoticeVisible(box)) _apiProtocolMigrationNoticesSeen.add(mt);
+    });
+}
+
+function applyApiProtocolMigrationNotices(notices) {
+    _apiProtocolMigrationNotices = Array.isArray(notices)
+        ? notices.filter(n => n && typeof n.slot === 'string' && typeof n.provider === 'string')
+        : [];
+    // Shown once: the next save posts back only the notices not seen yet.
+    _apiProtocolMigrationNoticesLoaded = _apiProtocolMigrationNotices.length > 0;
+    _apiProtocolMigrationNoticesSeen.clear();
+    renderApiProtocolMigrationNotices();
+}
+
+function apiProtocolMigrationNoticesPayload() {
+    if (!_apiProtocolMigrationNoticesLoaded) return {};
+    _apiProtocolMigrationNotices.forEach(n => {
+        if (apiProtocolNoticeVisible(document.getElementById(`${n.slot}ApiProtocolMigrationNotice`))) {
+            _apiProtocolMigrationNoticesSeen.add(n.slot);
+        }
+    });
+    return {
+        apiProtocolMigrationNotices: _apiProtocolMigrationNotices.filter(n => !_apiProtocolMigrationNoticesSeen.has(n.slot)),
+    };
+}
+
+// The protocol a custom text slot picked ('' for any other slot or provider).
+function slotApiProtocol(modelType) {
+    if (!API_PROTOCOL_MODEL_TYPES.includes(modelType)) return '';
+    const sel = document.getElementById(`${modelType}ModelApiProtocol`);
+    return sel ? normalizeApiProtocol(sel.value) : '';
+}
+
+function apiProtocolSettingsPayload() {
+    const payload = {};
+    API_PROTOCOL_MODEL_TYPES.forEach(mt => {
+        const sel = document.getElementById(`${mt}ModelApiProtocol`);
+        if (sel) payload[`${mt}ModelApiProtocol`] = normalizeApiProtocol(sel.value);
+    });
+    return payload;
+}
+
 function populateModelProviderDropdowns() {
     MODEL_TYPES.forEach(mt => {
         const sel = document.getElementById(`${mt}ModelProvider`);
@@ -1799,6 +1997,8 @@ function populateModelProviderDropdowns() {
             });
             sel.dataset.providerChangeAttached = 'true';
         }
+        ensureApiProtocolRow(mt);
+        updateApiProtocolVisibility(mt);
     });
 }
 
@@ -1837,6 +2037,7 @@ function onCustomModelProviderChange(modelType, userInitiated = false) {
     }
     // Also remember follow modes that return early below.
     sel.dataset.currentProvider = provider;
+    updateApiProtocolVisibility(modelType);
 
     setModelIdFieldHidden(modelType, false);
 
@@ -2161,6 +2362,7 @@ function updateGptSovitsTutorialLink() {
 // 语言切换时同步更新教程文档链接（中文↔其它语言走不同文档）
 window.addEventListener('localechange', updateGptSovitsTutorialLink);
 window.addEventListener('localechange', () => updateLegacyVisionNotice());
+window.addEventListener('localechange', () => renderApiProtocolMigrationNotices());
 window.addEventListener('localechange', () => {
     updateTtsProtocolHint(document.getElementById('ttsModelProvider')?.value || '');
     updateTtsVoiceFallbackHint();
@@ -2527,11 +2729,15 @@ function resolveSlotModelPickerTarget(modelType) {
     if (provider === 'custom' || (ttsMeta && ttsMeta.editable_endpoint)) {
         const urlInput = document.getElementById(`${modelType}ModelUrl`);
         const keyInput = document.getElementById(`${modelType}ModelApiKey`);
-        return buildCustomModelListRequest(
+        const request = buildCustomModelListRequest(
             urlInput ? urlInput.value.trim() : '',
             keyInput ? getRealKey(keyInput) : '',
             modelType
         );
+        // The slot's protocol decides how the endpoint is spoken to (e.g. Anthropic, Gemini).
+        const protocol = provider === 'custom' ? slotApiProtocol(modelType) : '';
+        if (request.body && protocol) request.body.api_protocol = protocol;
+        return request;
     }
 
     if (modelType === 'omni' || modelType === 'tts') return { reason: 'unsupported' };
@@ -3318,7 +3524,7 @@ async function loadCurrentApiKey() {
             updateTtsVoiceFallbackHint();
 
             // 加载 GPT-SoVITS 配置：启用状态以 ttsModelProvider 下拉为准，
-            // 无下拉时回落旧 gptsovitsEnabled / localhost 启发式（兼容存量）
+            // 无下拉时回落旧 gptsovitsEnabled（兼容存量；旧的纯地址配置由后端迁移写好 provider）
             loadGptSovitsConfig(
                 data.ttsModelUrl,
                 data.ttsVoiceId,
@@ -3331,6 +3537,15 @@ async function loadCurrentApiKey() {
             // 加载MCPR_TOKEN
             setSecretInputValue('mcpTokenInput', data.mcpToken);
 
+            API_PROTOCOL_MODEL_TYPES.forEach(mt => {
+                const protocolSel = ensureApiProtocolRow(mt);
+                if (protocolSel) {
+                    protocolSel.value = normalizeApiProtocol(data[`${mt}ModelApiProtocol`]);
+                    syncProviderSelectDropdowns(protocolSel);
+                }
+            });
+            applyApiProtocolMigrationNotices(data.apiProtocolMigrationNotices);
+
             // Load *ModelProvider for each model type and apply
             _isLoadingSavedConfig = true;
             MODEL_TYPES.forEach(mt => {
@@ -3340,7 +3555,7 @@ async function loadCurrentApiKey() {
 
                 // GPT-SoVITS 迁到 ttsModelProvider 下拉后，「启用 GSV」= 下拉选中 gptsovits。
                 // loadGptSovitsConfig 已在前面把 _loadedGptSovitsState 解析好（含旧
-                // gptsovitsEnabled / legacy 嗅探）；这里据此把 tts 下拉钉到 gptsovits，
+                // gptsovitsEnabled）；这里据此把 tts 下拉钉到 gptsovits，
                 // 覆盖「有 URL 但无 provider → custom」的旧回退，保证存量配置正确回填。
                 if (mt === 'tts' && _loadedGptSovitsState === 'enabled') {
                     sel.value = 'gptsovits';
@@ -3422,7 +3637,9 @@ let pendingApiKey = null;
 
 /**
  * 从保存的 TTS 字段解析并加载 GPT-SoVITS v3 配置
- * 启用状态以 ttsModelProvider 下拉为准；无下拉时回落旧 gptsovitsEnabled / localhost 启发式（兼容存量）
+ * 启用状态以 ttsModelProvider 下拉为准；未选时回落旧 gptsovitsEnabled（兼容存量）。
+ * Old address-only (localhost) setups get ttsModelProvider='gptsovits' from the
+ * backend migration (utils/config_manager/gptsovits_migration.py); no address guess here.
  */
 function loadGptSovitsConfig(ttsModelUrl, ttsVoiceId, ttsModelId = '', ttsModelApiKey = '', gptsovitsEnabled = null, ttsModelProvider = '') {
     // 检查是否是禁用但保存了配置的情况
@@ -3441,25 +3658,22 @@ function loadGptSovitsConfig(ttsModelUrl, ttsVoiceId, ttsModelId = '', ttsModelA
     // 一旦「显式选了某个 TTS provider」即唯一真相——选中 gptsovits 才启用、选别家就关，
     // 旧 gptsovitsEnabled / disabled sentinel 不参与。仅当未显式选择时（provider 缺失/空串，
     // 或 follow_assist/follow_core 这两个「跟随 assist/core」默认哨兵）才回落 legacy 路径：
-    // 先认 __gptsovits_disabled__| sentinel，再回落显式旧 flag / localhost 启发式。
+    // 先认 __gptsovits_disabled__| sentinel，再回落显式旧 flag。
     // ⚠️ follow_* 必须当「未显式选」而非显式 provider，否则存量 GSV 用户（gptsovitsEnabled=true
     // + ttsModelProvider='follow_assist' 默认值）会被前端判成关、与后端分叉（Codex PR#1850 P1）。
     // 显式 provider 压过 sentinel：provider=gptsovits 共存旧 sentinel 时仍判启用，URL/voice
     // 从 sentinel 解出做迁移（CodeRabbit/Greptile PR#1850）。这也保证远程 GSV 的 dropdown-only
-    // 用户（启发式不认远程 URL）reload 仍回填，且显式切走后残留旧 flag 不会把 GSV 兜回来。
+    // 用户 reload 仍回填，且显式切走后残留旧 flag 不会把 GSV 兜回来。
     const provider = (ttsModelProvider || '').trim();
     const isFollowOrUnset = (provider === '' || provider === 'follow_assist' || provider === 'follow_core');
     const hasExplicitEnabledFlag = typeof gptsovitsEnabled === 'boolean';
-    const isLegacyEnabled = !hasExplicitEnabledFlag
-        && !isDisabledWithConfig
-        && looksLikeLegacyGptSovitsConfig(ttsModelUrl, ttsModelId, ttsModelApiKey);
     let isEnabled;
     if (!isFollowOrUnset) {
         isEnabled = (provider === 'gptsovits');
     } else if (isDisabledWithConfig) {
         isEnabled = false;
     } else {
-        isEnabled = hasExplicitEnabledFlag ? gptsovitsEnabled : isLegacyEnabled;
+        isEnabled = hasExplicitEnabledFlag ? gptsovitsEnabled : false;
     }
 
     // disabled 态仅在「未显式选 + 存量 sentinel」时成立；显式选了 provider（含 gptsovits）
@@ -3837,6 +4051,11 @@ function confirmClearCustomApi() {
         const keyEl = document.getElementById(`${mt}ModelApiKey`);
         if (urlEl) urlEl.value = '';
         if (idEl) idEl.value = '';
+        const protocolEl = document.getElementById(`${mt}ModelApiProtocol`);
+        if (protocolEl) {
+            protocolEl.value = '';
+            syncProviderSelectDropdowns(protocolEl);
+        }
         if (keyEl) {
             keyEl.value = '';
             // 清除遮蔽状态（如果有）
@@ -4256,6 +4475,8 @@ async function save_button_down(e) {
         ...doubaoVoiceManagementSettingsPayload(),
         ...imageSettingsPayload(),
         ...(typeof asrSlotSettingsPayload === 'function' ? asrSlotSettingsPayload() : {}),
+        ...apiProtocolSettingsPayload(),
+        ...apiProtocolMigrationNoticesPayload(),
         conversationModelUrl, conversationModelId, conversationModelApiKey,
         memoryModelUrl, memoryModelId, memoryModelApiKey,
         gameMainModelUrl, gameMainModelId, gameMainModelApiKey,
@@ -5572,6 +5793,8 @@ const ConnectivityManager = {
                     result.subType = 'openai_tts';
                     result.voiceId = document.getElementById('ttsVoiceId')?.value?.trim() || '';
                 }
+                // The slot's protocol decides how the probe speaks (e.g. Anthropic Messages).
+                result.apiProtocol = slotApiProtocol(mt);
                 result.model = getResolvedCustomModelId(mt, provider);
             } else if (mt === 'tts' && getTtsProviderMeta(provider) && getTtsProviderMeta(provider).editable_endpoint) {
                 // 端点可编辑的 TTS provider（如 vLLM-Omni）：走 Mode 2（custom 路径），
@@ -5689,6 +5912,7 @@ const ConnectivityManager = {
                         result.model,
                         result.voiceId || ''
                     );
+                    if (result.apiProtocol) result.cacheId += `|protocol:${result.apiProtocol}`;
                 }
             }
             return result;
@@ -5753,7 +5977,7 @@ const ConnectivityManager = {
      * @returns {Promise<{success: boolean, error?: string, error_code?: string}>}
      */
     async testKey(params) {
-        const { provider_key, provider_scope, url, api_key: apiKey, model, voice_id: voiceId, provider_type: providerType, sub_type: subType, is_free: isFree, cache_id: cacheId } = params;
+        const { provider_key, provider_scope, url, api_key: apiKey, model, voice_id: voiceId, provider_type: providerType, sub_type: subType, is_free: isFree, cache_id: cacheId, api_protocol: apiProtocol } = params;
         const accountGeneration = this._chatgptAccountGeneration;
         const accountChanged = () => (provider_key === 'chatgpt' || providerType === 'chatgpt')
             && accountGeneration !== this._chatgptAccountGeneration;
@@ -5833,6 +6057,9 @@ const ConnectivityManager = {
                     }
                     if (voiceId) {
                         body.voice_id = voiceId;
+                    }
+                    if (apiProtocol) {
+                        body.api_protocol = apiProtocol;
                     }
                     body.is_free = !!isFree;
                 }
@@ -5989,7 +6216,8 @@ const ConnectivityManager = {
                         provider_key: customResult.providerKey, provider_scope: customResult.providerScope,
                         url: customResult.url, api_key: customResult.key || '', model: model,
                         voice_id: customResult.voiceId || '',
-                        provider_type: customResult.providerType, sub_type: customResult.subType || '', is_free: isFree
+                        provider_type: customResult.providerType, sub_type: customResult.subType || '', is_free: isFree,
+                        api_protocol: customResult.apiProtocol || ''
                     };
                     if (customResult.providerScope === 'decision' && BAILIAN_WORKSPACE_HOST_FIELDS[customResult.providerKey]) {
                         // 与 cacheId 里的 API Host 同一份快照，检测期间改了输入框也不会串到别的缓存。
@@ -6184,7 +6412,8 @@ const ConnectivityManager = {
                         provider_key: customResult.providerKey, provider_scope: customResult.providerScope,
                         url: customResult.url, api_key: customResult.key || '', model: model,
                         voice_id: customResult.voiceId || '',
-                        provider_type: customResult.providerType, sub_type: customResult.subType || '', is_free: isFree
+                        provider_type: customResult.providerType, sub_type: customResult.subType || '', is_free: isFree,
+                        api_protocol: customResult.apiProtocol || ''
                     };
                 }
             });

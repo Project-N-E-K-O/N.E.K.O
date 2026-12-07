@@ -114,6 +114,72 @@ def _plain_dict(value: Any) -> dict | None:
     return None
 
 
+def _is_mock_object(obj: Any) -> bool:
+    """Return True when ``obj`` is a unittest.mock proxy (avoids infinite attr trees)."""
+    return getattr(type(obj), "__module__", "").startswith("unittest.mock")
+
+
+def _filter_results_triggered(results: Any, _depth: int = 0) -> bool:
+    """Return True if Azure/OpenAI-compatible filter metadata marks content filtered."""
+    if not results or _depth > 3 or isinstance(results, (str, bytes, bool, int, float)):
+        return False
+    items = results if isinstance(results, list) else [results]
+    for item in items:
+        if item is None or isinstance(item, (str, bytes, bool, int, float)):
+            continue
+        plain = item if isinstance(item, dict) else _plain_dict(item)
+        if isinstance(plain, dict):
+            nested = plain.get("content_filter_results")
+            if nested is not None and _filter_results_triggered(nested, _depth + 1):
+                return True
+            if plain.get("filtered") is True:
+                return True
+            for val in plain.values():
+                val_dict = val if isinstance(val, dict) else _plain_dict(val)
+                if isinstance(val_dict, dict) and val_dict.get("filtered") is True:
+                    return True
+            continue
+
+        if getattr(item, "filtered", None) is True:
+            return True
+        nested = getattr(item, "content_filter_results", None)
+        if nested is not None and (
+            isinstance(nested, (dict, list)) or not _is_mock_object(nested)
+        ):
+            if _filter_results_triggered(nested, _depth + 1):
+                return True
+        if not _is_mock_object(item) and isinstance(getattr(item, "__dict__", None), dict):
+            for val in vars(item).values():
+                if getattr(val, "filtered", None) is True:
+                    return True
+    return False
+
+
+def _has_explicit_output_safety_filter(container: Any, choice: Any) -> bool:
+    """Return True when choice/container carries explicit output filter metadata."""
+    if choice is not None and _filter_results_triggered(
+        getattr(choice, "content_filter_results", None)
+    ):
+        return True
+    return container is not None and _filter_results_triggered(
+        getattr(container, "content_filter_results", None)
+    )
+
+
+def _has_openai_safety_filter_signal(container: Any, choice: Any, msg_or_delta: Any) -> bool:
+    """Return True when OpenAI-compatible payload carries refusal/content_filter metadata."""
+    refusal = getattr(msg_or_delta, "refusal", None) if msg_or_delta is not None else None
+    if isinstance(refusal, str) and bool(refusal.strip()):
+        return True
+    if _has_explicit_output_safety_filter(container, choice):
+        return True
+    if container is not None and _filter_results_triggered(
+        getattr(container, "prompt_filter_results", None)
+    ):
+        return True
+    return False
+
+
 def _merge_extra_content(old: dict | None, new: dict) -> dict:
     """Merge a streamed ``extra_content`` fragment into the accumulated one.
 
@@ -169,6 +235,8 @@ class ChatOpenAI:
         tool_choice: str | dict | None = None,
         keepalive_expiry: float | None = None,
         use_shared_http_pool: bool = True,
+        api_protocol: str | None = None,
+        thinking_on: bool = False,
         **_kwargs: Any,
     ):
         """``keepalive_expiry`` keeps idle connections open that many seconds
@@ -184,6 +252,14 @@ class ChatOpenAI:
         # Project rule: this client never sends a temperature; every provider
         # uses its own default (scripts/check_no_temperature.py enforces it in CI).
         self.extra_body: dict = extra_body or {}
+        # Request dialect of the slot (config.providers.normalize_api_dialect):
+        # the chosen provider key, or a custom slot's protocol. Provider-specific
+        # request shaping is looked up by it; "" adds nothing provider-specific.
+        from config.providers import normalize_api_dialect
+        self.api_protocol = normalize_api_dialect(api_protocol)
+        # Whether calls on this client are Focus (thinking-on) turns unless a call
+        # says otherwise; read only by the chat_template protocol.
+        self.thinking_on = bool(thinking_on)
         self.max_completion_tokens = max_completion_tokens
         self.max_tokens = max_tokens
         # When True, _params() stamps body-level cache_control markers onto the
@@ -356,18 +432,19 @@ class ChatOpenAI:
         )
 
     def _is_anthropic(self) -> bool:
-        return bool(self.base_url) and "api.anthropic.com" in str(self.base_url)
+        from config.providers import is_anthropic_official_dialect
+        return is_anthropic_official_dialect(getattr(self, "api_protocol", ""))
 
     def _token_limit_field(self) -> str:
-        """Output-cap field for this endpoint, resolved on first use and cached
-        (base_url does not change after construction)."""
+        """Output-cap field for this slot's dialect, resolved on first use and
+        cached (the dialect does not change after construction)."""
         field = self.__dict__.get("_resolved_token_limit_field")
         if field is None:
             if self._is_anthropic():
                 field = "max_tokens"
             else:
                 from config.providers import get_token_limit_field
-                field = get_token_limit_field(self.base_url)
+                field = get_token_limit_field(getattr(self, "api_protocol", ""))
             self._resolved_token_limit_field = field
         return field
 
@@ -472,11 +549,19 @@ class ChatOpenAI:
             limit_value = int(token_limit)
             p[limit_field] = limit_value
         extra_body = overrides.pop("extra_body", self.extra_body)
-        # Router hosts that want a top-level reasoning_effort (Requesty, Opper;
+        # Focus (thinking-on) turn marker, set by the Focus callers next to their
+        # focus_extra_body override; only the chat_template protocol reads it.
+        thinking_on = bool(overrides.pop("thinking_on", getattr(self, "thinking_on", False)))
+        # Router providers that want a top-level reasoning_effort (Requesty, Opper;
         # see config.providers.ROUTER_REASONING). Applied at request time so
         # Focus overrides use the same wire dialect.
-        from config.providers import rewrite_router_reasoning
-        extra_body, router_effort = rewrite_router_reasoning(self.base_url, self.model, extra_body)
+        from config.providers import apply_api_protocol_thinking, rewrite_router_reasoning
+        extra_body, router_effort = rewrite_router_reasoning(
+            getattr(self, "api_protocol", ""), self.model, extra_body,
+        )
+        extra_body = apply_api_protocol_thinking(
+            getattr(self, "api_protocol", ""), extra_body, thinking_on=thinking_on,
+        )
         if router_effort is not None:
             p['reasoning_effort'] = router_effort
         if extra_body:
@@ -722,12 +807,22 @@ class ChatOpenAI:
         choice = resp.choices[0] if resp.choices else None
         msg = choice.message if choice else None
         content = strip_thinking_segments(getattr(msg, "content", None))
+        finish_reason = getattr(choice, "finish_reason", None) if choice else None
+        if finish_reason in (None, "stop") and (
+            _has_explicit_output_safety_filter(resp, choice)
+            or (
+                not content
+                and not getattr(msg, "tool_calls", None)
+                and _has_openai_safety_filter_signal(resp, choice, msg)
+            )
+        ):
+            finish_reason = "content_filter"
         usage_dict = _dump_usage(resp.usage)
         return LLMResponse(
             content=content,
             response_metadata={
                 "token_usage": usage_dict,
-                "finish_reason": getattr(choice, "finish_reason", None) if choice else None,
+                "finish_reason": finish_reason,
             },
         )
 
@@ -737,12 +832,22 @@ class ChatOpenAI:
         choice = resp.choices[0] if resp.choices else None
         msg = choice.message if choice else None
         content = strip_thinking_segments(getattr(msg, "content", None))
+        finish_reason = getattr(choice, "finish_reason", None) if choice else None
+        if finish_reason in (None, "stop") and (
+            _has_explicit_output_safety_filter(resp, choice)
+            or (
+                not content
+                and not getattr(msg, "tool_calls", None)
+                and _has_openai_safety_filter_signal(resp, choice, msg)
+            )
+        ):
+            finish_reason = "content_filter"
         usage_dict = _dump_usage(resp.usage)
         return LLMResponse(
             content=content,
             response_metadata={
                 "token_usage": usage_dict,
-                "finish_reason": getattr(choice, "finish_reason", None) if choice else None,
+                "finish_reason": finish_reason,
             },
         )
 
@@ -789,6 +894,7 @@ class ChatOpenAI:
         downgraded = False
         for _attempt in range(2):
             stream = None
+            safety_filtered_seen = False
             try:
                 stream = await self._aclient.chat.completions.create(**params)
                 async for chunk in stream:
@@ -829,6 +935,28 @@ class ChatOpenAI:
                         getattr(delta, "reasoning_content", None) if delta else None
                     )
                     finish_reason = getattr(choice, "finish_reason", None) if choice else None
+                    explicit_filter = _has_explicit_output_safety_filter(chunk, choice)
+                    if finish_reason in (None, "stop") and (
+                        explicit_filter
+                        or (
+                            not content
+                            and not tool_call_deltas
+                            and _has_openai_safety_filter_signal(chunk, choice, delta)
+                        )
+                    ):
+                        finish_reason = "content_filter"
+                    if finish_reason and finish_reason != "stop" and (
+                        finish_reason == "content_filter"
+                        or explicit_filter
+                        or _has_openai_safety_filter_signal(chunk, choice, delta)
+                    ):
+                        safety_filtered_seen = True
+                    elif (
+                        safety_filtered_seen
+                        and finish_reason == "stop"
+                        and not tool_call_deltas
+                    ):
+                        finish_reason = "content_filter"
                     # Only present when the request asked for logprobs.
                     top_logprobs = top_logprobs_of(getattr(choice, "logprobs", None)) if choice else []
                     if not any(top_logprobs):

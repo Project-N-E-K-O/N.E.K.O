@@ -145,6 +145,7 @@ async def default_consolidation_llm(
                 timeout=timeout_s,
                 max_retries=0,
                 provider_type=api_cfg.get("provider_type"),
+                api_protocol=api_cfg.get("api_protocol"),
                 streaming=False,
             )
             with llm_call_context("messenger_channel_consolidation"):

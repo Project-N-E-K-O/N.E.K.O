@@ -411,6 +411,7 @@ async def _acall_tier(config_manager: Any, tier: str, prompt: str) -> Optional[s
                 timeout=USER_DIRECTIVE_EXTRACTION_TIMEOUT_SECONDS, max_retries=0,
                 max_completion_tokens=USER_DIRECTIVE_EXTRACTION_MAX_OUTPUT_TOKENS,
                 provider_type=api_config.get("provider_type"),
+                api_protocol=api_config.get("api_protocol"),
             )
             try:
                 response = await llm.ainvoke(prompt)  # noqa: LLM_INPUT_BUDGET  # build_extraction_prompt caps every line (USER_DIRECTIVE_EXTRACTION_*_MAX_TOKENS).

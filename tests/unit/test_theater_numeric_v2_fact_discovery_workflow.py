@@ -72,7 +72,7 @@ def native_narrow_protocols(monkeypatch):
             return False
 
     async def config(_):
-        return {"model": "qwen3.8-flash", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        return {"model": "qwen3.8-flash", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "api_protocol": "qwen",
                 "api_key": "injected", "provider_type": "openai"}
 
     async def factory(*args, **kwargs):

@@ -13,9 +13,9 @@ class EmbeddingPurpose(str, enum.Enum):
 
     The retrieval model (jina-embeddings-v5-text-nano-retrieval) expects
     ``"Query: "`` before a search text and ``"Document: "`` before a stored
-    entry. ``RAW`` adds nothing: it is the pre-prefix algorithm that the
-    published knowledge packs were computed with, and only the knowledge
-    adapter uses it. ``embed`` / ``embed_batch`` take this without a default
+    entry. ``RAW`` adds nothing: the pre-prefix algorithm of the first
+    knowledge packs (processing version v1), which no product path embeds
+    with any more. ``embed`` / ``embed_batch`` take this without a default
     so every caller states which side of the comparison its text is on.
     """
 
@@ -33,7 +33,8 @@ _PURPOSE_PREFIXES = {
 #: Appended to the memory-side model id: vectors computed with the
 #: Query/Document prefixes live in a different space from the raw ones, so
 #: every vector stamped before the prefixes reads as stale and is recomputed.
-#: The knowledge side keeps the un-suffixed id (see ``build_model_id``).
+#: Knowledge cards carry it too since pack processing version v2; v1 packs
+#: carry the un-suffixed id (see ``build_model_id``).
 MEMORY_PREFIX_MARKER = "qdprefix1"
 
 _MODEL_ID_DIM_RE = re.compile(
@@ -133,9 +134,9 @@ def build_model_id(
 ) -> str:
     """Build the canonical embedding-space identity of the raw (unprefixed) algorithm.
 
-    This is the id knowledge packs are published and validated with
-    (``utils/knowledge_package.py`` requires exactly this shape), so it must
-    not change. Memory stamps :func:`build_memory_model_id` instead.
+    The id v1 knowledge packs carry, and the base the package check derives
+    every id from (``utils/knowledge_package.py``), so its shape must not
+    change. Vectors made now are stamped :func:`build_memory_model_id`.
     """
     base = f"{profile}-{dim}d-{quantization}"
     if max_length is None:

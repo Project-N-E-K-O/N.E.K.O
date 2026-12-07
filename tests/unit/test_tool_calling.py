@@ -1056,6 +1056,9 @@ async def test_offline_switch_model_recomputes_genai_routing(monkeypatch):
     client.vision_model = "gemini-2.5-flash"
     client.vision_base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
     client.vision_api_key = "fake-gemini-key"
+    # The slots' request dialects: the OpenAI provider, and Google's own Gemini one.
+    client.api_protocol = "openai"
+    client.vision_api_protocol = "gemini"
     client.max_response_length = 300
     client._tool_definitions = []
     client.on_tool_call = None
@@ -1063,7 +1066,7 @@ async def test_offline_switch_model_recomputes_genai_routing(monkeypatch):
     client._genai_client = "stale-sentinel"  # Simulate the old client.
     # Initially use OpenAI conversation; the routing flag must be False.
     from main_logic.omni_offline_client import _should_use_genai_sdk
-    client._use_genai_sdk = _should_use_genai_sdk(client.model, client.base_url)
+    client._use_genai_sdk = _should_use_genai_sdk(client.model, client.base_url, dialect=client.api_protocol)
     assert client._use_genai_sdk is False
 
     # Provide a placeholder llm supporting aclose().

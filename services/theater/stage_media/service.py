@@ -150,7 +150,8 @@ class StageMediaService(SourcesMixin, SceneMediaMixin, SceneCGMixin, ExprBinding
         if not (model and base_url):
             return None
         return {'model': model, 'base_url': base_url, 'api_key': config.get('api_key') or '',
-                'provider_type': config.get('provider_type') or 'openai_compatible'}
+                'provider_type': config.get('provider_type') or 'openai_compatible',
+                **({'api_protocol': config['api_protocol']} if config.get('api_protocol') else {})}
 
     def _call_real_model(self, messages, allowed=None, **options):
         """Call the conversation-slot model through a global gate.
@@ -217,6 +218,7 @@ class StageMediaService(SourcesMixin, SceneMediaMixin, SceneCGMixin, ExprBinding
                                      # A keyless endpoint must not inherit a process-wide key.
                                      api_key=config.get('api_key') or '',
                                      provider_type=config.get('provider_type'),
+                                     api_protocol=config.get('api_protocol'),
                                      max_completion_tokens=max_tokens, timeout=180, max_retries=0)
             # Inputs are length-capped at the HTTP entry points (scene text <= 600 chars,
             # lines <= 120 chars, shot / reason <= 300 chars), and the system prompts are constants.

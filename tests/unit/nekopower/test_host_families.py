@@ -451,8 +451,10 @@ async def test_following_one_piece_of_work_up_makes_no_family_however_often(host
     first = await _dispatch(host, "make the slide deck for the monday meeting")
     await wait_status(host, first.commission_id, "done")
     await _let_go(host)
+    commission_ids = [first.commission_id]
     for page in (3, 5, 7):
         later = await _dispatch(host, f"change the chart on page {page} of the slide deck for the meeting")
+        commission_ids.append(later.commission_id)
         done = await wait_status(host, later.commission_id, "done")
         await _let_go(host)
         assert (done.session_id, done.project) == (first.commission_id, None)
@@ -460,7 +462,7 @@ async def test_following_one_piece_of_work_up_makes_no_family_however_often(host
     assert [item.name for item in await host.space.list_projects() if not item.name.startswith("_")] == []
     # The second of them matched so clearly that nobody was asked, and its words do not say
     # that it follows something up. Where that would have made a project, the model was asked.
-    relations = [(await host.ledger.get(event)).relation for event in host.task_agents._session_of]
+    relations = [(await host.ledger.get(cid)).relation for cid in commission_ids]
     assert relations == [orch.NEW, orch.FOLLOW_UP, orch.RECURRENCE, orch.FOLLOW_UP]
     assert len(llm.belongs_calls) == 2
 

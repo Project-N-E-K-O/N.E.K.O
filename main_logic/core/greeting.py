@@ -720,12 +720,17 @@ class GreetingMixin:
             ),
         )
 
-        async def _record_committed_side_effects() -> None:
+        async def _record_committed_side_effects(spoken_text: str) -> None:
             if surfaced_topic_key:
                 try:
                     surfaced_resp = await _mem_client.post(
                         f"http://127.0.0.1:{greeting_memory_server_port}/record_surfaced/{greeting_name}",
-                        json={"reflection_ids": [surfaced_topic_key]},
+                        # The reflection waits for the user's feedback only
+                        # if the greeting actually brought it up.
+                        json={
+                            "reflection_ids": [surfaced_topic_key],
+                            "spoken_text": spoken_text,
+                        },
                         timeout=5.0,
                     )
                     if not surfaced_resp.is_success:
@@ -821,7 +826,7 @@ class GreetingMixin:
                 )
 
             if surfaced_topic_key or _holiday_token is not None:
-                self._fire_task(_record_committed_side_effects())
+                self._fire_task(_record_committed_side_effects(bookkeeping_text))
 
         logger.debug(
             "[%s] trigger_greeting: instruction built "

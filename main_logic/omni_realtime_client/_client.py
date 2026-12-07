@@ -145,6 +145,9 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
             base_url=base_url,
             livestream_mode=bool(livestream_mode),
         )
+        # Kept for the silence-timeout notice, so it names the cause this client
+        # timed out on (see _enable_silence_timeout below).
+        self._effective_api_type = _effective_api_type
         self._realtime_dialect = resolve_realtime_dialect(
             _effective_api_type,
             self.model,
@@ -539,6 +542,7 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         self._gemini_session = None  # Live session from SDK
         self._gemini_context_manager = None  # For proper cleanup
         self._gemini_current_transcript = ""  # Current response transcript for Gemini
+        self._gemini_turn_emitted_output = False
         self._gemini_user_transcript = ""  # Accumulated user input transcript
         self._gemini_user_transcript_after_interrupt = False
 

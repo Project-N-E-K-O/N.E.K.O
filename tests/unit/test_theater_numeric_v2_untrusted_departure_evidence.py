@@ -282,7 +282,7 @@ async def test_blocked_workflow_uses_actual_external_delivery_and_keeps_player_a
             return SimpleNamespace(content=json.dumps(contract_audit_payload(answer, messages), ensure_ascii=False))
 
     async def config(_):
-        return {'model': 'qwen3.8-flash', 'base_url': 'https://dashscope.aliyuncs.com/compatible-mode/v1'}
+        return {'model': 'qwen3.8-flash', 'base_url': 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'api_protocol': 'qwen'}
     async def factory(*args, **kwargs): return Client()
     monkeypatch.setattr(options, 'MODEL_REVIEWS_ENABLED', False)
     monkeypatch.setattr(wf, 'aload_theater_module_options', options.aload_theater_module_options)

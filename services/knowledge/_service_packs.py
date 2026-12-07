@@ -297,6 +297,7 @@ class _KnowledgePacksMixin:
                     _svc.logger.warning("[Knowledge] could not delete the file of %s", pack_id)
 
             self._broken_packs = tuple(p for p in self._broken_packs if p != pack_id)
+            self._invalidate_archive_seeds(record.archive_sha256)
             self._publish_registry(registry)
             self._vector_generation += 1
             await self._thread(cleanup)
