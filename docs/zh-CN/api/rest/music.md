@@ -64,3 +64,17 @@ QQ 音乐作为中文歌曲的备用音源。服务端会在返回前解析临�
 ::: info
 当 `pyncm_async` 不可用、没有 cookie 或解析失败时，该端点会降级跳转到该歌曲的公开 `music.163.com` 外链。非数字的 `song_id` 返回 `{ "success": false, "error": "invalid song_id" }`，状态码为 400。
 :::
+
+## 听歌律动
+
+### `GET /api/music/groove/stream`
+
+服务器推送事件（`event: groove`），内容是本机当前正在播放的音乐软件的节拍；桌宠页面用它让 Live2D 模型跟着音乐摇摆。只允许本机上本应用自己的页面连接（其他来源返回 403）。
+
+**查询参数：** `include_self` — 内置播放器正在出声时传 `true`，桌面外壳自己的音频会话也算作音乐。每个连接按自己的参数选音源：不带这个参数的页面不会跟着外壳的声音动。
+
+**事件数据：** `{ "mode": "music" | "idle" | "error", "app": "Spotify", "self": false, "energy": 0.8, "onset": 0.2, "punch": 0.4, "bpm": 128.0, "confidence": 0.95, "phase": 0.31 }` — `phase` 是当前这一拍内的位置（0 = 正好在拍上）。`self` 为 `true` 表示音源是桌面外壳自己的内置播放器。`error` 表示读音量表出错；只要还有页面连着，服务端每隔几秒重建一次。非 Windows 平台只发一条 `{ "mode": "unsupported" }`。
+
+::: info
+只有内置清单里的桌面音乐软件算数（网易云音乐、QQ 音乐、酷狗、酷我、Spotify、Apple Music、foobar2000 等）；浏览器、视频播放器和游戏都不算。不录音：服务端读的是 Windows 给每个音频会话提供的音量峰值表，并且只在至少有一个页面连着时才读。
+:::
