@@ -886,6 +886,7 @@
         "match:action:스스로 내 화면을",
         "match:action:자동으로 바탕화면을",
         "match:choice:screen-view:보게 하고 싶지 않아",
+        "match:choice:screen-view:보게 하고 싶지 않으면",
         "match:choice:screen-view:보게 하고 싶지 않아요",
         "match:choice:screen-view:보게 하고 싶지 않습니다",
         "match:choice:screen-view:보게 하고 싶지 않다",
