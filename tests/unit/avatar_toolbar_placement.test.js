@@ -133,3 +133,23 @@ test('按钮配置：语音排第一，喵能力标成折叠但保留 id 和小�
     );
     configs.forEach((config) => assert.ok(config.icon, `${config.id} 要有线性图标名`));
 });
+
+test('栏高优先用量到的（喵能力收起后是四颗），量不到时用调用方给的估计值', () => {
+    const ui = loadPopupUi();
+    const host = makeHost({ height: 228 });
+    assert.equal(ui.resolveToolbarHeight(host, 288), 228);
+    // 栏隐藏了：沿用上一次量到的
+    host.offsetWidth = 0;
+    host.offsetHeight = 0;
+    assert.equal(ui.resolveToolbarHeight(host, 288), 228);
+    // 从没量到过
+    assert.equal(ui.resolveToolbarHeight(makeHost({ width: 0, height: 0 }), 228), 228);
+});
+
+test('Live2D、VRM、MMD 的栏高都走同一个公共函数，估计值不算收起的喵能力', () => {
+    for (const file of ['static/live2d/live2d-ui-buttons.js', 'static/vrm/vrm-ui-buttons.js', 'static/mmd/mmd-ui-buttons.js']) {
+        const source = fs.readFileSync(path.join(PROJECT_ROOT, file), 'utf8');
+        assert.match(source, /\.resolveToolbarHeight\(buttonsContainer, /, `${file} 要用 resolveToolbarHeight`);
+        assert.doesNotMatch(source, /\{ id: 'agent' \}, \{ id: 'social' \}/, `${file} 的估计值不该算喵能力`);
+    }
+});

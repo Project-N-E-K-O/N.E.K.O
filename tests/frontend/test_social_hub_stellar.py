@@ -193,14 +193,18 @@ def _hub_look(page: Page) -> dict:
             // Inside the panel: it re-binds --nk-ink and --nk-primary-ink for the sky glass.
             document.querySelector('.neko-social-hub-panel').appendChild(probe);
             const resolved = (token) => { probe.style.color = `var(${token})`; return getComputedStyle(probe).color; };
+            const textIsInk = panel.color === resolved('--nk-ink');
+            const linkIsPrimaryInk = style('.neko-social-hub-community-link').color === resolved('--nk-primary-ink');
+            // Out again before the weight count below walks the panel.
+            probe.remove();
             return {
                 panelFont: first(panel.fontFamily) === first(root.getPropertyValue('--nk-font')),
                 titleFont: first(title.fontFamily) === first(root.getPropertyValue('--nk-font-display')),
                 titleSize: title.fontSize,
                 nameSize: name.fontSize,
                 nameWeight: name.fontWeight,
-                textIsInk: panel.color === resolved('--nk-ink'),
-                linkIsPrimaryInk: style('.neko-social-hub-community-link').color === resolved('--nk-primary-ink'),
+                textIsInk,
+                linkIsPrimaryInk,
                 heaviest: Math.max(...Array.from(document.querySelectorAll('.neko-social-hub-panel *'))
                     .filter((node) => !String(node.className).includes('avatar'))
                     .map((node) => Number(getComputedStyle(node).fontWeight))),

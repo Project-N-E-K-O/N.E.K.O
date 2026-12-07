@@ -751,10 +751,10 @@ Live2DManager.prototype.setupFloatingButtons = function(model) {
                 ? placementUi.resolveToolbarLeft(buttonsContainer, bounds, screenWidth, scale)
                 : bounds.right * 0.8 + bounds.left * 0.2;
 
-            // 栏高按实际显示的圆钮数算（喵能力收进面板后是四颗），量不到时用五颗的估计值
+            // 栏高优先用量到的（四种形象共用 AvatarPopupUI.resolveToolbarHeight），量不到时用估计值
             const measuredToolbar = buttonsContainer._nkToolbarSize;
-            const actualToolbarHeight = (measuredToolbar && measuredToolbar.height > 0
-                ? measuredToolbar.height
+            const actualToolbarHeight = (placementUi && typeof placementUi.resolveToolbarHeight === 'function'
+                ? placementUi.resolveToolbarHeight(buttonsContainer, LIVE2D_BASE_TOOLBAR_HEIGHT)
                 : LIVE2D_BASE_TOOLBAR_HEIGHT) * scale;
             const actualToolbarWidth = (measuredToolbar && measuredToolbar.width > 0 ? measuredToolbar.width : 80) * scale;
 

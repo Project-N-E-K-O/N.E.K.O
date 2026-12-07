@@ -538,9 +538,10 @@ VRMManager.prototype._startUIUpdateLoop = function() {
 
     const getVisibleButtonCount = () => {
         const mobile = window.isMobileWidth && window.isMobileWidth();
-        return [{ id: 'mic' }, { id: 'screen', mobileOnly: true }, { id: 'agent' }, { id: 'social' }, { id: 'settings' }, { id: 'goodbye' }]
+        // 量不到栏高时的估计：喵能力平时收在面板里，不算
+        return [{ id: 'mic' }, { id: 'screen', mobileOnly: true }, { id: 'social' }, { id: 'settings' }, { id: 'goodbye' }]
             .filter(c => !(c.mobileOnly && !mobile))
-            .filter(c => !(mobile && (c.id === 'agent' || c.id === 'goodbye'))).length;
+            .filter(c => !(mobile && c.id === 'goodbye')).length;
     };
     const baseButtonSize = 48;
     const baseGap = 12;
@@ -661,10 +662,14 @@ VRMManager.prototype._startUIUpdateLoop = function() {
             }
 
             const visibleCount = getVisibleButtonCount();
-            const baseToolbarHeight = baseButtonSize * visibleCount + baseGap * (visibleCount - 1);
+            const estimatedToolbarHeight = baseButtonSize * visibleCount + baseGap * (visibleCount - 1);
             const targetToolbarHeight = modelScreenHeight / 2;
             // 圆钮固定大小（四种形象共用 AvatarPopupUI.getToolbarScale），不再跟着模型缩放
             const toolbarUi = window.AvatarPopupUI;
+            // 栏高优先用量到的（四种形象共用 AvatarPopupUI.resolveToolbarHeight）
+            const baseToolbarHeight = toolbarUi && typeof toolbarUi.resolveToolbarHeight === 'function'
+                ? toolbarUi.resolveToolbarHeight(buttonsContainer, estimatedToolbarHeight)
+                : estimatedToolbarHeight;
             const scale = toolbarUi && typeof toolbarUi.getToolbarScale === 'function'
                 ? toolbarUi.getToolbarScale(modelScreenHeight, baseToolbarHeight)
                 : Math.max(0.5, Math.min(1.0, targetToolbarHeight / baseToolbarHeight));

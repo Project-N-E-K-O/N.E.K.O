@@ -1152,6 +1152,15 @@
     }
 
     /**
+     * 圆钮栏的高度（未缩放）：量得到就用量到的（喵能力收进面板后实际是四颗），
+     * 栏还没显示过、量不到时用调用方给的估计值。
+     */
+    function resolveToolbarHeight(host, estimatedHeight) {
+        const measured = measureToolbar(host).height;
+        return measured > 0 ? measured : estimatedHeight;
+    }
+
+    /**
      * 圆钮栏左上角的横坐标（屏幕坐标，未做出屏夹取，调用方照旧自己夹）。
      * bounds 是她在屏幕上的左右边界；scale 是栏的缩放（现在恒为 1）。
      */
@@ -1210,6 +1219,7 @@
         getToolbarLockReserve,
         resolveToolbarSide,
         resolveToolbarLeft,
+        resolveToolbarHeight,
         resolveLockIconPosition
     };
 })();

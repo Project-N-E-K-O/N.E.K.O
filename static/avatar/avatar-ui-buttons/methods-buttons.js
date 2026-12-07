@@ -159,7 +159,13 @@
         const title = getTitle(status);
         btn.dataset.socialButton = 'true';
         btn.dataset.socialLocked = locked ? 'true' : 'false';
-        btn.title = title;
+        if (btn.dataset.nkTip !== undefined && !btn.hasAttribute('title')) {
+            // 正悬停着：文案在自绘的小标签里（data-nk-tip），写回 title 会让浏览器提示也弹出来
+            btn.dataset.nkTip = title;
+            btn.setAttribute('aria-label', title);
+        } else {
+            btn.title = title;
+        }
         btn.setAttribute('aria-disabled', locked ? 'true' : 'false');
         btn.removeAttribute('data-i18n-title');
 
@@ -192,8 +198,9 @@
     function refreshButtons() {
         const status = getStatus();
         document.querySelectorAll('[data-social-button="true"]').forEach((btn) => {
+            // 图层是图标组件画的 SVG（没有图标组件时才是两张 img）
             const images = btn.querySelectorAll('img');
-            applyButtonState(btn, images[0], images[1], status);
+            applyButtonState(btn, btn.querySelector('.nk-orb__icon--off') || images[0], btn.querySelector('.nk-orb__icon--on') || images[1], status);
         });
         if (status.unlocked && midnightTimer) {
             clearTimeout(midnightTimer);

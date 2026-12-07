@@ -1228,6 +1228,7 @@
             if (asrOn() && asrState().blockedThisCall === true) return ['avatarMenu.settings.voice.asrBlocked', '这次通话里独立语音识别已停止，不会自动换成别的识别'];
             return null;
         };
+        const optimizationOn = () => (!independentAsrUnavailable() || slotActive()) && sget('voiceInputResourceOptimizationEnabled') !== false;
         const syncAsr = () => {
             asr.setAttribute('data-nk-off', asrOn() || slotActive() ? 'false' : 'true');
             master._nkSync();
@@ -1240,7 +1241,18 @@
                     hint.setAttribute('data-i18n', status[0]);
                 }
             }
-            if (optimization) optimization._nkSync();
+            if (optimization) {
+                optimization._nkSync();
+                // 说明跟着开关换：开着说省什么，关着说费什么
+                const optHint = optimization.querySelector('[data-i18n^="microphone.voiceResourceOptimizationHint"]');
+                if (optHint) {
+                    const hint = optimizationOn()
+                        ? ['microphone.voiceResourceOptimizationHintOn', '空闲时减少连接和音频上传']
+                        : ['microphone.voiceResourceOptimizationHintOff', '一直连着识别，更费流量和资源'];
+                    optHint.textContent = tr(hint[0], hint[1]);
+                    optHint.setAttribute('data-i18n', hint[0]);
+                }
+            }
             ensureLocalAsr();
             if (localAsr) localAsr._nkSync();
         };
@@ -1260,7 +1272,7 @@
             titleKey: 'microphone.voiceResourceOptimization', title: '智能资源优化',
             hintKey: 'microphone.voiceResourceOptimizationHintOn', hint: '空闲时减少连接和音频上传',
             key: 'voiceInputResourceOptimizationEnabled',
-            get: () => (!independentAsrUnavailable() || slotActive()) && sget('voiceInputResourceOptimizationEnabled') !== false,
+            get: optimizationOn,
             isDisabled: () => !asrOn() && !slotActive(),
             after: () => syncAsr()
         });
