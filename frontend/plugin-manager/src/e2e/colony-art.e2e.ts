@@ -102,7 +102,7 @@ test('registered artwork keeps the original hit boxes, shows distinct work actio
           images.length > 0 &&
           images.every((image) => {
             const img = image as HTMLImageElement
-            return img.complete && img.naturalWidth === 512 && img.naturalHeight === 512
+            return img.complete && img.naturalWidth === 256 && img.naturalHeight === 256
           })
       )
     )

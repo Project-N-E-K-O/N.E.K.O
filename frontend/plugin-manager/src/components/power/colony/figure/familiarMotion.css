@@ -1,4 +1,4 @@
-/* Registered 512px layers; the outer hit box keeps the original colony dimensions. */
+/* Registered 256px layers; the outer hit box keeps the original colony dimensions. */
 .figure.sprite {
   --sprite: 42px;
   --brand: var(--el-color-primary);
