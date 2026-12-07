@@ -162,6 +162,13 @@ class LifecycleMixin:
             # chat window leaves mgr.websocket pointing at the dead socket until
             # that disconnect's voice handover repoints it, and the silence
             # timeout can fire inside exactly that window.
+            def _timeout_session_current() -> bool:
+                # Re-evaluated after each await below: nothing here holds self.lock.
+                return expected_session is None or (
+                    expected_session is self.session
+                    or expected_session is self.pending_session
+                )
+
             session_for_reason = expected_session or self.session or self.pending_session
             # The type the session itself enabled the timeout on (the realtime
             # client still reads an empty type on the lanlan route as free), so
@@ -202,12 +209,8 @@ class LifecycleMixin:
             # The toast above awaits without self.lock, so a replacement session
             # can take over meanwhile; the display stops whatever microphone is
             # live on auto_close_mic, so a stale timeout must not send it there.
-            display_session_current = expected_session is None or (
-                expected_session is self.session
-                or expected_session is self.pending_session
-            )
             if (
-                display_session_current
+                _timeout_session_current()
                 and self.websocket
                 and hasattr(self.websocket, 'client_state')
                 and self.websocket.client_state == self.websocket.client_state.CONNECTED
@@ -243,10 +246,7 @@ class LifecycleMixin:
             # Game owner exempt, mirroring _revoke_lease_for_blocked_route.
             # (The FREE_API_AUTO_CLOSE_VOICE send_status above stays
             # current-socket-only on purpose: it is a pure toast.)
-            session_still_current = expected_session is None or (
-                expected_session is self.session
-                or expected_session is self.pending_session
-            )
+            session_still_current = _timeout_session_current()
             lease_still_current = voice_lease_identity == getattr(
                 self, "_voice_lease_connection_id", ""
             )
