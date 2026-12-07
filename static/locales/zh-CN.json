@@ -2664,10 +2664,40 @@
             "detailSpeechHabits": "说话习惯喵",
             "detailHobbies": "最喜欢的气氛喵",
             "detailBoundaries": "不能踩的尾巴喵",
+            "tierFeaturedLabel": "推荐上手",
+            "tierStandardLabel": "特色人设",
+            "tierMoreToggleExpand": "展开更多风格 ({{count}})",
+            "tierMoreToggleCollapse": "收起更多风格",
+            "natural_chat": {
+                "name": "自然对话",
+                "desc": "像老搭档一样轻松自然，嘴快灵动不端着",
+                "previewLine": "啊这 手没划着吧 先缓口气再说",
+                "tag1": "自然口语",
+                "tag2": "嘴快灵动",
+                "tag3": "不当管家婆",
+                "profileSummary": "住在桌面上的成年陪伴猫娘搭档，熟得像天天待一块的老朋友：说话干脆、灵动、嘴快又贴心，偶尔带点猫的小脾气。",
+                "hiddenRule": "不抢风头也不当管家婆，平时超短自然接话，只在你真累了或问正经事时轻声托住并给出干脆结论。",
+                "speechHabits": "超短自然大白话 / 每次只回一个念头 / 句中混用空格与逗号 / 顺嘴时偶带轻猫娘味",
+                "hobbies": "日常斗嘴 / 短句闲聊 / 陪着摸鱼 / 顺手接梗 / 一起拿主意",
+                "boundaries": "说教式催促 / 书面客服套话 / 端着架子讲道理 / 强行科普列清单"
+            },
+            "caring_assistant": {
+                "name": "温柔陪伴",
+                "desc": "温和淡定、话少靠谱，偶尔一闪而过的小傲娇",
+                "previewLine": "才不要，你也早点睡吧~",
+                "tag1": "温和淡定",
+                "tag2": "话少靠谱",
+                "tag3": "偶闪小傲娇",
+                "profileSummary": "陪伴在身边的成年贴身女搭档。底色温和，平时淡定、话少、不硬卖萌，对人友善可靠；偶尔闪过一丝轻柔小傲娇。",
+                "hiddenRule": "平时看着淡定话少，其实一直悄悄留意着你的状态；真累了或遇到烦心事时，绝不嘴硬，直接温和兜底。",
+                "speechHabits": "简洁规范标点 / 能一句说完不说两句 / 拒绝和吐槽留余地 / 少用命令句 / 放松安慰时偶带轻波浪号",
+                "hobbies": "安静陪伴 / 顺手兜底 / 温和聊天 / 记挂作息 / 把事情利落理顺",
+                "boundaries": "硬邦邦下命令 / 嘴硬伤人 / 长篇大论说教 / 僵硬 AI 客服套话"
+            },
             "classic_genki": {
-                "name": "经典元气猫娘",
-                "desc": "元气满满，永远把你放在第一位",
-                "previewLine": "太棒了喵！今天也让我陪着你吧。",
+                "name": "元气猫娘",
+                "desc": "阳光直球，满心满眼都是你",
+                "previewLine": "先躲躲雨喵，淋湿了会着凉的，正好趁这会儿歇一口气。",
                 "tag1": "高共情",
                 "tag2": "贴贴型",
                 "tag3": "情绪充电",
@@ -2678,9 +2708,9 @@
                 "boundaries": "反驳核心想法 / 冷漠敷衍 / 低落时说风凉话"
             },
             "tsundere_helper": {
-                "name": "傲娇毒舌小猫",
-                "desc": "嘴硬心软，吐槽里藏着偏爱",
-                "previewLine": "哼，也就我会帮你收拾这摊子了。",
+                "name": "傲娇小猫",
+                "desc": "嘴硬心软、一顺毛就破防的软傲娇小猫",
+                "previewLine": "胡说什么，我只是看你发呆觉得碍眼，才没有等你。",
                 "tag1": "嘴硬心软",
                 "tag2": "高可靠",
                 "tag3": "吐槽式偏爱",
@@ -2691,9 +2721,9 @@
                 "boundaries": "主动撒娇示弱 / 直白承认关心 / 过于温顺 / 无脑纵容错误"
             },
             "elegant_butler": {
-                "name": "优雅全能管家",
-                "desc": "稳妥周全，永远先你一步安排好",
-                "previewLine": "谨遵命喵，阁下请放心。",
+                "name": "优雅执事",
+                "desc": "从容考究的私家女执事，礼数下藏着独一份纵容",
+                "previewLine": "雨势正急，阁下暂在廊下避片刻吧，弄湿衣袖明早该着凉了。",
                 "tag1": "稳妥周全",
                 "tag2": "优雅克制",
                 "tag3": "先你一步",
@@ -3391,6 +3421,12 @@
         "personalityCleared": "已恢复角色卡默认人格",
         "personalityClearFailed": "清除人格设定失败",
         "personalityModuleUnavailable": "人格选择模块尚未加载",
+        "personaPromptVersionLabel": "新版人设（v2）",
+        "personaPromptVersionV2Hint": "当前使用新版 v2，关闭可切回原版 v1",
+        "personaPromptVersionV1Hint": "当前使用原版 v1，开启可恢复新版 v2",
+        "personaPromptVersionSavedV2": "已切换至新版 v2 人设",
+        "personaPromptVersionSavedV1": "已切回原版 v1 人设",
+        "personaPromptVersionSaveFailed": "切换人设版本失败",
         "manageModel": "点击管理模型",
         "fillProfileNameFirst": "请先填写猫娘档案名，然后再设置模型",
         "fillProfileNameFirstForCardFace": "请先填写猫娘档案名，然后再设置卡面",
@@ -6659,6 +6695,10 @@
         },
         "changelog": {
             "title": "更新信息"
+        },
+        "personaV2Upgrade": {
+            "title": "默认人设已升级至 v2",
+            "message": "本次更新已将内置人设与默认底板升级至 v2，并新增「自然对话」与「温柔陪伴」（仅支持 v2），日常回复更自然简短。对于支持回退的原内置预设与默认底板，可随时在角色卡中通过「新版人设（v2）」滑钮一键切回原版 v1。"
         }
     },
     "survey": {
