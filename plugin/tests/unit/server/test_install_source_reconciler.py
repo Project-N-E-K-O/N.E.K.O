@@ -397,7 +397,7 @@ def test_p1_15_recovers_from_transient_write_failure_and_reconcile_catches_maint
     import shutil
 
     shutil.rmtree(stale_dir)
-    stale_prof_key = ("user", "GonePlugin")
+    stale_prof_key = ("user", HostStateStore.normalize_rel_key("GonePlugin"))
     assert stale_prof_key in manager._profile_dirs
 
     fail_mode["on"] = "write"
@@ -496,18 +496,14 @@ def test_p1_15_recovers_from_transient_write_failure_and_reconcile_catches_maint
         assert found.channel == "market"
 
 
-def test_deferred_load_import_recovery_and_exact_identity_samefile_guard(
+def test_deferred_load_import_recovery(
     monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
     import json
-    import os
     from plugin.server.application.install_source import manager as mgr_mod
     from plugin.server.application.install_source.manager import InstallSourceManager
     from plugin.server.application.install_source.scanner import PluginDirectoryScanner
-    from plugin.server.infrastructure.host_state_store import (
-        HostStateStore,
-        make_install_key,
-    )
+    from plugin.server.infrastructure.host_state_store import HostStateStore
 
     class _FakeMaintenanceError(Exception):
         pass
@@ -597,138 +593,6 @@ def test_deferred_load_import_recovery_and_exact_identity_samefile_guard(
     assert any(
         e.directory_name == "legacy_mkt" and e.channel == "market" for e in snap.entries
     )
-
-    # Exact identity guard: when two distinct directories normalize to the same target_norm
-    # and os.path.samefile returns False, _mutate_single_entry must NOT steal the other's record.
-    dir_nfc = user_root / "caf\u00e9"
-    dir_nfd = user_root / "cafe\u0301"
-    dir_nfc.mkdir(exist_ok=True)
-    dir_nfd.mkdir(exist_ok=True)
-    store.mutate(
-        lambda d: d["installs"].__setitem__(
-            make_install_key("user", "caf\u00e9"),
-            {
-                "plugin_id": "cafe_nfc",
-                "root_id": "user",
-                "rel_code_path": "caf\u00e9",
-                "channel": "market",
-                "reason": "user_requested",
-                "source_detail": {
-                    "plugin_market_id": "mkt-cafe",
-                    "version": "1.0.0",
-                    "channel": "stable",
-                    "package_url": "https://example.invalid/cafe.zip",
-                    "package_sha256": "ee" * 32,
-                    "payload_hash": None,
-                    "published_at": "2026-01-01T00:00:00.000000Z",
-                    "previous_version": None,
-                },
-                "vendor_key": "vk-cafe",
-                "installed_at": "2026-01-01T00:00:00.000000Z",
-                "updated_at": "2026-01-01T00:00:00.000000Z",
-                "last_seen_at": "2026-01-01T00:00:00.000000Z",
-                "removed": False,
-            },
-        )
-    )
-    # Simulate a case/Unicode-sensitive filesystem where caf\u00e9 and cafe\u0301 are distinct dirs.
-    monkeypatch.setattr(os.path, "samefile", lambda _a, _b: False)
-    imported_nfd = manager.record_import(
-        directory_path=dir_nfd,
-        package_filename="nfd.neko-plugin",
-        package_sha256="ff" * 32,
-        plugin_id="cafe_nfd",
-    )
-    assert imported_nfd.directory_name == "cafe\u0301"
-    doc = store.snapshot()
-    assert make_install_key("user", "caf\u00e9") in doc["installs"]
-    assert make_install_key("user", "cafe\u0301") in doc["installs"]
-    assert doc["installs"][make_install_key("user", "caf\u00e9")]["vendor_key"] == "vk-cafe"
-
-
-def test_reconcile_prefers_active_exact_key_over_missing_unicode_aliased_active_record(
-    tmp_path,
-) -> None:
-    from plugin.server.application.install_source.manager import InstallSourceManager
-    from plugin.server.application.install_source.scanner import PluginDirectoryScanner
-    from plugin.server.infrastructure.host_state_store import (
-        HostStateStore,
-        make_install_key,
-    )
-
-    user_root = tmp_path / "user_plugins"
-    builtin_root = tmp_path / "builtin_plugins"
-    user_root.mkdir()
-    builtin_root.mkdir()
-
-    # Only the NFD directory exists on disk.
-    nfd_dir = user_root / "cafe\u0301"
-    nfd_dir.mkdir()
-    if (user_root / "caf\u00e9").exists():
-        pytest.skip("Filesystem folds NFC and NFD spellings to the same directory")
-    (nfd_dir / "plugin.toml").write_text(
-        '[plugin]\nid = "cafe_nfd"\nname = "Cafe"\nentry = "main:Plugin"\nversion = "1.0.0"\n',
-        encoding="utf-8",
-    )
-
-    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
-    nfc_key = make_install_key("user", "caf\u00e9")
-    nfd_key = make_install_key("user", "cafe\u0301")
-
-    def _seed(draft):
-        draft.setdefault("installs", {})[nfc_key] = {
-            "plugin_id": "cafe_nfc",
-            "root_id": "user",
-            "rel_code_path": "caf\u00e9",
-            "channel": "manual",
-            "reason": "user_requested",
-            "source_detail": None,
-            "vendor_key": "vk-nfc",
-            "installed_at": "2026-01-01T00:00:00.000000Z",
-            "updated_at": "2026-01-01T00:00:00.000000Z",
-            "last_seen_at": "2026-01-01T00:00:00.000000Z",
-            "removed": False,
-        }
-        draft["installs"][nfd_key] = {
-            "plugin_id": "cafe_nfd",
-            "root_id": "user",
-            "rel_code_path": "cafe\u0301",
-            "channel": "market",
-            "reason": "user_requested",
-            "source_detail": {
-                "plugin_market_id": "mkt-cafe",
-                "version": "1.2.0",
-                "channel": "stable",
-                "package_url": "https://example.invalid/cafe.zip",
-                "package_sha256": "aa" * 32,
-                "payload_hash": None,
-                "published_at": "2026-01-01T00:00:00.000000Z",
-                "previous_version": None,
-            },
-            "vendor_key": "vk-nfd",
-            "installed_at": "2026-01-01T00:00:00.000000Z",
-            "updated_at": "2026-01-02T00:00:00.000000Z",
-            "last_seen_at": "2026-01-02T00:00:00.000000Z",
-            "removed": False,
-        }
-
-    store.mutate(_seed)
-    manager = InstallSourceManager(
-        lock_path=tmp_path / "plugins.lock.json",
-        builtin_root=builtin_root,
-        user_root=user_root,
-        scanner=PluginDirectoryScanner(builtin_root, user_root, host_state_store=store),
-        host_state_store=store,
-    )
-    manager.load()
-    manager.reconcile()
-
-    doc = store.snapshot()
-    assert doc["installs"][nfc_key]["removed"] is True
-    assert doc["installs"][nfd_key]["removed"] is False
-    assert doc["installs"][nfd_key]["channel"] == "market"
-    assert doc["installs"][nfd_key]["vendor_key"] == "vk-nfd"
-    assert doc["installs"][nfd_key]["source_detail"]["plugin_market_id"] == "mkt-cafe"
 
 
 def test_explicit_custom_lock_path_imports_on_load_and_deferred_refresh(
@@ -849,7 +713,7 @@ def test_explicit_custom_lock_path_imports_on_load_and_deferred_refresh(
     )
 
 
-def test_reconcile_missing_record_soft_deletes_and_alias_rename_migrates_profile_dir(
+def test_reconcile_missing_record_soft_deletes_and_alias_rename_preserves_profile_dir(
     monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
     import copy
@@ -870,38 +734,29 @@ def test_reconcile_missing_record_soft_deletes_and_alias_rename_migrates_profile
     user_root.mkdir()
     builtin_root.mkdir()
 
-    # 1. Missing old record (café) must soft-delete instead of claiming new distinct dir (cafe\u0301).
-    nfd_dir = user_root / "cafe\u0301"
-    nfd_dir.mkdir()
-    if (user_root / "caf\u00e9").exists():
-        pytest.skip("Filesystem folds NFC and NFD spellings to the same directory")
-    (nfd_dir / "plugin.toml").write_text(
-        '[plugin]\nid = "cafe_nfd"\nname = "Cafe"\nentry = "main:Plugin"\nversion = "1.0.0"\n',
-        encoding="utf-8",
-    )
-
+    # 1. Missing directory soft-deletes record on reconcile.
     store = HostStateStore(path=tmp_path / "plugin_host_state.json")
-    nfc_key = make_install_key("user", "caf\u00e9")
+    gone_key = make_install_key("user", "gone_plugin")
     store.mutate(
         lambda d: d["installs"].__setitem__(
-            nfc_key,
+            gone_key,
             {
-                "plugin_id": "cafe_nfc",
+                "plugin_id": "gone_plugin",
                 "root_id": "user",
-                "rel_code_path": "caf\u00e9",
+                "rel_code_path": "gone_plugin",
                 "channel": "market",
                 "reason": "user_requested",
                 "source_detail": {
-                    "plugin_market_id": "mkt-nfc",
+                    "plugin_market_id": "mkt-gone",
                     "version": "1.0.0",
                     "channel": "stable",
-                    "package_url": "https://example.invalid/nfc.zip",
+                    "package_url": "https://example.invalid/gone.zip",
                     "package_sha256": "11" * 32,
                     "payload_hash": None,
                     "published_at": "2026-01-01T00:00:00.000000Z",
                     "previous_version": None,
                 },
-                "vendor_key": "vk-nfc",
+                "vendor_key": "vk-gone",
                 "installed_at": "2026-01-01T00:00:00.000000Z",
                 "updated_at": "2026-01-01T00:00:00.000000Z",
                 "last_seen_at": "2026-01-01T00:00:00.000000Z",
@@ -920,14 +775,10 @@ def test_reconcile_missing_record_soft_deletes_and_alias_rename_migrates_profile
     manager.reconcile()
 
     doc = store.snapshot()
-    assert doc["installs"][nfc_key]["removed"] is True
-    nfd_key = make_install_key("user", "cafe\u0301")
-    assert doc["installs"][nfd_key]["removed"] is False
-    assert doc["installs"][nfd_key]["channel"] == "manual"
-    assert doc["installs"][nfd_key]["vendor_key"] is None
+    assert doc["installs"][gone_key]["removed"] is True
 
-    # 2. Physical alias rename (NFC <-> NFD, identical under normalize_rel_key on all OSes)
-    # migrates _profile_dirs AFTER mutate() commits.
+    # 2. Alias rename (NFC <-> NFD, identical under normalize_rel_key on all OSes)
+    # preserves _profile_dirs across transient mutate() failure and subsequent recovery.
     alias_nfc = "reconcile_caf\u00e9"
     alias_nfd = "reconcile_cafe\u0301"
     alias_dir = user_root / alias_nfc
@@ -942,16 +793,11 @@ def test_reconcile_missing_record_soft_deletes_and_alias_rename_migrates_profile
         package_sha256="22" * 32,
         profile_dir=str(tmp_path / "profiles" / "alias"),
     )
-    assert ("user", alias_nfc) in manager._profile_dirs
+    norm_alias_key = ("user", HostStateStore.normalize_rel_key(alias_nfc))
+    assert norm_alias_key in manager._profile_dirs
 
     alias_nfd_dir = user_root / alias_nfd
     alias_nfd_dir.mkdir(exist_ok=True)
-    monkeypatch.setattr(
-        mgr_mod,
-        "_same_physical_path",
-        lambda a, b: {a.name, b.name} <= {alias_nfc, alias_nfd}
-        and a.parent == b.parent,
-    )
     monkeypatch.setattr(
         manager.scanner,
         "scan",
@@ -961,12 +807,6 @@ def test_reconcile_missing_record_soft_deletes_and_alias_rename_migrates_profile
                 directory_name=alias_nfd,
                 directory_path=alias_nfd_dir,
                 plugin_id="alias_plugin",
-            ),
-            DiscoveredPlugin(
-                root_id="user",
-                directory_name="cafe\u0301",
-                directory_path=nfd_dir,
-                plugin_id="cafe_nfd",
             ),
         ],
     )
@@ -985,348 +825,16 @@ def test_reconcile_missing_record_soft_deletes_and_alias_rename_migrates_profile
     monkeypatch.setattr(store, "mutate", _write_fail_mutate)
     manager.reconcile()
     assert manager.is_degraded is True
-    assert ("user", alias_nfc) in manager._profile_dirs
-    assert ("user", alias_nfd) not in manager._profile_dirs
+    assert norm_alias_key in manager._profile_dirs
 
     fail_once["on"] = False
     manager.snapshot()
     reconciled = manager.reconcile()
     assert manager.is_degraded is False
-    assert ("user", alias_nfc) not in manager._profile_dirs
-    assert manager._profile_dirs[("user", alias_nfd)] == str(
-        tmp_path / "profiles" / "alias"
-    )
+    assert manager._profile_dirs[norm_alias_key] == str(tmp_path / "profiles" / "alias")
     migrated = next(e for e in reconciled.entries if e.directory_name == alias_nfd)
     assert migrated.channel == "imported"
     assert migrated.profile_dir == str(tmp_path / "profiles" / "alias")
-
-
-def test_profile_dirs_exact_keying_and_mutate_single_entry_ignores_missing_cand_path(
-    monkeypatch: pytest.MonkeyPatch, tmp_path
-) -> None:
-    import os
-    import shutil
-    from plugin.server.application.install_source.manager import InstallSourceManager
-    from plugin.server.application.install_source.scanner import PluginDirectoryScanner
-    from plugin.server.infrastructure.host_state_store import (
-        HostStateStore,
-        make_install_key,
-    )
-
-    user_root = tmp_path / "user_plugins"
-    builtin_root = tmp_path / "builtin_plugins"
-    user_root.mkdir()
-    builtin_root.mkdir()
-
-    dir_nfc = user_root / "caf\u00e9"
-    dir_nfd = user_root / "cafe\u0301"
-    dir_nfc.mkdir()
-    if dir_nfd.exists():
-        pytest.skip("Filesystem folds NFC and NFD spellings to the same directory")
-    dir_nfd.mkdir()
-    (dir_nfc / "plugin.toml").write_text(
-        '[plugin]\nid = "cafe_nfc"\nname = "Cafe NFC"\nentry = "main:Plugin"\nversion = "1.0.0"\n',
-        encoding="utf-8",
-    )
-    (dir_nfd / "plugin.toml").write_text(
-        '[plugin]\nid = "cafe_nfd"\nname = "Cafe NFD"\nentry = "main:Plugin"\nversion = "1.0.0"\n',
-        encoding="utf-8",
-    )
-
-    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
-    manager = InstallSourceManager(
-        lock_path=tmp_path / "plugins.lock.json",
-        builtin_root=builtin_root,
-        user_root=user_root,
-        scanner=PluginDirectoryScanner(builtin_root, user_root, host_state_store=store),
-        host_state_store=store,
-    )
-    manager.load()
-
-    prof_nfc = str(tmp_path / "profiles" / "nfc")
-    prof_nfd = str(tmp_path / "profiles" / "nfd")
-    manager.record_import(
-        directory_path=dir_nfc,
-        package_filename="nfc.neko-plugin",
-        package_sha256="aa" * 32,
-        profile_dir=prof_nfc,
-    )
-    manager.record_import(
-        directory_path=dir_nfd,
-        package_filename="nfd.neko-plugin",
-        package_sha256="bb" * 32,
-        profile_dir=prof_nfd,
-    )
-    assert manager._profile_dirs[("user", "caf\u00e9")] == prof_nfc
-    assert manager._profile_dirs[("user", "cafe\u0301")] == prof_nfd
-
-    # Removing dir_nfc pops ONLY ("user", "caf\u00e9"), preserving ("user", "cafe\u0301").
-    shutil.rmtree(dir_nfc)
-    reconciled = manager.reconcile()
-    assert ("user", "caf\u00e9") not in manager._profile_dirs
-    assert manager._profile_dirs[("user", "cafe\u0301")] == prof_nfd
-    nfd_entry = manager.entry_for_directory(dir_nfd, snapshot=reconciled)
-    assert nfd_entry is not None
-    assert nfd_entry.profile_dir == prof_nfd
-
-    # Even if user:missing_nfc is active in HostStateStore with a vendor_key,
-    # _mutate_single_entry on a distinct dir (dir_nfd) when cand_path is missing
-    # must NOT reuse/supersede the missing record's key/metadata.
-    shutil.rmtree(dir_nfd)
-    store.mutate(lambda d: d["installs"].clear())
-    nfc_key = make_install_key("user", "caf\u00e9")
-    store.mutate(
-        lambda d: d["installs"].__setitem__(
-            nfc_key,
-            {
-                "plugin_id": "cafe_nfc",
-                "root_id": "user",
-                "rel_code_path": "caf\u00e9",
-                "channel": "market",
-                "reason": "user_requested",
-                "source_detail": {
-                    "plugin_market_id": "mkt-nfc",
-                    "version": "1.0.0",
-                    "channel": "stable",
-                    "package_url": "https://example.invalid/nfc.zip",
-                    "package_sha256": "cc" * 32,
-                    "payload_hash": None,
-                    "published_at": "2026-01-01T00:00:00.000000Z",
-                    "previous_version": None,
-                },
-                "vendor_key": "vk-nfc",
-                "installed_at": "2026-01-01T00:00:00.000000Z",
-                "updated_at": "2026-01-01T00:00:00.000000Z",
-                "last_seen_at": "2026-01-01T00:00:00.000000Z",
-                "removed": False,
-            },
-        )
-    )
-    dir_nfd.mkdir()
-    (dir_nfd / "plugin.toml").write_text(
-        '[plugin]\nid = "cafe_nfd"\nname = "Cafe NFD"\nentry = "main:Plugin"\nversion = "1.0.0"\n',
-        encoding="utf-8",
-    )
-    # Even if os.path.samefile were mocked True, missing cand_path must not match!
-    monkeypatch.setattr(os.path, "samefile", lambda _a, _b: True)
-    manager.record_import(
-        directory_path=dir_nfd,
-        package_filename="nfd2.neko-plugin",
-        package_sha256="dd" * 32,
-        plugin_id="cafe_nfd",
-    )
-    snap = store.snapshot()
-    assert nfc_key in snap["installs"]
-    assert snap["installs"][nfc_key]["vendor_key"] == "vk-nfc"
-    nfd_key = make_install_key("user", "cafe\u0301")
-    assert nfd_key in snap["installs"]
-    assert snap["installs"][nfd_key]["vendor_key"] is None
-
-
-def test_code_catalog_and_scanner_preserve_distinct_colliding_dirs_and_dedup_aliases(
-    monkeypatch: pytest.MonkeyPatch, tmp_path
-) -> None:
-    from plugin.server.application.install_source import scanner as scanner_mod
-    from plugin.server.application.install_source.scanner import PluginDirectoryScanner
-    from plugin.server.application.plugins import code_catalog as cc_mod
-    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
-    from plugin.server.infrastructure.host_state_store import (
-        HostStateStore,
-        make_install_key,
-    )
-
-    exec_root = tmp_path / "exec"
-    builtin_root = tmp_path / "builtin"
-    exec_root.mkdir()
-    builtin_root.mkdir()
-
-    dir_nfc = exec_root / "caf\u00e9"
-    dir_nfd = exec_root / "cafe\u0301"
-    dir_nfc.mkdir()
-    if dir_nfd.exists():
-        pytest.skip("Filesystem folds NFC and NFD spellings to the same directory")
-    dir_nfd.mkdir()
-    (dir_nfc / "plugin.toml").write_text(
-        '[plugin]\nid = "cafe_nfc"\nname = "Cafe NFC"\nversion = "1.0.0"\n',
-        encoding="utf-8",
-    )
-    (dir_nfd / "plugin.toml").write_text(
-        '[plugin]\nid = "cafe_nfd"\nname = "Cafe NFD"\nversion = "1.0.0"\n',
-        encoding="utf-8",
-    )
-
-    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
-    catalog = PluginCodeCatalog(
-        user_exec_root=exec_root,
-        builtin_root=builtin_root,
-        host_state_store=store,
-        project_records_provider=list,
-    )
-    scanner = PluginDirectoryScanner(builtin_root, exec_root, host_state_store=store)
-
-    # 1. Track caf\u00e9; cafe\u0301 must still appear as an unmanaged manual drop-in and in scan().
-    store.mutate(
-        lambda d: d["installs"].__setitem__(
-            make_install_key("user", "caf\u00e9"),
-            {
-                "plugin_id": "cafe_nfc",
-                "root_id": "user",
-                "rel_code_path": "caf\u00e9",
-                "channel": "market",
-                "reason": "user_requested",
-                "source_detail": None,
-                "vendor_key": None,
-                "installed_at": "2026-01-01T00:00:00.000000Z",
-                "updated_at": "2026-01-01T00:00:00.000000Z",
-                "last_seen_at": "2026-01-01T00:00:00.000000Z",
-                "removed": False,
-            },
-        )
-    )
-    dropins = catalog.scan_unmanaged_manual_dropins()
-    assert [p.name for p in dropins] == ["cafe\u0301"]
-
-    user_candidates = catalog.list_user_candidates()
-    assert sorted(c.rel_code_path for c in user_candidates) == ["cafe\u0301", "caf\u00e9"]
-    scanned = scanner.scan()
-    assert sorted(d.directory_name for d in scanned) == ["cafe\u0301", "caf\u00e9"]
-
-    # 2. Track BOTH active installs and put caf\u00e9 in pending_gc: cafe\u0301 must survive.
-    store.mutate(
-        lambda d: (
-            d["installs"].__setitem__(
-                make_install_key("user", "cafe\u0301"),
-                {
-                    "plugin_id": "cafe_nfd",
-                    "root_id": "user",
-                    "rel_code_path": "cafe\u0301",
-                    "channel": "imported",
-                    "reason": "user_requested",
-                    "source_detail": None,
-                    "vendor_key": None,
-                    "installed_at": "2026-01-01T00:00:00.000000Z",
-                    "updated_at": "2026-01-01T00:00:00.000000Z",
-                    "last_seen_at": "2026-01-01T00:00:00.000000Z",
-                    "removed": False,
-                },
-            ),
-            d["pending_gc"].append(
-                {
-                    "kind": "code_gen",
-                    "rel_path": "caf\u00e9",
-                    "enqueued_at": "2026-01-01T00:00:00.000000Z",
-                }
-            ),
-        )
-    )
-    active_recs = catalog.active_user_install_records()
-    assert sorted(inst["rel_code_path"] for _pid, inst in active_recs) == [
-        "cafe\u0301",
-        "caf\u00e9",
-    ]
-    assert [c.rel_code_path for c in catalog.list_user_candidates()] == ["cafe\u0301"]
-    assert [d.directory_name for d in scanner.scan()] == ["cafe\u0301"]
-
-    # 3. When two records point to the SAME physical directory, aliases ARE deduplicated.
-    store.mutate(lambda d: d["pending_gc"].clear())
-    monkeypatch.setattr(cc_mod, "same_physical_path", lambda _a, _b: True)
-    monkeypatch.setattr(scanner_mod, "same_physical_path", lambda _a, _b: True)
-    dedup_recs = catalog.active_user_install_records()
-    assert len(dedup_recs) == 1
-    assert len(catalog.list_user_candidates()) == 1
-    assert len(scanner.scan()) == 1
-
-
-def test_entry_for_directory_exact_first_and_samefile_fallback(
-    monkeypatch: pytest.MonkeyPatch, tmp_path
-) -> None:
-    import shutil
-    from plugin.server.application.install_source import manager as mgr_mod
-    from plugin.server.application.install_source.manager import InstallSourceManager
-    from plugin.server.application.install_source.scanner import PluginDirectoryScanner
-    from plugin.server.infrastructure.host_state_store import (
-        HostStateStore,
-        make_install_key,
-    )
-
-    user_root = tmp_path / "user_plugins"
-    builtin_root = tmp_path / "builtin_plugins"
-    user_root.mkdir()
-    builtin_root.mkdir()
-
-    dir_nfc = user_root / "caf\u00e9"
-    dir_nfd = user_root / "cafe\u0301"
-    dir_nfc.mkdir()
-    if dir_nfd.exists():
-        pytest.skip("Filesystem folds NFC and NFD spellings to the same directory")
-    dir_nfd.mkdir()
-
-    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
-    store.mutate(
-        lambda d: d["installs"].update(
-            {
-                make_install_key("user", "caf\u00e9"): {
-                    "plugin_id": "cafe_nfc",
-                    "root_id": "user",
-                    "rel_code_path": "caf\u00e9",
-                    "channel": "market",
-                    "reason": "user_requested",
-                    "source_detail": None,
-                    "vendor_key": None,
-                    "installed_at": "2026-01-01T00:00:00.000000Z",
-                    "updated_at": "2026-01-01T00:00:00.000000Z",
-                    "last_seen_at": "2026-01-01T00:00:00.000000Z",
-                    "removed": False,
-                },
-                make_install_key("user", "cafe\u0301"): {
-                    "plugin_id": "cafe_nfd",
-                    "root_id": "user",
-                    "rel_code_path": "cafe\u0301",
-                    "channel": "imported",
-                    "reason": "user_requested",
-                    "source_detail": None,
-                    "vendor_key": None,
-                    "installed_at": "2026-01-01T00:00:00.000000Z",
-                    "updated_at": "2026-01-01T00:00:00.000000Z",
-                    "last_seen_at": "2026-01-01T00:00:00.000000Z",
-                    "removed": True,
-                    "removed_at": "2026-01-02T00:00:00.000000Z",
-                },
-            }
-        )
-    )
-    manager = InstallSourceManager(
-        lock_path=tmp_path / "plugins.lock.json",
-        builtin_root=builtin_root,
-        user_root=user_root,
-        scanner=PluginDirectoryScanner(builtin_root, user_root, host_state_store=store),
-        host_state_store=store,
-    )
-    manager.load()
-
-    # Exact match respects include_removed and never falls back to a distinct physical dir.
-    exact_nfc = manager.entry_for_directory(dir_nfc)
-    assert exact_nfc is not None
-    assert exact_nfc.plugin_id == "cafe_nfc"
-    assert manager.entry_for_directory(dir_nfd, include_removed=False) is None
-    exact_nfd_removed = manager.entry_for_directory(dir_nfd, include_removed=True)
-    assert exact_nfd_removed is not None
-    assert exact_nfd_removed.plugin_id == "cafe_nfd"
-
-    # When exact directory (dir_nfd) has no entry and dir_nfc exists as a distinct dir,
-    # entry_for_directory must NOT match dir_nfc.
-    store.mutate(lambda d: d["installs"].pop(make_install_key("user", "cafe\u0301")))
-    assert manager.entry_for_directory(dir_nfd) is None
-
-    # When physical path matches (_same_physical_path True) and both dirs exist, fallback matches.
-    monkeypatch.setattr(mgr_mod, "_same_physical_path", lambda _a, _b: True)
-    aliased = manager.entry_for_directory(dir_nfd)
-    assert aliased is not None
-    assert aliased.plugin_id == "cafe_nfc"
-
-    # Missing candidate directory on disk must NOT match even if _same_physical_path is mocked True.
-    shutil.rmtree(dir_nfc)
-    assert manager.entry_for_directory(dir_nfd) is None
 
 
 def test_build_install_source_manager_retains_default_legacy_lock_fallback(
@@ -1433,7 +941,6 @@ def test_resolve_host_store_for_lock_path_matches_host_state_store_rules(
 def test_reconcile_normalizes_backslash_rel_code_path_separators(
     monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
-    from plugin.server.application.install_source import manager as mgr_mod
     from plugin.server.application.install_source.manager import InstallSourceManager
     from plugin.server.application.install_source.scanner import (
         DiscoveredPlugin,
@@ -1500,10 +1007,7 @@ def test_reconcile_normalizes_backslash_rel_code_path_separators(
     assert doc["installs"][canonical_key]["channel"] == "market"
     assert doc["installs"][canonical_key]["vendor_key"] == "vk-demo"
 
-    # Also verify old_abs = base_root.joinpath(*rel_code_path.split("/")) works for alias fallback
-    # when rel_code_path stored in HostStateStore contains backslashes (NFC vs NFD works across POSIX & Windows).
-    import unicodedata
-
+    # Also verify canonical normalize_rel_key migrates NFC/NFD + backslash rel_code_path records.
     alias_rel = ".g\\87654321\\AliasCaf\u00e9"
     alias_disc_rel = ".g/87654321/AliasCafe\u0301"
     alias_dir = user_root / ".g" / "87654321" / "AliasCaf\u00e9"
@@ -1527,14 +1031,6 @@ def test_reconcile_normalizes_backslash_rel_code_path_separators(
                 "removed": False,
             },
         )
-    )
-    monkeypatch.setattr(
-        mgr_mod,
-        "_same_physical_path",
-        lambda a, b: (
-            unicodedata.normalize("NFC", a.name) == unicodedata.normalize("NFC", b.name)
-            and a.parent == b.parent
-        ),
     )
     monkeypatch.setattr(
         manager.scanner,

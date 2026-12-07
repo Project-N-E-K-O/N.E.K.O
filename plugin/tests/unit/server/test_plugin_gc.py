@@ -1636,8 +1636,8 @@ class TestTransactionHardeningTrack1B:
         assert new_dirs[0].is_dir()
         assert store.list_pending_gc() == []
 
-        # 3. Cancel while gc.run() fails without deleting old_dir -> rollback waits for gc_future
-        #    before running _apply_rollback_flip and restores old_rel cleanly.
+        # 3. Cancel while gc.run() fails inside post-commit GC -> drains gc_future and settles
+        #    forward on the already-committed new generation with old_dir queued in pending_gc.
         monkeypatch.setattr(gc, "run", real_gc_run)
         active_rel_before = store.get_install_record("demo")["rel_code_path"]
         active_dir_before = catalog.resolve_rel_code_path(active_rel_before, root_id="user")
@@ -1670,9 +1670,16 @@ class TestTransactionHardeningTrack1B:
         with pytest.raises(asyncio.CancelledError):
             await task3
 
-        assert store.get_install_record("demo")["rel_code_path"] == active_rel_before
+        _root_id, new_rel3 = catalog.rel_code_path_for(new_dirs[0])
+        assert store.get_install_record("demo")["rel_code_path"] == new_rel3
+        assert new_dirs[0].is_dir()
         assert active_dir_before.is_dir()
-        assert not new_dirs[0].exists()
+        assert any(
+            entry.get("rel_path") == active_rel_before for entry in store.list_pending_gc()
+        )
+        # Subsequent GC run cleanly reclaims the displaced old generation.
+        real_gc_run()
+        assert not active_dir_before.exists()
         assert store.list_pending_gc() == []
 
     def test_delete_target_long_propagates_lstat_permission_error_and_retains_pending_gc(

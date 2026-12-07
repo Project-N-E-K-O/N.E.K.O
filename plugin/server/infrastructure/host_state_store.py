@@ -851,7 +851,6 @@ class HostStateStore:
         self._loaded_path: Path | None = None
         self._loaded_scope: str | None = None
         self._file_sig: tuple[int, int, int] | None = None
-        self._sig_invalidated: bool = False
         self._snapshot: dict[str, Any] | None = None
         self._snapshot_epoch: int = 0
         self._corrupt_locked: bool = False
@@ -1003,7 +1002,6 @@ class HostStateStore:
             self._loaded_path = path
             self._loaded_scope = scope
             self._file_sig = file_sig
-            self._sig_invalidated = False
             self._snapshot = None
             self._snapshot_epoch += 1
             self._corrupt_locked = True
@@ -1016,7 +1014,6 @@ class HostStateStore:
             self._loaded_path = None
             self._loaded_scope = None
             self._file_sig = None
-            self._sig_invalidated = False
             self._snapshot = None
             self._snapshot_epoch += 1
             self._corrupt_locked = False
@@ -1046,7 +1043,6 @@ class HostStateStore:
 
             if path_changed:
                 self._file_sig = None
-                self._sig_invalidated = False
                 self._snapshot = None
                 self._snapshot_epoch += 1
                 self._corrupt_locked = False
@@ -1063,7 +1059,6 @@ class HostStateStore:
                 if (
                     self._loaded_path == path
                     and self._file_sig is None
-                    and not self._sig_invalidated
                     and self._snapshot is not None
                     and not force
                 ):
@@ -1071,7 +1066,6 @@ class HostStateStore:
                 self._loaded_path = path
                 self._loaded_scope = scope
                 self._file_sig = None
-                self._sig_invalidated = False
                 self._snapshot = make_empty_host_state(exec_root_scope=scope)
                 self._snapshot_epoch += 1
                 self._corrupt_locked = False
@@ -1112,7 +1106,6 @@ class HostStateStore:
             self._loaded_path = path
             self._loaded_scope = scope
             self._file_sig = sig
-            self._sig_invalidated = False
             self._snapshot = validated
             self._snapshot_epoch += 1
             self._corrupt_locked = False
@@ -1126,7 +1119,13 @@ class HostStateStore:
         scope: str,
         expected_doc: dict[str, Any],
     ) -> None:
-        """Record ``_file_sig`` only when the on-disk file still matches ``expected_doc``."""
+        """Commit in-memory cache and stat signature after durable ``os.replace``.
+
+        Why not re-read + ``json.loads`` + deep-compare the whole document after every write?
+        The host runs a single writer per state file (cross-process OS file locks on
+        ``mutate()`` are intentionally omitted by design), so doubling write-path JSON I/O
+        to guard against same-microsecond external overwrites is unwarranted overhead.
+        """
         self._loaded_path = path
         self._loaded_scope = scope
         self._corrupt_locked = False
@@ -1135,21 +1134,9 @@ class HostStateStore:
         self._snapshot = expected_doc
         self._snapshot_epoch += 1
         try:
-            sig_before = _stat_signature(path)
-            on_disk = read_json_tolerating_replace(path)
-            sig_after = _stat_signature(path)
-        except (OSError, ValueError, UnicodeError):
+            self._file_sig = _stat_signature(path)
+        except OSError:
             self._file_sig = None
-            self._sig_invalidated = True
-            return
-        if sig_before == sig_after and on_disk == expected_doc:
-            self._file_sig = sig_after
-            self._sig_invalidated = False
-        else:
-            # Another writer replaced the file concurrently; clear _file_sig so
-            # the next refresh_if_changed() reloads instead of sticking.
-            self._file_sig = None
-            self._sig_invalidated = True
 
     def commit_imported_document(self, document: dict[str, Any]) -> bool:
         """Atomically publish a freshly imported document iff ``plugin_host_state.json`` is absent.

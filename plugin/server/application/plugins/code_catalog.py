@@ -115,20 +115,6 @@ def is_valid_vendor_key(vendor_key: str) -> bool:
     return _SAFE_SEGMENT_RE.fullmatch(vendor_key) is not None
 
 
-def same_physical_path(a: Path, b: Path) -> bool:
-    """Return True if ``a`` and ``b`` refer to the same existing filesystem path."""
-    try:
-        left: Path | str = (
-            to_long_path(a) if os.name == "nt" and len(os.fspath(a)) >= 240 else a
-        )
-        right: Path | str = (
-            to_long_path(b) if os.name == "nt" and len(os.fspath(b)) >= 240 else b
-        )
-        return os.path.samefile(left, right)
-    except OSError:
-        return False
-
-
 def _norm_compare(path: Path) -> str:
     text = unicodedata.normalize("NFC", os.path.normpath(str(path)))
     return os.path.normcase(text)
@@ -231,7 +217,14 @@ def _has_regular_manifest(plugin_dir: Path) -> bool:
 
 
 def normalize_rel_key(rel_path: str) -> str:
-    """Normalize a validated relative path for cross-platform set comparisons."""
+    """Normalize a validated relative path for cross-platform set comparisons.
+
+    Why not dual exact+NFC/NFD ``os.path.samefile`` buckets? Plugin directory names
+    are constrained plugin IDs, so N.E.K.O. does not support colliding sibling
+    directories differing only by Unicode NFC/NFD composition under one root;
+    canonical ``normalize_rel_key`` avoids extra ``stat/samefile`` I/O and
+    chained ordering hacks across catalog, scanner, manager, and transactions.
+    """
     normalized = unicodedata.normalize("NFC", rel_path.replace("\\", "/").strip("/"))
     if os.name == "nt":
         return normalized.casefold()
@@ -497,67 +490,6 @@ class PluginCodeCatalog:
             return set()
         return self.pending_gc_rel_keys(snap)
 
-    def _pending_gc_index(
-        self, snap: Mapping[str, Any] | None
-    ) -> tuple[set[str], dict[str, list[str]]]:
-        if snap is None:
-            return set(), {}
-        exact: set[str] = set()
-        by_norm: dict[str, list[str]] = {}
-        for item in snap.get("pending_gc") or ():
-            if isinstance(item, Mapping):
-                rel = item.get("rel_path")
-                if isinstance(rel, str) and rel:
-                    rel_posix = rel.replace("\\", "/").strip("/")
-                    if not rel_posix:
-                        continue
-                    exact.add(rel_posix)
-                    by_norm.setdefault(normalize_rel_key(rel_posix), []).append(rel_posix)
-        return exact, by_norm
-
-    def _matches_pending_gc_norm(
-        self,
-        rel_key: str,
-        abs_dir: Path | None,
-        pending_gc_norm: dict[str, list[str]],
-    ) -> bool:
-        if abs_dir is None:
-            return False
-        for gc_rel in pending_gc_norm.get(rel_key, ()):
-            try:
-                gc_abs = self.resolve_rel_code_path(gc_rel, root_id="user")
-            except ValueError:
-                continue
-            if same_physical_path(abs_dir, gc_abs):
-                return True
-        return False
-
-    def is_pending_gc_path(
-        self,
-        rel_code_path: str,
-        abs_dir: Path | None = None,
-        *,
-        snap: Mapping[str, Any] | None = None,
-    ) -> bool:
-        """Return True if *rel_code_path* (or an alias of the same physical dir) is in ``pending_gc``."""
-        rel_posix = str(rel_code_path or "").replace("\\", "/").strip("/")
-        if not rel_posix:
-            return False
-        effective_snap = snap if snap is not None else self.healthy_snapshot()
-        exact, by_norm = self._pending_gc_index(effective_snap)
-        if rel_posix in exact:
-            return True
-        norm_key = normalize_rel_key(rel_posix)
-        if norm_key not in by_norm:
-            return False
-        target_dir = abs_dir
-        if target_dir is None:
-            try:
-                target_dir = self.resolve_rel_code_path(rel_posix, root_id="user")
-            except ValueError:
-                return False
-        return self._matches_pending_gc_norm(norm_key, target_dir, by_norm)
-
     def active_user_install_records(
         self,
         snap: Mapping[str, Any] | None = None,
@@ -568,8 +500,7 @@ class PluginCodeCatalog:
         if snap is None:
             return []
         records: list[tuple[str, dict[str, Any]]] = []
-        seen_exact_rel: set[str] = set()
-        seen_norm_dirs: dict[str, list[Path]] = {}
+        seen_rel_keys: set[str] = set()
 
         for _install_key, inst in iter_installs_in_doc(
             snap, root_id="user", include_removed=False
@@ -578,23 +509,10 @@ class PluginCodeCatalog:
             if not isinstance(rel_raw, str) or not rel_raw.strip():
                 continue
             rel_posix = rel_raw.replace("\\", "/").strip("/")
-            if rel_posix in seen_exact_rel:
+            rel_key = normalize_rel_key(rel_posix)
+            if rel_key in seen_rel_keys:
                 continue
-            norm_key = normalize_rel_key(rel_posix)
-            try:
-                resolved_dir: Path | None = self.resolve_rel_code_path(
-                    rel_posix, root_id="user"
-                )
-            except ValueError:
-                resolved_dir = None
-            if resolved_dir is not None and any(
-                same_physical_path(resolved_dir, prev_dir)
-                for prev_dir in seen_norm_dirs.get(norm_key, ())
-            ):
-                continue
-            seen_exact_rel.add(rel_posix)
-            if resolved_dir is not None:
-                seen_norm_dirs.setdefault(norm_key, []).append(resolved_dir)
+            seen_rel_keys.add(rel_key)
             raw_pid = inst.get("plugin_id")
             stem = Path(rel_posix).name
             effective_pid = (
@@ -621,45 +539,17 @@ class PluginCodeCatalog:
         *,
         pending_gc_keys: set[str] | None = None,
     ) -> PluginCodeCandidate | None:
-        return self._candidate_from_user_install_impl(
-            plugin_id,
-            inst,
-            pending_gc_keys=pending_gc_keys,
-        )
-
-    def _candidate_from_user_install_impl(
-        self,
-        plugin_id: str,
-        inst: Mapping[str, Any],
-        *,
-        pending_gc_keys: set[str] | None = None,
-        pending_gc_exact: set[str] | None = None,
-        pending_gc_norm: dict[str, list[str]] | None = None,
-    ) -> PluginCodeCandidate | None:
+        if pending_gc_keys is None:
+            pending_gc_keys = self.pending_gc_rel_keys()
         rel_raw = inst.get("rel_code_path")
         if not isinstance(rel_raw, str) or not rel_raw:
             return None
         rel_posix = rel_raw.replace("\\", "/").strip("/")
-        if not rel_posix:
+        if not rel_posix or normalize_rel_key(rel_posix) in pending_gc_keys:
             return None
-        if pending_gc_keys is not None:
-            if normalize_rel_key(rel_posix) in pending_gc_keys:
-                return None
-        elif pending_gc_exact is not None:
-            if rel_posix in pending_gc_exact:
-                return None
-        else:
-            snap = self.healthy_snapshot()
-            pending_gc_exact, pending_gc_norm = self._pending_gc_index(snap)
-            if rel_posix in pending_gc_exact:
-                return None
         try:
             abs_dir = self.resolve_rel_code_path(rel_posix, root_id="user")
         except ValueError:
-            return None
-        if pending_gc_norm is not None and self._matches_pending_gc_norm(
-            normalize_rel_key(rel_posix), abs_dir, pending_gc_norm
-        ):
             return None
         if not abs_dir.is_dir() or is_symlink_or_reparse_point(abs_dir):
             return None
@@ -725,27 +615,19 @@ class PluginCodeCatalog:
             return []
 
         effective_snap = snap if snap is not None else self.healthy_snapshot()
-        pending_gc_exact, pending_gc_norm = self._pending_gc_index(effective_snap)
+        pending_gc_keys = (
+            self.pending_gc_rel_keys(effective_snap) if effective_snap is not None else set()
+        )
         user_records = (
             self.active_user_install_records(effective_snap)
             if effective_snap is not None
             else []
         )
-        tracked_exact: set[str] = set()
-        tracked_norm: dict[str, list[Path]] = {}
-        for _pid, inst in user_records:
-            rel_raw = inst.get("rel_code_path")
-            if not isinstance(rel_raw, str) or not rel_raw:
-                continue
-            rel_posix = rel_raw.replace("\\", "/").strip("/")
-            if not rel_posix:
-                continue
-            tracked_exact.add(rel_posix)
-            try:
-                tracked_abs = self.resolve_rel_code_path(rel_posix, root_id="user")
-            except ValueError:
-                continue
-            tracked_norm.setdefault(normalize_rel_key(rel_posix), []).append(tracked_abs)
+        tracked_user_rel_keys = {
+            normalize_rel_key(str(inst.get("rel_code_path") or ""))
+            for _pid, inst in user_records
+            if inst.get("rel_code_path")
+        }
 
         dropins: list[Path] = []
         try:
@@ -766,20 +648,12 @@ class PluginCodeCatalog:
                     continue
             except OSError:
                 continue
-            if name in tracked_exact or name in pending_gc_exact:
-                continue
-            resolved = child.resolve(strict=False)
             rel_key = normalize_rel_key(name)
-            if any(
-                same_physical_path(resolved, tracked_abs)
-                for tracked_abs in tracked_norm.get(rel_key, ())
-            ):
-                continue
-            if self._matches_pending_gc_norm(rel_key, resolved, pending_gc_norm):
+            if rel_key in pending_gc_keys or rel_key in tracked_user_rel_keys:
                 continue
             if not _has_regular_manifest(child):
                 continue
-            dropins.append(resolved)
+            dropins.append(child.resolve(strict=False))
 
         return dropins
 
@@ -860,37 +734,28 @@ class PluginCodeCatalog:
     ) -> list[PluginCodeCandidate]:
         """Collect valid candidates across selected roots in priority order."""
         snap = self.healthy_snapshot()
-        pending_gc_exact, pending_gc_norm = self._pending_gc_index(snap)
+        pending_gc_keys = self.pending_gc_rel_keys(snap) if snap is not None else set()
         user_records = self.active_user_install_records(snap) if snap is not None else []
 
         ordered: list[PluginCodeCandidate] = []
-        seen_exact_paths: set[str] = set()
-        seen_norm_buckets: dict[str, list[Path]] = {}
+        seen_paths: set[str] = set()
 
         def _append(candidate: PluginCodeCandidate | None) -> None:
             if candidate is None:
                 return
-            exact_key = os.path.normpath(str(candidate.plugin_dir))
-            if exact_key in seen_exact_paths:
+            key = _norm_compare(candidate.plugin_dir)
+            if key in seen_paths:
                 return
-            norm_key = _norm_compare(candidate.plugin_dir)
-            if any(
-                same_physical_path(candidate.plugin_dir, prev_dir)
-                for prev_dir in seen_norm_buckets.get(norm_key, ())
-            ):
-                return
-            seen_exact_paths.add(exact_key)
-            seen_norm_buckets.setdefault(norm_key, []).append(candidate.plugin_dir)
+            seen_paths.add(key)
             ordered.append(candidate)
 
         # 1. Tracked active user installs (both .g/<8hex>/<id> and legacy flat)
         for pid, inst in user_records:
             _append(
-                self._candidate_from_user_install_impl(
+                self.candidate_from_user_install(
                     pid,
                     inst,
-                    pending_gc_exact=pending_gc_exact,
-                    pending_gc_norm=pending_gc_norm,
+                    pending_gc_keys=pending_gc_keys,
                 )
             )
 
@@ -1045,5 +910,4 @@ __all__ = [
     "is_symlink_or_reparse_point",
     "is_valid_vendor_key",
     "normalize_rel_key",
-    "same_physical_path",
 ]

@@ -2511,7 +2511,7 @@ def test_source_cache_invalidates_on_snapshot_epoch_change_at_same_state_rev(
     assert restored == PluginSource("market", "mkt-restored")
 
 
-def test_current_source_user_gen_prefers_exact_rel_key_and_checks_same_physical_path(
+def test_current_source_user_gen_prefers_exact_rel_key_then_normalized(
     monkeypatch, tmp_path: Path
 ):
     import unicodedata
@@ -2599,162 +2599,24 @@ def test_current_source_user_gen_prefers_exact_rel_key_and_checks_same_physical_
     monkeypatch.setattr(permission_service, "_source_cache", {})
     monkeypatch.setattr(install_source_module, "get_install_source_manager", lambda: mgr)
 
-    # 1. Manager entries path: exact NFC key must win over newer NFD alias.
+    # Exact NFC key must win over newer NFD alias.
     assert permission_service.current_source("demo") == PluginSource("imported", "aa" * 32)
 
     # Exact entry belonging to a different plugin must reject rather than fall back to NFD alias.
     store.mutate(lambda d: _seed_both(d, nfc_pid="other_plugin"))
     assert permission_service.current_source("demo") is None
 
-    # Normalized fallback on manager entries requires same_physical_path when exact key is absent,
-    # and must resolve from manager entries without hitting the live HostStateStore fallback.
-    def _seed_only_nfd(draft: dict) -> None:
-        draft["installs"].pop(make_install_key("user", nfc_rel), None)
-
-    store.mutate(_seed_only_nfd)
-    orig_get_install_by_key = store.get_install_by_key
-    orig_iter_installs = store.iter_installs
-    fallback_calls: list[str] = []
-
-    def _spy_get_by_key(install_key: str):
-        fallback_calls.append(install_key)
-        return orig_get_install_by_key(install_key)
-
-    def _spy_iter_installs(*args, **kwargs):
-        fallback_calls.append("iter")
-        return orig_iter_installs(*args, **kwargs)
-
-    monkeypatch.setattr(store, "get_install_by_key", _spy_get_by_key)
-    monkeypatch.setattr(store, "iter_installs", _spy_iter_installs)
-
-    monkeypatch.setattr(permission_service, "same_physical_path", lambda _a, _b: False)
-    permission_service._source_cache.clear()
-    assert permission_service.current_source("demo") is None
-
-    monkeypatch.setattr(permission_service, "same_physical_path", lambda _a, _b: True)
-    permission_service._source_cache.clear()
-    fallback_calls.clear()
-    assert permission_service.current_source("demo") == PluginSource("market", "mkt-nfd")
-    assert fallback_calls == []
-
-    # 2. HostStateStore snapshot branch (when list_entries does not yield the entry):
-    store.mutate(lambda d: _seed_both(d, nfc_pid="demo"))
-    monkeypatch.setattr(mgr, "list_entries", lambda **_kwargs: [])
-    permission_service._source_cache.clear()
-    assert permission_service.current_source("demo") == PluginSource("imported", "aa" * 32)
-
-    store.mutate(lambda d: _seed_both(d, nfc_pid="other_plugin"))
-    permission_service._source_cache.clear()
-    assert permission_service.current_source("demo") is None
-
-    # Normalized fallback on HostStateStore branch also requires same_physical_path.
-    store.mutate(_seed_only_nfd)
-    monkeypatch.setattr(permission_service, "same_physical_path", lambda _a, _b: False)
-    permission_service._source_cache.clear()
-    assert permission_service.current_source("demo") is None
-
-    monkeypatch.setattr(permission_service, "same_physical_path", lambda _a, _b: True)
-    permission_service._source_cache.clear()
-    assert permission_service.current_source("demo") == PluginSource("market", "mkt-nfd")
-
-
-def test_current_source_retries_when_host_store_mutates_between_snapshot_and_fallback(
-    monkeypatch, tmp_path
-):
-    from plugin.server.application import install_source as install_source_module
-    from plugin.server.application.install_source.manager import InstallSourceManager
-    from plugin.server.application.install_source.scanner import PluginDirectoryScanner
-    from plugin.server.infrastructure import config_paths
-    from plugin.server.infrastructure.host_state_store import HostStateStore, make_install_key
-
-    user_root = tmp_path / "user"
-    builtin_root = tmp_path / "builtin"
-    plugin_dir = user_root / ".g" / "12345678" / "demo"
-    plugin_dir.mkdir(parents=True)
-    builtin_root.mkdir()
-    manifest = plugin_dir / "plugin.toml"
-    manifest.write_text('[plugin]\nid = "demo"\nentry = "main:Plugin"\n', encoding="utf-8")
-
-    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
-    rel = ".g/12345678/demo"
-    install_key = make_install_key("user", rel)
-    store.mutate(lambda _d: None)
-
-    mgr = InstallSourceManager(
-        lock_path=tmp_path / "plugins.lock.json",
-        builtin_root=builtin_root,
-        user_root=user_root,
-        scanner=PluginDirectoryScanner(builtin_root, user_root, host_state_store=store),
-        host_state_store=store,
-    )
-    mgr.load()
-
-    def _write_market(draft: dict, market_id: str) -> None:
-        draft["installs"][install_key] = {
-            "root_id": "user",
-            "rel_code_path": rel,
-            "plugin_id": "demo",
-            "channel": "market",
-            "reason": "user_requested",
-            "source_detail": {
-                "plugin_market_id": market_id,
-                "version": "1.0.0",
-                "channel": "stable",
-                "package_url": "https://example.invalid/demo.zip",
-                "package_sha256": "aa" * 32,
-                "payload_hash": None,
-                "published_at": "2026-01-01T00:00:00Z",
-            },
-            "vendor_key": None,
-            "installed_at": "2026-01-01T00:00:00Z",
-            "updated_at": "2026-01-01T00:00:00Z",
-            "removed": False,
-        }
-
-    calls = {"n": 0}
-    always_mutate = {"enabled": False}
-
-    def _racy_list_entries(**_kwargs):
-        calls["n"] += 1
-        if calls["n"] == 1 or always_mutate["enabled"]:
-            store.mutate(lambda d: _write_market(d, f"mkt-{calls['n']}"))
-        return []
-
-    monkeypatch.setattr(mgr, "list_entries", _racy_list_entries)
+    # Normalized fallback on manager entries resolves without touching live HostStateStore fallback.
+    store.mutate(lambda d: d["installs"].pop(make_install_key("user", nfc_rel), None))
     monkeypatch.setattr(
-        config_paths, "_registered_plugin_config_candidates", lambda _pid: (str(manifest),)
+        store,
+        "get_install_by_key",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("unexpected live get_install_by_key")),
     )
-    monkeypatch.setattr(permission_service, "_source_cache", {})
-    monkeypatch.setattr(install_source_module, "get_install_source_manager", lambda: mgr)
-
-    # Concurrent host_store mutation between manager.snapshot() and HostStateStore fallback
-    # must fail closed (None) without populating cache instead of mixing two revisions.
-    assert permission_service.current_source("demo") is None
-    assert calls["n"] == 1
-    assert "demo" not in permission_service._source_cache
-
-    # Next clean read without concurrent mutation sees the updated store and caches it.
-    always_mutate["enabled"] = False
-    assert permission_service.current_source("demo") == PluginSource("market", "mkt-1")
-    assert calls["n"] == 2
-    assert "demo" in permission_service._source_cache
-
-    # Mutation during get_install_by_key (post-lookup check) must also fail closed without caching.
+    monkeypatch.setattr(
+        store,
+        "iter_installs",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("unexpected live iter_installs")),
+    )
     permission_service._source_cache.clear()
-    orig_get = store.get_install_by_key
-    mutate_in_get = {"armed": True}
-
-    def _racy_get_by_key(key: str):
-        rec = orig_get(key)
-        if mutate_in_get["armed"]:
-            mutate_in_get["armed"] = False
-            store.mutate(lambda d: _write_market(d, "mkt-after-get"))
-        return rec
-
-    monkeypatch.setattr(store, "get_install_by_key", _racy_get_by_key)
-    assert permission_service.current_source("demo") is None
-    assert "demo" not in permission_service._source_cache
-
-    # Subsequent steady read returns the post-mutation source cleanly.
-    assert permission_service.current_source("demo") == PluginSource("market", "mkt-after-get")
-    assert "demo" in permission_service._source_cache
+    assert permission_service.current_source("demo") == PluginSource("market", "mkt-nfd")

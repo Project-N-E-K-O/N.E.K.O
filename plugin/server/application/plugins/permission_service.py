@@ -24,17 +24,13 @@ from pathlib import Path
 import unicodedata
 
 from plugin.logging_config import get_logger
-from plugin.server.application.plugins.code_catalog import (
-    PluginCodeCatalog,
-    same_physical_path,
-)
+from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
 from plugin.server.domain.errors import ServerDomainError
 from plugin.sdk.shared.permissions.catalog import PERMISSIONS
 from plugin.sdk.shared.permissions.state import PermissionState
 from plugin.server.infrastructure.host_state_store import (
     HOST_STATE_CORRUPT,
     HOST_STATE_UNSUPPORTED_VERSION,
-    make_install_key,
 )
 from plugin.server.infrastructure.plugin_permissions import (
     CONDITION_IN_USE,
@@ -155,28 +151,6 @@ def _catalog_for_manager(manager) -> PluginCodeCatalog:
     )
 
 
-def _source_from_install_mapping(inst: Mapping[str, object]) -> PluginSource | None:
-    channel = str(inst.get("channel") or "")
-    detail = inst.get("source_detail")
-    if channel == "market":
-        fingerprint = (
-            str(detail.get("plugin_market_id") or "")
-            if isinstance(detail, Mapping)
-            else ""
-        )
-        return PluginSource(channel, fingerprint) if fingerprint else None
-    if channel == "imported":
-        fingerprint = (
-            str(detail.get("package_sha256") or "")
-            if isinstance(detail, Mapping)
-            else ""
-        )
-        return PluginSource(channel, fingerprint) if fingerprint else None
-    if channel in {"builtin", "manual"}:
-        return PluginSource(channel)
-    return None
-
-
 def _source_of(entry) -> PluginSource | None:
     from plugin.server.application.install_source.models import (
         SourceDetailImported,
@@ -251,11 +225,8 @@ def current_source(plugin_id: str) -> PluginSource | None:
         and cached[3] == key
     ):
         return cached[4]
-    expected_rev = (state_rev, snapshot_epoch) if (host_store is not None and snapshot is not None) else None
     try:
-        source = _resolve_source(
-            plugin_id, manager, resolved, snapshot, expected_rev=expected_rev
-        )
+        source = _resolve_source(plugin_id, manager, resolved, snapshot)
     except _SourceUnknown:
         return None  # not cached: a busy registry or lock error is not an answer
     if snapshot is None:
@@ -278,8 +249,6 @@ def _resolve_user_gen_source(
     catalog: PluginCodeCatalog,
     manager,
     pinned: dict[str, object],
-    *,
-    expected_rev: tuple[int | None, int | None] | None = None,
 ) -> PluginSource | None:
     try:
         _root_id, rel_code_path = catalog.rel_code_path_for(directory)
@@ -288,6 +257,10 @@ def _resolve_user_gen_source(
     rel_posix = rel_code_path.replace("\\", "/").strip("/")
     target_rel_key = _norm_rel_key(rel_posix)
 
+    # Why not fall back to live HostStateStore reads + same_physical_path checks?
+    # InstallSourceManager.snapshot() already projects HostStateStore["installs"] under
+    # canonical normalize_rel_key semantics, so resolving strictly from the pinned snapshot
+    # guarantees single-revision consistency and avoids mixed-version reads.
     user_entries = [
         entry
         for entry in manager.list_entries(include_removed=False, **pinned)
@@ -299,55 +272,10 @@ def _resolve_user_gen_source(
                 return _source_of(entry)
             return None
     for entry in user_entries:
-        if _norm_rel_key(entry.directory_name) != target_rel_key:
-            continue
-        try:
-            cand_dir = catalog.resolve_rel_code_path(entry.directory_name, root_id="user")
-        except ValueError:
-            continue
-        if same_physical_path(directory, cand_dir):
+        if _norm_rel_key(entry.directory_name) == target_rel_key:
             if entry.plugin_id in ("", plugin_id):
                 return _source_of(entry)
             return None
-
-    host_store = getattr(manager, "host_state_store", None)
-    if host_store is not None and not host_store.corrupt_locked:
-        if expected_rev is not None and (
-            host_store.state_rev,
-            getattr(host_store, "snapshot_epoch", None),
-        ) != expected_rev:
-            raise _SourceUnknown
-        exact_inst = host_store.get_install_by_key(make_install_key("user", rel_posix))
-        iter_items = None
-        matched_source: PluginSource | None = None
-        if (
-            isinstance(exact_inst, Mapping)
-            and not bool(exact_inst.get("removed", False))
-            and exact_inst.get("root_id") == "user"
-        ):
-            stored_pid = str(exact_inst.get("plugin_id") or "")
-            matched_source = _source_from_install_mapping(exact_inst) if stored_pid in ("", plugin_id) else None
-        else:
-            iter_items = host_store.iter_installs(root_id="user", include_removed=False)
-            for _key, inst in iter_items:
-                cand_rel = inst.get("rel_code_path")
-                if not isinstance(cand_rel, str) or _norm_rel_key(cand_rel) != target_rel_key:
-                    continue
-                try:
-                    cand_dir = catalog.resolve_rel_code_path(cand_rel, root_id="user")
-                except ValueError:
-                    continue
-                if same_physical_path(directory, cand_dir):
-                    stored_pid = str(inst.get("plugin_id") or "")
-                    if stored_pid in ("", plugin_id):
-                        matched_source = _source_from_install_mapping(inst)
-                    break
-        if expected_rev is not None and (
-            host_store.state_rev,
-            getattr(host_store, "snapshot_epoch", None),
-        ) != expected_rev:
-            raise _SourceUnknown
-        return matched_source
     return None
 
 
@@ -356,8 +284,6 @@ def _resolve_source(
     manager,
     candidates: tuple[object, ...],
     snapshot: object = None,
-    *,
-    expected_rev: tuple[int | None, int | None] | None = None,
 ) -> PluginSource | None:
     """The source from ``snapshot`` (the one the cache entry is keyed by),
     never a later state of the manager; the current one when it is None."""
@@ -374,7 +300,6 @@ def _resolve_source(
                 catalog,
                 manager,
                 pinned,
-                expected_rev=expected_rev,
             )
         try:
             # The directory comes from the key's resolved paths: classify it

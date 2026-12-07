@@ -775,58 +775,6 @@ def test_concurrent_mutate_and_ensure_imported_do_not_deadlock(tmp_path: Path):
     assert store.list_legacy_layout_migrated_ids() == ["concurrent_p"]
 
 
-def test_mutate_and_commit_imported_do_not_cache_concurrent_external_sig(
-    monkeypatch, tmp_path: Path
-):
-    import copy
-
-    state_path = tmp_path / HOST_STATE_FILENAME
-    store = HostStateStore(path=state_path)
-    store.mutate(lambda d: d["legacy_layout_migrated_ids"].append("base"))
-    assert store.state_rev == 1
-
-    real_atomic_write = hss.atomic_write_json
-
-    def _racy_atomic_write(path, data, **kwargs):
-        real_atomic_write(path, data, **kwargs)
-        # Simulate another process overwriting right after os.replace, before _stat_signature.
-        concurrent_doc = copy.deepcopy(data)
-        concurrent_doc["state_rev"] = int(data["state_rev"]) + 1
-        concurrent_doc["legacy_layout_migrated_ids"].append("external_winner")
-        real_atomic_write(path, concurrent_doc, **kwargs)
-
-    monkeypatch.setattr(hss, "atomic_write_json", _racy_atomic_write)
-    store.mutate(lambda d: d["legacy_layout_migrated_ids"].append("local"))
-    monkeypatch.setattr(hss, "atomic_write_json", real_atomic_write)
-
-    assert store.refresh_if_changed() is True
-    assert store.state_rev == 3
-    assert store.list_legacy_layout_migrated_ids() == ["base", "local", "external_winner"]
-
-    # Same protection for commit_imported_document()
-    import_path = tmp_path / "imported_host_state.json"
-    store2 = HostStateStore(path=import_path)
-    real_create = hss._atomic_create_json_if_missing
-
-    def _racy_create(path, data):
-        created = real_create(path, data)
-        if created:
-            concurrent_doc = copy.deepcopy(data)
-            concurrent_doc["state_rev"] = int(data["state_rev"]) + 1
-            concurrent_doc["legacy_layout_migrated_ids"].append("external_after_import")
-            real_atomic_write(path, concurrent_doc, ensure_ascii=False, indent=2)
-        return created
-
-    monkeypatch.setattr(hss, "_atomic_create_json_if_missing", _racy_create)
-    doc = make_empty_host_state()
-    assert store2.commit_imported_document(doc) is True
-    monkeypatch.setattr(hss, "_atomic_create_json_if_missing", real_create)
-
-    assert store2.refresh_if_changed() is True
-    assert store2.state_rev == 2
-    assert store2.list_legacy_layout_migrated_ids() == ["external_after_import"]
-
-
 def test_refresh_if_changed_retries_retryable_read_error_but_caches_corrupt_sig(
     monkeypatch, tmp_path: Path
 ):
@@ -879,37 +827,6 @@ def test_refresh_if_changed_retries_retryable_read_error_but_caches_corrupt_sig(
 
     assert store.refresh_if_changed() is False
     assert parse_calls["count"] == 1
-
-
-def test_sig_invalidated_rebuilds_empty_snapshot_when_post_write_file_disappears(
-    monkeypatch, tmp_path: Path
-):
-    state_path = tmp_path / HOST_STATE_FILENAME
-    store = HostStateStore(path=state_path)
-    store.mutate(lambda d: d["legacy_layout_migrated_ids"].append("p1"))
-    assert store.state_rev == 1
-
-    real_atomic_write = hss.atomic_write_json
-
-    def _vanishing_write(path: Path, data, **kwargs):
-        real_atomic_write(path, data, **kwargs)
-        path.unlink()
-
-    monkeypatch.setattr(hss, "atomic_write_json", _vanishing_write)
-    store.mutate(lambda d: d["legacy_layout_migrated_ids"].append("p2"))
-    monkeypatch.setattr(hss, "atomic_write_json", real_atomic_write)
-
-    assert store._file_sig is None
-    assert store._sig_invalidated is True
-
-    # Missing file on disk must NOT hit the empty-disk fast-path; it must rebuild empty state.
-    assert store.refresh_if_changed() is True
-    assert store._sig_invalidated is False
-    assert store.state_rev == 0
-    assert store.list_legacy_layout_migrated_ids() == []
-
-    # Subsequent refresh with file still absent takes the fast-path cleanly.
-    assert store.refresh_if_changed() is False
 
 
 def test_snapshot_epoch_increments_across_load_import_reset_and_mutate(tmp_path: Path):

@@ -53,7 +53,6 @@ from plugin.server.application.plugins.code_catalog import (
     PluginCodeCatalog,
     is_symlink_or_reparse_point,
     normalize_rel_key,
-    same_physical_path,
 )
 
 if TYPE_CHECKING:
@@ -204,21 +203,11 @@ class PluginDirectoryScanner:
             host_state_store=self._host_state_store,
         )
         snap = catalog.healthy_snapshot()
+        pending_gc_keys = catalog.pending_gc_rel_keys(snap)
 
-        by_exact_rel: dict[str, DiscoveredPlugin] = {}
-        by_norm_rel: dict[str, list[DiscoveredPlugin]] = {}
-
-        def _is_duplicate_discovery(rel_posix: str, abs_dir: Path) -> bool:
-            if rel_posix in by_exact_rel:
-                return True
-            for prev in by_norm_rel.get(normalize_rel_key(rel_posix), ()):
-                if same_physical_path(abs_dir, prev.directory_path):
-                    return True
-            return False
-
-        def _add_discovery(disc: DiscoveredPlugin) -> None:
-            by_exact_rel[disc.directory_name] = disc
-            by_norm_rel.setdefault(normalize_rel_key(disc.directory_name), []).append(disc)
+        # Why not track exact-string + samefile buckets? See code_catalog.normalize_rel_key:
+        # user plugin directories are keyed canonically by normalize_rel_key.
+        by_rel_key: dict[str, DiscoveredPlugin] = {}
 
         # 1. Active HostStateStore rel_code_path entries (.g/<8hex>/<id> & tracked flat)
         for _pid, inst in catalog.active_user_install_records(snap):
@@ -226,7 +215,8 @@ class PluginDirectoryScanner:
             if not isinstance(rel_raw, str) or not rel_raw:
                 continue
             rel_posix = rel_raw.replace("\\", "/").strip("/")
-            if not rel_posix or rel_posix in by_exact_rel:
+            rel_key = _norm_rel_key(rel_posix)
+            if not rel_posix or rel_key in pending_gc_keys or rel_key in by_rel_key:
                 continue
             try:
                 abs_dir = catalog.resolve_rel_code_path(rel_posix, root_id="user")
@@ -241,33 +231,24 @@ class PluginDirectoryScanner:
                 continue
             if not catalog.is_user_managed_code_path(abs_dir):
                 continue
-            if _is_duplicate_discovery(rel_posix, abs_dir) or catalog.is_pending_gc_path(
-                rel_posix, abs_dir, snap=snap
-            ):
-                continue
-            _add_discovery(
-                DiscoveredPlugin(
-                    root_id="user",
-                    directory_name=rel_posix,
-                    directory_path=abs_dir,
-                    plugin_id=self._load_plugin_id(abs_dir),
-                )
+            by_rel_key[rel_key] = DiscoveredPlugin(
+                root_id="user",
+                directory_name=rel_posix,
+                directory_path=abs_dir,
+                plugin_id=self._load_plugin_id(abs_dir),
             )
 
         # 2. Unmanaged manual drop-ins with manifests via PluginCodeCatalog
-        for dropin_dir in catalog.scan_unmanaged_manual_dropins():
+        for dropin_dir in catalog.scan_unmanaged_manual_dropins(snap=snap):
             rel_posix = dropin_dir.name
-            if _is_duplicate_discovery(rel_posix, dropin_dir) or catalog.is_pending_gc_path(
-                rel_posix, dropin_dir, snap=snap
-            ):
+            rel_key = _norm_rel_key(rel_posix)
+            if rel_key in by_rel_key or rel_key in pending_gc_keys:
                 continue
-            _add_discovery(
-                DiscoveredPlugin(
-                    root_id="user",
-                    directory_name=rel_posix,
-                    directory_path=dropin_dir,
-                    plugin_id=self._load_plugin_id(dropin_dir),
-                )
+            by_rel_key[rel_key] = DiscoveredPlugin(
+                root_id="user",
+                directory_name=rel_posix,
+                directory_path=dropin_dir,
+                plugin_id=self._load_plugin_id(dropin_dir),
             )
 
         # 3. Bare immediate user directories without plugin.toml (still skipping
@@ -286,7 +267,8 @@ class PluginDirectoryScanner:
             name = child.name
             if name.startswith(".") or name.startswith("_"):
                 continue
-            if name in by_exact_rel:
+            rel_key = _norm_rel_key(name)
+            if rel_key in by_rel_key or rel_key in pending_gc_keys:
                 continue
             if is_symlink_or_reparse_point(child):
                 continue
@@ -303,20 +285,14 @@ class PluginDirectoryScanner:
             resolved = child.resolve(strict=False)
             if not catalog.is_user_managed_code_path(resolved):
                 continue
-            if _is_duplicate_discovery(name, resolved) or catalog.is_pending_gc_path(
-                name, resolved, snap=snap
-            ):
-                continue
-            _add_discovery(
-                DiscoveredPlugin(
-                    root_id="user",
-                    directory_name=name,
-                    directory_path=resolved,
-                    plugin_id=self._load_plugin_id(resolved),
-                )
+            by_rel_key[rel_key] = DiscoveredPlugin(
+                root_id="user",
+                directory_name=name,
+                directory_path=resolved,
+                plugin_id=self._load_plugin_id(resolved),
             )
 
-        return sorted(by_exact_rel.values(), key=lambda item: item.directory_name)
+        return sorted(by_rel_key.values(), key=lambda item: item.directory_name)
 
     @staticmethod
     def _load_plugin_id(dir_path: Path) -> str:

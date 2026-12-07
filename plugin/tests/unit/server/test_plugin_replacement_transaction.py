@@ -1295,9 +1295,6 @@ async def test_rollback_cleans_newly_created_profiles_toml_on_migrate_cancel(
 async def test_rollback_preserves_preexisting_profiles_toml(
     tmp_path: Path,
 ) -> None:
-    import asyncio
-    from plugin.server.application.plugins.gc import PluginGarbageCollector
-
     _exec_root, store, catalog = _make_tx_env(tmp_path)
     old_rel, old_dir = _seed_active_generation(catalog, store)
     profiles_path = tmp_path / "state" / "plugins" / "demo" / "config" / "profiles.toml"
@@ -1305,24 +1302,16 @@ async def test_rollback_preserves_preexisting_profiles_toml(
     original_content = '[config_profiles]\nactive = "existing"\n'
     profiles_path.write_text(original_content, encoding="utf-8")
 
-    gc = PluginGarbageCollector(catalog=catalog, host_state_store=store)
-    real_gc_run = gc.run
-    gc_calls = 0
-
-    def _fail_first_gc_before_delete():
-        nonlocal gc_calls
-        gc_calls += 1
-        if gc_calls == 1:
-            raise asyncio.CancelledError()
-        return real_gc_run()
-
-    gc.run = _fail_first_gc_before_delete  # type: ignore[method-assign]
+    def _fail_migrate_profiles(_pid: str, manifest_path: Path) -> bool:
+        if manifest_path.parent == old_dir:
+            return False
+        raise RuntimeError("migrate profiles failed")
 
     tx = PluginInstallationTransaction(
         catalog=catalog,
         host_state_store=store,
-        gc=gc,
         refresh_registry=None,
+        migrate_profiles_fn=_fail_migrate_profiles,
         check_root_separation=False,
     )
 
@@ -1330,12 +1319,14 @@ async def test_rollback_preserves_preexisting_profiles_toml(
         (new_dir / "plugin.toml").write_text(NEW_PLUGIN_MANIFEST, encoding="utf-8")
         return {}
 
-    with pytest.raises(asyncio.CancelledError):
+    with pytest.raises(InstallTransactionError) as exc_info:
         await tx.install_or_replace(
             InstallTransactionRequest(plugin_id="demo", channel="market"),
             prepare_payload=_prepare,
         )
 
+    assert exc_info.value.stage == "migrate_profiles"
+    assert exc_info.value.rollback_status == "completed"
     assert profiles_path.is_file()
     assert profiles_path.read_text(encoding="utf-8") == original_content
     assert store.get_install_record("demo")["rel_code_path"] == old_rel
@@ -1565,30 +1556,6 @@ async def test_rollback_restores_duplicate_normalized_install_record_for_same_pl
     assert dup_key in doc["installs"]
     assert doc["installs"][dup_key]["channel"] == "imported"
     assert nfc_dir.is_dir()
-
-    # Verify a distinct existing directory on NFC/NFD-distinct volumes is NOT popped on commit.
-    from plugin.server.application.plugins.code_catalog import same_physical_path as _same_phys
-
-    distinct_dir = catalog.user_exec_root / ".g" / "11111111" / "cafe\u0301"
-    distinct_dir.mkdir(parents=True, exist_ok=True)
-    if distinct_dir.exists() and not _same_phys(nfc_dir, distinct_dir):
-        (distinct_dir / "plugin.toml").write_text(
-            '[plugin]\nid = "demo"\nname = "Demo"\nentry = "main:Plugin"\nversion = "1.0.0"\n',
-            encoding="utf-8",
-        )
-        result = await tx.install_or_replace(
-            InstallTransactionRequest(
-                plugin_id="demo",
-                channel="market",
-                migrate_profiles=False,
-            ),
-            prepare_payload=_prepare,
-        )
-        final_installs = store.snapshot()["installs"]
-        assert nfc_key not in final_installs
-        assert dup_key in final_installs
-        assert distinct_dir.is_dir()
-        assert catalog.resolve_active_dir("demo") == result.plugin_dir
 
 
 @pytest.mark.asyncio

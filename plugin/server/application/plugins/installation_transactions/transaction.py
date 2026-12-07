@@ -74,7 +74,6 @@ from plugin.server.application.plugins.code_catalog import (
     PluginCodeCatalog,
     is_symlink_or_reparse_point,
     normalize_rel_key,
-    same_physical_path,
     to_long_path,
 )
 from plugin.server.application.plugins.gc import (
@@ -425,33 +424,6 @@ def _cleanup_uncommitted_generation(plugin_dir: Path, *, exec_root: Path) -> Non
         pass
 
 
-def _snapshot_relative_files(root_dir: Path) -> tuple[Path, ...]:
-    """Snapshot relative file paths under *root_dir* before post-commit GC runs."""
-    if not os.path.isdir(to_long_path(root_dir)):
-        return ()
-    rel_files: list[Path] = []
-    long_root = str(to_long_path(root_dir))
-    for dirpath, _dirnames, filenames in os.walk(long_root, followlinks=False):
-        rel_dir = os.path.relpath(dirpath, long_root)
-        rel_base = Path() if rel_dir == "." else Path(rel_dir)
-        for filename in filenames:
-            rel_files.append(rel_base / filename)
-    return tuple(rel_files)
-
-
-def _has_partial_or_complete_deletion(
-    old_plugin_dir: Path,
-    pre_gc_files: tuple[Path, ...],
-) -> bool:
-    """Return True if *old_plugin_dir* was removed or any pre-GC file disappeared."""
-    if not os.path.lexists(to_long_path(old_plugin_dir)):
-        return True
-    return any(
-        not os.path.lexists(to_long_path(old_plugin_dir / rel_file))
-        for rel_file in pre_gc_files
-    )
-
-
 async def _drain_shielded_future(future: asyncio.Future[Any] | None) -> None:
     """Wait for an in-flight thread future to settle across repeated cancellations."""
     if future is None:
@@ -634,7 +606,7 @@ class PluginInstallationTransaction:
         profiles_path: Path | None = None
         profiles_existed_before: bool | None = None
         migrate_profiles_future: asyncio.Future[Any] | None = None
-        old_dir_pre_gc_files: tuple[Path, ...] = ()
+        entered_post_commit_gc = False
         gc_future: asyncio.Future[Any] | None = None
         displaced_rel = (
             str(request.displaced_rel_code_path).strip()
@@ -743,14 +715,10 @@ class PluginInstallationTransaction:
                             and rel
                             and normalize_rel_key(rel) == norm_old_rel
                         ):
-                            cand_dir: Path | None = None
-                            with suppress(ValueError):
-                                cand_dir = catalog.resolve_rel_code_path(rel, root_id="user")
-                            if cand_dir is not None and os.path.lexists(to_long_path(cand_dir)):
-                                if old_plugin_dir is None or not same_physical_path(
-                                    old_plugin_dir, cand_dir
-                                ):
-                                    continue
+                            # Why not guard with os.path.samefile? See code_catalog.normalize_rel_key:
+                            # normalized keys are unique per physical plugin directory, so all
+                            # matching records represent the replaced install and stay rollback-safe
+                            # in displaced_installs.
                             popped = installs.pop(k, None)
                             if isinstance(popped, dict):
                                 displaced_installs.append((k, copy.deepcopy(popped)))
@@ -770,15 +738,7 @@ class PluginInstallationTransaction:
                                 popped = installs.pop(k, None)
                                 if isinstance(popped, dict):
                                     displaced_installs.append((k, copy.deepcopy(popped)))
-                deferred_other_active = {
-                    k: installs.pop(k)
-                    for k, _inst in iter_installs_in_doc(
-                        draft, root_id="user", include_removed=False, plugin_id=plugin_id
-                    )
-                    if k != new_install_key and k in installs
-                }
                 installs[new_install_key] = new_install
-                installs.update(deferred_other_active)
 
                 if request.autostart_approved is not None:
                     entry = draft["plugins"].setdefault(
@@ -895,12 +855,11 @@ class PluginInstallationTransaction:
             with suppress(Exception):
                 self._revoke_hot_reload_recovery(plugin_id)
 
-            if old_plugin_dir is not None and old_plugin_dir.is_dir():
-                old_dir_pre_gc_files = await asyncio.to_thread(
-                    _snapshot_relative_files,
-                    old_plugin_dir,
-                )
-
+            # Point of no return: PostStart restart & profile migration have succeeded.
+            # Why not os.walk old_plugin_dir before GC to detect partial deletion?
+            # Once post-commit GC begins, the new generation is live and cancellation
+            # must drain GC and settle forward rather than walking the old tree or rolling back.
+            entered_post_commit_gc = True
             gc_report: GarbageCollectReport | None = None
             try:
                 gc_future = asyncio.ensure_future(asyncio.to_thread(self.gc.run))
@@ -934,14 +893,7 @@ class PluginInstallationTransaction:
 
             recovered = True
             if committed:
-                if (
-                    gc_future is not None
-                    and old_plugin_dir is not None
-                    and _has_partial_or_complete_deletion(
-                        old_plugin_dir,
-                        old_dir_pre_gc_files,
-                    )
-                ):
+                if entered_post_commit_gc:
                     if not isinstance(exc, Exception):
                         raise
                     raise InstallTransactionError(
@@ -982,15 +934,7 @@ class PluginInstallationTransaction:
                         rollback_new_key = make_install_key("user", new_rel_code_path)
                         installs.pop(rollback_new_key, None)
                         if old_install_key is not None and old_install is not None:
-                            deferred_after_old = {
-                                k: installs.pop(k)
-                                for k, _inst in iter_installs_in_doc(
-                                    draft, root_id="user", include_removed=False, plugin_id=plugin_id
-                                )
-                                if k != old_install_key and k in installs
-                            }
                             installs[old_install_key] = copy.deepcopy(old_install)
-                            installs.update(deferred_after_old)
                         for disp_key, disp_inst in displaced_installs:
                             if disp_key != rollback_new_key and disp_key not in installs:
                                 installs[disp_key] = copy.deepcopy(disp_inst)
