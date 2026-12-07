@@ -329,12 +329,29 @@ class StreamingMixin:
         if self._should_drop_live_vision_stream(input_type):
             return
         ingress = getattr(self, "_dialogue_ingress", None)
-        if ingress is not None and ingress.platform_waiters and input_type in {"audio", "screen", "camera"}:
+        if ingress is not None and ingress.platform_waiters and (
+            input_type == "audio" or _is_live_share_frame(message)
+        ):
             return
         if input_type == "audio":
             await self._enqueue_audio_stream_data(message)
             return
         ingress = getattr(self, "_dialogue_ingress", None)
+        if ingress is not None and (ingress.platform_waiters or ingress.desktop_pending):
+            captured = dict(message)
+            captured.setdefault("_user_input_ingress_time", self._user_input_ingress_time(message))
+            epoch = getattr(self, "_user_session_abandon_epoch", 0)
+            socket = getattr(self, "websocket", None)
+            async def deliver():
+                if (getattr(self, "_user_session_abandon_epoch", 0) == epoch
+                        and getattr(self, "websocket", None) is socket):
+                    await self._stream_data_now(captured)
+            try:
+                ingress.defer_desktop(deliver, size=len(json.dumps(captured, default=str).encode("utf-8")))
+            except OverflowError:
+                await self.send_status(json.dumps({"code": "API_UNKNOWN_ERROR", "details": {
+                    "msg": "desktop_input_queue_full"}}))
+            return
         if ingress is None:
             await self._stream_data_now(message)
         else:
@@ -735,7 +752,12 @@ class StreamingMixin:
             if input_type == 'text':
                 # Text mode: send text directly.
                 if isinstance(data, str):
-                    memory_text = self._clean_frontend_memory_text(message.get("memory_text"))
+                    from main_logic.platform_turn import current_platform_turn
+                    platform_turn = current_platform_turn(self)
+                    trusted_platform = (platform_turn is not None
+                                        and platform_turn.output.request_id == message.get("request_id"))
+                    memory_text = (message.get("memory_text") if trusted_platform else
+                                   self._clean_frontend_memory_text(message.get("memory_text")))
                     message_source = str(message.get("source") or "").strip()
                     record_data = memory_text or data
                     # Additional turn context (knowledge/corpus/memory): start parallel retrieval as soon as original user text arrives,

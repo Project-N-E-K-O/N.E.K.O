@@ -93,6 +93,7 @@ class BuiltinQQ:
         self.lock = asyncio.Lock()
         self.qr_login = QQQrLogin()
         self._closed = False
+        self.lifecycle_generation = 0
         self.task: asyncio.Task | None = None
         self.connection: Any = None
         self.state = "stopped"
@@ -130,13 +131,16 @@ class BuiltinQQ:
             await self.store.update({"auto_connect": auto_connect}, revision)
             return await self.snapshot()
 
-    async def restore_connection(self) -> None:
+    async def restore_connection(self, *, expected_generation: int | None = None) -> None:
         """One attempt when the host master switch is restored/enabled, not on reads."""
+        generation = self.lifecycle_generation if expected_generation is None else expected_generation
         async with self.lock:
-            if self._closed or not self.enabled():
+            if self._closed or not self.enabled() or generation != self.lifecycle_generation:
                 return
             try:
                 config = await self.store.get()
+                if generation != self.lifecycle_generation:
+                    return
                 if not config["auto_connect"] or not config["app_id"] or not config["client_secret"]:
                     return
                 await self._start_locked()
@@ -233,7 +237,9 @@ class BuiltinQQ:
         self.task = asyncio.create_task(self._run(config), name="builtin-qq-official")
         return await self.snapshot()
 
-    async def stop(self) -> dict:
+    async def stop(self, *, retire_binding: bool = True) -> dict:
+        # Invalidate pending restores before waiting for their lifecycle lock.
+        self.lifecycle_generation += 1
         async with self.lock:
             if self.task and not self.task.done():
                 self.task.cancel()
@@ -241,7 +247,7 @@ class BuiltinQQ:
             self.task = None
             # Retire queued replies on an explicit stop, so changing credentials
             # cannot deliver a previous bot's replies through a new account.
-            if await self.bridge.bound_platform_for_plugin(PLUGIN_ID):
+            if retire_binding and await self.bridge.bound_platform_for_plugin(PLUGIN_ID):
                 await self.bridge.bind_plugin_platform(PLUGIN_ID, PLATFORM, enabled=False)
             self.state = "stopped"
             return await self.snapshot()
@@ -252,7 +258,7 @@ class BuiltinQQ:
             self._closed = True
             self.qr_login.cancel()
         if self.task is not None:
-            await self.stop()
+            await self.stop(retire_binding=False)
 
     async def _run(self, config: dict) -> None:
         connection = None
@@ -300,14 +306,23 @@ class BuiltinQQ:
                 raise RuntimeError("nekopower_disabled")
             if not message:
                 continue
-            payload = normalize_message(message)
-            if payload is None:
+            try:
+                payload = normalize_message(message)
+                if payload is None:
+                    continue
+                self.received += 1
+                answer = await self.bridge.handle_platform_inbound(QQ_SOURCE, payload)
+                self.last_inbound = str(answer.get("reason") or ("accepted" if answer.get("accepted") else "rejected"))
+                self.invalid_fields = [field for field in answer.get("invalid_fields", [])
+                                       if field in {"external_chat_id", "sender_id", "external_message_id"}]
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                # A single ingest failure must not take down both socket workers.
+                self.last_inbound = "ingest_failed:" + type(exc).__name__
+                self.invalid_fields = []
+                logger.warning("Built-in QQ ingest failed (%s)", type(exc).__name__)
                 continue
-            self.received += 1
-            answer = await self.bridge.handle_platform_inbound(QQ_SOURCE, payload)
-            self.last_inbound = str(answer.get("reason") or ("accepted" if answer.get("accepted") else "rejected"))
-            self.invalid_fields = [field for field in answer.get("invalid_fields", [])
-                                   if field in {"external_chat_id", "sender_id", "external_message_id"}]
 
     async def _deliver(self, connection: Any) -> None:
         while True:
@@ -343,11 +358,17 @@ class BuiltinQQ:
             raise
         except Exception as exc:
             # Never display exception bodies/URLs; QQ API codes are safe numbers.
+            from utils.connection.qq.open_platform import QQOpenPlatformAPIError, QQMessageNotSent
+            if isinstance(exc, QQMessageNotSent) or (
+                isinstance(exc, QQOpenPlatformAPIError) and (
+                    400 <= exc.http_status < 500 or (exc.http_status < 500 and exc.err_code))
+            ):
+                ack["status"] = "failed"
             code = getattr(exc, "err_code", None)
             self.last_delivery = type(exc).__name__
             if type(code) is int:
                 self.last_delivery += f":{code}"
-            logger.warning("Built-in QQ delivery uncertain (%s)", self.last_delivery)
+            logger.warning("Built-in QQ delivery %s (%s)", ack["status"], self.last_delivery)
         await self._ack_item(ack)
 
     async def _ack_item(self, ack: dict) -> None:

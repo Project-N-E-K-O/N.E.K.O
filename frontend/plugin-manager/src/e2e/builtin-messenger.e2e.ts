@@ -464,7 +464,7 @@ test('后端注册的其他平台自动出现在总览并使用通用子页', as
   await expect(page.getByTestId('qq-platform-card')).toHaveCount(0)
   await page.getByTestId('ex-platform-card').getByRole('link', { name: '管理连接' }).click()
   await expect(page).toHaveURL(/adapters\/example-platform$/)
-  await expect(page.getByRole('heading', { name: '示例平台' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '示例平台', level: 1 })).toBeVisible()
   await page.getByRole('button', { name: '连接', exact: true }).click()
   await expect(page.getByRole('status')).toHaveText('已连接')
   await page.getByRole('button', { name: '断开连接', exact: true }).click()

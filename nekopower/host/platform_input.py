@@ -34,10 +34,10 @@ def normalize_attachments(value) -> list[PlatformAttachment]:
     """Keep bounded metadata, rejecting oversized or malformed containers."""
     if value is None:
         return []
-    if not isinstance(value, list) or len(value) > settings.PLATFORM_INPUT_MAX_ATTACHMENTS:
+    if not isinstance(value, list):
         raise ValueError("invalid_attachments")
     result = []
-    for item in value:
+    for item in value[:settings.PLATFORM_INPUT_MAX_ATTACHMENTS]:
         if not isinstance(item, dict):
             raise ValueError("invalid_attachment")
         mime = _label(item.get("content_type"), 128).lower().split(";", 1)[0]
@@ -74,10 +74,8 @@ def normalize_attachments(value) -> list[PlatformAttachment]:
 
 
 def normalize_reference(value) -> str:
-    if value is None or value == "":
-        return ""
     if not isinstance(value, str) or not re.fullmatch(r"[\x21-\x7e]{1,1024}", value):
-        raise ValueError("invalid_reference")
+        return ""
     return value
 
 
@@ -86,6 +84,8 @@ def render_content(text: str, content: dict) -> str:
     if not content.get("attachments") and not content.get("reference"):
         return text
     metadata = {}
+    if content.get("omitted_attachments"):
+        metadata["omitted_attachments"] = content["omitted_attachments"]
     if content.get("attachments"):
         metadata["attachments"] = []
         for item in content["attachments"]:

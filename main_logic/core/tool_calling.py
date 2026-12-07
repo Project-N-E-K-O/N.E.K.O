@@ -306,9 +306,9 @@ class ToolCallingMixin:
             arrival_turn = str(getattr(call.reply_owner, "speech_id", "") or "") or fallback_turn_id
             arrival_owner = self._toolkit_turn_owner(arrival_turn)
         # Marked before any await, so the turn end of this reply carries it
-        # and a turn started meanwhile does not. For self_settings / toolkit
-        # held by another source the mark is this call's own provisional
-        # entry (``_turn_provisional_acts``, read with the turn's flag by
+        # and a turn started meanwhile does not. Each call owns a provisional
+        # entry until the final permission check; denying it cannot clear
+        # other calls' action marks. For self_settings / toolkit the entry (``_turn_provisional_acts``, read with the turn's flag by
         # ``_close_turn_tool_state``): if the built-in one runs after all
         # (the other source left while we waited), only this entry is taken
         # back, and the built-in one marks the turn itself on a definitive
@@ -316,15 +316,12 @@ class ToolCallingMixin:
         self_marking_names = (self._self_settings_tool_name(), TOOLKIT_TOOL_NAME)
         provisional_entry = None
         if not self._only_looks_up(call.name) and not self._defers_acted_mark(call.name):
-            if call.name in self_marking_names:
-                provisional_entry = object()
-                provisional = getattr(self, "_turn_provisional_acts", None)
-                if not isinstance(provisional, set):
-                    provisional = set()
-                    self._turn_provisional_acts = provisional
-                provisional.add(provisional_entry)
-            else:
-                self._turn_acted_through_tools = True
+            provisional_entry = object()
+            provisional = getattr(self, "_turn_provisional_acts", None)
+            if not isinstance(provisional, set):
+                provisional = set()
+                self._turn_provisional_acts = provisional
+            provisional.add(provisional_entry)
         # The built-in toolkit's calls go in their turn's record on arrival,
         # before any await: a realtime turn can close while the call still
         # runs, and the post-turn check must still see that she called it.
@@ -366,7 +363,17 @@ class ToolCallingMixin:
             except Exception:
                 logger.debug("[%s] lighting the tool-wait bubble failed", self.lanlan_name, exc_info=True)
         if not self._is_dialogue_tool_allowed(call.name):
+            if provisional_entry is not None:
+                self._turn_provisional_acts.discard(provisional_entry)
+            if toolkit_entry is not None and toolkit_entry[1] == PENDING:
+                toolkit_entry[1] = INTERRUPTED
             return self._denied_dialogue_tool_result(call)
+        if provisional_entry is not None and call.name not in self_marking_names:
+            self._turn_provisional_acts.discard(provisional_entry)
+            if fallback_turn_id in self._toolkit_turn_lineage(
+                str(getattr(self, "current_speech_id", "") or "")
+            ):
+                self._turn_acted_through_tools = True
         if call.reply_owner is not None:
             from main_logic.reply_tail import reply_tail_registry
 

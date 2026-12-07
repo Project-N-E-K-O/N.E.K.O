@@ -490,10 +490,12 @@ class ChannelConsolidator:
         dm_peer_id = (peer_sender_id or external_chat_id) if chat_type == "dm" else ""
 
         # Reserved source IDs are assigned by the host, never by model output.
-        # Mixed legacy/native windows use the stricter native admission policy.
-        native_platform = any(
-            str(row.get("plugin_id") or "") == f"@host:{platform}" for row in raw_rows
-        )
+        # Split source boundaries before packing so native rows never suppress legacy writeback.
+        first_source = str(raw_rows[0].get("plugin_id") or "")
+        boundary = next((i for i, row in enumerate(raw_rows)
+                         if str(row.get("plugin_id") or "") != first_source), len(raw_rows))
+        raw_rows = raw_rows[:boundary]
+        native_platform = first_source == f"@host:{platform}"
 
         async def live_owner_status() -> bool | None:
             if chat_type != "dm":
@@ -598,8 +600,8 @@ class ChannelConsolidator:
                         not native_platform
                         or (
                             row.get("plugin_id") == f"@host:{platform}"
-                            and row.get("trust_tier") == "T1"
-                            and row.get("is_owner") == 1
+                            and ((row.get("trust_tier") == "T1" and row.get("is_owner") == 1)
+                                 or restore_content(row.get("content_json", "")).get("owner_verification_pending") is True)
                             and row.get("chat_type") == "dm"
                             and row.get("lanlan_name") == lanlan_name
                         )

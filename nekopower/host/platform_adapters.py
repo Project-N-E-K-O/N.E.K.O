@@ -93,6 +93,7 @@ class PlatformAdapterRegistry:
         self._entries: dict[str, tuple[PlatformDescriptor, PlatformAdapter]] = {}
         self._timeout = timeout
         self._closed = False
+        self._generations: dict[str, int] = {}
 
     def register(self, descriptor: PlatformDescriptor, adapter: PlatformAdapter) -> None:
         if self._closed:
@@ -139,21 +140,35 @@ class PlatformAdapterRegistry:
         adapter = self.get(adapter_id)
         if self._closed:
             raise RuntimeError("platform_registry_closed")
+        self._generations[adapter_id] = self._generations.get(adapter_id, 0) + 1
         await asyncio.wait_for(getattr(adapter, action)(), timeout=15)
         return await self.snapshot(adapter_id)
 
-    async def _lifecycle(self, method: str, ids: tuple[str, ...]) -> None:
+    def lifecycle_generations(self) -> dict[str, tuple[int, int | None]]:
+        return {key: (self._generations.get(key, 0), getattr(adapter, "lifecycle_generation", None))
+                for key, (_, adapter) in self._entries.items()}
+
+    async def _lifecycle(self, method: str, ids: tuple[str, ...], *, generations=None) -> None:
         async def run(adapter_id: str) -> None:
             try:
-                await asyncio.wait_for(getattr(self.get(adapter_id), method)(), timeout=15)
+                adapter = self.get(adapter_id)
+                kwargs = {}
+                if generations is not None:
+                    expected = generations.get(adapter_id)
+                    if expected is None or self.lifecycle_generations().get(adapter_id) != expected:
+                        return
+                    if expected[1] is not None:
+                        kwargs["expected_generation"] = expected[1]
+                await asyncio.wait_for(getattr(adapter, method)(**kwargs), timeout=15)
             except Exception as exc:
                 logger.warning("Platform lifecycle failed: adapter=%s operation=%s type=%s",
                                adapter_id, method, type(exc).__name__)
         await asyncio.gather(*(run(adapter_id) for adapter_id in ids))
 
-    async def restore_connections(self, adapter_ids: tuple[str, ...] | None = None) -> None:
+    async def restore_connections(self, adapter_ids: tuple[str, ...] | None = None, *, generations=None) -> None:
         if not self._closed:
-            await self._lifecycle("restore_connection", tuple(self._entries) if adapter_ids is None else adapter_ids)
+            await self._lifecycle("restore_connection", tuple(self._entries) if adapter_ids is None else adapter_ids,
+                                  generations=generations)
 
     async def close(self) -> None:
         if not self._closed:

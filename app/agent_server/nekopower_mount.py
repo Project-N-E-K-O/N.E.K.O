@@ -1296,6 +1296,27 @@ class HttpMemoryBridge:
             logger.debug("[MemoryBridge] get_owner_identity failed (exc_type=%s)", type(exc).__name__)
             return empty
 
+    async def bind_qq_qr_owner_account(self, account_id: str) -> Dict[str, Any]:
+        from utils import instance_access
+        from config import MEMORY_SERVER_PORT
+        path = "/internal/identity/owner/qq-qr-bind"
+        try:
+            key = await asyncio.to_thread(instance_access.instance_key)
+            proof = instance_access.internal_service_proof(key, "POST", path, port=MEMORY_SERVER_PORT)
+            resp = await self._client().post(
+                self._url(path), json={"account_id": account_id},
+                headers={instance_access.INTERNAL_SERVICE_HEADER: proof}, timeout=self._timeout_seconds,
+            )
+            if resp.status_code != 200:
+                return {"persisted": False, "status_code": resp.status_code}
+            data = resp.json()
+            return data if isinstance(data, dict) else {"persisted": False}
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("[MemoryBridge] QR binding unavailable (%s)", type(exc).__name__)
+            return {"persisted": False, "reason": "unavailable"}
+
     async def bind_owner_account(self, account_id: str, *, bound_by: str = "user_ui") -> Dict[str, Any]:
         clean = str(account_id or "").strip()
         if not clean:
@@ -1742,6 +1763,8 @@ async def restore_platform_connections() -> None:
         from nekopower.host.platform_adapters import configured_platform_ids
         from nekopower.host.paths import data_root
 
+        existing_host = peek_host()
+        generations = existing_host.platform_adapters.lifecycle_generations() if existing_host is not None else None
         adapter_ids = await configured_platform_ids(lambda: data_root() / "nekopower")
         if not adapter_ids:
             return
@@ -1749,7 +1772,10 @@ async def restore_platform_connections() -> None:
             return
         host = await ready_host()
         if not _platform_restore_stopping and nekopower_on():
-            await host.platform_adapters.restore_connections(adapter_ids)
+            if existing_host is host:
+                await host.platform_adapters.restore_connections(adapter_ids, generations=generations)
+            elif existing_host is None:
+                await host.platform_adapters.restore_connections(adapter_ids)
     except Exception as exc:
         logger.warning("[Agent] Platform auto-connect restore failed (exc_type=%s)", type(exc).__name__)
 

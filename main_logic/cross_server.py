@@ -1764,7 +1764,7 @@ async def run_sync_connector(
                                 text_output_cache = ''
                                 text_output_request_id = None
                                 text_output_proof = None
-                                text_output_source = None
+                                # A retry remains in this assistant turn; retain its origin.
                             
                             if message["data"] == "memory flush":
                                 # A starting session waits until the writes queued before it are sent,

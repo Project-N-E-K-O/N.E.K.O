@@ -742,7 +742,7 @@ class TrustSnapshot:
             return False
         entity = (self._pool.get("entities") or {}).get(owner_id) or {}
         record = (entity.get("accounts") or {}).get(normalized) or {}
-        return record.get("bound_by") == "user_qq_qr"
+        return record.get("qq_qr_owner_verified") is True
 
     def owner_summary(self) -> dict[str, Any]:
         """Read-only summary of the persisted owner entity and its bound accounts."""
@@ -1812,6 +1812,7 @@ def _unbind_locked(
     # starts lying precisely when someone undoes a mistake, which is the moment
     # it most needs to be trusted.
     record.pop("bound_by", None)
+    record.pop("qq_qr_owner_verified", None)
     fresh["accounts"][account_id] = record
     draft.pool["account_index"][account_id] = candidate
     remaining_adjustment = sum(
@@ -2072,6 +2073,19 @@ _OWNER_BOUND_BY_VALUES = frozenset({"user_ui", "user_pairing_code", "user_qq_qr"
 async def abind_owner_account(
     account_id: Any, *, bound_by: str = "user_ui", require_unlinked: bool | None = None,
 ) -> dict[str, Any]:
+    """Generic binding records audit provenance, never QR authentication."""
+    return await _abind_owner_account(account_id, bound_by=bound_by, require_unlinked=require_unlinked)
+
+
+async def abind_verified_qq_owner(account_id: Any) -> dict[str, Any]:
+    """Only the signed host QR completion endpoint may attest this identity."""
+    return await _abind_owner_account(account_id, bound_by="user_qq_qr", verified_qq=True)
+
+
+async def _abind_owner_account(
+    account_id: Any, *, bound_by: str = "user_ui", require_unlinked: bool | None = None,
+    verified_qq: bool = False,
+) -> dict[str, Any]:
     """Bind an external account into the single persisted owner entity. HUMAN-TRIGGERED ONLY.
 
     When ``require_unlinked`` is True (the default for ``user_pairing_code`` and ``user_qq_qr``),
@@ -2164,7 +2178,16 @@ async def abind_owner_account(
             "added_accounts": sorted(post_accounts - pre_owner_accounts),
         }
 
-    persisted, value = await asyncio.to_thread(_with_pool_write, _mutator)
+    def attest(draft):
+        changed, value = _mutator(draft)
+        if verified_qq:
+            owner = draft.entity(value["owner_entity_id"])
+            record = owner["accounts"][normalized]
+            changed = changed or record.get("qq_qr_owner_verified") is not True
+            record["qq_qr_owner_verified"] = True
+        return changed, value
+
+    persisted, value = await asyncio.to_thread(_with_pool_write, attest)
     result = dict(value or {})
     result["persisted"] = bool(persisted)
     result["account_id"] = normalized

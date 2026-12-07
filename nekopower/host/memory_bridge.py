@@ -385,6 +385,10 @@ class MemoryBridge(Protocol):
     async def get_owner_identity(self) -> dict[str, Any]:
         """Fetch persisted owner entity summary (backed by ``GET /internal/identity/owner``)."""
 
+    async def bind_qq_qr_owner_account(self, account_id: str) -> dict[str, Any]:
+        """Attest an account from the host's verified official QR completion."""
+        return {"persisted": False, "changed": False, "is_owner_dm": False}
+
     async def bind_owner_account(
         self,
         account_id: str,
@@ -524,6 +528,10 @@ class NullMemoryBridge:
 
     async def get_owner_identity(self) -> dict[str, Any]:
         return {"loaded": False, "owner_entity_id": None, "accounts": []}
+
+    async def bind_qq_qr_owner_account(self, account_id: str) -> dict[str, Any]:
+        """Attest an account from the host's verified official QR completion."""
+        return {"persisted": False, "changed": False, "is_owner_dm": False}
 
     async def bind_owner_account(
         self,

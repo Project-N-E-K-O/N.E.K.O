@@ -98,7 +98,6 @@ async def test_native_facts_only_ingress_verified_owner_human_messages(tmp_path,
         await s.seed("wrong tier", tier="T2")
         await s.seed("assistant invented this", direction="out")
         await s.seed("different speaker", sender="stranger")
-        await s.seed("legacy plugin row", plugin="ordinary-plugin")
         expected = await s.seed("I prefer jasmine tea.")
         result = await s.run()
         assert result["status"] == "consolidated"
@@ -208,7 +207,7 @@ async def test_native_real_qr_binding_writes_owner_facts(tmp_path, monkeypatch):
     monkeypatch.setattr(trust_store, "pool_path", lambda: str(tmp_path / "trust.json"))
     trust_store.reset_for_tests()
     try:
-        await trust_store.abind_owner_account("qq_official:owner", bound_by="user_qq_qr")
+        await trust_store.abind_verified_qq_owner("qq_official:owner")
         trust_store.reset_for_tests()
         await trust_store.aload_pool()
         assert not trust_store.trust_snapshot().is_owner_account("qq_official:owner")
@@ -263,9 +262,10 @@ async def test_owner_extract_route_real_qr_identity_and_stage1_guard(tmp_path, m
     capture = Mock()
     monkeypatch.setattr(long_term_sync, "queue_capture_after_extraction", capture)
     try:
-        await trust_store.abind_owner_account(
-            "qq_official:owner", bound_by="user_ui" if change_at == "ordinary_binding" else "user_qq_qr",
-        )
+        if change_at == "ordinary_binding":
+            await trust_store.abind_owner_account("qq_official:owner", bound_by="user_ui")
+        else:
+            await trust_store.abind_verified_qq_owner("qq_official:owner")
         async def language(*args, **kwargs):
             if change_at == "language":
                 await trust_store.aunbind_owner_account("qq_official:owner")
@@ -325,3 +325,43 @@ async def test_attachment_annotations_and_quotes_are_not_owner_facts(tmp_path):
         assert (await s.run())["status"] == "consolidated"
         assert s.memory.extract_calls[0]["messages"] == ["I like tea."]
         assert (await s.cursor())["last_message_id"] == only_attachment
+
+
+async def test_mixed_source_windows_preserve_legacy_then_native_writeback(tmp_path):
+    async with setup(tmp_path, platform="second_platform") as s:
+        legacy = await s.seed("legacy fact", plugin="ordinary-plugin")
+        native = await s.seed("native fact")
+        assert (await s.run())["status"] == "consolidated"
+        assert (await s.cursor())["last_message_id"] == legacy
+        assert s.memory.memo_calls
+        assert (await s.run())["status"] == "consolidated"
+        assert (await s.cursor())["last_message_id"] == native
+        assert s.memory.extract_calls[-1]["messages"] == ["native fact"]
+
+
+async def test_unknown_ingress_owner_is_recoverable_but_explicit_nonowner_is_not(tmp_path):
+    async with setup(tmp_path) as s:
+        await s.seed("explicit nonowner", owner=False, tier="T2")
+        mid = await s.seed("temporarily unknown", owner=False, tier="T2")
+        content = json.dumps({"version": 1, "text": "temporarily unknown", "owner_verification_pending": True})
+        await s.ledger.run(lambda conn: conn.execute("UPDATE channel_messages SET content_json=? WHERE id=?", (content, mid)))
+        assert (await s.run())["status"] == "consolidated"
+        assert s.memory.extract_calls[0]["messages"] == ["temporarily unknown"]
+
+
+@pytest.mark.parametrize("extracted", [[], [{"text": "committed fact"}]])
+async def test_revoked_during_persist_does_not_pin_or_lose_committed_result(extracted):
+    from memory.facts.signals import SignalsMixin
+    allowed = True
+    def authorize():
+        if not allowed:
+            raise PermissionError("revoked")
+    async def persist(*args, **kwargs):
+        nonlocal allowed
+        allowed = False
+        return extracted
+    store = SimpleNamespace(_allm_extract_facts=AsyncMock(return_value=extracted),
+        _apersist_new_facts=AsyncMock(side_effect=persist), _aadmit_pinned_candidates=AsyncMock())
+    assert await SignalsMixin.extract_facts(store, [], "Neko", authorization_check=authorize) == extracted
+    store._apersist_new_facts.assert_awaited_once()
+    store._aadmit_pinned_candidates.assert_not_awaited()

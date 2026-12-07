@@ -410,3 +410,28 @@ async def test_real_runtime_uses_updated_main_model_next_turn_and_after_restart(
         assert len(llm.requests) == 3
     finally:
         await host.shutdown()
+
+
+@pytest.mark.parametrize("protocol", [None, "kimi_code", "chat_template"])
+async def test_character_protocol_reaches_runtime_client(tmp_path, monkeypatch, protocol):
+    from utils import config_manager, llm_client
+    from utils.dialogue_model import configured_character_model
+    from nekopower.runtime.model import LLMClientProvider
+    raw = {**MAIN, "api_protocol": protocol}
+    manager = SimpleNamespace(aensure_region_resolved=AsyncMock(), aget_core_config=AsyncMock(return_value={}),
+                              aget_model_api_config=AsyncMock(return_value=raw))
+    monkeypatch.setattr(config_manager, "get_config_manager", lambda **kwargs: manager)
+    host = make_host(tmp_path, character_model_provider=configured_character_model)
+    factory = AsyncMock(return_value=object())
+    monkeypatch.setattr(llm_client, "create_chat_llm_async", factory)
+    try:
+        session = await bind(host)
+        config, _, _ = await host.task_agents.resolve_dialogue_model(
+            session, max_output_tokens=512, request_timeout_seconds=12)
+        assert config.api_protocol == protocol
+        await LLMClientProvider(config)._get_client()
+        assert factory.await_args.kwargs.get("api_protocol") == protocol
+        if protocol is None:
+            assert "api_protocol" not in factory.await_args.kwargs
+    finally:
+        await host.shutdown()

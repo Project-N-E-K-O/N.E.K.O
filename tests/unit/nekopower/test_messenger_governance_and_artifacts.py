@@ -7965,3 +7965,31 @@ async def test_channel_adapter_round27_deny_ends_the_batch_even_after_a_failed_w
         assert await lease_reservation_rows(host.ledger) == []
     finally:
         await host.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("own,rendered,expected", [
+    ("approve", "approve [quoted: approve Q42]", "evidence_missing_target_id"),
+    ("approve Q42", "approve Q42 [quoted: do not approve Q42]", ""),
+    ("do not approve Q42", "approve Q42", "evidence_contains_negation"),
+])
+async def test_structured_governance_evidence_uses_only_owner_words(tmp_path, own, rendered, expected):
+    bridge = _FakeMemoryBridge({"qq:10001"})
+    host = NekoPowerHost(root=tmp_path / "np", memory_bridge=bridge)
+    gov = GovernanceEngine(host.ledger, bridge, conversation=host.conversation, clock=lambda: 1_800_000_100.0)
+    slug = _channel_storage_key("Xiao8", "ext_qq_dm", "10001")
+    try:
+        mid = await _seed_channel_message(host, channel_slug=slug, chat_type="dm", text=rendered)
+        await host.ledger.run(lambda c: c.execute(
+            "UPDATE channel_messages SET content_json=? WHERE id=?",
+            (json.dumps({"version": 1, "text": own, "reference": {"text": "approve Q42"}}), mid),
+        ))
+        result = await gov.verify_evidence(evidence_ref=f"M{mid}", caller_channel_slug=slug,
+                                           action_kind="upsert_policy", required_target_id="Q42", require_non_negated=True)
+        assert result.ok == (not expected)
+        if expected:
+            assert result.reason == expected
+        else:
+            assert result.text == own
+    finally:
+        await host.shutdown()

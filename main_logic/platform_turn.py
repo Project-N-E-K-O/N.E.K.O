@@ -7,6 +7,8 @@ an output never redirects it to the desktop or another platform request.
 from __future__ import annotations
 
 import asyncio
+from collections import deque
+import logging
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -92,6 +94,38 @@ class DialogueIngress:
         self.desktop_count = 0
         self.desktop_idle = asyncio.Event()
         self.desktop_idle.set()
+        self._desktop_queue = deque()
+        self._desktop_bytes = 0
+        self._desktop_worker = None
+
+    @property
+    def desktop_pending(self):
+        return self._desktop_worker is not None
+
+    def defer_desktop(self, callback, *, size):
+        """Bounded FIFO; never await a platform reply in the websocket reader."""
+        if len(self._desktop_queue) >= 32 or self._desktop_bytes + size > 8 * 1024 * 1024:
+            raise OverflowError("desktop_input_queue_full")
+        self._desktop_queue.append((callback, size))
+        self._desktop_bytes += size
+        if self._desktop_worker is None:
+            self._desktop_worker = asyncio.create_task(self._drain_desktop())
+
+    async def _drain_desktop(self):
+        try:
+            async with self.desktop():
+                while self._desktop_queue:
+                    callback, size = self._desktop_queue.popleft()
+                    self._desktop_bytes -= size
+                    try:
+                        await callback()
+                    except Exception as exc:
+                        logging.getLogger(__name__).warning(
+                            "Deferred desktop input failed (%s)", type(exc).__name__)
+        finally:
+            self._desktop_queue.clear()
+            self._desktop_bytes = 0
+            self._desktop_worker = None
 
     @asynccontextmanager
     async def desktop(self):

@@ -92,6 +92,10 @@ class QQOpenPlatformAPIError(RuntimeError):
         )
 
 
+class QQMessageNotSent(RuntimeError):
+    """Failure before the message request: safe for a durable sender to retry."""
+
+
 class QQOpenPlatformUnsupportedError(RuntimeError):
     """The official Bot API does not offer this operation at all.
 
@@ -1810,7 +1814,7 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
             await self._ensure_token()
         except Exception as exc:
             if raise_errors:
-                raise
+                raise QQMessageNotSent(type(exc).__name__) from exc
             # The classified QQOpenPlatformAPIError used to escape here: the review
             # contract for these senders is "None means not delivered", and the caller
             # awaits them without a try, so raising lost the whole reply instead of
@@ -1981,7 +1985,7 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
             await self._ensure_token()
         except Exception as exc:
             if raise_errors:
-                raise
+                raise QQMessageNotSent(type(exc).__name__) from exc
             # Same reason as the group branch above.
             if self.logger:
                 self.logger.warning(f"[QQOpenPlatform] 私聊消息发送前 token 不可用: {exc}")

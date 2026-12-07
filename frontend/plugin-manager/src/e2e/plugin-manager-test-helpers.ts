@@ -90,6 +90,7 @@ export async function isolateAppearanceApis(page: Page) {
   await page.route('**/plugin/adapter%23appearance/ui/?*', (route) =>
     route.fulfill({ status: 404, contentType: 'text/html', body: 'No custom UI in this fixture' })
   )
+  await page.route("**/console/platform-adapters", route => route.fulfill({ json: { adapters: [] } }))
   return unexpectedRequests
 }
 

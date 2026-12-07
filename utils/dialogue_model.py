@@ -22,5 +22,5 @@ async def configured_character_model() -> dict[str, Any] | None:
         return None
     return {
         key: config.get(key)
-        for key in ("model", "base_url", "api_key", "provider_type")
+        for key in ("model", "base_url", "api_key", "provider_type", "api_protocol")
     }

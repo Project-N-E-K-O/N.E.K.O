@@ -99,6 +99,7 @@ class PlatformDialogueModels:
                     "base_url",
                     "api_key",
                     "provider_type",
+                    "api_protocol",
                     "supports_images",
                 )
                 if key in raw

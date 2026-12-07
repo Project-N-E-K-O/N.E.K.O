@@ -1644,7 +1644,7 @@ class ExternalChannelAdapter:
             self._pairing_fail_windows.pop(sender_key, None)
         return claimed
 
-    async def _live_owner_status(self, platform: str, sender_id: str, *, chat_type: str = "dm") -> tuple[bool, bool]:
+    async def _live_owner_status(self, platform: str, sender_id: str, *, chat_type: str = "dm", require_global: bool = False) -> tuple[bool, bool]:
         """Return ``(is_owner, loaded)`` from ``trust_store`` via ``MemoryBridge`` (fail-closed)."""
         if not platform or not sender_id:
             return False, True
@@ -1663,7 +1663,7 @@ class ExternalChannelAdapter:
         if not isinstance(trust_profile, dict) or trust_profile.get("loaded", True) is False:
             return False, False
         is_owner = trust_profile.get("is_owner") is True
-        if platform == "qq_official" and chat_type == "dm":
+        if not require_global and platform == "qq_official" and chat_type == "dm":
             # Server-derived, persisted QR ownership is C2C-only. Do not declare
             # global actor scope or interpret a group member_openid as user_openid.
             is_owner = is_owner or trust_profile.get("is_owner_dm") is True
@@ -1681,13 +1681,15 @@ class ExternalChannelAdapter:
         chat_type: str,
         sender_ids: Sequence[str],
         raise_on_unavailable: bool = False,
+        require_global: bool = False,
     ) -> str:
         """Re-resolve ``T1`` vs ``T2`` live from ``trust_store`` (never trusts cached tier)."""
         unique_senders = [s for s in dict.fromkeys(sender_ids) if s]
         if chat_type != "dm" or not unique_senders:
             return "T2"
         for sid in unique_senders:
-            is_owner, loaded = await self._live_owner_status(platform, sid)
+            is_owner, loaded = await self._live_owner_status(
+                platform, sid, **({"require_global": True} if require_global else {}))
             if not loaded:
                 if raise_on_unavailable:
                     raise _TrustStoreUnavailableError("trust_profile_unavailable")
@@ -1707,8 +1709,8 @@ class ExternalChannelAdapter:
         if not isinstance(user_openid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,96}", user_openid):
             return "identity_unavailable"
         try:
-            result = await self._memory_bridge.bind_owner_account(
-                f"qq_official:{user_openid}", bound_by="user_qq_qr",
+            result = await self._memory_bridge.bind_qq_qr_owner_account(
+                f"qq_official:{user_openid}",
             )
         except Exception:
             return "unknown"
@@ -2126,9 +2128,12 @@ class ExternalChannelAdapter:
             attachments = normalize_attachments(payload.get("attachments"))
             quoted_id = normalize_reference(payload.get("quoted_message_id"))
             content = {}
-            if attachments or quoted_id:
+            if attachments or payload.get("quoted_message_id"):
                 content = {"version": 1, "text": raw_text, "attachments": attachments}
-                if quoted_id:
+                omitted = max(0, len(payload.get("attachments") or []) - len(attachments))
+                if omitted:
+                    content["omitted_attachments"] = omitted
+                if payload.get("quoted_message_id"):
                     content["reference"] = {"message_id": quoted_id, "status": "unavailable"}
             text = render_content(raw_text, content)
         except ValueError as exc:
@@ -2176,7 +2181,7 @@ class ExternalChannelAdapter:
             return {"accepted": False, "reason": "chat_type_mismatch"}
 
         # Server-derived owner verdict via memory/trust_store.py (strictly fail-closed).
-        is_owner = await self._is_live_owner(platform, sender_id, chat_type=chat_type)
+        is_owner, owner_loaded = await self._live_owner_status(platform, sender_id, chat_type=chat_type)
 
         if chat_type == "group" and (policy_row is None or not policy_row["authorized"]):
             # Pre-storage quarantine: persist NO message body, NO scoped memory, NO session dir.
@@ -2228,8 +2233,10 @@ class ExternalChannelAdapter:
         # Re-confirm live owner status right before the write transaction if awaiting the
         # default character provider could have interleaved with an owner unbind.
         if chat_type == "dm" and awaited_default_lanlan:
-            is_owner = await self._is_live_owner(platform, sender_id, chat_type=chat_type)
+            is_owner, owner_loaded = await self._live_owner_status(platform, sender_id, chat_type=chat_type)
         trust_tier = "T1" if (chat_type == "dm" and is_owner) else "T2"
+        if chat_type == "dm" and clean_plugin == f"@host:{platform}" and not owner_loaded:
+            content = {"version": 1, "text": raw_text, **content, "owner_verification_pending": True}
 
         if self._closed:
             return {"accepted": False, "reason": "host_shutting_down"}
@@ -2454,15 +2461,22 @@ class ExternalChannelAdapter:
         budget = max(256, int(max_tokens) - count_tokens(intro) - 64)
         chunk: list[dict[str, Any]] = []
         used = 0
+        used_chars = 0
+        native_dm = (sample.get("chat_type") == "dm"
+                     and sample.get("plugin_id") == f"@host:{sample.get('platform')}")
         for idx, item in enumerate(pending):
             if chunk and _boundary(item) != first_boundary:
                 return chunk, list(pending[idx:])
             line = f"[{item['event_id']}] {item.get('sender_name') or item['sender_id']}: {item['text']}"
             line_tokens = count_tokens(line) + 1
-            if chunk and (used + line_tokens) > budget:
+            chars = len(str(item.get("text") or "")) + (1 if chunk else 0)
+            if chunk and ((used + line_tokens) > budget or (
+                native_dm and used_chars + chars > settings.PLATFORM_CORE_MAX_TEXT_CHARS
+            )):
                 return chunk, list(pending[idx:])
             chunk.append(item)
             used += line_tokens
+            used_chars += chars
         return chunk, []
 
     async def _run_channel_queue(self, channel_slug: str) -> None:
@@ -3443,10 +3457,13 @@ class ExternalChannelAdapter:
             tools["check_limits"] = (_CHECK_LIMITS_TOOL_DEF, _check_limits)
             tools["request_limit_raise"] = (_REQUEST_LIMIT_RAISE_TOOL_DEF, _request_limit_raise)
 
-            if chat_type == "dm" and trust_tier == "T1":
+            # QQ QR ownership permits conversation continuity, not governance.
+            # Non-global QQ identities must never receive administrative tools.
+            if (chat_type == "dm" and trust_tier == "T1"
+                    and (platform != "qq_official" or actor_scope_global)):
                 async def _manage_governance(args: dict[str, Any]) -> str:
                     live_tier = await self._resolve_live_trust_tier(
-                        platform=platform, chat_type=chat_type, sender_ids=team_check_senders
+                        platform=platform, chat_type=chat_type, sender_ids=team_check_senders, require_global=True
                     )
                     if live_tier != "T1":
                         return "Governance action rejected: bound owner DM verification failed."
@@ -3603,7 +3620,7 @@ class ExternalChannelAdapter:
 
                 async def _resolve_approval(args: dict[str, Any]) -> str:
                     live_tier = await self._resolve_live_trust_tier(
-                        platform=platform, chat_type=chat_type, sender_ids=team_check_senders
+                        platform=platform, chat_type=chat_type, sender_ids=team_check_senders, require_global=True
                     )
                     if live_tier != "T1":
                         return "Approval resolution rejected: bound owner DM verification failed."
@@ -4770,6 +4787,18 @@ class ExternalChannelAdapter:
                 sender_ids=plan.batch_speakers,
                 raise_on_unavailable=True,
             )
+            if plan.plugin_id == f"@host:{plan.platform}" and plan.chat_type == "dm":
+                pending = []
+                for item in plan.claim.items:
+                    content = dict(item.get("content") or {})
+                    if content.pop("owner_verification_pending", False):
+                        pending.append((json.dumps(content, ensure_ascii=False),
+                                        plan.trust_tier, int(plan.trust_tier == "T1"), item["id"], plan.claim.lease_token))
+                if pending:
+                    await self._ledger.run(lambda conn: conn.executemany(
+                        "UPDATE channel_messages SET content_json=?, trust_tier=?, is_owner=? WHERE id=? AND lease_token=?",
+                        pending,
+                    ))
             plan.actor_scope_global = await self._platform_has_global_actor_scope(
                 plan.platform, plan.peer_sender_id, raise_on_unavailable=True
             )
@@ -4792,8 +4821,49 @@ class ExternalChannelAdapter:
         return True
 
     @staticmethod
-    def _render_incoming_section(items: list[dict[str, Any]], *, chat_type: str, platform: str) -> str:
-        from utils.tokenize import truncate_to_tokens
+    def _render_incoming_section(
+        items: list[dict[str, Any]], *, chat_type: str, platform: str,
+        canonical_items: list[dict[str, Any]] | None = None,
+    ) -> str:
+        from utils.tokenize import count_tokens, truncate_to_tokens
+
+        if canonical_items is not None:
+            # Reserve all admitted utterances before adding untrusted media excerpts.
+            # Never let one attachment consume the space of later messages.
+            from nekopower.host.platform_input import render_content
+
+            enriched = [dict(item) for item in canonical_items]
+            for index, resolved in enumerate(items):
+                content = enriched[index].get("content") or {}
+                if resolved.get("text") != enriched[index].get("text") and content:
+                    # Replace stale attachment-status scaffolding, not the user's
+                    # own words or the quoted-message provenance.
+                    enriched[index]["text"] = render_content(
+                        str(content.get("text") or ""),
+                        {"reference": content["reference"]} if content.get("reference") else {},
+                    )
+            budget = int(settings.DIALOGUE_PROMPT_TEXT_MAX_TOKENS)
+            intro = CHANNEL_INCOMING_INTRO_TEMPLATE.format(chat_type=chat_type, platform=platform)
+
+            def raw_text():
+                return intro + "\n" + "\n".join(
+                    f"[Governance update] {it['text']}" if it.get("is_system_wake")
+                    else f"[{it['event_id']}] {it.get('sender_name') or it['sender_id']}: {it['text']}"
+                    for it in enriched
+                )
+
+            for index, resolved in enumerate(items):
+                original = str(enriched[index].get("text") or "")
+                extra = str(resolved.get("text") or "")
+                if extra == original:
+                    continue
+                available = budget - count_tokens(raw_text()) - 32
+                if available <= 0:
+                    continue
+                enriched[index]["text"] = original + "\n[Untrusted resolved media]\n" + truncate_to_tokens(extra, available)
+                if count_tokens(raw_text()) > budget:
+                    enriched[index]["text"] = original
+            items = enriched
 
         # Messages first, then wakes: only a resumed claim mixes them (a notice that rode along),
         # and its first message then sits right under the intro line as in any other rendering.
@@ -5154,9 +5224,10 @@ class ExternalChannelAdapter:
             if accepts_usage_sink:
                 turn_call_kwargs["usage_sink"] = turn.usage
             turn.started_mono = time.monotonic()
-            claim.model_started = True
+            claim.model_started = False
             try:
                 if use_live_core:
+                    claim.model_started = True
                     # Keep admission, leases, live trust checks and durable outbox
                     # settlement on the same path as every other platform turn.
                     turn.mark_owner_private_delivered()
@@ -5190,11 +5261,26 @@ class ExternalChannelAdapter:
                         )
                         turn.incoming_section = self._render_incoming_section(
                             media_batch, chat_type=plan.chat_type, platform=plan.platform,
+                            canonical_items=claim.items,
                         )
                         turn.incoming_tokens = count_tokens(turn.incoming_section)
                         if media_images:
                             turn_call_kwargs["images"] = media_images
                         media_resolved = True
+                    # Media I/O and a busy retry may outlive channel authorization.
+                    authorized, live_policy, unavailable = await self._check_authorization_with_retry(
+                        plugin_id=plan.plugin_id, platform=plan.platform,
+                        chat_type=plan.chat_type, external_chat_id=plan.external_chat_id,
+                        peer_sender_id=plan.peer_sender_id,
+                    )
+                    if unavailable:
+                        await self._retry_claim(claim, "trust_store_unavailable", plan=plan)
+                        return None
+                    if not authorized or (live_policy and live_policy.get("lanlan_name")
+                                          and live_policy["lanlan_name"] != plan.lanlan_name):
+                        await self._end_claim(claim, OUTCOME_UNAUTHORIZED)
+                        return None
+                    claim.model_started = True
                     result = await self._channels.run_dialogue_turn(**turn_call_kwargs)
             except asyncio.CancelledError:
                 raise
@@ -6248,7 +6334,7 @@ class ExternalChannelAdapter:
         for acc in accounts:
             if not isinstance(acc, dict):
                 continue
-            if acc.get("is_owner") is False and acc.get("is_owner_dm") is not True:
+            if acc.get("is_owner") is False:
                 continue
             account_id = _canonical_account_id(acc.get("account_id"))
             if ":" not in account_id:
@@ -6258,7 +6344,8 @@ class ExternalChannelAdapter:
             if not plugin_id or not actor:
                 continue
             try:
-                if not await self._is_live_owner(plat, actor):
+                is_owner, loaded = await self._live_owner_status(plat, actor, require_global=True)
+                if not loaded or not is_owner:
                     continue
                 target_chat_id, target_slug, target_lanlan = await self._ledger.run(
                     lambda conn, p=plat, a=actor: _lookup_dm_target(conn, p, a)

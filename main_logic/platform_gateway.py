@@ -55,9 +55,15 @@ class OwnerDialogueGateway:
                 return outcome("session_busy")
             task = asyncio.create_task(self._run(request))
             self.entries[key] = (fingerprint, task, now)
+            def discard_unstarted(done):
+                if (not done.cancelled() and done.exception() is None
+                        and not done.result()["started"]
+                        and self.entries.get(key, (None, None))[1] is done):
+                    self.entries.pop(key, None)
+            task.add_done_callback(discard_unstarted)
         # A dropped HTTP connection must not cancel a committed model turn.
         result = await asyncio.shield(task)
-        if not result["started"] and result["reason"] == "session_busy":
+        if not result["started"]:
             if self.entries.get(key, (None, None))[1] is task:
                 self.entries.pop(key, None)
         authorized = await self.authorize(request)
@@ -67,127 +73,103 @@ class OwnerDialogueGateway:
                            started=result["started"])
         return dict(result)
 
+    @staticmethod
+    def _busy(manager):
+        session = manager.session
+        return (getattr(manager, "_takeover_active", False)
+                or getattr(manager, "is_starting", False)
+                or getattr(manager, "is_hot_swap_imminent", False)
+                or getattr(manager, "_reload_pending", False)
+                or getattr(manager, "_starting_session_count", 0)
+                or (manager.is_active and getattr(manager, "input_mode", "text") != "text")
+                or getattr(manager, "pending_input_data", None)
+                or getattr(manager, "_pending_input_flush_active", False)
+                or getattr(manager, "_request_staged_images", None)
+                or (session is not None and (
+                    not session.is_idle() or getattr(session, "_pending_images", None))))
+
     async def _run(self, request):
         started = False
         try:
             async with asyncio.timeout(settings.PLATFORM_CORE_TURN_TIMEOUT_SECONDS):
                 manager = self.managers().get(request.character)
-                if manager is None:
+                if manager is None or self._busy(manager):
                     return outcome("session_busy")
-                # Reject live voice BEFORE reserving the text lane. Merely
-                # receiving a QQ message must not drop microphone frames while
-                # an authority request is waiting on another process.
-                if manager.is_active and getattr(manager, "input_mode", "text") != "text":
+                # Startup, trust and media I/O must not reserve the desktop lane.
+                if not manager.is_active or not manager.session_ready:
+                    await manager.start_session(manager.websocket, new=False, input_mode="text")
+                if not manager.is_active or not manager.session_ready or self._busy(manager):
                     return outcome("session_busy")
-                async with manager._dialogue_ingress.platform():
-                    # Do not tear down a voice conversation, a visit/takeover,
-                    # startup, or an uncommitted desktop attachment batch.
-                    if (getattr(manager, "_takeover_active", False)
-                            or getattr(manager, "is_starting", False)
-                            or getattr(manager, "is_hot_swap_imminent", False)
-                            or getattr(manager, "_reload_pending", False)
-                            or getattr(manager, "_starting_session_count", 0)
-                            or (manager.is_active and getattr(manager, "input_mode", "text") != "text")
-                            or getattr(manager, "pending_input_data", None)
-                            or getattr(manager, "_pending_input_flush_active", False)):
+                admitted_session = manager.session
+                admitted_epoch = getattr(manager, "_user_session_abandon_epoch", 0)
+                # PROMPT-INTEGRATION: transport media guidance is transient input;
+                # persona, memory and response orchestration belong to the shared Core.
+                turn_text, turn_images = request.text, []
+                if request.contents:
+                    if self.resolve_media is None:
+                        return outcome("media_unavailable")
+                    try:
+                        media = await self.resolve_media(request.character, request.contents)
+                        from utils.tokenize import truncate_to_tokens
+                        turn_text = media["guidance"] + "\n" + truncate_to_tokens(
+                            "\n".join(media["texts"]), settings.PLATFORM_MEDIA_PROMPT_MAX_TOKENS,
+                        )
+                        turn_images = [image["data"] for image in media["images"]]
+                    except Exception:
+                        # Metadata fallback is honest; never start another reply model.
+                        turn_text = request.text
+                authorized = await self.authorize(request)
+                if authorized is not True:
+                    return outcome("session_busy" if authorized is None else "owner_not_authorized")
+                ingress = manager._dialogue_ingress
+                # Do not wait behind another turn with a now-stale authorization.
+                if ingress.platform_waiters or ingress.desktop_count or ingress.desktop_pending:
+                    return outcome("session_busy")
+                async with ingress.platform():
+                    if (self.managers().get(request.character) is not manager
+                            or manager.session is not admitted_session
+                            or getattr(manager, "_user_session_abandon_epoch", 0) != admitted_epoch
+                            or not manager.is_active or not manager.session_ready or self._busy(manager)):
                         return outcome("session_busy")
-                    session = manager.session
-                    if session is not None and (
-                            not session.is_idle() or getattr(session, "_pending_images", None)):
-                        return outcome("session_busy")
-                    if getattr(manager, "_request_staged_images", None):
-                        return outcome("session_busy")
-                    authorized = await self.authorize(request)
-                    if authorized is not True:
-                        return outcome("session_busy" if authorized is None else "owner_not_authorized")
-                    # Startup uses desktop defaults, so the next desktop turn
-                    # does not inherit a platform tool list or a replacement persona.
-                    if not manager.is_active or not manager.session_ready:
-                        await manager.start_session(manager.websocket, new=False, input_mode="text")
-                    if not manager.is_active or not manager.session_ready:
-                        return outcome("session_busy")
-                    if self.managers().get(request.character) is not manager:
-                        return outcome("session_busy")
-                    admitted_session = manager.session
-                    authorized = await self.authorize(request)
-                    if authorized is not True:
-                        return outcome("session_busy" if authorized is None else "owner_not_authorized")
-                    if (manager.session is not admitted_session or not manager.is_active
-                            or not manager.session_ready or getattr(manager, "input_mode", "text") != "text"
-                            or getattr(manager, "is_hot_swap_imminent", False)
-                            or getattr(manager, "_takeover_active", False)
-                            or getattr(manager, "_starting_session_count", 0)
-                            or not manager.session.is_idle()):
-                        return outcome("session_busy")
-                    # PROMPT-INTEGRATION: platform.owner_live_turn -- trusted
-                    # transport identity stays outside prompt text. User input
-                    # is ordinary user content, never a system instruction.
                     wire_id = "platform:" + hashlib.sha256(json.dumps([
                         request.character, request.platform, request.sender_id,
                         request.chat_id, request.request_id,
                     ], ensure_ascii=False).encode()).hexdigest()
-                    turn_text = request.text
-                    turn_images = []
-                    before_media_epoch = getattr(manager, "_user_session_abandon_epoch", 0)
-                    if request.contents:
-                        if self.resolve_media is None:
-                            return outcome("media_unavailable")
-                        try:
-                            media = await self.resolve_media(request.character, request.contents)
-                            from utils.tokenize import truncate_to_tokens
-                            turn_text = media["guidance"] + "\n" + truncate_to_tokens(
-                                "\n".join(media["texts"]), settings.PLATFORM_MEDIA_PROMPT_MAX_TOKENS,
-                            )
-                            turn_images = [image["data"] for image in media["images"]]
-                        except Exception:
-                            # Honest metadata fallback; never start a separate reply model.
-                            turn_text = request.text
-                        # Media I/O can take time. Trust and the live session must still match.
-                        authorized = await self.authorize(request)
-                        if authorized is not True:
-                            return outcome("session_busy" if authorized is None else "owner_not_authorized")
-                        if (manager.session is not admitted_session or not manager.is_active
-                                or not manager.session_ready or not manager.session.is_idle()
-                                or getattr(manager, "_user_session_abandon_epoch", 0) != before_media_epoch
-                                or getattr(manager, "input_mode", "text") != "text"
-                                or getattr(manager, "is_hot_swap_imminent", False)
-                                or getattr(manager, "_takeover_active", False)
-                                or getattr(manager, "_starting_session_count", 0)
-                                or getattr(manager, "pending_input_data", None)
-                                or getattr(manager, "_pending_input_flush_active", False)
-                                or getattr(manager.session, "_pending_images", None)
-                                or getattr(manager, "_request_staged_images", None)
-                                or self.managers().get(request.character) is not manager):
-                            return outcome("session_busy")
-                    admitted_session = manager.session
-                    admitted_epoch = getattr(manager, "_user_session_abandon_epoch", 0)
                     output = PlatformTurnOutput(wire_id)
                     access = OwnerTurnAccess()
-                    async with bind_platform_turn(manager, output, access):
-                        started = True
-                        await manager._process_stream_input({
-                            "input_type": "text", "data": turn_text,
-                            **({"platform_images": turn_images} if turn_images else {}),
-                            "memory_text": turn_text, "source": "platform_owner",
-                            "request_id": wire_id,
-                        })
-                        # Final notifications can be dispatched by Core child tasks.
-                        await asyncio.wait_for(output.ended.wait(), timeout=2.0)
-                        text = "".join(output.parts).strip()
-                        if (manager.session is not admitted_session
-                                or self.managers().get(request.character) is not manager
-                                or getattr(manager, "_user_session_abandon_epoch", 0) != admitted_epoch):
-                            return outcome("core_session_changed", started=True)
-                    # Restore normal session policy before hot-swap/prewarm tasks
-                    # capture their context; never install restricted QQ tools as
-                    # the next desktop session's permanent tool definitions.
-                    await manager._finalize_turn_after_emit()
-                    return outcome("" if text else "core_empty_reply", text=text, started=True)
+                    # History contains canonical user words, not media prompts/JSON.
+                    memory_text = request.text
+                    if request.contents:
+                        memory_text = "\n".join(str(c.get("text") or "") for c in request.contents).strip()
+                        if not memory_text:
+                            memory_text = "[attachment]"
+                    try:
+                        async with bind_platform_turn(manager, output, access):
+                            started = True
+                            await manager._process_stream_input({
+                                "input_type": "text", "data": turn_text,
+                                **({"platform_images": turn_images} if turn_images else {}),
+                                "memory_text": memory_text, "source": "platform_owner",
+                                "request_id": wire_id,
+                            })
+                            await asyncio.wait_for(output.ended.wait(), timeout=2.0)
+                            text = "".join(output.parts).strip()
+                            if (manager.session is not admitted_session
+                                    or self.managers().get(request.character) is not manager
+                                    or getattr(manager, "_user_session_abandon_epoch", 0) != admitted_epoch):
+                                return outcome("core_session_changed", started=True)
+                        return outcome("" if text else "core_empty_reply", text=text, started=True)
+                    finally:
+                        # Always release request-local access/output first. An abandoned
+                        # session resets its debt itself; never finalize its successor.
+                        if (started and manager.session is admitted_session
+                                and self.managers().get(request.character) is manager
+                                and getattr(manager, "_user_session_abandon_epoch", 0) == admitted_epoch):
+                            await manager._finalize_turn_after_emit()
         except TimeoutError:
-            return outcome("core_timeout", started=started)
+            return outcome("core_timeout" if started else "session_busy", started=started)
         except asyncio.CancelledError:
             raise
         except Exception:
-            # Never expose prompts, credentials, model exceptions or fall back
-            # to a second generation with a different conversation.
-            return outcome("core_unavailable", started=started)
+            # Pre-admission failures are retryable and never cached.
+            return outcome("core_unavailable" if started else "session_busy", started=started)

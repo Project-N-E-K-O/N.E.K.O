@@ -935,7 +935,7 @@ class GovernanceEngine:
         def load_row(conn: sqlite3.Connection) -> dict[str, Any] | None:
             row = conn.execute(
                 "SELECT id, channel_slug, platform, external_chat_id, chat_type, direction, "
-                "sender_id, text, created_at FROM channel_messages WHERE id = ?",
+                "sender_id, text, content_json, created_at FROM channel_messages WHERE id = ?",
                 (msg_id,),
             ).fetchone()
             return dict(row) if row is not None else None
@@ -956,7 +956,11 @@ class GovernanceEngine:
             )
             return res
 
-        msg_text = str(row.get("text") or "")
+        from nekopower.host.platform_input import restore_content
+
+        content = restore_content(row.get("content_json"))
+        # Rendered ledger text includes untrusted quotes and attachment metadata.
+        msg_text = str(content.get("text") or "") if content else str(row.get("text") or "")
         excerpt = format_evidence_excerpt(canonical_ref, msg_text)
 
         async def _fail(reason: str, *, tier: str = "T2") -> EvidenceResult:

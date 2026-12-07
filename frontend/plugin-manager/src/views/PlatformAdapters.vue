@@ -56,8 +56,16 @@
           ></router-link>
         </footer>
       </article>
+      <article v-for="adapter in pluginAdapters" :key="adapter.id" class="platform-card">
+        <h2>{{ adapter.name }}</h2>
+        <p class="card-description">{{ adapter.description }}</p>
+        <footer class="card-footer">
+          <router-link :to="`/adapter/${encodeURIComponent(adapter.id)}/ui`"
+            :aria-label="adapter.name">{{ t('manage') }}<el-icon><ArrowRight /></el-icon></router-link>
+        </footer>
+      </article>
     </section>
-    <div v-if="!loading && !catalogError && !platforms.length" class="search-empty" role="status">
+    <div v-if="!loading && !catalogError && !platforms.length && !pluginAdapters.length" class="search-empty" role="status">
       <p>{{ t('noResults') }}</p>
       <el-button @click="query = ''">{{ t('clear') }}</el-button>
     </div>
@@ -69,6 +77,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ArrowRight, Refresh, Search } from '@element-plus/icons-vue'
 import { getPlatformAdapters, type PlatformAdapterStatus } from '@/api/platformAdapters'
+import { usePluginStore } from '@/stores/plugin'
 import { platformPresentation } from './platformAdapterCatalog'
 import { platformAdapterMessages } from './platformAdapterMessages'
 const { t, te } = useI18n({
@@ -78,6 +87,11 @@ const { t, te } = useI18n({
 })
 const query = ref('')
 const loading = ref(false)
+const pluginStore = usePluginStore()
+const pluginAdapters = computed(() => pluginStore.pluginSummariesWithStatus.filter(adapter =>
+  adapter.type === 'adapter' && adapter.id !== 'mcp_adapter' &&
+  [adapter.id, adapter.name].some(value => value.toLocaleLowerCase().includes(query.value.trim().toLocaleLowerCase()))
+))
 const catalog = ref<PlatformAdapterStatus[]>([])
 const catalogError = ref(false)
 const platformName = (platform: PlatformAdapterStatus) => {
@@ -124,7 +138,10 @@ async function poll() {
   if (document.visibilityState !== 'hidden') await refresh()
   if (!disposed) timer = setTimeout(poll, 5000)
 }
-onMounted(poll)
+onMounted(() => {
+  void pluginStore.fetchPluginSummaries().catch(() => { catalogError.value = true })
+  void poll()
+})
 onUnmounted(() => {
   disposed = true
   clearTimeout(timer)

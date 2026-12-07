@@ -731,6 +731,11 @@ class SignalsMixin:
                     await self._apersist_new_facts(lanlan_name, [], source_messages=messages, progress_pass='a',
                                                    source_accepted=drained)
                     # Brought-back candidates join the pinned section as they would have.
+                    if authorization_check is not None:
+                        try:
+                            authorization_check()
+                        except Exception:
+                            return []
                     await self._aadmit_pinned_candidates(lanlan_name, drained, conversation_at=conversation_at)
                 else:
                     await self.arecord_extraction_progress(lanlan_name, 'a', messages)
@@ -746,6 +751,11 @@ class SignalsMixin:
             progress_pass='a',
         )
         if memory_subject is None:
+            if authorization_check is not None:
+                try:
+                    authorization_check()
+                except Exception:
+                    return created
             # Private chat only: the pinned section renders into the private
             # prompt, so scoped (group / member) content must never enter it.
             await self._aadmit_pinned_candidates(

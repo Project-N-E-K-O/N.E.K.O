@@ -319,10 +319,10 @@ async def test_qr_owner_invalid_identity_never_mutates_trust(openid):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
     from nekopower.host.channel_adapter import ExternalChannelAdapter
-    memory = SimpleNamespace(bind_owner_account=AsyncMock())
+    memory = SimpleNamespace(bind_qq_qr_owner_account=AsyncMock())
     adapter = SimpleNamespace(_memory_bridge=memory)
     assert await ExternalChannelAdapter.bind_qq_qr_owner(adapter, openid) == "identity_unavailable"
-    memory.bind_owner_account.assert_not_awaited()
+    memory.bind_qq_qr_owner_account.assert_not_awaited()
 
 
 @pytest.mark.parametrize("response,expected", [
@@ -337,10 +337,10 @@ async def test_qr_owner_requires_persistence_confirmation(response, expected):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
     from nekopower.host.channel_adapter import ExternalChannelAdapter
-    memory = SimpleNamespace(bind_owner_account=AsyncMock(return_value=response))
+    memory = SimpleNamespace(bind_qq_qr_owner_account=AsyncMock(return_value=response))
     adapter = SimpleNamespace(_memory_bridge=memory)
     assert await ExternalChannelAdapter.bind_qq_qr_owner(adapter, "qr-owner") == expected
-    memory.bind_owner_account.assert_awaited_once_with("qq_official:qr-owner", bound_by="user_qq_qr")
+    memory.bind_qq_qr_owner_account.assert_awaited_once_with("qq_official:qr-owner")
 
 
 async def test_qr_owner_real_trust_persistence_and_dm_reply(tmp_path, monkeypatch):
@@ -361,7 +361,7 @@ async def test_qr_owner_real_trust_persistence_and_dm_reply(tmp_path, monkeypatc
     service = BuiltinQQ(host.paths.root, adapter, factory=Connection)
     mock_qr(service)
     try:
-        assert (await memory.bind_owner_account("qq_official:existing-owner", bound_by="user_qq_qr"))["persisted"]
+        assert (await memory.bind_qq_qr_owner_account("qq_official:existing-owner"))["persisted"]
         qr = await service.qr_start(revision=0)
         result = await service.qr_poll(session_id=qr["session_id"])
         assert result["owner_binding"] == "bound"
@@ -409,7 +409,7 @@ async def test_qr_owner_source_is_dm_only_revocable_and_no_linked_elevation(tmp_
         with pytest.raises(trust_store.TrustIdentityError):
             await trust_store.abind_owner_account("qq:ordinary-qq", bound_by="user_qq_qr")
         assert not trust_store.trust_snapshot().is_owner_dm_account("qq_official:linked-b")
-        await trust_store.abind_owner_account("qq_official:qr-owner", bound_by="user_qq_qr")
+        await trust_store.abind_verified_qq_owner("qq_official:qr-owner")
         await trust_store.abind_owner_account("qq_official:ordinary-bind", bound_by="user_ui")
         snap = trust_store.trust_snapshot()
         assert snap.profile("qq_official:qr-owner")["is_owner_dm"] is True
@@ -420,5 +420,50 @@ async def test_qr_owner_source_is_dm_only_revocable_and_no_linked_elevation(tmp_
         snap = trust_store.trust_snapshot()
         assert not snap.is_owner_dm_account("qq_official:qr-owner")
         assert not snap.profile("qq_official:qr-owner")["is_owner_dm"]
+    finally:
+        trust_store.reset_for_tests()
+
+
+async def test_generic_qr_tag_cannot_attest_and_pairing_preserves_real_proof(tmp_path, monkeypatch):
+    from memory import trust_store
+    monkeypatch.setattr(trust_store, "pool_path", lambda: str(tmp_path / "trust.json"))
+    trust_store.reset_for_tests()
+    try:
+        await trust_store.abind_owner_account("qq_official:spoof", bound_by="user_qq_qr")
+        assert not trust_store.trust_snapshot().is_owner_dm_account("qq_official:spoof")
+        await trust_store.abind_verified_qq_owner("qq_official:verified")
+        await trust_store.abind_owner_account("qq_official:verified", bound_by="user_pairing_code")
+        trust_store.reset_for_tests()
+        await trust_store.aload_pool()
+        assert trust_store.trust_snapshot().is_owner_dm_account("qq_official:verified")
+        assert not trust_store.trust_snapshot().is_owner_dm_account("qq_official:spoof")
+        await trust_store.aunbind_owner_account("qq_official:verified")
+        await trust_store.abind_owner_account("qq_official:verified", bound_by="user_qq_qr")
+        assert not trust_store.trust_snapshot().is_owner_dm_account("qq_official:verified")
+    finally:
+        trust_store.reset_for_tests()
+
+
+async def test_qr_attestation_endpoint_requires_service_signature(tmp_path, monkeypatch):
+    import httpx
+    from fastapi import FastAPI
+    from app.memory_server.trust_identity_routes import bind_verified_qq_owner
+    from memory import trust_store
+    from utils import instance_access
+    monkeypatch.setattr(instance_access, "instance_key", lambda: "test-key")
+    monkeypatch.setattr(trust_store, "pool_path", lambda: str(tmp_path / "trust.json"))
+    trust_store.reset_for_tests()
+    await trust_store.aload_pool()
+    app = FastAPI()
+    path = "/internal/identity/owner/qq-qr-bind"
+    app.add_api_route(path, bind_verified_qq_owner, methods=["POST"])
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:48912") as client:
+            body = {"account_id": "qq_official:qr-owner"}
+            assert (await client.post(path, json=body)).status_code == 403
+            proof = instance_access.internal_service_proof("test-key", "POST", path, port=48912)
+            response = await client.post(path, json=body, headers={instance_access.INTERNAL_SERVICE_HEADER: proof})
+            assert response.status_code == 200, response.text
+            assert response.json()["is_owner_dm"] is True
     finally:
         trust_store.reset_for_tests()

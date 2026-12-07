@@ -180,14 +180,19 @@ async def test_cancelled_waiter_rejoins_same_extraction():
     resolver = media.PlatformMediaResolver(transcribe, downloader=download)
     contents = [{"attachments": [{"type": "audio", "url": "recording"}]}]
     waiter = asyncio.create_task(resolver.resolve("cat", contents))
-    await entered.wait()
-    waiter.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await waiter
-    release.set()
-    result = await resolver.resolve("cat", contents)
-    assert "speech" in result["texts"][0]
-    download.assert_awaited_once()
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+        release.set()
+        result = await asyncio.wait_for(resolver.resolve("cat", contents), timeout=2)
+        assert "speech" in result["texts"][0]
+        download.assert_awaited_once()
+    finally:
+        release.set()
+        waiter.cancel()
+        await asyncio.gather(waiter, return_exceptions=True)
 
 
 async def test_text_and_media_count_budgets(monkeypatch):

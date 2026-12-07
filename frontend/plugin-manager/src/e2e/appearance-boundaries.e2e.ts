@@ -184,9 +184,10 @@ appearanceTest(
     await page.keyboard.press('Enter')
     await expect(group).toHaveAttribute('aria-expanded', 'true')
     await page.getByRole('button', { name: 'Collapse sidebar', exact: true }).click()
-    const adapterLink = sidebar.getByRole('button', { name: ADAPTER_NAME, exact: true })
-    await expect(adapterLink).toHaveAttribute('title', ADAPTER_NAME)
-    await adapterLink.click()
+    const catalogLink = sidebar.getByRole('button', { name: 'Platform adapters', exact: true })
+    await expect(catalogLink).toHaveAttribute('title', 'Platform adapters')
+    await catalogLink.click()
+    await page.getByRole('link', { name: ADAPTER_NAME, exact: true }).click()
     await expect(page).toHaveURL(
       `${PREVIEW_ORIGIN}/ui/adapter/${encodeURIComponent(ADAPTER_ID)}/ui`
     )
@@ -252,7 +253,7 @@ test.describe('sidebar zh-CN label rendering', () => {
     await page.setViewportSize({ width: 1280, height: 800 })
     await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
     // The adapter link arrives with the plugin list; sample only once every row is in place.
-    await expect(page.locator('.sidebar').getByRole('button', { name: ADAPTER_NAME, exact: true })).toBeVisible()
+    await expect(page.locator('.sidebar').getByRole('button', { name: '平台适配器', exact: true })).toBeVisible()
     const sampleIconTops = (toggleLabel: RegExp) =>
       page.evaluate(async (label) => {
         const tops = () =>

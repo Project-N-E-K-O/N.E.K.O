@@ -641,10 +641,84 @@ async def test_real_transport_reply_anchor_and_error_reporting(tmp_path, chat_ty
         assert service.bridge.ack_outbound.call_args.args[1]["status"] == "delivered"
     else:
         assert service.sent == 0
-        assert service.last_delivery == "QQOpenPlatformAPIError:40054002"
+        assert service.last_delivery == ("QQMessageNotSent" if failure == "token" else "QQOpenPlatformAPIError:40054002")
         assert "private-body-never-show" not in json.dumps(await service.snapshot())
-        assert service.bridge.ack_outbound.call_args.args[1]["status"] == "unknown_delivery"
+        assert service.bridge.ack_outbound.call_args.args[1]["status"] == "failed"
         assert conn._api.await_count == (0 if failure == "token" else 1)
         # Preserve the old contract for adapters that do not opt in.
         send = conn.send_group_message_segments if chat_type == "group" else conn.send_private_message_segments
         assert await send("test-target", [{"type": "text", "data": {"text": "test"}}]) is None
+
+
+async def test_shutdown_keeps_binding_but_explicit_stop_retires_it(tmp_path):
+    service = await configured(tmp_path)
+    await service.start()
+    await until(lambda: service.state == "connected")
+    service.bridge.bind_plugin_platform.reset_mock()
+    await service.close()
+    service.bridge.bind_plugin_platform.assert_not_awaited()
+    await service.stop()
+    service.bridge.bind_plugin_platform.assert_awaited_once_with(PLUGIN_ID, PLATFORM, enabled=False)
+
+
+async def test_ingress_failure_does_not_kill_receive_worker(tmp_path):
+    service = await configured(tmp_path)
+    service.bridge.handle_platform_inbound.side_effect = [RuntimeError("private payload"), {"accepted": True}]
+    await service.start()
+    try:
+        await until(lambda: service.state == "connected")
+        conn = service.connection
+        for mid in ("first", "second"):
+            await conn.messages.put({"message_type": "private", "user_id": "owner", "message_id": mid, "content": "hi"})
+        await until(lambda: service.bridge.handle_platform_inbound.await_count == 2)
+        assert not service.task.done()
+        assert service.last_inbound == "accepted"
+    finally:
+        await service.close()
+
+
+@pytest.mark.parametrize("status,expected", [(400, "failed"), (429, "failed"), (500, "unknown_delivery")])
+async def test_only_definitive_rejections_are_retried(tmp_path, status, expected):
+    from utils.connection.qq.open_platform import QQOpenPlatformAPIError
+    service = await configured(tmp_path)
+    connection = Connection()
+    connection.send_private_message_segments.side_effect = QQOpenPlatformAPIError(
+        method="POST", path="/redacted", http_status=status, err_code=1, message="private")
+    await service._send_item(connection, {"outbox_id": 1, "attempt_token": "lease", "reply_to_message_id": "m",
+        "external_chat_id": "owner", "chat_type": "dm", "text": "reply"})
+    assert service.bridge.ack_outbound.call_args.args[1]["status"] == expected
+
+
+async def test_pending_master_restore_cannot_override_explicit_stop(tmp_path, monkeypatch):
+    from app.agent_server import nekopower_mount
+    from nekopower.host import platform_adapters
+    service = await configured(tmp_path)
+    await service.set_auto_connect(auto_connect=True, revision=1)
+    host = qq_host(service)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def delayed_settings(root):
+        entered.set()
+        await release.wait()
+        return ("qq-official",)
+
+    monkeypatch.setattr(platform_adapters, "configured_platform_ids", delayed_settings)
+    monkeypatch.setattr(nekopower_mount, "peek_host", lambda: host)
+    monkeypatch.setattr(nekopower_mount, "ready_host", AsyncMock(return_value=host))
+    monkeypatch.setattr(nekopower_mount, "nekopower_on", lambda: True)
+    monkeypatch.setattr(nekopower_mount, "_platform_restore_stopping", False)
+    task = asyncio.create_task(nekopower_mount.restore_platform_connections())
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        await service.stop()
+        release.set()
+        await asyncio.wait_for(task, 2)
+        assert service.task is None and service.state == "stopped"
+        assert (await service.store.get())["auto_connect"] is True
+        await nekopower_mount.restore_platform_connections()
+        assert service.task is not None
+    finally:
+        release.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await service.close()

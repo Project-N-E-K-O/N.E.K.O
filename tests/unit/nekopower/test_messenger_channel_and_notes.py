@@ -216,6 +216,9 @@ class _InMemoryScopedBridge:
         except trust_store.TrustIdentityError as exc:
             return {"persisted": False, "status_code": exc.status_code, "detail": str(exc)}
 
+    async def bind_qq_qr_owner_account(self, account_id: str) -> dict[str, Any]:
+        return await trust_store.abind_verified_qq_owner(account_id)
+
     async def unbind_owner_account(self, account_id: str) -> dict[str, Any]:
         return await trust_store.aunbind_owner_account(account_id)
 

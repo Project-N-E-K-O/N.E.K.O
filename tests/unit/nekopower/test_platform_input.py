@@ -46,7 +46,7 @@ def test_unsafe_url_metadata_not_accepted(url):
     assert normalize_attachments([{"url": url}])[0]["url"] == ""
 
 
-@pytest.mark.parametrize("value", ["bad", {}, [None], [{}] * 9])
+@pytest.mark.parametrize("value", ["bad", {}, [None]])
 def test_invalid_attachment_containers_rejected(value):
     with pytest.raises(ValueError):
         normalize_attachments(value)
@@ -65,8 +65,7 @@ def test_metadata_limits_and_untrusted_fields():
 
 @pytest.mark.parametrize("value", [[], {}, "bad\nquote", "x" * 1025])
 def test_invalid_reference_rejected(value):
-    with pytest.raises(ValueError):
-        normalize_reference(value)
+    assert normalize_reference(value) == ""
 
 
 def test_renderer_never_claims_it_read_a_url():
@@ -173,8 +172,7 @@ async def test_references_resolve_in_scope_without_recursive_expansion(ingress):
 async def test_rejected_content_does_not_persist(ingress):
     host, bridge, source, scheduled, send = ingress
     assert (await send())["reason"] == "empty_text"
-    assert (await send(attachments=[{}] * 9))["reason"] == "invalid_attachments"
-    assert (await send(quoted_message_id="bad\nid"))["reason"] == "invalid_reference"
+    assert (await send(attachments="invalid"))["reason"] == "invalid_attachments"
     assert (await send(chat_type="dm", external_chat_id="u", attachments=[{"type": "image"}]))["reason"] == "unauthorized_dm"
     await bridge.set_channel_policy(platform=source.platform, external_chat_id="g", chat_type="group",
                                     lanlan_name="Cat", authorized=False)
@@ -267,6 +265,9 @@ async def test_group_media_reaches_scoped_reply_not_owner_core(ingress, monkeypa
     host, bridge, source, scheduled, send = ingress
     await send(attachments=[{"type": "image", "url": "https://cdn.example/signed"}])
     item = (await _latest_item(host, bridge))
+    before = await host.ledger.run(lambda c: tuple(c.execute(
+        "SELECT text, content_json FROM channel_messages WHERE id=?", (item["id"],)
+    ).fetchone()))
     bridge._owner_core_turn = AsyncMock(side_effect=AssertionError("group entered private Core"))
     post = AsyncMock(return_value=httpx.Response(200, json={
         "texts": ["resolved document excerpt; image_attached"],
@@ -301,8 +302,10 @@ async def test_group_media_reaches_scoped_reply_not_owner_core(ingress, monkeypa
     assert call["memory_scope"] == "scoped"
     assert "resolved document excerpt" not in item["text"]
     bridge._owner_core_turn.assert_not_awaited()
-    row = await host.ledger.run(lambda c: c.execute("SELECT content_json FROM channel_messages WHERE direction='in'").fetchone()[0])
-    assert "resolved document excerpt" not in row
+    after = await host.ledger.run(lambda c: tuple(c.execute(
+        "SELECT text, content_json FROM channel_messages WHERE id=?", (item["id"],)
+    ).fetchone()))
+    assert after == before
 
 
 @pytest.mark.parametrize("transcript", ["Can you hear me?", "", "  ", None])
@@ -321,3 +324,63 @@ def test_metadata_fallback_preserves_available_voice_transcript(transcript):
     assert document["body_status"] == "not_read"
     assert PLATFORM_AUDIO_GUIDANCE in rendered
     assert "secret-voice" not in rendered
+
+
+def test_attachment_overflow_and_long_valid_quote_keep_usable_input():
+    assert len(normalize_attachments([{}] * 9)) == settings.PLATFORM_INPUT_MAX_ATTACHMENTS
+    assert normalize_reference("a" * 1024) == "a" * 1024
+
+
+async def test_excess_attachments_and_invalid_quote_do_not_drop_text(ingress):
+    host, bridge, source, scheduled, send = ingress
+    result = await send(text="keep my words", attachments=[{}] * 12, quoted_message_id="bad\nid")
+    assert result["accepted"]
+    item = await _latest_item(host, bridge)
+    assert "keep my words" in item["text"]
+    assert len(item["content"]["attachments"]) == 8
+    assert item["content"]["omitted_attachments"] == 4
+    assert item["content"]["reference"]["status"] == "unavailable"
+
+
+@pytest.mark.parametrize("change", ["channel", "binding", "character", "unavailable"])
+async def test_media_wait_rechecks_admission_before_generation(ingress, monkeypatch, change):
+    from nekopower.host import platform_core_client
+    from tests.unit.nekopower.messenger_dispatch_helpers import state_by_external
+    host, bridge, source, scheduled, send = ingress
+    await send(text="question", attachments=[{"type": "file", "name": "report.txt"}])
+
+    async def resolve(**kwargs):
+        kwargs["batch"][0]["text"] = "resolved excerpt"
+        if change == "channel":
+            await host.ledger.run(lambda c: c.execute("UPDATE channel_policies SET authorized=0"))
+        elif change == "binding":
+            await bridge.bind_plugin_platform(source.binding_id, source.platform, enabled=False)
+        elif change == "character":
+            await host.ledger.run(lambda c: c.execute("UPDATE channel_policies SET lanlan_name='Other'"))
+        else:
+            monkeypatch.setattr(bridge, "_check_authorization_with_retry", AsyncMock(return_value=(False, None, True)))
+        return []
+
+    monkeypatch.setattr(platform_core_client, "resolve_batch_media", resolve)
+    await _dispatch_stored(bridge, monkeypatch)
+    assert not bridge._channels.calls
+    state = await state_by_external(host.ledger, "m1")
+    assert state["status"] == ("pending" if change == "unavailable" else "done")
+
+
+async def test_long_media_excerpt_preserves_later_claimed_utterance(ingress, monkeypatch):
+    from nekopower.host import platform_core_client
+    from tests.unit.nekopower.messenger_dispatch_helpers import state_by_external
+    host, bridge, source, scheduled, send = ingress
+    await send(text="FIRST_QUESTION", attachments=[{"type": "file", "name": "report.txt"}])
+    await send(text="LAST_QUESTION_MUST_REACH_MODEL", external_message_id="m2")
+    async def resolve(**kwargs):
+        kwargs["batch"][0]["text"] = "long file excerpt " * 10000
+        return []
+    monkeypatch.setattr(platform_core_client, "resolve_batch_media", resolve)
+    await _dispatch_stored(bridge, monkeypatch)
+    assert len(bridge._channels.calls) == 1
+    prompt = bridge._channels.calls[0]["prompt_text"]
+    assert "FIRST_QUESTION" in prompt and "LAST_QUESTION_MUST_REACH_MODEL" in prompt
+    assert "long file excerpt" in prompt
+    assert (await state_by_external(host.ledger, "m2"))["outcome"] == "replied"
