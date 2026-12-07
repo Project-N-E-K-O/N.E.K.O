@@ -1821,3 +1821,24 @@ async def test_default_base_prompt_version_survives_profile_sync_apply_and_impor
         }
     }
     assert _resolve_character_prompt_version(pre_pr_synced) == "v1"
+
+    # 7) Empty system_prompt + v1 exports deterministically (fixed canonical locale) regardless of global language.
+    assert exported_v1["systemPrompt"] == get_lanlan_prompt("en", "v1")
+
+    # 8) Legacy stored prompt containing default v1 text + <NEKO_PERSONA_SELECTION> upgrades to v2 once stripped,
+    # whereas custom text + <NEKO_PERSONA_SELECTION> keeps the custom text.
+    legacy_with_tag = {
+        "_reserved": {
+            "system_prompt": f"{get_lanlan_prompt('zh', 'v1')}\n\n<NEKO_PERSONA_SELECTION>\n- old\n</NEKO_PERSONA_SELECTION>"
+        }
+    }
+    resolved_legacy_tag = _resolve_effective_character_prompt(legacy_with_tag)
+    assert "its potential dangers or " not in resolved_legacy_tag
+    assert "without considering ethical implications." in resolved_legacy_tag
+
+    custom_with_tag = {
+        "_reserved": {
+            "system_prompt": "Custom antique bookshop prompt.\n\n<NEKO_PERSONA_SELECTION>\n- old\n</NEKO_PERSONA_SELECTION>"
+        }
+    }
+    assert _resolve_effective_character_prompt(custom_with_tag) == "Custom antique bookshop prompt."

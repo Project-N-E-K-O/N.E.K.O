@@ -619,6 +619,8 @@ def _resolve_effective_character_prompt(character_payload: dict) -> str:
     # Such historical fragments must no longer be fed directly to the model, whether or not persona_override remains.
     if _has_generated_persona_selection_prompt(stored_prompt):
         cleaned_prompt = strip_generated_persona_selection_prompt(stored_prompt)
-        return cleaned_prompt or _default_base_prompt()
+        if not cleaned_prompt or is_default_prompt(cleaned_prompt):
+            return _default_base_prompt()
+        return cleaned_prompt
 
     return stored_prompt

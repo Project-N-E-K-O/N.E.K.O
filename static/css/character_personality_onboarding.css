@@ -198,13 +198,13 @@
     row-gap: 18px;
 }
 
-.character-personality-card-featured {
+.character-personality-card.character-personality-card-featured {
     border-color: var(--jelly-blue-300);
     background: linear-gradient(180deg, #ffffff, #eaf6ff);
     box-shadow: 0 10px 0 rgba(125, 211, 252, 0.72);
 }
 
-.character-personality-card-featured::before {
+.character-personality-card.character-personality-card-featured::before {
     width: 60px;
     background: linear-gradient(90deg, var(--jelly-blue-300), var(--jelly-blue-500));
 }

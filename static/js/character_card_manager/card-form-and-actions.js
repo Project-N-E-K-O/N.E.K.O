@@ -1018,12 +1018,15 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             }
         } catch (e) {
             console.error('切换人设版本失败:', e);
+            if (form._personalitySyncSequence !== syncSequence) {
+                return;
+            }
             promptVersionToggle.checked = previousChecked;
             if (typeof showAlert === 'function') {
                 await showAlert(window.t ? window.t('character.personaPromptVersionSaveFailed') : '切换人设版本失败');
             }
         } finally {
-            if (promptVersionToggle.isConnected) {
+            if (promptVersionToggle.isConnected && form._personalitySyncSequence === syncSequence) {
                 promptVersionToggle.disabled = false;
             }
         }

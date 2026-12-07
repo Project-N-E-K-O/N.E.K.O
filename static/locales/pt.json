@@ -6698,7 +6698,7 @@
         },
         "personaV2Upgrade": {
             "title": "As personalidades integradas foram atualizadas para v2",
-            "message": "As personalidades integradas e a base padrão foram atualizadas para a v2, com respostas mais curtas e naturais, além dos novos estilos Conversa natural e Companhia gentil. Se preferir a experiência anterior, você pode voltar à v1 a qualquer momento pelo botão «Personalidade atualizada (v2)» no cartão do personagem."
+            "message": "As personalidades integradas e a base padrão foram atualizadas para a v2, com respostas mais curtas e naturais, além dos novos estilos exclusivos da v2 Conversa natural e Companhia gentil. Para as predefinições compatíveis e a base padrão, você pode voltar à v1 a qualquer momento pelo botão «Personalidade atualizada (v2)» no cartão do personagem."
         }
     },
     "survey": {

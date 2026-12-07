@@ -6698,7 +6698,7 @@
         },
         "personaV2Upgrade": {
             "title": "Built-in Personas Upgraded to v2",
-            "message": "Built-in personas and the default base prompt have been upgraded to v2 for shorter, more natural replies, along with new Natural Chat and Gentle Companion styles. You can switch any built-in card back to classic v1 anytime via the Upgraded Persona (v2) toggle in the Character Card."
+            "message": "Built-in personas and the default base prompt have been upgraded to v2 for shorter, more natural replies, along with new v2-only Natural Chat and Gentle Companion styles. For supported built-in presets and the default base, you can switch back to classic v1 anytime via the Upgraded Persona (v2) toggle in the Character Card."
         }
     },
     "survey": {

@@ -6698,7 +6698,7 @@
         },
         "personaV2Upgrade": {
             "title": "Las personalidades integradas se actualizaron a v2",
-            "message": "Las personalidades integradas y la base predeterminada se actualizaron a v2 para ofrecer respuestas más breves y naturales, junto con los nuevos estilos Charla natural y Compañía cálida. Si prefieres la experiencia anterior, puedes volver a v1 en cualquier momento desde el interruptor «Personalidad mejorada (v2)» en la tarjeta del personaje."
+            "message": "Las personalidades integradas y la base predeterminada se actualizaron a v2 para ofrecer respuestas más breves y naturales, junto con los nuevos estilos exclusivos de v2 Charla natural y Compañía cálida. En los ajustes preestablecidos compatibles y la base predeterminada puedes volver a v1 en cualquier momento desde el interruptor «Personalidad mejorada (v2)» en la tarjeta del personaje."
         }
     },
     "survey": {

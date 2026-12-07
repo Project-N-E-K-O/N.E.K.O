@@ -212,9 +212,12 @@ test('app.js persona v2 upgrade notice skips fresh installs and persists ack mar
     assert.ok(src.includes("kind: 'persona_v2_upgrade'"));
     assert.ok(src.includes("notice.personaV2Upgrade.title"));
     assert.ok(src.includes("notice.personaV2Upgrade.message"));
-    // Eligibility check must occur before /api/changelog mutates neko_last_notified_version
+    // Eligibility persistence call (not just the const declaration) must occur before /api/changelog mutates neko_last_notified_version
+    const persistIdx = src.indexOf("localStorage.setItem(PERSONA_V2_NOTICE_ELIGIBLE_KEY, '1')");
+    const changelogFetchIdx = src.indexOf("fetch(`/api/changelog?");
+    assert.ok(persistIdx > -1 && changelogFetchIdx > -1, 'expected eligibility setItem and changelog fetch');
     assert.ok(
-        src.indexOf('PERSONA_V2_NOTICE_ELIGIBLE_KEY') < src.indexOf("fetch(`/api/changelog?"),
+        persistIdx < changelogFetchIdx,
         'eligibility must be persisted before changelog advances neko_last_notified_version'
     );
 });
@@ -224,10 +227,16 @@ test('character card manager renders v2/v1 switch wired to persona-prompt-versio
         path.join(ROOT, 'static', 'js', 'character_card_manager', 'card-form-and-actions.js'),
         'utf8'
     );
+    const css = fs.readFileSync(
+        path.join(ROOT, 'static', 'css', 'character_personality_onboarding.css'),
+        'utf8'
+    );
     assert.ok(src.includes('character-persona-prompt-version-toggle'));
     assert.ok(src.includes('/persona-prompt-version`'));
     assert.ok(!src.includes('/persona-prompt-version/'));
     assert.ok(src.includes("input:not(.persona-prompt-version-toggle)"));
     assert.ok(src.includes('natural_chat: true'));
     assert.ok(src.includes('caring_assistant: true'));
+    assert.ok(src.includes('currentPersonality.hasVersionMeta'));
+    assert.ok(css.includes('.character-personality-card.character-personality-card-featured'));
 });

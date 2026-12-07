@@ -311,6 +311,7 @@
             this.currentCharacterName = String(characterName || '').trim() || await this.fetchCurrentCharacterName();
             this.currentLanguage = await resolveCurrentLanguage(this.currentCharacterName);
             this.presets = await this.fetchPresets(this.currentLanguage, true);
+            this.morePresetsExpanded = false;
             this.ensureOverlay();
             this.renderStageOne();
             this.showOverlay();
@@ -491,6 +492,7 @@
                 return false;
             }
 
+            this.morePresetsExpanded = false;
             this.ensureOverlay();
             this.renderStageOne();
             this.showOverlay();
@@ -511,6 +513,7 @@
                 return;
             }
 
+            this.morePresetsExpanded = false;
             this.ensureOverlay();
             this.renderStageOne();
             this.showOverlay();
@@ -1376,7 +1379,6 @@
 
         hideOverlay() {
             ++this.localeRefreshRunId;
-            this.morePresetsExpanded = false;
             if (this.overlay) {
                 this.overlay.hidden = true;
             }

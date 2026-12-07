@@ -128,7 +128,8 @@ def export_profile(name: str, raw: dict) -> dict:
             if detected_version != effective_version:
                 exported_system_prompt = get_lanlan_prompt(lang=detected_lang, version=effective_version)
         elif not raw_system_prompt and effective_version == PROMPT_VERSION_V1:
-            exported_system_prompt = get_lanlan_prompt(version=PROMPT_VERSION_V1)
+            # Use a fixed canonical locale so an unedited card never drifts across UI language changes.
+            exported_system_prompt = get_lanlan_prompt(lang="en", version=PROMPT_VERSION_V1)
     profile = {"schemaVersion": 1, "name": name, "nickname": raw.get("昵称", ""),
                "systemPrompt": exported_system_prompt,
                "fields": fields(ordinary, order if isinstance(order, list) else ()), "persona": persona}
