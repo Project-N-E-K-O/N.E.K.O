@@ -5911,7 +5911,7 @@ class TaskAgentManager(
         claimed = (kept is not None or unloaded is not None or untaken is not None) and not self._closed
         # Claimed synchronously before ``_release``, so an answer arriving
         # before it is handed on is refused rather than taking its place.
-        release_claim = ActiveSetFence(self._answering_closed).claim(commission_id) if claimed else None
+        release_claim = ActiveSetFence(self._answering_closed).try_claim(commission_id) if claimed else None
         handoff: asyncio.Task[Any] | None = None
         try:
             await self._release(commission_id)

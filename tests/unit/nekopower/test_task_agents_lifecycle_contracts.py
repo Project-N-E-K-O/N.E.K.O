@@ -52,6 +52,20 @@ def _find_method(path: Path, class_name: str, method_name: str) -> ast.FunctionD
     raise AssertionError(f"Method {class_name}.{method_name} not found in {path}")
 
 
+def _iter_self_attr_targets(target: ast.AST) -> list[str]:
+    """Recursively extract every ``self.<attr>`` name from simple or unpacked assignment targets."""
+    if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name) and target.value.id == "self":
+        return [target.attr]
+    if isinstance(target, (ast.Tuple, ast.List)):
+        found: list[str] = []
+        for elt in target.elts:
+            found.extend(_iter_self_attr_targets(elt))
+        return found
+    if isinstance(target, ast.Starred):
+        return _iter_self_attr_targets(target.value)
+    return []
+
+
 @pytest.mark.asyncio
 async def test_all_manager_attributes_initialized_in_init(tmp_path: Path) -> None:
     """Every ``self.<attr>`` assigned across ``TaskAgentManager``, its mixins, and ``TreeWork`` is initialized upfront."""
@@ -76,15 +90,11 @@ async def test_all_manager_attributes_initialized_in_init(tmp_path: Path) -> Non
                         elif isinstance(sub, ast.AugAssign):
                             targets = [sub.target]
                         for target in targets:
-                            if (
-                                isinstance(target, ast.Attribute)
-                                and isinstance(target.value, ast.Name)
-                                and target.value.id == "self"
-                            ):
+                            for attr_name in _iter_self_attr_targets(target):
                                 if is_init:
-                                    init_attrs.add(target.attr)
+                                    init_attrs.add(attr_name)
                                 else:
-                                    assigned_elsewhere.setdefault(target.attr, set()).add(
+                                    assigned_elsewhere.setdefault(attr_name, set()).add(
                                         f"{path.name}:{member.name}:{sub.lineno}"
                                     )
                 elif isinstance(member, ast.Assign):
@@ -178,6 +188,70 @@ async def test_commission_cleanup_specs_match_init_and_scopes(tmp_path: Path) ->
             assert "c2" in container
             if CleanupScope.COMMISSION_TERMINAL in spec.scopes:
                 assert "c1" not in container, f"COMMISSION_TERMINAL did not clear {spec.attr}"
+
+        # 4. Independent end-to-end boundary assertions (NOT derived from spec.scopes):
+        #    exercising real _release(requeue), _discard, and terminal ledger transition -> _on_commission_change.
+        sess_row = await host.ledger.create_session(
+            name="Boundary", lanlan_name="Lan", kind="single", runtime="builtin", workdir=str(tmp_path)
+        )
+        comm_row, _ = await host.ledger.create(
+            lanlan_name="Lan",
+            title="boundary",
+            dispatch_text="boundary",
+            user_text="boundary",
+            source="dispatch",
+            route="task_agent",
+            status="working",
+            session_id=sess_row.id,
+        )
+        cid = comm_row.id
+        sid = sess_row.id
+        mgr._sessions[cid] = _Session(commission_id=cid, session_id=sid)
+        mgr._held_by[sid] = cid
+        mgr._session_of[cid] = sid
+        mgr._queue.append(cid)
+        mgr._starting_workdirs[cid] = ("/tmp/work",)
+        mgr._pending_prefetched[cid] = (1, ["k1"])
+        mgr._queued_ready[cid] = lambda: True
+        mgr._candidates[cid] = ("p1",)
+        mgr._deferred_queued.add(cid)
+        mgr._voice_dispatched.add(cid)
+        mgr._tainted_commissions.add(cid)
+        mgr._ask_dialogue_fork_max_requests[cid] = 7
+
+        await mgr._release(cid)
+        # Requeue release clears slot-ephemeral buffers, drops _held_by because _deferred_queued was
+        # preserved across cleanup, and retains queue/round/terminal state for the next attempt.
+        assert cid not in mgr._sessions
+        assert cid not in mgr._starting_workdirs
+        assert cid not in mgr._pending_prefetched
+        assert sid not in mgr._held_by
+        assert cid in mgr._deferred_queued
+        assert cid in mgr._queued_ready
+        assert cid in mgr._candidates
+        assert cid in mgr._voice_dispatched
+        assert cid in mgr._tainted_commissions
+        assert cid in mgr._ask_dialogue_fork_max_requests
+
+        # Full _discard clears both slot-ephemeral and round-ephemeral state (including _deferred_queued
+        # and _queued_ready), while keeping terminal-only markers intact.
+        mgr._queue.remove(cid)
+        mgr._pending_prefetched[cid] = (2, ["k2"])
+        mgr._discard(cid)
+        assert cid not in mgr._pending_prefetched
+        assert cid not in mgr._deferred_queued
+        assert cid not in mgr._queued_ready
+        assert cid not in mgr._candidates
+        assert cid in mgr._voice_dispatched
+        assert cid in mgr._tainted_commissions
+        assert cid in mgr._ask_dialogue_fork_max_requests
+
+        # Terminal ledger transition invokes _on_commission_change and drops terminal-only markers.
+        moved = await host.ledger.transition(cid, "done", reason="boundary test complete")
+        assert moved.applied
+        assert cid not in mgr._voice_dispatched
+        assert cid not in mgr._tainted_commissions
+        assert cid not in mgr._ask_dialogue_fork_max_requests
     finally:
         await host.shutdown()
 
@@ -228,6 +302,13 @@ def test_active_set_fence_and_ref_count_fence_symmetry() -> None:
     with set_fence.hold("c1"):
         assert "c1" in backing_set
         assert set_fence.try_claim("c1") is None
+        with pytest.raises(RuntimeError, match="already held"):
+            set_fence.claim("c1")
+        with pytest.raises(RuntimeError, match="already held"):
+            with set_fence.hold("c1"):
+                pass
+        # Failed overlapping attempts must leave the original holder's key intact.
+        assert "c1" in backing_set
     assert "c1" not in backing_set
 
     with pytest.raises(RuntimeError, match="boom"):

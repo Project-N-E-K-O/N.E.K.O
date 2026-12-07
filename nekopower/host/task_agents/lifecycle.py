@@ -60,23 +60,36 @@ Commission placement transitions in ``TaskAgentManager``::
                                                    and settles usage on ``ENDED_STATUSES``; drops
                                                    ``COMMISSION_TERMINAL`` and prunes ``_session_of``
                                                    on terminal ``done`` / ``cancelled``
-    M8  any                 -> shutdown            ``shutdown`` cancels timers, drains ``_starting`` /
-                                                   ``_merges`` / ``_fork_records`` / ``_usage_writes``;
-                                                   anything left unpersisted reconciles on next open
+    M8  any                 -> shutdown            ``shutdown`` cancels timers and waits up to
+                                                   bounded timeouts on ``_starting`` / ``_merges`` /
+                                                   ``_fork_records`` / ``_usage_writes`` (via
+                                                   ``_settle_usage``); work still unfinished past
+                                                   timeout may keep running briefly or drop
+                                                   unpersisted usage on exit. On next host open,
+                                                   ``Ledger._reconcile()`` reconciles persisted
+                                                   commission/session rows only (never unpersisted
+                                                   usage).
 
 Concurrency fence taxonomy (in-memory only; never persisted)
 ------------------------------------------------------------
-* **Active-set fences** (``set[K]``, wrapped with ``ActiveSetFence``):
-  ``_settling_for_queue``, ``_taking_up``, ``_answering_closed``, ``_requeueing``,
-  ``_handing_claims``, ``_made_for_hand_over``, ``_merging``, ``_telling_of_copies``,
-  ``_copies_on_the_way``, ``_registering_forks``, ``_side_ask_dirs``, ``_staff_proposing``.
-  Cross-task claims (e.g. ``_answering_closed``, ``_requeueing``) use ``claim()``
-  so a queued ``done_callback`` cannot clear a newer caller's claim after the owning
-  invocation has already released its own.
-* **Reference-counted fences** (``dict[K, int]``, wrapped with ``RefCountFence``):
-  ``_noting``, ``_handing_back_to``, ``_copying_from``, ``_taint_persisting``,
-  ``_usage_writes_for``, ``_staff_asking``, ``_trees_making``, ``_trees_looking``.
-  Entries are always deleted when their count reaches zero (never left as ``0``).
+* **Active-set fences** (``set[K]``):
+  - Wrapped with ``ActiveSetFence``: ``_settling_for_queue``, ``_answering_closed``,
+    ``_requeueing``, ``_handing_claims``, ``_made_for_hand_over``.
+    Cross-task claims (``_answering_closed``, ``_requeueing``) use ``claim()`` /
+    ``try_claim()`` so a queued ``done_callback`` cannot clear a later caller's
+    claim after the owning invocation has already released its own.
+  - Semantically equivalent manual sets (not yet migrated): ``_taking_up``,
+    ``_merging``, ``_telling_of_copies``, ``_copies_on_the_way``,
+    ``_registering_forks``, ``_side_ask_dirs``, ``_staff_proposing``.
+* **Reference-counted fences** (``dict[K, int]``):
+  - Wrapped with ``RefCountFence``: ``_noting``, ``_handing_back_to`` (scoped
+    carry-on / hand-back paths; ``_beside``'s cross-method hold stays manual),
+    ``_taint_persisting``, ``_usage_writes_for``. Wrapped entries are always
+    deleted when their count reaches zero (never left as ``0``).
+  - Semantically equivalent manual ref-count dicts (not yet migrated):
+    ``_copying_from``, ``_staff_asking``.
+* **Scalar counters** (``int``, not dict-keyed — do not pass to ``RefCountFence``):
+  ``_usage_reading``, ``_trees_making``, ``_trees_looking``.
 * **Keyed locks & event holds**:
   ``_settle_locks``, ``_usage_asks``, ``_usage_locks`` (with ``_usage_lock_refs``),
   ``_landing_locks`` (with ``_landing_lock_refs``), ``_held``, ``_clearing``,
@@ -112,14 +125,25 @@ class ActiveSetFence(Generic[K]):
         return self._backing
 
     def claim(self, key: K) -> Callable[[Any], None]:
-        """Add ``key`` and return a one-shot release callback ``release(_done=None)``.
+        """Exclusively claim ``key`` and return a one-shot release callback ``release(_done=None)``.
 
-        Calling the returned release callback more than once is a no-op, so it
-        can be shared safely between a coroutine's ``finally`` block and
-        ``task.add_done_callback(release)``: pre-start cancellation still cleans
-        up, while a queued callback firing after normal release never wipes a
-        later caller's claim on the same key.
+        Raises ``RuntimeError`` if ``key`` is already present in the backing set:
+        overlapping claims on the same key are rejected so a nested release can
+        never clear another active holder's fence (use ``try_claim()`` when
+        callers race to acquire exclusivity, or ``RefCountFence`` when overlapping
+        holds on the same key are intended).
+
+        Because claims for a key never overlap and the returned release callback
+        is one-shot, it can be shared safely between a coroutine's ``finally``
+        block and ``task.add_done_callback(release)``: pre-start cancellation
+        still cleans up, while a queued callback firing after normal release
+        never wipes a subsequent caller's claim on the same key.
         """
+        if key in self._backing:
+            raise RuntimeError(
+                f"ActiveSetFence key {key!r} is already held; "
+                "use try_claim() for exclusive checks or RefCountFence for overlapping holds"
+            )
         self._backing.add(key)
         owned = [True]
 
@@ -138,7 +162,11 @@ class ActiveSetFence(Generic[K]):
 
     @contextlib.contextmanager
     def hold(self, key: K) -> Iterator[None]:
-        """Hold ``key`` in the backing set for the duration of a ``with`` block."""
+        """Exclusively hold ``key`` in the backing set for the duration of a ``with`` block.
+
+        Raises ``RuntimeError`` if ``key`` is already held; callers that permit
+        overlapping holds on the same key must use ``RefCountFence`` instead.
+        """
         release = self.claim(key)
         try:
             yield

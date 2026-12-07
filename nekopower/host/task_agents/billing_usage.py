@@ -1797,6 +1797,9 @@ class BillingUsageMixin:
 
         may_continue, standing = await self._resolve_usage_over_limit(commission_id, standing, limit)
         if may_continue:
+            # Intentionally runs after ``_resolve_usage_over_limit`` releases
+            # ``_usage_asks[standing.root]`` so the per-root permission prompt lock
+            # is not held across shared free-quota probes or session teardown.
             stop_verdict, deny_fallback = await self._recheck_free_quota_after_wait(
                 commission_id, session, deny_fallback
             )
