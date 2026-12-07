@@ -151,9 +151,12 @@ async def test_side_ask_uses_host_dir_and_cleans_up_when_close_is_cancelled(host
     )
     await asyncio.to_thread(started_evt.wait, 5.0)
     assert started_evt.is_set()
-    ask_task.cancel()
-    await asyncio.sleep(0.05)
-    release_evt.set()
+    try:
+        ask_task.cancel()
+        await asyncio.sleep(0.05)
+        assert not ask_task.done()
+    finally:
+        release_evt.set()
     with pytest.raises(asyncio.CancelledError):
         await ask_task
     side_root = host.paths.side_ask_temp_dir()
