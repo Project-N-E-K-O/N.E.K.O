@@ -7,20 +7,21 @@
     <title data-i18n="voice.title">音色注册 - Project N.E.K.O.</title>
     <!-- i18next 加载器（统一处理 CDN 加载和初始化） -->
     <script src="/static/i18n-i18next.js?v={{ static_asset_version|default('0', true) }}"></script>
-    <script src="/static/common_dialogs.js"></script>
-    <link rel="stylesheet" href="/static/css/voice_clone.css?v={{ static_asset_version|default('0', true) }}">
+    <script src="/static/common_dialogs.js?v={{ static_asset_version|default('0', true) }}"></script>
+    <link rel="stylesheet" href="/static/css/neko-ui.css?v={{ static_asset_version|default('0', true) }}">
     <link rel="stylesheet" href="/static/css/window_controls.css?v={{ static_asset_version|default('0', true) }}">
-    <link rel="stylesheet" href="/static/css/dark-mode.css">
-    <script src="/static/theme-manager.js"></script>
+    <link rel="stylesheet" href="/static/css/neko-page.css?v={{ static_asset_version|default('0', true) }}">
+    <link rel="stylesheet" href="/static/css/voice_clone.css?v={{ static_asset_version|default('0', true) }}">
+    <script src="/static/theme-manager.js?v={{ static_asset_version|default('0', true) }}"></script>
     <script src="/static/js/window_controls.js?v={{ static_asset_version|default('0', true) }}" defer></script>
     <link rel="stylesheet" href="/static/libs/driver.min.css?v={{ static_asset_version|default('0', true) }}">
     <link rel="stylesheet" href="/static/css/tutorial-styles.css?v={{ static_asset_version|default('0', true) }}">
     {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
 </head>
-<body>
+<body class="nk nk-standalone-page voice-clone-page">
     <div class="container">
-        <div class="container-header page-title-bar">
-            <h2 data-i18n="voice.title" data-text="Voice Registration">音色注册</h2>
+        <div class="container-header page-title-bar nk-page-header">
+            <h2 class="nk-page-header__title" data-i18n="voice.title" data-text="Voice Registration">音色注册</h2>
             <div class="neko-window-actions">
                 <a href="javascript:void(0)" onclick="openApiSettings()" class="goto-api-settings-btn" data-i18n="voice.gotoApiSettings">前往API设置</a>
                 <div class="neko-window-controls">
@@ -196,10 +197,10 @@
             </div>
         </div>
     </div>
-    <script src="/static/js/voice_display_utils.js"></script>
+    <script src="/static/js/voice_display_utils.js?v={{ static_asset_version|default('0', true) }}"></script>
     <script src="/static/js/voice_clone.js?v={{ static_asset_version|default('0', true) }}"></script>
     <script src="/static/js/remote_voice_manager.js?v={{ static_asset_version|default('0', true) }}"></script>
-    <script src="/static/js/voice_silence_remover.js"></script>
+    <script src="/static/js/voice_silence_remover.js?v={{ static_asset_version|default('0', true) }}"></script>
 
     <!-- API未设置提示弹窗 -->
     <div id="noApiModal" class="no-api-modal-overlay" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="noApiModalTitle">

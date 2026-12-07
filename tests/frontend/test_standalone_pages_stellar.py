@@ -1,0 +1,606 @@
+"""Stellar Window (Qingchuang & Xinghui) contract tests for redesigned standalone pages.
+
+Covers the four standalone pages migrated onto static/css/neko-ui.css +
+static/css/neko-page.css:
+  - /theater (templates/theater.html)
+  - /cloudsave_manager (templates/cloudsave_manager.html)
+  - /voice_identity (templates/voice_identity.html)
+  - /voice_clone (templates/voice_clone.html)
+"""
+
+from __future__ import annotations
+
+import json
+import mimetypes
+from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import urlparse
+
+import jinja2
+import pytest
+from playwright.sync_api import Page
+
+ROOT = Path(__file__).resolve().parents[2]
+TEMPLATES = jinja2.Environment(
+    loader=jinja2.FileSystemLoader(str(ROOT / "templates")),
+    autoescape=jinja2.select_autoescape(["html"]),
+)
+
+THEATER_STORIES = {
+    "ok": True,
+    "character_id": "stellar-char-1",
+    "stories": [
+        {
+            "story_id": "rain_alley_letter",
+            "title": "雨巷来信",
+            "author": "N.E.K.O",
+            "language": "zh-CN",
+            "revision": 2,
+            "display_intro": {
+                "background": "多年后回到雨季小镇，旧花店里仍留着一封未寄出的信。",
+                "player_identity": "回乡整理旧屋的故人。",
+                "catgirl_identity": "守着花店与旧信的店主。",
+            },
+        },
+        {
+            "story_id": "midnight_observatory",
+            "title": "午夜天文台",
+            "author": "N.E.K.O",
+            "language": "zh-CN",
+            "revision": 1,
+            "display_intro": {
+                "background": "停电的山顶天文台里，只有星图仪还在缓慢转动。",
+                "player_identity": "前来维修仪器的值班员。",
+                "catgirl_identity": "记录流星雨的观测员。",
+            },
+        },
+    ],
+}
+
+THEATER_MEMORIES = {
+    "ok": True,
+    "archives": [
+        {
+            "archive_id": "arch-1",
+            "story_id": "rain_alley_letter",
+            "story_title": "雨巷来信",
+            "ending_title": "晴窗之后",
+            "ending_id": "end-sunny",
+            "created_at": "2026-12-07T08:30:00Z",
+            "pinned": True,
+            "summary": "雨停后，两人在窗边读完了那封信。",
+        }
+    ],
+}
+
+CLOUDSAVE_SUMMARY = {
+    "provider_available": True,
+    "provider_name": "steam_auto_cloud",
+    "current_character_name": "小葵",
+    "steam_auto_cloud": {
+        "backend": "steam_auto_cloud",
+        "session_ready": True,
+        "snapshot_sequence_number": 7,
+        "snapshot_exported_at_utc": "2026-12-07T12:00:00Z",
+        "manual_download_required": False,
+    },
+    "items": [
+        {
+            "character_name": "小葵",
+            "sync_status": "in_sync",
+            "available_actions": ["upload", "download"],
+            "has_local": True,
+            "has_cloud": True,
+            "local_updated_at": "2026-12-07T11:50:00Z",
+            "cloud_updated_at": "2026-12-07T12:00:00Z",
+            "local_summary": {"memory_count": 42, "model_source": "builtin"},
+            "cloud_summary": {"memory_count": 42, "model_source": "builtin"},
+            "warnings": [],
+            "resource_sources": [],
+        },
+        {
+            "character_name": "星野",
+            "sync_status": "cloud_newer",
+            "available_actions": ["upload", "download"],
+            "has_local": True,
+            "has_cloud": True,
+            "local_updated_at": "2026-12-06T09:00:00Z",
+            "cloud_updated_at": "2026-12-07T10:15:00Z",
+            "local_summary": {"memory_count": 18, "model_source": "local_import"},
+            "cloud_summary": {"memory_count": 25, "model_source": "local_import"},
+            "warnings": ["LOCAL_CONTAINS_CUSTOM_RESOURCES"],
+            "resource_sources": ["local_import"],
+        },
+    ],
+}
+
+VOICE_IDENTITY_STATUS = {
+    "has_profile": True,
+    "requested_enabled": True,
+    "effective_enabled": True,
+    "runtime_mode": "enforce",
+    "effective_reason": "ready",
+    "profile_updated_at": "2026-12-07T10:00:00Z",
+    "threshold": 0.65,
+    "wake_word_enabled": True,
+    "enrollment": None,
+}
+
+VOICE_IDENTITY_READINESS = {
+    "ready": True,
+    "state": "ready",
+    "models": [
+        {"id": "speaker_embedding", "installed": True, "status": "ready"},
+    ],
+}
+
+VOICE_CLONE_API_PROVIDERS = {
+    "success": True,
+    "api_key_registry": {
+        "qwen": {"config_field": "assistApiKeyQwen", "restricted": False},
+        "minimax": {"config_field": "assistApiKeyMinimax", "restricted": False},
+        "elevenlabs": {"config_field": "assistApiKeyElevenlabs", "restricted": True},
+        "mimo": {"config_field": "assistApiKeyMimo", "restricted": False},
+    },
+    "tts_providers": [
+        {
+            "key": "cosyvoice",
+            "aliases": [],
+            "capabilities": ["clone", "design"],
+            "voice_design": {
+                "prompt_min": None,
+                "prompt_max": 500,
+                "prefix_max": 10,
+                "prefix_pattern": "^[A-Za-z0-9]+$",
+                "language_hints": ["ch", "en"],
+            },
+        },
+        {
+            "key": "minimax",
+            "aliases": ["minimax_intl"],
+            "capabilities": ["clone", "design"],
+            "voice_design": {},
+            "voice_management": {"manual_import": True, "remote_list": True},
+        },
+        {
+            "key": "elevenlabs",
+            "aliases": [],
+            "capabilities": ["clone", "design"],
+            "voice_design": {"prompt_min": 20, "prompt_max": 1000},
+        },
+        {
+            "key": "mimo",
+            "aliases": [],
+            "capabilities": ["clone", "design", "preset"],
+            "voice_design": {},
+        },
+    ],
+}
+
+VOICE_CLONE_VOICES = {
+    "voices": {
+        "voice-stellar-1": {
+            "prefix": "xiaokui",
+            "provider": "cosyvoice",
+            "voice_id": "voice-stellar-1",
+            "created_at": "2026-12-07T09:00:00Z",
+            "preview_available": True,
+        },
+        "voice-stellar-2": {
+            "prefix": "xingye",
+            "provider": "minimax",
+            "voice_id": "voice-stellar-2",
+            "created_at": "2026-12-07T09:30:00Z",
+            "preview_available": True,
+        },
+    }
+}
+
+PAGE_SPECS = {
+    "theater": {
+        "template": "theater.html",
+        "path": "/theater",
+        "context": {
+            "static_asset_version": "stellar-test",
+            "request": SimpleNamespace(query_params={}),
+        },
+        "ready_selector": '.theater-story-card[aria-selected="true"]',
+        "title_selector": ".theater-title-copy h2",
+    },
+    "cloudsave_manager": {
+        "template": "cloudsave_manager.html",
+        "path": "/cloudsave_manager",
+        "context": {"static_asset_version": "stellar-test", "lanlan_name": "小葵"},
+        "ready_selector": ".cloudsave-item",
+        "title_selector": ".nk-page-header__title",
+    },
+    "voice_identity": {
+        "template": "voice_identity.html",
+        "path": "/voice_identity",
+        "context": {"static_asset_version": "stellar-test"},
+        "ready_selector": "#voice-identity-profile-status",
+        "title_selector": ".voice-identity-header h2",
+    },
+    "voice_clone": {
+        "template": "voice_clone.html",
+        "path": "/voice_clone",
+        "context": {"static_asset_version": "stellar-test"},
+        "ready_selector": ".voice-list-item",
+        "title_selector": ".container-header h2",
+    },
+}
+
+
+def _mount_page(
+    page: Page,
+    page_key: str,
+    *,
+    theme: str = "light",
+    palette: str | None = None,
+    viewport: tuple[int, int] = (1180, 780),
+) -> None:
+    spec = PAGE_SPECS[page_key]
+    html = TEMPLATES.get_template(spec["template"]).render(**spec["context"])
+
+    def route_handler(route):
+        url = urlparse(route.request.url)
+        path = url.path
+        if path == spec["path"]:
+            route.fulfill(status=200, content_type="text/html; charset=utf-8", body=html)
+            return
+        if path.startswith("/static/"):
+            asset = ROOT / path.lstrip("/")
+            if asset.is_file():
+                mime = mimetypes.guess_type(asset.name)[0] or "application/octet-stream"
+                if mime.startswith("text/") or mime in ("application/javascript", "application/json", "image/svg+xml"):
+                    mime = f"{mime}; charset=utf-8"
+                route.fulfill(status=200, content_type=mime, body=asset.read_bytes())
+                return
+            route.fulfill(status=404, body=b"")
+            return
+
+        # Mock API responses for all four standalone pages.
+        if path == "/api/theater-numeric/stories":
+            payload = THEATER_STORIES
+        elif path == "/api/theater-numeric/session/active":
+            route.fulfill(
+                status=404,
+                content_type="application/json",
+                body=json.dumps({"ok": False, "reason": "numeric_session_not_found"}),
+            )
+            return
+        elif path == "/api/theater-numeric/memory/archives":
+            payload = THEATER_MEMORIES
+        elif path == "/api/cloudsave/summary":
+            payload = CLOUDSAVE_SUMMARY
+        elif path == "/api/voice-identity/csrf":
+            payload = {"csrf_token": "stellar-csrf-token"}
+        elif path == "/api/voice-identity/status":
+            payload = VOICE_IDENTITY_STATUS
+        elif path == "/api/voice-identity/readiness":
+            payload = VOICE_IDENTITY_READINESS
+        elif path == "/api/voice-identity/models/status":
+            payload = VOICE_IDENTITY_READINESS
+        elif path == "/api/config/page_config":
+            payload = {"lanlan_name": "小葵", "language": "zh-CN"}
+        elif path == "/api/config/steam_language":
+            payload = {
+                "success": True,
+                "steam_language": "schinese",
+                "i18n_language": "zh-CN",
+                "ip_country": "CN",
+                "is_mainland_china": True,
+            }
+        elif path == "/api/config/api_providers":
+            payload = VOICE_CLONE_API_PROVIDERS
+        elif path == "/api/config/core_api":
+            payload = {
+                "success": True,
+                "coreApi": "qwen",
+                "assistApi": "qwen",
+                "assistApiKeyQwen": "sk-stellar-test",
+                "assistApiKeyMinimax": "sk-minimax-test",
+                "enableCustomApi": False,
+                "ttsModelProvider": "follow_assist",
+            }
+        elif path == "/api/characters":
+            payload = {
+                "猫娘": {"小葵": {"voice_id": "voice-stellar-1"}},
+                "current_lanlan": "小葵",
+            }
+        elif path == "/api/characters/voices":
+            payload = VOICE_CLONE_VOICES
+        elif path == "/api/characters/remote_voices":
+            payload = {
+                "success": True,
+                "provider": "minimax",
+                "voices": [
+                    {
+                        "voice_id": "remote-minimax-1",
+                        "name": "晴空星语",
+                        "voice_type": "voice_cloning",
+                        "preview_supported": True,
+                    }
+                ],
+                "has_more": False,
+            }
+        else:
+            payload = {"success": True, "ok": True}
+
+        route.fulfill(
+            status=200,
+            content_type="application/json; charset=utf-8",
+            body=json.dumps(payload, ensure_ascii=False),
+        )
+
+    page.set_viewport_size({"width": viewport[0], "height": viewport[1]})
+    page.add_init_script(
+        f"""
+        localStorage.setItem('neko-dark-mode', {json.dumps('true' if theme == 'dark' else 'false')});
+        localStorage.setItem('i18nextLng', 'zh-CN');
+        localStorage.setItem('neko_tutorial_voice_clone', 'true');
+        """
+    )
+    page.route("**/*", route_handler)
+    page.goto(f"http://neko.test{spec['path']}", wait_until="domcontentloaded")
+    page.wait_for_function("() => !window.i18next || window.i18next.isInitialized", timeout=10000)
+    page.wait_for_selector(spec["ready_selector"], timeout=10000)
+    if palette:
+        page.evaluate("(id) => window.nekoTheme && window.nekoTheme.palettes && window.nekoTheme.palettes.set(id)", palette)
+    elif theme == "dark":
+        page.evaluate("() => document.documentElement.setAttribute('data-theme', 'dark')")
+    else:
+        page.evaluate("() => document.documentElement.removeAttribute('data-theme')")
+    page.wait_for_timeout(180)
+
+
+def _audit_typography_and_theme(page: Page, *, theme: str, title_selector: str) -> dict:
+    return page.evaluate(
+        """([isDark, titleSel]) => {
+            const root = getComputedStyle(document.documentElement);
+            const first = (v) => String(v).split(',')[0].trim().replace(/["']/g, '');
+            const allowedFonts = [
+                '--nk-font',
+                '--nk-font-display',
+                '--nk-font-num',
+                '--nk-font-mono',
+                '--nk-font-voice-hand',
+                '--nk-font-voice-round',
+            ].map((name) => first(root.getPropertyValue(name))).filter(Boolean);
+            const allowedSizes = [12, 13, 15, 17, 22, 30, 42];
+            const parseColors = (text) => (String(text).match(/rgba?\\([^)]*\\)/g) || []).map((raw) => {
+                const p = raw.replace(/rgba?\\(|\\)/g, '').replace(/\\//g, ' ').split(/[\\s,]+/).filter(Boolean).map(Number);
+                return { r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1, raw };
+            });
+            const isOffTheme = (c) => {
+                if (!(c.a >= 0.15)) return false;
+                const r = c.r / 255, g = c.g / 255, b = c.b / 255;
+                const max = Math.max(r, g, b), min = Math.min(r, g, b), l = (max + min) / 2, d = max - min;
+                if (d < 0.08) return false;
+                const s = d / (1 - Math.abs(2 * l - 1));
+                let h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+                h = (h * 60 + 360) % 360;
+                if (!isDark) return h >= 30 && h <= 58 && s >= 0.45 && l >= 0.35 && l <= 0.92;
+                return h >= 183 && h <= 215 && s >= 0.4 && l >= 0.3 && l <= 0.92;
+            };
+            const dayGoldExempt = (key) => [
+                'warn', 'danger', 'badge', 'status', 'star', 'conflict', 'name-note', 'guidance', 'notice',
+                'is-selected::after', 'is-current-primary::after', 'register-voice-btn::after',
+                'modal-btn-primary::after', 'api-provider-option',
+            ].some((word) => key.includes(word));
+
+            const bodyFont = first(getComputedStyle(document.body).fontFamily);
+            const titleNode = document.querySelector(titleSel);
+            const titleFont = titleNode ? first(getComputedStyle(titleNode).fontFamily) : null;
+            const fontIssues = [];
+            const colorIssues = [];
+            let maxWeight = 0;
+
+            for (const node of [document.body, ...Array.from(document.body.querySelectorAll('*'))]) {
+                if (node.tagName === 'SCRIPT' || node.tagName === 'STYLE' || node.tagName === 'LINK' || node.tagName === 'IMG' || node.tagName === 'CANVAS') continue;
+                const rect = node.getBoundingClientRect();
+                if (rect.width < 1 || rect.height < 1) continue;
+                const cs = getComputedStyle(node);
+                if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) continue;
+
+                const ownText = Array.from(node.childNodes)
+                    .filter((n) => n.nodeType === 3)
+                    .map((n) => n.textContent)
+                    .join('')
+                    .trim();
+                if (ownText && !/^[^\\p{L}\\p{N}]+$/u.test(ownText) && !(node instanceof SVGElement)) {
+                    const family = first(cs.fontFamily);
+                    const size = Math.round(parseFloat(cs.fontSize) * 10) / 10;
+                    const weight = Number(cs.fontWeight);
+                    if (weight > maxWeight) maxWeight = weight;
+                    const issues = [];
+                    if (!allowedFonts.includes(family)) issues.push(`font=${family}`);
+                    if (!allowedSizes.includes(size)) issues.push(`size=${size}px`);
+                    if (weight > 500) issues.push(`weight=${weight}`);
+                    if (issues.length) {
+                        fontIssues.push(`${node.tagName.toLowerCase()}.${String(node.className || '').trim()}: ${issues.join(', ')} (${ownText.slice(0, 12)})`);
+                    }
+                }
+
+                for (const pseudo of ['', '::before', '::after']) {
+                    const pcs = getComputedStyle(node, pseudo || null);
+                    if (pcs.display === 'none' || pcs.visibility === 'hidden' || Number(pcs.opacity) === 0) continue;
+                    if (pseudo && (pcs.content === 'none' || pcs.content === 'normal')) continue;
+                    const cls = (typeof node.className === 'string' ? node.className : (node.className && node.className.baseVal) || '')
+                        .split(/\\s+/).filter(Boolean).slice(0, 2).join('.');
+                    const key = `${node.tagName.toLowerCase()}${node.id ? '#' + node.id : ''}${cls ? '.' + cls : ''}${pseudo}`;
+                    const check = (prop, value) => {
+                        for (const c of parseColors(value)) {
+                            if (!isOffTheme(c)) continue;
+                            if (!isDark && dayGoldExempt(key)) continue;
+                            colorIssues.push(`${key} ${prop}=${c.raw}`);
+                        }
+                    };
+                    check('bg', pcs.backgroundColor);
+                    check('bgImg', pcs.backgroundImage);
+                    check('shadow', pcs.boxShadow);
+                    for (const side of ['Top', 'Right', 'Bottom', 'Left']) {
+                        if (parseFloat(pcs['border' + side + 'Width']) > 0 && pcs['border' + side + 'Style'] !== 'none') {
+                            check('border' + side, pcs['border' + side + 'Color']);
+                        }
+                    }
+                    if (pcs.outlineStyle !== 'none' && parseFloat(pcs.outlineWidth) > 0) {
+                        check('outline', pcs.outlineColor);
+                    }
+                    if (node instanceof SVGElement) {
+                        if (pcs.stroke !== 'none') check('stroke', pcs.stroke);
+                        if (pcs.fill !== 'none') check('fill', pcs.fill);
+                    }
+                    if (ownText || (pseudo && pcs.content && pcs.content !== '""')) {
+                        check('color', pcs.color);
+                    }
+                }
+            }
+
+            return {
+                bodyFontMatches: bodyFont === first(root.getPropertyValue('--nk-font')),
+                titleFontMatches: titleFont === first(root.getPropertyValue('--nk-font-display')),
+                maxWeight,
+                fontIssues,
+                colorIssues,
+            };
+        }""",
+        [theme == "dark", title_selector],
+    )
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("page_key", ["theater", "cloudsave_manager", "voice_identity", "voice_clone"])
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_standalone_pages_follow_stellar_typography_and_theme_tokens(
+    page: Page,
+    page_key: str,
+    theme: str,
+) -> None:
+    _mount_page(page, page_key, theme=theme)
+    result = _audit_typography_and_theme(
+        page,
+        theme=theme,
+        title_selector=PAGE_SPECS[page_key]["title_selector"],
+    )
+    assert result["bodyFontMatches"] is True
+    assert result["titleFontMatches"] is True
+    assert result["maxWeight"] <= 500
+    assert result["fontIssues"] == []
+    assert result["colorIssues"] == []
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("page_key", ["theater", "cloudsave_manager", "voice_identity", "voice_clone"])
+def test_standalone_pages_respond_to_blackgold_palette_override(page: Page, page_key: str) -> None:
+    _mount_page(page, page_key, theme="dark")
+    xinghui = page.evaluate(
+        """() => {
+            const root = getComputedStyle(document.documentElement);
+            return {
+                litA: root.getPropertyValue('--nk-lit-a').trim(),
+                skyA: root.getPropertyValue('--nk-sky-a').trim(),
+                palette: document.documentElement.getAttribute('data-nk-palette'),
+            };
+        }"""
+    )
+    page.evaluate("() => window.nekoTheme.palettes.set('blackgold')")
+    page.wait_for_timeout(80)
+    blackgold = page.evaluate(
+        """() => {
+            const root = getComputedStyle(document.documentElement);
+            return {
+                litA: root.getPropertyValue('--nk-lit-a').trim(),
+                skyA: root.getPropertyValue('--nk-sky-a').trim(),
+                theme: document.documentElement.getAttribute('data-theme'),
+                palette: document.documentElement.getAttribute('data-nk-palette'),
+            };
+        }"""
+    )
+    assert blackgold["theme"] == "dark"
+    assert blackgold["palette"] == "blackgold"
+    assert blackgold["skyA"] != xinghui["skyA"]
+
+
+@pytest.mark.frontend
+def test_cloudsave_expand_uses_vector_caret_and_styled_common_dialog(page: Page) -> None:
+    _mount_page(page, "cloudsave_manager", theme="dark")
+    page.locator(".cloudsave-item-expand").first.click()
+    page.wait_for_selector(".cloudsave-item.is-open .cloudsave-meta-sections")
+    expand_state = page.evaluate(
+        """() => {
+            const btn = document.querySelector('.cloudsave-item-expand');
+            const cs = getComputedStyle(btn);
+            const before = getComputedStyle(btn, '::before');
+            return {
+                hasRasterBg: cs.backgroundImage.includes('.png'),
+                hasMask: (before.maskImage && before.maskImage !== 'none')
+                    || (before.webkitMaskImage && before.webkitMaskImage !== 'none'),
+            };
+        }"""
+    )
+    assert expand_state == {"hasRasterBg": False, "hasMask": True}
+
+
+@pytest.mark.frontend
+def test_voice_identity_preserves_560px_readiness_breakpoint(page: Page) -> None:
+    _mount_page(page, "voice_identity", theme="light", viewport=(561, 820))
+    page.evaluate(
+        """() => {
+            const guide = document.getElementById('voice-identity-guide');
+            if (guide && guide.open) guide.close();
+            document.querySelector('.readiness-card').hidden = false;
+        }"""
+    )
+    wide = page.evaluate(
+        """() => ({
+            cardDisplay: getComputedStyle(document.querySelector('.readiness-card')).display,
+            panelMarginTop: getComputedStyle(document.querySelector('.input-level-panel')).marginTop,
+        })"""
+    )
+    assert wide == {"cardDisplay": "grid", "panelMarginTop": "0px"}
+
+    page.set_viewport_size({"width": 560, "height": 820})
+    page.wait_for_timeout(80)
+    narrow = page.evaluate(
+        """() => ({
+            cardDisplay: getComputedStyle(document.querySelector('.readiness-card')).display,
+            panelMarginTop: getComputedStyle(document.querySelector('.input-level-panel')).marginTop,
+        })"""
+    )
+    assert narrow == {"cardDisplay": "block", "panelMarginTop": "20px"}
+
+
+@pytest.mark.frontend
+def test_voice_clone_maximized_dual_column_and_import_button_alignment(page: Page) -> None:
+    _mount_page(page, "voice_clone", theme="light", viewport=(1280, 820))
+    # Switch provider to minimax so #importExistingVoice becomes visible next to the dropdown.
+    page.evaluate(
+        """() => {
+            document.documentElement.classList.add('neko-window-maximized');
+            const select = document.getElementById('voiceProvider');
+            select.value = 'minimax';
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+        }"""
+    )
+    page.wait_for_selector("#importExistingVoice:not([hidden])", timeout=5000)
+    page.wait_for_timeout(80)
+    layout = page.evaluate(
+        """() => {
+            const form = document.querySelector('.voice-register-main').getBoundingClientRect();
+            const list = document.querySelector('.voice-list-section').getBoundingClientRect();
+            const dropdown = document.querySelector('.remote-voice-provider-controls .api-provider-dropdown');
+            const btn = document.getElementById('importExistingVoice');
+            const dropRect = dropdown ? dropdown.getBoundingClientRect() : null;
+            const btnRect = btn ? btn.getBoundingClientRect() : null;
+            return {
+                dualColumn: list.left > form.left + 100 && Math.abs(list.top - form.top) < 40,
+                importAligned: Boolean(
+                    dropRect && btnRect && btnRect.width > 0
+                    && btnRect.left >= dropRect.right - 1
+                    && Math.abs(btnRect.top - dropRect.top) < 12
+                ),
+            };
+        }"""
+    )
+    assert layout == {"dualColumn": True, "importAligned": True}

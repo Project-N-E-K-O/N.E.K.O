@@ -1,0 +1,370 @@
+/* =====================================================================
+   N.E.K.O 独立窗口页面共用基础样式（晴窗与星辉）
+   ---------------------------------------------------------------------
+   依赖 static/css/neko-ui.css（设计变量与通用控件）和
+   static/css/window_controls.css（置顶/最小化/最大化/关闭）。
+
+   版面材质严格按总纲 docs/design/ui-overhaul/00-design-language.md 规矩 5：
+   - 独立整页：主体为冰晶 / 暗玻璃（--nk-glass-ice + 视口级折光图，不随滚动截断）；
+   - 页头标题栏：晴空 / 夜空玻璃（--nk-glass-sky + 两成折光图，文字自动切 --nk-ink-sky 组）；
+   - 窗口控制条与 common_dialogs 模态弹窗全部接入 --nk-* 变量，同时保留 Theme Studio 的
+     --nts-topbar-* 覆盖点；
+   - 不写死颜色，不写 [data-theme="dark"] 组件色覆盖，晴窗 / 星辉 / 黑金全靠变量切换。
+   ===================================================================== */
+
+:root,
+[data-theme] {
+  /* 晴空页头上的折光图按总纲/设置窗规矩取冰晶的 26%，减淡层同设置窗导航栏 */
+  --nk-page-sky-refract-opacity: calc(var(--nk-refract-opacity, 0) * .26);
+  --nk-page-sky-veil: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--nk-sky-a, var(--nk-surface-solid)) calc((1 - var(--nk-page-sky-refract-opacity)) * 100%), transparent) 20%,
+    color-mix(in srgb, var(--nk-sky-b, var(--nk-surface-solid)) calc((1 - var(--nk-page-sky-refract-opacity)) * 100%), transparent) 90%
+  );
+  --nk-page-sky-layers:
+    var(--nk-page-sky-veil),
+    var(--nk-refract, none) center / cover no-repeat,
+    var(--nk-glass-sky);
+}
+
+/* ---------- 1. 独立页整窗冰晶 / 暗玻璃底 ---------- */
+html:has(> body.nk-standalone-page) {
+  background: var(--nk-bg);
+}
+
+body.nk-standalone-page,
+body.nk-standalone-page *,
+body.nk-standalone-page *::before,
+body.nk-standalone-page *::after {
+  box-sizing: border-box;
+}
+
+body.nk-standalone-page {
+  position: relative;
+  isolation: isolate;
+  margin: 0;
+  padding: 0;
+  color: var(--nk-ink);
+  background: var(--nk-glass-ice);
+  font: var(--nk-fw-text) var(--nk-fs-md)/1.6 var(--nk-font);
+  letter-spacing: var(--nk-track);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* 视口级折光图：固定铺满窗口，长列表滚动时不断层；一屏只此一层缓慢呼吸 */
+body.nk-standalone-page::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--nk-refract) center / cover no-repeat;
+  mix-blend-mode: multiply;
+  opacity: var(--nk-refract-opacity);
+  --nk-breathe-lo: calc(var(--nk-refract-opacity) * var(--nk-breathe-depth, .3));
+  --nk-breathe-hi: var(--nk-refract-opacity);
+  animation-name: var(--nk-glass-breathe, none);
+  animation-duration: var(--nk-t-breathe, 4s);
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+  animation-direction: alternate-reverse;
+}
+
+body.nk-standalone-page [hidden] {
+  display: none !important;
+}
+
+/* 统一键盘焦点环：跟着当前配色主色走（晴窗蓝、星辉/黑金金） */
+body.nk-standalone-page :focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+}
+
+/* 统一细滚动条：日夜同宽 6px */
+body.nk-standalone-page,
+body.nk-standalone-page * {
+  scrollbar-width: thin;
+  scrollbar-color: var(--nk-line-strong) transparent;
+}
+
+body.nk-standalone-page ::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+body.nk-standalone-page ::-webkit-scrollbar-track,
+body.nk-standalone-page ::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+body.nk-standalone-page ::-webkit-scrollbar-thumb {
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-line-strong);
+}
+
+/* ---------- 2. 晴空 / 夜空页头标题栏 ---------- */
+body.nk-standalone-page .nk-page-header {
+  position: relative;
+  z-index: var(--nk-z-dock);
+  isolation: isolate;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-4);
+  min-height: 58px;
+  padding: 12px 24px;
+  background: var(--nk-page-sky-layers);
+  background-blend-mode: normal, multiply, normal;
+  border-bottom: 1px solid var(--nk-line);
+  -webkit-app-region: drag;
+  user-select: none;
+  /* 晴空玻璃文字与图标重绑定（与 .nk-glass--sky 保持一致） */
+  --nk-ink: var(--nk-ink-sky);
+  --nk-ink-2: var(--nk-ink-sky-2);
+  --nk-ink-3: var(--nk-ink-sky-2);
+  --nk-primary-ink: var(--nk-icon);
+  --nk-tonal-ink: var(--nk-ink-sky);
+  --nk-surface-1: var(--nk-glass-raise);
+  color: var(--nk-ink);
+}
+
+/* 星辉进场时一道细亮流光划过页头标题栏（晴窗 --nk-title-fx 为 none 不播） */
+body.nk-standalone-page .nk-page-header::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: var(--nk-glint, none) calc(var(--nk-sheen) * 186% - 43%) 0 / 30% 100% no-repeat;
+  animation-name: var(--nk-title-fx, none);
+  animation-duration: var(--nk-t-title, 350ms);
+  animation-timing-function: cubic-bezier(.3, .6, .4, 1);
+  animation-delay: calc(var(--nk-rise-delay, 0ms) + 120ms);
+  animation-fill-mode: both;
+}
+
+body.nk-standalone-page .nk-page-header :is(button, a, input, select, [tabindex], .neko-window-controls, .neko-window-actions, .header-actions) {
+  -webkit-app-region: no-drag;
+}
+
+/* 页头标题统一使用展示宋体（--nk-type-title），标题前配一颗四芒星 */
+body.nk-standalone-page .nk-page-header__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  color: var(--nk-ink);
+  font: var(--nk-type-title);
+  letter-spacing: var(--nk-type-title-track);
+  text-box: trim-both cap alphabetic;
+}
+
+body.nk-standalone-page .nk-page-header__title::before {
+  content: "";
+  flex: none;
+  width: 18px;
+  height: 18px;
+  background: var(--nk-star);
+  scale: var(--nk-star-scale);
+  -webkit-mask: var(--nk-star-mask) center / contain no-repeat;
+          mask: var(--nk-star-mask) center / contain no-repeat;
+  filter: drop-shadow(0 0 .7px var(--nk-star-rim)) drop-shadow(0 0 .7px var(--nk-star-rim));
+  animation-name: var(--nk-star-idle, none);
+  animation-duration: var(--nk-t-star-idle, 14s);
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+  animation-delay: 2.5s;
+}
+
+/* ---------- 3. 窗口控制条融入晴空 / 夜空玻璃 ---------- */
+body.nk-standalone-page .neko-window-controls {
+  --neko-window-control-color: var(--nts-topbar-text, var(--nk-ink-sky));
+  --neko-window-control-group-background: var(--nts-topbar-bg, var(--nk-glass-raise));
+  --neko-window-control-group-border: color-mix(in srgb, var(--nk-line-strong) 48%, transparent);
+  --neko-window-control-hover-background: var(--nk-primary-soft);
+  --neko-window-control-active-background: color-mix(in srgb, var(--nk-primary) 26%, transparent);
+  --neko-window-control-close-color: var(--neko-window-control-color);
+  border-radius: var(--nk-r-pill);
+  padding: 3px 4px;
+  box-shadow: var(--nk-shadow-1);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+body.nk-standalone-page .neko-window-controls :is(.neko-window-control-btn, .minimize-btn, .maximize-btn, .close-btn, .close-page-btn) {
+  border-radius: var(--nk-r-pill);
+  transition: background-color var(--nk-t-base) var(--nk-ease), color var(--nk-t-base) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease), box-shadow var(--nk-t-base) var(--nk-ease);
+}
+
+body.nk-standalone-page .neko-window-controls :is(.neko-window-control-btn, .minimize-btn, .maximize-btn, .close-btn, .close-page-btn):hover {
+  transform: none;
+  box-shadow: var(--nk-hover-ring);
+}
+
+body.nk-standalone-page .neko-window-controls.neko-window-controls :is(.close-btn, .close-page-btn, [data-neko-window-control="close"]):hover {
+  background: var(--nk-danger-soft);
+  color: var(--nk-danger);
+  box-shadow: none;
+}
+
+body.nk-standalone-page .neko-window-controls :is(.neko-window-control-btn, .minimize-btn, .maximize-btn, .close-btn, .close-page-btn):active {
+  transform: scale(var(--nk-press-sm));
+}
+
+body.nk-standalone-page .neko-window-controls .neko-window-control-btn.is-pinned {
+  color: var(--nk-primary-ink-base);
+  background: var(--nk-primary-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--nk-primary) 45%, transparent);
+}
+
+body.nk-standalone-page .neko-window-controls .neko-window-control-btn.is-pinned:hover {
+  box-shadow: var(--nk-hover-ring), inset 0 0 0 1px color-mix(in srgb, var(--nk-primary) 60%, transparent);
+}
+
+body.nk-standalone-page .neko-window-controls .neko-window-control-btn:focus-visible,
+body.nk-standalone-page .neko-window-controls .close-page-btn:focus-visible {
+  outline: 2px solid var(--nk-primary-ink-base);
+  outline-offset: 2px;
+}
+
+/* ---------- 4. common_dialogs.js 模态弹窗晴窗星辉化 ---------- */
+body.nk-standalone-page .modal-overlay {
+  background: var(--nk-scrim);
+  -webkit-backdrop-filter: blur(6px);
+          backdrop-filter: blur(6px);
+  z-index: var(--nk-z-dialog);
+}
+
+body.nk-standalone-page .modal-dialog {
+  width: min(460px, calc(100vw - 32px));
+  max-width: 100%;
+  border-radius: var(--nk-r-panel);
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink);
+  box-shadow: var(--nk-shadow-2);
+  font-family: var(--nk-font);
+  animation: nk-rise var(--nk-t-base) var(--nk-ease) both;
+}
+
+body.nk-standalone-page .modal-header {
+  padding: var(--nk-s-5) var(--nk-s-6) var(--nk-s-3);
+  border-bottom: 1px solid var(--nk-line);
+}
+
+body.nk-standalone-page .modal-title {
+  margin: 0;
+  color: var(--nk-ink);
+  font: var(--nk-type-card);
+  letter-spacing: var(--nk-type-card-track);
+}
+
+body.nk-standalone-page .modal-body {
+  padding: var(--nk-s-5) var(--nk-s-6);
+  color: var(--nk-ink-2);
+  font: var(--nk-fw-text) var(--nk-fs-md)/1.65 var(--nk-font);
+  letter-spacing: var(--nk-track);
+}
+
+body.nk-standalone-page .modal-input {
+  border-radius: var(--nk-r-ctl);
+  border: var(--nk-stroke) solid var(--nk-edge);
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink);
+  font: var(--nk-fw-text) var(--nk-fs-md)/1.4 var(--nk-font);
+}
+
+body.nk-standalone-page .modal-input:focus {
+  border-color: var(--nk-primary);
+  box-shadow: 0 0 0 4px var(--nk-primary-soft);
+}
+
+body.nk-standalone-page .modal-footer {
+  padding: var(--nk-s-3) var(--nk-s-6) var(--nk-s-5);
+  gap: var(--nk-s-3);
+  border-top: 1px solid var(--nk-line);
+}
+
+body.nk-standalone-page .modal-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 96px;
+  height: 40px;
+  padding: 0 20px;
+  border-radius: var(--nk-r-pill);
+  border: var(--nk-stroke) solid transparent;
+  font: 500 var(--nk-fs-md)/1 var(--nk-font);
+  letter-spacing: calc(var(--nk-ls, 1) * .12em);
+  text-indent: calc(var(--nk-ls, 1) * .06em);
+  transition: transform var(--nk-t-fast) var(--nk-ease), filter var(--nk-t-base) var(--nk-ease),
+    background-color var(--nk-t-base) ease, border-color var(--nk-t-base) ease, box-shadow var(--nk-t-base) ease;
+}
+
+body.nk-standalone-page .modal-btn:active {
+  transform: scale(var(--nk-press));
+}
+
+body.nk-standalone-page .modal-btn-primary {
+  position: relative;
+  border-top-right-radius: 0;
+  background: var(--nk-lit) border-box;
+  color: var(--nk-on-lit);
+  box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
+}
+
+body.nk-standalone-page .modal-btn-primary::after {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  top: calc(-9px - var(--nk-stroke));
+  right: calc(-9px - var(--nk-stroke));
+  width: 18px;
+  height: 18px;
+  background: var(--nk-star-corner);
+  scale: var(--nk-star-scale);
+  -webkit-mask: var(--nk-star-mask) center / contain no-repeat;
+          mask: var(--nk-star-mask) center / contain no-repeat;
+}
+
+body.nk-standalone-page .modal-btn-primary:hover {
+  background: var(--nk-lit) border-box;
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring), var(--nk-lit-shadow), var(--nk-lit-glow);
+}
+
+body.nk-standalone-page .modal-btn-secondary {
+  background: var(--nk-surface-2);
+  color: var(--nk-primary-ink-base);
+  border-color: var(--nk-edge);
+}
+
+body.nk-standalone-page .modal-btn-secondary:hover {
+  background: var(--nk-surface-2);
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring);
+}
+
+body.nk-standalone-page .modal-btn-danger {
+  background: var(--nk-danger-soft);
+  color: var(--nk-danger);
+  border-color: color-mix(in srgb, var(--nk-danger) 35%, transparent);
+}
+
+body.nk-standalone-page .modal-btn-danger:hover {
+  background: var(--nk-danger-soft);
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body.nk-standalone-page::before,
+  body.nk-standalone-page .nk-page-header::after,
+  body.nk-standalone-page .nk-page-header__title::before,
+  body.nk-standalone-page .modal-dialog {
+    animation: none !important;
+  }
+}

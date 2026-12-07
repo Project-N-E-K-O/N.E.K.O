@@ -128,27 +128,27 @@ def test_settings_menu_icons_are_decorative_for_button_names() -> None:
 def test_voice_identity_header_keeps_title_bounded() -> None:
     stylesheet = (ROOT / "static/css/voice_identity.css").read_text(encoding="utf-8")
     title = re.search(r"\.voice-identity-header h2\s*\{([^}]*)\}", stylesheet)
-    title_layers = re.search(
-        r"\.voice-identity-header h2::before,\s*"
-        r"\.voice-identity-header h2::after\s*\{([^}]*)\}",
-        stylesheet,
-    )
     assert title is not None
     assert "min-width: 0" in title.group(1)
     assert "overflow: hidden" in title.group(1)
     assert "text-overflow: ellipsis" in title.group(1)
-    assert title_layers is not None
-    assert "overflow: hidden" in title_layers.group(1)
-    assert "text-overflow: ellipsis" in title_layers.group(1)
+    assert "white-space: nowrap" in title.group(1)
 
 
 def test_voice_identity_template_is_a_four_segment_enrollment_flow() -> None:
     template = (ROOT / "templates/voice_identity.html").read_text(encoding="utf-8")
     stylesheet = (ROOT / "static/css/voice_identity.css").read_text(encoding="utf-8")
+    neko_ui_css = (ROOT / "static/css/neko-ui.css").read_text(encoding="utf-8")
 
-    light_theme = re.search(r":root\s*\{(?P<body>.*?)\}", stylesheet, re.DOTALL)
+    light_theme = re.search(
+        r':root,\s*\[data-theme="light"\]\s*\{(?P<body>.*?)\n\}',
+        neko_ui_css,
+        re.DOTALL,
+    )
     dark_theme = re.search(
-        r'\[data-theme="dark"\]\s*\{(?P<body>.*?)\}', stylesheet, re.DOTALL
+        r'\[data-theme="dark"\]\s*\{(?P<body>.*?)\n\}',
+        neko_ui_css,
+        re.DOTALL,
     )
     assert light_theme is not None
     assert dark_theme is not None
@@ -198,71 +198,52 @@ def test_voice_identity_template_is_a_four_segment_enrollment_flow() -> None:
     assert "embedding" not in template.lower()
     assert "verification-score" in template
 
+    assert "/static/css/neko-ui.css" in template
+    assert "/static/css/neko-page.css" in template
     assert ".switch input:focus-visible + .switch-track" in stylesheet
-    assert "--voice-danger: #b4233b" in stylesheet
-    assert "--voice-success-text: #166b52" in stylesheet
-    assert "--voice-muted: #536b7b" in stylesheet
-    assert "--voice-focus: #8edcff" in stylesheet
-    assert "outline: 3px solid var(--voice-focus)" in stylesheet
-    for surface in ("voice-panel", "voice-panel-soft"):
-        assert _contrast_ratio(
-            css_color(light_theme, "voice-blue-dark"),
-            css_color(light_theme, surface),
-        ) >= 4.5
-    # Focus outlines are non-text UI and need 3:1 against the surfaces they ring.
+    assert "outline: 2px solid var(--nk-primary-ink-base)" in stylesheet
     for theme in (light_theme, dark_theme):
         assert _contrast_ratio(
-            css_color(theme, "voice-focus"),
-            css_color(theme, "voice-panel-soft"),
-        ) >= 3
-    # Primary actions and current-segment markers share solid fill/text tokens.
-    # Both themes must retain readable text when either token changes.
-    for theme in (light_theme, dark_theme):
+            css_color(theme, "nk-ink"),
+            css_color(theme, "nk-surface-solid"),
+        ) >= 4.5
         assert _contrast_ratio(
-            css_color(theme, "voice-progress-current-text"),
-            css_color(theme, "voice-blue-strong"),
+            css_color(theme, "nk-ink-2"),
+            css_color(theme, "nk-surface-solid"),
+        ) >= 4.5
+        assert _contrast_ratio(
+            css_color(theme, "nk-primary-ink-base"),
+            css_color(theme, "nk-surface-solid"),
+        ) >= 4.5
+        assert _contrast_ratio(
+            css_color(theme, "nk-ok"),
+            css_color(theme, "nk-surface-solid"),
         ) >= 4.5
     assert re.search(
-        r"\.primary-button\s*\{[^}]*color:\s*var\(--voice-progress-current-text\)[^}]*background:\s*var\(--voice-blue-strong\)",
-        stylesheet,
-        re.DOTALL,
-    )
-    assert _contrast_ratio("#b4233b", "#fff0f2") >= 4.5
-    assert _contrast_ratio(
-        css_color(light_theme, "voice-muted"),
-        css_color(light_theme, "voice-panel-soft"),
-    ) >= 4.5
-    assert _contrast_ratio(
-        css_color(dark_theme, "voice-muted"),
-        css_color(dark_theme, "voice-panel-soft"),
-    ) >= 4.5
-    assert _contrast_ratio(
-        css_color(light_theme, "voice-success-text"),
-        css_color(light_theme, "voice-panel-soft"),
-    ) >= 4.5
-    for selector in (r"\.segment-progress\s+span\.active", r"\.segment-progress\s+span\.current"):
-        assert re.search(
-            selector + r"\s*\{[^}]*color:\s*var\(--voice-progress-current-text\)[^}]*background:\s*var\(--voice-blue-strong\)",
-            stylesheet,
-            re.DOTALL,
-        )
-    assert re.search(
-        r"\.voice-activity-state\s*\{[^}]*color:\s*var\(--voice-muted\)",
+        r"\.primary-button\s*\{[^}]*color:\s*var\(--nk-on-lit\)[^}]*background:\s*var\(--nk-lit\)",
         stylesheet,
         re.DOTALL,
     )
     assert re.search(
-        r"\.capture-status\.voice-detected\s+\.voice-activity-state\s*\{[^}]*color:\s*var\(--voice-success-text\)",
+        r"\.segment-progress\s+span\.active,\s*\.segment-progress\s+span\.current\s*\{[^}]*color:\s*var\(--nk-on-lit\)[^}]*background:\s*var\(--nk-lit\)",
         stylesheet,
         re.DOTALL,
     )
     assert re.search(
-        r"\.capture-status\s*\{[^}]*background:\s*var\(--voice-panel-soft\)",
+        r"\.voice-activity-state\s*\{[^}]*color:\s*var\(--nk-ink-2\)",
         stylesheet,
         re.DOTALL,
     )
-    assert '[data-theme="dark"]' in stylesheet
-    assert "--voice-panel: rgba(27, 39, 48, 0.96)" in stylesheet
+    assert re.search(
+        r"\.capture-status\.voice-detected\s+\.voice-activity-state\s*\{[^}]*color:\s*var\(--nk-ok\)",
+        stylesheet,
+        re.DOTALL,
+    )
+    assert re.search(
+        r"\.capture-status\s*\{[^}]*background:\s*var\(--nk-surface-2\)",
+        stylesheet,
+        re.DOTALL,
+    )
     assert re.search(
         r"\.voice-identity-header\s*\{[^}]*padding:\s*14px 24px",
         stylesheet,

@@ -6,20 +6,21 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title data-i18n="cloudsave.pageTitle">云存档管理 - Project N.E.K.O.</title>
     <script src="/static/i18n-i18next.js?v={{ static_asset_version }}"></script>
-    <script src="/static/common_dialogs.js"></script>
-    <link rel="stylesheet" href="/static/css/cloudsave_manager.css">
+    <script src="/static/common_dialogs.js?v={{ static_asset_version }}"></script>
+    <link rel="stylesheet" href="/static/css/neko-ui.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/window_controls.css?v={{ static_asset_version }}">
-    <link rel="stylesheet" href="/static/css/dark-mode.css">
-    <script src="/static/theme-manager.js"></script>
+    <link rel="stylesheet" href="/static/css/neko-page.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/cloudsave_manager.css?v={{ static_asset_version }}">
+    <script src="/static/theme-manager.js?v={{ static_asset_version }}"></script>
     <script src="/static/js/window_controls.js?v={{ static_asset_version }}" defer></script>
     {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
 </head>
-<body>
+<body class="nk nk-standalone-page cloudsave-page">
     <div class="container">
-        <div class="container-header">
-            <h2 data-i18n="cloudsave.headerTitle" data-text="Cloud Save Manager">云存档管理</h2>
+        <div class="container-header nk-page-header">
+            <h2 class="nk-page-header__title" data-i18n="cloudsave.headerTitle" data-text="Cloud Save Manager">云存档管理</h2>
             <div class="header-actions">
-                <button type="button" class="btn sm secondary" id="refresh-cloudsave-btn" data-i18n="cloudsave.refresh">刷新</button>
+                <button type="button" class="btn sm secondary nk-btn nk-btn--secondary nk-btn--sm" id="refresh-cloudsave-btn" data-i18n="cloudsave.refresh">刷新</button>
                 <div class="neko-window-controls">
                     <button type="button" class="neko-window-control-btn" data-neko-window-control="pin" hidden data-i18n-title="common.pinWindow" data-i18n-aria="common.pinWindow" title="置顶窗口" aria-label="置顶窗口" aria-pressed="false">
                         <span class="neko-window-pin-icon" aria-hidden="true"></span>
@@ -61,6 +62,6 @@
         </div>
     </div>
 
-    <script src="/static/js/cloudsave_manager.js"></script>
+    <script src="/static/js/cloudsave_manager.js?v={{ static_asset_version }}"></script>
 </body>
 </html>

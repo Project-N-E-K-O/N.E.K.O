@@ -2765,22 +2765,23 @@ test('pending cancellation prevents route polling from taking over a new epoch',
     assert.equal(harness.pendingRouteRecoveryTimers(), 0);
 });
 
-test('the one-click page keeps complete dark-theme overrides', () => {
+test('the one-click page delegates light and dark palettes to the shared design tokens', () => {
     for (const token of [
-        '--voice-ink: #e8f5fb',
-        '--voice-muted: #afc5d1',
-        '--voice-blue-dark: #8edcff',
-        '--voice-border: rgba(91, 215, 255, 0.28)',
-        '--voice-panel: rgba(27, 39, 48, 0.96)',
-        '--voice-danger: #ff8d9b',
-        '--voice-focus: #8edcff',
+        'var(--nk-ink)',
+        'var(--nk-ink-2)',
+        'var(--nk-primary-ink-base)',
+        'var(--nk-line)',
+        'var(--nk-card)',
+        'var(--nk-danger)',
+        'var(--nk-lit)',
     ]) {
         assert.match(stylesheet, new RegExp(token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
     }
-    assert.match(stylesheet, /\[data-theme="dark"\] \.secondary-button/);
-    assert.match(stylesheet, /\[data-theme="dark"\] \.danger-button/);
-    assert.match(darkModeStylesheet, /html\[data-theme="dark"\]/);
-    assert.match(template, /static\/css\/dark-mode\.css/);
+    assert.match(stylesheet, /\.secondary-button/);
+    assert.match(stylesheet, /\.danger-button/);
+    assert.match(template, /static\/css\/neko-ui\.css/);
+    assert.match(template, /static\/css\/neko-page\.css/);
+    assert.match(template, /static\/theme-manager\.js/);
 });
 
 test('old five-step endpoints and DOM contracts do not return', () => {

@@ -7,9 +7,10 @@
     <link rel="icon" type="image/x-icon" href="/static/favicon.ico">
     <script src="/static/i18n-i18next.js?v={{ static_asset_version }}-local-audio-copy-v24"></script>
     <script src="/static/theme-manager.js?v={{ static_asset_version }}"></script>
-    <link rel="stylesheet" href="/static/css/voice_identity.css?v={{ static_asset_version }}-resource-panels-collapse-v22">
+    <link rel="stylesheet" href="/static/css/neko-ui.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/window_controls.css?v={{ static_asset_version }}">
-    <link rel="stylesheet" href="/static/css/dark-mode.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/neko-page.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/voice_identity.css?v={{ static_asset_version }}-qingchuang-xinghui">
     <script src="/static/common_dialogs.js?v={{ static_asset_version }}" defer></script>
     <script src="/static/js/window_controls.js?v={{ static_asset_version }}" defer></script>
     <script src="/static/js/microphone-input.js?v={{ static_asset_version }}" defer></script>
@@ -17,7 +18,7 @@
     <script src="/static/js/voice_identity.js?v={{ static_asset_version }}-resource-hints-v6" defer></script>
     {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
 </head>
-<body class="voice-identity-page">
+<body class="nk nk-standalone-page voice-identity-page">
     <main class="voice-identity-shell container">
         <header class="voice-identity-header container-header page-title-bar">
             <div class="voice-identity-brand">
