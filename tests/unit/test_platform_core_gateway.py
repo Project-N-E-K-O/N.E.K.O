@@ -83,7 +83,8 @@ async def test_busy_modes_never_generate_and_can_retry(attribute, value):
     gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True))
     result = await gateway.submit(request())
     assert result == {"ok": False, "text": "", "reason": "session_busy", "started": False}
-    assert manager.calls == 0 and not gateway.entries
+    assert manager.calls == 0
+    assert all(gateway._confirmed_unstarted(e[1]) for e in gateway.entries.values())
 
 
 async def test_duplicate_request_shares_task_conflicting_text_rejected():
@@ -570,20 +571,21 @@ async def test_preparation_does_not_reserve_desktop_lane_and_rechecks_epoch():
         release.set()
         assert (await asyncio.wait_for(task, 2))["reason"] == "session_busy"
         assert manager.calls == 0
-        assert not gateway.entries
+        assert len(gateway.entries) == 1
+        assert all(gateway._confirmed_unstarted(e[1]) for e in gateway.entries.values())
     finally:
         release.set()
         await asyncio.gather(task, return_exceptions=True)
 
 
-async def test_startup_failure_is_retryable_without_cached_failure():
+async def test_startup_failure_is_retryable_with_cached_nonexecution_proof():
     manager = Manager()
     manager.is_active = manager.session_ready = False
     manager.start_session.side_effect = RuntimeError("unavailable")
     gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True))
     result = await gateway.submit(request())
     assert result["reason"] == "session_busy" and not result["started"]
-    assert not gateway.entries
+    assert len(gateway.entries) == 1
     manager.start_session.side_effect = manager.start
     assert (await gateway.submit(request()))["ok"]
 
@@ -783,7 +785,9 @@ async def test_final_admission_after_lane_wait_prevents_stale_generation(verdict
     manager._dialogue_ingress.platform = changed
     gateway = OwnerDialogueGateway(lambda: {"cat": manager}, auth)
     result = await gateway.submit(request())
-    assert not result["started"] and manager.calls == 0 and not gateway.entries
+    assert not result["started"] and manager.calls == 0
+    assert len(gateway.entries) == 1
+    assert all(gateway._confirmed_unstarted(e[1]) for e in gateway.entries.values())
     assert result["reason"] == ("session_busy" if verdict is None else "owner_not_authorized")
 
 
@@ -1048,3 +1052,68 @@ async def test_media_failure_keeps_supplied_speech_in_order_without_evidence():
     assert (await gateway.submit(request(contents=contents, memory_text="Correction, coffee")))["ok"]
     message = manager._process_stream_input.call_args.args[0]
     assert message["memory_text"] == "I like tea\nCorrection, coffee"
+
+
+async def test_recovered_media_waiter_can_retry_confirmed_unstarted_turn():
+    manager = Manager()
+    entered, release = asyncio.Event(), asyncio.Event()
+    async def resolve(*args):
+        entered.set()
+        await release.wait()
+        return {"guidance": "", "media_texts": [], "transcripts": [[]], "images": []}
+    auth = AsyncMock(return_value=True)
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, auth, resolve_media=resolve)
+    original = request(contents=[{"text": "QQ text"}])
+    first = asyncio.create_task(gateway.submit(original))
+    recovered = None
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        recovered = asyncio.create_task(gateway.submit(replace(original, recover_only=True)))
+        # Both submitters must have reached the same shielded Core task.
+        await asyncio.sleep(0)
+        assert auth.await_count == 2
+        assert len(gateway.entries) == 1
+        manager.is_hot_swap_imminent = True
+        release.set()
+        results = await asyncio.wait_for(asyncio.gather(first, recovered), 2)
+        assert all(r["reason"] == "session_busy" and not r["started"] for r in results)
+        assert manager.calls == 0
+        manager.is_hot_swap_imminent = False
+        results = await asyncio.gather(*(gateway.submit(replace(original, recover_only=True)) for _ in range(2)))
+        assert all(r["ok"] for r in results)
+        assert results[0] == results[1]
+        assert manager.calls == 1
+        assert manager.history == ["desktop earlier", "QQ text"]
+    finally:
+        release.set()
+        await asyncio.gather(first, *([recovered] if recovered else []), return_exceptions=True)
+
+
+async def test_unstarted_proof_is_bounded_and_eviction_never_allows_replay(monkeypatch):
+    from config import nekopower_settings as settings
+    monkeypatch.setattr(settings, "PLATFORM_CORE_CACHE_MAX_ENTRIES", 1)
+    manager = Manager()
+    manager.is_hot_swap_imminent = True
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True))
+    assert not (await gateway.submit(request()))["started"]
+    assert len(gateway.entries) == 1
+    manager.is_hot_swap_imminent = False
+    assert (await gateway.submit(request(request_id="other")))["ok"]
+    assert len(gateway.entries) == 1
+    result = await gateway.submit(request(recover_only=True))
+    assert result["reason"] == "core_delivery_unknown" and result["started"]
+    assert manager.calls == 1
+
+
+async def test_unstarted_recovery_still_checks_fingerprint_and_expiry(monkeypatch):
+    from config import nekopower_settings as settings
+    manager = Manager()
+    manager.is_hot_swap_imminent = True
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True))
+    assert not (await gateway.submit(request()))["started"]
+    result = await gateway.submit(request(text="changed", recover_only=True))
+    assert result["reason"] == "request_conflict"
+    monkeypatch.setattr(settings, "PLATFORM_CORE_CACHE_TTL_SECONDS", -1)
+    result = await gateway.submit(request(recover_only=True))
+    assert result["reason"] == "core_delivery_unknown" and result["started"]
+    assert manager.calls == 0

@@ -13,6 +13,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from copy import copy
+
+from utils.image_history import without_image_pixels
 from utils.llm_client.generation import GenerationStream
 from utils.screen_comment_guard import project_screen_history, strip_screen_labels
 
@@ -136,8 +139,27 @@ class _ToolingMixin(_TurnContextMixin):
         if tool_rounds is None:
             tool_rounds = []
         instruction = overrides.pop("_instruction", None)
+        image_history_boundary = overrides.pop("_image_history_boundary", None)
 
         def request_view(messages):
+            if image_history_boundary is not None:
+                # Platform turns share words, not earlier turns' pixels. The
+                # mutable ref follows current-user replacements on retry. If it
+                # is lost, fail closed rather than forwarding historical images.
+                boundary = _find_by_identity(messages, -1, image_history_boundary[0])
+                boundary = len(messages) if boundary < 0 else boundary
+                projected = []
+                for index, message in enumerate(messages):
+                    content = message.get("content") if isinstance(message, dict) else message.content
+                    clean = without_image_pixels(content) if index < boundary else content
+                    if clean is not content:
+                        message = copy(message)
+                        if isinstance(message, dict):
+                            message["content"] = clean
+                        else:
+                            message.content = clean
+                    projected.append(message)
+                messages = projected
             return self._dialog_messages_for_provider(
                 messages, instruction=instruction, own_rounds=tool_rounds,
             )

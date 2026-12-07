@@ -1973,6 +1973,7 @@ class _StreamingMixin:
                             _tool_rounds=_turn_tool_rounds,
                             _response_generation=response_generation,
                             _instruction=_ephemeral_context,
+                            _image_history_boundary=(user_message_ref if not consume_pending_images else None),
                             _before_fallback_request=_prepare_attempt_request,
                             **_focus_overrides,
                         ):

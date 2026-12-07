@@ -52,32 +52,41 @@ class OwnerDialogueGateway:
             if entry[0] != fingerprint:
                 return outcome("request_conflict")
             task = entry[1]
+            if self._confirmed_unstarted(task):
+                # Retain proof of non-execution until replacement. In particular,
+                # a recovered Host may retry with recover_only still set. Swap
+                # atomically before awaiting so concurrent retries join one task.
+                task = asyncio.create_task(self._run(request))
+                self.entries[key] = (fingerprint, task, now)
         else:
             # A recovered executing lease may already have committed history. A
             # lost/expired cache (including Main restart) is not permission to replay.
             if request.recover_only:
                 return outcome("core_delivery_unknown", started=True)
             if len(self.entries) >= settings.PLATFORM_CORE_CACHE_MAX_ENTRIES:
-                return outcome("session_busy")
+                # Busy requests must not fill the cache and starve new traffic.
+                # Eviction loses proof, never grants permission to replay it.
+                for old_key, (_, old_task, _) in list(self.entries.items()):
+                    if self._confirmed_unstarted(old_task):
+                        del self.entries[old_key]
+                        break
+                if len(self.entries) >= settings.PLATFORM_CORE_CACHE_MAX_ENTRIES:
+                    return outcome("session_busy")
             task = asyncio.create_task(self._run(request))
             self.entries[key] = (fingerprint, task, now)
-            def discard_unstarted(done):
-                if (not done.cancelled() and done.exception() is None
-                        and not done.result()["started"]
-                        and self.entries.get(key, (None, None))[1] is done):
-                    self.entries.pop(key, None)
-            task.add_done_callback(discard_unstarted)
         # A dropped HTTP connection must not cancel a committed model turn.
         result = await asyncio.shield(task)
-        if not result["started"]:
-            if self.entries.get(key, (None, None))[1] is task:
-                self.entries.pop(key, None)
         authorized = await self.authorize(request)
         if authorized is not True:
             reason = ("core_delivery_unknown" if result["started"] else "session_busy")
             return outcome(reason if authorized is None else "owner_not_authorized",
                            started=result["started"])
         return dict(result)
+
+    @staticmethod
+    def _confirmed_unstarted(task):
+        return (task.done() and not task.cancelled() and task.exception() is None
+                and task.result()["started"] is False)
 
     @staticmethod
     def _busy(manager):
