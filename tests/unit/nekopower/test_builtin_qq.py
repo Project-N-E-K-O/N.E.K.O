@@ -836,3 +836,35 @@ async def test_persistent_ack_failure_does_not_block_worker_stop(tmp_path):
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
         await service.close()
+
+
+async def test_close_at_connect_completion_does_not_lose_cancellation(tmp_path):
+    close_tasks = []
+    connections = []
+    release_connect = asyncio.Event()
+
+    class FinishingConnection(Connection):
+        async def connect(self):
+            await release_connect.wait()
+            await super().connect()
+            connections.append(self)
+            # Close runs between connect completing and the adapter resuming.
+            close_tasks.append(asyncio.create_task(service.close()))
+
+    service = await configured(tmp_path)
+    service.factory = FinishingConnection
+    try:
+        await service.start()
+        release_connect.set()
+        await until(lambda: bool(close_tasks))
+        done, _ = await asyncio.wait(close_tasks, timeout=0.2)
+        assert done == set(close_tasks), "close swallowed cancellation at connect completion"
+        assert service.task is None
+        assert service.connection is None
+        assert connections[0].disconnected
+        service.bridge.pull_outbound.assert_not_awaited()
+    finally:
+        if service.task is not None:
+            service.task.cancel()
+        await asyncio.gather(*close_tasks, return_exceptions=True)
+        await service.close()

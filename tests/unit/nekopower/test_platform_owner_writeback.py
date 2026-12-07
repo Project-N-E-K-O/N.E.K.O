@@ -384,3 +384,128 @@ async def test_legacy_pending_memo_replays_across_plugin_switch_without_new_body
         assert (await s.run())["status"] == "consolidated"
         assert (await s.cursor())["last_message_id"] == later
         assert s.memory.memo_calls[-1]["idempotency_key"] != original["idempotency_key"]
+
+
+@pytest.mark.parametrize("extracted", [[], [{"text": "new fact"}]])
+async def test_revocation_while_waiting_for_fact_commit_lock_blocks_write(tmp_path, extracted):
+    from memory.facts.signals import SignalsMixin
+    from memory.facts.write_pipeline import WritePipelineMixin
+
+    entered, release = asyncio.Event(), asyncio.Event()
+    allowed = True
+
+    @asynccontextmanager
+    async def commit_lock():
+        entered.set()
+        await release.wait()
+        yield
+
+    def authorize():
+        if not allowed:
+            raise PermissionError("revoked")
+
+    store = SimpleNamespace(
+        _config_manager=SimpleNamespace(memory_dir=str(tmp_path)),
+        _SOURCE_VALUES={"user_observation"}, _SOURCE_DEFAULT="user_observation",
+        _time_indexed=None, aretry_pending_near_dups=AsyncMock(),
+        _allm_extract_facts=AsyncMock(return_value=extracted),
+        _get_persist_alock=lambda _: commit_lock(),
+        _apersist_new_facts_locked=AsyncMock(return_value=[]),
+        _asave_retirement_review_queue_locked=AsyncMock(return_value=([], [])),
+        _arecord_extraction_progress_locked=AsyncMock(),
+        _aadmit_pinned_candidates=AsyncMock(),
+    )
+    store._apersist_new_facts = lambda *a, **kw: WritePipelineMixin._apersist_new_facts(store, *a, **kw)
+    task = asyncio.create_task(SignalsMixin.extract_facts(store, [], "Neko", authorization_check=authorize))
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        allowed = False
+        release.set()
+        with pytest.raises(PermissionError, match="revoked"):
+            await task
+        store._apersist_new_facts_locked.assert_not_awaited()
+        store._arecord_extraction_progress_locked.assert_not_awaited()
+        store._aadmit_pinned_candidates.assert_not_awaited()
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_revocation_while_waiting_for_progress_lock_blocks_cursor():
+    from memory.facts.signals import SignalsMixin
+    from memory.facts.write_pipeline import WritePipelineMixin
+
+    entered, release = asyncio.Event(), asyncio.Event()
+    allowed = True
+
+    @asynccontextmanager
+    async def commit_lock():
+        entered.set()
+        await release.wait()
+        yield
+
+    def authorize():
+        if not allowed:
+            raise PermissionError("revoked")
+
+    store = SimpleNamespace(_allm_extract_facts=AsyncMock(return_value=None),
+        _get_persist_alock=lambda _: commit_lock(), _arecord_extraction_progress_locked=AsyncMock())
+    store.arecord_extraction_progress = lambda *a, **kw: WritePipelineMixin.arecord_extraction_progress(store, *a, **kw)
+    task = asyncio.create_task(SignalsMixin.extract_facts(store, [], "Neko", authorization_check=authorize))
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        allowed = False
+        release.set()
+        with pytest.raises(PermissionError, match="revoked"):
+            await task
+        store._arecord_extraction_progress_locked.assert_not_awaited()
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_stale_pending_snapshot_cannot_promote_dispatch_sealed_nonowner(tmp_path):
+    from nekopower.host.platform_identity import seal_pending_owner_verdict
+
+    async with setup(tmp_path) as s:
+        mid = await s.seed("old nonowner speech", owner=False, tier="T2")
+        await s.ledger.run(lambda conn: conn.execute(
+            "UPDATE channel_messages SET content_json=? WHERE id=?",
+            (json.dumps({"version": 1, "text": "old nonowner speech", "owner_verification_pending": True}), mid)))
+        lookup = s.memory.get_trust_profile
+        sealed = False
+
+        async def after_snapshot(account):
+            nonlocal sealed
+            if not sealed:
+                sealed = True
+                # Dispatch settles T2 while consolidation holds its old pending
+                # snapshot; binding changes to owner before the lookup returns.
+                await s.ledger.run(lambda conn: seal_pending_owner_verdict(
+                    conn, mid, plugin_id="@host:qq_official", trust_tier="T2"))
+            return await lookup(account)
+
+        s.memory.get_trust_profile = after_snapshot
+        assert (await s.run())["status"] == "consolidated"
+        assert not s.memory.extract_calls
+        row = await s.ledger.run(lambda conn: dict(conn.execute(
+            "SELECT * FROM channel_messages WHERE id=?", (mid,)).fetchone()))
+        assert row["trust_tier"] == "T2" and row["is_owner"] == 0
+        assert not json.loads(row["content_json"]).get("owner_verification_pending")
+
+
+@pytest.mark.parametrize("first_owner", [False, True])
+async def test_pending_owner_verdict_cannot_be_overwritten_by_later_dispatch(tmp_path, first_owner):
+    from nekopower.host.platform_identity import seal_pending_owner_verdict
+
+    async with setup(tmp_path) as s:
+        mid = await s.seed("pending speech", owner=False, tier="T2")
+        await s.ledger.run(lambda conn: conn.execute(
+            "UPDATE channel_messages SET content_json=?, lease_token='dispatch' WHERE id=?",
+            (json.dumps({"version": 1, "text": "pending speech", "owner_verification_pending": True}), mid)))
+        s.memory.owner_accounts = {"qq_official:owner"} if first_owner else set()
+        assert (await s.run())["status"] == "consolidated"
+        row = await s.ledger.run(lambda conn: seal_pending_owner_verdict(
+            conn, mid, plugin_id="@host:qq_official", trust_tier="T2" if first_owner else "T1", lease_token="dispatch"))
+        assert row["is_owner"] == int(first_owner)
+        assert row["trust_tier"] == ("T1" if first_owner else "T2")

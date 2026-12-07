@@ -534,6 +534,26 @@ class ChannelConsolidator:
         if is_verified_owner_dm is None:
             return await trust_unavailable()
 
+        if native_platform and chat_type == "dm":
+            from nekopower.host.platform_identity import seal_pending_owner_verdict
+
+            def seal_pending(conn):
+                refreshed = []
+                for row in raw_rows:
+                    if (row.get("direction") == "in" and row.get("sender_id") == dm_peer_id
+                            and restore_content(row.get("content_json", "")).get("owner_verification_pending") is True):
+                        current = seal_pending_owner_verdict(
+                            conn, row["id"], plugin_id=f"@host:{platform}",
+                            trust_tier="T1" if is_verified_owner_dm else "T2",
+                        )
+                        if current is None:
+                            continue
+                        row = current
+                    refreshed.append(row)
+                return refreshed
+
+            raw_rows = await self._ledger.run(seal_pending)
+
         input_budget = int(
             await self._effective_limit(
                 "channel_consolidation_input_max_tokens",
@@ -601,8 +621,7 @@ class ChannelConsolidator:
                         not native_platform
                         or (
                             row.get("plugin_id") == f"@host:{platform}"
-                            and ((row.get("trust_tier") == "T1" and row.get("is_owner") == 1)
-                                 or restore_content(row.get("content_json", "")).get("owner_verification_pending") is True)
+                            and row.get("trust_tier") == "T1" and row.get("is_owner") == 1
                             and row.get("chat_type") == "dm"
                             and row.get("lanlan_name") == lanlan_name
                         )

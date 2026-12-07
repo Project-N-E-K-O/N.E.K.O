@@ -49,15 +49,17 @@ class OwnerDialogueGateway:
                 del self.entries[old_key]
         entry = self.entries.get(key)
         if entry is not None:
-            if entry[0] != fingerprint:
-                return outcome("request_conflict")
             task = entry[1]
             if self._confirmed_unstarted(task):
                 # Retain proof of non-execution until replacement. In particular,
                 # a recovered Host may retry with recover_only still set. Swap
                 # atomically before awaiting so concurrent retries join one task.
+                # Host may have resolved pending identity/media since this attempt;
+                # nothing ran, so accept the updated content and fingerprint.
                 task = asyncio.create_task(self._run(request))
                 self.entries[key] = (fingerprint, task, now)
+            elif entry[0] != fingerprint:
+                return outcome("request_conflict")
         else:
             # A recovered executing lease may already have committed history. A
             # lost/expired cache (including Main restart) is not permission to replay.

@@ -4850,17 +4850,18 @@ class ExternalChannelAdapter:
                 raise_on_unavailable=True,
             )
             if plan.plugin_id == f"@host:{plan.platform}" and plan.chat_type == "dm":
-                pending = []
-                for item in plan.claim.items:
-                    content = dict(item.get("content") or {})
-                    if content.pop("owner_verification_pending", False):
-                        pending.append((json.dumps(content, ensure_ascii=False),
-                                        plan.trust_tier, int(plan.trust_tier == "T1"), item["id"], plan.claim.lease_token))
-                if pending:
-                    await self._ledger.run(lambda conn: conn.executemany(
-                        "UPDATE channel_messages SET content_json=?, trust_tier=?, is_owner=? WHERE id=? AND lease_token=?",
-                        pending,
-                    ))
+                from nekopower.host.platform_identity import seal_pending_owner_verdict
+
+                pending_ids = [item["id"] for item in plan.claim.items
+                               if (item.get("content") or {}).get("owner_verification_pending") is True]
+                if pending_ids:
+                    def seal_pending(conn):
+                        for message_id in pending_ids:
+                            seal_pending_owner_verdict(
+                                conn, message_id, plugin_id=plan.plugin_id,
+                                trust_tier=plan.trust_tier, lease_token=plan.claim.lease_token,
+                            )
+                    await self._ledger.run(seal_pending)
             plan.actor_scope_global = await self._platform_has_global_actor_scope(
                 plan.platform, plan.peer_sender_id, raise_on_unavailable=True
             )

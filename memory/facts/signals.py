@@ -729,7 +729,8 @@ class SignalsMixin:
                     # back, and records progress the way a non-empty one does.
                     drained: list[dict] = []
                     await self._apersist_new_facts(lanlan_name, [], source_messages=messages, progress_pass='a',
-                                                   source_accepted=drained)
+                                                   source_accepted=drained,
+                                                   **({'authorization_check': authorization_check} if authorization_check is not None else {}))
                     # Brought-back candidates join the pinned section as they would have.
                     if authorization_check is not None:
                         try:
@@ -738,7 +739,8 @@ class SignalsMixin:
                             return []
                     await self._aadmit_pinned_candidates(lanlan_name, drained, conversation_at=conversation_at)
                 else:
-                    await self.arecord_extraction_progress(lanlan_name, 'a', messages)
+                    await self.arecord_extraction_progress(lanlan_name, 'a', messages,
+                        **({'authorization_check': authorization_check} if authorization_check is not None else {}))
             return []
         source_accepted: list[dict] = []
         created = await self._apersist_new_facts(
@@ -749,6 +751,7 @@ class SignalsMixin:
             source_messages=messages,
             source_accepted=source_accepted,
             progress_pass='a',
+            **({'authorization_check': authorization_check} if authorization_check is not None else {}),
         )
         if memory_subject is None:
             if authorization_check is not None:

@@ -1080,7 +1080,7 @@ async def test_recovered_media_waiter_can_retry_confirmed_unstarted_turn():
         assert manager.calls == 0
         manager.is_hot_swap_imminent = False
         results = await asyncio.gather(*(gateway.submit(replace(original, recover_only=True)) for _ in range(2)))
-        assert all(r["ok"] for r in results)
+        assert all(r["ok"] for r in results), results
         assert results[0] == results[1]
         assert manager.calls == 1
         assert manager.history == ["desktop earlier", "QQ text"]
@@ -1105,15 +1105,59 @@ async def test_unstarted_proof_is_bounded_and_eviction_never_allows_replay(monke
     assert manager.calls == 1
 
 
-async def test_unstarted_recovery_still_checks_fingerprint_and_expiry(monkeypatch):
+async def test_unstarted_recovery_still_checks_expiry(monkeypatch):
     from config import nekopower_settings as settings
     manager = Manager()
     manager.is_hot_swap_imminent = True
     gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True))
     assert not (await gateway.submit(request()))["started"]
-    result = await gateway.submit(request(text="changed", recover_only=True))
-    assert result["reason"] == "request_conflict"
     monkeypatch.setattr(settings, "PLATFORM_CORE_CACHE_TTL_SECONDS", -1)
     result = await gateway.submit(request(recover_only=True))
     assert result["reason"] == "core_delivery_unknown" and result["started"]
     assert manager.calls == 0
+
+
+@pytest.mark.parametrize("recover_only", [False, True])
+async def test_confirmed_unstarted_request_accepts_updated_content_once(recover_only):
+    manager = Manager()
+    manager.is_hot_swap_imminent = True
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True))
+    gateway.resolve_media = AsyncMock(return_value={"transcripts": [[]], "images": []})
+    original = request(contents=[{"text": "QQ text", "owner_verification_pending": True}])
+    result = await gateway.submit(original)
+    assert result["reason"] == "session_busy" and not result["started"]
+    manager.is_hot_swap_imminent = False
+    updated = replace(original, contents=[{"text": "QQ text"}], recover_only=recover_only)
+    results = await asyncio.gather(*(gateway.submit(updated) for _ in range(3)))
+    assert all(r["ok"] for r in results), results
+    assert manager.calls == 1
+    assert (await gateway.submit(original))["reason"] == "request_conflict"
+    assert await gateway.submit(updated) == results[0]
+    assert manager.calls == 1
+
+
+async def test_unstarted_replacement_rejects_different_content_while_in_flight():
+    manager = Manager()
+    manager.is_hot_swap_imminent = True
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True))
+    assert not (await gateway.submit(request()))["started"]
+    manager.is_hot_swap_imminent = False
+    entered, release = asyncio.Event(), asyncio.Event()
+    original_run = gateway._run
+
+    async def held_run(req):
+        entered.set()
+        await release.wait()
+        return await original_run(req)
+
+    gateway._run = held_run
+    updated = request(text="updated", recover_only=True)
+    task = asyncio.create_task(gateway.submit(updated))
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        assert (await gateway.submit(request()))["reason"] == "request_conflict"
+        assert manager.calls == 0
+    finally:
+        release.set()
+        result = await asyncio.wait_for(task, 1)
+    assert result["ok"] and manager.calls == 1

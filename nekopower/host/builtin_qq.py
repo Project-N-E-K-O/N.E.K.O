@@ -285,7 +285,10 @@ class BuiltinQQ:
             connection = factory(app_id=config["app_id"], client_secret=config["client_secret"],
                                  sandbox=config["sandbox"], logger=logger)
             self.connection = connection
-            await asyncio.wait_for(connection.connect(), timeout=30)
+            # Keep connect in this task: wait_for can swallow cancellation when
+            # its child finishes concurrently, leaving stop waiting on live workers.
+            async with asyncio.timeout(30):
+                await connection.connect()
             if not connection.is_connected():
                 raise RuntimeError("connection_not_ready")
             self.state = "connected"
