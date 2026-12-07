@@ -300,7 +300,7 @@ watch(askPlacement, async placement => {
   await nextTick()
   // Only replace the entrance that held focus; a newly focused control takes precedence.
   if (document.activeElement !== focused && document.activeElement !== document.body) return
-  if (askPlacement.value.card?.id !== id) focusQuestionEntrance(id)
+  if (askPlacement.value.card?.id !== id) focusQuestionEntrance(id, focused)
 })
 watch(() => askPlacement.value.card, card => {
   if (card) emit('askSpace', card.id, Math.max(18, Math.ceil(8 - card.spot.top)), Math.max(18, Math.ceil(card.spot.bottom - size.value.height + 8)))
@@ -360,12 +360,17 @@ async function restoreDragFocus(pending: DragFocus) {
     pending.element.focus({ preventScroll: true })
   }
 }
-function focusQuestionEntrance(id: string) {
+function focusQuestionEntrance(id: string, previous?: HTMLElement) {
   const label = askPlacement.value.labels[id] && askPlacement.value.card?.id !== id
     ? [...land.value?.querySelectorAll<HTMLButtonElement>('[data-ask-label]') ?? []].find(el => el.dataset.askLabel === id)
     : undefined
   const fallback = [...land.value?.querySelectorAll<HTMLButtonElement>('[data-ask-fallback]') ?? []].find(el => el.dataset.askFallback === id)
   const entrance = label ?? fallback
+  const pending = initialFocus
+  // Automatic replacement keeps ownership of this question; cancelled requests stay cancelled.
+  if (entrance && pending && pending.entrance === previous && pending.id === id && currentInitialFocus(pending)) {
+    pending.entrance = entrance
+  }
   entrance?.focus({ preventScroll: true })
   return Boolean(entrance)
 }

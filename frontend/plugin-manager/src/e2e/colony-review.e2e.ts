@@ -137,6 +137,61 @@ async function focusOutsideColony(page: Page) {
   await page.getByTestId('outside-colony').fill('Continue typing elsewhere')
 }
 
+for (const migration of [
+  'fallback',
+  'label-again',
+  'other-before',
+  'other-after',
+  'blurred-after',
+]) {
+  test(`lazy question preserves focus ownership through automatic entrance migration: ${migration}`, async ({
+    page,
+  }) => {
+    await setup(page, {
+      positions: { one: { x: 50, y: 85 }, a: { x: 80, y: 65 }, b: { x: 20, y: 30 } },
+    })
+    const loading = await delayQuestionChunk(page)
+    await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+    await expect(page.locator('[data-cat="one"] .figure.sprite')).toBeVisible()
+    await expect(page.locator('[data-cat="one"]')).toHaveAttribute('style', /top: 85%/)
+    const label = page.locator('[data-ask-label="one"]')
+    const fallback = page.locator('[data-ask-fallback="one"]')
+    const other = page.locator('[data-cat="b"]')
+    await label.focus()
+    const request = page.waitForRequest((request) =>
+      /\/assets\/AskBubble-.*\.js/.test(request.url())
+    )
+    await page.keyboard.press('Enter')
+    await request
+    if (migration === 'other-before') await other.focus()
+    await moveFamiliar(page, 'a', { x: 0.5, y: 0.65 })
+    await expect(fallback).toBeVisible()
+    await expect(migration === 'other-before' ? other : fallback).toBeFocused()
+    if (migration === 'label-again') {
+      await moveFamiliar(page, 'a', { x: 0.8, y: 0.65 })
+      await expect(fallback).toHaveCount(0)
+      await expect(label).toBeFocused()
+    } else if (migration === 'other-after' || migration === 'blurred-after') {
+      await other.focus()
+      if (migration === 'blurred-after') await other.evaluate((el: HTMLElement) => el.blur())
+    }
+    loading.release()
+    await expect(page.getByTestId('bubble-close')).toBeVisible()
+    await expect(fallback).toHaveCount(0)
+    await expect(label).toHaveAttribute('aria-expanded', 'true')
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await waitForPlacementSample(page)
+    if (migration === 'fallback' || migration === 'label-again') {
+      await expect(page.getByTestId('bubble-close')).toBeFocused()
+    } else {
+      await expect(page.getByTestId('bubble-close')).not.toBeFocused()
+      if (migration === 'blurred-after')
+        expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true)
+      else await expect(other).toBeFocused()
+    }
+  })
+}
+
 for (const duringDrag of [false, true]) {
   for (const target of ['label', 'familiar', 'blurred-label']) {
     test(`first question loading ${duringDrag ? 'during a drag' : 'normally'} respects another ${target} in its territory`, async ({
