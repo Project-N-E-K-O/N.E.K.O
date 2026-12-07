@@ -274,7 +274,9 @@
         style.textContent = [
             '#' + CARD_ID + ' {',
             '  position: fixed; left: 50%; top: calc(env(safe-area-inset-top, 0px) + 16px);',
-            '  transform: translateX(-50%); z-index: 100002;',
+            // Above every other layer (dialogs the page opened before it went
+            // read-only, which the lock blocks), so control can always be taken back.
+            '  transform: translateX(-50%); z-index: 2147483647;',
             '  width: min(380px, calc(100vw - 28px)); box-sizing: border-box;',
             '  display: grid; gap: 10px; padding: 16px 16px 12px; border-radius: 20px;',
             '  border: 1px solid rgba(98, 160, 217, 0.24);',
@@ -314,6 +316,48 @@
     function setCardHidden(card, hidden) {
         if (card.hidden === hidden) return;
         card.hidden = hidden;
+        refreshCompactGeometry();
+    }
+
+    // The desktop chat window's size is its shell's and changes with its state,
+    // so "top centre of the window" lands in different places. In the compact
+    // chat bar the card sits on the bar instead (below it when there is no room
+    // above), the way the bar's own choice popups do. Elsewhere: the stylesheet.
+    var CARD_GAP = 12;
+    function compactSurfaceRect() {
+        if (!isShellChatWindow()) return null;
+        var parts = window.__appReactChatWindowParts;
+        try {
+            if (!parts || typeof parts.getCompactSurfaceBaseRect !== 'function'
+                    || typeof parts.isDesktopHomeCompactSurfaceRoute !== 'function'
+                    || !parts.isDesktopHomeCompactSurfaceRoute()
+                    || parts.getCurrentChatSurfaceMode() !== 'compact') return null;
+            var rect = parts.getCompactSurfaceBaseRect();
+            return rect && rect.width > 0 && rect.height > 0 ? rect : null;
+        } catch (_) {
+            return null;
+        }
+    }
+
+    function placeCard() {
+        var card = document.getElementById(CARD_ID);
+        if (!card || card.hidden) return;
+        var bar = compactSurfaceRect();
+        var left = '';
+        var top = '';
+        if (bar) {
+            var box = card.getBoundingClientRect();
+            var maxLeft = Math.max(8, window.innerWidth - box.width - 8);
+            var maxTop = Math.max(8, window.innerHeight - box.height - 8);
+            var y = bar.top - CARD_GAP - box.height;
+            if (y < 8) y = Math.min(bar.top + bar.height + CARD_GAP, maxTop);
+            left = Math.round(Math.min(Math.max(bar.left + (bar.width - box.width) / 2, 8), maxLeft)) + 'px';
+            top = Math.round(y) + 'px';
+        }
+        if (card.style.left === left && card.style.top === top) return;
+        card.style.left = left;
+        card.style.top = top;
+        card.style.transform = left ? 'none' : '';
         refreshCompactGeometry();
     }
 
@@ -364,6 +408,7 @@
         // desktop chat window recounts its clickable areas all the same.
         if (!card.hidden) refreshCompactGeometry();
         setCardHidden(card, false);
+        placeCard();
         return true;
     }
 
@@ -744,6 +789,11 @@
                 }
             }
         } catch (_) { /* noop */ }
+        // A screenshot being cropped covers the page, and the lock would block
+        // every way to close it: cancel it, which also stops its screen stream.
+        try {
+            if (window.appCrop && typeof window.appCrop.cancel === 'function') window.appCrop.cancel();
+        } catch (_) { /* noop */ }
         try { if (typeof window.clearAudioQueue === 'function') window.clearAudioQueue(); } catch (_) { /* noop */ }
         S.isTextSessionActive = false;
         S.voiceChatActive = false;
@@ -958,6 +1008,10 @@
         setHandoverPending(false);
         hideQueueCard();
         syncPending = false;
+    });
+    // The chat bar moved (drag, another screen) or changed size: the card follows.
+    ['resize', 'neko:desktop-compact-layout-change', 'neko:compact-surface-height-change'].forEach(function (type) {
+        window.addEventListener(type, placeCard);
     });
 
     window.nekoTerminalControl = {

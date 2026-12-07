@@ -492,6 +492,8 @@ function cardDocument() {
     const el = {
       hidden: false,
       textContent: '',
+      style: {},
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 380, height: 100 }),
       setAttribute: (key, value) => attrs.set(key, String(value)),
       getAttribute: (key) => (attrs.has(key) ? attrs.get(key) : null),
       addEventListener: (type, fn) => { if (type === 'click') clicks.push(fn); },
@@ -867,4 +869,154 @@ test('a new read-only connection forgets the queue place of the old one', () => 
   control.requestControl();
   assert.equal(requests(), 2);
   stop();
+});
+
+// ---- Layers open when the page loses control --------------------------------
+
+// app-crop.js, loaded for real on a DOM where every element accepts anything.
+function cropModule() {
+  const fakeNode = () => {
+    const store = {};
+    const proxy = new Proxy(function () {}, {
+      get(_target, prop) {
+        if (prop === Symbol.toPrimitive) return () => 0;
+        if (prop === 'then') return undefined;
+        if (!(prop in store)) store[prop] = fakeNode();
+        return store[prop];
+      },
+      set(_target, prop, value) { store[prop] = value; return true; },
+      apply: () => fakeNode(),
+    });
+    return proxy;
+  };
+  const doc = fakeNode();
+  doc.createElement = () => fakeNode();
+  const window = {
+    addEventListener() {},
+    removeEventListener() {},
+    requestAnimationFrame: () => 0,
+    innerWidth: 1000,
+    innerHeight: 800,
+  };
+  const context = { window, document: doc, navigator: {}, Promise, setTimeout, clearTimeout, console };
+  vm.createContext(context);
+  const source = fs.readFileSync(path.join(ROOT, 'static', 'app', 'app-crop.js'), 'utf8');
+  vm.runInContext(source, context, { filename: 'app-crop.js' });
+  return window.appCrop;
+}
+
+test('the crop overlay can be ended from outside, as a cancel', async () => {
+  const crop = cropModule();
+  crop.cancel(); // nothing open: nothing happens
+  const result = crop.cropImage('data:image/png;base64,AAAA', {});
+  crop.cancel();
+  assert.equal(await result, null);
+});
+
+test('losing control cancels a screenshot being cropped', () => {
+  // The crop overlay covers the page above the card, and the lock blocks its
+  // buttons and Esc: left open, the page could only be reloaded.
+  const cancels = [];
+  const { control, stop } = loadModule({}, {
+    window: { appCrop: { cancel: () => cancels.push(true) } },
+  });
+  try {
+    setRole(control, 'readonly');
+    assert.equal(cancels.length, 1);
+  } finally {
+    stop();
+  }
+});
+
+test('a read-only page can still answer a dialog it opened before', () => {
+  // Confirm / alert / prompt dialogs cover the page above the card; answering
+  // is local, and what it would write to the server stays blocked.
+  const LOCK_SOURCE = fs.readFileSync(path.join(ROOT, 'static', 'app', 'app-readonly-lock.js'), 'utf8');
+  const { doc } = cardDocument();
+  doc.documentElement = { classList: { add() {}, remove() {} } };
+  const listeners = [];
+  const { control, stop } = loadModule([], {
+    preload: [[LOCK_SOURCE, 'app-readonly-lock.js']],
+    window: { addEventListener: (type, fn) => listeners.push([type, fn]), dispatchEvent() {}, showStatusToast() {} },
+    globals: { document: doc, navigator: {}, CustomEvent: class { constructor(type) { this.type = type; } } },
+  });
+  control.receive({ event: 'role', role: 'readonly' });
+  const target = (match) => ({
+    nodeType: 1,
+    closest: (selector) => (selector.split(',').map((s) => s.trim()).includes(match) ? {} : null),
+  });
+  const blocked = (type, t) => {
+    const event = {
+      type, key: 'Escape', cancelable: true, target: t, prevented: false,
+      preventDefault() { this.prevented = true; }, stopImmediatePropagation() {},
+    };
+    listeners.filter(([name]) => name === type).forEach(([, fn]) => fn(event));
+    return event.prevented;
+  };
+  assert.equal(blocked('click', target('.modal-overlay')), false);
+  assert.equal(blocked('keydown', target('.modal-overlay')), false);
+  assert.equal(blocked('click', target('#crop-overlay')), true); // cancelled instead
+  assert.equal(blocked('keydown', target('.chat-input')), true);
+  stop();
+});
+
+test('the card is above every layer, so control can always be taken back', () => {
+  const { doc } = cardDocument();
+  const styles = [];
+  doc.head = { appendChild: (el) => styles.push(el.textContent) };
+  const { control, stop } = loadModule([], { globals: { document: doc } });
+  control.receive({ event: 'role', role: 'readonly' });
+  control.showLockedPrompt();
+  assert.match(styles.join('\n'), /z-index: 2147483647;/);
+  stop();
+});
+
+test('in the desktop compact chat bar the card sits on the bar, wherever the window is', () => {
+  // The shell sizes the chat window differently by state, so the window's top
+  // centre moves around; the bar is where the user looks.
+  const run = (pathname, multiWindow, mode) => {
+    const { byId, doc } = cardDocument();
+    const listeners = {};
+    let bar = { left: 600, top: 500, width: 300, height: 200 };
+    const { control, stop } = loadModule([], {
+      window: {
+        __NEKO_MULTI_WINDOW__: multiWindow,
+        location: { pathname, href: 'http://127.0.0.1' + pathname },
+        innerWidth: 1000,
+        innerHeight: 800,
+        addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
+        dispatchEvent() {},
+        __appReactChatWindowParts: {
+          isDesktopHomeCompactSurfaceRoute: () => true,
+          getCurrentChatSurfaceMode: () => mode,
+          getCompactSurfaceBaseRect: () => bar,
+        },
+      },
+      globals: { document: doc, CustomEvent: class { constructor(type) { this.type = type; } } },
+    });
+    control.receive({ event: 'role', role: 'readonly' });
+    control.showLockedPrompt();
+    const card = byId.get('neko-terminal-queue-card');
+    const moveBar = (next) => {
+      bar = next;
+      (listeners['neko:desktop-compact-layout-change'] || []).forEach((fn) => fn({}));
+    };
+    return { card, moveBar, stop };
+  };
+
+  const desktop = run('/chat', true, 'compact');
+  // centred on the bar, 12px above it (card 380x100)
+  assert.deepEqual([desktop.card.style.left, desktop.card.style.top, desktop.card.style.transform],
+    ['560px', '388px', 'none']);
+  // bar dragged to the top right: no room above, so below it, kept on screen
+  desktop.moveBar({ left: 900, top: 40, width: 300, height: 200 });
+  assert.deepEqual([desktop.card.style.left, desktop.card.style.top], ['612px', '252px']);
+  desktop.stop();
+
+  for (const [pathname, multiWindow, mode] of [['/', false, 'compact'], ['/chat', true, 'full']]) {
+    const page = run(pathname, multiWindow, mode);
+    assert.equal(page.card.style.left, '', `${pathname} ${mode}`); // the stylesheet places it
+    assert.equal(page.card.style.transform, '', `${pathname} ${mode}`);
+    page.stop();
+  }
 });

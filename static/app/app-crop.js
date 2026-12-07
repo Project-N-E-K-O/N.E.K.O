@@ -2045,6 +2045,11 @@
         });
     };
 
+    // 外部结束正在进行的框选（结果与"取消"相同）；没有框选时什么都不做。
+    mod.cancel = function cancel() {
+        if (resolvePromise) cancelAll();
+    };
+
     // ======================== Export ========================
     window.appCrop = mod;
 })();

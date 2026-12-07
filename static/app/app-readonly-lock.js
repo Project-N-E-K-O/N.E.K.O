@@ -30,7 +30,10 @@
         // Startup notices (changelog, notices, survey) cover the page until
         // closed. Closing one is local; what it sends the server is still
         // blocked below, so it comes back on the controller.
-        + '#prominent-notice-overlay, #survey-modal-overlay';
+        + '#prominent-notice-overlay, #survey-modal-overlay, '
+        // A confirm / alert dialog opened before the page went read-only
+        // covers it the same way; answering it is local too.
+        + '.modal-overlay';
     // Chat history: scroll, select and copy text, but no clicks.
     var HISTORY_SELECTOR = '.message-list, .message-list-shell, #chatContainer, #chat-container';
     var BLOCKED_EVENTS = [
