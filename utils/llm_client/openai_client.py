@@ -874,6 +874,7 @@ class ChatOpenAI:
         downgraded = False
         for _attempt in range(2):
             stream = None
+            safety_filtered_seen = False
             try:
                 stream = await self._aclient.chat.completions.create(**params)
                 async for chunk in stream:
@@ -914,9 +915,24 @@ class ChatOpenAI:
                         getattr(delta, "reasoning_content", None) if delta else None
                     )
                     finish_reason = getattr(choice, "finish_reason", None) if choice else None
-                    if not content and not tool_call_deltas and finish_reason in (None, "stop"):
-                        if _has_openai_safety_filter_signal(chunk, choice, delta):
-                            finish_reason = "content_filter"
+                    if (
+                        not content
+                        and not tool_call_deltas
+                        and finish_reason in (None, "stop")
+                        and _has_openai_safety_filter_signal(chunk, choice, delta)
+                    ):
+                        finish_reason = "content_filter"
+                    if finish_reason and finish_reason != "stop" and (
+                        finish_reason == "content_filter"
+                        or _has_openai_safety_filter_signal(chunk, choice, delta)
+                    ):
+                        safety_filtered_seen = True
+                    elif (
+                        safety_filtered_seen
+                        and finish_reason == "stop"
+                        and not tool_call_deltas
+                    ):
+                        finish_reason = "content_filter"
                     # Only present when the request asked for logprobs.
                     top_logprobs = top_logprobs_of(getattr(choice, "logprobs", None)) if choice else []
                     if not any(top_logprobs):

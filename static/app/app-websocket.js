@@ -1846,6 +1846,7 @@
         if (window._structuredGeminiStreaming) {
             window._realisticGeminiBuffer = '';
             window._structuredGeminiStreaming = false;
+            flushPendingPartialPolicyStatus(false);
             return;
         }
         var rest = typeof window._realisticGeminiBuffer === 'string'
@@ -1864,6 +1865,65 @@
                 window.processRealisticQueue(window._realisticGeminiVersion || 0);
             }
         }
+        flushPendingPartialPolicyStatus(false);
+    }
+
+    function hasPendingRealisticOutputBacklog() {
+        if (window._isProcessingRealisticQueue) return true;
+        if (Array.isArray(window._realisticGeminiQueue) && window._realisticGeminiQueue.length > 0) {
+            return true;
+        }
+        return typeof window._realisticGeminiBuffer === 'string'
+            && window._realisticGeminiBuffer.trim().length > 0;
+    }
+
+    function clearPendingPartialPolicyStatus() {
+        var pending = S._pendingPartialPolicyNotice;
+        if (pending && pending.timer) {
+            clearTimeout(pending.timer);
+        }
+        S._pendingPartialPolicyNotice = null;
+    }
+
+    function flushPendingPartialPolicyStatus(forceOnVersionMismatch) {
+        var pending = S._pendingPartialPolicyNotice;
+        if (!pending || !pending.text) {
+            S._pendingPartialPolicyNotice = null;
+            return false;
+        }
+        var currentVersion = window._realisticGeminiVersion || 0;
+        if (currentVersion !== pending.version && !forceOnVersionMismatch) {
+            clearPendingPartialPolicyStatus();
+            return false;
+        }
+        if (hasPendingRealisticOutputBacklog()) {
+            return false;
+        }
+        clearPendingPartialPolicyStatus();
+        appendAssistantStatusMessage(pending.text);
+        return true;
+    }
+
+    function schedulePartialPolicyStatusMessage(text) {
+        if (!text) return;
+        clearPendingPartialPolicyStatus();
+        if (!hasPendingRealisticOutputBacklog()) {
+            appendAssistantStatusMessage(text);
+            return;
+        }
+        var version = window._realisticGeminiVersion || 0;
+        var timer = setTimeout(function () {
+            if (S._pendingPartialPolicyNotice && S._pendingPartialPolicyNotice.version === version) {
+                var stale = S._pendingPartialPolicyNotice;
+                clearPendingPartialPolicyStatus();
+                appendAssistantStatusMessage(stale.text);
+            }
+        }, 30000);
+        S._pendingPartialPolicyNotice = {
+            text: text,
+            version: version,
+            timer: timer
+        };
     }
 
     function clearPendingUserActivityCancel() {
@@ -2262,9 +2322,14 @@
         });
     }
 
-    window.addEventListener('neko-assistant-turn-start', clearPendingUserActivityCancel);
-    window.addEventListener('neko-assistant-speech-start', clearPendingUserActivityCancel);
-    window.addEventListener('neko-assistant-speech-cancel', clearPendingUserActivityCancel);
+    if (typeof window.addEventListener === 'function') {
+        window.addEventListener('neko-assistant-turn-start', clearPendingUserActivityCancel);
+        window.addEventListener('neko-assistant-speech-start', clearPendingUserActivityCancel);
+        window.addEventListener('neko-assistant-speech-cancel', clearPendingUserActivityCancel);
+        window.addEventListener('neko-realistic-queue-idle', function () {
+            flushPendingPartialPolicyStatus(false);
+        });
+    }
 
     // ========================  Convenience helpers  ========================
 
@@ -3861,6 +3926,7 @@
                     window._realisticGeminiBuffer = '';
                     window._pendingMusicCommand = '';
                     window._realisticGeminiVersion = (window._realisticGeminiVersion || 0) + 1;
+                    clearPendingPartialPolicyStatus();
                     // 重置并发锁，确保正在 sleep 的 processRealisticQueue 循环
                     // 醒来后通过 version 检查退出，且不会阻塞下一轮启动
                     window._isProcessingRealisticQueue = false;
@@ -4951,8 +5017,11 @@
                         if (statusCode === 'API_POLICY_VIOLATION') {
                             S.pendingTextTurnSubmitAt = 0;
                             clearPendingRollbackForRequest(response.request_id);
+                            clearPendingPartialPolicyStatus();
+                            appendAssistantStatusMessage(translatedMessage);
+                        } else {
+                            schedulePartialPolicyStatusMessage(translatedMessage);
                         }
-                        appendAssistantStatusMessage(translatedMessage);
                     }
 
                     if (statusCode === 'CHARACTER_DISCONNECTED') {

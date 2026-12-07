@@ -1681,11 +1681,11 @@ class _StreamingMixin:
                     _ttft_start = time.time()
                     _ttft_recorded = False
                     while guard_attempt <= self.max_response_rerolls:
-                        self._last_finish_reason = None
-                        self._last_block_reason = None
                         if not self._resume_response_generation(response_generation):
                             status_reported = True
                             break
+                        self._last_finish_reason = None
+                        self._last_block_reason = None
                         tail = getattr(reply_owner, "reply_tail", None)
                         if tail is not None:
                             tail.discard_attempt()

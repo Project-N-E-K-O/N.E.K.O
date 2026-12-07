@@ -1148,6 +1148,7 @@ class _GeminiMixin:
                         self._gemini_user_transcript_after_interrupt = False
                         self._is_first_text_chunk = True  # Reset the first-chunk flag.
                         self._gemini_current_transcript = ""  # Clear accumulation.
+                        self._gemini_turn_emitted_output = False
                         if not self._skip_until_next_response and not self._interrupted and self.on_new_message:
                             await self.on_new_message()
                             if not event_owner_is_current():
@@ -1181,6 +1182,7 @@ class _GeminiMixin:
                         text = output_trans.text
                         self._gemini_current_transcript += text
                         if not self._skip_until_next_response and not self._interrupted and self.on_text_delta:
+                            self._gemini_turn_emitted_output = True
                             self._ai_recent_activity_time = time.time()
                             await self._observed_text_callback(self.on_text_delta, text, self._is_first_text_chunk)
                             if not event_owner_is_current():
@@ -1198,6 +1200,7 @@ class _GeminiMixin:
                         if hasattr(part, 'inline_data') and part.inline_data:
                             if isinstance(part.inline_data.data, bytes):
                                 if not self._skip_until_next_response and not self._interrupted and self.on_audio_delta:
+                                    self._gemini_turn_emitted_output = True
                                     self._ai_recent_activity_time = time.time()
                                     await self.on_audio_delta(part.inline_data.data)
                                     if not event_owner_is_current():
@@ -1277,7 +1280,8 @@ class _GeminiMixin:
                             and self.on_status_message
                         ):
                             had_output = bool(
-                                getattr(self, '_audio_delta_count', 0) > 0
+                                getattr(self, '_gemini_turn_emitted_output', False)
+                                or getattr(self, '_audio_delta_count', 0) > 0
                                 or getattr(self, '_output_transcript_buffer', '')
                                 or getattr(self, '_current_response_transcript', '')
                             )
@@ -1296,6 +1300,7 @@ class _GeminiMixin:
                             }))
                             if not event_owner_is_current():
                                 return
+                    self._gemini_turn_emitted_output = False
                     if self._skip_until_next_response:
                         self._skip_until_next_response = False
                         logger.info("Gemini: skipped response (prime_context priming)")
@@ -1324,6 +1329,7 @@ class _GeminiMixin:
                         logger.info("Gemini: skipped response interrupted, reset skip flag")
                     self._interrupted = True
                     self._is_responding = False
+                    self._gemini_turn_emitted_output = False
                     # Send accumulated user input on interruption too.
                     if self._gemini_user_transcript:
                         self._gemini_user_transcript_after_interrupt = True

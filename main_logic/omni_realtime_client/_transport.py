@@ -1395,6 +1395,9 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                         self._cancelled_voice_successor_sid = None
                         self._cancelled_voice_successor_has_input = False
                         self._cancelled_voice_early_output = None
+                    was_suppressed = bool(
+                        self._skip_until_next_response or self._interrupted
+                    )
                     self._clear_turn_response_state()
                     transcript = self._take_response_transcript()
                     had_turn_output = bool(
@@ -1405,7 +1408,7 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                     )
                     safety_details = (
                         _extract_realtime_response_safety_details(response)
-                        if (not self._skip_until_next_response and not self._interrupted)
+                        if not was_suppressed
                         else None
                     )
                     # On response completion, check repetition.
@@ -1679,6 +1682,7 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                         if self.on_output_transcript and self._is_first_transcript_chunk:
                             transcript = event.get("transcript", "")
                             if transcript:
+                                self._turn_emitted_output = True
                                 await self._observed_text_callback(self.on_output_transcript, transcript, True)
                                 if await retire_if_replaced():
                                     return

@@ -84,16 +84,12 @@ _SAFETY_VIOLATION_KEYWORDS = (
 
 # Subset safe to scan inside free-form SDK exception strings without false
 # positives on ordinary common words such as "language" in invalid-parameter 400s.
-_EXCEPTION_SAFETY_KEYWORDS = (
-    "content_filter",
-    "content filter",
-    "contentfilter",
+_UNAMBIGUOUS_EXCEPTION_SAFETY_KEYWORDS = (
     "content_policy_violation",
     "content policy violation",
-    "content policy",
     "content_management_policy",
     "content management policy",
-    "content filtering",
+    "content filtering policy",
     "data_inspection_failed",
     "datainspectionfailed",
     "inappropriate content",
@@ -102,16 +98,54 @@ _EXCEPTION_SAFETY_KEYWORDS = (
     "responsibleaipolicyviolation",
     "responsible ai policy",
     "prohibited_content",
-    "prohibited content",
     "image_safety",
     "image_prohibited_content",
     "image_recitation",
-    "model_armor",
     "unsafe_prompt",
     "blocked by safety",
+    "blocked by content",
+    "safety system",
+)
+
+_CONTEXTUAL_EXCEPTION_SAFETY_KEYWORDS = (
+    "content_filter",
+    "content filter",
+    "contentfilter",
+    "content filtering",
+    "content policy",
+    "prohibited content",
+    "model_armor",
     "safety policy",
     "safety filter",
-    "safety system",
+)
+
+_EXCEPTION_PARAM_ERROR_MARKERS = (
+    "unsupported parameter",
+    "unknown parameter",
+    "unrecognized request argument",
+    "unexpected keyword",
+    "extra inputs are not permitted",
+    "invalid value for",
+    "invalid type for",
+    "invalid parameter",
+)
+
+_EXCEPTION_BLOCK_CONTEXT_MARKERS = (
+    "blocked",
+    "filtered",
+    "rejected",
+    "triggered",
+    "violat",
+    "disallow",
+    "unsafe",
+    "moderation",
+    "inappropriate",
+    "finish_reason",
+    "block_reason",
+    "due to ",
+    "code=",
+    "'code'",
+    '"code"',
 )
 
 _UNINFORMATIVE_REASON_TOKENS = frozenset(
@@ -204,9 +238,22 @@ def extract_safety_violation_error_code(error: BaseException | object) -> str | 
             return clean_safety_reason_token(candidate) or "content_filter"
 
     lowered = str(error).lower()
-    for keyword in _EXCEPTION_SAFETY_KEYWORDS:
-        if keyword in lowered:
-            return keyword.replace(" ", "_")
+    stripped = lowered.strip()
+    is_param_error = any(marker in lowered for marker in _EXCEPTION_PARAM_ERROR_MARKERS)
+    if not is_param_error:
+        for keyword in _UNAMBIGUOUS_EXCEPTION_SAFETY_KEYWORDS:
+            if keyword in lowered:
+                return keyword.replace(" ", "_")
+
+    has_blocking_context = any(
+        marker in lowered for marker in _EXCEPTION_BLOCK_CONTEXT_MARKERS
+    )
+    if has_blocking_context and not is_param_error:
+        for keyword in _CONTEXTUAL_EXCEPTION_SAFETY_KEYWORDS:
+            if keyword in lowered:
+                return keyword.replace(" ", "_")
+    elif not is_param_error and stripped in _CONTEXTUAL_EXCEPTION_SAFETY_KEYWORDS:
+        return stripped.replace(" ", "_")
     return None
 
 

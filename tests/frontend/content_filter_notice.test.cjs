@@ -34,6 +34,10 @@ function buildWebsocketStatusHarness(locale) {
     const translateStatusMessage = loadTranslateStatusMessage(locale);
     const localeJson = require(path.join(root, 'static/locales', `${locale}.json`));
 
+    const helperStart = wsSource.indexOf('    function hasPendingRealisticOutputBacklog() {');
+    const helperEnd = wsSource.indexOf('    function clearPendingUserActivityCancel()', helperStart);
+    assert.ok(helperStart >= 0 && helperEnd > helperStart, 'Failed to slice partial policy defer helpers');
+
     const statusStart = wsSource.indexOf("                    var criticalErrorCodes = ['SESSION_START_CRITICAL'");
     const statusEnd = wsSource.indexOf("                    if (statusCode === 'CHARACTER_DISCONNECTED')", statusStart);
     assert.ok(statusStart >= 0 && statusEnd > statusStart, 'Failed to slice status handler');
@@ -50,7 +54,20 @@ function buildWebsocketStatusHarness(locale) {
         pendingTextTurnSubmitAt: 123456,
         _lastAutoCloseMicToastAt: 0,
     };
+    const listeners = {};
     const window = {
+        _realisticGeminiVersion: 1,
+        _realisticGeminiQueue: [],
+        _realisticGeminiBuffer: '',
+        _isProcessingRealisticQueue: false,
+        addEventListener(name, fn) {
+            listeners[name] = listeners[name] || [];
+            listeners[name].push(fn);
+        },
+        dispatchEvent(evt) {
+            const list = listeners[evt.type] || [];
+            for (const fn of list) fn(evt);
+        },
         t(key) {
             const parts = key.split('.');
             let cur = localeJson;
@@ -74,8 +91,24 @@ function buildWebsocketStatusHarness(locale) {
         _lastSubmittedText: 'sensitive text',
     };
 
+    const helperScope = {
+        window,
+        S,
+        appendAssistantStatusMessage: text => appendedStatus.push(text),
+        setTimeout,
+        clearTimeout,
+        console: { log() {}, warn() {}, error() {} },
+        document: { getElementById() { return null; } },
+    };
+    const helperFns = vm.runInNewContext(
+        `${wsSource.slice(helperStart, helperEnd)}
+        window.addEventListener('neko-realistic-queue-idle', function () { flushPendingPartialPolicyStatus(false); });
+        ({ hasPendingRealisticOutputBacklog, clearPendingPartialPolicyStatus, flushPendingPartialPolicyStatus, schedulePartialPolicyStatusMessage });`,
+        helperScope,
+    );
+
     const statusRunner = vm.runInNewContext(
-        `(function(response, statusCode, statusPayload, statusDetails, S, appendAssistantStatusMessage, clearPendingRollbackForRequest, chatContainer) {
+        `(function(response, statusCode, statusPayload, statusDetails, S, appendAssistantStatusMessage, clearPendingRollbackForRequest, chatContainer, schedulePartialPolicyStatusMessage, clearPendingPartialPolicyStatus) {
             ${wsSource.slice(statusStart, statusEnd)}
         })`,
         {
@@ -86,7 +119,7 @@ function buildWebsocketStatusHarness(locale) {
     );
 
     const discardRunner = vm.runInNewContext(
-        `(function(response, S, appendAssistantStatusMessage, chatContainer) {
+        `(function(response, S, appendAssistantStatusMessage, chatContainer, clearPendingPartialPolicyStatus) {
             ${wsSource.slice(discardStart, discardEnd)}
         })`,
         {
@@ -98,9 +131,11 @@ function buildWebsocketStatusHarness(locale) {
 
     return {
         S,
+        window,
         toasts,
         appendedStatus,
         clearedRollbacks,
+        flushPendingPartialPolicyStatus: helperFns.flushPendingPartialPolicyStatus,
         getHidePreparingCount: () => hidePreparingCount,
         runStatus(payload, requestId = 'req-1') {
             const raw = JSON.stringify(payload);
@@ -113,6 +148,8 @@ function buildWebsocketStatusHarness(locale) {
                 text => appendedStatus.push(text),
                 id => window.reactChatWindowHost.clearPendingRollbackDraft(id),
                 () => null,
+                helperFns.schedulePartialPolicyStatusMessage,
+                helperFns.clearPendingPartialPolicyStatus,
             );
         },
         runDiscard(payload, requestId = 'req-1') {
@@ -126,6 +163,7 @@ function buildWebsocketStatusHarness(locale) {
                 S,
                 text => appendedStatus.push(text),
                 () => null,
+                helperFns.clearPendingPartialPolicyStatus,
             );
         },
     };
@@ -179,3 +217,23 @@ for (const locale of LOCALES) {
         assert.equal(h.appendedStatus[1], h.toasts[1].message);
     });
 }
+
+test('API_POLICY_VIOLATION_PARTIAL defers bubble until realistic queue finishes draining', () => {
+    const h = buildWebsocketStatusHarness('zh-CN');
+    h.window._isProcessingRealisticQueue = true;
+    h.window._realisticGeminiQueue = [{ text: '后半句' }];
+
+    h.runStatus({ code: 'API_POLICY_VIOLATION_PARTIAL', details: { finish_reason: 'content_filter' } }, 'req-partial');
+
+    assert.equal(h.toasts.length, 1);
+    assert.equal(h.toasts[0].duration, 8000);
+    assert.equal(h.toasts[0].options.important, true);
+    assert.equal(h.appendedStatus.length, 0, 'must wait for realistic queue to drain before appending bubble');
+
+    h.window._isProcessingRealisticQueue = false;
+    h.window._realisticGeminiQueue = [];
+    h.window.dispatchEvent({ type: 'neko-realistic-queue-idle' });
+
+    assert.equal(h.appendedStatus.length, 1);
+    assert.equal(h.appendedStatus[0], h.toasts[0].message);
+});

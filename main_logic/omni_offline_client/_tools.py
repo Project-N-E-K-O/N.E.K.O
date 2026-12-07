@@ -21,6 +21,7 @@ from ._shared import (
     _clean_safety_reason_token,
     _extract_safety_violation_error_code,
     _is_api_key_rejected_error,
+    _is_safety_violation_signal,
     _note_legacy_vision,
     _answered_chunk,
     _generation_check,
@@ -1418,7 +1419,8 @@ class _ToolingMixin(_TurnContextMixin):
                 if chunk.tool_call_deltas:
                     deltas_per_chunk.append(chunk.tool_call_deltas)
                 if chunk.finish_reason:
-                    finish_reason = chunk.finish_reason
+                    if not (_is_safety_violation_signal(finish_reason) and chunk.finish_reason == "stop"):
+                        finish_reason = chunk.finish_reason
                 # Empty-completion diagnostics: record latest finish_reason and prompt_tokens
                 # for upper stream_text / prompt_ephemeral fallback warnings.
                 # Only terminal usage chunks contain prompt_tokens, not earlier text chunks.
@@ -1609,7 +1611,8 @@ class _ToolingMixin(_TurnContextMixin):
                 yield _answered_chunk()
                 return
             if chunk.finish_reason:
-                final_finish_reason = chunk.finish_reason
+                if not (_is_safety_violation_signal(final_finish_reason) and chunk.finish_reason == "stop"):
+                    final_finish_reason = chunk.finish_reason
             if chunk.usage_metadata:
                 pt = chunk.usage_metadata.get("prompt_tokens")
                 if pt:

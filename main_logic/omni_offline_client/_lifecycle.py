@@ -1042,8 +1042,6 @@ class _LifecycleMixin:
             await self._run_displaced_followup()
             set_call_type("proactive")
             for attempt in range(max_retries):
-                self._last_finish_reason = None
-                self._last_block_reason = None
                 # Reset streaming state on every attempt: assistant_message / prefix /
                 # is_first_chunk all reset.
                 assistant_message = ""
@@ -1065,6 +1063,11 @@ class _LifecycleMixin:
                     or not self._response_generation_is_active(response_generation)
                 ):
                     break
+
+                # Only clear shared reason diagnostics once this generation is still active
+                # (no await between active check and reset).
+                self._last_finish_reason = None
+                self._last_block_reason = None
 
                 try:
                     # Proactive dialogue also uses tool-aware streaming: agent-injected stage

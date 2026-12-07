@@ -124,8 +124,13 @@ class ResponseState:
                 )
             lowered_code = f"{code} {incomplete_reason}".lower()
             if any(marker in lowered_code for marker in ("content_filter", "content_policy", "safety")):
+                reason_detail = (
+                    code
+                    if any(marker in code.lower() for marker in ("content_filter", "content_policy", "safety"))
+                    else (incomplete_reason or code)
+                )
                 raise ChatGPTResponseError(
-                    f"ChatGPT blocked the response due to {code}."
+                    f"ChatGPT blocked the response due to {reason_detail}."
                 )
             raise ChatGPTResponseError(
                 "ChatGPT did not complete the response. Try again or check the selected model."

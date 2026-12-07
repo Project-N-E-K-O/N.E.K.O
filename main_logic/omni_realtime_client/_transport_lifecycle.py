@@ -381,6 +381,7 @@ class _TransportLifecycleMixin:
         self._is_first_text_chunk = self._is_first_transcript_chunk = True
         self._output_transcript_buffer = ""
         self._current_response_transcript = ""
+        self._turn_emitted_output = False
 
 
     def _bind_unannounced_voice_response(self, response_id: str | None) -> bool:

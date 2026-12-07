@@ -121,8 +121,13 @@ def test_safety_signal_helpers_handle_provider_variants_without_false_positives(
         extract_safety_violation_error_code(
             _DummySafetyError("Output blocked by content filtering policy")
         )
-        == "content_filter"
+        == "content_filtering_policy"
     )
+    assert extract_safety_violation_error_code(ValueError("Unsupported parameter: content_filter")) is None
+    assert extract_safety_violation_error_code(ValueError("Invalid value for 'safety_filter': expected bool")) is None
+    assert extract_safety_violation_error_code(ValueError("Unknown parameter: content_policy")) is None
+    assert extract_safety_violation_error_code(RuntimeError("finish_reason=content_filter")) == "content_filter"
+    assert extract_safety_violation_error_code(RuntimeError("Request rejected by content_filter")) == "content_filter"
     assert "API_POLICY_VIOLATION" not in CODES_REQUIRING_MSG_DETAIL
 
 
@@ -309,7 +314,7 @@ async def test_stream_text_safety_exception_empty_and_after_partial(monkeypatch)
     assert len(discards) == 1
     assert discards[0]["will_retry"] is False
     assert discards[0]["message"]["code"] == "API_POLICY_VIOLATION"
-    assert discards[0]["message"]["details"]["finish_reason"] == "content_filter"
+    assert discards[0]["message"]["details"]["finish_reason"] == "content_filtering_policy"
 
 
 @pytest.mark.asyncio
@@ -429,3 +434,306 @@ def test_all_8_locales_explain_upstream_safety_filter_clearly():
             assert isinstance(val, str) and val.strip()
             assert "{{msg}}" not in val, f"{lang} errors.{key} must not contain {{{{msg}}}}"
             assert "N.E.K.O." in val, f"{lang} errors.{key} should explicitly clarify not a N.E.K.O. malfunction"
+
+
+@pytest.mark.asyncio
+async def test_openai_stream_refusal_then_stop_preserves_content_filter():
+    from main_logic.omni_offline_client import OmniOfflineClient
+    from utils.llm_client import ChatOpenAI
+
+    client = ChatOpenAI(model="gpt-4o", base_url="https://example.com/v1", api_key="k")
+    chunk_refusal = SimpleNamespace(
+        choices=[SimpleNamespace(delta=SimpleNamespace(content=None, refusal="Cannot comply", tool_calls=None, reasoning_content=None), finish_reason=None, logprobs=None)],
+        usage=None,
+    )
+    chunk_stop = SimpleNamespace(
+        choices=[SimpleNamespace(delta=SimpleNamespace(content=None, refusal=None, tool_calls=None, reasoning_content=None), finish_reason="stop", logprobs=None)],
+        usage=None,
+    )
+
+    class _FakeStream:
+        def __init__(self):
+            self._items = [chunk_refusal, chunk_stop]
+
+        def __aiter__(self):
+            self._it = iter(self._items)
+            return self
+
+        async def __anext__(self):
+            try:
+                return next(self._it)
+            except StopIteration:
+                raise StopAsyncIteration
+
+        async def close(self):
+            pass
+
+    fake_create = AsyncMock(return_value=_FakeStream())
+    client._aclient = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=fake_create)),
+        close=AsyncMock(),
+    )
+    try:
+        chunks = [c async for c in client.astream([{"role": "user", "content": "hi"}])]
+        assert [c.finish_reason for c in chunks] == ["content_filter", "content_filter"]
+    finally:
+        await client.aclose()
+
+    # Also verify _astream_openai_with_tools retains content_filter even if a stream emits stop afterwards.
+    offline = _make_bare_offline_client()
+
+    async def _raw_astream(*_args, **_kwargs):
+        from utils.llm_client import LLMStreamChunk
+
+        yield LLMStreamChunk(content="", finish_reason="content_filter")
+        yield LLMStreamChunk(content="", finish_reason="stop")
+
+    offline.llm = SimpleNamespace(astream=_raw_astream)
+    collected = [c async for c in offline._astream_openai_with_tools([{"role": "user", "content": "hi"}])]
+    assert collected
+    assert offline._last_finish_reason == "content_filter"
+
+
+def test_chatgpt_mixed_server_error_and_content_filter_preserves_safety_code():
+    from utils.llm_client.chatgpt_client import ChatGPTResponseError, ResponseState
+
+    state = ResponseState()
+    with pytest.raises(ChatGPTResponseError) as exc_info:
+        state.feed({
+            "type": "response.incomplete",
+            "response": {
+                "status": "incomplete",
+                "error": {"code": "server_error"},
+                "incomplete_details": {"reason": "content_filter"},
+            },
+        })
+    assert extract_safety_violation_error_code(exc_info.value) == "content_filter"
+
+
+@pytest.mark.asyncio
+async def test_ephemeral_stale_generation_does_not_wipe_newer_finish_reason(monkeypatch):
+    import main_logic.omni_offline_client._lifecycle as _lifecycle_mod
+
+    class _TransientErr(Exception):
+        pass
+
+    offline = _make_bare_offline_client()
+    offline._reasoning_stream_seq = 0
+    offline._reasoning_active = False
+    offline._resident_generation = 0
+    offline._tool_scope_generation = 0
+    offline._proactive_round_generation = 0
+    offline._pending_budget_notices = []
+    offline._notify_response_start = lambda: None
+    offline._notify_response_done = lambda *_a, **_k: None
+    offline._begin_reasoning_stream = lambda: 1
+    offline._end_reasoning_stream = lambda *_a, **_k: None
+    offline._run_displaced_followup = AsyncMock()
+    offline._strip_answered_live_frames = lambda **_k: None
+    offline._open_context_tool_turn = lambda *_a: []
+    offline._close_context_tool_turn = lambda *_a: None
+    offline._take_completion = lambda *_a: False
+    offline._schedule_conversation_fact = lambda *_a, **_k: None
+    offline._record_assistant_message = lambda *_a, **_k: None
+    offline._record_proactive_message = lambda *_a, **_k: None
+    offline._response_generations_active = set()
+    offline._active_response_generation = None
+    offline._completion_pending_generation = None
+    offline._response_guard_paused_generations = set()
+
+    def _begin_gen(*_a, **_k):
+        offline._active_response_generation = 1
+        offline._response_generations_active.add(1)
+        return 1
+
+    offline._begin_response_generation = _begin_gen
+    offline._response_generation_is_active = lambda gen: gen in offline._response_generations_active
+
+    async def _fail_first_attempt(*_a, **_k):
+        raise _TransientErr("temporary hiccup")
+        yield  # pragma: no cover
+
+    async def _fake_sleep(_delay):
+        offline._response_generations_active.discard(1)
+        offline._active_response_generation = 2
+        offline._last_finish_reason = "content_filter"
+        offline._last_block_reason = "SAFETY"
+
+    monkeypatch.setattr(_lifecycle_mod, "_llm_retry_error_types", lambda: (_TransientErr,))
+    monkeypatch.setattr(_lifecycle_mod.asyncio, "sleep", _fake_sleep)
+    monkeypatch.setattr(offline, "_astream_visible_with_tools", _fail_first_attempt)
+    offline.llm = SimpleNamespace()
+
+    await offline.prompt_ephemeral("hi")
+    assert offline._last_finish_reason == "content_filter"
+    assert offline._last_block_reason == "SAFETY"
+
+
+@pytest.mark.asyncio
+async def test_gemini_live_native_output_vs_zero_output_turn_complete_reason():
+    from main_logic.omni_realtime_client import OmniRealtimeClient
+
+    rt_client = OmniRealtimeClient.__new__(OmniRealtimeClient)
+    rt_client.model = "gemini-live"
+    rt_client.lanlan_name = "Test"
+    rt_client._connection_generation = 1
+    rt_client._fatal_error_occurred = False
+    rt_client._gemini_session = object()
+    rt_client._is_responding = False
+    rt_client._interrupted = False
+    rt_client._skip_until_next_response = False
+    rt_client._turn_epoch = 0
+    rt_client._current_turn_epoch = 0
+    rt_client._current_turn_host_id = None
+    rt_client._voice_handoff_input_sequence = 0
+    rt_client._voice_handoff_response_input_sequence = 0
+    rt_client._user_recent_activity_time = 0.0
+    rt_client._ai_recent_activity_time = 0.0
+    rt_client._ai_recent_activity_window = 3.0
+    rt_client._gemini_user_transcript_after_interrupt = False
+    rt_client._gemini_user_transcript = ""
+    rt_client._gemini_current_transcript = ""
+    rt_client._gemini_turn_emitted_output = False
+    rt_client._is_first_text_chunk = True
+    rt_client._gemini_proactive_outcome_owner = None
+    rt_client._gemini_external_outcome_token = None
+    rt_client._gemini_cancelled_terminal_pending = False
+    rt_client._gemini_cancelled_terminal_deadline = None
+    rt_client._gemini_cancelled_terminal_awaiting_delivery = False
+    rt_client._gemini_cancelled_terminal_id = None
+    rt_client._consume_cancelled_terminal = lambda: False
+    rt_client._still_owns_connection = lambda _g: True
+    rt_client._read_host_turn_id = lambda: None
+    rt_client._note_voice_handoff_input_boundary = lambda **_k: None
+    rt_client._begin_gemini_conversation_observation = lambda *_a: None
+    rt_client._close_realtime_conversation_observation = lambda *_a: None
+    rt_client._settle_gemini_external_turn = lambda *_a: None
+    async def _obs_text(cb, txt, is_first):
+        await cb(txt, is_first)
+    rt_client._observed_text_callback = _obs_text
+
+    statuses: list[dict] = []
+    texts: list[str] = []
+    rt_client.on_new_message = AsyncMock()
+    rt_client.on_response_done = AsyncMock()
+    rt_client.on_input_transcript = None
+    rt_client.on_input_transcript_with_route = None
+    rt_client.on_audio_delta = AsyncMock()
+    rt_client.on_text_delta = AsyncMock(side_effect=lambda t, _f: texts.append(t))
+    rt_client.on_status_message = AsyncMock(side_effect=lambda m: statuses.append(json.loads(m)))
+
+    # Turn 1: native output transcription before turn_complete(SAFETY) -> API_POLICY_VIOLATION_PARTIAL
+    await rt_client._process_gemini_response(
+        SimpleNamespace(
+            server_content=SimpleNamespace(
+                output_transcription=SimpleNamespace(text="Partial answer"),
+                model_turn=None,
+                turn_complete=False,
+                interrupted=False,
+            ),
+            tool_call=None,
+            usage_metadata=None,
+        ),
+        provider_session=rt_client._gemini_session,
+        connection_generation=1,
+    )
+    await rt_client._process_gemini_response(
+        SimpleNamespace(
+            server_content=SimpleNamespace(
+                output_transcription=None,
+                model_turn=None,
+                turn_complete=True,
+                turn_complete_reason="TurnCompleteReason.SAFETY",
+                interrupted=False,
+            ),
+            tool_call=None,
+            usage_metadata=None,
+        ),
+        provider_session=rt_client._gemini_session,
+        connection_generation=1,
+    )
+    # Turn 2: immediate safety block with zero output -> API_POLICY_VIOLATION
+    await rt_client._process_gemini_response(
+        SimpleNamespace(
+            server_content=SimpleNamespace(
+                output_transcription=None,
+                model_turn=None,
+                turn_complete=True,
+                turn_complete_reason="TurnCompleteReason.PROHIBITED_CONTENT",
+                interrupted=False,
+            ),
+            tool_call=None,
+            usage_metadata=None,
+        ),
+        provider_session=rt_client._gemini_session,
+        connection_generation=1,
+    )
+
+    assert texts == ["Partial answer"]
+    assert [(s["code"], s["details"].get("finish_reason")) for s in statuses] == [
+        ("API_POLICY_VIOLATION_PARTIAL", "SAFETY"),
+        ("API_POLICY_VIOLATION", "PROHIBITED_CONTENT"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_realtime_interrupted_suppressed_and_transcript_done_partial():
+    from tests.unit.runtime.test_realtime_connection_recovery import (
+        _ControlledWs,
+        _make_client,
+        _settle_background_tasks,
+        _start_receiver,
+    )
+
+    statuses: list[dict] = []
+    transcripts: list[str] = []
+
+    async def fake_status(msg):
+        statuses.append(json.loads(msg))
+
+    async def fake_transcript(text, is_first):
+        transcripts.append(text)
+
+    client = _make_client(on_connection_error=AsyncMock())
+    client.on_status_message = fake_status
+    client.on_output_transcript = fake_transcript
+    client.model = "gpt-realtime"
+    ws = _ControlledWs()
+    ws.send = AsyncMock()
+    receiver = await _start_receiver(client, ws)
+
+    # 1) Interrupted response receives incomplete/content_filter -> suppressed (no policy status)
+    ws._events.put_nowait(json.dumps({"type": "response.created", "response": {"id": "resp-int"}}))
+    ws._events.put_nowait(json.dumps({"type": "input_audio_buffer.speech_started"}))
+    ws._events.put_nowait(json.dumps({
+        "type": "response.done",
+        "response": {
+            "id": "resp-int",
+            "status": "incomplete",
+            "status_details": {"type": "incomplete", "reason": "content_filter"},
+        },
+    }))
+
+    # 2) response.audio_transcript.done fallback without deltas before content_filter -> PARTIAL
+    ws._events.put_nowait(json.dumps({"type": "response.created", "response": {"id": "resp-done-fb"}}))
+    ws._events.put_nowait(json.dumps({
+        "type": "response.audio_transcript.done",
+        "response_id": "resp-done-fb",
+        "transcript": "Only final transcript",
+    }))
+    ws._events.put_nowait(json.dumps({
+        "type": "response.done",
+        "response": {
+            "id": "resp-done-fb",
+            "status": "incomplete",
+            "status_details": {"type": "incomplete", "reason": "content_filter"},
+        },
+    }))
+    ws.finish_from_peer()
+    await asyncio.wait_for(receiver, timeout=2)
+    await _settle_background_tasks(client)
+
+    assert transcripts == ["Only final transcript"]
+    assert [(s["code"], s["details"].get("finish_reason")) for s in statuses] == [
+        ("API_POLICY_VIOLATION_PARTIAL", "content_filter"),
+    ]
