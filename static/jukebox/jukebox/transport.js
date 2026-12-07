@@ -505,19 +505,6 @@ Object.assign(window.Jukebox, {
     };
 
     const serve = async (data) => {
-      try {
-        await serveRequest(data);
-      } finally {
-        // The stop's cancel signal left the idle restore owed. A stop that ran
-        // has settled it already; one dropped below (superseded / expired)
-        // settles it here so the model is not left in a dance pose.
-        if (String((data.command && data.command.action) || '').trim().toLowerCase() === 'stop') {
-          Jukebox.settleIdleRestore();
-        }
-      }
-    };
-
-    const serveRequest = async (data) => {
       // 排队期间被顶替了：后来的 stop / play，或者一条独立的取消信号。挂上
       // serveChain 之后就没法把它摘下来，所以由它自己在开跑前退出。
       if (Jukebox.isControlOwnerRequestSuperseded(data)) {
@@ -608,12 +595,11 @@ Object.assign(window.Jukebox, {
           }
         }
         Jukebox.State.controlOwnerPending = keep;
-        // The stop request itself follows this signal and settles the idle
-        // restore once (see deferIdleRestore in cancelActivePlayback).
-        Jukebox.cancelActivePlayback({
-          silenceAudio: !cancelIsRelative,
-          deferIdleRestore: cancelAction === 'stop'
-        });
+        // No deferIdleRestore here: this is the standalone window, whose idle
+        // restore is one synchronous bridge message to the pet window and
+        // cannot be abandoned by the stop request that follows. Deferring would
+        // only make the restore wait behind whatever heads serveChain.
+        Jukebox.cancelActivePlayback({ silenceAudio: !cancelIsRelative });
         return;
       }
       if (data.type !== 'jukebox_control_request') return;
