@@ -767,6 +767,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
         const promptVersion = meta && (meta.promptVersion === 'v1' || meta.promptVersion === 'v2')
             ? (isV2OnlyPreset ? 'v2' : meta.promptVersion)
             : fallbackPromptVersion;
+        const hasVersionMeta = !!meta;
         const hasCustomSystemPrompt = meta ? Boolean(meta.hasCustomSystemPrompt) : false;
         const supportsV1Fallback = meta
             ? Boolean(meta.supportsV1Fallback)
@@ -779,6 +780,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             promptVersion,
             supportsV1Fallback,
             hasCustomSystemPrompt,
+            hasVersionMeta,
         };
     }
 
@@ -944,6 +946,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
         personalityClearBtn.disabled = !currentPersonality.hasOverride;
 
         const shouldShowVersionToggle = !isNew
+            && currentPersonality.hasVersionMeta
             && !currentPersonality.hasCustomSystemPrompt
             && Boolean(currentPersonality.supportsV1Fallback);
         promptVersionRow.hidden = !shouldShowVersionToggle;

@@ -52,19 +52,9 @@ def _profile_name_invalid(name):
 
 def _infer_synced_persona_prompt_version(preset_id: str, prompt_guidance: str) -> str:
     """Infer v1/v2 for a synced preset override so the card UI matches synced guidance."""
-    from config.prompts.prompts_persona_v2 import (
-        PROMPT_VERSION_V1,
-        PROMPT_VERSION_V2,
-        preset_supports_v1_fallback,
-    )
+    from config.prompts.prompts_persona_v2 import infer_synced_persona_prompt_version
 
-    if (
-        preset_supports_v1_fallback(preset_id)
-        and isinstance(prompt_guidance, str)
-        and "its potential dangers or " in prompt_guidance
-    ):
-        return PROMPT_VERSION_V1
-    return PROMPT_VERSION_V2
+    return infer_synced_persona_prompt_version(preset_id, prompt_guidance)
 
 
 def _project_local_preset_guidance(override: dict, raw: dict) -> str:

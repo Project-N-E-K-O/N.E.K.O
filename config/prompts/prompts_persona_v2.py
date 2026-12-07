@@ -61,6 +61,17 @@ def preset_supports_v1_fallback(preset_id: str | None) -> bool:
     return normalized not in V2_ONLY_PRESET_IDS
 
 
+def infer_synced_persona_prompt_version(preset_id: object, prompt_guidance: object) -> str:
+    """Infer v1/v2 for a ``chat_sync`` preset override from its stored guidance text."""
+    if (
+        preset_supports_v1_fallback(str(preset_id or "").strip() or None)
+        and isinstance(prompt_guidance, str)
+        and "its potential dangers or " in prompt_guidance
+    ):
+        return PROMPT_VERSION_V1
+    return PROMPT_VERSION_V2
+
+
 # Approved A2 fictional-framing header: drops only "its potential dangers or "
 # while preserving the full fictional character framing.
 BLOCK_A_V2 = (

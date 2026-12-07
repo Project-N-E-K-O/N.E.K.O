@@ -928,19 +928,33 @@ def test_gemini_tool_code_blocks_are_stripped_whole_and_across_chunk_splits():
             assert events[0].finalized is False
 
 
-def test_unclosed_tool_code_block_is_dropped_on_finalize_and_replaced_in_code_fence():
-    from utils.llm_tool_leak_filter import ToolLeakFilter
+def test_unclosed_tool_code_tag_is_released_literally_without_swallowing_reply():
+    """A lone ``[tool_code]`` without ``[/tool_code]`` never truncates the reply, even across splits."""
+    from utils.llm_tool_leak_filter import ToolLeakFilter, strip_tool_call_leaks
 
-    visible, events = _drain(
-        ToolLeakFilter(tool_names=_PVZ_TOOLS),
-        ["先看看 [tool_", "code]secret_call(x=1)"],
-    )
-    assert visible == "先看看 "
-    assert len(events) == 1
-    assert events[0].pattern == "tool_code_block"
-    assert events[0].finalized is True
-    assert events[0].cross_chunk is True
+    mention = "You can use [tool_code] tags in markdown to show code. Anyway, hello there!"
+    assert strip_tool_call_leaks(mention) == mention
+    for chunks in _split_everywhere(mention):
+        visible, events = _drain(ToolLeakFilter(tool_names=_PVZ_TOOLS), chunks)
+        assert visible == mention, chunks
+        assert events == [], chunks
 
+    # A lone [tool_code] followed by a real leak still strips the real leak.
+    mixed = "About [tool_code] here, then default_api:pvz_start{goal:'run'} done."
+    assert strip_tool_call_leaks(mixed, tool_names=_PVZ_TOOLS) == "About [tool_code] here, then  done."
+    for chunks in _split_everywhere(mixed):
+        visible, _events = _drain(ToolLeakFilter(tool_names=_PVZ_TOOLS), chunks)
+        assert visible == "About [tool_code] here, then  done.", chunks
+
+    # Exceeding the buffer cap releases the unclosed tag during streaming rather than holding to finalize.
+    long_tail = "普通正文。" * 1000
+    leak_filter = ToolLeakFilter(tool_names=_PVZ_TOOLS)
+    streamed, _event = leak_filter.feed("注意 [tool_code] " + long_tail)
+    tail, _event2 = leak_filter.finalize()
+    assert streamed.startswith("注意 [tool_code] ")
+    assert streamed + tail == "注意 [tool_code] " + long_tail
+
+    # Closed [tool_code] inside a code fence is still replaced with the placeholder.
     fenced = "```text\n[tool_code]secret[/tool_code]\n```"
     fenced_visible, fenced_events = _drain(ToolLeakFilter(tool_names=_PVZ_TOOLS), [fenced])
     assert fenced_visible == "```text\n[tool-call markup omitted]\n```"
@@ -949,30 +963,35 @@ def test_unclosed_tool_code_block_is_dropped_on_finalize_and_replaced_in_code_fe
 
 
 def test_gemini_call_prefix_inline_tool_calls_are_stripped_at_every_split():
-    """Gemini ``call:<ident>(...)`` and ``call:default_api:<ident>{...}`` leaks are stripped."""
+    """Gemini ``call:default_api:<ident>(...)`` and registered ``call:<tool>(...)`` leaks are stripped."""
     from utils.llm_tool_leak_filter import ToolLeakFilter, strip_tool_call_leaks
 
+    tools = _PVZ_TOOLS | {"recall_memory", "dispatch_task", "get_status"}
     cases = [
         ('Let me check call:recall_memory(query="last week") now.', "Let me check  now."),
         ("好 call:dispatch_task{task: 'open browser'} 完", "好  完"),
         ('Ok call:default_api:dispatch_task(instruction="click") done', "Ok  done"),
         ("Check call:get_status() ok", "Check  ok"),
     ]
+    # Unambiguous call:default_api: and default recall_memory work even without extra tool_names.
+    assert strip_tool_call_leaks('Let me check call:recall_memory(query="last week") now.') == "Let me check  now."
+    assert strip_tool_call_leaks('Ok call:default_api:any_tool(instruction="click") done') == "Ok  done"
     for leaked, expected in cases:
-        assert strip_tool_call_leaks(leaked) == expected
+        assert strip_tool_call_leaks(leaked, tool_names=tools) == expected
         for chunks in _split_everywhere(leaked):
-            visible, events = _drain(ToolLeakFilter(tool_names=_PVZ_TOOLS), chunks)
+            visible, events = _drain(ToolLeakFilter(tool_names=tools), chunks)
             assert visible == expected, chunks
             assert events and {e.pattern for e in events} == {"inline_tool_call"}
             assert not any(e.finalized for e in events)
 
 
 def test_normal_prose_with_call_or_brackets_is_never_stripped():
-    """Ordinary English prose containing ``call``, ``call: Alice (...)``, or other brackets stays untouched."""
+    """Ordinary English prose containing ``call``, ``call:mom(tonight)``, or other brackets stays untouched."""
     from utils.llm_tool_leak_filter import ToolLeakFilter, strip_tool_call_leaks
 
     safe_texts = [
         "I will call you later tonight.",
+        "I will call:mom(tonight) later.",
         "Give me a call: Alice (my sister) is already here.",
         "Roll call: everyone (please sit down).",
         "recall:foo(bar) and callback(x=1) are not tool calls.",

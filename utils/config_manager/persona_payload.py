@@ -29,6 +29,7 @@ from config.prompts.prompts_chara import get_lanlan_prompt, is_default_prompt
 from config.prompts.prompts_persona_v2 import (
     DEFAULT_PROMPT_VERSION,
     PROMPT_VERSION_V2,
+    infer_synced_persona_prompt_version,
     normalize_prompt_version,
     preset_supports_v1_fallback,
 )
@@ -287,7 +288,14 @@ def _resolve_character_prompt_version(character_payload: dict) -> str:
         preset_id = str(override.get("preset_id") or "").strip()
         if preset_id and not preset_supports_v1_fallback(preset_id):
             return PROMPT_VERSION_V2
-        return normalize_prompt_version(override.get("prompt_version"))
+        raw_override_version = override.get("prompt_version")
+        if raw_override_version is None or not str(raw_override_version).strip():
+            if override.get("source") == "chat_sync":
+                return infer_synced_persona_prompt_version(
+                    preset_id,
+                    override.get("prompt_guidance"),
+                )
+        return normalize_prompt_version(raw_override_version)
 
     raw_base_version = get_reserved(
         character_payload,

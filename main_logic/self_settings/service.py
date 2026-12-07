@@ -2632,14 +2632,30 @@ async def _apply_setting_mutation(
                         else:
                             return {"success": False, "error": "invalid_persona_preset"}
                     elif target_value is None:
+                        from config.prompts.prompts_persona_v2 import PROMPT_VERSION_V1, PROMPT_VERSION_V2
+                        from utils.config_manager.persona_payload import (
+                            _has_custom_system_prompt,
+                            _resolve_character_prompt_version,
+                        )
+
+                        preserved_version = _resolve_character_prompt_version(char_payload)
                         delete_reserved(char_payload, "persona_override")
+                        if isinstance(prev_override, dict) and not _has_custom_system_prompt(char_payload):
+                            if preserved_version == PROMPT_VERSION_V1:
+                                set_reserved(char_payload, "persona_prompt_version", PROMPT_VERSION_V1)
+                            elif get_reserved(char_payload, "persona_prompt_version", default=None) == PROMPT_VERSION_V1:
+                                set_reserved(char_payload, "persona_prompt_version", PROMPT_VERSION_V2)
                     else:
+                        from utils.config_manager.persona_payload import _resolve_character_prompt_version
+
                         selected_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+                        current_prompt_version = _resolve_character_prompt_version(char_payload)
                         override_payload = build_persona_override_payload(
                             str(target_value),
                             source="self_settings",
                             selected_at=selected_at,
                             lang=normalize_language_code(lang, format="full"),
+                            prompt_version=current_prompt_version,
                         )
                         if override_payload is None:
                             return {"success": False, "error": "invalid_persona_preset"}

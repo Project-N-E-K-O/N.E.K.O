@@ -2694,3 +2694,50 @@ async def test_persona_prompt_version_toggle_supports_presets_default_base_guard
             assert _parse_json_response(reject_custom)["error_code"] == "custom_system_prompt_unsupported"
             _, _, _, _, _, custom_map, _, _, _ = config_manager.get_character_data()
             assert "antique bookshop owner" in custom_map[name]
+
+            # 6) Card-level v1 survives switching to another v1-capable preset and clearing back to default;
+            # unknown/unavailable synced preset rejects version toggle cleanly.
+            chars_reset = config_manager.load_characters()
+            chars_reset["猫娘"][name]["_reserved"].pop("system_prompt", None)
+            config_manager.save_characters(chars_reset)
+
+            await router_module.update_character_persona_selection(
+                name,
+                _DummyRequest({"preset_id": "empathetic_older_sister", "source": "settings", "i18n_language": "zh-CN"}),
+            )
+            await router_module.update_character_persona_prompt_version(
+                name,
+                _DummyRequest({"prompt_version": "v1", "i18n_language": "zh-CN"}),
+            )
+            sw_res = await router_module.update_character_persona_selection(
+                name,
+                _DummyRequest({"preset_id": "sharp_tongued_junior", "source": "settings", "i18n_language": "zh-CN"}),
+            )
+            assert sw_res["selection"]["prompt_version"] == "v1"
+            _, _, _, _, _, switched_map, _, _, _ = config_manager.get_character_data()
+            assert "its potential dangers or " in switched_map[name]
+
+            cleared_res = await router_module.clear_character_persona_selection(name)
+            assert cleared_res["selection"]["mode"] == "default"
+            assert cleared_res["selection"]["prompt_version"] == "v1"
+            _, _, _, _, _, cleared_base_map, _, _, _ = config_manager.get_character_data()
+            assert "its potential dangers or " in cleared_base_map[name]
+
+            # Unknown/unavailable synced preset hides toggle and rejects PUT /persona-prompt-version.
+            chars_unknown = config_manager.load_characters()
+            chars_unknown["猫娘"][name]["_reserved"]["persona_override"] = {
+                "preset_id": "unknown_remote_preset",
+                "prompt_guidance": "Synced remote preset prompt",
+                "profile": {"性格": "神秘"},
+                "source": "chat_sync",
+                "selected_at": "",
+            }
+            config_manager.save_characters(chars_unknown)
+            sel_unknown = _parse_json_response(await router_module.get_character_persona_prompt_version(name))["selection"]
+            assert sel_unknown["supports_v1_fallback"] is False
+            reject_unknown = await router_module.update_character_persona_prompt_version(
+                name,
+                _DummyRequest({"prompt_version": "v1"}),
+            )
+            assert reject_unknown.status_code == 400
+            assert _parse_json_response(reject_unknown)["error_code"] == "preset_prompt_version_unsupported"

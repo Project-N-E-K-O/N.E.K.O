@@ -268,7 +268,6 @@ _ALL_V2_DEFAULTS = {
     lang: build_default_base_prompt_v2(lang, l10n_parts=parts)
     for lang, parts in _L10N.items()
 }
-_ALL_DEFAULTS = _ALL_V2_DEFAULTS
 _V1_NORMALIZED_TO_LANG = {
     _normalize_default_prompt_text(v): lang
     for lang, v in _ALL_V1_DEFAULTS.items()

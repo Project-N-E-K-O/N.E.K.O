@@ -49,6 +49,8 @@ from utils.config_manager import (
 from config.prompts.prompts_chara import get_lanlan_prompt, is_default_prompt
 from config.prompts.prompts_persona_v2 import (
     DEFAULT_PROMPT_VERSION,
+    PROMPT_VERSION_V1,
+    PROMPT_VERSION_V2,
     SUPPORTED_PROMPT_VERSIONS,
     preset_supports_v1_fallback,
 )
@@ -109,6 +111,7 @@ def _build_persona_selection_payload(character_payload: dict) -> dict:
 
     preset_id = str(override.get("preset_id") or "").strip()
     profile = override.get("profile")
+    preset_available = bool(preset_id and get_persona_preset(preset_id) is not None)
     return {
         "mode": "override",
         "preset_id": preset_id,
@@ -116,7 +119,11 @@ def _build_persona_selection_payload(character_payload: dict) -> dict:
         "selected_at": str(override.get("selected_at") or "").strip(),
         "profile": dict(profile) if isinstance(profile, dict) else {},
         "prompt_version": prompt_version,
-        "supports_v1_fallback": (not has_custom_prompt) and preset_supports_v1_fallback(preset_id),
+        "supports_v1_fallback": (
+            (not has_custom_prompt)
+            and preset_available
+            and preset_supports_v1_fallback(preset_id)
+        ),
         "has_custom_system_prompt": has_custom_prompt,
     }
 
@@ -843,12 +850,13 @@ async def _update_character_persona_selection_serialized(name: str, request: Req
 
     selected_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     request_language = _get_persona_payload_request_language(payload, request)
+    effective_version = requested_version or _resolve_character_prompt_version(character_payload)
     override_payload = build_persona_override_payload(
         preset_id,
         source=source,
         selected_at=selected_at,
         lang=request_language,
-        prompt_version=requested_version or DEFAULT_PROMPT_VERSION,
+        prompt_version=effective_version,
     )
     if override_payload is None:
         return JSONResponse({'success': False, 'error': '无效的人格预设'}, status_code=400)
@@ -951,7 +959,38 @@ async def _clear_character_persona_selection_serialized(name: str):
         }
 
     previous_characters = copy.deepcopy(characters)
+    existing_override = get_reserved(character_payload, "persona_override", default=None)
+    preserved_version = _resolve_character_prompt_version(character_payload)
     delete_reserved(character_payload, "persona_override")
+    if isinstance(existing_override, dict) and not _has_custom_system_prompt(character_payload):
+        if preserved_version == PROMPT_VERSION_V1:
+            set_reserved(character_payload, "persona_prompt_version", PROMPT_VERSION_V1)
+            stored_prompt = get_reserved(
+                character_payload,
+                "system_prompt",
+                default=None,
+                legacy_keys=("system_prompt",),
+            )
+            if stored_prompt is not None and is_default_prompt(stored_prompt):
+                set_reserved(
+                    character_payload,
+                    "system_prompt",
+                    get_lanlan_prompt(version=PROMPT_VERSION_V1),
+                )
+        elif get_reserved(character_payload, "persona_prompt_version", default=None) == PROMPT_VERSION_V1:
+            set_reserved(character_payload, "persona_prompt_version", PROMPT_VERSION_V2)
+            stored_prompt = get_reserved(
+                character_payload,
+                "system_prompt",
+                default=None,
+                legacy_keys=("system_prompt",),
+            )
+            if stored_prompt is not None and is_default_prompt(stored_prompt):
+                set_reserved(
+                    character_payload,
+                    "system_prompt",
+                    get_lanlan_prompt(version=PROMPT_VERSION_V2),
+                )
     _clear_stale_generated_persona_prompt(character_payload)
     runtime_touched = False
     recent_cleared = False
@@ -1046,6 +1085,15 @@ async def _update_character_persona_prompt_version_serialized(name: str, request
     override = get_reserved(character_payload, "persona_override", default=None)
     if isinstance(override, dict):
         preset_id = str(override.get("preset_id") or "").strip()
+        if not preset_id or get_persona_preset(preset_id) is None:
+            return JSONResponse(
+                {
+                    "success": False,
+                    "error_code": "preset_prompt_version_unsupported",
+                    "error": "This persona preset is not available locally for version switching",
+                },
+                status_code=400,
+            )
         if raw_version == "v1" and not preset_supports_v1_fallback(preset_id):
             return JSONResponse(
                 {
@@ -1073,18 +1121,26 @@ async def _update_character_persona_prompt_version_serialized(name: str, request
     if isinstance(override, dict):
         updated_override = copy.deepcopy(override)
         preset_id = str(updated_override.get("preset_id") or "").strip()
-        updated_override["prompt_version"] = raw_version
-        if preset_id:
-            refreshed_guidance = get_persona_prompt_guidance(
-                preset_id,
-                lang=request_language,
-                version=raw_version,
+        refreshed_guidance = get_persona_prompt_guidance(
+            preset_id,
+            lang=request_language,
+            version=raw_version,
+        )
+        if not refreshed_guidance:
+            return JSONResponse(
+                {
+                    "success": False,
+                    "error_code": "preset_prompt_version_unsupported",
+                    "error": "This persona preset is not available locally for version switching",
+                },
+                status_code=400,
             )
-            if refreshed_guidance:
-                updated_override["prompt_guidance"] = refreshed_guidance
-                if updated_override.get("source") == "chat_sync":
-                    updated_override["source"] = "user_selection"
+        updated_override["prompt_version"] = raw_version
+        updated_override["prompt_guidance"] = refreshed_guidance
+        if updated_override.get("source") == "chat_sync":
+            updated_override["source"] = "user_selection"
         set_reserved(character_payload, "persona_override", updated_override)
+        set_reserved(character_payload, "persona_prompt_version", raw_version)
     else:
         set_reserved(character_payload, "persona_prompt_version", raw_version)
         stored_prompt = get_reserved(

@@ -15,6 +15,9 @@ _SEED_CLOSE_RE = re.compile(r"<\s*/\s*seed\s*:\s*tool_call\s*>", re.IGNORECASE)
 _TOOL_CODE_PATTERN = "tool_code_block"
 _TOOL_CODE_OPEN_RE = re.compile(r"\[\s*tool_code\s*\]", re.IGNORECASE)
 _TOOL_CODE_CLOSE_RE = re.compile(r"\[\s*/\s*tool_code\s*\]", re.IGNORECASE)
+# Maximum buffered characters while waiting for ``[/tool_code]``; if exceeded
+# without a close tag, treat the lone opener as ordinary text and re-scan.
+_TOOL_CODE_MAX_BUFFERED = 4096
 _PARAMETER_RE = re.compile(r"<\s*parameter\b[^>]*\bname\s*=", re.IGNORECASE)
 _PARAMETER_CLOSE_RE = re.compile(r"<\s*/\s*parameter\s*>", re.IGNORECASE)
 _PARAMETER_BOUNDARY_RE = re.compile(
@@ -47,7 +50,6 @@ _PREFIXED_CALL_OPENERS = (
     (("lit", "default_api"), ("ws",), ("char", ":."), ("ws",), ("ident",), ("ws",), ("char", "({")),
     (("lit", "asynccall"), ("ws",), ("char", ":"), ("ws",), ("ident",), ("ws",), ("char", "({")),
     (("lit", "call:"), ("lit", "default_api"), ("ws",), ("char", ":."), ("ws",), ("ident",), ("ws",), ("char", "({")),
-    (("lit", "call:"), ("ident",), ("ws",), ("char", "({")),
 )
 # Lowercase text every prefixed, tool_code, or seed opener contains (``strip_tool_call_leaks``),
 # taken from the openers themselves so a new prefix is never skipped.
@@ -70,6 +72,7 @@ def _named_call_openers(tool_name: str) -> tuple:
     return (
         (("lit", tool_name), ("ws",), ("char", "("), ("ws",), ("param",), ("ws",), ("char", "=")),
         (("lit", tool_name), ("ws",), ("char", "{"), ("ws",), ("param",), ("ws",), ("char", ":")),
+        (("lit", "call:"), ("ws",), ("lit", tool_name), ("ws",), ("char", "({")),
     )
 
 
@@ -111,6 +114,7 @@ class ToolLeakFilter:
         # already emitted with an earlier chunk.
         self._last_visible_char = ""
         self._reset_call_state()
+        self._reset_tool_code_state()
 
     def feed(self, chunk: str) -> tuple[str, ToolLeakFilterEvent | None]:
         if not chunk:
@@ -139,6 +143,34 @@ class ToolLeakFilter:
                 text = text[end:]
                 event = self._finish_event()
                 continue
+
+            if self._suppressing and self._suppression_pattern == _TOOL_CODE_PATTERN:
+                close_match = _TOOL_CODE_CLOSE_RE.search(text)
+                if close_match:
+                    if self._tool_code_in_fence:
+                        self._append_visible(output, "[tool-call markup omitted]")
+                    self._suppressed_chars += close_match.end()
+                    text = text[close_match.end():]
+                    event = self._finish_event()
+                    continue
+                keep_tail = self._suppression_close_tail_len(text)
+                if keep_tail > 0:
+                    consumed = text[:-keep_tail]
+                    tail = text[-keep_tail:]
+                else:
+                    consumed = text
+                    tail = ""
+                if consumed:
+                    self._tool_code_buffer.append(consumed)
+                    self._tool_code_buffered_len += len(consumed)
+                    self._suppressed_chars += len(consumed)
+                self._pending = tail
+                if self._tool_code_buffered_len + len(self._pending) > _TOOL_CODE_MAX_BUFFERED:
+                    rest = self._release_unclosed_tool_code(output)
+                    text = rest
+                    continue
+                text = ""
+                break
 
             if self._suppressing:
                 close_match = self._suppression_close_match(text)
@@ -171,7 +203,11 @@ class ToolLeakFilter:
             if start:
                 self._append_visible(output, text[:start])
             text = text[start:]
-            if self._in_code_fence:
+            if pattern == _TOOL_CODE_PATTERN:
+                self._tool_code_in_fence = self._in_code_fence
+                self._tool_code_buffer = []
+                self._tool_code_buffered_len = 0
+            elif self._in_code_fence:
                 self._append_visible(output, "[tool-call markup omitted]")
             self._suppressing = True
             self._suppressed_chars = 0
@@ -186,21 +222,27 @@ class ToolLeakFilter:
         recovered: list[str] = []
         first_event: ToolLeakFilterEvent | None = None
         # A loop, not recursion: every recovered stretch can hold another
-        # call that never closes.
-        while (
-            self._suppressing
-            and self._suppression_pattern == _INLINE_CALL_PATTERN
-            and self._call_recovery
-        ):
-            # The call never closed, but an outer closer went by (inside an
-            # unclosed quote, or with an unclosed opener in a value): what
-            # followed the first one is the reply, not the call.
-            rest = "".join(self._call_recovery)
-            self._suppressed_chars -= len(rest)
-            event = self._finish_event(finalized=True)
-            first_event = first_event or event
-            self._last_visible_char = ""
-            recovered.append(_feed_in_pieces(self, rest))
+        # call or lone [tool_code] tag that never closes.
+        while self._suppressing:
+            if self._suppression_pattern == _INLINE_CALL_PATTERN and self._call_recovery:
+                # The call never closed, but an outer closer went by (inside an
+                # unclosed quote, or with an unclosed opener in a value): what
+                # followed the first one is the reply, not the call.
+                rest = "".join(self._call_recovery)
+                self._suppressed_chars -= len(rest)
+                event = self._finish_event(finalized=True)
+                first_event = first_event or event
+                self._last_visible_char = ""
+                recovered.append(_feed_in_pieces(self, rest))
+                continue
+            if self._suppression_pattern == _TOOL_CODE_PATTERN:
+                # A lone [tool_code] without [/tool_code] is ordinary text; emit
+                # the opening tag literally and re-scan the remainder for real leaks.
+                rest = self._release_unclosed_tool_code(recovered)
+                if rest:
+                    recovered.append(_feed_in_pieces(self, rest))
+                continue
+            break
         if self._suppressing:
             self._suppressed_chars += len(self._pending)
             self._pending = ""
@@ -224,6 +266,29 @@ class ToolLeakFilter:
         self._fence_line_buffer = ""
         self._last_visible_char = ""
         self._reset_call_state()
+        self._reset_tool_code_state()
+
+    def _reset_tool_code_state(self) -> None:
+        self._tool_code_buffer: list[str] = []
+        self._tool_code_buffered_len = 0
+        self._tool_code_in_fence = False
+
+    def _release_unclosed_tool_code(self, output: list[str]) -> str:
+        """Emit an unclosed ``[tool_code]`` opener literally and return trailing text to re-scan."""
+        buffered = "".join(self._tool_code_buffer) + self._pending
+        self._pending = ""
+        self._suppressing = False
+        self._suppressed_chars = 0
+        self._suppression_pattern = ""
+        self._cross_chunk = False
+        self._structured_tail = ""
+        self._structured_tail_depth = 0
+        self._reset_tool_code_state()
+        open_match = _TOOL_CODE_OPEN_RE.match(buffered)
+        if open_match is None:
+            return buffered
+        self._append_visible(output, buffered[: open_match.end()])
+        return buffered[open_match.end():]
 
     def _reset_call_state(self) -> None:
         # Text after the first outer closer of a call still open; None until one.
@@ -254,6 +319,7 @@ class ToolLeakFilter:
         self._structured_tail = ""
         self._structured_tail_depth = 0
         self._reset_call_state()
+        self._reset_tool_code_state()
         # The removed markup separates what follows from the text before it:
         # a call right after it does not continue that text's last word.
         self._last_visible_char = ""

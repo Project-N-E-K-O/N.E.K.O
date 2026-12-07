@@ -1807,3 +1807,17 @@ async def test_default_base_prompt_version_survives_profile_sync_apply_and_impor
     # Explicitly synced chat_sync v1 guidance must remain verbatim on re-export.
     reexported_synced_v1 = export_profile("ImportedPresetV1", raw_d)
     assert "its potential dangers or " in reexported_synced_v1["persona"]["promptGuidance"]
+
+    # 6) Pre-PR chat_sync preset overrides without prompt_version infer v1 from their stored guidance.
+    pre_pr_synced = {
+        "_reserved": {
+            "persona_override": {
+                "preset_id": "classic_genki",
+                "prompt_guidance": get_persona_prompt_guidance("classic_genki", "zh", "v1"),
+                "profile": {"性格": "元气"},
+                "source": "chat_sync",
+                "selected_at": "",
+            }
+        }
+    }
+    assert _resolve_character_prompt_version(pre_pr_synced) == "v1"
