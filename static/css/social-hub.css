@@ -67,10 +67,9 @@ body.neko-social-hub-standalone {
   /* 面板里托着一块内容的地方（邀请卡、空状态、额度）：晴空上抬起来的那一层，不是冰晶上的六成白卡片 */
   --hub-card: var(--nk-glass-raise);
   color: var(--hub-text);
-  font-family: var(--nk-font);
-  font-size: var(--nk-fs-sm);
-  font-weight: var(--nk-fw-text);
-  letter-spacing: calc(var(--nk-ls, 1) * .06em);
+  /* 字一律落在样式库「字的角色」上（neko-ui.css --nk-type-*），这里不拼字号字重；没另外指定的字按「说明」那一档 */
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
 }
 
 .neko-social-hub-panel {
@@ -198,9 +197,10 @@ body.neko-social-hub-standalone {
   border-radius: 999px;
   background: transparent;
   color: var(--hub-accent-strong);
-  font: inherit;
-  font-size: var(--nk-fs-sm);
-  font-weight: 500;
+  /* 按钮上的字：和样式库小按钮 .nk-btn.nk-btn--sm 同一套（样式库没有按钮字的变量，照它的写法抄过来，改那边要一起改） */
+  font: 500 var(--nk-fs-sm)/1 var(--nk-font);
+  letter-spacing: calc(var(--nk-ls, 1) * .12em);
+  text-indent: calc(var(--nk-ls, 1) * .06em);
   white-space: nowrap;
   cursor: pointer;
   transition: background-color var(--nk-t-base) var(--nk-ease), border-color var(--nk-t-base) var(--nk-ease),
@@ -257,6 +257,7 @@ body.neko-social-hub-standalone {
   overflow: hidden;
   background: hsl(var(--neko-avatar-hue, 205) var(--nk-hub-avatar-s) var(--nk-hub-avatar-l));
   color: var(--nk-hub-avatar-ink);
+  /* 例外：没有头像图时的首字是图形，字号跟着头像大小走，不套字的角色 */
   font-size: 20px;
   font-weight: 500;
   line-height: 1;
@@ -292,6 +293,9 @@ body.neko-social-hub-standalone {
 .neko-social-hub-status-dot.offline { background: var(--nk-dot-off); }
 .neko-social-hub-invite-copy,
 .neko-social-hub-friend-copy { min-width: 0; flex: 1 1 auto; }
+/* 自己那一块和好友、推荐的每一行：头像和右边文字之间多留 4px，名字底下的小字别贴着头像右下角的状态点 */
+.neko-social-hub-self .neko-social-hub-avatar-wrap,
+.neko-social-hub-friend .neko-social-hub-avatar-wrap { margin-right: 4px; }
 
 .neko-social-hub-name {
   display: block;
@@ -336,10 +340,8 @@ body.neko-social-hub-standalone {
   display: block;
   overflow: hidden;
   color: var(--hub-text);
-  font-size: var(--nk-fs-lg);
-  font-weight: 500;
-  line-height: 1.3;
-  letter-spacing: calc(var(--nk-ls, 1) * .1em);
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-type-row-track);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -370,9 +372,8 @@ body.neko-social-hub-standalone {
   display: block;
   margin-top: 2px;
   color: var(--hub-muted);
-  font-size: var(--nk-fs-sm);
-  font-weight: var(--nk-fw-text);
-  line-height: 1.4;
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
 }
 .neko-social-hub-presence-arrow {
   display: block;
@@ -441,10 +442,10 @@ body.neko-social-hub-standalone {
 .neko-social-hub-presence-dot.away { background: var(--nk-dot-warn); }
 .neko-social-hub-presence-dot.invisible { background: var(--nk-dot-off); }
 .neko-social-hub-presence-option-copy { display: grid; min-width: 0; gap: 2px; }
-.neko-social-hub-presence-option-copy strong { font-size: var(--nk-fs-md); font-weight: 500; line-height: 1.3; }
-.neko-social-hub-presence-option-copy small { color: var(--hub-muted); font-size: var(--nk-fs-xs); line-height: 1.4; }
+.neko-social-hub-presence-option-copy strong { font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); }
+.neko-social-hub-presence-option-copy small { color: var(--hub-muted); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 
-.neko-social-hub-expiry { margin-top: 5px; color: var(--nk-warn); font-weight: 500; }
+.neko-social-hub-expiry { margin-top: 5px; color: var(--nk-warn); }
 .neko-social-hub-invite-actions { display: grid; flex: 0 0 92px; gap: 8px; }
 
 /* 按钮的样子来自通用组件：脚本给它加了 nk-btn 的类（样式在 neko-ui.css），这里只管它在这个面板里的尺寸。
@@ -539,9 +540,9 @@ body.neko-social-hub-standalone {
 .neko-social-hub-friend .neko-social-hub-button { min-width: 90px; }
 .neko-social-hub-friend.is-waiting .neko-social-hub-status { color: var(--nk-warn); }
 .neko-social-hub-friend.is-connecting .neko-social-hub-status { color: var(--hub-accent-strong); }
-.neko-social-hub-friend.is-active .neko-social-hub-status { color: var(--nk-ok); font-weight: 500; }
-.neko-social-hub-friend.is-online .neko-social-hub-status { color: var(--nk-ok); font-weight: 500; }
-.neko-social-hub-friend.is-away .neko-social-hub-status { color: var(--nk-warn); font-weight: 500; }
+.neko-social-hub-friend.is-active .neko-social-hub-status { color: var(--nk-ok); }
+.neko-social-hub-friend.is-online .neko-social-hub-status { color: var(--nk-ok); }
+.neko-social-hub-friend.is-away .neko-social-hub-status { color: var(--nk-warn); }
 .neko-social-hub-friend.is-offline .neko-social-hub-avatar { filter: saturate(0.72); opacity: 0.82; }
 .neko-social-hub-friend.is-ending .neko-social-hub-status { color: var(--hub-muted); }
 
@@ -570,8 +571,7 @@ body.neko-social-hub-standalone {
 }
 
 .neko-social-hub-recommendation .neko-social-hub-avatar.is-hue { font-size: 15px; }
-.neko-social-hub-recommendation .neko-social-hub-name { margin-bottom: 1px; font-size: var(--nk-fs-sm); }
-.neko-social-hub-recommendation .neko-social-hub-status { font-size: var(--nk-fs-xs); }
+.neko-social-hub-recommendation .neko-social-hub-name { margin-bottom: 1px; }
 
 .neko-social-hub-recommendation-actions {
   display: flex;
@@ -585,7 +585,6 @@ body.neko-social-hub-standalone {
   min-height: 28px;
   height: 28px;
   padding: 0 10px;
-  font-size: var(--nk-fs-xs);
 }
 
 .neko-social-hub-recommendation-dismiss {
@@ -599,9 +598,8 @@ body.neko-social-hub-standalone {
   border-radius: 8px;
   background: transparent;
   color: var(--hub-muted);
-  font: inherit;
-  font-size: 19px;
-  line-height: 1;
+  /* 例外：这个「×」是用字符画的关闭图标，不是文字，字号按图形大小定 */
+  font: 19px/1 var(--nk-font);
   letter-spacing: 0;
   cursor: pointer;
   transition: background-color var(--nk-t-base) var(--nk-ease), color var(--nk-t-base) var(--nk-ease), transform var(--nk-t-fast) var(--nk-ease);
@@ -626,16 +624,13 @@ body.neko-social-hub-standalone {
 }
 
 .neko-social-hub-quota img { width: 42px; height: 42px; object-fit: contain; }
-.neko-social-hub-quota-label { display: block; color: var(--hub-muted); font-size: var(--nk-fs-sm); }
+.neko-social-hub-quota-label { display: block; color: var(--hub-muted); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
 .neko-social-hub-quota-value {
   display: block;
   margin-top: 1px;
   color: var(--hub-accent-strong);
-  font-family: var(--nk-font-num);
-  font-size: var(--nk-fs-xl);
+  font: var(--nk-type-value);
   font-variant-numeric: tabular-nums;
-  line-height: 1.2;
-  font-weight: 500;
 }
 
 .neko-social-hub-toast {
@@ -645,8 +640,8 @@ body.neko-social-hub-standalone {
   border-radius: 14px;
   background: var(--hub-accent-soft);
   color: var(--hub-accent-strong);
-  font-size: var(--nk-fs-sm);
-  line-height: 1.5;
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
 }
 
 .neko-social-hub-toast.is-error { background: var(--nk-danger-soft); color: var(--nk-danger); }
