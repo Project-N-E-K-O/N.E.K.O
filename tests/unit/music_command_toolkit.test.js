@@ -371,3 +371,13 @@ test('a stop that went to the owner window settles an idle restore left owed loc
     assert.equal(cancels[2].deferIdleRestore, false);
     assert.equal(settled, 2);
 });
+
+test('the standalone owner restores the idle pose on the cancel signal, not behind its serve queue', () => {
+    const source = fs.readFileSync(path.join(__dirname, '..', '..', 'static', 'jukebox', 'jukebox', 'transport.js'), 'utf8');
+    const start = source.indexOf('        Jukebox.State.controlOwnerPending = keep;');
+    const end = source.indexOf("      if (data.type !== 'jukebox_control_request') return;", start);
+    assert.ok(start > 0 && end > start);
+    const handler = source.slice(start, end);
+    assert.match(handler, /Jukebox\.cancelActivePlayback\(\{ silenceAudio: !cancelIsRelative \}\);/);
+    assert.doesNotMatch(handler, /deferIdleRestore:/);
+});
