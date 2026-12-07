@@ -151,6 +151,7 @@
   --nk-ink-2: var(--nk-ink-sky-2);
   --nk-ink-3: var(--nk-ink-sky-2);
   --nk-primary-ink: var(--nk-icon);
+  --nk-tonal-ink: var(--nk-ink-sky);
   --nk-scrollhint-bg: var(--nk-sky-b, var(--nk-surface-solid));
 }
 
@@ -758,6 +759,7 @@
   /* 这一栏在晴空玻璃上：字是蓝灰的那一组 */
   --nk-ink: var(--nk-ink-sky); --nk-ink-2: var(--nk-ink-sky-2); --nk-ink-3: var(--nk-ink-sky-2);
   --nk-primary-ink: var(--nk-icon);
+  --nk-tonal-ink: var(--nk-ink-sky);
 }
 .nk.nk-set-scrim .nk-set__navbtn {
   display: flex; align-items: center; gap: 8px; flex: none; min-width: 0;

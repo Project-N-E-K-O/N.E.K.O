@@ -161,7 +161,8 @@
 
 ```
 .nk-glass--sky   晴空 / 夜空：背景 var(--nk-glass-sky)，上面叠折光图，字换成 --nk-ink-sky 这一组，图标是 --nk-icon
-                 （--nk-primary-ink 在这里也换成图标色；次要按钮的字不跟它，始终用 --nk-primary-ink-base）
+                 （--nk-primary-ink 在这里也换成图标色；次要按钮的字不跟它，始终用 --nk-primary-ink-base；
+                 浅底按钮的字 --nk-tonal-ink 在这里是 --nk-ink-sky，冰晶和卡片里换回 --nk-primary-ink-base）
 .nk-glass--ice   冰晶 / 暗玻璃：背景 var(--nk-glass-ice)，上面叠折光图，字是默认的 --nk-ink
 .nk-card         卡片：var(--nk-card) 的底、--nk-card-edge 的边、--nk-card-shadow
 ```
@@ -453,7 +454,7 @@ nekoTheme.palettes.register({ id, base, labelKey, label, released })
 - `createDisclosure`：折叠组，少用的东西收起来。
 - `createKeyRecorder`：键位框，点一下录一个键。
 - `createMeter`：音量条。
-- `createButton`：按钮。主按钮（`primary`）是点亮的，一屏一颗；另有次按钮、浅底、幽灵、危险几种。次按钮的字在哪儿都是主色的字 `--nk-primary-ink-base`，晴空玻璃里也不跟图标色走。
+- `createButton`：按钮。主按钮（`primary`）是点亮的，一屏一颗；另有次按钮、浅底、幽灵、危险几种。次按钮的字在哪儿都是主色的字 `--nk-primary-ink-base`，晴空玻璃里也不跟图标色走。浅底按钮的字是 `--nk-tonal-ink`：在卡片、冰晶上是主色的字，直接压在晴空上是晴空正文的字 `--nk-ink-sky`，浅底不变。
 - `icon(name)`：线性图标，颜色跟随文字色。
 - `flash(元素)` / `flashOff(元素)`：告诉样式库「它刚刚被点亮 / 取消」，播那一下动效（见 3.4）。
 - `attachMarquee(文字, 行)`：一行放不下的字（见 2.6）。
@@ -551,6 +552,7 @@ nekoTheme.palettes.register({ id, base, labelKey, label, released })
 - **24px 以下的界面文字用常规字重**（2026-12-06）。细体小字在 1 倍缩放的屏幕上实际渲染出来的对比度不及格；加深颜色或收紧字距会让次要文字抢戏，所以只动字重。
 - **长短不定的文字只占一行，滚动着看全**（2026-12-07）。设备名这类字折成两行，会把下面几行全顶下去。
 - **次要按钮的字始终用主色的字，不跟图标色**（2026-12-08）。晴空玻璃把 `--nk-primary-ink` 换成了图标色，图标只要 3:1；次要按钮的字跟着它走时，晴窗里只有 3.6，不到 4.5。改成 `--nk-primary-ink-base` 后，晴窗约 4.6、星辉约 9 以上，次要按钮在晴空和卡片上也是一个样子：一种控件一个样子。`palette-check` 查这一对。
+- **直接压在晴空上的浅底按钮，字用晴空正文的字色**（2026-12-08）。浅底按钮的底是带主色的浅蓝，主色的字压上去只有 3.6，图标色更低；用 `--nk-ink-sky` 才到 4.5。按钮靠浅底认，字不必是主色。卡片、冰晶上的浅底按钮照旧是主色的字。`palette-check` 查这一对。
 - **说明文字一行、一句、不加句号；同一组要么都有要么都没有**（2026-12-07）。说明太长、有的有有的没有，界面就显得乱。
 - **进场时不许闪滚动条**（2026-12-07）。内容带位移进场时会让容器短暂溢出，滚动条闪一下就是明显的瑕疵；用 `.nk-scroll-settle` 和 `scroll-flash` 检查兜住。
 

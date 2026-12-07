@@ -124,7 +124,10 @@ function measure({ required }) {
   // 晴空上的次要按钮：抬起一层的底（--nk-surface-2）叠在晴空上；按钮的字是主色的字，不跟晴空里的图标色
   const raised = resolve(sky, 'var(--nk-surface-2)');
   if (raised) grounds.skyButton = [['上端', over(skyA, raised)], ['下端', over(skyB, raised)]];
-  const hosts = { sky, ice, card, lit: bare, skyButton: sky };
+  // 晴空上的浅底按钮：主色的浅底（--nk-primary-soft）叠在晴空上；字按底取 --nk-tonal-ink
+  const soft = resolve(sky, 'var(--nk-primary-soft)');
+  if (soft) grounds.skyTonal = [['上端', over(skyA, soft)], ['下端', over(skyB, soft)]];
+  const hosts = { sky, ice, card, lit: bare, skyButton: sky, skyTonal: sky };
 
   const rows = [];
   const add = (label, where, name, min, kind) => {
@@ -142,6 +145,7 @@ function measure({ required }) {
   add('晴空上的图标', 'sky', '--nk-icon', 3, 'mark');
   add('晴空上控件的边', 'sky', '--nk-edge', 3, 'mark');
   add('晴空上次要按钮的字', 'skyButton', '--nk-primary-ink-base', 4.5, 'text');
+  add('晴空上浅底按钮的字', 'skyTonal', '--nk-tonal-ink', 4.5, 'text');
   add('内容区上的字', 'ice', '--nk-ink', 4.5, 'text');
   add('内容区上的说明', 'ice', '--nk-ink-2', 4.5, 'text');
   add('内容区上最淡的字', 'ice', '--nk-ink-3', 4.5, 'text');

@@ -169,6 +169,19 @@
                 item.removeAttribute('data-i18n-title');
             }
         }
+        if (opts.key) {
+            // 旧开关只在快捷面板打开时补同步；设置窗口开着时水合晚到、别处改了值，按读写层的值对齐。
+            // 读写层这些键的值和勾选框「勾上」是同一个意思（允许打断在读写层里已经是 focusModeEnabled 取反后的值）
+            const checkbox = item.querySelector('input[type="checkbox"]');
+            item._nkSync = () => {
+                const value = sget(opts.key);
+                if (!checkbox || typeof value !== 'boolean' || checkbox.checked === value) return;
+                checkbox.checked = value;
+                if (typeof item._nekoUpdateSettingsToggleStyle === 'function') item._nekoUpdateSettingsToggleStyle();
+            };
+            item._nkSync();
+            follow(item, [opts.key]);
+        }
         return item;
     }
 

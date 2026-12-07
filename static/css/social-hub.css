@@ -53,6 +53,7 @@ body.neko-social-hub-standalone {
   --nk-ink-2: var(--nk-ink-sky-2);
   --nk-ink-3: var(--nk-ink-sky-2);
   --nk-primary-ink: var(--nk-icon);
+  --nk-tonal-ink: var(--nk-ink-sky);
   --nk-surface-1: var(--nk-glass-raise);
   --nk-scrollhint-bg: var(--nk-sky-b, var(--nk-surface-solid));
   --hub-accent: var(--nk-primary);

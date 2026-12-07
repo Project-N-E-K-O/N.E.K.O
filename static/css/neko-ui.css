@@ -599,12 +599,14 @@
   background: var(--nk-glass-sky);
   --nk-ink: var(--nk-ink-sky); --nk-ink-2: var(--nk-ink-sky-2); --nk-ink-3: var(--nk-ink-sky-2);
   --nk-primary-ink: var(--nk-icon);
+  --nk-tonal-ink: var(--nk-ink-sky);
   --nk-surface-1: var(--nk-glass-raise);
   --nk-ears-fill: var(--nk-sky-a); --nk-scrollhint-bg: var(--nk-sky-b);
 }
 .nk-glass--ice, .nk-card, .nk-groupcard {
   --nk-ink: var(--nk-ink-ice); --nk-ink-2: var(--nk-ink-ice-2); --nk-ink-3: var(--nk-ink-ice-3);
   --nk-primary-ink: var(--nk-primary-ink-base);
+  --nk-tonal-ink: var(--nk-primary-ink-base);
 }
 .nk-glass--ice { background: var(--nk-glass-ice); }
 .nk-glass--sky::before, .nk-glass--ice::before {
@@ -724,9 +726,10 @@
   background: var(--nk-surface-2);
   border-color: var(--nk-edge);
 }
-/* 每一行都有的主要动作（列表里的「邀请」「同意」）：主色的浅底、主色的字，不描边（主色不做细线）。比次要按钮醒目，又不和主按钮抢 */
+/* 每一行都有的主要动作（列表里的「邀请」「同意」）：主色的浅底，不描边（主色不做细线）。比次要按钮醒目，又不和主按钮抢。
+   字按所在的底取 --nk-tonal-ink：卡片、冰晶上是主色的字；直接压在晴空上是晴空正文的字（主色的字在那层浅底上不到 4.5），按钮靠浅底认 */
 :root .nk-btn--tonal {
-  color: var(--nk-primary-ink);
+  color: var(--nk-tonal-ink, var(--nk-primary-ink));
   background: var(--nk-primary-soft);
 }
 :root .nk-btn--ghost { color: var(--nk-ink-2); }

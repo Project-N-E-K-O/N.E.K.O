@@ -336,6 +336,58 @@ def test_a_value_changed_elsewhere_redraws_its_own_row_and_no_other(page: Page) 
     assert {"allowInterrupt", "proactiveChatEnabled", "mergeMessagesEnabled", "proactiveChatInterval"} <= set(reads)
 
 
+# A stand-in for the pet page's popup manager: it builds the old toggle items the in-page
+# window reuses. Clicking one flips its own (possibly stale) checkbox, like the real item does.
+FAKE_LEGACY_MANAGER = """() => {
+    window.__legacyClicks = [];
+    window.__manager = {
+        _createSettingsToggleItem(toggle) {
+            const item = document.createElement('div');
+            const checkbox = document.createElement('input');
+            checkbox.type = 'checkbox';
+            const label = document.createElement('label');
+            label.textContent = toggle.label;
+            item.append(checkbox, label);
+            item._nekoUpdateSettingsToggleStyle = () => { item.dataset.styled = String(checkbox.checked); };
+            item.addEventListener('click', () => {
+                checkbox.checked = !checkbox.checked;
+                window.__legacyClicks.push([toggle.id, checkbox.checked]);
+            });
+            return item;
+        },
+    };
+}"""
+
+
+@pytest.mark.frontend
+def test_old_toggles_in_the_in_page_window_follow_values_that_change_while_it_is_open(page: Page) -> None:
+    # The quick popup is closed while the window is open, so its own catch-up never runs.
+    _install(page)
+    page.evaluate(FAKE_LEGACY_MANAGER)
+    page.evaluate("() => { window.NekoAvatarMenu.openSettings(window.__manager, 'live2d', 'chat'); }")
+    page.wait_for_selector(".nk-set__section[data-nk-section='chat']:not([hidden])")
+    merged = _cell(page, "合并消息").locator("input")
+    interrupt = _cell(page, "允许打断").locator("input")
+    assert merged.is_checked() is False
+    assert interrupt.is_checked() is True
+
+    page.evaluate(
+        """() => {
+            window.__fake.values.mergeMessagesEnabled = true;
+            window.__fake.values.allowInterrupt = false;
+            window.NekoSettingsStore.notifyExternalChange();
+        }"""
+    )
+    assert merged.is_checked() is True
+    assert interrupt.is_checked() is False
+    assert _cell(page, "合并消息").get_attribute("data-styled") == "true"
+
+    # A click now flips the value the store holds, not the one the item was built with.
+    _cell(page, "允许打断").evaluate("(item) => item.click()")
+    _cell(page, "合并消息").evaluate("(item) => item.click()")
+    assert sorted(page.evaluate("window.__legacyClicks")) == [["focus-mode", True], ["merge-messages", False]]
+
+
 @pytest.mark.frontend
 def test_advanced_rows_write_their_own_keys_with_the_right_kind_of_value(page: Page) -> None:
     errors = _install(page)
