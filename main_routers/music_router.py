@@ -25,6 +25,7 @@ enforced by ``scripts/check_api_trailing_slash.py``.
 """
 
 import asyncio
+import json
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import RedirectResponse, Response, JSONResponse, StreamingResponse
@@ -554,9 +555,6 @@ async def music_groove_stream(request: Request, include_self: bool = Query(False
     ``include_self`` lets the page count the built-in player while it says
     that player is audible.
     """
-    import json
-
-
     # Which app is playing is local state: only this app's own pages may read it.
     if not local_access.is_direct_loopback_request(request) or not local_access.is_same_origin_browser_request(request):
         return JSONResponse(content={"error": "forbidden"}, status_code=403)

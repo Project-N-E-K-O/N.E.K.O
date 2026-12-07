@@ -356,6 +356,8 @@ class _WindowsSessionMeters:
         self._ole.CoCreateInstance.argtypes = [ctypes.POINTER(GUID), ctypes.c_void_p, wintypes.DWORD,
                                                ctypes.POINTER(GUID), ctypes.POINTER(ctypes.c_void_p)]
         self._ole.CoCreateInstance.restype = ctypes.c_long
+        self._ole.CoUninitialize.argtypes = []
+        self._ole.CoUninitialize.restype = None  # void: no HRESULT to check
         hr = self._ole.CoInitializeEx(None, 0)  # COINIT_MULTITHREADED
         if hr < 0 and (hr & 0xFFFFFFFF) != 0x80010106:  # RPC_E_CHANGED_MODE
             raise OSError(f"CoInitializeEx: 0x{hr & 0xFFFFFFFF:08x}")
@@ -539,12 +541,16 @@ class _Lane:
                 self.reset()
             return
         if self.current is None or found["pid"] != self.current["pid"]:
-            # Stay on the current player while it is still audible.
+            # Stay on the current player while it is still playing: its session
+            # is active and it was audible lately. One scan's instant peak is
+            # not enough, a quiet bar would hand the beat to another player.
             pid = self.current["pid"] if self.current else None
-            still = next((r for r in rows if r["pid"] == pid and r["peak"] >= MIN_AUDIBLE_PEAK), None)
-            if still is None:
+            active = any(r["pid"] == pid for r in rows)
+            if not (active and now - self.last_audible <= HOLD_SECONDS):
                 self.current = found
                 self.tracker.reset()
+                self.last_audible = now
+            return
         self.last_audible = now
 
     def tick(self, meters, now: float) -> dict[str, Any]:
@@ -578,6 +584,7 @@ class MusicGrooveMonitor:
         self._name_of = name_of or _process_name
         self._snapshots: dict[bool, dict[str, Any]] = {False: self._idle_snapshot(), True: self._idle_snapshot()}
         self._seq = 0
+        self._published_at = time.monotonic()
 
     @staticmethod
     def supported() -> bool:
@@ -605,14 +612,25 @@ class MusicGrooveMonitor:
                 self._idle_since = time.monotonic()
 
     def snapshot(self, include_self: bool = False) -> tuple[int, dict[str, Any]]:
-        """The latest state for pages that do (or do not) count the built-in player."""
+        """The latest state for pages that do (or do not) count the built-in player.
+
+        The beat phase is advanced to the moment of the call, so a reader that
+        polls between two worker ticks still gets the phase of "now".
+        """
         with self._lock:
-            return self._seq, dict(self._snapshots[bool(include_self)])
+            snap = dict(self._snapshots[bool(include_self)])
+            age = max(0.0, time.monotonic() - self._published_at)
+            seq = self._seq
+        bpm = snap.get("bpm") or 0.0
+        if bpm > 0:
+            snap["phase"] = round((snap.get("phase", 0.0) + bpm / 60.0 * age) % 1.0, 4)
+        return seq, snap
 
     def _publish(self, plain: dict[str, Any], with_self: dict[str, Any]) -> None:
         with self._lock:
             self._snapshots = {False: plain, True: with_self}
             self._seq += 1
+            self._published_at = time.monotonic()
 
     def _should_stop(self) -> bool:
         with self._lock:

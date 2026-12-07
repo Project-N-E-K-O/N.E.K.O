@@ -269,7 +269,7 @@ test('a stream the browser gave up on is opened again', async () => {
     await h.run(0.5, h.music());
     // An HTTP error while the server restarts closes EventSource for good.
     h.stream.readyState = 2;
-    await h.run(1.1);
+    await h.run(2.1);
     assert.equal(h.sources.length, 2);
     assert.equal(h.stream.readyState, 1);
     await h.run(3, h.music());
@@ -317,4 +317,93 @@ test('figures keep changing after a long song gives way to a loose one', async (
         figures.add(h.api.snapshot().figure);
     }
     assert.ok(figures.size >= 2, [...figures].join(','));
+});
+
+test('a server that keeps refusing is retried less and less often', async () => {
+    const h = harness();
+    await h.run(0.5);
+    const opened = [];
+    for (let i = 0; i < 180; i++) {
+        if (h.stream.readyState !== 2) {
+            opened.push(h.now);
+            h.stream.readyState = 2;   // every attempt is refused (403)
+        }
+        await h.run(1);
+    }
+    // 1 s, 2 s, 4 s ... capped at a minute: a handful of attempts, not 180.
+    assert.ok(h.sources.length <= 10, String(h.sources.length));
+    const gaps = opened.slice(1).map((t, i) => t - opened[i]);
+    assert.ok(gaps[gaps.length - 1] >= 50000, gaps.join(','));
+});
+
+test('a stream that worked again retries quickly the next time', async () => {
+    const h = harness();
+    await h.run(0.5);
+    for (let i = 0; i < 4; i++) { h.stream.readyState = 2; await h.run(20); }
+    await h.run(1, h.music());   // connected and talking again
+    const before = h.sources.length;
+    h.stream.readyState = 2;
+    await h.run(2.1);
+    assert.equal(h.sources.length, before + 1);
+});
+
+function maxFrameStep(samples) {
+    let worst = 0;
+    for (let i = 1; i < samples.length; i++) {
+        for (const id of Object.keys(samples[i])) {
+            worst = Math.max(worst, Math.abs((samples[i][id] || 0) - (samples[i - 1][id] || 0)));
+        }
+    }
+    return worst;
+}
+
+async function record(h, seconds, feed) {
+    const out = [];
+    for (let i = 0; i < Math.round(seconds * 60); i++) {
+        await h.run(1 / 60, feed);
+        out.push({ ...h.coreModel.added });
+    }
+    return out;
+}
+
+test('the pose does not jump when the tempo locks in', async () => {
+    const h = harness();
+    await h.run(3, h.music(0, { confidence: 0 }));   // the first seconds of a song: no tempo yet
+    const steady = maxFrameStep(await record(h, 3, h.music(128)));
+    const h2 = harness();
+    await h2.run(3, h2.music(0, { confidence: 0 }));
+    const before = await record(h2, 0.1, h2.music(0, { confidence: 0 }));
+    const locking = maxFrameStep(before.concat(await record(h2, 0.5, h2.music(128))));
+    assert.ok(locking < Math.max(1, steady * 1.5), `lock ${locking} vs steady ${steady}`);
+});
+
+test('a tempo hovering around the half-time edge does not shake the pose', async () => {
+    const h = harness();
+    await h.run(3, h.music(146));
+    let samples = [];
+    for (let i = 0; i < 8; i++) {
+        samples = samples.concat(await record(h, 0.5, h.music(i % 2 ? 152 : 139)));
+    }
+    assert.ok(maxFrameStep(samples) < 1.2, String(maxFrameStep(samples)));
+});
+
+test('dropping the built-in player drops its beat at once', async () => {
+    const h = harness({ audible: true });
+    await h.run(3, h.music(120, { app: 'N.E.K.O' }));
+    assert.equal(h.api.snapshot().app, 'N.E.K.O');
+    h.window.isMusicAudible = () => false;
+    h.emit('neko-music-playback-change');
+    assert.equal(h.stream.url, '/api/music/groove/stream');
+    assert.equal(h.api.snapshot().mode, 'idle');
+    assert.equal(h.api.snapshot().bpm, 0);
+});
+
+test('switching to the built-in player keeps an outside player\'s beat meanwhile', async () => {
+    const h = harness();
+    await h.run(3, h.music(120));
+    h.window.isMusicAudible = () => true;
+    h.emit('neko-music-playback-change');
+    assert.equal(h.stream.url, '/api/music/groove/stream?include_self=true');
+    assert.equal(h.api.snapshot().mode, 'music');
+    assert.ok(h.api.snapshot().bpm > 100);
 });

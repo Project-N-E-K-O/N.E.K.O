@@ -25,6 +25,7 @@
     const SOURCE = 'music_groove';
     const PRIORITY = 5;
     const STORAGE_KEY = 'neko.musicGroove.enabled';
+    const SELF_APP = 'N.E.K.O';   // the app label the server gives the built-in player
 
     // Peak offsets in degrees on a standard rig (head ±30, body ±10); scaled
     // to each model's own parameter range.
@@ -48,9 +49,17 @@
     const FIGURE_FADE = 2.0;
     const SAME_FRAME_MS = 3;
     const HOUSEKEEPING_MS = 1000;
+    const RETRY_MAX_MS = 60000;
+    // Half-time dancing for very fast songs, with hysteresis so a tempo near
+    // the edge does not flip between the two grids.
+    const HALF_TIME_ON_BPM = 150;
+    const HALF_TIME_OFF_BPM = 140;
+    const LEAD_BEATS = 0.04;
 
     let enabled = readEnabled();
     let source = null, sourceSelf = false, unsupported = false;
+    // A stream the server keeps refusing is retried with a growing delay.
+    let failures = 0, retryAt = 0;
     let feed = { mode: 'idle', energy: 0, onset: 0, punch: 0, bpm: 0, confidence: 0, phase: 0, app: null };
     let feedAt = 0;
     let installedOn = null, installedEntry = null;
@@ -58,6 +67,9 @@
     let lastApplyAt = null, resync = false;
     // Local beat clock, locked to the server phase.
     let beat = 0, rate = 0, haveTempo = false, calmClock = 0;
+    // The motion clock only ever moves forward smoothly: tempo changes alter
+    // its speed and nudge its phase, never make it jump.
+    let motion = 0, halfTime = false;
     // Smoothed envelopes.
     let amp = 0, gate = 0, groove = 0, energy = 0, accent = 0, lastAccentBeat = -1;
     // Figure changes count beats while there is a tempo and seconds while
@@ -98,10 +110,24 @@
         const self = builtInPlayerAudible();
         // EventSource gives up for good on an HTTP error (for example while the
         // server restarts): a closed stream counts as no stream.
-        const alive = source && source.readyState !== 2;
+        const alive = !!source && source.readyState !== 2;
         if (alive && sourceSelf === self) return;
-        // Switching include_self keeps the last beat until the new stream speaks.
-        closeStream(alive);
+        if (source && !alive) {
+            // Refused (403 / 500) or the server is restarting: back off
+            // 1 s, 2 s, 4 s ... up to a minute; a received event resets it.
+            const now = performance.now();
+            if (!retryAt) {
+                failures += 1;
+                retryAt = now + Math.min(RETRY_MAX_MS, HOUSEKEEPING_MS * Math.pow(2, failures - 1));
+            }
+            if (now < retryAt - 100) return;   // the timer drifts a little
+            retryAt = 0;
+        }
+        // Switching include_self keeps the last beat until the new stream
+        // speaks, unless that beat came from the shell the page just dropped.
+        const keep = alive && !(sourceSelf && !self && feed.app === SELF_APP);
+        if (!keep) haveTempo = false;
+        closeStream(keep);
         sourceSelf = self;
         try {
             source = new EventSource(STREAM_URL + (self ? '?include_self=true' : ''));
@@ -113,6 +139,7 @@
             let data;
             try { data = JSON.parse(event.data); } catch (_) { return; }
             if (!data || typeof data !== 'object') return;
+            failures = 0;
             if (data.mode === 'unsupported') {
                 unsupported = true;
                 closeStream();
@@ -226,9 +253,21 @@
         accent *= Math.exp(-dt / 0.22);
 
         const w = figureWeights();
-        // Motion lands slightly ahead of the beat to hide render latency.
         // Very fast songs are danced in half time: a nod every other beat.
-        const b = haveTempo ? (rate * 60 > 145 ? beat / 2 : beat) + 0.04 : calmClock * 0.7;
+        const bpm = haveTempo ? rate * 60 : 0;
+        if (!halfTime && bpm > HALF_TIME_ON_BPM) halfTime = true;
+        else if (halfTime && bpm < HALF_TIME_OFF_BPM) halfTime = false;
+        motion += dt * (haveTempo ? (halfTime ? rate / 2 : rate) : 0.7);
+        if (haveTempo) {
+            // Pull the motion onto the beat grid (slightly ahead of it, to
+            // hide render latency) over about half a second.
+            const goal = (halfTime ? beat / 2 : beat) + LEAD_BEATS;
+            let err = (goal - motion) % 1;
+            if (err > 0.5) err -= 1;
+            if (err < -0.5) err += 1;
+            motion += err * (1 - Math.exp(-dt / 0.5));
+        }
+        const b = motion;
         const two = Math.cos(Math.PI * b);              // one side per beat, extremes on beats
         const four = Math.cos(Math.PI * b / 2);         // a full side-to-side every four beats
         const frac = b - Math.floor(b);

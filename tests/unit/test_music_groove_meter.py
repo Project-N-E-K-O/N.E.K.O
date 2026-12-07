@@ -393,3 +393,28 @@ def test_stream_subscribes_while_connected_and_releases_on_disconnect(monkeypatc
     assert '"app":"Spotify"' in chunks[1]
     assert calls[0] == ("subscribe", True) and calls[-1] == ("unsubscribe", True)
     assert set(calls[1:-1]) == {("snapshot", True)}
+
+
+def test_a_quiet_bar_does_not_hand_the_beat_to_another_player():
+    lane = groove._Lane(False)
+    rows = [{"pid": 1, "name": "spotify.exe", "peak": 0.3}, {"pid": 2, "name": "qqmusic.exe", "peak": 0.1}]
+    lane.on_scan(rows, 10.0)
+    assert lane.current["pid"] == 1
+    lane.tracker.bpm = 120.0
+    lane.last_audible = 10.9
+    # At the scan instant the current player sits in a near-silent bar.
+    quiet = [{"pid": 1, "name": "spotify.exe", "peak": 0.0}, {"pid": 2, "name": "qqmusic.exe", "peak": 0.1}]
+    lane.on_scan(quiet, 11.0)
+    assert lane.current["pid"] == 1 and lane.tracker.bpm == 120.0
+    # Once it has been silent past the hold time, the other player takes over.
+    lane.on_scan(quiet, 10.9 + groove.HOLD_SECONDS + 0.1)
+    assert lane.current["pid"] == 2
+
+
+def test_the_phase_is_given_as_of_the_moment_it_is_read():
+    monitor = MusicGrooveMonitor(meters_factory=lambda: pytest.fail("not started"))
+    snap = {"mode": "music", "app": "Spotify", "bpm": 120.0, "phase": 0.1}
+    monitor._publish(snap, dict(snap))
+    monitor._published_at = time.monotonic() - 0.2   # 0.4 beat ago at 120 BPM
+    phase = monitor.snapshot()[1]["phase"]
+    assert abs(phase - 0.5) < 0.03, phase
