@@ -1201,15 +1201,44 @@ def test_voice_clone_provider_prefix_validation_and_nk_button_motion(page: Page)
     page.locator("#btnVoiceSourceDesign").click()
     page.wait_for_timeout(60)
     seg_anim = page.evaluate(
-        """() => ({
-            lit: document.getElementById('btnVoiceSourceDesign').classList.contains('is-just-lit'),
-            anim: getComputedStyle(document.getElementById('btnVoiceSourceDesign')).animationName,
-            registerTextKey: document.querySelector('.register-voice-btn .register-text')?.getAttribute('data-i18n'),
-        })"""
+        """() => {
+            const registerText = document.querySelector('.register-voice-btn .register-text');
+            return {
+                lit: document.getElementById('btnVoiceSourceDesign').classList.contains('is-just-lit'),
+                anim: getComputedStyle(document.getElementById('btnVoiceSourceDesign')).animationName,
+                registerTextExists: Boolean(registerText),
+                registerTextKey: registerText ? registerText.getAttribute('data-i18n') : null,
+            };
+        }"""
     )
-    assert seg_anim["lit"] is True
-    assert seg_anim["anim"] == "nk-wash"
-    assert seg_anim["registerTextKey"] != "voice.register"
+    assert seg_anim == {
+        "lit": True,
+        "anim": "nk-wash",
+        "registerTextExists": True,
+        "registerTextKey": "voice.generateVoice",
+    }
+
+    # Verify NekoUI.playLeave ignores animationcancel from a replaced entrance animation.
+    leave_guard = page.evaluate(
+        """() => {
+            const el = document.createElement('div');
+            document.body.appendChild(el);
+            let doneCount = 0;
+            window.NekoUI.playLeave(el, () => { doneCount += 1; }, { timeout: 2000 });
+            const cancelEnter = new AnimationEvent('animationcancel', { animationName: 'nk-panel-reveal' });
+            el.dispatchEvent(cancelEnter);
+            const afterEnterCancel = doneCount;
+            const leaveName = String(getComputedStyle(el).animationName || '').split(',')[0].trim();
+            const endLeave = new AnimationEvent('animationend', { animationName: leaveName });
+            el.dispatchEvent(endLeave);
+            const afterLeaveEnd = doneCount;
+            el.remove();
+            return { leaveName, afterEnterCancel, afterLeaveEnd };
+        }"""
+    )
+    assert leave_guard["leaveName"] not in ("", "none")
+    assert leave_guard["afterEnterCancel"] == 0
+    assert leave_guard["afterLeaveEnd"] == 1
 
     # Clicking a disabled loading preview button must keep pointer-events: auto and never apply the voice.
     preview_guard = page.evaluate(

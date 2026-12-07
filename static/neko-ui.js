@@ -1053,12 +1053,28 @@
             }
             if (typeof done === 'function') done();
         };
-        const onEnd = (event) => { if (event.target === element) finish(); };
+        let expectedNames = [];
+        const onEnd = (event) => {
+            if (event.target !== element) return;
+            if (expectedNames.length > 0 && event.animationName && !expectedNames.includes(event.animationName)) return;
+            finish();
+        };
         if (!element || !element.isConnected || prefersReducedMotion()) {
             finish();
             return;
         }
         element.classList.add(opts.className || 'nk-surface-leave');
+        let own = null;
+        try {
+            own = window.getComputedStyle(element);
+            expectedNames = String(own.animationName || '')
+                .split(',')
+                .map((part) => part.trim())
+                .filter((part) => part && part !== 'none');
+        } catch (_) {
+            own = null;
+            expectedNames = [];
+        }
         element.addEventListener('animationend', onEnd);
         element.addEventListener('animationcancel', onEnd);
         // 兜底的定时器按这个元素收起动效实际的时长算（时长是主题变量，晴窗比星辉慢得多；原来写死 280 毫秒，
@@ -1071,9 +1087,9 @@
                 return /ms\s*$/.test(part.trim()) ? value : value * 1000;
             });
             try {
-                const own = window.getComputedStyle(element);
-                const durations = seconds(own.animationDuration);
-                const delays = seconds(own.animationDelay);
+                const style = own || window.getComputedStyle(element);
+                const durations = seconds(style.animationDuration);
+                const delays = seconds(style.animationDelay);
                 const longest = durations.reduce((most, duration, index) => Math.max(most, duration + (delays[index % delays.length] || 0)), 0);
                 wait = longest > 0 ? longest + 80 : 280;
             } catch (_) { wait = 280; }
