@@ -146,14 +146,23 @@ def user_turn_serial_is_noted(mgr: Any, speech_id: Any) -> bool:
     return bool(speech_id) and isinstance(table, dict) and str(speech_id) in table
 
 
-def carry_user_turn_serial(mgr: Any, previous_speech_id: Any, speech_id: Any) -> None:
-    """The reply now under ``speech_id`` answers the same user turn as under ``previous_speech_id``."""
+def carry_user_turn_serial(mgr: Any, previous_speech_id: Any, speech_id: Any, *, pin_unknown: bool = False) -> None:
+    """The reply now under ``speech_id`` answers the same user turn as under ``previous_speech_id``.
+
+    With ``pin_unknown`` (a reply of the user's), an old id never noted
+    (Gemini voice notes the user's words before it rotates the id) is taken
+    as the latest user turn now, under both ids: words the user says before
+    the carried reply ends do not re-map it (``_note_user_turn``).
+    """
+    if not (previous_speech_id and speech_id):
+        return
     table = getattr(mgr, "_user_turn_serial_by_speech_id", None)
-    if not (previous_speech_id and speech_id and isinstance(table, dict)):
-        return
-    serial = table.get(str(previous_speech_id))
+    serial = table.get(str(previous_speech_id)) if isinstance(table, dict) else None
     if serial is None:
-        return
+        if not pin_unknown:
+            return
+        serial = user_turn_serial_of(mgr, previous_speech_id, pin=True)
+        table = mgr._user_turn_serial_by_speech_id
     table.pop(str(speech_id), None)
     table[str(speech_id)] = serial
     while len(table) > 32:

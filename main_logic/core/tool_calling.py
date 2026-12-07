@@ -687,10 +687,13 @@ class ToolCallingMixin:
         response. Called under ``self.lock``; must not await.
         """
         previous = str(previous_turn_id or "")
-        if previous and previous in (getattr(self, "_tool_call_turn_ids", None) or {}):
+        call_owners = getattr(self, "_tool_call_turn_ids", None) or {}
+        if previous and previous in call_owners:
             self._remember_bounded("_tool_continued_from", str(new_turn_id or ""), previous)
             # The continuation answers the same user turn (as _carry_reply_turn).
-            carry_user_turn_serial(self, previous, new_turn_id)
+            carry_user_turn_serial(
+                self, previous, new_turn_id, pin_unknown=call_owners.get(previous) == "user",
+            )
 
     def _toolkit_turn_lineage(self, turn_id: str) -> list[str]:
         """``turn_id`` and the turns it continues after tool calls, newest first."""

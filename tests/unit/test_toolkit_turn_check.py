@@ -570,6 +570,48 @@ def test_a_continuation_after_a_tool_call_keeps_its_user_turn_serial():
     assert tc.user_turn_serial_of(mgr, "r2") == 1
 
 
+def test_a_continuation_of_an_unnoted_reply_keeps_its_user_turn(monkeypatch):
+    # Gemini voice: the reply that called the tool has no entry yet (its id
+    # rotated after the transcript); the user speaks again before the
+    # continuation ends, while the continuation's id is current.
+    from main_logic.core.turn import TurnMixin
+
+    mgr = _manager()
+    mgr._user_turn_serial = 1
+    mgr._user_turn_serial_by_speech_id = {}
+    mgr._tool_call_turn_ids = {"r1": "user"}
+    mgr._link_tool_continuation("r1", "r2")
+    mgr.current_speech_id = "r2"
+    mgr._master_emotion = None
+    mgr._turn_dispatcher = type("_Dispatcher", (), {"note_user_message": lambda self, **kw: None})()
+    TurnMixin._note_user_turn(mgr, text="")
+    assert mgr._user_turn_serial == 2
+    assert tc.user_turn_serial_of(mgr, "r2") == 1
+    # The continuation of a call of a turn she started is not pinned.
+    mgr._tool_call_turn_ids["h1"] = "her"
+    mgr._link_tool_continuation("h1", "h2")
+    assert not tc.user_turn_serial_is_noted(mgr, "h2")
+
+
+def test_a_carried_unnoted_reply_keeps_its_user_turn():
+    from main_logic.core.turn import TurnMixin
+
+    turn = _Turn()
+    turn._user_turn_serial = 1
+    turn._user_turn_serial_by_speech_id = {}
+    turn._open_reply_turn = None
+    turn._assistant_turn_speech_id = None
+    turn.current_speech_id = "a2"
+    TurnMixin._carry_reply_turn(turn, "a")
+    turn._user_turn_serial = 2
+    assert tc.user_turn_serial_of(turn, "a2") == 1
+    # A turn she started is not pinned.
+    turn._assistant_turn_speech_id = "h"
+    turn.current_speech_id = "h2"
+    TurnMixin._carry_reply_turn(turn, "h")
+    assert not tc.user_turn_serial_is_noted(turn, "h2")
+
+
 def test_a_toolkit_call_notes_its_user_turn_on_arrival(monkeypatch):
     _resolved(monkeypatch)
     mgr = _manager()
