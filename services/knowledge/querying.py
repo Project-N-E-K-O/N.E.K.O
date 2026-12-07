@@ -67,7 +67,7 @@ from .retrieval import (
 )
 from .store import StoredEntry, VectorSnapshot, normalize_vector
 from .text import title_key
-from .topics import TopicGroups
+from .topics import TopicGroups, translation
 
 if TYPE_CHECKING:
     from .service import KnowledgeService
@@ -410,7 +410,7 @@ class QueryEngine:
             ),
         ]))
         entries, explicit_ids, contrary_ids = await self._runtime._query_thread(
-            self._runtime._store.passive_entries, candidate_ids, text, lexical.exact_ids,
+            self._runtime._store.passive_entries, candidate_ids, text,
         )
         topics = TopicGroups(entries)
         allowed_set = await self._runtime._query_thread(self._runtime._current_packs, allowed, registry)
@@ -761,7 +761,39 @@ class QueryEngine:
             limit=limit,
             language=language,
         )
+        if (0 < len(ranked) < limit and max(len(exact_ids), len(lexical_ids)) == LEXICAL_CANDIDATES
+                and any(translation(entries[hit.entry_id].tags) for hit in ranked)):
+            ranked = await self._runtime._query_thread(
+                self._fill_translation_slots, query, list(allowed_set), registry, entries,
+                ranked, limit, language, deadline,
+            )
         return ranked, ("hybrid" if query_vector is not None else "bm25")
+
+    def _fill_translation_slots(
+        self, query: str, allowed: list[str], registry: Registry, entries: Mapping[int, StoredEntry],
+        ranked: list[RankedHit], limit: int, language: str | None, deadline: float,
+    ) -> list[RankedHit]:
+        """If translations crowded a full lexical window, look beyond the topics already returned."""
+        store = self._runtime._store
+        with store.reading():
+            excluded = self._snapshot_only_disabled(allowed, registry)
+            batch = ranked
+            while batch and len(ranked) < limit and time.monotonic() < deadline:
+                titles: dict[str, list[str]] = {}
+                for hit in batch:
+                    entry = entries[hit.entry_id]
+                    titles.setdefault(entry.pack_id, []).append(title_key(entry.title))
+                excluded.update(store.entry_ids_by_title(titles, include_translations=True))
+                exact, lexical = store.lexical_candidates(query, pack_ids=allowed, limit=LEXICAL_CANDIDATES, exclude_ids=excluded)
+                entries = store.fetch_entries(list(dict.fromkeys([*exact, *lexical])))
+                current = self._runtime._current_packs(allowed, registry)
+                usable = {i for i, e in entries.items() if e.pack_id in current and not _disabled_in(e, registry)}
+                batch = fuse(query, exact_ids=exact, lexical_ids=lexical, semantic=[], entries=entries,
+                             usable=usable, limit=limit - len(ranked), language=language)
+                ranked = [*ranked, *batch]
+                if max(len(exact), len(lexical)) < LEXICAL_CANDIDATES:
+                    break
+        return ranked
 
     def _snapshot_only_disabled(self, pack_ids: Sequence[str], registry: Registry) -> set[int]:
         """Entries the registry snapshot disables but the index has enabled.

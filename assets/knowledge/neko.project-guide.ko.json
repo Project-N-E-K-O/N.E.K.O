@@ -636,8 +636,7 @@
       "title": "먼저 말 걸기 켜기",
       "terms": {
         "alias": [
-          "사전 예방적 채팅",
-          "먼저 말 걸기"
+          "먼저 말 걸기를 켜려면"
         ],
         "recognition": [
           "먼저 말을 걸게 하려면 어떻게 해요?",
@@ -648,14 +647,22 @@
           "사전 예방적 채팅을 켜려면",
           "먼저 말을 걸어 줬으면 좋겠어",
           "내가 조용할 때 네코가 먼저 말해 줄 수 있어?",
-          "먼저 다가와서 대화하게 하고 싶어"
+          "먼저 다가와서 대화하게 하고 싶어",
+          "사전 예방적 채팅",
+          "먼저 말 걸기"
         ]
       },
       "tags": [
         "먼저 말 걸기",
         "설정",
         "한국어",
-        "translation:guide-033:ko"
+        "translation:guide-033:ko",
+        "match:action:먼저 말 걸기",
+        "match:action:먼저 말 걸기를",
+        "match:action:사전 예방적 채팅을",
+        "match:choice:proactive-chat:켜기",
+        "match:choice:proactive-chat:켜려면",
+        "match:choice:proactive-chat:어떻게 켜요"
       ],
       "summary": "일반적인 말 걸기에는 ‘먼저 말 걸기’ 스위치와 한 가지 이상의 대화 소재가 필요해요. ‘프라이버시 모드’는 켜 둬도 돼요.",
       "content": "캐릭터 옆 ‘설정’을 열고 먼저 ‘먼저 말 걸기’ 스위치를 켜세요. 그런 다음 그 줄에 마우스를 올려 사이드바에서 ‘음악 추천’이나 ‘뉴스 웹사이트’ 등 대화 소재를 한 가지 이상 켜세요. 조건이 맞으면 먼저 말을 걸어요. 음악이나 뉴스 대화는 ‘프라이버시 모드’를 켜 둔 채 화면을 공유하지 않고도 사용할 수 있어요."
@@ -766,7 +773,11 @@
       "title": "먼저 말 걸기 일시 중지",
       "terms": {
         "alias": [
-          "능동 대화 중지"
+          "능동 대화 중지",
+          "먼저 말 걸기 끄기",
+          "먼저 말 걸기를 끄려면",
+          "먼저 말 걸기를 끄고 싶어요",
+          "사전 예방적 채팅을 끄려면"
         ],
         "recognition": [
           "내가 말할 때까지 기다리게 하려면?",
@@ -779,7 +790,13 @@
         "먼저 말 걸기",
         "설정",
         "한국어",
-        "translation:guide-039:ko"
+        "translation:guide-039:ko",
+        "match:action:먼저 말 걸기",
+        "match:action:먼저 말 걸기를",
+        "match:action:사전 예방적 채팅을",
+        "match:choice:proactive-chat:끄기",
+        "match:choice:proactive-chat:끄려면",
+        "match:choice:proactive-chat:끄고 싶어요"
       ],
       "summary": "내가 말을 걸 때만 답하게 하려면 캐릭터 옆 ‘설정’에서 ‘먼저 말 걸기’를 끄면 일반적인 선제 대화의 예약이 멈춰요.",
       "content": "내가 먼저 말하는 것은 가능해요. 특정 종류만 줄이려면 전체 스위치를 유지하고 그 소재만 끄세요. 직접 시작한 화면 공유는 공유 중지로 끝내세요."
@@ -860,13 +877,16 @@
         "match:choice:screen-view:막고 싶다",
         "match:choice:screen-view:막을 수",
         "match:choice:screen-view:차단하려면",
-        "match:choice:screen-view:보게 하고 싶지 않",
         "match:action:화면을 보는 걸",
         "match:action:화면을 보는 것을",
         "match:action:바탕화면을 보는 걸",
         "match:action:자동으로 내 화면을",
         "match:action:스스로 내 화면을",
-        "match:action:자동으로 바탕화면을"
+        "match:action:자동으로 바탕화면을",
+        "match:choice:screen-view:보게 하고 싶지 않아요",
+        "match:choice:screen-view:보게 하고 싶지 않아",
+        "match:choice:screen-view:보게 하고 싶지 않습니다",
+        "match:choice:screen-view:보게 하고 싶지 않다"
       ],
       "summary": "내가 어떤 프로그램을 쓰는지 네코에게 보이고 싶지 않을 때 쓰는 설정이에요. ‘프라이버시 모드’를 켜면 자동으로 화면을 보거나 활성 창으로 현재 활동을 판단하지 않아요.",
       "content": "캐릭터 옆 ‘설정’에서 전환하세요. 직접 캡처를 보내거나 화면을 공유할 수 있고 음악·뉴스 등 화면을 쓰지 않는 대화 소재도 유지할 수 있어요."

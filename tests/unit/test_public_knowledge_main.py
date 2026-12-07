@@ -112,6 +112,7 @@ def test_unknown_startup_expires_even_with_repeated_unready_replies(monkeypatch)
     now = 1000.0
     monkeypatch.setattr(public_knowledge, "time", SimpleNamespace(monotonic=lambda: now))
     public_knowledge.reset_for_tests()
+    now += 5 * public_knowledge.AVAILABILITY_RETRY_SECONDS
     assert public_knowledge.should_request_turn_context()
     for _ in range(3):
         now += public_knowledge.AVAILABILITY_RETRY_SECONDS

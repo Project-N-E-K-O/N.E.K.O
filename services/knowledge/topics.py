@@ -21,7 +21,7 @@ from functools import lru_cache
 from typing import TYPE_CHECKING, Iterable, Mapping, Sequence
 
 from config.prompts._locale import normalize_prompt_locale
-from .text import is_cjk_token, strict_surface
+from .text import is_spaceless_char, strict_surface
 
 if TYPE_CHECKING:
     from .store import StoredEntry
@@ -65,35 +65,39 @@ def choice_group(tags: tuple[str, ...]) -> str | None:
 
 
 @lru_cache(maxsize=512)
-def _choice_phrases(tags: tuple[str, ...]) -> re.Pattern | None:
+def _choice_phrases(tags: tuple[str, ...]) -> tuple[tuple[re.Pattern, ...], re.Pattern | None] | None:
     """Adjacent authored literals only. Neither part can match a message alone."""
     cues = [m.groups() for tag in tags if (m := _CHOICE.fullmatch(strict_surface(tag)))]
     actions = [key.removeprefix(_ACTION).strip() for tag in tags if (key := strict_surface(tag)).startswith(_ACTION)]
 
-    def alternatives(literals: Iterable[str]) -> str:
+    def literals_with_boundaries(literals: Iterable[str]) -> list[str]:
         forms = []
         for word in sorted(set(filter(None, literals)), key=lambda word: (-len(word), word)):
-            start = r"(?<!\w)" if word[0].isalnum() and not is_cjk_token(word[0]) else ""
-            end = r"(?!\w)" if word[-1].isalnum() and not is_cjk_token(word[-1]) else ""
+            start = r"(?<!\w)" if word[0].isalnum() and not is_spaceless_char(word[0]) else ""
+            end = r"(?!\w)" if word[-1].isalnum() and not is_spaceless_char(word[-1]) else ""
             forms.append(start + re.escape(word) + end)
-        return "|".join(forms)
+        return forms
 
-    cue = alternatives(value.strip() for _, value in cues)
-    action = alternatives(actions)
-    if not cue or not action:
+    cue_forms = literals_with_boundaries(value.strip() for _, value in cues)
+    action_forms = literals_with_boundaries(actions)
+    if not cue_forms or not action_forms:
         return None
-    pair = f"(?:{cue}) ?(?:{action})|(?:{action}) ?(?:{cue})"
-    suffixes = alternatives(key[len(_UNLESS_FOLLOWED):].strip() for tag in tags
-                            if (key := strict_surface(tag)).startswith(_UNLESS_FOLLOWED))
-    if suffixes:
-        pair = f"(?:{pair})(?! ?(?:{suffixes}))"
+    # Keep first literals separate: two different splits at the same start
+    # can have different ends. Within each split the longest ending wins.
+    pairs = [f"{first} ?(?:{'|'.join(second)})"
+             for firsts, second in ((cue_forms, action_forms), (action_forms, cue_forms))
+             for first in firsts]
+    suffixes = literals_with_boundaries(key[len(_UNLESS_FOLLOWED):].strip() for tag in tags
+                                      if (key := strict_surface(tag)).startswith(_UNLESS_FOLLOWED))
+    prefix = ""
     if any(tag.lower() == _SENTENCE_START for tag in tags):
-        prefixes = alternatives(key[len(_SENTENCE_PREFIX):].strip() for tag in tags
-                                if (key := strict_surface(tag)).startswith(_SENTENCE_PREFIX))
+        prefixes = literals_with_boundaries(key[len(_SENTENCE_PREFIX):].strip() for tag in tags
+                                           if (key := strict_surface(tag)).startswith(_SENTENCE_PREFIX))
         if prefixes:
-            pair = rf"(?:(?:{prefixes})(?:, ?| ))?(?:{pair})"
-        pair = rf"(?:^|(?<=[.!?。！？]) ?)(?:{pair})"
-    return re.compile(pair)
+            prefix = rf"(?:(?:{'|'.join(prefixes)})(?:, ?| ))?"
+        prefix = rf"(?:^|(?<=[.!?。！？]) ?){prefix}"
+    suffix = re.compile(f" ?(?:{'|'.join(suffixes)})") if suffixes else None
+    return tuple(re.compile(prefix + pair) for pair in pairs), suffix
 
 
 def resolve_choices(
@@ -101,14 +105,24 @@ def resolve_choices(
 ) -> tuple[set[int], set[int]]:
     """Resolve one pack's choice group, including unavailable alternatives as guards."""
     winners = members.keys() & exact
-    if winners:
+    directions = {edition[0] if (edition := translation(members[i])) else i for i in winners}
+    if len(directions) == 1:
         return winners, members.keys() - winners
+    winners.clear()
     spans: dict[tuple[int, int], set[int]] = {}
     for i, tags in members.items():
-        pattern = _choice_phrases(tags)
-        if pattern:
+        phrases = _choice_phrases(tags)
+        if not phrases:
+            continue
+        patterns, suffix = phrases
+        ends: dict[int, int] = {}
+        for pattern in patterns:
             for match in pattern.finditer(text):
-                spans.setdefault(match.span(), set()).add(i)
+                start, end = match.span()
+                ends[start] = max(ends.get(start, 0), end)
+        for start, end in ends.items():
+            if suffix is None or not suffix.match(text, end):
+                spans.setdefault((start, end), set()).add(i)
 
     # Ignore a shorter cue contained in a longer one. Crossing phrases
     # support only cards they agree on; independent requests can select both.

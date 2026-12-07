@@ -126,14 +126,18 @@ def _leading_topic(
 
 def _distinct_keyword_topics(
     text: str, entries: Mapping[int, StoredEntry], ranked: Sequence[int], topics: TopicGroups,
+    leading: set[int | tuple[str, str]], usable: Collection[int],
 ) -> set[int | tuple[str, str]]:
     """Which leading topics have a combination of authored cues their rivals do not share."""
     wanted = set(query_tokens(text))
     overlaps = {}
-    for i in ranked[:PASSIVE_LEXICAL_TOP]:
+    for i in ranked:
+        key = topics.key(i)
+        if key not in leading or i not in usable:
+            continue
         entry = entries[i]
         forms = [entry.title, *entry.terms.get("alias", ()), *entry.terms.get("recognition", ())]
-        overlaps[topics.key(i)] = {t for form in forms for t in query_tokens(form) if t in wanted}
+        overlaps.setdefault(key, set()).update(t for form in forms for t in query_tokens(form) if t in wanted)
     return {
         key for key, words in overlaps.items()
         if words and not any(words <= other for rival, other in overlaps.items() if rival != key)
@@ -152,12 +156,13 @@ def recognition_candidate(
     if winner is None:
         return None
     lexical = topics.representatives(i for i in lexical_ids if i in usable)
-    if winner not in {topics.key(i) for i in lexical[:PASSIVE_LEXICAL_TOP]}:
+    leading = {topics.key(i) for i in lexical[:PASSIVE_LEXICAL_TOP]}
+    if winner not in leading:
         return None
     # If a different edition supplied the keywords, require agreement on
     # the leading topic or wording that distinguishes it from its rivals.
     if (next(iter(matches)) not in lexical_ids and topics.key(lexical[0]) != winner
-            and winner not in _distinct_keyword_topics(text, entries, lexical, topics)):
+            and winner not in _distinct_keyword_topics(text, entries, lexical_ids, topics, leading, usable)):
         return None
     wanted = set(query_tokens(text))
 
@@ -339,7 +344,7 @@ def select_hits(
             supported.add(topics.key(ranked_words[0]))
         unconfirmed = lexical_topics - supported
         if any(m.score >= bars.dual and topics.key(i) in unconfirmed for i, m in leaders.items()):
-            supported.update(_distinct_keyword_topics(text, entries, [i for i in ranked_words if i in usable], topics))
+            supported.update(_distinct_keyword_topics(text, entries, evidence.lexical, topics, lexical_topics, usable))
         for i in dict.fromkeys([*evidence.lexical, *leaders]):
             if i not in usable or topics.key(i) not in supported:
                 continue

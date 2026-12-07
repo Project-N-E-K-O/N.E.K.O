@@ -157,6 +157,10 @@ def loose_surface(value: object) -> str:
 _CJK_SPLIT_RE = re.compile(rf"([{_SPACELESS_CJK_RANGES}]+)")
 
 
+def is_spaceless_char(ch: str) -> bool:
+    return bool(_CJK_SPLIT_RE.fullmatch(ch))
+
+
 def split_cjk(value: str) -> list[tuple[str, bool]]:
     """Cut already-normalized text (see ``search_view``) into its CJK runs and
     the stretches between them, in order, as ``(piece, is_cjk)``.

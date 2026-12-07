@@ -513,7 +513,8 @@ class KnowledgeService(
             )
         else:
             record = replace(
-                previous, pack_sha256=digest, source=source, entries=len(entries), chunks=chunks,
+                previous, pack_sha256=digest, source=source, declared_material_type=pack.material_type,
+                entries=len(entries), chunks=chunks,
                 disabled_titles=tuple(sorted(disabled)), updated_at=now,
             )
         registry = replace(self._registry.with_pack(record), project_guide_initialized=True, project_guide_sha256=digest)

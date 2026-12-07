@@ -2,6 +2,7 @@
 
 import pytest
 
+from services.knowledge import service as service_module
 from services.knowledge.passive import PASSIVE_PACK_LEADERS, PackEvidence, PackThresholds, recognition_candidate, select_hits
 from services.knowledge.retrieval import SemanticMatch
 from services.knowledge.store import NAMED_CANDIDATES, StoredEntry
@@ -36,8 +37,36 @@ async def test_imported_translations_share_one_slot_only_within_their_pack(tmp_p
         assert carried[kind]["card_ids"] == ["workshop/rental"]
         await service.set_entry_disabled("library", "Emprunt", True)
         fallback = await service.turn_context(text="ticket", language="fr-CA")
-        assert set(fallback[kind]["card_ids"]) == {"library/prêt", "workshop/rental"}
+        assert fallback[kind]["card_ids"] == ["workshop/rental"]
+        assert (await service.query(query="ticket", language="en"))["card_ids"] == ["workshop/rental"]
+        await service.set_entry_disabled("library", "Loan", False)
+        assert set((await service.query(query="ticket", language="fr-CA"))["card_ids"]) == expected
         assert (await service.query(query="translation"))["result"] == "miss"
+    finally:
+        await service.stop()
+
+
+async def test_failed_topic_toggle_rolls_back_a_mixed_legacy_selection(tmp_path, monkeypatch):
+    service = await _started(tmp_path)
+    try:
+        # The original pack allowed one edition to be disabled independently.
+        cards = [{"title": title, "content": "Hours"} for title in ("Hours", "Horaires")]
+        await _import(service, _pack("library", entries=cards))
+        await service.set_entry_disabled("library", "Hours", True)
+        for card, language in zip(cards, ["en", "fr"]):
+            card["tags"] = [f"translation:hours:{language}"]
+        await _import(service, _pack("library", entries=cards))
+
+        def full(*args):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(service_module, "save_registry", full)
+        for disabled in (True, False):
+            with pytest.raises(OSError, match="disk full"):
+                await service.set_entry_disabled("library", "Horaires", disabled)
+            assert service._store.get_entry("library", "Hours").disabled
+            assert not service._store.get_entry("library", "Horaires").disabled
+            assert service._registry.packs["library"].disabled_titles == ("hours",)
     finally:
         await service.stop()
 
@@ -71,8 +100,10 @@ async def test_carried_translations_are_removed_before_the_candidate_limits(tmp_
             {**common, "title": f"Edition {i}", "tags": [f"translation:renew:fr-{i:03d}"]}
             for i in range(NAMED_CANDIDATES + 1)
         ]
-        await _import(service, _pack("library", entries=[*editions, {**common, "title": "Returns"}]))
+        await _import(service, _pack("library", entries=[*editions, {**common, "title": "Returns", "content": "Library hours. " * 80}]))
         await service.set_pack_auto_context("library", True)
+        lookup = await service.query(query="ticket", limit=2)
+        assert len(lookup["card_ids"]) == 2 and "library/returns" in lookup["card_ids"]
         result = await service.turn_context(text="ticket", exclude_card_ids=["library/edition 0"])
         assert result["knowledge"]["card_ids"] == ["library/returns"]
     finally:
@@ -133,11 +164,12 @@ def test_shared_words_must_distinguish_the_topic_to_back_a_translation(query, ex
             ("Fields", "How do I add a field?", "fields", "en"),
             ("Notes", "How do I add a new annotation?", "notes", "en"),
             ("Notizen", "Wie füge ich eine Anmerkung hinzu?", "notes", "de"),
+            ("Champs", "Comment créer un champ ?", "fields", "fr"),
         ])
     }
     leaders = [SemanticMatch(i, score, 0) for i, score in [(2, 0.77), (1, 0.62), (0, 0.51)]]
     evidence = PackEvidence(PackThresholds(dual=0.7, semantic=0.85, lead=0.05, passage=0.5),
-                            lexical=[0, 1], leaders=leaders)
+                            lexical=[3, 1, 0], leaders=leaders)
     topics = TopicGroups(entries)
     hits = select_hits(query, entries=entries, usable=set(entries), exact_ids=[], lexical_ids=evidence.lexical,
                        packs={"manual": evidence}, scores={m.entry_id: m for m in leaders}, topics=topics)
@@ -206,7 +238,8 @@ async def test_imported_delivery_choices_use_a_whole_action_and_preserve_other_m
         common = {"content": "Manage paper notices for library loans."}
         await _import(service, _pack("library", entries=[
             {**common, "title": "Subscribe", "tags": ["match:choice:delivery:send me", "match:action:paper notices"]},
-            {**common, "title": "Unsubscribe", "tags": ["match:choice:delivery:do not send me", "match:action:paper notices"]},
+            {**common, "title": "Unsubscribe", "terms": {"recognition": ["Send me paper notices? No, stop delivery."]},
+             "tags": ["match:choice:delivery:do not send me", "match:action:paper notices"]},
             {"title": "Loan desk hours", "content": "The loan desk opens at nine."},
         ]))
         await service.set_pack_auto_context("library", True)
@@ -220,7 +253,11 @@ async def test_imported_delivery_choices_use_a_whole_action_and_preserve_other_m
         ]:
             result = await service.turn_context(text=query)
             assert result["knowledge"]["card_ids"] == ["library/" + title for title in expected], query
+        correction = "Send me paper notices? No, stop delivery."
+        assert (await service.turn_context(text=correction))["knowledge"]["card_ids"] == ["library/unsubscribe"]
+        assert not (await service.turn_context(text=correction, exclude_card_ids=["library/unsubscribe"]))["knowledge"]["card_ids"]
         await service.set_entry_disabled("library", "Unsubscribe", True)
+        assert not (await service.turn_context(text=correction))["knowledge"]["card_ids"]
         assert not (await service.turn_context(text="Unsubscribe"))["knowledge"]["card_ids"]
         assert not (await service.turn_context(text="Please do not send me paper notices."))["knowledge"]["card_ids"]
         await service.set_entry_disabled("library", "Unsubscribe", False)
@@ -255,6 +292,9 @@ def test_choice_rules_handle_conflicting_requests_and_incomplete_metadata():
     assert resolve_choices("enable auto renewal here. do not enable auto renewal there.", members, set()) == ({7, 8}, set())
     assert resolve_choices("do not enable auto renewal", members, {7}) == ({7}, {8})
 
+    assert resolve_choices("auto renewal", members, {7, 8}) == (set(), {7, 8})
+    assert resolve_choices("do not enable auto renewal", members, {7, 8}) == ({8}, {7})
+
     members[7] += ("match:sentence-start",)
     assert resolve_choices("unsure whether to enable auto renewal", members, set()) == (set(), {7, 8})
     assert resolve_choices("ready? enable auto renewal", members, set()) == ({7}, {8})
@@ -288,3 +328,27 @@ def test_crossing_opposed_phrases_abstain_but_separate_requests_survive():
     assert resolve_choices("enable digital notifications here, digital notifications off there", members, set()) == (
         {1, 2}, set(),
     )
+
+
+def test_choice_matches_complete_korean_words_and_checks_suffix_after_longest_action():
+    korean = {1: ("match:choice:save:켜기", "match:action:자동 저장")}
+    assert resolve_choices("반자동 저장 켜기", korean, set()) == (set(), {1})
+    assert resolve_choices("자동 저장 켜기", korean, set()) == ({1}, set())
+    chinese = {2: ("match:choice:screen:启用", "match:action:屏幕", "match:action:屏幕共享", "match:unless-followed-by:稍后")}
+    assert resolve_choices("启用屏幕共享稍后", chinese, set()) == (set(), {2})
+    assert resolve_choices("启用屏幕共享", chinese, set()) == ({2}, set())
+    splits = {2: ("match:choice:screen:启用", "match:choice:screen:启用屏", "match:action:幕",
+                  "match:action:屏幕共享", "match:unless-followed-by:稍后")}
+    assert resolve_choices("启用屏幕共享稍后", splits, set()) == (set(), {2})
+
+
+async def test_korean_name_with_particle_but_not_inside_a_compound(tmp_path):
+    service = await _started(tmp_path)
+    try:
+        await _import(service, _pack("orchard", entries=[{"title": "사과", "content": "과일"}]))
+        await service.set_pack_auto_context("orchard", True)
+        for text, ids in [("사과를 어떻게 수확하나요?", ["orchard/사과"]), ("사과문을 어떻게 작성하나요?", [])]:
+            assert (await service.query(query=text))["card_ids"] == ids
+            assert (await service.turn_context(text=text))["knowledge"]["card_ids"] == ids
+    finally:
+        await service.stop()

@@ -422,32 +422,38 @@ class KnowledgeStore:
         ``enabled_only`` keeps only entries not disabled in the index, which
         are the few a stale registry snapshot still disables.
         """
+        return set(self.entry_title_keys(titles, enabled_only=enabled_only, include_translations=include_translations))
+
+    def entry_title_keys(
+        self, titles: Mapping[str, Iterable[str]], *, enabled_only: bool = False,
+        include_translations: bool = False,
+    ) -> dict[int, str]:
         flag = " AND disabled=0" if enabled_only else ""
-        ids: set[int] = set()
+        found: dict[int, str] = {}
         with self._read() as conn:
             for pack_id, keys in titles.items():
                 keys = list(keys)
                 if not keys:
                     continue
                 topics = set()
-                for entry_id, raw_tags in conn.execute(
-                    "SELECT id, tags_json FROM entries WHERE pack_id=?"
+                for entry_id, key, raw_tags in conn.execute(
+                    "SELECT id, title_key, tags_json FROM entries WHERE pack_id=?"
                     f" AND title_key IN (SELECT value FROM json_each(?)){flag}",
                     (pack_id, json.dumps(keys, ensure_ascii=False)),
                 ):
-                    ids.add(entry_id)
+                    found[entry_id] = key
                     if include_translations and (edition := translation(json.loads(raw_tags))):
                         topics.add(edition[0])
                 if topics:
                     # Read only tags in packs that have a translated resident card.
-                    for entry_id, raw_tags in conn.execute(
-                        "SELECT id, tags_json FROM entries WHERE pack_id=?"
+                    for entry_id, key, raw_tags in conn.execute(
+                        "SELECT id, title_key, tags_json FROM entries WHERE pack_id=?"
                         f" AND tags_json LIKE ?{flag}", (pack_id, '%"translation:%'),
                     ):
                         edition = translation(json.loads(raw_tags))
                         if edition and edition[0] in topics:
-                            ids.add(entry_id)
-        return ids
+                            found[entry_id] = key
+        return found
 
     def pack_versions(self) -> dict[str, str]:
         with self._read() as conn:
@@ -732,10 +738,14 @@ class KnowledgeStore:
         include_disabled: bool,
         limit: int = -1,
         exclude_ids: Collection[int] = (),
+        member_ids: Collection[int] | None = None,
     ) -> list[int]:
         if pack_ids is not None and not pack_ids:
             return []
         clause, args = self._pack_clause(pack_ids, include_disabled, exclude_ids)
+        if member_ids is not None:
+            clause += " AND e.id IN (SELECT value FROM json_each(?))"
+            args = (*args, json.dumps(list(member_ids)))
         # Strict first, so "C" does not pull in "C++"; the loose form (inner
         # separators dropped) only answers when nothing matches strictly, e.g.
         # a recognition phrase typed with different punctuation. Names that
@@ -781,7 +791,7 @@ class KnowledgeStore:
         ]
 
     def passive_entries(
-        self, ids: Sequence[int], text: str, exact_ids: Sequence[int],
+        self, ids: Sequence[int], text: str,
     ) -> tuple[dict[int, StoredEntry], set[int], set[int]]:
         """Read candidates and adjudicate only their pack-local choice groups."""
         entries = self.fetch_entries(ids)
@@ -805,11 +815,14 @@ class KnowledgeStore:
             if generation == self._names_generation:
                 self._choice_cache = (generation, families)
         selected, rejected = set(), set()
-        query, exact = strict_surface(text), set(exact_ids)
-        for group in groups:
-            yes, no = resolve_choices(query, families.get(group, {}), exact)
-            selected.update(yes)
-            rejected.update(no)
+        query = strict_surface(text)
+        with self._read() as conn:
+            for group in groups:
+                members = families.get(group, {})
+                exact = self._exact_ids(conn, text, pack_ids=[group[0]], include_disabled=True, member_ids=members.keys())
+                yes, no = resolve_choices(query, members, set(exact))
+                selected.update(yes)
+                rejected.update(no)
         missing = selected - entries.keys()
         if missing:
             entries.update(self.fetch_entries(sorted(missing)))

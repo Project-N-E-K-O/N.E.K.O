@@ -53,6 +53,15 @@ async def test_project_guide_is_ready_for_chat_and_respects_user_choices(tmp_pat
         assert record.entries == 540
         for language, question, title in [
             ("zh-CN", "主动搭话怎么开", "开启主动搭话"),
+            ("zh-CN", "主动搭话怎么关", "让猫娘暂停主动打扰"),
+            ("en", "How do I turn off proactive chat?", "Pausing unsolicited conversation"),
+            ("en", "How can I disable proactive chat?", "Pausing unsolicited conversation"),
+            ("en", "How do I stop proactive chat?", "Pausing unsolicited conversation"),
+            ("en", "How do I turn the proactive chat switch off?", "Pausing unsolicited conversation"),
+            ("en", "proactive chat", "Enabling proactive chat"),
+            ("ja", "自発的な会話をオフにするには？", "自発的な声かけを休止する"),
+            ("ko", "먼저 말 걸기를 끄려면?", "먼저 말 걸기 일시 중지"),
+            ("ru", "Как отключить проактивный чат?", "Приостановка инициативных разговоров"),
             ("zh-CN", "隐私模式是什么", "隐私模式的作用"),
             ("zh-CN", "不愿她自行观察桌面时该点啥", "隐私模式的作用"),
             ("zh-CN", "想让她自行观察桌面，该开哪项？", "允许猫娘主动看屏幕"),
@@ -76,6 +85,12 @@ async def test_project_guide_is_ready_for_chat_and_respects_user_choices(tmp_pat
             if question == "主动搭话怎么开":
                 passage = context["knowledge"]["context"].partition("内容:")[2]
                 assert 0 <= passage.find("总开关") < passage.find("至少一种搭话方式")
+        disabled = await service.set_entry_disabled(PACK_ID, "开启主动搭话", True)
+        assert disabled["disabled_entries"] == 5
+        query = "How do I turn on proactive chat?"
+        card_id = f"{PACK_ID}/enabling proactive chat"
+        assert card_id not in (await service.query(query=query, language="en"))["card_ids"]
+        assert card_id not in (await service.turn_context(text=query, language="en"))["knowledge"]["card_ids"]
         await service.set_pack_auto_context(PACK_ID, False)
         await routes.stop_knowledge_runtime()
         await routes.start_knowledge_runtime(tmp_path)
@@ -215,21 +230,26 @@ async def test_multilingual_upgrade_preserves_individual_opt_outs(tmp_path, monk
     path = old_guides / f"{PACK_ID}.json"
     old = json.loads(path.read_text(encoding="utf-8"))
     old["entries"][0]["summary"] = "Previous shipped edition."
+    old["material_type"] = "corpus"
     path.write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
     root = tmp_path / "library"
     service = knowledge_service.KnowledgeService(root, project_guide=path)
     try:
         await service.start()
         previous = load_registry(root).packs[PACK_ID]
-        await service.set_entry_disabled(PACK_ID, "开启主动搭话", True)
         await service.set_pack_auto_context(PACK_ID, False)
     finally:
         await service.stop()
+    # Older multilingual installations could opt out of a single language.
+    registry = load_registry(root)
+    prior = replace(registry.packs[PACK_ID], disabled_titles=("开启主动搭话",))
+    knowledge_service.save_registry(root, registry.with_pack(prior))
     service = knowledge_service.KnowledgeService(root, project_guide=GUIDES / path.name)
     try:
         await service.start()
         current = load_registry(root).packs[PACK_ID]
         assert current.pack_sha256 != previous.pack_sha256
+        assert previous.declared_material_type == "corpus" and current.declared_material_type == "knowledge"
         assert current.installed_at == previous.installed_at and not current.auto_context
         assert current.disabled_titles == ("开启主动搭话",)
         assert (root / "history" / PACK_ID / previous.file_name).is_file()
@@ -306,3 +326,41 @@ async def test_failed_install_keeps_existing_library_and_retries_next_start(tmp_
         assert not registry.enabled and registry.packs["my-notes"] == existing
     finally:
         await routes.stop_knowledge_runtime()
+
+
+@pytest.mark.parametrize("remove", [True, False])
+async def test_deferred_legacy_upgrade_remembers_explicit_removal(tmp_path, monkeypatch, remove):
+    path = GUIDES / f"{PACK_ID}.json"
+    fixture = Path(__file__).resolve().parents[1] / "fixtures/project_guide_zh_cn_prerelease.json"
+    service = await _started(tmp_path)
+    try:
+        await _import(service, json.loads(fixture.read_text(encoding="utf-8")))
+    finally:
+        await service.stop()
+    registry = load_registry(tmp_path)
+    registry = registry.with_pack(replace(registry.packs[PACK_ID], origin="builtin"))
+    knowledge_service.save_registry(tmp_path, replace(registry, project_guide_initialized=False))
+    service = knowledge_service.KnowledgeService(tmp_path, project_guide=path)
+
+    def full(*args):
+        raise knowledge_service.KnowledgeUnavailable("capacity_exceeded")
+
+    monkeypatch.setattr(service, "_check_commit_capacity", full)
+    try:
+        await service.start()
+        assert load_registry(tmp_path).packs[PACK_ID].entries == 108
+        if remove:
+            await service.remove_pack(PACK_ID)
+    finally:
+        await service.stop()
+    service = knowledge_service.KnowledgeService(tmp_path, project_guide=path)
+    try:
+        await service.start()
+        registry = load_registry(tmp_path)
+        assert registry.project_guide_initialized
+        if remove:
+            assert PACK_ID not in registry.packs
+        else:
+            assert registry.packs[PACK_ID].entries == 540
+    finally:
+        await service.stop()

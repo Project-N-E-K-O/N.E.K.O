@@ -65,7 +65,7 @@ AVAILABILITY_EXPIRY_SECONDS = 180.0
 
 _tool_available = False
 _confirmed_at = 0.0
-_startup_probe_until = time.monotonic() + AVAILABILITY_RETRY_SECONDS
+_startup_probe_until: float | None = None
 _next_check_at = 0.0
 _refresh_task: asyncio.Task[None] | None = None
 _refresh_timer: asyncio.TimerHandle | None = None
@@ -80,7 +80,13 @@ def tool_available() -> bool:
 
 def should_request_turn_context() -> bool:
     """Let a first text turn ask Memory while its startup status is still unknown."""
-    return tool_available() or (_confirmed_at == 0.0 and time.monotonic() < _startup_probe_until)
+    global _startup_probe_until
+    if tool_available() or _confirmed_at:
+        return tool_available()
+    now = time.monotonic()
+    if _startup_probe_until is None:
+        _startup_probe_until = now + AVAILABILITY_RETRY_SECONDS
+    return now < _startup_probe_until
 
 
 def add_availability_listener(owner: Any) -> None:
@@ -188,7 +194,7 @@ def reset_for_tests() -> None:
     _tool_available = False
     _timer_due = 0.0
     _confirmed_at = 0.0
-    _startup_probe_until = time.monotonic() + AVAILABILITY_RETRY_SECONDS
+    _startup_probe_until = None
     _next_check_at = 0.0
     _refresh_task = None
     if _refresh_timer is not None:
