@@ -776,8 +776,24 @@ class QueryEngine:
                     )
                     if len(expanded) > len(ranked):
                         hits, context = await self._runtime._query_thread(self._render, expanded, query, language, registry)
+                        ranked = expanded
             except TimeoutError:
                 pass
+
+            # A cached page may outlive a pack or card opt-out during refill.
+            # Keep the query's original labels, but recheck changed packs in
+            # the index before returning any of their cached text.
+            checked = registry
+            while hits:
+                live = self._runtime._registry
+                if not live.enabled:
+                    return [], "", mode
+                if live is checked or all(
+                    live.packs.get(hit["pack_id"]) is checked.packs.get(hit["pack_id"]) for hit in hits
+                ):
+                    break
+                checked = live
+                hits, context = await self._runtime._query_thread(self._render, ranked, query, language, registry)
         return hits, context, mode
 
     def _fill_translation_slots(

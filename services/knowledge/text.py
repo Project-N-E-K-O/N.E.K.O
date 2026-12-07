@@ -109,7 +109,7 @@ def is_korean_name_suffix(suffix: str) -> bool:
 
 
 def korean_topic_question_bases(query: str) -> list[str]:
-    """Whole names in a polite Korean question, longest first (사과는요? → 사과는, 사과)."""
+    """Return whole-name candidates for a polite Korean question, longest first."""
     question = strict_surface(query)
     if not question.endswith("요?"):
         return []

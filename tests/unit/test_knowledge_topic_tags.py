@@ -1,5 +1,6 @@
 """Topic tags work for ordinary imported packs across both retrieval paths."""
 
+import asyncio
 import threading
 
 import pytest
@@ -138,6 +139,50 @@ async def test_slow_optional_refill_preserves_rendered_hits(tmp_path, monkeypatc
         assert started.is_set() == room_for_refill
     finally:
         release.set()
+        await service.stop()
+
+
+@pytest.mark.parametrize(("disable", "exhaust_budget"), [
+    ("pack", False), ("pack", True), ("entry", False), ("library", True),
+])
+async def test_refill_does_not_return_a_card_disabled_while_waiting(tmp_path, monkeypatch, disable, exhaust_budget):
+    service = await _started(tmp_path)
+    entered = threading.Event()
+    resume = threading.Event()
+    try:
+        monkeypatch.setattr(querying, "LEXICAL_CANDIDATES", 3)
+        for pack, titles in [("catalog", [("Loan", "en"), ("Prêt", "fr")]), ("desk", [("Hours", "en")])]:
+            await _import(service, _pack(pack, entries=[
+                {"title": title, "terms": {"alias": ["ticket"]}, "content": f"{pack} reference material",
+                 "tags": [f"translation:reference:{lang}"]} for title, lang in titles
+            ]))
+        refill = service._queries._fill_translation_slots
+
+        def delayed(*args):
+            entered.set()
+            resume.wait(3)
+            return refill(*args)
+
+        monkeypatch.setattr(service._queries, "_fill_translation_slots", delayed)
+        query = asyncio.create_task(service.query(query="ticket", language="en", limit=3, budget_ms=750))
+        assert await asyncio.to_thread(entered.wait, 2)
+        if disable == "library":
+            await service.set_enabled(False)
+        elif disable == "entry":
+            await service.set_entry_disabled("catalog", "Loan", True)
+        else:
+            await service.set_pack_enabled("catalog", False)
+        if not exhaust_budget:
+            resume.set()
+        result = await query
+        if disable == "library":
+            assert result["result"] == "miss" and not result["card_ids"] and not result["context"]
+        else:
+            assert result["result"] == "matched" and result["card_ids"] == ["desk/hours"]
+            assert "desk reference material" in result["context"]
+            assert "catalog reference material" not in result["context"]
+    finally:
+        resume.set()
         await service.stop()
 
 

@@ -672,7 +672,9 @@
         "match:choice:proactive-chat:怎么开",
         "match:choice:proactive-chat:如何开启",
         "match:choice:proactive-chat:打开",
-        "match:choice:proactive-chat:开启"
+        "match:choice:proactive-chat:开启",
+        "match:unless-preceded-by:不想",
+        "match:unless-preceded-by:不要"
       ],
       "summary": "普通搭话只需开启「主动搭话」总开关和至少一种搭话方式。「隐私模式」可以保持开启。",
       "content": "在角色旁打开「设置」，先打开「主动搭话」这一行的总开关。再把鼠标移到这一行，在展开的侧栏里开启至少一种搭话方式，例如「音乐推荐」或「新闻网站」。条件合适时她就会先开口。音乐和新闻等普通搭话可在「隐私模式」开启时使用，无需分享屏幕。"
@@ -811,7 +813,9 @@
         "match:choice:proactive-chat:不要打开",
         "match:choice:proactive-chat:不要开启",
         "match:choice:proactive-chat:不想打开",
-        "match:choice:proactive-chat:不想开启"
+        "match:choice:proactive-chat:不想开启",
+        "match:unless-preceded-by:不是",
+        "match:unless-preceded-by:并非"
       ],
       "summary": "如果只想在自己发消息时收到回复，在角色旁的「设置」里关闭「主动搭话」，会停止普通主动搭话的定时安排。",
       "content": "仍可自己发起普通对话。如果只想少收到某类内容，保留总开关并关闭对应来源即可；已经独立启动的手动屏幕分享请使用它自己的停止控件。"

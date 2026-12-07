@@ -124,6 +124,8 @@ def test_korean_proactive_chat_instructions_use_the_popup_label():
     ("en", "Please, how do I get her to stop starting chats?", "Pausing unsolicited conversation"),
     ("ja", "自発的な会話を止めたいわけではない", None),
     ("ja", "自発的な会話を止めたい", "自発的な声かけを休止する"),
+    ("zh-CN", "我不是不想开启主动搭话", None),
+    ("zh-CN", "我不是不想开启主动搭话，但现在要关闭主动搭话", "让猫娘暂停主动打扰"),
     ("ru", "Не хочу отключить проактивный чат.", None),
     ("ru", "Подскажите, как отключить проактивный чат?", "Приостановка инициативных разговоров"),
     ("en", "Please, how do I allow her to watch my desktop?", "Allowing automatic screen viewing"),
