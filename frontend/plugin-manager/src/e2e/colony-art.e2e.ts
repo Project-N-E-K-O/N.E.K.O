@@ -1,6 +1,12 @@
 import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
 import { PREVIEW_ORIGIN, stubCorePluginManagerApis } from './plugin-manager-test-helpers'
+import {
+  availableCardSpot,
+  moveFamiliars,
+  relativeCardRect,
+  waitForPlacementSample,
+} from './colony-review-helpers'
 
 const card = (id: string, avatar = 'boss', state = 'idle') => ({
   id,
@@ -88,13 +94,16 @@ test('registered artwork keeps the original hit boxes, shows distinct work actio
   await page.goto(`${PREVIEW_ORIGIN}/ui/`)
   const figures = page.locator('[data-testid="colony-field"] .figure')
   await expect(figures).toHaveCount(8)
+  await expect(page.locator('[data-testid="colony-field"] .figure.sprite')).toHaveCount(8)
   await expect
     .poll(() =>
-      figures.locator('img').evaluateAll((images) =>
-        images.every((image) => {
-          const img = image as HTMLImageElement
-          return img.complete && img.naturalWidth === 512 && img.naturalHeight === 512
-        })
+      figures.locator('img').evaluateAll(
+        (images) =>
+          images.length > 0 &&
+          images.every((image) => {
+            const img = image as HTMLImageElement
+            return img.complete && img.naturalWidth === 512 && img.naturalHeight === 512
+          })
       )
     )
     .toBe(true)
@@ -382,38 +391,47 @@ test('an open reply survives later obstruction without replacing it with a dialo
       json: {
         success: true,
         revision: 'draft',
-        projects: [project('Draft', [askCard('one'), card('a', 'worker'), card('b', 'general')])],
+        projects: [
+          project('Draft', [
+            askCard('one'),
+            card('a', 'worker', 'working'),
+            card('b', 'general', 'working'),
+          ]),
+        ],
         loose: [],
       },
     })
   )
-  await page.route('**/console/colony/layout*', (route) =>
-    route.fulfill({
+  let releaseLayout!: () => void
+  const layoutReady = new Promise<void>((resolve) => {
+    releaseLayout = resolve
+  })
+  await page.route('**/console/colony/layout*', async (route) => {
+    if (route.request().method() === 'GET') await layoutReady
+    await route.fulfill({
       json: {
         success: true,
         positions: { one: { x: 50, y: 85 }, a: { x: 20, y: 20 }, b: { x: 80, y: 20 } },
       },
     })
-  )
+  })
   await page.goto(`${PREVIEW_ORIGIN}/ui/`)
   await expect(page.locator('[data-cat="one"] .figure')).toBeVisible()
   await page.locator('[data-ask-label="one"]').click()
   await page.getByTestId('bubble-say').click()
   const input = page.getByTestId('bubble-reply')
   await input.fill('Keep this unfinished reply')
-  await page.evaluate(() => {
-    const a = document.querySelector<HTMLElement>('[data-cat="a"]')!,
-      b = document.querySelector<HTMLElement>('[data-cat="b"]')!
-    a.style.left = '50%'
-    a.style.top = '50%'
-    b.style.left = '50%'
-    b.style.top = '100%'
-  })
-  // Wait for the bounded placement sampler to observe the obstruction.
+  releaseLayout()
   await expect
-    .poll(() => page.locator('[data-cat="a"]').evaluate((el) => (el as HTMLElement).style.top))
-    .toBe('50%')
-  await page.waitForTimeout(250)
+    .poll(() => page.locator('[data-cat="one"]').evaluate((el: HTMLElement) => el.style.top))
+    .toBe('85%')
+  await expect(input).toHaveValue('Keep this unfinished reply')
+  await waitForPlacementSample(page)
+  const before = await relativeCardRect(page, 'one')
+  await moveFamiliars(page, { a: { x: 0.5, y: 0.5 }, b: { x: 0.5, y: 0.85 } })
+  await expect.poll(() => availableCardSpot(page, 'one')).toBeNull()
+  await waitForPlacementSample(page)
+  expect(await relativeCardRect(page, 'one')).toEqual(before)
   await expect(input).toHaveValue('Keep this unfinished reply')
   await expect(input).toBeFocused()
   await expect(page.getByRole('dialog')).toHaveCount(0)
@@ -602,7 +620,7 @@ test('first card placement ignores its own temporary fallback and restores that 
 })
 
 for (const sameRound of [false, true]) {
-  test(`an overflowing card avoids ${sameRound ? 'a same-round new' : 'its existing'} territory fallback entrance and keeps that question actionable`, async ({
+  test(`an overcrowded card uses the full question without covering ${sameRound ? 'a same-round new' : 'an existing'} fallback entrance`, async ({
     page,
   }) => {
     await setup(page)
@@ -689,6 +707,8 @@ for (const sameRound of [false, true]) {
       })
     } else await label.click()
     await waitForQuestionPlacement(page, 'one')
+    await expect(page.getByRole('dialog')).toBeVisible()
+    await expect(page.locator('[data-ask-bubble]')).toHaveCount(0)
     await expect(entrance).toBeVisible()
     const covered = await entrance.evaluate((el) => {
       const box = el.getBoundingClientRect()

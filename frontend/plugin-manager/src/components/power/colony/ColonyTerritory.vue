@@ -2,11 +2,11 @@
   <section
     ref="land"
     class="land"
-    :class="{ 'land--loose': territory.loose, 'land--ask-overflow': fallbackAsks.length }"
+    :class="{ 'land--loose': territory.loose, 'land--ask-overflow': waiting.length }"
     :style="{ width: `${size.width}px`, height: `${size.height}px` }"
     :data-territory="territory.key"
   >
-    <h2 class="land-name">{{ territory.name }}</h2>
+    <h2 class="land-name" tabindex="-1">{{ territory.name }}</h2>
     <!-- Lines are drawn only while a familiar is held: to whoever it has to do with. -->
     <svg v-if="held" class="lines" aria-hidden="true" data-testid="colony-lines">
       <line
@@ -47,7 +47,7 @@
     >
       <span v-if="bubble(member)" class="bubble" :class="{ 'bubble--loud': member.look === 'waiting_user' }">{{ bubble(member) }}</span>
       <!-- Each real state keeps its own artwork; one not there yet is drawn as a ghost. -->
-      <FamiliarFigure
+      <FamiliarAvatar
         :avatar="member.avatar" :look="member.look" :leader="member.leader" :dragging="held === member.id && draggingArt" :lean="dragLean"
       />
       <span class="tag" :style="member.look === 'unborn' ? UNBORN_TAG : undefined">{{ member.name }}</span>
@@ -55,16 +55,16 @@
     <!-- What one that waits for the user asks, above its head and answered there. Beside the familiar's
          own button, not in it: a press in the card neither picks the familiar up nor opens it. -->
     <div
-      v-for="member in asking" :key="`ask:${member.id}`"
+      v-for="member in waiting" :key="`ask:${member.id}`" v-show="held !== member.id"
       :style="{ ...ASK_SPOT, left: `${at(member.id).x * 100}%`, top: `${at(member.id).y * 100}%` }" :data-ask-of="member.id"
     >
-      <AskBubble
+      <AsyncAskBubble
         v-if="opened === member.id"
         :id="`colony-question-${member.id}`" :collapsible="true"
         :ask="member.ask!" :name="member.name" :busy="answering?.[member.commission ?? ''] ?? ''" :error="failed?.[member.commission ?? ''] ?? ''"
         :below="askPlacement.card?.spot.below" :room="room" :place="member.commission"
         :style="askStyle(member.id, false)"
-        @answer="emit('answer', member.id, $event)" @more="showQuestion(member.id)" @close="closeCard(member.id)" @ready="focusCard(member.id)"
+        @answer="emit('answer', member.id, $event)" @more="showQuestion(member.id)" @close="closeCard(member.id)" @ready="focusCard(member.id)" @unavailable="unavailableQuestion(member.id, $event)"
       />
       <!-- Questions stay compact until explicitly opened. -->
       <button
@@ -83,7 +83,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { BoardAsk } from '@/api/console'
 import type { GivenAnswer } from '../ask'
@@ -91,10 +91,8 @@ import type { CatLook } from './activity'
 import { defaultSpots, intoTerritory, inTerritory, keepSpots, keptSpots, territorySize } from './layout'
 import type { Spot } from './layout'
 import { useAskPlacement } from './useAskPlacement'
-
-// Loaded when the first familiar asks something: what the card is drawn with is not part of the first page.
-const AskBubble = defineAsyncComponent(() => import('./AskBubble.vue'))
-const FamiliarFigure = defineAsyncComponent(() => import('./figure/FamiliarFigure.vue'))
+import AsyncAskBubble from './AsyncAskBubble.vue'
+import FamiliarAvatar from './FamiliarAvatar.vue'
 
 /** One familiar as the colony draws it. */
 export interface ColonyMember {
@@ -167,7 +165,8 @@ const STROLL_REACH = 0.05
 
 const shown = computed(() => props.territory.members.filter(member => !member.hidden))
 /** Those whose question is shown above them. Not the one that is held: it is being carried about. */
-const asking = computed(() => shown.value.filter(member => member.look === 'waiting_user' && member.ask && member.commission && held.value !== member.id))
+const waiting = computed(() => shown.value.filter(member => member.look === 'waiting_user' && member.ask && member.commission))
+const asking = computed(() => waiting.value.filter(member => held.value !== member.id))
 const size = computed(() => territorySize(props.territory.members.length))
 const standing = computed(() => defaultSpots(props.territory.members))
 
@@ -262,24 +261,31 @@ const width = computed(() => drawn.value || size.value.width)
 /** How wide a card may be: no wider than the territory, where that is narrower than a card. */
 const room = computed(() => Math.min(CARD_WIDTH, Math.max(0, width.value - 4)))
 const { placement: askPlacement, measure: measureAsks, style: askStyle } = useAskPlacement({
-  land, members: shown, asking, opened, origin: at, size: () => size.value,
+  land, members: shown, asking, opened, held, origin: at, size: () => size.value,
   noRoom: showQuestion,
 })
 const fallbackAsks = computed(() => asking.value.filter(member => askPlacement.value.fallbacks.includes(member.id) && askPlacement.value.card?.id !== member.id))
-watch(fallbackAsks, async members => {
+watch(askPlacement, async placement => {
   const focused = document.activeElement
   if (!(focused instanceof HTMLButtonElement) || !land.value?.contains(focused)) return
-  const id = focused.dataset.askFallback
-  if (!id || members.some(member => member.id === id)) return
+  const id = focused.dataset.askFallback ?? focused.dataset.askLabel
+  if (!id || placement.card?.id === id) return
+  const replaced = focused.dataset.askFallback
+    ? Boolean(placement.labels[id])
+    : placement.fallbacks.includes(id)
+  if (!replaced) return
   await nextTick()
   // Only replace the entrance that held focus; a newly focused control takes precedence.
   if (document.activeElement !== focused && document.activeElement !== document.body) return
-  if (askPlacement.value.labels[id] && askPlacement.value.card?.id !== id) focusQuestionEntrance(id)
+  if (askPlacement.value.card?.id !== id) focusQuestionEntrance(id)
 })
 watch(() => askPlacement.value.card, card => {
   if (card) emit('askSpace', card.id, Math.max(18, Math.ceil(8 - card.spot.top)), Math.max(18, Math.ceil(card.spot.bottom - size.value.height + 8)))
 })
 function showQuestion(id: string) { opened.value = ''; emit('ask', id) }
+function unavailableQuestion(id: string, question: string | undefined) {
+  if (opened.value === id && waiting.value.some(member => member.id === id && member.ask?.id === question)) showQuestion(id)
+}
 async function openCard(id: string) {
   opened.value = id
   await nextTick()
@@ -299,7 +305,9 @@ function focusQuestionEntrance(id: string) {
     ? [...land.value?.querySelectorAll<HTMLButtonElement>('[data-ask-label]') ?? []].find(el => el.dataset.askLabel === id)
     : undefined
   const fallback = [...land.value?.querySelectorAll<HTMLButtonElement>('[data-ask-fallback]') ?? []].find(el => el.dataset.askFallback === id)
-  ;(label ?? fallback)?.focus({ preventScroll: true })
+  const entrance = label ?? fallback
+  entrance?.focus({ preventScroll: true })
+  return Boolean(entrance)
 }
 async function closeCard(id: string) {
   opened.value = ''
@@ -309,14 +317,28 @@ async function closeCard(id: string) {
   if (!opened.value) focusQuestionEntrance(id)
 }
 function escapeCard(event: KeyboardEvent) {
-  if (event.key !== 'Escape' || !asking.value.some(member => member.id === opened.value)) return
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+  if (!(event.target instanceof Node) || !land.value?.contains(event.target)) return
+  if (!asking.value.some(member => member.id === opened.value)) return
   event.preventDefault()
   void closeCard(opened.value)
 }
 watch([asking, opened], () => { void nextTick(measureAsks) })
-watch(() => asking.value.map(member => `${member.id}|${member.commission}|${member.ask?.id}`), (now, before) => {
-  const was = before?.find(key => key.startsWith(`${opened.value}|`))
-  if (was && !now.includes(was)) opened.value = ''
+watch(() => waiting.value.map(member => `${member.id}|${member.commission}|${member.ask?.id}`), async (now, before) => {
+  const focused = document.activeElement
+  const focusedCard = focused instanceof HTMLElement && land.value?.contains(focused) ? focused.closest<HTMLElement>('[data-ask-of]') : null
+  const id = opened.value || focusedCard?.dataset.askOf || ''
+  const was = before?.find(key => key.startsWith(`${id}|`))
+  if (!was || now.includes(was)) return
+  const card = [...land.value?.querySelectorAll<HTMLElement>('[data-ask-of]') ?? []].find(el => el.dataset.askOf === id)
+  const restore = focused instanceof HTMLElement && card?.contains(focused)
+  opened.value = ''
+  await nextTick()
+  await measureAsks()
+  await nextTick()
+  if (restore && !opened.value && (document.activeElement === document.body || document.activeElement === focused)) {
+    if (!focusQuestionEntrance(id)) land.value?.querySelector<HTMLElement>('.land-name')?.focus({ preventScroll: true })
+  }
 })
 function stateWord(look: CatLook): string {
   const key = `power.home.states.${look}`

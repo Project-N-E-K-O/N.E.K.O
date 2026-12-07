@@ -1,0 +1,399 @@
+import { expect, test, type Page } from '@playwright/test'
+import { PREVIEW_ORIGIN, stubCorePluginManagerApis } from './plugin-manager-test-helpers'
+import {
+  availableCardSpot,
+  moveFamiliar,
+  relativeCardRect,
+  waitForPlacementSample,
+} from './colony-review-helpers'
+
+const card = (id: string, over: Record<string, unknown> = {}) => ({
+  id,
+  name: id,
+  kind: 'project',
+  lanlan_name: 'Lan',
+  runtime: 'builtin',
+  workdir: 'D:/review',
+  preset: 'worker',
+  avatar: 'worker',
+  label: '',
+  description: '',
+  title: '',
+  duty: '',
+  duty_by: '',
+  doing: '',
+  state: 'working',
+  leader: false,
+  parent: null,
+  model: 'agent-model',
+  commission: null,
+  ...over,
+})
+const asking = (id = 'one', question = `q-${id}`) =>
+  card(id, {
+    state: 'waiting_user',
+    commission: {
+      id: `c-${id}`,
+      title: 'Review this change',
+      status: 'waiting_user',
+      started_at: 0,
+      ask: { id: question, kind: 'confirmation', question: 'Continue with this change?' },
+    },
+  })
+async function setup(
+  page: Page,
+  options: {
+    members?: () => unknown[]
+    positions?: Record<string, { x: number; y: number }>
+  } = {}
+) {
+  await stubCorePluginManagerApis(page)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.addInitScript(() => localStorage.setItem('locale', 'en-US'))
+  await page.route('**/console/board*', (route) =>
+    route.fulfill({
+      json: {
+        success: true,
+        revision: JSON.stringify(options.members?.() ?? 'review'),
+        loose: [],
+        projects: [
+          {
+            name: 'Review',
+            workdir: 'D:/review',
+            description: '',
+            archived: false,
+            done_today: 0,
+            members: options.members?.() ?? [asking(), card('a'), card('b')],
+          },
+        ],
+      },
+    })
+  )
+  await page.route('**/console/colony/layout*', (route) =>
+    route.fulfill({
+      json: {
+        success: true,
+        positions: options.positions ?? {
+          one: { x: 50, y: 80 },
+          a: { x: 20, y: 20 },
+          b: { x: 80, y: 20 },
+        },
+      },
+    })
+  )
+  await page.route('**/console/waits*', (route) =>
+    route.fulfill({ json: { success: true, waits: [], more: false } })
+  )
+  await page.route('**/console/commissions?*', (route) =>
+    route.fulfill({ json: { success: true, commissions: [] } })
+  )
+}
+async function open(page: Page) {
+  const label = page.locator('[data-ask-label="one"]')
+  await label.click()
+  await expect(label).toHaveAttribute('aria-expanded', 'true')
+  await expect(page.getByTestId('bubble-close')).toBeFocused()
+}
+async function draft(page: Page) {
+  await open(page)
+  await page.getByTestId('bubble-say').click()
+  await page.getByTestId('bubble-reply').fill('Unsubmitted reply')
+}
+
+test('an open reply survives pressing and dragging its own familiar', async ({ page }) => {
+  await setup(page)
+  await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+  await expect(page.locator('[data-cat="one"]')).toHaveAttribute('style', /top: 80%/)
+  await draft(page)
+  const box = (await page.locator('[data-cat="one"]').boundingBox())!
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.down()
+  await expect(page.locator('[data-ask-bubble]')).toBeHidden()
+  await expect(page.getByTestId('bubble-reply')).toHaveValue('Unsubmitted reply')
+  await page.mouse.move(box.x + box.width / 2 + 20, box.y + box.height / 2, { steps: 3 })
+  await page.mouse.up()
+  await expect(page.locator('[data-ask-bubble]')).toBeVisible()
+  await expect(page.getByTestId('bubble-reply')).toHaveValue('Unsubmitted reply')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+})
+
+test('IME and consumed Escape events keep the reply, while ordinary Escape closes it', async ({
+  page,
+}) => {
+  await setup(page)
+  await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+  await draft(page)
+  for (const variant of ['composing', 'legacy', 'prevented', 'document-composing']) {
+    await page.evaluate((variant) => {
+      const event = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+        isComposing: variant === 'composing' || variant === 'document-composing',
+        keyCode: variant === 'legacy' ? 229 : 27,
+      })
+      if (variant === 'prevented') event.preventDefault()
+      const target = document.querySelector(
+        variant === 'document-composing' ? '[data-cat="one"]' : '[data-testid="bubble-reply"]'
+      )!
+      target.dispatchEvent(event)
+    }, variant)
+    await expect(page.getByTestId('bubble-reply')).toHaveValue('Unsubmitted reply')
+  }
+  await page.getByTestId('colony-tidy').focus()
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('bubble-reply')).toHaveValue('Unsubmitted reply')
+  await expect(page.getByTestId('colony-tidy')).toBeFocused()
+  await page.getByTestId('bubble-reply').focus()
+  await page.keyboard.press('Escape')
+  await expect(page.locator('[data-ask-bubble]')).toHaveCount(0)
+  await expect(page.locator('[data-ask-label="one"]')).toBeFocused()
+})
+
+test('Escape closes another dialog without closing the open reply', async ({ page }) => {
+  await setup(page)
+  await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+  await draft(page)
+  const cat = (await page.locator('[data-cat="b"]').boundingBox())!
+  await page.mouse.move(cat.x + cat.width / 2, cat.y + cat.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(cat.x + cat.width / 2 + 10, cat.y + cat.height / 2 + 10)
+  await expect(page.getByTestId('colony-gate')).toHaveClass(/\bon\b/)
+  const gate = (await page.getByTestId('colony-gate').boundingBox())!
+  await page.mouse.move(gate.x + gate.width / 2, gate.y + gate.height / 2, { steps: 3 })
+  await page.mouse.up()
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page.getByTestId('bubble-reply')).toHaveValue('Unsubmitted reply')
+})
+
+for (const focused of [false, true]) {
+  test(`label-to-fallback keeps layout stable and ${focused ? 'transfers label focus' : 'preserves unrelated focus'}`, async ({
+    page,
+  }) => {
+    await setup(page, {
+      positions: { one: { x: 50, y: 50 }, a: { x: 20, y: 30 }, b: { x: 80, y: 70 } },
+    })
+    await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+    const label = page.locator('[data-ask-label="one"]'),
+      entrance = page.locator('[data-ask-fallback="one"]')
+    await expect(page.locator('[data-cat="a"]')).toHaveAttribute('style', /left: 20%/)
+    await expect(label).toBeVisible()
+    const height = await page
+      .getByTestId('colony-field')
+      .evaluate((el) => el.getBoundingClientRect().height)
+    const target = focused ? label : page.getByTestId('colony-tidy')
+    await target.focus()
+    await moveFamiliar(page, 'a', { x: 0.5, y: 0.3 })
+    await moveFamiliar(page, 'b', { x: 0.5, y: 0.7 })
+    await expect(entrance).toBeVisible()
+    expect(
+      await page.getByTestId('colony-field').evaluate((el) => el.getBoundingClientRect().height)
+    ).toBe(height)
+    await expect(focused ? entrance : target).toBeFocused()
+    if (focused) {
+      await page.keyboard.press('Enter')
+      await expect(page.getByRole('dialog')).toBeVisible()
+    }
+  })
+}
+
+test('a failed question chunk opens the complete question', async ({ page }) => {
+  await setup(page)
+  await page.route('**/assets/AskBubble-*.js', (route) => route.abort('failed'))
+  await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+  await page.locator('[data-ask-label="one"]').click()
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await expect(page.getByRole('dialog').getByText('one', { exact: true })).toBeVisible()
+  await expect(page.locator('[data-ask-bubble]')).toHaveCount(0)
+})
+
+test('a question chunk failing after close cannot open an obsolete dialog', async ({ page }) => {
+  await setup(page)
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await page.route('**/assets/AskBubble-*.js', async (route) => {
+    await gate
+    await route.abort('failed')
+  })
+  await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+  const request = page.waitForRequest((request) => /\/assets\/AskBubble-.*\.js/.test(request.url()))
+  await page.locator('[data-ask-label="one"]').click()
+  await request
+  await page.keyboard.press('Escape')
+  const failure = page.waitForEvent('requestfailed', (request) =>
+    request.url().includes('/assets/AskBubble-')
+  )
+  release()
+  await failure
+  await waitForPlacementSample(page)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page.locator('[data-ask-label="one"]')).toBeFocused()
+})
+
+for (const failed of [false, true]) {
+  test(`figure ${failed ? 'failure keeps' : 'loading reserves'} the 42px and 54px SVG fallback`, async ({
+    page,
+  }) => {
+    await setup(page, {
+      members: () => [
+        asking(),
+        card('a', { avatar: 'boss', preset: 'boss', leader: true }),
+        card('b'),
+      ],
+    })
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    await page.route('**/assets/FamiliarFigure-*.js', async (route) => {
+      await gate
+      if (failed) await route.abort('failed')
+      else await route.continue()
+    })
+    await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+    await expect(page.locator('[data-cat="one"] svg.cat-svg')).toBeVisible()
+    const before = await page
+      .locator('[data-cat="one"]')
+      .evaluate((el) => el.getBoundingClientRect().height)
+    for (const [id, size] of [
+      ['one', 42],
+      ['a', 54],
+    ] as const)
+      expect(
+        await page
+          .locator(`[data-cat="${id}"] .figure`)
+          .evaluate((el) => ({ width: el.clientWidth, height: el.clientHeight }))
+      ).toEqual({ width: size, height: size })
+    const failure = failed
+      ? page.waitForEvent('requestfailed', (request) =>
+          request.url().includes('/assets/FamiliarFigure-')
+        )
+      : undefined
+    release()
+    if (failed) {
+      await failure
+      await waitForPlacementSample(page)
+      await expect(page.locator('[data-cat="one"] svg.cat-svg')).toBeVisible()
+    } else await expect(page.locator('[data-cat="one"] .base-image')).toBeVisible()
+    expect(
+      await page.locator('[data-cat="one"]').evaluate((el) => el.getBoundingClientRect().height)
+    ).toBe(before)
+  })
+}
+
+test('an above card grows upward on errors without overlapping its familiar', async ({ page }) => {
+  await setup(page)
+  await page.route('**/console/commissions/c-one/answer', (route) =>
+    route.fulfill({ status: 500, json: { detail: 'unavailable' } })
+  )
+  await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+  await expect(page.locator('[data-cat="one"]')).toHaveAttribute('style', /top: 80%/)
+  await draft(page)
+  await expect(page.locator('[data-ask-bubble]')).not.toHaveClass(/\bbelow\b/)
+  const probe = await page.evaluateHandle(() => {
+    let overlap = false
+    const sample = () => {
+      const a = document.querySelector('[data-ask-bubble]')!.getBoundingClientRect(),
+        b = document.querySelector('[data-cat="one"]')!.getBoundingClientRect()
+      overlap ||= a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+    }
+    const observer = new MutationObserver(sample)
+    observer.observe(document.querySelector('[data-ask-of="one"]')!, {
+      attributes: true,
+      childList: true,
+      subtree: true,
+    })
+    return {
+      stop() {
+        sample()
+        observer.disconnect()
+        return overlap
+      },
+    }
+  })
+  await page.locator('[data-confirm="yes"]').click()
+  await expect(page.getByTestId('bubble-error')).toBeVisible()
+  expect(await probe.evaluate((probe) => probe.stop())).toBe(false)
+  await probe.dispose()
+  await expect(page.getByTestId('bubble-reply')).toHaveValue('Unsubmitted reply')
+})
+
+test('retaining a blocked card clamps its tail inside the card', async ({ page }) => {
+  await setup(page, {
+    positions: { one: { x: 20, y: 50 }, a: { x: 80, y: 20 }, b: { x: 80, y: 80 } },
+  })
+  await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+  await open(page)
+  const before = await relativeCardRect(page, 'one')
+  await page.locator('[data-cat="one"]').evaluate((el) => {
+    for (let step = 0; step < 20; step++)
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+  })
+  await expect.poll(() => availableCardSpot(page, 'one')).toBeNull()
+  await waitForPlacementSample(page)
+  expect(await relativeCardRect(page, 'one')).toEqual(before)
+  const { tail, width } = await page.locator('[data-ask-bubble]').evaluate((el: HTMLElement) => ({
+    tail: parseFloat(el.style.getPropertyValue('--tail')),
+    width: el.offsetWidth,
+  }))
+  expect(tail).toBeGreaterThanOrEqual(10)
+  expect(tail).toBeLessThanOrEqual(width - 10)
+})
+
+for (const answered of [false, true]) {
+  test(`question ${answered ? 'completion' : 'replacement'} restores focused input to an available control`, async ({
+    page,
+  }) => {
+    let member = asking()
+    await setup(page, { members: () => [member, card('a'), card('b')] })
+    await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+    await draft(page)
+    member = answered ? card('one') : asking('one', 'replacement')
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    await expect(page.locator('[data-ask-bubble]')).toHaveCount(0)
+    if (answered) await expect(page.locator('.land-name')).toBeFocused()
+    else {
+      await expect(page.locator('[data-ask-label="one"]')).toBeFocused()
+      await page.keyboard.press('Enter')
+      await expect(page.locator('[data-ask-bubble]')).toBeVisible()
+      await expect(page.locator('[data-confirm="yes"]')).toBeDisabled()
+    }
+  })
+}
+
+test('a card really fits inline while avoiding another members fallback', async ({ page }) => {
+  await setup(page, {
+    members: () => [
+      asking(),
+      asking('two'),
+      card('blocker'),
+      card('above'),
+      card('far-a'),
+      card('far-b'),
+    ],
+    positions: {
+      one: { x: 30, y: 80 },
+      two: { x: 45, y: 20 },
+      blocker: { x: 45, y: 35 },
+      above: { x: 30, y: 55 },
+      'far-a': { x: 80, y: 25 },
+      'far-b': { x: 80, y: 65 },
+    },
+  })
+  await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+  const entrance = page.locator('[data-ask-fallback="two"]')
+  await expect(entrance).toBeVisible()
+  await open(page)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page.locator('[data-ask-bubble]')).toHaveClass(/\bbelow\b/)
+  const a = (await page.locator('[data-ask-bubble]').boundingBox())!,
+    b = (await entrance.boundingBox())!
+  expect(a.x + a.width).toBeLessThan(b.x)
+  await entrance.focus()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('dialog').getByText('two', { exact: true })).toBeVisible()
+})

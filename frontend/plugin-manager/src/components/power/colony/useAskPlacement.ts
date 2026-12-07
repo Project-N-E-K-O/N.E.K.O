@@ -72,6 +72,7 @@ export function useAskPlacement(options: {
   members: Ref<Member[]>
   asking: Ref<Member[]>
   opened: Ref<string>
+  held?: Ref<string>
   origin: (id: string) => { x: number; y: number }
   size: () => Bounds
   noRoom: (id: string) => void
@@ -82,6 +83,15 @@ export function useAskPlacement(options: {
   let fingerprint = ''
   let preparation: Promise<void> | undefined
   let disposed = false
+  let cardObserver: ResizeObserver | undefined
+  let observedCard: HTMLElement | undefined
+
+  function observeCard(node?: HTMLElement) {
+    if (observedCard === node) return
+    cardObserver?.disconnect()
+    observedCard = node
+    if (node) cardObserver?.observe(node)
+  }
 
   function publish(next: Placement) {
     const key = JSON.stringify(next)
@@ -135,22 +145,40 @@ export function useAskPlacement(options: {
       const node = [...host.querySelectorAll<HTMLElement>('[data-ask-label]')].find(
         (el) => el.dataset.askLabel === member.id
       )
-      const spot = placeAsk(
-        anchors.get(member.id)!,
-        { width: node?.offsetWidth || 72, height: node?.offsetHeight || 20 },
-        bounds,
-        [...catRects.entries()]
-          .filter(([id]) => id !== member.id)
-          .map(([, box]) => box)
-          .concat(occupied)
-      )
+      const anchor = anchors.get(member.id)!
+      const box = { width: node?.offsetWidth || 72, height: node?.offsetHeight || 20 }
+      const blockers = [...catRects.entries()]
+        .filter(([id]) => id !== member.id)
+        .map(([, box]) => box)
+        .concat(occupied)
+      const previous = placement.value.labels[member.id]
+      const expectedTop = previous?.below
+        ? anchor.y + 40
+        : anchor.y - (anchor.leader ? 52 : 44) - box.height
+      const reusable =
+        previous &&
+        previous.top >= 32 &&
+        previous.bottom <= bounds.height - 4 &&
+        previous.left >= 2 &&
+        previous.right <= bounds.width - 2 &&
+        Math.abs(previous.top - expectedTop) < 1 &&
+        previous.right - previous.left === box.width &&
+        previous.bottom - previous.top === box.height &&
+        anchor.x - previous.left >= 10 &&
+        previous.right - anchor.x >= 10 &&
+        !blockers.some((other) => overlaps(previous, other))
+      const spot = reusable ? previous : placeAsk(anchor, box, bounds, blockers)
       if (spot) {
         labels[member.id] = spot
         occupied.push(spot)
       } else fallbacks.push(member.id)
     }
-    let card: Placement['card'] = null
     const id = options.opened.value
+    const suspended = id && options.held?.value === id
+    let card: Placement['card'] =
+      suspended && placement.value.card?.id === id ? placement.value.card : null
+    if (!id || (!suspended && !options.asking.value.some((member) => member.id === id)))
+      observeCard()
     if (id && options.asking.value.some((member) => member.id === id)) {
       if (placement.value.card?.id !== id) {
         const rendered = [...host.querySelectorAll<HTMLElement>('[data-ask-fallback]')].map(
@@ -172,6 +200,7 @@ export function useAskPlacement(options: {
       const node = [...host.querySelectorAll<HTMLElement>('[data-ask-of]')]
         .find((el) => el.dataset.askOf === id)
         ?.querySelector<HTMLElement>('[data-ask-bubble]')
+      observeCard(node ?? undefined)
       if (node) {
         const width = Math.min(216, bounds.width - 4)
         const anchor = anchors.get(id)!
@@ -207,11 +236,12 @@ export function useAskPlacement(options: {
           // Keep the mounted reply and draft when a later obstruction prevents a new placement.
           const previous = placement.value.card.spot
           const left = Math.max(2, Math.min(bounds.width - width - 2, previous.left))
+          const top = previous.below ? previous.top : previous.bottom - height
           card = {
             id,
             width,
             anchor: anchor.x,
-            spot: { ...previous, left, right: left + width, bottom: previous.top + height },
+            spot: { ...previous, left, right: left + width, top, bottom: top + height },
           }
         } else options.noRoom(id)
       }
@@ -231,6 +261,10 @@ export function useAskPlacement(options: {
     if (!frame && options.asking.value.length) frame = requestAnimationFrame(tick)
   }
   onMounted(() => {
+    if (typeof ResizeObserver !== 'undefined')
+      cardObserver = new ResizeObserver(() => {
+        void measure()
+      })
     measure()
     start()
   })
@@ -247,6 +281,7 @@ export function useAskPlacement(options: {
   onBeforeUnmount(() => {
     disposed = true
     cancelAnimationFrame(frame)
+    cardObserver?.disconnect()
   })
 
   function style(id: string, label: boolean) {
@@ -258,15 +293,20 @@ export function useAskPlacement(options: {
       : placement.value.card?.id === id
         ? placement.value.card.spot
         : null
+    const anchorY = origin.y * (host?.clientHeight || bounds.height)
+    const above = !label && spot && !spot.below
+    const card = placement.value.card
+    const tail = Math.max(
+      10,
+      Math.min((card?.width ?? 216) - 10, (card?.anchor ?? 0) - (spot?.left ?? 0))
+    )
     return {
       left: `${(spot?.left ?? 0) - origin.x * (host?.clientWidth || bounds.width)}px`,
-      top: `${(spot?.top ?? 0) - origin.y * (host?.clientHeight || bounds.height)}px`,
-      bottom: 'auto',
+      top: above ? 'auto' : `${(spot?.top ?? 0) - anchorY}px`,
+      bottom: above ? `${anchorY - spot.bottom}px` : 'auto',
       transform: 'none',
       visibility: spot ? 'visible' : 'hidden',
-      ...(label
-        ? {}
-        : { '--tail': `${(placement.value.card?.anchor ?? 0) - (spot?.left ?? 0)}px` }),
+      ...(label ? {} : { '--tail': `${tail}px` }),
     } as const
   }
   return { placement, measure, style }

@@ -393,6 +393,49 @@ describe('where the cards are shown', () => {
     id: 's1', name: 'Tabby', avatar: 'worker', leader: false, parent: null, look: 'waiting_user', said: '', hidden: false, ...over,
   })
 
+  it.each(['pointerup', 'pointercancel'])('keeps the same reply component and draft across %s', async release => {
+    const { container } = await mount(ColonyTerritory, {
+      territory: { key: 'project:drag-draft', name: 'drag-draft', loose: false,
+        members: [member({ ask: confirmation, commission: 'c1' })] },
+      hostPositions: { s1: { x: 0.5, y: 0.8 } },
+    })
+    await press(container.querySelector('[data-testid="ask-label"]'))
+    await vi.dynamicImportSettled(); await flush()
+    await press(container.querySelector('[data-testid="bubble-say"]'))
+    const input = container.querySelector<HTMLInputElement>('[data-testid="bubble-reply"]')!
+    typeInto(input, 'Keep this draft'); await flush()
+    const cat = container.querySelector('[data-cat="s1"]')!
+    cat.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 7, bubbles: true }))
+    await flush()
+    expect(container.querySelector('[data-testid="bubble-reply"]')).toBe(input)
+    expect((container.querySelector('[data-ask-of="s1"]') as HTMLElement).style.display).toBe('none')
+    cat.dispatchEvent(new PointerEvent(release, { pointerId: 7, bubbles: true }))
+    await flush()
+    expect(container.querySelector('[data-testid="bubble-reply"]')).toBe(input)
+    expect(input.value).toBe('Keep this draft')
+    expect((container.querySelector('[data-ask-of="s1"]') as HTMLElement).style.display).not.toBe('none')
+  })
+
+  it('leaves composing and consumed Escape events to the input method or nested control', async () => {
+    const close = vi.fn()
+    const { container } = await mount(AskBubble, { ask: confirmation, name: 'Tabby', busy: '', error: '', collapsible: true, onClose: close })
+    await press(container.querySelector('[data-testid="bubble-say"]'))
+    const input = container.querySelector('[data-testid="bubble-reply"]')!
+    typeInto(input, 'Unsubmitted reply')
+    for (const variant of ['composing', 'legacy', 'prevented']) {
+      const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, isComposing: variant === 'composing' })
+      if (variant === 'legacy') Object.defineProperty(event, 'keyCode', { value: 229 })
+      if (variant === 'prevented') event.preventDefault()
+      input.dispatchEvent(event)
+      await flush()
+      expect(close).not.toHaveBeenCalled()
+      expect((input as HTMLInputElement).value).toBe('Unsubmitted reply')
+    }
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await flush()
+    expect(close).toHaveBeenCalledOnce()
+  })
+
   it('puts what a familiar asks above its head, beside its button and not in it', async () => {
     const given: unknown[] = []
     const opened: string[] = []
@@ -660,7 +703,7 @@ describe('structured Plan Approval localization, stable value submission, and wo
       questions: [{
         ...(planApprovalAsk().questions![0] as Record<string, unknown>),
         options: ((planApprovalAsk().questions![0] as { options: Array<Record<string, unknown>> }).options)
-          .map(({ role: _role, ...rest }) => rest),
+          .map(option => { const copy = { ...option }; delete copy.role; return copy }),
       }],
     })
     const { container } = await mount(

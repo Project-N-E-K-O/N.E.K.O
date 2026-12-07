@@ -64,6 +64,7 @@ const emit = defineEmits<{ answer: [given: GivenAnswer]; more: []; close: []; re
 const { t, te } = useI18n()
 onMounted(() => emit('ready'))
 function onKeydown(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
   if (props.collapsible && event.key === 'Escape') { event.preventDefault(); emit('close') }
 }
 
