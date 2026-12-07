@@ -1061,7 +1061,6 @@ class _LifecycleMixin:
         task_cancelled = False
         observation_failed = False
         observation_completed = False
-        status_reported = False
         pending_policy_violation: Optional[dict[str, Any]] = None
         prefix_buffer = ""
         prefix_checked = True
@@ -1261,7 +1260,6 @@ class _LifecycleMixin:
                                 "finish_reason": safety_code,
                                 "error_type": error_type,
                             }
-                            status_reported = True
                         if not emitted_any:
                             assistant_message = ""
                             assistant_message_total = ""
@@ -1330,7 +1328,6 @@ class _LifecycleMixin:
                         "finish_reason": safety_code,
                         "error_type": type(e).__name__,
                     }
-                    status_reported = True
                 if not assistant_message_total:
                     assistant_message = ""
                     assistant_message_total = ""
@@ -1411,7 +1408,6 @@ class _LifecycleMixin:
             if (
                 pending_policy_violation is None
                 and completion_mode == "response"
-                and not status_reported
                 and not response_cancelled
                 and not task_cancelled
                 and self.on_status_message
@@ -1425,7 +1421,6 @@ class _LifecycleMixin:
                         "block_reason": block_reason,
                         "prompt_tokens": getattr(self, "_last_prompt_tokens", None),
                     }
-                    status_reported = True
             if (content_committed or tool_round_kept) and on_committed:
                 try:
                     on_committed()
