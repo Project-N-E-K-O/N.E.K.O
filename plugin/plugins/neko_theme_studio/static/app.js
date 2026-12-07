@@ -969,7 +969,8 @@ function renderNativeStatus(status) {
   nativeStatus = status || null;
   state.nativeStatus = nativeStatus;
   list.textContent = '';
-  var ready = !!status && status.mode === 'native-package-import' && status.requires_native_import === true;
+  var canInstall = !!(status && status.capabilities && status.capabilities.can_install);
+  var ready = !!status && (status.mode === 'sdk-install-activate' || status.mode === 'native-package-import');
   var url = nativeSettingsUrl(status);
   var exportDisabled = !!(status && status.capabilities && status.capabilities.can_export === false);
   ['btn-apply', 'btn-export', 'btn-reset'].forEach(function (id) {
@@ -977,13 +978,15 @@ function renderNativeStatus(status) {
     if (button) button.disabled = exportDisabled;
   });
   message.textContent = ready
-    ? '原生 v2 主题包导出已就绪；安装与激活需在 N.E.K.O 原生窗口完成。'
+    ? (canInstall
+      ? '原生 v2 主题包导出与自动安装已就绪；应用主题后会通过官方 SDK 安装并启用。'
+      : '原生 v2 主题包导出已就绪；安装与激活需在 N.E.K.O 原生窗口完成。')
     : '暂时无法确认原生主题包模式，请检查插件是否已加载。';
   message.className = 'health-line' + (ready ? ' is-ok' : ' is-warn');
   [
     ['包格式', status && status.format ? String(status.format) : 'neko-theme-package-v2'],
     ['导出', status && status.capabilities && status.capabilities.can_export === false ? '暂不可用' : '可用'],
-    ['安装 / 激活', '请在原生主题包设置中导入 .neko-theme'],
+    ['安装 / 激活', canInstall ? '应用后自动安装并启用' : '请在原生主题包设置中导入 .neko-theme'],
     ['光效与材质', '背景、玻璃与高级材质变量随包携带；动态 effects 以原生窗口支持为准']
   ].forEach(function (row) {
     var li = document.createElement('li');

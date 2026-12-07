@@ -409,6 +409,10 @@ class NekoPluginBase(_SharedNekoPluginBase):
     async def run_update(self, **kwargs: Any) -> object:
         return await self.ctx.run_update(**kwargs)
 
+    async def theme_package_install_and_activate(self, **kwargs: Any) -> object:
+        """Install and activate a data-only theme package through the host."""
+        return await self.ctx.theme_package_install_and_activate(**kwargs)
+
     async def export_push(self, **kwargs: Any) -> object:
         return await self.ctx.export_push(**kwargs)
 

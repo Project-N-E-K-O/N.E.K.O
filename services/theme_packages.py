@@ -1,5 +1,6 @@
 """Validate, store and render data-only theme packages."""
 
+import asyncio
 import hashlib
 import io
 import json
@@ -20,6 +21,20 @@ from utils.file_utils import atomic_write_bytes, atomic_write_text
 
 FORMAT_VERSION = 2
 MAX_PACKAGE_BYTES = 8 * 1024 * 1024
+_selection_changed = asyncio.Event()
+
+
+def selection_changed_event() -> asyncio.Event:
+    return _selection_changed
+
+
+def notify_selection_changed() -> None:
+    global _selection_changed
+    changed = _selection_changed
+    _selection_changed = asyncio.Event()
+    changed.set()
+
+
 _MAX_TOTAL_BYTES = 24 * 1024 * 1024
 _MAX_IMAGE_BYTES = 4 * 1024 * 1024
 _MAX_JSON_BYTES = 128 * 1024
@@ -840,6 +855,19 @@ class ThemePackageStore:
             raise ThemePackageError("changed")
         atomic_write_bytes(self.root / f"{digest}.zip", data)
         return package.info
+
+    def install_and_activate(
+        self, data: bytes, expected_digest: str, effects_enabled: bool = False
+    ) -> dict:
+        with _store_lock:
+            package = parse_package(data)
+            digest = package.info["sha256"]
+            if digest != expected_digest:
+                raise ThemePackageError("changed")
+            atomic_write_bytes(self.root / f"{digest}.zip", data)
+            selection = digest + "\n1" if effects_enabled else digest
+            atomic_write_text(self.root / "active", selection)
+            return {**package.info, "effects_enabled": effects_enabled}
 
     def get(self, digest: str) -> ThemePackage:
         if not _DIGEST.fullmatch(digest):

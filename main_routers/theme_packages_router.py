@@ -1,6 +1,5 @@
 """Host settings for installing and selecting local theme packages."""
 
-import asyncio
 from pathlib import Path
 from typing import Annotated
 
@@ -13,7 +12,15 @@ from main_routers.local_access import is_direct_loopback_request, is_same_origin
 from main_routers.pages_router import _static_assets_ctx
 from main_routers.shared_state import get_templates
 from main_routers.system_router._shared import _validate_local_mutation_request
-from services.theme_packages import MAX_PACKAGE_BYTES, ThemePackageError, ThemePackageStore, parse_package
+from services.theme_packages import (
+    MAX_PACKAGE_BYTES,
+    ThemePackageError,
+    ThemePackageStore,
+    notify_selection_changed,
+    parse_package,
+    selection_changed_event,
+)
+from utils import tool_registration_credential
 from utils.config_manager import get_runtime_config_path
 
 router = APIRouter(tags=["theme-packages"], include_in_schema=False)
@@ -117,16 +124,34 @@ async def install(request: Request, sha256: Annotated[str, Query(pattern=r"^[0-9
     return JSONResponse(info, headers=_NO_STORE)
 
 
+@router.post(f"{_API}/internal/install-and-activate", dependencies=[Depends(_require_local)])
+async def internal_install_and_activate(
+    request: Request,
+    sha256: Annotated[str, Query(pattern=r"^[0-9a-f]{64}$")],
+    effects_enabled: bool = Query(False),
+):
+    if not tool_registration_credential.verify(
+        request.headers.get(tool_registration_credential.HEADER)
+    ):
+        raise HTTPException(403)
+    try:
+        data = await _package_body(request)
+        info = await run_in_threadpool(
+            lambda: _store().install_and_activate(data, sha256, effects_enabled)
+        )
+    except ThemePackageError as exc:
+        return _error(exc)
+    notify_selection_changed()
+    return JSONResponse(info, headers=_NO_STORE)
+
+
 @router.put(f"{_API}/active", dependencies=[Depends(_require_settings_request)])
 async def set_active_package(selection: Selection, request: Request):
     try:
         await run_in_threadpool(lambda: _store().set_active_package(selection.sha256, selection.effects_enabled))
     except (FileNotFoundError, ThemePackageError):
         raise HTTPException(404) from None
-    event = getattr(request.app.state, "theme_package_changed", None)
-    request.app.state.theme_package_changed = asyncio.Event()
-    if event is not None:
-        event.set()
+    notify_selection_changed()
     return Response(status_code=204, headers=_NO_STORE)
 
 
@@ -136,11 +161,8 @@ async def selection_changes(request: Request):
         raise HTTPException(403)
 
     async def events():
-        state = request.app.state
-        if not hasattr(state, "theme_package_changed"):
-            state.theme_package_changed = asyncio.Event()
         while True:
-            changed = state.theme_package_changed
+            changed = selection_changed_event()
             yield "event: selection\ndata: updated\n\n"
             await changed.wait()
 

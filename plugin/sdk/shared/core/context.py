@@ -6,6 +6,7 @@ SDK v2 contract that plugins should code against.
 
 from __future__ import annotations
 
+import base64
 from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, cast
@@ -34,6 +35,7 @@ if TYPE_CHECKING:
 _UNSET = object()
 _SDK_CONTEXT_ATTR_NAMES = (
     "plugin_id", "metadata", "logger", "config_path", "bus", "images", "models", "permissions",
+    "theme_packages",
 )
 _SDK_CONTEXT_METHOD_NAMES = (
     "get_own_config",
@@ -51,6 +53,7 @@ _SDK_CONTEXT_METHOD_NAMES = (
     "get_system_config",
     "query_memory",
     "run_update",
+    "theme_package_install_and_activate",
     "export_push",
     "finish",
     "push_message",
@@ -123,6 +126,10 @@ class SdkContext:
         self._models_ctx: PluginModelsProtocol | None = None
         self._permissions_ctx: object | None = None
         self._reply_tail_ctx: ReplyTailProtocol | None = None
+
+    @property
+    def theme_packages(self) -> "ThemePackagesClient":
+        return ThemePackagesClient(self)
 
     async def _send_request_and_wait_async(
         self,
@@ -394,6 +401,35 @@ class SdkContext:
             timeout=timeout,
         )
 
+    async def theme_package_install_and_activate(
+        self,
+        *,
+        package: bytes,
+        sha256: str | None = None,
+        effects_enabled: bool = False,
+        timeout: float = 30.0,
+    ) -> object:
+        if not isinstance(package, (bytes, bytearray)):
+            raise TypeError("package must be bytes")
+        if sha256 is not None and not isinstance(sha256, str):
+            raise TypeError("sha256 must be a string or None")
+        if type(effects_enabled) is not bool:
+            raise TypeError("effects_enabled must be a bool")
+        request_data: dict[str, Any] = {
+            "package_base64": base64.b64encode(bytes(package)).decode("ascii"),
+            "effects_enabled": effects_enabled,
+        }
+        if sha256 is not None:
+            request_data["sha256"] = sha256
+        return await self._send_request_and_wait_async(
+            method_name="theme_package_install_and_activate",
+            request_type="THEME_PACKAGE_INSTALL_AND_ACTIVATE",
+            request_data=request_data,
+            timeout=float(timeout),
+            wrap_result=True,
+        )
+
+
     async def export_push(
         self,
         *,
@@ -600,6 +636,28 @@ class SdkContext:
 
     def update_status(self, status: dict[str, object]) -> None:
         self._host_ctx.update_status(status)
+
+
+class ThemePackagesClient:
+    """Public theme-package namespace exposed as ``ctx.theme_packages``."""
+
+    def __init__(self, ctx: object):
+        self._ctx = ctx
+
+    async def install_and_activate(
+        self,
+        package_bytes: bytes,
+        effects_enabled: bool = False,
+        *,
+        sha256: str | None = None,
+        timeout: float = 30.0,
+    ) -> object:
+        return await self._ctx.theme_package_install_and_activate(
+            package=package_bytes,
+            sha256=sha256,
+            effects_enabled=effects_enabled,
+            timeout=timeout,
+        )
 
 
 def _is_sdk_context_compatible(ctx: object, attr_names: tuple[str, ...] = _SDK_CONTEXT_ATTR_NAMES) -> bool:

@@ -2014,6 +2014,92 @@ class PluginContext:
             operation="run_update",
         )
 
+    async def _theme_package_install_and_activate_async(
+        self,
+        *,
+        package: bytes,
+        sha256: Optional[str] = None,
+        effects_enabled: bool = False,
+        timeout: float = 30.0,
+    ) -> Dict[str, Any]:
+        if not isinstance(package, (bytes, bytearray)):
+            raise TypeError("package must be bytes")
+        if sha256 is not None and not isinstance(sha256, str):
+            raise TypeError("sha256 must be a string or None")
+        if type(effects_enabled) is not bool:
+            raise TypeError("effects_enabled must be a bool")
+        data: Dict[str, Any] = {
+            "package_base64": base64.b64encode(bytes(package)).decode("ascii"),
+            "effects_enabled": effects_enabled,
+        }
+        if sha256 is not None:
+            data["sha256"] = sha256
+        return await self._send_request_and_wait_async(
+            method_name="theme_package_install_and_activate",
+            request_type="THEME_PACKAGE_INSTALL_AND_ACTIVATE",
+            request_data=data,
+            timeout=float(timeout),
+            wrap_result=True,
+        )
+
+    @property
+    def theme_packages(self):
+        from plugin.sdk.shared.core.context import ThemePackagesClient
+
+        return ThemePackagesClient(self)
+
+    def theme_package_install_and_activate(
+        self,
+        *,
+        package: bytes,
+        sha256: Optional[str] = None,
+        effects_enabled: bool = False,
+        timeout: float = 30.0,
+    ):
+        """Install and activate a data-only theme package through the host."""
+        coro = self._theme_package_install_and_activate_async(
+            package=package,
+            sha256=sha256,
+            effects_enabled=effects_enabled,
+            timeout=timeout,
+        )
+        if self._is_in_event_loop():
+            return coro
+        return self._run_coro_sync(coro, operation="theme_package_install_and_activate")
+
+    async def theme_package_install_and_activate_async(
+        self,
+        *,
+        package: bytes,
+        sha256: Optional[str] = None,
+        effects_enabled: bool = False,
+        timeout: float = 30.0,
+    ) -> Dict[str, Any]:
+        return await self._theme_package_install_and_activate_async(
+            package=package,
+            sha256=sha256,
+            effects_enabled=effects_enabled,
+            timeout=timeout,
+        )
+
+    def theme_package_install_and_activate_sync(
+        self,
+        *,
+        package: bytes,
+        sha256: Optional[str] = None,
+        effects_enabled: bool = False,
+        timeout: float = 30.0,
+    ) -> Dict[str, Any]:
+        return self._run_coro_sync(
+            self._theme_package_install_and_activate_async(
+                package=package,
+                sha256=sha256,
+                effects_enabled=effects_enabled,
+                timeout=timeout,
+            ),
+            operation="theme_package_install_and_activate",
+        )
+
     async def _run_progress_async(
         self,
         *,

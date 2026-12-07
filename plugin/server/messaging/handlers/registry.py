@@ -31,6 +31,7 @@ def build_request_handlers() -> dict[str, RequestHandler]:
     )
     from plugin.server.messaging.handlers.export import handle_export_push
     from plugin.server.messaging.handlers.run_update import handle_run_update
+    from plugin.server.messaging.handlers.theme_package import handle_theme_package_install_and_activate
     from plugin.server.messaging.handlers.events import handle_event_get
     from plugin.server.messaging.handlers.lifecycle import handle_lifecycle_get
     from plugin.server.messaging.handlers.llm_tools import (
@@ -79,6 +80,7 @@ def build_request_handlers() -> dict[str, RequestHandler]:
         "USER_CONTEXT_GET": handle_user_context_get,
         "EXPORT_PUSH": handle_export_push,
         "RUN_UPDATE": handle_run_update,
+        "THEME_PACKAGE_INSTALL_AND_ACTIVATE": handle_theme_package_install_and_activate,
         "EVENT_GET": handle_event_get,
         "LIFECYCLE_GET": handle_lifecycle_get,
         "MESSAGE_DEL": handle_message_del,

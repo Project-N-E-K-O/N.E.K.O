@@ -519,7 +519,9 @@ def test_control_uplink_ceiling_clears_the_export_push_it_was_derived_from() -> 
     widest_measurable_control_frame = (
         int(plugin_settings.EXPORT_INLINE_BINARY_MAX_BYTES) * 4 // 3
     )
+    widest_theme_package_frame = 8 * 1024 * 1024 * 4 // 3 + 64 * 1024
     assert zmq_transport._control_uplink_max_bytes() > widest_measurable_control_frame
+    assert zmq_transport._control_uplink_max_bytes() > widest_theme_package_frame
 
 
 @pytest.mark.plugin_unit

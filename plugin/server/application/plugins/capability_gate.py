@@ -38,6 +38,7 @@ registry = CallRegistry()
 MEMORY_READ = PERMISSIONS["plugin_sdk.main_agent.memory:read"].id
 CONVERSATIONS_READ = PERMISSIONS["plugin_sdk.main_agent.conversations:read"].id
 MESSAGES_PUSH = PERMISSIONS["plugin_sdk.main_agent.messages:push"].id
+THEME_PACKAGES_WRITE = PERMISSIONS["plugin_sdk.theme.packages:write"].id
 
 # One row per judged control-RPC operation; all wrapped the same way.
 CAPABILITY_BY_OPERATION = {
@@ -47,6 +48,7 @@ CAPABILITY_BY_OPERATION = {
     "USER_CONTEXT_GET": MEMORY_READ,
     "CONVERSATION_REPLY_GET": CONVERSATIONS_READ,
     "CONVERSATION_INTERACTION_GET": CONVERSATIONS_READ,
+    "THEME_PACKAGE_INSTALL_AND_ACTIVATE": THEME_PACKAGES_WRITE,
 }
 
 # Codes the host and the standard executor produce; anything else is "ERROR".

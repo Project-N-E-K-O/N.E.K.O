@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 from dataclasses import dataclass, fields
 
 import pytest
@@ -145,6 +146,45 @@ async def test_sdk_context_forwards_replace_own_config() -> None:
     payload = await ctx.replace_own_config({"replacement": {"enabled": True}})
 
     assert payload == {"config": {"replacement": {"enabled": True}}}
+
+
+@pytest.mark.asyncio
+async def test_theme_packages_client_forwards_native_package() -> None:
+    class _ThemeCtx(_CoreCtx):
+        async def _send_request_and_wait_async(self, **kwargs):
+            self.request = kwargs
+            return {"installed": True}
+
+    host = _ThemeCtx()
+    ctx = SdkContext(host)
+
+    result = await ctx.theme_packages.install_and_activate(
+        b"zip-bytes", True, sha256="digest", timeout=2.0
+    )
+
+    assert result == {"installed": True}
+    assert host.request["method_name"] == "theme_package_install_and_activate"
+    assert host.request["request_type"] == "THEME_PACKAGE_INSTALL_AND_ACTIVATE"
+    assert host.request["request_data"] == {
+        "package_base64": base64.b64encode(b"zip-bytes").decode("ascii"),
+        "effects_enabled": True,
+        "sha256": "digest",
+    }
+    assert host.request["timeout"] == 2.0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("effects_enabled", "sha256"),
+    (("yes", None), (1, None), (True, 123)),
+)
+async def test_theme_packages_client_rejects_invalid_types(effects_enabled, sha256) -> None:
+    ctx = SdkContext(_CoreCtx())
+
+    with pytest.raises(TypeError):
+        await ctx.theme_packages.install_and_activate(
+            b"zip-bytes", effects_enabled, sha256=sha256
+        )
 
 
 @pytest.mark.asyncio

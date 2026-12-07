@@ -1637,6 +1637,7 @@ HIGH_RISK_BLIND_SPOT_TYPES = frozenset(
 )
 
 _MODELS = "plugin_sdk.models:invoke"
+_THEME_PACKAGES = "plugin_sdk.theme.packages:write"
 _NETWORK = "system.network:connect"
 _LISTEN = "system.network:listen"
 _PROCESS = "system.process:spawn"
@@ -1830,6 +1831,7 @@ _DATA_WRITE_METHODS = frozenset({"update", "clear", "__setitem__", "__delitem__"
 # SDK access points reported only under a permission id (no legacy name).
 _SDK_PERMISSION_SUFFIXES = (
     (".models.get_client", _MODELS),
+    (".theme_packages.install_and_activate", _THEME_PACKAGES),
     (".service.asgi", _LISTEN),
     (".service.bind_port", _LISTEN),
     (".service.ManagedAsgiServer", _LISTEN),

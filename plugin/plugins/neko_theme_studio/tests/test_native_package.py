@@ -8,6 +8,7 @@ import hashlib
 import importlib
 import importlib.util
 import io
+import os
 import sys
 import tempfile
 import types
@@ -19,7 +20,9 @@ import pytest
 from PIL import Image
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
-REPO_ROOT = next(
+REPO_ROOT = Path(
+    os.environ.get("NEKO_PLUGIN_TEST_REPO_ROOT", "")
+) if os.environ.get("NEKO_PLUGIN_TEST_REPO_ROOT") else next(
     (
         candidate
         for candidate in (Path.cwd(), *PLUGIN_ROOT.parents)
@@ -173,6 +176,26 @@ class NativePackageContractTests(unittest.TestCase):
         state = self._call(self.plugin.get_theme())
         self.assertTrue(state.is_ok(), getattr(state, "error", state))
         self.assertGreater(len(state.value["vars"]), 0)
+
+    def test_apply_theme_installs_and_activates_through_sdk(self) -> None:
+        calls = []
+
+        class _ThemePackages:
+            async def install_and_activate(self, package_bytes, effects_enabled, *, sha256):
+                calls.append((package_bytes, effects_enabled, sha256))
+                return {"ok": True}
+
+        self.ctx.theme_packages = _ThemePackages()
+        result = self._call(self.plugin.apply_theme(vars={"--nts-chat-bg": "#ffffff"}))
+
+        self.assertTrue(result.is_ok(), getattr(result, "error", result))
+        self.assertTrue(result.value["activated"])
+        self.assertEqual(result.value["theme_package"]["sha256"], calls[0][2])
+        self.assertEqual(hashlib.sha256(calls[0][0]).hexdigest(), calls[0][2])
+        self.assertIs(calls[0][1], True)
+        status = self._call(self.plugin.get_native_status())
+        self.assertTrue(status.value["capabilities"]["can_install"])
+        self.assertTrue(status.value["capabilities"]["can_activate"])
 
     def test_data_url_extensions_follow_image_content(self) -> None:
         expected = {"JPEG": ".jpg", "PNG": ".png", "WEBP": ".webp", "GIF": ".gif"}

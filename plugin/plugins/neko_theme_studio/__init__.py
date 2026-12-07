@@ -1995,11 +1995,16 @@ class NekoThemeStudioPlugin(NekoPluginBase):
         return f"{parts.scheme}://{parts.netloc}/settings/theme-packages"
 
     def _native_status(self) -> dict[str, Any]:
+        can_install = getattr(getattr(self, "ctx", None), "theme_packages", None) is not None
         return {
-            "mode": "native-package-import",
-            "requires_native_import": True,
+            "mode": "sdk-install-activate" if can_install else "native-package-import",
+            "requires_native_import": not can_install,
             "settings_url": self._native_settings_url(),
-            "capabilities": {"can_export": True, "can_install": False, "can_activate": False},
+            "capabilities": {
+                "can_export": True,
+                "can_install": can_install,
+                "can_activate": can_install,
+            },
         }
 
     @plugin_entry(
@@ -2014,7 +2019,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
     @plugin_entry(
         id="open_native_settings",
         name=tr("entries.open_native_settings.name", default="打开原生主题包设置"),
-        description=tr("entries.open_native_settings.description", default="返回主站主题包设置页 URL；插件不会代用户导入或激活。"),
+        description=tr("entries.open_native_settings.description", default="返回主站主题包设置页 URL，便于手动管理已安装主题。"),
         input_schema={"type": "object", "properties": {}},
     )
     async def open_native_settings(self, **_):
@@ -2082,6 +2087,35 @@ class NekoThemeStudioPlugin(NekoPluginBase):
             **self._native_status(),
             "state": self._read_unlocked(),
         }
+
+    async def _activate_current_theme(self) -> dict[str, Any]:
+        """Install the just-saved palette through the official SDK namespace."""
+        namespace = getattr(getattr(self, "ctx", None), "theme_packages", None)
+        if namespace is None:
+            return {"activated": False, "reason": "sdk_unavailable"}
+        try:
+            package = self._native_package_result(
+                self._with_material_vars(self._read_unlocked())
+            )
+            package_bytes = base64.b64decode(package["package_b64"], validate=True)
+            enabled = bool(self._read_unlocked().get("enabled", True))
+            installed = await namespace.install_and_activate(
+                package_bytes,
+                enabled,
+                sha256=package["sha256"],
+            )
+            return {
+                "activated": True,
+                "theme_package": {
+                    "filename": package["filename"],
+                    "sha256": package["sha256"],
+                    "size": package["size"],
+                },
+                "install_result": installed,
+            }
+        except Exception as exc:  # noqa: BLE001
+            self._log("warning", f"主题已保存，但自动启用失败：{exc}")
+            return {"activated": False, "activation_error": str(exc)}
 
     @plugin_entry(
         id="get_theme",
@@ -2510,9 +2544,12 @@ class NekoThemeStudioPlugin(NekoPluginBase):
                 # 否则调用方只看 status 会以为写成功了。
                 return Err(SdkError("没有写入任何改动：" + "；".join(errors)))
             result = self._native_package_result(palette)
+            result.update(await self._activate_current_theme())
             result["rejected"] = errors
             return Ok(result)
-        return Ok(self._native_package_result(palette))
+        result = self._native_package_result(palette)
+        result.update(await self._activate_current_theme())
+        return Ok(result)
 
     @plugin_entry(
         id="reset_theme",
@@ -2529,7 +2566,9 @@ class NekoThemeStudioPlugin(NekoPluginBase):
                 palette = default_palette()
                 palette["updated_at"] = _now_iso()
                 self._write_unlocked(palette)
-            return Ok(self._native_package_result(palette))
+            result = self._native_package_result(palette)
+            result.update(await self._activate_current_theme())
+            return Ok(result)
         except Exception as exc:  # noqa: BLE001
             return Err(SdkError(f"恢复默认主题失败：{exc}"))
 
@@ -2769,10 +2808,18 @@ class NekoThemeStudioPlugin(NekoPluginBase):
 
         if errors:
             self._log("warning", f"import_theme 拒绝 {len(errors)} 条：{errors[:3]}")
+            result = {
+                **self._with_material_vars(palette),
+                "rejected": errors,
+                "cleared": cleared,
+            }
+            result.update(await self._activate_current_theme())
             return Ok(
-                {**self._with_material_vars(palette), "rejected": errors, "cleared": cleared}
+                result
             )
-        return Ok({**self._with_material_vars(palette), "cleared": cleared})
+        result = {**self._with_material_vars(palette), "cleared": cleared}
+        result.update(await self._activate_current_theme())
+        return Ok(result)
 
     # ------------------------------------------------------- 主题仓库 / 背景图
 
@@ -4334,8 +4381,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
         rejected = outcome["rejected"]
         if rejected:
             self._log("warning", f"apply_saved_theme 拒绝 {len(rejected)} 条：{rejected[:3]}")
-        return Ok(
-            {
+        result = {
                 "applied": True,
                 "theme": outcome["theme"],
                 "light": outcome["light"],
@@ -4346,7 +4392,8 @@ class NekoThemeStudioPlugin(NekoPluginBase):
                 "material_locked": outcome.get("material_locked", False),
                 "material_enabled": outcome.get("material_enabled", False),
             }
-        )
+        result.update(await self._activate_current_theme())
+        return Ok(result)
 
     @plugin_entry(
         id="delete_theme",

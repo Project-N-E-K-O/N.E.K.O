@@ -484,6 +484,17 @@ def test_model_client_access_is_reported_as_models_invoke(tmp_path):
     assert report["capabilities"] == []
 
 
+def test_theme_package_install_is_reported_as_theme_write(tmp_path):
+    report = _scan(
+        tmp_path,
+        "class P:\n"
+        "    async def go(self):\n"
+        "        await self.ctx.theme_packages.install_and_activate(b'zip')\n",
+    )
+    assert report["permissions"]["plugin_sdk.theme.packages:write"]["basis"] == "suffix_match"
+    assert report["capabilities"] == []
+
+
 def test_evidence_cap_keeps_the_strongest_evidence(tmp_path, monkeypatch):
     monkeypatch.setattr(capability_analysis, "MAX_PERMISSION_EVIDENCE", 3)
     weak = "\n".join("self.ctx.push_message('x')" for _ in range(5))
@@ -912,7 +923,7 @@ def test_every_issue_code_has_a_message_in_all_locales():
 
 def test_permission_ids_cover_the_legacy_capabilities():
     assert set(capability_analysis.LEGACY_CAPABILITY_PERMISSIONS.values()) <= set(PERMISSION_IDS)
-    assert len(PERMISSION_IDS) == len(set(PERMISSION_IDS)) == 11
+    assert len(PERMISSION_IDS) == len(set(PERMISSION_IDS)) == 12
 
 
 # --- consent comparison across names ----------------------------------------------
@@ -3306,4 +3317,3 @@ def test_plain_imports_keep_the_downgrade(tmp_path):
         "import socket\n", "", 1
     )
     assert _bases(_scan(tmp_path, source)) == {CONNECT: "resolved_name", LISTEN: "resolved_name"}
-

@@ -60,6 +60,7 @@ def test_first_batch_vocabulary():
         "system.env:read",
         "plugin_sdk.main_agent.messages:push",
         "plugin_sdk.messenger.channel:bridge",
+        "plugin_sdk.theme.packages:write",
     )
     assert tuple(PERMISSIONS) == PERMISSION_IDS
     assert LOCK_PERMISSIONS == {MEMORY, "plugin_sdk.main_agent.conversations:read"}

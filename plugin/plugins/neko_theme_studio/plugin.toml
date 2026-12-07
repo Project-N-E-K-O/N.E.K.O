@@ -15,3 +15,6 @@ auto_start = false
 
 [permissions.require."system.fs:write"]
 reason = { zh-CN = "保存主题编辑、壁纸、预设与备份到插件数据目录。", zh-TW = "儲存主題編輯、桌布、預設與備份到外掛資料目錄。", en = "Save theme edits, wallpapers, presets and backups in the plugin data directory.", ja = "テーマの編集、壁紙、プリセット、バックアップをプラグインデータディレクトリに保存します。", ko = "테마 편집, 배경화면, 프리셋 및 백업을 플러그인 데이터 디렉터리에 저장합니다.", ru = "Сохранять изменения тем, обои, пресеты и резервные копии в каталоге данных плагина.", es = "Guardar cambios de tema, fondos, preajustes y copias de seguridad en el directorio de datos del plugin.", pt = "Salvar alterações de tema, papéis de parede, predefinições e backups no diretório de dados do plugin." }
+
+[permissions.require."plugin_sdk.theme.packages:write"]
+reason = { zh-CN = "通过官方 SDK 安装并启用用户选择的主题包。", zh-TW = "透過官方 SDK 安裝並啟用使用者選擇的主題包。", en = "Install and activate a user-selected theme package through the official SDK.", ja = "公式 SDK 経由でユーザーが選択したテーマパッケージをインストールして有効にします。", ko = "공식 SDK를 통해 사용자가 선택한 테마 패키지를 설치하고 활성화합니다.", ru = "Устанавливать и активировать выбранный пользователем пакет темы через официальный SDK.", es = "Instalar y activar un paquete de tema elegido por el usuario mediante el SDK oficial.", pt = "Instalar e ativar um pacote de tema escolhido pelo usuário pelo SDK oficial." }

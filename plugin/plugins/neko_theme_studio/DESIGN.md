@@ -4,7 +4,7 @@
 
 在不修改 N.E.K.O 宿主、不注入主站、不伪造主站 Origin/CSRF 的前提下，提供与原 `reference-theme` 主题工坊等价的编辑能力，并优先使用主线原生主题包格式。
 
-插件负责“编辑、预览、导出”，原生主题包窗口负责“导入、激活、卸载”。这条边界保证插件不会绕过宿主权限或破坏主题安装链。
+插件负责“编辑、预览、导出”，并通过官方 SDK 的 `ctx.theme_packages.install_and_activate` 安装与激活原生主题包。导入、原子写入和 active 指针更新仍由宿主主题包服务执行，插件不直接写宿主 store。
 
 ## 架构
 
@@ -12,13 +12,13 @@
 - `__init__.py`：仅使用 `plugin.sdk.plugin` 的异步 entry；状态写入 `self.data_path()`，不写只读 `plugin_dir`。
 - `theme_package.py`：生成主线原生 v2 ZIP（`manifest.json format_version=2`、`assets/neko/ui/*.json`、`images/`），并做路径、大小、引用与哈希校验。
 - Hosted/static 面板通过 `neko-hosted-surface-request` 消息桥调用 entry；UI 不直接请求主站 `/api/theme-packages`。
-- 导出的 `.neko-theme` 由用户在主站“主题包”窗口导入。`get_native_status` 明示 `requires_native_import=true`，不伪造一键安装或激活成功。
+- 宿主提供 `plugin_sdk.theme.packages:write` 权限与 `ctx.theme_packages` 时，应用主题会自动安装并启用；旧宿主回退为主站“主题包”窗口手动导入，`get_native_status` 如实报告能力。
 
 ## 功能对齐
 
 编辑、预设、背景、材质、时间表、导入导出、AI 辅助与 WCAG 检查保留；原生包下载和打开原生主题包设置是新增入口。
 
-旧插件的注入式“一键应用”被替换为“一键生成原生包 + 打开原生导入页”。这是插件安全边界下的等价结果，不再向主站注入脚本或写宿主 store。
+旧插件的注入式“一键应用”被替换为官方 SDK 安装与激活；旧宿主上回退为“一键生成原生包 + 打开原生导入页”。两条路径都不向主站注入脚本或写宿主 store。
 
 ## 数据与安全
 

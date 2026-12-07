@@ -183,6 +183,17 @@ class PluginPermissionsProtocol(Protocol):
     ) -> PermissionSubscriptionProtocol: ...
 
 
+class ThemePackagesProtocol(Protocol):
+    async def install_and_activate(
+        self,
+        package_bytes: bytes,
+        effects_enabled: bool = False,
+        *,
+        sha256: str | None = None,
+        timeout: float = 30.0,
+    ) -> object: ...
+
+
 class PluginContextProtocol(Protocol):
     @property
     def images(self) -> PluginImagesProtocol: ...
@@ -198,6 +209,9 @@ class PluginContextProtocol(Protocol):
 
     @property
     def reply_tail(self) -> ReplyTailProtocol: ...
+
+    @property
+    def theme_packages(self) -> ThemePackagesProtocol: ...
 
     plugin_id: str
     metadata: Metadata

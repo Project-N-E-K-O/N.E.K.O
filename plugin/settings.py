@@ -681,7 +681,8 @@ PLUGIN_ZMQ_MESSAGE_PUSH_BATCH_SIZE = max(
 # Env: NEKO_PLUGIN_ZMQ_CONTROL_UPLINK_MAX_BYTES
 PLUGIN_ZMQ_CONTROL_UPLINK_MAX_BYTES = _get_int_env(
     "NEKO_PLUGIN_ZMQ_CONTROL_UPLINK_MAX_BYTES",
-    4 * 1024 * 1024 + MESSAGE_PLANE_PAYLOAD_MAX_BYTES + 64 * 1024,
+    # Theme-package SDK calls may carry an 8 MiB ZIP as base64 (~11.18 MiB).
+    12 * 1024 * 1024,
 )
 
 # PUSH flush milliseconds, balancing small frequent batches versus large infrequent batches.
