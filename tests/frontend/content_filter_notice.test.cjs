@@ -46,6 +46,10 @@ function buildWebsocketStatusHarness(locale) {
     const discardEnd = wsSource.indexOf('                // -------- user_transcript_preview', discardStart);
     assert.ok(discardStart >= 0 && discardEnd > discardStart, 'Failed to slice response_discarded tail');
 
+    const turnAbandonedStart = wsSource.indexOf("                } else if (response.type === 'system' && response.data === 'turn abandoned') {");
+    const turnAbandonedEnd = wsSource.indexOf('                // -------- system turn end (agent_callback', turnAbandonedStart);
+    assert.ok(turnAbandonedStart >= 0 && turnAbandonedEnd > turnAbandonedStart, 'Failed to slice turn abandoned handler');
+
     const toasts = [];
     const appendedStatus = [];
     const clearedRollbacks = [];
@@ -143,6 +147,18 @@ function buildWebsocketStatusHarness(locale) {
         },
     );
 
+    const turnAbandonedRunner = vm.runInNewContext(
+        `(function(response, clearPendingRollbackForRequest, clearPendingPartialPolicyStatus) {
+            if (false) {
+            ${wsSource.slice(turnAbandonedStart, turnAbandonedEnd)}
+            }
+        })`,
+        {
+            window,
+            console: { log() {}, warn() {}, error() {} },
+        },
+    );
+
     return {
         S,
         window,
@@ -179,6 +195,17 @@ function buildWebsocketStatusHarness(locale) {
                 S,
                 text => appendedStatus.push(text),
                 () => null,
+                helperFns.clearPendingPartialPolicyStatus,
+            );
+        },
+        runTurnAbandoned(requestId = 'req-1') {
+            turnAbandonedRunner(
+                {
+                    type: 'system',
+                    data: 'turn abandoned',
+                    request_id: requestId,
+                },
+                id => window.reactChatWindowHost.clearPendingRollbackDraft(id),
                 helperFns.clearPendingPartialPolicyStatus,
             );
         },
@@ -287,4 +314,37 @@ test('API_POLICY_VIOLATION_PARTIAL timer skips stale version and waits for long 
     h2.scheduledTimers[0].fn();
     assert.equal(h2.appendedStatus.length, 0);
     assert.equal(h2.S._pendingPartialPolicyNotice, null);
+});
+
+test('turn abandoned clears pending partial policy notice even when buffer has leftover text', () => {
+    const h = buildWebsocketStatusHarness('zh-CN');
+    h.window._realisticGeminiBuffer = '半句残留';
+    h.window._isProcessingRealisticQueue = false;
+
+    h.runStatus({ code: 'API_POLICY_VIOLATION_PARTIAL', details: { finish_reason: 'content_filter' } }, 'req-abandoned');
+    assert.ok(h.S._pendingPartialPolicyNotice);
+    assert.equal(h.scheduledTimers.length, 1);
+
+    h.runTurnAbandoned('req-abandoned');
+    assert.equal(h.S._pendingPartialPolicyNotice, null);
+    assert.equal(h.scheduledTimers[0].cleared, true);
+    assert.equal(h.appendedStatus.length, 0);
+
+    // Firing the old timer (if somehow invoked) must stay a no-op.
+    h.scheduledTimers[0].fn();
+    assert.equal(h.appendedStatus.length, 0);
+});
+
+test('API_POLICY_VIOLATION_PARTIAL 30s fallback timer does not orphan notice when buffer has un-flushed fragment and queue is idle', () => {
+    const h = buildWebsocketStatusHarness('en');
+    h.window._realisticGeminiBuffer = 'trailing fragment without punctuation';
+    h.window._isProcessingRealisticQueue = false;
+
+    h.runStatus({ code: 'API_POLICY_VIOLATION_PARTIAL', details: { finish_reason: 'content_filter' } }, 'req-frag');
+    assert.ok(h.S._pendingPartialPolicyNotice);
+    assert.equal(h.scheduledTimers.length, 1);
+
+    h.scheduledTimers[0].fn();
+    assert.equal(h.S._pendingPartialPolicyNotice, null);
+    assert.equal(h.appendedStatus.length, 1);
 });

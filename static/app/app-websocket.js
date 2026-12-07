@@ -1913,20 +1913,20 @@
         }
         var version = window._realisticGeminiVersion || 0;
         var scheduleCheckTimer = function () {
-            if (!S._pendingPartialPolicyNotice || S._pendingPartialPolicyNotice.version !== version) {
+            var pending = S._pendingPartialPolicyNotice;
+            if (!pending || pending.version !== version) {
                 return;
             }
             if ((window._realisticGeminiVersion || 0) !== version) {
                 clearPendingPartialPolicyStatus();
                 return;
             }
-            if (hasPendingRealisticOutputBacklog()) {
-                if (window._isProcessingRealisticQueue) {
-                    S._pendingPartialPolicyNotice.timer = setTimeout(scheduleCheckTimer, 5000);
-                    return;
-                }
+            if (hasPendingRealisticOutputBacklog() && window._isProcessingRealisticQueue) {
+                pending.timer = setTimeout(scheduleCheckTimer, 5000);
+                return;
             }
-            flushPendingPartialPolicyStatus(false);
+            clearPendingPartialPolicyStatus();
+            appendAssistantStatusMessage(pending.text);
         };
         var timer = setTimeout(scheduleCheckTimer, 30000);
         S._pendingPartialPolicyNotice = {
@@ -6128,6 +6128,7 @@
                 // Never seal a bubble here; the interrupting turn owns the current one.
                 } else if (response.type === 'system' && response.data === 'turn abandoned') {
                     clearPendingRollbackForRequest(response.request_id);
+                    clearPendingPartialPolicyStatus();
 
                 // -------- system turn end (agent_callback — no proactive chat) --------
                 } else if (response.type === 'system' && response.data === 'turn end agent_callback') {

@@ -1062,6 +1062,7 @@ class _LifecycleMixin:
         observation_failed = False
         observation_completed = False
         status_reported = False
+        pending_policy_violation: Optional[dict[str, Any]] = None
         prefix_buffer = ""
         prefix_checked = True
         is_first_chunk = True
@@ -1250,12 +1251,16 @@ class _LifecycleMixin:
                         break
                     elif (safety_code := _extract_safety_violation_error_code(e)) is not None:
                         logger.warning(f"prompt_ephemeral: 检测到安全策略拦截，终止重试: {e}")
-                        if completion_mode == "response" and self.on_status_message:
-                            await self._emit_ephemeral_policy_violation(
-                                partial=bool(emitted_any or assistant_message_total),
-                                finish_reason=safety_code,
-                                error_type=error_type,
-                            )
+                        if (
+                            completion_mode == "response"
+                            and self.on_status_message
+                            and self._response_generation_is_active(response_generation)
+                        ):
+                            pending_policy_violation = {
+                                "partial": bool(emitted_any or assistant_message_total),
+                                "finish_reason": safety_code,
+                                "error_type": error_type,
+                            }
                             status_reported = True
                         if not emitted_any:
                             assistant_message = ""
@@ -1315,12 +1320,16 @@ class _LifecycleMixin:
                 assistant_message_total = ""
             elif (safety_code := _extract_safety_violation_error_code(e)) is not None:
                 logger.warning(f"prompt_ephemeral: 检测到安全策略拦截: {e}")
-                if completion_mode == "response" and self.on_status_message:
-                    await self._emit_ephemeral_policy_violation(
-                        partial=bool(assistant_message_total),
-                        finish_reason=safety_code,
-                        error_type=type(e).__name__,
-                    )
+                if (
+                    completion_mode == "response"
+                    and self.on_status_message
+                    and self._response_generation_is_active(response_generation)
+                ):
+                    pending_policy_violation = {
+                        "partial": bool(assistant_message_total),
+                        "finish_reason": safety_code,
+                        "error_type": type(e).__name__,
+                    }
                     status_reported = True
                 if not assistant_message_total:
                     assistant_message = ""
@@ -1392,50 +1401,31 @@ class _LifecycleMixin:
                     getattr(self, "model", None),
                     completion_mode,
                 )
-                if (
-                    completion_mode == "response"
-                    and not status_reported
-                    and not response_cancelled
-                    and not task_cancelled
-                    and self.on_status_message
-                ):
-                    finish_reason = getattr(self, "_last_finish_reason", None)
-                    block_reason = getattr(self, "_last_block_reason", None)
-                    prompt_tokens = getattr(self, "_last_prompt_tokens", None)
-                    if _is_safety_violation_signal(finish_reason, block_reason):
-                        await self._emit_ephemeral_policy_violation(
-                            partial=False,
-                            finish_reason=finish_reason,
-                            block_reason=block_reason,
-                            prompt_tokens=prompt_tokens,
-                        )
-                        status_reported = True
-            else:
-                if (
-                    completion_mode == "response"
-                    and not status_reported
-                    and not response_cancelled
-                    and not task_cancelled
-                    and self.on_status_message
-                ):
-                    finish_reason = getattr(self, "_last_finish_reason", None)
-                    block_reason = getattr(self, "_last_block_reason", None)
-                    prompt_tokens = getattr(self, "_last_prompt_tokens", None)
-                    if _is_safety_violation_signal(finish_reason, block_reason):
-                        await self._emit_ephemeral_policy_violation(
-                            partial=True,
-                            finish_reason=finish_reason,
-                            block_reason=block_reason,
-                            prompt_tokens=prompt_tokens,
-                        )
-                        status_reported = True
-                if on_committed_text:
-                    try:
-                        on_committed_text(committed_text)
-                    except Exception:
-                        logger.exception(
-                            "prompt_ephemeral on_committed_text callback failed"
-                        )
+            elif on_committed_text:
+                try:
+                    on_committed_text(committed_text)
+                except Exception:
+                    logger.exception(
+                        "prompt_ephemeral on_committed_text callback failed"
+                    )
+            if (
+                pending_policy_violation is None
+                and completion_mode == "response"
+                and not status_reported
+                and not response_cancelled
+                and not task_cancelled
+                and self.on_status_message
+            ):
+                finish_reason = getattr(self, "_last_finish_reason", None)
+                block_reason = getattr(self, "_last_block_reason", None)
+                if _is_safety_violation_signal(finish_reason, block_reason):
+                    pending_policy_violation = {
+                        "partial": bool(content_committed),
+                        "finish_reason": finish_reason,
+                        "block_reason": block_reason,
+                        "prompt_tokens": getattr(self, "_last_prompt_tokens", None),
+                    }
+                    status_reported = True
             if (content_committed or tool_round_kept) and on_committed:
                 try:
                     on_committed()
@@ -1537,6 +1527,24 @@ class _LifecycleMixin:
                     )
                 try:
                     await self._notify_reasoning_done(_reasoning_owner_seq)
+                    if (
+                        pending_policy_violation is not None
+                        and not interrupter_owned
+                        and not response_cancelled
+                        and not task_cancelled
+                        and getattr(self, "_completion_pending_generation", None)
+                        == response_generation
+                    ):
+                        try:
+                            await self._emit_ephemeral_policy_violation(
+                                **pending_policy_violation
+                            )
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception:
+                            logger.exception(
+                                "prompt_ephemeral policy violation notification failed"
+                            )
                 finally:
                     completion_taken_over = not self._take_completion(response_generation)
                 # The callback below is skipped exactly when someone else took the

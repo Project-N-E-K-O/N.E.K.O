@@ -928,3 +928,108 @@ async def test_realtime_connection_attached_clears_gemini_output_flag():
     client._on_connection_attached()
     assert client._gemini_turn_emitted_output is False
     assert client._gemini_current_transcript == ""
+
+
+@pytest.mark.asyncio
+async def test_ephemeral_displaced_safety_exception_stays_silent_and_completion_runs_before_status(monkeypatch):
+    def _build_offline():
+        offline = _make_bare_offline_client()
+        offline._reasoning_stream_seq = 0
+        offline._reasoning_active = False
+        offline._resident_generation = 0
+        offline._tool_scope_generation = 0
+        offline._proactive_round_generation = 0
+        offline._pending_budget_notices = []
+        offline._notify_response_start = lambda: None
+        offline._notify_response_done = lambda *_a, **_k: None
+        offline._begin_reasoning_stream = lambda: 1
+        offline._end_reasoning_stream = lambda *_a, **_k: None
+        offline._run_displaced_followup = AsyncMock()
+        offline._strip_answered_live_frames = lambda **_k: None
+        offline._open_context_tool_turn = lambda *_a: []
+        offline._close_context_tool_turn = lambda *_a: None
+        offline._schedule_conversation_fact = lambda *_a, **_k: None
+        offline._record_assistant_message = lambda *_a, **_k: None
+        offline._response_generations_active = set()
+        offline._active_response_generation = None
+        offline._response_generation = 0
+        offline._completion_pending_generation = None
+        offline._interrupter_owned_generations = set()
+        offline._response_guard_paused_generations = set()
+        offline.llm = SimpleNamespace()
+        return offline
+
+    # 1) Displaced turn raising safety exception must NOT emit policy notice.
+    offline1 = _build_offline()
+    statuses1: list[dict] = []
+
+    async def fake_status1(msg):
+        statuses1.append(json.loads(msg))
+
+    offline1.on_status_message = fake_status1
+
+    async def _displaced_safety_stream(*_a, **_k):
+        offline1._begin_response_generation("response", None)
+        if False:
+            yield  # pragma: no cover
+        raise _DummySafetyError("upstream content_filter blocked")
+
+    monkeypatch.setattr(offline1, "_astream_visible_with_tools", _displaced_safety_stream)
+    await offline1.prompt_ephemeral("hi", completion_mode="response")
+    assert statuses1 == []
+
+    # 2) Synchronous commits and _mark_completion_pending happen BEFORE awaiting on_status_message,
+    #    and an ordinary error inside on_status_message is isolated without breaking completion/cleanup.
+    offline2 = _build_offline()
+    events: list[str] = []
+
+    async def _partial_fail_status(_msg):
+        assert offline2._completion_pending_generation is not None
+        assert len(offline2._conversation_history) == 2
+        events.append("status_called")
+        raise RuntimeError("transient ui error")
+
+    async def _partial_done():
+        events.append("response_done")
+
+    async def _partial_safety_stream(*_a, **_k):
+        offline2._last_finish_reason = "content_filter"
+        offline2._last_block_reason = "SAFETY"
+        yield "partial text"
+
+    offline2.on_status_message = _partial_fail_status
+    offline2.on_response_done = _partial_done
+    monkeypatch.setattr(offline2, "_astream_visible_with_tools", _partial_safety_stream)
+    committed = await offline2.prompt_ephemeral(
+        "hi",
+        completion_mode="response",
+        on_committed=lambda: events.append("on_committed"),
+        on_committed_text=lambda txt: events.append(f"on_committed_text:{txt}"),
+    )
+    assert committed is True
+    assert events == [
+        "on_committed_text:partial text",
+        "on_committed",
+        "status_called",
+        "response_done",
+    ]
+    assert offline2._is_responding is False
+    assert offline2._completion_pending_generation is None
+
+    # 3) CancelledError from on_status_message still propagates while releasing completion window.
+    offline3 = _build_offline()
+
+    async def _cancel_status(_msg):
+        raise asyncio.CancelledError
+
+    async def _zero_safety_stream(*_a, **_k):
+        offline3._last_finish_reason = "content_filter"
+        if False:
+            yield  # pragma: no cover
+
+    offline3.on_status_message = _cancel_status
+    monkeypatch.setattr(offline3, "_astream_visible_with_tools", _zero_safety_stream)
+    with pytest.raises(asyncio.CancelledError):
+        await offline3.prompt_ephemeral("hi", completion_mode="response")
+    assert offline3._is_responding is False
+    assert offline3._completion_pending_generation is None
