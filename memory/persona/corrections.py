@@ -41,6 +41,7 @@ from memory.introspection import (
 )
 
 
+from utils.asyncio_retirement import await_retirement
 from utils.cloudsave_runtime import MaintenanceModeError, assert_cloudsave_writable
 
 
@@ -737,7 +738,35 @@ def _backfill_ambiguous_correction_ids(
         for row in corrections
         if isinstance(row, dict) and str(row.get('correction_id') or '').strip()
     }
-    kept_first_explicit: set[str] = set()
+    explicit_keeper_idx: dict[str, int] = {}
+    for ident in target_ambiguous:
+        if ident[0] != 'id':
+            continue
+        cid = ident[1]
+        matching_indices = [
+            idx for idx, row in enumerate(corrections)
+            if isinstance(row, dict) and _correction_queue_identity(row) == ident
+        ]
+        clarification_candidates: list[tuple[float, int]] = []
+        for idx in matching_indices:
+            row = corrections[idx]
+            if is_clarification_pending(row):
+                marked_ts = _parse_clarification_ts(
+                    row.get('clarification_marked_at')
+                    or row.get('queued_at')
+                    or row.get('created_at')
+                )
+                clarification_candidates.append(
+                    (marked_ts if marked_ts is not None else 0.0, idx)
+                )
+        if clarification_candidates:
+            # Prefer keeping the original ID on the earliest needs_confirm row
+            # (matching get_due_clarification's selection order) so an in-flight
+            # amark_clarification_surfaced receipt still maps to the asked row.
+            clarification_candidates.sort()
+            explicit_keeper_idx[cid] = clarification_candidates[0][1]
+        elif matching_indices:
+            explicit_keeper_idx[cid] = matching_indices[0]
     changed = False
 
     def _mint_unique_cid(preferred: str = '') -> str:
@@ -751,7 +780,7 @@ def _backfill_ambiguous_correction_ids(
                 used_cids.add(fresh)
                 return fresh
 
-    for row in corrections:
+    for idx, row in enumerate(corrections):
         if not isinstance(row, dict):
             continue
         identity = _correction_queue_identity(row)
@@ -766,9 +795,7 @@ def _backfill_ambiguous_correction_ids(
             changed = True
         else:
             existing_cid = identity[1]
-            if existing_cid not in kept_first_explicit:
-                kept_first_explicit.add(existing_cid)
-            else:
+            if idx != explicit_keeper_idx.get(existing_cid):
                 row['correction_id'] = _mint_unique_cid()
                 changed = True
     return changed
@@ -1678,10 +1705,24 @@ class CorrectionsMixin:
             pre_applied_pairs: list[tuple[int, dict]] = []
             llm_pairs: list[tuple[int, dict]] = []
 
+            from memory.long_term_sync import (
+                consistent_view_read,
+                require_consistent_views,
+            )
+
             for _attempt in range(2):
                 needs_settle_prune = False
                 async with self._get_alock(name):
-                    corrections = await self.aload_pending_corrections(name)
+                    char_dir = os.path.join(str(self._config_manager.memory_dir), name)
+                    corrections_path = self._corrections_path_readonly(name)
+                    # Check snapshot recovery fence before reading/mutating the
+                    # queue so a half-recovered view is never written back to disk.
+                    await asyncio.to_thread(require_consistent_views, char_dir)
+                    if corrections_path is not None:
+                        with consistent_view_read(corrections_path):
+                            corrections = await self.aload_pending_corrections(name)
+                    else:
+                        corrections = await self.aload_pending_corrections(name)
                     if not corrections:
                         return 0
                     if _attempt == 0 and any(is_pending_settle_sync(c) for c in corrections):
@@ -1733,27 +1774,33 @@ class CorrectionsMixin:
                                 break
                         if not pairs:
                             return 0
+                        # Read persona under the snapshot consistency fence BEFORE
+                        # any queue backfill write so a pending recovery aborts
+                        # without mutating persona_corrections.json.
+                        persona_view = await self._apeek_persona_locked(name)
                         # Assign durable correction_id values to ambiguous duplicate
                         # legacy rows before calling the LLM so every row in the
                         # batch carries a non-empty, unambiguous replay token.
                         if _backfill_ambiguous_correction_ids(
                             corrections, {i for i, _ in pairs},
                         ):
+                            await asyncio.to_thread(require_consistent_views, char_dir)
                             assert_cloudsave_writable(
                                 self._config_manager,
                                 operation="save",
                                 target=f"memory/{name}/persona_corrections.json",
                             )
-                            await atomic_write_json_async(
-                                self._corrections_path(name),
-                                corrections,
-                                indent=2,
-                                ensure_ascii=False,
+                            await await_retirement(
+                                atomic_write_json_async(
+                                    self._corrections_path(name),
+                                    corrections,
+                                    indent=2,
+                                    ensure_ascii=False,
+                                )
                             )
                         # Pre-check replay tokens against persona before invoking
                         # the LLM so rows already committed prior to a queue-write
                         # crash are drained without a redundant model call.
-                        persona_view = await self._apeek_persona_locked(name)
                         ambiguous_precheck = _find_ambiguous_correction_identities(corrections)
                         pre_applied_pairs = []
                         llm_pairs = []
@@ -3348,8 +3395,12 @@ class CorrectionsMixin:
                             raw[entry_key] = deepcopy(item[queued_key])
                     return self._normalize_entry(raw)
 
+                replay_cid = _correction_replay_token(
+                    item,
+                    _find_ambiguous_correction_identities(corrections),
+                )
                 already_applied = _is_correction_already_applied(
-                    persona, entity, item_subject, item_cid,
+                    persona, entity, item_subject, replay_cid,
                 )
 
                 # Unlike automated batch resolution, manual UI resolution

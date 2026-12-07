@@ -3,6 +3,7 @@
 handled markers, and ambiguous legacy row ID backfilling."""
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -40,12 +41,19 @@ def _install(tmpdir: str):
     return pm, cm
 
 
-def _make_counting_llm(payload: list[dict] | None = None, *, error: Exception | None = None):
+def _make_counting_llm(
+    payload: list[dict] | None = None,
+    *,
+    error: Exception | None = None,
+    on_invoke=None,
+):
     """Build a chat-LLM mock that records call count and received prompts."""
     calls: list[str] = []
 
     async def _ainvoke(prompt_arg, *_args, **_kwargs):
         calls.append(str(prompt_arg))
+        if on_invoke is not None:
+            on_invoke()
         if error is not None:
             raise error
         resp = MagicMock()
@@ -336,27 +344,38 @@ async def test_ambiguous_duplicate_legacy_rows_backfill_ids_and_replay_without_l
                 raise OSError("disk failure on final queue consume")
         return await real_write(path, *args, **kwargs)
 
+    persisted_before_llm: list[tuple[str, str]] = []
+
+    def _check_queue_before_llm():
+        disk_before_llm = _read_disk_json(pm._corrections_path("Xiaotian"))
+        assert len(disk_before_llm) == 2
+        c0 = disk_before_llm[0].get("correction_id")
+        c1 = disk_before_llm[1].get("correction_id")
+        assert isinstance(c0, str) and c0
+        assert isinstance(c1, str) and c1
+        assert c0 != c1
+        persisted_before_llm.append((c0, c1))
+
     monkeypatch.setattr(corrections_mod, "atomic_write_json_async", _fail_second_queue_write)
     payload = (
         [{"index": 0, "action": "keep_old"}, {"index": 1, "action": "keep_old"}]
         if no_landing
         else [{"index": 0, "action": "keep_new"}, {"index": 1, "action": "keep_new"}]
     )
-    llm1, calls1 = _make_counting_llm(payload)
+    llm1, calls1 = _make_counting_llm(payload, on_invoke=_check_queue_before_llm)
     with patch("utils.llm_client.create_chat_llm", return_value=llm1):
         with pytest.raises(OSError, match="disk failure on final queue consume"):
             await pm.resolve_corrections("Xiaotian")
     assert len(calls1) == 1
     assert queue_write_count == 2
+    assert len(persisted_before_llm) == 1
 
-    # Both duplicate legacy rows now have distinct durable correction_ids on disk.
+    # Both duplicate legacy rows keep those same distinct correction_ids on disk.
     on_disk_queue = await pm.aload_pending_corrections("Xiaotian")
     assert len(on_disk_queue) == 2
     cid0 = on_disk_queue[0].get("correction_id")
     cid1 = on_disk_queue[1].get("correction_id")
-    assert isinstance(cid0, str) and cid0
-    assert isinstance(cid1, str) and cid1
-    assert cid0 != cid1
+    assert (cid0, cid1) == persisted_before_llm[0]
 
     # Replay on a fresh manager skips LLM completely and drains both rows.
     monkeypatch.setattr(corrections_mod, "atomic_write_json_async", real_write)
@@ -703,3 +722,213 @@ async def test_manual_resolve_respects_section_handled_marker_as_already_applied
     assert await pm.aload_pending_corrections("Xiaotian") == []
     texts = [e["text"] for e in pm._get_section_facts(await pm.aensure_persona("Xiaotian"), "master")]
     assert texts == ["Existing fact"]
+
+
+@pytest.mark.asyncio
+async def test_manual_resolve_respects_legacy_replay_token_on_no_landing_row(tmp_path, monkeypatch):
+    """Manual resolution on an unambiguous legacy row without correction_id must match
+    a previously committed legacy_cid_* section handled marker and skip keep_new."""
+    from memory.persona import corrections as corrections_mod
+
+    pm, _ = _install(str(tmp_path))
+    await _seed_master_fact(pm, "Xiaotian", "Unrelated fact")
+    await pm._aqueue_correction("Xiaotian", "Vanished old", "Rejected new", "master")
+    queued = await pm.aload_pending_corrections("Xiaotian")
+    queued[0].pop("correction_id", None)
+    await corrections_mod.atomic_write_json_async(
+        pm._corrections_path("Xiaotian"), queued, indent=2, ensure_ascii=False,
+    )
+
+    real_write = corrections_mod.atomic_write_json_async
+
+    async def _fail_queue_write(path, *args, **kwargs):
+        if str(path).endswith("persona_corrections.json"):
+            raise OSError("crash before queue rewrite")
+        return await real_write(path, *args, **kwargs)
+
+    monkeypatch.setattr(corrections_mod, "atomic_write_json_async", _fail_queue_write)
+    llm1, _ = _make_counting_llm([{"index": 0, "action": "keep_old"}])
+    with patch("utils.llm_client.create_chat_llm", return_value=llm1):
+        with pytest.raises(OSError, match="crash before queue rewrite"):
+            await pm.resolve_corrections("Xiaotian")
+
+    monkeypatch.setattr(corrections_mod, "atomic_write_json_async", real_write)
+    pm_restart, _ = _install(str(tmp_path))
+    result = await pm_restart.aresolve_correction_manual(
+        "Xiaotian",
+        0,
+        "keep_new",
+        expected_old_text="Vanished old",
+        expected_new_text="Rejected new",
+        expected_entity="master",
+    )
+    assert result["remaining_corrections"] == 0
+    assert await pm_restart.aload_pending_corrections("Xiaotian") == []
+    texts = [
+        e["text"]
+        for e in pm_restart._get_section_facts(await pm_restart.aensure_persona("Xiaotian"), "master")
+    ]
+    assert texts == ["Unrelated fact"]
+
+
+@pytest.mark.asyncio
+async def test_duplicate_explicit_id_preserves_needs_confirm_row_for_clarification_receipt(tmp_path):
+    """When a normal row and a needs_confirm row share an explicit correction_id,
+    disambiguation must keep the original ID on the needs_confirm row so an in-flight
+    amark_clarification_surfaced receipt still increments its ask count."""
+    from memory.persona import corrections as corrections_mod
+
+    pm, _ = _install(str(tmp_path))
+    await _seed_master_fact(pm, "Xiaotian", "Normal old")
+    await _seed_master_fact(pm, "Xiaotian", "Clarify old")
+    await corrections_mod.atomic_write_json_async(
+        pm._corrections_path("Xiaotian"),
+        [
+            {
+                "correction_id": "shared_cid_x",
+                "entity": "master",
+                "old_text": "Normal old",
+                "new_text": "Normal new",
+                "created_at": "2026-01-01T00:00:00",
+            },
+            {
+                "correction_id": "shared_cid_x",
+                "entity": "master",
+                "old_text": "Clarify old",
+                "new_text": "Clarify new",
+                "status": "needs_confirm",
+                "clarification_marked_at": 1_700_000_000.0,
+                "clarification_ask_count": 0,
+                "clarification_last_surfaced_at": None,
+                "created_at": "2026-01-02T00:00:00",
+            },
+        ],
+        indent=2,
+        ensure_ascii=False,
+    )
+
+    llm, calls = _make_counting_llm([{"index": 0, "action": "keep_new"}])
+    with patch("utils.llm_client.create_chat_llm", return_value=llm):
+        resolved = await pm.resolve_corrections("Xiaotian")
+    assert resolved == 1
+    assert len(calls) == 1
+
+    remaining = await pm.aload_pending_corrections("Xiaotian")
+    assert len(remaining) == 1
+    assert remaining[0]["status"] == "needs_confirm"
+    assert remaining[0]["correction_id"] == "shared_cid_x"
+
+    recorded = await pm.amark_clarification_surfaced(
+        "Xiaotian", ["shared_cid_x"], count_ask=True, now=1_700_000_100.0,
+    )
+    assert recorded == ["shared_cid_x"]
+    after_surface = await pm.aload_pending_corrections("Xiaotian")
+    assert after_surface[0]["clarification_ask_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_backfill_aborts_before_writing_queue_when_snapshot_recovery_is_pending(tmp_path):
+    """Unclosed long-term snapshot recovery journal must abort resolve_corrections
+    before backfilling ambiguous IDs back onto persona_corrections.json."""
+    from memory.long_term_sync import JOURNAL, LongTermMemoryRecoveryRequired
+    from memory.persona import corrections as corrections_mod
+
+    pm, _ = _install(str(tmp_path))
+    await _seed_master_fact(pm, "Xiaotian", "Old fact")
+    dup = {
+        "old_text": "Old fact",
+        "new_text": "New fact",
+        "entity": "master",
+        "created_at": "2026-01-01T00:00:00",
+    }
+    queue_path = pm._corrections_path("Xiaotian")
+    await corrections_mod.atomic_write_json_async(
+        queue_path, [dict(dup), dict(dup)], indent=2, ensure_ascii=False,
+    )
+    with open(queue_path, encoding="utf-8") as f:
+        before_raw = f.read()
+
+    journal_path = os.path.join(str(tmp_path), "Xiaotian", JOURNAL)
+    with open(journal_path, "w", encoding="utf-8") as f:
+        json.dump({"phase": "open"}, f)
+
+    llm, calls = _make_counting_llm(
+        error=AssertionError("LLM must not run during pending snapshot recovery"),
+    )
+    with patch("utils.llm_client.create_chat_llm", return_value=llm):
+        with pytest.raises(LongTermMemoryRecoveryRequired):
+            await pm.resolve_corrections("Xiaotian")
+
+    assert calls == []
+    with open(queue_path, encoding="utf-8") as f:
+        assert f.read() == before_raw
+
+
+@pytest.mark.asyncio
+async def test_backfill_write_awaits_retirement_before_releasing_data_lock_on_cancel(
+    tmp_path, monkeypatch,
+):
+    """Cancelling resolve_corrections during ambiguous-ID backfill must finish the
+    in-flight atomic queue write before releasing the character data lock."""
+    from memory.persona import corrections as corrections_mod
+
+    pm, _ = _install(str(tmp_path))
+    await _seed_master_fact(pm, "Xiaotian", "Old fact")
+    dup = {
+        "old_text": "Old fact",
+        "new_text": "New fact",
+        "entity": "master",
+        "created_at": "2026-01-01T00:00:00",
+    }
+    queue_path = pm._corrections_path("Xiaotian")
+    await corrections_mod.atomic_write_json_async(
+        queue_path, [dict(dup), dict(dup)], indent=2, ensure_ascii=False,
+    )
+
+    real_write = corrections_mod.atomic_write_json_async
+    write_started = asyncio.Event()
+    allow_write_finish = asyncio.Event()
+    write_finished = False
+
+    async def _slow_backfill_write(path, *args, **kwargs):
+        nonlocal write_finished
+        if str(path).endswith("persona_corrections.json") and not write_started.is_set():
+            write_started.set()
+            await allow_write_finish.wait()
+            res = await real_write(path, *args, **kwargs)
+            write_finished = True
+            return res
+        return await real_write(path, *args, **kwargs)
+
+    monkeypatch.setattr(corrections_mod, "atomic_write_json_async", _slow_backfill_write)
+    llm, _ = _make_counting_llm([{"index": 0, "action": "keep_new"}, {"index": 1, "action": "keep_new"}])
+
+    with patch("utils.llm_client.create_chat_llm", return_value=llm):
+        resolve_task = asyncio.create_task(pm.resolve_corrections("Xiaotian"))
+        enqueue_task = None
+        try:
+            await write_started.wait()
+            resolve_task.cancel()
+            await asyncio.sleep(0)
+
+            # Data lock must still be held until the in-flight write retires.
+            assert pm._get_alock("Xiaotian").locked() is True
+            assert write_finished is False
+
+            enqueue_task = asyncio.create_task(
+                pm._aqueue_correction("Xiaotian", "Concurrent old", "Concurrent new", "master")
+            )
+            await asyncio.sleep(0)
+            assert not enqueue_task.done()
+        finally:
+            allow_write_finish.set()
+
+        with pytest.raises(asyncio.CancelledError):
+            await resolve_task
+        assert enqueue_task is not None
+        await enqueue_task
+
+    assert write_finished is True
+    on_disk = await pm.aload_pending_corrections("Xiaotian")
+    assert len(on_disk) == 3
+    assert any(row.get("old_text") == "Concurrent old" for row in on_disk)
