@@ -593,18 +593,18 @@
         elements.profileControls.hidden = enrollmentBusy
             || (!state.profileAvailable && !state.requestedEnabled);
         elements.profileActions.hidden = !state.profileAvailable || enrollmentBusy;
-        elements.statusDot.className = 'status-dot nk-status-dot';
+        elements.statusDot.className = 'status-dot';
         if (state.effectiveEnabled) {
-            elements.statusDot.classList.add('ready', 'nk-status-dot--ok');
+            elements.statusDot.classList.add('ready');
         } else if (state.profileAvailable) {
-            elements.statusDot.classList.add('warning', 'nk-status-dot--warn');
+            elements.statusDot.classList.add('warning');
         }
         const nextProfileStatusText = reasonMessage();
         if (elements.profileStatus.textContent !== nextProfileStatusText) {
             const shouldAnimateStatus = state.initialized && Boolean(elements.profileStatus.textContent);
             elements.profileStatus.textContent = nextProfileStatusText;
-            if (shouldAnimateStatus && elements.profileStatus.classList) {
-                elements.profileStatus.classList.remove('is-swapping');
+            if (shouldAnimateStatus && elements.profileStatus.classList && typeof elements.profileStatus.offsetWidth === 'number') {
+                elements.profileStatus.classList.toggle('is-swapping', false);
                 void elements.profileStatus.offsetWidth;
                 elements.profileStatus.classList.add('is-swapping');
             }
@@ -807,7 +807,7 @@
             if (elements.prompt.textContent !== (prompt || '')) {
                 elements.prompt.textContent = prompt || '';
                 if (prompt && elements.prompt.classList && typeof elements.prompt.offsetWidth === 'number') {
-                    elements.prompt.classList.remove('is-swapping');
+                    elements.prompt.classList.toggle('is-swapping', false);
                     void elements.prompt.offsetWidth;
                     elements.prompt.classList.add('is-swapping');
                 }
@@ -1849,7 +1849,7 @@
                 const track = elements.filter.nextElementSibling;
                 if (track) window.NekoUI.flash(track);
             }
-            updateFilter();
+            return updateFilter();
         });
         if (elements.retry) elements.retry.addEventListener('click', retryConnection);
         window.addEventListener('localechange', render);
