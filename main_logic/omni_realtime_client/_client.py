@@ -145,6 +145,9 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
             base_url=base_url,
             livestream_mode=bool(livestream_mode),
         )
+        # Kept for the silence-timeout notice, so it names the cause this client
+        # timed out on (see _enable_silence_timeout below).
+        self._effective_api_type = _effective_api_type
         self._realtime_dialect = resolve_realtime_dialect(
             _effective_api_type,
             self.model,
