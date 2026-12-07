@@ -482,10 +482,10 @@ def reclaim_untracked_generations_sync(
 
     Triggered on startup when ``plugin_host_state.json`` was absent before
     legacy import/load (loss/reset recovery, whether legacy flat files were
-    imported or none existed). Restored backups that already have a
-    ``plugin_host_state.json`` on disk lacking ``.g/`` records instead preserve
-    valid ``.g/`` and ``.v/`` directories without auto-sweeping in ``gc.run()``.
-    Recovered plugins are recorded with ``channel="manual"`` and
+    imported or none existed). Once ``plugin_host_state.json`` exists,
+    ``gc.run()`` treats it as the single source of truth and sweeps untracked
+    ``.g/`` and ``.v/`` directories past ``orphan_grace_seconds`` (300s by
+    default). Recovered plugins are recorded with ``channel="manual"`` and
     ``autostart_gate="pending"`` (fail-closed) so existing installations are not
     destroyed by startup GC and never silently autostart.
     """

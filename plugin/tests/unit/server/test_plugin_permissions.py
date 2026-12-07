@@ -2632,3 +2632,32 @@ def test_current_source_user_gen_prefers_exact_rel_key_then_normalized(
     )
     permission_service._source_cache.clear()
     assert permission_service.current_source("demo") == PluginSource("market", "mkt-nfd")
+
+
+def test_permission_store_notifies_listeners_after_recovering_from_corrupt_state(
+    tmp_path: Path,
+) -> None:
+    from plugin.server.infrastructure import plugin_permissions as perms_mod
+    from plugin.server.infrastructure.host_state_store import HostStateStore
+
+    host_path = tmp_path / "plugin_host_state.json"
+    host_store = HostStateStore(path=host_path)
+    perm_store = PluginPermissionStore(host_state_store=host_store)
+    events: list[frozenset[str] | None] = []
+    perms_mod.add_change_listener(events.append)
+    try:
+        perm_store.decide("demo", MEMORY_READ, "granted")
+        saved_doc = host_path.read_text(encoding="utf-8")
+        events.clear()
+
+        host_path.write_text("{corrupt json", encoding="utf-8")
+        with pytest.raises(ServerDomainError):
+            perm_store.read("demo")
+        assert perm_store._was_corrupt is True
+
+        host_path.write_text(saved_doc, encoding="utf-8")
+        assert MEMORY_READ in perm_store.read("demo")["permissions"]
+        assert events == [None]
+        assert perm_store._was_corrupt is False
+    finally:
+        perms_mod.remove_change_listener(events.append)

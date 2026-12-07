@@ -731,7 +731,8 @@ class HostStateStore:
         return _ensure_imported_or_load(self, **kwargs)
 
     # ------------------------------------------------------------------
-    # Hot reads (O(1) zero-I/O, lock-free on immutable _StoreView once loaded)
+    # Hot reads (lock-free on immutable _StoreView once loaded; path cache
+    # stats storage_policy.json only when no explicit path/env override is set)
     # ------------------------------------------------------------------
 
     def _get_loaded_view(self) -> _StoreView:

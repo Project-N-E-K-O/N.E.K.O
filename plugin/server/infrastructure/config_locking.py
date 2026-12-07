@@ -6,11 +6,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Protocol
 
-from plugin.core.config_locking import (
-    _plugin_update_locks,
-    _plugin_update_locks_guard,
-    get_plugin_update_lock,
-)
+from plugin.core.config_locking import get_plugin_update_lock
 from plugin.logging_config import get_logger
 
 logger = get_logger("server.infrastructure.config_locking")

@@ -401,6 +401,7 @@ class PluginPermissionStore:
         self._host_state_store_override = host_state_store
         self._lock = threading.RLock()
         self._initialized_path: Path | None = None
+        self._was_corrupt = False
 
     # ------------------------------------------------------------------
     # Backing HostStateStore resolution & loading
@@ -428,6 +429,8 @@ class PluginPermissionStore:
                 else:
                     store.refresh_if_changed()
             except ServerDomainError as exc:
+                if store.corrupt_locked:
+                    self._was_corrupt = True
                 mapped = _map_host_state_error(exc)
                 _errors.failed(
                     "save" if mapped.code == WRITE_FAILED else "read",
@@ -455,6 +458,8 @@ class PluginPermissionStore:
             try:
                 store.refresh_if_changed()
             except ServerDomainError as exc:
+                if store.corrupt_locked:
+                    self._was_corrupt = True
                 mapped = _map_host_state_error(exc)
                 _errors.failed(
                     "read",
@@ -473,6 +478,7 @@ class PluginPermissionStore:
                 raise _read_failed("Plugin permission storage is unavailable") from exc
 
         if store.corrupt_locked:
+            self._was_corrupt = True
             exc = store.corrupt_error or ServerDomainError(
                 HOST_STATE_CORRUPT,
                 "Plugin host state is damaged and cannot be read",
@@ -494,8 +500,9 @@ class PluginPermissionStore:
             raise mapped from exc
 
         _errors.recovered("read", "plugin permission store can be read again")
-        if self._initialized_path != path:
+        if self._initialized_path != path or self._was_corrupt:
             self._initialized_path = path
+            self._was_corrupt = False
             _notify_change(None)
         return store
 
