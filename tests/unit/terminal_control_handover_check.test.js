@@ -665,3 +665,44 @@ test('a recording desktop pet window keeps saying a handover is coming until it 
   assert.equal(byId.get('neko-terminal-queue-card'), undefined);
   stop();
 });
+
+test('a read-only page can still close a startup notice that covers it', () => {
+  // The changelog / notice / survey overlays cover the whole page; in the
+  // desktop pet window there is no card to take control first, so a click
+  // inside them passes the lock (their writes to the server stay blocked).
+  const LOCK_SOURCE = fs.readFileSync(path.join(ROOT, 'static', 'app', 'app-readonly-lock.js'), 'utf8');
+  const { doc } = cardDocument();
+  doc.documentElement = { classList: { add() {}, remove() {} } };
+  const listeners = [];
+  const toasts = [];
+  const { control, stop } = loadModule([], {
+    preload: [[LOCK_SOURCE, 'app-readonly-lock.js']],
+    window: {
+      __NEKO_MULTI_WINDOW__: true,
+      addEventListener: (type, fn) => listeners.push([type, fn]),
+      dispatchEvent() {},
+      showStatusToast: (text) => toasts.push(text),
+    },
+    globals: { document: doc, navigator: {}, CustomEvent: class { constructor(type) { this.type = type; } } },
+  });
+  control.receive({ event: 'role', role: 'readonly' });
+  toasts.length = 0;
+  const inside = (id) => ({
+    nodeType: 1,
+    closest: (selector) => (selector.split(',').map((s) => s.trim()).includes(id) ? {} : null),
+  });
+  const click = (target) => {
+    const event = {
+      type: 'click', cancelable: true, target, prevented: false,
+      preventDefault() { this.prevented = true; }, stopImmediatePropagation() {},
+    };
+    listeners.filter(([type]) => type === 'click').forEach(([, fn]) => fn(event));
+    return event.prevented;
+  };
+  assert.equal(click(inside('#prominent-notice-overlay')), false);
+  assert.equal(click(inside('#survey-modal-overlay')), false);
+  assert.deepEqual(toasts, []);
+  assert.equal(click({ nodeType: 1, closest: () => null }), true); // the model stays locked
+  assert.equal(toasts.length, 1);
+  stop();
+});

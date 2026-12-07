@@ -26,7 +26,11 @@
     // terminal-control module handles their clicks. Matched by selector so
     // the React chat bundle does not need rebuilding.
     var ALLOW_SELECTOR = '[' + ALLOW_ATTR + '], #micButton, #textSendButton, [id$="-btn-mic"], '
-        + '.send-button-circle, [data-compact-hit-region-id="input:tool-toggle"]';
+        + '.send-button-circle, [data-compact-hit-region-id="input:tool-toggle"], '
+        // Startup notices (changelog, notices, survey) cover the page until
+        // closed. Closing one is local; what it sends the server is still
+        // blocked below, so it comes back on the controller.
+        + '#prominent-notice-overlay, #survey-modal-overlay';
     // Chat history: scroll, select and copy text, but no clicks.
     var HISTORY_SELECTOR = '.message-list, .message-list-shell, #chatContainer, #chat-container';
     var BLOCKED_EVENTS = [
