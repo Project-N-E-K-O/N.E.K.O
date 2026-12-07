@@ -89,6 +89,14 @@ def is_pending_settle_sync(item: object) -> bool:
     )
 
 
+def _may_have_in_flight_clarification_receipt(item: object) -> bool:
+    """Return True when a row may still receive a late clarification-surfaced receipt."""
+    return (
+        is_clarification_pending(item)
+        or (isinstance(item, dict) and bool(item.get('clarification_reopened')))
+    )
+
+
 def _clarification_id(item: object) -> str:
     """Extract the stable identifier of a clarification row, or '' when absent."""
     if not isinstance(item, dict):
@@ -775,11 +783,12 @@ def _backfill_ambiguous_correction_ids(
     can be unambiguously matched, stamped, and replayed without extra LLM calls.
     When an explicit ID is duplicated and already committed in ``persona``, the
     committed row retains its original replay ID only when its owner can be
-    uniquely distinguished; otherwise the ambiguous explicit-ID group is left
+    uniquely distinguished (including ``pending_settle_sync`` rows that already
+    stamped ``persona``); otherwise the ambiguous explicit-ID group is left
     untouched rather than guessing by queue order. Any reassigned
-    ``needs_confirm`` row preserves the original ID in
-    ``clarification_receipt_id`` so an in-flight ``amark_clarification_surfaced``
-    receipt still maps to the asked row.
+    ``needs_confirm`` or ``clarification_reopened`` row preserves the original
+    ID in ``clarification_receipt_id`` so an in-flight
+    ``amark_clarification_surfaced`` receipt still maps to the asked row.
     """
     if not corrections or not target_indices:
         return False
@@ -811,11 +820,11 @@ def _backfill_ambiguous_correction_ids(
             idx for idx, row in enumerate(corrections)
             if isinstance(row, dict) and _correction_queue_identity(row) == ident
         ]
-        applied_normal_entries: list[tuple[int, str, object | None]] = []
+        applied_entries: list[tuple[int, str, object | None]] = []
         if isinstance(persona, dict):
             for idx in matching_indices:
                 row = corrections[idx]
-                if is_clarification_pending(row) or is_pending_settle_sync(row):
+                if is_clarification_pending(row):
                     continue
                 scope_info = _resolve_correction_item_scope(row)
                 if (
@@ -824,7 +833,7 @@ def _backfill_ambiguous_correction_ids(
                         persona, scope_info[0], scope_info[1], cid,
                     )
                 ):
-                    applied_normal_entries.append((idx, scope_info[0], scope_info[1]))
+                    applied_entries.append((idx, scope_info[0], scope_info[1]))
         clarification_candidates: list[tuple[float, int]] = []
         for idx in matching_indices:
             row = corrections[idx]
@@ -837,26 +846,28 @@ def _backfill_ambiguous_correction_ids(
                 clarification_candidates.append(
                     (marked_ts if marked_ts is not None else 0.0, idx)
                 )
-        if len(applied_normal_entries) == 1:
-            # Exactly one normal row's scope carries this committed ID: keep it
-            # on that row so replay hits the zero-LLM pre-check; any reassigned
-            # needs_confirm sibling keeps the old ID in clarification_receipt_id.
-            explicit_keeper_idx[cid] = applied_normal_entries[0][0]
-        elif len(applied_normal_entries) > 1:
-            # Multiple normal rows match the committed ID in the same scope:
-            # distinguish strictly by stamped fact-entry wording (never guess
-            # by queue order, and never guess over textless section markers).
+        if len(applied_entries) == 1:
+            # Exactly one non-clarification row's scope carries this committed
+            # ID (whether normal or pending_settle_sync): keep it on that row
+            # while any reassigned clarification sibling preserves the old ID
+            # in clarification_receipt_id.
+            explicit_keeper_idx[cid] = applied_entries[0][0]
+        elif len(applied_entries) > 1:
+            # Multiple candidates (normal and/or pending_settle_sync) match the
+            # committed ID in the same scope: distinguish strictly by stamped
+            # fact-entry wording (never guess by queue order, and never guess
+            # over textless section markers).
             has_textless_marker = any(
                 isinstance(persona, dict)
                 and _has_section_handled_cid(persona.get(ent), subj, cid)
-                for _idx, ent, subj in applied_normal_entries
+                for _idx, ent, subj in applied_entries
             )
             matched_by_entry = (
                 []
                 if has_textless_marker
                 else [
                     idx
-                    for idx, ent, subj in applied_normal_entries
+                    for idx, ent, subj in applied_entries
                     if isinstance(persona, dict)
                     and _stamped_entry_matches_correction_row(
                         persona, ent, subj, cid, corrections[idx],
@@ -895,17 +906,24 @@ def _backfill_ambiguous_correction_ids(
         if identity not in target_ambiguous or identity in unresolved_explicit_identities:
             continue
         if identity[0] == 'legacy':
-            preferred = (
+            receipt_candidate = (
                 str(row.get('id') or '').strip()
-                if is_clarification_pending(row) else ''
+                if _may_have_in_flight_clarification_receipt(row) else ''
             )
-            row['correction_id'] = _mint_unique_cid(preferred)
+            minted_cid = _mint_unique_cid(receipt_candidate)
+            if (
+                receipt_candidate
+                and minted_cid != receipt_candidate
+                and not str(row.get('clarification_receipt_id') or '').strip()
+            ):
+                row['clarification_receipt_id'] = receipt_candidate
+            row['correction_id'] = minted_cid
             changed = True
         else:
             existing_cid = identity[1]
             if idx != explicit_keeper_idx.get(existing_cid):
                 if (
-                    is_clarification_pending(row)
+                    _may_have_in_flight_clarification_receipt(row)
                     and not str(row.get('clarification_receipt_id') or '').strip()
                 ):
                     row['clarification_receipt_id'] = existing_cid
@@ -1838,7 +1856,10 @@ class CorrectionsMixin:
 
             from memory.long_term_sync import require_consistent_views
 
-            def _select_batch_pairs(rows: list[dict]) -> tuple[list[tuple[int, dict]], object]:
+            def _select_batch_pairs(
+                rows: list[dict],
+                excluded_identities: set[tuple[str, ...]] | None = None,
+            ) -> tuple[list[tuple[int, dict]], object]:
                 # Keep each batch within one isolation domain: all legacy private chats count as one domain (byte-for-byte compatible with
                 # pre-upgrade behavior); each @subject / scoped section is a separate domain.
                 # Without domain separation, memory text from different groups/private chats would appear together in one correction
@@ -1852,6 +1873,10 @@ class CorrectionsMixin:
                         continue
                     if safe_int_field(item, 'resolve_attempts') >= MEMORY_LIVENESS_MAX_ATTEMPTS:
                         continue
+                    if excluded_identities:
+                        item_ident = _correction_queue_identity(item)
+                        if item_ident is not None and item_ident in excluded_identities:
+                            continue
                     old_text = item.get('old_text', '')
                     new_text = item.get('new_text', '')
                     if old_text and new_text:
@@ -1894,38 +1919,93 @@ class CorrectionsMixin:
                     if _attempt == 0 and any(is_pending_settle_sync(c) for c in corrections):
                         needs_settle_prune = True
                     else:
-                        pairs, batch_domain = _select_batch_pairs(corrections)
-                        if not pairs:
-                            return 0
                         char_dir = os.path.join(str(self._config_manager.memory_dir), name)
-                        # Before writing backfilled IDs, re-read the queue inside the
-                        # snapshot consistency fence off the event loop so a half-recovered
-                        # view is never written back to disk.
-                        if _has_target_ambiguous_identities(
-                            corrections, {i for i, _ in pairs},
-                        ):
-                            fenced_corrections = await asyncio.to_thread(
-                                self._load_corrections_under_fence_sync, name,
+                        excluded_identities: set[tuple[str, ...]] = set()
+                        reloaded_under_fence = False
+                        backfill_changed = False
+                        persona_view = None
+                        pre_applied_pairs = []
+                        llm_pairs = []
+                        while True:
+                            pairs, batch_domain = _select_batch_pairs(
+                                corrections, excluded_identities,
                             )
-                            if fenced_corrections is not None:
-                                corrections = fenced_corrections
-                                if not corrections:
-                                    return 0
-                                pairs, batch_domain = _select_batch_pairs(corrections)
-                                if not pairs:
-                                    return 0
-                        # Read persona under the snapshot consistency fence BEFORE
-                        # any queue backfill write so a pending recovery aborts
-                        # without mutating persona_corrections.json.
-                        persona_view = await self._apeek_persona_locked(name)
-                        # Assign durable correction_id values to ambiguous duplicate
-                        # rows before calling the LLM so every row in the batch
-                        # carries a non-empty, unambiguous replay token.
-                        if _backfill_ambiguous_correction_ids(
-                            corrections,
-                            {i for i, _ in pairs},
-                            persona=persona_view,
-                        ):
+                            if not pairs:
+                                break
+                            # Before writing backfilled IDs, re-read the queue inside the
+                            # snapshot consistency fence off the event loop so a half-recovered
+                            # view is never written back to disk.
+                            if not reloaded_under_fence and _has_target_ambiguous_identities(
+                                corrections, {i for i, _ in pairs},
+                            ):
+                                reloaded_under_fence = True
+                                fenced_corrections = await asyncio.to_thread(
+                                    self._load_corrections_under_fence_sync, name,
+                                )
+                                if fenced_corrections is not None:
+                                    corrections = fenced_corrections
+                                    if not corrections:
+                                        return 0
+                                    pairs, batch_domain = _select_batch_pairs(
+                                        corrections, excluded_identities,
+                                    )
+                                    if not pairs:
+                                        break
+                            # Read persona under the snapshot consistency fence BEFORE
+                            # any queue backfill write so a pending recovery aborts
+                            # without mutating persona_corrections.json.
+                            if persona_view is None:
+                                persona_view = await self._apeek_persona_locked(name)
+                            # Assign durable correction_id values to ambiguous duplicate
+                            # rows before calling the LLM so every row in the batch
+                            # carries a non-empty, unambiguous replay token.
+                            if _backfill_ambiguous_correction_ids(
+                                corrections,
+                                {i for i, _ in pairs},
+                                persona=persona_view,
+                            ):
+                                backfill_changed = True
+                            # Pre-check replay tokens against persona before invoking
+                            # the LLM so rows already committed prior to a queue-write
+                            # crash are drained without a redundant model call.
+                            ambiguous_precheck = _find_ambiguous_correction_identities(
+                                corrections
+                            )
+                            newly_excluded = {
+                                item_ident
+                                for _, item in pairs
+                                if (item_ident := _correction_queue_identity(item)) is not None
+                                and item_ident in ambiguous_precheck
+                            }
+                            if newly_excluded:
+                                # Unresolvably ambiguous duplicate explicit IDs
+                                # cannot safely be mapped by queue order; exclude
+                                # them and re-select so they stay untouched without
+                                # starving same-scope or later-scope rows.
+                                excluded_identities.update(newly_excluded)
+                                continue
+                            pre_applied_pairs = []
+                            llm_pairs = []
+                            for idx, item in pairs:
+                                replay_cid = _correction_replay_token(
+                                    item, ambiguous_precheck,
+                                )
+                                scope_info = (
+                                    _resolve_correction_item_scope(item)
+                                    if replay_cid else None
+                                )
+                                if (
+                                    replay_cid
+                                    and scope_info is not None
+                                    and _is_correction_already_applied(
+                                        persona_view, scope_info[0], scope_info[1], replay_cid,
+                                    )
+                                ):
+                                    pre_applied_pairs.append((idx, item))
+                                else:
+                                    llm_pairs.append((idx, item))
+                            break
+                        if backfill_changed:
                             await asyncio.to_thread(require_consistent_views, char_dir)
                             assert_cloudsave_writable(
                                 self._config_manager,
@@ -1940,31 +2020,8 @@ class CorrectionsMixin:
                                     ensure_ascii=False,
                                 )
                             )
-                        # Pre-check replay tokens against persona before invoking
-                        # the LLM so rows already committed prior to a queue-write
-                        # crash are drained without a redundant model call.
-                        ambiguous_precheck = _find_ambiguous_correction_identities(corrections)
-                        pre_applied_pairs = []
-                        llm_pairs = []
-                        for idx, item in pairs:
-                            item_ident = _correction_queue_identity(item)
-                            if item_ident in ambiguous_precheck:
-                                # Unresolvably ambiguous duplicate explicit IDs
-                                # cannot safely be mapped by queue order; leave
-                                # them queued without consuming or invoking LLM.
-                                continue
-                            replay_cid = _correction_replay_token(item, ambiguous_precheck)
-                            scope_info = _resolve_correction_item_scope(item) if replay_cid else None
-                            if (
-                                replay_cid
-                                and scope_info is not None
-                                and _is_correction_already_applied(
-                                    persona_view, scope_info[0], scope_info[1], replay_cid,
-                                )
-                            ):
-                                pre_applied_pairs.append((idx, item))
-                            else:
-                                llm_pairs.append((idx, item))
+                        if not pre_applied_pairs and not llm_pairs:
+                            return 0
                 if needs_settle_prune:
                     await self.aprune_settled_clarifications(name)
                     continue
@@ -3399,6 +3456,12 @@ class CorrectionsMixin:
 
                 item = corrections[resolved_idx]
                 correction_index = resolved_idx
+                ambiguous_identities = _find_ambiguous_correction_identities(corrections)
+                item_identity = _correction_queue_identity(item)
+                if item_identity is not None and item_identity in ambiguous_identities:
+                    raise LookupError(
+                        "Ambiguous duplicate correction identity cannot be resolved manually"
+                    )
                 raw_entity = item.get("entity")
                 if raw_entity is None or (isinstance(raw_entity, str) and not raw_entity.strip()):
                     # Legacy queue entries without entity default to "master" to match overview rendering.
@@ -3547,7 +3610,7 @@ class CorrectionsMixin:
 
                 replay_cid = _correction_replay_token(
                     item,
-                    _find_ambiguous_correction_identities(corrections),
+                    ambiguous_identities,
                 )
                 already_applied = _is_correction_already_applied(
                     persona, entity, item_subject, replay_cid,
@@ -4692,9 +4755,9 @@ class CorrectionsMixin:
                 updated.append(item)
 
             handled_surfaced = set(matched_ids) | set(already_recorded_ids)
-            reopened_race_ids = [
+            reopened_race_ids = list(dict.fromkeys(
                 r for r in reopened_race_ids if r not in handled_surfaced
-            ]
+            ))
 
             if not matched_ids:
                 if reopened_race_ids:
