@@ -899,6 +899,7 @@ class _KnowledgeJobsMixin:
                     **chunk_options,
                 )
                 indexed = True
+                self._invalidate_archive_seeds(record.archive_sha256, previous.archive_sha256 if previous else "")
                 # A tokenizer changed during planning must not publish a
                 # registry count that differs from the committed index.
                 if actual_chunks != chunks:
@@ -968,6 +969,7 @@ class _KnowledgeJobsMixin:
                 disabled_keys=previous.disabled_titles,
                 **options,
             )
+            self._invalidate_archive_seeds(previous.archive_sha256)
             current = self._registry.packs.get(pack_id)
             if current is None or restored != current.chunks:
                 # Compare with the registry as it is now (a queued commit may

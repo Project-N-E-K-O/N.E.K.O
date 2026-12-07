@@ -17,6 +17,7 @@ from services.knowledge import archive, service as module
 from services.knowledge.models import KnowledgePackError, pack_sha256
 from services.knowledge.service import KnowledgeService
 from tests.knowledge_archive_fixtures import _prepare_export_vectors, make_archive, specification
+from tests.unit.test_knowledge_package_validation_contracts import _replace_entries
 from tests.unit.test_knowledge_subscriptions import _subscription
 from tests.knowledge_fixtures import FakeEmbedder, _finished, _import, _manual_index, _pack
 
@@ -487,6 +488,51 @@ async def test_reimported_archive_can_seed_vectors_after_pack_removal(tmp_path):
         assert (await _finished(service, result))["state"] == "active"
         assert service._store.chunk_stats(spec["model_id"], specification=spec)[pack_id]["ready"] == 0
 
+        await service._indexer._seed_retained_packages([pack_id], spec)
+        assert service._store.chunk_stats(spec["model_id"], specification=spec)[pack_id]["ready"] == 1
+    finally:
+        await service.stop()
+
+
+@pytest.mark.parametrize("fail_registry", [False, True], ids=["replace-and-return", "rollback"])
+async def test_reinstalled_archive_can_seed_vectors_after_index_rewrite(tmp_path, monkeypatch, fail_registry):
+    def replace_entry(manifest, members):
+        content = "An amber beacon marks the harbor."
+        _replace_entries(manifest, members, [{"title": "Example", "content": content}], [[content]])
+        manifest["version"] = "2.0.0"
+
+    def reject_replacement(*_args):
+        raise OSError("synthetic replacement registry failure")
+
+    original = make_archive(tmp_path / "original.zip")
+    replacement = make_archive(tmp_path / "replacement.zip", mutate=replace_entry)
+    pack_id = "imp.example"
+    spec = specification()
+    service = KnowledgeService(tmp_path / "library")
+    await service.start()
+    try:
+        result = await service.import_pack(original)
+        assert (await _finished(service, result))["state"] == "active"
+        original_record = service._registry.packs[pack_id]
+        await service._indexer._seed_retained_packages([pack_id], spec)
+        assert service._store.chunk_stats(spec["model_id"], specification=spec)[pack_id]["ready"] == 1
+
+        with monkeypatch.context() as faults:
+            if fail_registry:
+                faults.setattr(module, "save_registry", reject_replacement)
+            result = await service.import_pack(replacement)
+            finished = await _finished(service, result)
+        if fail_registry:
+            assert finished["state"] == "failed"
+        else:
+            assert finished["state"] == "active"
+            assert service._registry.packs[pack_id].archive_sha256 != original_record.archive_sha256
+            result = await service.import_pack(original)
+            assert (await _finished(service, result))["state"] == "active"
+
+        assert service._registry.packs[pack_id].archive_sha256 == original_record.archive_sha256
+        assert service._store.pack_versions()[pack_id] == original_record.pack_sha256
+        assert service._store.chunk_stats(spec["model_id"], specification=spec)[pack_id]["ready"] == 0
         await service._indexer._seed_retained_packages([pack_id], spec)
         assert service._store.chunk_stats(spec["model_id"], specification=spec)[pack_id]["ready"] == 1
     finally:

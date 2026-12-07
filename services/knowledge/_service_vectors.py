@@ -100,6 +100,11 @@ class _KnowledgeVectorsMixin:
             self._vectors_dirty = False
             self._vector_generation += 1
 
+    def _invalidate_archive_seeds(self, *archive_sha256s: str) -> None:
+        """Forget successful seeds for rewritten index rows under the write lock."""
+        if any(archive_sha256s):
+            self._seeded_artifacts = {key for key in self._seeded_artifacts if key[0] not in archive_sha256s}
+
     def _start_vector_refresh(
         self, key: tuple[int, str], rebuild: Callable[[], Coroutine[Any, Any, bool]],
         completed: Callable[[asyncio.Task[bool]], None],
