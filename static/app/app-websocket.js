@@ -1358,6 +1358,20 @@
                 console.log('[Jukebox] 点歌台控制完成:', result);
             }).catch(function (error) {
                 console.warn('[Jukebox] 点歌台控制失败:', error);
+            }).then(function () {
+                // The synchronous cancel of a stop left the idle restore owed.
+                // A local stop has settled it already; when the stop went to the
+                // owner window or failed, settle it here so the model is not left
+                // in a dance pose.
+                if (normalizedControlAction === 'stop'
+                    && window.Jukebox
+                    && typeof window.Jukebox.settleIdleRestore === 'function') {
+                    try {
+                        window.Jukebox.settleIdleRestore();
+                    } catch (error) {
+                        console.warn('[Jukebox] 恢复待机动画失败:', error);
+                    }
+                }
             });
         };
 
@@ -1405,7 +1419,13 @@
                     // 不该把正在放的歌停掉。判据与顶替那套一致。
                     window.Jukebox.cancelActivePlayback({
                         silenceAudio: normalizedControlAction !== 'next'
-                            && normalizedControlAction !== 'previous'
+                            && normalizedControlAction !== 'previous',
+                        // The queued stop below bumps playRequestId again and
+                        // would abandon an idle restore started now; let it
+                        // restore once instead (runCommand settles any leftover).
+                        // The sound still stops now; the idle pose comes back
+                        // when the stop's turn in the queue comes.
+                        deferIdleRestore: normalizedControlAction === 'stop'
                     });
                 } catch (error) {
                     console.warn('[Jukebox] 作废本地在途播放失败:', error);

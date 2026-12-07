@@ -505,6 +505,19 @@ Object.assign(window.Jukebox, {
     };
 
     const serve = async (data) => {
+      try {
+        await serveRequest(data);
+      } finally {
+        // The stop's cancel signal left the idle restore owed. A stop that ran
+        // has settled it already; one dropped below (superseded / expired)
+        // settles it here so the model is not left in a dance pose.
+        if (String((data.command && data.command.action) || '').trim().toLowerCase() === 'stop') {
+          Jukebox.settleIdleRestore();
+        }
+      }
+    };
+
+    const serveRequest = async (data) => {
       // 排队期间被顶替了：后来的 stop / play，或者一条独立的取消信号。挂上
       // serveChain 之后就没法把它摘下来，所以由它自己在开跑前退出。
       if (Jukebox.isControlOwnerRequestSuperseded(data)) {
@@ -595,7 +608,12 @@ Object.assign(window.Jukebox, {
           }
         }
         Jukebox.State.controlOwnerPending = keep;
-        Jukebox.cancelActivePlayback({ silenceAudio: !cancelIsRelative });
+        // The stop request itself follows this signal and settles the idle
+        // restore once (see deferIdleRestore in cancelActivePlayback).
+        Jukebox.cancelActivePlayback({
+          silenceAudio: !cancelIsRelative,
+          deferIdleRestore: cancelAction === 'stop'
+        });
         return;
       }
       if (data.type !== 'jukebox_control_request') return;
@@ -1005,7 +1023,13 @@ Object.assign(window.Jukebox, {
     if (options.silenceAudio === false) return;
     // 保留导航锚点：随后那条指令自己会处置它 —— stop 走 stopPlayback 全清，
     // play 会围绕新曲目重置随机队列，而 next / previous 正需要它。
-    Jukebox.stopPlayback({ preserveNavigationAnchor: true });
+    // deferIdleRestore: a stop command is queued right behind this cancel and
+    // bumps playRequestId again, which would abandon an idle restore started
+    // here. Leave the restore owed instead; that stop settles it once.
+    Jukebox.stopPlayback({
+      preserveNavigationAnchor: true,
+      skipIdleRestore: options.deferIdleRestore === true
+    });
   },
 
   // Voids a play still on its way (fuzzy search, link preflight) and leaves
