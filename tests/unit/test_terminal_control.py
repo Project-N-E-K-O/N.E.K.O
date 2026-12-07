@@ -641,6 +641,52 @@ async def test_opened_send_whose_text_never_comes_does_not_hold_the_handover(mon
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("same_page", [True, False])
+async def test_an_unfinished_send_stays_with_the_page_that_opened_it(monkeypatch, same_page) -> None:
+    # A opens a typed send and its connection drops before the text. The same
+    # page reconnecting may still send that text; another page that becomes
+    # the controller is not finishing A's send, so its text is a new turn.
+    manager = _Manager()
+    _install(monkeypatch, manager)
+    a = _LiveSocket("tid-a", "pid-a")
+    a_task = _connect(a)
+    await _until(lambda: manager.websocket is a)
+    a.push({"action": "start_session", "input_type": "text"})
+    await _until(lambda: any(c[0] == "start_session" for c in manager.calls))
+    a.hang_up()
+    await asyncio.wait_for(a_task, 2)
+
+    nxt = _LiveSocket("tid-a", "pid-a") if same_page else _LiveSocket("tid-b", "pid-b")
+    nxt_task = _connect(nxt)
+    await _until(lambda: manager.websocket is nxt)
+    roster = terminal_control._rosters["Lan"]
+    assert roster.holder is not None and roster.holder.pid == nxt.query_params["pid"]
+    assert terminal_control._opening(roster, manager) is same_page
+    await _close((nxt, nxt_task))
+
+
+@pytest.mark.asyncio
+async def test_demotion_stops_the_old_controllers_screen_share(monkeypatch) -> None:
+    # The demoted page's own screen_share_stopped arrives read-only and is
+    # dropped, so the router stops the share for it: frames it sent before
+    # the handover must not reach the next controller's session.
+    class _ShareManager(_Manager):
+        def handle_screen_share_stopped(self) -> None:
+            self.calls.append(("screen_share_stopped", self.websocket))
+
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch, _ShareManager())
+    assert not any(c[0] == "screen_share_stopped" for c in manager.calls)
+    await _hand_over(a, b)
+    await _until(lambda: any(c[0] == "screen_share_stopped" for c in manager.calls))
+    assert [c for c in manager.calls if c[0] == "screen_share_stopped"] == [("screen_share_stopped", b)]
+
+    # The new controller's own stop is handled as before.
+    b.push({"action": "screen_share_stopped"})
+    await _until(lambda: len([c for c in manager.calls if c[0] == "screen_share_stopped"]) == 2)
+    await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
 async def test_voice_session_start_does_not_open_a_send(monkeypatch) -> None:
     # Only typed sends wait for their text; a voice start_session keeps the
     # existing behaviour (idle controller hands over at once).
@@ -1221,6 +1267,35 @@ async def test_desktop_chat_window_asking_on_open_is_answered_only_when_read_onl
     await asyncio.sleep(0.02)
     assert alone.control() == []  # the controller is not told anything
     await _close((alone, alone_task), (desktop, desktop_task))
+
+
+@pytest.mark.asyncio
+async def test_desktop_chat_window_opening_mid_handover_is_told_it_is_pending(monkeypatch) -> None:
+    # The controller's chat window opened after handover_pending went out:
+    # asking on open, it is told again (only while the handover is approved).
+    manager = _Manager()
+    manager.voice_playing = True  # the controller's turn is not over yet
+    _install(monkeypatch, manager)
+    a = _LiveSocket("tid-a", "pid-a")
+    a_task = _connect(a)
+    await _until(lambda: manager.websocket is a)
+    b = _LiveSocket("tid-b", "pid-b")
+    b_task = _connect(b)
+    await _until(lambda: b.control("role"))
+
+    a.push({"action": terminal_control.CONTROL_TYPE, "op": "sync", "initial": True})
+    await _settle()
+    await asyncio.sleep(0.02)
+    assert a.control("handover_pending") == []  # nothing is pending yet
+
+    _request(b)
+    await _until(lambda: a.control("check"))
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: len(a.control("handover_pending")) == 1)
+    a.push({"action": terminal_control.CONTROL_TYPE, "op": "sync", "initial": True})
+    await _until(lambda: len(a.control("handover_pending")) == 2)
+    assert a.control("role") == []
+    await _close((a, a_task), (b, b_task))
 
 
 # ---------------------------------------------------------------------------

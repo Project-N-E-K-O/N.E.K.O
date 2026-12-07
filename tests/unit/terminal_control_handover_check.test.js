@@ -566,3 +566,102 @@ test('a blocked click in the desktop pet window shows the lock toast instead of 
     stop();
   }
 });
+
+test('a shown card that changes its content asks the desktop chat window to recount', () => {
+  // queued -> confirming: longer text, no take-now button; the clickable
+  // area the chat window reported for the card must follow.
+  const { byId, doc } = cardDocument();
+  const refreshes = [];
+  const { control, stop } = loadModule([], {
+    window: {
+      __NEKO_MULTI_WINDOW__: true,
+      location: { pathname: '/chat', href: 'http://127.0.0.1/chat' },
+      dispatchEvent: (event) => refreshes.push(event.type),
+    },
+    globals: {
+      document: doc,
+      CustomEvent: class { constructor(type) { this.type = type; } },
+    },
+  });
+  control.receive({ event: 'role', role: 'readonly' });
+  control.receive({ event: 'queue', state: 'queued' });
+  const card = byId.get('neko-terminal-queue-card');
+  assert.equal(card.hidden, false);
+  const before = refreshes.length;
+  control.receive({ event: 'queue', state: 'confirming' });
+  assert.equal(card.getAttribute('data-mode'), 'queue');
+  assert.equal(card.hidden, false);
+  assert.ok(refreshes.length > before, 'no geometry refresh after the content changed');
+  stop();
+});
+
+function fakeTimers() {
+  let next = 1;
+  const pending = new Map();
+  return {
+    setTimeout: (fn, ms) => { const id = next++; pending.set(id, { fn, ms }); return id; },
+    clearTimeout: (id) => { pending.delete(id); },
+    // Runs the timers due now (not the ones they schedule).
+    runDue() {
+      const due = [...pending.entries()];
+      pending.clear();
+      due.forEach(([, timer]) => timer.fn());
+      return due.map(([, timer]) => timer.ms);
+    },
+    count: () => pending.size,
+  };
+}
+
+function petWindow(extraWindow = {}) {
+  const { byId, doc } = cardDocument();
+  const toasts = [];
+  const timers = fakeTimers();
+  const env = loadModule([], {
+    window: {
+      __NEKO_MULTI_WINDOW__: true,
+      dispatchEvent() {},
+      showStatusToast: (text) => toasts.push(text),
+      ...extraWindow,
+    },
+    globals: {
+      document: doc,
+      setTimeout: timers.setTimeout,
+      clearTimeout: timers.clearTimeout,
+      CustomEvent: class { constructor(type) { this.type = type; } },
+    },
+  });
+  return { ...env, byId, toasts, timers };
+}
+
+test('a queued request in the desktop pet window is told where it stands in a toast', () => {
+  // No card in the pet window: queued / confirming are said in a toast, also
+  // when a blocked action is tried while queued (not the generic lock hint).
+  const { control, stop, byId, toasts } = petWindow();
+  control.receive({ event: 'role', role: 'readonly' });
+  toasts.length = 0;
+  control.receive({ event: 'queue', state: 'queued' });
+  assert.deepEqual(toasts, ['排队中，对方说完这一轮就交给你']);
+  assert.notEqual(control.showLockedPrompt(), false);
+  assert.equal(toasts.length, 2);
+  control.receive({ event: 'queue', state: 'confirming' });
+  assert.equal(toasts[2], '等待对方确认（对方有未保存的修改，需要对方处理后才能交接）');
+  assert.equal(byId.get('neko-terminal-queue-card'), undefined);
+  stop();
+});
+
+test('a recording desktop pet window keeps saying a handover is coming until it ends', () => {
+  const { control, stop, byId, toasts, timers } = petWindow({
+    appState: { socket: { readyState: 1, send() {} }, isRecording: true },
+  });
+  control.receive({ event: 'handover_pending' });
+  timers.runDue(); // the 1.5 s delay
+  assert.deepEqual(toasts, ['即将交给其他终端']);
+  timers.runDue(); // repeated while it lasts
+  timers.runDue();
+  assert.deepEqual(toasts, ['即将交给其他终端', '即将交给其他终端', '即将交给其他终端']);
+  control.receive({ event: 'handover_cleared' });
+  timers.runDue();
+  assert.equal(toasts.length, 3);
+  assert.equal(byId.get('neko-terminal-queue-card'), undefined);
+  stop();
+});

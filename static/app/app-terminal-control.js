@@ -34,6 +34,7 @@
     var MODEL_SAVE_BUTTON_ID = 'save-position-btn';
     var SHUTDOWN_BEACON_PATH = '/api/beacon/shutdown';
     var TOAST_MS = 3000;
+    var QUEUE_TOAST_MS = 4000;
     var REQUEST_RESET_MS = 10000;
     var SAVE_WAIT_MS = 15000;
     var POLL_MS = 300;
@@ -97,8 +98,12 @@
     }
 
     function toast(key, fallback, ms) {
+        toastText(tr(key, fallback), ms);
+    }
+
+    function toastText(text, ms) {
         if (typeof window.showStatusToast !== 'function') return;
-        try { window.showStatusToast(tr(key, fallback), ms || TOAST_MS); } catch (_) { /* noop */ }
+        try { window.showStatusToast(text, ms || TOAST_MS); } catch (_) { /* noop */ }
     }
 
     function appState() {
@@ -336,8 +341,9 @@
         return card;
     }
 
+    // Returns false when no card can be shown here (the desktop pet window).
     function fillCard(mode, text, takeLabel) {
-        if (!cardShownHere()) return;
+        if (!cardShownHere()) return false;
         var card = ensureCard();
         card.setAttribute('data-mode', mode);
         var hide = card.querySelector('.neko-tq-hide');
@@ -350,7 +356,11 @@
         var take = card.querySelector('.neko-tq-take');
         take.textContent = takeLabel || '';
         take.hidden = !takeLabel;
+        // Already shown: its size and buttons may have changed, so the
+        // desktop chat window recounts its clickable areas all the same.
+        if (!card.hidden) refreshCompactGeometry();
         setCardHidden(card, false);
+        return true;
     }
 
     function showQueueCard(state) {
@@ -358,11 +368,13 @@
         clearTimeout(requestResetTimer);
         // While the controller is asked about unsaved changes, taking control at
         // once is refused (the backend waits for its answer), so no button.
-        if (state === 'confirming') {
-            fillCard('queue', tr('confirming', '等待对方确认（对方有未保存的修改，需要对方处理后才能交接）'));
-            return;
+        var text = state === 'confirming'
+            ? tr('confirming', '等待对方确认（对方有未保存的修改，需要对方处理后才能交接）')
+            : tr('queued', '排队中，对方说完这一轮就交给你');
+        if (!fillCard('queue', text, state === 'confirming' ? '' : tr('takeNow', '立即获取'))) {
+            // The desktop pet window: at least say where the request stands.
+            toastText(text, QUEUE_TOAST_MS);
         }
-        fillCard('queue', tr('queued', '排队中，对方说完这一轮就交给你'), tr('takeNow', '立即获取'));
     }
 
     // Shown by the page lock when a blocked action is tried: the input-area
@@ -371,12 +383,12 @@
     // the page lock then shows its toast instead.
     function showLockedPrompt() {
         if (role !== 'readonly') return;
-        if (!cardShownHere()) return false;
         if (queueState === 'queued' || queueState === 'confirming') {
             showQueueCard(queueState);
             return;
         }
         if (queueState === 'requesting') return;
+        if (!cardShownHere()) return false;
         fillCard('locked', tr('becameReadonly', '焦点在其他终端，此终端只读'), tr('requestControl', '获取焦点'));
     }
 
@@ -646,6 +658,7 @@
     // switch follows within a second; announcing "after this turn" would only
     // flash. Show it only if the handover is still pending after a moment.
     var PENDING_TOAST_DELAY_MS = 1500;
+    var HANDOVER_TOAST_REPEAT_MS = 4000;
     var pendingToastTimer = 0;
 
     function setHandoverPending(value) {
@@ -661,18 +674,24 @@
 
     function announceHandoverPending() {
         clearTimeout(pendingToastTimer);
-        pendingToastTimer = setTimeout(function () {
-            pendingToastTimer = 0;
-            if (role !== 'controller' || !handoverPending) return;
-            if (appState().isRecording) {
-                // The microphone looks open, but the backend drops what is
-                // said until the handover is done: say so for as long as it
-                // lasts, not in a toast that is gone after a few seconds.
-                fillCard('handover', tr('handoverBlocked', '即将交给其他终端'));
-                return;
-            }
-            toast('handoverPending', '有其他终端在等待，这一轮说完后将交出焦点', 4000);
-        }, PENDING_TOAST_DELAY_MS);
+        pendingToastTimer = setTimeout(showHandoverNotice, PENDING_TOAST_DELAY_MS);
+    }
+
+    function showHandoverNotice() {
+        pendingToastTimer = 0;
+        if (role !== 'controller' || !handoverPending) return;
+        if (appState().isRecording) {
+            // The microphone looks open, but the backend drops what is
+            // said until the handover is done: say so for as long as it
+            // lasts, not in a toast that is gone after a few seconds.
+            if (fillCard('handover', tr('handoverBlocked', '即将交给其他终端'))) return;
+            // The desktop pet window shows no card: repeat the toast until
+            // the handover ends (setHandoverPending(false) clears the timer).
+            toast('handoverBlocked', '即将交给其他终端', HANDOVER_TOAST_REPEAT_MS);
+            pendingToastTimer = setTimeout(showHandoverNotice, HANDOVER_TOAST_REPEAT_MS);
+            return;
+        }
+        toast('handoverPending', '有其他终端在等待，这一轮说完后将交出焦点', 4000);
     }
 
     function hideHandoverCard() {

@@ -800,6 +800,17 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
             unmark_capture_client(lanlan_name, expected_websocket=websocket)
         except Exception as exc:  # noqa: BLE001
             logger.debug("[capture_bridge] unmark on demotion failed: %s", exc)
+        # The page stops its screen share once it is read-only, but that
+        # screen_share_stopped is then a read-only frame and dropped: stop it
+        # here, so frames it sent before do not reach the next controller's
+        # session. Later frames and attached screenshots are kept.
+        demoted_manager = session_manager[lanlan_name] if lanlan_name in session_manager else None
+        stop_share = getattr(demoted_manager, "handle_screen_share_stopped", None)
+        if callable(stop_share):
+            try:
+                stop_share()
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("[%s] screen share stop on demotion failed: %s", lanlan_name, exc)
 
     async def _on_terminal_promoted() -> None:
         # This read-only socket just took input control. Agent results that

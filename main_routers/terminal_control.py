@@ -33,7 +33,8 @@ Wire protocol (all new frames appear only with two or more terminals):
   / ``confirming`` / ``declined``) and ``sync`` (a page that was locked asks
   for its current role after reconnecting; answered with a ``role`` frame;
   with ``initial`` a desktop chat window asks once on opening, answered
-  only when its connection is read-only).
+  only when its connection is read-only, or with ``handover_pending`` when
+  it is the controller already handing over).
 """
 
 from __future__ import annotations
@@ -231,6 +232,9 @@ class _Roster:
     # and whether its text is still to come after a start_session.
     opening_until: float = 0.0
     opening_waits_text: bool = False
+    # The page whose start_session opened it: a text still to come belongs to
+    # that page only.
+    opening_pid: str = ""
     # Connection sequence number taken when reload_page last went out.
     reload_seq: int = 0
     # Bumped whenever a handover attempt is abandoned (cancel, denial, config
@@ -733,6 +737,10 @@ def admit(
             _stop_pump(takeover_from)
             if takeover_from in roster.terminals:
                 roster.terminals.remove(takeover_from)
+        if roster.opening_waits_text and roster.opening_pid != terminal.pid:
+            # Another page left a send unfinished: its text never comes from
+            # this one. The same page reconnecting keeps it.
+            _clear_opening(roster)
         roster.holder = terminal
         _cancel_reservation(roster)
         if roster.readers():
@@ -918,6 +926,7 @@ def note_input(terminal: Terminal | None, message: dict) -> None:
         if input_type in _TEXT_INPUT_TYPES:
             roster.opening_waits_text = True
             roster.opening_until = now + TEXT_OPENING_S
+            roster.opening_pid = terminal.pid
     elif action == "stream_data":
         if input_type == "text":
             roster.opening_waits_text = False
@@ -945,6 +954,7 @@ def _is_live_share_frame(message: dict) -> bool:
 def _clear_opening(roster: _Roster) -> None:
     roster.opening_until = 0.0
     roster.opening_waits_text = False
+    roster.opening_pid = ""
 
 
 def readonly_count(lanlan_name: str) -> int:
@@ -1145,8 +1155,12 @@ async def handle_control(terminal: Terminal | None, message: dict) -> None:
         # connection may be the controller without any frame (it is the only
         # terminal left). Only a page that has been read-only sends this.
         # ``initial``: a desktop chat window that opened after its pet window's
-        # role frame asks too; only a read-only connection needs an answer.
+        # role frame asks too; only a read-only connection needs an answer,
+        # or a controller already handing over (the window missed
+        # handover_pending and would type into a turn that is dropped).
         if message.get("initial") is True and terminal.role != ROLE_READONLY:
+            if terminal is roster.holder and roster.approved:
+                _send_control(terminal, "handover_pending")
             return
         if terminal.role in (ROLE_CONTROLLER, ROLE_READONLY):
             _send_control(terminal, "role", role=terminal.role)
