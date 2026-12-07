@@ -1165,11 +1165,14 @@ class ProactiveMixin:
         switches only gate new requests in the browser; a round that already
         started (a voice nudge with vision, a text round with a screenshot)
         compares this epoch on every visual step and drops its screen once it
-        moved. Unlike a consent revocation, consent stays granted and no frame
-        cache is cleared: the switches do not govern manual screen sharing.
-        Screen inspection sends it too when a shared tab is switched in place
-        ("Share this tab instead"): evidence of the former tab, held by the
-        reply that read it, must not be sent on.
+        moved. Unlike a consent revocation, consent stays granted and this
+        method clears nothing itself: the switches do not govern manual screen
+        sharing. Screen inspection sends it too when a shared tab is switched
+        in place ("Share this tab instead"): evidence of the former tab, held
+        by the reply that read it, must not be sent on. That reply's next
+        consent recheck sees the moved epoch, releases its screen evidence and
+        empties its snapshot cache; with no such reply in flight, the cache
+        is emptied at the next screen call (owner change) or by expiry.
         """
         self._proactive_vision_revocation_epoch = (
             getattr(self, "_proactive_vision_revocation_epoch", 0) + 1

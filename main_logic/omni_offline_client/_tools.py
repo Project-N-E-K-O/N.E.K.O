@@ -1929,13 +1929,16 @@ class _ToolingMixin(_TurnContextMixin):
                 else f"tool iteration cap {round_cap} reached",
             )
         elif zero_exec_break:
-            # Earlier rounds executed tools, final zero-execution round already streamed text: loop did not
+            # Earlier rounds (here or carried over from Gemini) executed tools, final zero-execution round already streamed text: loop did not
             # exhaust, so avoid runaway cap reporting, mirroring genai.
             logger.warning(
                 "OmniOfflineClient: zero-execution round after streaming text "
                 "(provider streamed nameless tool_call fragments) with %d "
-                "executed tool calls so far; forcing final answer without tools",
+                "executed tool calls so far on this route (%d rounds carried "
+                "over from a failed Gemini attempt); forcing final answer "
+                "without tools",
                 executed_tool_calls,
+                rounds_before,
             )
         elif round_cap == 1:
             # cap=1 is an intentional caller budget (QQ: one recall per turn); one

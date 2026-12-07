@@ -328,6 +328,7 @@ def _screen_routing_client(provider, monkeypatch):
     manager.tool_registry.register(tool)
     client._tool_definitions = [tool]
     client.vision_model = "gemini-2.5-pro" if provider == "gemini" else "vision-test"
+    client.vision_api_protocol = "gemini" if provider == "gemini" else ""
     client.vision_base_url = None
     client.vision_api_key = "fake"
 
