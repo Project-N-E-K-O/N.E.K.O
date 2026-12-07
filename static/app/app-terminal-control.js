@@ -79,6 +79,10 @@
     var role = 'controller';
     var handoverPending = false;
     var queueState = null; // null | 'requesting' | 'queued' | 'confirming'
+    // Set by "cancel": a queue frame already on its way belongs to the request
+    // the backend has just dropped (it tells only queued pages where they
+    // stand), until this page asks again.
+    var requestCancelled = false;
     var requestResetTimer = 0;
     var activeCheck = null;
     var syncPending = false;
@@ -407,6 +411,7 @@
         }
         if (!takeNow && queueState === 'requesting') return;
         if (!sendControl(takeNow ? 'take_now' : 'request')) return;
+        requestCancelled = false;
         if (!queueState) {
             queueState = 'requesting';
             clearTimeout(requestResetTimer);
@@ -418,6 +423,7 @@
     }
 
     function cancelRequest() {
+        requestCancelled = true;
         sendControl('cancel');
         hideQueueCard();
     }
@@ -718,6 +724,26 @@
             if (S.isRecording && typeof window.stopRecording === 'function') window.stopRecording({ notifyServer: false });
         } catch (_) { /* noop */ }
         try { if (typeof window.teardownScreenSharing === 'function') window.teardownScreenSharing(); } catch (_) { /* noop */ }
+        // A screen stream kept for proactive vision would stay open (and the
+        // system keep showing the capture) with every button that stops it
+        // locked: release it. This page picks its screen again once it gets
+        // control back.
+        try {
+            var capture = S.screenCaptureStream;
+            if (capture) {
+                S.screenCaptureStream = null;
+                S.screenCaptureStreamLastUsed = null;
+                if (S.screenCaptureStreamIdleTimer) {
+                    clearTimeout(S.screenCaptureStreamIdleTimer);
+                    S.screenCaptureStreamIdleTimer = null;
+                }
+                if (typeof capture.getTracks === 'function') {
+                    capture.getTracks().forEach(function (track) {
+                        try { track.stop(); } catch (_) { /* noop */ }
+                    });
+                }
+            }
+        } catch (_) { /* noop */ }
         try { if (typeof window.clearAudioQueue === 'function') window.clearAudioQueue(); } catch (_) { /* noop */ }
         S.isTextSessionActive = false;
         S.voiceChatActive = false;
@@ -893,7 +919,9 @@
                 setHandoverPending(false);
                 break;
             case 'queue':
-                if (role === 'readonly') showQueueCard(message.state === 'confirming' ? 'confirming' : 'queued');
+                if (role === 'readonly' && !requestCancelled) {
+                    showQueueCard(message.state === 'confirming' ? 'confirming' : 'queued');
+                }
                 break;
             case 'denied':
                 onDenied(message.reason);
@@ -915,6 +943,11 @@
             if (isShellChatWindow()) sendControl('sync', { initial: true });
             return;
         }
+        // The backend forgot the queue place with the old socket, whose close
+        // may have been skipped (a character switch replaces it first). A page
+        // that is still queued is told so again on this connection.
+        hideQueueCard();
+        requestCancelled = false;
         syncPending = true;
         sendControl('sync');
     });

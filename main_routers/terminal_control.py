@@ -737,9 +737,10 @@ def admit(
             _stop_pump(takeover_from)
             if takeover_from in roster.terminals:
                 roster.terminals.remove(takeover_from)
-        if roster.opening_waits_text and roster.opening_pid != terminal.pid:
+        if roster.opening_waits_text and (not terminal.pid or roster.opening_pid != terminal.pid):
             # Another page left a send unfinished: its text never comes from
-            # this one. The same page reconnecting keeps it.
+            # this one. The same page reconnecting keeps it; a connection
+            # without a pid cannot be told apart, so it does not.
             _clear_opening(roster)
         roster.holder = terminal
         _cancel_reservation(roster)

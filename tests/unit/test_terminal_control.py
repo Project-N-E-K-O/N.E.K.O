@@ -666,6 +666,29 @@ async def test_an_unfinished_send_stays_with_the_page_that_opened_it(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_an_unfinished_send_is_not_inherited_by_a_connection_without_ids(monkeypatch) -> None:
+    # Two connections without a pid cannot be told apart: the second one is
+    # not taken for the page that opened the send.
+    manager = _Manager()
+    _install(monkeypatch, manager)
+    a = _LiveSocket()
+    a_task = _connect(a)
+    await _until(lambda: manager.websocket is a)
+    a.push({"action": "start_session", "input_type": "text"})
+    await _until(lambda: any(c[0] == "start_session" for c in manager.calls))
+    a.hang_up()
+    await asyncio.wait_for(a_task, 2)
+
+    nxt = _LiveSocket()
+    nxt_task = _connect(nxt)
+    await _until(lambda: manager.websocket is nxt)
+    roster = terminal_control._rosters["Lan"]
+    assert roster.holder is not None and roster.holder.pid == ""
+    assert terminal_control._opening(roster, manager) is False
+    await _close((nxt, nxt_task))
+
+
+@pytest.mark.asyncio
 async def test_demotion_stops_the_old_controllers_screen_share(monkeypatch) -> None:
     # The demoted page's own screen_share_stopped arrives read-only and is
     # dropped, so the router stops the share for it: frames it sent before
@@ -1648,6 +1671,27 @@ class _SlowDemotionManager(_Manager):
     async def _revoke_voice_input_connection(self, _session_id) -> None:
         self.revoke_started.set()
         await self.revoke_gate.wait()
+
+
+@pytest.mark.asyncio
+async def test_demotion_stops_the_share_before_the_new_controller_can_send(monkeypatch) -> None:
+    # The new controller hears its role as soon as the demotion cleanup
+    # yields (here: while the microphone lease is revoked). The old share must
+    # already be stopped then, or the new controller's first frames would be
+    # dropped as older than the stop and the old frames would still count.
+    class _SlowShareManager(_SlowDemotionManager):
+        def handle_screen_share_stopped(self) -> None:
+            self.calls.append(("screen_share_stopped", self.websocket))
+
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch, _SlowShareManager())
+    await _approved_and_switching(a, b)
+    try:
+        await _until(lambda: manager.revoke_started.is_set())
+        assert [c for c in manager.calls if c[0] == "screen_share_stopped"] == [("screen_share_stopped", b)]
+    finally:
+        manager.revoke_gate.set()
+    await _until(lambda: not terminal_control._rosters["Lan"].switching)
+    await _close((a, a_task), (b, b_task))
 
 
 @pytest.mark.asyncio

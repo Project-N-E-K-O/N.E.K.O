@@ -68,7 +68,7 @@ NOT_COPIED = {
     "vmc_state_changed": "VMC is driven by the controller's page",
 }
 
-_HANDLED_TYPE_RE = re.compile(r"(?<!typeof )response\.type === '([a-z_]+)'")
+_HANDLED_TYPE_RE = re.compile(r"(?<!typeof )response\.type === '([a-z0-9_]+)'")
 
 
 def _handled_types() -> set[str]:

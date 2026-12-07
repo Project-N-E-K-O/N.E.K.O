@@ -2147,33 +2147,18 @@
     // emotion 本身是只读的（仅向头像推一条表情，不触发对话 / 记忆 / 再投递），
     // 没有自触发风险，因此 proactive 轮也应当照常触发。
     function finalizeAssistantTurn(assistantTurnId, options) {
-        // A read-only terminal only displays: music search, emotion analysis
-        // and subtitle translation are the controller's requests. Closing a
-        // structured subtitle as its [markdown] placeholder is local display,
-        // so it still runs, unless the turn has its own spoken subtitle (the
-        // controller keeps that one too, below). (Inline check: static tests
+        // A read-only terminal only displays: emotion analysis (and the
+        // reaction it adds) is the controller's request. Its subtitles are
+        // finished as on the controller; translating them writes nothing (the
+        // page lock lets /api/translate through). (Inline check: static tests
         // run this function on its own.)
-        if (window.nekoTerminalControl && window.nekoTerminalControl.isReadonly()) {
-            var readonlySpoken = '';
-            if (window._geminiTurnSpokenSplit === true) {
-                try {
-                    readonlySpoken = typeof window.getGeminiTurnSpokenText === 'function'
-                        ? window.getGeminiTurnSpokenText()
-                        : window._geminiTurnSpokenText;
-                } catch (_) { readonlySpoken = ''; }
-                readonlySpoken = typeof readonlySpoken === 'string'
-                    ? readonlySpoken.replace(/\[play_music:[^\]]*(\]|$)/g, '').trim()
-                    : '';
-            }
-            if (window._turnIsStructured && !readonlySpoken
-                    && typeof window.finalizeSubtitleAsStructured === 'function') {
-                try { window.finalizeSubtitleAsStructured(); } catch (_) {}
-            }
-            return;
-        }
+        var readonlyTerminal = !!(window.nekoTerminalControl && window.nekoTerminalControl.isReadonly());
         options = options || {};
-        var reactionTarget = options.enableReactions !== false ? S.messageReactionTarget : null;
-        S.messageReactionTarget = null;
+        var reactionTarget = null;
+        if (!readonlyTerminal) {
+            reactionTarget = options.enableReactions !== false ? S.messageReactionTarget : null;
+            S.messageReactionTarget = null;
+        }
 
         var bufferedFullText = typeof window._geminiTurnFullText === 'string'
             ? window._geminiTurnFullText
@@ -2208,7 +2193,7 @@
         }
 
         // Emotion analysis (5s timeout)
-        setTimeout(async function () {
+        if (!readonlyTerminal) setTimeout(async function () {
             try {
                 var emotionPromise = (typeof window.analyzeEmotion === 'function' && emotionText)
                     ? window.analyzeEmotion(emotionText)

@@ -120,11 +120,17 @@
     // messages) would still write to the shared backend, so while locked
     // same-origin requests other than GET/HEAD fail like a network error.
 
+    // POSTs that only compute and write nothing. Subtitle translation (its
+    // result is cached): a read-only page shows the controller's subtitles.
+    var COMPUTE_ONLY_PATHS = ['/api/translate'];
+
     function isSameOriginWrite(method, url) {
         var m = String(method || 'GET').toUpperCase();
         if (m === 'GET' || m === 'HEAD') return false;
         try {
-            return new URL(String(url), window.location.href).origin === window.location.origin;
+            var target = new URL(String(url), window.location.href);
+            return target.origin === window.location.origin
+                && COMPUTE_ONLY_PATHS.indexOf(target.pathname) === -1;
         } catch (_) {
             return false;
         }

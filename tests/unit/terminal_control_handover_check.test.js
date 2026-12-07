@@ -359,8 +359,40 @@ test('a read-only page keeps the spoken subtitle of a structured turn', () => {
     getGeminiTurnSpokenText: () => 'the spoken summary',
   });
   assert.equal(calls.structured, 0);
-  // Display only: no translation, emotion or music request.
-  assert.deepEqual([calls.subtitles, calls.emotions, calls.music], [[], [], []]);
+  // Its subtitle is finished as on the controller; no emotion or music request.
+  assert.deepEqual([calls.subtitles, calls.emotions, calls.music], [['the spoken summary'], [], []]);
+});
+
+test('a read-only page finishes the subtitle of a plain reply without asking for an emotion', () => {
+  // The last sentence may have no punctuation: only the turn end shows it.
+  const calls = readonlyTurnEnd({});
+  assert.deepEqual([calls.subtitles, calls.emotions, calls.structured], [['full text'], [], 0]);
+});
+
+test('a read-only page may still ask for subtitle translations, and nothing else is written', async () => {
+  // Translation only computes; every other same-origin write stays blocked.
+  const LOCK_SOURCE = fs.readFileSync(path.join(ROOT, 'static', 'app', 'app-readonly-lock.js'), 'utf8');
+  const fetched = [];
+  const context = {
+    window: {
+      location: { href: 'http://127.0.0.1:48911/', origin: 'http://127.0.0.1:48911' },
+      addEventListener() {},
+      fetch: async (url, init) => { fetched.push([init.method, url]); return { ok: true }; },
+    },
+    document: { documentElement: { classList: { add() {}, remove() {} } }, head: { appendChild() {} },
+      createElement: () => ({}) },
+    navigator: {},
+    URL,
+    console: { info() {}, log() {}, warn() {} },
+  };
+  context.window.window = context.window;
+  vm.createContext(context);
+  vm.runInContext(LOCK_SOURCE, context, { filename: 'app-readonly-lock.js' });
+  context.window.nekoReadonlyLock.lock();
+  await context.window.fetch('/api/translate', { method: 'POST' });
+  await assert.rejects(context.window.fetch('/api/memory/save', { method: 'POST' }));
+  await assert.rejects(context.window.fetch('/api/translate/other', { method: 'POST' }));
+  assert.deepEqual(fetched, [['POST', '/api/translate']]);
 });
 
 test('a read-only page closes a structured turn without spoken text as its placeholder', () => {
@@ -456,12 +488,14 @@ function cardDocument() {
   const makeElement = () => {
     const attrs = new Map();
     const children = new Map();
+    const clicks = [];
     const el = {
       hidden: false,
       textContent: '',
       setAttribute: (key, value) => attrs.set(key, String(value)),
       getAttribute: (key) => (attrs.has(key) ? attrs.get(key) : null),
-      addEventListener() {},
+      addEventListener: (type, fn) => { if (type === 'click') clicks.push(fn); },
+      click: () => clicks.forEach((fn) => fn({})),
       appendChild() {},
       querySelector(selector) {
         if (!children.has(selector)) children.set(selector, makeElement());
@@ -704,5 +738,133 @@ test('a read-only page can still close a startup notice that covers it', () => {
   assert.deepEqual(toasts, []);
   assert.equal(click({ nodeType: 1, closest: () => null }), true); // the model stays locked
   assert.equal(toasts.length, 1);
+  stop();
+});
+
+// ---- Screen capture on losing control --------------------------------------
+
+function captureStream() {
+  const track = { stops: 0, readyState: 'live', addEventListener() {}, stop() { this.stops += 1; } };
+  return { track, active: true, getTracks: () => [track], getVideoTracks: () => [track] };
+}
+
+test('losing control releases a screen stream kept for proactive vision', () => {
+  // Its stop buttons are locked on a read-only page, and the idle check
+  // renews it while proactive vision is on: the capture would never end.
+  const stream = captureStream();
+  const appState = {
+    socket: { readyState: 1, send() {} },
+    screenCaptureStream: stream,
+    screenCaptureStreamLastUsed: 1,
+    screenCaptureStreamIdleTimer: setTimeout(() => {}, 60000),
+  };
+  const { control, stop } = loadModule({}, { window: { appState } });
+  try {
+    setRole(control, 'readonly');
+    assert.equal(stream.track.stops, 1);
+    assert.equal(appState.screenCaptureStream, null);
+    assert.equal(appState.screenCaptureStreamIdleTimer, null);
+  } finally {
+    stop();
+  }
+});
+
+// app-screen.js, loaded for real: the screen picker is still open when this
+// page loses control.
+function screenModule(readonly) {
+  const noop = () => {};
+  const element = () => ({
+    disabled: false, style: {}, dataset: {},
+    classList: { add: noop, remove: noop, contains: () => false, toggle: noop },
+    addEventListener: noop, removeEventListener: noop, setAttribute: noop, getAttribute: () => null,
+    appendChild: noop, querySelector: () => null, querySelectorAll: () => [],
+  });
+  const picks = [];
+  const S = { screenCaptureStream: null, selectedScreenSourceId: null };
+  const window = {
+    console: { log: noop, info: noop, debug: noop, warn: noop, error: noop },
+    location: { pathname: '/', origin: 'http://x', search: '' },
+    appState: S, appConst: {}, appUtils: { isMobile: () => false },
+    safeT: (k, f) => f, t: (k) => k,
+    document: {
+      body: element(), documentElement: element(), addEventListener: noop, hasFocus: () => true,
+      getElementById: () => element(), querySelector: () => null, querySelectorAll: () => [],
+      createElement: () => element(),
+    },
+    navigator: {
+      userAgent: 'node',
+      mediaDevices: { getDisplayMedia: () => new Promise((resolve) => picks.push(resolve)) },
+    },
+    WebSocket: { OPEN: 1 },
+    localStorage: { getItem: () => null, setItem: noop, removeItem: noop },
+    sessionStorage: { getItem: () => null, setItem: noop, removeItem: noop },
+    addEventListener: noop, removeEventListener: noop, dispatchEvent: noop, CustomEvent: function () {},
+    setTimeout: () => 0, clearTimeout: noop, setInterval: () => 0, clearInterval: noop,
+    nekoTerminalControl: { isReadonly: () => readonly.value },
+  };
+  window.window = window;
+  vm.createContext(window);
+  vm.runInContext(fs.readFileSync(path.join(ROOT, 'static', 'app', 'app-screen.js'), 'utf8'), window);
+  return { window, S, picks };
+}
+
+for (const lost of [true, false]) {
+  test(`a screen picked after the page ${lost ? 'lost' : 'kept'} control is ${lost ? 'dropped' : 'kept'}`, async () => {
+    const readonly = { value: false };
+    const { window, S, picks } = screenModule(readonly);
+    const acquiring = window.acquireOrReuseCachedStream({ allowPrompt: true });
+    await until(() => picks.length === 1);
+    readonly.value = lost;
+    const stream = captureStream();
+    picks[0](stream);
+    const result = await acquiring;
+    assert.equal(result, lost ? null : stream);
+    assert.equal(S.screenCaptureStream, lost ? null : stream);
+    assert.equal(stream.track.stops, lost ? 1 : 0);
+  });
+}
+
+// ---- Queue state on the requesting page --------------------------------------
+
+function queuedPage() {
+  const { byId, doc } = cardDocument();
+  const listeners = {};
+  const env = loadModule([], {
+    window: { addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); } },
+    globals: { document: doc },
+  });
+  env.control.receive({ event: 'role', role: 'readonly' });
+  env.control.requestControl();
+  env.control.receive({ event: 'queue', state: 'queued' });
+  const card = byId.get('neko-terminal-queue-card');
+  assert.equal(card.hidden, false);
+  const requests = () => env.sent.filter((message) => message.op === 'request').length;
+  assert.equal(requests(), 1);
+  const fire = (type) => (listeners[type] || []).forEach((fn) => fn({}));
+  return { ...env, card, requests, fire };
+}
+
+test('a queue state the server sent before a cancel does not bring the card back', () => {
+  const { control, sent, stop, card, requests } = queuedPage();
+  card.querySelector('.neko-tq-cancel').click();
+  assert.equal(sent[sent.length - 1].op, 'cancel');
+  assert.equal(card.hidden, true);
+  control.receive({ event: 'queue', state: 'confirming' }); // already on its way
+  assert.equal(card.hidden, true);
+  control.requestControl(); // asks again instead of showing the dropped request
+  assert.equal(requests(), 2);
+  control.receive({ event: 'queue', state: 'queued' });
+  assert.equal(card.hidden, false);
+  stop();
+});
+
+test('a new read-only connection forgets the queue place of the old one', () => {
+  // A character switch replaces the socket before the old one's close is
+  // handled, so the disconnect cleanup never runs for it.
+  const { control, stop, card, requests, fire } = queuedPage();
+  fire('voice-input-socket-open');
+  assert.equal(card.hidden, true);
+  control.requestControl();
+  assert.equal(requests(), 2);
   stop();
 });
