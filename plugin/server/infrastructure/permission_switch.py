@@ -218,7 +218,7 @@ class PermissionSwitchStore:
                     503,
                     details={"file": HOST_STATE_FILENAME, "retryable": True},
                 ) from exc
-            loaded_path, loaded_rev, loaded_epoch, is_corrupt, _checks_disabled = (
+            loaded_path, loaded_rev, loaded_epoch, is_corrupt, checks_disabled = (
                 store.loaded_switch_state()
             )
             new_key = (
@@ -226,9 +226,19 @@ class PermissionSwitchStore:
                 if not is_corrupt and loaded_path is not None and loaded_rev is not None
                 else None
             )
+            cached_value = (
+                False
+                if is_corrupt
+                else (checks_disabled if new_key is not None else disabled)
+            )
             with self._lock:
                 self._generation += 1
-                self._value, self._cache_key, self._failed_at, self._effective = disabled, new_key, None, disabled
+                self._value, self._cache_key, self._failed_at, self._effective = (
+                    cached_value,
+                    new_key,
+                    None,
+                    cached_value,
+                )
 
 
 switch_store = PermissionSwitchStore()
