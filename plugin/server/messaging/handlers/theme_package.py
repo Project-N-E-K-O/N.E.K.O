@@ -12,9 +12,9 @@ from plugin.logging_config import get_logger
 from plugin.sdk.shared.permissions import PERMISSIONS, PLUGIN_PERMISSION_DENIED
 from plugin.server.application.plugins.capability_gate import granted_capabilities
 from plugin.server.domain.errors import ServerDomainError
-from plugin.utils.http_imports import ensure_httpx
 from services.theme_packages import MAX_PACKAGE_BYTES
 from utils import tool_registration_credential
+from utils.http.internal_client import get_internal_http_client
 
 logger = get_logger("server.messaging.handlers.theme_package")
 
@@ -79,19 +79,18 @@ async def handle_theme_package_install_and_activate(
     if type(effects_enabled) is not bool:
         return _error("invalid")
 
-    httpx = await ensure_httpx()
     headers = {
         "Content-Type": "application/zip",
         **tool_registration_credential.headers(),
     }
     try:
-        async with httpx.AsyncClient(timeout=30.0, trust_env=False, proxy=None) as client:
-            response = await client.post(
-                f"http://127.0.0.1:{int(MAIN_SERVER_PORT)}/api/theme-packages/internal/install-and-activate",
-                params={"sha256": digest, "effects_enabled": "true" if effects_enabled else "false"},
-                content=data,
-                headers=headers,
-            )
+        response = await get_internal_http_client().post(
+            f"http://127.0.0.1:{int(MAIN_SERVER_PORT)}/api/theme-packages/internal/install-and-activate",
+            params={"sha256": digest, "effects_enabled": "true" if effects_enabled else "false"},
+            content=data,
+            headers=headers,
+            timeout=30.0,
+        )
     except Exception as exc:  # noqa: BLE001 - return a stable SDK error code
         logger.warning("theme package activation transport failed: %s", type(exc).__name__)
         return _error("transport")
