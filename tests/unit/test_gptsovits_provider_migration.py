@@ -14,9 +14,10 @@ import asyncio
 import itertools
 import json
 import shutil
-import subprocess
 
 import pytest
+
+from tests.node_harness import run_node_script
 
 from utils.config_manager.gptsovits_migration import (
     MIGRATION_VERSION,
@@ -60,7 +61,7 @@ function legacyGuessEnabled(ttsModelUrl, ttsVoiceId, ttsModelId = '', ttsModelAp
     return isFollowOrUnset && isLegacyEnabled;
 }
 
-const cases = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+const cases = __CASES__;
 // The page read these fields off the /core_api response (absent -> undefined).
 const out = cases.map(c => {
     try {
@@ -98,12 +99,10 @@ def _grid_cases() -> list[dict]:
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
-def test_the_migration_matches_the_old_page_rule_exactly(tmp_path):
+def test_the_migration_matches_the_old_page_rule_exactly():
     cases = _grid_cases()
-    script = tmp_path / "old_rule.js"
-    script.write_text(_OLD_PAGE_RULE_JS, encoding="utf-8")
-    run = subprocess.run(["node", str(script)], input=json.dumps(cases), capture_output=True, text=True,
-                         timeout=120, check=True)
+    script = _OLD_PAGE_RULE_JS.replace("__CASES__", json.dumps(cases))
+    run = run_node_script(shutil.which("node"), script, rerun_safe=True, capture_output=True, check=True)
     old = json.loads(run.stdout)
     assert len(old) == len(cases)
     mismatches = [(c, o) for c, o in zip(cases, old) if looks_like_legacy_gptsovits(c) is not bool(o)]

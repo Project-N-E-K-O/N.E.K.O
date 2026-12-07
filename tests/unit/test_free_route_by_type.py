@@ -19,7 +19,7 @@ import pytest
 
 import utils.config_manager as config_manager_pkg
 from config.api_profiles import DEFAULT_ASSIST_API_PROFILES, DEFAULT_CORE_API_PROFILES
-from utils.config_manager import core_config as core_config_mod
+import utils.config_manager.core_config as core_config_mod
 from utils.config_manager.legacy_endpoint_dialect import (
     legacy_free_domain_route,
     legacy_free_mainland_voice_route,
