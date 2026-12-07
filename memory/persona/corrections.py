@@ -3436,6 +3436,8 @@ class CorrectionsMixin:
                         retry_row = dict(row)
                         retry_row['status'] = _CORRECTION_STATUS_PENDING_SETTLE_SYNC
                         remaining.append(retry_row)
+                else:
+                    _preserve_pruned_clarification_ambiguity(consumed_reopened, remaining)
             if consumed_asked:
                 await self._awrite_clarification_cooldown_at(
                     name, max(consumed_asked), field='last_surfaced_at',
@@ -3510,12 +3512,15 @@ class CorrectionsMixin:
             current = await self.aload_pending_corrections(name)
             kept: list[dict] = []
             dropped = 0
+            dropped_clarification_rows: list[dict] = []
             for c in current:
                 key = _correction_queue_identity(c)
                 if key in bumped_keys:
                     new_attempts = safe_int_field(c, 'resolve_attempts') + 1
                     if new_attempts >= MEMORY_LIVENESS_MAX_ATTEMPTS:
                         dropped += 1
+                        if _may_have_in_flight_clarification_receipt(c):
+                            dropped_clarification_rows.append(c)
                         if (
                             c.get('subject_kind')
                             or c.get('subject_id')
@@ -3543,6 +3548,8 @@ class CorrectionsMixin:
                         continue
                     c['resolve_attempts'] = new_attempts
                 kept.append(c)
+            if dropped_clarification_rows:
+                _preserve_pruned_clarification_ambiguity(dropped_clarification_rows, kept)
             try:
                 assert_cloudsave_writable(
                     self._config_manager,
@@ -3933,11 +3940,15 @@ class CorrectionsMixin:
                     await self._awrite_clarification_cooldown_at(
                         name, removed_pass, field='last_pass_at',
                     )
-                await atomic_write_json_async(
-                    self._corrections_path(name),
-                    remaining,
-                    indent=2,
-                    ensure_ascii=False,
+                if _may_have_in_flight_clarification_receipt(removed_item):
+                    _preserve_pruned_clarification_ambiguity([removed_item], remaining)
+                await await_retirement(
+                    atomic_write_json_async(
+                        self._corrections_path(name),
+                        remaining,
+                        indent=2,
+                        ensure_ascii=False,
+                    )
                 )
                 return {
                     "action": action,

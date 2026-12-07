@@ -2597,6 +2597,68 @@ async def test_reopening_pending_settle_sync_row_protects_same_scope_duplicate_s
     assert rem[0].get("ambiguous_replay_id") is True
 
 
+@pytest.mark.asyncio
+async def test_manual_resolve_preserves_receipt_ambiguity_for_alias_matching_survivor(tmp_path):
+    """When clarification row A (live ID 'x') and clarification row B (live ID 'y',
+    clarification_receipt_id='x') coexist and A is manually resolved BEFORE the first receipt
+    arrives, aresolve_correction_manual must preserve 'x' in B's ambiguous_clarification_receipt_ids
+    so a late delivery receipt for 'x' stays cooldown-only instead of incrementing B."""
+    from memory.persona import corrections as corrections_mod
+
+    pm, _ = _install(str(tmp_path))
+    await _seed_master_fact(pm, "Xiaotian", "Manual clr A old")
+    await _seed_master_fact(pm, "Xiaotian", "Manual clr B old")
+    t0 = 1_700_000_000.0
+    await corrections_mod.atomic_write_json_async(
+        pm._corrections_path("Xiaotian"),
+        [
+            {
+                "correction_id": "manual_clr_x",
+                "entity": "master",
+                "old_text": "Manual clr A old",
+                "new_text": "Manual clr A new",
+                "status": "needs_confirm",
+                "clarification_marked_at": t0,
+                "clarification_ask_count": 0,
+                "clarification_last_surfaced_at": None,
+                "created_at": "2026-01-01T00:00:00",
+            },
+            {
+                "correction_id": "manual_clr_y",
+                "clarification_receipt_id": "manual_clr_x",
+                "entity": "master",
+                "old_text": "Manual clr B old",
+                "new_text": "Manual clr B new",
+                "status": "needs_confirm",
+                "clarification_marked_at": t0 + 10.0,
+                "clarification_ask_count": 0,
+                "clarification_last_surfaced_at": None,
+                "created_at": "2026-01-02T00:00:00",
+            },
+        ],
+        indent=2,
+        ensure_ascii=False,
+    )
+
+    res = await pm.aresolve_correction_manual(
+        "Xiaotian", 0, "keep_old", correction_id="manual_clr_x",
+    )
+    assert res["remaining_corrections"] == 1
+    survivors = await pm.aload_pending_corrections("Xiaotian")
+    assert len(survivors) == 1
+    assert survivors[0]["correction_id"] == "manual_clr_y"
+    assert "manual_clr_x" in (survivors[0].get("ambiguous_clarification_receipt_ids") or [])
+
+    t_late = t0 + 65.0
+    assert await pm.amark_clarification_surfaced(
+        "Xiaotian", ["manual_clr_x"], count_ask=True, now=t_late,
+    ) == ["manual_clr_x"]
+    after_late = await pm.aload_pending_corrections("Xiaotian")
+    assert after_late[0]["clarification_ask_count"] == 0
+    assert pm._read_clarification_last_surfaced_at("Xiaotian", now=t_late) == t_late
+
+
+
 
 
 
