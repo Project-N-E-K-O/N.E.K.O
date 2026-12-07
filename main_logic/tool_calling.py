@@ -205,12 +205,13 @@ class ToolResult:
     # trimming; never serialized into ``output``. ``OmniOfflineClient``
     # anchors them strictly to persisted tool-result messages in live history.
     recalled_memory_ids: Tuple[str, ...] = field(default=(), repr=False, compare=False)
-    # Host-only capture ownership; never serialized into the model-facing output.
-    screen_capture_owner: Any = field(default=None, repr=False)
     # Host-only: the result is evidence for the running reply alone. The
     # offline client replaces it with an expiry receipt when the reply ends,
     # so it never becomes context of later turns.
     expires_with_reply: bool = field(default=False, repr=False, compare=False)
+    # Host-only capture ownership; never serialized into the model-facing
+    # output. Keyword-only, so positional construction is unchanged.
+    screen_capture_owner: Any = field(default=None, repr=False, kw_only=True)
 
     def output_as_json_string(self) -> str:
         """Render ``output`` as the JSON string that OpenAI Realtime / GLM /

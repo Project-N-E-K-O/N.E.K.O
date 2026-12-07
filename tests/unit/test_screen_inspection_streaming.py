@@ -319,6 +319,11 @@ def _screen_routing_client(provider, monkeypatch):
     monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", lambda: None)
     manager, captures = fixture()
     client = _client(provider, cap=2)
+    # Bus copies are collected, not closed unrun: a screen frame they would
+    # publish is checked by awaiting them (``_published_screen_frames``).
+    client._publish_provider_frames = AsyncMock()
+    client.bus_copies = []
+    client._fire_bus_task = client.bus_copies.append
     manager.session = client
     manager._proactive_vision_enabled = True
     manager._only_looks_up = lambda name: True
@@ -366,6 +371,17 @@ def _screen_routing_client(provider, monkeypatch):
 
         client.llm.astream = record
     return manager, client, captures, requests
+
+
+async def _published_screen_frames(client):
+    """Run the bus copies queued so far; the screen frames they published."""
+    while client.bus_copies:
+        await client.bus_copies.pop(0)
+    return [
+        meta for call in client._publish_provider_frames.await_args_list
+        for meta in (call.kwargs.get("metadatas") or ())
+        if meta.get("tool_name") == "read_current_screen"
+    ]
 
 
 def _screen_routing_request(view, provider):
@@ -426,7 +442,7 @@ async def test_image_route_rechecks_capture_consent_before_provider_request(prov
             assert "Test APP" not in text and snapshot_id not in text
             assert outputs[0]["status"] == "unavailable"
             assert outputs[0]["reason"] == ("disabled" if consent == "disabled" else "superseded")
-            assert not client._publish_provider_frames.call_args_list
+            assert await _published_screen_frames(client) == []
     finally:
         release.set()
         if not task.done():
@@ -497,7 +513,7 @@ async def test_mixed_tool_batch_revalidates_screen_consent_after_slow_tool(provi
         screen_outputs = [item for item in outputs if item.get("status") == "released"]
         assert len(screen_outputs) == 1
         assert any(item.get("ok") is True for item in outputs)
-        assert not client._publish_provider_frames.call_args_list
+        assert await _published_screen_frames(client) == []
     finally:
         release.set()
         if not task.done():
@@ -542,7 +558,7 @@ async def test_screen_consent_is_rechecked_after_tool_round_yields(provider, ree
         assert captured_snapshot_id not in text
         assert len(outputs) == 1 and outputs[0]["status"] == "released"
         assert manager._screen_inspection_state["images"] == {}
-        assert not client._publish_provider_frames.call_args_list
+        assert await _published_screen_frames(client) == []
     finally:
         if not task.done():
             task.cancel()
@@ -570,7 +586,7 @@ async def test_cancellation_during_image_route_never_sends_capture(provider, mon
         assert len(requests) == 1
         history = json.dumps(client._conversation_history, default=repr)
         assert "Test APP" not in history and snapshot_id not in history
-        assert not client._publish_provider_frames.call_args_list
+        assert await _published_screen_frames(client) == []
     finally:
         release.set()
         if not task.done():
@@ -616,7 +632,7 @@ async def test_forced_finalization_rechecks_screen_consent(provider, reenable, m
         assert "Test APP" not in text and captured_snapshot_id not in text
         assert len(outputs) == 1 and outputs[0]["status"] == "released"
         assert manager._screen_inspection_state["images"] == {}
-        assert not client._publish_provider_frames.call_args_list
+        assert await _published_screen_frames(client) == []
     finally:
         if not task.done():
             task.cancel()
@@ -676,6 +692,9 @@ async def test_each_screen_capture_owner_is_checked_once():
         return owner != "revoked"
 
     client = SimpleNamespace(screen_capture_still_valid=still_valid)
+    client._stale_screen_capture_owners = (
+        lambda owners: _ToolingMixin._stale_screen_capture_owners(client, owners)
+    )
     slots = [(None, 0, {}, "r", "turn"), (None, 1, {}, "r", "turn"), (None, 2, {}, "r", None)]
     assert await _ToolingMixin._screen_capture_owners_valid(client, slots)
     assert seen == ["turn"]
@@ -683,6 +702,34 @@ async def test_each_screen_capture_owner_is_checked_once():
     slots.append((None, 3, {}, "r", "revoked"))
     assert not await _ToolingMixin._screen_capture_owners_valid(client, slots)
     assert seen == ["turn", "revoked"]
+
+
+async def test_releasing_a_stale_capture_keeps_the_new_sources_capture():
+    """The former tab's overview (owner revoked) is released; the overview of
+    the tab now shared, read later in the same reply, stays in the request."""
+    from types import SimpleNamespace
+    from main_logic.omni_offline_client._tools import _ToolingMixin
+
+    async def still_valid(owner):
+        return owner == "tab-b"
+
+    released = []
+    client = SimpleNamespace(screen_capture_still_valid=still_valid,
+                             _release_tool_image_slots=released.extend)
+    client._stale_screen_capture_owners = (
+        lambda owners: _ToolingMixin._stale_screen_capture_owners(client, owners)
+    )
+    client._screen_slot_is_stale = _ToolingMixin._screen_slot_is_stale
+    screen = {"role": "tool", "name": "read_current_screen"}
+    other = {"role": "tool", "name": "plugin_camera"}
+    a, b, plugin = (None, 0, screen, "r", "tab-a"), (None, 1, screen, "r", "tab-b"), (None, 2, other, "r", None)
+    slots = [a, b, plugin]
+    frames = [("pa", "image/png", "read_current_screen"), ("pc", "image/png", "plugin_camera")]
+    assert not await _ToolingMixin._revalidate_screen_capture_slots(client, slots, frames)
+    assert released == [a]
+    assert slots == [b, plugin]
+    # Bus copies carry no owner: the screen ones are held back conservatively.
+    assert frames == [("pc", "image/png", "plugin_camera")]
 
 
 def test_released_screen_image_drops_cache_marker_but_keeps_screen_marker():
@@ -1148,16 +1195,20 @@ async def test_shared_tab_switch_notice_releases_this_replys_screen_evidence(pro
 
 @pytest.mark.parametrize("released_elsewhere", [False, True])
 @pytest.mark.parametrize("reenable", [False, True])
-@pytest.mark.parametrize("call", ["tool_round", "forced_final", "after_tools_refusal"])
+@pytest.mark.parametrize("call", ["tool_round", "forced_final", "after_tools_refusal", "extra_round"])
 async def test_cache_downgrade_resend_rechecks_screen_consent(call, reenable, released_elsewhere, monkeypatch):
     """The client's resend after a cache_control rejection must not carry a capture revoked meanwhile."""
     from main_logic.core.proactive import ProactiveMixin
 
     manager, client, captures, requests = _screen_routing_client("openai", monkeypatch)
-    client.max_tool_iterations = 1 if call == "forced_final" else 3
+    client.max_tool_iterations = 1 if call in ("forced_final", "extra_round") else 3
+    if call == "extra_round":
+        # Round two exists only because the request carries the screen image.
+        client.screen_tool_iterations = 3
     client.prepare_for_tool_images = AsyncMock(return_value=True)
     client.switch_model = AsyncMock(return_value=None)
     recording = client.llm.astream
+    tools_sent = []
     snapshot = {}
     guards = []
     live_slots = {}
@@ -1172,6 +1223,7 @@ async def test_cache_downgrade_resend_rechecks_screen_consent(call, reenable, re
     refused = []
 
     def astream(messages, before_cache_retry=None, **kwargs):
+        tools_sent.append(bool(kwargs.get("tools")))
         if call == "after_tools_refusal" and len(requests) == 1 and not refused:
             # The endpoint first refuses tools next to images; the retry
             # without tools then meets the cache_control rejection.
@@ -1216,6 +1268,10 @@ async def test_cache_downgrade_resend_rechecks_screen_consent(call, reenable, re
         assert guards and guards[0] is not None
         assert len(requests) == 3
         assert len(refused) == (call == "after_tools_refusal")
+        if call == "extra_round":
+            # The extra round asked with tools; its rebuilt request carries no
+            # screen image any more, so it is past the budget and goes without.
+            assert tools_sent[1] is True and tools_sent[-1] is False
         rejected_images, _, rejected_text = _screen_routing_request(requests[1], "openai")
         assert rejected_images and "Test APP" in rejected_text
         images, outputs, text = _screen_routing_request(requests[2], "openai")
@@ -1223,7 +1279,7 @@ async def test_cache_downgrade_resend_rechecks_screen_consent(call, reenable, re
         assert "Test APP" not in text and snapshot["id"] not in text
         assert len(outputs) == 1 and outputs[0]["status"] == "released"
         assert manager._screen_inspection_state["images"] == {}
-        assert not client._publish_provider_frames.call_args_list
+        assert await _published_screen_frames(client) == []
     finally:
         if not task.done():
             task.cancel()

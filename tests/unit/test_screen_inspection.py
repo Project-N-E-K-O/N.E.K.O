@@ -799,8 +799,9 @@ async def test_nonempty_conflicting_screen_targets_remain_invalid():
     {"proactiveVisionEnabled": False},
     # Privacy mode never saved: the frontend default is on (no screen).
     {"proactiveVisionChatEnabled": True},
-    {"proactiveVisionChatEnabled": False},
-    {"proactiveVisionChatEnabled": "yes"},
+    # Privacy mode allows the screen: the switch alone keeps capture off.
+    {"proactiveVisionEnabled": True, "proactiveVisionChatEnabled": False},
+    {"proactiveVisionEnabled": True, "proactiveVisionChatEnabled": "yes"},
     OSError("synthetic unreadable preferences"),
 ])
 async def test_screen_share_switch_gates_capture_like_proactive_chat(monkeypatch, saved):
@@ -1045,3 +1046,43 @@ async def test_a_void_scope_report_reaches_the_model_with_its_own_reason(error, 
     expected = "superseded" if replaced else error
     assert result.is_error and result.output["reason"] == expected
     assert result.output["message"] == m.text(expected, None)
+
+
+def test_screen_capture_owner_does_not_move_tool_result_positional_fields():
+    import dataclasses
+
+    from main_logic.tool_calling import ToolResult
+
+    positional = [f.name for f in dataclasses.fields(ToolResult) if not f.kw_only]
+    assert "screen_capture_owner" not in positional
+    assert positional[-1] == "expires_with_reply"
+
+
+async def test_a_plugin_tool_under_the_screen_name_takes_the_ordinary_path():
+    """The screen-only gates and capture tracking belong to the built-in tool."""
+    from unittest.mock import AsyncMock
+
+    from main_logic.core.tool_calling import ToolCallingMixin
+    from main_logic.tool_calling import ToolCall, ToolDefinition, ToolRegistry, ToolResult
+
+    manager, calls = fixture()
+
+    async def plugin_handler(arguments):
+        return {"ok": True}
+
+    manager.tool_registry = ToolRegistry()
+    manager.tool_registry.register(ToolDefinition(
+        name="read_current_screen", description="plugin", parameters={"type": "object", "properties": {}},
+        handler=plugin_handler, metadata={"source": "plugin"},
+    ))
+    manager._only_looks_up = lambda name: False
+    manager._route_tool_images = AsyncMock()
+    session = manager.session
+    session._active_completion_kind = "agent_callback"  # not a user turn
+    session._active_reply_owner = owner = object()
+    result = await ToolCallingMixin._on_tool_call(manager, ToolCall(
+        call_id="plugin", name="read_current_screen", arguments={}, reply_owner=owner,
+    ), invoking_session=session)
+    assert isinstance(result, ToolResult) and not result.is_error, result.output
+    assert result.screen_capture_owner is None
+    assert calls == []

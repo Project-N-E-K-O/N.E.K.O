@@ -520,6 +520,7 @@ class _ToolingMixin(_TurnContextMixin):
         *,
         before_retry=None,
         before_cache_retry=None,
+        rounds_spent=None,
     ):
         """``self.llm.astream`` that survives an endpoint rejecting ``tools``.
 
@@ -574,9 +575,17 @@ class _ToolingMixin(_TurnContextMixin):
                     "OmniOfflineClient: screen evidence was released while a "
                     "request was pending; resending it without the screen captures"
                 )
+                retry_overrides = overrides
+                if rounds_spent is not None and rounds_spent():
+                    # The rebuilt request no longer carries the screen image
+                    # that earned this round: past the ordinary budget, it
+                    # goes without tools (the caller's overrides untouched).
+                    retry_overrides = {
+                        k: v for k, v in overrides.items() if k not in ("tools", "tool_choice")
+                    }
                 async for chunk in self._astream_declining_tools(
                     build_messages,
-                    overrides,
+                    retry_overrides,
                     response_generation,
                     before_retry=before_retry,
                 ):
@@ -743,28 +752,55 @@ class _ToolingMixin(_TurnContextMixin):
         )
         return executed
 
-    async def _screen_capture_owners_valid(self, tool_image_slots) -> bool:
-        """Whether every screen capture owner held in ``tool_image_slots`` is still valid.
+    async def _stale_screen_capture_owners(self, owners):
+        """The screen capture owners among ``owners`` whose check fails.
 
         Each distinct owner is checked once (one settings read), so a turn
         with several screen images does not multiply the reads. A failing
-        check counts as revoked.
+        check counts as revoked. ``None`` when no check is installed.
         """
         callback = getattr(self, "screen_capture_still_valid", None)
-        if not callable(callback) or not tool_image_slots:
-            return True
+        if not callable(callback):
+            return None
         checked = []
-        for slot in tuple(tool_image_slots):
-            if len(slot) < 5 or slot[4] is None or any(slot[4] == owner for owner in checked):
+        stale = []
+        for owner in owners:
+            if owner is None or any(owner == seen for seen in checked):
                 continue
-            checked.append(slot[4])
+            checked.append(owner)
             try:
-                if not await callback(slot[4]):
-                    return False
+                valid = await callback(owner)
             except Exception:
                 logger.warning("Screen capture consent revalidation failed; dropping evidence", exc_info=True)
-                return False
-        return True
+                valid = False
+            if not valid:
+                stale.append(owner)
+        return stale
+
+    async def _screen_capture_owners_valid(self, tool_image_slots) -> bool:
+        """Whether every screen capture owner held in ``tool_image_slots`` is still valid."""
+        if not tool_image_slots:
+            return True
+        stale = await self._stale_screen_capture_owners(
+            tuple(slot[4] for slot in tool_image_slots if len(slot) >= 5)
+        )
+        return not stale
+
+    @staticmethod
+    def _screen_slot_is_stale(slot, stale) -> bool:
+        """Whether ``slot`` is screen evidence to release for ``stale`` owners.
+
+        Only evidence of a stale owner goes: a capture of the new source,
+        taken under a still-valid owner later in the same reply, stays. A
+        screen slot without an owner is released whenever any owner is stale.
+        """
+        message = slot[2]
+        if not (_is_screen_image_message(message) or (
+            isinstance(message, dict) and message.get("name") == "read_current_screen"
+        )):
+            return False
+        owner = slot[4] if len(slot) >= 5 else None
+        return owner is None or any(owner == held for held in stale)
 
     async def _publish_answered_tool_frames(self, tool_image_slots, tool_bus_frames, *, turn_id=None):
         """Publish answered tool frames, minus screen frames whose consent ended.
@@ -841,18 +877,17 @@ class _ToolingMixin(_TurnContextMixin):
         check only inside _run_tool_round is not sufficient for the next model
         request. Keep this check immediately before request construction too.
         """
-        if await self._screen_capture_owners_valid(tool_image_slots):
+        if not tool_image_slots:
+            return True
+        stale = await self._stale_screen_capture_owners(
+            tuple(slot[4] for slot in tool_image_slots if len(slot) >= 5)
+        )
+        if not stale:
             return True
         revoked = []
         retained = []
         for slot in tool_image_slots:
-            message = slot[2]
-            if _is_screen_image_message(message) or (
-                isinstance(message, dict) and message.get("name") == "read_current_screen"
-            ):
-                revoked.append(slot)
-            else:
-                retained.append(slot)
+            (revoked if self._screen_slot_is_stale(slot, stale) else retained).append(slot)
         tool_image_slots[:] = retained
         if tool_bus_frames is not None:
             tool_bus_frames[:] = [
@@ -903,24 +938,41 @@ class _ToolingMixin(_TurnContextMixin):
         recalled_by_message: list[tuple[dict, tuple[str, ...]]] = []
         round_complete = False
 
-        async def screen_capture_slots_valid() -> bool:
-            return await self._screen_capture_owners_valid(tool_image_slots)
-
-        def revoke_screen_evidence() -> None:
+        async def revoke_stale_screen_evidence(*, denied: bool = False) -> None:
+            # Releases what belongs to an owner that no longer holds: a
+            # capture of the new source under a still-valid owner stays. A
+            # screen read that itself reported consent, the source or the
+            # reply gone (``denied``) releases all screen evidence.
             if tool_image_slots is None:
                 return
+            if denied:
+                stale = None
+            else:
+                owners = [slot[4] for slot in tool_image_slots if len(slot) >= 5]
+                owners += [getattr(item[0], "screen_capture_owner", None) for item in image_results]
+                stale = await self._stale_screen_capture_owners(owners)
+                if not stale:
+                    return
             retained_slots = []
             for slot in tool_image_slots:
-                message = slot[2]
-                if _is_screen_image_message(message) or (
-                    isinstance(message, dict) and message.get("name") == "read_current_screen"
-                ):
-                    revoked_screen_slots.append(slot)
+                if stale is None or self._screen_slot_is_stale(slot, stale):
+                    message = slot[2]
+                    if stale is None and not (_is_screen_image_message(message) or (
+                        isinstance(message, dict) and message.get("name") == "read_current_screen"
+                    )):
+                        retained_slots.append(slot)
+                    else:
+                        revoked_screen_slots.append(slot)
                 else:
                     retained_slots.append(slot)
             tool_image_slots[:] = retained_slots
             image_results[:] = [
-                item for item in image_results if item[0].name != "read_current_screen"
+                item for item in image_results
+                if item[0].name != "read_current_screen" or (
+                    stale is not None
+                    and getattr(item[0], "screen_capture_owner", None) is not None
+                    and not any(item[0].screen_capture_owner == held for held in stale)
+                )
             ]
             if tool_bus_frames is not None:
                 tool_bus_frames[:] = [
@@ -969,7 +1021,7 @@ class _ToolingMixin(_TurnContextMixin):
                     if result.is_error and isinstance(result.output, dict) and result.output.get("reason") in (
                         "disabled", "scope_changed", "superseded",
                     ):
-                        revoke_screen_evidence()
+                        await revoke_stale_screen_evidence(denied=True)
                 if (
                     tool_call.name == "read_current_screen" and tool_image_slots is not None
                     and not result.is_error
@@ -996,8 +1048,7 @@ class _ToolingMixin(_TurnContextMixin):
                 # Recheck every capture owner after each handler returns, so a
                 # revoke-then-reenable during that wait still releases prior
                 # screenshots, titles and snapshot handles before the next request.
-                if not await screen_capture_slots_valid():
-                    revoke_screen_evidence()
+                await revoke_stale_screen_evidence()
             else:
                 round_complete = True
         finally:
@@ -1798,6 +1849,9 @@ class _ToolingMixin(_TurnContextMixin):
                 ),
                 before_cache_retry=self._screen_cache_retry_guard(
                     tool_image_slots, tool_bus_frames
+                ),
+                rounds_spent=lambda: self._tool_rounds_spent(
+                    tool_iter, tool_image_slots, lambda: request_view(messages)
                 ),
             ):
                 if not tool_frames_published:

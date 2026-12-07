@@ -97,9 +97,11 @@ function fixture() {
 }
 {
     const f=fixture(); window.electronDesktopCapturer.sourceEnumerationMayPrompt=true;
-    window.electronDesktopCapturer.getSources=async()=>assert.fail('must not open a portal');
+    // The handler catches what a stub throws: count calls, assert afterwards.
+    let enumerated=0; window.electronDesktopCapturer.getSources=async()=>{enumerated++;throw new Error('portal');};
     await run({operation:'window',scope:'desktop',window_id:'window:3',request_id:'1'},f.state,f.socket);
     assert.equal(f.sent[0].success,false);assert.equal(f.captures.length,0);
+    assert.equal(enumerated,0,'must not open a portal');
 }
 {
     const f=fixture(); f.state.selectedScreenSourceId='window:2';
@@ -236,11 +238,13 @@ for (const [width,height,iccBytes] of [[7680,4320,0],[1920,1080,0],[7680,4320,80
     Object.defineProperty(globalThis,'navigator',{configurable:true,value:{userAgent:'Linux'}});
     try {
         (0,eval)(helpers);
-        window.electronDesktopCapturer.getSources=async()=>assert.fail('legacy portal enumeration');
-        window.electronDesktopCapturer.captureSourceAsDataUrl=async()=>assert.fail('legacy portal capture');
-        window.appProactive.captureProactiveChatScreenshotWithSource=async()=>assert.fail('portal fallback');
+        const forbidden=[];
+        window.electronDesktopCapturer.getSources=async()=>{forbidden.push('legacy portal enumeration');throw new Error('x');};
+        window.electronDesktopCapturer.captureSourceAsDataUrl=async()=>{forbidden.push('legacy portal capture');throw new Error('x');};
+        window.appProactive.captureProactiveChatScreenshotWithSource=async()=>{forbidden.push('portal fallback');throw new Error('x');};
         await run({operation:'overview',request_id:'legacy-linux'},f.state,f.socket);
         assert.equal(f.sent[0].success,false);
+        assert.deepEqual(forbidden,[]);
     } finally {
         if(savedNavigator) Object.defineProperty(globalThis,'navigator',savedNavigator);
         else delete globalThis.navigator;
@@ -313,9 +317,11 @@ for (const signal of ['capturehandlechange','deviceId']) {
         f.state.screenCaptureStream={active:true,getVideoTracks:()=>[track]};
     },pause(){}};
     global.document={createElement:name=>name==='video'?video:{getContext:()=>({drawImage(){}}),toDataURL:()=> 'old-pixels'}};
-    window.electronDesktopCapturer.captureSourceAsDataUrl=async()=>assert.fail('must not capture stale screen:1');
+    let staleCaptures=0;
+    window.electronDesktopCapturer.captureSourceAsDataUrl=async()=>{staleCaptures++;throw new Error('stale screen:1');};
     await run({operation:'overview',request_id:'replace-stream'},f.state,f.socket);
     assert.equal(f.sent[0].error,'scope_changed');assert.equal(f.sent[0].data_url,undefined);
+    assert.equal(staleCaptures,0,'must not capture stale screen:1');
     assert.deepEqual(f.captures,[]);
 }
 // A proven window stream can be reused without native capture or a new picker.

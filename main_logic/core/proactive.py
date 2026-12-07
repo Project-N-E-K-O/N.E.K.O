@@ -1554,6 +1554,10 @@ class ProactiveMixin:
         """
         pending_requests = getattr(self, "_screenshot_requests", None) or {}
         active_id = getattr(self, "_proactive_screenshot_request_id", None)
+        if request_id is not None and not isinstance(request_id, str):
+            # Malformed (e.g. a JSON array): unhashable as a key, and no
+            # request ever has such an ID.
+            return
         if request_id is None:
             # Legacy browsers omit the ID. Such a reply is only attributable
             # when one request could have asked for it: the lone waiting

@@ -788,3 +788,25 @@ def test_late_decline_for_standalone_request_vetoes_backend_fallback(monkeypatch
 
     result = asyncio.run(run())
     assert result.declined is True and not result.b64
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('request_id', [['new'], {'id': 'new'}, 7])
+def test_malformed_request_id_is_ignored(request_id):
+    """A non-string ID (a JSON array, say) matches no request and raises nothing."""
+    from types import SimpleNamespace
+
+    from main_logic.core._shared import _PendingScreenshot
+
+    async def run():
+        future = asyncio.get_running_loop().create_future()
+        manager = SimpleNamespace(
+            _screenshot_requests={'new': _PendingScreenshot(future=future, avatar_position=None)},
+            _proactive_screenshot_request_id='new',
+            _proactive_vision_revocation_epoch=0,
+        )
+        LLMSessionManager.resolve_screenshot_request(manager, 'b64', declined=True, request_id=request_id)
+        assert not future.done()
+        assert manager._proactive_vision_revocation_epoch == 0
+
+    asyncio.run(run())

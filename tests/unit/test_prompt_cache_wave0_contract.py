@@ -477,20 +477,27 @@ async def test_openai_400_cache_control_auto_fallback_across_ainvoke_invoke_and_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("client_kind", ["openai", "anthropic"])
-@pytest.mark.parametrize("allowed", [False, True])
-async def test_astream_cache_downgrade_resend_can_be_vetoed(client_kind, allowed) -> None:
-    """``before_cache_retry`` runs before the stripped resend; False keeps the original error."""
+@pytest.mark.parametrize("decision", ["allow", "veto", "cancelled"])
+async def test_astream_cache_downgrade_resend_can_be_vetoed(client_kind, decision) -> None:
+    """``before_cache_retry`` runs before the stripped resend; a veto (or a
+    check that never finished) keeps the original error and spends nothing,
+    so a later request on the same client still downgrades."""
+    from utils.llm_client.cache_control import _has_anthropic_cache_control, _has_openai_cache_control
+
     calls: list[dict] = []
     asked: list[bool] = []
 
     async def before_cache_retry():
         asked.append(True)
-        return allowed
+        if decision == "cancelled":
+            raise asyncio.CancelledError
+        return decision == "allow"
 
     # A generic 400 that names no field: the Anthropic client's one probe.
     rejection = _FakeAPIError("invalid request body", status_code=400)
     if client_kind == "openai":
         llm = create_chat_llm("qwen3.8-flash", DASHSCOPE_URL, "k", explicit_cache=True)
+        marked = lambda call: _has_openai_cache_control(call.get("messages"))  # noqa: E731
 
         class _EmptyStream:
             def __aiter__(self):
@@ -504,7 +511,7 @@ async def test_astream_cache_downgrade_resend_can_be_vetoed(client_kind, allowed
 
         async def _create(**kwargs):
             calls.append(kwargs)
-            if len(calls) == 1:
+            if marked(kwargs):
                 raise rejection
             return _EmptyStream()
 
@@ -514,6 +521,7 @@ async def test_astream_cache_downgrade_resend_can_be_vetoed(client_kind, allowed
             "gateway-model", "https://gateway.example.com", "k", provider_type="anthropic",
             explicit_cache=True,
         )
+        marked = _has_anthropic_cache_control
 
         class _Stream:
             def __init__(self, fail):
@@ -535,21 +543,24 @@ async def test_astream_cache_downgrade_resend_can_be_vetoed(client_kind, allowed
 
         def _stream(**kwargs):
             calls.append(kwargs)
-            return _Stream(fail=len(calls) == 1)
+            return _Stream(fail=marked(kwargs))
 
         llm._aclient.messages.stream = _stream
     try:
         messages = [SystemMessage(content="sys"), HumanMessage(content="hi")]
-        if allowed:
+        if decision == "allow":
             [c async for c in llm.astream(messages, before_cache_retry=before_cache_retry)]
-            assert len(calls) == 2
+            assert len(calls) == 2 and marked(calls[0]) and not marked(calls[1])
         else:
-            with pytest.raises(_FakeAPIError):
+            expected = asyncio.CancelledError if decision == "cancelled" else _FakeAPIError
+            with pytest.raises(expected):
                 [c async for c in llm.astream(messages, before_cache_retry=before_cache_retry)]
             assert len(calls) == 1
             assert llm._cache_control_rejected is False
-            # The veto spends nothing: a later request may still probe.
-            assert getattr(llm, "_cache_control_probed", False) is False
+            # Nothing was spent: a later request on the same client still
+            # meets the 400 once and recovers with the stripped payload.
+            [c async for c in llm.astream(messages)]
+            assert len(calls) == 3 and marked(calls[1]) and not marked(calls[2])
         assert asked == [True]
         assert all("before_cache_retry" not in call for call in calls)
     finally:

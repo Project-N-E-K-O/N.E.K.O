@@ -1761,11 +1761,21 @@ class ChatAnthropic:
                 except Exception as exc:
                     probed = getattr(self, "_cache_control_probed", False)
                     fallback = self._cache_fallback_retry(payload, exc) if not yielded_any else None
-                    if fallback is not None and before_cache_retry is not None and not await before_cache_retry():
-                        # Vetoed: the one generic-400 probe was not spent, so
-                        # a later request can still downgrade.
-                        self._cache_control_probed = probed
-                        fallback = None
+                    if fallback is not None and before_cache_retry is not None:
+                        # The one generic-400 probe this call may just have
+                        # taken is given back unless the resend goes ahead
+                        # (vetoed, cancelled or failed check), so a later
+                        # request can still downgrade. A probe another request
+                        # holds is left alone.
+                        took_probe = not probed and getattr(self, "_cache_control_probed", False)
+                        allowed = False
+                        try:
+                            allowed = await before_cache_retry()
+                        finally:
+                            if not allowed and took_probe:
+                                self._cache_control_probed = False
+                        if not allowed:
+                            fallback = None
                     if fallback is not None:
                         payload, downgrade_mode = fallback
                         usage_dict.clear()

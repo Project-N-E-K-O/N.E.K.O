@@ -99,6 +99,12 @@ from config.prompts.prompts_turn_context import (
 from ._shared import logger
 
 
+def _held_by_builtin(registry, name: str) -> bool:
+    """Whether ``name`` is held by the built-in tool (or by nothing yet)."""
+    held = registry.get(name) if registry is not None else None
+    return held is None or (held.metadata or {}).get("source") == "builtin"
+
+
 class ToolCallingMixin:
     """Tool-calling surface methods (see module docstring)."""
 
@@ -253,7 +259,13 @@ class ToolCallingMixin:
         call. Forwards to the registry (process-global, outliving any
         single session), then routes any images the tool returned.
         """
-        if call.name == "read_current_screen":
+        # Only the built-in screen reader gets its gates and capture
+        # tracking: a tool of another source registered under the same name
+        # takes the ordinary tool path, as before.
+        builtin_screen_reader = call.name == "read_current_screen" and _held_by_builtin(
+            self.tool_registry, call.name
+        )
+        if builtin_screen_reader:
             from main_logic.screen_inspection import failure
 
             if (invoking_session is not None and invoking_session is not self.session) or (
@@ -366,7 +378,7 @@ class ToolCallingMixin:
         # Lighting the bubble can yield to a replacement session or reply.
         # Recheck immediately before capture, with no intervening await.
         capture_owner = None
-        if call.name == "read_current_screen":
+        if builtin_screen_reader:
             from main_logic.screen_inspection import _owner, failure
 
             if (invoking_session is not None and invoking_session is not self.session) or (
