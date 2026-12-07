@@ -408,6 +408,17 @@ describe('HostedSurfaceFrame automatic startup retry', () => {
     }
   })
 
+  it('shows the missing entry placeholder instead of loading an unavailable static surface', async () => {
+    const surface = { ...makeSurface(), kind: 'guide' as const, entry: 'ui/guide.html' }
+    const frame = await mountFrame({ ...surface, available: false }, { requireIframe: false })
+    expect(frame.iframe()).toBeNull()
+    expect(frame.container.querySelector('[data-testid="surface-placeholder"]')?.textContent)
+      .toContain('plugins.ui.surfaceEntryMissing')
+
+    await frame.setSurface(surface)
+    expect(frame.iframe()?.getAttribute('src')).toBe(surface.url)
+  })
+
   it('reloads a static iframe on a locale change but not on a title change', async () => {
     const frame = await mountFrame()
     const original = frame.iframe()

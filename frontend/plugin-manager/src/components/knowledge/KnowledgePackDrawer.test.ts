@@ -492,14 +492,16 @@ describe('pack documents, versions and publication', () => {
 
   it('shows frozen pack names, time and size without opaque task or release identities', async () => {
     const job = { job_id: 'private-task-identity', pack_id: 'imp.test', kind: 'pack_export', state: 'active',
-      created_at: '2026-11-19T07:00:00Z', result: {
+      created_at: new Date(2026, 10, 19, 7).toISOString(), result: {
         artifact_id: 'a'.repeat(64), name: 'Published notes', filename: 'imp.test.auto-private-release.neko-knowledge.zip',
         format_version: 2, bytes: 1536, version: 'auto-private-release',
       } } as KnowledgePackJob
     await mount([job], { source: { name: 'Renamed notes', homepage: '', license: '' } })
     const row = document.querySelector('.artifact-row')!
     expect(row.querySelector('.artifact-name')!.textContent).toBe('Published notes')
-    expect(row.textContent).toContain('2026-11-19')
+    const time = row.querySelector('time')!
+    expect(time.dateTime).toBe(job.created_at)
+    expect(time.textContent).toBe('2026-11-19 07:00:00')
     expect(row.textContent).toContain('1.5 KiB')
     expect(row.textContent).toContain('Exported')
     expect(row.textContent).not.toContain('private-task-identity')

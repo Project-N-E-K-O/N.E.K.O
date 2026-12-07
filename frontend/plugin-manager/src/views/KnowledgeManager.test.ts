@@ -274,6 +274,31 @@ describe('KnowledgeManager overview', () => {
     expect(api.sources).not.toHaveBeenCalled()
   })
 
+  it('refreshes the catalog opened while pack removal is pending', async () => {
+    api.packs.mockResolvedValue({ packs: [pack()] })
+    api.entries.mockResolvedValueOnce({ ok: true, total: 1, offset: 0, has_more: false, items: [
+      { pack_id: 'imp.test', title: 'Pending removal', disabled: false, material_type: 'knowledge' },
+    ] })
+    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>)
+    let finish!: (value: object) => void
+    api.removePack.mockReturnValue(new Promise(resolve => { finish = resolve }))
+    const container = await mount()
+    await openTab('packs')
+    const remove = [...container.querySelectorAll<HTMLButtonElement>('.packs-table button')]
+      .find(button => button.textContent?.trim() === enUS.knowledge.remove)!
+    remove.click()
+    await flush()
+    expect(api.removePack).toHaveBeenCalledWith({ pack_id: 'imp.test' })
+    await openTab('catalog')
+    expect(container.textContent).toContain('Pending removal')
+
+    api.packs.mockResolvedValue({ packs: [] })
+    finish({ ok: true })
+    await flush()
+    expect(api.entries).toHaveBeenCalledTimes(2)
+    expect(container.textContent).not.toContain('Pending removal')
+  })
+
   it('shows broken vector data as unavailable instead of unfinished work', async () => {
     api.packs.mockResolvedValue({ packs: [{ ...pack(), broken: true, vector_state: 'unavailable',
       entries: 0, chunks_total: 0, chunks_ready: 0 }] })
@@ -282,6 +307,79 @@ describe('KnowledgeManager overview', () => {
     const tag = container.querySelector('.pack-count--left .el-tag')!
     expect(tag.textContent).toBe(enUS.knowledge.brokenTag)
     expect(tag.classList.contains('el-tag--danger')).toBe(true)
+  })
+
+  it('retries the same catalog page after a failed page request', async () => {
+    const first = { pack_id: 'imp.test', title: 'First page', disabled: false, material_type: 'knowledge' }
+    const second = { ...first, title: 'Second page' }
+    api.entries.mockResolvedValueOnce({ ok: true, total: 51, offset: 0, has_more: true, items: [first] })
+      .mockRejectedValueOnce(new KnowledgeApiError('knowledge_error'))
+      .mockResolvedValueOnce({ ok: true, total: 51, offset: 50, has_more: false, items: [second] })
+    const container = await mount()
+    await openTab('catalog')
+    const pager = container.querySelector('.pager')!
+    const next = [...pager.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent?.trim() === enUS.knowledge.next)!
+    const initialRange = pager.textContent
+
+    next.click()
+    await flush()
+    expect(container.textContent).toContain('First page')
+    expect(pager.textContent).toBe(initialRange)
+
+    next.click()
+    await flush()
+    expect(api.entries.mock.calls.map(([request]) => request.offset)).toEqual([0, 50, 50])
+    expect(container.textContent).toContain('Second page')
+
+    let finishSearch!: (value: object) => void
+    api.entries.mockReturnValueOnce(new Promise(resolve => { finishSearch = resolve }))
+      .mockResolvedValueOnce({ ok: true, total: 1, offset: 0, has_more: false, items: [first] })
+    const search = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent?.trim() === enUS.common.search)!
+    search.click()
+    await flush()
+    container.querySelector<HTMLButtonElement>('.page-heading button')!.click()
+    await flush()
+    finishSearch({ ok: true, total: 0, offset: 0, has_more: false, items: [] })
+    await flush()
+    expect(api.entries.mock.calls.slice(-2).map(([request]) => request.offset)).toEqual([0, 0])
+    expect(container.textContent).toContain('First page')
+  })
+
+  it.each(['refresh', 'next'] as const)('retries the first page after a failed catalog search (%s)', async (action) => {
+    const first = { pack_id: 'imp.test', title: 'First page', disabled: false, material_type: 'knowledge' }
+    const second = { ...first, title: 'Second page' }
+    const match = { ...first, title: 'Matching entry' }
+    api.entries.mockResolvedValueOnce({ ok: true, total: 101, offset: 0, has_more: true, items: [first] })
+      .mockResolvedValueOnce({ ok: true, total: 101, offset: 50, has_more: true, items: [second] })
+      .mockRejectedValueOnce(new KnowledgeApiError('knowledge_error'))
+      .mockResolvedValueOnce({ ok: true, total: 1, offset: 0, has_more: false, items: [match] })
+    const container = await mount()
+    await openTab('catalog')
+    const next = [...container.querySelectorAll<HTMLButtonElement>('.pager button')]
+      .find(button => button.textContent?.trim() === enUS.knowledge.next)!
+    next.click()
+    await flush()
+    expect(container.textContent).toContain('Second page')
+
+    const input = container.querySelector<HTMLInputElement>('.toolbar .el-input input')!
+    input.value = 'matching'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    const search = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent?.trim() === enUS.common.search)!
+    search.click()
+    await flush()
+    const expectedRequest = { query: 'matching', pack_id: '', limit: 50, offset: 0 }
+    expect(api.entries).toHaveBeenLastCalledWith(expectedRequest)
+    expect(container.textContent).toContain('Second page')
+
+    const retry = action === 'refresh' ? container.querySelector<HTMLButtonElement>('.page-heading button')! : next
+    retry.click()
+    await flush()
+    expect(api.entries).toHaveBeenLastCalledWith(expectedRequest)
+    expect(container.textContent).toContain('Matching entry')
   })
 
   it.each([
