@@ -29,6 +29,8 @@
     I.NEKO_MODEL_FORM_PREPARE_TIMEOUT_MS = 3000;
     I.modelReturnEnterSequence = 0;
 
+    // [ARCHIVED / ALPHA] 省算力模式形态切换兼容钩子：省算力模式因新版本 UI 大变动已归档并移除入口，
+    // 桌面端默认关闭（仅在 alpha flag 启用时提供 window.nekoPetPowerSave）；此处兼容代码暂保留不清理。
     I.shouldAnimateModelCatTransition = function shouldAnimateModelCatTransition() {
         const bridge = window.nekoPetPowerSave;
         try {

@@ -265,6 +265,7 @@
             const width = Number(bounds && bounds.width);
             const height = Number(bounds && bounds.height);
             if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return null;
+            // [ARCHIVED / ALPHA] 省算力模式已归档（桌面端默认关闭、仅 alpha flag 启用），此处兼容分支暂保留不清理。
             // Host contract: N.E.K.O.-PC/src/preload/shared/pet-power-save-crop.js, toCropState().
             return { width, height, isPowerSave: String(state.source || '').startsWith('power-save:') };
         } catch (_) {

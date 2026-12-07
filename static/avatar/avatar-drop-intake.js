@@ -187,6 +187,7 @@
         var state = typeof getState === 'function' && getState.call(crop);
         if (!state || !state.enabled) return point;
 
+        // [ARCHIVED / ALPHA] 省算力模式已归档（桌面端默认关闭、仅 alpha flag 启用），此处兼容分支暂保留不清理。
         // Live2D uses its virtual renderer bounds. The power-save host also
         // exposes virtual bounds for the active VRM and MMD surfaces.
         if (modelType !== 'live2d' && !String(state.source || '').startsWith('power-save:')) return point;

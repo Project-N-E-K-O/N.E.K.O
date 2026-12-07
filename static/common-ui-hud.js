@@ -99,6 +99,8 @@ async function _agentHudMutationFetch(url, options) {
     return send(true);
 }
 
+// [ARCHIVED / ALPHA] 省算力模式已整体归档并移除入口（桌面端默认关闭、仅 alpha flag 启用），
+// 此处悬浮窗抑制兼容代码暂保留不清理，留待后续版本重新验收后复用。
 // 桌面版的省算力模式（N.E.K.O.-PC，Windows/macOS）正把桌宠窗口裁到模型附近：这时不显示任务悬浮窗
 // （owner 2026-11-26 定；离模型远的悬浮窗本来也会被裁掉）。裁剪期间壳才挂
 // __nekoNiriPetPhysicalCrop；__nekoLive2DPeekHostStage 只在 Windows/macOS 的壳里有，用来和 Linux

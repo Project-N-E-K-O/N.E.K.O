@@ -104,7 +104,8 @@
             catResourceGroup: 'dev_neko',
             autoLaunch: { enabled: false, supported: true },
             preventSystemSleep: { active: false, supported: true },
-            petPowerSaveMode: { enabled: false, supported: true },
+            // 省算力模式已归档默认关闭（入口已移除）。
+            petPowerSaveMode: { enabled: false, supported: false },
             widgetMode: {
                 enabled: false, stealthEnabled: false, edgePeekLockEnabled: false,
                 loaded: true, refreshing: false, toggling: false, statusLabel: ''
@@ -428,9 +429,8 @@
                 state.preventSystemSleep.active = !!value;
                 return true;
             case 'petPowerSaveMode':
-                if (state.petPowerSaveMode.supported !== true) return false;
-                state.petPowerSaveMode.enabled = !!value;
-                return true;
+                // 已归档移除网页设置白名单：恒拒绝写入。
+                return false;
             case 'widgetModeEnabled':
                 if (state.widgetMode.toggling) return false;
                 state.widgetMode.enabled = !!value;
