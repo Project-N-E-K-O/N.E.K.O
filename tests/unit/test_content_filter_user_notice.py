@@ -737,3 +737,194 @@ async def test_realtime_interrupted_suppressed_and_transcript_done_partial():
     assert [(s["code"], s["details"].get("finish_reason")) for s in statuses] == [
         ("API_POLICY_VIOLATION_PARTIAL", "content_filter"),
     ]
+
+
+@pytest.mark.asyncio
+async def test_openai_nonempty_chunk_and_invoke_preserve_explicit_filter_metadata():
+    from utils.llm_client import ChatOpenAI
+
+    client = ChatOpenAI(model="gpt-4o", base_url="https://example.com/v1", api_key="k")
+    resp = SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                message=SimpleNamespace(content="Partial text", tool_calls=None, refusal=None),
+                finish_reason="stop",
+                content_filter_results={"hate": {"filtered": True}},
+            )
+        ],
+        usage=None,
+    )
+    client._aclient = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=AsyncMock(return_value=resp))),
+        close=AsyncMock(),
+    )
+    client._client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=MagicMock(return_value=resp))),
+        close=MagicMock(),
+    )
+    try:
+        ares = await client.ainvoke([{"role": "user", "content": "hi"}])
+        assert ares.content == "Partial text"
+        assert ares.response_metadata["finish_reason"] == "content_filter"
+
+        sres = client.invoke([{"role": "user", "content": "hi"}])
+        assert sres.content == "Partial text"
+        assert sres.response_metadata["finish_reason"] == "content_filter"
+
+        chunk_filtered = SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(content="Partial ", refusal=None, tool_calls=None, reasoning_content=None),
+                    finish_reason="stop",
+                    content_filter_results={"hate": {"filtered": True}},
+                    logprobs=None,
+                )
+            ],
+            usage=None,
+        )
+
+        class _SingleStream:
+            def __aiter__(self):
+                self._it = iter([chunk_filtered])
+                return self
+
+            async def __anext__(self):
+                try:
+                    return next(self._it)
+                except StopIteration:
+                    raise StopAsyncIteration
+
+            async def close(self):
+                pass
+
+        client._aclient = SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=AsyncMock(return_value=_SingleStream()))),
+            close=AsyncMock(),
+        )
+        chunks = [c async for c in client.astream([{"role": "user", "content": "hi"}])]
+        assert len(chunks) == 1
+        assert chunks[0].content == "Partial "
+        assert chunks[0].finish_reason == "content_filter"
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_stream_text_partial_without_discard_callback_reports_partial_status(monkeypatch):
+    from main_logic.omni_offline_client import OmniOfflineClient
+    from utils.llm_client import LLMStreamChunk
+
+    async def _partial_then_safety(self, messages, **overrides):
+        yield LLMStreamChunk(content="Visible before block")
+        raise _DummySafetyError("Output blocked by content filtering policy")
+
+    monkeypatch.setattr(OmniOfflineClient, "_astream_visible_with_tools", _partial_then_safety)
+    statuses: list[dict] = []
+
+    async def fake_status(msg):
+        statuses.append(json.loads(msg))
+
+    client = _make_bare_offline_client()
+    client.on_status_message = fake_status
+    client.on_response_discarded = None
+    await client.stream_text("hello")
+    assert [(s["code"], s["details"].get("finish_reason")) for s in statuses] == [
+        ("API_POLICY_VIOLATION_PARTIAL", "content_filtering_policy"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_ephemeral_response_mode_reports_policy_violation_while_proactive_stays_silent(monkeypatch):
+    offline = _make_bare_offline_client()
+    offline._reasoning_stream_seq = 0
+    offline._reasoning_active = False
+    offline._resident_generation = 0
+    offline._tool_scope_generation = 0
+    offline._proactive_round_generation = 0
+    offline._pending_budget_notices = []
+    offline._notify_response_start = lambda: None
+    offline._notify_response_done = lambda *_a, **_k: None
+    offline._begin_reasoning_stream = lambda: 1
+    offline._end_reasoning_stream = lambda *_a, **_k: None
+    offline._run_displaced_followup = AsyncMock()
+    offline._strip_answered_live_frames = lambda **_k: None
+    offline._open_context_tool_turn = lambda *_a: []
+    offline._close_context_tool_turn = lambda *_a: None
+    offline._schedule_conversation_fact = lambda *_a, **_k: None
+    offline._record_assistant_message = lambda *_a, **_k: None
+    offline._response_generations_active = set()
+    offline._active_response_generation = None
+    offline._response_generation = 0
+    offline._completion_pending_generation = None
+    offline._interrupter_owned_generations = set()
+    offline._response_guard_paused_generations = set()
+
+    async def _empty_safety_stream(*_a, **_k):
+        offline._last_finish_reason = "content_filter"
+        offline._last_block_reason = "SAFETY"
+        if False:
+            yield  # pragma: no cover
+
+    monkeypatch.setattr(offline, "_astream_visible_with_tools", _empty_safety_stream)
+    offline.llm = SimpleNamespace()
+    statuses: list[dict] = []
+
+    async def fake_status(msg):
+        statuses.append(json.loads(msg))
+
+    offline.on_status_message = fake_status
+
+    await offline.prompt_ephemeral("hi", completion_mode="proactive")
+    assert statuses == []
+
+    await offline.prompt_ephemeral("hi", completion_mode="response")
+    assert [(s["code"], s["details"].get("finish_reason"), s["details"].get("block_reason")) for s in statuses] == [
+        ("API_POLICY_VIOLATION", "content_filter", "SAFETY"),
+    ]
+
+    statuses.clear()
+    committed_texts: list[str] = []
+
+    async def _normal_stream(*_a, **_k):
+        offline._last_finish_reason = "stop"
+        offline._last_block_reason = None
+        yield "normal response"
+
+    monkeypatch.setattr(offline, "_astream_visible_with_tools", _normal_stream)
+    await offline.prompt_ephemeral(
+        "hi",
+        completion_mode="response",
+        on_committed_text=committed_texts.append,
+    )
+    assert statuses == []
+    assert committed_texts == ["normal response"]
+
+    committed_texts.clear()
+
+    async def _partial_safety_stream(*_a, **_k):
+        offline._last_finish_reason = "content_filter"
+        offline._last_block_reason = "SAFETY"
+        yield "partial response"
+
+    monkeypatch.setattr(offline, "_astream_visible_with_tools", _partial_safety_stream)
+    await offline.prompt_ephemeral(
+        "hi",
+        completion_mode="response",
+        on_committed_text=committed_texts.append,
+    )
+    assert [(s["code"], s["details"].get("finish_reason")) for s in statuses] == [
+        ("API_POLICY_VIOLATION_PARTIAL", "content_filter"),
+    ]
+    assert committed_texts == ["partial response"]
+
+
+@pytest.mark.asyncio
+async def test_realtime_connection_attached_clears_gemini_output_flag():
+    from tests.unit.runtime.test_realtime_connection_recovery import _make_client
+
+    client = _make_client()
+    client._gemini_turn_emitted_output = True
+    client._gemini_current_transcript = "stale partial"
+    client._on_connection_attached()
+    assert client._gemini_turn_emitted_output is False
+    assert client._gemini_current_transcript == ""

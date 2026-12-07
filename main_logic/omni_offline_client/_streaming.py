@@ -2788,7 +2788,12 @@ class _StreamingMixin:
                                     _notify_err,
                                 )
                         if not status_reported and self.on_status_message:
-                            await self.on_status_message(json.dumps(safety_payload))
+                            status_payload = (
+                                {**safety_payload, "code": "API_POLICY_VIOLATION_PARTIAL"}
+                                if assistant_message_total
+                                else safety_payload
+                            )
+                            await self.on_status_message(json.dumps(status_payload))
                             status_reported = True
                         break
                     elif 'quota' in error_str_lower or 'time limit' in error_str_lower:
@@ -2857,15 +2862,23 @@ class _StreamingMixin:
                         discard_error_payload = status_error_payload
                         error_msg = f"💥 文本生成异常: 检测到 API Key 被拒绝: {type(e).__name__}: {e}"
                     elif (safety_code := _extract_safety_violation_error_code(e)) is not None:
-                        status_error_payload = {
-                            "code": "API_POLICY_VIOLATION",
-                            "details": {
-                                "finish_reason": safety_code,
-                                "error_type": type(e).__name__,
-                                "model": getattr(self, "model", None),
-                            },
+                        _safety_details = {
+                            "finish_reason": safety_code,
+                            "error_type": type(e).__name__,
+                            "model": getattr(self, "model", None),
                         }
-                        discard_error_payload = status_error_payload
+                        status_error_payload = {
+                            "code": (
+                                "API_POLICY_VIOLATION_PARTIAL"
+                                if assistant_message_total
+                                else "API_POLICY_VIOLATION"
+                            ),
+                            "details": _safety_details,
+                        }
+                        discard_error_payload = {
+                            "code": "API_POLICY_VIOLATION",
+                            "details": _safety_details,
+                        }
                         error_msg = (
                             f"🛡️ 文本生成被上游安全策略拦截 ({safety_code}): "
                             f"{type(e).__name__}: {e}"

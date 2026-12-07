@@ -91,12 +91,26 @@ function buildWebsocketStatusHarness(locale) {
         _lastSubmittedText: 'sensitive text',
     };
 
+    const scheduledTimers = [];
+    const clearedTimerIds = [];
+    let nextTimerId = 1;
+    function fakeSetTimeout(fn, ms) {
+        const id = nextTimerId++;
+        scheduledTimers.push({ id, fn, ms, cleared: false });
+        return id;
+    }
+    function fakeClearTimeout(id) {
+        clearedTimerIds.push(id);
+        const entry = scheduledTimers.find(t => t.id === id);
+        if (entry) entry.cleared = true;
+    }
+
     const helperScope = {
         window,
         S,
         appendAssistantStatusMessage: text => appendedStatus.push(text),
-        setTimeout,
-        clearTimeout,
+        setTimeout: fakeSetTimeout,
+        clearTimeout: fakeClearTimeout,
         console: { log() {}, warn() {}, error() {} },
         document: { getElementById() { return null; } },
     };
@@ -135,6 +149,8 @@ function buildWebsocketStatusHarness(locale) {
         toasts,
         appendedStatus,
         clearedRollbacks,
+        scheduledTimers,
+        clearedTimerIds,
         flushPendingPartialPolicyStatus: helperFns.flushPendingPartialPolicyStatus,
         getHidePreparingCount: () => hidePreparingCount,
         runStatus(payload, requestId = 'req-1') {
@@ -236,4 +252,39 @@ test('API_POLICY_VIOLATION_PARTIAL defers bubble until realistic queue finishes 
 
     assert.equal(h.appendedStatus.length, 1);
     assert.equal(h.appendedStatus[0], h.toasts[0].message);
+});
+
+test('API_POLICY_VIOLATION_PARTIAL timer skips stale version and waits for long queues past 30s', () => {
+    // 1) Long queue (>30s): 30s timer sees active processing + matching version -> defers instead of premature append.
+    const h = buildWebsocketStatusHarness('en');
+    h.window._isProcessingRealisticQueue = true;
+    h.window._realisticGeminiQueue = [{ text: 'still playing after 30s' }];
+
+    h.runStatus({ code: 'API_POLICY_VIOLATION_PARTIAL', details: { finish_reason: 'content_filter' } }, 'req-long');
+    assert.equal(h.scheduledTimers.length, 1);
+    assert.equal(h.appendedStatus.length, 0);
+
+    // Fire 30s timer while queue is still draining: must re-arm 5s timer and still not append mid-queue.
+    h.scheduledTimers[0].fn();
+    assert.equal(h.appendedStatus.length, 0);
+    assert.equal(h.scheduledTimers.length, 2);
+    assert.equal(h.scheduledTimers[1].ms, 5000);
+
+    // Once queue finishes draining, neko-realistic-queue-idle appends after final sentence.
+    h.window._isProcessingRealisticQueue = false;
+    h.window._realisticGeminiQueue = [];
+    h.window.dispatchEvent({ type: 'neko-realistic-queue-idle' });
+    assert.equal(h.appendedStatus.length, 1);
+
+    // 2) Stale version: if _realisticGeminiVersion advanced while timer was pending, timer drops notice cleanly.
+    const h2 = buildWebsocketStatusHarness('en');
+    h2.window._isProcessingRealisticQueue = true;
+    h2.window._realisticGeminiQueue = [{ text: 'old session line' }];
+    h2.runStatus({ code: 'API_POLICY_VIOLATION_PARTIAL', details: { finish_reason: 'content_filter' } }, 'req-old');
+    h2.window._realisticGeminiVersion += 1;
+    h2.window._isProcessingRealisticQueue = false;
+    h2.window._realisticGeminiQueue = [];
+    h2.scheduledTimers[0].fn();
+    assert.equal(h2.appendedStatus.length, 0);
+    assert.equal(h2.S._pendingPartialPolicyNotice, null);
 });

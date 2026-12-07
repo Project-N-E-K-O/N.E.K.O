@@ -1912,13 +1912,23 @@
             return;
         }
         var version = window._realisticGeminiVersion || 0;
-        var timer = setTimeout(function () {
-            if (S._pendingPartialPolicyNotice && S._pendingPartialPolicyNotice.version === version) {
-                var stale = S._pendingPartialPolicyNotice;
-                clearPendingPartialPolicyStatus();
-                appendAssistantStatusMessage(stale.text);
+        var scheduleCheckTimer = function () {
+            if (!S._pendingPartialPolicyNotice || S._pendingPartialPolicyNotice.version !== version) {
+                return;
             }
-        }, 30000);
+            if ((window._realisticGeminiVersion || 0) !== version) {
+                clearPendingPartialPolicyStatus();
+                return;
+            }
+            if (hasPendingRealisticOutputBacklog()) {
+                if (window._isProcessingRealisticQueue) {
+                    S._pendingPartialPolicyNotice.timer = setTimeout(scheduleCheckTimer, 5000);
+                    return;
+                }
+            }
+            flushPendingPartialPolicyStatus(false);
+        };
+        var timer = setTimeout(scheduleCheckTimer, 30000);
         S._pendingPartialPolicyNotice = {
             text: text,
             version: version,
@@ -2317,6 +2327,7 @@
         window.currentGeminiMessage = null;
         window.currentTurnGeminiBubbles = [];
         window.realisticGeminiCurrentTurnId = null;
+        clearPendingPartialPolicyStatus();
         logAssistantLifecycle('stopAssistantTextOutputOnSessionEnd', {
             source: source || 'session_end'
         });

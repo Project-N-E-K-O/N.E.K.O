@@ -1198,6 +1198,9 @@ class _ToolingMixin(_TurnContextMixin):
                     # clear bubbles and restart at attempt+1. Next attempt still tries
                     # genai because transient failures do not flip _genai_tools_unsupported.
                     raise
+                generation_is_active = _generation_check(self, response_generation)
+                if not generation_is_active():
+                    return
                 self._last_finish_reason = None
                 self._last_block_reason = None
                 if tool_leak_filter is not None:

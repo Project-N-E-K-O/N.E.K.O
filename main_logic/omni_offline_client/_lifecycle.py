@@ -41,6 +41,7 @@ from utils.llm_client import (
 from utils.slop_filter import resolve_dialog_slop_lang
 
 from ._shared import (
+    _clean_safety_reason_token,
     _extract_safety_violation_error_code,
     _is_safety_violation_signal,
 )
@@ -604,6 +605,34 @@ class _LifecycleMixin:
         if instructions and instructions.strip():
             self._conversation_history.append(HumanMessage(content=instructions))
 
+    async def _emit_ephemeral_policy_violation(
+        self,
+        *,
+        partial: bool,
+        finish_reason: Any,
+        block_reason: Any = None,
+        error_type: Optional[str] = None,
+        prompt_tokens: Optional[int] = None,
+    ) -> None:
+        """Emit structured upstream safety-filter status for user-visible ephemeral replies."""
+        if not self.on_status_message:
+            return
+        cleaned_finish = _clean_safety_reason_token(finish_reason)
+        details: dict[str, Any] = {
+            "finish_reason": cleaned_finish if cleaned_finish is not None else finish_reason,
+            "model": getattr(self, "model", None),
+        }
+        if error_type is not None:
+            details["error_type"] = error_type
+        else:
+            cleaned_block = _clean_safety_reason_token(block_reason)
+            details["block_reason"] = (
+                cleaned_block if cleaned_block is not None else block_reason
+            )
+            details["prompt_tokens"] = prompt_tokens
+        code = "API_POLICY_VIOLATION_PARTIAL" if partial else "API_POLICY_VIOLATION"
+        await self.on_status_message(json.dumps({"code": code, "details": details}))
+
     @_tracked_reply_call
     @_with_dialog_slop
     async def prompt_ephemeral(
@@ -1032,6 +1061,7 @@ class _LifecycleMixin:
         task_cancelled = False
         observation_failed = False
         observation_completed = False
+        status_reported = False
         prefix_buffer = ""
         prefix_checked = True
         is_first_chunk = True
@@ -1218,8 +1248,15 @@ class _LifecycleMixin:
                         assistant_message = ""
                         assistant_message_total = ""
                         break
-                    elif _extract_safety_violation_error_code(e) is not None:
+                    elif (safety_code := _extract_safety_violation_error_code(e)) is not None:
                         logger.warning(f"prompt_ephemeral: 检测到安全策略拦截，终止重试: {e}")
+                        if completion_mode == "response" and self.on_status_message:
+                            await self._emit_ephemeral_policy_violation(
+                                partial=bool(emitted_any or assistant_message_total),
+                                finish_reason=safety_code,
+                                error_type=error_type,
+                            )
+                            status_reported = True
                         if not emitted_any:
                             assistant_message = ""
                             assistant_message_total = ""
@@ -1276,6 +1313,18 @@ class _LifecycleMixin:
                     await self.on_status_message(json.dumps({"code": "API_KEY_REJECTED"}))
                 assistant_message = ""
                 assistant_message_total = ""
+            elif (safety_code := _extract_safety_violation_error_code(e)) is not None:
+                logger.warning(f"prompt_ephemeral: 检测到安全策略拦截: {e}")
+                if completion_mode == "response" and self.on_status_message:
+                    await self._emit_ephemeral_policy_violation(
+                        partial=bool(assistant_message_total),
+                        finish_reason=safety_code,
+                        error_type=type(e).__name__,
+                    )
+                    status_reported = True
+                if not assistant_message_total:
+                    assistant_message = ""
+                    assistant_message_total = ""
             else:
                 # Fallback: silently swallow non-API programming/data errors, truncating text
                 # against HTML error-page floods. Mirror the APIConnectionError-style branch above:
@@ -1343,13 +1392,50 @@ class _LifecycleMixin:
                     getattr(self, "model", None),
                     completion_mode,
                 )
-            elif on_committed_text:
-                try:
-                    on_committed_text(committed_text)
-                except Exception:
-                    logger.exception(
-                        "prompt_ephemeral on_committed_text callback failed"
-                    )
+                if (
+                    completion_mode == "response"
+                    and not status_reported
+                    and not response_cancelled
+                    and not task_cancelled
+                    and self.on_status_message
+                ):
+                    finish_reason = getattr(self, "_last_finish_reason", None)
+                    block_reason = getattr(self, "_last_block_reason", None)
+                    prompt_tokens = getattr(self, "_last_prompt_tokens", None)
+                    if _is_safety_violation_signal(finish_reason, block_reason):
+                        await self._emit_ephemeral_policy_violation(
+                            partial=False,
+                            finish_reason=finish_reason,
+                            block_reason=block_reason,
+                            prompt_tokens=prompt_tokens,
+                        )
+                        status_reported = True
+            else:
+                if (
+                    completion_mode == "response"
+                    and not status_reported
+                    and not response_cancelled
+                    and not task_cancelled
+                    and self.on_status_message
+                ):
+                    finish_reason = getattr(self, "_last_finish_reason", None)
+                    block_reason = getattr(self, "_last_block_reason", None)
+                    prompt_tokens = getattr(self, "_last_prompt_tokens", None)
+                    if _is_safety_violation_signal(finish_reason, block_reason):
+                        await self._emit_ephemeral_policy_violation(
+                            partial=True,
+                            finish_reason=finish_reason,
+                            block_reason=block_reason,
+                            prompt_tokens=prompt_tokens,
+                        )
+                        status_reported = True
+                if on_committed_text:
+                    try:
+                        on_committed_text(committed_text)
+                    except Exception:
+                        logger.exception(
+                            "prompt_ephemeral on_committed_text callback failed"
+                        )
             if (content_committed or tool_round_kept) and on_committed:
                 try:
                     on_committed()

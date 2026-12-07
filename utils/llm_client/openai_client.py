@@ -155,18 +155,26 @@ def _filter_results_triggered(results: Any, _depth: int = 0) -> bool:
     return False
 
 
+def _has_explicit_output_safety_filter(container: Any, choice: Any) -> bool:
+    """Return True when choice/container carries explicit output filter metadata."""
+    if choice is not None and _filter_results_triggered(
+        getattr(choice, "content_filter_results", None)
+    ):
+        return True
+    return container is not None and _filter_results_triggered(
+        getattr(container, "content_filter_results", None)
+    )
+
+
 def _has_openai_safety_filter_signal(container: Any, choice: Any, msg_or_delta: Any) -> bool:
     """Return True when OpenAI-compatible payload carries refusal/content_filter metadata."""
     refusal = getattr(msg_or_delta, "refusal", None) if msg_or_delta is not None else None
     if isinstance(refusal, str) and bool(refusal.strip()):
         return True
-    if choice is not None and _filter_results_triggered(
-        getattr(choice, "content_filter_results", None)
-    ):
+    if _has_explicit_output_safety_filter(container, choice):
         return True
-    if container is not None and (
-        _filter_results_triggered(getattr(container, "prompt_filter_results", None))
-        or _filter_results_triggered(getattr(container, "content_filter_results", None))
+    if container is not None and _filter_results_triggered(
+        getattr(container, "prompt_filter_results", None)
     ):
         return True
     return False
@@ -800,9 +808,15 @@ class ChatOpenAI:
         msg = choice.message if choice else None
         content = strip_thinking_segments(getattr(msg, "content", None))
         finish_reason = getattr(choice, "finish_reason", None) if choice else None
-        if not content and not getattr(msg, "tool_calls", None) and finish_reason in (None, "stop"):
-            if _has_openai_safety_filter_signal(resp, choice, msg):
-                finish_reason = "content_filter"
+        if finish_reason in (None, "stop") and (
+            _has_explicit_output_safety_filter(resp, choice)
+            or (
+                not content
+                and not getattr(msg, "tool_calls", None)
+                and _has_openai_safety_filter_signal(resp, choice, msg)
+            )
+        ):
+            finish_reason = "content_filter"
         usage_dict = _dump_usage(resp.usage)
         return LLMResponse(
             content=content,
@@ -819,9 +833,15 @@ class ChatOpenAI:
         msg = choice.message if choice else None
         content = strip_thinking_segments(getattr(msg, "content", None))
         finish_reason = getattr(choice, "finish_reason", None) if choice else None
-        if not content and not getattr(msg, "tool_calls", None) and finish_reason in (None, "stop"):
-            if _has_openai_safety_filter_signal(resp, choice, msg):
-                finish_reason = "content_filter"
+        if finish_reason in (None, "stop") and (
+            _has_explicit_output_safety_filter(resp, choice)
+            or (
+                not content
+                and not getattr(msg, "tool_calls", None)
+                and _has_openai_safety_filter_signal(resp, choice, msg)
+            )
+        ):
+            finish_reason = "content_filter"
         usage_dict = _dump_usage(resp.usage)
         return LLMResponse(
             content=content,
@@ -915,15 +935,19 @@ class ChatOpenAI:
                         getattr(delta, "reasoning_content", None) if delta else None
                     )
                     finish_reason = getattr(choice, "finish_reason", None) if choice else None
-                    if (
-                        not content
-                        and not tool_call_deltas
-                        and finish_reason in (None, "stop")
-                        and _has_openai_safety_filter_signal(chunk, choice, delta)
+                    explicit_filter = _has_explicit_output_safety_filter(chunk, choice)
+                    if finish_reason in (None, "stop") and (
+                        explicit_filter
+                        or (
+                            not content
+                            and not tool_call_deltas
+                            and _has_openai_safety_filter_signal(chunk, choice, delta)
+                        )
                     ):
                         finish_reason = "content_filter"
                     if finish_reason and finish_reason != "stop" and (
                         finish_reason == "content_filter"
+                        or explicit_filter
                         or _has_openai_safety_filter_signal(chunk, choice, delta)
                     ):
                         safety_filtered_seen = True

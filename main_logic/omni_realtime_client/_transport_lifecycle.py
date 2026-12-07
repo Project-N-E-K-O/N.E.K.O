@@ -95,6 +95,7 @@ class _TransportLifecycleMixin:
 
         self._audio_delta_count = 0
         self._turn_emitted_output = False
+        self._gemini_turn_emitted_output = False
         # Ensure buffer clearing.
         self._output_transcript_buffer = ""
         self._print_input_transcript = False
@@ -1121,6 +1122,7 @@ class _TransportLifecycleMixin:
         self._current_turn_host_id = None
         self._reset_per_turn_output_state()
         self._current_response_transcript = ""
+        self._gemini_current_transcript = ""
         self._is_first_text_chunk = True
         self._is_first_transcript_chunk = True
         self._close_task = None
