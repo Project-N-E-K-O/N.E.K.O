@@ -57,7 +57,10 @@ def test_other_protocols_return_the_input_object(protocol):
 @pytest.mark.unit
 def test_normalize_api_protocol():
     assert normalize_api_protocol(' Chat_Template ') == API_PROTOCOL_CHAT_TEMPLATE
-    for value in (None, '', 'openai', 'anthropic', 'gemini', 'dashscope', 42):
+    for value in ('anthropic', 'gemini', 'dashscope'):
+        assert normalize_api_protocol(f' {value.title()} ') == value
+    # Provider keys are request dialects, never stored protocols.
+    for value in (None, '', 'openai', 'deepseek', 'claude', 42):
         assert normalize_api_protocol(value) == ''
 
 
@@ -165,9 +168,10 @@ def test_default_protocol_sends_what_it_sent_before(model, base_url):
     show up here. The full request is also identical to a client made without the
     new arguments, and serialises to the same bytes.
     """
-    regular_expected, regular_effort = rewrite_router_reasoning(base_url, model, get_extra_body(model, base_url) or {})
-    focus = focus_extra_body(model, base_url)
-    focus_expected, focus_effort = rewrite_router_reasoning(base_url, model, focus)
+    # A client without a dialect (no provider chosen) gets the provider-neutral rows.
+    regular_expected, regular_effort = rewrite_router_reasoning('', model, get_extra_body(model, '') or {})
+    focus = focus_extra_body(model, '')
+    focus_expected, focus_effort = rewrite_router_reasoning('', model, focus)
     for protocol in (None, ''):
         regular = _params(model, base_url, api_protocol=protocol)
         assert regular.get('extra_body') == (regular_expected or None)
@@ -330,8 +334,8 @@ def test_task_agent_manual_slot_carries_the_protocol():
     from nekopower.host.role_models import _protocol_api_protocol, _protocol_provider, host_model_config
 
     assert _protocol_provider('chat_template') == 'openai_compatible'
-    assert _protocol_api_protocol('chat_template') == {'api_protocol': 'chat_template'}
-    assert _protocol_api_protocol('openai_chat') == {}
+    assert _protocol_api_protocol('chat_template', LOCAL) == {'api_protocol': 'chat_template'}
+    assert _protocol_api_protocol('openai_chat', LOCAL) == {}
     tier = {'model': 'm', 'base_url': LOCAL, 'api_key': 'k', 'provider_type': 'openai_compatible'}
     assert 'api_protocol' not in host_model_config(tier)
     assert host_model_config({**tier, 'api_protocol': 'chat_template'})['api_protocol'] == 'chat_template'
@@ -399,14 +403,16 @@ def test_config_without_the_field_resolves_as_before(config_manager):
 
 @pytest.mark.unit
 def test_protocol_only_applies_while_the_slot_is_custom(config_manager):
-    # Leftover value under a named provider / follow option / custom API off: nothing.
-    for overrides in (
-        {'conversationModelProvider': 'follow_assist'},
-        {'conversationModelProvider': 'qwen'},
-        {'enableCustomApi': False},
+    # Leftover value under a named provider / follow option / custom API off: never
+    # applied; the slot speaks the dialect of the provider it runs on (Qwen on its
+    # own address), and nothing provider-specific on an address that is not Qwen's.
+    for overrides, expected in (
+        ({'conversationModelProvider': 'follow_assist'}, 'qwen'),
+        ({'conversationModelProvider': 'qwen'}, None),
+        ({'enableCustomApi': False}, 'qwen'),
     ):
         _write_core_config(config_manager, _base(conversationModelApiProtocol='chat_template', **overrides))
-        assert 'api_protocol' not in config_manager.get_model_api_config('conversation'), overrides
+        assert config_manager.get_model_api_config('conversation').get('api_protocol') == expected, overrides
 
 
 @pytest.mark.unit
@@ -567,17 +573,17 @@ def test_focus_headroom_on_a_chat_template_slot():
     from main_logic.omni_offline_client import OmniOfflineClient as C
 
     # Unregistered local model: the template switch turns thinking on, so reserve headroom.
-    so = C._focus_stream_overrides(True, 'my-qwen3-gguf', base_max_tokens=500, base_url=LOCAL,
+    so = C._focus_stream_overrides(True, 'my-qwen3-gguf', base_max_tokens=500,
                                    api_protocol='chat_template')
     assert so['max_completion_tokens'] == 500 + FOCUS_THINKING_EXTRA_TOKENS
     assert so['thinking_on'] is True
     # Without a protocol nothing changes for the same model.
     # The marker is set on every Focus turn (a tool loop may switch to a
     # chat_template vision slot); clients drop it, see the default-protocol test.
-    assert C._focus_stream_overrides(True, 'my-qwen3-gguf', base_max_tokens=500, base_url=LOCAL) == {
+    assert C._focus_stream_overrides(True, 'my-qwen3-gguf', base_max_tokens=500) == {
         'extra_body': focus_extra_body('my-qwen3-gguf', LOCAL), 'thinking_on': True}
     # Regular turns never get headroom.
-    assert C._focus_stream_overrides(False, 'my-qwen3-gguf', base_max_tokens=500, base_url=LOCAL,
+    assert C._focus_stream_overrides(False, 'my-qwen3-gguf', base_max_tokens=500,
                                      api_protocol='chat_template') == {}
 
 
@@ -590,8 +596,9 @@ def test_follow_slot_does_not_inherit_a_protocol_its_source_does_not_use(config_
         memoryModelApiProtocol='chat_template',
         gameMainModelProvider='follow_memory',
     ))
-    assert 'api_protocol' not in config_manager.get_model_api_config('memory')
-    assert 'api_protocol' not in config_manager.get_model_api_config('game_main')
+    # Both run on the assist provider (Qwen) and speak its dialect, not chat_template.
+    assert config_manager.get_model_api_config('memory').get('api_protocol') == 'qwen'
+    assert config_manager.get_model_api_config('game_main').get('api_protocol') == 'qwen'
 
 
 @pytest.mark.unit
@@ -674,11 +681,11 @@ def test_main_dialogue_focus_overrides_turn_thinking_on():
 
     client = _client('local-gguf', LOCAL, api_protocol='chat_template')
     try:
-        focus = C._focus_stream_overrides(True, 'local-gguf', base_url=LOCAL, api_protocol='chat_template')
+        focus = C._focus_stream_overrides(True, 'local-gguf', api_protocol='chat_template')
         params = client._params(MESSAGES, **focus)
         assert params['extra_body'] == {'chat_template_kwargs': {'enable_thinking': True}}
         assert 'thinking_on' not in params
-        regular = client._params(MESSAGES, **C._focus_stream_overrides(False, 'local-gguf', base_url=LOCAL))
+        regular = client._params(MESSAGES, **C._focus_stream_overrides(False, 'local-gguf'))
         assert regular['extra_body'] == {'chat_template_kwargs': {'enable_thinking': False}}
     finally:
         client.close()

@@ -38,6 +38,7 @@ from .types import (
     _until_tomorrow,
     _Session,
     _UsageCut,
+    _keyed_lock,
 )
 
 # Late-binding read point for symbols that tests rebind on
@@ -820,9 +821,29 @@ class BillingUsageMixin:
         # Not a task shutting down gives up on (``_spawn``): cut off while
         # the ledger writes, it could no longer say that the writing
         # failed, and what was used would be neither written nor owed.
-        writing = asyncio.ensure_future(self._usage_written(key, amounts, context, said))
+        session_id = key[0]
+        self._usage_writes_for[session_id] = self._usage_writes_for.get(session_id, 0) + 1
+        try:
+            writing = asyncio.ensure_future(self._usage_written(key, amounts, context, said))
+        except BaseException:
+            left = self._usage_writes_for.get(session_id, 0) - 1
+            if left <= 0:
+                self._usage_writes_for.pop(session_id, None)
+            else:
+                self._usage_writes_for[session_id] = left
+            raise
         self._usage_writes.add(writing)
-        writing.add_done_callback(self._usage_writes.discard)
+
+        def _usage_write_done(done: "asyncio.Task[Any]") -> None:
+            self._usage_writes.discard(done)
+            left = self._usage_writes_for.get(session_id, 0) - 1
+            if left <= 0:
+                self._usage_writes_for.pop(session_id, None)
+                self._prune_idle_session_state(session_id)
+            else:
+                self._usage_writes_for[session_id] = left
+
+        writing.add_done_callback(_usage_write_done)
         await asyncio.shield(writing)
 
     async def _usage_written(
@@ -835,7 +856,7 @@ class BillingUsageMixin:
         # One at a time for a session: another write of it that is under
         # way has to be through (taken, or not) before this one looks at
         # what the ledger has of the conversation's length.
-        async with self._usage_locks.setdefault(key[0], asyncio.Lock()):
+        async with _keyed_lock(self._usage_locks, self._usage_lock_refs, key[0], prune=False):
             # How long the conversation was, only when nothing said later
             # of the same session is written already: a request that is
             # written late is counted, and what it said of the length is
@@ -1315,6 +1336,20 @@ class BillingUsageMixin:
             self._refused_more.discard(commission.id)
             self._usage_asks.pop(commission.id, None)
 
+    async def _persist_usage_refusal(self, commission_id: str, *, wind_up_left: int | None = None) -> None:
+        """Best-effort ledger write of usage refusal and optional remaining wind-up count."""
+        try:
+            await self._ledger.note_usage_refusal(commission_id, wind_up_left=wind_up_left)
+        except Exception:  # noqa: BLE001 - in-memory state still enforces wind-up for the current process
+            logger.warning("persisting usage refusal state for %s failed", commission_id, exc_info=True)
+
+    async def _persist_usage_wind_up(self, commission_id: str, wind_up_left: int) -> None:
+        """Best-effort ledger write of the remaining wrap-up request count."""
+        try:
+            await self._ledger.set_usage_wind_up(commission_id, wind_up_left)
+        except Exception:  # noqa: BLE001 - in-memory state still tracks remaining steps for this process
+            logger.warning("persisting remaining usage wind-up for %s failed", commission_id, exc_info=True)
+
     async def _usage_stopped_notice(self, commission: Commission) -> tuple[str, str, dict[str, Any]]:
         """Return ``(llm_text, shown_en, ui_notice)`` for a commission stopped at its usage limit."""
         from config.prompts.prompts_nekopower_brain import USAGE_LIMIT_STOPPED_FALLBACK_EN, USAGE_LIMIT_STOPPED_TEXT
@@ -1569,12 +1604,28 @@ class BillingUsageMixin:
             await self._write_owed_usage(session_id)
             if self._sessions.get(commission_id) is not session or session.closing:
                 return None
-        if session.wind_up_left is None and commission_id in self._winding_up:
-            # More of a round in which it was told to hand over, in a
-            # session opened anew (the one it was told in was closed
-            # while it waited for an answer): with what it had left.
-            session.wind_up_left = self._winding_up[commission_id]
-            session.wind_up_told_again = False
+        if session.wind_up_left is None:
+            persisted_left = self._winding_up.get(commission_id)
+            if persisted_left is None and not session.wind_up_hydrated:
+                current_commission = await self._ledger.get(commission_id)
+                if self._sessions.get(commission_id) is not session or session.closing:
+                    return None
+                session.wind_up_hydrated = True
+                if (
+                    current_commission is not None
+                    and current_commission.status == "working"
+                    and current_commission.wind_up_left is not None
+                ):
+                    persisted_left = current_commission.wind_up_left
+                    self._winding_up[commission_id] = persisted_left
+                    if current_commission.parent_id is None and current_commission.usage_refused:
+                        self._refused_more.add(commission_id)
+            if persisted_left is not None:
+                # More of a round in which it was told to hand over, in a
+                # session opened anew (closed while waiting for an answer,
+                # or woken after resting / host restart): with what it had left.
+                session.wind_up_left = persisted_left
+                session.wind_up_told_again = False
         if session.wind_up_left is not None:
             return _with_fallback_policy(await self._wind_up_step(session))
 
@@ -1629,6 +1680,8 @@ class BillingUsageMixin:
             if stop_verdict is not None:
                 return stop_verdict
             return _with_fallback_policy(None)
+        if standing.refused:
+            self._refused_more.add(standing.root)
         if standing.root not in self._refused_more:
             async with self._usage_asks.setdefault(standing.root, asyncio.Lock()):
                 # Looked at again: another task agent of the commission
@@ -1639,6 +1692,8 @@ class BillingUsageMixin:
                     if stop_verdict is not None:
                         return stop_verdict
                     return _with_fallback_policy(None)
+                if standing.refused:
+                    self._refused_more.add(standing.root)
                 if standing.root not in self._refused_more:
                     # As much again, if the user allows it, from what had
                     # been used when they said so: begun the moment the
@@ -1677,6 +1732,7 @@ class BillingUsageMixin:
                             return stop_verdict
                         return _with_fallback_policy(None)
                     self._refused_more.add(standing.root)
+                    await self._persist_usage_refusal(standing.root)
         if self._sessions.get(commission_id) is not session or session.closing:
             # Stopped while the user was asked.
             return {"stop": True}
@@ -1692,9 +1748,14 @@ class BillingUsageMixin:
         stop_verdict = await _recheck_free_quota_after_wait()
         if stop_verdict is not None:
             return stop_verdict
+        if self._sessions.get(commission_id) is not session or session.closing:
+            return {"stop": True}
         # The request this is asked before is the first of those it has left.
         session.wind_up_left = max(0, TASK_AGENT_USAGE_WIND_UP_REQUESTS - 1)
         self._winding_up[commission_id] = session.wind_up_left
+        await self._persist_usage_refusal(commission_id, wind_up_left=session.wind_up_left)
+        if self._sessions.get(commission_id) is not session or session.closing:
+            return {"stop": True}
         return _with_fallback_policy(
             {"notice": TASK_AGENT_USAGE_WIND_UP.format(requests=TASK_AGENT_USAGE_WIND_UP_REQUESTS)}
         )
@@ -1711,6 +1772,9 @@ class BillingUsageMixin:
             left = session.wind_up_left
             session.wind_up_left -= 1
             self._winding_up[session.commission_id] = session.wind_up_left
+            await self._persist_usage_wind_up(session.commission_id, session.wind_up_left)
+            if self._sessions.get(session.commission_id) is not session or session.closing:
+                return {"stop": True}
             if not session.wind_up_told_again:
                 # The first request of another run of the same round: what
                 # it was told went with the run it was told in, and without

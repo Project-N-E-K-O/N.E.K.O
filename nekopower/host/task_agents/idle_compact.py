@@ -33,6 +33,7 @@ from .types import (
     _IDLE_TIMER_MARGIN_SECONDS,
     _SESSION_NOT_GIVEN_BACK,
     _in_builtin,
+    _keyed_lock,
 )
 
 # Late-binding read point for symbols that tests rebind on
@@ -52,7 +53,8 @@ class IdleCompactMixin:
         self._on_dialogue_compacted = callback
 
     def _drop_idle_timer(self, session_id: str) -> None:
-        self._idle_schedule_gen[session_id] = self._idle_schedule_gen.get(session_id, 0) + 1
+        self._idle_schedule_seq += 1
+        self._idle_schedule_gen.pop(session_id, None)
         timer = self._idle_timers.pop(session_id, None)
         if timer is not None:
             timer.cancel()
@@ -96,7 +98,7 @@ class IdleCompactMixin:
                 config = await self._idle_model(session_id)
                 if config is not None:
                     ttl_info = await self._model_capabilities.cache_ttl_info(
-                        config.get("base_url"), config.get("model")
+                        config.get("base_url"), config.get("model"), dialect=config.get("api_protocol"),
                     )
                     if ttl_info.get("source") in ("user", "learned", "anthropic_prior"):
                         return float(ttl_info["idle_after"])
@@ -130,7 +132,9 @@ class IdleCompactMixin:
 
         if self._model_capabilities is None or not config or not config.get("model"):
             return (not TASK_AGENT_IDLE_COMPACT_REQUIRE_CACHE), False, None
-        info = await self._model_capabilities.cache_ttl_info(config.get("base_url"), config.get("model"))
+        info = await self._model_capabilities.cache_ttl_info(
+            config.get("base_url"), config.get("model"), dialect=config.get("api_protocol"),
+        )
         supported = info.get("cache_supported")
         source = info.get("source")
         est_ttl = float(info.get("estimated_ttl") or TASK_AGENT_IDLE_COMPACT_AFTER_SECONDS)
@@ -218,45 +222,50 @@ class IdleCompactMixin:
             # nothing new has been asked for in it since: the host makes
             # no request for it by itself (``drop_idle_work``).
             return
-        gen = self._idle_schedule_gen.get(session_id, 0) + 1
+        self._idle_schedule_seq += 1
+        gen = self._idle_schedule_seq
         self._idle_schedule_gen[session_id] = gen
         stops = self._idle_stops
-        if idle_for is None:
-            if not await self._idle_compact_wanted(session_id):
-                # Switched off for this model by the user: no timer is set.
-                return
-            idle_for = await self._idle_after(session_id)
-            model = await self._task_model_key(session_id)
-            if model is None:
-                # No model is configured, or it cannot be read: which provider the
-                # wait is set under cannot be told, and a timer that checked nothing
-                # would send the session to whichever one the user sets next.
-                return
-            # Looked at again after the wait: the session may have been taken
-            # by a commission meanwhile (that drops its timer, and sets
-            # another when it is over), everything stopped, or the host
-            # shut down. If a transcript-preserving cleanup hold (outputs or
-            # work_dir) claimed the session in the meantime, wait for it to
-            # finish and re-verify before setting the timer.
-            while True:
-                if (
-                    self._closed
-                    or stops != self._idle_stops
-                    or session_id in self._idle_stopped
-                    or self._idle_schedule_gen.get(session_id) != gen
-                ):
+        try:
+            if idle_for is None:
+                if not await self._idle_compact_wanted(session_id):
+                    # Switched off for this model by the user: no timer is set.
                     return
-                if self._idle_now(session_id):
-                    break
-                clearing = self._clearing.get(session_id)
-                if (
-                    clearing is None
-                    or session_id in self._clearing_drops_transcript
-                    or self._in_use_excluding_clearing(session_id)
-                ):
+                idle_for = await self._idle_after(session_id)
+                model = await self._task_model_key(session_id)
+                if model is None:
+                    # No model is configured, or it cannot be read: which provider the
+                    # wait is set under cannot be told, and a timer that checked nothing
+                    # would send the session to whichever one the user sets next.
                     return
-                await clearing.wait()
-            self._drop_idle_timer(session_id)
+                # Looked at again after the wait: the session may have been taken
+                # by a commission meanwhile (that drops its timer, and sets
+                # another when it is over), everything stopped, or the host
+                # shut down. If a transcript-preserving cleanup hold (outputs or
+                # work_dir) claimed the session in the meantime, wait for it to
+                # finish and re-verify before setting the timer.
+                while True:
+                    if (
+                        self._closed
+                        or stops != self._idle_stops
+                        or session_id in self._idle_stopped
+                        or self._idle_schedule_gen.get(session_id) != gen
+                    ):
+                        return
+                    if self._idle_now(session_id):
+                        break
+                    clearing = self._clearing.get(session_id)
+                    if (
+                        clearing is None
+                        or session_id in self._clearing_drops_transcript
+                        or self._in_use_excluding_clearing(session_id)
+                    ):
+                        return
+                    await clearing.wait()
+                self._drop_idle_timer(session_id)
+        finally:
+            if self._idle_schedule_gen.get(session_id) == gen:
+                del self._idle_schedule_gen[session_id]
         if after is None:
             after = idle_for
 
@@ -802,7 +811,7 @@ class IdleCompactMixin:
         would be written afterwards as the newest and put the old length
         back. The usage owed stays owed; only its length no longer counts.
         """
-        async with self._usage_locks.setdefault(session_id, asyncio.Lock()):
+        async with _keyed_lock(self._usage_locks, self._usage_lock_refs, session_id, prune=False):
             self._context_written[session_id] = max(self._context_said, self._context_written.get(session_id, 0))
 
     async def _record_service_usage(
@@ -923,6 +932,7 @@ class IdleCompactMixin:
                 await self._schedule_idle_compact(
                     session_id, after=too_early + _IDLE_TIMER_MARGIN_SECONDS, idle_for=idle_for, model=model
                 )
+            self._prune_idle_session_state(session_id)
 
     async def _end_service(
         self,

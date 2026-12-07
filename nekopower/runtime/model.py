@@ -1952,7 +1952,9 @@ class LLMClientProvider:
             extra["extra_body"] = config.extra_body
         elif not config.auto_extra_body:
             extra["extra_body"] = None
-        if self._explicit_cache and not _is_anthropic_endpoint(config.base_url, config.provider_type):
+        if self._explicit_cache and not _is_anthropic_endpoint(
+            provider_type=config.provider_type, dialect=config.api_protocol,
+        ):
             # Breakpoint 1 on the static head of the system prompt, breakpoint 2
             # on the newest message whatever its role: in a tool loop the user
             # message stays where it is while assistant and tool turns follow it,

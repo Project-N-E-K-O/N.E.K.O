@@ -368,6 +368,7 @@ def test_create_chat_llm_routes_kimi_code_to_anthropic_client(monkeypatch):
         "https://api.kimi.com/coding",
         "sk-test",
         max_retries=0,
+        api_protocol="kimi_code",
     )
     try:
         assert isinstance(client, llm_client_module.ChatAnthropic)
@@ -387,7 +388,9 @@ def test_create_chat_llm_keeps_kimi_openai_compatible_url_on_openai_client():
     )
     try:
         assert isinstance(client, llm_client_module.ChatOpenAI)
-        assert not llm_client_module._is_anthropic_endpoint("https://api.kimi.com/coding/v1")
+        # Not Kimi Code's dialect: the Messages API is picked by provider, never by address.
+        assert not llm_client_module._is_anthropic_endpoint(provider_type="openai_compatible", dialect="")
+        assert llm_client_module._is_anthropic_endpoint(dialect="kimi_code")
     finally:
         client.close()
 
@@ -436,6 +439,7 @@ def test_chat_anthropic_defaults_and_forwards_payload_overrides(monkeypatch):
         model="claude-test",
         base_url="https://api.anthropic.com/v1",
         api_key="sk-test",
+        api_protocol="claude",
     )
     try:
         assert client._client.kwargs["base_url"] == "https://api.anthropic.com"

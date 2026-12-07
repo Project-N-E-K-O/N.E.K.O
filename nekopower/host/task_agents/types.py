@@ -21,13 +21,14 @@ compatibility.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import logging
 import re
 import threading
 import unicodedata
 from bisect import bisect_left
-from collections.abc import Awaitable, Callable, Iterable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 
@@ -480,6 +481,9 @@ class _Session:
     # having allowed no more to be used: how many model requests it has left
     # for that. None while it works as usual.
     wind_up_left: int | None = None
+    # Whether this runtime session has already checked the ledger for a
+    # persisted ``wind_up_left`` from an earlier run of the same round.
+    wind_up_hydrated: bool = False
     # The run it was told in is over. What the runtime was told goes with
     # the run it was told for, so it is said again before the next request,
     # should the session be given more of the same round.
@@ -5299,3 +5303,36 @@ class _UsageCut:
         if self._late is not None:
             manager._usage_late[:] = [late for late in manager._usage_late if late is not self._late]
         manager._usage_read_over()
+
+
+@contextlib.asynccontextmanager
+async def _keyed_lock(
+    locks: dict[str, asyncio.Lock],
+    refs: dict[str, int],
+    key: str,
+    *,
+    prune: bool = True,
+) -> AsyncIterator[None]:
+    """Acquire a per-key ``asyncio.Lock`` with reference-counted lifecycle tracking.
+
+    When ``prune`` is True, removes the lock entry once the last waiter exits
+    and the lock is no longer held. When ``prune`` is False, keeps the entry
+    for a separate idle-state pruner while still maintaining accurate waiter
+    reference counts in ``refs``.
+    """
+    lock = locks.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        locks[key] = lock
+    refs[key] = refs.get(key, 0) + 1
+    try:
+        async with lock:
+            yield
+    finally:
+        left = refs.get(key, 0) - 1
+        if left <= 0:
+            refs.pop(key, None)
+            if prune and locks.get(key) is lock and not lock.locked():
+                del locks[key]
+        else:
+            refs[key] = left

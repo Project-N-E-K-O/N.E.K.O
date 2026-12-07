@@ -75,6 +75,13 @@ describe('model slot credentials', () => {
     form.api_key = form.initial_api_key; form.key_edited = false; form.base_url = saved.base_url; form.protocol = 'anthropic_messages'
     expect(needsModelKeyUpdate(form, saved)).toBe(true)
   })
+  it('treats the dashscope protocol as Chat Completions for the credential check', () => {
+    const form = modelSlotForm(saved)
+    form.protocol = 'dashscope'
+    expect(needsModelKeyUpdate(form, { ...saved, protocol: 'openai_chat' })).toBe(false)
+    expect(needsModelKeyUpdate(form, { ...saved, protocol: 'anthropic_messages' })).toBe(true)
+    expect(modelSlotPayload(form).protocol).toBe('dashscope')
+  })
   it('accepts a normalized equivalent endpoint and sends no default temperature', () => {
     const form = modelSlotForm(saved)
     form.base_url = 'https://EXAMPLE.test:443/v1/'

@@ -175,7 +175,12 @@ pack describe the same loan policy.
 
 Schema-v1 JSON remains the canonical text format. The current product archive is
 a v2 ZIP with declared model/resource identity and reusable vectors; incompatible
-vectors fall back to local indexing. Source import, history, export and sharing
+vectors fall back to local indexing. Packaged vectors use vector processing
+version v2: cards embedded behind the model's `Document: ` prefix, under the
+prefixed model id memory uses (searches and the calibration probes use
+`Query: `). Version-1 packages (no prefixes, the model id without its marker)
+still install: their text is used and their vectors are recomputed locally.
+Exports carry v2 only. Source import, history, export and sharing
 contracts are specified in [the unified knowledge design](/design/personal-knowledge-base-and-pack-sharing).
 
 Limits: 10 MiB per pack file, 5,000 entries and 10,000 chunks per pack, 20,000 entries, 20,000 chunks and 64 MiB of pack files in total.
@@ -192,7 +197,7 @@ global switch defaults to on.
 
 - **Import** validates the pack, checks capacity and stages it; a single job runner then writes the raw file, replaces the pack's rows in one transaction and updates the registry, in an order that a crash at any point converges on startup. Vectors of unchanged chunks are carried over when a pack is updated.
 - **Indexing** embeds pending chunks of packs with local vectors enabled, in small batches (4 chunks), and only while the `EmbeddingService` is ready. After each batch, including one whose chunks all failed, it pauses at least three times as long as the batch took (`INDEX_TARGET_DUTY` = 25%), so background indexing is busy at most a quarter of the time; inference itself may use several threads while it runs. The measured time is wall-clock (waiting for the shared model, a laptop sleeping mid-batch), so the pause is capped at 30 seconds. New vectors become searchable when the snapshot is reloaded: once the backlog drains, and during a long backfill at least every `VECTOR_REFRESH_SECONDS` (60 s), since an indexing round ends when that reload is due. It never asks the service to load; until it is ready (or if it is disabled on this hardware) knowledge stays BM25-only.
-- **Retrieval** fuses an exact title / alias / recognition match, BM25 over CJK bigrams and Latin words, and cosine similarity, with reciprocal-rank fusion. Each signal must clear its own bar (token coverage for BM25, a similarity floor for vectors), so an unrelated question returns nothing. Every query has a time budget; when query embedding is too slow, the lookup proceeds on BM25.
+- **Retrieval** fuses an exact title / alias / recognition match, BM25 over CJK bigrams and Latin words, and cosine similarity, with reciprocal-rank fusion. Each signal must clear its own bar (token coverage for BM25, a similarity floor for vectors), so an unrelated question returns nothing. Every query has a time budget; when query embedding is too slow, the lookup proceeds on BM25. Cards are embedded as packs ship them, with no input prefix; what searches them (the user's message, a tool query and the calibration probes) takes the model's `Query: ` form (`embed_query` / `embed_queries` of the knowledge adapter), so a short line and the same line with a final full stop score alike. The probes always share the message's form: the bars are only valid in the space the message is scored in.
 
 ## Model-facing output
 

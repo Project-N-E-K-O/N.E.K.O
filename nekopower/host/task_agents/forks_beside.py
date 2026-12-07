@@ -1489,13 +1489,19 @@ class ForksBesideMixin:
         # A task that shutting down waits for and does not cancel: cut
         # off before the ledger got to it, the copy would be on the disk
         # and on no record, with nothing left that knows of it.
-        registering = asyncio.ensure_future(
-            self._put_fork_on_record(
-                source, session_id, target_dir, name=name, forked_at=str(event.get("upto") or "") or None
+        self._registering_forks.add(session_id)
+        try:
+            registering = asyncio.ensure_future(
+                self._put_fork_on_record(
+                    source, session_id, target_dir, name=name, forked_at=str(event.get("upto") or "") or None
+                )
             )
-        )
+        except BaseException:
+            self._registering_forks.discard(session_id)
+            raise
         self._fork_records.add(registering)
         registering.add_done_callback(self._fork_records.discard)
+        registering.add_done_callback(lambda _done: self._registering_forks.discard(session_id))
         # What it fails with is read here, should whoever asked have left.
         registering.add_done_callback(lambda done: done.cancelled() or done.exception())
         return registering

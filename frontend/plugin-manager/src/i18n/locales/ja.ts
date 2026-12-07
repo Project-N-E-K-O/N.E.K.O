@@ -291,6 +291,7 @@ export default {
       package_capacity_exceeded: "パックが容量制限を超えています。",
       package_unsupported_format: "このパック形式は未対応です。",
       package_embedding_identity_mismatch: "パックのベクトルが必要なモデル仕様と一致しません。",
+      package_unsupported_embedding_spec: "このパックのベクトルのモデル仕様は未対応か無効です。新しいバージョンのアプリで作られたパックなら、先にアプリを更新してください。",
       market_auth_required: "先にマーケットにログインしてください。",
       market_not_connected: "公開する前にマーケットへ接続してください。",
       market_publication_not_confirmed: "公開範囲への同意が必要です。",

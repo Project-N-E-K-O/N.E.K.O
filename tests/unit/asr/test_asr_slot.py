@@ -1221,7 +1221,7 @@ async def test_asr_model_list_seeds_default_model_on_successful_empty_catalog(
     _write_core_config(config_manager, {"coreApiKey": "legacy-qwen"})
     resolved = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 
-    async def empty_fetch(url, api_key, provider_type):
+    async def empty_fetch(url, api_key, provider_type, dialect=""):
         return {
             "success": False,
             "error": "上游没有返回任何模型",
@@ -1260,7 +1260,7 @@ async def test_asr_model_list_seeds_default_model_on_successful_empty_catalog(
     assert custom_result["error_code"] == "empty"
 
     # Real failures (e.g. auth) are never turned into a seeded default list.
-    async def auth_fail(url, api_key, provider_type):
+    async def auth_fail(url, api_key, provider_type, dialect=""):
         return {"success": False, "error": "unauthorized", "error_code": "auth_failed"}
 
     monkeypatch.setattr(model_catalog, "_fetch_models", auth_fail)

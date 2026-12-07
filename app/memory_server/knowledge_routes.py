@@ -58,7 +58,7 @@ from starlette.datastructures import UploadFile
 from starlette.requests import ClientDisconnect
 from starlette.formparsers import MultiPartParser, MultiPartException
 
-from memory._embeddings.schema import EmbeddingPurpose
+from memory._embeddings.schema import EmbeddingPurpose, apply_purpose_prefix
 from services.knowledge.querying import MAX_QUERY_BUDGET_MS
 from services.knowledge.service import MAX_PENDING_IMPORTS, KnowledgeService, KnowledgeUnavailable
 from services.knowledge.models import KnowledgePackError
@@ -126,13 +126,14 @@ class _SharedEmbedder:
         return "loading"
 
     def model_id(self) -> str | None:
-        """The raw algorithm's id, which published packs and local indexes carry.
+        """The id cards are embedded under: the prefixed encoding memory uses too.
 
-        Not ``service.model_id()``: that one names memory's prefixed vectors.
+        Packs and local indexes made before the prefixes carry the id without
+        its marker; their vectors are recomputed under this one.
         """
         if self._service is None:
             return None
-        return self._service.knowledge_model_id()
+        return self._service.model_id()
 
     def spec(self) -> dict | None:
         """Fingerprint the local model files; blocking IO, callers run it off-loop.
@@ -149,51 +150,85 @@ class _SharedEmbedder:
             return None
 
     def count_tokens(self, texts: list[str]) -> list[int] | None:
-        """Count complete inputs with an untruncated tokenizer; callers run it off-loop."""
+        """Count complete card inputs with an untruncated tokenizer; callers run it off-loop.
+
+        A card is embedded behind the "Document: " prefix, so the prefix is
+        counted too: a chunk that fits must still fit with it.
+        """
         if self._service is None:
             return None
         try:
             from memory._embeddings.spec import count_tokens
             from memory.embeddings import DEFAULT_VECTORS_MAX_LENGTH
-            return count_tokens(self._service, texts, max_length=DEFAULT_VECTORS_MAX_LENGTH)
+            return count_tokens(
+                self._service, apply_purpose_prefix(list(texts), EmbeddingPurpose.DOCUMENT),
+                max_length=DEFAULT_VECTORS_MAX_LENGTH,
+            )
         except (ImportError, AttributeError):
             return None
 
     # Knowledge only borrows the loaded model: an inference error on its
     # (third-party) text fails that call alone and never disables vectors
     # for memory; the indexer's own attempt count handles retries.
+    #
+    # The model's two forms, as memory uses them. Cards (packs, local
+    # indexes) take the "Document: " form; what a card is searched with - the
+    # user's message, a tool query and the small-talk probes the passive bars
+    # are measured with - takes the "Query: " form, so a short line and the
+    # same line with a final full stop land close together. The probes must
+    # share the message's form, or the bars would be measured in another space.
     async def embed(self, text: str) -> list[float] | None:
+        """One card text, in the card (document) form."""
         if self._service is None:
             return None
-        # Knowledge vectors (published packs, local indexes) are computed
-        # without the Query/Document prefixes; memory's prefixed space is not
-        # theirs. RAW keeps them comparable with what packs ship.
         return await self._service.embed(
-            text, purpose=EmbeddingPurpose.RAW, sticky_failure=False,
+            text, purpose=EmbeddingPurpose.DOCUMENT, sticky_failure=False,
         )
 
+    async def embed_batch(self, texts: list[str]) -> list[list[float] | None]:
+        """Card texts, in the card (document) form."""
+        if self._service is None:
+            return [None] * len(texts)
+        vectors = await self._service.embed_batch(
+            texts, purpose=EmbeddingPurpose.DOCUMENT, sticky_failure=False,
+        )
+        return await self._retry_alone(texts, vectors, self.embed)
+
     async def embed_query(self, text: str) -> list[float] | None:
-        """Interactive lookup goes straight to the shared model, never queued."""
-        return await self.embed(text)
+        """A text cards are searched with; goes straight to the shared model, never queued."""
+        if self._service is None:
+            return None
+        return await self._service.embed(
+            text, purpose=EmbeddingPurpose.QUERY, sticky_failure=False,
+        )
+
+    async def embed_queries(self, texts: list[str]) -> list[list[float] | None]:
+        """Texts in the form of ``embed_query``: the calibration probes."""
+        if self._service is None:
+            return [None] * len(texts)
+        vectors = await self._service.embed_batch(
+            texts, purpose=EmbeddingPurpose.QUERY, sticky_failure=False,
+        )
+        return await self._retry_alone(texts, vectors, self.embed_query)
 
     async def embed_documents(self, texts: list[str]) -> list[list[float] | None]:
         """Index knowledge sources one batch at a time."""
         async with self._index_lock:
             return await self.embed_batch(texts)
 
-    async def embed_batch(self, texts: list[str]) -> list[list[float] | None]:
-        if self._service is None:
-            return [None] * len(texts)
-        vectors = await self._service.embed_batch(
-            texts, purpose=EmbeddingPurpose.RAW, sticky_failure=False,
-        )
+    async def _retry_alone(
+        self,
+        texts: list[str],
+        vectors: list[list[float] | None],
+        embed_one: Callable[[str], Awaitable[list[float] | None]],
+    ) -> list[list[float] | None]:
         if len(texts) > 1 and all(v is None for v in vectors) and self._service.is_available():
             # The whole batch failed while the model is fine: one bad text
             # (a non-sticky failure) would otherwise cost its neighbours an
             # attempt each. Retry every one of them alone, so only texts that
             # really fail are counted as failed. A general fault costs one
             # such pass per round: the indexer ends a round that stored none.
-            vectors = [await self.embed(text) for text in texts]
+            vectors = [await embed_one(text) for text in texts]
         return vectors
 
 

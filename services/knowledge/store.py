@@ -36,6 +36,8 @@ from typing import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 
 import numpy as np
 
+from utils.knowledge_package import PROCESSING_VERSION
+
 from .chunking import MAX_EMBED_CHARS, MAX_HEADER_CHARS, KnowledgeChunk, derive_chunks
 from .models import KnowledgeEntry, KnowledgePack
 from .topics import choice_group, content_tags, resolve_choices, translation
@@ -1246,8 +1248,13 @@ class KnowledgeStore:
         # Export needs one complete stored provenance identity, independently
         # of the loaded encoder. Reuse this scan without fetching vector BLOBs
         # into Python or issuing another query for every listed pack.
-        export_columns = (", SUM(c.vector IS NOT NULL), COUNT(s.spec_sha256), COUNT(DISTINCT c.spec_sha256)"
+        # Only the current processing version is exported (see
+        # ``archive.export_archive``): complete vectors in an older one, stored
+        # before an upgrade and not recomputed yet, are not ready either.
+        export_columns = (", SUM(c.vector IS NOT NULL), COUNT(s.spec_sha256), COUNT(DISTINCT c.spec_sha256),"
+                          " SUM(json_extract(s.specification, '$.processing_version') IS ?)"
                           if include_export_readiness else "")
+        export_args = (PROCESSING_VERSION,) if include_export_readiness else ()
         export_join = (" LEFT JOIN vector_specs s ON s.spec_sha256=c.spec_sha256 AND s.model_id=c.model_id"
                        if include_export_readiness else "")
         with self._read() as conn:
@@ -1256,14 +1263,15 @@ class KnowledgeStore:
                 " SUM(CASE WHEN c.vector IS NOT NULL AND c.model_id IS ?" + spec_clause + " THEN 1 ELSE 0 END),"
                 " SUM(CASE WHEN c.attempts >= ? THEN 1 ELSE 0 END)" + export_columns
                 + " FROM chunks c" + export_join + " GROUP BY c.pack_id",
-                (model_id, *spec_args, MAX_EMBED_ATTEMPTS),
+                (model_id, *spec_args, MAX_EMBED_ATTEMPTS, *export_args),
             )
             return {
                 str(row[0]): {
                     "total": int(row[1]),
                     "ready": int(row[2] or 0) if model_id else 0,
                     "failed": int(row[3] or 0),
-                    **({"export_ready": int(row[1] > 0 and row[4] == row[1] and row[5] == row[1] and row[6] == 1)}
+                    **({"export_ready": int(row[1] > 0 and row[4] == row[1] and row[5] == row[1] and row[6] == 1
+                                            and row[7] == row[1])}
                        if include_export_readiness else {}),
                 }
                 for row in rows

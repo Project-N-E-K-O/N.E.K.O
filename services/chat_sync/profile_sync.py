@@ -340,7 +340,7 @@ class DesktopProfileAdapter:
     async def apply(self, uid, status, commit, *, confirm_rename=False, before_apply=None):
         """Preserve identity/avatar/preferences and bypass greeting/recent-clear paths."""
         from utils.character_memory import character_config_mutation_lock
-        from utils.config_manager import delete_reserved, set_reserved
+        from utils.config_manager import delete_reserved, get_reserved, set_reserved
 
         async with character_config_mutation_lock:
             if before_apply is not None:
@@ -391,6 +391,21 @@ class DesktopProfileAdapter:
                 # spelling already matches, avoiding unrelated local rewrites.
                 previous = previous_raw.get(key)
                 raw[key] = previous if type(previous) in {int, bool, float} and _field_text(previous) == value else value
+            prev_system_prompt = get_reserved(
+                previous_raw, "system_prompt", default=None, legacy_keys=("system_prompt",)
+            )
+            had_persona_override = get_reserved(previous_raw, "persona_override", default=None) is not None
+            removed_generated_persona_prompt = (
+                isinstance(prev_system_prompt, str)
+                and "<NEKO_PERSONA_SELECTION>" in prev_system_prompt
+                and (
+                    not isinstance(target["systemPrompt"], str)
+                    or "<NEKO_PERSONA_SELECTION>" not in target["systemPrompt"]
+                )
+            )
+            cleared_persona_state = target["persona"] is None and (
+                had_persona_override or removed_generated_persona_prompt
+            )
             raw["昵称"] = target["nickname"]
             set_reserved(raw, "field_order", [field["key"] for field in target["fields"]] + ["昵称"])
             set_reserved(raw, "system_prompt", target["systemPrompt"])
@@ -403,9 +418,28 @@ class DesktopProfileAdapter:
                              "profile": {item["key"]: item["value"] for item in persona["fields"]}, "source": "chat_sync", "selected_at": ""})
             characters["猫娘"][target["name"]] = raw
             await commit(self.config.save_characters, characters)
+            unsynced_token = None
+            session_manager = None
+            manager_before_init = None
+            if cleared_persona_state:
+                # Mark unsynced before releasing the lock so a concurrent persona DELETE
+                # cannot short-circuit before refresh completes; clear below only if
+                # init_one_catgirl confirms an idle manager rebuild (or no manager).
+                unsynced_token = _host.mark_persona_runtime_unsynced(target["name"])
+                try:
+                    candidate_mgrs = _host.get_session_manager()
+                    if hasattr(candidate_mgrs, "get"):
+                        session_manager = candidate_mgrs
+                        manager_before_init = session_manager.get(target["name"])
+                except Exception:
+                    session_manager = None
         # The existing fast edit refresh does not call a model, mark a greeting,
         # clear recent history, or restart an existing active session.
         await _host.get_init_one_catgirl()(target["name"], is_new=False)
+        if cleared_persona_state and session_manager is not None:
+            manager_after_init = session_manager.get(target["name"])
+            if manager_after_init is None or manager_after_init is not manager_before_init:
+                _host.clear_persona_runtime_unsynced(target["name"], unsynced_token)
         return True
 
     async def import_new(self, uid, profile, commit):
