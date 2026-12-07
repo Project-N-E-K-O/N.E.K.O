@@ -3492,3 +3492,67 @@ def test_dev_mode_attach_handoff_succeeds_without_an_early_exit_failure(
     assert result.report.attached is True
     assert result.backend is not None and result.backend.attached is True
     assert starts == []
+
+
+# --------------------------------------------------------------------------- #
+# dev mode points at the plugin mutation opt-in, never sets it (#4568 round-3)
+# --------------------------------------------------------------------------- #
+
+
+def _dev_reminder_lines(tmp_path: Path, monkeypatch, *, dotenv: str | None = None) -> list[str]:
+    _seed_, work = _seed(tmp_path)
+    if dotenv is not None:
+        (work / ".env").write_text(dotenv, encoding="utf-8")
+    seen_env: list[object] = []
+
+    def fake_start(config, bus, **_kwargs):
+        seen_env.append(os.environ.get("NEKO_PLUGIN_MUTATION_ALLOWED_ORIGINS"))
+        return []
+
+    monkeypatch.setattr(frontend_mod, "frontend_outputs_missing", lambda repo: False)
+    monkeypatch.setattr(frontend_mod, "start_dev_servers", fake_start)
+    _ready_backend_stubs(monkeypatch)
+    bus = LogBus()
+    config = _config(
+        work,
+        frontend=FrontendConfig(mode="dev", dev_servers=("plugin-manager",), dev_port=5180),
+        launch=LaunchConfig(enabled=True, command=("noop",)),
+    )
+
+    Pipeline(config, bus, state=LaunchState()).run(dry_run=False)
+
+    # The launcher only reminds; it never widens the backend's origin check itself.
+    assert seen_env == [os.environ.get("NEKO_PLUGIN_MUTATION_ALLOWED_ORIGINS")]
+    return [line for line in bus.tail(200) if "NEKO_PLUGIN_MUTATION_ALLOWED_ORIGINS" in line]
+
+
+@pytest.mark.usefixtures("official_origin")
+def test_dev_mode_reminds_about_plugin_mutation_origins(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("NEKO_PLUGIN_MUTATION_ALLOWED_ORIGINS", raising=False)
+
+    lines = _dev_reminder_lines(tmp_path, monkeypatch)
+
+    assert len(lines) == 1
+    assert "NEKO_PLUGIN_MUTATION_ALLOWED_ORIGINS=http://localhost:5180" in lines[0]
+
+
+@pytest.mark.usefixtures("official_origin")
+def test_dev_mode_reminder_is_silent_when_the_origin_is_configured(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("NEKO_PLUGIN_MUTATION_ALLOWED_ORIGINS", "http://localhost:5180")
+
+    assert _dev_reminder_lines(tmp_path, monkeypatch) == []
+
+
+@pytest.mark.usefixtures("official_origin")
+def test_dev_mode_reminder_reads_the_checkout_dotenv(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("NEKO_PLUGIN_MUTATION_ALLOWED_ORIGINS", raising=False)
+
+    lines = _dev_reminder_lines(
+        tmp_path,
+        monkeypatch,
+        dotenv="NEKO_PLUGIN_MUTATION_ALLOWED_ORIGINS=http://localhost:5180\n",
+    )
+
+    assert lines == []

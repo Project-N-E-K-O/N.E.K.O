@@ -114,7 +114,15 @@ slow_seconds = 180
   传给 vite（默认端口 48916 被占用、后端换了端口时代理也跟着走；用户自己设置了
   `VITE_BACKEND_URL` 则不覆盖）。等端口真正监听才算启动成功；配置的端口已被别的进程占用时**跳过**该项目并提示，
   不会把别人的监听当成自己的就绪状态。
+- **dev 模式下的插件管理页**：插件服务默认只信任主服务和插件服务端口上的本地来源，vite 页面
+  （`http://localhost:<dev_port>`，默认 5173）拿不到 CSRF token，启动 / 停止 / 安装插件都会被拦下。
+  使用 `frontend.mode = "dev"` 前，请在启动器所在环境或检出目录的 `.env` 里设置
+  `NEKO_PLUGIN_MUTATION_ALLOWED_ORIGINS=http://localhost:5173`（改了 `dev_port` 要同步改；多个来源用逗号分隔）。
+  启动器**不会**自动注入这个变量（仓库有意让开发者显式开启），未设置时只在日志里提醒一次。
+  详见 [`frontend/plugin-manager/README.md`](../../frontend/plugin-manager/README.md)。
 - **复用已有后端时**：不启动前端 dev server（避免白起 vite 又被立刻关掉），日志会说明跳过。
+  拉起的源码后端发现默认端口上已有完整的 N.E.K.O、发出 `attach_existing` 并以 0 退出时，
+  也按复用处理（`reuse_existing = false` 时报失败），不会误报为「后端进程提前退出」。
 - **就绪判定不只看端口**：三个服务的 `/health` 必须都返回 `app = "N.E.K.O"`、`status = ok`，
   且 `instance_id` 与本进程从 `port_event` / `port_plan` 拿到的实例标识一致。
 - **失败要清干净**：本次拉起的后端和 dev server 在失败、超时、取消（含启动过程中的

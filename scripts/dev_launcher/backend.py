@@ -101,6 +101,11 @@ def _configured_state_dir(repo: Path | None) -> Path | None:
     return state_dir
 
 
+def repo_dotenv(repo: Path) -> dict[str, str]:
+    """Values from the checkout's ``.env``, which ``launcher.py`` loads for the backend."""
+    return _read_dotenv(repo / ".env")
+
+
 def runtime_record_candidates(repo: Path | None = None) -> list[Path]:
     """Current record plus the legacy locations older builds may have written.
 

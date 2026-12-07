@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import os
 import threading
 from collections.abc import Callable, Sequence
 
@@ -25,6 +26,10 @@ KIND_CANCELLED = "cancelled"
 #: Cap consecutive storage-migration relaunches during startup so a broken migration
 #: cannot spin forever.
 MAX_STARTUP_RELAUNCHES = 3
+
+#: Extra page origins the plugin server accepts for mutations (CSRF bootstrap).
+#: Deliberately opt-in: the launcher points at it but never sets it.
+PLUGIN_MUTATION_ORIGINS_ENV = "NEKO_PLUGIN_MUTATION_ALLOWED_ORIGINS"
 
 
 @dataclasses.dataclass
@@ -235,6 +240,28 @@ class Pipeline:
                 if frontend_mod.node_dependencies_stale(paths, project)
             ),
             static_stale=static_stale,
+        )
+
+    def _remind_plugin_mutation_origins(self, config: LauncherConfig) -> None:
+        """Warn once when the plugin manager under vite will be refused by the backend.
+
+        The plugin server only trusts its own local origins, so the vite page cannot
+        fetch a CSRF token for start / stop / install. Trusting it is an explicit
+        developer opt-in, so this only logs and never injects the variable.
+        """
+        names = [name.rstrip("/").split("/")[-1] for name in config.frontend.dev_servers]
+        if "plugin-manager" not in names:
+            return
+        if os.environ.get(PLUGIN_MUTATION_ORIGINS_ENV, "").strip():
+            return
+        if backend_mod.repo_dotenv(config.repo.path).get(PLUGIN_MUTATION_ORIGINS_ENV, "").strip():
+            return
+        # start_dev_servers hands out one port per configured project, in order.
+        origin = f"http://localhost:{config.frontend.dev_port + names.index('plugin-manager')}"
+        self.bus.write(
+            f"提示：未设置 {PLUGIN_MUTATION_ORIGINS_ENV}，插件管理页（{origin}）的启动 / 停止 / 安装插件"
+            f"会被来源校验拦下。需要时在环境或检出目录 .env 里设置 "
+            f"{PLUGIN_MUTATION_ORIGINS_ENV}={origin}（启动器不会自动设置）"
         )
 
     def _record_plan(self, plan: WorkPlan) -> None:
@@ -585,6 +612,7 @@ class Pipeline:
                     for project in self._installed_this_run
                 )
             ]
+            self._remind_plugin_mutation_origins(config)
             self.state("启动前端 dev server", "热更新模式")
             self.dev_servers = frontend_mod.start_dev_servers(
                 config,
