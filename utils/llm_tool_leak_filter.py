@@ -12,6 +12,9 @@ from typing import Iterable, Optional
 _DEFAULT_TOOL_NAMES = frozenset({"recall_memory"})
 _SEED_OPEN_RE = re.compile(r"<\s*seed\s*:\s*tool_call\b[^>]*>|(?<!/)\bseed\s*:\s*tool_call\b", re.IGNORECASE)
 _SEED_CLOSE_RE = re.compile(r"<\s*/\s*seed\s*:\s*tool_call\s*>", re.IGNORECASE)
+_TOOL_CODE_PATTERN = "tool_code_block"
+_TOOL_CODE_OPEN_RE = re.compile(r"\[\s*tool_code\s*\]", re.IGNORECASE)
+_TOOL_CODE_CLOSE_RE = re.compile(r"\[\s*/\s*tool_code\s*\]", re.IGNORECASE)
 _PARAMETER_RE = re.compile(r"<\s*parameter\b[^>]*\bname\s*=", re.IGNORECASE)
 _PARAMETER_CLOSE_RE = re.compile(r"<\s*/\s*parameter\s*>", re.IGNORECASE)
 _PARAMETER_BOUNDARY_RE = re.compile(
@@ -43,10 +46,12 @@ _PREFIXED_CALL_OPENERS = (
      ("ws",), ("char", ":."), ("ws",), ("ident",), ("ws",), ("char", "({")),
     (("lit", "default_api"), ("ws",), ("char", ":."), ("ws",), ("ident",), ("ws",), ("char", "({")),
     (("lit", "asynccall"), ("ws",), ("char", ":"), ("ws",), ("ident",), ("ws",), ("char", "({")),
+    (("lit", "call:"), ("lit", "default_api"), ("ws",), ("char", ":."), ("ws",), ("ident",), ("ws",), ("char", "({")),
+    (("lit", "call:"), ("ident",), ("ws",), ("char", "({")),
 )
-# Lowercase text every prefixed or seed opener contains (``strip_tool_call_leaks``),
+# Lowercase text every prefixed, tool_code, or seed opener contains (``strip_tool_call_leaks``),
 # taken from the openers themselves so a new prefix is never skipped.
-_OPENER_MARKERS = ("seed", *dict.fromkeys(steps[0][1] for steps in _PREFIXED_CALL_OPENERS))
+_OPENER_MARKERS = ("seed", "tool_code", *dict.fromkeys(steps[0][1] for steps in _PREFIXED_CALL_OPENERS))
 # The last character of every inline opener: only there can one complete.
 _OPENER_END_CHARS = frozenset("({=:")
 # Calls opened in an open call's recovered text and still open themselves that
@@ -347,6 +352,8 @@ class ToolLeakFilter:
         return False
 
     def _suppression_close_match(self, text: str) -> re.Match[str] | None:
+        if self._suppression_pattern == _TOOL_CODE_PATTERN:
+            return _TOOL_CODE_CLOSE_RE.search(text)
         if self._suppression_pattern != "structured_tool_call":
             return self._seed_close_match(text)
 
@@ -412,6 +419,12 @@ class ToolLeakFilter:
         return depth
 
     def _suppression_close_tail_len(self, text: str) -> int:
+        if self._suppression_pattern == _TOOL_CODE_PATTERN:
+            min_start = max(0, len(text) - self._max_tail)
+            for start in range(min_start, len(text)):
+                if text[start] == "[" and self._is_tool_code_close_prefix(text[start:]):
+                    return len(text) - start
+            return 0
         if self._suppression_pattern == "structured_tool_call":
             function_tail = self._pending_function_close_tail_len(text)
             if function_tail > 0:
@@ -459,6 +472,9 @@ class ToolLeakFilter:
             if lead.endswith("<"):
                 start = len(lead) - 1
             best = (start, seed.end(), "seed_tool_call")
+        tool_code = _TOOL_CODE_OPEN_RE.search(text)
+        if tool_code and (best is None or tool_code.start() < best[0]):
+            best = (tool_code.start(), tool_code.end(), _TOOL_CODE_PATTERN)
         inline = self._inline_call_start(text, stop=best[0] if best else len(text))
         if inline is not None:
             best = inline
@@ -606,8 +622,53 @@ class ToolLeakFilter:
 
     def _possible_marker_tail_len(self, text: str) -> int:
         best = self._seed_marker_tail_len(text)
+        best = max(best, self._tool_code_marker_tail_len(text))
         best = max(best, self._call_marker_tail_len(text))
         return max(best, self._structured_marker_tail_len(text))
+
+    def _tool_code_marker_tail_len(self, text: str) -> int:
+        min_start = max(0, len(text) - self._max_tail)
+        for start in range(min_start, len(text)):
+            if text[start] != "[":
+                continue
+            if self._is_tool_code_opener_prefix(text[start:]):
+                return len(text) - start
+        return 0
+
+    @classmethod
+    def _is_tool_code_opener_prefix(cls, text: str) -> bool:
+        if not text or text[0] != "[":
+            return False
+        pos = cls._consume_whitespace(text, 1)
+        if pos == len(text):
+            return True
+        ok, pos, partial = cls._consume_literal_prefix(text, pos, "tool_code")
+        if not ok:
+            return False
+        if partial:
+            return True
+        pos = cls._consume_whitespace(text, pos)
+        return pos == len(text)
+
+    @classmethod
+    def _is_tool_code_close_prefix(cls, text: str) -> bool:
+        if not text or text[0] != "[":
+            return False
+        pos = cls._consume_whitespace(text, 1)
+        if pos == len(text):
+            return True
+        if text[pos] != "/":
+            return False
+        pos = cls._consume_whitespace(text, pos + 1)
+        if pos == len(text):
+            return True
+        ok, pos, partial = cls._consume_literal_prefix(text, pos, "tool_code")
+        if not ok:
+            return False
+        if partial:
+            return True
+        pos = cls._consume_whitespace(text, pos)
+        return pos == len(text)
 
     def _seed_marker_tail_len(self, text: str) -> int:
         min_start = max(0, len(text) - self._max_tail)

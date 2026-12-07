@@ -24,6 +24,12 @@ Supported languages: zh / zh-TW / en / ja / ko / ru / es / pt
 # function module, unlike config._runtime (mutable global state, registration
 # order matters) which this file deliberately imports lazily inside functions.
 from config.prompts._locale import normalize_prompt_locale
+from config.prompts.prompts_persona_v2 import (
+    DEFAULT_PROMPT_VERSION,
+    PROMPT_VERSION_V1,
+    build_default_base_prompt_v2,
+    normalize_prompt_version,
+)
 
 # ============================================================================
 # Language-localization fragments
@@ -254,27 +260,38 @@ def _normalize_default_prompt_text(prompt_text: str) -> str:
 
 
 # ============================================================================
-# Prebuild all language versions for is_default_prompt comparison
+# Prebuild all language versions (both v1 and v2) for is_default_prompt comparison
 # ============================================================================
-_ALL_DEFAULTS = {lang: _build_lanlan_prompt(lang) for lang in _L10N}
-_ALL_DEFAULTS_STRIPPED = {_normalize_default_prompt_text(v) for v in _ALL_DEFAULTS.values()}
+_ALL_V1_DEFAULTS = {lang: _build_lanlan_prompt(lang) for lang in _L10N}
+_ALL_V2_DEFAULTS = {
+    lang: build_default_base_prompt_v2(lang, l10n_parts=parts)
+    for lang, parts in _L10N.items()
+}
+_ALL_DEFAULTS = _ALL_V2_DEFAULTS
+_ALL_DEFAULTS_STRIPPED = {
+    _normalize_default_prompt_text(v)
+    for v in (*_ALL_V1_DEFAULTS.values(), *_ALL_V2_DEFAULTS.values())
+}
 
-# Backward compatibility: lanlan_prompt always contains the Chinese version for static constants such as DEFAULT_LANLAN_TEMPLATE
-lanlan_prompt = _ALL_DEFAULTS['zh']
+# Backward compatibility: lanlan_prompt holds the Chinese default for static constants such as DEFAULT_LANLAN_TEMPLATE
+lanlan_prompt = _ALL_V2_DEFAULTS['zh']
 
 # ============================================================================
 # Public API
 # ============================================================================
 
-def get_lanlan_prompt(lang: str | None = None) -> str:
-    """
-    Get the core character prompt for the current language.
+def get_lanlan_prompt(
+    lang: str | None = None,
+    version: str = DEFAULT_PROMPT_VERSION,
+) -> str:
+    """Get the core character prompt for the current language and prompt version.
 
     Args:
-        lang: Language code. When None, fetched from get_global_language().
+        lang: Language code. When None, fetched from the runtime global language.
+        version: Prompt version (``'v2'`` default neutral base, or ``'v1'`` legacy base).
 
     Returns:
-        Prompt string containing {LANLAN_NAME} / {MASTER_NAME} placeholders.
+        Prompt string containing ``{LANLAN_NAME}`` / ``{MASTER_NAME}`` placeholders.
     """
     if lang is None:
         # config._runtime resolves to utils.language_utils.get_global_language_full
@@ -282,7 +299,9 @@ def get_lanlan_prompt(lang: str | None = None) -> str:
         # "en" if unbound (cold-import / unit tests).
         from config._runtime import resolve_global_language
         lang = resolve_global_language()
-    return _build_lanlan_prompt(lang)
+    if normalize_prompt_version(version) == PROMPT_VERSION_V1:
+        return _build_lanlan_prompt(lang)
+    return build_default_base_prompt_v2(lang)
 
 
 def is_default_prompt(prompt_text: str | None) -> bool:

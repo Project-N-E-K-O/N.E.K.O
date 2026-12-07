@@ -125,6 +125,8 @@ from .persona import (  # noqa: F401
     get_character_persona_selection,
     update_character_persona_selection,
     clear_character_persona_selection,
+    get_character_persona_prompt_version,
+    update_character_persona_prompt_version,
 )
 from .language_preference import (  # noqa: F401
     LanguagePreferenceConflictError,

@@ -745,6 +745,21 @@ async def _resolve_voice_candidate(
     return resolved, valid
 
 
+_LEGACY_PERSONA_DISPLAY_ALIASES = {
+    "经典元气猫娘": "classic_genki",
+    "經典元氣貓娘": "classic_genki",
+    "傲娇毒舌小猫": "tsundere_helper",
+    "傲嬌毒舌小貓": "tsundere_helper",
+    "傲娇炸毛小猫": "tsundere_helper",
+    "傲嬌炸毛小貓": "tsundere_helper",
+    "优雅全能管家": "elegant_butler",
+    "優雅全能管家": "elegant_butler",
+    "优雅全能执事": "elegant_butler",
+    "貼心助理": "caring_assistant",
+    "贴心助理": "caring_assistant",
+}
+
+
 def _resolve_persona_preset_candidate(raw_value: Any, lang: str) -> tuple[bool, str | None]:
     """Resolve a persona preset id or display name (``None`` clears to default)."""
     if raw_value is None:
@@ -752,6 +767,9 @@ def _resolve_persona_preset_candidate(raw_value: Any, lang: str) -> tuple[bool, 
     cleaned = str(raw_value).strip()
     if not cleaned:
         return True, None
+    alias_target = _LEGACY_PERSONA_DISPLAY_ALIASES.get(cleaned)
+    if alias_target and get_persona_preset(alias_target) is not None:
+        return True, alias_target
     if get_persona_preset(cleaned) is not None:
         return True, cleaned
     presets = list_persona_presets(lang=normalize_language_code(lang, format="full"))

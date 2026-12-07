@@ -1,0 +1,233 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const ROOT = path.resolve(__dirname, '..', '..');
+
+function createFakeElement(tag) {
+    const el = {
+        tagName: String(tag || 'div').toUpperCase(),
+        className: '',
+        id: '',
+        type: '',
+        hidden: false,
+        disabled: false,
+        textContent: '',
+        innerHTML: '',
+        dataset: {},
+        style: {},
+        attributes: {},
+        children: [],
+        listeners: {},
+        classList: {
+            _set: new Set(),
+            add(...cls) { cls.forEach((c) => this._set.add(c)); },
+            remove(...cls) { cls.forEach((c) => this._set.delete(c)); },
+            toggle(c, force) {
+                if (force === undefined) {
+                    if (this._set.has(c)) this._set.delete(c);
+                    else this._set.add(c);
+                    return this._set.has(c);
+                }
+                if (force) this._set.add(c);
+                else this._set.delete(c);
+                return Boolean(force);
+            },
+            contains(c) { return this._set.has(c); },
+        },
+        appendChild(child) {
+            this.children.push(child);
+            child.parentNode = this;
+            return child;
+        },
+        replaceChildren(...nodes) {
+            this.children = [];
+            nodes.forEach((n) => this.appendChild(n));
+        },
+        setAttribute(k, v) { this.attributes[k] = String(v); },
+        getAttribute(k) { return this.attributes[k]; },
+        addEventListener(type, fn) {
+            (this.listeners[type] = this.listeners[type] || []).push(fn);
+        },
+        click() {
+            (this.listeners.click || []).forEach((fn) => fn({ target: this }));
+        },
+        querySelector(selector) {
+            return findFirst(this, selector);
+        },
+        querySelectorAll(selector) {
+            const matches = [];
+            collectAll(this, selector, matches);
+            return matches;
+        },
+    };
+    return el;
+}
+
+function matchesSelector(node, selector) {
+    if (!node || typeof node !== 'object') return false;
+    if (selector.startsWith('.')) {
+        const cls = selector.slice(1);
+        return String(node.className || '').split(/\s+/).includes(cls);
+    }
+    const roleMatch = selector.match(/^\[data-role=['"]([^'"]+)['"]\]$/);
+    if (roleMatch) return node.dataset && node.dataset.role === roleMatch[1];
+    const testidMatch = selector.match(/^\[data-testid=['"]([^'"]+)['"]\]$/);
+    if (testidMatch) return node.dataset && node.dataset.testid === testidMatch[1];
+    const tierMatch = selector.match(/^\[data-tier=['"]([^'"]+)['"]\]$/);
+    if (tierMatch) return node.dataset && node.dataset.tier === tierMatch[1];
+    return false;
+}
+
+function findFirst(root, selector) {
+    for (const child of root.children || []) {
+        if (matchesSelector(child, selector)) return child;
+        const found = findFirst(child, selector);
+        if (found) return found;
+    }
+    return null;
+}
+
+function collectAll(root, selector, out) {
+    for (const child of root.children || []) {
+        if (matchesSelector(child, selector)) out.push(child);
+        collectAll(child, selector, out);
+    }
+}
+
+test('onboarding renderStageOne partitions 9 presets into 3 tiers with collapsed toggle', () => {
+    const stageOne = createFakeElement('div');
+    stageOne.className = 'character-personality-stage-one';
+    const stageTwo = createFakeElement('div');
+    stageTwo.className = 'character-personality-stage-two';
+    const overlay = createFakeElement('div');
+    overlay.appendChild(stageOne);
+    overlay.appendChild(stageTwo);
+
+    const sandbox = {
+        window: {
+            addEventListener() {},
+            removeEventListener() {},
+            dispatchEvent() {},
+            setTimeout,
+            clearTimeout,
+            t: (_k, fb) => (typeof fb === 'string' ? fb : _k),
+            location: { origin: 'http://localhost:48911' },
+        },
+        document: {
+            body: { style: {} },
+            createElement: createFakeElement,
+            addEventListener() {},
+            getElementById: () => null,
+        },
+        getComputedStyle: () => ({ pointerEvents: 'auto' }),
+        CustomEvent: function CustomEvent(name, init) {
+            this.type = name;
+            this.detail = init && init.detail;
+        },
+        console,
+        setTimeout,
+        clearTimeout,
+    };
+    sandbox.window.window = sandbox.window;
+    vm.createContext(sandbox);
+    const source = fs.readFileSync(
+        path.join(ROOT, 'static', 'js', 'character_personality_onboarding.js'),
+        'utf8'
+    );
+    vm.runInContext(source, sandbox);
+
+    const manager = sandbox.window.CharacterPersonalityOnboarding;
+    manager.overlay = overlay;
+    manager.currentCharacterName = 'YUI';
+    manager.openReason = 'onboarding';
+    manager.presets = [
+        { preset_id: 'natural_chat', display_name: '自然对话', display_tier: 'featured', profile: {} },
+        { preset_id: 'caring_assistant', display_name: '温柔陪伴', display_tier: 'featured', profile: {} },
+        { preset_id: 'chaotic_online_friend', display_name: '沙雕网友', display_tier: 'standard', profile: {} },
+        { preset_id: 'empathetic_older_sister', display_name: '知心姐姐', display_tier: 'standard', profile: {} },
+        { preset_id: 'classic_genki', display_name: '元气猫娘', display_tier: 'standard', profile: {} },
+        { preset_id: 'frail_younger_sister', display_name: '病弱妹妹', display_tier: 'standard', profile: {} },
+        { preset_id: 'tsundere_helper', display_name: '傲娇小猫', display_tier: 'collapsed', profile: {} },
+        { preset_id: 'sharp_tongued_junior', display_name: '毒舌学妹', display_tier: 'collapsed', profile: {} },
+        { preset_id: 'elegant_butler', display_name: '优雅执事', display_tier: 'collapsed', profile: {} },
+    ];
+
+    manager.renderStageOne();
+
+    const featuredTier = stageOne.querySelector("[data-tier='featured']");
+    const standardTier = stageOne.querySelector("[data-tier='standard']");
+    const collapsedTier = stageOne.querySelector("[data-tier='collapsed']");
+    assert.ok(featuredTier, 'featured tier section rendered');
+    assert.ok(standardTier, 'standard tier section rendered');
+    assert.ok(collapsedTier, 'collapsed tier section rendered');
+
+    assert.equal(featuredTier.querySelectorAll('.character-personality-card').length, 2);
+    assert.equal(standardTier.querySelectorAll('.character-personality-card').length, 4);
+
+    const collapsedGrid = collapsedTier.querySelector("[data-testid='character-personality-collapsed-grid']");
+    const toggleBtn = collapsedTier.querySelector("[data-testid='character-personality-more-toggle']");
+    assert.ok(collapsedGrid && toggleBtn);
+    assert.equal(collapsedGrid.querySelectorAll('.character-personality-card').length, 3);
+    assert.equal(collapsedGrid.hidden, true, 'collapsed tier starts hidden');
+    assert.equal(toggleBtn.getAttribute('aria-expanded'), 'false');
+
+    toggleBtn.click();
+    assert.equal(collapsedGrid.hidden, false, 'clicking toggle expands collapsed tier');
+    assert.equal(toggleBtn.getAttribute('aria-expanded'), 'true');
+
+    toggleBtn.click();
+    assert.equal(collapsedGrid.hidden, true, 'clicking toggle again collapses tier');
+    assert.equal(toggleBtn.getAttribute('aria-expanded'), 'false');
+});
+
+test('VRM motion runtime covers all 9 presets and legacy Chinese names', () => {
+    const src = fs.readFileSync(path.join(ROOT, 'static', 'vrm', 'motion', 'runtime.js'), 'utf8');
+    for (const id of [
+        'natural_chat',
+        'caring_assistant',
+        'chaotic_online_friend',
+        'empathetic_older_sister',
+        'classic_genki',
+        'frail_younger_sister',
+        'tsundere_helper',
+        'sharp_tongued_junior',
+        'elegant_butler',
+    ]) {
+        assert.match(src, new RegExp(`\\b${id}:\\s*Object\\.freeze\\(`), `missing PERSONA_PROFILES.${id}`);
+    }
+    for (const alias of ['自然对话', '温柔陪伴', '元气猫娘', '经典元气猫娘', '傲娇小猫', '傲娇毒舌小猫', '优雅执事', '优雅全能管家']) {
+        assert.ok(src.includes(`'${alias}':`), `missing PERSONA_NAME_TO_ID alias ${alias}`);
+    }
+});
+
+test('app.js persona v2 upgrade notice skips fresh installs and persists ack markers', () => {
+    const src = fs.readFileSync(path.join(ROOT, 'static', 'app', 'app.js'), 'utf8');
+    assert.ok(src.includes("const PERSONA_V2_NOTICE_ACK_KEY = 'neko_persona_v2_upgrade_notice_ack';"));
+    assert.ok(src.includes("const PERSONA_V2_NOTICE_ELIGIBLE_KEY = 'neko_persona_v2_upgrade_notice_eligible';"));
+    assert.ok(src.includes("kind: 'persona_v2_upgrade'"));
+    assert.ok(src.includes("notice.personaV2Upgrade.title"));
+    assert.ok(src.includes("notice.personaV2Upgrade.message"));
+    // Eligibility check must occur before /api/changelog mutates neko_last_notified_version
+    assert.ok(
+        src.indexOf('PERSONA_V2_NOTICE_ELIGIBLE_KEY') < src.indexOf("fetch(`/api/changelog?"),
+        'eligibility must be persisted before changelog advances neko_last_notified_version'
+    );
+});
+
+test('character card manager renders v2/v1 switch wired to persona-prompt-version without trailing slash', () => {
+    const src = fs.readFileSync(
+        path.join(ROOT, 'static', 'js', 'character_card_manager', 'card-form-and-actions.js'),
+        'utf8'
+    );
+    assert.ok(src.includes('character-persona-prompt-version-toggle'));
+    assert.ok(src.includes('/persona-prompt-version`'));
+    assert.ok(!src.includes('/persona-prompt-version/'));
+    assert.ok(src.includes("input:not(.persona-prompt-version-toggle)"));
+    assert.ok(src.includes('natural_chat: true'));
+    assert.ok(src.includes('caring_assistant: true'));
+});

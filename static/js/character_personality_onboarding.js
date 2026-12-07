@@ -876,10 +876,15 @@
 
         getPresetHighlights(preset) {
             const highlightMap = {
-                frail_younger_sister: ['主动留人', '黏人迟疑', '拒绝不纠缠'],
-                empathetic_older_sister: ['温柔接管', '从容坚定', '可靠承诺'],
-                sharp_tongued_junior: ['强势毒舌', '行动偏爱', '嘴硬不认'],
+                natural_chat: ['自然口语', '嘴快灵动', '不当管家婆'],
+                caring_assistant: ['温和淡定', '话少靠谱', '偶闪小傲娇'],
                 chaotic_online_friend: ['正经胡说', '玩梗装傻', '事实可靠'],
+                empathetic_older_sister: ['温柔接管', '从容坚定', '可靠承诺'],
+                classic_genki: ['阳光直球', '灵动带喵', '情绪充电'],
+                frail_younger_sister: ['主动留人', '黏人迟疑', '拒绝不纠缠'],
+                tsundere_helper: ['软傲娇', '一夸破防', '护短兜底'],
+                sharp_tongued_junior: ['强势毒舌', '行动偏爱', '嘴硬不认'],
+                elegant_butler: ['从容优雅', '细节周全', '专属纵容'],
             };
             const presetId = preset && preset.preset_id;
             const fallbacks = highlightMap[presetId] || [];
@@ -949,6 +954,49 @@
             ].filter(Boolean).join('\n\n');
         }
 
+        createPresetCard(preset, extraClassName) {
+            const cardClass = extraClassName
+                ? `character-personality-card ${extraClassName}`
+                : 'character-personality-card';
+            const card = createElement('button', cardClass);
+            card.type = 'button';
+            card.dataset.testid = `character-personality-preset-${preset.preset_id}`;
+            card.dataset.presetId = preset.preset_id;
+            if (preset.display_tier) {
+                card.dataset.tier = preset.display_tier;
+            }
+
+            const watermark = createElement('div', 'card-watermark', this.currentCharacterName || '');
+            card.appendChild(watermark);
+
+            const presetBadge = createElement('span', 'cpc-pill', this.getPresetName(preset));
+            card.appendChild(presetBadge);
+
+            const name = createElement(
+                'h3',
+                'cpc-title character-personality-card-name',
+                this.getPresetName(preset)
+            );
+            card.appendChild(name);
+
+            const desc = createElement(
+                'p',
+                'cpc-desc character-personality-card-desc',
+                this.getPresetSummary(preset)
+            );
+            card.appendChild(desc);
+
+            const quote = createElement(
+                'div',
+                'cpc-quote character-personality-card-quote',
+                this.getPresetPreviewLine(preset)
+            );
+            card.appendChild(quote);
+
+            card.addEventListener('click', () => this.renderStageTwo(preset, this.currentLanguage));
+            return card;
+        }
+
         renderStageOne() {
             if (!this.overlay) {
                 return;
@@ -998,45 +1046,97 @@
             }
             stageOne.appendChild(intro);
 
-            const grid = createElement('div', 'character-personality-grid');
-            stageOne.appendChild(grid);
+            const featuredPresets = this.presets.filter((preset) => preset && preset.display_tier === 'featured');
+            const collapsedPresets = this.presets.filter((preset) => preset && preset.display_tier === 'collapsed');
+            const standardPresets = this.presets.filter(
+                (preset) => preset && preset.display_tier !== 'featured' && preset.display_tier !== 'collapsed'
+            );
+            const hasTieredLayout = featuredPresets.length > 0 || collapsedPresets.length > 0;
 
-            this.presets.forEach((preset) => {
-                const card = createElement('button', 'character-personality-card');
-                card.type = 'button';
-                card.dataset.testid = `character-personality-preset-${preset.preset_id}`;
-                card.dataset.presetId = preset.preset_id;
+            if (!hasTieredLayout) {
+                const grid = createElement('div', 'character-personality-grid');
+                stageOne.appendChild(grid);
+                this.presets.forEach((preset) => {
+                    grid.appendChild(this.createPresetCard(preset));
+                });
+            } else {
+                if (featuredPresets.length > 0) {
+                    const featuredSection = createElement('section', 'character-personality-tier character-personality-tier-featured');
+                    featuredSection.dataset.tier = 'featured';
+                    const tierLabel = createElement(
+                        'div',
+                        'character-personality-tier-label character-personality-tier-label-featured',
+                        translate('memory.characterSelection.tierFeaturedLabel', '推荐上手')
+                    );
+                    featuredSection.appendChild(tierLabel);
 
-                const watermark = createElement('div', 'card-watermark', this.currentCharacterName || '');
-                card.appendChild(watermark);
+                    const featuredGrid = createElement('div', 'character-personality-grid character-personality-grid-featured');
+                    featuredPresets.forEach((preset) => {
+                        featuredGrid.appendChild(this.createPresetCard(preset, 'character-personality-card-featured'));
+                    });
+                    featuredSection.appendChild(featuredGrid);
+                    stageOne.appendChild(featuredSection);
+                }
 
-                const presetBadge = createElement('span', 'cpc-pill', this.getPresetName(preset));
-                card.appendChild(presetBadge);
+                if (standardPresets.length > 0) {
+                    const standardSection = createElement('section', 'character-personality-tier character-personality-tier-standard');
+                    standardSection.dataset.tier = 'standard';
+                    const tierLabel = createElement(
+                        'div',
+                        'character-personality-tier-label',
+                        translate('memory.characterSelection.tierStandardLabel', '特色人设')
+                    );
+                    standardSection.appendChild(tierLabel);
 
-                const name = createElement(
-                    'h3',
-                    'cpc-title character-personality-card-name',
-                    this.getPresetName(preset)
-                );
-                card.appendChild(name);
+                    const standardGrid = createElement('div', 'character-personality-grid');
+                    standardPresets.forEach((preset) => {
+                        standardGrid.appendChild(this.createPresetCard(preset));
+                    });
+                    standardSection.appendChild(standardGrid);
+                    stageOne.appendChild(standardSection);
+                }
 
-                const desc = createElement(
-                    'p',
-                    'cpc-desc character-personality-card-desc',
-                    this.getPresetSummary(preset)
-                );
-                card.appendChild(desc);
+                if (collapsedPresets.length > 0) {
+                    const collapsedSection = createElement('section', 'character-personality-tier character-personality-tier-collapsed');
+                    collapsedSection.dataset.tier = 'collapsed';
+                    const isExpanded = Boolean(this.morePresetsExpanded);
 
-                const quote = createElement(
-                    'div',
-                    'cpc-quote character-personality-card-quote',
-                    this.getPresetPreviewLine(preset)
-                );
-                card.appendChild(quote);
+                    const toggleButton = createElement('button', 'character-personality-more-toggle');
+                    toggleButton.type = 'button';
+                    toggleButton.dataset.testid = 'character-personality-more-toggle';
+                    toggleButton.setAttribute('aria-expanded', isExpanded ? 'true' : 'false');
 
-                card.addEventListener('click', () => this.renderStageTwo(preset, this.currentLanguage));
-                grid.appendChild(card);
-            });
+                    const collapsedGrid = createElement('div', 'character-personality-grid character-personality-collapsed-grid');
+                    collapsedGrid.dataset.testid = 'character-personality-collapsed-grid';
+                    collapsedGrid.hidden = !isExpanded;
+                    collapsedPresets.forEach((preset) => {
+                        collapsedGrid.appendChild(this.createPresetCard(preset));
+                    });
+
+                    const updateToggleCopy = (expanded) => {
+                        toggleButton.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+                        toggleButton.classList.toggle('is-expanded', expanded);
+                        toggleButton.textContent = expanded
+                            ? translate('memory.characterSelection.tierMoreToggleCollapse', '收起更多风格')
+                            : translate(
+                                'memory.characterSelection.tierMoreToggleExpand',
+                                '展开更多风格 ({{count}})',
+                                { count: collapsedPresets.length }
+                            );
+                    };
+                    updateToggleCopy(isExpanded);
+
+                    toggleButton.addEventListener('click', () => {
+                        this.morePresetsExpanded = !this.morePresetsExpanded;
+                        collapsedGrid.hidden = !this.morePresetsExpanded;
+                        updateToggleCopy(this.morePresetsExpanded);
+                    });
+
+                    collapsedSection.appendChild(toggleButton);
+                    collapsedSection.appendChild(collapsedGrid);
+                    stageOne.appendChild(collapsedSection);
+                }
+            }
 
             const actions = createElement('div', 'character-personality-actions');
             const skipButton = createElement(
@@ -1276,6 +1376,7 @@
 
         hideOverlay() {
             ++this.localeRefreshRunId;
+            this.morePresetsExpanded = false;
             if (this.overlay) {
                 this.overlay.hidden = true;
             }

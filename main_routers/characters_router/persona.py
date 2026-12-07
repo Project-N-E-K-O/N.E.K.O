@@ -46,6 +46,16 @@ from utils.config_manager import (
     set_reserved,
     strip_generated_persona_selection_prompt,
 )
+from config.prompts.prompts_chara import get_lanlan_prompt, is_default_prompt
+from config.prompts.prompts_persona_v2 import (
+    DEFAULT_PROMPT_VERSION,
+    SUPPORTED_PROMPT_VERSIONS,
+    preset_supports_v1_fallback,
+)
+from utils.config_manager.persona_payload import (
+    _has_custom_system_prompt,
+    _resolve_character_prompt_version,
+)
 from utils.initial_personality_state import (
     clear_manual_personality_reselect,
     load_initial_personality_state,
@@ -57,6 +67,7 @@ from utils.llm_client.messages import message_metadata, messages_from_dict
 from utils.persona_presets import (
     build_persona_override_payload,
     get_persona_preset,
+    get_persona_prompt_guidance,
     list_persona_presets,
 )
 from utils.recent_file import (
@@ -82,6 +93,8 @@ _THEATER_PREVIOUS_EPISODE = "_theater_previous_episode"
 
 def _build_persona_selection_payload(character_payload: dict) -> dict:
     override = get_reserved(character_payload, "persona_override", default=None)
+    prompt_version = _resolve_character_prompt_version(character_payload)
+    has_custom_prompt = _has_custom_system_prompt(character_payload)
     if not isinstance(override, dict):
         return {
             "mode": "default",
@@ -89,15 +102,22 @@ def _build_persona_selection_payload(character_payload: dict) -> dict:
             "source": "",
             "selected_at": "",
             "profile": {},
+            "prompt_version": prompt_version,
+            "supports_v1_fallback": not has_custom_prompt,
+            "has_custom_system_prompt": has_custom_prompt,
         }
 
+    preset_id = str(override.get("preset_id") or "").strip()
     profile = override.get("profile")
     return {
         "mode": "override",
-        "preset_id": str(override.get("preset_id") or "").strip(),
+        "preset_id": preset_id,
         "source": str(override.get("source") or "").strip(),
         "selected_at": str(override.get("selected_at") or "").strip(),
         "profile": dict(profile) if isinstance(profile, dict) else {},
+        "prompt_version": prompt_version,
+        "supports_v1_fallback": (not has_custom_prompt) and preset_supports_v1_fallback(preset_id),
+        "has_custom_system_prompt": has_custom_prompt,
     }
 
 
@@ -796,6 +816,21 @@ async def _update_character_persona_selection_serialized(name: str, request: Req
         return error_response
     preset_id = str((payload or {}).get("preset_id") or "").strip()
     source = str((payload or {}).get("source") or "").strip()
+    raw_prompt_version = (payload or {}).get("prompt_version")
+    requested_version: str | None = None
+    if raw_prompt_version is not None and str(raw_prompt_version).strip():
+        candidate_version = str(raw_prompt_version).strip().lower()
+        if candidate_version not in SUPPORTED_PROMPT_VERSIONS:
+            return JSONResponse(
+                {
+                    "success": False,
+                    "error_code": "invalid_prompt_version",
+                    "error": "Invalid prompt_version; expected 'v1' or 'v2'",
+                },
+                status_code=400,
+            )
+        requested_version = candidate_version
+
     preset = get_persona_preset(preset_id)
     if preset is None:
         return JSONResponse({'success': False, 'error': '无效的人格预设'}, status_code=400)
@@ -813,6 +848,7 @@ async def _update_character_persona_selection_serialized(name: str, request: Req
         source=source,
         selected_at=selected_at,
         lang=request_language,
+        prompt_version=requested_version or DEFAULT_PROMPT_VERSION,
     )
     if override_payload is None:
         return JSONResponse({'success': False, 'error': '无效的人格预设'}, status_code=400)
@@ -923,6 +959,150 @@ async def _clear_character_persona_selection_serialized(name: str):
     was_runtime_unsynced = name in _PERSONA_RUNTIME_UNSYNCED
     # From the first save until a confirmed refresh, the saved persona may not
     # match the live session; keep the shortcuts off for the whole window.
+    _mark_persona_runtime_unsynced(name)
+    try:
+        await config_manager.asave_characters(characters)
+        recent_snapshot = await _clear_character_recent_history_with_snapshot(config_manager, name)
+        recent_cleared = True
+        runtime_touched = True
+        await _refresh_session_and_track_runtime_sync(name, characters)
+    except Exception:
+        await _rollback_character_persona_selection_change(
+            config_manager,
+            previous_characters,
+            name=name,
+            runtime_touched=runtime_touched,
+            was_runtime_unsynced=was_runtime_unsynced,
+            recent_snapshot=recent_snapshot if recent_cleared else None,
+        )
+        raise
+
+    return {
+        "success": True,
+        "selection": _build_persona_selection_payload(character_payload),
+    }
+
+
+@router.get('/character/{name}/persona-prompt-version')
+async def get_character_persona_prompt_version(name: str):
+    """Return the character card's current v1/v2 prompt version metadata."""
+    config_manager = get_config_manager()
+    characters = await config_manager.aload_characters()
+    character_payload = (characters.get('猫娘') or {}).get(name)
+    if not isinstance(character_payload, dict):
+        return JSONResponse(
+            {"success": False, "error_code": "character_not_found", "error": "Character not found"},
+            status_code=404,
+        )
+    return _json_no_store_response({
+        "success": True,
+        "selection": _build_persona_selection_payload(character_payload),
+    })
+
+
+@router.put('/character/{name}/persona-prompt-version')
+async def update_character_persona_prompt_version(name: str, request: Request):
+    """Toggle a character card between v2 (default) and v1 (legacy) built-in persona prompts."""
+    from utils.character_memory import character_config_mutation_lock
+    async with character_config_mutation_lock:
+        return await _update_character_persona_prompt_version_serialized(name, request)
+
+
+async def _update_character_persona_prompt_version_serialized(name: str, request: Request):
+    payload, error_response = await _read_json_object_or_400(request)
+    if error_response is not None:
+        return error_response
+
+    raw_version = str((payload or {}).get("prompt_version") or "").strip().lower()
+    if raw_version not in SUPPORTED_PROMPT_VERSIONS:
+        return JSONResponse(
+            {
+                "success": False,
+                "error_code": "invalid_prompt_version",
+                "error": "Invalid prompt_version; expected 'v1' or 'v2'",
+            },
+            status_code=400,
+        )
+
+    config_manager = get_config_manager()
+    characters = await config_manager.aload_characters()
+    character_payload = (characters.get('猫娘') or {}).get(name)
+    if not isinstance(character_payload, dict):
+        return JSONResponse(
+            {"success": False, "error_code": "character_not_found", "error": "Character not found"},
+            status_code=404,
+        )
+
+    if _has_custom_system_prompt(character_payload):
+        return JSONResponse(
+            {
+                "success": False,
+                "error_code": "custom_system_prompt_unsupported",
+                "error": "Custom system prompt cards do not support v1/v2 switching",
+            },
+            status_code=400,
+        )
+
+    override = get_reserved(character_payload, "persona_override", default=None)
+    if isinstance(override, dict):
+        preset_id = str(override.get("preset_id") or "").strip()
+        if raw_version == "v1" and not preset_supports_v1_fallback(preset_id):
+            return JSONResponse(
+                {
+                    "success": False,
+                    "error_code": "v1_fallback_unsupported",
+                    "error": "This persona preset does not have a v1 version",
+                },
+                status_code=400,
+            )
+
+    current_version = _resolve_character_prompt_version(character_payload)
+    if (
+        current_version == raw_version
+        and not _has_stale_generated_persona_prompt(character_payload)
+        and name not in _PERSONA_RUNTIME_UNSYNCED
+        and not await _has_pending_self_settings_change(name)
+    ):
+        return {
+            "success": True,
+            "selection": _build_persona_selection_payload(character_payload),
+        }
+
+    previous_characters = copy.deepcopy(characters)
+    request_language = _get_persona_payload_request_language(payload, request)
+    if isinstance(override, dict):
+        updated_override = copy.deepcopy(override)
+        preset_id = str(updated_override.get("preset_id") or "").strip()
+        updated_override["prompt_version"] = raw_version
+        if preset_id:
+            refreshed_guidance = get_persona_prompt_guidance(
+                preset_id,
+                lang=request_language,
+                version=raw_version,
+            )
+            if refreshed_guidance:
+                updated_override["prompt_guidance"] = refreshed_guidance
+        set_reserved(character_payload, "persona_override", updated_override)
+    else:
+        set_reserved(character_payload, "persona_prompt_version", raw_version)
+        stored_prompt = get_reserved(
+            character_payload,
+            "system_prompt",
+            default=None,
+            legacy_keys=("system_prompt",),
+        )
+        if stored_prompt is not None and is_default_prompt(stored_prompt):
+            set_reserved(
+                character_payload,
+                "system_prompt",
+                get_lanlan_prompt(lang=request_language, version=raw_version),
+            )
+
+    _clear_stale_generated_persona_prompt(character_payload)
+    runtime_touched = False
+    recent_cleared = False
+    recent_snapshot: dict | None = None
+    was_runtime_unsynced = name in _PERSONA_RUNTIME_UNSYNCED
     _mark_persona_runtime_unsynced(name)
     try:
         await config_manager.asave_characters(characters)
