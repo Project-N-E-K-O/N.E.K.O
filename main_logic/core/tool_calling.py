@@ -376,7 +376,11 @@ class ToolCallingMixin:
                 rejected = failure(self, reason)
                 return ToolResult(call_id=call.call_id, name=call.name,
                                   output=rejected["output"], is_error=True)
-            result.screen_capture_owner = capture_owner
+            # Only a result that carries capture evidence (frames, snapshot
+            # ids, window titles) is tracked for consent; a refusal such as
+            # ``disabled`` must reach the model as is.
+            if not result.is_error:
+                result.screen_capture_owner = capture_owner
         return result
 
     async def _route_tool_images(

@@ -1,8 +1,26 @@
 const streamIds = new WeakMap();
 let nextStreamId = 0;
+// "Share this tab instead" keeps the same stream and track but captures
+// another tab; the track reports it with capturehandlechange. Each such
+// switch (or a new deviceId in its settings) gives the stream a new key, so snapshots of the former tab fail
+// validation (scope_changed) instead of being cropped and sent.
+const sourceSwitches = new WeakMap();
 function streamKey(stream) {
     if (!streamIds.has(stream)) streamIds.set(stream, ++nextStreamId);
-    return `stream:${streamIds.get(stream)}`;
+    const track = stream.getVideoTracks()[0];
+    if (track && !sourceSwitches.has(track)) {
+        sourceSwitches.set(track, 0);
+        if (typeof track.addEventListener === 'function') {
+            track.addEventListener('capturehandlechange', () => {
+                sourceSwitches.set(track, sourceSwitches.get(track) + 1);
+            });
+        }
+    }
+    const switches = track ? sourceSwitches.get(track) : 0;
+    // Where the browser names the captured surface, a new name is a new key too.
+    let device = '';
+    try { device = (track && track.getSettings().deviceId) || ''; } catch (_) {}
+    return `stream:${streamIds.get(stream)}` + (switches ? `.${switches}` : '') + (device ? `@${device}` : '');
 }
 
 // The Screen Share switch (proactiveVisionChatEnabled). Proactive chat looks at

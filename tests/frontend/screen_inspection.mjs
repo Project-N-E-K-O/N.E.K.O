@@ -221,7 +221,6 @@ for (const [width,height] of [[7680,4320],[1920,1080]]) {
         assert.equal(f.sent[0].data_url,jpeg);assert.equal(decoded,0);assert.deepEqual(sizes,[]);
     }
 }
-console.log('Frontend: 21 scenarios passed');
 // Legacy Linux bridges must use the shared portal-risk inference.
 {
     const f=fixture(); delete window.electronDesktopCapturer.sourceEnumerationMayPrompt;
@@ -279,6 +278,20 @@ console.log('Frontend: 21 scenarios passed');
     await run({operation:'validate',request_id:'after',scope:f.sent[0].scope},f.state,f.socket);
     assert.equal(f.sent[1].error,'scope_changed');
 }
+// "Share this tab instead": same stream and track, another tab. The switch
+// (capturehandlechange, or a new deviceId) voids the former tab's scope.
+for (const signal of ['capturehandlechange','deviceId']) {
+    const f=fixture(); const listeners={}; let device='tab-a';
+    const track={id:'tab',getSettings:()=>({displaySurface:'browser',deviceId:device}),
+        addEventListener:(type,fn)=>{listeners[type]=fn;}};
+    f.state.screenCaptureStream={active:true,getVideoTracks:()=>[track]};
+    await run({operation:'validate',request_id:'before'},f.state,f.socket);
+    await run({operation:'validate',request_id:'same',scope:f.sent[0].scope},f.state,f.socket);
+    assert.equal(f.sent[1].success,true);
+    if(signal==='capturehandlechange')listeners.capturehandlechange();else device='tab-b';
+    await run({operation:'validate',request_id:'after',scope:f.sent[0].scope},f.state,f.socket);
+    assert.equal(f.sent[2].error,'scope_changed');
+}
 // Replacing the picker stream during capture invalidates the original stream scope.
 {
     const f=fixture(); f.state.selectedScreenSourceId='screen:1';
@@ -319,6 +332,7 @@ for (const bound of [true,false]) {
     assert.equal(f.sent[0].error,'timeout');assert.ok(paused);assert.equal(video.srcObject,null);
     resume();await Promise.resolve();assert.equal(drawn,false);assert.equal(f.sent.length,1);
 }
+console.log('Frontend: 23 scenarios passed');
 console.log('Frontend permission regression scenarios passed');
 
 // Main-chat reads pass the same two gates as proactive screenshots.

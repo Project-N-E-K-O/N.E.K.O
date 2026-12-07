@@ -728,15 +728,26 @@ class _ToolingMixin(_TurnContextMixin):
 
         The provider request has already gone out, but plugins have not seen
         the pixels yet: a revocation between send and first chunk still keeps
-        screen frames off the plugin bus. Other tools' frames publish as before.
+        screen frames off the plugin bus, and the publish task checks again
+        before they reach it. Other tools' frames publish as before.
         """
-        if tool_bus_frames and any(
+        if tool_image_slots is None or not tool_bus_frames or not any(
             frame[2] == "read_current_screen" for frame in tool_bus_frames
-        ) and not await self._screen_capture_owners_valid(tool_image_slots or ()):
-            tool_bus_frames[:] = [
-                frame for frame in tool_bus_frames if frame[2] != "read_current_screen"
-            ]
-        self._publish_pending_tool_frames(tool_bus_frames, turn_id=turn_id)
+        ):
+            # No slots means no capture owners to check (as before).
+            self._publish_pending_tool_frames(tool_bus_frames, turn_id=turn_id)
+            return
+        # A failed check also turns this reply's screen evidence into receipts
+        # at once: a later check that passes again (a settings read that
+        # recovered) must not send it on.
+        if not await self._revalidate_screen_capture_slots(tool_image_slots, tool_bus_frames):
+            self._publish_pending_tool_frames(tool_bus_frames, turn_id=turn_id)
+            return
+        owners = tuple(tool_image_slots)
+        self._publish_pending_tool_frames(
+            tool_bus_frames, turn_id=turn_id,
+            screen_still_valid=lambda: self._screen_capture_owners_valid(owners),
+        )
 
     async def _revalidate_screen_capture_slots(self, tool_image_slots, tool_bus_frames=None) -> bool:
         """Recheck screen consent at every provider-request boundary.
@@ -885,6 +896,13 @@ class _ToolingMixin(_TurnContextMixin):
                         "disabled", "scope_changed", "superseded",
                     ):
                         revoke_screen_evidence()
+                if (
+                    tool_call.name == "read_current_screen" and tool_image_slots is not None
+                    and not result.is_error
+                ):
+                    # A failure carries no evidence and stays readable: a
+                    # receipt in its place would hide why (e.g. ``disabled``)
+                    # and invite the model to call again.
                     receipt = self._released_screen_result_content()
                     # Track text even when image delivery is omitted or the round
                     # is cancelled. Window inventories are only useful this turn.
@@ -1428,6 +1446,11 @@ class _ToolingMixin(_TurnContextMixin):
         tool_rounds = overrides.pop("_tool_rounds", None)
         response_generation = overrides.pop("_response_generation", None)
         instruction = overrides.pop("_instruction", None)
+        # One list for both attempts, so a fallback knows how many rounds the
+        # Gemini attempt already ran.
+        if tool_rounds is None:
+            tool_rounds = []
+        rounds_at_start = len(tool_rounds)
         if self._use_genai_sdk and not self._genai_tools_unsupported:
             # Track whether Gemini yielded text upstream this turn. After text appears,
             # falling back to OpenAI compatibility would show users concatenated partial Gemini
@@ -1488,6 +1511,7 @@ class _ToolingMixin(_TurnContextMixin):
             _tool_bus_frames=tool_bus_frames,
             _tool_frames_turn_id=tool_frames_turn_id,
             _tool_rounds=tool_rounds,
+            _tool_rounds_before=len(tool_rounds) - rounds_at_start,
             _response_generation=response_generation,
             _instruction=instruction,
             **overrides,
@@ -1610,6 +1634,12 @@ class _ToolingMixin(_TurnContextMixin):
         if not generation_is_active():
             return
         tools_payload = self._openai_tools_payload()
+        if tools_payload and getattr(self, "_openai_tools_unsupported_with_images", False):
+            # Revoked screen evidence is released first, so the check below
+            # sees the request the first round will send.
+            await self._revalidate_screen_capture_slots(tool_image_slots, tool_bus_frames)
+            if not generation_is_active():
+                return
         if (
             tools_payload
             and getattr(self, "_openai_tools_unsupported_with_images", False)
@@ -1635,7 +1665,14 @@ class _ToolingMixin(_TurnContextMixin):
         # The cap that ended the loop, for its log line: the round count at the
         # break, taken then (a later look at the request may see a released image).
         round_cap = getattr(self, "screen_tool_iterations", self.max_tool_iterations)
-        for tool_iter in range(round_cap):
+        # Rounds a failed Gemini attempt of this same call already ran: the
+        # fallback continues their count instead of starting a new budget.
+        rounds_before = min(overrides.pop("_tool_rounds_before", 0), round_cap)
+        if rounds_before:
+            # Its tools did execute: the cap log below is not the "nameless
+            # fragments" case.
+            executed_tool_calls = rounds_before
+        for tool_iter in range(rounds_before, round_cap):
             if not generation_is_active():
                 return
             await self._revalidate_screen_capture_slots(tool_image_slots, tool_bus_frames)

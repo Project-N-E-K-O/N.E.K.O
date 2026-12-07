@@ -706,26 +706,45 @@ def test_released_screen_image_drops_cache_marker_but_keeps_screen_marker():
 
 
 @pytest.mark.parametrize("provider", ["openai", "gemini"])
-@pytest.mark.parametrize("revoke", [False, True])
+@pytest.mark.parametrize("revoke", ["never", "before_first_chunk", "before_bus_copy"])
 async def test_revocation_before_first_chunk_keeps_screen_frame_off_plugin_bus(revoke, provider, monkeypatch):
-    """The request already carried the image, but plugins have not seen it yet."""
+    """The request already carried the image, but plugins have not seen it
+    yet: neither a revocation before the first chunk nor one after the drain,
+    before the background copy runs, lets it reach the bus."""
     from main_logic.core.proactive import ProactiveMixin
 
     manager, client, captures, requests = _screen_routing_client(provider, monkeypatch)
     client.prepare_for_tool_images = AsyncMock(return_value=True)
     client.switch_model = AsyncMock(return_value=None)
+    client._publish_provider_frames = AsyncMock()
+    copies = []
+    client._fire_bus_task = copies.append
+    drain = client._publish_pending_tool_frames
+
+    def drain_then_revoke(pending, **kwargs):
+        carried = any(frame[2] == "read_current_screen" for frame in pending or ())
+        task = drain(pending, **kwargs)
+        if revoke == "before_bus_copy" and carried:
+            ProactiveMixin.update_proactive_vision_consent(manager, False)
+        return task
+
+    client._publish_pending_tool_frames = drain_then_revoke
 
     async def revoke_after_send():
-        if revoke:
+        if revoke == "before_first_chunk":
             ProactiveMixin.update_proactive_vision_consent(manager, False)
 
     client.script[1].insert(0, revoke_after_send)
     await asyncio.wait_for(client.stream_text("Read the current screen"), 5)
+    for copy in copies:
+        await copy
     assert len(captures) == 1 and len(requests) == 2
     images, _, _ = _screen_routing_request(requests[1], provider)
     assert len(images) == 1  # sent before the revocation
-    published = client._publish_provider_frames.call_args_list
-    assert bool(published) is (not revoke)
+    published = [
+        call for call in client._publish_provider_frames.await_args_list if call.args[0]
+    ]
+    assert bool(published) is (revoke == "never")
 
 
 @pytest.mark.parametrize("current_image", [False, True])
@@ -915,3 +934,147 @@ async def test_only_a_reply_that_captured_the_screen_gets_extra_tool_rounds(prov
     assert len(captures) == (0 if first in ("other_tool", "screen_declined", "screen_imageless") else 1)
     assert len(lookups) == rounds - (0 if first == "other_tool" else 1)
     assert f"tool iteration cap {rounds} reached" in caplog.text
+
+
+@pytest.mark.parametrize("provider", ["openai", "gemini"])
+@pytest.mark.parametrize("gate", ["privacy_mode", "screen_share_switch"])
+async def test_a_refused_screen_read_reaches_the_model_as_is(gate, provider, monkeypatch):
+    """A refusal carries no evidence: the consent recheck must not turn it
+    into a ``released`` receipt that hides why and invites another call."""
+    manager, client, captures, requests = _screen_routing_client(provider, monkeypatch)
+    if gate == "privacy_mode":
+        manager._proactive_vision_enabled = False
+    else:
+        import main_logic.core as core_facade
+
+        async def load(*, strict=False):
+            return {"proactiveVisionEnabled": True, "proactiveVisionChatEnabled": False}
+
+        monkeypatch.setattr(core_facade, "aload_global_conversation_settings", load)
+    await asyncio.wait_for(client.stream_text("Read the current screen"), 5)
+    assert captures == [] and len(requests) == 2
+    sent = str(requests[1])
+    assert "disabled" in sent
+    assert "released" not in sent
+
+
+async def test_failed_check_at_first_chunk_releases_screen_evidence_at_once(monkeypatch):
+    """A check that fails when the answered frames publish (e.g. an unreadable
+    setting) turns the evidence into receipts then; a later check that passes
+    again must not send it on."""
+    from tests.unit.test_offline_turn_cancellation_e2e import _client
+
+    monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", lambda: None)
+    client = _client("openai", cap=2)
+    client._publish_provider_frames = AsyncMock()
+    client._fire_bus_task = lambda coro: coro.close()
+    checks = iter([False, True])
+
+    async def still_valid(owner):
+        return next(checks)
+
+    client.screen_capture_still_valid = still_valid
+    tool_message = {"role": "tool", "tool_call_id": "c", "name": "read_current_screen",
+                    "content": '{"snapshot_id": "synthetic"}'}
+    image_turn = {"role": "user", "content": [{"type": "text", "text": "synthetic"}],
+                  "metadata": {"screen_inspection_image": True}}
+    messages = [tool_message, image_turn]
+    slots = [(messages, 0, tool_message, "receipt", "owner"),
+             (messages, 1, image_turn, "receipt", "owner")]
+    frames = [("synthetic-b64", "image/png", "read_current_screen")]
+    await client._publish_answered_tool_frames(slots, frames)
+    assert slots == [] and frames == []
+    assert "synthetic" not in str(messages[0]) and messages[1]["content"] == "receipt"
+
+
+async def test_openai_fallback_continues_the_failed_gemini_attempts_round_count(monkeypatch):
+    """Gemini ran the reply's tool rounds, then its forced answer failed with
+    no text shown: the OpenAI-compatible fallback answers without tools
+    instead of starting a fresh tool budget."""
+    import main_logic.omni_offline_client._genai_support as genai
+    from main_logic.tool_calling import ToolResult
+    from tests.unit.test_offline_turn_cancellation_e2e import _client, _text, _gemini_calls
+
+    monkeypatch.setattr(genai, "_GENAI_AVAILABLE", True)
+    monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", lambda: None)
+
+    async def handler(call):
+        return ToolResult(call_id=call.call_id, name=call.name, output={"ok": True})
+
+    client = _client("gemini", handler=handler, cap=2)
+    gemini_requests = []
+
+    async def generate(**kwargs):
+        has_tools = bool(getattr(kwargs.get("config"), "tools", None))
+        gemini_requests.append(has_tools)
+        if not has_tools:
+            raise RuntimeError("synthetic transient failure")
+
+        async def chunks():
+            yield _gemini_calls(f"g{len(gemini_requests)}")
+        return chunks()
+
+    client._genai_client.aio.models.generate_content_stream = generate
+    openai_requests = []
+
+    def astream(messages, **kwargs):
+        openai_requests.append(bool(kwargs.get("tools")))
+
+        async def chunks():
+            if kwargs.get("tools"):
+                yield LLMStreamChunk(content="", finish_reason="tool_calls", tool_call_deltas=[{
+                    "index": 0, "id": f"o{len(openai_requests)}", "type": "function",
+                    "function": {"name": "lookup", "arguments": "{}"},
+                }])
+            else:
+                yield _text("Done.")
+                yield _text("", "stop")
+        return chunks()
+
+    client.llm.astream = astream
+    await asyncio.wait_for(client.stream_text("Look a few things up"), 5)
+    assert gemini_requests == [True, True, False]
+    assert openai_requests == [False]
+
+
+async def test_tools_refusal_with_images_judges_the_request_after_the_consent_check(monkeypatch):
+    """On an endpoint that refuses tools next to images, a screenshot whose
+    consent ended is released before that judgment: the text-only request
+    keeps its tools."""
+    from tests.unit.test_offline_turn_cancellation_e2e import _client, _text
+    from tests.unit.test_offline_provider_frame_publish import _png_b64
+    from utils.llm_client import HumanMessage
+
+    monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", lambda: None)
+    client = _client("openai", handler=AsyncMock(), cap=2)
+    client._openai_tools_unsupported_with_images = True
+
+    async def still_valid(owner):
+        return False
+
+    client.screen_capture_still_valid = still_valid
+    image = {"type": "image_url", "image_url": {"url": "data:image/png;base64," + _png_b64(8, 8)}}
+    image_turn = {"role": "user", "content": [image], "metadata": {"screen_inspection_image": True}}
+    # This reply's own round (as a fallback or a retry continues it).
+    own_round = {"role": "assistant", "content": "", "tool_calls": [{
+        "id": "c", "type": "function", "function": {"name": "read_current_screen", "arguments": "{}"},
+    }]}
+    tool_message = {"role": "tool", "tool_call_id": "c", "name": "read_current_screen", "content": "{}"}
+    messages = [SystemMessage(content="sys"), HumanMessage(content="look"), own_round, tool_message, image_turn]
+    slots = [(messages, 3, tool_message, "receipt", "owner"), (messages, 4, image_turn, "receipt", "owner")]
+    seen = []
+
+    def astream(request, **kwargs):
+        seen.append(("tools" in kwargs, "image_url" in str(request)))
+
+        async def chunks():
+            yield _text("ok")
+            yield _text("", "stop")
+        return chunks()
+
+    client.llm.astream = astream
+    async for _ in client._astream_with_tools(
+        messages, _tool_image_slots=slots, _tool_bus_frames=[], _tool_rounds=[own_round],
+    ):
+        pass
+    assert seen == [(True, False)]
