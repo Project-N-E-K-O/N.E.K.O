@@ -193,11 +193,33 @@
                 ? t('theater.ended', '已结束')
                 : t('theater.notStarted', '尚未开始');
     }
-    function renderStories() {
+    var lastAnimatedStoryId = '';
+    function renderStories(flashStoryId) {
         var list = $('theater-story-list');
-        list.textContent = '';
         $('theater-empty-state').hidden = state.stories.length > 0;
         list.hidden = state.stories.length === 0;
+        var existing = Array.prototype.slice.call(list.children);
+        var canReuse = existing.length === state.stories.length && existing.every(function (node, idx) {
+            return node.dataset && node.dataset.storyId === String(state.stories[idx].story_id || '');
+        });
+        if (canReuse) {
+            existing.forEach(function (button, idx) {
+                var story = state.stories[idx];
+                var sid = String(story.story_id || '');
+                var isSelected = sid === state.storyId;
+                var wasSelected = button.getAttribute('aria-selected') === 'true';
+                button.setAttribute('aria-selected', String(isSelected));
+                var title = button.querySelector('strong');
+                var meta = button.querySelector('span');
+                if (title) title.textContent = String(story.title || story.story_id || '');
+                if (meta) meta.textContent = story.memory_only ? t('theater.deletedStoryMemory', '已删除 · 记忆管理') : [story.author, story.language].filter(Boolean).join(' · ');
+                if (isSelected && !wasSelected && flashStoryId && sid === flashStoryId && window.NekoUI && typeof window.NekoUI.flash === 'function') {
+                    window.NekoUI.flash(button);
+                }
+            });
+            return;
+        }
+        list.textContent = '';
         state.stories.forEach(function (story, storyIndex) {
             var button = document.createElement('button');
             button.type = 'button';
@@ -230,11 +252,22 @@
             list.appendChild(button);
         });
     }
-    function renderDetail() {
+    function renderDetail(animateSwitch) {
         var story = selectedStory();
         $('theater-detail-placeholder').hidden = !!story;
-        $('theater-detail-content').hidden = !story;
-        if (!story) return;
+        var detailEl = $('theater-detail-content');
+        detailEl.hidden = !story;
+        if (!story) {
+            lastAnimatedStoryId = '';
+            return;
+        }
+        var currentId = String(story.story_id || '');
+        if (animateSwitch && currentId && currentId !== lastAnimatedStoryId && detailEl && detailEl.classList) {
+            detailEl.classList.remove('is-switching');
+            void detailEl.offsetWidth;
+            detailEl.classList.add('is-switching');
+        }
+        lastAnimatedStoryId = currentId;
         var intro = story.display_intro || {};
         $('theater-detail-title').textContent = String(story.title || story.story_id || '');
         $('theater-detail-meta').textContent = story.memory_only ? t('theater.deletedStoryMemory', '已删除 · 记忆管理') : [story.author, story.language, 'rev.' + story.revision].filter(Boolean).join(' · ');
@@ -386,12 +419,13 @@
         if ((state.busy && forceWhileBusy !== true) || !storyId) return;
         var selectionEpoch = ++storySelectionEpoch;
         var selectionCharacterEpoch = characterEpoch;
+        var storyChanged = Boolean(state.storyId && state.storyId !== storyId);
         state.storyId = storyId;
         state.session = null;
         state.archives = [];
         setFeedback('');
-        renderStories();
-        renderDetail();
+        renderStories(storyChanged ? storyId : '');
+        renderDetail(storyChanged);
         setStatus('theater.loadingSession', '正在读取演绎进度...');
         if ((selectedStory() || {}).memory_only) {
             setStatus('theater.ready', '就绪');

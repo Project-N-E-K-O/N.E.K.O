@@ -180,8 +180,10 @@ min-height:0}
 
 .theater-selector-shell :where(button:not(.neko-window-control-btn):not(.theater-story-card)):hover:not(:disabled),
 .theater-modal :where(button):hover:not(:disabled) {
+  border-color: var(--nk-primary);
+  background: color-mix(in srgb, var(--nk-primary-soft) 55%, var(--nk-surface-2));
   filter: var(--nk-hover);
-  box-shadow: var(--nk-hover-ring);
+  box-shadow: var(--nk-hover-ring), var(--nk-hover-wash);
 }
 
 .theater-selector-shell :where(button:not(.neko-window-control-btn):not(.theater-story-card)):active:not(:disabled),
@@ -244,7 +246,9 @@ min-height:0}
 }
 
 .theater-detail-actions .theater-primary:not(.is-current-primary):hover:not(:disabled) {
-  box-shadow: var(--nk-hover-ring) !important;
+  border-color: var(--nk-primary) !important;
+  background: color-mix(in srgb, var(--nk-primary-soft) 55%, var(--nk-surface-2)) !important;
+  box-shadow: var(--nk-hover-ring), var(--nk-hover-wash) !important;
 }
 
 .theater-secondary {
@@ -448,7 +452,11 @@ min-height:0}
 .theater-selector-shell .theater-story-card:hover:not([aria-selected="true"]) {
   background: var(--nk-primary-soft);
   border-color: var(--nk-line-strong);
-  box-shadow: var(--nk-hover-ring);
+  box-shadow: var(--nk-hover-ring), var(--nk-hover-wash);
+}
+
+.theater-selector-shell .theater-story-card:active {
+  transform: scale(.985);
 }
 
 .theater-selector-shell .theater-story-card[aria-selected="true"] {
@@ -472,6 +480,37 @@ min-height:0}
   scale: var(--nk-star-scale);
   -webkit-mask: var(--nk-star-mask) center / contain no-repeat;
           mask: var(--nk-star-mask) center / contain no-repeat;
+}
+
+/* 切换剧目那一刻：晴窗播 nk-wash 漫开 + 星转四分之一圈，星辉播 nk-flare + 迸星芒 + 散开星点 */
+.theater-selector-shell .theater-story-card[aria-selected="true"].is-just-lit::after {
+  animation: var(--nk-star-fx, nk-twinkle) var(--nk-t-glow) var(--nk-ease) both;
+}
+
+.theater-selector-shell .theater-story-card[aria-selected="true"].is-just-lit::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  width: 44px;
+  height: 44px;
+  top: -22px;
+  right: -22px;
+  background: var(--nk-star);
+  opacity: calc(min(1, var(--nk-spark) * 8) * (1 - var(--nk-spark)));
+  --nk-spark-at: calc(5px + var(--nk-spark) * var(--nk-spark-reach));
+  -webkit-mask:
+    var(--nk-star-mask) calc(50% + var(--nk-spark-at) * -.8) calc(50% + var(--nk-spark-at) * .6) / 7px 7px no-repeat,
+    var(--nk-star-mask) calc(50% + var(--nk-spark-at) * .7) calc(50% + var(--nk-spark-at) * .7) / 5px 5px no-repeat,
+    var(--nk-star-mask) calc(50% + var(--nk-spark-at) * -.5) calc(50% + var(--nk-spark-at) * -.86) / 6px 6px no-repeat;
+          mask:
+    var(--nk-star-mask) calc(50% + var(--nk-spark-at) * -.8) calc(50% + var(--nk-spark-at) * .6) / 7px 7px no-repeat,
+    var(--nk-star-mask) calc(50% + var(--nk-spark-at) * .7) calc(50% + var(--nk-spark-at) * .7) / 5px 5px no-repeat,
+    var(--nk-star-mask) calc(50% + var(--nk-spark-at) * -.5) calc(50% + var(--nk-spark-at) * -.86) / 6px 6px no-repeat;
+  animation-name: var(--nk-spark-fx, none);
+  animation-duration: var(--nk-t-glow);
+  animation-timing-function: cubic-bezier(.1, .7, .3, 1);
+  animation-fill-mode: both;
 }
 
 .theater-selector-shell .theater-story-card[aria-selected="true"]:hover {
@@ -560,6 +599,19 @@ min-height:0}
   margin: 0 auto;
   padding: var(--nk-s-6) var(--nk-s-8) var(--nk-s-8);
   animation: nk-rise var(--nk-t-base) var(--nk-ease) backwards;
+}
+
+/* 切换剧目时右侧详情分段柔和入场，避免内容生硬瞬切 */
+.theater-detail-content.is-switching .theater-hero {
+  animation: nk-content-swap var(--nk-t-base) var(--nk-ease) backwards;
+}
+
+.theater-detail-content.is-switching .theater-dossier-card {
+  animation: nk-content-swap var(--nk-t-base) var(--nk-ease) 35ms backwards;
+}
+
+.theater-detail-content.is-switching .theater-memory-card {
+  animation: nk-content-swap var(--nk-t-base) var(--nk-ease) 70ms backwards;
 }
 
 /* 剧目 Hero 头：眉标状态 + 30px 展示宋体剧名 + 主次分明操作条 */
@@ -657,23 +709,28 @@ min-height:0}
 .theater-detail-actions #theater-end-btn:hover:not(:disabled) {
   background: var(--nk-danger-soft);
   border-color: var(--nk-danger);
-  box-shadow: none;
+  box-shadow: var(--nk-hover-ring), 0 0 0 3px var(--nk-danger-soft);
 }
 
 .theater-detail-actions #theater-delete-btn {
   margin-inline-start: auto;
-  min-height: 34px;
+  min-height: 32px;
   padding: 0 14px;
   background: transparent;
   border-color: color-mix(in srgb, var(--nk-danger) 30%, transparent);
   color: var(--nk-danger);
-  font: 500 var(--nk-fs-xs)/1 var(--nk-font);
+  font: 500 var(--nk-fs-sm)/1 var(--nk-font);
   letter-spacing: calc(var(--nk-ls, 1) * .08em);
 }
 
 .theater-detail-actions #theater-delete-btn:hover:not(:disabled) {
   background: var(--nk-danger-soft);
-  border-color: transparent;
+  border-color: color-mix(in srgb, var(--nk-danger) 48%, transparent);
+  box-shadow: var(--nk-hover-ring), 0 0 0 3px var(--nk-danger-soft);
+}
+
+.theater-detail-actions #theater-delete-btn:active:not(:disabled) {
+  transform: scale(var(--nk-press-sm));
 }
 
 .theater-inline-feedback {
@@ -801,7 +858,8 @@ min-height:0}
 
 .theater-memory-heading .theater-secondary.theater-danger:hover:not(:disabled) {
   background: var(--nk-danger-soft);
-  border-color: transparent;
+  border-color: color-mix(in srgb, var(--nk-danger) 48%, transparent);
+  box-shadow: var(--nk-hover-ring), 0 0 0 3px var(--nk-danger-soft);
 }
 
 .theater-memory-list {
@@ -862,6 +920,17 @@ min-height:0}
   border-color: transparent !important;
   background: var(--nk-primary-soft) !important;
   color: var(--nk-primary-ink-base) !important;
+}
+
+.theater-memory-view:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--nk-primary) 28%, transparent) !important;
+  box-shadow: var(--nk-hover-ring), var(--nk-hover-wash) !important;
+}
+
+.theater-memory-pin:active:not(:disabled),
+.theater-memory-view:active:not(:disabled),
+.theater-icon-action:active:not(:disabled) {
+  transform: scale(var(--nk-press-sm));
 }
 
 /* ---------- 模态弹窗 ---------- */
@@ -1030,6 +1099,12 @@ min-height:0}
   .theater-title-bar::after,
   .theater-title-copy h2::before,
   .theater-detail-content,
+  .theater-detail-content.is-switching .theater-hero,
+  .theater-detail-content.is-switching .theater-dossier-card,
+  .theater-detail-content.is-switching .theater-memory-card,
+  .theater-story-card.is-just-lit,
+  .theater-story-card.is-just-lit::before,
+  .theater-story-card.is-just-lit::after,
   .theater-market-card,
   .theater-modal {
     animation: none !important;

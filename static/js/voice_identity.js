@@ -634,8 +634,24 @@
                 const key = readiness.startHintKey();
                 text = translate(key, READINESS_HINT_FALLBACKS[key] || '');
             }
-            if (hint.textContent !== text) hint.textContent = text;
+            if (hint.textContent !== text) {
+                hint.textContent = text;
+                if (window.NekoUI && typeof window.NekoUI.highlightActionRefs === 'function') {
+                    window.NekoUI.highlightActionRefs(hint);
+                }
+            }
             hint.classList.toggle('is-ready', !disabled);
+        }
+        const resourceCard = document.getElementById('voice-identity-resource-card');
+        const readinessGuiding = Boolean(
+            resourceCard
+            && typeof resourceCard.getAttribute === 'function'
+            && resourceCard.getAttribute('data-next-action')
+            && resourceCard.getAttribute('data-next-action') !== 'none'
+        );
+        const guideStart = !readinessGuiding && !elements.start.hidden && !elements.start.disabled;
+        if (elements.start.classList) {
+            elements.start.classList.toggle('nk-nudge', guideStart);
         }
         elements.delete.disabled = pending;
         if (!state.filterPending) elements.filter.checked = state.requestedEnabled;
@@ -644,6 +660,10 @@
         if (elements.retry) {
             elements.retry.hidden = !state.initializationError || state.busy;
             elements.retry.disabled = state.busy;
+            if (elements.retry.classList) {
+                elements.retry.classList.toggle('is-guided-action', !elements.retry.hidden && !elements.retry.disabled);
+                elements.retry.classList.toggle('nk-nudge', !elements.retry.hidden && !elements.retry.disabled);
+            }
         }
     }
 
@@ -759,6 +779,11 @@
             // screen readers re-announce it on every voice-activity change.
             if (elements.prompt.textContent !== (prompt || '')) {
                 elements.prompt.textContent = prompt || '';
+                if (prompt && elements.prompt.classList && typeof elements.prompt.offsetWidth === 'number') {
+                    elements.prompt.classList.remove('is-swapping');
+                    void elements.prompt.offsetWidth;
+                    elements.prompt.classList.add('is-swapping');
+                }
             }
             elements.prompt.hidden = !prompt;
         }
@@ -1742,6 +1767,9 @@
         if (state.filterPending || state.busy) return;
         state.statusEpoch += 1;
         const desired = elements.filter.checked;
+        if (desired && elements.filter.nextElementSibling && window.NekoUI && typeof window.NekoUI.flash === 'function') {
+            window.NekoUI.flash(elements.filter.nextElementSibling);
+        }
         state.filterPending = true;
         setMessage('');
         render();

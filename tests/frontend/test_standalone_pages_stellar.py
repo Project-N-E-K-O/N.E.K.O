@@ -241,6 +241,7 @@ def _mount_page(
     include_csrf: bool = True,
     ready_selector: str | None = None,
     settle_ms: int = 180,
+    voice_resources: dict | None = None,
 ) -> None:
     spec = PAGE_SPECS[page_key]
     html = TEMPLATES.get_template(spec["template"]).render(**spec["context"])
@@ -280,6 +281,16 @@ def _mount_page(
             payload = {"csrf_token": "stellar-csrf-token"}
         elif path == "/api/voice-identity/status":
             payload = VOICE_IDENTITY_STATUS
+        elif path == "/api/voice-identity/resources":
+            payload = voice_resources if voice_resources is not None else {
+                "can_enroll": False,
+                "wake_enabled": False,
+                "resources": {
+                    "campp": {"required": True, "state": "unloaded"},
+                    "silero": {"required": True, "state": "unloaded"},
+                    "noise_reduction": {"required": False, "state": "ready"},
+                },
+            }
         elif path == "/api/voice-identity/readiness":
             payload = VOICE_IDENTITY_READINESS
         elif path == "/api/voice-identity/models/status":
@@ -845,4 +856,176 @@ def test_theater_story_card_wraps_unspaced_long_titles_without_horizontal_clip(p
         }"""
     )
     assert heights == {"startH": 40, "contH": 40}
+
+
+@pytest.mark.frontend
+def test_voice_identity_state_driven_nudge_guides_prepare_repair_and_clears_when_ready(page: Page) -> None:
+    # 1. Resources unloaded (even with an existing profile): prepare button is promoted and nudged.
+    _mount_page(page, "voice_identity", theme="light", viewport=(1180, 780))
+    unloaded = page.evaluate(
+        """() => {
+            const card = document.getElementById('voice-identity-resource-card');
+            const prep = document.getElementById('voice-identity-prepare');
+            const rep = document.getElementById('voice-identity-repair');
+            const guideNotes = document.querySelector('.voice-identity-guide-notes-body').textContent;
+            return {
+                nextAction: card.getAttribute('data-next-action'),
+                prepGuided: prep.classList.contains('is-guided-action') && prep.classList.contains('nk-nudge'),
+                prepAnim: getComputedStyle(prep).animationName,
+                repGuided: rep.classList.contains('is-guided-action') || rep.classList.contains('nk-nudge'),
+                noRemoteJargon: !guideNotes.includes('远程部署') && !guideNotes.includes('后端的主机'),
+                mentionsPrinciple: guideNotes.includes('识别原理'),
+            };
+        }"""
+    )
+    assert unloaded == {
+        "nextAction": "prepare",
+        "prepGuided": True,
+        "prepAnim": "nk-nudge-day",
+        "repGuided": False,
+        "noRemoteJargon": True,
+        "mentionsPrinciple": True,
+    }
+
+    # 2. Required resources missing/corrupted (even when enrolled): repair button takes over guidance.
+    _mount_page(
+        page,
+        "voice_identity",
+        theme="light",
+        viewport=(1180, 780),
+        voice_resources={
+            "can_enroll": False,
+            "wake_enabled": False,
+            "resources": {
+                "campp": {"required": True, "state": "missing"},
+                "silero": {"required": True, "state": "ready"},
+            },
+        },
+    )
+    broken = page.evaluate(
+        """() => {
+            const card = document.getElementById('voice-identity-resource-card');
+            const prep = document.getElementById('voice-identity-prepare');
+            const rep = document.getElementById('voice-identity-repair');
+            return {
+                nextAction: card.getAttribute('data-next-action'),
+                prepGuided: prep.classList.contains('is-guided-action') || prep.classList.contains('nk-nudge'),
+                repGuided: rep.classList.contains('is-guided-action') && rep.classList.contains('nk-nudge'),
+                repAnim: getComputedStyle(rep).animationName,
+                totalNudges: document.querySelectorAll('.nk-nudge').length,
+            };
+        }"""
+    )
+    assert broken == {
+        "nextAction": "repair",
+        "prepGuided": False,
+        "repGuided": True,
+        "repAnim": "nk-nudge-day",
+        "totalNudges": 1,
+    }
+
+    # 3. All resources ready and profile enrolled: zero pending nudges remain.
+    _mount_page(
+        page,
+        "voice_identity",
+        theme="light",
+        viewport=(1180, 780),
+        voice_resources={
+            "can_enroll": True,
+            "wake_enabled": False,
+            "resources": {
+                "campp": {"required": True, "state": "ready"},
+                "silero": {"required": True, "state": "ready"},
+            },
+        },
+    )
+    ready = page.evaluate(
+        """() => ({
+            nextAction: document.getElementById('voice-identity-resource-card').getAttribute('data-next-action'),
+            totalNudges: document.querySelectorAll('.nk-nudge').length,
+        })"""
+    )
+    assert ready == {"nextAction": "none", "totalNudges": 0}
+
+
+@pytest.mark.frontend
+def test_voice_clone_provider_dropdown_unfolds_downward_not_upward(page: Page) -> None:
+    _mount_page(page, "voice_clone", theme="light", viewport=(1180, 780))
+    page.locator("#voiceProvider-dropdown-trigger").click()
+    page.wait_for_selector(".api-provider-dropdown.open .api-provider-dropdown-menu")
+    anim = page.evaluate(
+        """() => {
+            const menu = document.querySelector('.api-provider-dropdown.open .api-provider-dropdown-menu');
+            const cs = getComputedStyle(menu);
+            return { animationName: cs.animationName, transformOrigin: cs.transformOrigin };
+        }"""
+    )
+    assert anim["animationName"] == "nk-dropdown-in"
+
+
+@pytest.mark.frontend
+def test_small_buttons_show_real_hover_feedback_in_light_mode(page: Page) -> None:
+    cases = [
+        ("cloudsave_manager", ["#refresh-cloudsave-btn"]),
+        ("voice_clone", ["#refresh-voices-btn", ".file-input-label", ".voice-preview-btn", ".voice-delete-btn"]),
+        ("voice_identity", [".voice-identity-guide-trigger"]),
+        ("theater", ["#theater-market-btn", "#theater-delete-btn"]),
+    ]
+    for page_key, selectors in cases:
+        _mount_page(page, page_key, theme="light", viewport=(1180, 780))
+        for sel in selectors:
+            loc = page.locator(sel).first
+            loc.wait_for(state="visible", timeout=5000)
+            page.mouse.move(4, 4)
+            page.wait_for_timeout(120)
+            rest = loc.evaluate(
+                """(el) => {
+                    const cs = getComputedStyle(el);
+                    return [cs.backgroundColor, cs.borderTopColor, cs.boxShadow];
+                }"""
+            )
+            loc.hover()
+            page.wait_for_timeout(260)
+            hovered = loc.evaluate(
+                """(el) => {
+                    const cs = getComputedStyle(el);
+                    return [cs.backgroundColor, cs.borderTopColor, cs.boxShadow];
+                }"""
+            )
+            assert hovered != rest, f"{page_key} {sel} showed zero computed hover change in light mode: {rest}"
+
+
+@pytest.mark.frontend
+def test_theater_story_switch_reuses_dom_and_plays_transition(page: Page) -> None:
+    _mount_page(page, "theater", theme="light", viewport=(1180, 780))
+    page.evaluate(
+        """() => {
+            const cards = document.querySelectorAll('.theater-story-card');
+            cards[0].__nodeIdentity = 'card-0';
+            cards[1].__nodeIdentity = 'card-1';
+        }"""
+    )
+    page.locator(".theater-story-card").nth(1).click()
+    page.wait_for_timeout(80)
+    result = page.evaluate(
+        """() => {
+            const cards = document.querySelectorAll('.theater-story-card');
+            const detail = document.getElementById('theater-detail-content');
+            const hero = detail.querySelector('.theater-hero');
+            return {
+                sameNode0: cards[0].__nodeIdentity === 'card-0',
+                sameNode1: cards[1].__nodeIdentity === 'card-1',
+                secondSelected: cards[1].getAttribute('aria-selected') === 'true',
+                detailSwitching: detail.classList.contains('is-switching'),
+                heroAnim: getComputedStyle(hero).animationName,
+            };
+        }"""
+    )
+    assert result == {
+        "sameNode0": True,
+        "sameNode1": True,
+        "secondSelected": True,
+        "detailSwitching": True,
+        "heroAnim": "nk-content-swap",
+    }
 

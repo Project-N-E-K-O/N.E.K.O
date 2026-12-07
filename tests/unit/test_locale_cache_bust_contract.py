@@ -66,6 +66,7 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        "2026-12-08-standalone-ui-polish-main-merge",
         "2026-12-08-standalone-ui-copy-polish",
         "2026-12-08-peek-power-save",
         "2026-12-07-qingchuang-xinghui-ui",

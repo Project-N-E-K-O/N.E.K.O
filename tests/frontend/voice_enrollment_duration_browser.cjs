@@ -192,8 +192,8 @@ async function main() {
         const guide = page.locator('#voice-identity-guide');
         assert.equal(await guide.evaluate(el => el.matches(':modal')), true);
         const guideTitles = {
-            en: ['How to use', 'About voice profiles'],
-            'zh-CN': ['使用说明', '声纹说明'],
+            en: ['How to use', 'How it works & recording tips'],
+            'zh-CN': ['使用说明', '声纹原理与录音贴士'],
         }[expectedPageLanguage];
         assert.equal(await guide.locator('h2').textContent(), guideTitles[0]);
         assert.equal(await guide.locator('h3').textContent(), guideTitles[1]);

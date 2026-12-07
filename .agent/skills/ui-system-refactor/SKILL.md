@@ -31,7 +31,24 @@ Project N.E.K.O. 的权威界面规范是仓库文档 [`docs/design/ui-overhaul/
 
 详细反例对照、实改范式与 CSS 技巧见 [反平铺排版实战手册](references/anti-flat-layout.md)。
 
-## 二、晴窗与星辉核心视觉红线
+## 二、交互动效、小按钮统一与状态引导（反「静态截图盲区」）
+
+只看静止截图验收，必然漏掉动态交互问题。改页面时必须把「动起来长什么样」当成一等需求：
+
+1. **小按钮一律对齐 `.nk-btn` 家族，严禁「日间悬停无反应」**：
+   - 「刷新 / 预览 / 删除 / 选择文件 / 查看 / 收藏 / 使用说明」等小按钮必须共用 `neko-ui.css` 的 `.nk-btn--secondary` / `--tonal` / `--danger` / `--danger-quiet` 规格与过渡，禁止每个页面各自手写一套扁平孤立样式。
+   - **晴窗近白/浅底按钮陷阱**：浅底上单靠 `filter: brightness(1.06)` 会因 RGB 截断看不出任何悬停变化，必须同步切换边框色（`var(--nk-primary)` / 危险色）、柔和底染与 `--nk-hover-wash` 外晕，按下给 `scale(var(--nk-press-sm))`。
+2. **凡页面有待办或故障修复操作，必须有亲切且明确的状态引导**：
+   - 引导动效（`.nk-nudge` + 点亮星角）由**真实业务状态机**驱动，而非死板静态类名或粗暴 `:has(已启用)` 一刀切。
+   - 只要存在需要用户执行的动作（如「检查并加载资源」「修复资源」「启用麦克风并试录」「开始录入」），当前待办按钮就必须清晰地亮起并带流光呼吸（同屏始终最多 1 处，完成后自动交接给下一步或彻底熄灭）；**即使已有旧配置，只要资源缺失/损坏，修复按钮依然必须被点亮并引导**。
+3. **动态显隐零瞬切，方向从触发器出发**：
+   - 原生 `<details>` 依托 `neko-ui.css` 内置 `::details-content` 平滑展开；原生 `<dialog>` 必须配 `@starting-style` + `transition-behavior: allow-discrete`（含 `::backdrop`）做到打开与关闭双程过渡；业务 JS 切换 `[hidden]` 的子面板、进度条、提示语在 `:not([hidden])` 上挂 `nk-dropdown-in` 或 `nk-panel-reveal`。
+   - **下拉菜单方向红线**：向下展开的下拉菜单与折叠体只能用 `nk-dropdown-in`（负 Y 垂落到 0），**严禁套用自下而上浮起的 `nk-rise`**。
+   - **列表选项切换红线**：切换选中项时严禁 `list.textContent = ''` 清空重建全部选项 DOM（会直接杀死所有 CSS 过渡与 `NekoUI.flash` 点亮动效），必须原地复用节点更新 `aria-selected` 并触发 `NekoUI.flash` + 详情区 `nk-content-swap`（同一项后台刷新数据时不重播）。
+4. **折叠区文案只写用户真想知道的事**：
+   - 展开说明不是给开发者堆部署免责声明或技术边角料的垃圾桶；优先写清「工作原理」和「怎么做更容易成功 / 遇错怎么处理」，写完站在普通用户角度重读一遍。
+
+## 三、晴窗与星辉核心视觉红线
 
 - **双主题 + 多配色变量化**：只用 `static/css/neko-ui.css` 的 `--nk-*` 变量，不写硬编码颜色，不新写 `[data-theme="dark"] .xxx` 覆盖块；兼容日间（晴窗：蓝/白/粉，**禁金色**）、夜间（星辉：紫/金/粉，**禁天蓝**）及黑金配色。
 - **玻璃层级**：一块面板最多一种晴空（`.nk-glass--sky`）；独立页面用 `.nk-glass--ice` 做画布，晴空只留在页头或侧栏，卡片用 `.nk-card`。
@@ -39,16 +56,16 @@ Project N.E.K.O. 的权威界面规范是仓库文档 [`docs/design/ui-overhaul/
 - **动画与层叠陷阱**：含自定义下拉菜单的卡片用 `animation-fill-mode: backwards`（不要用 `both` / `forwards` 残留 `transform` 制造低层 stacking context 挡住菜单）；全屏遮罩只淡入不做 `nk-rise` 位移（避免顶部露缝），只让内部卡片做 `nk-rise`。
 - **字体与高对比度**：不使用 `font-weight >= 600`；字距统一乘 `var(--nk-ls, 1)`；自定义滑块/控件必须补 `@media (forced-colors: active)` 规则。
 
-## 三、提交前必跑自检与视觉验收
+## 四、提交前必跑自检与交互态视觉验收
 
 1. **静态色板与文案守门**：
    `node docs/design/ui-overhaul/tools/design-lint.cjs`（新改的独立页 CSS 要加入该脚本的 `PAGE_CSS` 名单）
 2. **配色与对比度守门**：
    `node docs/design/ui-overhaul/tools/palette-check.cjs`（首次在新检出或 worktree 中需先进入 `frontend/plugin-manager` 执行 `npm ci`，并确保本机已安装系统 Chrome）
-3. **独立页结构与主题合同测试**：
-   `uv run pytest tests/frontend/test_standalone_pages_stellar.py`（新增独立页时同步补充首屏主角、折叠状态、宽度/字距、窄屏与层叠断言）
-4. **真视口截图自查（交给用户前必做）**：
-   分别在日间与夜间（以及首启弹窗、已启用/未启用、窄屏）截真实页面图并用图像阅读工具逐张检查——**自己觉得丑、挤、平铺、主次不清的，先自己改到顺眼再找用户验收**。
+3. **独立页结构、动效与状态引导合同测试**：
+   `uv run pytest tests/frontend/test_standalone_pages_stellar.py`（必须同时守住首屏主角、折叠状态、宽度/字距、**浅底小按钮日间悬停真实变化**、**下拉菜单展开方向**、**各故障/待办态唯一 `.nk-nudge` 引导**、**列表切换 DOM 复用与动效**）
+4. **真视口交互态自查（交给用户前必做，禁止只看静图！）**：
+   分别在日间与夜间（以及首启弹窗、未加载、资源损坏待修复、已启用、窄屏）截真实页面图，并**真实点击/悬停每一类交互**（小按钮悬停按下、下拉框展开方向、`<details>`/`<dialog>`/`[hidden]` 面板开合、列表切换）——**自己点着别扭、僵硬、瞬切或不知该点哪的，先自己改顺手再找用户验收**。
 
 ## 参考文档
 

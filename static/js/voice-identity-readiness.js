@@ -293,9 +293,33 @@
                     : inputSetupStarted && !inputReady && resourcesKey === 'voiceIdentity.resourcesReady'
                         ? t('voiceIdentity.resourcesReadyForInput', 'Resources are ready. Select your microphone and complete the input test below.')
                         : t(resourcesKey, RESOURCE_HINT_FALLBACKS[resourcesKey]);
-                if (summary.textContent !== text) summary.textContent = text;
+                if (summary.textContent !== text) {
+                    summary.textContent = text;
+                    if (root.NekoUI && typeof root.NekoUI.highlightActionRefs === 'function') root.NekoUI.highlightActionRefs(summary);
+                }
                 summary.classList.toggle('is-ready', !resourceBusy && resourcesKey === 'voiceIdentity.resourcesReady');
                 summary.classList.toggle('is-next', !resourceBusy && inputSetupStarted && !inputReady && resourcesKey === 'voiceIdentity.resourcesReady');
+            }
+            const actionAllowed = !resourceBusy && !pending && !operation && !hooks.enrolling();
+            const needsRepairAction = actionAllowed
+                && (resourcesKey === 'voiceIdentity.resourcesNeedRepair' || resourcesKey === 'voiceIdentity.resourcesReadyWakeRepair');
+            const needsPrepareAction = actionAllowed && !needsRepairAction
+                && (resourcesKey === 'voiceIdentity.resourcesChecking' || resourcesKey === 'voiceIdentity.resourcesNeeded');
+            const needsInputTestAction = actionAllowed && !needsRepairAction && !needsPrepareAction
+                && inputSetupVisible && !inputReady;
+            const nextAction = needsRepairAction ? 'repair'
+                : needsPrepareAction ? 'prepare'
+                : needsInputTestAction ? 'input-test'
+                : 'none';
+            if (el['resource-card'] && typeof el['resource-card'].setAttribute === 'function') {
+                el['resource-card'].setAttribute('data-next-action', nextAction);
+            }
+            el.prepare.classList.toggle('is-guided-action', needsPrepareAction);
+            el.prepare.classList.toggle('nk-nudge', needsPrepareAction);
+            el.repair.classList.toggle('is-guided-action', needsRepairAction);
+            el.repair.classList.toggle('nk-nudge', needsRepairAction);
+            if (el.test && el.test.classList) {
+                el.test.classList.toggle('nk-nudge', needsInputTestAction);
             }
             const wakeSummary = document.getElementById('voice-identity-wake-summary');
             if (wakeSummary) {

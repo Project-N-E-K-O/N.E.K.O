@@ -113,7 +113,7 @@
                         <button type="button" class="danger-button" id="voice-identity-delete"
                             data-i18n="voiceIdentity.delete">删除声纹</button>
                     </div>
-                    <p id="voice-identity-reenroll-hint" class="start-hint" role="status" aria-live="polite"></p>
+                    <p id="voice-identity-reenroll-hint" class="start-hint" data-nk-highlight-refs role="status" aria-live="polite"></p>
                 </section>
 
                 <section class="resource-card" id="voice-identity-resource-card" aria-labelledby="voice-resource-title">
@@ -122,7 +122,7 @@
                             <summary id="voice-resource-title" data-i18n="voiceIdentity.resourceSettingsTitle">资源与唤醒设置</summary>
                             <div class="resource-details-content">
                                 <ul id="voice-identity-resources" aria-live="polite"></ul>
-                                <p class="resource-location" data-i18n="voiceIdentity.resourceLocation">点击「检查并加载资源」准备声纹识别。模型保存在运行 N.E.K.O. 的电脑上，录音使用你当前设备的麦克风。</p>
+                                <p class="resource-location" data-nk-highlight-refs data-i18n="voiceIdentity.resourceLocation">点击「检查并加载资源」准备声纹识别。模型保存在运行 N.E.K.O. 的电脑上，录音使用你当前设备的麦克风。</p>
                                 <div class="wake-settings">
                                     <label class="wake-enable-label"><input type="checkbox" id="voice-identity-wake-enable"> <span data-i18n="voiceIdentity.wakeEnable">启用唤醒词</span></label>
                                     <button type="button" class="secondary-button" id="voice-identity-download" aria-describedby="voice-identity-download-help" data-i18n="voiceIdentity.resourceDownload">下载唤醒词模型</button>
@@ -132,7 +132,7 @@
                             </div>
                         </details>
                         <div id="voice-identity-resource-overview">
-                            <p id="voice-identity-resource-summary" class="resource-summary" role="status" aria-live="polite"></p>
+                            <p id="voice-identity-resource-summary" class="resource-summary" data-nk-highlight-refs role="status" aria-live="polite"></p>
                             <p id="voice-identity-resource-message" role="status" aria-live="polite"></p>
                             <div id="voice-identity-resource-progress-panel" class="resource-progress-panel" hidden>
                                 <div class="resource-progress-heading">
@@ -146,7 +146,7 @@
                         </div>
                     </div>
                     <div class="resource-actions">
-                        <button type="button" class="secondary-button nk-nudge" id="voice-identity-prepare" aria-controls="voice-identity-input-setup" aria-expanded="false" data-i18n="voiceIdentity.resourcePrepare">检查并加载资源</button>
+                        <button type="button" class="secondary-button" id="voice-identity-prepare" aria-controls="voice-identity-input-setup" aria-expanded="false" data-i18n="voiceIdentity.resourcePrepare">检查并加载资源</button>
                         <button type="button" class="secondary-button" id="voice-identity-repair" data-i18n="voiceIdentity.resourceRepairButton">修复资源</button>
                         <button type="button" class="secondary-button" id="voice-identity-resource-cancel" data-i18n="voiceIdentity.resourceCancel" hidden>取消资源操作</button>
                     </div>
@@ -206,7 +206,7 @@
                             data-i18n="voiceIdentity.localOnly">所有音频都在本地服务中处理</p>
                         <p class="enrollment-help" id="voice-identity-processing-location"
                             data-i18n="voiceIdentity.processingLocation">
-                            本地服务指运行本页 N.E.K.O. 后端的主机；远程部署时，音频会发送到该主机。
+                            识别原理：前 3 段录音提取你的声色特征，第 4 段现场复核一致性；通过后仅在本机加密保存声纹，不留原始录音，换麦克风后可随时重录。
                         </p>
                         <h2 id="voice-identity-step-title" tabindex="-1"
                             data-i18n="voiceIdentity.privacyTitle">录入 3 段声纹和 1 段验证语音</h2>
@@ -247,7 +247,7 @@
                         <button type="button" class="secondary-button" id="voice-identity-cancel" hidden
                             data-i18n="voiceIdentity.cancel">取消录入</button>
                     </div>
-                    <p id="voice-identity-start-hint" class="start-hint" role="status" aria-live="polite"></p>
+                    <p id="voice-identity-start-hint" class="start-hint" data-nk-highlight-refs role="status" aria-live="polite"></p>
                     <p id="voice-identity-message" class="enrollment-message"
                         role="status" aria-live="polite" aria-atomic="true"></p>
                     <button type="button" class="secondary-button retry-connection" id="voice-identity-retry"
@@ -279,18 +279,18 @@
                 录下你的声音特征后，她能认出是你说话并过滤旁人干扰。音频仅在本机处理，校验通过后只加密保存声纹，不会上传云端。
             </p>
             <ol class="voice-identity-guide-steps">
-                <li data-nk-highlight-refs data-i18n="voiceIdentity.setupGuideResources">先点击「检查并加载资源」，准备好本地声纹识别组件。</li>
+                <li data-nk-highlight-refs data-i18n="voiceIdentity.setupGuideResources">首次使用请先点击「检查并加载资源」，准备好本地声纹识别组件。</li>
                 <li data-nk-highlight-refs data-i18n="voiceIdentity.setupGuideInput">选择你常用的麦克风并试录一句，确认收音清晰。</li>
                 <li data-nk-highlight-refs data-i18n="voiceIdentity.setupGuideEnrollment">点击「开始录入」，按提示自然朗读 4 句话即可完成。</li>
             </ol>
             <details class="voice-identity-guide-notes">
-                <summary><h3 data-i18n="voiceIdentity.setupGuideVoiceNotesTitle">声纹说明</h3></summary>
+                <summary><h3 data-i18n="voiceIdentity.setupGuideVoiceNotesTitle">声纹原理与录音贴士</h3></summary>
                 <div class="voice-identity-guide-notes-body">
                     <p id="voice-identity-rule-note" data-i18n="voiceIdentity.recordingRule">
-                        以自然音量朗读完整句子即可，每段读满 1.5 秒便可提交校验。
+                        录音贴士：用平时聊天的麦克风、自然音量读完完整句子（每段满 1.5 秒即可提交）；太轻、太短或环境太吵会校验失败，重录当前段即可。
                     </p>
                     <p data-i18n="voiceIdentity.processingLocation">
-                        本地处理指运行本页后端的主机；仅在你自行远程部署时，音频才会发往该主机。
+                        识别原理：前 3 段录音提取你的声色特征，第 4 段现场复核一致性；通过后仅在本机加密保存声纹，不留原始录音，换麦克风后可随时重录。
                     </p>
                 </div>
             </details>

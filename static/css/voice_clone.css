@@ -63,18 +63,21 @@ body {
   text-decoration: none;
   white-space: nowrap;
   cursor: pointer;
-  transition: filter var(--nk-t-base) var(--nk-ease), box-shadow var(--nk-t-base) ease,
+  transition: background-color var(--nk-t-base) ease, border-color var(--nk-t-base) ease,
+    filter var(--nk-t-base) var(--nk-ease), box-shadow var(--nk-t-base) ease,
     transform var(--nk-t-fast) var(--nk-ease);
 }
 
 .goto-api-settings-btn:hover {
+  border-color: var(--nk-primary);
+  background: color-mix(in srgb, var(--nk-primary-soft) 55%, var(--nk-surface-2));
   filter: var(--nk-hover);
-  box-shadow: var(--nk-hover-ring);
+  box-shadow: var(--nk-hover-ring), var(--nk-hover-wash);
   text-decoration: none;
 }
 
 .goto-api-settings-btn:active {
-  transform: scale(var(--nk-press));
+  transform: scale(var(--nk-press-sm));
 }
 
 .container-content {
@@ -365,7 +368,8 @@ button.api-provider-dropdown-trigger:disabled {
 
 .api-provider-dropdown.open .api-provider-dropdown-menu {
   display: block;
-  animation: nk-rise var(--nk-t-fast) var(--nk-ease) both;
+  transform-origin: top center;
+  animation: nk-dropdown-in var(--nk-t-base) var(--nk-ease) both;
 }
 
 .api-provider-dropdown-menu-scroll {
@@ -447,6 +451,7 @@ button.api-provider-dropdown-option:disabled {
   letter-spacing: var(--nk-type-hint-track);
   cursor: pointer;
   transition: filter var(--nk-t-base) ease, box-shadow var(--nk-t-base) ease;
+  animation: nk-dropdown-in var(--nk-t-base) var(--nk-ease) backwards;
 }
 
 .alibaba-api-notice:hover {
@@ -581,6 +586,7 @@ button.api-provider-dropdown-option:disabled {
 
 .clone-section {
   width: 100%;
+  animation: nk-content-swap var(--nk-t-base) var(--nk-ease) backwards;
 }
 
 .voice-design-section .field-row {
@@ -633,24 +639,25 @@ button.api-provider-dropdown-option:disabled {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  height: 40px;
-  padding: 0 20px;
+  height: 36px;
+  padding: 0 18px;
   border-radius: var(--nk-r-pill);
   border: var(--nk-stroke) solid var(--nk-edge);
-  background: var(--nk-surface-solid);
+  background: var(--nk-surface-2);
   color: var(--nk-primary-ink-base);
   font: 500 var(--nk-fs-sm)/1 var(--nk-font);
   letter-spacing: calc(var(--nk-ls, 1) * .12em);
   cursor: pointer;
-  transition: filter var(--nk-t-base) ease, border-color var(--nk-t-base) ease,
-    box-shadow var(--nk-t-base) ease, transform var(--nk-t-fast) var(--nk-ease);
+  transition: background-color var(--nk-t-base) ease, filter var(--nk-t-base) ease,
+    border-color var(--nk-t-base) ease, box-shadow var(--nk-t-base) ease,
+    transform var(--nk-t-fast) var(--nk-ease);
 }
 
 .file-input-label::before {
   content: "";
   flex: none;
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   background: currentColor;
   -webkit-mask: var(--vc-ico-folder) center / contain no-repeat;
           mask: var(--vc-ico-folder) center / contain no-repeat;
@@ -658,8 +665,9 @@ button.api-provider-dropdown-option:disabled {
 
 .file-input-label:hover {
   border-color: var(--nk-primary);
+  background: color-mix(in srgb, var(--nk-primary-soft) 55%, var(--nk-surface-2));
   filter: var(--nk-hover);
-  box-shadow: var(--nk-hover-ring);
+  box-shadow: var(--nk-hover-ring), var(--nk-hover-wash);
 }
 
 .file-input-label:active {
@@ -757,7 +765,7 @@ button.api-provider-dropdown-option:disabled {
   filter: none;
 }
 
-/* 通用次要/小号按钮（用于导入已有音色、刷新列表、远程弹窗按钮） */
+/* 通用次要/小号按钮（对齐 .nk-btn--secondary / .nk-btn--sm 动效与悬停柔晕） */
 .voice-clone-page .btn {
   display: inline-flex;
   align-items: center;
@@ -773,18 +781,24 @@ button.api-provider-dropdown-option:disabled {
   letter-spacing: calc(var(--nk-ls, 1) * .12em);
   white-space: nowrap;
   cursor: pointer;
-  transition: filter var(--nk-t-base) var(--nk-ease), box-shadow var(--nk-t-base) ease,
-    transform var(--nk-t-fast) var(--nk-ease), border-color var(--nk-t-base) ease;
+  transition: background-color var(--nk-t-base) ease, filter var(--nk-t-base) var(--nk-ease),
+    box-shadow var(--nk-t-base) ease, transform var(--nk-t-fast) var(--nk-ease),
+    border-color var(--nk-t-base) ease;
 }
 
 .voice-clone-page .btn:hover:not(:disabled) {
   border-color: var(--nk-primary);
+  background: color-mix(in srgb, var(--nk-primary-soft) 55%, var(--nk-surface-2));
   filter: var(--nk-hover);
-  box-shadow: var(--nk-hover-ring);
+  box-shadow: var(--nk-hover-ring), var(--nk-hover-wash);
 }
 
 .voice-clone-page .btn:active:not(:disabled) {
   transform: scale(var(--nk-press));
+}
+
+.voice-clone-page .btn.sm:active:not(:disabled) {
+  transform: scale(var(--nk-press-sm));
 }
 
 .voice-clone-page .btn:disabled {
@@ -796,7 +810,6 @@ button.api-provider-dropdown-option:disabled {
 
 .voice-clone-page .btn.sm {
   height: 32px;
-  min-width: 84px;
   padding: 0 14px;
 }
 
@@ -1007,18 +1020,19 @@ button.api-provider-dropdown-option:disabled {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-width: 96px;
+  min-width: 88px;
   height: 32px;
   padding: 0 14px;
   margin: 0;
-  border: 0;
+  border: var(--nk-stroke) solid transparent;
   border-radius: var(--nk-r-pill);
-  font: 500 var(--nk-fs-xs)/1 var(--nk-font);
+  font: 500 var(--nk-fs-sm)/1 var(--nk-font);
   letter-spacing: calc(var(--nk-ls, 1) * .08em);
   white-space: nowrap;
   cursor: pointer;
   transition: filter var(--nk-t-base) ease, box-shadow var(--nk-t-base) ease,
-    transform var(--nk-t-fast) var(--nk-ease), background var(--nk-t-base) ease;
+    border-color var(--nk-t-base) ease, transform var(--nk-t-fast) var(--nk-ease),
+    background-color var(--nk-t-base) ease;
 }
 
 .voice-preview-btn {
@@ -1026,10 +1040,17 @@ button.api-provider-dropdown-option:disabled {
   color: var(--nk-primary-ink-base);
 }
 
+.voice-preview-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--nk-primary) 28%, transparent);
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring), var(--nk-hover-wash);
+}
+
 .voice-preview-btn[data-preview-state="playing"],
 .voice-preview-btn[data-preview-state="playing"]:disabled {
   background: var(--nk-lit);
   color: var(--nk-on-lit);
+  border-color: transparent;
   box-shadow: var(--nk-lit-glow);
   opacity: 1;
   cursor: progress;
@@ -1037,18 +1058,20 @@ button.api-provider-dropdown-option:disabled {
 
 .voice-delete-btn {
   background: var(--nk-danger-soft);
+  border-color: color-mix(in srgb, var(--nk-danger) 24%, transparent);
   color: var(--nk-danger);
 }
 
-.voice-preview-btn:hover:not(:disabled),
 .voice-delete-btn:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--nk-danger) 46%, transparent);
+  background: color-mix(in srgb, var(--nk-danger) 20%, transparent);
   filter: var(--nk-hover);
-  box-shadow: var(--nk-hover-ring);
+  box-shadow: var(--nk-hover-ring), 0 0 0 3px var(--nk-danger-soft);
 }
 
 .voice-preview-btn:active:not(:disabled),
 .voice-delete-btn:active:not(:disabled) {
-  transform: scale(var(--nk-press));
+  transform: scale(var(--nk-press-sm));
 }
 
 .voice-preview-btn:disabled,
@@ -1832,6 +1855,8 @@ button.api-provider-dropdown-option:disabled {
   .voice-register-main,
   .voice-list-section,
   .api-provider-dropdown.open .api-provider-dropdown-menu,
+  .alibaba-api-notice,
+  .clone-section,
   .no-api-modal,
   .silence-modal,
   .voice-preview-notice-backdrop,

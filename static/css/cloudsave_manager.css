@@ -57,7 +57,7 @@
   margin-top: 0;
 }
 
-/* ---------- 按钮 ---------- */
+/* ---------- 按钮（严格对齐 neko-ui .nk-btn--tonal / --secondary / --danger 视觉与日间悬停动效） ---------- */
 .cloudsave-page .btn {
   display: inline-flex;
   align-items: center;
@@ -76,16 +76,21 @@
   cursor: pointer;
   transition: transform var(--nk-t-fast) var(--nk-ease), filter var(--nk-t-base) var(--nk-ease),
     background-color var(--nk-t-base) ease, border-color var(--nk-t-base) ease,
-    box-shadow var(--nk-t-base) ease;
+    color var(--nk-t-base) ease, box-shadow var(--nk-t-base) ease;
 }
 
 .cloudsave-page .btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--nk-primary) 28%, transparent);
   filter: var(--nk-hover);
-  box-shadow: var(--nk-hover-ring);
+  box-shadow: var(--nk-hover-ring), var(--nk-hover-wash);
 }
 
 .cloudsave-page .btn:active:not(:disabled) {
   transform: scale(var(--nk-press));
+}
+
+.cloudsave-page .btn.sm:active:not(:disabled) {
+  transform: scale(var(--nk-press-sm));
 }
 
 .cloudsave-page .btn.secondary {
@@ -94,10 +99,22 @@
   border-color: var(--nk-edge);
 }
 
+.cloudsave-page .btn.secondary:hover:not(:disabled) {
+  border-color: var(--nk-primary);
+  background: color-mix(in srgb, var(--nk-primary-soft) 55%, var(--nk-surface-2));
+  box-shadow: var(--nk-hover-ring), var(--nk-hover-wash);
+}
+
 .cloudsave-page .btn.danger {
   background: var(--nk-danger-soft);
   color: var(--nk-danger);
-  border-color: transparent;
+  border-color: color-mix(in srgb, var(--nk-danger) 24%, transparent);
+}
+
+.cloudsave-page .btn.danger:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--nk-danger) 46%, transparent);
+  background: color-mix(in srgb, var(--nk-danger) 20%, transparent);
+  box-shadow: var(--nk-hover-ring), 0 0 0 3px var(--nk-danger-soft);
 }
 
 .cloudsave-page .btn:disabled {
@@ -109,7 +126,6 @@
 
 .cloudsave-page .btn.sm {
   height: 32px;
-  min-width: 84px;
   padding: 0 14px;
 }
 
@@ -501,6 +517,10 @@ body.nk-standalone-page .cloudsave-name-note-summary:focus-visible {
   border-top: 1px solid var(--nk-line);
 }
 
+.cloudsave-item-details:not([hidden]) {
+  animation: nk-dropdown-in var(--nk-t-base) var(--nk-ease) backwards;
+}
+
 .cloudsave-badge {
   display: inline-flex;
   align-items: center;
@@ -716,7 +736,8 @@ body.nk-standalone-page .cloudsave-name-note-summary:focus-visible {
 @media (prefers-reduced-motion: reduce) {
   .cloudsave-status-card,
   .cloudsave-name-note,
-  .cloudsave-group {
+  .cloudsave-group,
+  .cloudsave-item-details:not([hidden]) {
     animation: none !important;
   }
 }
