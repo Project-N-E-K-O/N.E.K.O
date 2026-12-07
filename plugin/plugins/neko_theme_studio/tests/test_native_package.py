@@ -6,6 +6,7 @@ import asyncio
 import base64
 import hashlib
 import importlib
+import importlib.util
 import io
 import sys
 import tempfile
@@ -18,7 +19,14 @@ import pytest
 from PIL import Image
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
-REPO_ROOT = PLUGIN_ROOT.parents[2]
+REPO_ROOT = next(
+    (
+        candidate
+        for candidate in (Path.cwd(), *PLUGIN_ROOT.parents)
+        if (candidate / "services" / "theme_packages.py").exists()
+    ),
+    PLUGIN_ROOT.parents[2],
+)
 
 
 def _install_sdk_stub() -> None:
@@ -32,8 +40,15 @@ def _install_sdk_stub() -> None:
 
 
 _install_sdk_stub()
-sys.path.insert(0, str(PLUGIN_ROOT.parent))
-backend = importlib.import_module("neko_theme_studio")
+spec = importlib.util.spec_from_file_location(
+    "neko_theme_studio",
+    PLUGIN_ROOT / "__init__.py",
+    submodule_search_locations=[str(PLUGIN_ROOT)],
+)
+assert spec is not None and spec.loader is not None
+backend = importlib.util.module_from_spec(spec)
+sys.modules["neko_theme_studio"] = backend
+spec.loader.exec_module(backend)
 native = importlib.import_module("neko_theme_studio.native_package")
 sys.path.insert(0, str(REPO_ROOT))
 host_parser = importlib.import_module("services.theme_packages")

@@ -27,6 +27,7 @@ _NET = "system.network:connect"
 _SPAWN = "system.process:spawn"
 _ENV = "system.env:read"
 _FS_READ = "system.fs:read"
+_FS_WRITE = "system.fs:write"
 _PUSH = "plugin_sdk.main_agent.messages:push"
 
 # Reviewed classification: permission -> (level, background).
@@ -34,6 +35,7 @@ _EXPECTED = {
     "lifekit": {_NET: ("require", False), _ENV: ("require", False), _FS_READ: ("require", False), _PUSH: ("ask", False)},
     "mcp_adapter": {_NET: ("require", False), _SPAWN: ("require", False), _ENV: ("require", False)},
     "memo_reminder": {_PUSH: ("require", False)},
+    "neko_theme_studio": {_FS_WRITE: ("require", False)},
     "web_search": {_NET: ("require", False)},
 }
 

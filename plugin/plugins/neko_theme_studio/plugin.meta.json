@@ -1,0 +1,3525 @@
+{
+  "build_env": {
+    "arch": "aarch64",
+    "os": "linux",
+    "python": "3.13"
+  },
+  "entries": [
+    {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.apply_saved_theme.description",
+        "default": "把仓库里某个主题整体替换为当前调色板（含背景图），并写入 theme.json。"
+      },
+      "event_key": "neko_theme_studio.apply_saved_theme",
+      "event_type": "plugin_entry",
+      "id": "apply_saved_theme",
+      "input_schema": {
+        "properties": {
+          "id": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "theme_id": {
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_schema": {},
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.apply_saved_theme.name",
+        "default": "切换到仓库主题"
+      },
+      "return_message": "",
+      "timeout": null
+    },
+    {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.apply_theme.description",
+        "default": "把给定的 CSS 变量合并进当前调色板并原子写入 theme.json。"
+      },
+      "event_key": "neko_theme_studio.apply_theme",
+      "event_type": "plugin_entry",
+      "id": "apply_theme",
+      "input_schema": {
+        "properties": {
+          "dark_vars": {
+            "description": "暗色变量表 --nts-* → 值",
+            "type": "object"
+          },
+          "enabled": {
+            "default": true,
+            "type": "boolean"
+          },
+          "materials": {
+            "description": "高级材质设置（整份替换）：version/enabled/preset/quality/global/lighting/refraction/surface/animation/dark/components/custom_presets",
+            "type": "object"
+          },
+          "name": {
+            "maxLength": 60,
+            "type": "string"
+          },
+          "vars": {
+            "description": "亮色变量表 --nts-* → 值",
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_schema": {},
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.apply_theme.name",
+        "default": "应用主题"
+      },
+      "return_message": "",
+      "timeout": null
+    },
+    {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.build_theme_package.description",
+        "default": "把当前调色板打包为原生 v2 ZIP，下载后在主站主题包页面导入。"
+      },
+      "event_key": "neko_theme_studio.build_theme_package",
+      "event_type": "plugin_entry",
+      "id": "build_theme_package",
+      "input_schema": {
+        "properties": {
+          "author": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "theme_id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_schema": {},
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.build_theme_package.name",
+        "default": "生成原生主题包"
+      },
+      "return_message": "",
+      "timeout": null
+    },
+    {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.delete_material_preset.description",
+        "default": "按名字删除一份自定义预设；正在使用该预设时回落到 custom（参数保持不动）。"
+      },
+      "event_key": "neko_theme_studio.delete_material_preset",
+      "event_type": "plugin_entry",
+      "id": "delete_material_preset",
+      "input_schema": {
+        "properties": {
+          "name": {
+            "description": "预设名",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_schema": {},
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.delete_material_preset.name",
+        "default": "删除自定义材质预设"
+      },
+      "return_message": "",
+      "timeout": null
+    },
+    {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.delete_theme.description",
+        "default": "从主题仓库删除一个条目（不影响当前正在使用的调色板）。"
+      },
+      "event_key": "neko_theme_studio.delete_theme",
+      "event_type": "plugin_entry",
+      "id": "delete_theme",
+      "input_schema": {
+        "properties": {
+          "id": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "theme_id": {
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_schema": {},
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.delete_theme.name",
+        "default": "删除仓库主题"
+      },
+      "return_message": "",
+      "timeout": null
+    },
+    {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.detach_theme.description",
+        "default": "拔掉已装进 N.E.K.O 的 loader 两件套与模板标记，并写下停止标记；重开应用后主题不再出现。已保存的主题数据与背景图不会删除，随时可以再点「重新接入」。"
+      },
+      "event_key": "neko_theme_studio.detach_theme",
+      "event_type": "plugin_entry",
+      "id": "detach_theme",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_schema": {},
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.detach_theme.name",
+        "default": "卸载应用侧主题"
+      },
+      "return_message": "",
+      "timeout": null
+    },
+    {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.export_theme.description",
+        "default": "把当前调色板打包为原生 v2 ZIP；下载后在主站主题包页面导入。"
+      },
+      "event_key": "neko_theme_studio.export_theme",
+      "event_type": "plugin_entry",
+      "id": "export_theme",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_schema": {},
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.export_theme.name",
+        "default": "导出主题"
+      },
+      "return_message": "",
+      "timeout": null
+    },
+    {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.export_theme_archive.description",
+        "default": "把仓库条目打成 zip 分享包（theme.json + images/），返回 base64 供面板下载。"
+      },
+      "event_key": "neko_theme_studio.export_theme_archive",
+      "event_type": "plugin_entry",
+      "id": "export_theme_archive",
+      "input_schema": {
+        "properties": {
+          "id": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "theme_id": {
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_schema": {},
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.export_theme_archive.name",
+        "default": "导出主题分享包"
+      },
+      "return_message": "",
+      "timeout": null
+    },
+    {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.export_to_file.description",
+        "default": "返回主题文件 base64，由面板下载；插件不会写宿主目录。"
+      },
+      "event_key": "neko_theme_studio.export_to_file",
+      "event_type": "plugin_entry",
+      "id": "export_to_file",
+      "input_schema": {
+        "properties": {
+          "id": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "kind": {
+            "description": "zip/json = 一套主题；library = 库里所有自定义主题打成一个备份包",
+            "enum": [
+              "zip",
+              "json",
+              "library"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 60,
+            "type": "string"
+          },
+          "target": {
+            "enum": [
+              "desktop",
+              "downloads",
+              "plugin"
+            ],
+            "type": "string"
+          },
+          "theme_id": {
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_schema": {},
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.export_to_file.name",
+        "default": "导出到文件"
+      },
+      "return_message": "",
+      "timeout": null
+    },
+    {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.get_native_status.description",
+        "default": "返回原生主题包导入模式与主站设置页地址。"
+      },
+      "event_key": "neko_theme_studio.get_native_status",
+      "event_type": "plugin_entry",
+      "id": "get_native_status",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_schema": {},
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.get_native_status.name",
+        "default": "读取原生导入状态"
+      },
+      "return_message": "",
+      "timeout": null
+    },
+    {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.get_schedule.description",
+        "default": "返回「按时段自动换主题」的设置：是否启用、四个时段各用哪套主题，以及时段边界。"
+      },
+      "event_key": "neko_theme_studio.get_schedule",
+      "event_type": "plugin_entry",
+      "id": "get_schedule",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_schema": {},
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.get_schedule.name",
+        "default": "读取自动换主题排程"
+      },
+      "return_message": "",
+      "timeout": null
+    },
+    {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.get_theme.description",
+        "default": "返回当前调色板：亮色变量、暗色变量、名称与启用状态。"
+      },
+      "event_key": "neko_theme_studio.get_theme",
+      "event_type": "plugin_entry",
+      "id": "get_theme",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_schema": {},
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.get_theme.name",
+        "default": "读取当前主题"
+      },
+      "return_message": "",
+      "timeout": null
+    },
+    {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.import_background.description",
+        "default": "保存背景图到插件 static/backgrounds/，返回可写进 --nts-chat-bg-image 的绝对 URL。"
+      },
+      "event_key": "neko_theme_studio.import_background",
+      "event_type": "plugin_entry",
+      "id": "import_background",
+      "input_schema": {
+        "properties": {
+          "data": {
+            "description": "图片内容的 base64",
+            "type": "string"
+          },
+          "filename": {
+            "maxLength": 200,
+            "type": "string"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_schema": {},
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.import_background.name",
+        "default": "上传聊天背景图"
+      },
+      "return_message": "",
+      "timeout": null
+    },
+    {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.import_library.description",
+        "default": "导入主题库备份包（zip：themes/*.json + images/ + manifest.json），并进仓库。只新增，不覆盖现有主题。"
+      },
+      "event_key": "neko_theme_studio.import_library",
+      "event_type": "plugin_entry",
+      "id": "import_library",
+      "input_schema": {
+        "properties": {
+          "data": {
+            "description": "备份包内容的 base64",
+            "type": "string"
+          },
+          "filename": {
+            "maxLength": 200,
+            "type": "string"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_schema": {},
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.import_library.name",
+        "default": "恢复主题库备份"
+      },
+      "return_message": "",
+      "timeout": null
+    },
+    {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.import_theme.description",
+        "default": "解析并校验一段调色板 JSON 文本，合法后整体应用（非法条目一律丢弃）。"
+      },
+      "event_key": "neko_theme_studio.import_theme",
+      "event_type": "plugin_entry",
+      "id": "import_theme",
+      "input_schema": {
+        "properties": {
+          "payload": {
+            "description": "调色板 JSON 文本",
+            "maxLength": 262144,
+            "minLength": 2,
+            "type": "string"
+          }
+        },
+        "required": [
+          "payload"
+        ],
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_schema": {},
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.import_theme.name",
+        "default": "导入主题"
+      },
+      "return_message": "",
+      "timeout": null
+    },
+    {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.import_theme_archive.description",
+        "default": "导入主题分享包（zip：theme.json + images/，也接受裸 JSON），存进仓库。"
+      },
+      "event_key": "neko_theme_studio.import_theme_archive",
+      "event_type": "plugin_entry",
+      "id": "import_theme_archive",
+      "input_schema": {
+        "properties": {
+          "data": {
+            "description": "分享包内容的 base64",
+            "type": "string"
+          },
+          "filename": {
+            "maxLength": 200,
+            "type": "string"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_schema": {},
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.import_theme_archive.name",
+        "default": "导入主题分享包"
+      },
+      "return_message": "",
+      "timeout": null
+    },
+    {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.list_themes.description",
+        "default": "返回主题仓库里的全部条目：名称、保存时间、亮/暗变量条数、是否含背景图。"
+      },
+      "event_key": "neko_theme_studio.list_themes",
+      "event_type": "plugin_entry",
+      "id": "list_themes",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_schema": {},
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.list_themes.name",
+        "default": "列出主题仓库"
+      },
+      "return_message": "",
+      "timeout": null
+    },
+    {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.loader_report.description",
+        "default": "应用侧加载器回传运行期状态，写入 data_path/diagnostics.json 供真机自检取证。"
+      },
+      "event_key": "neko_theme_studio.loader_report",
+      "event_type": "plugin_entry",
+      "id": "loader_report",
+      "input_schema": {
+        "properties": {
+          "report": {
+            "description": "加载器上报的诊断对象",
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_schema": {},
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.loader_report.name",
+        "default": "加载器诊断"
+      },
+      "return_message": "",
+      "timeout": null
+    },
+    {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.material_spec.description",
+        "default": "返回高级材质系统的参数定义、内置预设、画质档位与组件表，以及当前生效的材质设置。面板据此渲染表单，避免前后端参数表漂移。"
+      },
+      "event_key": "neko_theme_studio.material_spec",
+      "event_type": "plugin_entry",
+      "id": "material_spec",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_schema": {},
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.material_spec.name",
+        "default": "读取材质参数表"
+      },
+      "return_message": "",
+      "timeout": null
+    },
+    {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.open_native_settings.description",
+        "default": "返回主站主题包设置页 URL；插件不会代用户导入或激活。"
+      },
+      "event_key": "neko_theme_studio.open_native_settings",
+      "event_type": "plugin_entry",
+      "id": "open_native_settings",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_schema": {},
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.open_native_settings.name",
+        "default": "打开原生主题包设置"
+      },
+      "return_message": "",
+      "timeout": null
+    },
+    {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.preview_materials.description",
+        "default": "把给定的材质设置编译成 CSS 变量表返回，不落盘。面板拖动滑块时用它做实时预览：编译逻辑只有后端这一份，前端不再重写，预览与应用窗口因此不会出现偏差。"
+      },
+      "event_key": "neko_theme_studio.preview_materials",
+      "event_type": "plugin_entry",
+      "id": "preview_materials",
+      "input_schema": {
+        "properties": {
+          "materials": {
+            "description": "待编译的材质设置；省略时使用当前已保存值",
+            "type": "object"
+          },
+          "mode": {
+            "default": "light",
+            "enum": [
+              "light",
+              "dark"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_schema": {},
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.preview_materials.name",
+        "default": "预览材质变量"
+      },
+      "return_message": "",
+      "timeout": null
+    },
+    {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.repair_app.description",
+        "default": "检查原生主题包导入环境；不再修改宿主文件。"
+      },
+      "event_key": "neko_theme_studio.repair_app",
+      "event_type": "plugin_entry",
+      "id": "repair_app",
+      "input_schema": {
+        "properties": {
+          "dry_run": {
+            "default": false,
+            "description": "只读检查，不写任何文件（面板自检用）",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_schema": {},
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.repair_app.name",
+        "default": "修复应用侧集成"
+      },
+      "return_message": "",
+      "timeout": null
+    },
+    {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.reset_theme.description",
+        "default": "把内置默认调色板写回 theme.json（清空所有自定义颜色）。"
+      },
+      "event_key": "neko_theme_studio.reset_theme",
+      "event_type": "plugin_entry",
+      "id": "reset_theme",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_schema": {},
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.reset_theme.name",
+        "default": "恢复默认主题"
+      },
+      "return_message": "",
+      "timeout": null
+    },
+    {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.restore_theme_patch.description",
+        "default": "删掉停止标记，并把 loader 两件套与模板标记重新装回 N.E.K.O（等价于修复应用侧集成）。"
+      },
+      "event_key": "neko_theme_studio.restore_theme_patch",
+      "event_type": "plugin_entry",
+      "id": "restore_theme_patch",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_schema": {},
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.restore_theme_patch.name",
+        "default": "重新接入应用侧主题"
+      },
+      "return_message": "",
+      "timeout": null
+    },
+    {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.save_material_preset.description",
+        "default": "('把当前五节材质参数存成一份命名预设（custom_presets），预设列表里即可一键切换。', '传入 materials 时以传入值为准（等于「保存并应用」）。')"
+      },
+      "event_key": "neko_theme_studio.save_material_preset",
+      "event_type": "plugin_entry",
+      "id": "save_material_preset",
+      "input_schema": {
+        "properties": {
+          "materials": {
+            "description": "可选；要保存的材质树，缺省用磁盘当前值",
+            "type": "object"
+          },
+          "name": {
+            "description": "预设名（1-40 字符）",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_schema": {},
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.save_material_preset.name",
+        "default": "保存自定义材质预设"
+      },
+      "return_message": "",
+      "timeout": null
+    },
+    {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.save_schedule.description",
+        "default": "保存「按时段自动换主题」的设置。zones 里的主题 id 必须来自内置主题或主题仓库。"
+      },
+      "event_key": "neko_theme_studio.save_schedule",
+      "event_type": "plugin_entry",
+      "id": "save_schedule",
+      "input_schema": {
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "weekend_zones": {
+            "type": "object"
+          },
+          "zones": {
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_schema": {},
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.save_schedule.name",
+        "default": "保存自动换主题排程"
+      },
+      "return_message": "",
+      "timeout": null
+    },
+    {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.save_theme.description",
+        "default": "把当前已保存的调色板存成一个仓库条目，便于以后一键切换或打包分享；可顺便写一句简介（note）与标签（tags），分享包会一起带走。"
+      },
+      "event_key": "neko_theme_studio.save_theme",
+      "event_type": "plugin_entry",
+      "id": "save_theme",
+      "input_schema": {
+        "properties": {
+          "name": {
+            "maxLength": 60,
+            "type": "string"
+          },
+          "note": {
+            "maxLength": 120,
+            "type": "string"
+          },
+          "tags": {
+            "items": {
+              "maxLength": 12,
+              "type": "string"
+            },
+            "maxItems": 4,
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_schema": {},
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.save_theme.name",
+        "default": "保存到主题仓库"
+      },
+      "return_message": "",
+      "timeout": null
+    },
+    {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.theme_json.description",
+        "default": "把仓库里或内置的一套主题导出成可分享的纯文本 JSON；引用背景图的变量会被摘掉（图片无法放进文本）。"
+      },
+      "event_key": "neko_theme_studio.theme_json",
+      "event_type": "plugin_entry",
+      "id": "theme_json",
+      "input_schema": {
+        "properties": {
+          "id": {
+            "description": "theme_id 的别名（面板习惯用 id）",
+            "type": "string"
+          },
+          "theme_id": {
+            "description": "主题 id（仓库条目或内置主题）",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_schema": {},
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.theme_json.name",
+        "default": "复制主题 JSON"
+      },
+      "return_message": "",
+      "timeout": null
+    },
+    {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.update_theme_meta.description",
+        "default": "改仓库里一套主题的名称 / 备注 / 标签。条目 id 不变（收藏与按时段排程都靠它认主题）。"
+      },
+      "event_key": "neko_theme_studio.update_theme_meta",
+      "event_type": "plugin_entry",
+      "id": "update_theme_meta",
+      "input_schema": {
+        "properties": {
+          "id": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 60,
+            "type": "string"
+          },
+          "note": {
+            "maxLength": 120,
+            "type": "string"
+          },
+          "tags": {
+            "items": {
+              "maxLength": 12,
+              "type": "string"
+            },
+            "maxItems": 4,
+            "type": "array"
+          },
+          "theme_id": {
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_schema": {},
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.update_theme_meta.name",
+        "default": "修改主题信息"
+      },
+      "return_message": "",
+      "timeout": null
+    }
+  ],
+  "entries_config_sha256": "",
+  "entry_methods": {
+    "apply_saved_theme": "apply_saved_theme",
+    "apply_theme": "apply_theme",
+    "build_theme_package": "build_theme_package",
+    "delete_material_preset": "delete_material_preset",
+    "delete_theme": "delete_theme",
+    "detach_theme": "detach_theme",
+    "export_theme": "export_theme",
+    "export_theme_archive": "export_theme_archive",
+    "export_to_file": "export_to_file",
+    "get_native_status": "get_native_status",
+    "get_schedule": "get_schedule",
+    "get_theme": "get_theme",
+    "import_background": "import_background",
+    "import_library": "import_library",
+    "import_theme": "import_theme",
+    "import_theme_archive": "import_theme_archive",
+    "list_themes": "list_themes",
+    "loader_report": "loader_report",
+    "material_spec": "material_spec",
+    "open_native_settings": "open_native_settings",
+    "preview_materials": "preview_materials",
+    "repair_app": "repair_app",
+    "reset_theme": "reset_theme",
+    "restore_theme_patch": "restore_theme_patch",
+    "save_material_preset": "save_material_preset",
+    "save_schedule": "save_schedule",
+    "save_theme": "save_theme",
+    "theme_json": "theme_json",
+    "update_theme_meta": "update_theme_meta"
+  },
+  "handlers": {
+    "neko_theme_studio.apply_saved_theme": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.apply_saved_theme.description",
+        "default": "把仓库里某个主题整体替换为当前调色板（含背景图），并写入 theme.json。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "apply_saved_theme",
+      "input_schema": {
+        "properties": {
+          "id": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "theme_id": {
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.apply_saved_theme.name",
+        "default": "切换到仓库主题"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio.apply_theme": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.apply_theme.description",
+        "default": "把给定的 CSS 变量合并进当前调色板并原子写入 theme.json。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "apply_theme",
+      "input_schema": {
+        "properties": {
+          "dark_vars": {
+            "description": "暗色变量表 --nts-* → 值",
+            "type": "object"
+          },
+          "enabled": {
+            "default": true,
+            "type": "boolean"
+          },
+          "materials": {
+            "description": "高级材质设置（整份替换）：version/enabled/preset/quality/global/lighting/refraction/surface/animation/dark/components/custom_presets",
+            "type": "object"
+          },
+          "name": {
+            "maxLength": 60,
+            "type": "string"
+          },
+          "vars": {
+            "description": "亮色变量表 --nts-* → 值",
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.apply_theme.name",
+        "default": "应用主题"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio.build_theme_package": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.build_theme_package.description",
+        "default": "把当前调色板打包为原生 v2 ZIP，下载后在主站主题包页面导入。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "build_theme_package",
+      "input_schema": {
+        "properties": {
+          "author": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "theme_id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.build_theme_package.name",
+        "default": "生成原生主题包"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio.delete_material_preset": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.delete_material_preset.description",
+        "default": "按名字删除一份自定义预设；正在使用该预设时回落到 custom（参数保持不动）。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "delete_material_preset",
+      "input_schema": {
+        "properties": {
+          "name": {
+            "description": "预设名",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.delete_material_preset.name",
+        "default": "删除自定义材质预设"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio.delete_theme": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.delete_theme.description",
+        "default": "从主题仓库删除一个条目（不影响当前正在使用的调色板）。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "delete_theme",
+      "input_schema": {
+        "properties": {
+          "id": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "theme_id": {
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.delete_theme.name",
+        "default": "删除仓库主题"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio.detach_theme": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.detach_theme.description",
+        "default": "拔掉已装进 N.E.K.O 的 loader 两件套与模板标记，并写下停止标记；重开应用后主题不再出现。已保存的主题数据与背景图不会删除，随时可以再点「重新接入」。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "detach_theme",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.detach_theme.name",
+        "default": "卸载应用侧主题"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio.export_theme": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.export_theme.description",
+        "default": "把当前调色板打包为原生 v2 ZIP；下载后在主站主题包页面导入。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "export_theme",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.export_theme.name",
+        "default": "导出主题"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio.export_theme_archive": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.export_theme_archive.description",
+        "default": "把仓库条目打成 zip 分享包（theme.json + images/），返回 base64 供面板下载。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "export_theme_archive",
+      "input_schema": {
+        "properties": {
+          "id": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "theme_id": {
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.export_theme_archive.name",
+        "default": "导出主题分享包"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio.export_to_file": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.export_to_file.description",
+        "default": "返回主题文件 base64，由面板下载；插件不会写宿主目录。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "export_to_file",
+      "input_schema": {
+        "properties": {
+          "id": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "kind": {
+            "description": "zip/json = 一套主题；library = 库里所有自定义主题打成一个备份包",
+            "enum": [
+              "zip",
+              "json",
+              "library"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 60,
+            "type": "string"
+          },
+          "target": {
+            "enum": [
+              "desktop",
+              "downloads",
+              "plugin"
+            ],
+            "type": "string"
+          },
+          "theme_id": {
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.export_to_file.name",
+        "default": "导出到文件"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio.get_native_status": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.get_native_status.description",
+        "default": "返回原生主题包导入模式与主站设置页地址。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "get_native_status",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.get_native_status.name",
+        "default": "读取原生导入状态"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio.get_schedule": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.get_schedule.description",
+        "default": "返回「按时段自动换主题」的设置：是否启用、四个时段各用哪套主题，以及时段边界。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "get_schedule",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.get_schedule.name",
+        "default": "读取自动换主题排程"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio.get_theme": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.get_theme.description",
+        "default": "返回当前调色板：亮色变量、暗色变量、名称与启用状态。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "get_theme",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.get_theme.name",
+        "default": "读取当前主题"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio.import_background": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.import_background.description",
+        "default": "保存背景图到插件 static/backgrounds/，返回可写进 --nts-chat-bg-image 的绝对 URL。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "import_background",
+      "input_schema": {
+        "properties": {
+          "data": {
+            "description": "图片内容的 base64",
+            "type": "string"
+          },
+          "filename": {
+            "maxLength": 200,
+            "type": "string"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.import_background.name",
+        "default": "上传聊天背景图"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio.import_library": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.import_library.description",
+        "default": "导入主题库备份包（zip：themes/*.json + images/ + manifest.json），并进仓库。只新增，不覆盖现有主题。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "import_library",
+      "input_schema": {
+        "properties": {
+          "data": {
+            "description": "备份包内容的 base64",
+            "type": "string"
+          },
+          "filename": {
+            "maxLength": 200,
+            "type": "string"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.import_library.name",
+        "default": "恢复主题库备份"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio.import_theme": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.import_theme.description",
+        "default": "解析并校验一段调色板 JSON 文本，合法后整体应用（非法条目一律丢弃）。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "import_theme",
+      "input_schema": {
+        "properties": {
+          "payload": {
+            "description": "调色板 JSON 文本",
+            "maxLength": 262144,
+            "minLength": 2,
+            "type": "string"
+          }
+        },
+        "required": [
+          "payload"
+        ],
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.import_theme.name",
+        "default": "导入主题"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio.import_theme_archive": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.import_theme_archive.description",
+        "default": "导入主题分享包（zip：theme.json + images/，也接受裸 JSON），存进仓库。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "import_theme_archive",
+      "input_schema": {
+        "properties": {
+          "data": {
+            "description": "分享包内容的 base64",
+            "type": "string"
+          },
+          "filename": {
+            "maxLength": 200,
+            "type": "string"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.import_theme_archive.name",
+        "default": "导入主题分享包"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio.list_themes": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.list_themes.description",
+        "default": "返回主题仓库里的全部条目：名称、保存时间、亮/暗变量条数、是否含背景图。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "list_themes",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.list_themes.name",
+        "default": "列出主题仓库"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio.loader_report": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.loader_report.description",
+        "default": "应用侧加载器回传运行期状态，写入 data_path/diagnostics.json 供真机自检取证。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "loader_report",
+      "input_schema": {
+        "properties": {
+          "report": {
+            "description": "加载器上报的诊断对象",
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.loader_report.name",
+        "default": "加载器诊断"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio.material_spec": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.material_spec.description",
+        "default": "返回高级材质系统的参数定义、内置预设、画质档位与组件表，以及当前生效的材质设置。面板据此渲染表单，避免前后端参数表漂移。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "material_spec",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.material_spec.name",
+        "default": "读取材质参数表"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio.open_native_settings": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.open_native_settings.description",
+        "default": "返回主站主题包设置页 URL；插件不会代用户导入或激活。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "open_native_settings",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.open_native_settings.name",
+        "default": "打开原生主题包设置"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio.preview_materials": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.preview_materials.description",
+        "default": "把给定的材质设置编译成 CSS 变量表返回，不落盘。面板拖动滑块时用它做实时预览：编译逻辑只有后端这一份，前端不再重写，预览与应用窗口因此不会出现偏差。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "preview_materials",
+      "input_schema": {
+        "properties": {
+          "materials": {
+            "description": "待编译的材质设置；省略时使用当前已保存值",
+            "type": "object"
+          },
+          "mode": {
+            "default": "light",
+            "enum": [
+              "light",
+              "dark"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.preview_materials.name",
+        "default": "预览材质变量"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio.repair_app": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.repair_app.description",
+        "default": "检查原生主题包导入环境；不再修改宿主文件。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "repair_app",
+      "input_schema": {
+        "properties": {
+          "dry_run": {
+            "default": false,
+            "description": "只读检查，不写任何文件（面板自检用）",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.repair_app.name",
+        "default": "修复应用侧集成"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio.reset_theme": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.reset_theme.description",
+        "default": "把内置默认调色板写回 theme.json（清空所有自定义颜色）。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "reset_theme",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.reset_theme.name",
+        "default": "恢复默认主题"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio.restore_theme_patch": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.restore_theme_patch.description",
+        "default": "删掉停止标记，并把 loader 两件套与模板标记重新装回 N.E.K.O（等价于修复应用侧集成）。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "restore_theme_patch",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.restore_theme_patch.name",
+        "default": "重新接入应用侧主题"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio.save_material_preset": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.save_material_preset.description",
+        "default": "('把当前五节材质参数存成一份命名预设（custom_presets），预设列表里即可一键切换。', '传入 materials 时以传入值为准（等于「保存并应用」）。')"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "save_material_preset",
+      "input_schema": {
+        "properties": {
+          "materials": {
+            "description": "可选；要保存的材质树，缺省用磁盘当前值",
+            "type": "object"
+          },
+          "name": {
+            "description": "预设名（1-40 字符）",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.save_material_preset.name",
+        "default": "保存自定义材质预设"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio.save_schedule": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.save_schedule.description",
+        "default": "保存「按时段自动换主题」的设置。zones 里的主题 id 必须来自内置主题或主题仓库。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "save_schedule",
+      "input_schema": {
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "weekend_zones": {
+            "type": "object"
+          },
+          "zones": {
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.save_schedule.name",
+        "default": "保存自动换主题排程"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio.save_theme": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.save_theme.description",
+        "default": "把当前已保存的调色板存成一个仓库条目，便于以后一键切换或打包分享；可顺便写一句简介（note）与标签（tags），分享包会一起带走。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "save_theme",
+      "input_schema": {
+        "properties": {
+          "name": {
+            "maxLength": 60,
+            "type": "string"
+          },
+          "note": {
+            "maxLength": 120,
+            "type": "string"
+          },
+          "tags": {
+            "items": {
+              "maxLength": 12,
+              "type": "string"
+            },
+            "maxItems": 4,
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.save_theme.name",
+        "default": "保存到主题仓库"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio.theme_json": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.theme_json.description",
+        "default": "把仓库里或内置的一套主题导出成可分享的纯文本 JSON；引用背景图的变量会被摘掉（图片无法放进文本）。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "theme_json",
+      "input_schema": {
+        "properties": {
+          "id": {
+            "description": "theme_id 的别名（面板习惯用 id）",
+            "type": "string"
+          },
+          "theme_id": {
+            "description": "主题 id（仓库条目或内置主题）",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.theme_json.name",
+        "default": "复制主题 JSON"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio.update_theme_meta": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.update_theme_meta.description",
+        "default": "改仓库里一套主题的名称 / 备注 / 标签。条目 id 不变（收藏与按时段排程都靠它认主题）。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "update_theme_meta",
+      "input_schema": {
+        "properties": {
+          "id": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 60,
+            "type": "string"
+          },
+          "note": {
+            "maxLength": 120,
+            "type": "string"
+          },
+          "tags": {
+            "items": {
+              "maxLength": 12,
+              "type": "string"
+            },
+            "maxItems": 4,
+            "type": "array"
+          },
+          "theme_id": {
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.update_theme_meta.name",
+        "default": "修改主题信息"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio:lifecycle:shutdown": {
+      "auto_start": false,
+      "description": "",
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "lifecycle",
+      "extra": {},
+      "id": "shutdown",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "lifecycle",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": "shutdown",
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio:lifecycle:startup": {
+      "auto_start": false,
+      "description": "",
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "lifecycle",
+      "extra": {},
+      "id": "startup",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "lifecycle",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": "startup",
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio:plugin_entry:apply_saved_theme": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.apply_saved_theme.description",
+        "default": "把仓库里某个主题整体替换为当前调色板（含背景图），并写入 theme.json。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "apply_saved_theme",
+      "input_schema": {
+        "properties": {
+          "id": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "theme_id": {
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.apply_saved_theme.name",
+        "default": "切换到仓库主题"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio:plugin_entry:apply_theme": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.apply_theme.description",
+        "default": "把给定的 CSS 变量合并进当前调色板并原子写入 theme.json。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "apply_theme",
+      "input_schema": {
+        "properties": {
+          "dark_vars": {
+            "description": "暗色变量表 --nts-* → 值",
+            "type": "object"
+          },
+          "enabled": {
+            "default": true,
+            "type": "boolean"
+          },
+          "materials": {
+            "description": "高级材质设置（整份替换）：version/enabled/preset/quality/global/lighting/refraction/surface/animation/dark/components/custom_presets",
+            "type": "object"
+          },
+          "name": {
+            "maxLength": 60,
+            "type": "string"
+          },
+          "vars": {
+            "description": "亮色变量表 --nts-* → 值",
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.apply_theme.name",
+        "default": "应用主题"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio:plugin_entry:build_theme_package": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.build_theme_package.description",
+        "default": "把当前调色板打包为原生 v2 ZIP，下载后在主站主题包页面导入。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "build_theme_package",
+      "input_schema": {
+        "properties": {
+          "author": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "theme_id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.build_theme_package.name",
+        "default": "生成原生主题包"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio:plugin_entry:delete_material_preset": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.delete_material_preset.description",
+        "default": "按名字删除一份自定义预设；正在使用该预设时回落到 custom（参数保持不动）。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "delete_material_preset",
+      "input_schema": {
+        "properties": {
+          "name": {
+            "description": "预设名",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.delete_material_preset.name",
+        "default": "删除自定义材质预设"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio:plugin_entry:delete_theme": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.delete_theme.description",
+        "default": "从主题仓库删除一个条目（不影响当前正在使用的调色板）。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "delete_theme",
+      "input_schema": {
+        "properties": {
+          "id": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "theme_id": {
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.delete_theme.name",
+        "default": "删除仓库主题"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio:plugin_entry:detach_theme": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.detach_theme.description",
+        "default": "拔掉已装进 N.E.K.O 的 loader 两件套与模板标记，并写下停止标记；重开应用后主题不再出现。已保存的主题数据与背景图不会删除，随时可以再点「重新接入」。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "detach_theme",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.detach_theme.name",
+        "default": "卸载应用侧主题"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio:plugin_entry:export_theme": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.export_theme.description",
+        "default": "把当前调色板打包为原生 v2 ZIP；下载后在主站主题包页面导入。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "export_theme",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.export_theme.name",
+        "default": "导出主题"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio:plugin_entry:export_theme_archive": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.export_theme_archive.description",
+        "default": "把仓库条目打成 zip 分享包（theme.json + images/），返回 base64 供面板下载。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "export_theme_archive",
+      "input_schema": {
+        "properties": {
+          "id": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "theme_id": {
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.export_theme_archive.name",
+        "default": "导出主题分享包"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio:plugin_entry:export_to_file": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.export_to_file.description",
+        "default": "返回主题文件 base64，由面板下载；插件不会写宿主目录。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "export_to_file",
+      "input_schema": {
+        "properties": {
+          "id": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "kind": {
+            "description": "zip/json = 一套主题；library = 库里所有自定义主题打成一个备份包",
+            "enum": [
+              "zip",
+              "json",
+              "library"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 60,
+            "type": "string"
+          },
+          "target": {
+            "enum": [
+              "desktop",
+              "downloads",
+              "plugin"
+            ],
+            "type": "string"
+          },
+          "theme_id": {
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.export_to_file.name",
+        "default": "导出到文件"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio:plugin_entry:get_native_status": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.get_native_status.description",
+        "default": "返回原生主题包导入模式与主站设置页地址。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "get_native_status",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.get_native_status.name",
+        "default": "读取原生导入状态"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio:plugin_entry:get_schedule": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.get_schedule.description",
+        "default": "返回「按时段自动换主题」的设置：是否启用、四个时段各用哪套主题，以及时段边界。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "get_schedule",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.get_schedule.name",
+        "default": "读取自动换主题排程"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio:plugin_entry:get_theme": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.get_theme.description",
+        "default": "返回当前调色板：亮色变量、暗色变量、名称与启用状态。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "get_theme",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.get_theme.name",
+        "default": "读取当前主题"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio:plugin_entry:import_background": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.import_background.description",
+        "default": "保存背景图到插件 static/backgrounds/，返回可写进 --nts-chat-bg-image 的绝对 URL。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "import_background",
+      "input_schema": {
+        "properties": {
+          "data": {
+            "description": "图片内容的 base64",
+            "type": "string"
+          },
+          "filename": {
+            "maxLength": 200,
+            "type": "string"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.import_background.name",
+        "default": "上传聊天背景图"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio:plugin_entry:import_library": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.import_library.description",
+        "default": "导入主题库备份包（zip：themes/*.json + images/ + manifest.json），并进仓库。只新增，不覆盖现有主题。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "import_library",
+      "input_schema": {
+        "properties": {
+          "data": {
+            "description": "备份包内容的 base64",
+            "type": "string"
+          },
+          "filename": {
+            "maxLength": 200,
+            "type": "string"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.import_library.name",
+        "default": "恢复主题库备份"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio:plugin_entry:import_theme": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.import_theme.description",
+        "default": "解析并校验一段调色板 JSON 文本，合法后整体应用（非法条目一律丢弃）。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "import_theme",
+      "input_schema": {
+        "properties": {
+          "payload": {
+            "description": "调色板 JSON 文本",
+            "maxLength": 262144,
+            "minLength": 2,
+            "type": "string"
+          }
+        },
+        "required": [
+          "payload"
+        ],
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.import_theme.name",
+        "default": "导入主题"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio:plugin_entry:import_theme_archive": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.import_theme_archive.description",
+        "default": "导入主题分享包（zip：theme.json + images/，也接受裸 JSON），存进仓库。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "import_theme_archive",
+      "input_schema": {
+        "properties": {
+          "data": {
+            "description": "分享包内容的 base64",
+            "type": "string"
+          },
+          "filename": {
+            "maxLength": 200,
+            "type": "string"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.import_theme_archive.name",
+        "default": "导入主题分享包"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio:plugin_entry:list_themes": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.list_themes.description",
+        "default": "返回主题仓库里的全部条目：名称、保存时间、亮/暗变量条数、是否含背景图。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "list_themes",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.list_themes.name",
+        "default": "列出主题仓库"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio:plugin_entry:loader_report": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.loader_report.description",
+        "default": "应用侧加载器回传运行期状态，写入 data_path/diagnostics.json 供真机自检取证。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "loader_report",
+      "input_schema": {
+        "properties": {
+          "report": {
+            "description": "加载器上报的诊断对象",
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.loader_report.name",
+        "default": "加载器诊断"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio:plugin_entry:material_spec": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.material_spec.description",
+        "default": "返回高级材质系统的参数定义、内置预设、画质档位与组件表，以及当前生效的材质设置。面板据此渲染表单，避免前后端参数表漂移。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "material_spec",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.material_spec.name",
+        "default": "读取材质参数表"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio:plugin_entry:open_native_settings": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.open_native_settings.description",
+        "default": "返回主站主题包设置页 URL；插件不会代用户导入或激活。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "open_native_settings",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.open_native_settings.name",
+        "default": "打开原生主题包设置"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio:plugin_entry:preview_materials": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.preview_materials.description",
+        "default": "把给定的材质设置编译成 CSS 变量表返回，不落盘。面板拖动滑块时用它做实时预览：编译逻辑只有后端这一份，前端不再重写，预览与应用窗口因此不会出现偏差。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "preview_materials",
+      "input_schema": {
+        "properties": {
+          "materials": {
+            "description": "待编译的材质设置；省略时使用当前已保存值",
+            "type": "object"
+          },
+          "mode": {
+            "default": "light",
+            "enum": [
+              "light",
+              "dark"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.preview_materials.name",
+        "default": "预览材质变量"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio:plugin_entry:repair_app": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.repair_app.description",
+        "default": "检查原生主题包导入环境；不再修改宿主文件。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "repair_app",
+      "input_schema": {
+        "properties": {
+          "dry_run": {
+            "default": false,
+            "description": "只读检查，不写任何文件（面板自检用）",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.repair_app.name",
+        "default": "修复应用侧集成"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio:plugin_entry:reset_theme": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.reset_theme.description",
+        "default": "把内置默认调色板写回 theme.json（清空所有自定义颜色）。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "reset_theme",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.reset_theme.name",
+        "default": "恢复默认主题"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio:plugin_entry:restore_theme_patch": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.restore_theme_patch.description",
+        "default": "删掉停止标记，并把 loader 两件套与模板标记重新装回 N.E.K.O（等价于修复应用侧集成）。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "restore_theme_patch",
+      "input_schema": {
+        "properties": {},
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.restore_theme_patch.name",
+        "default": "重新接入应用侧主题"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio:plugin_entry:save_material_preset": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.save_material_preset.description",
+        "default": "('把当前五节材质参数存成一份命名预设（custom_presets），预设列表里即可一键切换。', '传入 materials 时以传入值为准（等于「保存并应用」）。')"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "save_material_preset",
+      "input_schema": {
+        "properties": {
+          "materials": {
+            "description": "可选；要保存的材质树，缺省用磁盘当前值",
+            "type": "object"
+          },
+          "name": {
+            "description": "预设名（1-40 字符）",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.save_material_preset.name",
+        "default": "保存自定义材质预设"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio:plugin_entry:save_schedule": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.save_schedule.description",
+        "default": "保存「按时段自动换主题」的设置。zones 里的主题 id 必须来自内置主题或主题仓库。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "save_schedule",
+      "input_schema": {
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "weekend_zones": {
+            "type": "object"
+          },
+          "zones": {
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.save_schedule.name",
+        "default": "保存自动换主题排程"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio:plugin_entry:save_theme": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.save_theme.description",
+        "default": "把当前已保存的调色板存成一个仓库条目，便于以后一键切换或打包分享；可顺便写一句简介（note）与标签（tags），分享包会一起带走。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "save_theme",
+      "input_schema": {
+        "properties": {
+          "name": {
+            "maxLength": 60,
+            "type": "string"
+          },
+          "note": {
+            "maxLength": 120,
+            "type": "string"
+          },
+          "tags": {
+            "items": {
+              "maxLength": 12,
+              "type": "string"
+            },
+            "maxItems": 4,
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.save_theme.name",
+        "default": "保存到主题仓库"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio:plugin_entry:theme_json": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.theme_json.description",
+        "default": "把仓库里或内置的一套主题导出成可分享的纯文本 JSON；引用背景图的变量会被摘掉（图片无法放进文本）。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "theme_json",
+      "input_schema": {
+        "properties": {
+          "id": {
+            "description": "theme_id 的别名（面板习惯用 id）",
+            "type": "string"
+          },
+          "theme_id": {
+            "description": "主题 id（仓库条目或内置主题）",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.theme_json.name",
+        "default": "复制主题 JSON"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    },
+    "neko_theme_studio:plugin_entry:update_theme_meta": {
+      "auto_start": false,
+      "description": {
+        "$i18n": "entries.update_theme_meta.description",
+        "default": "改仓库里一套主题的名称 / 备注 / 标签。条目 id 不变（收藏与按时段排程都靠它认主题）。"
+      },
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "update_theme_meta",
+      "input_schema": {
+        "properties": {
+          "id": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 60,
+            "type": "string"
+          },
+          "note": {
+            "maxLength": 120,
+            "type": "string"
+          },
+          "tags": {
+            "items": {
+              "maxLength": 12,
+              "type": "string"
+            },
+            "maxItems": 4,
+            "type": "array"
+          },
+          "theme_id": {
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {},
+      "model_validate": true,
+      "name": {
+        "$i18n": "entries.update_theme_meta.name",
+        "default": "修改主题信息"
+      },
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": null
+    }
+  },
+  "schema_version": 5,
+  "sdk_version": "0.1.0",
+  "source_bytes": 4115129,
+  "source_files": [
+    ".gitignore",
+    "DESIGN.md",
+    "README.md",
+    "__init__.py",
+    "config.example.toml",
+    "config.schema.json",
+    "materials.py",
+    "native_package.py",
+    "plugin.toml",
+    "pyproject.toml",
+    "ruff.toml",
+    "static/app.js",
+    "static/backgrounds/03279d7c27a231f7.jpg",
+    "static/backgrounds/1fbd71acef54d52b.jpg",
+    "static/backgrounds/7d642a590cb2d089.jpg",
+    "static/index.html",
+    "static/materials.css",
+    "static/materials.js",
+    "static/presets/amber-dusk-material.json",
+    "static/presets/amber-dusk.json",
+    "static/presets/arctic-glass-material.json",
+    "static/presets/arctic-glass.json",
+    "static/presets/aurora-drift-material.json",
+    "static/presets/aurora-drift.json",
+    "static/presets/aurora-flow-material.json",
+    "static/presets/aurora-flow.json",
+    "static/presets/bamboo-mist-material.json",
+    "static/presets/bamboo-mist.json",
+    "static/presets/caramel-latte-material.json",
+    "static/presets/caramel-latte.json",
+    "static/presets/coffee-night-material.json",
+    "static/presets/coffee-night.json",
+    "static/presets/coral-reef-material.json",
+    "static/presets/coral-reef.json",
+    "static/presets/cream-latte-material.json",
+    "static/presets/cream-latte.json",
+    "static/presets/cyber-neon-material.json",
+    "static/presets/cyber-neon.json",
+    "static/presets/cyber-violet-material.json",
+    "static/presets/cyber-violet.json",
+    "static/presets/deep-blueprint-material.json",
+    "static/presets/deep-blueprint.json",
+    "static/presets/desert-clay-material.json",
+    "static/presets/desert-clay.json",
+    "static/presets/ember-night-material.json",
+    "static/presets/ember-night.json",
+    "static/presets/frosted-sunrise-material.json",
+    "static/presets/frosted-sunrise.json",
+    "static/presets/glass-crystal-material.json",
+    "static/presets/glass-crystal.json",
+    "static/presets/glass-deepspace-material.json",
+    "static/presets/glass-deepspace.json",
+    "static/presets/glass-midnight-material.json",
+    "static/presets/glass-midnight.json",
+    "static/presets/glass-milk-material.json",
+    "static/presets/glass-milk.json",
+    "static/presets/glass-mist-material.json",
+    "static/presets/glass-mist.json",
+    "static/presets/glass-ocean-material.json",
+    "static/presets/glass-ocean.json",
+    "static/presets/graphite-material.json",
+    "static/presets/graphite.json",
+    "static/presets/images/03279d7c27a231f7.jpg",
+    "static/presets/images/1fbd71acef54d52b.jpg",
+    "static/presets/images/7d642a590cb2d089.jpg",
+    "static/presets/indigo-galaxy-material.json",
+    "static/presets/indigo-galaxy.json",
+    "static/presets/ink-jade-material.json",
+    "static/presets/ink-jade.json",
+    "static/presets/jade-court-material.json",
+    "static/presets/jade-court.json",
+    "static/presets/lavender-dusk-material.json",
+    "static/presets/lavender-dusk.json",
+    "static/presets/lime-soda-material.json",
+    "static/presets/lime-soda.json",
+    "static/presets/matcha-latte-material.json",
+    "static/presets/matcha-latte.json",
+    "static/presets/midnight-glass-material.json",
+    "static/presets/midnight-glass.json",
+    "static/presets/mint-frost-material.json",
+    "static/presets/mint-frost.json",
+    "static/presets/mint-night-material.json",
+    "static/presets/mint-night.json",
+    "static/presets/mono-slate-material.json",
+    "static/presets/mono-slate.json",
+    "static/presets/neon-violet-material.json",
+    "static/presets/neon-violet.json",
+    "static/presets/obsidian-gold-material.json",
+    "static/presets/obsidian-gold.json",
+    "static/presets/ocean-mist-material.json",
+    "static/presets/ocean-mist.json",
+    "static/presets/ocean-tide-material.json",
+    "static/presets/ocean-tide.json",
+    "static/presets/peach-fizz-material.json",
+    "static/presets/peach-fizz.json",
+    "static/presets/peach-soda-material.json",
+    "static/presets/peach-soda.json",
+    "static/presets/pine-forest-material.json",
+    "static/presets/pine-forest.json",
+    "static/presets/porcelain-mist-material.json",
+    "static/presets/porcelain-mist.json",
+    "static/presets/rose-quartz-material.json",
+    "static/presets/rose-quartz.json",
+    "static/presets/sage-garden-material.json",
+    "static/presets/sage-garden.json",
+    "static/presets/sakura-mist-material.json",
+    "static/presets/sakura-mist.json",
+    "static/presets/sakura-paper-material.json",
+    "static/presets/sakura-paper.json",
+    "static/presets/starry-meow-material.json",
+    "static/presets/starry-meow.json",
+    "static/presets/strawberry-milk-material.json",
+    "static/presets/strawberry-milk.json",
+    "static/presets/sunset-molten-material.json",
+    "static/presets/sunset-molten.json",
+    "static/presets/tangerine-sunset-material.json",
+    "static/presets/tangerine-sunset.json",
+    "static/presets/violet-haze-material.json",
+    "static/presets/violet-haze.json",
+    "static/presets/yui-ice-material.json",
+    "static/presets/yui-ice-moon-material.json",
+    "static/presets/yui-ice-moon.json",
+    "static/presets/yui-ice.json",
+    "static/preview-webgl.js",
+    "static/style.css",
+    "tests/sdk_stub.py",
+    "tests/test_native_package.py",
+    "tests/test_smoke.py"
+  ],
+  "source_sha256": "1aa10bab598005ba1c1c1d3f2837f9b3b1ddcd455283392168dc96c532f01449"
+}
