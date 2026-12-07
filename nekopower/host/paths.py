@@ -375,11 +375,19 @@ class HostPaths:
         """Return the paths of the task agent space."""
         return SpacePaths(self.root() / "task_agent_space")
 
+    def projects_sessions_root(self) -> Path:
+        """Return the root directory holding per-project session directories."""
+        return self.root() / "task_agents" / "projects"
+
+    def side_ask_temp_dir(self) -> Path:
+        """Return the host-owned directory holding transient read-only side-ask forks."""
+        return self.root() / "task_agents" / "sideask"
+
     def session_dir(self, commission_id: str, project: str | None = None) -> Path:
         """Return a commission's session directory; raises ValueError for an unsafe name."""
         project_name = _segment(project or DEFAULT_PROJECT, "project")
         session_name = _segment(commission_id, "commission id")
-        return self.root() / "task_agents" / "projects" / project_name / "sessions" / session_name
+        return self.projects_sessions_root() / project_name / "sessions" / session_name
 
     @staticmethod
     def dialogue_channel_slug(

@@ -38,6 +38,7 @@ from .types import (
     _until_tomorrow,
     _Session,
     _UsageCut,
+    _keyed_lock,
 )
 
 # Late-binding read point for symbols that tests rebind on
@@ -820,9 +821,29 @@ class BillingUsageMixin:
         # Not a task shutting down gives up on (``_spawn``): cut off while
         # the ledger writes, it could no longer say that the writing
         # failed, and what was used would be neither written nor owed.
-        writing = asyncio.ensure_future(self._usage_written(key, amounts, context, said))
+        session_id = key[0]
+        self._usage_writes_for[session_id] = self._usage_writes_for.get(session_id, 0) + 1
+        try:
+            writing = asyncio.ensure_future(self._usage_written(key, amounts, context, said))
+        except BaseException:
+            left = self._usage_writes_for.get(session_id, 0) - 1
+            if left <= 0:
+                self._usage_writes_for.pop(session_id, None)
+            else:
+                self._usage_writes_for[session_id] = left
+            raise
         self._usage_writes.add(writing)
-        writing.add_done_callback(self._usage_writes.discard)
+
+        def _usage_write_done(done: "asyncio.Task[Any]") -> None:
+            self._usage_writes.discard(done)
+            left = self._usage_writes_for.get(session_id, 0) - 1
+            if left <= 0:
+                self._usage_writes_for.pop(session_id, None)
+                self._prune_idle_session_state(session_id)
+            else:
+                self._usage_writes_for[session_id] = left
+
+        writing.add_done_callback(_usage_write_done)
         await asyncio.shield(writing)
 
     async def _usage_written(
@@ -835,7 +856,7 @@ class BillingUsageMixin:
         # One at a time for a session: another write of it that is under
         # way has to be through (taken, or not) before this one looks at
         # what the ledger has of the conversation's length.
-        async with self._usage_locks.setdefault(key[0], asyncio.Lock()):
+        async with _keyed_lock(self._usage_locks, self._usage_lock_refs, key[0], prune=False):
             # How long the conversation was, only when nothing said later
             # of the same session is written already: a request that is
             # written late is counted, and what it said of the length is
