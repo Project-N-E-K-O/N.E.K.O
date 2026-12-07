@@ -896,6 +896,8 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
         + (window.t ? window.t('character.personalityClear') : '恢复默认') + '</span>';
     form._personalitySyncSequence = 0;
     form._personalityUpdateEventSeq = 0;
+    form._lastCommittedPersonalitySyncSeq = 0;
+    form._personalitySyncFailed = false;
 
     // 人设版本滑钮（默认 v2，支持为老预设和默认底板角色一键切回原版 v1）
     const promptVersionRow = document.createElement('div');
@@ -960,6 +962,36 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             : (window.t ? window.t('character.personaPromptVersionV1Hint') : '当前使用原版 v1，开启可恢复新版 v2');
     }
 
+    async function resyncPromptVersionFromServer() {
+        const resyncSeq = (form._personalitySyncSequence || 0) + 1;
+        form._personalitySyncSequence = resyncSeq;
+        try {
+            const resp = await fetch(`/api/characters/character/${encodeURIComponent(name)}/persona-prompt-version`, {
+                cache: 'no-store',
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data || !data.success || !data.selection) {
+                throw new Error(data && data.error ? data.error : `Request failed: ${resp.status}`);
+            }
+            if (form._personalitySyncSequence !== resyncSeq) {
+                return true;
+            }
+            form._lastCommittedPersonalitySyncSeq = resyncSeq;
+            form._personalitySyncFailed = false;
+            applyCharacterPersonalitySelection(data.selection);
+            if (isPersonalityPanelAlive() && form.isConnected) {
+                refreshPersonalityDisplay();
+            }
+            return true;
+        } catch (resyncError) {
+            console.warn('重新拉取人设版本状态失败:', resyncError);
+            if (form._personalitySyncSequence === resyncSeq) {
+                form._personalitySyncFailed = true;
+            }
+            return false;
+        }
+    }
+
     promptVersionToggle.addEventListener('change', async function () {
         if (!name || isNew || promptVersionToggle.disabled) {
             return;
@@ -969,6 +1001,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
         const syncSequence = (form._personalitySyncSequence || 0) + 1;
         form._personalitySyncSequence = syncSequence;
         promptVersionToggle.disabled = true;
+        let serverRejected = false;
         try {
             const currentLang = (window.i18n && typeof window.i18n.language === 'string')
                 ? window.i18n.language
@@ -986,11 +1019,14 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             );
             const result = await response.json();
             if (!response.ok || !result.success) {
+                serverRejected = true;
                 throw new Error(result && result.error ? result.error : `Request failed: ${response.status}`);
             }
             if (form._personalitySyncSequence !== syncSequence) {
                 return;
             }
+            form._lastCommittedPersonalitySyncSeq = syncSequence;
+            form._personalitySyncFailed = false;
             applyCharacterPersonalitySelection(result.selection);
             if (isPersonalityPanelAlive() && form.isConnected) {
                 refreshPersonalityDisplay();
@@ -1019,12 +1055,25 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
         } catch (e) {
             console.error('切换人设版本失败:', e);
             if (form._personalitySyncSequence !== syncSequence) {
-                if (isPersonalityPanelAlive() && form.isConnected) {
+                if (form._personalitySyncFailed) {
+                    await resyncPromptVersionFromServer();
+                } else if (
+                    form._lastCommittedPersonalitySyncSeq === form._personalitySyncSequence
+                    && isPersonalityPanelAlive()
+                    && form.isConnected
+                ) {
                     refreshPersonalityDisplay();
                 }
                 return;
             }
-            promptVersionToggle.checked = previousChecked;
+            if (serverRejected) {
+                promptVersionToggle.checked = previousChecked;
+            } else {
+                // Network/transport failure: server commit outcome is unknown.
+                // Re-read authoritative server state instead of snapping back to stale cache.
+                form._personalitySyncFailed = true;
+                await resyncPromptVersionFromServer();
+            }
             if (typeof showAlert === 'function') {
                 await showAlert(window.t ? window.t('character.personaPromptVersionSaveFailed') : '切换人设版本失败');
             }
@@ -1053,6 +1102,8 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             }
             const commitSeq = (form._personalitySyncSequence || 0) + 1;
             form._personalitySyncSequence = commitSeq;
+            form._lastCommittedPersonalitySyncSeq = commitSeq;
+            form._personalitySyncFailed = false;
             applyCharacterPersonalitySelection(result.selection);
             if (isPersonalityPanelAlive() && form.isConnected) {
                 refreshPersonalityDisplay();
@@ -1082,6 +1133,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             }
         } catch (e) {
             console.error('清除人格设定失败:', e);
+            form._personalitySyncFailed = true;
             if (typeof showAlert === 'function') {
                 await showAlert(window.t ? window.t('character.personalityClearFailed') : '清除人格设定失败');
             }
@@ -1315,6 +1367,8 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
                 if (form._personalitySyncSequence !== syncSequence) {
                     return;
                 }
+                form._lastCommittedPersonalitySyncSeq = syncSequence;
+                form._personalitySyncFailed = false;
                 applyCharacterPersonalitySelection(result.selection);
                 if (isPersonalityPanelAlive() && form.isConnected) {
                     refreshPersonalityDisplay();
@@ -1324,6 +1378,9 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
                 }
             } catch (e) {
                 console.warn('刷新人格设定展示失败:', e);
+                if (form._personalitySyncSequence === syncSequence) {
+                    form._personalitySyncFailed = true;
+                }
             }
         };
         form._characterPersonalityUpdateHandler = handleCharacterPersonalityUpdated;
@@ -1342,6 +1399,8 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
                 if ((form._personalitySyncSequence || 0) !== initialHydrateSeq) {
                     return;
                 }
+                form._lastCommittedPersonalitySyncSeq = initialHydrateSeq;
+                form._personalitySyncFailed = false;
                 applyCharacterPersonalitySelection(data.selection);
                 if (isPersonalityPanelAlive() && form.isConnected) {
                     refreshPersonalityDisplay();

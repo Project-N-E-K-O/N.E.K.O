@@ -110,6 +110,8 @@ class ToolLeakFilter:
         # A call opener must not continue a word, including one whose end was
         # already emitted with an earlier chunk.
         self._last_visible_char = ""
+        self._stream_pos = 0
+        self._ignore_tool_code = False
         self._reset_call_state()
         self._reset_tool_code_state()
 
@@ -117,9 +119,11 @@ class ToolLeakFilter:
         if not chunk:
             return "", None
 
-        text = self._pending + str(chunk)
+        chunk_str = str(chunk)
+        text = self._pending + chunk_str
         had_pending = bool(self._pending)
         self._pending = ""
+        self._stream_pos += len(chunk_str)
         output: list[str] = []
         event: ToolLeakFilterEvent | None = None
 
@@ -197,6 +201,7 @@ class ToolLeakFilter:
             if pattern == _TOOL_CODE_PATTERN:
                 self._tool_code_in_fence = self._in_code_fence
                 self._tool_code_buffer = []
+                self._tool_code_open_offset = self._stream_pos - len(text)
             elif self._in_code_fence:
                 self._append_visible(output, "[tool-call markup omitted]")
             self._suppressing = True
@@ -213,26 +218,32 @@ class ToolLeakFilter:
         first_event: ToolLeakFilterEvent | None = None
         # A loop, not recursion: every recovered stretch can hold another
         # call or lone [tool_code] tag that never closes.
-        while self._suppressing:
-            if self._suppression_pattern == _INLINE_CALL_PATTERN and self._call_recovery:
-                # The call never closed, but an outer closer went by (inside an
-                # unclosed quote, or with an unclosed opener in a value): what
-                # followed the first one is the reply, not the call.
-                rest = "".join(self._call_recovery)
-                self._suppressed_chars -= len(rest)
-                event = self._finish_event(finalized=True)
-                first_event = first_event or event
-                self._last_visible_char = ""
-                recovered.append(_feed_in_pieces(self, rest))
-                continue
-            if self._suppression_pattern == _TOOL_CODE_PATTERN:
-                # A lone [tool_code] without [/tool_code] is ordinary text; emit
-                # the opening tag literally and re-scan the remainder for real leaks.
-                rest = self._release_unclosed_tool_code(recovered)
-                if rest:
+        prev_ignore_tool_code = self._ignore_tool_code
+        try:
+            while self._suppressing:
+                if self._suppression_pattern == _INLINE_CALL_PATTERN and self._call_recovery:
+                    # The call never closed, but an outer closer went by (inside an
+                    # unclosed quote, or with an unclosed opener in a value): what
+                    # followed the first one is the reply, not the call.
+                    rest = "".join(self._call_recovery)
+                    self._suppressed_chars -= len(rest)
+                    event = self._finish_event(finalized=True)
+                    first_event = first_event or event
+                    self._last_visible_char = ""
                     recovered.append(_feed_in_pieces(self, rest))
-                continue
-            break
+                    continue
+                if self._suppression_pattern == _TOOL_CODE_PATTERN:
+                    # We already scanned to EOF without seeing [/tool_code], so no later
+                    # [tool_code] tag can close either; emit the opener literally and re-scan
+                    # once with tool-code suppression disabled to keep recovery O(N).
+                    rest = self._release_unclosed_tool_code(recovered)
+                    self._ignore_tool_code = True
+                    if rest:
+                        recovered.append(_feed_in_pieces(self, rest))
+                    continue
+                break
+        finally:
+            self._ignore_tool_code = prev_ignore_tool_code
         if self._suppressing:
             self._suppressed_chars += len(self._pending)
             self._pending = ""
@@ -255,12 +266,15 @@ class ToolLeakFilter:
         self._fence_marker = ""
         self._fence_line_buffer = ""
         self._last_visible_char = ""
+        self._stream_pos = 0
+        self._ignore_tool_code = False
         self._reset_call_state()
         self._reset_tool_code_state()
 
     def _reset_tool_code_state(self) -> None:
         self._tool_code_buffer: list[str] = []
         self._tool_code_in_fence = False
+        self._tool_code_open_offset: int | None = None
 
     def _release_unclosed_tool_code(self, output: list[str]) -> str:
         """Emit an unclosed ``[tool_code]`` opener literally and return trailing text to re-scan."""
@@ -527,9 +541,10 @@ class ToolLeakFilter:
             if lead.endswith("<"):
                 start = len(lead) - 1
             best = (start, seed.end(), "seed_tool_call")
-        tool_code = _TOOL_CODE_OPEN_RE.search(text)
-        if tool_code and (best is None or tool_code.start() < best[0]):
-            best = (tool_code.start(), tool_code.end(), _TOOL_CODE_PATTERN)
+        if not self._ignore_tool_code:
+            tool_code = _TOOL_CODE_OPEN_RE.search(text)
+            if tool_code and (best is None or tool_code.start() < best[0]):
+                best = (tool_code.start(), tool_code.end(), _TOOL_CODE_PATTERN)
         inline = self._inline_call_start(text, stop=best[0] if best else len(text))
         if inline is not None:
             best = inline
@@ -677,7 +692,8 @@ class ToolLeakFilter:
 
     def _possible_marker_tail_len(self, text: str) -> int:
         best = self._seed_marker_tail_len(text)
-        best = max(best, self._tool_code_marker_tail_len(text))
+        if not self._ignore_tool_code:
+            best = max(best, self._tool_code_marker_tail_len(text))
         best = max(best, self._call_marker_tail_len(text))
         return max(best, self._structured_marker_tail_len(text))
 
@@ -1080,70 +1096,80 @@ def strip_tool_call_leaks_from_parts(
     rem_texts = list(texts)
     start_idx = 0
     last_visible_char = ""
+    fence_state: tuple[bool, str, str] = (False, "", "")
+    ignore_tool_code = False
     while start_idx < len(texts):
         leak_filter = ToolLeakFilter(tool_names=names)
         leak_filter._last_visible_char = last_visible_char
+        (
+            leak_filter._in_code_fence,
+            leak_filter._fence_marker,
+            leak_filter._fence_line_buffer,
+        ) = fence_state
+        leak_filter._ignore_tool_code = ignore_tool_code
         part_out = [""] * (len(texts) - start_idx)
-        tc_open_rel_idx: int | None = None
-        tc_open_held = ""
+        part_ranges: list[tuple[int, int]] = []
+        pos = 0
         for rel_idx, text in enumerate(rem_texts[start_idx:]):
-            was_tc = leak_filter._suppressing and leak_filter._suppression_pattern == _TOOL_CODE_PATTERN
+            part_ranges.append((pos, pos + len(text)))
+            pos += len(text)
+            was_suppressing = leak_filter._suppressing
             held = leak_filter._pending
             shown = _feed_in_pieces(leak_filter, text)
-            if rel_idx > 0 and held:
+            if rel_idx > 0 and held and not was_suppressing:
                 # What the previous part held back comes out first, as far as it
                 # was not the start of a call.
                 given_back = len(os.path.commonprefix([held, shown]))
                 part_out[rel_idx - 1] += shown[:given_back]
                 shown = shown[given_back:]
             part_out[rel_idx] = shown
-            now_tc = leak_filter._suppressing and leak_filter._suppression_pattern == _TOOL_CODE_PATTERN
-            if now_tc and not was_tc:
-                tc_open_rel_idx = rel_idx
-                tc_open_held = held
-            elif not now_tc:
-                tc_open_rel_idx = None
-                tc_open_held = ""
 
         if (
             leak_filter._suppressing
             and leak_filter._suppression_pattern == _TOOL_CODE_PATTERN
-            and tc_open_rel_idx is not None
+            and leak_filter._tool_code_open_offset is not None
         ):
             buffered = "".join(leak_filter._tool_code_buffer) + leak_filter._pending
             open_match = _TOOL_CODE_OPEN_RE.match(buffered)
             if open_match is not None:
-                for i in range(tc_open_rel_idx + 1):
-                    cleaned[start_idx + i] += part_out[i]
+                open_start = leak_filter._tool_code_open_offset
+                open_end = open_start + open_match.end()
                 open_tag = buffered[: open_match.end()]
-                open_abs_idx = start_idx + tc_open_rel_idx
-                prefix_len = 0
-                if tc_open_held and open_abs_idx > 0 and open_tag.startswith(tc_open_held):
-                    prefix_len = len(tc_open_held)
-                    # Distribute any cross-part held opener prefix back to its owning part(s).
-                    rem_prefix = open_tag[:prefix_len]
-                    j = open_abs_idx - 1
-                    while rem_prefix and j >= start_idx:
-                        cap = len(rem_texts[j])
-                        take = min(len(rem_prefix), cap)
-                        if take > 0:
-                            cleaned[j] += rem_prefix[-take:]
-                            rem_prefix = rem_prefix[:-take]
-                        j -= 1
-                    if rem_prefix:
-                        cleaned[start_idx] += rem_prefix
-                tag_in_open_part = open_tag[prefix_len:]
-                cleaned[open_abs_idx] += tag_in_open_part
-                later_len = sum(len(rem_texts[k]) for k in range(open_abs_idx + 1, len(texts)))
-                buffered_from_open_part = len(buffered) - prefix_len - later_len
-                rest_of_open_part_len = max(0, buffered_from_open_part - len(tag_in_open_part))
+                # Fence state at this point reflects the exact boundary just before
+                # open_tag (tool-code suppression never advances _track_code_fences).
+                leak_filter._track_code_fences(open_tag)
+                fence_state = (
+                    leak_filter._in_code_fence,
+                    leak_filter._fence_marker,
+                    leak_filter._fence_line_buffer,
+                )
                 last_visible_char = open_tag[-1] if open_tag else last_visible_char
-                if rest_of_open_part_len > 0:
-                    rem_texts[open_abs_idx] = rem_texts[open_abs_idx][-rest_of_open_part_len:]
-                    start_idx = open_abs_idx
-                else:
-                    rem_texts[open_abs_idx] = ""
-                    start_idx = open_abs_idx + 1
+                # The pass reached EOF without seeing [/tool_code], so no remaining
+                # [tool_code] tag can close; disable tool-code suppression for a single
+                # O(N) replay pass while continuing to filter real tool calls.
+                ignore_tool_code = True
+
+                next_start_idx = len(texts)
+                for rel_idx, (p_start, p_end) in enumerate(part_ranges):
+                    abs_idx = start_idx + rel_idx
+                    if p_end <= open_start:
+                        cleaned[abs_idx] += part_out[rel_idx]
+                        continue
+                    if p_start < open_end:
+                        cleaned[abs_idx] += part_out[rel_idx]
+                        ov_start = max(p_start, open_start) - p_start
+                        ov_end = min(p_end, open_end) - p_start
+                        if ov_end > ov_start:
+                            cleaned[abs_idx] += rem_texts[abs_idx][ov_start:ov_end]
+                        if p_end > open_end:
+                            rem_texts[abs_idx] = rem_texts[abs_idx][open_end - p_start:]
+                            next_start_idx = abs_idx
+                            break
+                        rem_texts[abs_idx] = ""
+                        continue
+                    next_start_idx = abs_idx
+                    break
+                start_idx = next_start_idx
                 continue
 
         tail, _event = leak_filter.finalize()

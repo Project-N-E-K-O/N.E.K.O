@@ -848,20 +848,6 @@ async def _update_character_persona_selection_serialized(name: str, request: Req
         return JSONResponse({'success': False, 'error': '角色不存在'}, status_code=404)
 
     current_version = _resolve_character_prompt_version(character_payload)
-    if (
-        requested_version is not None
-        and requested_version != current_version
-        and _has_custom_system_prompt(character_payload)
-    ):
-        return JSONResponse(
-            {
-                "success": False,
-                "error_code": "custom_system_prompt_unsupported",
-                "error": "Custom system prompt cards do not support v1/v2 switching",
-            },
-            status_code=400,
-        )
-
     selected_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     request_language = _get_persona_payload_request_language(payload, request)
     effective_version = requested_version or current_version
@@ -874,6 +860,23 @@ async def _update_character_persona_selection_serialized(name: str, request: Req
     )
     if override_payload is None:
         return JSONResponse({'success': False, 'error': '无效的人格预设'}, status_code=400)
+
+    resolved_override_version = str(override_payload.get("prompt_version") or "").strip().lower()
+    if (
+        (
+            (requested_version is not None and requested_version != current_version)
+            or (resolved_override_version and resolved_override_version != current_version)
+        )
+        and _has_custom_system_prompt(character_payload)
+    ):
+        return JSONResponse(
+            {
+                "success": False,
+                "error_code": "custom_system_prompt_unsupported",
+                "error": "Custom system prompt cards do not support v1/v2 switching",
+            },
+            status_code=400,
+        )
 
     previous_characters = copy.deepcopy(characters)
     existing_override = get_reserved(character_payload, "persona_override", default=None)

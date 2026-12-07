@@ -2698,6 +2698,20 @@ async def test_persona_prompt_version_toggle_supports_presets_default_base_guard
             )
             assert reject_custom_sel.status_code == 400
             assert _parse_json_response(reject_custom_sel)["error_code"] == "custom_system_prompt_unsupported"
+            # Even if a custom system_prompt card was stored as v1, selecting a v2-only preset
+            # (with prompt_version="v1" or omitted) must not silently upgrade it to v2.
+            chars_custom_v1 = config_manager.load_characters()
+            chars_custom_v1["猫娘"][name]["_reserved"]["persona_prompt_version"] = "v1"
+            config_manager.save_characters(chars_custom_v1)
+            reject_custom_v2_only = await router_module.update_character_persona_selection(
+                name,
+                _DummyRequest({"preset_id": "natural_chat", "source": "settings", "prompt_version": "v1"}),
+            )
+            assert reject_custom_v2_only.status_code == 400
+            assert _parse_json_response(reject_custom_v2_only)["error_code"] == "custom_system_prompt_unsupported"
+            chars_custom_v1 = config_manager.load_characters()
+            chars_custom_v1["猫娘"][name]["_reserved"].pop("persona_prompt_version", None)
+            config_manager.save_characters(chars_custom_v1)
             _, _, _, _, _, custom_map, _, _, _ = config_manager.get_character_data()
             assert "antique bookshop owner" in custom_map[name]
 

@@ -968,6 +968,40 @@ def test_unclosed_tool_code_tag_is_released_literally_without_swallowing_reply()
         ["A [tool_", "code] note", "B default_api:x(a=1) C"],
         tool_names=_PVZ_TOOLS,
     ) == ["A [tool_", "code] note", "B  C"]
+    # Replacement opener in same part after closing an earlier block attributes to the new part.
+    assert strip_tool_call_leaks_from_parts(
+        ["[tool_code]secret", "[/tool_code] hello [tool_code] note"],
+        tool_names=_PVZ_TOOLS,
+    ) == ["", " hello [tool_code] note"]
+    assert strip_tool_call_leaks_from_parts(
+        ["[tool_code]secret", "[/tool_code][tool_code] note"],
+        tool_names=_PVZ_TOOLS,
+    ) == ["", "[tool_code] note"]
+    # Split close tag followed immediately by '[' in the next part never shifts '[' back.
+    assert strip_tool_call_leaks_from_parts(
+        ["[tool_code]secret[", "/tool_code][ok]"],
+        tool_names=_PVZ_TOOLS,
+    ) == ["", "[ok]"]
+    # Held '[' already emitted back to part 0 is never double-credited onto a later opener.
+    assert strip_tool_call_leaks_from_parts(
+        ["A [", "x [tool_code] note default_api:x(a=1) C"],
+        tool_names=_PVZ_TOOLS,
+    ) == ["A [", "x [tool_code] note  C"]
+    # Code fence state is preserved across unclosed [tool_code] replay so fenced leaks still get placeholder.
+    assert strip_tool_call_leaks_from_parts(
+        ["```text\n[tool_code] note", "\ndefault_api:x(a=1)\n```"],
+        tool_names=_PVZ_TOOLS,
+    ) == ["```text\n[tool_code] note", "\n[tool-call markup omitted]\n```"]
+    # Repeated unclosed [tool_code] tags recover in a single O(N) pass while still stripping trailing calls.
+    repeated_unclosed = "[tool_code] " * 500
+    assert strip_tool_call_leaks(
+        repeated_unclosed + "default_api:x(a=1) end",
+        tool_names=_PVZ_TOOLS,
+    ) == repeated_unclosed + " end"
+    assert strip_tool_call_leaks_from_parts(
+        [repeated_unclosed, "default_api:x(a=1) end"],
+        tool_names=_PVZ_TOOLS,
+    ) == [repeated_unclosed, " end"]
 
     # Closed [tool_code] inside a code fence is still replaced with the placeholder.
     fenced = "```text\n[tool_code]secret[/tool_code]\n```"
