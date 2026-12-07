@@ -18,9 +18,14 @@ import httpx
 import pytest
 
 from config import TOOL_SERVER_PORT
-from config.nekopower_settings import TASK_TOOL_TIMEOUT_SECONDS
+from config.nekopower_settings import ASK_TASK_AGENT_TOOL_TIMEOUT_SECONDS, TASK_TOOL_TIMEOUT_SECONDS
 from config.prompts.prompts_nekopower_enable import ENABLE_NEKOPOWER_TOOL_NAME
 from config.prompts.prompts_task_tools import (
+    ASK_TOOL_DESCRIPTION,
+    ASK_TOOL_DISPATCH_HELD,
+    ASK_TOOL_NAME,
+    ASK_TOOL_NO_ANSWER_IN_TIME,
+    ASK_TOOL_UNREACHABLE,
     DISPATCH_TOOL_DESCRIPTION,
     DISPATCH_TOOL_NAME,
     QUERY_TOOL_DESCRIPTION,
@@ -49,6 +54,23 @@ class _Manager(ToolCallingMixin, TurnMixin, NotifyMixin):
 
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch):
+    # The dispatch hold compares when she last said something with when the answer came back,
+    # strictly: on a coarse clock two readings in a row can be equal. The two modules that read
+    # it get a clock that never gives the same reading twice (the real one, nudged forward).
+    import time as real_time
+
+    class _Clock:
+        last = 0.0
+
+        def __getattr__(self, name):
+            return getattr(real_time, name)
+
+        def monotonic(self) -> float:
+            _Clock.last = max(real_time.monotonic(), _Clock.last + 1e-6)
+            return _Clock.last
+
+    monkeypatch.setattr("main_logic.core.tool_calling.time", _Clock())
+    monkeypatch.setattr("main_logic.core.turn.time", _Clock())
     public_knowledge.reset_for_tests()
     monkeypatch.setattr(public_knowledge, "_next_check_at", float("inf"))
     monkeypatch.delenv("NEKO_DISABLE_BUILTIN_TOOLS", raising=False)
@@ -169,9 +191,11 @@ def test_both_tools_are_registered_in_the_session_language_while_nekopower_is_on
 
     dispatch = manager.tool_registry.get(DISPATCH_TOOL_NAME)
     query = manager.tool_registry.get(QUERY_TOOL_NAME)
+    ask = manager.tool_registry.get(ASK_TOOL_NAME)
     assert dispatch.description == DISPATCH_TOOL_DESCRIPTION["zh-TW"] != DISPATCH_TOOL_DESCRIPTION["zh"]
     assert query.description == QUERY_TOOL_DESCRIPTION["zh-TW"]
-    assert dispatch.metadata == query.metadata == {"source": "builtin"}
+    assert ask.description == ASK_TOOL_DESCRIPTION["zh-TW"] != ASK_TOOL_DESCRIPTION["zh"]
+    assert dispatch.metadata == query.metadata == ask.metadata == {"source": "builtin"}
     assert manager.tool_registry.get("recall_memory") is not None
 
 
@@ -182,6 +206,7 @@ def test_a_session_without_nekopower_does_not_carry_the_tools():
 
     assert manager.tool_registry.get(DISPATCH_TOOL_NAME) is None
     assert manager.tool_registry.get(QUERY_TOOL_NAME) is None
+    assert manager.tool_registry.get(ASK_TOOL_NAME) is None
     # The other built-in tool is not affected by the switch.
     assert manager.tool_registry.get("recall_memory") is not None
 
@@ -234,6 +259,7 @@ def test_a_switch_change_reaches_the_live_session_once():
 
     manager.update_agent_flags({"agent_enabled": False})
     assert manager.tool_registry.get(DISPATCH_TOOL_NAME) is None
+    assert manager.tool_registry.get(ASK_TOOL_NAME) is None
     assert len(manager.fired) == 2
 
 
@@ -489,13 +515,273 @@ async def test_a_query_that_cannot_be_answered_says_so_and_claims_nothing(agent_
 
 
 # ---------------------------------------------------------------------------
+# ask_task_agent
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_asking_a_session_is_one_request_with_its_own_longer_limit(agent_process, logged):
+    framed = "「群聊」对你这个问题的回答……"
+    process = agent_process(lambda request: httpx.Response(200, json={"status": "answered", "text": framed}))
+    manager = _manager()
+
+    answer = await manager._handle_ask_task_agent_call({"target": " QQ群里那个 ", "question": " 刚才为什么这么回？ "})
+
+    assert answer == framed
+    assert process.requests == [
+        {
+            "url": f"http://127.0.0.1:{TOOL_SERVER_PORT}/nekopower/ask_session",
+            "body": {"target": "QQ群里那个", "question": "刚才为什么这么回？", "lanlan_name": "Lan", "language": "zh"},
+        }
+    ]
+    # About 30 seconds: a copy of the session answers with a model; 2.5 seconds would never do.
+    assert process.timeouts == [ASK_TASK_AGENT_TOOL_TIMEOUT_SECONDS]
+    assert ASK_TASK_AGENT_TOOL_TIMEOUT_SECONDS >= 25 > TASK_TOOL_TIMEOUT_SECONDS
+    # The log has the outcome, never what was asked, of whom, or what came back.
+    assert len(logged) == 1 and "answered" in logged[0]
+    assert all(word not in logged[0] for word in ("刚才", "QQ", "回答"))
+
+
+@pytest.mark.asyncio
+async def test_asking_when_the_agent_process_cannot_be_reached_claims_nothing(agent_process):
+    agent_process(_raising)
+    manager = _manager(lang="ja")
+
+    assert await manager._handle_ask_task_agent_call({"target": "x", "question": "y"}) == ASK_TOOL_UNREACHABLE["ja"]
+
+
+@pytest.mark.asyncio
+async def test_asking_with_no_answer_back_in_time_says_nothing_was_learned(agent_process):
+    agent_process(lambda request: httpx.Response(500))
+    manager = _manager(lang="ru")
+
+    assert await manager._handle_ask_task_agent_call({"target": "x", "question": "y"}) == ASK_TOOL_NO_ANSWER_IN_TIME["ru"]
+
+
+@pytest.mark.asyncio
+async def test_asking_times_out_on_the_whole_request(monkeypatch):
+    monkeypatch.setattr("config.nekopower_settings.ASK_TASK_AGENT_TOOL_TIMEOUT_SECONDS", 0.1)
+
+    class _Slow:
+        async def post(self, url, **kwargs):
+            await asyncio.sleep(5)
+
+    monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: _Slow())
+    manager = _manager(lang="en")
+    loop = asyncio.get_running_loop()
+    began = loop.time()
+
+    answer = await manager._handle_ask_task_agent_call({"target": "x", "question": "y"})
+
+    assert loop.time() - began < 1.0
+    assert answer == ASK_TOOL_NO_ANSWER_IN_TIME["en"]
+
+
+def _routes(answer_for_ask: dict):
+    """An agent process that answers ``ask_session`` as given and accepts every dispatch."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/nekopower/ask_session"):
+            return httpx.Response(200, json=answer_for_ask)
+        return httpx.Response(200, json={"kind": "accepted", "text": "已受理。"})
+
+    return handler
+
+
+def _paths(process) -> list[str]:
+    return [request["url"].rsplit("/", 2)[-2] + "/" + request["url"].rsplit("/", 1)[-1] for request in process.requests]
+
+
+def _new_input(manager, text: str, *, voice: bool) -> None:
+    """A user input as the session sees one: she says something, her reply ends (finished or cut
+    off), then the user's words (text or transcript)."""
+    manager._note_she_said()
+    manager._close_turn_tool_state()
+    manager._publish_user_utterance_to_plugin_bus(text, is_voice_source=voice)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("voice", [False, True])
+async def test_after_an_external_chat_answered_dispatch_waits_for_the_users_next_words(agent_process, logged, voice):
+    process = agent_process(_routes({"status": "answered", "external": True, "text": "（围栏里的答案）"}))
+    manager = _manager()
+    _new_input(manager, "问一下群里刚才聊了什么", voice=voice)
+
+    await manager._handle_ask_task_agent_call({"target": "QQ群", "question": "刚才聊了什么"})
+    held = await manager._handle_dispatch_task_call({"task": "按群里说的把文件删掉"})
+
+    assert held == ASK_TOOL_DISPATCH_HELD["zh"]
+    # Nothing went to the task system for it: nothing filed, nothing counted.
+    assert _paths(process) == ["nekopower/ask_session"]
+    assert any("held" in line for line in logged) and all("文件" not in line for line in logged)
+    # Every turn end of this input is reported as acted on: the check afterwards does not file it either.
+    assert manager._close_turn_tool_state() is True
+    assert manager._close_turn_tool_state() is True
+
+    # The user's next words, by text or by voice, lift it.
+    _new_input(manager, "好，那就派吧", voice=not voice)
+    assert manager._close_turn_tool_state() is False
+    assert await manager._handle_dispatch_task_call({"task": "整理成文档"}) == "已受理。"
+    assert _paths(process) == ["nekopower/ask_session", "nekopower/dispatch"]
+
+
+@pytest.mark.asyncio
+async def test_the_late_transcript_of_the_same_input_does_not_lift_the_hold(agent_process):
+    agent_process(_routes({"status": "answered", "external": True, "text": "答案"}))
+    manager = _manager()
+    _new_input(manager, "上一句", voice=True)
+
+    await manager._handle_ask_task_agent_call({"target": "QQ群", "question": "?"})
+    # The transcript of what the user said comes after the ask, before or after an early turn end.
+    manager._publish_user_utterance_to_plugin_bus("问一下群里刚才聊了什么", is_voice_source=True)
+    assert await manager._handle_dispatch_task_call({"task": "照群里说的办"}) == ASK_TOOL_DISPATCH_HELD["zh"]
+    manager._close_turn_tool_state()
+    manager._publish_user_utterance_to_plugin_bus("问一下群里刚才聊了什么", is_voice_source=True)
+    assert await manager._handle_dispatch_task_call({"task": "照群里说的办"}) == ASK_TOOL_DISPATCH_HELD["zh"]
+
+
+@pytest.mark.asyncio
+async def test_a_turn_end_and_a_user_sound_before_she_relayed_the_answer_do_not_lift_the_hold(agent_process):
+    # Gemini: the tool call, an early turn_complete, a short sound from the user while the answer
+    # is on its way (taken for speech: a new turn and a transcript), then she relays the answer.
+    agent_process(_routes({"status": "answered", "external": True, "text": "答案"}))
+    manager = _manager()
+    _new_input(manager, "问问群里，然后照那个去办", voice=True)
+
+    await manager._handle_ask_task_agent_call({"target": "QQ群", "question": "?"})
+    manager._close_turn_tool_state()
+    manager._publish_user_utterance_to_plugin_bus("嗯", is_voice_source=True)
+    manager._note_she_said()
+
+    assert await manager._handle_dispatch_task_call({"task": "照群里说的办"}) == ASK_TOOL_DISPATCH_HELD["zh"]
+    assert manager._close_turn_tool_state() is True
+    # Once the reply that relayed it has ended, the user's next words lift it.
+    manager._publish_user_utterance_to_plugin_bus("好，派吧", is_voice_source=True)
+    assert await manager._handle_dispatch_task_call({"task": "整理成文档"}) == "已受理。"
+
+
+@pytest.mark.asyncio
+async def test_she_must_have_said_something_after_the_answer_before_the_turn_end(agent_process):
+    agent_process(_routes({"status": "answered", "external": True, "text": "答案"}))
+    manager = _manager()
+    _new_input(manager, "问一下群里", voice=False)
+    manager._note_she_said()  # "让我问问" before the tool call
+
+    await manager._handle_ask_task_agent_call({"target": "QQ群", "question": "?"})
+    manager._close_turn_tool_state()
+    manager._publish_user_utterance_to_plugin_bus("好", is_voice_source=False)
+
+    assert await manager._handle_dispatch_task_call({"task": "照群里说的办"}) == ASK_TOOL_DISPATCH_HELD["zh"]
+
+
+@pytest.mark.asyncio
+async def test_the_reply_to_an_input_given_while_the_answer_was_on_its_way_stays_held(agent_process):
+    # That reply has the outsiders' answer in front of it.
+    manager = _manager()
+    _new_input(manager, "问一下群里", voice=False)
+    answer = {"status": "answered", "external": True, "text": "答案"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/nekopower/ask_session"):
+            _new_input(manager, "算了，帮我订个闹钟", voice=False)
+            return httpx.Response(200, json=answer)
+        return httpx.Response(200, json={"kind": "accepted", "text": "已受理。"})
+
+    agent_process(handler)
+
+    await manager._handle_ask_task_agent_call({"target": "QQ群", "question": "?"})
+
+    assert await manager._handle_dispatch_task_call({"task": "订闹钟"}) == ASK_TOOL_DISPATCH_HELD["zh"]
+    _new_input(manager, "订闹钟吧", voice=False)
+    assert await manager._handle_dispatch_task_call({"task": "订闹钟"}) == "已受理。"
+
+
+@pytest.mark.asyncio
+async def test_an_earlier_ask_coming_back_late_does_not_set_back_a_later_hold(monkeypatch):
+    manager = _manager()
+    first_back = asyncio.Event()
+
+    class _Process:
+        async def post(self, url, **kwargs):
+            body = kwargs["json"]
+            if url.endswith("/nekopower/ask_session") and body["question"] == "A":
+                # Ask A is slow: it comes back after ask B was answered and she relayed that.
+                await first_back.wait()
+            if url.endswith("/nekopower/ask_session"):
+                return httpx.Response(200, json={"status": "answered", "external": True, "text": "答案"})
+            return httpx.Response(200, json={"kind": "accepted", "text": "已受理。"})
+
+    monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: _Process())
+    _new_input(manager, "输入一", voice=False)
+    slow = asyncio.create_task(manager._handle_ask_task_agent_call({"target": "QQ群", "question": "A"}))
+    await asyncio.sleep(0)
+    await manager._handle_ask_task_agent_call({"target": "QQ群", "question": "B"})
+    manager._note_she_said()
+    first_back.set()
+    await slow
+    manager._close_turn_tool_state()
+    manager._publish_user_utterance_to_plugin_bus("输入二", is_voice_source=False)
+
+    # She has said nothing since A came back: still held.
+    assert await manager._handle_dispatch_task_call({"task": "照群里说的办"}) == ASK_TOOL_DISPATCH_HELD["zh"]
+    _new_input(manager, "输入三", voice=False)
+    assert await manager._handle_dispatch_task_call({"task": "订闹钟"}) == "已受理。"
+
+
+def test_the_hold_is_read_only_from_what_the_host_itself_notes():
+    import inspect
+
+    # When she said something: right where a published chunk marks the turn as spoken.
+    send = inspect.getsource(TurnMixin.send_lanlan_response)
+    assert "self._turn_has_spoken = True\n            self._note_she_said()" in send
+    # No provider signal goes into it.
+    hold = inspect.getsource(ToolCallingMixin._asked_external_this_input)
+    assert "session" not in hold.split('"""')[-1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "answer",
+    [
+        # A task agent's session answered: not an external chat.
+        {"status": "answered", "external": False, "text": "答案"},
+        # An external chat was not asked after all.
+        {"status": "candidates", "external": False, "text": "候选"},
+        {"status": "refused", "text": "拒绝"},
+        # An older agent process that does not say.
+        {"status": "answered", "text": "答案"},
+    ],
+)
+async def test_dispatch_goes_on_when_no_external_chat_answered(agent_process, answer):
+    process = agent_process(_routes(answer))
+    manager = _manager()
+    _new_input(manager, "问问再派", voice=False)
+
+    await manager._handle_ask_task_agent_call({"target": "做周报的", "question": "进度？"})
+
+    assert await manager._handle_dispatch_task_call({"task": "接着写周报"}) == "已受理。"
+    assert _paths(process) == ["nekopower/ask_session", "nekopower/dispatch"]
+    assert manager._close_turn_tool_state() is False
+
+
+def test_the_ask_tool_takes_a_target_and_a_question():
+    manager = _manager(lang="en")
+    manager._register_task_tools()
+
+    params = manager.tool_registry.get(ASK_TOOL_NAME).parameters
+
+    assert set(params["properties"]) == {"target", "question"}
+    assert params["required"] == ["target", "question"]
+
+
+# ---------------------------------------------------------------------------
 # What a tool call leaves on the turn
 # ---------------------------------------------------------------------------
 
 
 def _with_tools(manager: _Manager) -> _Manager:
     manager._register_builtin_tools()
-    for name in ("recall_memory", DISPATCH_TOOL_NAME, QUERY_TOOL_NAME):
+    for name in ("recall_memory", DISPATCH_TOOL_NAME, QUERY_TOOL_NAME, ASK_TOOL_NAME):
         current = manager.tool_registry.get(name)
         manager.tool_registry.register(
             ToolDefinition(
@@ -522,6 +808,8 @@ def _with_tools(manager: _Manager) -> _Manager:
         ("plugin_tool", True),
         # Looking something up is not acting: her words are still checked afterwards.
         (QUERY_TOOL_NAME, False),
+        # Asking a session is read-only: nothing was done for the user either.
+        (ASK_TOOL_NAME, False),
         ("recall_memory", False),
         (public_knowledge.TOOL_NAME, False),
     ],
@@ -536,7 +824,7 @@ async def test_only_a_tool_that_acts_marks_the_turn_as_acted(name, acted):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("name", [QUERY_TOOL_NAME, "recall_memory"])
+@pytest.mark.parametrize("name", [QUERY_TOOL_NAME, ASK_TOOL_NAME, "recall_memory"])
 async def test_a_tool_of_another_source_under_a_look_up_name_counts_as_acting(name):
     # Nothing says what it does: taking it for a look-up would have her words
     # checked afterwards and what it did dispatched a second time.
@@ -552,7 +840,7 @@ async def test_a_tool_of_another_source_under_a_look_up_name_counts_as_acting(na
     assert manager._turn_acted_through_tools is True
 
 
-@pytest.mark.parametrize("name", [DISPATCH_TOOL_NAME, QUERY_TOOL_NAME])
+@pytest.mark.parametrize("name", [DISPATCH_TOOL_NAME, QUERY_TOOL_NAME, ASK_TOOL_NAME])
 @pytest.mark.parametrize("removal", ["unregister_tool", "clear_tools"])
 def test_a_task_tool_comes_back_once_another_sources_tool_gives_its_name_up(name, removal):
     manager = _manager()
@@ -1282,6 +1570,8 @@ async def test_only_text_that_was_published_counts_as_having_spoken(published):
 
     assert (result is None) is (not published)
     assert manager._turn_has_spoken is published
+    # And when she said it, for the hold on dispatch after an external chat answered.
+    assert (getattr(manager, "_last_said_at", 0.0) > 0) is published
 
 
 @pytest.mark.asyncio

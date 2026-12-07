@@ -240,6 +240,37 @@ async def test_with_the_master_switch_off_dispatches_checks_and_tells_nothing(wi
     assert wiring.llm.calls == []
 
 
+async def test_asking_a_session_with_the_master_switch_off_builds_nothing(wiring, monkeypatch):
+    monkeypatch.setattr(wiring.shared.Modules, "analyzer_enabled", False)
+
+    asked = await wiring.runtime.nekopower_ask_session(
+        {"target": "QQ群里那个", "question": "刚才聊了什么", "lanlan_name": "Lan", "language": "en"}
+    )
+
+    assert asked == {"success": True, "status": "disabled", "text": "Cannot be done: NekoPower is switched off"}
+    assert wiring.host_mount.peek_host() is None
+    assert wiring.llm.calls == []
+
+
+async def test_asking_a_session_reaches_the_host_and_calls_no_model_when_none_may_be_asked(wiring):
+    asked = await wiring.runtime.nekopower_ask_session(
+        {"target": "QQ群里那个", "question": "刚才聊了什么", "lanlan_name": "Lan", "language": "zh-CN"}
+    )
+
+    assert (asked["success"], asked["status"], asked["reason"], asked["model_calls"]) == (True, "refused", "nothing", 0)
+    assert asked["text"]
+    assert wiring.host_mount.peek_host() is not None
+    assert wiring.llm.calls == []
+
+
+async def test_asking_a_session_needs_the_character(wiring):
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as raised:
+        await wiring.runtime.nekopower_ask_session({"target": "x", "question": "y"})
+    assert raised.value.status_code == 400
+
+
 async def test_with_the_master_switch_alone_dispatches_checks_and_tells_reach_the_host(wiring, monkeypatch):
     # No plugin, no browser and no keyboard and mouse: the task agent side, the analyzer and the
     # host's support are there all the same, and a task agent may ask for what it finds off.

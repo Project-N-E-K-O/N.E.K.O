@@ -70,7 +70,7 @@ Agent 启动时，进程会初始化 capability state（只看本地条件，不
 
 ### HTTP ownership
 
-- **`:48915` Tool Server** —— Agent flag/capability、主对话两个任务工具背后的内部派发和查询路由、任务查看、取消、health，以及 deferred 完成回调。
+- **`:48915` Tool Server** —— Agent flag/capability、主对话任务工具背后的内部派发、查询和问会话路由、任务查看、取消、health，以及 deferred 完成回调。
 - **`:48916` 内嵌 user-plugin 服务** —— 已安装插件发现、run lifecycle、market bridge 目标和 deferred plugin completion 支持。
 
 主服务器把公开 `/api/agent/*` surface 代理到这些内部服务。浏览器代码应把主服务器响应视为权威状态，而不是调用进程本地对象。

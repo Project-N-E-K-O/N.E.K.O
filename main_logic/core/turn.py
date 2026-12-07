@@ -1359,6 +1359,10 @@ class TurnMixin:
             reply_turn.turn_ended = True
         return turn_end_msg
 
+    def _note_she_said(self) -> None:
+        """Note when she last said something (published text): see ToolCallingMixin._asked_external_this_input."""
+        self._last_said_at = time.monotonic()
+
     def _close_turn_tool_state(self) -> bool:
         """Reset what a turn noted about its tool calls; returns whether it acted through one.
 
@@ -1367,6 +1371,12 @@ class TurnMixin:
         ``__init__`` (bare test managers).
         """
         acted = bool(getattr(self, "_turn_acted_through_tools", False))
+        # A turn in which (or since the user last spoke) she was handed an answer from an
+        # external chat is not checked afterwards either: the check could file what
+        # outsiders said there as work she agreed to, which dispatch itself refuses then.
+        acted = acted or bool(getattr(self, "_asked_external_this_input", lambda: False)())
+        # A turn ended: what the user says from now on follows what she said up to here.
+        self._turn_end_said_at = float(getattr(self, "_last_said_at", 0.0))
         self._turn_acted_through_tools = False
         self._turn_has_spoken = False
         # The user's words belong to the turn they started. A later turn she
@@ -2304,6 +2314,11 @@ class TurnMixin:
         # downstream Markdown/code-block grounding sees the exact lines while
         # the plugin bus event still publishes ``cleaned``.
         self._latest_user_utterance = text
+        # A user utterance, by text or by voice (a transcript may come late, after the reply of
+        # its own input began): it follows what she had said by the last turn end, which lifts
+        # the hold on dispatch after an external chat answered once that came after the answer
+        # (``ToolCallingMixin._asked_external_this_input``).
+        self._utterance_after_said_at = float(getattr(self, "_turn_end_said_at", 0.0))
         published_at = time.time() if ts is None else ts
         event_id = uuid4().hex
         # Plugin conversations bus: original user wording, paired with _publish_ai_message_to_plugin_bus;
@@ -3232,6 +3247,7 @@ class TurnMixin:
             # longer leaves the user facing silence. Not before the check
             # above: text it turns away was never said.
             self._turn_has_spoken = True
+            self._note_she_said()
 
         # Append to current AI text buffer, later flushed for activity-tracker
         # unfinished_thread detection. Rejected guarded publishing must not pollute buffers,

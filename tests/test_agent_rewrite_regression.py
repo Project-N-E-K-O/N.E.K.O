@@ -357,6 +357,7 @@ def test_agent_server_expected_event_driven_endpoints_exist():
         "/browser_use/availability",
         "/nekopower/dispatch",
         "/nekopower/query",
+        "/nekopower/ask_session",
         "/nekopower/brief",
         "/builtin/activity",
         "/builtin/stop",

@@ -178,6 +178,17 @@ def build_limit_registry() -> dict[str, LimitSpec]:
             enforced_by="always",
         ),
         LimitSpec(
+            # The main dialogue asking a session (``ask_task_agent``): a pool of
+            # its own, counted globally the way ``side_answer_max_per_hour`` is.
+            key="ask_task_agent_max_per_hour",
+            default=float(settings.MAIN_ASK_TASK_AGENT_PER_HOUR),
+            unit="count",
+            scope="global",
+            min_value=1.0,
+            max_bonus=100.0 - float(settings.MAIN_ASK_TASK_AGENT_PER_HOUR),
+            enforced_by="always",
+        ),
+        LimitSpec(
             key="owner_dm_extract_max_batches",
             default=float(settings.MESSENGER_OWNER_DM_EXTRACTION_MAX_BATCHES),
             unit="count",
