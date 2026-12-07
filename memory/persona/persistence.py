@@ -260,7 +260,7 @@ class PersistenceMixin:
                 data = await read_json_async(path)
         except FileNotFoundError:
             return self._empty_persona()
-        except (json.JSONDecodeError, OSError) as e:
+        except (json.JSONDecodeError, UnicodeDecodeError, OSError) as e:
             logger.warning(f"[Persona] 只读加载失败: {e}")
             return None
         if isinstance(data, dict):

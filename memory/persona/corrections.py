@@ -1060,9 +1060,19 @@ def _backfill_ambiguous_correction_ids(
                     or receipt_candidate in known_ambiguous_receipt_tokens
                 )
             )
+            scope_info = (
+                _resolve_correction_item_scope(row)
+                if receipt_candidate and isinstance(persona, dict) else None
+            )
+            receipt_marked = bool(
+                scope_info is not None
+                and _is_correction_already_applied(
+                    persona, scope_info[0], scope_info[1], receipt_candidate,
+                )
+            )
             preferred_legacy = (
                 receipt_candidate
-                if receipt_candidate and not receipt_is_ambiguous
+                if receipt_candidate and not receipt_is_ambiguous and not receipt_marked
                 else ''
             )
             minted_cid = _mint_unique_cid(
@@ -4041,23 +4051,6 @@ class CorrectionsMixin:
                     c for i, c in enumerate(corrections) if i != correction_index
                 ]
                 removed_item = corrections[correction_index]
-                if item_is_ambiguous and item_identity is not None:
-                    removed_bucket = (entity, _handled_scope_bucket_key(item_subject))
-                    for sib_idx, sib in enumerate(remaining):
-                        if (
-                            not isinstance(sib, dict)
-                            or is_clarification_pending(sib)
-                            or _correction_queue_identity(sib) != item_identity
-                        ):
-                            continue
-                        sib_scope = _resolve_correction_item_scope(sib)
-                        if (
-                            sib_scope is not None
-                            and (sib_scope[0], _handled_scope_bucket_key(sib_scope[1])) == removed_bucket
-                        ):
-                            updated_sib = dict(sib)
-                            updated_sib["ambiguous_replay_id"] = True
-                            remaining[sib_idx] = updated_sib
                 removed_asked = _row_clarification_counted_at(removed_item)
                 removed_pass = _row_clarification_pass_at(
                     removed_item, max_valid=time.time() + 60.0,
@@ -4090,6 +4083,81 @@ class CorrectionsMixin:
                     )
                 if _may_have_in_flight_clarification_receipt(removed_item):
                     _preserve_pruned_clarification_ambiguity([removed_item], remaining)
+                if item_is_ambiguous and item_identity is not None:
+                    removed_replay_cid = _correction_replay_token(removed_item, set())
+                    removed_bucket = (entity, _handled_scope_bucket_key(item_subject))
+                    if (
+                        removed_replay_cid
+                        and _is_correction_already_applied(
+                            persona, entity, item_subject, removed_replay_cid,
+                        )
+                    ):
+                        used_cids = {
+                            tok
+                            for row in (*remaining, removed_item)
+                            if isinstance(row, dict)
+                            for tok in (
+                                str(row.get('correction_id') or '').strip(),
+                                str(row.get('id') or '').strip(),
+                                *_row_clarification_receipt_ids(row),
+                                *_row_ambiguous_clarification_receipt_ids(row),
+                            )
+                            if tok
+                        }
+                        clarification_token_counts: dict[str, int] = {}
+                        known_ambiguous_receipt_tokens: set[str] = set()
+                        for row in (*remaining, removed_item):
+                            if not _may_have_in_flight_clarification_receipt(row):
+                                continue
+                            ambig_tokens = _row_ambiguous_clarification_receipt_ids(row)
+                            known_ambiguous_receipt_tokens.update(ambig_tokens)
+                            for tok in {
+                                t
+                                for t in (
+                                    _clarification_id(row),
+                                    *_row_clarification_receipt_ids(row),
+                                    *ambig_tokens,
+                                )
+                                if t
+                            }:
+                                clarification_token_counts[tok] = (
+                                    clarification_token_counts.get(tok, 0) + 1
+                                )
+                        for sib_idx, sib in enumerate(remaining):
+                            if (
+                                not isinstance(sib, dict)
+                                or _correction_queue_identity(sib) != item_identity
+                            ):
+                                continue
+                            sib_scope = _resolve_correction_item_scope(sib)
+                            if (
+                                sib_scope is None
+                                or (
+                                    sib_scope[0],
+                                    _handled_scope_bucket_key(sib_scope[1]),
+                                ) != removed_bucket
+                            ):
+                                continue
+                            updated_sib = dict(sib)
+                            if is_clarification_pending(updated_sib):
+                                old_sib_clr_cid = _clarification_id(updated_sib)
+                                if old_sib_clr_cid:
+                                    old_is_ambig = (
+                                        clarification_token_counts.get(old_sib_clr_cid, 0) > 1
+                                        or old_sib_clr_cid in known_ambiguous_receipt_tokens
+                                    )
+                                    _add_clarification_receipt_id(
+                                        updated_sib, old_sib_clr_cid, ambiguous=old_is_ambig,
+                                    )
+                                while True:
+                                    fresh_cid = uuid.uuid4().hex
+                                    if fresh_cid not in used_cids:
+                                        used_cids.add(fresh_cid)
+                                        updated_sib['correction_id'] = fresh_cid
+                                        break
+                            else:
+                                updated_sib["ambiguous_replay_id"] = True
+                            remaining[sib_idx] = updated_sib
                 await await_retirement(
                     atomic_write_json_async(
                         self._corrections_path(name),
