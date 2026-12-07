@@ -320,6 +320,82 @@ test('the full snapshot asks the backend for what the page cannot know', async (
     assert.equal(p.store.get('disableTts'), true);
 });
 
+test('the full snapshot fills in every speech recognition field from the backend answer', async () => {
+    // A page without the shared capability refresh: the answer itself must carry local ASR and the ASR slot.
+    const api = backend({
+        'GET /api/config/core_api': [200, {
+            supportsIndependentAsr: true, localAsrAvailable: true,
+            asrSlotActive: true, asrSlotProvider: 'x', asrSlotAvailability: 'planned',
+        }],
+    });
+    const p = page((window) => {
+        window.fetch = api.fetch;
+        Object.assign(window.appState, { coreApiSupportsIndependentAsr: null, localAsrAvailable: null, asrSlotActive: null });
+    });
+    const snapshot = await p.store.read();
+    assert.equal(snapshot.asrState.supported, true);
+    assert.equal(snapshot.asrState.localAsrAvailable, true);
+    assert.equal(snapshot.asrState.slotActive, true);
+    assert.equal(snapshot.asrState.slotUnavailable, true);
+    assert.equal(p.window.appState.asrSlotProvider, 'x');
+});
+
+test('the full snapshot forces the shared capability refresh when the page has one', async () => {
+    const api = backend({ 'GET /api/config/core_api': [200, { disableTts: false, supportsIndependentAsr: false }] });
+    const forced = [];
+    const p = page((window) => {
+        window.fetch = api.fetch;
+        window.refreshCoreApiCapability = (options) => {
+            forced.push(plain(options));
+            Object.assign(window.appState, { coreApiSupportsIndependentAsr: true, localAsrAvailable: true, asrSlotActive: false });
+            return Promise.resolve({ supportsIndependentAsr: true });
+        };
+    });
+    const snapshot = await p.store.read();
+    assert.deepEqual(forced, [{ force: true }]);
+    // The shared refresh owns these fields; the answer read here for disableTts does not overwrite them.
+    assert.equal(snapshot.asrState.supported, true);
+    assert.equal(snapshot.asrState.localAsrAvailable, true);
+    assert.equal(snapshot.disableTts, false);
+});
+
+test('the avatar kind is a read-only key taken from the page config', async () => {
+    const kinds = [
+        [{ model_type: 'live2d' }, 'live2d'],
+        [{ model_type: 'vrm' }, 'vrm'],
+        [{ model_type: 'live3d', live3d_sub_type: 'mmd' }, 'mmd'],
+        [{ model_type: 'live3d', live3d_sub_type: 'vrm' }, 'vrm'],
+        [{ model_type: 'pngtuber' }, undefined],
+        [null, undefined],
+    ];
+    for (const [config, expected] of kinds) {
+        const p = page((window) => { if (config) window.lanlan_config = config; });
+        assert.equal(p.store.get('avatarKind'), expected, JSON.stringify(config));
+        assert.equal(p.store.isAvailable('avatarKind'), expected !== undefined);
+    }
+    const p = page((window) => { window.lanlan_config = { model_type: 'vrm' }; });
+    assert.deepEqual(plain(await p.store.set('avatarKind', 'live2d')), { ok: false });
+    assert.equal(p.window.lanlan_config.model_type, 'vrm');
+});
+
+test('the visit switches are available only once the visit module has found visiting released', () => {
+    let released = false;
+    const p = page((window) => {
+        window.nekoVisitSettings = { isReleased: () => released };
+    });
+    const bare = page();
+    assert.equal(bare.store.isAvailable('visitEnabled'), false);
+    assert.equal(p.store.isAvailable('visitEnabled'), false);
+    assert.equal(p.store.isAvailable('visitVoiceEnabled'), false);
+    const seen = [];
+    p.store.subscribe((detail) => seen.push(detail.key));
+    released = true;
+    p.fire('neko-visit-availability-changed');
+    assert.equal(p.store.isAvailable('visitEnabled'), true);
+    assert.equal(p.store.isAvailable('visitVoiceEnabled'), true);
+    assert.deepEqual(seen, ['visitEnabled', 'visitVoiceEnabled']);
+});
+
 test('values changed by other modules reach the listeners as one kind of event', () => {
     const p = page();
     const seen = [];

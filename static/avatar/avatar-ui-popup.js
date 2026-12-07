@@ -708,10 +708,37 @@ function finalizePopupClosedState(popup) {
 /**
  * 创建设置弹窗内容（通用）
  */
+// 设置弹窗用哪一套：'quick' 新的快捷面板，'legacy' 原来的多级菜单。
+// 新手教程（第三、四天那几幕）还在找、还在操作原来的侧面板（character-settings、animation-settings、
+// 间隔那几个），教程进行中照旧用原来那一套，等教程改到新界面再拿掉这条路
+function settingsPopupLayout() {
+    if (window.isInTutorial === true) return 'legacy';
+    return window.NekoAvatarMenu && typeof window.NekoAvatarMenu.buildQuickPanel === 'function' ? 'quick' : 'legacy';
+}
+
+// 弹窗是页面加载时建好的，教程可能晚于那时才开始（结束也一样）：每次打开前看一眼，套数不对就整个重建。
+// 原来那一套的侧面板挂在 body 上，按归属一并拆掉
+function syncSettingsPopupLayout(manager, prefix, popup) {
+    if (!popup || !popup.dataset.nekoSettingsLayout) return;
+    if (popup.dataset.nekoSettingsLayout === settingsPopupLayout()) return;
+    if (popup.id) {
+        document.querySelectorAll(`[data-neko-sidepanel-owner="${popup.id}"]`).forEach((panel) => {
+            if (window.AvatarPopupUI && typeof window.AvatarPopupUI.unregisterSidePanel === 'function') {
+                window.AvatarPopupUI.unregisterSidePanel(panel);
+            }
+            panel.remove();
+        });
+    }
+    while (popup.firstChild) popup.removeChild(popup.firstChild);
+    createSettingsPopupContent(manager, prefix, popup);
+}
+
 function createSettingsPopupContent(manager, prefix, popup) {
     // 首页用新的快捷面板（static/avatar/avatar-ui-menu.js）：三行常用设置加一组磁贴，其余设置在「设置」窗口里。
-    // 没加载那个模块的页面仍走下面原来的多级菜单。
-    if (window.NekoAvatarMenu && typeof window.NekoAvatarMenu.buildQuickPanel === 'function') {
+    // 没加载那个模块的页面、以及新手教程进行中，仍走下面原来的多级菜单（见 settingsPopupLayout）。
+    const layout = settingsPopupLayout();
+    popup.dataset.nekoSettingsLayout = layout;
+    if (layout === 'quick') {
         window.NekoAvatarMenu.buildQuickPanel(manager, prefix, popup);
         return;
     }
@@ -3879,6 +3906,7 @@ const AvatarPopupMixin = {
                 }
 
                 this.closeAllPopupsExcept(buttonId);
+                if (buttonId === 'settings') syncSettingsPopupLayout(this, prefix, popup);
                 // goodbye 隐藏路径（app-ui）会给弹窗 inline pointer-events:none!important，
                 // 返回路径负责成对清除；此处自愈兜底，与 display/opacity/visibility 的覆盖行为对齐
                 popup.style.removeProperty('pointer-events');

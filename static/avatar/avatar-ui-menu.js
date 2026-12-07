@@ -1313,14 +1313,16 @@
             get: trackingOn,
             after: () => { if (modeRow) modeRow._nkSync(); }
         }));
-        if (prefix === 'live2d') {
+        // 哪种形象先问读写层（独立设置窗里前缀只是 settings，只能靠它），问不到再看前缀
+        const kind = savailable('avatarKind') ? sget('avatarKind') : prefix;
+        if (kind === 'live2d') {
             modeRow = checkCell({
                 key: 'live2dFullscreenTrackingEnabled', watch: ['mouseTrackingEnabled'],
                 titleKey: 'settings.toggles.fullscreenTracking', title: '全屏跟踪',
                 hintKey: 'avatarMenu.settings.avatar.fullscreenHint', hint: '她会看着鼠标，即使离得很远',
                 isDisabled: () => !trackingOn()
             });
-        } else if (prefix === 'vrm' || prefix === 'mmd') {
+        } else if (kind === 'vrm' || kind === 'mmd') {
             modeRow = checkCell({
                 key: 'humanoidLocalTrackingEnabled', watch: ['mouseTrackingEnabled'],
                 titleKey: 'settings.toggles.localTracking', title: '局部跟踪',
@@ -1834,12 +1836,15 @@
             titleKey: 'settings.toggles.forgeDropEffects', title: '掉券动画与音效',
             hintKey: 'avatarMenu.settings.social.forgeDropHint', hint: '掉落喵宇宙锻造券时的动画和提示音'
         }));
-        // 串门：发布总闸开着才显示（由 visit-settings.js 按属性揭开）。整组是一张卡，「串门」这个开关就是卡头
+        // 串门：发布总闸开着才显示。显不显示看读写层（串门开关可用 = 总闸开着）：她页面里由串门模块探到，
+        // 独立设置窗里由壳从她页面读来；总闸探完会通知读写层，这张卡跟着显隐。整组是一张卡，「串门」这个开关就是卡头
         const visit = window.nekoVisitSettings;
         const entryAttr = (visit && visit.ENTRY_ATTR) || 'data-neko-visit-settings-entry';
         const visitCard = groupCard();
-        visitCard.style.display = 'none';
         visitCard.setAttribute(entryAttr, '');
+        visitCard._nkSync = () => { visitCard.style.display = savailable('visitEnabled') ? '' : 'none'; };
+        visitCard._nkSync();
+        follow(visitCard, ['visitEnabled']);
         pane.appendChild(visitCard);
         const visitEnabled = legacyToggle(manager, prefix, {
             id: 'visit-enabled',

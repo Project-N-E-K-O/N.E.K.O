@@ -534,6 +534,8 @@
     const VOLUME_SNAP_RADIUS = 2;
     // 取消静音时回到的音量至少这么大（占标准音量的比例）：不然从 1% 一格格按到 0 的，取消静音还是听不见
     const VOLUME_RESTORE_FLOOR = 0.1;
+    // 音量控件建好以后多久还没放进页面，就当它已经被丢掉（收到通知时退订）
+    const VOLUME_DETACH_GRACE_MS = 1000;
 
     // 最近一次操作是按在哪个元素上的鼠标（触摸），还是键盘。滑块靠它分清「拖出来的」和「键盘一格格按出来的」。
     // 在 window 的捕获阶段听：有的面板会在半路把指针事件拦掉，滑块自己听不到 pointerdown
@@ -657,17 +659,31 @@
             sync();
         });
 
+        // 面板被摘掉以后（语音面板每次打开都重建）不再跟着重画，把订阅退掉。
+        // 「放进过页面」单独记（建好后下一拍就看一次），不靠收到音量变化才记：
+        // 不然面板开了又关、期间没动过音量，订阅就永远退不掉。
+        // 刚建好还没放进页面的那一小段不算摘掉；过了宽限还不在页面上也退。
+        let stop = null;
+        let disposed = false;
+        let mounted = false;
+        const createdAt = Date.now();
+        const dispose = () => {
+            if (disposed) return;
+            disposed = true;
+            if (typeof stop === 'function') stop();
+        };
         if (typeof source.subscribe === 'function') {
-            // 面板被摘掉以后（语音面板每次打开都重建）不再跟着重画，把订阅退掉
-            let attached = false;
-            const stop = source.subscribe((settled) => {
-                if (slider.isConnected) attached = true;
-                else if (attached) {
-                    if (typeof stop === 'function') stop();
+            stop = source.subscribe((settled) => {
+                if (disposed) return;
+                if (slider.isConnected) mounted = true;
+                else if (mounted || Date.now() - createdAt > VOLUME_DETACH_GRACE_MS) {
+                    dispose();
                     return;
                 }
                 sync(settled);
             });
+            if (disposed && typeof stop === 'function') stop();
+            setTimeout(() => { if (slider.isConnected) mounted = true; }, 0);
         }
 
         sync();
@@ -676,6 +692,8 @@
             slider,
             value,
             sync: () => sync(),
+            // 面板拆掉时可以直接调它退订；不调也会在下一次音量变化时自己退
+            dispose,
             // 标准音量在轨道上的位置（0–1）：有增强区的滑块可以在这里画一条刻度
             anchor: boostable ? knee : null
         };

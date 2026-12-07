@@ -157,6 +157,27 @@ test('without the table, pet page keys come from petPrefs and nothing else is kn
     assert.equal(keys.includes('available'), false);
 });
 
+test('the avatar kind the shell keeps is readable but cannot be written', async () => {
+    const window = load();
+    const shell = fakeShell(snapshotWith({ petPrefs: { ...snapshotWith().petPrefs, avatarKind: 'vrm' } }));
+    const provider = window.NekoSettingsShellProvider.create(shell.bridge);
+    await provider.start();
+    assert.equal(provider.has('avatarKind'), true);
+    assert.equal(provider.isAvailable('avatarKind'), true);
+    assert.equal(provider.get('avatarKind'), 'vrm');
+    assert.ok(provider.keys().includes('avatarKind'));
+    assert.equal(await provider.set('avatarKind', 'live2d'), false);
+    assert.deepEqual(shell.patches, []);
+
+    // Not known yet (empty) or not one of the three kinds: treated as missing.
+    for (const kind of ['', 'pngtuber', undefined]) {
+        shell.push(snapshotWith({ petPrefs: { ...snapshotWith().petPrefs, avatarKind: kind } }));
+        assert.equal(provider.isAvailable('avatarKind'), false, String(kind));
+        assert.equal(provider.get('avatarKind'), undefined, String(kind));
+        assert.equal(provider.keys().includes('avatarKind'), false, String(kind));
+    }
+});
+
 test('pet page keys are written as petPreference and the cache is fresh by the time the answer comes', async () => {
     const window = load();
     const shell = fakeShell(snapshotWith());

@@ -29,6 +29,13 @@
         'communityEntrySupported', 'supportsIndependentAsr', 'memoryAutoReviewRepairable', 'memoryStrongRepairable'
     ]);
 
+    // 上面那批里放出来给界面只读的：壳记的「她现在是哪种形象」，设置窗口按它选「全屏跟踪」还是「局部跟踪」
+    //（独立设置窗没有形象的前缀）。值不认识时当没有
+    const AVATAR_KINDS = ['live2d', 'vrm', 'mmd'];
+    const READ_ONLY_META = {
+        avatarKind: (prefs) => (AVATAR_KINDS.indexOf(prefs.avatarKind) !== -1 ? prefs.avatarKind : undefined)
+    };
+
     // 动作、写的答复统一成 { ok, ... }：true / false、{ ok }、或者它们的 Promise
     function toAnswer(result) {
         if (result === true || result === false) return { ok: result };
@@ -67,6 +74,11 @@
             const prefs = petPrefs();
             if (!prefs || typeof key !== 'string' || PET_META_KEYS.has(key)) return false;
             return hasOwn(prefs, key) || (Array.isArray(prefs.storeKeys) && prefs.storeKeys.indexOf(key) !== -1);
+        };
+        const metaValue = (key) => {
+            const prefs = petPrefs();
+            if (!prefs || !hasOwn(READ_ONLY_META, key)) return undefined;
+            return READ_ONLY_META[key](prefs);
         };
         const petReachable = () => {
             const prefs = petPrefs();
@@ -121,6 +133,7 @@
             if (prefs) {
                 Object.keys(prefs).forEach((key) => { if (!PET_META_KEYS.has(key)) add(key); });
                 if (Array.isArray(prefs.storeKeys)) prefs.storeKeys.forEach(add);
+                Object.keys(READ_ONLY_META).forEach((key) => { if (metaValue(key) !== undefined) add(key); });
             }
             return out;
         }
@@ -128,13 +141,14 @@
         const provider = {
             name: 'shell',
             keys,
-            has: (key) => !!tableKey(key) || petHas(key),
+            has: (key) => !!tableKey(key) || petHas(key) || metaValue(key) !== undefined,
             isAvailable: (key) => {
                 const def = tableKey(key);
                 if (def) {
                     if (typeof def.available !== 'function') return true;
                     try { return def.available(snapshot) !== false; } catch (_) { return false; }
                 }
+                if (metaValue(key) !== undefined) return true;
                 if (!petHas(key) || !petReachable()) return false;
                 const unavailable = petPrefs().unavailableKeys;
                 return !(Array.isArray(unavailable) && unavailable.indexOf(key) !== -1);
@@ -146,7 +160,8 @@
                 if (def) {
                     try { return def.read(snapshot); } catch (_) { return undefined; }
                 }
-                return petHas(key) ? petPrefs()[key] : undefined;
+                if (petHas(key)) return petPrefs()[key];
+                return metaValue(key);
             },
             // 拖动途中的预览：壳没有这条路，什么都不做（松手时 set 才真的写）
             preview: () => {},

@@ -1563,6 +1563,35 @@ def test_volume_controls_on_one_source_follow_each_other_and_drop_out_once_remov
 
 
 @pytest.mark.frontend
+def test_volume_removed_before_any_change_still_stops_listening(page: Page) -> None:
+    # Voice panel opened and closed without touching the volume: the control never saw a change while
+    # mounted, yet the next change after it is gone must still drop its subscription.
+    _install_volume(page, names=["a", "b"])
+    page.wait_for_timeout(50)
+    listeners_before = page.evaluate("window.__volumeListeners.size")
+    page.evaluate("document.getElementById('row-b').remove()")
+    page.locator("#mute-a").click()
+    listeners_after = page.evaluate("window.__volumeListeners.size")
+    # A control that was never mounted is dropped once the short grace period has passed.
+    page.evaluate(
+        """() => { window.__orphan = NekoUI.createVolume({ source: {
+            max: 100, get: () => 50, isMuted: () => false,
+            subscribe: (listener) => { window.__volumeListeners.add(listener); return () => window.__volumeListeners.delete(listener); },
+        } }); }"""
+    )
+    with_orphan = page.evaluate("window.__volumeListeners.size")
+    page.wait_for_timeout(1100)
+    page.locator("#mute-a").click()
+    orphan_dropped = page.evaluate("window.__volumeListeners.size")
+    # And dispose() lets a panel teardown drop it right away.
+    page.evaluate("() => { window.__orphan = NekoUI.createVolume({ source: { max: 100, get: () => 50, isMuted: () => false, subscribe: (l) => { window.__volumeListeners.add(l); return () => window.__volumeListeners.delete(l); } } }); }")
+    page.evaluate("window.__orphan.dispose()")
+    after_dispose = page.evaluate("window.__volumeListeners.size")
+    assert (listeners_before, listeners_after) == (2, 1)
+    assert (with_orphan, orphan_dropped, after_dispose) == (2, 1, 1)
+
+
+@pytest.mark.frontend
 def test_volume_without_a_boost_range_is_a_plain_linear_slider(page: Page) -> None:
     _install_volume(page, max=100, base=100, knee=1, volume=100)
     full = page.evaluate(VOLUME_STATE, "a")

@@ -35,6 +35,21 @@
     const call = (name, ...args) => (typeof window[name] === 'function' ? window[name](...args) : undefined);
     const emit = (name, detail) => window.dispatchEvent(new CustomEvent(name, { detail }));
 
+    // 她现在是哪种形象：和 live2d-init.js 的 _getActiveModelType 同一套判断，只是认不出来时给空串（不硬猜成 Live2D）
+    function avatarKind() {
+        const cfg = window.lanlan_config;
+        if (!cfg || typeof cfg !== 'object') return '';
+        const type = String(cfg.model_type || '').toLowerCase();
+        if (type === 'live3d') {
+            const sub = String(cfg.live3d_sub_type || '').toLowerCase();
+            return sub === 'vrm' || sub === 'mmd' ? sub : '';
+        }
+        if (type === 'vrm') return 'vrm';
+        return type === 'live2d' ? 'live2d' : '';
+    }
+    // 串门的发布总闸：visit-settings.js 探过后端、明确说开着才算。没加载那个模块的页面一律不可用
+    const visitReleased = () => has(window.nekoVisitSettings, 'isReleased') && window.nekoVisitSettings.isReleased() === true;
+
     // 存盘。页面还没准备好（没有 saveNEKOSettings）时，写入只改了内存，不能报成功
     function save() {
         if (typeof window.saveNEKOSettings !== 'function') return false;
@@ -264,6 +279,13 @@
         },
 
         // ── 形象 ──
+        // 只读：她现在是哪种形象（'live2d' / 'vrm' / 'mmd'）。设置窗口按它决定放「全屏跟踪」还是「局部跟踪」；
+        // 独立设置窗里没有形象的前缀，只能靠它。不是这三种（纸片形象、还没配置）时不可用
+        avatarKind: {
+            readOnly: true,
+            available: () => !!avatarKind(),
+            get: () => avatarKind() || undefined
+        },
         avatarReactionBubbleEnabled: flag('avatarReactionBubbleEnabled', true, (next) => {
             emit('neko-avatar-reaction-bubble-setting-changed', { enabled: next, timestamp: Date.now() });
         }),
@@ -551,10 +573,12 @@
                 return saved;
             }
         },
-        visitEnabled: flag('visitEnabled', false, (next) => {
+        // 串门这两项只在发布总闸开着时可用：设置窗口按这个决定显不显示串门那张卡
+        //（独立设置窗不加载串门模块，靠壳从她页面读来的「可不可用」）
+        visitEnabled: Object.assign(flag('visitEnabled', false, (next) => {
             if (has(window.nekoVisitSettings, 'onVisitEnabledChanged')) window.nekoVisitSettings.onVisitEnabledChanged(next);
-        }),
-        visitVoiceEnabled: flag('visitVoiceEnabled', true),
+        }), { available: visitReleased }),
+        visitVoiceEnabled: Object.assign(flag('visitVoiceEnabled', true), { available: visitReleased }),
         visitCrop: {
             available: () => has(window.nekoVisitSettings, 'getCrop') && has(window.nekoVisitSettings, 'setCrop'),
             get: () => (has(window.nekoVisitSettings, 'getCrop') ? window.nekoVisitSettings.getCrop() : undefined),
@@ -638,6 +662,19 @@
             .finally(guard.done);
     }
 
+    // /api/config/core_api 答复里识别相关的几样落进 appState：和 app-websocket.js 的 publishCoreApiCapability 同一套归一化
+    //（那个函数不在的页面才用这里）
+    function hydrateAsrCapability(data) {
+        const S = appState();
+        if (!window.appState) return;
+        const boolOrNull = (value) => (typeof value === 'boolean' ? value : null);
+        S.coreApiSupportsIndependentAsr = boolOrNull(data.supportsIndependentAsr);
+        S.localAsrAvailable = boolOrNull(data.localAsrAvailable);
+        S.asrSlotActive = boolOrNull(data.asrSlotActive);
+        S.asrSlotProvider = S.asrSlotActive && typeof data.asrSlotProvider === 'string' ? data.asrSlotProvider : '';
+        S.asrSlotAvailability = S.asrSlotActive && typeof data.asrSlotAvailability === 'string' ? data.asrSlotAvailability : '';
+    }
+
     function postTtsMute(mutedNow) {
         return postJson('/api/config/tts_mute', { muted: mutedNow }, true).then((result) => {
             if (result.ok) { backendCache.disableTts = mutedNow; return true; }
@@ -691,17 +728,24 @@
                     snapshot[key] = null;
                 }
             });
+            // 识别能力（线路支不支持独立识别、本地识别装没装、AI 服务里的识别槽位）整份强制刷新一次，
+            // 和原来打开识别面板时一样：初次探测失败、或者这个窗口错过了一次配置重载，打开设置就能补回来
+            const refreshesCapability = typeof window.refreshCoreApiCapability === 'function';
             const core = getJson('/api/config/core_api').then((result) => {
                 if (!result.ok || !result.data) return;
                 if (typeof result.data.disableTts === 'boolean') {
                     backendCache.disableTts = result.data.disableTts;
                     snapshot.disableTts = result.data.disableTts;
                 }
-                if (typeof result.data.supportsIndependentAsr === 'boolean') {
-                    appState().coreApiSupportsIndependentAsr = result.data.supportsIndependentAsr;
-                    snapshot.asrState = pageProvider.get('asrState');
-                }
+                // 页面有统一的能力刷新（app-websocket.js）时由它管识别那几样；没有才自己把答复里相关的都落进去
+                if (!refreshesCapability) hydrateAsrCapability(result.data);
             });
+            const capability = refreshesCapability
+                ? Promise.resolve().then(() => window.refreshCoreApiCapability({ force: true })).catch(() => {})
+                : Promise.resolve();
+            const asr = Promise.all([core, capability]).then(() => {
+                snapshot.asrState = pageProvider.get('asrState');
+            }, () => {});
             const startup = autostart()
                 ? Promise.resolve(autostart().getStatus()).then(() => {
                     snapshot.autostartEnabled = pageProvider.get('autostartEnabled');
@@ -711,7 +755,7 @@
             return Promise.all([
                 memory('memoryAutoReview', '/api/memory/review_config'),
                 memory('memoryStrong', '/api/memory/powerful_memory_config'),
-                core,
+                asr,
                 startup
             ]).then(() => snapshot, () => snapshot);
         }
@@ -745,6 +789,8 @@
         ['neko:autostart-status-changed', ['autostartEnabled', 'autostartSupported']],
         ['neko:widget-mode-state-changed', ['edgePeekEnabled', 'edgePeekStealthEnabled']],
         ['neko:core-api-capability-changed', ['asrState']],
+        // 串门的发布总闸探完了：串门那几项「可不可用」变了
+        ['neko-visit-availability-changed', ['visitEnabled', 'visitVoiceEnabled']],
         // 配色换了（日夜一换配色也跟着换）、登记表多了一套
         ['neko-palette-changed', ['palette', 'paletteOptions', 'theme']],
         ['neko:conversation-settings-hydrated', [null]]

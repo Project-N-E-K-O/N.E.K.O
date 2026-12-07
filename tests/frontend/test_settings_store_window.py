@@ -475,6 +475,46 @@ def test_the_same_rows_appear_once_the_source_has_the_feature(page: Page) -> Non
     assert _writes(page) == [["menuOpacity", 40]]
 
 
+def _open_standalone(page: Page, section: str) -> None:
+    # The desktop settings window has no avatar prefix and no manager.
+    page.evaluate("(section) => { window.NekoAvatarMenu.openSettings(null, 'settings', section); }", section)
+    page.wait_for_selector(f".nk-set__section[data-nk-section='{section}']:not([hidden])")
+    page.wait_for_timeout(120)
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize(
+    ("kind", "shown", "hidden"),
+    [("live2d", "全屏跟踪", "局部跟踪"), ("vrm", "局部跟踪", "全屏跟踪"), ("mmd", "局部跟踪", "全屏跟踪")],
+)
+def test_the_standalone_window_picks_the_tracking_switch_by_the_avatar_kind(page: Page, kind, shown, hidden) -> None:
+    errors = _install(page, avatarKind=kind, humanoidLocalTrackingEnabled=False)
+    _open_standalone(page, "avatar")
+    titles = _titles(page)
+    assert shown in titles and hidden not in titles, titles
+    assert errors == []
+
+
+@pytest.mark.frontend
+def test_without_an_avatar_kind_the_tracking_switch_follows_the_prefix(page: Page) -> None:
+    _install(page, humanoidLocalTrackingEnabled=False)
+    _open_standalone(page, "avatar")
+    assert not {"全屏跟踪", "局部跟踪"} & set(_titles(page))
+
+
+@pytest.mark.frontend
+def test_the_visit_card_follows_whether_the_source_has_the_visit_switches(page: Page) -> None:
+    # The standalone window does not load the visit module: the card is shown from the source alone.
+    _install(page)
+    _open_standalone(page, "social")
+    with_visit = _titles(page)
+    assert "串门" in with_visit and "串门时出声" in with_visit
+
+    _install(page, visitEnabled=None, visitVoiceEnabled=None)
+    _open_standalone(page, "social")
+    assert "串门" not in _titles(page)
+
+
 @pytest.mark.frontend
 def test_volume_rows_go_through_the_source_when_the_page_has_no_playback_module(page: Page) -> None:
     errors = _install(page)
