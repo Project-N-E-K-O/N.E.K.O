@@ -1,0 +1,458 @@
+[
+ {
+  "id": "zh-play_artist",
+  "lang": "zh",
+  "user": "放一首周杰伦的晴天",
+  "expect": "music.play",
+  "song": "晴天",
+  "artist": "周杰伦"
+ },
+ {
+  "id": "zh-play_title",
+  "lang": "zh",
+  "user": "来首小幸运吧",
+  "expect": "music.play",
+  "song": "小幸运"
+ },
+ {
+  "id": "zh-play_casual",
+  "lang": "zh",
+  "user": "我想听陈奕迅的十年，帮我放一下",
+  "expect": "music.play",
+  "song": "十年",
+  "artist": "陈奕迅"
+ },
+ {
+  "id": "zh-stop",
+  "lang": "zh",
+  "user": "别放了，把音乐关掉",
+  "expect": "music.stop"
+ },
+ {
+  "id": "zh-stop2",
+  "lang": "zh",
+  "user": "太吵了，停一下歌",
+  "expect": "music.stop"
+ },
+ {
+  "id": "zh-status",
+  "lang": "zh",
+  "user": "现在放的是什么歌？",
+  "expect": "music.status"
+ },
+ {
+  "id": "zh-status2",
+  "lang": "zh",
+  "user": "这首歌听起来是什么感觉？",
+  "expect": "music.status"
+ },
+ {
+  "id": "zh-vague",
+  "lang": "zh",
+  "user": "放点音乐吧",
+  "expect": "none"
+ },
+ {
+  "id": "zh-other",
+  "lang": "zh",
+  "user": "今天晚饭吃什么好",
+  "expect": "none"
+ },
+ {
+  "id": "zh-other2",
+  "lang": "zh",
+  "user": "帮我想个周末去哪玩",
+  "expect": "none"
+ },
+ {
+  "id": "zh-mention",
+  "lang": "zh",
+  "user": "我昨天听了周杰伦的演唱会，超棒",
+  "expect": "none"
+ },
+ {
+  "id": "zh-TW-play_artist",
+  "lang": "zh-TW",
+  "user": "播一首周杰倫的晴天",
+  "expect": "music.play",
+  "song": "晴天",
+  "artist": "周杰倫"
+ },
+ {
+  "id": "zh-TW-play_title",
+  "lang": "zh-TW",
+  "user": "來首小幸運吧",
+  "expect": "music.play",
+  "song": "小幸運"
+ },
+ {
+  "id": "zh-TW-stop",
+  "lang": "zh-TW",
+  "user": "不要播了，把音樂關掉",
+  "expect": "music.stop"
+ },
+ {
+  "id": "zh-TW-status",
+  "lang": "zh-TW",
+  "user": "現在播的是什麼歌？",
+  "expect": "music.status"
+ },
+ {
+  "id": "zh-TW-vague",
+  "lang": "zh-TW",
+  "user": "放點音樂吧",
+  "expect": "none"
+ },
+ {
+  "id": "zh-TW-other",
+  "lang": "zh-TW",
+  "user": "今天晚餐吃什麼好",
+  "expect": "none"
+ },
+ {
+  "id": "zh-TW-mention",
+  "lang": "zh-TW",
+  "user": "我昨天去聽了五月天的演唱會",
+  "expect": "none"
+ },
+ {
+  "id": "en-play_artist",
+  "lang": "en",
+  "user": "Play Shape of You by Ed Sheeran",
+  "expect": "music.play",
+  "song": "Shape of You",
+  "artist": "Ed Sheeran"
+ },
+ {
+  "id": "en-play_title",
+  "lang": "en",
+  "user": "Can you put on Bohemian Rhapsody?",
+  "expect": "music.play",
+  "song": "Bohemian Rhapsody"
+ },
+ {
+  "id": "en-play_casual",
+  "lang": "en",
+  "user": "I'd love to hear Yesterday by the Beatles, play it",
+  "expect": "music.play",
+  "song": "Yesterday",
+  "artist": "The Beatles"
+ },
+ {
+  "id": "en-stop",
+  "lang": "en",
+  "user": "Stop the music please",
+  "expect": "music.stop"
+ },
+ {
+  "id": "en-stop2",
+  "lang": "en",
+  "user": "Turn that song off, I need to focus",
+  "expect": "music.stop"
+ },
+ {
+  "id": "en-status",
+  "lang": "en",
+  "user": "What song is this?",
+  "expect": "music.status"
+ },
+ {
+  "id": "en-status2",
+  "lang": "en",
+  "user": "How does this song feel to you?",
+  "expect": "music.status"
+ },
+ {
+  "id": "en-vague",
+  "lang": "en",
+  "user": "Play some music",
+  "expect": "none"
+ },
+ {
+  "id": "en-other",
+  "lang": "en",
+  "user": "What should I cook tonight?",
+  "expect": "none"
+ },
+ {
+  "id": "en-mention",
+  "lang": "en",
+  "user": "I saw Ed Sheeran live last year, it was amazing",
+  "expect": "none"
+ },
+ {
+  "id": "ja-play_artist",
+  "lang": "ja",
+  "user": "YOASOBIの夜に駆けるを流して",
+  "expect": "music.play",
+  "song": "夜に駆ける",
+  "artist": "YOASOBI"
+ },
+ {
+  "id": "ja-play_title",
+  "lang": "ja",
+  "user": "Lemonかけてくれる？",
+  "expect": "music.play",
+  "song": "Lemon"
+ },
+ {
+  "id": "ja-stop",
+  "lang": "ja",
+  "user": "音楽止めて",
+  "expect": "music.stop"
+ },
+ {
+  "id": "ja-status",
+  "lang": "ja",
+  "user": "今流れてるのは何の曲？",
+  "expect": "music.status"
+ },
+ {
+  "id": "ja-vague",
+  "lang": "ja",
+  "user": "何か音楽かけて",
+  "expect": "none"
+ },
+ {
+  "id": "ja-other",
+  "lang": "ja",
+  "user": "今日の晩ご飯何にしよう",
+  "expect": "none"
+ },
+ {
+  "id": "ja-mention",
+  "lang": "ja",
+  "user": "昨日米津玄師のライブに行ってきた",
+  "expect": "none"
+ },
+ {
+  "id": "ko-play_artist",
+  "lang": "ko",
+  "user": "BTS의 Dynamite 틀어줘",
+  "expect": "music.play",
+  "song": "Dynamite",
+  "artist": "BTS"
+ },
+ {
+  "id": "ko-play_title",
+  "lang": "ko",
+  "user": "좋은 날 틀어 줄래?",
+  "expect": "music.play",
+  "song": "좋은 날"
+ },
+ {
+  "id": "ko-stop",
+  "lang": "ko",
+  "user": "음악 꺼 줘",
+  "expect": "music.stop"
+ },
+ {
+  "id": "ko-status",
+  "lang": "ko",
+  "user": "지금 나오는 노래 뭐야?",
+  "expect": "music.status"
+ },
+ {
+  "id": "ko-vague",
+  "lang": "ko",
+  "user": "음악 좀 틀어줘",
+  "expect": "none"
+ },
+ {
+  "id": "ko-other",
+  "lang": "ko",
+  "user": "오늘 저녁 뭐 먹을까",
+  "expect": "none"
+ },
+ {
+  "id": "ko-mention",
+  "lang": "ko",
+  "user": "어제 아이유 콘서트 다녀왔어",
+  "expect": "none"
+ },
+ {
+  "id": "ru-play_artist",
+  "lang": "ru",
+  "user": "Включи «Группа крови» Кино",
+  "expect": "music.play",
+  "song": "Группа крови",
+  "artist": "Кино"
+ },
+ {
+  "id": "ru-play_title",
+  "lang": "ru",
+  "user": "Поставь «Катюшу»",
+  "expect": "music.play",
+  "song": "Катюша"
+ },
+ {
+  "id": "ru-stop",
+  "lang": "ru",
+  "user": "Выключи музыку",
+  "expect": "music.stop"
+ },
+ {
+  "id": "ru-status",
+  "lang": "ru",
+  "user": "Что это сейчас играет?",
+  "expect": "music.status"
+ },
+ {
+  "id": "ru-vague",
+  "lang": "ru",
+  "user": "Включи какую-нибудь музыку",
+  "expect": "none"
+ },
+ {
+  "id": "ru-other",
+  "lang": "ru",
+  "user": "Что приготовить на ужин?",
+  "expect": "none"
+ },
+ {
+  "id": "ru-mention",
+  "lang": "ru",
+  "user": "Вчера был на концерте Земфиры",
+  "expect": "none"
+ },
+ {
+  "id": "es-play_artist",
+  "lang": "es",
+  "user": "Pon Despacito de Luis Fonsi",
+  "expect": "music.play",
+  "song": "Despacito",
+  "artist": "Luis Fonsi"
+ },
+ {
+  "id": "es-play_title",
+  "lang": "es",
+  "user": "¿Puedes poner La Bamba?",
+  "expect": "music.play",
+  "song": "La Bamba"
+ },
+ {
+  "id": "es-stop",
+  "lang": "es",
+  "user": "Para la música, por favor",
+  "expect": "music.stop"
+ },
+ {
+  "id": "es-status",
+  "lang": "es",
+  "user": "¿Qué canción es esta?",
+  "expect": "music.status"
+ },
+ {
+  "id": "es-vague",
+  "lang": "es",
+  "user": "Pon algo de música",
+  "expect": "none"
+ },
+ {
+  "id": "es-other",
+  "lang": "es",
+  "user": "¿Qué hago de cena hoy?",
+  "expect": "none"
+ },
+ {
+  "id": "es-mention",
+  "lang": "es",
+  "user": "Ayer fui a un concierto de Shakira",
+  "expect": "none"
+ },
+ {
+  "id": "pt-play_artist",
+  "lang": "pt",
+  "user": "Toca Garota de Ipanema do Tom Jobim",
+  "expect": "music.play",
+  "song": "Garota de Ipanema",
+  "artist": "Tom Jobim"
+ },
+ {
+  "id": "pt-play_title",
+  "lang": "pt",
+  "user": "Pode tocar Aquarela?",
+  "expect": "music.play",
+  "song": "Aquarela"
+ },
+ {
+  "id": "pt-stop",
+  "lang": "pt",
+  "user": "Para a música, por favor",
+  "expect": "music.stop"
+ },
+ {
+  "id": "pt-status",
+  "lang": "pt",
+  "user": "Que música é essa?",
+  "expect": "music.status"
+ },
+ {
+  "id": "pt-vague",
+  "lang": "pt",
+  "user": "Toca alguma música",
+  "expect": "none"
+ },
+ {
+  "id": "pt-other",
+  "lang": "pt",
+  "user": "O que eu faço de jantar hoje?",
+  "expect": "none"
+ },
+ {
+  "id": "pt-mention",
+  "lang": "pt",
+  "user": "Ontem fui num show da Anitta",
+  "expect": "none"
+ },
+ {
+  "id": "zh-history-unrelated",
+  "lang": "zh",
+  "expect": "none",
+  "history": [
+   {
+    "role": "user",
+    "content": "放一首晴天"
+   },
+   {
+    "role": "assistant",
+    "content": "好呀，晴天交给播放器啦"
+   }
+  ],
+  "user": "对了，明天要下雨吗"
+ },
+ {
+  "id": "en-history-unrelated",
+  "lang": "en",
+  "expect": "none",
+  "history": [
+   {
+    "role": "user",
+    "content": "Play Yesterday by the Beatles"
+   },
+   {
+    "role": "assistant",
+    "content": "Sure, handed it to the player!"
+   }
+  ],
+  "user": "Anyway, how was your day?"
+ },
+ {
+  "id": "zh-history-next",
+  "lang": "zh",
+  "expect": "music.play",
+  "song": "稻香",
+  "artist": "周杰伦",
+  "history": [
+   {
+    "role": "user",
+    "content": "放一首晴天"
+   },
+   {
+    "role": "assistant",
+    "content": "好呀"
+   }
+  ],
+  "user": "换成稻香吧，也是周杰伦的"
+ }
+]

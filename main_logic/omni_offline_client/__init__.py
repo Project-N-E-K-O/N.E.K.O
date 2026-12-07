@@ -50,6 +50,8 @@ from ._shared import (  # noqa: F401 - preserve the legacy module namespace
     _SUMMARY_TERMINATOR_CHARS,
     _UNLIMITED_BUDGET,
     _budget_to_max_tokens,
+    _clean_safety_reason_token,
+    _extract_safety_violation_error_code,
     _find_summary_terminator,
     _is_api_key_rejected_error,
     _is_gibberish_response,
@@ -92,7 +94,7 @@ from ._lifecycle import (  # noqa: F401 - preserve the legacy module namespace
 )
 
 from ._client import OmniOfflineClient  # noqa: F401
-from ._turn_context import ContextTool, TurnContext  # noqa: F401
+from ._turn_context import TurnContext  # noqa: F401
 
 __import__(
     "main_logic._module_state_proxy",

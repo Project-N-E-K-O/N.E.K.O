@@ -586,6 +586,7 @@ async def _select_game_archive_memory_highlights(archive: dict) -> dict:
             char_info.get("base_url", ""),
             char_info.get("model", ""),
             char_info.get("api_type", ""),
+            char_info.get("api_protocol", ""),
         )
         return highlights
     except Exception as exc:

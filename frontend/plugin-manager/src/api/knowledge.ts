@@ -84,6 +84,7 @@ export const KNOWLEDGE_FAILURE_REASONS = [
   'package_capacity_exceeded',
   'package_unsupported_format',
   'package_embedding_identity_mismatch',
+  'package_unsupported_embedding_spec',
   'market_auth_required',
   'market_not_connected',
   'market_publication_not_confirmed',

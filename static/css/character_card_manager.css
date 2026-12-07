@@ -8734,6 +8734,27 @@ margin-top: 10px;
 [data-theme="dark"] .character-chat-sync-label { color: #dbe7f2; }
 [data-theme="dark"] .character-chat-sync-track { background: #3e5265; }
 [data-theme="dark"] .character-chat-sync-choice input:focus-visible + .character-chat-sync-track { outline-color: #8edcff; }
+.persona-prompt-version-row[hidden] {
+    display: none !important;
+}
+.persona-prompt-version-control {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 0 12px;
+    min-height: 44px;
+}
+.persona-prompt-version-hint {
+    flex: 1;
+    min-width: 0;
+    color: #5b7287;
+    font-size: 0.88rem;
+    line-height: 1.4;
+}
+[data-theme="dark"] .persona-prompt-version-hint {
+    color: #a9bfd4;
+}
 @media (prefers-reduced-motion: reduce) {
     .character-chat-sync-track, .character-chat-sync-track::after { transition: none; }
 }

@@ -44,7 +44,7 @@ def _client(monkeypatch, report, *, confirmation=None):
             return SimpleNamespace(content=json.dumps(payload, ensure_ascii=False))
 
     async def config(_):
-        return {"model": "qwen3.8-flash", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "api_key": "test"}
+        return {"model": "qwen3.8-flash", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "api_protocol": "qwen", "api_key": "test"}
 
     async def factory(*args, **kwargs):
         assert kwargs["max_completion_tokens"] <= 720

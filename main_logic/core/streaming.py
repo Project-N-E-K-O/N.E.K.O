@@ -1122,7 +1122,7 @@ class StreamingMixin:
                                 reply_tail_registry.prepare_reply(self, reply_turn, user_text=record_data)
                             observation_token = _reply_observation_owner.set(reply_turn)
                             # The page's listening observation for this message,
-                            # read only if the reply calls read_listening_context.
+                            # read only if the reply calls toolkit music.status.
                             listening_token = bind_listening_packet(message)
                             try:
                                 await self.session.stream_text(data, **stream_text_kwargs)

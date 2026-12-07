@@ -74,8 +74,12 @@
 | `GET /api/config/core_api` | 读取 core/assist/audio provider 的有效配置；存储的密钥会先脱敏。 |
 | `POST /api/config/core_api` | 合并校验后的 provider 设置，并通知/重启受影响会话；UI 回传的掩码密钥不会覆盖真实密钥。 |
 | `GET /api/config/api_providers` | 返回运行时 provider 配置中的目录和前端元数据。 |
+| `GET /api/config/tts_mute` | 读取她的声音是否静音（即保存的 `disableTts`），返回 `{ "success": true, "muted": bool }`。 |
+| `POST /api/config/tts_mute` | 把 `{ "muted": bool }` 存成 `disableTts`；不像 `POST /api/config/core_api` 那样刷新页面、结束会话。返回存下来的值。 |
 
 POST 请求体使用第一方设置页返回的字段名，例如 `coreApi`、`coreApiKey`、`assistApi` 及各 provider 专属字段；它是可扩展 JSON 对象，不是固定 Pydantic schema。
+
+`POST /api/config/tts_mute` 的请求体只能是 `{ "muted": true | false }`（其他一律 `400`），和其它本地写接口一样要带 `X-CSRF-Token` 头。进行中的会话自己跟上保存的值：值保持一段冷却时间（5 秒）不变、且没有在说话时，按它重建语音合成线程（静音时换成不出声的）。冷却期内切回原值则什么都不重建。正在说的回复不会被切断，语音通话也不会重连。声音由实时模型自己出的会话不受这个开关影响。
 
 ### GPT-SoVITS
 
@@ -139,6 +143,8 @@ POST /api/config/list_models
 GET  /api/config/core_api
 POST /api/config/core_api
 GET  /api/config/api_providers
+GET  /api/config/tts_mute
+POST /api/config/tts_mute
 POST /api/config/gptsovits/list_voices
 POST /api/config/gptsovits/test_connectivity
 GET  /api/config/steam_language

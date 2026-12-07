@@ -535,7 +535,9 @@ async function loadMarketListing() {
     : []
   const versions = await fetchMarketPluginVersions(pluginId)
   if (disposed || read !== marketReads) return
-  marketListed.value = versions ? versions.some((item) => item.version === tag) : null
+  const releaseVersion = tag.replace(/^v/i, '')
+  marketListed.value = versions?.some(({ version }) => typeof version === 'string'
+    && version.replace(/^v/i, '') === releaseVersion) ?? null
   const receipts = await receiptsRequest
   if (disposed || read !== marketReads || !repository || !Array.isArray(receipts)) return
   const pinned = requestId ? receipts.find(item => item.id === requestId) : undefined

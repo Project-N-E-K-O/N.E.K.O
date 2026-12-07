@@ -415,8 +415,19 @@ window.addEventListener('load', async () => {
         await _ensureI18nReady();
 
         // 1) 版本更新日志（先讲背景）
+        const PERSONA_V2_NOTICE_ACK_KEY = 'neko_persona_v2_upgrade_notice_ack';
+        const PERSONA_V2_NOTICE_ELIGIBLE_KEY = 'neko_persona_v2_upgrade_notice_eligible';
         try {
             const lastVer = localStorage.getItem('neko_last_notified_version') || '';
+            // 人格底板 v2 升级一次性告知资格：在 step 1 改写 neko_last_notified_version 之前
+            // 判定并持久化。全新首装用户（lastVer 为空）直接标记 ack 跳过；已有版本历史的老用户
+            // 落盘 eligible marker，弹窗关闭后再写入 ack 并清理 eligible，避免单次刷新丢失。
+            if (!lastVer) {
+                localStorage.setItem(PERSONA_V2_NOTICE_ACK_KEY, '1');
+                localStorage.removeItem(PERSONA_V2_NOTICE_ELIGIBLE_KEY);
+            } else if (localStorage.getItem(PERSONA_V2_NOTICE_ACK_KEY) !== '1') {
+                localStorage.setItem(PERSONA_V2_NOTICE_ELIGIBLE_KEY, '1');
+            }
             const lang = _resolveUiLang();
             const cr = await fetch(`/api/changelog?since=${encodeURIComponent(lastVer)}&lang=${encodeURIComponent(lang)}`);
             const cdata = await cr.json();
@@ -459,6 +470,33 @@ window.addEventListener('load', async () => {
                 if (cdata.current_version) {
                     localStorage.setItem('neko_last_notified_version', cdata.current_version);
                 }
+            }
+        } catch (_) { }
+
+        // 1.2) 人格底板 v2 升级一次性告知（仅对升级老用户弹一次）
+        try {
+            if (
+                localStorage.getItem(PERSONA_V2_NOTICE_ELIGIBLE_KEY) === '1'
+                && localStorage.getItem(PERSONA_V2_NOTICE_ACK_KEY) !== '1'
+                && typeof window.showProminentNotice === 'function'
+            ) {
+                const titleKey = 'notice.personaV2Upgrade.title';
+                const messageKey = 'notice.personaV2Upgrade.message';
+                const resolvedTitle = typeof window.t === 'function' ? window.t(titleKey) : '';
+                const resolvedMessage = typeof window.t === 'function' ? window.t(messageKey) : '';
+                const title = (typeof resolvedTitle === 'string' && resolvedTitle && resolvedTitle !== titleKey)
+                    ? resolvedTitle
+                    : '默认人设已升级至 v2';
+                const body = (typeof resolvedMessage === 'string' && resolvedMessage && resolvedMessage !== messageKey)
+                    ? resolvedMessage
+                    : '本次更新已将内置人设与默认底板升级为 v2，对话更自然简短。如需恢复旧版体验，可随时在角色卡中通过版本滑钮切回原版 v1。';
+                await window.showProminentNotice({
+                    kind: 'persona_v2_upgrade',
+                    title,
+                    message: `**${title}**\n\n${body}`,
+                });
+                localStorage.setItem(PERSONA_V2_NOTICE_ACK_KEY, '1');
+                localStorage.removeItem(PERSONA_V2_NOTICE_ELIGIBLE_KEY);
             }
         } catch (_) { }
 

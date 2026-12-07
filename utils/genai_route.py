@@ -23,23 +23,17 @@ decide whether google-genai is worth importing ahead of time. It lives in
 
 from __future__ import annotations
 
-GENAI_NATIVE_BASE_URL_HINTS: tuple[str, ...] = (
-    "generativelanguage.googleapis.com",
-    "aiplatform.googleapis.com",
-)
 
-GENAI_NATIVE_MODEL_HINTS: tuple[str, ...] = ("gemini",)
+def is_native_genai_route(model: str | None, base_url: str | None, *, dialect: str | None) -> bool:
+    """The slot speaks Google's own Gemini dialect.
 
-
-def is_native_genai_route(model: str | None, base_url: str | None) -> bool:
-    """The URL is Google's native Gemini endpoint, or there is no URL and the model is a Gemini one.
-
-    A Gemini model behind any other URL (a proxy, OpenRouter, the free route)
-    speaks the OpenAI-compatible protocol and is not a native route.
+    ``dialect`` is the slot's request dialect (``config.providers.normalize_api_dialect``):
+    the named Gemini provider or the custom ``gemini`` protocol. A Gemini model
+    in any other dialect (a proxy, OpenRouter, the free route) speaks the
+    OpenAI-compatible protocol and is not a native route. Neither the address
+    nor the model name decides it; ``model`` and ``base_url`` are accepted so
+    the call sites keep one signature.
     """
-    bl = (base_url or "").lower()
-    ml = (model or "").lower()
-    return (
-        any(hint in bl for hint in GENAI_NATIVE_BASE_URL_HINTS)
-        or (not bl and any(hint in ml for hint in GENAI_NATIVE_MODEL_HINTS))
-    )
+    from config.providers import is_gemini_native_dialect
+
+    return is_gemini_native_dialect(dialect)

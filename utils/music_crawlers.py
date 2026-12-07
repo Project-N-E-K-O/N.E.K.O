@@ -2491,9 +2491,16 @@ async def fetch_music_content(
     requested_artist: str = "",
     bypass_recommendation_dedupe: bool = False,
     verify_audio: bool = False,
+    strict_title: bool = False,
 ) -> Dict[str, Any]:
     """
     Fetch music content with staged fallback and locale-aware source ordering.
+
+    ``strict_title`` (with ``requested_song``) keeps only candidates that are
+    the requested title itself, possibly with a version tag
+    (``requested_title_matches``), before a provider can win the race: a
+    longer title another provider returns first cannot cancel a search that
+    has the exact one.
     """
     source_region = source_region_from_locale(source_locale)
     china = is_china_region() if source_region is None else source_region == "china"
@@ -2625,6 +2632,7 @@ async def fetch_music_content(
                             res,
                             requested_song=requested_song,
                             requested_artist=requested_artist,
+                            strict_title=strict_title,
                         )
                     res = await checked(res)
                     if isinstance(res, list) and res:
@@ -2663,6 +2671,7 @@ async def fetch_music_content(
                             qq_results,
                             requested_song=requested_song,
                             requested_artist=requested_artist,
+                            strict_title=strict_title,
                         )
                     qq_results = await checked(qq_results)
                     if isinstance(qq_results, list) and qq_results:
@@ -2691,6 +2700,7 @@ async def fetch_music_content(
                                 res,
                                 requested_song=requested_song,
                                 requested_artist=requested_artist,
+                                strict_title=strict_title,
                             )
                         res = await checked(res)
                         if isinstance(res, list) and res:
@@ -2822,6 +2832,7 @@ async def fetch_music_content(
             unique_results,
             requested_song=requested_song,
             requested_artist=requested_artist,
+            strict_title=strict_title,
         )
         if not matched_results:
             logger.warning("指定歌曲未找到可靠候选: %s - %s", requested_song, requested_artist)
@@ -2838,6 +2849,7 @@ async def fetch_music_content(
             unique_results,
             requested_song=requested_song,
             requested_artist=requested_artist,
+            strict_title=strict_title,
         )
         if not unique_results:
             logger.warning("指定歌手未找到可靠候选: %s", requested_artist)
@@ -2867,6 +2879,10 @@ async def fetch_music_content(
     
     if (
         not randomize_recommendations
+        # A strict-title request is already ordered exact title first by
+        # _filter_requested_music_results; this unnormalized score would put
+        # a "(Live)" version ahead of the exact one.
+        and not (strict_title and requested_song)
         and best_match['status'] == 'exact'
         and best_match['resource']
     ):
@@ -3032,64 +3048,121 @@ def _select_requested_song(
     song_name: str,
     song_artist: str,
     search_results: List[Dict[str, Any]],
+    *,
+    strict_title: bool = False,
 ) -> Dict[str, Any] | None:
+    """Pick the search result that is the requested song.
+
+    ``strict_title`` decides the title by ``requested_title_matches`` alone
+    (instead of the looser prefix / typo heuristics); the artist is checked
+    the same way either way.
+    """
+    best_item = None
+    best_score = 0.0
+    for item in search_results:
+        score = _requested_song_score(song_name, song_artist, item, strict_title=strict_title)
+        if score is not None and score > best_score:
+            best_item = item
+            best_score = score
+    return best_item
+
+
+def _requested_song_score(
+    song_name: str,
+    song_artist: str,
+    item: Dict[str, Any],
+    *,
+    strict_title: bool = False,
+) -> float | None:
+    """How well one search result matches the request; None when it is not the song."""
     target_name = _normalize_song_match_text(song_name)
     target_artist = _normalize_song_match_text(song_artist)
     if not target_name:
         return None
+    candidate_name = _normalize_song_match_text(str(item.get('name') or ''))
+    candidate_artist = _normalize_song_match_text(str(item.get('artist') or ''))
+    if not candidate_name:
+        return None
 
-    best_item = None
-    best_score = 0.0
-    for item in search_results:
-        candidate_name = _normalize_song_match_text(str(item.get('name') or ''))
-        candidate_artist = _normalize_song_match_text(str(item.get('artist') or ''))
-        if not candidate_name:
-            continue
+    title_ratio = difflib.SequenceMatcher(None, target_name, candidate_name).ratio()
+    exact = target_name == candidate_name
+    boundary_prefix = _is_song_title_boundary_prefix(song_name, str(item.get('name') or ''))
+    single_typo = (
+        len(target_name) >= 4
+        and abs(len(target_name) - len(candidate_name)) <= 1
+        and title_ratio >= 0.8
+    )
+    fuzzy_title = len(target_name) >= 4 and title_ratio >= 0.88
+    if strict_title:
+        # Admitted by the shared rule alone; the score keeps the real
+        # title comparison, so the exact title ranks first.
+        if not requested_title_matches(song_name, str(item.get('name') or '')):
+            return None
+    elif not (exact or boundary_prefix or single_typo or fuzzy_title):
+        return None
 
-        title_ratio = difflib.SequenceMatcher(None, target_name, candidate_name).ratio()
-        exact = target_name == candidate_name
-        boundary_prefix = _is_song_title_boundary_prefix(song_name, str(item.get('name') or ''))
-        single_typo = (
-            len(target_name) >= 4
-            and abs(len(target_name) - len(candidate_name)) <= 1
-            and title_ratio >= 0.8
-        )
-        fuzzy_title = len(target_name) >= 4 and title_ratio >= 0.88
-        if not (exact or boundary_prefix or single_typo or fuzzy_title):
-            continue
-
-        artist_score = 1.0
-        if target_artist:
-            if not candidate_artist:
-                continue
-            artist_score = difflib.SequenceMatcher(
-                None, target_artist, candidate_artist
-            ).ratio()
-            artist_matches = (
-                target_artist in candidate_artist
-                or (
-                    len(candidate_artist) >= 2
-                    and candidate_artist in target_artist
-                )
-                or (
-                    len(target_artist) >= 4
-                    and len(candidate_artist) >= 4
-                    and artist_score >= 0.8
-                )
+    artist_score = 1.0
+    if target_artist:
+        if not candidate_artist:
+            return None
+        artist_score = difflib.SequenceMatcher(
+            None, target_artist, candidate_artist
+        ).ratio()
+        artist_matches = (
+            target_artist in candidate_artist
+            or (
+                len(candidate_artist) >= 2
+                and candidate_artist in target_artist
             )
-            if not artist_matches:
-                continue
-
-        title_score = 1.0 if exact else 0.95 if boundary_prefix else title_ratio
-        score = (
-            title_score
-            if not target_artist
-            else title_score * 0.75 + artist_score * 0.25
+            or (
+                len(target_artist) >= 4
+                and len(candidate_artist) >= 4
+                and artist_score >= 0.8
+            )
         )
-        if score > best_score:
-            best_item = item
-            best_score = score
-    return best_item
+        if not artist_matches:
+            return None
+
+    title_score = 1.0 if exact else 0.95 if boundary_prefix else title_ratio
+    score = (
+        title_score
+        if not target_artist
+        else title_score * 0.75 + artist_score * 0.25
+    )
+    return score
+
+
+# What may follow the requested title in a candidate's name: a version or
+# edition tag such as "晴天 (Live)" or "Song - Remastered 2011".
+_BRACKET_TAG_OPENERS = "([（【「『《〈"
+_SEPARATOR_TAG_OPENERS = "-—–_·"
+
+
+def requested_title_matches(requested: str, candidate: str) -> bool:
+    """Whether ``candidate`` is the requested song itself, possibly with a version tag.
+
+    Stricter than ``_select_requested_song``: "One" does not match "One More
+    Time". The title body is compared as titles are compared here (case,
+    apostrophes, punctuation and spaces aside); what follows it in the
+    candidate's own text must then be nothing, a bracketed tag, or a dash or
+    "feat." tag standing apart ("One - Live", not "One-Eyed").
+    """
+    wanted = _normalize_song_match_text(requested)
+    if not wanted:
+        return False
+    name = str(candidate or "").strip()
+    for end in range(1, len(name) + 1):
+        if _normalize_song_match_text(name[:end]) != wanted:
+            continue
+        tail = name[end:]
+        rest = tail.lstrip().casefold()
+        if not rest or rest[:1] in _BRACKET_TAG_OPENERS:
+            return True
+        if tail[:1].isspace() and (
+            rest[:1] in _SEPARATOR_TAG_OPENERS or rest.startswith(("feat.", "feat ", "ft.", "ft "))
+        ):
+            return True
+    return False
 
 
 def _filter_requested_music_results(
@@ -3097,12 +3170,28 @@ def _filter_requested_music_results(
     *,
     requested_song: str,
     requested_artist: str,
+    strict_title: bool = False,
 ) -> List[Dict[str, Any]]:
+    if requested_song and strict_title:
+        # Every candidate that is the requested song stays, the exact title
+        # first: the audio check after this picks the first playable one, so
+        # a dead link of one version does not hide another of the same song.
+        wanted = _normalize_song_match_text(requested_song)
+        scored = []
+        for item in search_results:
+            score = _requested_song_score(requested_song, requested_artist, item, strict_title=True)
+            if score is not None:
+                exact = _normalize_song_match_text(str(item.get("name") or "")) == wanted
+                scored.append((not exact, -score, item))
+        # Stable: equal keys keep the source's order.
+        scored.sort(key=lambda entry: entry[:2])
+        return [item for _, _, item in scored]
     if requested_song:
         match = _select_requested_song(
             requested_song,
             requested_artist,
             search_results,
+            strict_title=strict_title,
         )
         return [match] if match else []
     if requested_artist:

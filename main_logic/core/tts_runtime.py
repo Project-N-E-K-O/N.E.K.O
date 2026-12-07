@@ -45,7 +45,7 @@ from utils.frontend_utils import (
     tts_chunk_trailing_minus,
     tts_compact_symbol_run,
 )
-from main_logic.omni_offline_client import _is_safety_violation_signal
+from main_logic.omni_offline_client import _extract_safety_violation_error_code, _is_safety_violation_signal
 from main_logic.tts_client import (
     dummy_tts_worker,
     TTS_SHUTDOWN_SENTINEL,
@@ -65,7 +65,11 @@ from utils.qwen_token_plan_tts import (
 )
 from utils.config_manager import _as_bool, get_reserved
 from utils.tts import provider_registry
-from utils.tts.native_voice_registry import is_free_preset_voice_id, resolve_native_voice_for_routing
+from utils.tts.native_voice_registry import (
+    is_free_lanlan_tech_route,
+    is_free_preset_voice_id,
+    resolve_native_voice_for_routing,
+)
 from utils.api_config_loader import get_livestream_config
 from threading import Thread
 from queue import Queue
@@ -2231,8 +2235,7 @@ class TtsRuntimeMixin:
             return False
         if (
             self._is_free_preset_voice
-            and self.core_api_type == 'free'
-            and 'lanlan.tech' in realtime_config.get('base_url', '')
+            and is_free_lanlan_tech_route(self.core_api_type, base_url)
         ):
             logger.info(f"{log_prefix}🆓 免费预设音色 '{self.voice_id}' 将直接传入 session config，不启动外部 TTS")
             return False
@@ -2298,9 +2301,9 @@ class TtsRuntimeMixin:
            livestream voice_id (bypassing the free_voices preset gate; the derived
            base_url no longer contains lanlan.tech)
         3. otherwise keep the original logic: deliver only when the character's
-           voice is a free preset, core_api_type='free' and base_url still points
-           at the lanlan.tech domain, to avoid leaking preset ids to non-lanlan
-           services. Overseas free (free + *.lanlan.app) yui / Gemini voices are
+           voice is a free preset and the session is the free service (core_api_type)
+           on its mainland route (utils.free_route), to avoid leaking preset ids to
+           other services. Overseas free (free + *.lanlan.app) yui / Gemini voices are
            remapped via free_intl by resolve_native_voice_for_routing and hit
            step 1 directly.
         """
@@ -2317,10 +2320,8 @@ class TtsRuntimeMixin:
             ls_voice = get_livestream_config().get('voice_id', '')
             if ls_voice:
                 return ls_voice
-        base_url = realtime_config.get('base_url', '') or ''
         if (self._is_free_preset_voice
-                and self.core_api_type == 'free'
-                and 'lanlan.tech' in base_url):
+                and is_free_lanlan_tech_route(self.core_api_type, realtime_config.get('base_url'))):
             return self.voice_id
         return None
 
@@ -2946,7 +2947,12 @@ class TtsRuntimeMixin:
                             pass
 
                         if _parsed_code:
-                            user_msg = json.dumps({"code": _parsed_code, "details": {"msg": _display_msg}})
+                            _details = {"msg": _display_msg}
+                            if _parsed_code == 'API_POLICY_VIOLATION':
+                                _safety_code = _extract_safety_violation_error_code(_keyword_target)
+                                if _safety_code:
+                                    _details["finish_reason"] = _safety_code
+                            user_msg = json.dumps({"code": _parsed_code, "details": _details})
                             self._last_tts_error_code = _parsed_code
                         else:
                             # Fall back to keyword matching only on message, excluding UUID/timestamp metadata.
@@ -2961,7 +2967,11 @@ class TtsRuntimeMixin:
                                 user_msg = json.dumps({"code": "API_RATE_LIMIT"})
                                 self._last_tts_error_code = 'API_RATE_LIMIT'
                             elif _is_safety_violation_signal(error_msg_lower):
-                                user_msg = json.dumps({"code": "API_POLICY_VIOLATION", "details": {"msg": _display_msg}})
+                                _safety_code = _extract_safety_violation_error_code(error_msg_lower)
+                                _details = {"msg": _display_msg}
+                                if _safety_code:
+                                    _details["finish_reason"] = _safety_code
+                                user_msg = json.dumps({"code": "API_POLICY_VIOLATION", "details": _details})
                                 self._last_tts_error_code = 'API_POLICY_VIOLATION'
                             elif '1008' in error_msg_lower:
                                 user_msg = json.dumps({"code": "API_1008_FALLBACK", "details": {"msg": _display_msg}})

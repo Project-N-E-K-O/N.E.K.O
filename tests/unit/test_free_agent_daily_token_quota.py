@@ -1843,10 +1843,10 @@ async def test_cb_budget_rechecks_shared_free_quota_after_usage_limit_approval(t
         host.task_agents._held_by["sess-ap-free"] = "comm-ap-free"
 
         async def fake_get_free(cid: str) -> Any:
-            return SimpleNamespace(id=cid, status="working")
+            return SimpleNamespace(id=cid, status="working", parent_id=None, usage_refused=0, wind_up_left=None)
 
         async def fake_standing_free(cid: str) -> Any:
-            return SimpleNamespace(root=cid, used=150, allowed=100)
+            return SimpleNamespace(root=cid, used=150, allowed=100, refused=False, wind_up_left=None)
 
         host.ledger.get = fake_get_free
         host.ledger.usage_standing = fake_standing_free
@@ -2217,10 +2217,10 @@ async def test_cb_budget_rechecks_shared_free_quota_after_usage_limit_refusal(tm
         return SimpleNamespace(allow=False)
 
     async def fake_get(cid: str) -> Any:
-        return SimpleNamespace(id=cid, status="working")
+        return SimpleNamespace(id=cid, status="working", parent_id=None, usage_refused=0, wind_up_left=None)
 
     async def fake_standing(cid: str) -> Any:
-        return SimpleNamespace(root=cid, used=150, allowed=100)
+        return SimpleNamespace(root=cid, used=150, allowed=100, refused=False, wind_up_left=None)
 
     async def fake_append_event(*_a: Any, **_kw: Any) -> None:
         if exhaust_during_append["value"]:
@@ -2398,12 +2398,12 @@ async def test_cb_budget_rechecks_shared_free_quota_when_standing_over_returns_n
         return 100
 
     async def fake_get(cid: str) -> Any:
-        return SimpleNamespace(id=cid, status="working")
+        return SimpleNamespace(id=cid, status="working", parent_id=None, usage_refused=0, wind_up_left=None)
 
     async def fake_standing_exhausts_quota(cid: str) -> Any:
         # Another task exhausts the shared daily free quota while this commission awaits the ledger.
         quota_ok["value"] = False
-        return SimpleNamespace(root=cid, used=10, allowed=100)
+        return SimpleNamespace(root=cid, used=10, allowed=100, refused=False, wind_up_left=None)
 
     host.task_agents._fail = spy_fail
     host.task_agents._end_what_it_started = spy_end_children

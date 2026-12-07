@@ -193,17 +193,17 @@ async def aclose_decision_http_clients() -> None:
         logger.debug("[decision_client] closing pooled HTTP client failed: %s", exc)
 
 
-# Request headers a vendor's decision endpoint needs besides the key, by host.
-# Volcengine Ark serves System One only to requests that opt in to the beta;
-# without the header it answers an empty 404 (observed 2026-11-26).
-_HOST_DECISION_HEADERS: dict[str, dict[str, str]] = {
-    "ark.cn-beijing.volces.com": {"ark-beta-systemone-api": "true"},
+# Request headers a vendor's decision endpoint needs besides the key, by the
+# slot's request dialect (the chosen provider). Volcengine Ark (Doubao) serves
+# System One only to requests that opt in to the beta; without the header it
+# answers an empty 404 (observed 2026-11-26).
+_PROVIDER_DECISION_HEADERS: dict[str, dict[str, str]] = {
+    "doubao": {"ark-beta-systemone-api": "true"},
 }
 
 
-def _host_decision_headers(endpoint: str) -> dict[str, str]:
-    host = (urllib.parse.urlsplit(str(endpoint or "")).hostname or "").lower()
-    return dict(_HOST_DECISION_HEADERS.get(host, {}))
+def _provider_decision_headers(api_protocol: str | None) -> dict[str, str]:
+    return dict(_PROVIDER_DECISION_HEADERS.get(str(api_protocol or "").strip().lower(), {}))
 
 
 async def _post_decision_request(
@@ -251,6 +251,7 @@ class DecisionAdapter(abc.ABC):
         decision_url: str = "",
         provider_type: str | None = None,
         timeout: float = 8.0,
+        api_protocol: str | None = None,
     ) -> DecisionResponse:
         """Execute a decision batch and return a normalized :class:`DecisionResponse`."""
 
@@ -479,6 +480,7 @@ class SystemOneAdapter(DecisionAdapter):
         decision_url: str = "",
         provider_type: str | None = None,
         timeout: float = 8.0,
+        api_protocol: str | None = None,
     ) -> DecisionResponse:
         endpoint = resolve_decision_endpoint(self.protocol, base_url, decision_url)
         if not endpoint:
@@ -491,6 +493,7 @@ class SystemOneAdapter(DecisionAdapter):
         if len(questions) <= limit:
             return await self._execute_one(
                 endpoint=endpoint, state=state, questions=questions, model=model, api_key=api_key, timeout=timeout,
+                api_protocol=api_protocol,
             )
         # Over the per-request cap: split into concurrent requests sharing the
         # state. Callers that can shrink the state per chunk (memory recall)
@@ -500,6 +503,7 @@ class SystemOneAdapter(DecisionAdapter):
         parts = await asyncio.gather(*(
             self._execute_one(
                 endpoint=endpoint, state=state, questions=chunk, model=model, api_key=api_key, timeout=timeout,
+                api_protocol=api_protocol,
             )
             for chunk in chunks
         ))
@@ -524,11 +528,12 @@ class SystemOneAdapter(DecisionAdapter):
         model: str,
         api_key: str,
         timeout: float,
+        api_protocol: str | None = None,
     ) -> DecisionResponse:
         payload = self.build_payload(state=state, questions=questions, model=model)
         headers = {
             "Content-Type": "application/json",
-            **_host_decision_headers(endpoint),
+            **_provider_decision_headers(api_protocol),
             **self._auth_headers(api_key),
         }
         resp = await _post_decision_request(endpoint, payload, headers, timeout)
@@ -793,6 +798,7 @@ class OpenAIDecisionsAdapter(DecisionAdapter):
         decision_url: str = "",
         provider_type: str | None = None,
         timeout: float = 8.0,
+        api_protocol: str | None = None,
     ) -> DecisionResponse:
         endpoint = resolve_decision_endpoint(self.protocol, base_url, decision_url)
         if not endpoint:

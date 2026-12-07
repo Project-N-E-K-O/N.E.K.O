@@ -1465,6 +1465,11 @@ class MessagingMixin:
         if target.status == "cleared":
             raise RuntimeError(refusals["cleared"].format(name=target.name))
         if not await self._ledger.session_alive(target):
+            if target.kind == "line" and target.adhoc:
+                from nekopower.host.ledger import session_idle_lifetime
+
+                hours = int(round(session_idle_lifetime(target) / 3600.0))
+                raise RuntimeError(refusals["ended_adhoc"].format(name=target.name, hours=hours))
             raise RuntimeError(
                 refusals["ended"].format(name=target.name, days=settings.SESSION_SINGLE_LIFETIME_DAYS)
             )
@@ -1506,6 +1511,7 @@ class MessagingMixin:
                 dedup_seconds=settings.SESSION_MESSAGE_DEDUP_SECONDS,
             ),
             forbid_tainted_sender=(target.kind == "dialogue"),
+            require_target=True,
         )
         if message is None:
             if refusal == "tainted":
@@ -1931,6 +1937,11 @@ class MessagingMixin:
         if target.status == "cleared":
             raise RuntimeError(refusals["cleared"].format(name=target.name))
         if not await self._ledger.session_alive(target):
+            if target.kind == "line" and target.adhoc:
+                from nekopower.host.ledger import session_idle_lifetime
+
+                hours = int(round(session_idle_lifetime(target) / 3600.0))
+                raise RuntimeError(refusals["ended_adhoc"].format(name=target.name, hours=hours))
             raise RuntimeError(
                 refusals["ended"].format(name=target.name, days=settings.SESSION_SINGLE_LIFETIME_DAYS)
             )
@@ -2019,6 +2030,34 @@ class MessagingMixin:
                         copies.remove(copy)
                         await self._discard_copy(copy)
                         return "ask_session cannot target unbound or rotated-out dialogue sessions"
+                ask_max_requests: int | None = None
+                if target.kind == "dialogue":
+                    dialogue_req_cap = int(settings.MESSENGER_ASK_SESSION_DIALOGUE_MAX_REQUESTS)
+                    if self._governance is not None and callable(getattr(self._governance, "effective_limit", None)):
+                        from nekopower.host.channel_adapter import _channel_storage_key
+
+                        binding = await self._ledger.get_channel_binding_by_session(target.id)
+                        scope_key = (
+                            _channel_storage_key(
+                                binding.lanlan_name, binding.channel_kind, binding.session_key
+                            )
+                            if binding is not None
+                            else "global"
+                        )
+                        try:
+                            dialogue_req_cap = max(
+                                1,
+                                int(
+                                    await self._governance.effective_limit(
+                                        "dialogue_ask_max_requests", scope_key=scope_key
+                                    )
+                                ),
+                            )
+                        except Exception:  # noqa: BLE001 - fall back to static default
+                            pass
+                    ask_max_requests = dialogue_req_cap
+                elif copy_requests is not None:
+                    ask_max_requests = max(1, int(copy_requests))
                 async with self._naming_members:
                     # Read and filed with no other member of a team named
                     # between: one started at once would read the names
@@ -2045,38 +2084,13 @@ class MessagingMixin:
                         session_id=copy.id,
                         conversation_id=caller.conversation_id,
                         lang=caller.lang,
+                        ask_max_requests=ask_max_requests,
                     )
                 filed.append(child)
-                if target.kind == "dialogue":
-                    dialogue_req_cap = int(settings.MESSENGER_ASK_SESSION_DIALOGUE_MAX_REQUESTS)
-                    if self._governance is not None and callable(getattr(self._governance, "effective_limit", None)):
-                        from nekopower.host.channel_adapter import _channel_storage_key
-
-                        binding = await self._ledger.get_channel_binding_by_session(target.id)
-                        scope_key = (
-                            _channel_storage_key(
-                                binding.lanlan_name, binding.channel_kind, binding.session_key
-                            )
-                            if binding is not None
-                            else "global"
-                        )
-                        try:
-                            dialogue_req_cap = max(
-                                1,
-                                int(
-                                    await self._governance.effective_limit(
-                                        "dialogue_ask_max_requests", scope_key=scope_key
-                                    )
-                                ),
-                            )
-                        except Exception:  # noqa: BLE001 - fall back to static default
-                            pass
-                    self._ask_dialogue_fork_max_requests[child.id] = dialogue_req_cap
-                elif copy_requests is not None:
-                    # Kept in the same table, which opening the copy reads before
-                    # ``SESSION_ASK_MAX_REQUESTS``, until the host restarts (the table
-                    # is not kept on disk).
-                    self._ask_dialogue_fork_max_requests[child.id] = copy_requests
+                if ask_max_requests is not None:
+                    # Mirrored in memory for fast reads while persisted on the
+                    # commission row so a host restart still honours the cap.
+                    self._ask_dialogue_fork_max_requests[child.id] = ask_max_requests
                 # As for a task agent it starts (``_cb_subagent_start``):
                 # one that was stopped meanwhile starts nothing.
                 current = await self._ledger.get(caller.id)
@@ -2178,6 +2192,7 @@ class MessagingMixin:
                 logger.warning("the copy %s made for a question could not be removed; it is removed with old sessions", copy.id)
         finally:
             self.release_files(copy.id)
+            self._prune_idle_session_state(copy.id)
 
     async def _asked_source(self, commission: Commission) -> tuple[str, bool]:
         """Return ``(name, from_dialogue)`` for the source session a copy answers for."""
@@ -2242,10 +2257,15 @@ class MessagingMixin:
         from nekopower.runtime.snapshot import SYSTEM_FILE
 
         own = self._session_of.get(commission_id)
+        caller_comm: Commission | None = None
+        if own is None:
+            caller_comm = await self._ledger.get(commission_id)
+            own = caller_comm.session_id if caller_comm is not None and caller_comm.session_id else commission_id
         places = [item for item in await self._ledger.session_places() if item[0] != own]
         caller_workdir: Path | None = None
         if writes:
-            caller_comm = await self._ledger.get(commission_id)
+            if caller_comm is None:
+                caller_comm = await self._ledger.get(commission_id)
             if caller_comm is not None and caller_comm.workdir:
                 caller_workdir = Path(caller_comm.workdir)
             else:

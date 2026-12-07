@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import asyncio
 import time
-import urllib.parse
 from typing import Any
 
 import httpx
@@ -41,7 +40,6 @@ from utils.logger_config import get_module_logger
 
 logger = get_module_logger(__name__)
 
-OPENROUTER_HOST = "openrouter.ai"
 OPENROUTER_DECISION_MODELS_URL = "https://openrouter.ai/api/v1/models?output_modalities=decisions"
 CATALOG_TTL_SECONDS = 24 * 60 * 60
 # After a failed fetch, wait this long before the next background attempt.
@@ -114,15 +112,9 @@ _refresh_in_flight = False
 _refresh_tasks: set[asyncio.Task] = set()
 
 
-def is_openrouter_url(url: Any) -> bool:
-    """Return True when *url* points at OpenRouter."""
-    raw = str(url or "").strip()
-    if not raw:
-        return False
-    try:
-        return (urllib.parse.urlsplit(raw).hostname or "").lower() == OPENROUTER_HOST
-    except ValueError:
-        return False
+def is_openrouter_dialect(dialect: Any) -> bool:
+    """Return True when a slot's request dialect (``api_protocol``) is the OpenRouter provider."""
+    return str(dialect or "").strip().lower() == "openrouter"
 
 
 def is_openrouter_decision_model(model: Any) -> bool:

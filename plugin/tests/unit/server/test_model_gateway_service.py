@@ -906,6 +906,15 @@ def test_openai_headers_never_borrow_the_kimi_code_user_agent():
 DASHSCOPE = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 
 
+# The request dialect a followed tier carries on each endpoint: the key of the
+# built-in provider whose own URL it is (get_model_api_config's ``api_protocol``).
+_PROVIDER_OF = {
+    DASHSCOPE: "qwen",
+    "https://api.deepseek.com/v1": "deepseek",
+    "https://api.stepfun.com/v1": "step",
+}
+
+
 def host_follow_slot(model, endpoint, api_key="sk-host"):
     from plugin.server.infrastructure.host_model_slots import materialize_host_slot
 
@@ -913,8 +922,10 @@ def host_follow_slot(model, endpoint, api_key="sk-host"):
         name="Familiar model", source="host_follow", host_api="agent",
         capabilities=["text", "streaming"],
     )
+    dialect = _PROVIDER_OF.get(endpoint)
     return materialize_host_slot(slot, {
         "model": model, "base_url": endpoint, "api_key": api_key, "provider_type": "openai_compatible",
+        **({"api_protocol": dialect} if dialect else {}),
     })
 
 
@@ -1038,3 +1049,23 @@ async def test_manual_slot_request_is_not_provider_adapted():
     assert "enable_thinking" not in body
     assert body["max_completion_tokens"] == 1024
     assert "x-dashscope-session-cache" not in headers
+
+
+@pytest.mark.parametrize("protocol,session_cache", [
+    ("dashscope", True), ("openai_chat", False), ("chat_template", False),
+])
+async def test_manual_slot_sends_its_protocol_cache_headers(protocol, session_cache):
+    # The protocol decides, not the address: a gateway speaking DashScope gets the
+    # session cache header the main app sends for that protocol.
+    gateway, sent = capture_gateway()
+    await gateway.complete(make_slot(protocol, model="qwen3.8-flash"), request_body())
+    body, headers = sent[0]
+    assert (headers.get("x-dashscope-session-cache") == "enable") is session_cache
+    # The request itself is not provider-adapted: only chat_template adds its
+    # thinking switch (off, plugins cannot ask for thinking).
+    assert "enable_thinking" not in body
+    if protocol == "chat_template":
+        assert body["chat_template_kwargs"] == {"enable_thinking": False}
+    else:
+        assert "chat_template_kwargs" not in body
+    assert body["max_completion_tokens"] == 1024

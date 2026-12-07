@@ -67,6 +67,7 @@ Package layout (split from the former single-file ``nekopower/host/task_agents.p
 the import path ``nekopower.host.task_agents`` is unchanged):
 
 - ``types``: module-level constants, package logger, dataclasses, types, and pure helpers.
+- ``lifecycle``: Commission-in-Manager lifecycle table, symmetric fence helpers (``ActiveSetFence``, ``RefCountFence``), and declarative commission cleanup scopes.
 - ``idle_compact``: idle-session compaction and service-session teardown (``IdleCompactMixin``).
 - ``billing_usage``: model tier selection, free-quota metering, usage accounting, and budget limits (``BillingUsageMixin``).
 - ``callbacks``: permission gating, user questions, reports, lessons, and web search (``CallbacksMixin``).
