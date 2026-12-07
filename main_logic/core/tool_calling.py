@@ -378,6 +378,16 @@ class ToolCallingMixin:
         # Lighting the bubble can yield to a replacement session or reply.
         # Recheck immediately before capture, with no intervening await.
         capture_owner = None
+        if call.name == "read_current_screen" and ToolCallingMixin._held_by_builtin(
+            self.tool_registry, call.name
+        ) != builtin_screen_reader:
+            # Another registration took the name meanwhile: the gates applied
+            # (or skipped) above were for the other tool, so this call is void.
+            from main_logic.screen_inspection import failure
+
+            rejected = failure(self, "superseded")
+            return ToolResult(call_id=call.call_id, name=call.name,
+                              output=rejected["output"], is_error=True)
         if builtin_screen_reader:
             from main_logic.screen_inspection import _owner, failure
 

@@ -1086,3 +1086,53 @@ async def test_a_plugin_tool_under_the_screen_name_takes_the_ordinary_path():
     assert isinstance(result, ToolResult) and not result.is_error, result.output
     assert result.screen_capture_owner is None
     assert calls == []
+
+
+@pytest.mark.parametrize("held_first", ["plugin", "builtin"])
+async def test_a_screen_name_retaken_while_the_bubble_lights_voids_the_call(held_first):
+    """The tool holding ``read_current_screen`` changes during the wait-bubble
+    await: the gates applied at arrival were for the other tool, so the call
+    is refused instead of running the new holder without its own gates."""
+    from unittest.mock import AsyncMock
+
+    from main_logic.core.tool_calling import ToolCallingMixin
+    from main_logic.tool_calling import ToolCall, ToolDefinition, ToolRegistry, ToolResult
+
+    manager, calls = fixture()
+    ran = []
+
+    async def plugin_handler(arguments):
+        ran.append("plugin")
+        return {"ok": True}
+
+    async def builtin_handler(arguments):
+        ran.append("builtin")
+        return {"ok": True}
+
+    def tool(source):
+        return ToolDefinition(
+            name="read_current_screen", description=source, parameters={"type": "object", "properties": {}},
+            handler=plugin_handler if source == "plugin" else builtin_handler, metadata={"source": source},
+        )
+
+    manager.tool_registry = ToolRegistry()
+    manager.tool_registry.register(tool(held_first))
+    other = "builtin" if held_first == "plugin" else "plugin"
+
+    async def light_bubble(active):
+        manager.tool_registry.register(tool(other), replace=True)
+
+    manager._push_focus_thinking = light_bubble
+    manager._turn_has_spoken = False
+    manager._only_looks_up = lambda name: False
+    manager._route_tool_images = AsyncMock()
+    session = manager.session
+    # A user turn, so the built-in's own gates would pass at arrival.
+    session._active_completion_kind = "response"
+    session._active_reply_owner = owner = object()
+    result = await ToolCallingMixin._on_tool_call(manager, ToolCall(
+        call_id="retaken", name="read_current_screen", arguments={}, reply_owner=owner,
+    ), invoking_session=session)
+    assert isinstance(result, ToolResult) and result.is_error
+    assert result.output["reason"] == "superseded"
+    assert ran == [] and calls == []
