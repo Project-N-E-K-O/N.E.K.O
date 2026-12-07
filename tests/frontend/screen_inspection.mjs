@@ -198,11 +198,18 @@ for (const fits of [true, false]) {
     assert.equal(f.sent[0].success,true);assert.equal(f.sent[0].data_url,'data:image/jpeg;base64,fits');
     assert.deepEqual(sizes,[[3840,2160]]);
 }
-for (const [width,height] of [[7680,4320],[1920,1080]]) {
+for (const [width,height,iccBytes] of [[7680,4320,0],[1920,1080,0],[7680,4320,80000],[1920,1080,80000]]) {
     // The same for an 8K JPEG (the desktop shell's native frames), read from
-    // its SOF segment past an EXIF one; a 1080p JPEG is never decoded.
+    // its SOF segment past an EXIF one; a 1080p JPEG is never decoded. Past a
+    // large ICC profile the SOF is out of reach: the frame is decoded to
+    // measure it, and goes out unchanged when it fits.
     const f=fixture(); delete window.electronDesktopCapturer;
-    const exif=Buffer.alloc(4+300); exif.writeUInt16BE(0xffe1,0); exif.writeUInt16BE(302,2);
+    const app2=[];
+    for (let left=iccBytes; left>0; left-=40000) {
+        const segment=Buffer.alloc(4+40000); segment.writeUInt16BE(0xffe2,0); segment.writeUInt16BE(40002,2);
+        app2.push(segment);
+    }
+    const exif=Buffer.concat([(()=>{const b=Buffer.alloc(4+300); b.writeUInt16BE(0xffe1,0); b.writeUInt16BE(302,2); return b;})(),...app2]);
     const sof=Buffer.from([0xff,0xc0,0,17,8,height>>8,height&255,width>>8,width&255,3]);
     const jpeg='data:image/jpeg;base64,'+Buffer.concat([Buffer.from([0xff,0xd8]),exif,sof,Buffer.alloc(20)]).toString('base64');
     window.appScreen={fetchBackendScreenshot:async()=>({dataUrl:jpeg})};
@@ -218,7 +225,7 @@ for (const [width,height] of [[7680,4320],[1920,1080]]) {
         assert.equal(f.sent[0].data_url,'data:image/jpeg;base64,fits');
         assert.deepEqual(sizes,[[3840,2160]]);
     }else{
-        assert.equal(f.sent[0].data_url,jpeg);assert.equal(decoded,0);assert.deepEqual(sizes,[]);
+        assert.equal(f.sent[0].data_url,jpeg);assert.equal(decoded,iccBytes?1:0);assert.deepEqual(sizes,[]);
     }
 }
 // Legacy Linux bridges must use the shared portal-risk inference.
@@ -332,7 +339,7 @@ for (const bound of [true,false]) {
     assert.equal(f.sent[0].error,'timeout');assert.ok(paused);assert.equal(video.srcObject,null);
     resume();await Promise.resolve();assert.equal(drawn,false);assert.equal(f.sent.length,1);
 }
-console.log('Frontend: 23 scenarios passed');
+console.log('Frontend: 25 scenarios passed');
 console.log('Frontend permission regression scenarios passed');
 
 // Main-chat reads pass the same two gates as proactive screenshots.

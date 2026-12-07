@@ -57,7 +57,8 @@ const MAX_DATA_URL_LENGTH = 12 * 1024 * 1024;
 const MAX_IMAGE_PIXELS = 25_000_000;
 
 // Pixel count from a PNG (IHDR) or JPEG (SOF segment) data URL's header,
-// without decoding the image; 0 when it cannot be read there.
+// without decoding the image; null when it cannot be read there (another
+// format, or a JPEG whose SOF lies past the bytes read).
 const JPEG_HEADER_BASE64 = 88_000; // ~64 KiB: EXIF/ICC segments come before SOF
 function framePixels(dataUrl) {
     const comma = dataUrl.indexOf(',');
@@ -65,31 +66,31 @@ function framePixels(dataUrl) {
     try {
         if (meta === 'data:image/png;base64') {
             const head = atob(dataUrl.slice(comma + 1, comma + 33));
-            if (head.slice(12, 16) !== 'IHDR') return 0;
+            if (head.slice(12, 16) !== 'IHDR') return null;
             const u32 = at => head.charCodeAt(at) * 0x1000000 + (head.charCodeAt(at + 1) << 16)
                 + (head.charCodeAt(at + 2) << 8) + head.charCodeAt(at + 3);
             return u32(16) * u32(20);
         }
-        if (meta !== 'data:image/jpeg;base64' && meta !== 'data:image/jpg;base64') return 0;
+        if (meta !== 'data:image/jpeg;base64' && meta !== 'data:image/jpg;base64') return null;
         let end = Math.min(dataUrl.length, comma + 1 + JPEG_HEADER_BASE64);
         end -= (end - comma - 1) % 4;
         const head = atob(dataUrl.slice(comma + 1, end));
         const byte = at => head.charCodeAt(at);
-        if (byte(0) !== 0xff || byte(1) !== 0xd8) return 0;
+        if (byte(0) !== 0xff || byte(1) !== 0xd8) return null;
         for (let at = 2; at + 9 <= head.length;) {
-            if (byte(at) !== 0xff) return 0;
+            if (byte(at) !== 0xff) return null;
             const marker = byte(at + 1);
             if (marker === 0xff) { at += 1; continue; }
             // SOF0-SOF15, except DHT (C4), JPG (C8) and DAC (CC).
             if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
                 return ((byte(at + 5) << 8) | byte(at + 6)) * ((byte(at + 7) << 8) | byte(at + 8));
             }
-            if (marker === 0xd9 || marker === 0xda) return 0;
+            if (marker === 0xd9 || marker === 0xda) return null;
             at += 2 + ((byte(at + 2) << 8) | byte(at + 3));
         }
-        return 0;
+        return null;
     } catch (_) {
-        return 0;
+        return null;
     }
 }
 
@@ -103,7 +104,9 @@ function framePixels(dataUrl) {
 async function fitDataUrl(dataUrl) {
     if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')
         || typeof Image === 'undefined') return dataUrl;
-    if (dataUrl.length <= MAX_DATA_URL_LENGTH && framePixels(dataUrl) <= MAX_IMAGE_PIXELS) return dataUrl;
+    const headerPixels = framePixels(dataUrl);
+    if (dataUrl.length <= MAX_DATA_URL_LENGTH && headerPixels !== null
+        && headerPixels <= MAX_IMAGE_PIXELS) return dataUrl;
     const image = new Image();
     await new Promise((resolve, reject) => {
         image.onload = resolve;
@@ -111,6 +114,9 @@ async function fitDataUrl(dataUrl) {
         image.src = dataUrl;
     });
     let width = image.naturalWidth || image.width, height = image.naturalHeight || image.height;
+    // Size unknown from the header: measured by decoding, and a frame within
+    // both limits goes out unchanged.
+    if (dataUrl.length <= MAX_DATA_URL_LENGTH && width * height <= MAX_IMAGE_PIXELS) return dataUrl;
     while (width * height > MAX_IMAGE_PIXELS) {
         width = Math.round(width / 2); height = Math.round(height / 2);
     }

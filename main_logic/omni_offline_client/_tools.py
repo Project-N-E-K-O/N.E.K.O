@@ -1690,10 +1690,6 @@ class _ToolingMixin(_TurnContextMixin):
         # Rounds a failed Gemini attempt of this same call already ran: the
         # fallback continues their count instead of starting a new budget.
         rounds_before = min(overrides.pop("_tool_rounds_before", 0), round_cap)
-        if rounds_before:
-            # Its tools did execute: the cap log below is not the "nameless
-            # fragments" case.
-            executed_tool_calls = rounds_before
         for tool_iter in range(rounds_before, round_cap):
             if not generation_is_active():
                 return
@@ -1899,7 +1895,8 @@ class _ToolingMixin(_TurnContextMixin):
             return
         if not generation_is_active():
             return
-        if executed_tool_calls == 0:
+        if executed_tool_calls == 0 and not rounds_before:
+            # (Rounds continued from a Gemini attempt did execute tools.)
             # Entered tools but never executed (provider fragments always unnamed,
             # all dropped by collect_tool_calls): particularly diagnostic,
             # never disguise as ordinary cap logs.
