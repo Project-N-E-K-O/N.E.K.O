@@ -2658,6 +2658,210 @@ async def test_manual_resolve_preserves_receipt_ambiguity_for_alias_matching_sur
     assert pm._read_clarification_last_surfaced_at("Xiaotian", now=t_late) == t_late
 
 
+@pytest.mark.asyncio
+async def test_pruning_pending_settle_sync_preserves_receipt_ambiguity_for_alias_matching_survivor(
+    tmp_path,
+):
+    """Pruning a pending_settle_sync row whose live ID matches a surviving needs_confirm
+    row's clarification_receipt_id must mark that token ambiguous on the survivor so a late
+    delivery receipt stays cooldown-only instead of incrementing clarification_ask_count."""
+    from memory.persona import corrections as corrections_mod
+
+    pm, _ = _install(str(tmp_path))
+    await _seed_master_fact(pm, "Xiaotian", "Settle alias B old")
+    t0 = 1_700_000_000.0
+    await corrections_mod.atomic_write_json_async(
+        pm._corrections_path("Xiaotian"),
+        [
+            {
+                "correction_id": "settle_alias_x",
+                "entity": "master",
+                "old_text": "Settle alias A old",
+                "new_text": "Settle alias A new",
+                "status": "pending_settle_sync",
+                "clarification_reopened": True,
+                "seen_evidence_tokens": ["ev_1"],
+                "created_at": "2026-01-01T00:00:00",
+            },
+            {
+                "correction_id": "distinct_b_y",
+                "clarification_receipt_id": "settle_alias_x",
+                "entity": "master",
+                "old_text": "Settle alias B old",
+                "new_text": "Settle alias B new",
+                "status": "needs_confirm",
+                "clarification_marked_at": t0 + 10.0,
+                "clarification_ask_count": 0,
+                "clarification_last_surfaced_at": None,
+                "created_at": "2026-01-02T00:00:00",
+            },
+        ],
+        indent=2,
+        ensure_ascii=False,
+    )
+
+    assert await pm.aprune_settled_clarifications("Xiaotian", now=t0 + 120.0) == 1
+    survivors = await pm.aload_pending_corrections("Xiaotian")
+    assert len(survivors) == 1
+    assert survivors[0]["correction_id"] == "distinct_b_y"
+    assert "settle_alias_x" in (survivors[0].get("ambiguous_clarification_receipt_ids") or [])
+
+    t_late = t0 + 180.0
+    assert await pm.amark_clarification_surfaced(
+        "Xiaotian", ["settle_alias_x"], count_ask=True, now=t_late,
+    ) == ["settle_alias_x"]
+    after_late = await pm.aload_pending_corrections("Xiaotian")
+    assert after_late[0]["clarification_ask_count"] == 0
+    assert pm._read_clarification_last_surfaced_at("Xiaotian", now=t_late) == t_late
+
+
+@pytest.mark.asyncio
+async def test_pruning_pending_settle_sync_preserves_replay_and_receipt_ambiguity_together(
+    tmp_path,
+):
+    """When a pruned pending_settle_sync row (live ID 'triple_x') coexists with BOTH an
+    unapplied same-scope normal sibling ('triple_x') AND a needs_confirm row carrying
+    clarification_receipt_id='triple_x', pruning must preserve ambiguous_replay_id on the
+    normal sibling AND ambiguous_clarification_receipt_ids on the clarification survivor."""
+    from memory.persona import corrections as corrections_mod
+
+    pm, _ = _install(str(tmp_path))
+    await _seed_master_fact(
+        pm, "Xiaotian", "Triple A old",
+        applied_correction_id="triple_x",
+        applied_correction_ids=["triple_x"],
+    )
+    await _seed_master_fact(pm, "Xiaotian", "Triple C unapplied old")
+    await _seed_master_fact(pm, "Xiaotian", "Triple B clarify old")
+    t0 = 1_700_000_000.0
+    await corrections_mod.atomic_write_json_async(
+        pm._corrections_path("Xiaotian"),
+        [
+            {
+                "correction_id": "triple_x",
+                "entity": "master",
+                "old_text": "Triple A old",
+                "new_text": "Triple A new",
+                "status": "pending_settle_sync",
+                "clarification_reopened": True,
+                "seen_evidence_tokens": ["ev_1"],
+                "created_at": "2026-01-01T00:00:00",
+            },
+            {
+                "correction_id": "triple_x",
+                "entity": "master",
+                "old_text": "Triple C unapplied old",
+                "new_text": "Triple C unapplied new",
+                "created_at": "2026-01-02T00:00:00",
+            },
+            {
+                "correction_id": "triple_b_y",
+                "clarification_receipt_id": "triple_x",
+                "entity": "master",
+                "old_text": "Triple B clarify old",
+                "new_text": "Triple B clarify new",
+                "status": "needs_confirm",
+                "clarification_marked_at": t0 + 10.0,
+                "clarification_ask_count": 0,
+                "clarification_last_surfaced_at": None,
+                "created_at": "2026-01-03T00:00:00",
+            },
+        ],
+        indent=2,
+        ensure_ascii=False,
+    )
+
+    assert await pm.aprune_settled_clarifications("Xiaotian", now=t0 + 120.0) == 1
+    survivors = await pm.aload_pending_corrections("Xiaotian")
+    assert len(survivors) == 2
+    row_c = next(r for r in survivors if r["old_text"] == "Triple C unapplied old")
+    row_b = next(r for r in survivors if r["old_text"] == "Triple B clarify old")
+    assert row_c.get("ambiguous_replay_id") is True
+    assert "triple_x" in (row_b.get("ambiguous_clarification_receipt_ids") or [])
+
+    # Unapplied normal sibling C must NOT be silently drained by pre-LLM replay.
+    llm, calls = _make_counting_llm([])
+    with patch("utils.llm_client.create_chat_llm", return_value=llm):
+        assert await pm.resolve_corrections("Xiaotian") == 0
+    assert calls == []
+
+    # Late delivery receipt for 'triple_x' must stay cooldown-only and NOT increment B.
+    t_late = t0 + 180.0
+    assert await pm.amark_clarification_surfaced(
+        "Xiaotian", ["triple_x"], count_ask=True, now=t_late,
+    ) == ["triple_x"]
+    after_late = await pm.aload_pending_corrections("Xiaotian")
+    row_b_after = next(r for r in after_late if r["old_text"] == "Triple B clarify old")
+    assert row_b_after["clarification_ask_count"] == 0
+    assert pm._read_clarification_last_surfaced_at("Xiaotian", now=t_late) == t_late
+
+
+@pytest.mark.asyncio
+async def test_reopening_pending_settle_sync_preserves_receipt_ambiguity_for_alias_sibling(
+    tmp_path,
+):
+    """When fresh evidence reopens a pending_settle_sync row and rotates its live ID, a
+    surviving needs_confirm row holding that old ID as clarification_receipt_id must record
+    it in ambiguous_clarification_receipt_ids so late receipts stay cooldown-only."""
+    from memory.persona import corrections as corrections_mod
+
+    pm, _ = _install(str(tmp_path))
+    await _seed_master_fact(pm, "Xiaotian", "Reopen alias A old")
+    await _seed_master_fact(pm, "Xiaotian", "Reopen alias B old")
+    t0 = 1_700_000_000.0
+    await corrections_mod.atomic_write_json_async(
+        pm._corrections_path("Xiaotian"),
+        [
+            {
+                "correction_id": "reopen_alias_x",
+                "entity": "master",
+                "old_text": "Reopen alias A old",
+                "new_text": "Reopen alias A new",
+                "status": "pending_settle_sync",
+                "clarification_reopened": True,
+                "seen_evidence_tokens": ["ev_old"],
+                "created_at": "2026-01-01T00:00:00",
+            },
+            {
+                "correction_id": "reopen_alias_y",
+                "clarification_receipt_id": "reopen_alias_x",
+                "entity": "master",
+                "old_text": "Reopen alias B old",
+                "new_text": "Reopen alias B new",
+                "status": "needs_confirm",
+                "clarification_marked_at": t0 + 10.0,
+                "clarification_ask_count": 0,
+                "clarification_last_surfaced_at": None,
+                "created_at": "2026-01-02T00:00:00",
+            },
+        ],
+        indent=2,
+        ensure_ascii=False,
+    )
+
+    await pm._aqueue_correction(
+        "Xiaotian", "Reopen alias A old", "Reopen alias A new", "master",
+        new_source="dialogue",
+        new_source_id="ev_fresh_2",
+    )
+    rows = await pm.aload_pending_corrections("Xiaotian")
+    row_a = next(r for r in rows if r["old_text"] == "Reopen alias A old")
+    row_b = next(r for r in rows if r["old_text"] == "Reopen alias B old")
+    assert row_a["correction_id"] != "reopen_alias_x"
+    assert "reopen_alias_x" in (row_a.get("ambiguous_clarification_receipt_ids") or [])
+    assert "reopen_alias_x" in (row_b.get("ambiguous_clarification_receipt_ids") or [])
+
+    t_late = t0 + 180.0
+    assert await pm.amark_clarification_surfaced(
+        "Xiaotian", ["reopen_alias_x"], count_ask=True, now=t_late,
+    ) == ["reopen_alias_x"]
+    after_late = await pm.aload_pending_corrections("Xiaotian")
+    row_b_after = next(r for r in after_late if r["old_text"] == "Reopen alias B old")
+    assert row_b_after["clarification_ask_count"] == 0
+    assert pm._read_clarification_last_surfaced_at("Xiaotian", now=t_late) == t_late
+
+
+
 
 
 

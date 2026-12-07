@@ -1075,7 +1075,7 @@ def _backfill_ambiguous_correction_ids(
     # colliding token via its live ID (including legacy ``id`` without
     # ``correction_id``) or via a receipt alias, rotating any colliding live ID
     # to a fresh unique ID so future issuances match a single row.
-    for row in corrections:
+    for idx, row in enumerate(corrections):
         if not _may_have_in_flight_clarification_receipt(row):
             continue
         existing_ambig = set(_row_ambiguous_clarification_receipt_ids(row))
@@ -1090,8 +1090,10 @@ def _backfill_ambiguous_correction_ids(
             if live_cid not in existing_ambig:
                 _add_clarification_receipt_id(row, live_cid, ambiguous=True)
                 existing_ambig.add(live_cid)
-            row['correction_id'] = _mint_unique_cid()
-            changed = True
+                changed = True
+            if idx not in unresolved_explicit_indices:
+                row['correction_id'] = _mint_unique_cid()
+                changed = True
         for alias in _row_clarification_receipt_ids(row):
             if (
                 (
@@ -1667,6 +1669,32 @@ class CorrectionsMixin:
                                     and (sib_scope[0], _handled_scope_bucket_key(sib_scope[1])) == existing_bucket
                                 ):
                                     sibling['ambiguous_replay_id'] = True
+                        if _may_have_in_flight_clarification_receipt(existing):
+                            other_indices = [
+                                sib_idx for sib_idx, sib in enumerate(corrections)
+                                if sib is not existing
+                            ]
+                            other_rows = [corrections[sib_idx] for sib_idx in other_indices]
+                            if other_rows:
+                                _preserve_pruned_clarification_ambiguity([existing], other_rows)
+                                for sib_idx, updated_sib in zip(other_indices, other_rows):
+                                    corrections[sib_idx] = updated_sib
+                            if old_settle_cid:
+                                old_shared = (
+                                    old_settle_cid in _row_ambiguous_clarification_receipt_ids(existing)
+                                    or any(
+                                        _may_have_in_flight_clarification_receipt(sib)
+                                        and old_settle_cid in (
+                                            _clarification_id(sib),
+                                            *_row_clarification_receipt_ids(sib),
+                                            *_row_ambiguous_clarification_receipt_ids(sib),
+                                        )
+                                        for sib in other_rows
+                                    )
+                                )
+                                _add_clarification_receipt_id(
+                                    existing, old_settle_cid, ambiguous=old_shared,
+                                )
                         existing['correction_id'] = uuid.uuid4().hex
                     for clr_key in (
                         'status',
@@ -5245,12 +5273,12 @@ class CorrectionsMixin:
                         ):
                             item['ambiguous_replay_id'] = True
             kept = [item for idx, item in enumerate(raw) if idx not in remove_positions]
-            pruned_clr_rows = [
-                raw[idx] for idx, _ in pruned_entries
-                if idx in remove_positions and isinstance(raw[idx], dict)
+            removed_clr_rows = [
+                raw[idx] for idx in sorted(remove_positions)
+                if _may_have_in_flight_clarification_receipt(raw[idx])
             ]
-            if pruned_clr_rows:
-                _preserve_pruned_clarification_ambiguity(pruned_clr_rows, kept)
+            if removed_clr_rows:
+                _preserve_pruned_clarification_ambiguity(removed_clr_rows, kept)
             removed = len(remove_positions)
             try:
                 assert_cloudsave_writable(
