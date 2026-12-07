@@ -798,6 +798,28 @@ def test_follow_core_on_free_keeps_the_free_dialect_on_either_route(config_manag
 
 
 @pytest.mark.unit
+def test_follow_core_on_the_plain_free_address_rewrites_nothing_extra(config_manager, monkeypatch):
+    # Mainland: the slot already sits on the core profile's own address, so the
+    # dialect lookup must not rewrite every candidate for the other route (each
+    # rewrite can log a livestream warning).
+    monkeypatch.setattr(config_manager, '_check_non_mainland', lambda: False)
+    _write(config_manager, coreApi='free', assistApi='free', coreApiKey='free-access', enableCustomApi=True,
+           conversationModelProvider='follow_core')
+    original = config_manager._adjust_free_api_url
+    overseas_rewrites = []
+
+    def _spy(url, is_free, non_mainland=None):
+        if non_mainland is True:
+            overseas_rewrites.append(url)
+        return original(url, is_free, non_mainland=non_mainland)
+
+    monkeypatch.setattr(config_manager, '_adjust_free_api_url', _spy)
+    conv = config_manager.get_model_api_config('conversation')
+    assert conv['api_protocol'] == 'free'
+    assert overseas_rewrites == []
+
+
+@pytest.mark.unit
 def test_follow_chain_inherits_only_on_the_same_endpoint(config_manager):
     _write(config_manager, enableCustomApi=True, assistApiKeyDeepseek='sk-d',
            conversationModelProvider='deepseek', conversationModelUrl=DEEPSEEK,

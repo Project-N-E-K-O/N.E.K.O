@@ -162,10 +162,15 @@ class LifecycleMixin:
             # that disconnect's voice handover repoints it, and the silence
             # timeout can fire inside exactly that window.
             session_for_reason = expected_session or self.session or self.pending_session
+            # The type the session itself enabled the timeout on (the realtime
+            # client still reads an empty type on the lanlan route as free), so
+            # the notice names the same cause. No model-name check of its own here.
             timeout_api_type = str(
-                getattr(session_for_reason, "_api_type", "") or getattr(self, "core_api_type", "") or ""
+                getattr(session_for_reason, "_effective_api_type", "")
+                or getattr(session_for_reason, "_api_type", "")
+                or getattr(self, "core_api_type", "")
+                or ""
             ).lower()
-            # The free service by its type only, never by "free" in the model name.
             is_free_timeout = timeout_api_type == "free"
             timeout_reason_code = (
                 "free_api_silence_timeout" if is_free_timeout else "silence_timeout"

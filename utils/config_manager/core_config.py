@@ -2527,6 +2527,8 @@ class CoreConfigMixin:
                 return _normalize_provider_type_value(core_config.get('PROVIDER_TYPE'))
             return _provider_type_from_assist_key(provider)
 
+        _core_routed_cache: dict[str, list[str]] = {}
+
         def _resolved_api_dialect_for_model(
             target_model_type: str, effective_url: str = '', _seen: frozenset[str] = frozenset(),
         ) -> str:
@@ -2582,14 +2584,22 @@ class CoreConfigMixin:
                 if not isinstance(core_profile, dict):
                     return API_PROTOCOL_DEFAULT
                 candidates = self._provider_url_candidates(core_profile, 'OPENROUTER_URL', 'OPENROUTER_URLS')
+                direct = _on_endpoint(core_key, candidates)
+                if direct != API_PROTOCOL_DEFAULT:
+                    return direct
                 # The free profile's lanlan.tech address reaches the slot rewritten for the
                 # user's route (lanlan.app overseas, the livestream prefix): those are still
                 # the core provider's own endpoint. Other hosts are left as they are.
-                routed = [
-                    self._adjust_free_api_url(str(c or ''), True, non_mainland=overseas)
-                    for c in candidates for overseas in (False, True)
-                ]
-                return _on_endpoint(core_key, [*candidates, *routed])
+                # Rewritten once per config read: a failing livestream lookup logs a warning
+                # on every rewrite, and several slots of one read resolve through here.
+                routed = _core_routed_cache.get(core_key)
+                if routed is None:
+                    routed = [
+                        self._adjust_free_api_url(str(c or ''), True, non_mainland=overseas)
+                        for c in candidates for overseas in (False, True)
+                    ]
+                    _core_routed_cache[core_key] = routed
+                return _on_endpoint(core_key, routed)
 
             def _from_fallback() -> str:
                 fallback_type = model_type_mapping.get(target_model_type, {}).get('fallback_type')
