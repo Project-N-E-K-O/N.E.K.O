@@ -1,0 +1,4 @@
+[project]
+name = "neko_theme_studio"
+version = "0.1.0"
+dependencies = []

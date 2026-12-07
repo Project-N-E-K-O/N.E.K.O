@@ -1,0 +1,10 @@
+[plugin]
+id = "neko_theme_studio"
+name = "灵犀计划·N.E.K.O 主题工坊"
+version = "0.1.0"
+type = "plugin"
+entry = "plugin.plugins.neko_theme_studio:NekoThemeStudioPlugin"
+
+[plugin.sdk]
+recommended = ">=0.1.0,<0.2.0"
+supported = ">=0.1.0,<0.3.0"
