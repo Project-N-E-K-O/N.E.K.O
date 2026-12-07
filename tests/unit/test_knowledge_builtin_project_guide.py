@@ -61,6 +61,8 @@ async def test_project_guide_is_ready_for_chat_and_respects_user_choices(tmp_pat
             ("en", "proactive chat", "Enabling proactive chat"),
             ("ja", "自発的な会話をオフにするには？", "自発的な声かけを休止する"),
             ("ko", "먼저 말 걸기를 끄려면?", "먼저 말 걸기 일시 중지"),
+            ("ko", "먼저 말 걸기요?", "먼저 말 걸기 켜기"),
+            ("ko", "먼저 말 걸기는요?", "먼저 말 걸기 켜기"),
             ("ru", "Как отключить проактивный чат?", "Приостановка инициативных разговоров"),
             ("zh-CN", "隐私模式是什么", "隐私模式的作用"),
             ("zh-CN", "不愿她自行观察桌面时该点啥", "隐私模式的作用"),
@@ -117,6 +119,13 @@ def test_korean_proactive_chat_instructions_use_the_popup_label():
 
 
 @pytest.mark.parametrize(("language", "question", "expected"), [
+    ("en", "Please, how can I get her to talk to me first?", "Enabling proactive chat"),
+    ("en", "Please can my companion be the first to say hello?", "Enabling proactive chat"),
+    ("en", "Please, how do I get her to stop starting chats?", "Pausing unsolicited conversation"),
+    ("ja", "自発的な会話を止めたいわけではない", None),
+    ("ja", "自発的な会話を止めたい", "自発的な声かけを休止する"),
+    ("ru", "Не хочу отключить проактивный чат.", None),
+    ("ru", "Подскажите, как отключить проактивный чат?", "Приостановка инициативных разговоров"),
     ("en", "Please, how do I allow her to watch my desktop?", "Allowing automatic screen viewing"),
     ("en", "Please how do I allow her to watch my desktop?", "Allowing automatic screen viewing"),
     ("en", "Please, I'm not sure if I want her to see my screen.", None),
@@ -127,16 +136,37 @@ def test_korean_proactive_chat_instructions_use_the_popup_label():
     ("ja", "画面の自動認識について、画面を見るのを止めたいわけではないです。", None),
     ("ja", "自分で画面を見るのを許可したいわけではない", None),
     ("ja", "画面の自動認識について、画面を見るのを止めたい", "プライバシーモードの働き"),
+    ("ko", "자동으로 내 화면을 보게 하고 싶지 않은데", "프라이버시 모드의 효과"),
+    ("ko", "자동으로 내 화면을 보게 하고 싶지 않거든", "프라이버시 모드의 효과"),
     ("ko", "자동 화면 인식에 대해, 화면을 보는 걸 막고 싶지 않아요.", None),
     ("ko", "자동 화면 인식에 대해, 화면을 보는 걸 막고 싶어요.", "프라이버시 모드의 효과"),
 ])
-async def test_screen_view_direction_in_chat(tmp_path, language, question, expected):
+async def test_choice_direction_in_chat(tmp_path, language, question, expected):
     service = knowledge_service.KnowledgeService(tmp_path, project_guide=GUIDES / f"{PACK_ID}.json")
     try:
         await service.start()
         result = await service.turn_context(text=question, language=language)
         ids = result["knowledge"]["card_ids"]
         assert ids == ([f"{PACK_ID}/{title_key(expected)}"] if expected else [])
+    finally:
+        await service.stop()
+
+
+async def test_negated_proactive_chat_requests_retrieve_the_pausing_instructions(tmp_path):
+    service = knowledge_service.KnowledgeService(tmp_path, project_guide=GUIDES / f"{PACK_ID}.json")
+    try:
+        await service.start()
+        for language, question, expected in [
+            ("zh-CN", "不要打开主动搭话", "让猫娘暂停主动打扰"),
+            ("zh-CN", "我不想开启主动搭话", "让猫娘暂停主动打扰"),
+            ("en", "don't enable proactive chat", "Pausing unsolicited conversation"),
+            ("en", "never turn on proactive chat", "Pausing unsolicited conversation"),
+            ("ja", "自発的会話をオンにしないで", "自発的な声かけを休止する"),
+            ("ko", "먼저 말 걸기 켜기 싫어", "먼저 말 걸기 일시 중지"),
+            ("ru", "Не включай проактивный чат", "Приостановка инициативных разговоров"),
+        ]:
+            result = await service.turn_context(text=question, language=language)
+            assert result["knowledge"]["card_ids"] == [f"{PACK_ID}/{title_key(expected)}"], question
     finally:
         await service.stop()
 

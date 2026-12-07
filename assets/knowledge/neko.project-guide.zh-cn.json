@@ -807,7 +807,11 @@
         "match:choice:proactive-chat:如何关闭",
         "match:choice:proactive-chat:关闭",
         "match:choice:proactive-chat:关掉",
-        "match:choice:proactive-chat:暂停"
+        "match:choice:proactive-chat:暂停",
+        "match:choice:proactive-chat:不要打开",
+        "match:choice:proactive-chat:不要开启",
+        "match:choice:proactive-chat:不想打开",
+        "match:choice:proactive-chat:不想开启"
       ],
       "summary": "如果只想在自己发消息时收到回复，在角色旁的「设置」里关闭「主动搭话」，会停止普通主动搭话的定时安排。",
       "content": "仍可自己发起普通对话。如果只想少收到某类内容，保留总开关并关闭对应来源即可；已经独立启动的手动屏幕分享请使用它自己的停止控件。"

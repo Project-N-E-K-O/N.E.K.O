@@ -200,16 +200,13 @@ class QueryEngine:
                     if mode == "sample":
                         ranked = await self._sample(query, allowed, limit, registry)
                         retrieval_mode = "sample"
+                        if not ranked:
+                            return finish("miss", retrieval_mode=retrieval_mode)
+                        hits, context = await self._runtime._query_thread(self._render, ranked, "", language, registry)
                     else:
-                        ranked, retrieval_mode = await self._lookup(
+                        hits, context, retrieval_mode = await self._lookup(
                             query, allowed, limit, deadline, registry, language
                         )
-                    if not ranked:
-                        return finish("miss", retrieval_mode=retrieval_mode)
-                    excerpt_query = query if mode == "lookup" else ""
-                    hits, context = await self._runtime._query_thread(
-                        self._render, ranked, excerpt_query, language, registry
-                    )
             except TimeoutError:
                 return finish("timeout")
             except Exception as exc:
@@ -671,7 +668,7 @@ class QueryEngine:
     async def _lookup(
         self, query: str, allowed: list[str], limit: int, deadline: float, registry: Registry,
         language: str | None = None,
-    ) -> tuple[list[RankedHit], str]:
+    ) -> tuple[list[dict[str, Any]], str, str]:
         embed_task: asyncio.Task[Any] | None = None
         model_id = self._runtime._current_model_id()
         snapshot, _snapshot_key = self._runtime._vector_snapshot()
@@ -761,13 +758,27 @@ class QueryEngine:
             limit=limit,
             language=language,
         )
-        if (0 < len(ranked) < limit and max(len(exact_ids), len(lexical_ids)) == LEXICAL_CANDIDATES
+        mode = "hybrid" if query_vector is not None else "bm25"
+        if not ranked:
+            return [], "", mode
+        hits, context = await self._runtime._query_thread(self._render, ranked, query, language, registry)
+        cutoff = deadline - QUERY_RENDER_RESERVE_SECONDS
+        remaining = cutoff - time.monotonic()
+        if (remaining > 0 and len(ranked) < limit and max(len(exact_ids), len(lexical_ids)) == LEXICAL_CANDIDATES
                 and any(translation(entries[hit.entry_id].tags) for hit in ranked)):
-            ranked = await self._runtime._query_thread(
-                self._fill_translation_slots, query, list(allowed_set), registry, entries,
-                ranked, limit, language, deadline,
-            )
-        return ranked, ("hybrid" if query_vector is not None else "bm25")
+            # A worker already inside SQLite may overrun its cutoff. Keep the
+            # rendered first page available even if all query workers are busy.
+            try:
+                async with asyncio.timeout(remaining):
+                    expanded = await self._runtime._query_thread(
+                        self._fill_translation_slots, query, list(allowed_set), registry, entries,
+                        ranked, limit, language, cutoff,
+                    )
+                    if len(expanded) > len(ranked):
+                        hits, context = await self._runtime._query_thread(self._render, expanded, query, language, registry)
+            except TimeoutError:
+                pass
+        return hits, context, mode
 
     def _fill_translation_slots(
         self, query: str, allowed: list[str], registry: Registry, entries: Mapping[int, StoredEntry],
@@ -778,13 +789,18 @@ class QueryEngine:
         with store.reading():
             excluded = self._snapshot_only_disabled(allowed, registry)
             batch = ranked
-            while batch and len(ranked) < limit and time.monotonic() < deadline:
+            while len(ranked) < limit and time.monotonic() < deadline:
+                # Rejected rows have also had their turn. A full window of
+                # weak matches must not hide a qualified row on the next page.
+                excluded.update(entries)
                 titles: dict[str, list[str]] = {}
                 for hit in batch:
                     entry = entries[hit.entry_id]
                     titles.setdefault(entry.pack_id, []).append(title_key(entry.title))
                 excluded.update(store.entry_ids_by_title(titles, include_translations=True))
                 exact, lexical = store.lexical_candidates(query, pack_ids=allowed, limit=LEXICAL_CANDIDATES, exclude_ids=excluded)
+                if time.monotonic() >= deadline:
+                    break
                 entries = store.fetch_entries(list(dict.fromkeys([*exact, *lexical])))
                 current = self._runtime._current_packs(allowed, registry)
                 usable = {i for i, e in entries.items() if e.pack_id in current and not _disabled_in(e, registry)}

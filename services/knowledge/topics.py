@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import re
 from functools import lru_cache
-from typing import TYPE_CHECKING, Iterable, Mapping, Sequence
+from typing import TYPE_CHECKING, Collection, Iterable, Mapping, Sequence
 
 from config.prompts._locale import normalize_prompt_locale
 from .text import is_spaceless_char, strict_surface
@@ -32,9 +32,10 @@ _SENTENCE_START = "match:sentence-start"
 _SENTENCE_PREFIX = "match:sentence-prefix:"
 _LOCALE = r"[a-z]{2,3}(?:-[a-z0-9]{1,8})*"
 _TRANSLATION = re.compile(rf"translation:([a-z0-9][a-z0-9._-]*):({_LOCALE})", re.ASCII)
-_CHOICE = re.compile(r"match:choice:([a-z0-9][a-z0-9._-]*):(.+)", re.ASCII)
+_CHOICE = re.compile(r"match:choice(?:-stem)?:([a-z0-9][a-z0-9._-]*):(.+)", re.ASCII)
 _ACTION = "match:action:"
 _UNLESS_FOLLOWED = "match:unless-followed-by:"
+_UNLESS_PRECEDED = "match:unless-preceded-by:"
 
 
 def content_tags(tags: Sequence[str]) -> Iterable[str]:
@@ -42,7 +43,7 @@ def content_tags(tags: Sequence[str]) -> Iterable[str]:
     for tag in tags:
         key = tag.lower()
         if (key in {_WHOLE_NAME, _SENTENCE_START} or _TRANSLATION.fullmatch(key)
-                or _CHOICE.fullmatch(key) or key.startswith((_ACTION, _UNLESS_FOLLOWED, _SENTENCE_PREFIX))):
+                or _CHOICE.fullmatch(key) or key.startswith((_ACTION, _UNLESS_FOLLOWED, _UNLESS_PRECEDED, _SENTENCE_PREFIX))):
             continue
         yield tag
 
@@ -65,20 +66,41 @@ def choice_group(tags: tuple[str, ...]) -> str | None:
 
 
 @lru_cache(maxsize=512)
-def _choice_phrases(tags: tuple[str, ...]) -> tuple[tuple[re.Pattern, ...], re.Pattern | None] | None:
+def _choice_prefixes(tags: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(key[len(_SENTENCE_PREFIX):].strip() for tag in tags
+                 if (key := strict_surface(tag)).startswith(_SENTENCE_PREFIX) and key[len(_SENTENCE_PREFIX):].strip())
+
+
+def prefixed_choice_names(text: str, members: Mapping[int, tuple[str, ...]]) -> dict[str, set[int]]:
+    """Remainders eligible for a whole-name lookup after an authored opening."""
+    names: dict[str, set[int]] = {}
+    for i, tags in members.items():
+        for prefix in _choice_prefixes(tags):
+            if text.startswith((prefix + ",", prefix + " ")):
+                name = text[len(prefix) + 1:].strip()
+                if name:
+                    names.setdefault(name, set()).add(i)
+    return names
+
+
+@lru_cache(maxsize=512)
+def _choice_phrases(tags: tuple[str, ...]) -> tuple[tuple[re.Pattern, ...], re.Pattern | None, re.Pattern | None] | None:
     """Adjacent authored literals only. Neither part can match a message alone."""
-    cues = [m.groups() for tag in tags if (m := _CHOICE.fullmatch(strict_surface(tag)))]
+    cues = [m for tag in tags if (m := _CHOICE.fullmatch(strict_surface(tag)))]
     actions = [key.removeprefix(_ACTION).strip() for tag in tags if (key := strict_surface(tag)).startswith(_ACTION)]
 
-    def literals_with_boundaries(literals: Iterable[str]) -> list[str]:
+    def literals_with_boundaries(literals: Iterable[str], *, korean_stems: Collection[str] = ()) -> list[str]:
         forms = []
         for word in sorted(set(filter(None, literals)), key=lambda word: (-len(word), word)):
             start = r"(?<!\w)" if word[0].isalnum() and not is_spaceless_char(word[0]) else ""
             end = r"(?!\w)" if word[-1].isalnum() and not is_spaceless_char(word[-1]) else ""
+            if word in korean_stems and "가" <= word[-1] <= "힣":
+                end = r"[가-힣]*" + end
             forms.append(start + re.escape(word) + end)
         return forms
 
-    cue_forms = literals_with_boundaries(value.strip() for _, value in cues)
+    stems = {m[2].strip() for m in cues if m[0].startswith("match:choice-stem:")}
+    cue_forms = literals_with_boundaries((m[2].strip() for m in cues), korean_stems=stems)
     action_forms = literals_with_boundaries(actions)
     if not cue_forms or not action_forms:
         return None
@@ -91,13 +113,15 @@ def _choice_phrases(tags: tuple[str, ...]) -> tuple[tuple[re.Pattern, ...], re.P
                                       if (key := strict_surface(tag)).startswith(_UNLESS_FOLLOWED))
     prefix = ""
     if any(tag.lower() == _SENTENCE_START for tag in tags):
-        prefixes = literals_with_boundaries(key[len(_SENTENCE_PREFIX):].strip() for tag in tags
-                                           if (key := strict_surface(tag)).startswith(_SENTENCE_PREFIX))
+        prefixes = literals_with_boundaries(_choice_prefixes(tags))
         if prefixes:
             prefix = rf"(?:(?:{'|'.join(prefixes)})(?:, ?| ))?"
         prefix = rf"(?:^|(?<=[.!?。！？]) ?){prefix}"
     suffix = re.compile(f" ?(?:{'|'.join(suffixes)})") if suffixes else None
-    return tuple(re.compile(prefix + pair) for pair in pairs), suffix
+    preceding = literals_with_boundaries(key[len(_UNLESS_PRECEDED):].strip() for tag in tags
+                                         if (key := strict_surface(tag)).startswith(_UNLESS_PRECEDED))
+    before = re.compile(rf"(?:{'|'.join(preceding)}) ?\Z") if preceding else None
+    return tuple(re.compile(prefix + pair) for pair in pairs), before, suffix
 
 
 def resolve_choices(
@@ -114,15 +138,18 @@ def resolve_choices(
         phrases = _choice_phrases(tags)
         if not phrases:
             continue
-        patterns, suffix = phrases
+        patterns, before, suffix = phrases
         ends: dict[int, int] = {}
         for pattern in patterns:
             for match in pattern.finditer(text):
                 start, end = match.span()
                 ends[start] = max(ends.get(start, 0), end)
         for start, end in ends.items():
-            if suffix is None or not suffix.match(text, end):
-                spans.setdefault((start, end), set()).add(i)
+            if before and before.search(text, 0, start):
+                continue
+            if suffix and suffix.match(text, end):
+                continue
+            spans.setdefault((start, end), set()).add(i)
 
     # Ignore a shorter cue contained in a longer one. Crossing phrases
     # support only cards they agree on; independent requests can select both.

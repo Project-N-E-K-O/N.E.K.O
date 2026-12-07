@@ -1,9 +1,11 @@
 """Topic tags work for ordinary imported packs across both retrieval paths."""
 
+import threading
+
 import pytest
 
-from services.knowledge import service as service_module
-from services.knowledge.passive import PASSIVE_PACK_LEADERS, PackEvidence, PackThresholds, recognition_candidate, select_hits
+from services.knowledge import querying, service as service_module
+from services.knowledge.passive import PASSIVE_LEXICAL_TOP, PASSIVE_PACK_LEADERS, PackEvidence, PackThresholds, recognition_candidate, select_hits
 from services.knowledge.retrieval import SemanticMatch
 from services.knowledge.store import NAMED_CANDIDATES, StoredEntry
 from services.knowledge.topics import TopicGroups, choice_group, resolve_choices
@@ -110,6 +112,57 @@ async def test_carried_translations_are_removed_before_the_candidate_limits(tmp_
         await service.stop()
 
 
+@pytest.mark.parametrize("room_for_refill", [False, True])
+async def test_slow_optional_refill_preserves_rendered_hits(tmp_path, monkeypatch, room_for_refill):
+    service = await _started(tmp_path)
+    started = threading.Event()
+    release = threading.Event()
+    try:
+        monkeypatch.setattr(querying, "LEXICAL_CANDIDATES", 2)
+        monkeypatch.setattr(querying, "QUERY_RENDER_RESERVE_SECONDS", 0.15 if room_for_refill else 5.0)
+        await _import(service, _pack("library", entries=[
+            {"title": title, "terms": {"alias": ["ticket"]}, "content": "Ticket", "tags": [f"translation:renew:{lang}"]}
+            for title, lang in [("Loan", "en"), ("Prêt", "fr")]
+        ]))
+        search = service._store.lexical_candidates
+
+        def delayed(*args, **kwargs):
+            if kwargs.get("exclude_ids"):
+                started.set()
+                release.wait(2)
+            return search(*args, **kwargs)
+
+        monkeypatch.setattr(service._store, "lexical_candidates", delayed)
+        response = await service.query(query="ticket", language="en", limit=2, budget_ms=500)
+        assert response["result"] == "matched" and response["card_ids"] == ["library/loan"]
+        assert started.is_set() == room_for_refill
+    finally:
+        release.set()
+        await service.stop()
+
+
+async def test_refill_advances_past_a_full_window_of_rejected_candidates(tmp_path, monkeypatch):
+    service = await _started(tmp_path)
+    try:
+        monkeypatch.setattr(querying, "LEXICAL_CANDIDATES", 2)
+        titles = ["Loan", "Prêt", "Desk", "Hours", "Returns"]
+        await _import(service, _pack("library", entries=[
+            {"title": title, "content": "paper notices" if i in (0, 1, 4) else "paper",
+             "tags": [f"translation:renew:{lang}"] if lang else []}
+            for i, (title, lang) in enumerate(zip(titles, ["en", "fr", "", "", ""]))
+        ]))
+        order = [service._store.get_entry("library", title).entry_id for title in titles]
+
+        def ranked(query, *, pack_ids, limit, exclude_ids):
+            return [], [i for i in order if i not in exclude_ids][:limit]
+
+        monkeypatch.setattr(service._store, "lexical_candidates", ranked)
+        found = await service.query(query="paper notices", language="en", limit=2)
+        assert found["card_ids"] == ["library/loan", "library/returns"]
+    finally:
+        await service.stop()
+
+
 def test_semantic_evidence_and_runner_up_are_scoped_to_distinct_topics():
     tags = [["translation:loan:en"], ["translation:loan:fr"], ["translation:desk:fr"]]
     entries = {i: StoredEntry(i, "library", str(i), {}, t, "", "", False) for i, t in enumerate(tags)}
@@ -176,6 +229,30 @@ def test_shared_words_must_distinguish_the_topic_to_back_a_translation(query, ex
     assert [hit.entry_id for hit in hits] == expected
     confirmation = recognition_candidate(query, entries, set(entries), leaders, evidence.lexical, topics, "en", 0.5, 0.05)
     assert confirmation == ((leaders[1], "How do I add a new annotation?") if expected else None)
+
+
+def test_low_ranked_translation_cannot_confirm_a_topic_on_its_own():
+    entries = {
+        i: StoredEntry(i, "manual", title, {"recognition": ["How do I add a field?"]}, [f"translation:{topic}:{lang}"], "", "", False)
+        for i, (title, topic, lang) in enumerate([
+            ("Fields", "fields", "en"), ("Notes", "notes", "en"),
+            *[(f"Other {i}", f"other-{i}", "en") for i in range(PASSIVE_LEXICAL_TOP - 2)],
+            ("Notizen", "notes", "de"),
+        ])
+    }
+    last = max(entries)
+    leaders = [SemanticMatch(i, score, 0) for i, score in [(last, 0.77), (1, 0.62), (0, 0.51)]]
+    scores = {m.entry_id: m for m in leaders}
+    topics = TopicGroups(entries)
+    text = "add a calendar rule"
+    for ranked, expected in [(list(entries), False), ([0, last, *range(1, last)], True)]:
+        evidence = PackEvidence(PackThresholds(dual=0.70, semantic=0.85, lead=0.05, passage=0.5),
+                                lexical=ranked, leaders=leaders)
+        hits = select_hits(text, entries=entries, usable=set(entries), exact_ids=[], lexical_ids=ranked,
+                           packs={"manual": evidence}, scores=scores, topics=topics)
+        assert bool(hits) == expected
+        confirmation = recognition_candidate(text, entries, set(entries), leaders, ranked, topics, "de", 0.5, 0.05)
+        assert bool(confirmation) == expected
 
 
 def test_subject_alone_cannot_confirm_an_authored_question():
@@ -330,10 +407,49 @@ def test_crossing_opposed_phrases_abstain_but_separate_requests_survive():
     )
 
 
+async def test_authored_choice_prefix_needs_an_unambiguous_whole_name(tmp_path):
+    service = await _started(tmp_path)
+    try:
+        await _import(service, _pack("library", entries=[
+            {"title": "Subscribe", "terms": {"alias": ["Paper notices"], "recognition": ["Can I get mail?"]},
+             "content": "Subscribe", "tags": ["match:action:paper notices", "match:choice:delivery:enable",
+                                               "match:sentence-prefix:kindly"]},
+            {"title": "Unsubscribe", "terms": {"alias": ["Paper notices"]}, "content": "Stop",
+             "tags": ["match:action:paper notices", "match:choice:delivery:stop"]},
+        ]))
+        await service.set_pack_auto_context("library", True)
+        for text, ids in [("Kindly, can I get mail?", ["library/subscribe"]), ("Kindly, paper notices?", []),
+                          ("Unkindly, can I get mail?", []), ("Kindly, can I get mail? I'd like to stop paper notices.", ["library/unsubscribe"])]:
+            assert (await service.turn_context(text=text))["knowledge"]["card_ids"] == ids
+    finally:
+        await service.stop()
+
+
+async def test_korean_polite_choice_name_keeps_the_authored_direction(tmp_path):
+    service = await _started(tmp_path)
+    try:
+        await _import(service, _pack("archive", entries=[
+            {"title": "저장", "terms": {"alias": ["자동 저장"]}, "content": "Save",
+             "tags": ["match:action:자동 저장", "match:choice:save:켜기"]},
+            {"title": "저장 중지", "terms": {"recognition": ["자동 저장은요?"]}, "content": "Stop",
+             "tags": ["match:action:자동 저장", "match:choice:save:끄기"]},
+        ]))
+        await service.set_pack_auto_context("archive", True)
+        for text, ids in [("자동 저장이요?", ["archive/저장"]), ("자동 저장은요?", ["archive/저장 중지"]),
+                          ("반자동 저장이요?", [])]:
+            assert (await service.turn_context(text=text))["knowledge"]["card_ids"] == ids
+    finally:
+        await service.stop()
+
+
 def test_choice_matches_complete_korean_words_and_checks_suffix_after_longest_action():
     korean = {1: ("match:choice:save:켜기", "match:action:자동 저장")}
     assert resolve_choices("반자동 저장 켜기", korean, set()) == (set(), {1})
     assert resolve_choices("자동 저장 켜기", korean, set()) == ({1}, set())
+    assert resolve_choices("자동 저장 켜기만", korean, set()) == (set(), {1})
+    stem = {1: ("match:choice-stem:save:원하", "match:action:자동 저장을")}
+    assert resolve_choices("자동 저장을 원하는데", stem, set()) == ({1}, set())
+    assert resolve_choices("반자동 저장을 원하는데", stem, set()) == (set(), {1})
     chinese = {2: ("match:choice:screen:启用", "match:action:屏幕", "match:action:屏幕共享", "match:unless-followed-by:稍后")}
     assert resolve_choices("启用屏幕共享稍后", chinese, set()) == (set(), {2})
     assert resolve_choices("启用屏幕共享", chinese, set()) == ({2}, set())
@@ -347,7 +463,9 @@ async def test_korean_name_with_particle_but_not_inside_a_compound(tmp_path):
     try:
         await _import(service, _pack("orchard", entries=[{"title": "사과", "content": "과일"}]))
         await service.set_pack_auto_context("orchard", True)
-        for text, ids in [("사과를 어떻게 수확하나요?", ["orchard/사과"]), ("사과문을 어떻게 작성하나요?", [])]:
+        for suffix in ("를", "요", "랑", "하고", "처럼", "에는", "은요", "는요", "이요", "문을"):
+            text = f"사과{suffix} 어떻게 생각하나요?"
+            ids = [] if suffix == "문을" else ["orchard/사과"]
             assert (await service.query(query=text))["card_ids"] == ids
             assert (await service.turn_context(text=text))["knowledge"]["card_ids"] == ids
     finally:

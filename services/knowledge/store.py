@@ -40,11 +40,12 @@ from utils.knowledge_package import PROCESSING_VERSION
 
 from .chunking import MAX_EMBED_CHARS, MAX_HEADER_CHARS, KnowledgeChunk, derive_chunks
 from .models import KnowledgeEntry, KnowledgePack
-from .topics import choice_group, content_tags, resolve_choices, translation
+from .topics import choice_group, content_tags, prefixed_choice_names, resolve_choices, translation
 from .text import (
     fts_match_expression,
     is_cjk_token,
     loose_surface,
+    korean_topic_question_bases,
     passage_view,
     search_tokens,
     strict_surface,
@@ -806,7 +807,8 @@ class KnowledgeStore:
             families = {}
             with self._read() as conn:
                 for row in conn.execute(
-                    """SELECT id, pack_id, tags_json FROM entries WHERE instr(tag_keys_json, '"match:choice:') > 0"""
+                    """SELECT id, pack_id, tags_json FROM entries
+                       WHERE instr(tag_keys_json, '"match:choice:') > 0 OR instr(tag_keys_json, '"match:choice-stem:') > 0"""
                 ):
                     tags = tuple(json.loads(row["tags_json"]))
                     group = choice_group(tags)
@@ -816,10 +818,19 @@ class KnowledgeStore:
                 self._choice_cache = (generation, families)
         selected, rejected = set(), set()
         query = strict_surface(text)
+        forms = (text, *korean_topic_question_bases(query))
         with self._read() as conn:
             for group in groups:
                 members = families.get(group, {})
-                exact = self._exact_ids(conn, text, pack_ids=[group[0]], include_disabled=True, member_ids=members.keys())
+                for form in forms:
+                    exact = self._exact_ids(conn, form, pack_ids=[group[0]], include_disabled=True, member_ids=members.keys())
+                    if exact:
+                        break
+                if not exact:
+                    for name, eligible in prefixed_choice_names(query, members).items():
+                        named = self._exact_ids(conn, name, pack_ids=[group[0]], include_disabled=True, member_ids=members.keys())
+                        if eligible.issuperset(named):
+                            exact.extend(named)
                 yes, no = resolve_choices(query, members, set(exact))
                 selected.update(yes)
                 rejected.update(no)

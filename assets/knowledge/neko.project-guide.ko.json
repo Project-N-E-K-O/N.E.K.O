@@ -796,7 +796,9 @@
         "match:action:사전 예방적 채팅을",
         "match:choice:proactive-chat:끄기",
         "match:choice:proactive-chat:끄려면",
-        "match:choice:proactive-chat:끄고 싶어요"
+        "match:choice:proactive-chat:끄고 싶어요",
+        "match:choice:proactive-chat:켜기 싫어",
+        "match:choice:proactive-chat:켜기 싫어요"
       ],
       "summary": "내가 말을 걸 때만 답하게 하려면 캐릭터 옆 ‘설정’에서 ‘먼저 말 걸기’를 끄면 일반적인 선제 대화의 예약이 멈춰요.",
       "content": "내가 먼저 말하는 것은 가능해요. 특정 종류만 줄이려면 전체 스위치를 유지하고 그 소재만 끄세요. 직접 시작한 화면 공유는 공유 중지로 끝내세요."
@@ -883,10 +885,7 @@
         "match:action:자동으로 내 화면을",
         "match:action:스스로 내 화면을",
         "match:action:자동으로 바탕화면을",
-        "match:choice:screen-view:보게 하고 싶지 않아요",
-        "match:choice:screen-view:보게 하고 싶지 않아",
-        "match:choice:screen-view:보게 하고 싶지 않습니다",
-        "match:choice:screen-view:보게 하고 싶지 않다"
+        "match:choice-stem:screen-view:보게 하고 싶지 않"
       ],
       "summary": "내가 어떤 프로그램을 쓰는지 네코에게 보이고 싶지 않을 때 쓰는 설정이에요. ‘프라이버시 모드’를 켜면 자동으로 화면을 보거나 활성 창으로 현재 활동을 판단하지 않아요.",
       "content": "캐릭터 옆 ‘설정’에서 전환하세요. 직접 캡처를 보내거나 화면을 공유할 수 있고 음악·뉴스 등 화면을 쓰지 않는 대화 소재도 유지할 수 있어요."

@@ -797,7 +797,13 @@
         "match:action:自発的な会話の",
         "match:choice:proactive-chat:オフ",
         "match:choice:proactive-chat:無効に",
-        "match:choice:proactive-chat:止めたい"
+        "match:choice:proactive-chat:止めたい",
+        "match:choice:proactive-chat:オンにしないで",
+        "match:choice:proactive-chat:有効にしないで",
+        "match:unless-followed-by:わけではない",
+        "match:unless-followed-by:わけじゃない",
+        "match:unless-followed-by:わけではありません",
+        "match:unless-followed-by:わけじゃありません"
       ],
       "summary": "こちらが話したときだけ返事をしてほしいなら、キャラクター横の「設定」で「自発的会話」をオフにすると、通常の定期的な声かけが止まります。",
       "content": "自分からは引き続き話せます。一部の話題だけなら該当する情報源だけをオフにします。手動で始めた画面共有は共有側の停止操作で終了します。"

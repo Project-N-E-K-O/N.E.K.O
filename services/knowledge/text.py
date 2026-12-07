@@ -98,6 +98,32 @@ def strict_surface(value: object) -> str:
     return _TITLE_SPACE_RE.sub(" ", normalized).strip()
 
 
+# Korean nouns may take a particle, optionally followed by polite 요.
+_KOREAN_PARTICLES = frozenset(
+    "은 는 이 가 을 를 의 와 과 도 만 에 에서 에게 한테 으로 로 부터 까지 에서는 에도 으로는 랑 이랑 하고 처럼 에는".split()
+)
+
+
+def is_korean_name_suffix(suffix: str) -> bool:
+    return suffix == "요" or suffix.removesuffix("요") in _KOREAN_PARTICLES
+
+
+def korean_topic_question_bases(query: str) -> list[str]:
+    """Whole names in a polite Korean question, longest first (사과는요? → 사과는, 사과)."""
+    question = strict_surface(query)
+    if not question.endswith("요?"):
+        return []
+    core = question[:-2]
+    if not core or not ("가" <= core[-1] <= "힣"):
+        return []
+    bases = [core]
+    for particle in sorted(_KOREAN_PARTICLES, key=len):
+        base = core.removesuffix(particle)
+        if base and base != core:
+            bases.append(base)
+    return bases
+
+
 def is_cjk_token(token: str) -> bool:
     return bool(_CJK_RUN_RE.match(token))
 

@@ -38,6 +38,7 @@ from .topics import TopicGroups, content_tags, whole_names_only
 from .text import (
     drop_trailing_decoration,
     is_cjk_token,
+    is_korean_name_suffix,
     loose_surface,
     query_tokens,
     search_tokens,
@@ -211,16 +212,13 @@ def _phrase_in(name_runs: list[str], query_runs: list[str]) -> bool:
     return False
 
 
-# Korean nouns can take a particle without a space. A longer compound
-# sharing the noun's first syllables is a different name.
-_KOREAN_PARTICLES = frozenset("은 는 이 가 을 를 의 와 과 도 만 에 에서 에게 한테 으로 로 부터 까지 에서는 에도 으로는".split())
-
-
 def _run_matches(name_run: str, query_run: str, *, first: bool, last: bool) -> bool:
     if any("가" <= ch <= "힣" for ch in name_run):
-        return name_run == query_run or (
-            last and query_run.startswith(name_run) and query_run[len(name_run):] in _KOREAN_PARTICLES
-        )
+        if name_run == query_run:
+            return True
+        if not last or not query_run.startswith(name_run):
+            return False
+        return is_korean_name_suffix(query_run[len(name_run):])
     if not is_cjk_token(name_run):
         return name_run == query_run
     if first and last:

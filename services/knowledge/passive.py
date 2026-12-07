@@ -161,7 +161,7 @@ def recognition_candidate(
         return None
     # If a different edition supplied the keywords, require agreement on
     # the leading topic or wording that distinguishes it from its rivals.
-    if (next(iter(matches)) not in lexical_ids and topics.key(lexical[0]) != winner
+    if (next(iter(matches)) not in lexical_ids[:PASSIVE_LEXICAL_TOP] and topics.key(lexical[0]) != winner
             and winner not in _distinct_keyword_topics(text, entries, lexical_ids, topics, leading, usable)):
         return None
     wanted = set(query_tokens(text))
@@ -337,7 +337,7 @@ def select_hits(
         # To combine weaker evidence from different editions, the rankings
         # must agree on their winner or the wording must distinguish the topic.
         supported = {
-            topics.key(i) for i in evidence.lexical
+            topics.key(i) for i in evidence.lexical[:PASSIVE_LEXICAL_TOP]
             if i in usable and (match := scores.get(i)) is not None and match.score >= bars.dual
         } & lexical_topics
         if ranked_words and leaders and topics.key(ranked_words[0]) == topics.key(next(iter(leaders))):

@@ -795,7 +795,13 @@
         "match:choice:proactive-chat:отключить",
         "match:choice:proactive-chat:приостановить",
         "match:action:до моего первого сообщения",
-        "match:choice:proactive-chat:хочу тишины"
+        "match:choice:proactive-chat:хочу тишины",
+        "match:choice:proactive-chat:не включай",
+        "match:choice:proactive-chat:не включать",
+        "match:unless-preceded-by:не",
+        "match:unless-preceded-by:не хочу",
+        "match:unless-preceded-by:не нужно",
+        "match:unless-preceded-by:не надо"
       ],
       "summary": "Чтобы она отвечала только на ваши сообщения, в «Настройки» рядом с персонажем выключите «Проактивный чат». Обычные инициативные разговоры перестанут планироваться.",
       "content": "Вы по-прежнему можете начать беседу. Чтобы убрать одну тему, оставьте общий переключатель и отключите её источник. Запущенный вручную показ завершайте его собственной кнопкой."

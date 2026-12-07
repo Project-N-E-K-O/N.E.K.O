@@ -660,7 +660,8 @@
         "match:choice:proactive-chat:enable",
         "match:choice:proactive-chat:start",
         "match:action:the proactive chat switch",
-        "match:choice:proactive-chat:on"
+        "match:choice:proactive-chat:on",
+        "match:sentence-prefix:please"
       ],
       "summary": "Ordinary proactive chat needs the Proactive Chat switch and at least one topic source. Privacy Mode can stay on.",
       "content": "Open Settings beside the character and turn on the main Proactive Chat switch. Then hover over that row and enable at least one source in its sidebar, such as Music Recommendation or News Website. She can start a conversation when conditions allow. Music and news work with Privacy Mode on, without sharing your screen."
@@ -796,7 +797,12 @@
         "match:action:the proactive chat switch",
         "match:choice:proactive-chat:off",
         "match:choice:proactive-chat:don't turn on",
-        "match:choice:proactive-chat:do not enable"
+        "match:choice:proactive-chat:do not enable",
+        "match:choice:proactive-chat:don't enable",
+        "match:choice:proactive-chat:never turn on",
+        "match:choice:proactive-chat:never enable",
+        "match:choice:proactive-chat:do not turn on",
+        "match:sentence-prefix:please"
       ],
       "summary": "If you only want replies when you speak to her, turn off Proactive Chat in Settings beside the character to stop ordinary scheduled conversation attempts.",
       "content": "You can still start a chat. To stop only one kind of topic, leave the main switch on and disable that source. End any manually started screen share with its own stop control."
