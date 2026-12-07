@@ -734,6 +734,7 @@ def test_voice_identity_anti_flat_layout_and_collapsed_guide_notes(page: Page) -
             const resourceRect = resourceEl.getBoundingClientRect();
             const guideNotes = document.querySelector('details.voice-identity-guide-notes');
             const actionRefs = document.querySelectorAll('#voice-identity-guide .nk-action-ref');
+            const firstRefStyle = actionRefs.length ? getComputedStyle(actionRefs[0]) : null;
             const prepareBtn = document.getElementById('voice-identity-prepare');
             const forcedColorWebkitSelectors = [];
             for (const sheet of Array.from(document.styleSheets)) {
@@ -757,6 +758,11 @@ def test_voice_identity_anti_flat_layout_and_collapsed_guide_notes(page: Page) -
                 ),
                 guideNotesCollapsedByDefault: Boolean(guideNotes && !guideNotes.open),
                 guideHasActionRefHighlights: actionRefs.length >= 2,
+                actionRefBorderless: Boolean(
+                    firstRefStyle
+                    && firstRefStyle.borderTopStyle === 'none'
+                    && firstRefStyle.backgroundColor === 'rgba(0, 0, 0, 0)'
+                ),
                 prepareCarriesNudgeClass: Boolean(prepareBtn && prepareBtn.classList.contains('nk-nudge')),
                 forcedColorsWebkitStatesParsed: forcedColorWebkitSelectors.length >= 6,
             };
@@ -769,6 +775,7 @@ def test_voice_identity_anti_flat_layout_and_collapsed_guide_notes(page: Page) -
         "enrolledDomOrderMatchesVisual": True,
         "guideNotesCollapsedByDefault": True,
         "guideHasActionRefHighlights": True,
+        "actionRefBorderless": True,
         "prepareCarriesNudgeClass": True,
         "forcedColorsWebkitStatesParsed": True,
     }

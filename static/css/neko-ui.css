@@ -1567,18 +1567,21 @@
 .nk-empty img { width: 96px; height: auto; opacity: .95; }
 
 /* 行内操作名高亮：说明、引导文案里提及按钮或操作名（如「检查并加载资源」）时使用。
+   遵循晴窗与星辉「少线条、不给非交互行内文字套框」的克制排版：纯主色彩字 + 中等字重 + 轻柔引号，
+   零边框零方盒，不破坏句子呼吸节奏，也不与旁边真正的按钮混淆。
    配合 NekoUI.highlightActionRefs() 或元素上的 data-nk-highlight-refs 自动标注，不往 locale 文案里塞 HTML。 */
 .nk-action-ref {
   display: inline;
-  padding: 1px 6px;
-  margin: 0 2px;
-  border-radius: var(--nk-r-mark);
-  border: 1px solid color-mix(in srgb, var(--nk-primary) 34%, transparent);
-  background: var(--nk-surface-solid);
   color: var(--nk-primary-ink-base);
   font-weight: 500;
-  -webkit-box-decoration-break: clone;
-          box-decoration-break: clone;
+}
+.nk-action-ref__q {
+  color: color-mix(in srgb, var(--nk-primary-ink-base) 62%, transparent);
+  font-weight: var(--nk-fw-text);
+}
+.nk-action-ref__label {
+  color: var(--nk-primary-ink-base);
+  font-weight: 500;
 }
 
 /* 对话气泡（她在说话） */

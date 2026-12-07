@@ -1485,11 +1485,27 @@
             if (match.index > lastIndex) {
                 frag.appendChild(document.createTextNode(rawText.slice(lastIndex, match.index)));
             }
+            const token = match[0];
             const ref = document.createElement('span');
             ref.className = 'nk-action-ref';
-            ref.textContent = match[0];
+            if (token.length >= 3) {
+                const openQ = document.createElement('span');
+                openQ.className = 'nk-action-ref__q';
+                openQ.textContent = token.slice(0, 1);
+                const label = document.createElement('span');
+                label.className = 'nk-action-ref__label';
+                label.textContent = token.slice(1, -1);
+                const closeQ = document.createElement('span');
+                closeQ.className = 'nk-action-ref__q';
+                closeQ.textContent = token.slice(-1);
+                ref.appendChild(openQ);
+                ref.appendChild(label);
+                ref.appendChild(closeQ);
+            } else {
+                ref.textContent = token;
+            }
             frag.appendChild(ref);
-            lastIndex = match.index + match[0].length;
+            lastIndex = match.index + token.length;
         }
         if (lastIndex < rawText.length) {
             frag.appendChild(document.createTextNode(rawText.slice(lastIndex)));

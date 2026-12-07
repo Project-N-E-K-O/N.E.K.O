@@ -25,6 +25,7 @@
 | 向下展开的下拉菜单套用 `nk-rise`（自下而上浮起） | 下拉框莫名其妙从下面往上冒出来 | 向下展开的菜单与折叠内容一律用 `nk-dropdown-in`（负 Y 从触发器下沿垂落），仅向上弹出时用 `nk-rise` |
 | 列表切换时 `list.textContent = ''` 全量重建节点；面板/弹窗只切 `[hidden]` 无动效 | 切剧本、开折叠、弹说明全是 0ms 瞬切，生硬割裂 | 列表切换原地复用节点并调 `NekoUI.flash` + 详情 `nk-content-swap`；`<dialog>` 用 `@starting-style` + `allow-discrete`（`flex-direction` 写基础类防关闭中途爆版），`<details>` 用 `::details-content`，子面板挂 `nk-dropdown-in` / `nk-panel-reveal` |
 | 不挂 `.nk-btn` / `.nk-groupcard` / `.nk-kv`，每页各自手写按钮与四层套娃列表盒 | 按钮全缺晴窗/星辉标准点亮动效；展开箭头与两行文案高度错位，满屏框套框 | 页面必须加载 `neko-ui.js`，按钮统一挂 `.nk-btn` + 变体类、分段挂 `.nk-seg`、分组列表用 `.nk-groupcard` + 细线行 + `.nk-kv` 键值表、运行态圆点用 `.nk-status-dot`，并强制走真机交互实测循环（含关闭中途帧） |
+| 给行内引用的按钮名（如「修复资源」）外层套带描边白底圆角框 | 中文全角引号自带留白再套硬边框，像个点不动的丑陋假按钮，把整句话行高节奏打碎 | 行内操作名（`.nk-action-ref`）坚持纯排版强调：主色字 + 500 字重 + 轻柔淡化引号，零边框、零方盒、零多余内边距 |
 
 ---
 

@@ -473,7 +473,7 @@ nekoTheme.palettes.register({ id, base, labelKey, label, released })
 - `flash(元素)` / `flashOff(元素)`：告诉样式库「它刚刚被点亮 / 取消」，播那一下动效（见 3.4）。
 - `attachMarquee(文字, 行)`：一行放不下的字（见 2.6）。
 - `attachScrollHint(可滚动的元素)`：内容真的被藏起来一截时，底部出渐隐和一个可以点的小三角。提示自己不占高度，不制造溢出。
-- `highlightActionRefs(容器)`：给说明或引导文案里用引号括起来的界面按钮名（如「检查并加载资源」、`"Start enrollment"`）自动套上 `.nk-action-ref` 轻芯片样式，不往多语言文案里塞 HTML，切语言时自动重标。目标文字元素或其祖先必须带有 `data-nk-highlight-refs` 属性才会生效；动态写入文本或重新标记时需保留该属性。
+- `highlightActionRefs(容器)`：给说明或引导文案里用引号括起来的界面按钮名（如「检查并加载资源」、`"Start enrollment"`）自动套上 `.nk-action-ref` 纯彩字排版强调（主色中等字重 + 轻柔引号，零边框零方盒，避免套框像假按钮也避免破坏中文引号留白节奏），不往多语言文案里塞 HTML，切语言时自动重标。目标文字元素或其祖先必须带有 `data-nk-highlight-refs` 属性才会生效；动态写入文本或重新标记时需保留该属性。
 - `.nk-nudge`：给「此刻必须由用户点击才能继续或修复异常」的单个待办按钮加清晰而温柔的流光呼吸引导（晴窗漫开蓝环加柔光掠面、星辉脉冲金辉；全屏最多一处，悬停、聚焦、禁用、加载中、减少动效及上层 `dialog[open]` / `.modal-overlay.show` / `.modal-backdrop:not([hidden])` 弹窗打开时由共享样式自动静止；若页面使用自定义非标准浮层遮罩，调用方也应同步暂停 `.nk-nudge`）。共享样式无法判断业务完成状态，完成与阶段交接由页面控制：调用方必须在步骤完成后移除 `.nk-nudge`（或切到下一待办按钮 / 提供页面专属停止规则）。
 - `nk-dropdown-in` / `nk-panel-reveal` / `nk-content-swap`：分别用于向下展开的下拉菜单与折叠面板、动态 `[hidden]` 子区块显隐、主从列表详情切换；全站 `.nk details` 原生折叠已内置 `::details-content` 平滑过渡。
 - `.nk-btn` / `.nk-seg` 全局点击动效委托：`static/neko-ui.js` 自动为所有 `.nk-btn--primary` / `.nk-starcorner` / `.nk-seg > button` 触发 `NekoUI.flash`（晴窗 `nk-wash`+转星，星辉 `nk-flare`+迸星芒+星点），为其余 `.nk-btn` 触发轻柔点击涟漪；独立页直接挂类复用，禁止手写孤立按钮。
