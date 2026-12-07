@@ -14,13 +14,20 @@ from plugin.server.application.plugins.capability_gate import granted_capabiliti
 from plugin.server.domain.errors import ServerDomainError
 from services.theme_packages import MAX_PACKAGE_BYTES
 from utils import tool_registration_credential
-from utils.http.internal_client import get_internal_http_client
 
 logger = get_logger("server.messaging.handlers.theme_package")
 
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _MAX_BASE64 = ((MAX_PACKAGE_BYTES + 2) // 3) * 4
 _THEME_PACKAGES_WRITE = PERMISSIONS["plugin_sdk.theme.packages:write"].id
+
+
+def _internal_http_client():
+    # Keep httpx and the signed loopback client lazy: importing the HTTP app
+    # must not eagerly load transport/runtime capabilities.
+    from utils.http.internal_client import get_internal_http_client
+
+    return get_internal_http_client()
 
 
 def _error(code: str) -> dict[str, object]:
@@ -84,7 +91,7 @@ async def handle_theme_package_install_and_activate(
         **tool_registration_credential.headers(),
     }
     try:
-        response = await get_internal_http_client().post(
+        response = await _internal_http_client().post(
             f"http://127.0.0.1:{int(MAIN_SERVER_PORT)}/api/theme-packages/internal/install-and-activate",
             params={"sha256": digest, "effects_enabled": "true" if effects_enabled else "false"},
             content=data,

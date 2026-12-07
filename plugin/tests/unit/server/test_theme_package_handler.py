@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import types
 
 import pytest
 
@@ -45,11 +44,11 @@ async def test_theme_package_handler_installs_authorized_package(monkeypatch) ->
     async def _allow(_request):
         return "neko_theme_studio"
 
-    async def _httpx():
-        return types.SimpleNamespace(AsyncClient=lambda **_kwargs: client)
+    def _client():
+        return client
 
     monkeypatch.setattr(theme_package, "_require_theme_permission", _allow)
-    monkeypatch.setattr(theme_package, "ensure_httpx", _httpx)
+    monkeypatch.setattr(theme_package, "_internal_http_client", _client)
     monkeypatch.setattr(theme_package.tool_registration_credential, "headers", lambda: {"X-Test": "1"})
 
     result = await theme_package.handle_theme_package_install_and_activate(
@@ -76,11 +75,11 @@ async def test_theme_package_handler_rejects_invalid_success_response(monkeypatc
     async def _allow(_request):
         return "neko_theme_studio"
 
-    async def _httpx():
-        return types.SimpleNamespace(AsyncClient=lambda **_kwargs: client)
+    def _client():
+        return client
 
     monkeypatch.setattr(theme_package, "_require_theme_permission", _allow)
-    monkeypatch.setattr(theme_package, "ensure_httpx", _httpx)
+    monkeypatch.setattr(theme_package, "_internal_http_client", _client)
     monkeypatch.setattr(theme_package.tool_registration_credential, "headers", lambda: {})
 
     result = await theme_package.handle_theme_package_install_and_activate(
