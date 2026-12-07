@@ -29,7 +29,7 @@
     const SUPPORTED_LANGUAGES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'ru', 'es', 'pt'];
 
     // locale 资源版本（用于 cache-busting，避免客户端长期缓存旧语言包导致新增 key 不生效）
-    const LOCALE_VERSION = '2026-12-07-qingchuang-xinghui-ui';
+    const LOCALE_VERSION = '2026-12-08-standalone-ui-copy-polish';
     function initDecorativeImageDragGuard() {
         const markImage = (img) => {
             if (!(img instanceof HTMLImageElement)) return;
@@ -1116,6 +1116,13 @@
      */
     function setI18nPlainText(element, text) {
         if (element.children && element.children.length > 0) {
+            const hasNonActionRefChild = Array.from(element.children).some(
+                child => !(child.classList && child.classList.contains('nk-action-ref'))
+            );
+            if (!hasNonActionRefChild) {
+                element.textContent = text;
+                return;
+            }
             const ownTextNode = Array.from(element.childNodes).find(node => (
                 node.nodeType === 3 && node.nodeValue.trim() !== ''
             ));

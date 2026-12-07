@@ -547,7 +547,6 @@ def test_cloudsave_expand_uses_vector_caret_and_styled_common_dialog(page: Page)
             const before = getComputedStyle(btn, '::before');
             const statusCard = document.querySelector('details.cloudsave-status-card');
             const nameNote = document.querySelector('details.cloudsave-name-note');
-            const namePreview = document.querySelector('.cloudsave-name-note-preview');
             const overviewRect = document.querySelector('.cloudsave-overview').getBoundingClientRect();
             const listRect = document.querySelector('.cloudsave-list').getBoundingClientRect();
             return {
@@ -555,11 +554,8 @@ def test_cloudsave_expand_uses_vector_caret_and_styled_common_dialog(page: Page)
                 hasMask: (before.maskImage && before.maskImage !== 'none')
                     || (before.webkitMaskImage && before.webkitMaskImage !== 'none'),
                 statusCollapsed: Boolean(statusCard && !statusCard.open),
-                nameNoteCollapsed: Boolean(nameNote && !nameNote.open),
-                nameNotePreviewVisible: Boolean(
-                    namePreview && namePreview.textContent.trim().length > 0
-                    && namePreview.getBoundingClientRect().height > 0
-                ),
+                nameNoteHiddenWithoutConflict: Boolean(nameNote && nameNote.hidden),
+                radiiMatch: getComputedStyle(statusCard).borderRadius === getComputedStyle(nameNote).borderRadius,
                 overviewCompact: overviewRect.height <= 160,
                 listAboveFold: listRect.top < 260,
             };
@@ -569,8 +565,8 @@ def test_cloudsave_expand_uses_vector_caret_and_styled_common_dialog(page: Page)
         "hasRasterBg": False,
         "hasMask": True,
         "statusCollapsed": True,
-        "nameNoteCollapsed": True,
-        "nameNotePreviewVisible": True,
+        "nameNoteHiddenWithoutConflict": True,
+        "radiiMatch": True,
         "overviewCompact": True,
         "listAboveFold": True,
     }
@@ -650,6 +646,7 @@ def test_voice_clone_maximized_dual_column_and_import_button_alignment(page: Pag
             const registerBtn = document.querySelector('.register-voice-btn').getBoundingClientRect();
             return {
                 dualColumn: list.left > form.left + 100 && Math.abs(list.top - form.top) < 40,
+                columnsBottomAligned: Math.abs(list.bottom - form.bottom) <= 2,
                 importAligned: Boolean(
                     dropRect && btnRect && btnRect.width > 0
                     && btnRect.left >= dropRect.right - 1
@@ -659,7 +656,36 @@ def test_voice_clone_maximized_dual_column_and_import_button_alignment(page: Pag
             };
         }"""
     )
-    assert layout == {"dualColumn": True, "importAligned": True, "submitAboveFold": True}
+    assert layout == {
+        "dualColumn": True,
+        "columnsBottomAligned": True,
+        "importAligned": True,
+        "submitAboveFold": True,
+    }
+
+    # Verify live prefix validation highlights invalid characters with error border and flash.
+    prefix_state = page.evaluate(
+        """() => {
+            const select = document.getElementById('voiceProvider');
+            select.value = 'cosyvoice';
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+            const input = document.getElementById('prefix');
+            const hint = document.getElementById('prefixHint');
+            input.value = 'bad_中文';
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            const invalidShown = input.classList.contains('is-error')
+                && input.classList.contains('input-error-flash')
+                && input.getAttribute('aria-invalid') === 'true'
+                && Boolean(hint && hint.classList.contains('is-error'));
+            input.value = 'valid123';
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            const validCleared = !input.classList.contains('is-error')
+                && input.getAttribute('aria-invalid') === 'false'
+                && Boolean(hint && !hint.classList.contains('is-error'));
+            return { invalidShown, validCleared };
+        }"""
+    )
+    assert prefix_state == {"invalidShown": True, "validCleared": True}
 
 
 @pytest.mark.frontend
@@ -693,6 +719,8 @@ def test_voice_identity_anti_flat_layout_and_collapsed_guide_notes(page: Page) -
             const profileRect = profileEl.getBoundingClientRect();
             const resourceRect = resourceEl.getBoundingClientRect();
             const guideNotes = document.querySelector('details.voice-identity-guide-notes');
+            const actionRefs = document.querySelectorAll('#voice-identity-guide .nk-action-ref');
+            const prepareBtn = document.getElementById('voice-identity-prepare');
             const forcedColorWebkitSelectors = [];
             for (const sheet of Array.from(document.styleSheets)) {
                 if (!sheet.href || !sheet.href.includes('voice_identity.css')) continue;
@@ -714,6 +742,8 @@ def test_voice_identity_anti_flat_layout_and_collapsed_guide_notes(page: Page) -
                     profileEl.compareDocumentPosition(resourceEl) & Node.DOCUMENT_POSITION_FOLLOWING
                 ),
                 guideNotesCollapsedByDefault: Boolean(guideNotes && !guideNotes.open),
+                guideHasActionRefHighlights: actionRefs.length >= 2,
+                prepareCarriesNudgeClass: Boolean(prepareBtn && prepareBtn.classList.contains('nk-nudge')),
                 forcedColorsWebkitStatesParsed: forcedColorWebkitSelectors.length >= 6,
             };
         }"""
@@ -724,6 +754,8 @@ def test_voice_identity_anti_flat_layout_and_collapsed_guide_notes(page: Page) -
         "enrolledProfileBeforeResource": True,
         "enrolledDomOrderMatchesVisual": True,
         "guideNotesCollapsedByDefault": True,
+        "guideHasActionRefHighlights": True,
+        "prepareCarriesNudgeClass": True,
         "forcedColorsWebkitStatesParsed": True,
     }
 
@@ -803,4 +835,14 @@ def test_theater_story_card_wraps_unspaced_long_titles_without_horizontal_clip(p
     assert metrics["titleOverflow"] <= 1
     assert metrics["introOverflow"] <= 1
     assert metrics["deletePushedRight"] is True
+
+    # Verify uniform 40px height across primary/secondary action buttons in theater action bar.
+    heights = page.evaluate(
+        """() => {
+            const startH = document.getElementById('theater-start-btn').getBoundingClientRect().height;
+            const contH = document.getElementById('theater-continue-btn').getBoundingClientRect().height;
+            return { startH: Math.round(startH), contH: Math.round(contH) };
+        }"""
+    )
+    assert heights == {"startH": 40, "contH": 40}
 

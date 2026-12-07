@@ -52,16 +52,19 @@
 ### 2. DOM 顺序配 `[hidden]` + `:has()` 驱动双状态叙事主次（保证 Tab 焦点与视觉一致）
 
 ```html
+<!-- 外层容器包住全部卡片，状态显隐由既有业务脚本（如 static/js/voice_identity.js）切换 hidden 属性 -->
 <!-- DOM 顺序：status → profile(已录入时显示，未录入时 hidden) → resource → enrollment(未录入时显示) -->
-<section class="status-card">...</section>
-<section class="profile-card" id="profile-controls" hidden>...</section>
-<section class="resource-card">...</section>
-<section class="enrollment-card">...</section>
+<div class="voice-identity-content">
+  <section class="status-card">...</section>
+  <section class="profile-card" id="voice-identity-profile-controls" hidden>...</section>
+  <section class="resource-card">...</section>
+  <section class="enrollment-card">...</section>
+</div>
 ```
 
 ```css
-/* 已保存声纹时（#profile-controls 显示），把前置准备主按钮降级为安静的浅底次按钮，把唯一视觉焦点让给主开关 */
-.stage:has(#profile-controls:not([hidden])) #prepare-btn {
+/* 已保存声纹时（#voice-identity-profile-controls 显示），把前置准备主按钮降级为安静的浅底次按钮，把唯一视觉焦点让给主开关 */
+.voice-identity-content:has(#voice-identity-profile-controls:not([hidden])) #voice-identity-prepare {
   background: var(--nk-primary-soft);
   color: var(--nk-primary-ink-base);
   box-shadow: none;

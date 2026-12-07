@@ -1064,13 +1064,45 @@ async function refreshVoiceCloneProviderNotice(providerSelect, noticeDiv) {
     noticeDiv.style.display = hasVoiceCloneProviderApi(provider) ? 'none' : '';
 }
 
+let prefixErrorTimer = null;
+
+function setPrefixFieldErrorState(prefixInput, invalid, options = {}) {
+    if (!prefixInput) return;
+    const prefixHint = document.getElementById('prefixHint');
+    if (prefixErrorTimer) {
+        clearTimeout(prefixErrorTimer);
+        prefixErrorTimer = null;
+    }
+    const wasInvalid = prefixInput.classList.contains('is-error');
+    prefixInput.classList.toggle('is-error', Boolean(invalid));
+    prefixInput.setAttribute('aria-invalid', invalid ? 'true' : 'false');
+    if (prefixHint) {
+        prefixHint.classList.toggle('is-error', Boolean(invalid));
+    }
+    if (invalid && (options.flash || !wasInvalid)) {
+        prefixInput.classList.remove('input-error-flash');
+        void prefixInput.offsetWidth;
+        prefixInput.classList.add('input-error-flash');
+    } else if (!invalid) {
+        prefixInput.classList.remove('input-error-flash');
+    }
+    if (invalid && options.temporaryMs > 0) {
+        prefixErrorTimer = setTimeout(() => {
+            prefixInput.classList.remove('is-error', 'input-error-flash');
+            prefixInput.setAttribute('aria-invalid', 'false');
+            if (prefixHint) prefixHint.classList.remove('is-error');
+            prefixErrorTimer = null;
+        }, options.temporaryMs);
+    }
+}
+
 function sanitizeMiniMaxPrefix(prefix) {
     return String(prefix || '')
         .replace(/[^0-9a-z]/gi, '')
         .slice(0, MINIMAX_PREFIX_MAX_LENGTH);
 }
 
-function normalizePrefixInputForProvider() {
+function normalizePrefixInputForProvider(options = {}) {
     const prefixInput = document.getElementById('prefix');
     const provider = (document.getElementById('voiceProvider') || {}).value || 'cosyvoice';
     if (!prefixInput) {
@@ -1078,20 +1110,32 @@ function normalizePrefixInputForProvider() {
     }
 
     updatePrefixFieldForProvider(provider);
+    const rawValue = prefixInput.value;
+    const trimmedValue = rawValue.trim();
+
     if (isDoubaoTtsProvider(provider)) {
-        return prefixInput.value.trim();
+        const invalid = trimmedValue.length > 0 && !/^S_[A-Za-z0-9_-]+$/.test(trimmedValue);
+        setPrefixFieldErrorState(prefixInput, invalid, { flash: options.fromInput && invalid });
+        return trimmedValue;
     }
 
     if (!isMiniMaxProvider(provider)) {
         prefixInput.removeAttribute('maxlength');
-        return prefixInput.value.trim();
+        const invalid = trimmedValue.length > 0 && !/^[0-9a-zA-Z]{1,10}$/.test(trimmedValue);
+        setPrefixFieldErrorState(prefixInput, invalid, { flash: options.fromInput && invalid });
+        return trimmedValue;
     }
 
     prefixInput.maxLength = MINIMAX_PREFIX_MAX_LENGTH;
-    const trimmedValue = prefixInput.value.trim();
     const sanitized = sanitizeMiniMaxPrefix(trimmedValue);
+    const hadInvalidChars = rawValue.length > 0 && rawValue !== sanitized;
     if (trimmedValue !== sanitized || prefixInput.value !== sanitized) {
         prefixInput.value = sanitized;
+    }
+    if (hadInvalidChars && options.fromInput) {
+        setPrefixFieldErrorState(prefixInput, true, { flash: true, temporaryMs: 1800 });
+    } else if (!hadInvalidChars) {
+        setPrefixFieldErrorState(prefixInput, false);
     }
     return sanitized;
 }
@@ -1449,7 +1493,7 @@ document.addEventListener('DOMContentLoaded', function initProviderSwitch() {
     });
     if (prefixInput) {
         prefixInput.addEventListener('input', () => {
-            normalizePrefixInputForProvider();
+            normalizePrefixInputForProvider({ fromInput: true });
         });
     }
     refreshVoiceCloneProviderNotice(providerSelect, noticeDiv);

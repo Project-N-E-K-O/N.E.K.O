@@ -21,6 +21,7 @@
  *   NekoUI.attachScrollHint(scroller)                     没滚到底时，底部出渐隐和小三角
  *   NekoUI.playLeave(element, done)                       收起动效播完再做 done（比如摘掉元素）
  *   NekoUI.leaveGhost(element)                            元素马上要被旧代码摘掉：原地留一个替身淡出
+ *   NekoUI.highlightActionRefs(root)                      给说明文案里引用的按钮名（「…」/“…”/«…»/"…"）套 .nk-action-ref
  *   NekoUI.icon(name)                                     线性图标（static/avatar/avatar-ui-icons.js）
  *
  * 工厂只管「长什么样、怎么交互」，不管业务：读写哪个设置由调用方在回调里做。
@@ -1421,6 +1422,56 @@
         return { element: root, set };
     }
 
+    // ── 行内操作名高亮 ──────────────────────────────────────
+    // 把引导/说明文案里用引号括起来的按钮名称（「检查并加载资源」、"Start enrollment"、「…」、“…”、«…»）
+    // 安全地包成 <span class="nk-action-ref">，保留原 textContent 不变、不用 innerHTML、切换语言自动重标。
+    const ACTION_REF_PATTERN = /(「[^」]{1,40}」|“[^”]{1,48}”|«[^»]{1,48}»|"[^"\n]{1,48}")/g;
+    function highlightElementActionRefs(el) {
+        if (!el || el.nodeType !== 1) return;
+        const rawText = el.textContent || '';
+        if (!rawText) return;
+        ACTION_REF_PATTERN.lastIndex = 0;
+        if (!ACTION_REF_PATTERN.test(rawText)) return;
+        ACTION_REF_PATTERN.lastIndex = 0;
+        const frag = document.createDocumentFragment();
+        let lastIndex = 0;
+        let match;
+        while ((match = ACTION_REF_PATTERN.exec(rawText)) !== null) {
+            if (match.index > lastIndex) {
+                frag.appendChild(document.createTextNode(rawText.slice(lastIndex, match.index)));
+            }
+            const ref = document.createElement('span');
+            ref.className = 'nk-action-ref';
+            ref.textContent = match[0];
+            frag.appendChild(ref);
+            lastIndex = match.index + match[0].length;
+        }
+        if (lastIndex < rawText.length) {
+            frag.appendChild(document.createTextNode(rawText.slice(lastIndex)));
+        }
+        el.replaceChildren(frag);
+    }
+
+    function highlightActionRefs(root) {
+        const scope = root && root.nodeType ? root : document;
+        if (scope.nodeType === 1 && scope.hasAttribute && scope.hasAttribute('data-nk-highlight-refs')) {
+            highlightElementActionRefs(scope);
+        }
+        if (typeof scope.querySelectorAll === 'function') {
+            scope.querySelectorAll('[data-nk-highlight-refs]').forEach(highlightElementActionRefs);
+        }
+    }
+
+    if (typeof document !== 'undefined') {
+        const refreshActionRefs = () => highlightActionRefs(document);
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', refreshActionRefs, { once: true });
+        } else {
+            refreshActionRefs();
+        }
+        window.addEventListener('localechange', refreshActionRefs);
+    }
+
     window.NekoUI = {
         icon,
         createSwitch,
@@ -1439,6 +1490,7 @@
         createEars,
         attachMarquee,
         attachScrollHint,
+        highlightActionRefs,
         flash,
         flashOff,
         playLeave,

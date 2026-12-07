@@ -1655,10 +1655,44 @@
         return wrapper;
     }
 
+    function hasNameConflictRisk(items) {
+        if (!Array.isArray(items) || items.length === 0) {
+            return false;
+        }
+        const seenNames = new Set();
+        for (let idx = 0; idx < items.length; idx += 1) {
+            const item = items[idx];
+            if (!item || typeof item !== 'object') {
+                continue;
+            }
+            const normalizedName = String(item.character_name || item.display_name || '').trim().toLowerCase();
+            if (normalizedName) {
+                if (seenNames.has(normalizedName)) {
+                    return true;
+                }
+                seenNames.add(normalizedName);
+            }
+            if (
+                item.local_exists
+                && item.cloud_exists
+                && item.local_origin_source
+                && item.cloud_origin_source
+                && isWorkshopSource(item.local_origin_source) !== isWorkshopSource(item.cloud_origin_source)
+            ) {
+                return true;
+            }
+            if (Array.isArray(item.warnings) && item.warnings.some(w => /conflict|origin_mismatch/i.test(String(w || '')))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     function renderSummary(summary) {
         const providerStatus = document.getElementById('cloudsave-provider-status');
         const providerScope = document.getElementById('cloudsave-provider-scope');
         const currentCharacter = document.getElementById('cloudsave-current-character');
+        const nameNote = document.getElementById('cloudsave-name-note');
         const list = document.getElementById('cloudsave-list');
         const emptyState = document.getElementById('cloudsave-empty-state');
         const steamAutoCloud = getSteamAutoCloudStatus(summary);
@@ -1674,7 +1708,7 @@
                 setTranslatedText(
                     providerStatus,
                     'cloudsave.providerSteamAutoCloudSourceLaunch',
-                    'This session was started from source. If Steam is running and logged in, the desktop RemoteStorage helper can assist with cloudsave download and upload, but this still is not the same as the packaged Steam Auto-Cloud path. For production-path verification, launch once through Steam or the desktop launcher.',
+                    'Running in developer mode. You can still sync cloud saves manually while Steam is signed in; launch from Steam for automatic sync.',
                 );
             } else if (isSteamAutoCloudBackend(summary) && isSteamAutoCloudSessionReady(summary)) {
                 setTranslatedText(
@@ -1750,6 +1784,9 @@
 
         list.innerHTML = '';
         const sourceItems = Array.isArray(summary.items) ? summary.items : [];
+        if (nameNote) {
+            nameNote.hidden = !hasNameConflictRisk(sourceItems);
+        }
         if (sourceItems.length === 0) {
             emptyState.style.display = 'block';
             return;

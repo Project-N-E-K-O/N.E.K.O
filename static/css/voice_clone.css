@@ -210,6 +210,21 @@ body {
   box-shadow: 0 0 0 4px var(--nk-primary-soft);
 }
 
+.field-row input.is-error,
+.field-row input.is-error:focus {
+  border-color: var(--nk-danger);
+  box-shadow: 0 0 0 4px var(--nk-danger-soft);
+}
+
+.field-row input.input-error-flash {
+  animation: error-flash .32s ease-in-out 2;
+}
+
+.hint.is-error {
+  color: var(--nk-danger);
+  font-weight: 500;
+}
+
 .field-row input:disabled,
 .field-row select:disabled,
 .field-row textarea:disabled {
@@ -1075,7 +1090,8 @@ button.api-provider-dropdown-option:disabled {
     display: grid;
     grid-template-columns: minmax(440px, 1.15fr) minmax(320px, 0.85fr);
     gap: var(--nk-s-5);
-    align-items: start;
+    align-items: stretch;
+    align-content: start;
     max-width: 1220px;
     width: 100%;
     margin: 0 auto;
@@ -1091,7 +1107,6 @@ button.api-provider-dropdown-option:disabled {
 
   .voice-list-section {
     grid-column: 2;
-    align-self: stretch;
     display: flex;
     flex-direction: column;
     max-width: none;
@@ -1102,8 +1117,8 @@ button.api-provider-dropdown-option:disabled {
 
   .voice-list-bg {
     flex: 1 1 auto;
-    min-height: 300px;
-    max-height: none;
+    min-height: 0;
+    max-height: 440px;
   }
 }
 
@@ -1823,7 +1838,8 @@ button.api-provider-dropdown-option:disabled {
   .voice-preview-notice-backdrop.is-closing,
   .voice-preview-notice-card,
   .remote-voice-dialog,
-  .error-flash {
+  .error-flash,
+  .field-row input.input-error-flash {
     animation: none !important;
   }
 }

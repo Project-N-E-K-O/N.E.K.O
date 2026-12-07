@@ -12,6 +12,7 @@
     <link rel="stylesheet" href="/static/css/neko-page.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/voice_identity.css?v={{ static_asset_version }}-qingchuang-xinghui">
     <script src="/static/common_dialogs.js?v={{ static_asset_version }}" defer></script>
+    <script src="/static/neko-ui.js?v={{ static_asset_version }}" defer></script>
     <script src="/static/js/window_controls.js?v={{ static_asset_version }}" defer></script>
     <script src="/static/js/microphone-input.js?v={{ static_asset_version }}" defer></script>
     <script src="/static/js/voice-identity-readiness.js?v={{ static_asset_version }}-microphone-manual-close-v23" defer></script>
@@ -145,7 +146,7 @@
                         </div>
                     </div>
                     <div class="resource-actions">
-                        <button type="button" class="secondary-button" id="voice-identity-prepare" aria-controls="voice-identity-input-setup" aria-expanded="false" data-i18n="voiceIdentity.resourcePrepare">检查并加载资源</button>
+                        <button type="button" class="secondary-button nk-nudge" id="voice-identity-prepare" aria-controls="voice-identity-input-setup" aria-expanded="false" data-i18n="voiceIdentity.resourcePrepare">检查并加载资源</button>
                         <button type="button" class="secondary-button" id="voice-identity-repair" data-i18n="voiceIdentity.resourceRepairButton">修复资源</button>
                         <button type="button" class="secondary-button" id="voice-identity-resource-cancel" data-i18n="voiceIdentity.resourceCancel" hidden>取消资源操作</button>
                     </div>
@@ -274,22 +275,22 @@
                 data-i18n-aria="common.close" aria-label="关闭"><span aria-hidden="true">×</span></button>
         </div>
         <div class="voice-identity-guide-body" tabindex="0">
+            <p class="voice-identity-guide-lead" data-i18n="voiceIdentity.privacyBody">
+                录下你的声音特征后，她能认出是你说话并过滤旁人干扰。音频仅在本机处理，校验通过后只加密保存声纹，不会上传云端。
+            </p>
             <ol class="voice-identity-guide-steps">
-                <li data-i18n="voiceIdentity.setupGuideResources">首次使用，请先点击「检查并加载资源」，等待声纹录入资源就绪。</li>
-                <li data-i18n="voiceIdentity.setupGuideInput">在展开的麦克风设置中选择输入设备，点击「启用麦克风并试录」。通过后设置会自动收起，可点击「麦克风设置」重新调整。</li>
-                <li data-i18n="voiceIdentity.setupGuideEnrollment">点击「开始录入」，按提示完成 3 段参考录音和 1 段验证录音。</li>
+                <li data-nk-highlight-refs data-i18n="voiceIdentity.setupGuideResources">先点击「检查并加载资源」，准备好本地声纹识别组件。</li>
+                <li data-nk-highlight-refs data-i18n="voiceIdentity.setupGuideInput">选择你常用的麦克风并试录一句，确认收音清晰。</li>
+                <li data-nk-highlight-refs data-i18n="voiceIdentity.setupGuideEnrollment">点击「开始录入」，按提示自然朗读 4 句话即可完成。</li>
             </ol>
             <details class="voice-identity-guide-notes">
                 <summary><h3 data-i18n="voiceIdentity.setupGuideVoiceNotesTitle">声纹说明</h3></summary>
                 <div class="voice-identity-guide-notes-body">
-                    <p data-i18n="voiceIdentity.privacyBody">
-                        使用同一麦克风，以自然音量朗读完整句子，完成三段参考录音和一段验证录音。所有音频都在本地服务中处理，仅在后端人声与声纹校验通过后加密保存声纹。
+                    <p id="voice-identity-rule-note" data-i18n="voiceIdentity.recordingRule">
+                        以自然音量朗读完整句子即可，每段读满 1.5 秒便可提交校验。
                     </p>
                     <p data-i18n="voiceIdentity.processingLocation">
-                        本地服务指运行本页 N.E.K.O. 后端的主机；远程部署时，音频会发送到该主机。
-                    </p>
-                    <p id="voice-identity-rule-note" data-i18n="voiceIdentity.recordingRule">
-                        自然朗读完整句子，实际采集满 1.5 秒后可提交校验，并不保证通过。系统会补齐分析所需时长（前 3 段到 3 秒，第 4 段到 5 秒）。
+                        本地处理指运行本页后端的主机；仅在你自行远程部署时，音频才会发往该主机。
                     </p>
                 </div>
             </details>

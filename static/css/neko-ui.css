@@ -134,6 +134,8 @@
   --nk-glass-breathe: nk-breathe;   /* 玻璃上的折光图一明一暗。星辉没有折光图，是 none */
   --nk-t-breathe: 4s;          /* 半个来回（一个来回 8 秒） */
   --nk-breathe-depth: .3;      /* 最暗的时候，折光图是最浓时的这么多 */
+  --nk-nudge-fx: nk-nudge-day; /* 单按钮首步引导呼吸：晴窗漫开蓝环，星辉脉冲金辉 */
+  --nk-t-nudge: 2.6s;
   /* 悬停和按下 */
   --nk-hover: brightness(1.06);            /* 悬停：慢慢变亮一点，不位移。用法 filter: var(--nk-hover) */
   --nk-hover-ring: 0 0 0 0 transparent;    /* 星辉用：悬停时边缘亮起的一圈金线。用法：写在 box-shadow 的最前面 */
@@ -292,6 +294,8 @@
   --nk-glass-breathe: none;    /* 夜里没有折光图 */
   --nk-t-breathe: 2s;          /* 她身边亮着的圆钮的柔光：一个来回 4 秒 */
   --nk-breathe-depth: .3;
+  --nk-nudge-fx: nk-nudge-night;
+  --nk-t-nudge: 2.2s;
   --nk-hover: brightness(1.12);            /* 悬停：亮一档 */
   --nk-hover-ring: 0 0 0 1.5px color-mix(in srgb, var(--nk-lit-a) 82%, transparent);   /* 边缘亮起一圈金线 */
   --nk-press: .97;  --nk-press-sm: .92;
@@ -1478,6 +1482,21 @@
 .nk-empty { display: grid; justify-items: center; gap: 10px; padding: 40px 20px; text-align: center; color: var(--nk-ink-2); }
 .nk-empty img { width: 96px; height: auto; opacity: .95; }
 
+/* 行内操作名高亮：说明、引导文案里提及按钮或操作名（如「检查并加载资源」）时使用。
+   配合 NekoUI.highlightActionRefs() 或元素上的 data-nk-highlight-refs 自动标注，不往 locale 文案里塞 HTML。 */
+.nk-action-ref {
+  display: inline;
+  padding: 1px 6px;
+  margin: 0 2px;
+  border-radius: var(--nk-r-mark);
+  border: 1px solid color-mix(in srgb, var(--nk-primary) 34%, transparent);
+  background: var(--nk-surface-solid);
+  color: var(--nk-primary-ink-base);
+  font-weight: 500;
+  -webkit-box-decoration-break: clone;
+          box-decoration-break: clone;
+}
+
 /* 对话气泡（她在说话） */
 .nk-bubble {
   position: relative; display: inline-block; max-width: 420px; padding: 12px 16px;
@@ -1565,6 +1584,35 @@
 @keyframes nk-star-blink {
   0%, 91%, 100% { transform: scale(1); filter: drop-shadow(0 0 .7px var(--nk-star-rim)) drop-shadow(0 0 .7px var(--nk-star-rim)) drop-shadow(0 0 0 transparent); }
   95% { transform: scale(1.7); filter: drop-shadow(0 0 .7px var(--nk-star-rim)) drop-shadow(0 0 .7px var(--nk-star-rim)) drop-shadow(0 0 6px var(--nk-star)); }
+}
+/* 单按钮首步引导（.nk-nudge）：当页面明确存在「必须先点这一步」的主按钮时使用（全屏最多一处）。
+   晴窗是「漫」（外圈柔蓝光环缓慢漫出收拢）；星辉是「点」（蜜金柔光脉冲提亮再回落）。
+   悬停、聚焦、禁用、加载中及「减少动效」下自动静止。 */
+@keyframes nk-nudge-day {
+  0%, 100% {
+    box-shadow: var(--nk-lit-shadow), 0 0 0 0 color-mix(in srgb, var(--nk-primary) 42%, transparent);
+  }
+  58% {
+    box-shadow: var(--nk-lit-shadow), 0 0 0 9px color-mix(in srgb, var(--nk-primary) 0%, transparent);
+  }
+}
+@keyframes nk-nudge-night {
+  0%, 100% {
+    box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow), 0 0 0 0 color-mix(in srgb, var(--nk-lit-a) 36%, transparent);
+  }
+  52% {
+    box-shadow: var(--nk-lit-shadow), 0 0 22px color-mix(in srgb, var(--nk-lit-a) 62%, transparent), 0 0 0 7px color-mix(in srgb, var(--nk-lit-a) 0%, transparent);
+  }
+}
+.nk-nudge:not(:disabled):not([aria-busy="true"]):not(.is-loading) {
+  animation-name: var(--nk-nudge-fx, nk-nudge-day);
+  animation-duration: var(--nk-t-nudge, 2.6s);
+  animation-timing-function: var(--nk-ease);
+  animation-iteration-count: infinite;
+}
+.nk-nudge:hover,
+.nk-nudge:focus-visible {
+  animation-name: none;
 }
 /* 旧名字，别处还在引用：原来是「弹一下」，现在不回弹，只是轻轻落定 */
 @keyframes nk-pop { from { transform: scale(.97); } }
@@ -1679,7 +1727,7 @@
 @media (prefers-reduced-motion: reduce) {
   .nk-surface-enter, .nk-surface-leave { animation-duration: 0.01ms !important; }
   .is-just-lit, .is-just-lit::before, .is-just-lit::after, .is-just-unlit, .is-just-unlit::before, .is-just-unlit::after, .nk-glass--breathe::before,
-  .nk-shell-enter::after, .nk-streak-enter::after, .nk-titlebar__title .nk-star, .nk-star--idle { animation: none !important; }
+  .nk-shell-enter::after, .nk-streak-enter::after, .nk-titlebar__title .nk-star, .nk-star--idle, .nk-nudge { animation: none !important; }
   .nk *, .nk *::before, .nk *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
   .nk-switch, .nk-switch::before, .nk-switch::after, .nk-slider, .nk-mutebtn, .nk-volume__value, .nk-btn, .nk-btn::after, .nk-starcorner::after, .nk-tile, .nk-seg > button, .nk-track::after, .nk-track > button, .nk-track > button::before, .nk-track > button::after, .nk-pawmark, .nk-pawmark::after, .nk-check, .nk-scrollhint__fade, .nk-scrollhint__arrow, .nk-scrollhint__more {
     transition-duration: 0.01ms !important; animation: none !important;

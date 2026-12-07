@@ -122,10 +122,11 @@
   box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
 }
 
-/* 顶部状态摘要条：默认折叠为单行，首屏直接把舞台让给角色存档列表 */
+/* 顶部状态摘要条：默认折叠为单行，与下方重名提醒条共用相同 14px 圆角、内边距与圆点对齐基线 */
 .cloudsave-status-card {
   padding: 0;
   margin: 0;
+  border-radius: var(--nk-r-ctl);
   overflow: hidden;
   animation: nk-rise var(--nk-t-base) var(--nk-ease) backwards;
 }
@@ -134,8 +135,9 @@
   list-style: none;
   display: flex;
   align-items: center;
-  gap: var(--nk-s-3);
-  padding: 11px 16px;
+  min-height: 44px;
+  gap: 10px;
+  padding: 10px 16px;
   cursor: pointer;
   user-select: none;
   transition: background-color var(--nk-t-fast) ease;
@@ -167,7 +169,7 @@
 
 body.nk-standalone-page .cloudsave-status-summary:focus-visible {
   outline-offset: -2px;
-  border-radius: var(--nk-r-card);
+  border-radius: var(--nk-r-ctl);
 }
 
 .cloudsave-status-indicator {
@@ -176,7 +178,6 @@ body.nk-standalone-page .cloudsave-status-summary:focus-visible {
   height: 8px;
   border-radius: 50%;
   background: var(--nk-primary);
-  box-shadow: 0 0 0 3px var(--nk-primary-soft);
 }
 
 #cloudsave-provider-status {
@@ -244,8 +245,9 @@ body.nk-standalone-page .cloudsave-status-summary:focus-visible {
   list-style: none;
   display: flex;
   align-items: center;
+  min-height: 44px;
   gap: 10px;
-  padding: 9px 16px;
+  padding: 10px 16px;
   cursor: pointer;
   user-select: none;
 }
@@ -347,8 +349,8 @@ body.nk-standalone-page .cloudsave-name-note-summary:focus-visible {
 .cloudsave-group-title-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--nk-s-3);
+  justify-content: flex-start;
+  gap: 10px;
   flex-wrap: wrap;
 }
 
@@ -362,12 +364,13 @@ body.nk-standalone-page .cloudsave-name-note-summary:focus-visible {
 .cloudsave-group-count {
   display: inline-flex;
   align-items: center;
-  height: 24px;
-  padding: 0 12px;
+  height: 20px;
+  padding: 0 8px;
   border-radius: var(--nk-r-pill);
-  background: var(--nk-primary-soft);
-  color: var(--nk-primary-ink-base);
-  font: var(--nk-type-value);
+  border: 1px solid var(--nk-line);
+  background: var(--nk-surface-2);
+  color: var(--nk-ink-2);
+  font: 500 var(--nk-fs-xs)/1 var(--nk-font-num);
   font-variant-numeric: tabular-nums;
 }
 

@@ -149,13 +149,30 @@
             : t(startKey, '开始');
         startButton.setAttribute('data-i18n', startKey);
         startButton.disabled = memoryOnly || state.busy || !state.storyId || kind === 'active';
-        $('theater-continue-btn').disabled = state.busy || (state.session && state.session.continuation_allowed === false) || (kind !== 'active' && kind !== 'paused');
+        var continueButton = $('theater-continue-btn');
+        continueButton.disabled = state.busy || (state.session && state.session.continuation_allowed === false) || (kind !== 'active' && kind !== 'paused');
         var endButton = $('theater-end-btn');
         endButton.hidden = kind !== 'active';
         endButton.disabled = state.busy || kind !== 'active';
-        $('theater-delete-btn').disabled = memoryOnly || state.busy || !state.storyId;
+        var deleteButton = $('theater-delete-btn');
+        deleteButton.disabled = memoryOnly || state.busy || !state.storyId;
+        var continueIsPrimary = kind === 'active' || kind === 'paused';
         startButton.classList.toggle('is-current-primary', kind === 'new' || kind === 'ended');
-        $('theater-continue-btn').classList.toggle('is-current-primary', kind === 'active' || kind === 'paused');
+        continueButton.classList.toggle('is-current-primary', continueIsPrimary);
+        // Keep the active primary CTA leftmost in both DOM/Tab order and visual layout.
+        var actionsBar = startButton.parentElement;
+        if (actionsBar && deleteButton && deleteButton.parentElement === actionsBar) {
+            var desired = continueIsPrimary
+                ? (kind === 'active' ? [continueButton, endButton, startButton] : [continueButton, startButton, endButton])
+                : [startButton, continueButton, endButton];
+            var currentLead = Array.prototype.filter.call(actionsBar.children, function (el) {
+                return el === startButton || el === continueButton || el === endButton;
+            });
+            var orderChanged = desired.some(function (el, idx) { return currentLead[idx] !== el; });
+            if (orderChanged) {
+                desired.forEach(function (el) { actionsBar.insertBefore(el, deleteButton); });
+            }
+        }
         $('theater-session-hint').textContent = memoryOnly
             ? t('theater.deletedStoryMemoryHint', '剧本已删除，可查看保留的记忆摘要或选择忘记。重新导入剧本后才能演绎。')
             : state.session && state.session.continuation_allowed === false

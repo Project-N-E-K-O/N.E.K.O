@@ -1522,7 +1522,7 @@ select {
 }
 
 .voice-identity-guide-dialog {
-  width: min(460px, calc(100% - 28px));
+  width: min(488px, calc(100% - 28px));
   max-height: calc(100% - 36px);
   padding: var(--nk-s-6);
   overflow: hidden;
@@ -1583,6 +1583,26 @@ select {
   scrollbar-gutter: stable;
 }
 
+/* 已录入声纹、资源已就绪、或首次说明弹窗打开时，关闭 #voice-identity-prepare 的首步引导呼吸 */
+.voice-identity-content:has(#voice-identity-profile-controls:not([hidden])) #voice-identity-prepare,
+.resource-card:has(#voice-identity-resource-summary.is-ready) #voice-identity-prepare,
+body:has(#voice-identity-guide[open]) #voice-identity-prepare {
+  animation-name: none;
+}
+
+/* 顶部引言：先用人话交代声纹用途与本地隐私保护 */
+.voice-identity-guide-lead {
+  margin: 0 0 var(--nk-s-4);
+  padding: 12px 14px;
+  border-radius: var(--nk-r-ctl);
+  border-inline-start: 2.5px solid var(--nk-primary);
+  background: var(--nk-surface-2);
+  color: var(--nk-ink);
+  font: var(--nk-fw-text) var(--nk-fs-sm)/1.65 var(--nk-font);
+  letter-spacing: var(--nk-track);
+  overflow-wrap: anywhere;
+}
+
 /* 清爽三步可视化序号行，首屏 3 秒看懂操作流 */
 .voice-identity-guide-steps {
   display: grid;
@@ -1599,11 +1619,10 @@ select {
 
 .voice-identity-guide-steps li {
   counter-increment: guide-step;
-  display: grid;
-  grid-template-columns: 24px minmax(0, 1fr);
-  align-items: start;
-  gap: 12px;
-  padding: 10px 14px;
+  position: relative;
+  display: block;
+  min-height: 44px;
+  padding: 10px 14px 10px 50px;
   border-radius: var(--nk-r-ctl);
   background: var(--nk-surface-2);
   border: 1px solid var(--nk-line);
@@ -1611,6 +1630,9 @@ select {
 
 .voice-identity-guide-steps li::before {
   content: counter(guide-step);
+  position: absolute;
+  left: 14px;
+  top: 10px;
   display: grid;
   place-items: center;
   width: 24px;

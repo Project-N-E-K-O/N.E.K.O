@@ -584,6 +584,11 @@ min-height:0}
 
 .theater-detail-heading p {
   margin: 0;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--nk-ink-3);
   font: var(--nk-type-note);
   letter-spacing: calc(var(--nk-ls, 1) * .08em);
@@ -596,6 +601,7 @@ min-height:0}
   color: var(--nk-ink);
   font: var(--nk-fw-thin) var(--nk-fs-2xl)/1.25 var(--nk-font-display);
   letter-spacing: calc(var(--nk-ls, 1) * .06em);
+  hanging-punctuation: first;
 }
 
 .theater-session-badge {
@@ -628,17 +634,30 @@ min-height:0}
   letter-spacing: var(--nk-type-hint-track);
 }
 
+/* 三态主操作组统一等高 40px 与一致节奏，消除「小大小」和三套杂乱版式 */
+.theater-detail-actions .theater-primary,
+.theater-detail-actions #theater-end-btn {
+  min-width: 112px;
+  min-height: 40px;
+  padding: 0 22px;
+}
+
 .theater-detail-actions .theater-primary.is-current-primary {
-  min-width: 132px;
-  min-height: 42px;
+  min-width: 120px;
   padding: 0 26px;
 }
 
-.theater-detail-actions .theater-primary:not(.is-current-primary),
+/* 「结束演绎」归入次按钮描边家族（与「重新开始」同形同高），仅以克制危险色区分，不再是一坨实心粉块 */
 .theater-detail-actions #theater-end-btn {
-  min-width: 96px;
-  min-height: 40px;
-  padding: 0 20px;
+  background: var(--nk-surface-solid);
+  border: var(--nk-stroke) solid color-mix(in srgb, var(--nk-danger) 42%, var(--nk-edge));
+  color: var(--nk-danger);
+}
+
+.theater-detail-actions #theater-end-btn:hover:not(:disabled) {
+  background: var(--nk-danger-soft);
+  border-color: var(--nk-danger);
+  box-shadow: none;
 }
 
 .theater-detail-actions #theater-delete-btn {
