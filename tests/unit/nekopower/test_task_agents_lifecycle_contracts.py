@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -311,10 +310,13 @@ def test_active_set_fence_and_ref_count_fence_symmetry() -> None:
         assert "c1" in backing_set
     assert "c1" not in backing_set
 
-    with pytest.raises(RuntimeError, match="boom"):
+    def _fail_in_set_hold() -> None:
         with set_fence.hold("c2"):
             assert "c2" in backing_set
             raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError, match="boom"):
+        _fail_in_set_hold()
     assert "c2" not in backing_set
 
     # Stale callback after normal release must NOT wipe a subsequent caller's claim.
@@ -349,10 +351,13 @@ def test_active_set_fence_and_ref_count_fence_symmetry() -> None:
     assert backing_counts == {}
     assert zero_hits == ["b"]
 
-    with pytest.raises(ValueError, match="inner"):
+    def _fail_in_ref_hold() -> None:
         with ref_fence.hold("s2", on_zero=lambda: zero_hits.append("s2")):
             assert backing_counts == {"s2": 1}
             raise ValueError("inner")
+
+    with pytest.raises(ValueError, match="inner"):
+        _fail_in_ref_hold()
     assert backing_counts == {}
     assert zero_hits == ["b", "s2"]
 
