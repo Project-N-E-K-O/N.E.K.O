@@ -133,10 +133,15 @@ TOOLKIT_RESULT_NOTES = {
         "ja": "プレイヤーに停止を伝えた。", "ko": "플레이어에 정지를 전달했다.", "ru": "Плееру передана команда остановиться.",
         "es": "Se pidió al reproductor que pare.", "pt": "O player recebeu o pedido de parar.",
     },
+    # The stop still reached the page: a player that never reports (the
+    # jukebox on its own player) may have been playing and is stopped too.
     "nothing_playing": {
-        "zh": "现在没有在放歌。", "zh-TW": "現在沒有在播歌。", "en": "Nothing is playing now.",
-        "ja": "今は何も流れていない。", "ko": "지금 재생 중인 곡이 없다.", "ru": "Сейчас ничего не играет.",
-        "es": "Ahora no suena nada.", "pt": "Nada está tocando agora.",
+        "zh": "已发出停止；这边没有正在放歌的记录。", "zh-TW": "已發出停止；這邊沒有正在播歌的紀錄。",
+        "en": "Sent the stop; no song was known to be playing.",
+        "ja": "停止を送った。再生中の曲は把握していなかった。", "ko": "정지를 보냈다. 재생 중으로 알려진 곡은 없었다.",
+        "ru": "Команда остановки отправлена; сведений об играющей песне не было.",
+        "es": "Se envió la orden de parar; no constaba ninguna canción sonando.",
+        "pt": "O pedido de parar foi enviado; não havia registro de música tocando.",
     },
     "not_found": {
         "zh": "没找到歌名和歌手都对得上的歌，没有播放。",
