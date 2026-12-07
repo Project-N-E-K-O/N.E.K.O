@@ -258,12 +258,14 @@ class Pipeline:
         allowed = os.environ.get(PLUGIN_MUTATION_ORIGINS_ENV)
         if allowed is None:
             allowed = backend_mod.repo_dotenv(config.repo.path).get(PLUGIN_MUTATION_ORIGINS_ENV, "")
-        if allowed.strip():
-            return
         origin = f"http://localhost:{plugin.port}"
+        allowed_origins = {entry.strip().rstrip("/").lower() for entry in allowed.split(",")}
+        if origin in allowed_origins or f"http://127.0.0.1:{plugin.port}" in allowed_origins:
+            return
         self.bus.write(
-            f"提示：未设置 {PLUGIN_MUTATION_ORIGINS_ENV}，插件管理页（{origin}）的启动 / 停止 / 安装插件"
-            f"会被来源校验拦下。需要时在环境或检出目录 .env 里设置 "
+            f"提示：当前开发来源 {origin} 未列入 {PLUGIN_MUTATION_ORIGINS_ENV}，"
+            f"插件管理页的启动 / 停止 / 安装操作可能被来源校验拦下。"
+            f"请在环境或检出目录 .env 的白名单中加入当前来源，例如 "
             f"{PLUGIN_MUTATION_ORIGINS_ENV}={origin}（启动器不会自动设置）"
         )
 

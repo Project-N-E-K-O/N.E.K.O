@@ -123,7 +123,7 @@ slow_seconds = 180
   （`http://localhost:<dev_port>`，默认 5173）拿不到 CSRF token，启动 / 停止 / 安装插件都会被拦下。
   使用 `frontend.mode = "dev"` 前，请在启动器所在环境或检出目录的 `.env` 里设置
   `NEKO_PLUGIN_MUTATION_ALLOWED_ORIGINS=http://localhost:5173`（以插件管理 dev server 实际监听的 URL 为准；
-  多个来源用逗号分隔）。启动器**不会**自动注入这个变量，未设置时只在日志里提示实际来源。
+  多个来源用逗号分隔）。启动器**不会**自动注入这个变量，只在白名单缺少当前 dev server 来源时提示。
   详见 [`frontend/plugin-manager/README.md`](../../frontend/plugin-manager/README.md)。
 - **复用已有后端时**：不启动前端 dev server（避免白起 vite 又被立刻关掉），日志会说明跳过。
   拉起的源码后端发现默认端口上已有完整的 N.E.K.O、发出 `attach_existing` 并以 0 退出时，

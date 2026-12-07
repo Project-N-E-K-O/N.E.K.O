@@ -3635,16 +3635,36 @@ def test_dev_mode_reminds_about_plugin_mutation_origins(tmp_path: Path, monkeypa
     assert "NEKO_PLUGIN_MUTATION_ALLOWED_ORIGINS=http://localhost:5180" in lines[0]
 
 
+@pytest.mark.parametrize("origins", ["http://localhost:5180", " http://localhost:5173, HTTP://127.0.0.1:5180/ "])
 def test_dev_mode_reminder_is_silent_when_the_origin_is_configured(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch, origins: str
 ) -> None:
-    monkeypatch.setenv("NEKO_PLUGIN_MUTATION_ALLOWED_ORIGINS", "http://localhost:5180")
+    monkeypatch.setenv("NEKO_PLUGIN_MUTATION_ALLOWED_ORIGINS", origins)
 
     assert _dev_reminder_lines(tmp_path, monkeypatch) == []
 
 
+@pytest.mark.parametrize("from_dotenv", [False, True])
+def test_dev_mode_reminder_is_shown_if_only_the_old_port_is_allowed(
+    tmp_path: Path, monkeypatch, from_dotenv: bool
+) -> None:
+    key = "NEKO_PLUGIN_MUTATION_ALLOWED_ORIGINS"
+    old_origin = "http://localhost:5173"
+    monkeypatch.delenv("PYTHON_DOTENV_DISABLED", raising=False)
+    if from_dotenv:
+        monkeypatch.delenv(key, raising=False)
+        lines = _dev_reminder_lines(tmp_path, monkeypatch, dotenv=f"{key}={old_origin}\n")
+    else:
+        monkeypatch.setenv(key, old_origin)
+        lines = _dev_reminder_lines(tmp_path, monkeypatch)
+
+    assert len(lines) == 1
+    assert f"{key}=http://localhost:5180" in lines[0]
+
+
 def test_dev_mode_reminder_reads_the_checkout_dotenv(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.delenv("NEKO_PLUGIN_MUTATION_ALLOWED_ORIGINS", raising=False)
+    monkeypatch.delenv("PYTHON_DOTENV_DISABLED", raising=False)
 
     lines = _dev_reminder_lines(
         tmp_path,
