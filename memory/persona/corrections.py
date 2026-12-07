@@ -802,40 +802,72 @@ def _has_target_ambiguous_identities(
     )
 
 
-def _stamped_entry_matches_correction_row(
-    persona: dict,
-    entity: str,
-    item_subject,
-    target_cid: str,
-    row: dict,
-) -> bool:
-    """Return True when a fact entry carrying ``target_cid`` matches ``row``'s wording."""
-    section = persona.get(entity)
-    if not isinstance(section, dict):
-        return False
-    facts = section.get('facts')
-    if not isinstance(facts, list):
-        return False
-    old_text = str(row.get('old_text') or '').strip()
-    new_text = str(row.get('new_text') or '').strip()
-    candidates = {t for t in (old_text, new_text) if t}
-    if not candidates:
-        return False
-    for entry in facts:
-        if not (
-            _entry_matches_correction_scope(entry, item_subject)
-            and _has_applied_cid(entry, target_cid)
-        ):
+def _preserve_pruned_clarification_ambiguity(
+    pruned_rows: list[dict],
+    surviving_rows: list[dict],
+) -> None:
+    """Persist ambiguity onto surviving clarification rows before dropping pruned siblings.
+
+    When a pruned ``needs_confirm`` row shares a clarification token (live ID or
+    receipt alias) with a surviving clarification/reopened row, record that
+    token in ``ambiguous_clarification_receipt_ids`` on the survivor and rotate
+    any colliding live ID so late receipts stay cooldown-only while future
+    issuances match uniquely.
+    """
+    if not pruned_rows or not surviving_rows:
+        return
+    pruned_tokens = {
+        tok
+        for row in pruned_rows
+        if isinstance(row, dict)
+        for tok in (
+            _clarification_id(row),
+            *_row_clarification_receipt_ids(row),
+            *_row_ambiguous_clarification_receipt_ids(row),
+        )
+        if tok
+    }
+    if not pruned_tokens:
+        return
+    used_cids = {
+        tok
+        for row in (*pruned_rows, *surviving_rows)
+        if isinstance(row, dict)
+        for tok in (
+            str(row.get('correction_id') or '').strip(),
+            str(row.get('id') or '').strip(),
+            *_row_clarification_receipt_ids(row),
+            *_row_ambiguous_clarification_receipt_ids(row),
+        )
+        if tok
+    }
+    for idx, item in enumerate(surviving_rows):
+        if not _may_have_in_flight_clarification_receipt(item):
             continue
-        if isinstance(entry, dict):
-            entry_text = str(entry.get('text') or '').strip()
-            if entry_text in candidates:
-                return True
-            if old_text:
-                for hist in entry.get('version_history') or []:
-                    if isinstance(hist, dict) and str(hist.get('text') or '').strip() == old_text:
-                        return True
-    return False
+        live_cid = _clarification_id(item)
+        item_tokens = {
+            tok
+            for tok in (
+                live_cid,
+                *_row_clarification_receipt_ids(item),
+                *_row_ambiguous_clarification_receipt_ids(item),
+            )
+            if tok
+        }
+        shared_tokens = item_tokens & pruned_tokens
+        if not shared_tokens:
+            continue
+        updated_item = dict(item)
+        for tok in sorted(shared_tokens):
+            _add_clarification_receipt_id(updated_item, tok, ambiguous=True)
+        if live_cid and live_cid in shared_tokens:
+            while True:
+                fresh = uuid.uuid4().hex
+                if fresh not in used_cids:
+                    used_cids.add(fresh)
+                    updated_item['correction_id'] = fresh
+                    break
+        surviving_rows[idx] = updated_item
 
 
 def _backfill_ambiguous_correction_ids(
@@ -959,57 +991,12 @@ def _backfill_ambiguous_correction_ids(
             # in clarification_receipt_id.
             explicit_keeper_idx[cid] = applied_entries[0][0]
         elif len(applied_entries) > 1:
-            # Multiple candidates (normal and/or pending_settle_sync) match the
-            # committed ID in the same scope: distinguish strictly by stamped
-            # fact-entry wording (never guess by queue order, and never guess
-            # over textless section markers). Leave only the colliding applied
-            # rows untouched while siblings in other sections/scopes (which
-            # cannot hit the committed marker) still receive fresh unique IDs.
-            has_textless_marker = any(
-                isinstance(persona, dict)
-                and _has_section_handled_cid(persona.get(ent), subj, cid)
-                for _idx, ent, subj in applied_entries
-            )
-            matched_by_entry = (
-                []
-                if has_textless_marker
-                else [
-                    idx
-                    for idx, ent, subj in applied_entries
-                    if isinstance(persona, dict)
-                    and _stamped_entry_matches_correction_row(
-                        persona, ent, subj, cid, corrections[idx],
-                    )
-                ]
-            )
-            if len(matched_by_entry) == 1:
-                winner_idx = matched_by_entry[0]
-                winner_scope = next(
-                    (
-                        (ent, _handled_scope_bucket_key(subj))
-                        for idx, ent, subj in applied_entries
-                        if idx == winner_idx
-                    ),
-                    None,
-                )
-                has_same_scope_pending_sync_rival = (
-                    not is_pending_settle_sync(corrections[winner_idx])
-                    and any(
-                        idx != winner_idx
-                        and is_pending_settle_sync(corrections[idx])
-                        and (ent, _handled_scope_bucket_key(subj)) == winner_scope
-                        for idx, ent, subj in applied_entries
-                    )
-                )
-                if has_same_scope_pending_sync_rival:
-                    # A pending_settle_sync row already stamped persona; never
-                    # transfer its committed ID to a normal sibling in the same
-                    # scope even if later edits/evictions changed the entry text.
-                    unresolved_explicit_indices.update(idx for idx, _, _ in applied_entries)
-                else:
-                    explicit_keeper_idx[cid] = winner_idx
-            else:
-                unresolved_explicit_indices.update(idx for idx, _, _ in applied_entries)
+            # Multiple non-clarification rows match a committed marker in
+            # persona: wording in persona or version_history cannot reliably
+            # prove ownership across rewrites or inherited IDs. Fail closed on
+            # the colliding applied rows while siblings in unaffected
+            # sections/scopes still receive fresh unique IDs.
+            unresolved_explicit_indices.update(idx for idx, _, _ in applied_entries)
         elif (
             clarification_token_counts.get(cid, 0) > 1
             or cid in known_ambiguous_receipt_tokens
@@ -1084,13 +1071,27 @@ def _backfill_ambiguous_correction_ids(
                     )
                 row['correction_id'] = _mint_unique_cid()
                 changed = True
-    # Also persist ambiguity onto any sibling clarification row that already
-    # holds a colliding token as a receipt alias (even if its live ID is unique),
-    # so pruning the live-ID holder later cannot turn the alias into a unique match.
+    # Also persist ambiguity onto any sibling clarification row that matches a
+    # colliding token via its live ID (including legacy ``id`` without
+    # ``correction_id``) or via a receipt alias, rotating any colliding live ID
+    # to a fresh unique ID so future issuances match a single row.
     for row in corrections:
         if not _may_have_in_flight_clarification_receipt(row):
             continue
         existing_ambig = set(_row_ambiguous_clarification_receipt_ids(row))
+        live_cid = _clarification_id(row)
+        if (
+            live_cid
+            and (
+                clarification_token_counts.get(live_cid, 0) > 1
+                or live_cid in known_ambiguous_receipt_tokens
+            )
+        ):
+            if live_cid not in existing_ambig:
+                _add_clarification_receipt_id(row, live_cid, ambiguous=True)
+                existing_ambig.add(live_cid)
+            row['correction_id'] = _mint_unique_cid()
+            changed = True
         for alias in _row_clarification_receipt_ids(row):
             if (
                 (
@@ -1639,9 +1640,33 @@ class CorrectionsMixin:
                     )
                     if was_pending_settle_sync:
                         # The prior correction_id was already stamped onto the
-                        # kept persona entry before sidecar sync failed; mint a
-                        # fresh replay identity so the new confirmation is not
-                        # skipped as already_applied during arbitration.
+                        # kept persona entry before sidecar sync failed. Before
+                        # minting a fresh replay identity for this reopened row,
+                        # mark any same-scope non-clarification sibling sharing
+                        # that old ID as ambiguous so it cannot later appear as
+                        # the sole owner of the stamp during pre-LLM replay.
+                        old_settle_cid = str(existing.get('correction_id') or '').strip()
+                        existing_scope = _resolve_correction_item_scope(existing)
+                        if old_settle_cid and existing_scope is not None:
+                            existing_bucket = (
+                                existing_scope[0],
+                                _handled_scope_bucket_key(existing_scope[1]),
+                            )
+                            for sibling in corrections:
+                                if (
+                                    sibling is existing
+                                    or not isinstance(sibling, dict)
+                                    or is_clarification_pending(sibling)
+                                ):
+                                    continue
+                                if str(sibling.get('correction_id') or '').strip() != old_settle_cid:
+                                    continue
+                                sib_scope = _resolve_correction_item_scope(sibling)
+                                if (
+                                    sib_scope is not None
+                                    and (sib_scope[0], _handled_scope_bucket_key(sib_scope[1])) == existing_bucket
+                                ):
+                                    sibling['ambiguous_replay_id'] = True
                         existing['correction_id'] = uuid.uuid4().hex
                     for clr_key in (
                         'status',
@@ -4877,6 +4902,7 @@ class CorrectionsMixin:
                         return fresh
 
             ambiguous_reassigned = False
+            unpersisted_ambiguous_ids: set[str] = set()
             persona = await asyncio.to_thread(self._read_persona_readonly, name)
             for item in raw:
                 cid = _clarification_id(item)
@@ -4923,8 +4949,10 @@ class CorrectionsMixin:
                             _add_clarification_receipt_id(
                                 working_item, tok, ambiguous=True,
                             )
+                            unpersisted_ambiguous_ids.add(tok)
                         if needs_live_rotation:
                             working_item['correction_id'] = _mint_fresh_clarification_cid()
+                            unpersisted_ambiguous_ids.add(cid)
                         ambiguous_reassigned = True
                     if not row_unique_tokens:
                         updated.append(working_item)
@@ -5040,6 +5068,10 @@ class CorrectionsMixin:
                 )
                 if not saved_settled:
                     updated.extend(pruned_settled_rows)
+                else:
+                    _preserve_pruned_clarification_ambiguity(
+                        pruned_settled_rows, updated,
+                    )
             try:
                 assert_cloudsave_writable(
                     self._config_manager,
@@ -5056,11 +5088,15 @@ class CorrectionsMixin:
                     "[Persona] %s: clarification surfaced write failed: %s",
                     name, type(exc).__name__,
                 )
+                persisted_ambiguous_ids = [
+                    tok for tok in ambiguous_receipt_ids
+                    if tok not in unpersisted_ambiguous_ids
+                ]
                 if not matched_ids and (reopened_race_ids or ambiguous_receipt_ids):
                     await self._awrite_clarification_cooldown_at(
                         name, ts, field=cooldown_field, now=ts,
                     )
-                    return already_recorded_ids + reopened_race_ids + ambiguous_receipt_ids
+                    return already_recorded_ids + reopened_race_ids + persisted_ambiguous_ids
                 return already_recorded_ids
             await self._awrite_clarification_cooldown_at(
                 name, ts, field=cooldown_field, now=ts,
@@ -5198,6 +5234,12 @@ class CorrectionsMixin:
                         ):
                             item['ambiguous_replay_id'] = True
             kept = [item for idx, item in enumerate(raw) if idx not in remove_positions]
+            pruned_clr_rows = [
+                raw[idx] for idx, _ in pruned_entries
+                if idx in remove_positions and isinstance(raw[idx], dict)
+            ]
+            if pruned_clr_rows:
+                _preserve_pruned_clarification_ambiguity(pruned_clr_rows, kept)
             removed = len(remove_positions)
             try:
                 assert_cloudsave_writable(

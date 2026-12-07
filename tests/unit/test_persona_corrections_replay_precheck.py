@@ -403,8 +403,9 @@ async def test_ambiguous_duplicate_legacy_rows_backfill_ids_and_replay_without_l
 
 @pytest.mark.asyncio
 async def test_duplicate_explicit_correction_id_keeps_first_for_replay_and_mints_second(tmp_path):
-    """If two queued rows accidentally share an explicit correction_id, the first keeps
-    the original ID (matching already-applied replay state) and the duplicate gets a new ID."""
+    """If two queued rows in different sections share an explicit correction_id where only
+    one section carries the committed marker, the committed row keeps the original ID for
+    zero-LLM replay and the uncommitted sibling gets a fresh unique ID."""
     from memory.persona import corrections as corrections_mod
 
     pm, _ = _install(str(tmp_path))
@@ -413,7 +414,7 @@ async def test_duplicate_explicit_correction_id_keeps_first_for_replay_and_mints
         applied_correction_id="dup_cid_1",
         applied_correction_ids=["dup_cid_1"],
     )
-    await _seed_master_fact(pm, "Xiaotian", "Second old fact")
+    await pm.aadd_fact("Xiaotian", "Second old fact", "neko")
     await corrections_mod.atomic_write_json_async(
         pm._corrections_path("Xiaotian"),
         [
@@ -426,7 +427,7 @@ async def test_duplicate_explicit_correction_id_keeps_first_for_replay_and_mints
             },
             {
                 "correction_id": "dup_cid_1",
-                "entity": "master",
+                "entity": "neko",
                 "old_text": "Second old fact",
                 "new_text": "Second new fact",
                 "created_at": "2026-01-02T00:00:00",
@@ -445,8 +446,10 @@ async def test_duplicate_explicit_correction_id_keeps_first_for_replay_and_mints
     assert "Old first" not in calls[0]
     assert "Second old fact" in calls[0]
     assert await pm.aload_pending_corrections("Xiaotian") == []
-    texts = [e["text"] for e in pm._get_section_facts(await pm.aensure_persona("Xiaotian"), "master")]
-    assert texts == ["Already applied fact", "Second new fact"]
+    master_texts = [e["text"] for e in pm._get_section_facts(await pm.aensure_persona("Xiaotian"), "master")]
+    neko_texts = [e["text"] for e in pm._get_section_facts(await pm.aensure_persona("Xiaotian"), "neko")]
+    assert master_texts == ["Already applied fact"]
+    assert neko_texts == ["Second new fact"]
 
 
 @pytest.mark.asyncio
@@ -1062,12 +1065,12 @@ async def test_mixed_batch_llm_error_swallows_unexpected_drain_exception_and_ret
 
 
 @pytest.mark.asyncio
-async def test_duplicate_explicit_id_with_committed_second_row_preserves_second_and_arbitrates_first(
+async def test_duplicate_explicit_id_in_same_scope_with_committed_entry_fails_closed(
     tmp_path,
 ):
-    """When two normal rows share an explicit ID in the same scope and only the SECOND
-    row's resulting fact carries that ID, disambiguation must keep the ID on the second
-    row (zero-LLM replay) and arbitrate the first unapplied row via the LLM."""
+    """When two normal rows share an explicit ID in the same scope and persona already
+    carries that ID, backfill must fail closed (leaving both rows queued untouched without
+    guessing by queue order or fact wording) because wording/history cannot prove ownership."""
     from memory.persona import corrections as corrections_mod
 
     pm, _ = _install(str(tmp_path))
@@ -1099,17 +1102,17 @@ async def test_duplicate_explicit_id_with_committed_second_row_preserves_second_
         ensure_ascii=False,
     )
 
-    llm, calls = _make_counting_llm([{"index": 0, "action": "keep_new"}])
+    llm, calls = _make_counting_llm(
+        error=AssertionError("Same-scope duplicate committed explicit ID must fail closed"),
+    )
     with patch("utils.llm_client.create_chat_llm", return_value=llm):
         resolved = await pm.resolve_corrections("Xiaotian")
 
-    assert resolved == 2
-    assert len(calls) == 1
-    assert "First old fact" in calls[0]
-    assert "Second old fact" not in calls[0]
-    assert await pm.aload_pending_corrections("Xiaotian") == []
-    texts = [e["text"] for e in pm._get_section_facts(await pm.aensure_persona("Xiaotian"), "master")]
-    assert texts == ["Committed second fact", "First new fact"]
+    assert resolved == 0
+    assert calls == []
+    remaining = await pm.aload_pending_corrections("Xiaotian")
+    assert len(remaining) == 2
+    assert [r["correction_id"] for r in remaining] == ["dup_cid_second", "dup_cid_second"]
 
 
 @pytest.mark.asyncio
@@ -1220,40 +1223,29 @@ async def test_pending_settle_sync_committed_marker_not_transferred_to_normal_si
     # Simulate sidecar sync failing during resolve_corrections so pending_settle_sync stays queued.
     monkeypatch.setattr(pm, "_sync_reopened_settled_markers_sync", lambda *a, **kw: False)
 
-    if marker_kind == "distinguishable_entry":
-        llm, calls = _make_counting_llm([{"index": 1, "action": "keep_new"}])
-        with patch("utils.llm_client.create_chat_llm", return_value=llm):
-            resolved = await pm.resolve_corrections("Xiaotian")
+    llm, calls = _make_counting_llm(
+        error=AssertionError("Same-scope pending_settle_sync + normal duplicate ID must fail closed"),
+    )
+    with patch("utils.llm_client.create_chat_llm", return_value=llm):
+        resolved = await pm.resolve_corrections("Xiaotian")
 
-        assert resolved == 1
-        assert len(calls) == 1
-        assert "Normal old fact" in calls[0]
-        assert "Pending settle kept fact" not in calls[0]
-        remaining = await pm.aload_pending_corrections("Xiaotian")
-        assert len(remaining) == 1
-        assert remaining[0]["status"] == "pending_settle_sync"
-        assert remaining[0]["correction_id"] == "shared_settle_x"
-        texts = [e["text"] for e in pm._get_section_facts(await pm.aensure_persona("Xiaotian"), "master")]
-        assert "Normal new fact" in texts
-    else:
-        llm, calls = _make_counting_llm(
-            error=AssertionError("Indistinguishable pending_settle_sync + normal group must not invoke LLM"),
-        )
-        with patch("utils.llm_client.create_chat_llm", return_value=llm):
-            resolved = await pm.resolve_corrections("Xiaotian")
+    assert resolved == 0
+    assert calls == []
+    remaining = await pm.aload_pending_corrections("Xiaotian")
+    assert len(remaining) == 2
+    assert [r["correction_id"] for r in remaining] == ["shared_settle_x", "shared_settle_x"]
+    assert remaining[0]["status"] == "pending_settle_sync"
+    assert remaining[1]["old_text"] == "Normal old fact"
 
-        assert resolved == 0
-        assert calls == []
-        remaining = await pm.aload_pending_corrections("Xiaotian")
-        assert len(remaining) == 2
-        assert [r["correction_id"] for r in remaining] == ["shared_settle_x", "shared_settle_x"]
-        assert remaining[0]["status"] == "pending_settle_sync"
-        assert remaining[1]["old_text"] == "Normal old fact"
-
-    # Once sidecar sync recovers, aprune_settled_clarifications prunes pending_settle_sync cleanly.
+    # Once sidecar sync recovers, aprune_settled_clarifications prunes pending_settle_sync cleanly
+    # and preserves ambiguous_replay_id=True on the surviving same-scope normal sibling.
     monkeypatch.undo()
     pruned = await pm.aprune_settled_clarifications("Xiaotian")
     assert pruned == 1
+    after_prune = await pm.aload_pending_corrections("Xiaotian")
+    assert len(after_prune) == 1
+    assert after_prune[0]["old_text"] == "Normal old fact"
+    assert after_prune[0].get("ambiguous_replay_id") is True
 
 
 @pytest.mark.asyncio
@@ -1265,11 +1257,12 @@ async def test_duplicate_explicit_id_preserves_receipt_for_reopened_clarificatio
     from memory.persona import corrections as corrections_mod
 
     pm, _ = _install(str(tmp_path))
-    await _seed_master_fact(
-        pm, "Xiaotian", "Committed A",
-        applied_correction_id="reopened_shared_x",
-        applied_correction_ids=["reopened_shared_x"],
-    )
+    persona = await pm.aensure_persona("Xiaotian")
+    neko_entry = pm._normalize_entry("Committed A")
+    neko_entry["applied_correction_id"] = "reopened_shared_x"
+    neko_entry["applied_correction_ids"] = ["reopened_shared_x"]
+    pm._get_section_facts(persona, "neko").append(neko_entry)
+    await pm.asave_persona("Xiaotian", persona)
     await _seed_master_fact(pm, "Xiaotian", "Reopened old")
     await _seed_master_fact(pm, "Xiaotian", "Plain old")
     await corrections_mod.atomic_write_json_async(
@@ -1277,7 +1270,7 @@ async def test_duplicate_explicit_id_preserves_receipt_for_reopened_clarificatio
         [
             {
                 "correction_id": "reopened_shared_x",
-                "entity": "master",
+                "entity": "neko",
                 "old_text": "Old A",
                 "new_text": "Committed A",
                 "created_at": "2026-01-01T00:00:00",
@@ -1643,42 +1636,24 @@ async def test_pruning_pending_settle_sync_disambiguates_shared_id_before_removi
         ensure_ascii=False,
     )
 
-    if marker_kind == "distinguishable_entry":
-        # After Row 0 is pruned, Row 1 (index 0) and Row 2 (index 1) both reach the LLM.
-        llm, calls = _make_counting_llm([
-            {"index": 0, "action": "keep_new"},
-            {"index": 1, "action": "keep_new"},
-        ])
-        with patch("utils.llm_client.create_chat_llm", return_value=llm):
-            resolved = await pm.resolve_corrections("Xiaotian")
+    # Row 0 is pruned cleanly, Row 1 (same scope) is marked ambiguous_replay_id=True and skipped,
+    # while Row 2 (trailing normal row) proceeds to the LLM without being starved.
+    llm, calls = _make_counting_llm([{"index": 1, "action": "keep_new"}])
+    with patch("utils.llm_client.create_chat_llm", return_value=llm):
+        resolved = await pm.resolve_corrections("Xiaotian")
 
-        assert resolved == 2
-        assert len(calls) == 1
-        assert "Unapplied sibling old" in calls[0]
-        assert "Trailing normal old" in calls[0]
-        assert await pm.aload_pending_corrections("Xiaotian") == []
-        texts = [e["text"] for e in pm._get_section_facts(await pm.aensure_persona("Xiaotian"), "master")]
-        assert "Unapplied sibling new" in texts
-        assert "Trailing normal new" in texts
-    else:
-        # Row 0 is pruned, Row 1 (index 0) is marked ambiguous_replay_id=True and skipped,
-        # while Row 2 (index 1) proceeds to the LLM without being starved.
-        llm, calls = _make_counting_llm([{"index": 1, "action": "keep_new"}])
-        with patch("utils.llm_client.create_chat_llm", return_value=llm):
-            resolved = await pm.resolve_corrections("Xiaotian")
-
-        assert resolved == 1
-        assert len(calls) == 1
-        assert "Trailing normal old" in calls[0]
-        assert "Unapplied sibling old" not in calls[0]
-        remaining = await pm.aload_pending_corrections("Xiaotian")
-        assert len(remaining) == 1
-        assert remaining[0]["old_text"] == "Unapplied sibling old"
-        assert remaining[0].get("ambiguous_replay_id") is True
-        with pytest.raises(LookupError):
-            await pm.aresolve_correction_manual(
-                "Xiaotian", 0, "keep_new", correction_id="prune_shared_x",
-            )
+    assert resolved == 1
+    assert len(calls) == 1
+    assert "Trailing normal old" in calls[0]
+    assert "Unapplied sibling old" not in calls[0]
+    remaining = await pm.aload_pending_corrections("Xiaotian")
+    assert len(remaining) == 1
+    assert remaining[0]["old_text"] == "Unapplied sibling old"
+    assert remaining[0].get("ambiguous_replay_id") is True
+    with pytest.raises(LookupError):
+        await pm.aresolve_correction_manual(
+            "Xiaotian", 0, "keep_new", correction_id="prune_shared_x",
+        )
 
 
 @pytest.mark.asyncio
@@ -2360,6 +2335,267 @@ async def test_amark_clarification_surfaced_persists_ambiguity_on_alias_matching
     assert survivors[0]["old_text"] == "Alias collide B old"
     assert survivors[0]["clarification_ask_count"] == 0
     assert pm._read_clarification_last_surfaced_at("Xiaotian", now=t_late) == t_late
+
+
+@pytest.mark.asyncio
+async def test_backfill_protects_legacy_id_clarification_row_colliding_with_explicit_id(tmp_path):
+    """When needs_confirm row A (correction_id='x'), legacy needs_confirm row B (id='x',
+    no correction_id), and normal row N (correction_id='x') coexist, backfill triggered by N
+    must also mark B with ambiguous_clarification_receipt_ids=['x'] and rotate B's live ID."""
+    from config import PERSONA_CLARIFICATION_PASS_COOLDOWN_HOURS
+    from memory.persona import corrections as corrections_mod
+
+    pm, _ = _install(str(tmp_path))
+    await _seed_master_fact(pm, "Xiaotian", "Normal N old")
+    await _seed_master_fact(pm, "Xiaotian", "Clarify A old")
+    await _seed_master_fact(pm, "Xiaotian", "Legacy B old")
+    t0 = 1_700_000_000.0
+    await corrections_mod.atomic_write_json_async(
+        pm._corrections_path("Xiaotian"),
+        [
+            {
+                "correction_id": "legacy_live_x",
+                "entity": "master",
+                "old_text": "Normal N old",
+                "new_text": "Normal N new",
+                "created_at": "2026-01-01T00:00:00",
+            },
+            {
+                "correction_id": "legacy_live_x",
+                "entity": "master",
+                "old_text": "Clarify A old",
+                "new_text": "Clarify A new",
+                "status": "needs_confirm",
+                "clarification_marked_at": t0,
+                "clarification_ask_count": 0,
+                "clarification_last_surfaced_at": None,
+                "created_at": "2026-01-02T00:00:00",
+            },
+            {
+                "id": "legacy_live_x",
+                "entity": "master",
+                "old_text": "Legacy B old",
+                "new_text": "Legacy B new",
+                "status": "needs_confirm",
+                "clarification_marked_at": t0 + 10.0,
+                "clarification_ask_count": 0,
+                "clarification_last_surfaced_at": None,
+                "created_at": "2026-01-03T00:00:00",
+            },
+        ],
+        indent=2,
+        ensure_ascii=False,
+    )
+
+    llm, _ = _make_counting_llm([{"index": 0, "action": "keep_old"}])
+    with patch("utils.llm_client.create_chat_llm", return_value=llm):
+        assert await pm.resolve_corrections("Xiaotian") == 1
+
+    remaining = await pm.aload_pending_corrections("Xiaotian")
+    assert len(remaining) == 2
+    row_b = next(r for r in remaining if r["old_text"] == "Legacy B old")
+    assert row_b["correction_id"] != "legacy_live_x"
+    assert "legacy_live_x" in (row_b.get("ambiguous_clarification_receipt_ids") or [])
+
+    # Even if row A is pruned before the first receipt arrives, late 'legacy_live_x'
+    # must stay cooldown-only and NOT increment row B.
+    persona = await pm.aensure_persona("Xiaotian")
+    facts = pm._get_section_facts(persona, "master")
+    facts[:] = [e for e in facts if e.get("text") != "Clarify A old"]
+    await pm.asave_persona("Xiaotian", persona)
+    t_prune = t0 + (PERSONA_CLARIFICATION_PASS_COOLDOWN_HOURS + 1) * 3600.0
+    assert await pm.aprune_settled_clarifications("Xiaotian", now=t_prune) == 1
+
+    t_late = t_prune + 10.0
+    assert await pm.amark_clarification_surfaced(
+        "Xiaotian", ["legacy_live_x"], count_ask=True, now=t_late,
+    ) == ["legacy_live_x"]
+    survivors = await pm.aload_pending_corrections("Xiaotian")
+    assert len(survivors) == 1
+    assert survivors[0]["clarification_ask_count"] == 0
+    assert pm._read_clarification_last_surfaced_at("Xiaotian", now=t_late) == t_late
+
+
+@pytest.mark.asyncio
+async def test_amark_clarification_surfaced_write_failure_does_not_confirm_unpersisted_ambiguity(
+    tmp_path, monkeypatch,
+):
+    """When persisting ambiguous receipt rotation/flags fails with OSError, character cooldown
+    is still recorded, but the unpersisted token must NOT be confirmed in the return value."""
+    from memory.persona import corrections as corrections_mod
+
+    pm, _ = _install(str(tmp_path))
+    await _seed_master_fact(pm, "Xiaotian", "Write fail A")
+    await _seed_master_fact(pm, "Xiaotian", "Write fail B")
+    t0 = 1_700_000_000.0
+    await corrections_mod.atomic_write_json_async(
+        pm._corrections_path("Xiaotian"),
+        [
+            {
+                "correction_id": "oserr_ambig_x",
+                "entity": "master",
+                "old_text": "Write fail A",
+                "new_text": "Write fail A new",
+                "status": "needs_confirm",
+                "clarification_marked_at": t0,
+                "clarification_ask_count": 0,
+                "clarification_last_surfaced_at": None,
+                "created_at": "2026-01-01T00:00:00",
+            },
+            {
+                "correction_id": "oserr_ambig_x",
+                "entity": "master",
+                "old_text": "Write fail B",
+                "new_text": "Write fail B new",
+                "status": "needs_confirm",
+                "clarification_marked_at": t0 + 10.0,
+                "clarification_ask_count": 0,
+                "clarification_last_surfaced_at": None,
+                "created_at": "2026-01-02T00:00:00",
+            },
+        ],
+        indent=2,
+        ensure_ascii=False,
+    )
+
+    async def _fail_write(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(corrections_mod, "atomic_write_json_async", _fail_write)
+    confirmed = await pm.amark_clarification_surfaced(
+        "Xiaotian", ["oserr_ambig_x"], count_ask=False, now=t0 + 60.0,
+    )
+    assert confirmed == []
+    assert pm._read_clarification_cooldown_at("Xiaotian", field="last_pass_at", now=t0 + 60.0) == t0 + 60.0
+
+
+@pytest.mark.asyncio
+async def test_pruning_needs_confirm_row_before_first_receipt_preserves_ambiguity_for_survivor(
+    tmp_path,
+):
+    """If two needs_confirm rows share 'x' and row A is pruned BEFORE any receipt arrives,
+    aprune_settled_clarifications must persist 'x' in row B's ambiguous_clarification_receipt_ids
+    and rotate row B's live ID so a late delivery receipt for 'x' does not increment B."""
+    from config import PERSONA_CLARIFICATION_PASS_COOLDOWN_HOURS
+    from memory.persona import corrections as corrections_mod
+
+    pm, _ = _install(str(tmp_path))
+    await _seed_master_fact(pm, "Xiaotian", "Prune first B old")
+    # Row A's old_text is already absent from persona -> row A is settled and prunable.
+    t0 = 1_700_000_000.0
+    await corrections_mod.atomic_write_json_async(
+        pm._corrections_path("Xiaotian"),
+        [
+            {
+                "correction_id": "pre_receipt_x",
+                "entity": "master",
+                "old_text": "Gone A old",
+                "new_text": "Gone A new",
+                "status": "needs_confirm",
+                "clarification_marked_at": t0,
+                "clarification_ask_count": 0,
+                "clarification_last_surfaced_at": None,
+                "created_at": "2026-01-01T00:00:00",
+            },
+            {
+                "correction_id": "pre_receipt_x",
+                "entity": "master",
+                "old_text": "Prune first B old",
+                "new_text": "Prune first B new",
+                "status": "needs_confirm",
+                "clarification_marked_at": t0 + 10.0,
+                "clarification_ask_count": 0,
+                "clarification_last_surfaced_at": None,
+                "created_at": "2026-01-02T00:00:00",
+            },
+        ],
+        indent=2,
+        ensure_ascii=False,
+    )
+
+    t_prune = t0 + (PERSONA_CLARIFICATION_PASS_COOLDOWN_HOURS + 1) * 3600.0
+    assert await pm.aprune_settled_clarifications("Xiaotian", now=t_prune) == 1
+    survivors = await pm.aload_pending_corrections("Xiaotian")
+    assert len(survivors) == 1
+    assert survivors[0]["old_text"] == "Prune first B old"
+    assert survivors[0]["correction_id"] != "pre_receipt_x"
+    assert "pre_receipt_x" in (survivors[0].get("ambiguous_clarification_receipt_ids") or [])
+
+    # Late delivery receipt for 'pre_receipt_x' must stay cooldown-only.
+    t_late = t_prune + 10.0
+    assert await pm.amark_clarification_surfaced(
+        "Xiaotian", ["pre_receipt_x"], count_ask=True, now=t_late,
+    ) == ["pre_receipt_x"]
+    after_late = await pm.aload_pending_corrections("Xiaotian")
+    assert after_late[0]["clarification_ask_count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_reopening_pending_settle_sync_row_protects_same_scope_duplicate_sibling(tmp_path):
+    """When fresh positive evidence reopens a pending_settle_sync row and rotates its
+    correction_id, any same-scope normal sibling sharing the old ID must be flagged with
+    ambiguous_replay_id=True so pre-LLM replay does not drain the unapplied sibling."""
+    from memory.persona import corrections as corrections_mod
+
+    pm, _ = _install(str(tmp_path))
+    await _seed_master_fact(
+        pm, "Xiaotian", "Reopen A old",
+        applied_correction_id="reopen_settle_x",
+        applied_correction_ids=["reopen_settle_x"],
+    )
+    await _seed_master_fact(pm, "Xiaotian", "Unapplied B old")
+    await corrections_mod.atomic_write_json_async(
+        pm._corrections_path("Xiaotian"),
+        [
+            {
+                "correction_id": "reopen_settle_x",
+                "entity": "master",
+                "old_text": "Reopen A old",
+                "new_text": "Reopen A new",
+                "status": "pending_settle_sync",
+                "clarification_reopened": True,
+                "seen_evidence_tokens": ["ev_old"],
+                "created_at": "2026-01-01T00:00:00",
+            },
+            {
+                "correction_id": "reopen_settle_x",
+                "entity": "master",
+                "old_text": "Unapplied B old",
+                "new_text": "Unapplied B new",
+                "created_at": "2026-01-02T00:00:00",
+            },
+        ],
+        indent=2,
+        ensure_ascii=False,
+    )
+
+    # Fresh positive confirmation reopens row A and rotates row A's correction_id.
+    await pm._aqueue_correction(
+        "Xiaotian", "Reopen A old", "Reopen A new", "master",
+        new_source="dialogue",
+        new_source_id="ev_fresh_2",
+    )
+    after_reopen = await pm.aload_pending_corrections("Xiaotian")
+    row_a = next(r for r in after_reopen if r["old_text"] == "Reopen A old")
+    row_b = next(r for r in after_reopen if r["old_text"] == "Unapplied B old")
+    assert row_a["correction_id"] != "reopen_settle_x"
+    assert row_b["correction_id"] == "reopen_settle_x"
+    assert row_b.get("ambiguous_replay_id") is True
+
+    # Running resolve_corrections must arbitrate reopened row A while keeping row B protected.
+    llm, calls = _make_counting_llm([{"index": 0, "action": "keep_new"}])
+    with patch("utils.llm_client.create_chat_llm", return_value=llm):
+        resolved = await pm.resolve_corrections("Xiaotian")
+
+    assert resolved == 1
+    assert len(calls) == 1
+    assert "Reopen A old" in calls[0]
+    assert "Unapplied B old" not in calls[0]
+    rem = await pm.aload_pending_corrections("Xiaotian")
+    assert len(rem) == 1
+    assert rem[0]["old_text"] == "Unapplied B old"
+    assert rem[0].get("ambiguous_replay_id") is True
+
 
 
 
