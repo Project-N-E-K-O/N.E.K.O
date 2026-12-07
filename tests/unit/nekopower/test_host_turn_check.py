@@ -1663,6 +1663,24 @@ async def test_a_builtin_verdict_is_never_dispatched_nor_handed_to_settings(serv
     assert await host.ledger.select(lanlan_name="Lan") == []
 
 
+async def test_a_builtin_verdict_is_dispatched_when_her_toolkit_is_not_the_builtin_one(server, hosts, tmp_path):
+    # Builtin tools disabled, or a plugin holds the toolkit name: nothing of hers runs the
+    # request, so a "builtin" verdict counts as "external" and goes to an agent as before.
+    _weather(server)
+    llm = FakeDecisionLLM(
+        turn=[{"verdict": "promised", "scope": "builtin", "task": "查上海明天的天气"}],
+        fine=[pick_plugin("weather", "today", {"city": "Shanghai"})],
+    )
+    host = _host(hosts, tmp_path, server, llm)
+
+    result = await _check(
+        host, "帮我查一下上海明天的天气", "好的，我这就去查", external_intent=0.8, event_id="ev-b2", builtin_toolkit=False
+    )
+
+    assert (result.verdict, result.scope, result.raw_scope, result.action) == ("promised", "external", "builtin", "dispatched")
+    assert result.skipped != "builtin"
+
+
 async def test_gate_matrix_case4_low_external_intent_enters_judge_turn_on_settings_cue(server, hosts, tmp_path):
     # Case 4: external cap present, external_intent below threshold, settings cue hits -> enters judge_turn,
     # and disables external fallback because external_gate_passed is False.
