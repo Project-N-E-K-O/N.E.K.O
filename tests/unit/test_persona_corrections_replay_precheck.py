@@ -3703,6 +3703,141 @@ async def test_manual_keep_old_does_not_flag_sibling_when_id_not_committed_in_pe
     assert texts == ["Uncommitted sibling new"]
 
 
+@pytest.mark.asyncio
+async def test_manual_resolve_rejects_stale_fingerprint_on_single_cid_match_after_sibling_removed(
+    tmp_path,
+):
+    """After Row A is dismissed via keep_old from an uncommitted duplicate-ID pair (leaving
+    Row B unflagged as the sole holder of that correction_id), a stale request from another
+    tab carrying Row A's expected_old_text/expected_new_text must be rejected with LookupError
+    instead of modifying Row B."""
+    from memory.persona import corrections as corrections_mod
+
+    pm, _ = _install(str(tmp_path))
+    await _seed_master_fact(pm, "Xiaotian", "Tab B old fact")
+    await corrections_mod.atomic_write_json_async(
+        pm._corrections_path("Xiaotian"),
+        [
+            {
+                "correction_id": "stale_tab_dup_x",
+                "entity": "master",
+                "old_text": "Tab A old fact",
+                "new_text": "Tab A new fact",
+                "created_at": "2026-01-01T00:00:00",
+            },
+            {
+                "correction_id": "stale_tab_dup_x",
+                "entity": "master",
+                "old_text": "Tab B old fact",
+                "new_text": "Tab B new fact",
+                "created_at": "2026-01-02T00:00:00",
+            },
+        ],
+        indent=2,
+        ensure_ascii=False,
+    )
+
+    assert (
+        await pm.aresolve_correction_manual(
+            "Xiaotian", 0, "keep_old",
+            correction_id="stale_tab_dup_x",
+            expected_old_text="Tab A old fact",
+            expected_new_text="Tab A new fact",
+            expected_entity="master",
+        )
+    )["remaining_corrections"] == 1
+
+    # Stale request from another tab targeting Row A must fail with LookupError (409).
+    with pytest.raises(LookupError):
+        await pm.aresolve_correction_manual(
+            "Xiaotian", 0, "keep_new",
+            correction_id="stale_tab_dup_x",
+            expected_old_text="Tab A old fact",
+            expected_new_text="Tab A new fact",
+            expected_entity="master",
+        )
+
+    # Row B's fact is untouched and Row B's own valid request still succeeds.
+    assert [e["text"] for e in pm._get_section_facts(await pm.aensure_persona("Xiaotian"), "master")] == [
+        "Tab B old fact",
+    ]
+    res_b = await pm.aresolve_correction_manual(
+        "Xiaotian", 0, "keep_new",
+        correction_id="stale_tab_dup_x",
+        expected_old_text="Tab B old fact",
+        expected_new_text="Tab B new fact",
+        expected_entity="master",
+    )
+    assert res_b["remaining_corrections"] == 0
+    assert [e["text"] for e in pm._get_section_facts(await pm.aensure_persona("Xiaotian"), "master")] == [
+        "Tab B new fact",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_manual_keep_old_on_needs_confirm_row_preserves_auto_replay_for_committed_sibling(
+    tmp_path,
+):
+    """Dismissing a ``needs_confirm`` row that shares a committed ID with a normal sibling
+    must NOT mark the normal sibling ``ambiguous_replay_id=True`` (the needs_confirm row
+    never applied to persona), so the normal sibling still auto-replays with 0 LLM calls."""
+    from memory.persona import corrections as corrections_mod
+
+    pm, _ = _install(str(tmp_path))
+    await _seed_master_fact(
+        pm, "Xiaotian", "Committed normal B new",
+        applied_correction_id="clr_keep_normal_x",
+        applied_correction_ids=["clr_keep_normal_x"],
+    )
+    t0 = 1_700_000_000.0
+    await corrections_mod.atomic_write_json_async(
+        pm._corrections_path("Xiaotian"),
+        [
+            {
+                "correction_id": "clr_keep_normal_x",
+                "entity": "master",
+                "old_text": "Pending clarify A old",
+                "new_text": "Pending clarify A new",
+                "status": "needs_confirm",
+                "clarification_marked_at": t0,
+                "clarification_ask_count": 0,
+                "clarification_last_surfaced_at": None,
+                "created_at": "2026-01-01T00:00:00",
+            },
+            {
+                "correction_id": "clr_keep_normal_x",
+                "entity": "master",
+                "old_text": "Committed normal B old",
+                "new_text": "Committed normal B new",
+                "created_at": "2026-01-02T00:00:00",
+            },
+        ],
+        indent=2,
+        ensure_ascii=False,
+    )
+
+    res = await pm.aresolve_correction_manual(
+        "Xiaotian", 0, "keep_old",
+        correction_id="clr_keep_normal_x",
+        expected_old_text="Pending clarify A old",
+        expected_new_text="Pending clarify A new",
+        expected_entity="master",
+    )
+    assert res["remaining_corrections"] == 1
+    rem = await pm.aload_pending_corrections("Xiaotian")
+    assert len(rem) == 1
+    assert rem[0]["old_text"] == "Committed normal B old"
+    assert not rem[0].get("ambiguous_replay_id")
+
+    # Normal sibling B drains cleanly via pre-LLM replay with 0 LLM calls.
+    llm, calls = _make_counting_llm([])
+    with patch("utils.llm_client.create_chat_llm", return_value=llm):
+        assert await pm.resolve_corrections("Xiaotian") == 1
+    assert calls == []
+    assert await pm.aload_pending_corrections("Xiaotian") == []
+
+
+
 
 
 

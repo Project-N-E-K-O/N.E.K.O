@@ -3745,8 +3745,7 @@ class CorrectionsMixin:
                     if len(cid_matches) == 1:
                         only_idx = cid_matches[0]
                         if (
-                            corrections[only_idx].get("ambiguous_replay_id") is True
-                            and (expected_old_text is not None or expected_new_text is not None)
+                            (expected_old_text is not None or expected_new_text is not None)
                             and not _legacy_matches(corrections[only_idx])
                         ):
                             raise LookupError(
@@ -4155,8 +4154,10 @@ class CorrectionsMixin:
                                         used_cids.add(fresh_cid)
                                         updated_sib['correction_id'] = fresh_cid
                                         break
-                            else:
+                            elif not is_clarification_pending(removed_item):
                                 updated_sib["ambiguous_replay_id"] = True
+                            else:
+                                continue
                             remaining[sib_idx] = updated_sib
                 await await_retirement(
                     atomic_write_json_async(
