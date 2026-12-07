@@ -1343,3 +1343,17 @@ def test_full_mode_and_at_event_for_one_message_deliver_once():
     asyncio.run(drive("GROUP_AT_MESSAGE_CREATE"))
     asyncio.run(drive("GROUP_MESSAGE_CREATE"))
     assert conn._message_queue.qsize() == 1
+
+
+@pytest.mark.parametrize(("content_type", "expected"), [
+    ("voice", "audio"), (" VOICE ; codec=amr", "audio"),
+    ("audio/amr", "audio"), ("image", "image"), ("video", "video"),
+    ("file", "file"), ("application/octet-stream", "file"),
+])
+def test_attachment_platform_labels_and_mime_types(content_type, expected):
+    attachments = _connection()._extract_attachments({"attachments": [{
+        "content_type": content_type, "filename": "recording.amr",
+        "asr_refer_text": "Recognized speech", "url": "https://cdn.example/media",
+    }]})
+    assert attachments[0]["type"] == expected
+    assert attachments[0]["transcript"] == "Recognized speech"

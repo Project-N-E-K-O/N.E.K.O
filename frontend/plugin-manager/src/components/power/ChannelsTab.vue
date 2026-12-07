@@ -38,6 +38,9 @@
         <div v-for="acc in overview.owner.accounts" :key="acc.account_id" class="chip-row">
           <div class="pairing-info">
             <span class="mono">{{ acc.account_id }}</span>
+            <el-tag v-if="acc.is_owner_dm && !acc.is_owner" size="small" type="success" effect="plain">
+              {{ t('power.channels.owner.dmOwner') }}
+            </el-tag>
             <el-tag size="small" :type="acc.is_owner ? 'success' : 'warning'" effect="plain">
               {{ labelFor('actorScope', acc.actor_scope) }}
             </el-tag>

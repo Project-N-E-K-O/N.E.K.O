@@ -25,6 +25,9 @@ Method-only mixin: every instance attribute is assigned in
 ``LLMSessionManager.__init__`` (``main_logic.core.manager``).
 """
 
+from main_logic.platform_turn import dialogue_access_for
+from main_logic.dialogue_access import allows_dialogue_access
+
 import asyncio
 import time
 
@@ -51,6 +54,8 @@ class TurnContextMixin:
         shared budget counts from there, so time spent preparing the session
         comes out of it.
         """
+        if not allows_dialogue_access(dialogue_access_for(self), "desktop_context"):
+            return None
         session = self.session if session is None else session
         if not isinstance(session, OmniOfflineClient):
             return None
@@ -97,6 +102,9 @@ class TurnContextMixin:
         ``still_current()`` says the turn was superseded meanwhile."""
         if job is None:
             return None
+        if not allows_dialogue_access(dialogue_access_for(self), "desktop_context"):
+            job.cancel()
+            return None
         try:
             results = await _providers.collect_turn_context(job)
         except asyncio.CancelledError:
@@ -107,6 +115,9 @@ class TurnContextMixin:
             logger.warning(
                 "[%s] turn context collection failed: %s", self.lanlan_name, type(exc).__name__,
             )
+            return None
+        if not allows_dialogue_access(dialogue_access_for(self), "desktop_context"):
+            job.cancel()
             return None
         elapsed_ms = int((time.monotonic() - job.started) * 1000)
         if self.session is not job.session or not still_current():

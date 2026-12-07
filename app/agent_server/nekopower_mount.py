@@ -1594,9 +1594,13 @@ class _HostLoopMessengerBridge:
 _host_owner_loop: Optional[asyncio.AbstractEventLoop] = None
 
 
+_platform_restore_stopping = False
+
+
 def mount_nekopower_host(change_token: Optional[Callable[[], Any]] = None) -> None:
     """Register this process with the NekoPower host. Cheap; safe to call twice."""
-    global _unsubscribe, _host_owner_loop
+    global _unsubscribe, _host_owner_loop, _platform_restore_stopping
+    _platform_restore_stopping = False
     try:
         _host_owner_loop = asyncio.get_running_loop()
     except RuntimeError:
@@ -1632,7 +1636,12 @@ def mount_nekopower_host(change_token: Optional[Callable[[], Any]] = None) -> No
                 return ""
             return her_name.strip() if isinstance(her_name, str) else ""
 
+        async def _owner_core_turn(**kwargs):
+            from nekopower.host.platform_core_client import run_owner_core_turn
+            return await run_owner_core_turn(**kwargs)
+
         mount.configure(
+            owner_core_turn=_owner_core_turn,
             enabled=nekopower_on,
             plugins_enabled=_plugins_enabled,
             change_token=change_token,
@@ -1713,6 +1722,30 @@ def _stop_arrived() -> None:
         held, _held_for_stops[:] = list(_held_for_stops), []
         for host in held:
             host.wakes.release()
+
+
+async def restore_platform_connections() -> None:
+    """Opt-in startup work, scheduled after the master switch's saved intent replay.
+
+    Read settings off-loop before building the otherwise lazy host. Merely
+    visiting a console page must not reconnect an adapter explicitly stopped.
+    """
+    if _platform_restore_stopping or not nekopower_on():
+        return
+    try:
+        from nekopower.host.platform_adapters import configured_platform_ids
+        from nekopower.host.paths import data_root
+
+        adapter_ids = await configured_platform_ids(lambda: data_root() / "nekopower")
+        if not adapter_ids:
+            return
+        if _platform_restore_stopping or not nekopower_on():
+            return
+        host = await ready_host()
+        if not _platform_restore_stopping and nekopower_on():
+            await host.platform_adapters.restore_connections(adapter_ids)
+    except Exception as exc:
+        logger.warning("[Agent] Platform auto-connect restore failed (exc_type=%s)", type(exc).__name__)
 
 
 async def ready_host() -> Any:
@@ -1895,7 +1928,9 @@ async def shutdown_nekopower_host() -> None:
     Waits ``HOST_SHUTDOWN_BUDGET_SECONDS`` at most. The host's steps go on
     after that until the process exits; see the setting for why that is safe.
     """
-    global _unsubscribe, _filled_from, _restore_failed_at, _host_owner_loop
+    global _unsubscribe, _filled_from, _restore_failed_at, _host_owner_loop, _platform_restore_stopping
+    # Pending startup I/O must not build a new host after shutdown begins.
+    _platform_restore_stopping = True
     from config.nekopower_settings import HOST_SHUTDOWN_BUDGET_SECONDS
 
     unsubscribe, _unsubscribe = _unsubscribe, None

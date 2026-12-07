@@ -1,0 +1,358 @@
+"""Real media decoding/extraction; fake network and ASR provider only."""
+import asyncio
+import base64
+import io
+import socket
+import wave
+import zipfile
+from unittest.mock import AsyncMock
+
+import pytest
+from PIL import Image
+
+from config import nekopower_settings as settings
+from utils import platform_media as media
+
+pytestmark = pytest.mark.unit
+
+
+def png():
+    out = io.BytesIO()
+    Image.new("RGB", (48, 32), "red").save(out, format="PNG")
+    return out.getvalue()
+
+
+def wav(seconds=1):
+    out = io.BytesIO()
+    with wave.open(out, "wb") as stream:
+        stream.setnchannels(1)
+        stream.setsampwidth(2)
+        stream.setframerate(16000)
+        stream.writeframes(b"\x01\x00" * (16000 * seconds))
+    return out.getvalue()
+
+
+def docx():
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr("[Content_Types].xml", '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>')
+        archive.writestr("word/document.xml", '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Actual document words</w:t></w:r></w:p></w:body></w:document>')
+    return out.getvalue()
+
+
+def test_real_pixel_conversion_and_size_limit(monkeypatch):
+    result = media.prepare_image(png())
+    assert result["mime_type"] == "image/jpeg"
+    with Image.open(io.BytesIO(base64.b64decode(result["data"]))) as image:
+        assert image.size == (48, 32) and image.getpixel((0, 0))[0] > 240
+    monkeypatch.setattr(settings, "PLATFORM_MEDIA_IMAGE_PIXELS", 10)
+    with pytest.raises(media.MediaError, match="image_too_many_pixels"):
+        media.prepare_image(png())
+
+
+def test_real_audio_decode_pcm_and_duration_limit(monkeypatch):
+    assert media.decode_audio(wav()) == b"\x01\x00" * 16000
+    monkeypatch.setattr(settings, "PLATFORM_MEDIA_AUDIO_SECONDS", 1)
+    with pytest.raises(media.MediaError, match="audio_too_long"):
+        media.decode_audio(wav(2))
+
+
+def test_real_desktop_document_parser_and_plain_text():
+    assert "Actual document words" in media.read_document("note.docx", "", docx())["content"]
+    assert media.read_document("note.txt", "text/plain", b"hello")["content"] == "hello"
+    with pytest.raises(Exception):
+        media.read_document("program.exe", "application/octet-stream", b"MZrun me")
+    with pytest.raises(media.MediaError):
+        media.read_document("binary.txt", "text/plain", b"a\x00b")
+
+
+@pytest.mark.parametrize("url", ["file:///c:/private", "http://127.0.0.1/a", "http://[::1]/a",
+    "http://169.254.169.254/latest", "http://10.0.0.1/a", "https://user:secret@example.com/a",
+    "http://224.0.0.1/a", "https://example.com:999/a", "http://[::ffff:127.0.0.1]/a",
+    "http://example.com/a\nsecret"])
+async def test_download_refuses_local_and_credential_urls(url):
+    with pytest.raises(media.MediaError):
+        await media.download_media(url)
+
+
+async def test_dns_private_resolution_never_connects(monkeypatch):
+    loop = asyncio.get_running_loop()
+    lookup = AsyncMock(return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 80))])
+    monkeypatch.setattr(loop, "getaddrinfo", lookup)
+    with pytest.raises(Exception):
+        await media.download_media("http://cdn.example/image")
+    lookup.assert_awaited_once()
+
+
+@pytest.mark.parametrize("case", ["ok", "redirect_private", "declared_large", "stream_large", "encoded"])
+async def test_pinned_public_download_and_limits(monkeypatch, case):
+    import aiohttp
+    loop = asyncio.get_running_loop()
+    lookup = AsyncMock(return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))])
+    monkeypatch.setattr(loop, "getaddrinfo", lookup)
+    seen = []
+
+    class Response:
+        status = 302 if case == "redirect_private" else 200
+        headers = ({"Location": "http://127.0.0.1/secret"} if case == "redirect_private"
+                   else {"Content-Encoding": "gzip"} if case == "encoded" else {})
+        content_length = 999 if case == "declared_large" else None
+        @property
+        def content(self):
+            return self
+        async def iter_chunked(self, n):
+            yield b"1234"
+            if case == "stream_large":
+                yield b"56789"
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            pass
+
+    class Session:
+        def __init__(self, **kwargs):
+            assert kwargs["trust_env"] is False and kwargs["auto_decompress"] is False
+            assert isinstance(kwargs["cookie_jar"], aiohttp.DummyCookieJar)
+            self.connector = kwargs["connector"]
+        async def __aenter__(self):
+            addresses = await self.connector._resolver.resolve("cdn.example", 443)
+            assert addresses[0]["host"] == "93.184.216.34"
+            return self
+        async def __aexit__(self, *args):
+            await self.connector.close()
+        def get(self, url, **kwargs):
+            assert kwargs == {"allow_redirects": False}
+            seen.append(url)
+            return Response()
+
+    monkeypatch.setattr(aiohttp, "ClientSession", Session)
+    monkeypatch.setattr(settings, "PLATFORM_MEDIA_MAX_BYTES", 8)
+    if case == "ok":
+        assert await media.download_media("https://cdn.example/image") == b"1234"
+    else:
+        with pytest.raises(media.MediaError):
+            await media.download_media("https://cdn.example/image")
+    assert len(seen) == 1  # No private redirect request, no second DNS lookup.
+    lookup.assert_awaited_once()
+
+
+async def test_end_to_end_real_image_audio_document_partial_failure():
+    blobs = {"image": png(), "audio": wav(), "doc": docx()}
+    async def download(url):
+        if url == "broken":
+            raise OSError("private signed URL must not appear")
+        return blobs[url]
+    transcribe = AsyncMock(return_value="recognized speech")
+    resolver = media.PlatformMediaResolver(transcribe, downloader=download)
+    contents = [{"text": "look at these", "reference": {"status": "resolved", "text": "quoted stranger"},
+                 "attachments": [{"type": "image", "url": "image"}, {"type": "audio", "url": "audio"},
+                                 {"type": "file", "url": "doc", "name": "note.docx"},
+                                 {"type": "image", "url": "broken"}]}]
+    result = await resolver.resolve("cat", contents)
+    assert len(result["images"]) == 1
+    assert "recognized speech" in result["texts"][0]
+    assert "Actual document words" in result["texts"][0]
+    assert "quoted stranger" in result["texts"][0]
+    assert "media_read_failed" in result["texts"][0] and "private signed" not in str(result)
+    assert "not_read" not in result["texts"][0]
+    transcribe.assert_awaited_once_with("cat", b"\x01\x00" * 16000)
+    assert contents[0]["text"] == "look at these" and "body_status" not in contents[0]["attachments"][0]
+    assert await resolver.resolve("cat", contents) == result
+    assert transcribe.await_count == 1
+
+
+async def test_platform_transcript_avoids_unnecessary_asr_and_download():
+    download, transcribe = AsyncMock(), AsyncMock()
+    resolver = media.PlatformMediaResolver(transcribe, downloader=download)
+    result = await resolver.resolve("cat", [{"attachments": [{"type": "audio", "transcript": "already recognized"}]}])
+    assert "platform_transcript" in result["texts"][0]
+    download.assert_not_awaited()
+    transcribe.assert_not_awaited()
+
+
+async def test_cancelled_waiter_rejoins_same_extraction():
+    entered, release = asyncio.Event(), asyncio.Event()
+    async def transcribe(*args):
+        entered.set()
+        await release.wait()
+        return "speech"
+    download = AsyncMock(return_value=wav())
+    resolver = media.PlatformMediaResolver(transcribe, downloader=download)
+    contents = [{"attachments": [{"type": "audio", "url": "recording"}]}]
+    waiter = asyncio.create_task(resolver.resolve("cat", contents))
+    await entered.wait()
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+    release.set()
+    result = await resolver.resolve("cat", contents)
+    assert "speech" in result["texts"][0]
+    download.assert_awaited_once()
+
+
+async def test_text_and_media_count_budgets(monkeypatch):
+    monkeypatch.setattr(settings, "PLATFORM_MEDIA_TEXT_CHARS", 5)
+    monkeypatch.setattr(settings, "PLATFORM_INPUT_MAX_ATTACHMENTS", 2)
+    download = AsyncMock(return_value=b"abcdefghijk")
+    resolver = media.PlatformMediaResolver(AsyncMock(), downloader=download)
+    result = await resolver.resolve("cat", [{"attachments": [
+        {"type": "file", "name": "a.txt", "url": "x"},
+        {"type": "video", "url": "x"}, {"type": "image", "url": "x"}]}])
+    assert '"text": "abcde"' in result["texts"][0]
+    assert "video_unsupported" in result["texts"][0] and "media_count_limit" in result["texts"][0]
+    download.assert_awaited_once()
+
+
+async def test_unsupported_vision_keeps_document_and_does_not_download_image():
+    download = AsyncMock(return_value=b"document text")
+    resolver = media.PlatformMediaResolver(AsyncMock(), downloader=download)
+    contents = [{"attachments": [{"type": "image", "url": "image"},
+                                 {"type": "file", "url": "text", "name": "x.txt"}]}]
+    result = await resolver.resolve("cat", contents, allow_images=False)
+    assert not result["images"] and "vision_unavailable" in result["texts"][0]
+    assert "document text" in result["texts"][0]
+    download.assert_awaited_once_with("text")
+
+
+async def test_asr_timeout_preserves_previous_attachment(monkeypatch):
+    monkeypatch.setattr(settings, "PLATFORM_MEDIA_ASR_SECONDS", 0.02)
+    async def transcribe(*args):
+        await asyncio.Event().wait()
+    async def download(url):
+        return b"readable" if url == "doc" else wav()
+    resolver = media.PlatformMediaResolver(transcribe, downloader=download)
+    result = await resolver.resolve("cat", [{"attachments": [
+        {"type": "file", "name": "x.txt", "url": "doc"}, {"type": "audio", "url": "voice"}]}])
+    assert "readable" in result["texts"][0] and "media_timeout" in result["texts"][0]
+
+
+def test_silk_is_an_explicit_failure_not_fake_transcription():
+    with pytest.raises(media.MediaError, match="audio_silk_unsupported"):
+        media.decode_audio(b"\x02#!SILK_V3unreadable")
+
+
+async def test_model_audio_uses_desktop_provider_preference(monkeypatch):
+    from main_routers import audio_message_router, platform_dialogue_router
+    from main_logic.asr_client import offline
+    context = {"core_type": "test", "language": "zh", "provider_preference": "local"}
+    monkeypatch.setattr(audio_message_router, "_route_context", AsyncMock(return_value=context))
+    transcriber = type("Transcriber", (), {"transcribe": AsyncMock(return_value="hello")})()
+    calls = []
+    def resolve(core_type, **kwargs):
+        calls.append((core_type, kwargs))
+        return transcriber
+    monkeypatch.setattr(offline, "resolve_offline_transcriber", resolve)
+    assert await platform_dialogue_router._transcribe_platform_audio("cat", b"pcm") == "hello"
+    assert calls == [("test", {"provider_preference": "local"})]
+    transcriber.transcribe.assert_awaited_once_with(b"pcm", sample_rate_hz=16000, language="zh")
+
+
+async def test_cancelled_parser_keeps_worker_budget_until_real_completion(monkeypatch):
+    import threading
+    monkeypatch.setattr(settings, "PLATFORM_MEDIA_CONCURRENCY", 1)
+    entered, release = threading.Event(), threading.Event()
+    def blocked_parse():
+        entered.set()
+        release.wait(timeout=5)
+        return "done"
+    resolver = media.PlatformMediaResolver(AsyncMock())
+    waiter = asyncio.create_task(resolver._run_cpu(blocked_parse))
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+        assert len(resolver.cpu_jobs) == 1
+        with pytest.raises(media.MediaError, match="media_decoder_busy"):
+            await resolver._run_cpu(lambda: "must not run")
+    finally:
+        release.set()
+        await asyncio.gather(*resolver.cpu_jobs)
+    assert not resolver.cpu_jobs
+    assert await resolver._run_cpu(lambda: "new job") == "new job"
+
+
+@pytest.mark.parametrize("event_type", ["C2C_MESSAGE_CREATE", "GROUP_AT_MESSAGE_CREATE"])
+@pytest.mark.parametrize("platform_transcript", [True, False])
+async def test_qq_voice_label_reaches_shared_audio_understanding(event_type, platform_transcript):
+    """QQ's non-MIME voice label must not send recordings to document parsing."""
+    import json
+
+    from nekopower.host.platform_input import normalize_attachments
+    from utils.connection.qq.open_platform import QQOpenPlatformConnection
+
+    connection = QQOpenPlatformConnection.__new__(QQOpenPlatformConnection)
+    connection._self_id = "bot-self"
+    attachment = {
+        "content_type": "voice", "filename": "recording.amr", "size": 2965,
+        "url": "https://cdn.example/recording",
+    }
+    if platform_transcript:
+        attachment["asr_refer_text"] = "Please remember to water the flowers"
+    payload = {
+        "id": "voice-test", "content": "", "group_openid": "group-test",
+        "author": {"user_openid": "user-test", "member_openid": "user-test"},
+        "attachments": [attachment],
+    }
+    event = connection._convert_event(event_type, payload)
+    attachments = normalize_attachments(event["attachments"])
+    downloader = AsyncMock(return_value=wav())
+    transcriber = AsyncMock(return_value="Decoded by the shared ASR")
+    result = await media.PlatformMediaResolver(transcriber, downloader=downloader).resolve(
+        "cat", [{"text": "", "attachments": attachments}],
+    )
+    assert attachments[0]["type"] == "audio"
+    assert attachments[0]["content_type"] == "voice"
+    assert result["images"] == []
+    if platform_transcript:
+        assert '"body_status": "platform_transcript"' in result["texts"][0]
+        assert attachment["asr_refer_text"] in result["texts"][0]
+        downloader.assert_not_awaited()
+        transcriber.assert_not_awaited()
+    else:
+        assert '"body_status": "transcribed"' in result["texts"][0]
+        assert "Decoded by the shared ASR" in result["texts"][0]
+        downloader.assert_awaited_once_with(attachment["url"])
+        transcriber.assert_awaited_once_with("cat", bytes([1, 0]) * 16000)
+    # No URL is exposed as model evidence and the raw transport input stays intact.
+    assert attachment["url"] not in json.dumps(result)
+    assert payload["attachments"][0] == attachment
+
+
+@pytest.mark.parametrize("transcript,reason", [
+    ("", "audio_transcript_empty"), (" \n\t", "audio_transcript_empty"),
+    (None, "audio_transcript_invalid"), ({"text": "speech"}, "audio_transcript_invalid"),
+])
+async def test_empty_or_invalid_asr_is_not_success(transcript, reason):
+    import json
+
+    resolver = media.PlatformMediaResolver(AsyncMock(return_value=transcript),
+                                           downloader=AsyncMock(return_value=wav()))
+    result = await resolver.resolve("cat", [{"attachments": [
+        {"type": "audio", "url": "voice", "name": "recording.amr"},
+        {"type": "audio", "transcript": "second voice still works"},
+    ]}])
+    text = result["texts"][0]
+    payload = json.loads(text.split(": ", 1)[1].rstrip("]"))
+    failed, good = payload["attachments"]
+    assert failed["body_status"] == "unavailable" and failed["reason"] == reason
+    assert "text" not in failed
+    assert good["body_status"] == "platform_transcript"
+    assert good["text"] == "second voice still works"
+
+
+@pytest.mark.parametrize("provided", [True, False])
+async def test_recognized_voice_has_shared_utterance_guidance(provided):
+    from config.prompts.prompts_platform_input import PLATFORM_AUDIO_GUIDANCE
+
+    attachment = {"type": "audio", "name": "recording.amr", "url": "voice"}
+    if provided:
+        attachment["transcript"] = "  Can you hear me?  "
+    resolver = media.PlatformMediaResolver(AsyncMock(return_value="  Can you hear me?  "),
+                                           downloader=AsyncMock(return_value=wav()))
+    result = await resolver.resolve("cat", [{"attachments": [attachment]}])
+    assert '"text": "Can you hear me?"' in result["texts"][0]
+    assert '"body_status": "unavailable"' not in result["texts"][0]
+    assert PLATFORM_AUDIO_GUIDANCE in result["guidance"]
+    assert "same speaker identity and permissions" in result["guidance"]
+    assert "do not invent voice, tone, emotion or background sounds" in result["guidance"]

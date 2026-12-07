@@ -31,6 +31,7 @@ from datetime import datetime
 
 from memory.message_sources import (
     is_game_archive_tail_message,
+    is_platform_owner_memory_message,
     is_theater_memory_message,
     message_line_context,
     message_playing_game,
@@ -92,6 +93,7 @@ def _extract_user_messages_with_ts_from_rows(rows: list) -> list[tuple[str, date
                 isinstance(msg, dict)
                 and not is_theater_memory_message(msg)
                 and not is_game_archive_tail_message(msg)
+                and not is_platform_owner_memory_message(msg)
                 and msg.get('type') == 'human'
             ):
                 content = msg.get('data', {}).get('content', '')
@@ -122,6 +124,7 @@ def _extract_user_messages_from_rows(rows: list) -> list[str]:
                 isinstance(msg, dict)
                 and not is_theater_memory_message(msg)
                 and not is_game_archive_tail_message(msg)
+                and not is_platform_owner_memory_message(msg)
                 and msg.get('type') == 'human'
             ):
                 content = msg.get('data', {}).get('content', '')
@@ -218,7 +221,7 @@ def _iter_role_tagged_rows(rows: list, *, visible_replies_only: bool = False):
                 continue
             # Theater character dialogue is fictional performance and must not enter user_observation
             # or ai_disclosure extraction for real personalities; retain original text in recent and time-indexed storage.
-            if is_theater_memory_message(msg):
+            if is_theater_memory_message(msg) or is_platform_owner_memory_message(msg):
                 continue
             # Visit diaries written with idempotency keys (OD-16 v4): long-term facts enter only through
             # verbatim user-confirmed visit_facts; periodic extraction must not extract unpreviewed facts from diary bodies

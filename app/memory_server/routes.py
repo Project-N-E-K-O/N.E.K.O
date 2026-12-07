@@ -895,13 +895,17 @@ async def api_owner_dm_extract(req: OwnerDmExtractRequest, lanlan_name: str):
     sender_id = req.sender_id.strip()
     if not platform or not sender_id:
         raise HTTPException(status_code=422, detail={"ok": False, "reason": "invalid_sender"})
-    snap = trust_store.trust_snapshot()
-    if not snap.loaded:
-        raise HTTPException(status_code=503, detail={"ok": False, "reason": "trust_pool_unloaded"})
     account_id = f"{platform}:{sender_id}"
-    profile = snap.profile(account_id)
-    if not isinstance(profile, dict) or not profile.get("is_owner"):
-        raise HTTPException(status_code=403, detail={"ok": False, "reason": "not_verified_owner"})
+
+    def authorize_owner_dm() -> None:
+        # Read a fresh snapshot after awaits, not the snapshot at request admission.
+        snap = trust_store.trust_snapshot()
+        if not snap.loaded:
+            raise HTTPException(status_code=503, detail={"ok": False, "reason": "trust_pool_unloaded"})
+        if not snap.is_owner_dm_account(account_id):
+            raise HTTPException(status_code=403, detail={"ok": False, "reason": "not_verified_owner"})
+
+    authorize_owner_dm()
 
     raw_prov = req.message_provenance if isinstance(req.message_provenance, list) else None
     clean_messages: list[str] = []
@@ -920,15 +924,14 @@ async def api_owner_dm_extract(req: OwnerDmExtractRequest, lanlan_name: str):
         render_language=None,
     )
     try:
+        authorize_owner_dm()
         with language_context(memory_language):
-            if raw_prov is not None:
-                processed = await extract_owner_dm_messages(
-                    lanlan_name,
-                    clean_messages,
-                    message_provenance=clean_prov,
-                )
-            else:
-                processed = await extract_owner_dm_messages(lanlan_name, clean_messages)
+            processed = await extract_owner_dm_messages(
+                lanlan_name,
+                clean_messages,
+                message_provenance=clean_prov if raw_prov is not None else None,
+                authorization_check=authorize_owner_dm,
+            )
     except (FactExtractionFailed, FactEvidenceUnavailable, MaintenanceModeError) as exc:
         logger.warning(f"[OwnerDmExtract] {lanlan_name}: 提取失败，fail-closed: {type(exc).__name__}")
         raise HTTPException(status_code=503, detail={"ok": False, "reason": "extraction_failed"}) from exc

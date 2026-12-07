@@ -327,10 +327,18 @@ class StreamingMixin:
         input_type = message.get("input_type")
         if self._should_drop_live_vision_stream(input_type):
             return
+        ingress = getattr(self, "_dialogue_ingress", None)
+        if ingress is not None and ingress.platform_waiters and input_type in {"audio", "screen", "camera"}:
+            return
         if input_type == "audio":
             await self._enqueue_audio_stream_data(message)
             return
-        await self._stream_data_now(message)
+        ingress = getattr(self, "_dialogue_ingress", None)
+        if ingress is None:
+            await self._stream_data_now(message)
+        else:
+            async with ingress.desktop():
+                await self._stream_data_now(message)
 
     async def _stream_data_now(self, message: dict):
         input_type = message.get("input_type")
@@ -839,12 +847,14 @@ class StreamingMixin:
                     # Symmetric with on_user_message: publish original user text to plugin bus user-context
                     # bucket. Voice publishes in handle_input_transcript; cover only text here
                     # to avoid duplicate publication with the voice entry.
-                    self._publish_user_utterance_to_plugin_bus(
-                        record_data,
-                        is_voice_source=False,
-                        **({"input_id": message["_conversation_input_id"]}
-                           if message.get("_conversation_input_id") else {}),
-                    )
+                    from main_logic.platform_turn import current_platform_turn
+                    if current_platform_turn(self) is None:
+                        self._publish_user_utterance_to_plugin_bus(
+                            record_data,
+                            is_voice_source=False,
+                            **({"input_id": message["_conversation_input_id"]}
+                               if message.get("_conversation_input_id") else {}),
+                        )
 
                     # Ban-topic directives are confirmed by the memory server after a turn ends and
                     # written to the shared directive file. If anything new landed since this process
@@ -860,9 +870,8 @@ class StreamingMixin:
                     # matching keywords trigger the corresponding state transition, sharing the same method as
                     # voice transcription (handle_input_transcript); see logic in
                     # _dispatch_mini_game_invite_keyword。
-                    await self._dispatch_mini_game_invite_keyword(
-                        record_data,
-                    )
+                    if current_platform_turn(self) is None:
+                        await self._dispatch_mini_game_invite_keyword(record_data)
 
                     # Text mode: **prefix this user message's content in place** with pending agent-task
                     # callbacks. LLM treats them as additional context accompanying the user's current utterance,
@@ -1073,6 +1082,13 @@ class StreamingMixin:
                             nonlocal _cb_turn_committed
                             _cb_turn_committed = True
 
+                        # PLATFORM_PROMPT_INTEGRATION: host-resolved image pixels belong
+                        # to THIS owner request, never the shared next-consumer image queue.
+                        # Only the task-local privileged ingress can supply this field.
+                        if message_source == "platform_owner" and message.get("platform_images"):
+                            from main_logic.platform_turn import current_platform_turn
+                            if current_platform_turn(self) is not None:
+                                stream_text_kwargs["turn_images"] = message["platform_images"]
                         if _agent_cb_images:
                             stream_text_kwargs["system_prefix_images"] = _agent_cb_images
                         if _agent_cb_drained:

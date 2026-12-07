@@ -57,6 +57,9 @@ released. ``AsrRuntimeMixin._fail_closed_voice_route`` owns that order for
 the fail-closed route exits.
 """
 
+from main_logic.platform_turn import dialogue_access_for
+from main_logic.dialogue_access import allows_dialogue_access, require_desktop_dialogue_context
+
 import asyncio
 import hashlib
 import inspect
@@ -66,9 +69,6 @@ from fastapi import WebSocketDisconnect
 from config import TOOL_SERVER_PORT
 from config.prompts.prompts_sys import (
     _loc,
-    SESSION_INIT_PROMPT,
-    SESSION_INIT_PROMPT_AGENT,
-    SESSION_INIT_NO_NEKOPOWER,
     AGENT_TASKS_HEADER,
     AGENT_TASKS_NOTICE,
     normalize_sys_prompt_locale,
@@ -76,6 +76,7 @@ from config.prompts.prompts_sys import (
 from utils.language_utils import normalize_language_code, is_supported_language_code
 from utils.llm_tool_leak_filter import strip_tool_call_leaks
 from utils.screen_comment_guard import screen_guard_enabled, screen_history_rewrites
+from main_logic.dialogue_context import DIALOGUE_CONTEXT_LOAD_TIMEOUT_S, load_context_text
 from ._shared import logger
 
 
@@ -289,27 +290,25 @@ class NotifyMixin:
         return cleaned
 
     async def _build_initial_prompt(self) -> str:
-        """Build the system prompt and inject active task summary when agent is enabled."""
-        # prompts_sys keys: zh / zh-TW / en ... A short code would fold zh-TW into zh.
-        _lang = normalize_sys_prompt_locale(self.user_language)
-        if self._is_agent_enabled():
-            # The opening names no capabilities and no plugins, on purpose: a
-            # list here breaks character, and what can be done is answered by
-            # the task tools' receipts.
-            prompt = (
-                _loc(SESSION_INIT_PROMPT_AGENT, _lang).format(name=self.lanlan_name)
-                + self.lanlan_prompt
+        """Use the host-selected bootstrap source, or the unchanged desktop path."""
+        source = getattr(self, "_dialogue_context", None)
+        if source is not None:
+            # PROMPT-INTEGRATION: core.context -- do not append desktop task,
+            # directive or topic blocks to a host-scoped initial prompt.
+            return await load_context_text(
+                lambda: source.build_initial_prompt(),
+                timeout=DIALOGUE_CONTEXT_LOAD_TIMEOUT_S,
+                allow_empty=False,
             )
-        else:
-            # With the NekoPower master switch off there is no task tool and no
-            # turn check: say so in the opening, or she promises what nothing will
-            # do. Only the master switch is looked at (owner, 2026-11-26): the task
-            # agent starts with it alone.
-            prompt = (
-                _loc(SESSION_INIT_PROMPT, _lang).format(name=self.lanlan_name)
-                + _loc(SESSION_INIT_NO_NEKOPOWER, _lang)
-                + self.lanlan_prompt
-            )
+        require_desktop_dialogue_context(dialogue_access_for(self))
+        # PROMPT-INTEGRATION: core.character -- shared with platform dialogue.
+        # Owner-only tasks/directives/topics below stay on the desktop path.
+        from config.prompts.character_dialogue import build_character_dialogue_prompt
+
+        prompt = build_character_dialogue_prompt(
+            self.lanlan_name, self.lanlan_prompt, language=self.user_language,
+            task_mode="enabled" if self._is_agent_enabled() else "disabled",
+        )
         if self._is_agent_enabled():
             active_tasks_prompt = await self._fetch_active_agent_tasks_prompt()
             prompt += active_tasks_prompt
@@ -404,6 +403,7 @@ class NotifyMixin:
                 _exc,
             )
 
+        require_desktop_dialogue_context(dialogue_access_for(self))
         return prompt
 
     async def _inject_pending_user_directives(self) -> None:
@@ -436,6 +436,8 @@ class NotifyMixin:
         (``_perform_final_swap_sequence``), so a confirmation that finished in
         between still reaches the swapped session.
         """
+        if not allows_dialogue_access(dialogue_access_for(self), "desktop_context"):
+            return
         # One pickup at a time per session manager: the user-turn entry and the
         # hot-swap sequence both call this. Without it, one call could take the
         # pending state and still be rendering when the other finds nothing
@@ -449,6 +451,8 @@ class NotifyMixin:
 
     async def _inject_pending_user_directives_locked(self) -> None:
         """Body of ``_inject_pending_user_directives``; caller holds the inject lock."""
+        if not allows_dialogue_access(dialogue_access_for(self), "desktop_context"):
+            return
         # Layering: memory L3 cannot import main_logic L4,
         # so the store only reports what is new, while L4 injects here.
         try:
@@ -466,6 +470,8 @@ class NotifyMixin:
         except Exception as exc:  # pragma: no cover - defensive
             logger.debug("[UserDirectives] pending flag read failed: %s", exc)
             return
+        if not allows_dialogue_access(dialogue_access_for(self), "desktop_context"):
+            return
         try:
             # Full, not short: same reason as _build_initial_prompt's _directives_lang.
             _lang = normalize_language_code(self.user_language, format='full')
@@ -478,6 +484,8 @@ class NotifyMixin:
             )
         except Exception as exc:  # pragma: no cover - defensive
             logger.debug("[UserDirectives] mid-session render failed: %s", exc)
+            return
+        if not allows_dialogue_access(dialogue_access_for(self), "desktop_context"):
             return
         block = block.strip()
         if not block:

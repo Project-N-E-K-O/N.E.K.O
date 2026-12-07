@@ -1,0 +1,327 @@
+"""Native platform owner facts use NEKO's existing memory pipeline, not AI memos."""
+
+import asyncio
+import json
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from fastapi import HTTPException
+
+from config import nekopower_settings as settings
+from nekopower.host.channel_consolidation import ChannelConsolidator
+from nekopower.host.ledger import Ledger
+from tests.unit.nekopower.test_messenger_pr4_consolidation_and_cross_session import (
+    FakeClock, RecordingMemoryBridge, _seed_msg,
+)
+
+pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+
+
+class NativeMemory(RecordingMemoryBridge):
+    def __init__(self, platform):
+        super().__init__(owner_accounts={f"{platform}:owner"})
+        self.platform = platform
+        self.after_extract = None
+        self.snapshot = None
+
+    async def get_trust_profile(self, account_id):
+        if self.snapshot:
+            return self.snapshot().profile(account_id)
+        profile = await super().get_trust_profile(account_id)
+        if isinstance(profile, dict) and self.platform == "qq_official":
+            profile["is_owner_dm"] = profile["is_owner"]
+            profile["is_owner"] = False
+        return profile
+
+    async def extract_owner_dm_facts(self, name, **kwargs):
+        result = await super().extract_owner_dm_facts(name, **kwargs)
+        if self.after_extract:
+            await self.after_extract()
+        return result
+
+
+@asynccontextmanager
+async def setup(tmp_path, *, platform="qq_official", chat_type="dm"):
+    clock = FakeClock()
+    ledger = Ledger(tmp_path / "ledger.db", clock=clock)
+    await ledger.open()
+    memory = NativeMemory(platform)
+    state = SimpleNamespace(ledger=ledger, memory=memory, slug="native-test", after_summary=None)
+
+    async def summary(*args):
+        if state.after_summary:
+            await state.after_summary()
+        return json.dumps({"title": "Chat", "summary": "Scoped conversation summary",
+                           "owner_dm_memo": "AI-generated text must not enter main history",
+                           "for_owner": []})
+
+    state.consolidator = ChannelConsolidator(
+        ledger, memory, llm_fn=summary, enabled=lambda: True, clock=clock,
+    )
+
+    async def seed(text="I like tea.", *, direction="in", sender="owner", owner=True,
+                   tier="T1", plugin=None):
+        mid = await _seed_msg(
+            ledger, slug=state.slug, platform=platform, chat_id="conversation-not-account",
+            chat_type=chat_type, lanlan_name="Neko", direction=direction, sender_id=sender,
+            text=text, created_at=clock.now - 1000,
+        )
+        await ledger.run(lambda conn: conn.execute(
+            "UPDATE channel_messages SET plugin_id=?, trust_tier=?, is_owner=? WHERE id=?",
+            (plugin or f"@host:{platform}", tier, int(owner), mid),
+        ).rowcount)
+        return mid
+
+    state.seed = seed
+    state.run = lambda: state.consolidator.consolidate_channel(state.slug)
+
+    async def cursor():
+        return await ledger.run(lambda conn: dict(conn.execute(
+            "SELECT * FROM channel_consolidation_cursors WHERE channel_slug=?", (state.slug,),
+        ).fetchone()))
+
+    state.cursor = cursor
+    try:
+        yield state
+    finally:
+        await ledger.close()
+
+
+@pytest.mark.parametrize("platform", ["qq_official", "second_platform"])
+async def test_native_facts_only_ingress_verified_owner_human_messages(tmp_path, platform):
+    async with setup(tmp_path, platform=platform) as s:
+        # Pre-binding T2 and partially inconsistent historical claims are not promoted.
+        await s.seed("before binding", owner=False, tier="T2")
+        await s.seed("not ingress owner", owner=False)
+        await s.seed("wrong tier", tier="T2")
+        await s.seed("assistant invented this", direction="out")
+        await s.seed("different speaker", sender="stranger")
+        await s.seed("legacy plugin row", plugin="ordinary-plugin")
+        expected = await s.seed("I prefer jasmine tea.")
+        result = await s.run()
+        assert result["status"] == "consolidated"
+        assert result["is_verified_owner_dm"] is True
+        assert result["memo_written"] is False
+        assert s.memory.memo_calls == []
+        assert len(s.memory.exp_calls) == 1
+        assert s.memory.exp_calls[0]["forget_keys"]
+        assert len(s.memory.extract_calls) == 1
+        call = s.memory.extract_calls[0]
+        assert call["platform"] == platform and call["sender_id"] == "owner"
+        assert call["messages"] == ["I prefer jasmine tea."]
+        assert call["message_provenance"] == [{
+            "source_id": f"owner_dm:{s.slug}:M{expected}", "created_at": 1_699_999_000_000,
+        }]
+        assert (await s.cursor())["last_message_id"] == expected
+        assert (await s.run())["status"] == "empty"
+        assert len(s.memory.extract_calls) == 1
+
+
+@pytest.mark.parametrize("case", ["group", "nonowner", "prebinding_only", "qq_dm_claim_on_other_platform"])
+async def test_native_nonowner_history_never_enters_main_memory(tmp_path, case):
+    platform = "second_platform" if case == "qq_dm_claim_on_other_platform" else "qq_official"
+    async with setup(tmp_path, platform=platform, chat_type="group" if case == "group" else "dm") as s:
+        await s.seed(owner=case != "prebinding_only", tier="T2" if case == "prebinding_only" else "T1")
+        if case == "nonowner":
+            s.memory.owner_accounts.clear()
+        if case == "qq_dm_claim_on_other_platform":
+            s.memory.get_trust_profile = AsyncMock(return_value={
+                "loaded": True, "is_owner": False, "is_owner_dm": True,
+            })
+        assert (await s.run())["status"] == "consolidated"
+        assert s.memory.memo_calls == []
+        assert s.memory.extract_calls == []
+
+
+@pytest.mark.parametrize("failure", ["revoked", "unavailable", "unloaded", "cancelled"])
+async def test_native_rechecks_identity_after_summary(tmp_path, failure):
+    async with setup(tmp_path) as s:
+        mid = await s.seed()
+
+        async def change():
+            if failure == "revoked":
+                s.memory.owner_accounts.clear()
+            elif failure == "unavailable":
+                s.memory.trust_fail = True
+            elif failure == "unloaded":
+                s.memory.trust_loaded = False
+            else:
+                s.memory.get_trust_profile = AsyncMock(side_effect=asyncio.CancelledError)
+
+        s.after_summary = change
+        if failure == "cancelled":
+            with pytest.raises(asyncio.CancelledError):
+                await s.run()
+        else:
+            result = await s.run()
+            if failure == "revoked":
+                assert result["status"] == "consolidated"
+                assert result["is_verified_owner_dm"] is False
+                assert (await s.cursor())["last_message_id"] == mid
+            else:
+                assert result["status"] == "trust_unavailable"
+                assert (await s.cursor())["last_message_id"] == 0
+        assert s.memory.memo_calls == []
+        assert s.memory.extract_calls == []
+
+
+@pytest.mark.parametrize("failure", ["revoked", "unavailable", "extract_failed"])
+async def test_native_chunk_checkpoint_and_recheck(tmp_path, monkeypatch, failure):
+    monkeypatch.setattr(settings, "MESSENGER_CONSOLIDATION_INPUT_MAX_TOKENS", 20000)
+    async with setup(tmp_path) as s:
+        ids = [await s.seed(f"fact {i}") for i in range(41)]
+
+        async def change():
+            if failure == "revoked":
+                s.memory.owner_accounts.clear()
+            elif failure == "unavailable":
+                s.memory.trust_fail = True
+            else:
+                s.memory.extract_ok = False
+
+        s.memory.after_extract = change
+        result = await s.run()
+        cursor = await s.cursor()
+        assert cursor["extracted_message_id"] == (ids[-1] if failure == "revoked" else ids[39])
+        assert s.memory.memo_calls == []
+        if failure == "revoked":
+            assert result["status"] == "consolidated"
+            assert cursor["last_message_id"] == ids[-1]
+            assert len(s.memory.extract_calls) == 1
+        else:
+            assert result["status"] == ("trust_unavailable" if failure == "unavailable" else "owner_extract_failed")
+            assert cursor["last_message_id"] == 0
+            s.memory.trust_fail = False
+            s.memory.extract_ok = True
+            s.memory.after_extract = None
+            assert (await s.run())["status"] == "consolidated"
+            assert s.memory.extract_calls[-1]["messages"] == ["fact 40"]
+            assert (await s.cursor())["last_message_id"] == ids[-1]
+            # Successful first chunk is never replayed.
+            assert sum(len(c["messages"]) == 40 for c in s.memory.extract_calls) == 1
+
+
+async def test_native_real_qr_binding_writes_owner_facts(tmp_path, monkeypatch):
+    from memory import trust_store
+    monkeypatch.setattr(trust_store, "pool_path", lambda: str(tmp_path / "trust.json"))
+    trust_store.reset_for_tests()
+    try:
+        await trust_store.abind_owner_account("qq_official:owner", bound_by="user_qq_qr")
+        trust_store.reset_for_tests()
+        await trust_store.aload_pool()
+        assert not trust_store.trust_snapshot().is_owner_account("qq_official:owner")
+        async with setup(tmp_path) as s:
+            s.memory.snapshot = trust_store.trust_snapshot
+            await s.seed()
+            assert (await s.run())["status"] == "consolidated"
+            assert s.memory.extract_calls[0]["messages"] == ["I like tea."]
+            assert s.memory.memo_calls == []
+    finally:
+        trust_store.reset_for_tests()
+
+
+@pytest.mark.parametrize("result", [[], [{"text": "owner fact"}], None])
+async def test_stage1_guard_blocks_all_persistence_after_model_revocation(result):
+    from memory.facts.signals import SignalsMixin
+    allowed = True
+
+    def authorize():
+        if not allowed:
+            raise PermissionError("revoked")
+
+    async def model(*args, **kwargs):
+        nonlocal allowed
+        allowed = False
+        return result
+
+    store = SimpleNamespace(
+        _allm_extract_facts=AsyncMock(side_effect=model),
+        _apersist_new_facts=AsyncMock(), _aadmit_pinned_candidates=AsyncMock(),
+        arecord_extraction_progress=AsyncMock(),
+    )
+    with pytest.raises(PermissionError, match="revoked"):
+        await SignalsMixin.extract_facts(store, [], "Neko", fail_closed=True, authorization_check=authorize)
+    store._apersist_new_facts.assert_not_awaited()
+    store._aadmit_pinned_candidates.assert_not_awaited()
+    store.arecord_extraction_progress.assert_not_awaited()
+    with pytest.raises(PermissionError):
+        await SignalsMixin.extract_facts(store, [], "Neko", authorization_check=authorize)
+    assert store._allm_extract_facts.await_count == 1  # Already revoked: no second LLM call.
+
+
+@pytest.mark.parametrize("change_at", ["none", "language", "model", "model_empty", "model_unloaded", "ordinary_binding"])
+async def test_owner_extract_route_real_qr_identity_and_stage1_guard(tmp_path, monkeypatch, change_at):
+    from app.memory_server import received_extraction, routes, long_term_sync
+    from memory import trust_store
+    from memory.facts.signals import SignalsMixin
+    from utils.llm_client import HumanMessage
+
+    monkeypatch.setattr(trust_store, "pool_path", lambda: str(tmp_path / "trust.json"))
+    trust_store.reset_for_tests()
+    capture = Mock()
+    monkeypatch.setattr(long_term_sync, "queue_capture_after_extraction", capture)
+    try:
+        await trust_store.abind_owner_account(
+            "qq_official:owner", bound_by="user_ui" if change_at == "ordinary_binding" else "user_qq_qr",
+        )
+        async def language(*args, **kwargs):
+            if change_at == "language":
+                await trust_store.aunbind_owner_account("qq_official:owner")
+            return "zh"
+
+        async def model(*args, **kwargs):
+            if change_at in ("model", "model_empty"):
+                await trust_store.aunbind_owner_account("qq_official:owner")
+            if change_at == "model_unloaded":
+                trust_store._set_load_failed(True)
+            return [] if change_at == "model_empty" else [{"text": "I prefer tea"}]
+
+        class Store:
+            extract_facts = SignalsMixin.extract_facts
+            _allm_extract_facts = AsyncMock(side_effect=model)
+            _apersist_new_facts = AsyncMock(return_value=[{"text": "I prefer tea"}])
+            _aadmit_pinned_candidates = AsyncMock()
+            arecord_extraction_progress = AsyncMock()
+
+        store = Store()
+        monkeypatch.setattr(received_extraction.runtime, "fact_store", store)
+        monkeypatch.setattr(routes, "_resolve_foreground_memory_language", language)
+        req = routes.OwnerDmExtractRequest(
+            platform="qq_official", sender_id="owner", messages=["I prefer tea"],
+            message_provenance=[{"source_id": "owner_dm:native:M1", "created_at": 1_700_000_000_000}],
+        )
+        if change_at == "none":
+            assert await routes.api_owner_dm_extract(req, "Neko") == {"ok": True, "processed": 1}
+            msgs = store._allm_extract_facts.call_args.args[1]
+            assert len(msgs) == 1 and isinstance(msgs[0], HumanMessage)
+            assert msgs[0].additional_kwargs["memory_source_id"] == "owner_dm:native:M1"
+            store._apersist_new_facts.assert_awaited_once()
+            capture.assert_called_once_with("Neko")
+        else:
+            with pytest.raises(HTTPException) as error:
+                await routes.api_owner_dm_extract(req, "Neko")
+            assert error.value.status_code == (503 if change_at == "model_unloaded" else 403)
+            store._apersist_new_facts.assert_not_awaited()
+            store._aadmit_pinned_candidates.assert_not_awaited()
+            store.arecord_extraction_progress.assert_not_awaited()
+            capture.assert_not_called()
+            if change_at in ("language", "ordinary_binding"):
+                store._allm_extract_facts.assert_not_awaited()
+    finally:
+        trust_store.reset_for_tests()
+
+
+async def test_attachment_annotations_and_quotes_are_not_owner_facts(tmp_path):
+    async with setup(tmp_path) as s:
+        mid = await s.seed("I like tea. [quote: another person likes coffee]")
+        only_attachment = await s.seed("[image metadata, not read]")
+        for row_id, own_text in ((mid, "I like tea."), (only_attachment, "")):
+            await s.ledger.run(lambda conn, row_id=row_id, own_text=own_text: conn.execute(
+                "UPDATE channel_messages SET content_json=? WHERE id=?",
+                (json.dumps({"version": 1, "text": own_text, "attachments": []}), row_id),
+            ).rowcount)
+        assert (await s.run())["status"] == "consolidated"
+        assert s.memory.extract_calls[0]["messages"] == ["I like tea."]
+        assert (await s.cursor())["last_message_id"] == only_attachment

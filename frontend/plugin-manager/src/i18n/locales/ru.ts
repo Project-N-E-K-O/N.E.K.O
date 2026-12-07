@@ -64,6 +64,8 @@ export default {
     languageAuto: 'Авто'
   },
   nav: {
+    platformAdapters: 'Адаптеры платформ',
+    qqOfficial: 'QQ Official',
     collapseSidebar: 'Свернуть боковую панель',
     expandSidebar: 'Развернуть боковую панель',
     dashboard: 'Панель',

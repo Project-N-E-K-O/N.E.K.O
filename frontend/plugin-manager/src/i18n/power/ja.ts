@@ -1422,6 +1422,7 @@ const messages: PowerMessages = {
     owner: {
       title: '本人アカウントの紐付け',
       hint: '6 桁のペアリングコードを発行し、外部プラットフォームの DM で送信してからここで確定してください。',
+      dmOwner: 'DM のオーナー',
       startPairing: '6 桁コードを発行',
       empty: '外部プラットフォームの本人アカウントはまだ紐付けられていません。',
       unbind: '解除',

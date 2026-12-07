@@ -1,0 +1,336 @@
+"""Shared, bounded platform attachment ingestion; no persona or dialogue state."""
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import io
+import ipaddress
+import json
+import socket
+import time
+from urllib.parse import urljoin, urlsplit
+
+from config import nekopower_settings as settings
+from config.prompts.prompts_platform_input import PLATFORM_MEDIA_NOTE, PLATFORM_MEDIA_GUIDANCE
+
+
+class MediaError(ValueError):
+    """Stable, non-sensitive failure code for an individual attachment."""
+
+
+async def download_media(url: str) -> bytes:
+    """Fetch public HTTP(S) bytes with DNS pinning and no ambient credentials."""
+    import aiohttp
+
+    class PublicResolver(aiohttp.abc.AbstractResolver):
+        async def resolve(self, host, port=0, family=socket.AF_INET):
+            rows = await asyncio.get_running_loop().getaddrinfo(
+                host, port, type=socket.SOCK_STREAM, family=family,
+            )
+            if not rows or any(not _public_address(row[4][0]) for row in rows):
+                raise MediaError("unsafe_media_address")
+            # The connector connects to THESE addresses, never a second DNS lookup.
+            return [{"hostname": host, "host": row[4][0], "port": port,
+                     "family": row[0], "proto": row[2], "flags": socket.AI_NUMERICHOST}
+                    for row in rows]
+
+        async def close(self):
+            pass
+
+    timeout = aiohttp.ClientTimeout(total=settings.PLATFORM_MEDIA_DOWNLOAD_SECONDS)
+    connector = aiohttp.TCPConnector(resolver=PublicResolver(), use_dns_cache=False)
+    # No shared internal client, cookies, bearer tokens, proxy environment or decompression.
+    async with asyncio.timeout(settings.PLATFORM_MEDIA_DOWNLOAD_SECONDS):
+        async with aiohttp.ClientSession(connector=connector, timeout=timeout, trust_env=False,
+                                         cookie_jar=aiohttp.DummyCookieJar(),
+                                         auto_decompress=False) as client:
+            for _ in range(4):
+                _validate_url(url)
+                async with client.get(url, allow_redirects=False) as response:
+                    if response.status in {301, 302, 303, 307, 308}:
+                        url = urljoin(url, response.headers.get("Location", ""))
+                        continue
+                    if response.status != 200:
+                        raise MediaError("media_http_error")
+                    if response.headers.get("Content-Encoding", "identity").lower() != "identity":
+                        raise MediaError("media_encoded_response")
+                    if (response.content_length is not None
+                            and response.content_length > settings.PLATFORM_MEDIA_MAX_BYTES):
+                        raise MediaError("media_too_large")
+                    data = bytearray()
+                    async for chunk in response.content.iter_chunked(64 * 1024):
+                        if len(data) + len(chunk) > settings.PLATFORM_MEDIA_MAX_BYTES:
+                            raise MediaError("media_too_large")
+                        data.extend(chunk)
+                    if not data:
+                        raise MediaError("media_empty")
+                    return bytes(data)
+    raise MediaError("media_redirect_limit")
+
+
+def _public_address(address: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(address)
+        if isinstance(ip, ipaddress.IPv6Address):
+            # Reject transition/embedded addresses as well as local IPv6.
+            if (ip.ipv4_mapped or ip.sixtofour or ip.teredo or ip.is_site_local
+                    or ip in ipaddress.ip_network("64:ff9b::/96")
+                    or ip in ipaddress.ip_network("64:ff9b:1::/48")):
+                return False
+        return ip.is_global and not ip.is_multicast and not ip.is_unspecified
+    except ValueError:
+        return False
+
+
+def _validate_url(url: str) -> None:
+    try:
+        parsed = urlsplit(url)
+        if (len(url) > settings.PLATFORM_INPUT_MAX_URL_CHARS
+                or parsed.scheme not in {"http", "https"} or not parsed.hostname
+                or parsed.username is not None or parsed.password is not None
+                or parsed.port not in {None, 80, 443}
+                or any(ord(c) < 33 or ord(c) == 127 for c in url)
+                or "%" in parsed.hostname):
+            raise ValueError
+        try:
+            ipaddress.ip_address(parsed.hostname)
+        except ValueError:
+            pass  # Hostnames are validated against actual DNS results by the connector.
+        else:
+            if not _public_address(parsed.hostname):
+                raise ValueError
+    except (ValueError, TypeError):
+        raise MediaError("unsafe_media_url") from None
+
+
+def prepare_image(data: bytes) -> dict:
+    """Decode pixels, bound dimensions and strip metadata before model delivery."""
+    from PIL import Image, ImageOps
+
+    with Image.open(io.BytesIO(data)) as image:
+        if image.format not in {"JPEG", "PNG", "WEBP", "GIF", "BMP"}:
+            raise MediaError("image_format_unsupported")
+        if image.width * image.height > settings.PLATFORM_MEDIA_IMAGE_PIXELS:
+            raise MediaError("image_too_many_pixels")
+        animated = bool(getattr(image, "is_animated", False))
+        image.seek(0)
+        image = ImageOps.exif_transpose(image).convert("RGB")
+        image.thumbnail((settings.PLATFORM_MEDIA_IMAGE_EDGE, settings.PLATFORM_MEDIA_IMAGE_EDGE))
+        for quality in (85, 65, 45):
+            buffer = io.BytesIO()
+            image.save(buffer, format="JPEG", quality=quality)
+            if buffer.tell() <= settings.PLATFORM_MEDIA_IMAGE_BYTES:
+                return {"data": base64.b64encode(buffer.getvalue()).decode("ascii"),
+                        "mime_type": "image/jpeg", "first_frame_only": animated}
+    raise MediaError("image_too_large")
+
+
+def decode_audio(data: bytes) -> bytes:
+    """Decode an in-memory recording to the desktop ASR's mono PCM16 format."""
+    import av
+
+    # Never open a filename or let a playlist/container initiate nested I/O.
+    allowed = {"wav", "mp3", "ogg", "flac", "aac", "amr", "mov", "mp4", "m4a", "3gp", "3g2", "mj2", "matroska", "webm"}
+    limit = settings.PLATFORM_MEDIA_AUDIO_SECONDS * 16000 * 2
+    deadline = time.monotonic() + settings.PLATFORM_MEDIA_DOWNLOAD_SECONDS
+    result = bytearray()
+    if data.startswith((b"#!SILK", b"\x02#!SILK")):
+        raise MediaError("audio_silk_unsupported")
+    # Block nested file/protocol opens even if a demuxer probes a playlist.
+    def reject_external_io(*args, **kwargs):
+        raise MediaError("audio_external_io_forbidden")
+
+    with av.open(io.BytesIO(data), io_open=reject_external_io,
+                 options={"protocol_whitelist": "", "max_alloc": "16777216"}) as container:
+        if not set(container.format.name.split(",")).intersection(allowed):
+            raise MediaError("audio_format_unsupported")
+        if not container.streams.audio:
+            raise MediaError("audio_stream_missing")
+        if container.duration and container.duration / av.time_base > settings.PLATFORM_MEDIA_AUDIO_SECONDS:
+            raise MediaError("audio_too_long")
+        resampler = av.AudioResampler(format="s16", layout="mono", rate=16000)
+
+        def append(frames):
+            for frame in frames:
+                pcm = frame.to_ndarray().tobytes()
+                if len(result) + len(pcm) > limit:
+                    raise MediaError("audio_too_long")
+                result.extend(pcm)
+
+        for frame in container.decode(audio=0):
+            if time.monotonic() > deadline:
+                raise MediaError("audio_decode_timeout")
+            append(resampler.resample(frame))
+        append(resampler.resample(None))
+    if not result:
+        raise MediaError("audio_empty")
+    return bytes(result)
+
+
+def read_document(name: str, mime: str, data: bytes) -> dict:
+    """Reuse the desktop Office/PDF parser, with a bounded plain-text fallback."""
+    from utils.document_parser import DocumentLimits, DocumentParseError, parse_document
+
+    extension = name.lower().rsplit(".", 1)[-1]
+    if extension in {"txt", "md", "csv", "json", "log"}:
+        text = data.decode("utf-8-sig")
+        if "\x00" in text:
+            raise MediaError("document_binary_text")
+        return {"content": text[:settings.PLATFORM_MEDIA_TEXT_CHARS],
+                "truncated": len(text) > settings.PLATFORM_MEDIA_TEXT_CHARS}
+    try:
+        return parse_document(name, mime, data, limits=DocumentLimits(
+            max_document_bytes=settings.PLATFORM_MEDIA_MAX_BYTES,
+            max_extracted_chars=settings.PLATFORM_MEDIA_TEXT_CHARS,
+        ))
+    except DocumentParseError as exc:
+        raise MediaError(exc.code) from None
+
+
+def _observe_task(task):
+    """Retrieve failures even if every HTTP waiter disconnected."""
+    if not task.cancelled():
+        task.exception()
+
+
+class PlatformMediaResolver:
+    """Deduplicate bounded extraction jobs without accessing any chat history."""
+
+    def __init__(self, transcribe, *, downloader=None):
+        self.transcribe = transcribe
+        self.downloader = downloader or download_media
+        self.entries = {}
+        self.cpu_jobs = set()
+        self.slots = asyncio.Semaphore(settings.PLATFORM_MEDIA_CONCURRENCY)
+
+    async def resolve(self, character: str, contents: list[dict], *, allow_images=True) -> dict:
+        wire = json.dumps(contents, ensure_ascii=False, sort_keys=True)
+        if len(wire) > settings.PLATFORM_MEDIA_WIRE_CHARS:
+            raise MediaError("media_input_too_large")
+        key = hashlib.sha256((character + "\0" + str(allow_images) + "\0" + wire).encode()).hexdigest()
+        now = time.monotonic()
+        for old, (task, created) in list(self.entries.items()):
+            if task.done() and now - created > settings.PLATFORM_MEDIA_CACHE_SECONDS:
+                del self.entries[old]
+        entry = self.entries.get(key)
+        if entry is None:
+            if len(self.entries) >= settings.PLATFORM_MEDIA_CACHE_ENTRIES:
+                # Evict only finished entries; running jobs remain deduplicated.
+                old = next((k for k, (t, _) in self.entries.items() if t.done()), None)
+                if old is None:
+                    raise MediaError("media_busy")
+                del self.entries[old]
+            task = asyncio.create_task(self._resolve(character, contents, allow_images=allow_images))
+            task.add_done_callback(_observe_task)
+            self.entries[key] = (task, now)
+        else:
+            task = entry[0]
+        try:
+            # Retrying a dropped HTTP call joins the same ASR instead of billing twice.
+            return await asyncio.shield(task)
+        except Exception:
+            if self.entries.get(key, (None,))[0] is task:
+                self.entries.pop(key, None)
+            raise
+
+    async def _run_cpu(self, function, *args):
+        # Cancelling to_thread does NOT stop the worker. Keep timed-out workers
+        # counted until they actually finish, so hostile input cannot exhaust
+        # the shared executor by repeatedly cancelling and resubmitting parses.
+        if len(self.cpu_jobs) >= settings.PLATFORM_MEDIA_CONCURRENCY:
+            raise MediaError("media_decoder_busy")
+        task = asyncio.create_task(asyncio.to_thread(function, *args))
+        self.cpu_jobs.add(task)
+        task.add_done_callback(self.cpu_jobs.discard)
+        task.add_done_callback(_observe_task)
+        return await asyncio.shield(task)
+
+    async def _resolve(self, character, contents, *, allow_images):
+        async with asyncio.timeout(settings.PLATFORM_MEDIA_DOWNLOAD_SECONDS):
+            await self.slots.acquire()
+        try:
+            return await self._extract(character, contents, allow_images=allow_images)
+        finally:
+            self.slots.release()
+
+    async def _extract(self, character, contents, *, allow_images):
+        deadline = time.monotonic() + settings.PLATFORM_MEDIA_RESOLVE_SECONDS
+        images, messages = [], []
+        byte_count = 0
+        text_left = settings.PLATFORM_MEDIA_TEXT_CHARS
+        attachment_count = 0
+        for content in contents:
+            evidence = []
+            for attachment in content.get("attachments", []):
+                attachment_count += 1
+                item = {"type": attachment.get("type", "file"),
+                        "name": str(attachment.get("name", ""))[:256],
+                        "body_status": "unavailable"}
+                try:
+                    async with asyncio.timeout(max(0, deadline - time.monotonic())):
+                        if attachment_count > settings.PLATFORM_INPUT_MAX_ATTACHMENTS:
+                            raise MediaError("media_count_limit")
+                        if time.monotonic() >= deadline:
+                            raise MediaError("media_timeout")
+                        kind = item["type"]
+                        if kind == "image" and not allow_images:
+                            raise MediaError("vision_unavailable")
+                        if kind == "video":
+                            raise MediaError("video_unsupported")
+                        if kind != "image" and text_left <= 0:
+                            raise MediaError("media_text_budget_exhausted")
+                        if kind == "image" and len(images) >= settings.PLATFORM_MEDIA_MAX_IMAGES:
+                            raise MediaError("image_count_limit")
+                        transcript = attachment.get("transcript")
+                        if kind == "audio" and isinstance(transcript, str) and transcript.strip():
+                            transcript = transcript.strip()
+                            item.update(body_status="platform_transcript", text=transcript[:text_left])
+                            item["truncated"] = len(transcript) > text_left
+                            text_left -= len(item["text"])
+                        else:
+                            if byte_count >= settings.PLATFORM_MEDIA_BATCH_BYTES:
+                                raise MediaError("media_batch_too_large")
+                            url = attachment.get("url") or ""
+                            if not url:
+                                raise MediaError("media_url_missing")
+                            data = await self.downloader(url)
+                            byte_count += len(data)
+                            if byte_count > settings.PLATFORM_MEDIA_BATCH_BYTES:
+                                raise MediaError("media_batch_too_large")
+                            if kind == "image":
+                                image = await self._run_cpu(prepare_image, data)
+                                item.update(body_status="image_attached", image_index=len(images) + 1,
+                                            first_frame_only=image.pop("first_frame_only"))
+                                images.append(image)
+                            elif kind == "audio":
+                                pcm = await self._run_cpu(decode_audio, data)
+                                async with asyncio.timeout(settings.PLATFORM_MEDIA_ASR_SECONDS):
+                                    transcript = await self.transcribe(character, pcm)
+                                if not isinstance(transcript, str):
+                                    raise MediaError("audio_transcript_invalid")
+                                transcript = transcript.strip()
+                                if not transcript:
+                                    raise MediaError("audio_transcript_empty")
+                                item.update(body_status="transcribed", text=transcript[:text_left],
+                                            truncated=len(transcript) > text_left)
+                                text_left -= len(item["text"])
+                            else:
+                                document = await self._run_cpu(read_document, item["name"],
+                                                                  attachment.get("content_type", ""), data)
+                                item.update(body_status="extracted", text=document["content"][:text_left],
+                                            truncated=bool(document.get("truncated")) or len(document["content"]) > text_left)
+                                text_left -= len(item["text"])
+                except Exception as exc:
+                    # Never echo a URL, provider exception, path, key or raw content.
+                    item["reason"] = (str(exc) if isinstance(exc, MediaError) else
+                                      "media_timeout" if isinstance(exc, TimeoutError) else "media_read_failed")
+                evidence.append(item)
+            metadata = {"attachments": evidence}
+            if content.get("reference"):
+                metadata["reference"] = content["reference"]
+            text = str(content.get("text") or "")
+            if evidence or content.get("reference"):
+                text += "\n" + PLATFORM_MEDIA_NOTE.format(metadata=json.dumps(metadata, ensure_ascii=False))
+            messages.append(text)
+        return {"texts": messages, "images": images, "guidance": PLATFORM_MEDIA_GUIDANCE}

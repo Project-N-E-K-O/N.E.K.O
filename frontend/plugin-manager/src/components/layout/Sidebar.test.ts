@@ -7,11 +7,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import Sidebar from './Sidebar.vue'
 import { usePluginStore } from '@/stores/plugin'
 
-/**
- * 侧栏的适配器子项是进适配器界面页（`adapter/:id/ui`）的唯一入口，所以它的 `to` 必须
- * 把插件 id 编码后再放进路径段：`#` 不编码会被 URL 解析器当成片段、`?` 当成查询、
- * `/` 直接让 `:id` 匹配不上，点下去就是空白页（详情页那条路早就编码过了）。
- */
+/** Platform navigation stays bounded; individual adapters live on the catalog page. */
 
 vi.mock('@/i18n', () => ({
   getLocale: () => 'en-US',
@@ -38,6 +34,7 @@ async function mountSidebar(): Promise<{ container: HTMLDivElement; unmount: () 
   store.pluginSummaries = [
     { id: 'adapter#demo', name: '哈希适配器', type: 'adapter', status: 'running', version: '1.0.0' },
     { id: 'adapter?demo/next', name: '特殊适配器', type: 'adapter', status: 'running', version: '1.0.0' },
+    { id: 'mcp_adapter', name: 'MCP 适配器', type: 'adapter', status: 'running', version: '1.0.0' },
     { id: 'adapter_demo', name: '普通适配器', type: 'adapter', status: 'running', version: '1.0.0' },
     { id: 'study_companion', name: '普通插件', type: 'plugin', status: 'running', version: '1.0.0' },
   ] as never
@@ -101,15 +98,15 @@ describe('Sidebar navigation', () => {
     const mounted = await mountSidebar()
     const toggle = getByRole(mounted.container, 'button', { name: 'nav.adapters' })
     expect(toggle.getAttribute('aria-expanded')).toBe('true')
-    getByRole(mounted.container, 'button', { name: '哈希适配器' }).focus()
+    getByRole(mounted.container, 'button', { name: 'nav.platformAdapters' }).focus()
     toggle.click()
     await nextTick()
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
-    expect(queryByRole(mounted.container, 'button', { name: '哈希适配器' })).toBeNull()
+    expect(queryByRole(mounted.container, 'button', { name: 'nav.platformAdapters' })).toBeNull()
     expect(document.activeElement).toBe(toggle)
     toggle.click()
     await nextTick()
-    expect(getByRole(mounted.container, 'button', { name: '哈希适配器' })).toBeTruthy()
+    expect(getByRole(mounted.container, 'button', { name: 'nav.platformAdapters' })).toBeTruthy()
     mounted.unmount()
   })
 
@@ -202,14 +199,20 @@ describe('Sidebar navigation', () => {
     mcp.unmount()
   })
 
-  it('适配器子项的 id 编码后再进路径段，普通 id 不受影响', async () => {
+  it('平台总览与 MCP 平级，平台条目不无限追加到侧栏', async () => {
     const mounted = await mountSidebar()
+    expect(linkTo(mounted.container, 'nav.platformAdapters')).toBe('/adapters')
+    expect(linkTo(mounted.container, 'MCP 适配器')).toBe('/adapter/mcp_adapter/ui')
+    expect(linkTo(mounted.container, '普通适配器')).toBeNull()
+    expect(linkTo(mounted.container, '特殊适配器')).toBeNull()
+    expect(linkTo(mounted.container, 'nav.qqOfficial')).toBeNull()
+    mounted.unmount()
+  })
 
-    expect(linkTo(mounted.container, '哈希适配器'), '带 # 的 id 没编码，点下去会被当成 URL 片段').toBe(
-      '/adapter/adapter%23demo/ui',
-    )
-    expect(linkTo(mounted.container, '普通适配器')).toBe('/adapter/adapter_demo/ui')
-    expect(linkTo(mounted.container, '特殊适配器')).toBe('/adapter/adapter%3Fdemo%2Fnext/ui')
+  it.each(['/adapters', '/adapters/qq-official', '/adapter/adapter%23demo/ui'])('平台子页 %s 高亮总览入口', async (path) => {
+    routeState.path = path
+    const mounted = await mountSidebar()
+    expect(getByRole(mounted.container, 'button', { name: 'nav.platformAdapters' }).getAttribute('aria-current')).toBe('page')
     mounted.unmount()
   })
 

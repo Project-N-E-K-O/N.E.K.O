@@ -1422,6 +1422,7 @@ const messages: PowerMessages = {
     owner: {
       title: '本人账号',
       hint: '生成 6 位码并私聊发送，再回此处确认。',
+      dmOwner: '私聊主人',
       startPairing: '生成 6 位码',
       empty: '暂未绑定账号。',
       unbind: '解绑',

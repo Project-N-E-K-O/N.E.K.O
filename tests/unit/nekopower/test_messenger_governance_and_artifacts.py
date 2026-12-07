@@ -1875,7 +1875,9 @@ async def test_codex_round4_and_coderabbit_round3_regressions(
     now = [1_765_500_000.0]
     bridge = _FakeMemoryBridge({"qq:10001"})
     conv = RecentConversation(clock=lambda: now[0])
-    host = NekoPowerHost(root=tmp_path / "np_r4", memory_bridge=bridge, conversation=conv)
+    from tests.unit.nekopower.host_fakes import fake_character_persona
+    host = NekoPowerHost(root=tmp_path / "np_r4", memory_bridge=bridge, conversation=conv,
+                         character_persona_provider=fake_character_persona)
     host.governance._clock = lambda: now[0]
     host.channel_adapter._clock = lambda: now[0]
     host.shared_artifacts._clock = lambda: now[0]
@@ -4056,7 +4058,9 @@ async def test_governance_round18_regressions(tmp_path: Path) -> None:
     now = [1_770_500_000.0]
     bridge = _FakeMemoryBridge({"qq:10001"})
     conv = RecentConversation(clock=lambda: now[0])
-    host = NekoPowerHost(root=tmp_path / "np_r18", memory_bridge=bridge, conversation=conv)
+    from tests.unit.nekopower.host_fakes import fake_character_persona
+    host = NekoPowerHost(root=tmp_path / "np_r18", memory_bridge=bridge, conversation=conv,
+                         character_persona_provider=fake_character_persona)
     host.governance._clock = lambda: now[0]
     host.channel_adapter._clock = lambda: now[0]
     host.shared_artifacts._clock = lambda: now[0]

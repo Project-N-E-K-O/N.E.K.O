@@ -45,7 +45,7 @@
         <button
           ref="adapterToggle"
           class="nav-group-toggle"
-          :class="{ 'nav-group-toggle--active': !adaptersExpanded && route.path.startsWith('/adapter/') }"
+          :class="{ 'nav-group-toggle--active': !adaptersExpanded && (route.path === '/adapters' || route.path.startsWith('/adapter/') || route.path.startsWith('/adapters/')) }"
           type="button"
           :aria-label="t('nav.adapters')"
           :title="collapsed ? t('nav.adapters') : undefined"
@@ -63,16 +63,16 @@
             <router-link
               v-for="adapter in adapters"
               :key="adapter.id"
-              :to="`/adapter/${encodeURIComponent(adapter.id)}/ui`"
+              :to="adapter.path"
               custom
               v-slot="{ isActive, navigate }"
             >
               <button
                 class="nav-item nav-item--sub"
-                :class="{ 'nav-item--active': isActive }"
+                :class="{ 'nav-item--active': isActive || isAdapterActive(adapter.id) }"
                 :aria-label="adapter.name"
                 :title="collapsed ? adapter.name : undefined"
-                :aria-current="isActive ? 'page' : undefined"
+                :aria-current="isActive || isAdapterActive(adapter.id) ? 'page' : undefined"
                 @click="navigate"
               >
                 <el-icon class="nav-item__icon"><Link /></el-icon>
@@ -119,7 +119,18 @@ const route = useRoute()
 const { t } = useI18n()
 const pluginStore = usePluginStore()
 
-const adapters = computed(() => pluginStore.pluginSummariesWithStatus.filter((p) => p.type === 'adapter'))
+const adapters = computed(() => [
+  { id: '@host:platforms', name: t('nav.platformAdapters'), path: '/adapters' },
+  ...pluginStore.pluginSummariesWithStatus.filter((p) => p.type === 'adapter' && p.id === 'mcp_adapter').map(p => ({
+    id: p.id, name: p.name, path: `/adapter/${encodeURIComponent(p.id)}/ui`,
+  })),
+])
+
+function isAdapterActive(id: string): boolean {
+  if (id !== '@host:platforms') return false
+  return route.path === '/adapters' || route.path.startsWith('/adapters/') ||
+    (route.path.startsWith('/adapter/') && route.path !== '/adapter/mcp_adapter/ui')
+}
 
 type NavItem = { path: string; icon: Component; label: string; guideId?: string; sub?: boolean }
 // `sub`: what belongs to the entry above it, shown indented below it.

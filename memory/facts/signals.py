@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 from config import (
     EVIDENCE_DETECT_SIGNALS_MAX_OBSERVATIONS,
@@ -624,6 +625,7 @@ class SignalsMixin:
         reconciled_facts: list[dict] | None = None,
         conversation_at: datetime | None = None,
         label_own_words: bool = False,
+        authorization_check: Callable[[], None] | None = None,
     ) -> list[dict]:
         """Stage-1-only backward-compat entry.
 
@@ -661,6 +663,12 @@ class SignalsMixin:
         ``conversation_at``: when the turn took place, for the pinned-fact
         section (a turn replayed after a restart is older than now).
         """  # noqa: DOCSTRING_CJK
+        # This synchronous guard may raise on revoked/unavailable authority. It is
+        # deliberately outside the best-effort LLM error handling. It also guards
+        # the empty-result path, which can drain pending facts and persist progress.
+        # It is not a transaction lock or rollback of a commit already in flight.
+        if authorization_check is not None:
+            authorization_check()
         memory_subject = coerce_subject(subject)
         expected_subject_generation = (
             self._subject_forget_generation(lanlan_name, memory_subject)
@@ -672,6 +680,8 @@ class SignalsMixin:
             speaker_label=speaker_label,
             label_own_words=label_own_words,
         )
+        if authorization_check is not None:
+            authorization_check()
         if extracted is None and fail_closed:
             raise FactExtractionFailed(
                 f"Stage-1 LLM call failed for {lanlan_name!r} (fail_closed caller)"

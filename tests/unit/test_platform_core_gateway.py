@@ -1,0 +1,499 @@
+"""Live conversation routing; fake providers/network, real Core output/access."""
+import asyncio
+from dataclasses import replace
+from queue import Queue
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from main_logic.platform_gateway import OwnerDialogueGateway, OwnerDialogueRequest
+from main_logic.platform_turn import (
+    DialogueIngress, OwnerTurnAccess, PlatformTurnOutput, bind_platform_turn,
+    current_platform_turn, dialogue_access_for,
+)
+
+pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+
+
+def request(**changes):
+    return replace(OwnerDialogueRequest("cat", "qq_official", "owner", "owner", "event1", "QQ text"), **changes)
+
+
+class Manager:
+    def __init__(self):
+        self._dialogue_ingress = DialogueIngress()
+        self.session = SimpleNamespace(is_idle=lambda: True)
+        self.is_active = self.session_ready = True
+        self.websocket = object()
+        self.input_mode = "text"
+        self.history = ["desktop earlier"]
+        self.calls = 0
+        self._finalize_turn_after_emit = AsyncMock()
+        self.start_session = AsyncMock(side_effect=self.start)
+
+    async def start(self, socket, **kwargs):
+        assert socket is self.websocket
+        self.is_active = self.session_ready = True
+
+    async def _process_stream_input(self, message):
+        self.calls += 1
+        turn = current_platform_turn(self)
+        assert turn.access.allows("desktop_context")
+        assert not turn.access.allows("tool", tool_name="dispatch_task")
+        assert message["source"] == "platform_owner"
+        self.history.append(message["data"])
+        await turn.output.send_text({"type": "gemini_response", "request_id": message["request_id"],
+                                     "text": " / ".join(self.history)})
+        await turn.output.send_turn_end({"data": "turn end", "request_id": message["request_id"]})
+
+
+async def test_shared_manager_history_no_websocket_or_policy_swap():
+    manager = Manager()
+    socket = manager.websocket
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True))
+    result = await gateway.submit(request())
+    assert result["ok"] and "desktop earlier / QQ text" == result["text"]
+    assert manager.history[-1] == "QQ text"
+    assert manager.websocket is socket and dialogue_access_for(manager) is None
+    manager.history.append("desktop after")
+    assert "desktop after" in (await gateway.submit(request(request_id="event2")))["text"]
+    assert manager.calls == 2
+
+
+async def test_headless_starts_real_session_without_fake_socket():
+    manager = Manager()
+    manager.is_active = manager.session_ready = False
+    manager.websocket = None
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True))
+    assert (await gateway.submit(request()))["ok"]
+    manager.start_session.assert_awaited_once_with(None, new=False, input_mode="text")
+    assert manager.websocket is None
+
+
+@pytest.mark.parametrize("attribute,value", [
+    ("input_mode", "audio"), ("_takeover_active", True), ("is_starting", True),
+    ("pending_input_data", [1]), ("_request_staged_images", [1]),
+])
+async def test_busy_modes_never_generate_and_can_retry(attribute, value):
+    manager = Manager()
+    setattr(manager, attribute, value)
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True))
+    result = await gateway.submit(request())
+    assert result == {"ok": False, "text": "", "reason": "session_busy", "started": False}
+    assert manager.calls == 0 and not gateway.entries
+
+
+async def test_duplicate_request_shares_task_conflicting_text_rejected():
+    manager = Manager()
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True))
+    results = await asyncio.gather(*(gateway.submit(request()) for _ in range(4)))
+    assert manager.calls == 1 and all(result == results[0] for result in results)
+    assert (await gateway.submit(request(text="changed")))["reason"] == "request_conflict"
+
+
+async def test_revoked_owner_cannot_get_cached_private_reply():
+    manager = Manager()
+    auth = AsyncMock(return_value=True)
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, auth)
+    assert (await gateway.submit(request()))["ok"]
+    auth.return_value = False
+    assert not (await gateway.submit(request()))["text"]
+    assert manager.calls == 1
+
+
+async def test_revocation_while_generating_suppresses_output():
+    manager = Manager()
+    auth = AsyncMock(return_value=True)
+    original = manager._process_stream_input
+    async def run(message):
+        await original(message)
+        auth.return_value = False
+    manager._process_stream_input = run
+    result = await OwnerDialogueGateway(lambda: {"cat": manager}, auth).submit(request())
+    assert result["started"] and not result["text"]
+
+
+async def test_cancelled_http_waiter_does_not_cancel_generation():
+    manager = Manager()
+    entered, release = asyncio.Event(), asyncio.Event()
+    original = manager._process_stream_input
+    async def run(message):
+        entered.set()
+        await release.wait()
+        await original(message)
+    manager._process_stream_input = run
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True))
+    waiter = asyncio.create_task(gateway.submit(request()))
+    await entered.wait()
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+    release.set()
+    assert (await gateway.submit(request()))["ok"]
+    assert manager.calls == 1
+
+
+async def test_desktop_platform_desktop_order_without_changing_desktop_barge_in():
+    lane = DialogueIngress()
+    order = []
+    release = asyncio.Event()
+    async def desktop1():
+        async with lane.desktop():
+            order.append("desktop1")
+            await release.wait()
+    async def platform():
+        async with lane.platform():
+            order.append("platform")
+    async def desktop2():
+        async with lane.desktop():
+            order.append("desktop2")
+    one = asyncio.create_task(desktop1())
+    await asyncio.sleep(0)
+    two = asyncio.create_task(platform())
+    await asyncio.sleep(0)
+    three = asyncio.create_task(desktop2())
+    await asyncio.sleep(0)
+    assert order == ["desktop1"]
+    release.set()
+    await asyncio.wait_for(asyncio.gather(one, two, three), 2)
+    assert order == ["desktop1", "platform", "desktop2"]
+
+
+async def test_late_callback_never_uses_desktop_or_next_turn_output():
+    manager = Manager()
+    port, access = PlatformTurnOutput("a"), OwnerTurnAccess()
+    release = asyncio.Event()
+    async def late():
+        await release.wait()
+        turn = current_platform_turn(manager)
+        assert turn.output is port
+        assert not turn.access.allows("desktop_context")
+        return await turn.output.send_text({"request_id": "a", "text": "late"})
+    async with bind_platform_turn(manager, port, access):
+        task = asyncio.create_task(late())
+    release.set()
+    assert await task is False
+    assert port.parts == []
+
+
+async def test_real_core_publication_routes_only_request_and_keeps_memory(monkeypatch):
+    from main_logic.core import LLMSessionManager, manager as manager_module
+    from tests.unit.session_handoff_harness import MemoryConfig, ConnectedSocket
+    from main_logic import public_knowledge
+    monkeypatch.setattr(public_knowledge, "schedule_availability_refresh", lambda *a, **k: None)
+    monkeypatch.setattr(manager_module, "get_config_manager", lambda: MemoryConfig())
+    manager = LLMSessionManager(Queue(), "cat", "persona")
+    manager.websocket = ConnectedSocket()
+    manager._push_focus_thinking = AsyncMock()
+    manager._flush_ai_turn_text_to_tracker = lambda **kwargs: None
+    port = PlatformTurnOutput("request")
+    async with bind_platform_turn(manager, port, OwnerTurnAccess()):
+        assert manager._is_dialogue_tool_allowed("recall_memory")
+        assert not manager._is_dialogue_tool_allowed("dispatch_task")
+        assert not await manager._maybe_handle_mini_game_magic_command({"data": "/一起看"})
+        await manager.send_lanlan_response("reply", True, request_id="request",
+                                          track_ai_turn=False, cache_for_new_session=False)
+        await manager._emit_turn_end("request")
+    assert port.parts == ["reply"] and port.ended.is_set()
+    assert not manager.websocket.messages
+    queued = list(manager.sync_message_queue.queue)
+    assert queued[0]["data"]["metadata"]["source"] == "platform_owner"
+    assert manager._is_dialogue_tool_allowed("dispatch_task")
+
+
+async def test_router_requires_signed_internal_proof_even_on_loopback(monkeypatch):
+    from main_routers import platform_dialogue_router as routes
+    from utils.instance_access import INTERNAL_SERVICE_HEADER, internal_service_proof
+    monkeypatch.setattr(routes, "instance_key", lambda: "test-key")
+    app = FastAPI()
+    app.include_router(routes.router)
+    app.state.platform_dialogue_gateway = SimpleNamespace(submit=AsyncMock(return_value={"ok": True}))
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+    body = request().__dict__
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:48911") as client:
+        assert (await client.post("/internal/platform/dialogue", json=body)).status_code == 403
+        proof = internal_service_proof("test-key", "POST", "/internal/platform/dialogue", port=48911)
+        response = await client.post("/internal/platform/dialogue", json=body, headers={INTERNAL_SERVICE_HEADER: proof})
+        assert response.status_code == 200, response.text
+        wrong = internal_service_proof("test-key", "POST", "/wrong", port=48911)
+        assert (await client.post("/internal/platform/dialogue", json=body,
+                                  headers={INTERNAL_SERVICE_HEADER: wrong})).status_code == 403
+    app.state.platform_dialogue_gateway.submit.assert_awaited_once()
+
+
+async def test_history_copy_does_not_duplicate_owner_fact_extraction_or_dispatch():
+    from app.memory_server.rows import _iter_role_tagged_rows
+    from main_logic.cross_server import _turn_to_check
+    from memory.message_sources import is_platform_owner_memory_message
+    message = {"type": "human", "data": {"content": "QQ owner",
+               "metadata": {"source": "platform_owner"}}}
+    assert is_platform_owner_memory_message(message)
+    assert list(_iter_role_tagged_rows([(1, "s", message)])) == []
+    assert _turn_to_check([{"role": "user", "content": "remote", "metadata": {"sources": ["platform_owner"]}},
+                           {"role": "assistant", "content": "reply"}]) is None
+
+
+@pytest.mark.parametrize("with_media", [False, True])
+async def test_actual_core_text_ingress_reuses_session_and_callbacks(monkeypatch, with_media):
+    from main_logic import core, public_knowledge, turn_context as tc
+    from tests.unit.test_core_game_route_memory_contract import (
+        _make_callback_media_manager, _make_offline_session_for_callback_media,
+    )
+    session = _make_offline_session_for_callback_media()
+    manager = _make_callback_media_manager(session)
+    manager._dialogue_ingress = DialogueIngress()
+    manager.input_mode = "text"
+    manager.memory_server_port = 1
+    manager.session_start_time = None
+    manager._finalize_turn_after_emit = AsyncMock()
+    manager._push_focus_thinking = AsyncMock()
+    manager._flush_ai_turn_text_to_tracker = lambda **kw: None
+    # Restore the real publisher, which the older harness stubs for media tests.
+    del manager.send_lanlan_response
+    manager.sync_message_queue = Queue()
+    session.is_idle = lambda: True
+    session.history = ["desktop earlier"]
+    monkeypatch.setattr(core, "aload_global_conversation_settings", AsyncMock(return_value={}))
+    monkeypatch.setattr(core, "dispatch_text_user_message", lambda *a: None)
+    monkeypatch.setattr(public_knowledge, "tool_available", lambda: False)
+    monkeypatch.setattr(tc, "_post_json", AsyncMock(return_value={}))
+    seen = []
+
+    async def stream_text(text, **kwargs):
+        seen.append((list(session.history), current_platform_turn(manager)))
+        session.history.append(text)
+        transcript = kwargs.get("input_transcript_callback")
+        if transcript:
+            await transcript(text)
+        reply = "reply to " + text
+        await manager.handle_text_data(reply, True)
+        session.history.append(reply)
+        await kwargs["response_done_callback"]()
+
+    session.stream_text = AsyncMock(side_effect=stream_text)
+    resolve = AsyncMock(return_value={"texts": ["QQ text"], "guidance": "", "images": [{"data": "actual-pixels"}]})
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True), resolve_media=resolve)
+    contents = [{"attachments": [{"type": "image", "url": "https://cdn.example/i"}]}] if with_media else []
+    result = await gateway.submit(request(contents=contents))
+    assert result["ok"] and result["started"]
+    assert result["text"].replace("\n", "").strip() == "reply to QQ text"
+    if with_media:
+        assert session.stream_text.call_args.kwargs["turn_images"] == ["actual-pixels"]
+    else:
+        assert "turn_images" not in session.stream_text.call_args.kwargs
+    assert not session._pending_images
+    assert manager.session is session
+    assert seen[0][0] == ["desktop earlier"] and seen[0][1] is not None
+    await manager.stream_data({"input_type": "text", "data": "desktop after", "request_id": "desktop2"})
+    assert session.stream_text.await_count == 2
+    assert [text.replace("\n", "").strip() for text in seen[1][0]] == ["desktop earlier", "QQ text", "reply to QQ text"]
+    assert "turn_images" not in session.stream_text.call_args.kwargs
+    assert not session._pending_images
+    assert seen[1][1] is None
+    messages = list(manager.sync_message_queue.queue)
+    assert any(m.get("data", {}).get("metadata", {}).get("source") == "platform_owner"
+               for m in messages if isinstance(m.get("data"), dict))
+
+
+async def test_trust_temporarily_unavailable_can_retry_without_generation():
+    manager = Manager()
+    auth = AsyncMock(return_value=None)
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, auth)
+    result = await gateway.submit(request())
+    assert result["reason"] == "session_busy" and not result["started"]
+    assert manager.calls == 0
+    auth.return_value = True
+    assert (await gateway.submit(request()))["ok"]
+
+
+async def test_assistant_archive_preserves_platform_origin():
+    from main_logic.cross_server import _assistant_history_message
+    from memory.message_sources import is_platform_owner_memory_message
+    message = _assistant_history_message("reply", None, source="platform_owner")
+    assert is_platform_owner_memory_message(message)
+
+
+async def test_request_policy_does_not_poison_persistent_tool_snapshots(monkeypatch):
+    from main_logic.core import LLMSessionManager, manager as manager_module
+    from main_logic import public_knowledge
+    from main_logic.tool_calling import ToolDefinition, ToolRegistry
+    from tests.unit.session_handoff_harness import MemoryConfig
+    monkeypatch.setattr(public_knowledge, "schedule_availability_refresh", lambda *a, **k: None)
+    monkeypatch.setattr(manager_module, "get_config_manager", lambda: MemoryConfig())
+    manager = LLMSessionManager(Queue(), "cat", "persona")
+    manager.tool_registry = ToolRegistry()
+    for name in ("dispatch_task", "recall_memory"):
+        manager.tool_registry.register(ToolDefinition(name=name, description=name, handler=AsyncMock()))
+    from unittest.mock import Mock
+    manager.session = SimpleNamespace(set_tools=Mock(), set_tool_call_handler=Mock())
+    async with bind_platform_turn(manager, PlatformTurnOutput("request"), OwnerTurnAccess()):
+        assert [t.name for t in manager._dialogue_tool_definitions()] == ["recall_memory"]
+        await manager._sync_tools_to_active_session()
+        assert {t.name for t in manager.session.set_tools.call_args.args[0]} == {"recall_memory", "dispatch_task"}
+        assert not manager._is_dialogue_tool_allowed("dispatch_task")
+    assert manager._is_dialogue_tool_allowed("dispatch_task")
+
+
+async def test_core_timeout_never_replays_a_started_turn(monkeypatch):
+    from config import nekopower_settings as settings
+    monkeypatch.setattr(settings, "PLATFORM_CORE_TURN_TIMEOUT_SECONDS", 0.02)
+    manager = Manager()
+    async def never_finishes(message):
+        manager.calls += 1
+        await asyncio.Event().wait()
+    manager._process_stream_input = never_finishes
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True))
+    first = await gateway.submit(request())
+    assert first["reason"] == "core_timeout" and first["started"]
+    assert await gateway.submit(request()) == first
+    assert manager.calls == 1 and manager._dialogue_ingress.platform_waiters == 0
+
+
+async def test_replaced_session_response_is_not_delivered():
+    manager = Manager()
+    original = manager._process_stream_input
+    async def replaced(message):
+        await original(message)
+        manager.session = object()
+    manager._process_stream_input = replaced
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True))
+    result = await gateway.submit(request())
+    assert result["reason"] == "core_session_changed" and result["started"] and not result["text"]
+
+
+async def test_platform_history_copy_skips_off_mode_fact_extraction(monkeypatch):
+    from unittest.mock import MagicMock
+    from app import memory_server
+    from utils.llm_client import HumanMessage, AIMessage
+    fact = MagicMock(extract_facts=AsyncMock())
+    persona = MagicMock(arecord_mentions=AsyncMock())
+    reflection = MagicMock(arecord_mentions=AsyncMock(), aload_surfaced=AsyncMock(return_value=[]))
+    monkeypatch.setattr(memory_server.runtime, "fact_store", fact)
+    monkeypatch.setattr(memory_server.runtime, "persona_manager", persona)
+    monkeypatch.setattr(memory_server.runtime, "reflection_engine", reflection)
+    monkeypatch.setattr(memory_server.gates, "_ais_powerful_memory_enabled", AsyncMock(return_value=False))
+    await memory_server._run_post_turn_signals([
+        HumanMessage(content="private owner fact", metadata={"source": "platform_owner"}),
+        AIMessage(content="reply", metadata={"source": "platform_owner"}),
+    ], "cat")
+    fact.extract_facts.assert_not_awaited()
+    persona.arecord_mentions.assert_not_awaited()
+
+
+async def test_real_headless_text_start_lifecycle(monkeypatch):
+    from main_logic import public_knowledge
+    from main_logic.core import lifecycle
+    from tests.unit.session_handoff_harness import make_full_manager, drain_manager, ProviderClient
+    monkeypatch.setattr(public_knowledge, "schedule_availability_refresh", lambda *a, **k: None)
+    manager, created, clients = await make_full_manager(monkeypatch)
+    class Offline(ProviderClient):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self.allow_connect.set()
+            clients.append(self)
+    monkeypatch.setattr(lifecycle, "OmniOfflineClient", Offline)
+    manager.websocket = None
+    try:
+        await asyncio.wait_for(manager.start_session(None, new=False, input_mode="text"), 5)
+        assert manager.is_active and manager.session_ready
+        assert isinstance(manager.session, Offline)
+        assert manager.websocket is None
+    finally:
+        await drain_manager(manager, clients)
+
+
+async def test_live_voice_never_reserves_platform_lane():
+    manager = Manager()
+    manager.input_mode = "audio"
+    from contextlib import asynccontextmanager
+    @asynccontextmanager
+    async def forbidden():
+        pytest.fail("QQ must not pause the microphone to check ownership")
+        yield
+    manager._dialogue_ingress.platform = forbidden
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True))
+    assert (await gateway.submit(request()))["reason"] == "session_busy"
+
+
+@pytest.mark.parametrize("profile,expected", [({"loaded": False}, None),
+    ({"is_owner": True}, True), ({"is_owner_dm": True}, True), ({"is_owner": False}, False)])
+async def test_authority_profile_semantics(monkeypatch, profile, expected):
+    from main_routers import platform_dialogue_router as routes
+    response = httpx.Response(200, json=profile, request=httpx.Request("GET", "http://test/trust"))
+    monkeypatch.setattr(routes, "get_internal_http_client", lambda: SimpleNamespace(get=AsyncMock(return_value=response)))
+    assert await routes._authorize(request()) is expected
+
+
+async def test_authority_transport_failure_is_unavailable_not_revocation(monkeypatch):
+    from main_routers import platform_dialogue_router as routes
+    monkeypatch.setattr(routes, "get_internal_http_client", lambda: SimpleNamespace(get=AsyncMock(side_effect=httpx.ReadTimeout("private"))))
+    assert await routes._authorize(request()) is None
+
+
+async def test_media_identity_and_revocation_are_rechecked():
+    manager = Manager()
+    auth = AsyncMock(return_value=True)
+    async def resolve(*args):
+        auth.return_value = False
+        return {"texts": ["secret"], "guidance": "", "images": [{"data": "pixels"}]}
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, auth, resolve_media=resolve)
+    result = await gateway.submit(request(contents=[{"attachments": [{"type": "image"}]}]))
+    assert result["reason"] == "owner_not_authorized" and not result["started"]
+    assert manager.calls == 0 and manager.history == ["desktop earlier"]
+
+
+async def test_media_fingerprint_prevents_changed_attachment_replay():
+    manager = Manager()
+    resolve = AsyncMock(return_value={"texts": ["voice"], "guidance": "", "images": []})
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True), resolve_media=resolve)
+    contents = [{"attachments": [{"type": "audio", "url": "https://cdn.example/a"}]}]
+    assert (await gateway.submit(request(contents=contents)))["ok"]
+    assert (await gateway.submit(request(contents=contents)))["ok"]
+    assert resolve.await_count == manager.calls == 1
+    changed = [{"attachments": [{"type": "audio", "url": "https://cdn.example/b"}]}]
+    assert (await gateway.submit(request(contents=changed)))["reason"] == "request_conflict"
+
+
+async def test_media_route_requires_service_proof_and_has_no_dialogue(monkeypatch):
+    from main_routers import platform_dialogue_router as routes
+    from utils.instance_access import internal_service_proof, INTERNAL_SERVICE_HEADER
+    app = FastAPI()
+    app.include_router(routes.router)
+    app.state.platform_media_resolver = SimpleNamespace(resolve=AsyncMock(return_value={"texts": [], "images": []}))
+    monkeypatch.setattr(routes, "instance_key", lambda: "test-key")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:48911") as client:
+        body = {"character": "cat", "contents": [{"text": "x"}]}
+        assert (await client.post("/internal/platform/media", json=body)).status_code == 403
+        proof = internal_service_proof("test-key", "POST", "/internal/platform/media", port=48911)
+        response = await client.post("/internal/platform/media", json=body, headers={INTERNAL_SERVICE_HEADER: proof})
+        assert response.status_code == 200
+    app.state.platform_media_resolver.resolve.assert_awaited_once_with("cat", [{"text": "x"}], allow_images=True)
+    assert not hasattr(app.state, "platform_dialogue_gateway")
+
+
+async def test_voice_transcript_reaches_shared_core_without_unreadable_fallback():
+    from config.prompts.prompts_platform_input import PLATFORM_AUDIO_GUIDANCE
+    from nekopower.host.platform_input import render_content
+    from utils.platform_media import PlatformMediaResolver
+
+    content = {"text": "", "attachments": [{"type": "audio", "name": "voice.amr",
+               "transcript": "Can you hear me?", "url": "https://example.com/secret"}]}
+    fallback = render_content("", content)
+    download, transcribe = AsyncMock(), AsyncMock()
+    resolver = PlatformMediaResolver(transcribe, downloader=download)
+    manager = Manager()
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True),
+                                    resolve_media=resolver.resolve)
+    result = await gateway.submit(request(text=fallback, contents=[content]))
+    assert result["ok"] and manager.calls == 1
+    turn = manager.history[-1]
+    assert PLATFORM_AUDIO_GUIDANCE in turn and "Can you hear me?" in turn
+    assert '"body_status": "platform_transcript"' in turn
+    assert "NOT been downloaded or read" not in turn and '"body_status": "not_read"' not in turn
+    assert "https://example.com/secret" not in turn
+    assert manager.history[0] == "desktop earlier"
+    download.assert_not_awaited()
+    transcribe.assert_not_awaited()

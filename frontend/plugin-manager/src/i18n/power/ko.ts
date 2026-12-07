@@ -1422,6 +1422,7 @@ const messages: PowerMessages = {
     owner: {
       title: '본인 계정 연결',
       hint: '6자리 페어링 코드를 발급해 외부 플랫폼 DM으로 보낸 뒤 이곳에서 연결을 확정하세요.',
+      dmOwner: 'DM 소유자',
       startPairing: '6자리 코드 발급',
       empty: '연결된 외부 플랫폼 본인 계정이 아직 없습니다.',
       unbind: '연결 해제',

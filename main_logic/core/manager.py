@@ -33,6 +33,10 @@ from queue import Queue
 import soxr
 from ._shared import logger, ContextAppendResult, _ReplyTurn
 
+from main_logic.dialogue_output import DialogueOutput
+from main_logic.dialogue_context import DialogueContextSource
+from main_logic.dialogue_access import DialogueAccessPolicy
+
 from .context_append import ContextAppendMixin
 from .focus import FocusMixin
 from .tts_runtime import TtsRuntimeMixin
@@ -75,7 +79,21 @@ class LLMSessionManager(
     # signal lost" case. Mirror of ProactiveDeliveryManager.max_play_s.
     _VOICE_PLAYBACK_STALE_S = 45.0
 
-    def __init__(self, sync_message_queue, lanlan_name, lanlan_prompt):
+    def __init__(
+        self, sync_message_queue, lanlan_name, lanlan_prompt,
+        *, dialogue_output: DialogueOutput | None = None,
+        dialogue_context: DialogueContextSource | None = None,
+        dialogue_access: DialogueAccessPolicy | None = None,
+    ):
+        # Host-owned output for an isolated session, never a message-level override.
+        # None preserves the desktop transport and all existing call sites.
+        self._dialogue_output = dialogue_output
+        # Bootstrap source only; not a grant of platform memory/tool access.
+        self._dialogue_context = dialogue_context
+        # Explicit host policy; custom output/context is not owner proof.
+        self._dialogue_access = dialogue_access
+        from main_logic.platform_turn import DialogueIngress
+        self._dialogue_ingress = DialogueIngress()
         self.websocket = None
         self.sync_message_queue = sync_message_queue
         self.session = None

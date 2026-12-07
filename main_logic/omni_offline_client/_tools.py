@@ -13,6 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from utils.llm_client.generation import GenerationStream
 from utils.screen_comment_guard import project_screen_history, strip_screen_labels
 
 from ._turn_context import _TurnContextMixin, is_turn_context_message
@@ -442,12 +443,16 @@ class _ToolingMixin(_TurnContextMixin):
         if not generation_is_active():
             return
         received_any = False
+        # PROMPT-INTEGRATION: core.generation -- share request execution with
+        # platform dialogue, not its history, identity, tools or reply delivery.
+        # Keep desktop first-chunk receipt semantics in this caller.
         try:
-            async for chunk in self.llm.astream(messages, **overrides):  # noqa: LLM_INPUT_BUDGET  # dialog messages bounded by SESSION_ARCHIVE_TRIGGER_TOKENS + RECENT_PER_MESSAGE_MAX_TOKENS truncation; output budget set per-call via overrides.
-                received_any = True
-                # No cancellation check here: the caller publishes what this
-                # request delivered on its first chunk, then checks.
-                yield chunk
+            async with GenerationStream(self.llm, messages, overrides=overrides) as generation:
+                async for chunk in generation:
+                    received_any = True
+                    # No cancellation check here: the caller publishes what this
+                    # request delivered on its first chunk, then checks.
+                    yield chunk
             return
         except Exception as exc:
             refusal = None
@@ -471,10 +476,11 @@ class _ToolingMixin(_TurnContextMixin):
         overrides.pop("tool_choice", None)
         if not generation_is_active():
             return
-        async for chunk in self.llm.astream(messages, **overrides):  # noqa: LLM_INPUT_BUDGET  # dialog messages bounded by SESSION_ARCHIVE_TRIGGER_TOKENS + RECENT_PER_MESSAGE_MAX_TOKENS truncation; output budget set per-call via overrides.
-            # Same rule as the first attempt: the caller publishes what this
-            # request delivered on its first chunk, then checks.
-            yield chunk
+        async with GenerationStream(self.llm, messages, overrides=overrides) as generation:
+            async for chunk in generation:
+                # Same rule as the first attempt: the caller publishes what this
+                # request delivered on its first chunk, then checks.
+                yield chunk
 
     @staticmethod
     def _settle_unfinished_tool_round(messages, assistant_turn, tool_results) -> int:
@@ -1578,50 +1584,51 @@ class _ToolingMixin(_TurnContextMixin):
         # finally, so it is a real delivery/copy point too. Omitting it produces model-saw/plugin-missed
         # images exactly when tool rounds hit their limits.
         tool_frames_published = False
-        async for chunk in self.llm.astream(request_view(messages), **final_overrides):  # noqa: LLM_INPUT_BUDGET  # dialog messages bounded by SESSION_ARCHIVE_TRIGGER_TOKENS + RECENT_PER_MESSAGE_MAX_TOKENS truncation; output budget set per-call via overrides.
-            if not tool_frames_published:
-                tool_frames_published = True
-                self._publish_pending_tool_frames(
-                    tool_bus_frames, turn_id=tool_frames_turn_id
-                )
-            if not generation_is_active():
-                # Answered, then cancelled: publish (above), then let callers
-                # publish their pending bus copies on one empty chunk.
-                yield _answered_chunk()
-                return
-            if chunk.finish_reason:
-                final_finish_reason = chunk.finish_reason
-            if chunk.usage_metadata:
-                pt = chunk.usage_metadata.get("prompt_tokens")
-                if pt:
-                    final_prompt_tokens = pt
-            # Pulse on ANY reasoning chunk (incl. reasoning bundled with a tool
-            # delta / finish_reason on one delta), before the pure-reasoning skip
-            # below — same fix as the main loop (Codex P2).
-            if getattr(chunk, "reasoning_content", None):
-                await self._notify_reasoning_active()
+        async with GenerationStream(self.llm, request_view(messages), overrides=final_overrides) as generation:
+            async for chunk in generation:
+                if not tool_frames_published:
+                    tool_frames_published = True
+                    self._publish_pending_tool_frames(
+                        tool_bus_frames, turn_id=tool_frames_turn_id
+                    )
                 if not generation_is_active():
-                    # Reasoning is never yielded: see the tool-loop stream.
+                    # Answered, then cancelled: publish (above), then let callers
+                    # publish their pending bus copies on one empty chunk.
                     yield _answered_chunk()
                     return
-            # Like normal tool loops, never forward thinking-model reasoning-only
-            # chunks with reasoning_content but no content / tool deltas /
-            # finish / usage. stream_text records first-yield TTFT,
-            # and reasoning-only forwarding pollutes capped-round latency telemetry.
-            if (
-                getattr(chunk, "reasoning_content", None)
-                and not getattr(chunk, "content", None)
-                and not chunk.tool_call_deltas
-                and not chunk.finish_reason
-                and not chunk.usage_metadata
-            ):
-                continue
-            if getattr(chunk, "content", None) and tool_leak_filter is not None:
-                chunk.content = self._filter_tool_leak_content(
-                    chunk.content, tool_leak_filter, provider=tool_leak_provider
-                )
-                setattr(chunk, "_tool_leak_filtered", True)
-            yield chunk
+                if chunk.finish_reason:
+                    final_finish_reason = chunk.finish_reason
+                if chunk.usage_metadata:
+                    pt = chunk.usage_metadata.get("prompt_tokens")
+                    if pt:
+                        final_prompt_tokens = pt
+                # Pulse on ANY reasoning chunk (incl. reasoning bundled with a tool
+                # delta / finish_reason on one delta), before the pure-reasoning skip
+                # below — same fix as the main loop (Codex P2).
+                if getattr(chunk, "reasoning_content", None):
+                    await self._notify_reasoning_active()
+                    if not generation_is_active():
+                        # Reasoning is never yielded: see the tool-loop stream.
+                        yield _answered_chunk()
+                        return
+                # Like normal tool loops, never forward thinking-model reasoning-only
+                # chunks with reasoning_content but no content / tool deltas /
+                # finish / usage. stream_text records first-yield TTFT,
+                # and reasoning-only forwarding pollutes capped-round latency telemetry.
+                if (
+                    getattr(chunk, "reasoning_content", None)
+                    and not getattr(chunk, "content", None)
+                    and not chunk.tool_call_deltas
+                    and not chunk.finish_reason
+                    and not chunk.usage_metadata
+                ):
+                    continue
+                if getattr(chunk, "content", None) and tool_leak_filter is not None:
+                    chunk.content = self._filter_tool_leak_content(
+                        chunk.content, tool_leak_filter, provider=tool_leak_provider
+                    )
+                    setattr(chunk, "_tool_leak_filtered", True)
+                yield chunk
         # Keep prompt_tokens local and always write back after stream completion, matching genai: absent
         # usage on this forced finalization writes None, never stale previous-iteration
         # values that confuse upstream empty-completion diagnostics.

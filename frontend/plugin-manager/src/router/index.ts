@@ -5,6 +5,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 import type { RouteRecordRaw } from 'vue-router'
 import { ensurePluginConsentMessages, i18n, withinConsentGate } from '@/i18n'
 import { watch } from 'vue'
+import { platformAdapterRoutes } from '@/views/platformAdapterCatalog'
 
 const routes: RouteRecordRaw[] = [
   {
@@ -151,6 +152,19 @@ const routes: RouteRecordRaw[] = [
         meta: {
           titleKey: 'nav.serverLogs'
         }
+      },
+      {
+        path: 'adapters',
+        name: 'PlatformAdapters',
+        component: () => import('@/views/PlatformAdapters.vue'),
+        meta: { titleKey: 'nav.platformAdapters' },
+      },
+      ...platformAdapterRoutes,
+      {
+        path: 'adapters/:platformId',
+        name: 'PlatformAdapter',
+        component: () => import('@/views/PlatformAdapter.vue'),
+        meta: { titleKey: 'nav.platformAdapters' },
       },
       {
         path: 'adapter/:id/ui',

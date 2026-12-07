@@ -29,11 +29,14 @@ Design invariants:
 - Group / non-owner DM: writes ``channel:<subject_key>:<YYYY-MM-DD>`` shared experience
   card tagged with ``forget_keys=[subject_key]`` + optional ``for_owner[]`` inbox items.
 - Verified Owner DM (live fail-closed ``trust_store`` check via ``memory_bridge``):
-  performs all 3 Decision 1C writes:
+  legacy plugins perform all 3 Decision 1C writes:
     (a) ``channel:<subject_key>:<YYYY-MM-DD>`` experience card,
     (b) ``<= 200 tok`` idempotent ``owner-dm-memo:<id>`` into ``/cache/{name}``,
     (c) Stage-1 ``extract_owner_dm_facts`` for owner-sent inbound messages ONLY
         (``<= 40``/batch, up to ``owner_dm_extract_max_batches`` batches per pass).
+  Native platforms perform (a) and (c) only, never the synthesized AI memo (b).
+  Native fact input additionally requires ingress-verified T1 owner provenance;
+  historical non-owner messages are not promoted after binding.
 """
 
 from __future__ import annotations
@@ -52,6 +55,7 @@ from config.prompts.prompts_messenger import (
     CHANNEL_CONSOLIDATION_SYSTEM_PROMPT,
     detect_sensitive_note_line,
 )
+from nekopower.host.platform_input import restore_content
 from nekopower.host.ledger import Ledger
 from nekopower.host.memory_bridge import MemoryBridge, NullMemoryBridge
 
@@ -405,7 +409,7 @@ class ChannelConsolidator:
             pending_memo_text = str(cur_row["pending_memo_text"] or "") if cur_row is not None else ""
             rows = conn.execute(
                 "SELECT id, platform, external_chat_id, chat_type, lanlan_name, direction, "
-                "sender_id, sender_name, text, created_at "
+                "sender_id, sender_name, text, content_json, created_at, plugin_id, trust_tier, is_owner "
                 "FROM channel_messages "
                 "WHERE channel_slug = ? AND id > ? AND direction IN ('in', 'out') "
                 "ORDER BY id ASC LIMIT 500",
@@ -484,37 +488,47 @@ class ChannelConsolidator:
 
         dm_peer_id = (peer_sender_id or external_chat_id) if chat_type == "dm" else ""
 
-        # Fail-closed live owner verification via trust_store (Decision 1C).
-        # Distinguish explicit non-owner (profile dict with boolean is_owner) from
-        # transient trust lookup failure (None / malformed / exception): when
-        # unavailable, keep the cursor untouched so the batch retries once trust recovers.
-        is_verified_owner_dm = False
-        if chat_type == "dm":
-            account_id = f"{platform}:{dm_peer_id}"
+        # Reserved source IDs are assigned by the host, never by model output.
+        # Mixed legacy/native windows use the stricter native admission policy.
+        native_platform = any(
+            str(row.get("plugin_id") or "") == f"@host:{platform}" for row in raw_rows
+        )
+
+        async def live_owner_status() -> bool | None:
+            if chat_type != "dm":
+                return False
             try:
-                profile = await self._memory_bridge.get_trust_profile(account_id)
+                profile = await self._memory_bridge.get_trust_profile(f"{platform}:{dm_peer_id}")
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:  # noqa: BLE001 - fail closed and preserve cursor
+            except Exception as exc:  # noqa: BLE001 - preserve cursor on transient failure
                 logger.warning("[ChannelConsolidation] trust lookup failed for %s: %s", channel_slug, type(exc).__name__)
-                profile = None
+                return None
             if (
                 not isinstance(profile, dict)
                 or profile.get("loaded") is False
                 or not isinstance(profile.get("is_owner"), bool)
             ):
-                await self._save_cursor(
-                    channel_slug=channel_slug,
-                    lanlan_name=lanlan_name,
-                    platform=platform,
-                    external_chat_id=external_chat_id,
-                    chat_type=chat_type,
-                    last_message_id=cursor_id,
-                    now=now,
-                    succeeded=False,
-                )
-                return {"channel_slug": channel_slug, "status": "trust_unavailable"}
-            is_verified_owner_dm = bool(profile["is_owner"])
+                return None
+            if profile["is_owner"]:
+                return True
+            # QR C2C identity grants DM continuity, not global/group privileges.
+            if native_platform and platform == "qq_official":
+                dm_owner = profile.get("is_owner_dm", False)
+                return dm_owner if isinstance(dm_owner, bool) else None
+            return False
+
+        async def trust_unavailable() -> dict[str, Any]:
+            await self._save_cursor(
+                channel_slug=channel_slug, lanlan_name=lanlan_name, platform=platform,
+                external_chat_id=external_chat_id, chat_type=chat_type,
+                last_message_id=cursor_id, now=now, succeeded=False,
+            )
+            return {"channel_slug": channel_slug, "status": "trust_unavailable"}
+
+        is_verified_owner_dm = await live_owner_status()
+        if is_verified_owner_dm is None:
+            return await trust_unavailable()
 
         input_budget = int(
             await self._effective_limit(
@@ -546,7 +560,7 @@ class ChannelConsolidator:
             return int(suffix) if suffix.isdigit() else 0
 
         pinned_end_id = 0
-        if is_verified_owner_dm:
+        if is_verified_owner_dm and not native_platform:
             pending_end_id = (
                 _parse_pending_memo_end_id(pending_memo_key)
                 if pending_memo_key and pending_memo_text
@@ -579,6 +593,16 @@ class ChannelConsolidator:
                     is_verified_owner_dm
                     and direction == "in"
                     and str(row.get("sender_id") or "").strip() == dm_peer_id
+                    and (
+                        not native_platform
+                        or (
+                            row.get("plugin_id") == f"@host:{platform}"
+                            and row.get("trust_tier") == "T1"
+                            and row.get("is_owner") == 1
+                            and row.get("chat_type") == "dm"
+                            and row.get("lanlan_name") == lanlan_name
+                        )
+                    )
                 )
                 if is_owner_inbound and len(owner_msgs) >= max_owner_msgs and selected_rows:
                     # Stop at the owner-extraction batch boundary so remaining owner messages
@@ -602,7 +626,12 @@ class ChannelConsolidator:
                 formatted_lines.append(line)
                 used_tokens += tok
                 if is_owner_inbound:
-                    owner_msgs.append((int(row["id"]), row_text, ts_val))
+                    # Quoted third-party text and attachment annotations are reply
+                    # context, NOT evidence of facts spoken by this owner.
+                    content = restore_content(row.get("content_json", ""))
+                    owner_text = str(content.get("text", row_text)).strip()
+                    if owner_text:
+                        owner_msgs.append((int(row["id"]), owner_text, ts_val))
             last_id = int(selected_rows[-1]["id"]) if selected_rows else cursor_id
             return selected_rows, formatted_lines, owner_msgs, last_id
 
@@ -756,48 +785,68 @@ class ChannelConsolidator:
             )
             return {"channel_slug": channel_slug, "status": "experience_write_failed"}
 
-        # 2. Decision 1C: Verified Owner DM extra writes (idempotent memo + Stage-1 owner-only fact extract).
+        # PROMPT-INTEGRATION: core.owner_memory.writeback
+        # Native platforms reuse NEKO's Stage-1/organizer for durable owner facts.
+        # Never inject a synthesized assistant memo into main history: it can include
+        # pre-binding/non-owner text. Channel experience stays channel-scoped.
         memo_written = False
         extracted_count = 0
         if is_verified_owner_dm:
-            if memo_done_id >= batch_last_msg_id:
-                # Memo for this exact window was already persisted on an earlier attempt
-                # before a downstream stage failed; skip re-writing to avoid HTTP 422
-                # idempotency-key content mismatch on retry.
-                memo_written = True
-            else:
-                slug_hash = hashlib.sha256(channel_slug.encode("utf-8")).hexdigest()[:12]
-                idem_key = f"owner-dm-memo:{slug_hash}-{batch_last_msg_id}"
-                if pending_memo_key == idem_key and pending_memo_text:
-                    # Replay the exact payload persisted before an earlier 503 / lost-response
-                    # attempt so /cache receives the identical content hash instead of HTTP 422.
-                    bounded_memo = pending_memo_text
+            is_verified_owner_dm = await live_owner_status()
+            if is_verified_owner_dm is None:
+                return await trust_unavailable()
+        if is_verified_owner_dm:
+            if not native_platform:
+                if memo_done_id >= batch_last_msg_id:
+                    # Memo for this exact window was already persisted on an earlier attempt
+                    # before a downstream stage failed; skip re-writing to avoid HTTP 422
+                    # idempotency-key content mismatch on retry.
+                    memo_written = True
                 else:
-                    raw_memo = _sanitize_for_memory(str(parsed.get("owner_dm_memo") or "")) or summary
-                    bounded_memo = await asyncio.to_thread(
-                        truncate_to_tokens,
-                        raw_memo,
-                        int(settings.MESSENGER_OWNER_DM_MEMO_MAX_TOKENS),
-                    )
-                    await self._record_pending_memo(
-                        channel_slug=channel_slug,
-                        lanlan_name=lanlan_name,
-                        platform=platform,
-                        external_chat_id=external_chat_id,
-                        chat_type=chat_type,
-                        last_message_id=cursor_id,
-                        now=now,
-                        memo_key=idem_key,
+                    slug_hash = hashlib.sha256(channel_slug.encode("utf-8")).hexdigest()[:12]
+                    idem_key = f"owner-dm-memo:{slug_hash}-{batch_last_msg_id}"
+                    if pending_memo_key == idem_key and pending_memo_text:
+                        # Replay the exact payload persisted before an earlier 503 / lost-response
+                        # attempt so /cache receives the identical content hash instead of HTTP 422.
+                        bounded_memo = pending_memo_text
+                    else:
+                        raw_memo = _sanitize_for_memory(str(parsed.get("owner_dm_memo") or "")) or summary
+                        bounded_memo = await asyncio.to_thread(
+                            truncate_to_tokens,
+                            raw_memo,
+                            int(settings.MESSENGER_OWNER_DM_MEMO_MAX_TOKENS),
+                        )
+                        await self._record_pending_memo(
+                            channel_slug=channel_slug,
+                            lanlan_name=lanlan_name,
+                            platform=platform,
+                            external_chat_id=external_chat_id,
+                            chat_type=chat_type,
+                            last_message_id=cursor_id,
+                            now=now,
+                            memo_key=idem_key,
+                            memo_text=bounded_memo,
+                        )
+                    memo_res = await self._memory_bridge.write_owner_dm_memo(
+                        lanlan_name,
+                        idempotency_key=idem_key,
                         memo_text=bounded_memo,
                     )
-                memo_res = await self._memory_bridge.write_owner_dm_memo(
-                    lanlan_name,
-                    idempotency_key=idem_key,
-                    memo_text=bounded_memo,
-                )
-                if not isinstance(memo_res, dict) or not memo_res.get("ok"):
-                    logger.warning("[ChannelConsolidation] owner_dm_memo write failed for %s: %r", channel_slug, memo_res)
-                    await self._save_cursor(
+                    if not isinstance(memo_res, dict) or not memo_res.get("ok"):
+                        logger.warning("[ChannelConsolidation] owner_dm_memo write failed for %s: %r", channel_slug, memo_res)
+                        await self._save_cursor(
+                            channel_slug=channel_slug,
+                            lanlan_name=lanlan_name,
+                            platform=platform,
+                            external_chat_id=external_chat_id,
+                            chat_type=chat_type,
+                            last_message_id=cursor_id,
+                            now=now,
+                            succeeded=False,
+                        )
+                        return {"channel_slug": channel_slug, "status": "memo_write_failed"}
+                    memo_written = True
+                    await self._record_stage_checkpoint(
                         channel_slug=channel_slug,
                         lanlan_name=lanlan_name,
                         platform=platform,
@@ -805,21 +854,9 @@ class ChannelConsolidator:
                         chat_type=chat_type,
                         last_message_id=cursor_id,
                         now=now,
-                        succeeded=False,
+                        memo_message_id=batch_last_msg_id,
+                        clear_pending_memo=True,
                     )
-                    return {"channel_slug": channel_slug, "status": "memo_write_failed"}
-                memo_written = True
-                await self._record_stage_checkpoint(
-                    channel_slug=channel_slug,
-                    lanlan_name=lanlan_name,
-                    platform=platform,
-                    external_chat_id=external_chat_id,
-                    chat_type=chat_type,
-                    last_message_id=cursor_id,
-                    now=now,
-                    memo_message_id=batch_last_msg_id,
-                    clear_pending_memo=True,
-                )
 
             # Stage-1 owner-only HumanMessage extraction in <=40 batches, resuming after
             # ``extracted_done_id`` so partial failures never duplicate already-extracted facts.
@@ -827,6 +864,12 @@ class ChannelConsolidator:
                 (mid, txt, ts) for mid, txt, ts in owner_inbound_msgs if mid > extracted_done_id
             ]
             for idx in range(0, len(pending_owner_msgs), _OWNER_EXTRACT_BATCH_SIZE):
+                # Revalidate each chunk; completed checkpoints survive a retry.
+                is_verified_owner_dm = await live_owner_status()
+                if is_verified_owner_dm is None:
+                    return await trust_unavailable()
+                if not is_verified_owner_dm:
+                    break
                 chunk_pairs = pending_owner_msgs[idx : idx + _OWNER_EXTRACT_BATCH_SIZE]
                 chunk_texts = [txt for _, txt, _ in chunk_pairs]
                 chunk_prov = [

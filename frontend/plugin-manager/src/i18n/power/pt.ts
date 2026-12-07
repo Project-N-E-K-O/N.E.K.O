@@ -1422,6 +1422,7 @@ const messages: PowerMessages = {
     owner: {
       title: 'Vinculação da sua conta',
       hint: 'Gere um código de 6 dígitos, envie-o por mensagem direta na plataforma externa e confirme aqui.',
+      dmOwner: 'Proprietário em mensagens privadas',
       startPairing: 'Gerar código de 6 dígitos',
       empty: 'Nenhuma conta externa está vinculada à sua identidade ainda.',
       unbind: 'Desvincular',
