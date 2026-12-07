@@ -18,6 +18,10 @@ from utils.screen_comment_guard import project_screen_history, strip_screen_labe
 from ._turn_context import _TurnContextMixin, is_turn_context_message
 from ._shared import (
     _chat_route_config,
+    _clean_safety_reason_token,
+    _extract_safety_violation_error_code,
+    _is_api_key_rejected_error,
+    _is_safety_violation_signal,
     _note_legacy_vision,
     _answered_chunk,
     _generation_check,
@@ -363,7 +367,11 @@ class _ToolingMixin(_TurnContextMixin):
             logger.debug("on_tool_round_start callback failed (ignored): %s", e)
 
     def has_tools(self) -> bool:
-        return bool(self._tool_definitions) and self.on_tool_call is not None
+        return bool(self._request_tool_definitions())
+
+    def _has_tool_handler(self) -> bool:
+        """Some call of this request can be answered: a bound handler."""
+        return self.on_tool_call is not None
 
     def _openai_tools_payload(self) -> Optional[List[dict]]:
         """OpenAI Chat Completions ``tools`` param — nested under
@@ -373,7 +381,7 @@ class _ToolingMixin(_TurnContextMixin):
             return None
         if getattr(self, "_openai_tools_unsupported", False):
             return None
-        return [t.to_openai_chat() for t in self._tool_definitions]
+        return [t.to_openai_chat() for t in self._request_tool_definitions()]
 
     @staticmethod
     def _messages_carry_images(messages) -> bool:
@@ -673,6 +681,9 @@ class _ToolingMixin(_TurnContextMixin):
                 }
                 messages.append(tool_result_message)
                 tool_results.append(tool_result_message)
+                if getattr(result, "expires_with_reply", False):
+                    # Evidence for this reply only: expires when it ends.
+                    self._record_context_tool_result(tool_result_message)
                 recalled_ids = getattr(result, "recalled_memory_ids", ())
                 if recalled_ids:
                     recalled_by_message.append((tool_result_message, tuple(recalled_ids)))
@@ -775,14 +786,17 @@ class _ToolingMixin(_TurnContextMixin):
             getattr(self, "base_url", None),
             getattr(self, "api_key", None),
             getattr(self, "provider_type", None),
-        ):
+        ) and str(getattr(self, "vision_api_protocol", "") or "") == str(getattr(self, "api_protocol", "") or ""):
             _note_legacy_vision(self, "offline tool image")
             return True
         on_genai = bool(
             getattr(self, "_use_genai_sdk", False)
             and not getattr(self, "_genai_tools_unsupported", False)
         )
-        if _should_use_genai_sdk(vision_model, self.vision_base_url) != on_genai:
+        if _should_use_genai_sdk(
+            vision_model, self.vision_base_url,
+            dialect=getattr(self, "vision_api_protocol", ""),
+        ) != on_genai:
             logger.warning(
                 "Tool image: not switching to vision model %s mid tool loop, "
                 "it sits on the other transport (current=%s)",
@@ -940,7 +954,15 @@ class _ToolingMixin(_TurnContextMixin):
         if not content:
             return None
 
-        message = {"role": "user", "content": content}
+        from utils.llm_client import CACHE_EPHEMERAL_KEY
+
+        # Tool-image turns are one-shot (swapped for a text placeholder on exit),
+        # so mark them ephemeral so BP2 stays on the durable user history turn.
+        message = {
+            "role": "user",
+            "content": content,
+            "metadata": {CACHE_EPHEMERAL_KEY: True},
+        }
         index = len(messages)
         if insert_after is not None:
             after = _find_by_identity(messages, -1, insert_after)
@@ -1144,6 +1166,17 @@ class _ToolingMixin(_TurnContextMixin):
                 if tool_leak_filter is not None:
                     tool_leak_filter.reset()
             except Exception as e:
+                # Account/safety rejections apply to the upstream provider itself;
+                # do not double-submit the same blocked request via OpenAI-compat
+                # fallback before surfacing the failure cleanly.
+                err_lower = str(e).lower()
+                if (
+                    _is_api_key_rejected_error(e)
+                    or _extract_safety_violation_error_code(e) is not None
+                    or "欠费" in err_lower
+                    or "standing" in err_lower
+                ):
+                    raise
                 # Don't break user requests on transient genai SDK errors —
                 # log loudly and fall through. ``_genai_tools_unsupported``
                 # stays False so the next turn retries genai (transient
@@ -1154,6 +1187,11 @@ class _ToolingMixin(_TurnContextMixin):
                     # clear bubbles and restart at attempt+1. Next attempt still tries
                     # genai because transient failures do not flip _genai_tools_unsupported.
                     raise
+                generation_is_active = _generation_check(self, response_generation)
+                if not generation_is_active():
+                    return
+                self._last_finish_reason = None
+                self._last_block_reason = None
                 if tool_leak_filter is not None:
                     tool_leak_filter.reset()
             if callable(before_fallback_request):
@@ -1373,7 +1411,8 @@ class _ToolingMixin(_TurnContextMixin):
                 if chunk.tool_call_deltas:
                     deltas_per_chunk.append(chunk.tool_call_deltas)
                 if chunk.finish_reason:
-                    finish_reason = chunk.finish_reason
+                    if not (_is_safety_violation_signal(finish_reason) and chunk.finish_reason == "stop"):
+                        finish_reason = chunk.finish_reason
                 # Empty-completion diagnostics: record latest finish_reason and prompt_tokens
                 # for upper stream_text / prompt_ephemeral fallback warnings.
                 # Only terminal usage chunks contain prompt_tokens, not earlier text chunks.
@@ -1428,7 +1467,7 @@ class _ToolingMixin(_TurnContextMixin):
                 finish_reason == "tool_calls"
                 and deltas_per_chunk
                 and tools_payload
-                and self.on_tool_call is not None
+                and self._has_tool_handler()
             ):
                 if tool_leak_filter is not None:
                     tail, event = tool_leak_filter.finalize()
@@ -1564,7 +1603,8 @@ class _ToolingMixin(_TurnContextMixin):
                 yield _answered_chunk()
                 return
             if chunk.finish_reason:
-                final_finish_reason = chunk.finish_reason
+                if not (_is_safety_violation_signal(final_finish_reason) and chunk.finish_reason == "stop"):
+                    final_finish_reason = chunk.finish_reason
             if chunk.usage_metadata:
                 pt = chunk.usage_metadata.get("prompt_tokens")
                 if pt:

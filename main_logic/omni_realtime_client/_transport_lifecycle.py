@@ -94,6 +94,8 @@ class _TransportLifecycleMixin:
         """
 
         self._audio_delta_count = 0
+        self._turn_emitted_output = False
+        self._gemini_turn_emitted_output = False
         # Ensure buffer clearing.
         self._output_transcript_buffer = ""
         self._print_input_transcript = False
@@ -380,6 +382,7 @@ class _TransportLifecycleMixin:
         self._is_first_text_chunk = self._is_first_transcript_chunk = True
         self._output_transcript_buffer = ""
         self._current_response_transcript = ""
+        self._turn_emitted_output = False
 
 
     def _bind_unannounced_voice_response(self, response_id: str | None) -> bool:
@@ -671,8 +674,14 @@ class _TransportLifecycleMixin:
                 and self._realtime_protocol_capabilities.accepts_id_bearing_content_start
             )
             previous_sid = self._read_host_turn_id() if recover_cancelled_voice else None
+            from ._shared import RESPONSE_DONE_SID_ROTATION
+
             try:
-                await self.on_sid_rotate()
+                rotation_token = RESPONSE_DONE_SID_ROTATION.set(True)
+                try:
+                    await self.on_sid_rotate()
+                finally:
+                    RESPONSE_DONE_SID_ROTATION.reset(rotation_token)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -1119,6 +1128,7 @@ class _TransportLifecycleMixin:
         self._current_turn_host_id = None
         self._reset_per_turn_output_state()
         self._current_response_transcript = ""
+        self._gemini_current_transcript = ""
         self._is_first_text_chunk = True
         self._is_first_transcript_chunk = True
         self._close_task = None

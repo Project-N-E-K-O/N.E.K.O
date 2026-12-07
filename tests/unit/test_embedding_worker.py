@@ -24,6 +24,8 @@ import json
 
 import pytest
 
+from memory._embeddings.schema import EmbeddingPurpose
+
 from memory.embedding_worker import (
     EmbeddingWarmupWorker,
     MAX_ENTRIES_PER_TICK,
@@ -54,6 +56,7 @@ class _FakeService:
         self._reason = "test_reason" if disabled else "none"
         self._vector_factory = vector_factory or (lambda text: [0.5] * 4)
         self.embed_batch_calls: list[list[str]] = []
+        self.purposes: list = []
         self.load_called = False
 
     def is_available(self) -> bool:
@@ -72,7 +75,10 @@ class _FakeService:
         self.load_called = True
         return self._available and not self._disabled
 
-    async def embed_batch(self, texts):
+    async def embed_batch(self, texts, *, purpose):
+        # Every row the worker embeds is a stored entry (#4489).
+        assert purpose is EmbeddingPurpose.DOCUMENT
+        self.purposes.append(purpose)
         self.embed_batch_calls.append(list(texts))
         return [self._vector_factory(t) if t else None for t in texts]
 
@@ -730,10 +736,10 @@ class _GatedService(_FakeService):
         self.started = asyncio.Event()
         self.release = asyncio.Event()
 
-    async def embed_batch(self, texts):
+    async def embed_batch(self, texts, *, purpose):
         self.started.set()
         await self.release.wait()
-        return await super().embed_batch(texts)
+        return await super().embed_batch(texts, purpose=purpose)
 
 
 def _stale(text: str, **extra) -> dict:

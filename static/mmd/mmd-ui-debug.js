@@ -213,10 +213,15 @@ const MMD_DEBUG_STORAGE_KEY = 'mmd_debug_settings';
             transform: translateX(16px);
         }
         .mmd-debug-toast {
+            --mmd-debug-toast-inset: min(60px, calc(var(--neko-pet-visible-height, 100vh) / 4));
             position: fixed;
-            bottom: 60px;
-            left: 50%;
+            bottom: calc(var(--neko-pet-visible-bottom-inset, 0px) + var(--mmd-debug-toast-inset));
+            left: calc(var(--neko-pet-visible-left, 0px) + var(--neko-pet-visible-width, 100vw) / 2);
             transform: translateX(-50%) translateY(10px);
+            box-sizing: border-box;
+            width: max-content;
+            max-width: max(0px, calc(var(--neko-pet-visible-width, 100vw) - 16px));
+            overflow-wrap: anywhere;
             background: rgba(0,0,0,0.7);
             color: #fff;
             padding: 8px 18px;

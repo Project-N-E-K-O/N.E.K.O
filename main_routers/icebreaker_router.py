@@ -371,6 +371,11 @@ async def icebreaker_context(request: Request):
     requested_session_id = str(data.get("session_id") or "")
     event = data.get("event") if isinstance(data.get("event"), dict) else {}
     request_id = str(data.get("request_id") or event.get("request_id") or "").strip()
+    # The page reuses one request id for a free-text exchange: the user's line
+    # and the reply to it both carry the composer's id. append_context treats
+    # the id as one line's retry key, so it is keyed per speaker here;
+    # otherwise the reply is dropped as a duplicate of the user's line.
+    append_request_id = f"{request_id}:{role}" if request_id else None
     state = _get_active_icebreaker_route_state(lanlan_name)
     if not state:
         return {
@@ -416,7 +421,7 @@ async def icebreaker_context(request: Request):
             audience="model",
             timing="when_ready",
             lifetime="session_family",
-            request_id=request_id or None,
+            request_id=append_request_id,
             ordering_key=session_id or None,
             metadata={
                 "source": ICEBREAKER_SOURCE,
@@ -551,6 +556,7 @@ async def icebreaker_free_text_interpret(request: Request):
             (api_config or {}).get("base_url"),
             (api_config or {}).get("api_key"),
             provider_type=(api_config or {}).get("provider_type"),
+            api_protocol=(api_config or {}).get("api_protocol"),
             timeout=ICEBREAKER_FREE_TEXT_INTERPRETER_TIMEOUT_SECONDS,
             max_retries=1,
             max_completion_tokens=ICEBREAKER_FREE_TEXT_OUTPUT_MAX_TOKENS,

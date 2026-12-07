@@ -226,7 +226,7 @@ function normalizeSurface(raw: any, fallbackKind: PluginUiSurface['kind'] = 'pan
   if (!raw || typeof raw !== 'object') return null
   const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : 'main'
   const kind = raw.kind === 'guide' || raw.kind === 'docs' || raw.kind === 'panel' ? raw.kind : fallbackKind
-  const mode = raw.mode === 'hosted-tsx' || raw.mode === 'markdown' || raw.mode === 'auto' || raw.mode === 'static'
+  const mode = raw.mode === 'hosted-tsx' || raw.mode === 'markdown' || raw.mode === 'auto' || raw.mode === 'static' || raw.mode === 'service'
     ? raw.mode
     : 'static'
   return {

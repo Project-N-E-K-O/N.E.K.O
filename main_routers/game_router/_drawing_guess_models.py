@@ -199,6 +199,7 @@ async def _call_drawing_guess_plan_model(
     system_prompt: str,
     user_prompt: str,
     provider_type: str | None = None,
+    api_protocol: str | None = None,
     call_type: str = "drawing_guess_drawing_plan",
 ) -> str | None:
     from . import drawing_guess as _dg
@@ -217,6 +218,7 @@ async def _call_drawing_guess_plan_model(
         max_completion_tokens=4000,
         timeout=_dg.DRAWING_PLAN_MODEL_TIMEOUT_SECONDS,
         provider_type=provider_type,
+        api_protocol=api_protocol,
     )
     async with llm:
         result = await _dg.asyncio.wait_for(
@@ -296,6 +298,7 @@ async def _run_drawing_plan_attempts(
             system_prompt=system_prompt,
             user_prompt=json.dumps(payload, ensure_ascii=False),
             provider_type=str(char_info.get("provider_type") or "") or None,
+            api_protocol=str(char_info.get("api_protocol") or "") or None,
             call_type="drawing_guess_drawing_revision" if revision else "drawing_guess_drawing_plan",
         )
 
@@ -533,7 +536,10 @@ async def _generate_persona_chat_line(
             str(char_info.get("base_url") or "") or None,
             str(char_info.get("api_key") or "") or None,
             provider_type=str(char_info.get("provider_type") or "") or None,
-            max_completion_tokens=220,
+            api_protocol=str(char_info.get("api_protocol") or "") or None,
+            # Room for models that always think (the cap covers reasoning + answer);
+            # the line's length is bounded by _sanitize_persona_line.
+            max_completion_tokens=400,
             timeout=_dg.GAME_CHAT_TIMEOUT_SECONDS,
         )
         async with llm:
@@ -725,7 +731,10 @@ async def _generate_persona_game_line(
             str(char_info.get("base_url") or "") or None,
             str(char_info.get("api_key") or "") or None,
             provider_type=str(char_info.get("provider_type") or "") or None,
-            max_completion_tokens=180,
+            api_protocol=str(char_info.get("api_protocol") or "") or None,
+            # Room for models that always think (the cap covers reasoning + answer);
+            # the line's length is bounded by _sanitize_persona_line.
+            max_completion_tokens=400,
             timeout=_dg.GAME_EVENT_LINE_TIMEOUT_SECONDS,
         )
         async with llm:
@@ -949,6 +958,7 @@ async def _classify_game_input_intent(
             str(char_info.get("base_url") or "") or None,
             str(char_info.get("api_key") or "") or None,
             provider_type=str(char_info.get("provider_type") or "") or None,
+            api_protocol=str(char_info.get("api_protocol") or "") or None,
             max_completion_tokens=160,
             timeout=_dg.INPUT_INTENT_TIMEOUT_SECONDS,
         )
@@ -1180,6 +1190,7 @@ async def _generate_text_context_guess(
             str(char_info.get("base_url") or "") or None,
             str(char_info.get("api_key") or "") or None,
             provider_type=str(char_info.get("provider_type") or "") or None,
+            api_protocol=str(char_info.get("api_protocol") or "") or None,
             max_completion_tokens=360,
             timeout=_dg.TEXT_GUESS_TIMEOUT_SECONDS,
         )

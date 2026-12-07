@@ -20,6 +20,7 @@ Method-only mixin: every instance attribute is assigned in
 """
 
 import asyncio
+import inspect
 from main_logic.voice_turn.transcript_admission import assess_transcript, TranscriptDisposition
 import json
 import re
@@ -28,7 +29,7 @@ from collections import deque
 from typing import Any, Callable, Optional
 from datetime import datetime
 from fastapi import WebSocketDisconnect
-from main_logic.omni_realtime_client import OmniRealtimeClient
+from main_logic.omni_realtime_client import RESPONSE_DONE_SID_ROTATION, OmniRealtimeClient
 from main_logic.omni_offline_client import OmniOfflineClient
 from utils.llm_client import AIMessage
 from utils.game_route_state import get_active_game_route_generation_identity
@@ -387,15 +388,33 @@ class MirrorSpeechStream:
 class TurnMixin:
     """Conversation turn pipeline methods (see module docstring)."""
 
-    async def handle_new_message(self):
-        """Handle new model output: clear the TTS queue and notify the frontend"""
+    async def handle_new_message(self, *, still_owned: Callable[[], bool] | None = None) -> bool:
+        """Handle new model output: clear the TTS queue and notify the frontend
+
+        ``still_owned`` is passed by a proactive round releasing a turn it
+        claimed. It is checked again after every suspension point and under
+        ``self.lock``: if the user took the turn meanwhile, the user's own
+        call has already cleared the pipeline and set a fresh sid, so the
+        remaining resets and the sid rotation are skipped rather than applied
+        to the user's turn. User input passes nothing and always rotates.
+
+        Returns whether the sid was rotated; False when a session takeover
+        suppresses the call or ``still_owned`` turned False on the way.
+        """
         if self._takeover_active:
             logger.info("[%s] session takeover active: suppressing ordinary realtime new-message handling", self.lanlan_name)
-            return
+            return False
 
         # Reset streaming resampler; new-round audio must not continue the old round's state.
         self.audio_resampler.clear()
-        await self._clear_tts_pipeline()
+        if still_owned is None:
+            await self._clear_tts_pipeline()
+        else:
+            # Rechecked inside the clear too, so a user who takes over during
+            # its wait keeps the audio and text already queued for them.
+            await self._clear_tts_pipeline(still_owned=still_owned)
+        if still_owned is not None and not still_owned():
+            return False
         # _clear_tts_pipeline already authoritatively resets _tts_done_queued_for_turn at entry,
         # synchronously with __interrupt__ enqueue; cancellation during internal sleep cannot leave
         # interrupted workers falsely marked queued. Redundant reset here catches concurrent
@@ -414,6 +433,10 @@ class TurnMixin:
         # Even if handle_input_transcript precedes handle_new_message,
         # new-reply audio_chunks are not wrongly discarded.
         async with self.lock:
+            # User input writes its sid under this same lock, so this check
+            # and the rotation below cannot interleave with it.
+            if still_owned is not None and not still_owned():
+                return False
             self.current_speech_id = str(uuid4())
             new_sid = self.current_speech_id
             # Synchronously set _preempted under self.lock, making new sid+preempt atomically visible
@@ -423,6 +446,7 @@ class TurnMixin:
             # owner/user_sid and notify subscribers.
             self.state.mark_user_input_preempt()
         await self.state.fire(SessionEvent.USER_INPUT, sid=new_sid)
+        return True
 
     def read_current_speech_id(self) -> str | None:
         """Hand the realtime client the host's notion of "which turn is live".
@@ -488,7 +512,14 @@ class TurnMixin:
         self._tts_done_queued_for_turn = False
         self._tts_done_pending_until_ready = False
         async with self.lock:
+            previous_speech_id = self.current_speech_id
             self.current_speech_id = str(uuid4())
+            # A response that called a tool is continued under the new id;
+            # the toolkit still counts the continuation as the same turn.
+            # Only when a response ended: a proactive inject rotating to
+            # start its own turn continues nothing.
+            if RESPONSE_DONE_SID_ROTATION.get():
+                self._link_tool_continuation(previous_speech_id, self.current_speech_id)
 
     async def _send_spoken_only_delta_frame(
         self,
@@ -1006,8 +1037,9 @@ class TurnMixin:
         Not a ``turn end``: the reply was cut mid-stream, and the frontend
         seals whatever bubble is current on a turn end, which the
         interrupting turn is about to take over. This only releases what was
-        held for ``request_id`` (its rollback draft and the last-submitted
-        marker), which the skipped completion's turn end used to do. Best
+        held for ``request_id``: its rollback draft and last-submitted marker
+        (which the skipped completion's turn end used to clear), and any
+        deferred partial policy notice (dropped rather than shown). Best
         effort.
         """
         try:
@@ -1342,8 +1374,12 @@ class TurnMixin:
         speak afterwards. getattr defaults guard managers built without
         ``__init__`` (bare test managers).
         """
-        acted = bool(getattr(self, "_turn_acted_through_tools", False))
+        acted = bool(getattr(self, "_turn_acted_through_tools", False)) or bool(
+            getattr(self, "_turn_provisional_acts", None)
+        )
         self._turn_acted_through_tools = False
+        # Provisional marks of calls still waiting (ToolCallingMixin._on_tool_call).
+        self._turn_provisional_acts = set()
         self._turn_has_spoken = False
         # The user's words belong to the turn they started. A later turn she
         # starts herself (a report, a greeting) must not hand them on with a
@@ -1605,6 +1641,14 @@ class TurnMixin:
         reply_turn = getattr(self, "_open_reply_turn", None)
         if reply_turn is not None and reply_turn.speech_id == previous_speech_id:
             reply_turn.speech_id = self.current_speech_id
+        # A turn she started herself stays hers under the new id.
+        if previous_speech_id and getattr(self, "_assistant_turn_speech_id", None) == previous_speech_id:
+            self._assistant_turn_speech_id = self.current_speech_id
+        # The same turn for the toolkit too: a play still looking up its song
+        # under the old id is not stale (ToolCallingMixin._toolkit_turn_lineage).
+        remember = getattr(self, "_remember_bounded", None)
+        if previous_speech_id and self.current_speech_id and callable(remember):
+            remember("_tool_continued_from", str(self.current_speech_id), str(previous_speech_id))
 
     def _reply_turn_is_current(self, reply_turn: _ReplyTurn) -> bool:
         """Does this reply still own the host's turn?
@@ -2902,8 +2946,8 @@ class TurnMixin:
                     transcript, is_voice_source=True, ts=_transcript_arrival_ts,
                 )
 
-                # Mirror text _process_stream_data_internal: dispatch synchronously extracted/persisted
-                # banned-topic directives. New directives update next-session caches,
+                # Mirror text _process_stream_data_internal: directives the memory server
+                # confirmed since this process last looked update next-session caches,
                 # reaching hot switches already warming.
                 # ⚠ **Never** alter current sessions, especially realtime: fallback prime_context
                 # creates another user turn on Gemini, swallowing all current audio/transcription.
@@ -2938,8 +2982,27 @@ class TurnMixin:
             # Said while the screen or camera was shared: memory notes it on
             # the stored line (cross_server), nothing else reads it.
             user_message["live_vision"] = True
-        if not is_voice_source and self._active_text_request_id:
-            user_message["request_id"] = self._active_text_request_id
+        text_request_id = None if is_voice_source else getattr(self, "_active_text_request_id", None)
+        tracker = getattr(self, "_activity_tracker", None)
+        if record_transcript_text and tracker is not None:
+            playing_game = None
+            try:
+                apeek_game = getattr(tracker, "apeek_active_catalog_game", None)
+                if inspect.iscoroutinefunction(apeek_game):
+                    playing_game = await apeek_game()
+                else:
+                    peek_game = getattr(tracker, "peek_active_catalog_game", None)
+                    if callable(peek_game):
+                        res = peek_game()
+                        if inspect.isawaitable(res):
+                            res = await res
+                        playing_game = res
+            except Exception as exc:
+                logger.debug("[turn] active catalog game peek failed: %s", exc)
+            if isinstance(playing_game, dict) and playing_game.get("canonical"):
+                user_message["playing_game"] = playing_game
+        if text_request_id:
+            user_message["request_id"] = text_request_id
         raw_source = chat_input_source if chat_input_source is not None else source_value
         original_id = (uuid4().hex if record_transcript_text and is_chat_input_source(raw_source)
                        and getattr(self, '_config_manager', None) is not None else None)

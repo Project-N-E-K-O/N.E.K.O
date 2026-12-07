@@ -52,14 +52,41 @@ _pools: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, OrderedDict[tuple,
 )
 
 
+def _normalize_pool_kwargs(base_url: str, provider_type: str | None, kwargs: dict) -> dict:
+    """Drop redundant default cache kwargs so equivalent callers share one pooled client.
+
+    On OpenAI-compatible endpoints, omitting ``explicit_cache`` /
+    ``cache_conversation`` / ``rolling_tail`` is identical to passing ``False``.
+    On Anthropic endpoints, omitting ``explicit_cache`` / ``cache_conversation``
+    preserves the legacy enabled default, so explicit ``False`` values stay part
+    of the pool key there.
+    """
+    if not kwargs:
+        return {}
+    from .anthropic_client import _is_anthropic_endpoint
+
+    is_anthropic = _is_anthropic_endpoint(
+        provider_type=provider_type, dialect=kwargs.get("api_protocol"),
+    )
+    normalized: dict[str, Any] = {}
+    for k, v in kwargs.items():
+        if k == "rolling_tail" and v is False:
+            continue
+        if not is_anthropic and k in ("explicit_cache", "cache_conversation") and v is False:
+            continue
+        normalized[k] = v
+    return normalized
+
+
 def _pool_key(model: str, base_url: str, api_key: str, provider_type: str | None, kwargs: dict) -> tuple:
     key_print = hashlib.sha256(str(api_key or "").encode("utf-8")).hexdigest()[:16]
+    norm_kwargs = _normalize_pool_kwargs(base_url, provider_type, kwargs)
     return (
         str(model or ""),
         str(base_url or ""),
         key_print,
         str(provider_type or ""),
-        json.dumps(kwargs, sort_keys=True, default=str),
+        json.dumps(norm_kwargs, sort_keys=True, default=str),
     )
 
 

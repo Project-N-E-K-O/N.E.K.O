@@ -143,6 +143,7 @@ class _AgentMutationRoute(APIRoute):
 
 
 router = APIRouter(prefix="/api/agent", tags=["agent"], route_class=_AgentMutationRoute)
+internal_router = APIRouter(tags=["agent-internal"])
 logger = get_module_logger(__name__, "Main")
 TOOL_SERVER_BASE = f"http://127.0.0.1:{TOOL_SERVER_PORT}"
 _HTTP_CLIENT: httpx.AsyncClient | None = None
@@ -836,7 +837,11 @@ async def proxy_questions(local_only: bool = False):
             if local_rows and not agent_active:
                 return {"questions": local_rows, "agent_unreadable": True}
             return JSONResponse({"questions": [], "error": f"tool_server responded {r.status_code}"}, status_code=502)
-        return {"questions": (r.json().get("questions") or []) + local_rows}
+        payload = r.json()
+        resp: dict[str, Any] = {"questions": (payload.get("questions") or []) + local_rows}
+        if payload.get("governance_unavailable"):
+            resp["governance_unavailable"] = True
+        return resp
     except Exception as e:
         if local_rows and not agent_active:
             return {"questions": local_rows, "agent_unreadable": True}
@@ -1244,3 +1249,50 @@ async def proxy_admin_control(payload: dict = Body(...)):
             "success": False,
             "error": f"Failed to execute admin control: {str(e)}"
         }, status_code=500)
+
+
+@internal_router.post("/internal/agent/side_answer")
+async def internal_agent_side_answer(request: Request):
+    """Run a silent, read-only body-side side-answer for cross-session ``ask_session('main')``.
+
+    Strictly internal loopback service-to-service only (refuses browser headers and
+    non-loopback peers). Produces zero TTS, zero chat-history writes, and zero memory writes.
+    """
+    if any(header in request.headers for header in ("origin", "referer", "sec-fetch-site")):
+        return JSONResponse({"ok": False, "reason": "untrusted_origin"}, status_code=403)
+    client_host = getattr(getattr(request, "client", None), "host", "") or ""
+    if client_host not in ("127.0.0.1", "::1", "localhost", "testclient"):
+        return JSONResponse({"ok": False, "reason": "loopback_only"}, status_code=403)
+    media_type = (
+        request.headers.get("content-type", "")
+        .split(";", 1)[0]
+        .strip()
+        .lower()
+    )
+    if media_type != "application/json":
+        return JSONResponse({"ok": False, "reason": "json_required"}, status_code=415)
+    try:
+        payload = await request.json()
+    except Exception:
+        return JSONResponse({"ok": False, "reason": "invalid_json"}, status_code=400)
+    if not isinstance(payload, dict):
+        return JSONResponse({"ok": False, "reason": "invalid_payload"}, status_code=422)
+
+    lanlan_name = str(payload.get("lanlan_name") or "").strip()
+    question = str(payload.get("question") or "").strip()
+    caller_label = str(payload.get("caller_label") or "").strip()
+    language = payload.get("language")
+    if not lanlan_name or not question:
+        return JSONResponse({"ok": False, "reason": "missing_required_fields"}, status_code=422)
+
+    from main_logic.proactive_chat.side_answer import run_main_side_answer
+
+    result = await run_main_side_answer(
+        lanlan_name=lanlan_name,
+        question=question,
+        caller_label=caller_label,
+        language=str(language) if isinstance(language, str) and language.strip() else None,
+        session_manager=get_session_manager(),
+        config_manager=get_config_manager(),
+    )
+    return JSONResponse(result, status_code=200)

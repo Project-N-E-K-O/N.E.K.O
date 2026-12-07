@@ -45,6 +45,7 @@ from config import (
     LEGACY_INGAME_MERGE_INPUT_MAX_TOKENS,
 )
 from memory import cold_store, legacy_ingame_cleanup, organizer
+from memory._embeddings.schema import EmbeddingPurpose
 from utils.file_utils import atomic_write_json
 from utils.logger_config import get_module_logger
 
@@ -669,7 +670,9 @@ async def _warmup_experience_embeddings(
         batch_size = 16
         for i in range(0, len(texts), batch_size):
             chunk = texts[i : i + batch_size]
-            vectors.update(zip(chunk, await service.embed_batch(chunk)))
+            vectors.update(zip(chunk, await service.embed_batch(
+                chunk, purpose=EmbeddingPurpose.DOCUMENT,
+            )))
         if service.model_id() != model_id:
             return 0
         return await store.aapply_embeddings(

@@ -23,9 +23,11 @@ the HUD uses.
 """
 
 import math
+import sqlite3
 import threading
 from collections import OrderedDict
 
+from fastapi import Request
 from utils.shutdown_steps import ShutdownCancellationBudget, run_shutdown_step
 
 from .api_console import build_console_router
@@ -542,6 +544,7 @@ async def _handle_turn_check_request(event: Dict[str, Any]) -> None:
             external_intent=external_intent,
             event_id=event_id or None,
             settings_write_generation=settings_write_generation,
+            builtin_toolkit=event.get("builtin_toolkit") is not False,
         )
         logger.info(
             "[TurnCheck] lanlan=%s verdict=%s scope=%s skipped=%s action=%s model_calls=%d",
@@ -1406,6 +1409,102 @@ async def nekopower_system_resume(payload: Optional[Dict[str, Any]] = None):
         return {"success": True, "host_active": True, **info}
     await areset_external_http_client()
     return {"success": True, "host_active": False}
+
+
+def _refuse_browser_internal_request(request: Request) -> None:
+    if any(header in request.headers for header in ("origin", "referer", "sec-fetch-site")):
+        raise HTTPException(403, "untrusted_origin")
+
+
+async def _peek_owner_inbox_readonly(lanlan_name: str, *, limit: int) -> List[Dict[str, Any]]:
+    """Read pending ``for_owner`` notes straight from the ledger file without building a host."""
+    from nekopower.host import mount
+
+    def work() -> List[Dict[str, Any]]:
+        path = mount.ledger_path()
+        if not path.exists():
+            return []
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=1.0)
+        conn.row_factory = sqlite3.Row
+        try:
+            rows = conn.execute(
+                "SELECT id, lanlan_name, source_kind, source_channel, source_label, body, "
+                "created_at, expires_at, view_count, max_views "
+                "FROM owner_inbox_messages "
+                "WHERE lanlan_name = ? AND acked_at IS NULL AND expires_at > ? "
+                "ORDER BY id ASC LIMIT ?",
+                (lanlan_name, time.time(), limit),
+            ).fetchall()
+        except sqlite3.Error:
+            return []
+        finally:
+            conn.close()
+        return [
+            {
+                "id": int(r["id"]),
+                "lanlan_name": str(r["lanlan_name"]),
+                "source_kind": str(r["source_kind"]),
+                "source_channel": str(r["source_channel"]),
+                "source_label": str(r["source_label"]),
+                "body": str(r["body"]),
+                "created_at": float(r["created_at"]),
+                "expires_at": float(r["expires_at"]),
+                "view_count": int(r["view_count"]),
+                "max_views": int(r["max_views"]),
+            }
+            for r in rows
+        ]
+
+    try:
+        return await asyncio.to_thread(work)
+    except Exception as exc:  # noqa: BLE001 - a peek must never fail the proactive turn
+        logger.warning("[Agent] read-only owner inbox peek failed (exc_type=%s)", type(exc).__name__)
+        return []
+
+
+@app.post("/internal/messenger/owner_inbox/peek")
+async def internal_messenger_owner_inbox_peek(request: Request, payload: Dict[str, Any]):
+    """Peek pending ``for_owner`` inbox notes for ``proactive_turn`` without building an idle host."""
+    _refuse_browser_internal_request(request)
+    body = payload if isinstance(payload, dict) else {}
+    lanlan_name = str(body.get("lanlan_name") or "").strip()
+    if not lanlan_name:
+        raise HTTPException(400, "lanlan_name required")
+    raw_limit = body.get("limit", 5)
+    try:
+        limit = max(1, min(int(raw_limit), 10))
+    except (TypeError, ValueError):
+        limit = 5
+    host = peek_host()
+    if host is None:
+        if not nekopower_on():
+            return {"ok": True, "items": []}
+        if not await ledger_exists():
+            return {"ok": True, "items": []}
+        items = await _peek_owner_inbox_readonly(lanlan_name, limit=limit)
+        return {"ok": True, "items": items}
+    items = await host.ledger.peek_owner_inbox(lanlan_name, limit=limit)
+    return {"ok": True, "items": items}
+
+
+@app.post("/internal/messenger/owner_inbox/ack")
+async def internal_messenger_owner_inbox_ack(request: Request, payload: Dict[str, Any]):
+    """Acknowledge/dequeue surfaced ``for_owner`` notes ONLY after a non-[PASS] proactive delivery."""
+    _refuse_browser_internal_request(request)
+    body = payload if isinstance(payload, dict) else {}
+    lanlan_name = str(body.get("lanlan_name") or "").strip()
+    raw_ids = body.get("item_ids")
+    if not lanlan_name or not isinstance(raw_ids, list):
+        raise HTTPException(400, "lanlan_name and item_ids required")
+    host = peek_host()
+    if host is None:
+        if not nekopower_on():
+            return {"ok": True, "acked": 0}
+        if not await ledger_exists():
+            return {"ok": True, "acked": 0}
+        host = await ready_host()
+    acked = await host.ledger.ack_owner_inbox(lanlan_name, raw_ids)
+    return {"ok": True, "acked": acked}
 
 
 # ---------------------------------------------------------------------------

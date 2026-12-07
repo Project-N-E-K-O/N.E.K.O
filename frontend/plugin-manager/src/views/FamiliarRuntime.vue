@@ -20,6 +20,7 @@
       <el-tab-pane :label="t('power.runtime.tabs.permissions')" name="permissions" lazy>
         <PermissionsTab />
         <LandingCard />
+        <RemoteUnlockCard />
       </el-tab-pane>
       <el-tab-pane :label="t('power.runtime.tabs.roles')" name="roles" lazy>
         <RoleModelsTab />
@@ -30,6 +31,9 @@
       </el-tab-pane>
       <el-tab-pane :label="t('power.runtime.tabs.cron')" name="cron" lazy>
         <CronTab />
+      </el-tab-pane>
+      <el-tab-pane :label="t('power.runtime.tabs.channels')" name="channels" lazy>
+        <ChannelsTab />
       </el-tab-pane>
       <el-tab-pane :label="t('power.runtime.tabs.places')" name="places" lazy>
         <PlacesTab />
@@ -57,9 +61,11 @@ import UsageLimitCard from '@/components/power/UsageLimitCard.vue'
 import WindowTab from '@/components/power/WindowTab.vue'
 
 const CronTab = defineAsyncComponent(() => import('@/components/power/CronTab.vue'))
+const ChannelsTab = defineAsyncComponent(() => import('@/components/power/ChannelsTab.vue'))
+const RemoteUnlockCard = defineAsyncComponent(() => import('@/components/power/RemoteUnlockCard.vue'))
 const SettingChangesTab = defineAsyncComponent(() => import('@/components/power/SettingChangesTab.vue'))
 
-const TABS = ['runtime', 'plugins', 'builtin', 'permissions', 'roles', 'window', 'cron', 'places', 'settings']
+const TABS = ['runtime', 'plugins', 'builtin', 'permissions', 'roles', 'window', 'cron', 'channels', 'places', 'settings']
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()

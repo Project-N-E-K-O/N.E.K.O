@@ -570,6 +570,7 @@ function removePack(row: KnowledgePack) {
     await knowledgeApi.removePack({ pack_id: row.pack_id })
     packs.value = packs.value.filter((pack) => pack.pack_id !== row.pack_id)
     if (packFilter.value === row.pack_id) packFilter.value = ''
+    if (!disposed && activeTab.value === 'catalog') void loadEntries(true)
     ElMessage.success(t('knowledge.removed', { name: row.source?.name || row.pack_id }))
   })
 }

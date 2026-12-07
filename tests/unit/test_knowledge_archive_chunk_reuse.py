@@ -87,13 +87,13 @@ def test_a_zero_prefix_vector_disables_archive_reuse_for_the_whole_package(tmp_p
     entry is re-chunked locally and backfilled, with all text kept.
     """
     local = {
-        "model_id": "local-text-retrieval-v1-64d-int8-mlen1024",
+        "model_id": "local-text-retrieval-v1-64d-int8-mlen1024-qdprefix1",
         "profile": "local-text-retrieval-v1", "dimension": 64,
         "quantization": "int8", "max_length": 1024,
-        "processing_version": "neko-onnx-last-token-truncate-l2-v1",
+        "processing_version": "neko-onnx-last-token-truncate-l2-v2",
         "weights_sha256": {key: "a" * 64 for key in ("model", "external_data", "tokenizer")},
     }
-    source = {**local, "model_id": "local-text-retrieval-v1-128d-int8-mlen1024", "dimension": 128}
+    source = {**local, "model_id": "local-text-retrieval-v1-128d-int8-mlen1024-qdprefix1", "dimension": 128}
     payload = {
         "schema_version": 1, "pack_id": "archive-prefix", "material_type": "knowledge",
         "source": {"name": "Prefix", "homepage": "", "license": "CC0"},

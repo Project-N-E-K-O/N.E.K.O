@@ -34,6 +34,9 @@ Whoever embeds the host supplies what it cannot know by itself, all optional:
   quota of its model, and says when none is left;
 * ``on_commission`` - told whenever a commission is filed or changes its
   status (a ``Ledger.subscribe`` listener), for a display of the tasks;
+* ``on_doing`` / ``on_milestone`` - told what a commission's task agent is
+  doing right now, and the milestone it reported while it goes on working
+  (``report`` with status ``progress``), for the card of the commission;
 * ``on_builtin_activity`` - told when a commission begins and stops occupying
   the desktop or the browser (``leases.py``), for the banner that shows it;
 * ``capability_enabler`` - turns on the browser, the keyboard and mouse or the
@@ -58,12 +61,22 @@ from collections.abc import AsyncIterator, Callable, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
+from config import nekopower_settings as settings
 from nekopower.host.board import Board
 from nekopower.host.capabilities import BuiltinCapabilities, CapabilityRegistry
 from nekopower.host.channel import ChannelService, DialogueTurnResult
+from nekopower.host.channel_adapter import (
+    DefaultLanlanProvider,
+    DownlinkPusher,
+    ExternalChannelAdapter,
+    PrefilterFn,
+)
+from nekopower.host.channel_consolidation import ChannelConsolidator
 from nekopower.host.cron import CronScheduler
 from nekopower.host.decision import ConfiguredDecisionLLM, DecisionLLM, DecisionModel, LexicalDecisionModel
+from nekopower.host.governance import GovernanceEngine, approval_id_from_task_id, is_approval_task_id
 from nekopower.host.memory_bridge import MemoryBridge, NullMemoryBridge
+from nekopower.host.shared_artifacts import SharedArtifactStore
 from nekopower.host.task_agents import (
     TaskAgentManager,
     LessonSink,
@@ -181,6 +194,7 @@ class NekoPowerHost:
         task_agent_quota_check: QuotaCheck | None = None,
         on_commission: Listener | None = None,
         on_doing: Callable[[str, str], None] | None = None,
+        on_milestone: Callable[[str, str], None] | None = None,
         on_builtin_activity: ActivityListener | None = None,
         dsh: Any = None,
         dsh_runtime_factory: Any = None,
@@ -188,6 +202,9 @@ class NekoPowerHost:
         model_slots: Any = None,
         capability_enabler: Any = None,
         memory_bridge: MemoryBridge | None = None,
+        downlink_pusher: DownlinkPusher | None = None,
+        channel_prefilter: PrefilterFn | None = None,
+        default_lanlan_provider: DefaultLanlanProvider | None = None,
     ) -> None:
         self.paths = HostPaths(root)
         # What she and the user said lately, from which a commission that
@@ -286,6 +303,7 @@ class NekoPowerHost:
             model_slots=model_slots,
             workbench=self.workbench,
             on_doing=on_doing,
+            on_milestone=on_milestone,
         )
         # How much the work on one commission may use before the user is
         # asked, where the user set a number of their own (``usage_limit.py``).
@@ -332,6 +350,26 @@ class NekoPowerHost:
             project_busy=self._project_busy,
             places=self.places,
         )
+        # Read-only bridge to memory_server (injected from L6; defaults to safe no-op).
+        self.memory_bridge: MemoryBridge = memory_bridge if memory_bridge is not None else NullMemoryBridge()
+        # Composable governance engine (10 formal checks, 1A remote unlocks, unified limits & Q<id> CAS)
+        # and zero-copy content-addressed shared artifact store (F<hash16>).
+        self.governance = GovernanceEngine(
+            self.ledger,
+            self.memory_bridge,
+            conversation=self.conversation,
+        )
+        self.shared_artifacts = SharedArtifactStore(
+            self.ledger,
+            self.paths,
+        )
+        self.channel_consolidator = ChannelConsolidator(
+            ledger=self.ledger,
+            memory_bridge=self.memory_bridge,
+            governance=self.governance,
+            enabled=enabled,
+            ui_notice_fallback=self._deliver_consolidation_ui_notice,
+        )
         # Reviews of finished commissions and the tidying of the space, in
         # the background; started by a commission ending, never at startup.
         self.space_keeper = SpaceKeeper(
@@ -346,6 +384,9 @@ class NekoPowerHost:
             forget_dsh_session=self.dsh.forget_session,
             reap_work_dirs=self.storage.reap_work_dirs,
             reap_worktrees=self.storage.reap_worktrees,
+            reap_governance=self.governance.cleanup_expired,
+            reap_shared_artifacts=self.shared_artifacts.reap_expired,
+            consolidate_channels=self.channel_consolidator.run_due_channels,
             is_tainted=self.task_agents.is_commission_tainted,
         )
         self.storage.attach_space_keeper(self.space_keeper)
@@ -394,8 +435,6 @@ class NekoPowerHost:
             enabled=enabled,
             on_progress=on_progress,
         )
-        # Read-only bridge to memory_server (injected from L6; defaults to safe no-op).
-        self.memory_bridge: MemoryBridge = memory_bridge if memory_bridge is not None else NullMemoryBridge()
         # 1:1 channel-bound silent dialogue sessions (Messenger task agents).
         self.channels = ChannelService(
             ledger=self.ledger,
@@ -407,6 +446,29 @@ class NekoPowerHost:
             usage_limit_store=self.usage_limit_store,
             enabled=enabled,
         )
+        # External messaging channel bridge (ZMQ plugins, outbox, notes, seen-state).
+        self.channel_adapter = ExternalChannelAdapter(
+            ledger=self.ledger,
+            paths=self.paths,
+            channels=self.channels,
+            memory_bridge=self.memory_bridge,
+            downlink_pusher=downlink_pusher,
+            prefilter_fn=channel_prefilter,
+            default_lanlan_provider=default_lanlan_provider,
+            governance=self.governance,
+            shared_artifacts=self.shared_artifacts,
+        )
+        self.governance.set_hooks(
+            on_owner_notify=self.channel_adapter.deliver_governance_notice,
+            on_requester_wake=self.channel_adapter.wake_after_approval,
+            on_budget_changed=self._on_governance_budget_changed,
+        )
+        self.task_agents.set_cross_session_hooks(
+            memory_bridge=self.memory_bridge,
+            governance=self.governance,
+            deliver_dialogue_note=self.channels.deliver_session_note,
+        )
+        self.task_agents.set_dialogue_compacted_callback(self.channel_adapter.forget_seen_for_session)
         # Set when shutting down starts; the task finishes when it is done.
         self._shut_down = False
         # Changes of where a project works that are under way: kept so that they are carried through.
@@ -419,6 +481,8 @@ class NekoPowerHost:
         self._cron_kicked = False
         # What goes through the git worktrees an earlier run left, once it was begun (``_first_use``).
         self._trees_looked_at: asyncio.Future[None] | None = None
+        # What sweeps stale side-ask and unrecorded fork directories left by a killed host (``_first_use``).
+        self._orphan_dirs_looked_at: asyncio.Future[None] | None = None
         self._shutdown_task: asyncio.Future[None] | None = None
 
     def _restart_report(self, commission: Commission) -> tuple[str, dict[str, Any]] | None:
@@ -518,12 +582,103 @@ class NekoPowerHost:
         if not self._cron_kicked:
             self._cron_kicked = True
             self.cron.kick()
-        if self._trees_looked_at is not None:
+            self.channel_adapter.kick_recovery()
+            self._start_governance_reaper()
+        if self._trees_looked_at is None:
+            # Likewise the git worktrees an earlier run left: gone through in the
+            # background (it runs git once for every repository a project is in),
+            # as a task the task agents stop with the rest when the host shuts down.
+            self._trees_looked_at = self.task_agents._tree_task(self._look_at_trees_left())
+        if self._orphan_dirs_looked_at is None:
+            # Sweep stale side-ask temp dirs and unrecorded fork directories left by an
+            # earlier killed host process, in the background on first use (never at startup).
+            self._orphan_dirs_looked_at = self.task_agents._tree_task(self._look_at_orphan_dirs_left())
+
+    def _start_governance_reaper(self) -> None:
+        """Start the host-managed periodic sweep for expired governance rows and shared artifacts."""
+        if self._shut_down or getattr(self, "_governance_reap_task", None) is not None:
             return
-        # Likewise the git worktrees an earlier run left: gone through in the
-        # background (it runs git once for every repository a project is in),
-        # as a task the task agents stop with the rest when the host shuts down.
-        self._trees_looked_at = self.task_agents._tree_task(self._look_at_trees_left())
+        interval = max(60.0, float(settings.MESSENGER_GOVERNANCE_REAP_INTERVAL_SECONDS))
+
+        async def _reap_loop() -> None:
+            while not self._shut_down:
+                try:
+                    await asyncio.sleep(interval)
+                except asyncio.CancelledError:
+                    break
+                if self._shut_down:
+                    break
+                try:
+                    await self.governance.cleanup_expired()
+                except asyncio.CancelledError:
+                    break
+                except Exception:  # noqa: BLE001 - governance cleanup failure must not skip artifact reaping
+                    logger.warning("periodic governance cleanup failed", exc_info=True)
+                if self._shut_down:
+                    break
+                try:
+                    await self.shared_artifacts.reap_expired()
+                except asyncio.CancelledError:
+                    break
+                except Exception:  # noqa: BLE001 - periodic cleanup must never kill host loop
+                    logger.warning("periodic shared-artifacts reap failed", exc_info=True)
+                if self._shut_down:
+                    break
+                try:
+                    await self.channel_consolidator.run_due_channels()
+                except asyncio.CancelledError:
+                    break
+                except Exception:  # noqa: BLE001 - periodic consolidation must never kill host loop
+                    logger.warning("periodic channel consolidation failed", exc_info=True)
+
+        self._governance_reap_task: asyncio.Task[None] | None = asyncio.ensure_future(_reap_loop())
+
+    async def _deliver_consolidation_ui_notice(
+        self, lanlan_name: str, body: str, source_label: str
+    ) -> None:
+        """Deliver a consolidation ``for_owner`` item as a silent HUD notice when NekoPower is OFF."""
+        text = f"[{source_label}] {body}" if source_label else body
+        await self.ledger.outbox_add(
+            None,
+            "notice",
+            {
+                "lanlan_name": lanlan_name,
+                "text": text,
+                "delivery_mode": "silent",
+                "visibility": ["hud"],
+                "reason": "channel_consolidation_for_owner",
+            },
+        )
+        self.outbox.kick()
+
+    async def _stop_governance_reaper(self) -> None:
+        """Stop the periodic governance/shared-artifacts reaper task with a bounded wait before closing the ledger."""
+        task = getattr(self, "_governance_reap_task", None)
+        self._governance_reap_task = None
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await asyncio.wait_for(asyncio.shield(task), timeout=5.0)
+            except (asyncio.CancelledError, asyncio.TimeoutError):
+                # Expected when cancelling the periodic reaper or hitting the bounded shutdown wait.
+                pass
+            except Exception:  # noqa: BLE001 - best-effort bounded shutdown stop
+                pass
+
+    async def _on_governance_budget_changed(self) -> None:
+        """Wake both held-back channels and queued task agents when a budget or concurrency limit changes."""
+        try:
+            await self.channel_adapter.kick_pending_channels()
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - channel wake failure must not skip task-agent limit refresh
+            logger.warning("waking pending channels on governance budget change failed", exc_info=True)
+        try:
+            await self.task_agents.on_budget_changed()
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - task-agent refresh failure must not propagate to governance commit
+            logger.warning("refreshing task-agent concurrency limit on governance budget change failed", exc_info=True)
 
     async def _look_at_trees_left(self) -> None:
         try:
@@ -537,6 +692,21 @@ class NekoPowerHost:
             logger.info(
                 "git worktrees an earlier run left: %d removed, %d kept for the user",
                 len(found["removed"]), len(found["kept"]),
+            )
+
+    async def _look_at_orphan_dirs_left(self) -> None:
+        try:
+            found = await self.task_agents.reconcile_orphan_dirs()
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - non-fatal background cleanup; retried on next host run
+            logger.warning("sweeping orphaned side-ask and fork directories failed", exc_info=True)
+            return
+        if found["side_ask_removed"] or found["fork_removed"]:
+            logger.info(
+                "orphaned task-agent directories removed: %d side-ask, %d unrecorded session/fork",
+                len(found["side_ask_removed"]),
+                len(found["fork_removed"]),
             )
 
     # -- what the main dialogue uses --------------------------------------
@@ -669,6 +839,19 @@ class NekoPowerHost:
         selected: dict[str, list[str]] | None = None,
     ) -> bool:
         self._first_use()
+        if is_approval_task_id(commission_id):
+            q_id = approval_id_from_task_id(commission_id)
+            if not q_id or (question_id is not None and question_id != q_id):
+                return False
+            try:
+                resolved = await self.governance.resolve_approval_desktop(
+                    q_id,
+                    choice or text,
+                    note=text if choice else "",
+                )
+            except ValueError:
+                return False
+            return resolved is not None
         return await self.brain.answer(commission_id, text, choice=choice, question_id=question_id, selected=selected)
 
     async def complete_deferred(self, commission_id: str) -> bool:
@@ -3214,6 +3397,9 @@ class NekoPowerHost:
             # What waits stays on record for the next run.
             ("wakes", self.wakes.close),
             ("cron", self.cron.close),
+            ("external channels", self.channel_adapter.shutdown),
+            ("governance reaper", self._stop_governance_reaper),
+            ("governance hooks", self.governance.aclose),
             ("dialogue channels", self.channels.close),
             ("task brain", self.brain.close),
             ("task_agents", self.task_agents.shutdown),

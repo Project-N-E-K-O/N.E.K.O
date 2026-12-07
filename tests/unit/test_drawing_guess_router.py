@@ -583,6 +583,8 @@ async def test_persona_game_line_has_bounded_extended_budget_and_fallback(monkey
 
     async def capture_factory(*args, **kwargs):
         assert kwargs["timeout"] == 16.0
+        # Room for models that always think; the cap covers reasoning + answer.
+        assert kwargs["max_completion_tokens"] == 400
         client = await original_factory(*args, **kwargs)
         if times_out:
             client.ainvoke = blocked_invoke
@@ -670,6 +672,32 @@ async def test_ai_timeout_cancellation_joins_both_dialogue_requests(monkeypatch)
     assert cancelled == {"reply", "evaluation"}
     assert session["phase"] == "summary"
     assert dgr._ai_guess_transition_result(session, "en")["message_source"] == "fallback"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_persona_chat_leaves_room_for_reasoning(monkeypatch):
+    """The cap covers reasoning + answer for models that always think; the
+    line's own length is bounded by _sanitize_persona_line, not by this cap."""
+    import utils.llm_client as llm_client
+
+    _install_fake_character_llm(monkeypatch, '{"line":"Nice try!"}')
+    original_factory = llm_client.create_chat_llm_async
+    budgets = []
+
+    async def capture_factory(*args, **kwargs):
+        budgets.append(kwargs["max_completion_tokens"])
+        return await original_factory(*args, **kwargs)
+
+    monkeypatch.setattr(llm_client, "create_chat_llm_async", capture_factory)
+    line = await dgr._generate_persona_chat_line(
+        session={"session_id": "dg-chat-budget", "phase": "user_guessing", "ai_word_id": "banana",
+                 "game_chat_history": []},
+        locale="en", lanlan_name="YUI", user_text="hello", event="guessing_chat",
+    )
+
+    assert line == "Nice try!"
+    assert budgets == [400]
 
 
 @pytest.mark.unit

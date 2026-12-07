@@ -1101,4 +1101,76 @@ describe('the question above the composer of the compact chat', () => {
       rendered.unmount();
     }
   });
+
+  it('renders messenger governance Q<id> approval card in both full and compact surfaces without CommissionDetail links', () => {
+    const onOpenPowerDetail = vi.fn();
+    const govQuestion = {
+      kind: 'permission',
+      id: 'Q11223344',
+      domain: 'messenger_governance',
+      category: 'limit_raise',
+      options: ['once', 'deny'],
+      line: 'Raise dialogue_external_max_requests by +3',
+      detail: {
+        approval_id: 'Q11223344',
+        approval_kind: 'limit_raise',
+        action_kind: 'limit_raise',
+        target_scope: 'ext_qq_group-1234',
+        ultra_high_risk_category: '',
+        desktop_only: false,
+        limit_key: 'dialogue_external_max_requests',
+        delta: 3,
+        proposed_effective: 9,
+        unit: 'requests',
+        reason: 'Active group discussion',
+      },
+    };
+    const msg = ask(govQuestion, {}, 'approval:Q11223344');
+
+    const full = render(
+      <MessageBlockView
+        block={msg.blocks[0]}
+        message={msg}
+        onOpenPowerDetail={onOpenPowerDetail}
+        presentation="card"
+      />,
+    );
+    expect(full.container.querySelector('[data-ask-governance="true"]')).toBeTruthy();
+    const limitText = full.container.querySelector('[data-governance-limit="true"]')?.textContent ?? '';
+    expect(limitText).toContain('+3');
+    expect(limitText).toContain('9 requests');
+    expect(limitText).toContain('at request time');
+    expect(full.container.querySelector('[data-governance-duration="true"]')?.textContent).toContain('until UTC midnight');
+    expect(full.container.querySelector('[data-ask-open-detail]')).toBeNull();
+    full.unmount();
+
+    const longRaiseQuestion = {
+      ...govQuestion,
+      id: 'Q11223345',
+      detail: {
+        ...govQuestion.detail,
+        approval_id: 'Q11223345',
+        duration_hours: 720,
+      },
+    };
+    const longMsg = ask(longRaiseQuestion, {}, 'approval:Q11223345');
+    const longFull = render(
+      <MessageBlockView
+        block={longMsg.blocks[0]}
+        message={longMsg}
+        onOpenPowerDetail={onOpenPowerDetail}
+        presentation="card"
+      />,
+    );
+    expect(longFull.container.querySelector('[data-governance-duration="true"]')?.textContent).toContain('720h');
+    longFull.unmount();
+
+    const compact = show(msg, 'bubble');
+    const onceBtn = compact.at('[data-choice="once"]');
+    expect(onceBtn.getAttribute('data-compact-hit-region')).toBe('true');
+    fireEvent.click(onceBtn);
+    expect(compact.given).toEqual([
+      { taskId: 'approval:Q11223344', questionId: 'Q11223344', choice: 'once', note: '' },
+    ]);
+  });
 });

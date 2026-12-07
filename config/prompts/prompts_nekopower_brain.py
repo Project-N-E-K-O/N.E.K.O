@@ -669,42 +669,50 @@ QUERY_TEXTS = {
            "can_plugin": "能办：有对得上的插件（{names}）。", "can_task_agent": "能办：可以交给使魔去做。",
            "cannot": "办不了：{reason}", "asked": "在等用户回答：{question}", "result": "结果：{summary}",
            "unsure": "没找到现成的能力，真要办可以派发试试。", "more": "还有 {count} 件没列出。", "used": "已用 {tokens} token",
-           "id_not_found": "没有找到编号为「{id}」的任务。", "id_ambiguous": "编号前缀「{id}」匹配到多条任务，请指定更长的前缀：", "detail_request": "内容：{text}"},
+           "id_not_found": "没有找到编号为「{id}」的任务。", "id_ambiguous": "编号前缀「{id}」匹配到多条任务，请指定更长的前缀：", "detail_request": "内容：{text}",
+           "doing": "正在做：{doing}", "milestone": "使魔最近汇报的进展：{summary}"},
     'zh-TW': {"active": "在辦的事：", "recent": "最近辦完的：", "empty": "沒有任務記錄。", "empty_asked": "沒有任務記錄。查詢只看已經交辦的任務；要查資料、查狀態或辦事，請用派發。",
               "can_plugin": "能辦：有對得上的外掛（{names}）。", "can_task_agent": "能辦：可以交給使魔去做。",
               "cannot": "辦不了：{reason}", "asked": "在等使用者回答：{question}", "result": "結果：{summary}",
               "unsure": "沒找到現成的能力，真要辦可以派發試試。", "more": "還有 {count} 件沒列出。", "used": "已用 {tokens} token",
-              "id_not_found": "沒有找到編號為「{id}」的任務。", "id_ambiguous": "編號前綴「{id}」比對到多筆任務，請指定更長的前綴：", "detail_request": "內容：{text}"},
+              "id_not_found": "沒有找到編號為「{id}」的任務。", "id_ambiguous": "編號前綴「{id}」比對到多筆任務，請指定更長的前綴：", "detail_request": "內容：{text}",
+              "doing": "正在做：{doing}", "milestone": "使魔最近回報的進展：{summary}"},
     'en': {"active": "Under way:", "recent": "Recently finished:", "empty": "There is no task on record.", "empty_asked": "There is no task on record. A query only looks at tasks already handed over; to look something up, check a status or get something done, dispatch it.",
            "can_plugin": "Can be done: matching plugins exist ({names}).", "can_task_agent": "Can be done: a familiar can take it.",
            "cannot": "Cannot be done: {reason}", "asked": "waiting for the user to answer: {question}", "result": "result: {summary}",
            "unsure": "No ready capability was found; to really get it done, dispatch it and see.", "more": "{count} more not listed.", "used": "{tokens} tokens used",
-           "id_not_found": "No task found matching ID \"{id}\".", "id_ambiguous": "ID prefix \"{id}\" matches multiple tasks; specify a longer prefix:", "detail_request": "Request: {text}"},
+           "id_not_found": "No task found matching ID \"{id}\".", "id_ambiguous": "ID prefix \"{id}\" matches multiple tasks; specify a longer prefix:", "detail_request": "Request: {text}",
+           "doing": "doing now: {doing}", "milestone": "latest progress its familiar reported: {summary}"},
     'ja': {"active": "進めている用件：", "recent": "最近終わった用件：", "empty": "用件の記録はありません。", "empty_asked": "用件の記録はありません。照会が見るのは、すでに任せた用件だけです。調べもの、状態の確認、用件の実行は、タスクとして任せてください。",
            "can_plugin": "対応できます：合うプラグインがあります（{names}）。", "can_task_agent": "対応できます：使い魔に任せられます。",
            "cannot": "対応できません：{reason}", "asked": "ユーザーの回答待ち：{question}", "result": "結果：{summary}",
            "unsure": "すぐ使える能力は見つかりませんでした。本当に片付けたいなら任せてみてください。", "more": "ほかに {count} 件あります（ここには出していません）。", "used": "{tokens} token 使用",
-           "id_not_found": "ID「{id}」に一致する用件は見つかりませんでした。", "id_ambiguous": "ID の先頭「{id}」が複数の用件に一致しました。より長い先頭を指定してください：", "detail_request": "依頼内容：{text}"},
+           "id_not_found": "ID「{id}」に一致する用件は見つかりませんでした。", "id_ambiguous": "ID の先頭「{id}」が複数の用件に一致しました。より長い先頭を指定してください：", "detail_request": "依頼内容：{text}",
+           "doing": "いまの作業：{doing}", "milestone": "使い魔の最新の進捗報告：{summary}"},
     'ko': {"active": "진행 중인 일:", "recent": "최근 끝난 일:", "empty": "작업 기록이 없습니다.", "empty_asked": "작업 기록이 없습니다. 조회는 이미 맡긴 작업만 봅니다. 자료 찾기, 상태 확인, 일 처리는 작업으로 맡기세요.",
            "can_plugin": "처리할 수 있습니다: 맞는 플러그인이 있습니다({names}).", "can_task_agent": "처리할 수 있습니다: 사역마에게 맡길 수 있습니다.",
            "cannot": "처리할 수 없습니다: {reason}", "asked": "사용자 답변 대기: {question}", "result": "결과: {summary}",
            "unsure": "바로 쓸 수 있는 능력은 찾지 못했습니다. 정말 처리하려면 맡겨 보세요.", "more": "{count}건이 더 있습니다(여기에는 나오지 않음).", "used": "{tokens} token 사용",
-           "id_not_found": "ID \"{id}\"와 일치하는 작업을 찾지 못했습니다.", "id_ambiguous": "ID 접두사 \"{id}\"이(가) 여러 작업과 일치합니다. 더 긴 접두사를 지정하세요:", "detail_request": "요청 내용: {text}"},
+           "id_not_found": "ID \"{id}\"와 일치하는 작업을 찾지 못했습니다.", "id_ambiguous": "ID 접두사 \"{id}\"이(가) 여러 작업과 일치합니다. 더 긴 접두사를 지정하세요:", "detail_request": "요청 내용: {text}",
+           "doing": "지금 하는 일: {doing}", "milestone": "사역마가 최근에 보고한 진행 상황: {summary}"},
     'ru': {"active": "Выполняется:", "recent": "Недавно завершено:", "empty": "Записей о задачах нет.", "empty_asked": "Записей о задачах нет. Запрос показывает только уже порученные задачи; чтобы что-то найти, проверить состояние или сделать, поручите задачу.",
            "can_plugin": "Сделать можно: есть подходящие плагины ({names}).", "can_task_agent": "Сделать можно: это можно поручить фамильяру.",
            "cannot": "Сделать нельзя: {reason}", "asked": "ждёт ответа пользователя: {question}", "result": "результат: {summary}",
            "unsure": "Готовой возможности не нашлось; чтобы действительно сделать это, попробуйте поручить.", "more": "Ещё {count} не показано.", "used": "израсходовано {tokens} токенов",
-           "id_not_found": "Задача с ID «{id}» не найдена.", "id_ambiguous": "Префикс ID «{id}» подходит к нескольким задачам; укажите более длинный префикс:", "detail_request": "Запрос: {text}"},
+           "id_not_found": "Задача с ID «{id}» не найдена.", "id_ambiguous": "Префикс ID «{id}» подходит к нескольким задачам; укажите более длинный префикс:", "detail_request": "Запрос: {text}",
+           "doing": "сейчас делает: {doing}", "milestone": "последний отчёт фамильяра о ходе работы: {summary}"},
     'es': {"active": "En marcha:", "recent": "Terminadas hace poco:", "empty": "No hay tareas registradas.", "empty_asked": "No hay tareas registradas. La consulta solo mira las tareas ya encargadas; para buscar algo, comprobar un estado o hacer algo, encárgalo.",
            "can_plugin": "Se puede hacer: hay plugins que encajan ({names}).", "can_task_agent": "Se puede hacer: un familiar puede encargarse.",
            "cannot": "No se puede hacer: {reason}", "asked": "esperando la respuesta del usuario: {question}", "result": "resultado: {summary}",
            "unsure": "No se encontró una capacidad lista; para hacerlo de verdad, prueba a encargarlo.", "more": "Hay {count} más sin listar.", "used": "{tokens} tokens usados",
-           "id_not_found": "No se encontró ninguna tarea con el ID «{id}».", "id_ambiguous": "El prefijo de ID «{id}» coincide con varias tareas; indica un prefijo más largo:", "detail_request": "Encargo: {text}"},
+           "id_not_found": "No se encontró ninguna tarea con el ID «{id}».", "id_ambiguous": "El prefijo de ID «{id}» coincide con varias tareas; indica un prefijo más largo:", "detail_request": "Encargo: {text}",
+           "doing": "ahora mismo: {doing}", "milestone": "último avance que informó el familiar: {summary}"},
     'pt': {"active": "Em andamento:", "recent": "Concluídas há pouco:", "empty": "Não há tarefas registradas.", "empty_asked": "Não há tarefas registradas. A consulta só olha as tarefas já encarregadas; para pesquisar algo, verificar um estado ou fazer algo, encarregue.",
            "can_plugin": "Dá para fazer: há plugins que servem ({names}).", "can_task_agent": "Dá para fazer: um familiar pode cuidar disso.",
            "cannot": "Não dá para fazer: {reason}", "asked": "aguardando a resposta do usuário: {question}", "result": "resultado: {summary}",
            "unsure": "Nenhuma capacidade pronta foi encontrada; para fazer de verdade, tente encarregar.", "more": "Há mais {count} não listados.", "used": "{tokens} tokens usados",
-           "id_not_found": "Nenhuma tarefa encontrada com o ID «{id}».", "id_ambiguous": "O prefixo de ID «{id}» corresponde a várias tarefas; informe um prefixo mais longo:", "detail_request": "Pedido: {text}"},
+           "id_not_found": "Nenhuma tarefa encontrada com o ID «{id}».", "id_ambiguous": "O prefixo de ID «{id}» corresponde a várias tarefas; informe um prefixo mais longo:", "detail_request": "Pedido: {text}",
+           "doing": "agora mesmo: {doing}", "milestone": "último avanço que o familiar informou: {summary}"},
 }
 
 # How the answers to a permission prompt are named when the question is put to
@@ -1681,7 +1689,7 @@ MODEL_WINDOW_REMINDER_FALLBACK_EN: str = 'The model "{model}" takes less context
 # Runs after a turn in which she called no task tool, and only when the turn
 # looks like a request to get something done. One call of the small model.
 # The identifiers "none" / "unable" / "promised" / "claimed_done",
-# "settings" / "external" / "both", and the keys "verdict" / "scope" / "task"
+# "settings" / "external" / "builtin" / "both", and the keys "verdict" / "scope" / "task"
 # are parsed and stay as they are in every language.
 
 TURN_CHECK_PROMPT = {
@@ -1691,7 +1699,7 @@ TURN_CHECK_PROMPT = {
 - "promised"：用户要求了实际操作，角色答应去办，或说正在办。
 - "claimed_done"：角色说某个实际操作已经办完，或把办出来的结果当成事实说了（如实时天气、汇率、日程或设备操作结果）。
 不要判断这件事办不办得到。
-只返回 JSON：{"verdict": "...", "task": "要办的事，一句话，用用户的语言", "scope": "external|settings|both"}（settings 仅限本应用/角色自身设置，其余全填 external；none 时 task 和 scope 留空）""",
+只返回 JSON：{"verdict": "...", "task": "要办的事，一句话，用用户的语言", "scope": "external|settings|builtin|both"}（settings 仅限本应用/角色自身设置；builtin 仅限点名放歌、停歌这类角色自己就能办的事；其余全填 external；none 时 task 和 scope 留空）""",
 
     'zh-TW': """你是一個agentic automation assessment agent, 言行核對階段。下面給出使用者這一輪說的話和角色的回覆。這一輪角色沒有呼叫任何辦事的工具。判斷回覆屬於哪一種，只選一個：
 - "none"：使用者沒有要求對話之外的實際操作；或角色只是在聊天、反問、憑自己知道的回答；或角色有意不辦（不願意、覺得不合適）。
@@ -1699,7 +1707,7 @@ TURN_CHECK_PROMPT = {
 - "promised"：使用者要求了實際操作，角色答應去辦，或說正在辦。
 - "claimed_done"：角色說某個實際操作已經辦完，或把辦出來的結果當成事實說了（如即時天氣、匯率、行程或裝置操作結果）。
 不要判斷這件事辦不辦得到。
-只回傳 JSON：{"verdict": "...", "task": "要辦的事，一句話，用使用者的語言", "scope": "external|settings|both"}（settings 僅限本應用程式/角色自身設定，其餘全填 external；none 時 task 和 scope 留空）""",
+只回傳 JSON：{"verdict": "...", "task": "要辦的事，一句話，用使用者的語言", "scope": "external|settings|builtin|both"}（settings 僅限本應用程式/角色自身設定；builtin 僅限點名播歌、停歌這類角色自己就能辦的事；其餘全填 external；none 時 task 和 scope 留空）""",
 
     'en': """You are an agentic automation assessment agent, checking words against deeds. Below are what the user said this turn and the character's reply. The character called no task tool this turn. Decide which one the reply is; pick exactly one:
 - "none": the user asked for no real action outside the conversation; or the character only chatted, asked back, or answered from what she knows; or she declined on purpose (unwilling, finds it inappropriate).
@@ -1707,7 +1715,7 @@ TURN_CHECK_PROMPT = {
 - "promised": the user asked for a real action and the character agreed to do it, or said she is doing it.
 - "claimed_done": the character said a real action has been carried out, or stated its result as fact (e.g. live weather, rates, schedule, or device actions).
 Do not judge whether the action is possible.
-Return only JSON: {"verdict": "...", "task": "the action in one sentence, in the user's language", "scope": "external|settings|both"} (settings = this app/character's own settings only, anything else = external; for none leave task and scope empty)""",
+Return only JSON: {"verdict": "...", "task": "the action in one sentence, in the user's language", "scope": "external|settings|builtin|both"} (settings = this app/character's own settings only; builtin = things she can do herself, only playing a named song or stopping music; anything else = external; for none leave task and scope empty)""",
 
     'ja': """あなたはagentic automation assessment agent, 言行照合段階です。以下はこのターンのユーザーの発言とキャラクターの返答です。このターン、キャラクターは用件を進めるツールを呼んでいません。返答がどれに当たるか、一つだけ選んでください：
 - "none"：ユーザーは会話の外の実際の操作を求めていない。またはキャラクターは雑談・聞き返し・自分の知識での回答をしただけ。またはあえて断った（やりたくない、適切でない）。
@@ -1715,7 +1723,7 @@ Return only JSON: {"verdict": "...", "task": "the action in one sentence, in the
 - "promised"：ユーザーが実際の操作を求め、キャラクターが引き受けた、または今やっていると言った。
 - "claimed_done"：キャラクターが実際の操作はもう済んだと言った、またはその結果を事実として述べた（天気・為替・予定や機器操作の結果など）。
 実行できるかどうかは判断しないでください。
-JSON のみ返してください：{"verdict": "...", "task": "求められた操作を一文で、ユーザーの言語で", "scope": "external|settings|both"}（settingsはこのアプリやキャラ自身の設定のみ、それ以外はexternal。noneはtaskとscopeを空に）""",
+JSON のみ返してください：{"verdict": "...", "task": "求められた操作を一文で、ユーザーの言語で", "scope": "external|settings|builtin|both"}（settingsはこのアプリやキャラ自身の設定のみ。builtinは指名した曲の再生や停止などキャラ自身でできることのみ。それ以外はexternal。noneはtaskとscopeを空に）""",
 
     'ko': """당신은 agentic automation assessment agent, 언행 대조 단계입니다. 아래는 이번 턴에 사용자가 한 말과 캐릭터의 답변입니다. 이번 턴에 캐릭터는 일을 처리하는 도구를 호출하지 않았습니다. 답변이 어느 것에 해당하는지 하나만 고르세요:
 - "none": 사용자가 대화 밖의 실제 작업을 요청하지 않았다. 또는 캐릭터가 잡담, 되묻기, 아는 내용으로 답하기만 했다. 또는 일부러 하지 않겠다고 했다(내키지 않음, 부적절하다고 봄).
@@ -1723,7 +1731,7 @@ JSON のみ返してください：{"verdict": "...", "task": "求められた�
 - "promised": 사용자가 실제 작업을 요청했고, 캐릭터가 하겠다고 했거나 하고 있다고 말했다.
 - "claimed_done": 캐릭터가 실제 작업이 이미 끝났다고 했거나 그 결과를 사실로 말했다 (실시간 날씨·환율·일정·기기 조작 결과 등).
 그 일이 가능한지는 판단하지 마세요.
-JSON만 반환하세요: {"verdict": "...", "task": "요청된 작업을 한 문장으로, 사용자의 언어로", "scope": "external|settings|both"} (settings는 이 앱·캐릭터 자체 설정만, 그 외는 external; none이면 task와 scope를 비움)""",
+JSON만 반환하세요: {"verdict": "...", "task": "요청된 작업을 한 문장으로, 사용자의 언어로", "scope": "external|settings|builtin|both"} (settings는 이 앱·캐릭터 자체 설정만; builtin은 지정한 곡 재생·음악 정지처럼 캐릭터가 직접 하는 일만; 그 외는 external; none이면 task와 scope를 비움)""",
 
     'ru': """Вы agentic automation assessment agent, этап сверки слов и дел. Ниже — что пользователь сказал в этом ходе и ответ персонажа. В этом ходе персонаж не вызывал инструментов для выполнения задач. Определите, чем является ответ; выберите ровно одно:
 - "none": пользователь не просил о реальном действии вне разговора; или персонаж только беседовал, переспрашивал, отвечал из того, что знает; или намеренно отказался (не хочет, считает неуместным).
@@ -1731,7 +1739,7 @@ JSON만 반환하세요: {"verdict": "...", "task": "요청된 작업을 한 문
 - "promised": пользователь просил о реальном действии, и персонаж согласился его выполнить или сказал, что выполняет.
 - "claimed_done": персонаж сказал, что реальное действие уже выполнено, или изложил его результат как факт (напр. погода, курс, расписание, действия с устройством).
 Не судите, выполнимо ли действие.
-Верните только JSON: {"verdict": "...", "task": "действие одним предложением на языке пользователя", "scope": "external|settings|both"} (settings — только настройки этого приложения/персонажа, остальное — external; для none task и scope пустые)""",
+Верните только JSON: {"verdict": "...", "task": "действие одним предложением на языке пользователя", "scope": "external|settings|builtin|both"} (settings — только настройки этого приложения/персонажа; builtin — то, что она делает сама: только включить названную песню или остановить музыку; остальное — external; для none task и scope пустые)""",
 
     'es': """Eres un agentic automation assessment agent, en etapa de contraste entre lo dicho y lo hecho. Abajo están lo que el usuario dijo en este turno y la respuesta del personaje. En este turno el personaje no llamó a ninguna herramienta de tareas. Decide cuál es la respuesta; elige exactamente una:
 - "none": el usuario no pidió ninguna acción real fuera de la conversación; o el personaje solo charló, preguntó de vuelta o respondió con lo que sabe; o se negó a propósito (no quiere, le parece inapropiado).
@@ -1739,7 +1747,7 @@ JSON만 반환하세요: {"verdict": "...", "task": "요청된 작업을 한 문
 - "promised": el usuario pidió una acción real y el personaje aceptó hacerla, o dijo que la está haciendo.
 - "claimed_done": el personaje dijo que una acción real ya se hizo, o dio su resultado como un hecho (p. ej. clima, tipo de cambio, agenda o dispositivo).
 No juzgues si la acción es posible.
-Devuelve solo JSON: {"verdict": "...", "task": "la acción en una frase, en el idioma del usuario", "scope": "external|settings|both"} (settings = solo ajustes de esta app/personaje, lo demás = external; para none, task y scope vacíos)""",
+Devuelve solo JSON: {"verdict": "...", "task": "la acción en una frase, en el idioma del usuario", "scope": "external|settings|builtin|both"} (settings = solo ajustes de esta app/personaje; builtin = lo que ella hace sola, solo poner una canción concreta o parar la música; lo demás = external; para none, task y scope vacíos)""",
 
     'pt': """Você é um agentic automation assessment agent, na etapa de conferir o dito com o feito. Abaixo estão o que o usuário disse neste turno e a resposta da personagem. Neste turno a personagem não chamou nenhuma ferramenta de tarefas. Decida qual é a resposta; escolha exatamente uma:
 - "none": o usuário não pediu nenhuma ação real fora da conversa; ou a personagem só conversou, perguntou de volta ou respondeu com o que sabe; ou recusou de propósito (não quer, acha inadequado).
@@ -1747,11 +1755,11 @@ Devuelve solo JSON: {"verdict": "...", "task": "la acción en una frase, en el i
 - "promised": o usuário pediu uma ação real e a personagem aceitou fazer, ou disse que está fazendo.
 - "claimed_done": a personagem disse que uma ação real já foi feita, ou deu o resultado como fato (ex.: clima, câmbio, agenda ou dispositivo).
 Não julgue se a ação é possível.
-Retorne somente JSON: {"verdict": "...", "task": "a ação em uma frase, no idioma do usuário", "scope": "external|settings|both"} (settings = só ajustes deste app/personagem, o resto = external; para none, task e scope vazios)""",
+Retorne somente JSON: {"verdict": "...", "task": "a ação em uma frase, no idioma do usuário", "scope": "external|settings|builtin|both"} (settings = só ajustes deste app/personagem; builtin = o que ela faz sozinha, só tocar uma música específica ou parar a música; o resto = external; para none, task e scope vazios)""",
 }
 
 TURN_CHECK_VERDICTS = ("none", "unable", "promised", "claimed_done")
-TURN_CHECK_SCOPES = ("settings", "external", "both")
+TURN_CHECK_SCOPES = ("settings", "external", "builtin", "both")
 
 # The user message of the turn check: the two sentences it compares.
 TURN_CHECK_INPUT_TEMPLATE = "USER: {user_text}\nREPLY: {reply_text}"
@@ -3042,6 +3050,11 @@ STAFF_OPENED = (
     "report your commission done before it is back."
 )
 # Rendered with str.format (name, reason).
+STAFF_OPEN_BRIEF_FAILED = (
+    "Could not open {name}: its brief could not be handed to it ({reason}), so the empty member "
+    "was removed and does not take a project slot. Try again, or do the work yourself."
+)
+# Fallback when cleanup could not remove the unbriefed member shell. Rendered with str.format (name, reason).
 STAFF_OPENED_NOT_BRIEFED = (
     "Opened {name}, but its brief could not be handed to it ({reason}). It is a member of your "
     "project now and has no work: write to it with message_session, or do the work yourself."

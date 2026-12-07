@@ -18,6 +18,7 @@
 import asyncio
 import difflib
 import hashlib
+import json
 import math
 import re
 import time
@@ -495,10 +496,11 @@ def _format_recent_proactive_chats(lanlan_name: str, lang: str = "zh") -> str:
         # Filter vision-channel records to avoid hallucinations from citing expired screen content.
         if ch == "vision":
             continue
-        tag = _rel(ts)
+        record = {"time": _rel(ts)}
         if ch:
-            tag += f"·{cl.get(ch, ch)}"
-        lines.append(f"- [{tag}] {msg}")
+            record["source"] = cl.get(ch, ch)
+        record["text"] = msg
+        lines.append(json.dumps(record, ensure_ascii=False, separators=(",", ":")))
     if not lines:
         return ""
     return f"\n{header}\n" + "\n".join(lines) + f"\n{footer}\n"
@@ -640,6 +642,32 @@ def _proactive_turn_still_owned(mgr: Any, proactive_sid: Any) -> bool:
     )
 
 
+async def _release_proactive_turn(mgr: Any, proactive_sid: Any) -> bool:
+    """Retract a rejected proactive turn's TTS and rotate the sid, if still owned.
+
+    Returns whether the sid was actually rotated: False when the turn was
+    no longer owned at entry, and False when the user (or a session
+    takeover) took it while cleanup was suspended. Ownership is checked
+    again inside ``handle_new_message`` after each of its suspension points
+    and under ``mgr.lock``: a user who takes the turn while cleanup is
+    suspended owns the sid by then, and a proactive cleanup that rotated it
+    anyway would drop the user's reply audio.
+    """
+    if proactive_sid is None or not _proactive_turn_still_owned(mgr, proactive_sid):
+        return False
+    # A session takeover starts synchronously but does not rotate the sid, so
+    # ownership of the sid alone would let this cleanup rotate it (and fire
+    # USER_INPUT) in the middle of a takeover that began during the wait.
+    return bool(
+        await mgr.handle_new_message(
+            still_owned=lambda: (
+                _proactive_turn_still_owned(mgr, proactive_sid)
+                and not getattr(mgr, "_takeover_active", False)
+            ),
+        )
+    )
+
+
 async def _enter_proactive_phase2(
     mgr: Any,
     proactive_sid: Any,
@@ -667,8 +695,7 @@ async def _enter_proactive_phase2(
         active_logger.info(
             "proactive Phase 2 abandoned: user engaged during transition"
         )
-        if _proactive_turn_still_owned(mgr, proactive_sid):
-            await mgr.handle_new_message()
+        await _release_proactive_turn(mgr, proactive_sid)
         return False
     return True
 

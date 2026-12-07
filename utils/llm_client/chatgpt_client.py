@@ -114,12 +114,23 @@ class ResponseState:
         if kind in ("response.failed", "response.incomplete", "error") and not limited:
             response = event.get("response") or {}
             error = response.get("error") or event.get("error") or {}
-            code = str(error.get("code") or event.get("code") or kind)
+            incomplete_reason = str((response.get("incomplete_details") or {}).get("reason") or "")
+            code = str(error.get("code") or incomplete_reason or event.get("code") or kind)
             # Only known codes are exposed; upstream messages can contain input.
             if code.startswith("subscription_sharing_"):
                 raise ChatGPTResponseError(
                     "ChatGPT plan usage is unavailable or its limit was reached. Check ChatGPT Settings → Usage.",
                     status_code=429,
+                )
+            lowered_code = f"{code} {incomplete_reason}".lower()
+            if any(marker in lowered_code for marker in ("content_filter", "content_policy", "safety")):
+                reason_detail = (
+                    code
+                    if any(marker in code.lower() for marker in ("content_filter", "content_policy", "safety"))
+                    else (incomplete_reason or code)
+                )
+                raise ChatGPTResponseError(
+                    f"ChatGPT blocked the response due to {reason_detail}."
                 )
             raise ChatGPTResponseError(
                 "ChatGPT did not complete the response. Try again or check the selected model."

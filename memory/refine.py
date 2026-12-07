@@ -416,6 +416,59 @@ def annotate_entry(entry: dict, *, type_: str, entity: str) -> dict:
     return copy
 
 
+def normalize_refine_merge(action: dict, fact_ids) -> dict:
+    """Read a merge the way the model meant it before the apply checks.
+
+    A fact id listed among a merge's ``source_ids`` is an information source,
+    as if listed in ``absorbed_from_fact_ids``: facts are never consumed. A
+    merge left with a single entry (the model "merging" one reflection with
+    its facts) is that entry's ``modify`` when it has a text to write.
+    Anything else, including a malformed ``source_ids`` or ``produce``, comes
+    back unchanged for the usual checks.
+    """
+    if action.get('action') != 'merge':
+        return action
+    source_ids = action.get('source_ids')
+    if not isinstance(source_ids, list) or not all(
+        isinstance(sid, str) and sid for sid in source_ids
+    ):
+        return action
+    unique_ids = list(dict.fromkeys(source_ids))
+    entry_ids = [sid for sid in unique_ids if sid not in fact_ids]
+    listed_fact_ids = [sid for sid in unique_ids if sid in fact_ids]
+    if not listed_fact_ids and len(entry_ids) != 1:
+        return action
+    absorbed = action.get('absorbed_from_fact_ids')
+    # Model output: drop non-string ids here, as the apply checks would, so
+    # an object or list among them cannot break the dedup below.
+    absorbed_ids = list(dict.fromkeys([
+        fid for fid in (absorbed if isinstance(absorbed, list) else [])
+        if isinstance(fid, str)
+    ] + listed_fact_ids))
+    if len(entry_ids) == 1:
+        produce = action.get('produce')
+        if not (
+            isinstance(produce, dict)
+            and isinstance(produce.get('text'), str)
+            and produce['text'].strip()
+        ):
+            # Nothing to write: leave it a merge, whose checks reject it and
+            # keep its entry unstamped for another look.
+            return action
+        return {
+            'action': 'modify',
+            'source_id': entry_ids[0],
+            'absorbed_from_fact_ids': absorbed_ids,
+            'produce': action.get('produce'),
+            'reason': action.get('reason') or 'refine_merge_into_one',
+        }
+    return {
+        **action,
+        'source_ids': entry_ids,
+        'absorbed_from_fact_ids': absorbed_ids,
+    }
+
+
 def strip_refine_metadata(entry: dict) -> dict:
     """Return a copy with refine internal markers removed. Manager apply
     paths use this just before persisting produced entries."""
@@ -521,7 +574,9 @@ class MemoryRefineEngine:
         for entity, entries in candidates_by_entity.items():
             # Off the event loop; see ``run_clusters_off_loop``.
             for cluster in await run_clusters_off_loop(self._compute_clusters, entries):
-                all_clusters.append((entity, cluster))
+                cluster = self._drop_own_source_facts(cluster)
+                if cluster is not None:
+                    all_clusters.append((entity, cluster))
 
         if not all_clusters:
             return zero
@@ -642,6 +697,38 @@ class MemoryRefineEngine:
             size_max=MEMORY_REFINE_CLUSTER_SIZE_MAX,
         )
         return [[valid[i] for i in indices] for indices in groups]
+
+    @staticmethod
+    def _drop_own_source_facts(cluster: list[dict]) -> list[dict] | None:
+        """Drop the facts a cluster member already rests on.
+
+        A reflection clusters with the very facts it was synthesized from
+        (``counted_fact_ids``, falling back to ``source_fact_ids``; same
+        wording, cosine near 1). A batch fact a line holds but never counted
+        stays: a refine may still take it in. The ones it rests on add nothing a
+        merge or modify could use, so they leave the cluster. If that leaves a
+        single member, there is nothing to refine: the model could only
+        rephrase it, or discard it as a copy of its own source, and the
+        cluster is skipped without a model call (``None``). A cluster with two
+        or more members, or one member and a fact it does not rest on yet,
+        goes on. Persona entries carry no facts, so their clusters pass
+        unchanged.
+        """
+        from memory.evidence import counted_fact_ids
+
+        own: set[str] = set()
+        for e in cluster:
+            if e.get(REFINE_TYPE_KEY) != 'fact':
+                own |= counted_fact_ids(e)
+        if not own:
+            return cluster
+        kept = [
+            e for e in cluster
+            if not (e.get(REFINE_TYPE_KEY) == 'fact' and e.get('id') in own)
+        ]
+        if len(kept) == len(cluster):
+            return cluster
+        return kept if len(kept) >= 2 else None
 
     # ── cluster_hash + skip ─────────────────────────────────────────
 

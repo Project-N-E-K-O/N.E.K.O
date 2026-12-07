@@ -157,12 +157,29 @@ the same tendency."""
 QUERY_LEDGER_ROWS = 8
 """Most commissions one query answer lists."""
 
-QUERY_RESULT_MAX_TOKENS = 520
-"""Cap on the text of one query answer."""
+QUERY_RESULT_MAX_TOKENS = 860
+"""Cap on the text of one query answer. (Raised by 340 from 520 when a
+commission under way came to be told with where it is at,
+``QUERY_PROGRESS_MAX_TOKENS``: room for two such lines at their longest, or
+six to nine at what such a line measured, 36 to 50 tokens more, so the other
+commissions are not left out for them.)"""
 
 QUERY_ROW_MAX_TOKENS = 100
 """Cap on one commission line in a query answer: its title, where it stands,
 what it used so far (``QUERY_USAGE_MAX_TOKENS``) and what came of it."""
+
+QUERY_PROGRESS_MAX_TOKENS = 170
+"""Room in the line of a commission under way for where it is at, on top of
+``QUERY_ROW_MAX_TOKENS``: what its task agent is doing right now (as the
+HUD shows it, ``BOARD_DOING_MAX_TOKENS`` at most) and the latest milestone it
+reported (``MILESTONE_MAX_TOKENS``), each with its label (some 20 tokens
+for both in the longest language): 60 + 80 + 20, and a little to spare. Only
+a line that says either of them is given this room. Read from the ledger; no
+model is asked."""
+
+QUERY_DETAIL_MILESTONE_MAX_TOKENS = 200
+"""Cap on the latest milestone a task agent reported, inside a
+single-commission detail view."""
 
 QUERY_PERMISSION_ROW_MAX_TOKENS = 150
 """Cap on the line of a commission that waits for a permission. It names what
@@ -179,8 +196,13 @@ when it was added, so a line says as much of its commission as before."""
 QUERY_RECENT_SECONDS = 24 * 3600.0
 """How far back finished commissions are still listed by a query."""
 
-QUERY_DETAIL_MAX_TOKENS = 1200
-"""Cap on the text of a single-commission detail view looked up by id."""
+QUERY_DETAIL_MAX_TOKENS = 1500
+"""Cap on the text of a single-commission detail view looked up by id.
+(Raised by 300 from 1200 when the view came to tell what the task agent is
+doing (``BOARD_DOING_MAX_TOKENS``) and its latest milestone
+(``QUERY_DETAIL_MILESTONE_MAX_TOKENS``), each on a line with its label: the
+view is cut from its end, and the end of a question or of a result, which
+come after them, is not to be cut for them.)"""
 
 QUERY_DETAIL_RESULT_MAX_TOKENS = 900
 """Cap on the result summary or status reason inside a single-commission detail view."""
@@ -496,7 +518,10 @@ there. As many as the leader is told of (``LEADER_ROSTER_MEMBERS``)."""
 # ---------------------------------------------------------------------------
 
 TASK_AGENT_MAX_CONCURRENT = 10
-"""Task agents at work at the same time; further commissions wait in the queue."""
+"""Task agents at work at the same time; further commissions wait in the queue.
+The default of the registered limit ``task_agent_max_concurrent``, which
+temporary ``limit_bonuses`` can raise by at most 5: kept below
+``DSH_SESSION_SLOTS``."""
 
 TASK_AGENT_MAX_TOOL_CALLS_PER_TURN = 100
 """Maximum number of tool calls executed from a single assistant reply.
@@ -649,6 +674,12 @@ no further back."""
 BOARD_DOING_PART_MAX_TOKENS = 28
 """Cap on each of its parts (the title, the todo item, the tool and what it
 was used on)."""
+
+MILESTONE_MAX_TOKENS = 80
+"""Cap on the latest milestone a task agent reported (``report`` with status
+``progress``: one or two sentences of its own, while it goes on working), as
+the HUD card shows it under what the task agent is doing, and as a line of a
+query answer tells it to her."""
 
 BOARD_RECENT_SECONDS = 3 * 24 * 3600.0
 """A session of one commission that belongs to no project is on the board
@@ -1046,6 +1077,15 @@ where prompt caching has been observed (``cache_read > 0`` or
 pre-compaction to avoid paying full-price input on sessions that may never
 resume."""
 
+TASK_AGENT_SUMMARY_IMAGES_WARM_SECONDS = 300.0
+"""How long after the session's last reply from its primary model a summary
+request still carries the pictures of the conversation (where prompt caching
+works for the model): the head of the request is then likely still in the
+provider's cache, which most keep for five minutes after the last read, and
+leaving the pictures out would make everything after the first one a miss.
+Later, or before any reply in this opening, they are left out: read at the
+full price, they would only add to the request."""
+
 MODEL_CACHE_TTL_MIN_SECONDS = 180.0
 """Lower floor for learned prompt-cache TTL estimates (3 minutes)."""
 
@@ -1147,6 +1187,13 @@ do the ones a task agent started for part of its work, or copies
 (``Ledger.session_alive``). Counted from when a commission in the session last
 changed its status, which is when the last one ended."""
 
+SESSION_ADHOC_MEMBER_LIFETIME_HOURS = 24
+"""How long after its last commission ended an ad-hoc project member opened via
+the staff ``open`` tool stays active before being shelved as idle (freeing its
+project member slot in ``PROJECT_MEMBERS_MAX``). Recalled explicitly by the user
+(``recall_agent``), it is promoted out of ad-hoc status and uses the standard
+member lifetime."""
+
 DEFERRED_COMMISSION_SECONDS = 3600.0
 """How long a deferred plugin result may stay open before the commission fails."""
 
@@ -1240,18 +1287,23 @@ SESSION_MESSAGE_TARGET_INTERVAL_SECONDS = 60.0
 
 SESSION_MESSAGES_PER_HOUR = 20
 """Notes one session may write within an hour, to whomever. The questions it
-asks (``SESSION_ASKS_PER_HOUR``) are counted apart and take none of these."""
+asks (``SESSION_ASKS_PER_HOUR``) are counted apart and take none of these.
+The default of the registered limit ``session_messages_per_hour``, which
+temporary ``limit_bonuses`` can raise."""
 
 SESSION_ASKS_PER_HOUR = 10
 """Questions one session may ask other sessions within an hour (``ask_session``),
 counted apart from its notes. Each one has a copy of the other session's
 conversation answer it, and every request of that copy carries the whole of
-that conversation."""
+that conversation. The default of the registered limit
+``session_asks_per_hour``, which temporary ``limit_bonuses`` can raise."""
 
 SESSION_ASK_MAX_REQUESTS = 8
 """Model requests the copy that answers such a question may make; with them
 used up its run ends, and the asker is told what came of it. A question is
-cut to ``SESSION_MESSAGE_MAX_TOKENS`` like a note."""
+cut to ``SESSION_MESSAGE_MAX_TOKENS`` like a note. The default of the
+registered limit ``session_ask_max_requests``, which temporary
+``limit_bonuses`` can raise."""
 
 SESSION_MESSAGE_QUEUE_MAX = 50
 """Notes that may wait to be handed to one session at a time; with that many
@@ -2678,7 +2730,53 @@ COMMISSION_EVENTS_MAX_LIMIT = 500
 # ---------------------------------------------------------------------------
 
 DIALOGUE_TURN_MAX_REQUESTS = 3
-"""Hard ceiling on model requests per silent dialogue turn."""
+"""Hard ceiling on model requests per silent dialogue turn (main desktop channel)."""
+
+DIALOGUE_EXTERNAL_TURN_MAX_REQUESTS = 5
+"""Hard ceiling on model requests per external IM dialogue turn (covers note/search/governance tools)."""
+
+MESSENGER_DEBOUNCE_SECONDS = 4.0
+"""Default group-chat debounce window (seconds) to batch burst messages into one turn."""
+
+MESSENGER_INBOUND_MAX_CHARS = 4_000
+"""Maximum character length accepted for a single inbound external message."""
+
+MESSENGER_OUTBOUND_MAX_CHARS = 2_000
+"""Maximum character length allowed for a single outbound external message."""
+
+MESSENGER_RATE_LIMIT_PER_MIN = 60
+"""Maximum inbound messages accepted per minute per external channel before throttling."""
+
+MESSENGER_OUTBOX_TTL_SECONDS = 24 * 3600
+"""Time-to-live (seconds) for undelivered external outbox messages before expiring."""
+
+MESSENGER_OUTBOX_MAX_ATTEMPTS = 6
+"""Maximum delivery retries for an outbox message before marking it failed."""
+
+MESSENGER_PAIRING_TTL_SECONDS = 600
+"""Lifetime (seconds) of a one-time 6-digit owner pairing code."""
+
+MESSENGER_SEARCH_MAX_DAYS = 30
+"""Maximum lookback window (days) for ``search_channel_messages``."""
+
+MESSENGER_SEARCH_MAX_RESULTS = 20
+"""Maximum message rows returned by one ``search_channel_messages`` call."""
+
+MESSENGER_SEARCH_MAX_TOKENS = 1_200
+"""Hard token ceiling on formatted ``search_channel_messages`` output."""
+
+MESSENGER_PREFILTER_INPUT_MAX_TOKENS = 1_200
+"""Hard input token ceiling for non-@ group pre-filter prompts."""
+
+MESSENGER_PREFILTER_OUTPUT_MAX_TOKENS = 64
+"""Hard output token ceiling for non-@ group pre-filter replies."""
+
+MESSENGER_PREFILTER_TIMEOUT_SECONDS = 10.0
+"""Timeout (seconds) for the small-model non-@ group pre-filter call."""
+
+MESSENGER_RESERVED_TEAM_PLATFORM = "neko_team"
+MESSENGER_RESERVED_TEAM_GROUP = "shared"
+"""Reserved scoped subject for shared team conventions (writable only by T0/T1)."""
 
 DIALOGUE_TURN_MIN_OUTPUT_TOKENS = 256
 DIALOGUE_TURN_DEFAULT_OUTPUT_TOKENS = 300
@@ -2707,5 +2805,112 @@ DIALOGUE_SPACE_NOTES_MAX_TOKENS = 400
 DIALOGUE_SYSTEM_CONTEXT_MAX_TOKENS = 2_000
 DIALOGUE_PROMPT_TEXT_MAX_TOKENS = 4_000
 """Hard input token caps on caller-supplied system context and prompt text for dialogue turns."""
+
+# -- Messenger Phase 2/3 governance, unified limit registry, and shared artifacts --
+
+MESSENGER_EVIDENCE_TTL_SECONDS = 24 * 3600
+"""Maximum age (seconds) for an inbound owner ``M<id>`` message to serve as formal governance evidence."""
+
+MESSENGER_APPROVAL_TTL_SECONDS = 24 * 3600
+"""Time-to-live (seconds) for pending single-use ``Q<id>`` governance/limit-raise approval requests."""
+
+MESSENGER_APPROVAL_REQUESTS_PER_CHANNEL_HOUR = 6
+"""Per-channel hourly cap on newly created external ``Q<id>`` approval requests (anti-spam)."""
+
+MESSENGER_HOST_LIMIT_RAISE_FRACTION = 0.5
+"""Share of a budget rule's limit the host asks for when that rule holds an external message back.
+
+When a message is stopped by a budget before the model is called, the host opens one
+temporary limit-raise card for the owner: the larger of this share of the rule's limit
+and twice the blocked batch's estimated usage, capped by the limit's ``max_bonus``.
+"""
+
+MESSENGER_DIALOGUE_EXTERNAL_MAX_REQUESTS_BONUS = 15
+"""Hard maximum cumulative bonus above ``DIALOGUE_EXTERNAL_TURN_MAX_REQUESTS`` allowed via ``limit_bonuses``."""
+
+MESSENGER_GOVERNANCE_REAP_INTERVAL_SECONDS = 900.0
+"""Host-managed periodic sweep interval (15 minutes) for expired governance rows and shared artifacts."""
+
+MESSENGER_EVIDENCE_EXCERPT_CHARS = 60
+"""Fixed prefix length persisted in ``governance_audit`` for evidence traceability (``ref: text[:60]``)."""
+
+MESSENGER_REMOTE_UNLOCK_DEFAULT_HOURS = 4.0
+"""Default temporary unlock duration (hours) for an ultra-high-risk category unlocked in Settings."""
+
+MESSENGER_REMOTE_UNLOCK_MAX_HOURS = 168.0
+"""Hard ceiling (hours, 7 days) on a single Settings-triggered remote unlock window."""
+
+MESSENGER_CONSOLIDATION_INTERVAL_HOURS = 8.0
+"""Default per-channel consolidation interval (hours)."""
+
+MESSENGER_CONSOLIDATION_QUIET_SECONDS = 600.0
+"""Quiet tail window (10 minutes) required after the latest message before consolidating a due channel."""
+
+MESSENGER_CONSOLIDATION_MAX_WAIT_SECONDS = 3_600.0
+"""Maximum deferral (1 hour) past due time before consolidating an active channel anyway."""
+
+MESSENGER_CONSOLIDATION_INPUT_MAX_TOKENS = 4_000
+"""Hard token ceiling on new messages ingested by one per-channel consolidation pass."""
+
+MESSENGER_CONSOLIDATION_OUTPUT_MAX_TOKENS = 500
+"""``max_completion_tokens`` ceiling for one per-channel consolidation LLM call."""
+
+MESSENGER_CONSOLIDATION_TIMEOUT_SECONDS = 60.0
+"""Timeout (seconds) for one per-channel consolidation LLM call on the ``memory`` tier."""
+
+MESSENGER_OWNER_DM_MEMO_MAX_TOKENS = 200
+"""Token cap for the idempotent ``owner-dm-memo:<id>`` entry written to ``recent.json``."""
+
+MESSENGER_OWNER_INBOX_TTL_SECONDS = 24 * 3_600.0
+"""Default TTL (24 hours) for ``for_owner`` notes queued in ``owner_inbox_messages``."""
+
+MESSENGER_OWNER_INBOX_MAX_VIEWS = 3
+"""Legacy default for the ``owner_inbox_messages.max_views`` column; peeking is read-only, so unacknowledged notes decay by TTL or the 20-item FIFO cap, not by peek count."""
+
+MESSENGER_CHANNEL_EXPERIENCE_MAX_ACTIVE = 40
+"""Independent active card cap for ``kind='channel'`` shared experience cards."""
+
+# Cross-session ``message_session`` / ``ask_session`` of messenger dialogue sessions
+# run through the same paths as task agents' and share their hourly caps, cooldown
+# and depth (``SESSION_MESSAGES_PER_HOUR``, ``SESSION_ASKS_PER_HOUR``,
+# ``SESSION_MESSAGE_TARGET_INTERVAL_SECONDS``, ``SESSION_MESSAGE_MAX_DEPTH``); the
+# hourly caps can be raised for a while through ``limit_bonuses``.
+
+MESSENGER_MESSAGE_SESSION_MAX_TOKENS = 1_500
+"""Hard token ceiling for a single cross-session ``message_session`` or ``ask_session`` payload."""
+
+MESSENGER_ASK_SESSION_DIALOGUE_MAX_REQUESTS = 3
+"""Hard ceiling on model requests inside a forked dialogue session answering ``ask_session``."""
+
+MESSENGER_MAIN_SIDE_ANSWER_PER_HOUR = 10
+"""Default hourly cap on main-session body-side side-answer calls, counted globally across all requester sessions."""
+
+MESSENGER_OWNER_DM_EXTRACTION_MAX_BATCHES = 3
+"""Default maximum Stage-1 extraction batches per owner-DM consolidation pass."""
+
+SHARED_ARTIFACT_MAX_BYTES = 20 * 1024 * 1024
+"""Maximum byte size (20 MiB) accepted for a single zero-copy ``F<hash16>`` shared artifact."""
+
+SHARED_ARTIFACT_TEXT_THRESHOLD_BYTES = 20 * 1024
+"""Byte size threshold (20 KiB) above which long text payloads are stored as ``F<hash16>`` references."""
+
+SHARED_ARTIFACT_TTL_SECONDS = 7 * 24 * 3600
+"""Default retention window (7 days) for unpinned zero-copy shared artifacts."""
+
+SHARED_ARTIFACT_MAX_ARCHIVE_ENTRIES = 512
+"""Maximum member entries permitted inside an archive artifact (zip-bomb defense)."""
+
+SHARED_ARTIFACT_MAX_ARCHIVE_UNCOMPRESSED_BYTES = 64 * 1024 * 1024
+"""Maximum total uncompressed size (64 MiB) permitted inside an archive artifact (zip-bomb defense)."""
+
+SHARED_ARTIFACT_MAX_ARCHIVE_RATIO = 50.0
+"""Maximum uncompressed-to-compressed ratio permitted for archive artifacts (zip-bomb defense)."""
+
+SHARED_ARTIFACT_PROBE_MAX_BYTES = 8 * 1024
+"""Maximum bytes read per ``probe`` slice against a shared artifact."""
+
+SHARED_ARTIFACT_PROBE_MAX_TOKENS = 1_200
+"""Hard token ceiling on formatted ``probe`` output returned to a model."""
+
 
 

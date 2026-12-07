@@ -27,6 +27,7 @@ from websockets import exceptions as web_exceptions
 from utils.screenshot_utils import overlay_avatar_annotation
 from main_logic.omni_realtime_client import OmniRealtimeClient
 from main_logic.omni_offline_client import OmniOfflineClient
+from main_logic.music_context import bind_listening_packet, reset_listening_packet
 from main_logic.session_state import SessionEvent
 from services.chat_sync.source import is_chat_input_source, mark_turn_origin
 from utils.external_route_registry import RouteClaim
@@ -845,12 +846,13 @@ class StreamingMixin:
                            if message.get("_conversation_input_id") else {}),
                     )
 
-                    # Dispatch above synchronously extracts and persists ban-topic instructions. If it found
-                    # a new instruction this turn, update the next-session cache's ban block to catch the
-                    # warming hot swap (warmup already finalized its prompt, swap awaits next
-                    # turn end, otherwise instructions saved in between are missed). Do not write current session:
-                    # original text remains visible in _conversation_history. Voice has a symmetric site in
-                    # handle_input_transcript.
+                    # Ban-topic directives are confirmed by the memory server after a turn ends and
+                    # written to the shared directive file. If anything new landed since this process
+                    # last looked (typically the previous turn's request), update the next-session
+                    # cache's ban block to catch the warming hot swap (warmup already finalized its
+                    # prompt, swap awaits next turn end, otherwise directives saved in between are
+                    # missed). Do not write current session: original text remains visible in
+                    # _conversation_history. Voice has a symmetric site in handle_input_transcript.
                     await self._inject_pending_user_directives()
 
                     # Mini-game invitation keyword fallback for text (PR #1141 follow-up E2).
@@ -1119,9 +1121,13 @@ class StreamingMixin:
 
                                 reply_tail_registry.prepare_reply(self, reply_turn, user_text=record_data)
                             observation_token = _reply_observation_owner.set(reply_turn)
+                            # The page's listening observation for this message,
+                            # read only if the reply calls toolkit music.status.
+                            listening_token = bind_listening_packet(message)
                             try:
                                 await self.session.stream_text(data, **stream_text_kwargs)
                             finally:
+                                reset_listening_packet(listening_token)
                                 _reply_observation_owner.reset(observation_token)
                         finally:
                             # stream_text claims the staged attachments (or puts them

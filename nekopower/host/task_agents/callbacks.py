@@ -245,21 +245,7 @@ class CallbacksMixin:
             # Give up on the runtime handle and release the slot so cold resume
             # can take over if the user already answered or answers later.
             unloaded, session.unloaded_answer = session.unloaded_answer, None
-            claimed = unloaded is not None
-            if claimed:
-                self._answering_closed.add(commission_id)
-            await self._release(commission_id)
-            if claimed and unloaded is not None:
-                self._spawn(
-                    self._answer_closed(
-                        commission_id,
-                        unloaded[0],
-                        claimed=True,
-                        question_id=unloaded[1],
-                        selected=unloaded[2],
-                        replied_in_chat=unloaded[3],
-                    )
-                )
+            await self._release_and_handoff_closed_answer(commission_id, unloaded=unloaded)
 
     async def _note_tool_answer(self, commission_id: str, question: dict[str, Any], answer: dict[str, Any]) -> None:
         """Put on record that the user answered what a tool asked (``tool_answered``), for the timeline.
@@ -1186,6 +1172,7 @@ class CallbacksMixin:
                     timeout=GOAL_EVALUATOR_TIMEOUT_SECONDS,
                     max_retries=0,
                     provider_type=api_cfg.get("provider_type"),
+                    api_protocol=api_cfg.get("api_protocol"),
                     streaming=False,
                 )
                 with llm_call_context("task_agent_goal_evaluate"):
@@ -1276,7 +1263,8 @@ class CallbacksMixin:
         parent_id = commission.parent_id
         parent_sid = self._session_of.get(parent_id) if parent_id else None
         return (
-            commission.id in self._tainted_commissions
+            getattr(commission, "origin_trust_tier", "T0") == "T2"
+            or commission.id in self._tainted_commissions
             or bool(self._pending_input_taint.get(commission.id))
             or bool(parent_id and self._pending_input_taint.get(parent_id))
             or bool(commission.session_id and commission.session_id in self._tainted_sessions)

@@ -1121,6 +1121,7 @@ class FactDedupResolver:
                 timeout=60, max_retries=0,
                 max_completion_tokens=LLM_OUTPUT_GUARD_MAX_TOKENS,  # runaway guard; generous so the dedup-decisions JSON isn't truncated
                 provider_type=api_config.get('provider_type'),
+                api_protocol=api_config.get('api_protocol'),
             )
             try:
                 resp = await llm.ainvoke(prompt)  # noqa: LLM_INPUT_BUDGET  # dedup prompt assembled from FACT_DEDUP_BATCH_LIMIT-capped fact pairs.
@@ -1476,14 +1477,16 @@ class FactDedupResolver:
             source_trust_protected = False
             if (
                 preference is None
-                and is_private_pair
                 and action == 'replace'
                 and exist_source == 'user_observation'
-                and cand_source == 'ai_disclosure'
+                and (
+                    (is_private_pair and cand_source == 'ai_disclosure')
+                    or cand_source == 'messenger_note'
+                )
             ):
                 logger.info(
-                    "[FactDedup] %s: source 信任保护保留 user_observation existing=%s，覆盖 ai_disclosure replace=%s",
-                    name, exist_id, cand_id,
+                    "[FactDedup] %s: source 信任保护保留 user_observation existing=%s，覆盖 %s replace=%s",
+                    name, exist_id, cand_source, cand_id,
                 )
                 action = 'merge'
                 source_trust_protected = True
@@ -1560,12 +1563,14 @@ class FactDedupResolver:
                     merged.append(cand_id)
                 existing['merged_from_ids'] = merged
                 cur_imp = safe_importance(existing)
-                ai_merges_into_user = (
-                    is_private_pair
-                    and exist_source == 'user_observation'
-                    and cand_source == 'ai_disclosure'
+                low_trust_merges_into_user = (
+                    exist_source == 'user_observation'
+                    and (
+                        (is_private_pair and cand_source == 'ai_disclosure')
+                        or cand_source == 'messenger_note'
+                    )
                 )
-                if preference != 'old' and not source_trust_protected and not ai_merges_into_user:
+                if preference != 'old' and not source_trust_protected and not low_trust_merges_into_user:
                     bumped = min(10, cur_imp + 1)
                     if (
                         is_private_pair
@@ -1581,8 +1586,31 @@ class FactDedupResolver:
                 # when the surviving side is represented by ``merge``.  The
                 # rejected contradiction is not corroborating provenance;
                 # keep the selected winner attributable for later disputes.
+                # Preserve live-note rendering eligibility on the survivor when a corroborated
+                # (non-contradiction) scoped merge involves an unabsorbed messenger_note, even
+                # when source-trust protection converted a replace into a merge.
+                if (
+                    not is_private_pair
+                    and preference != 'old'
+                    and not existing.get('absorbed')
+                    and (
+                        exist_source == 'messenger_note'
+                        or existing.get('messenger_note') is True
+                        or (
+                            not cand.get('absorbed')
+                            and (cand_source == 'messenger_note' or cand.get('messenger_note') is True)
+                        )
+                    )
+                ):
+                    existing['messenger_note'] = True
                 if preference != 'old' and not source_trust_protected:
                     _fold_survivor_provenance(existing, cand)
+                    if exist_source == 'messenger_note' and cand_source == 'user_observation':
+                        # Higher-trust user observation corroborated a scoped messenger note:
+                        # monotonically upgrade survivor source without reopening Stage-2 on scoped rows,
+                        # while preserving live-note rendering eligibility until absorbed.
+                        existing['messenger_note'] = True
+                        existing['source'] = 'user_observation'
                     if is_private_pair:
                         from memory.long_term_sync import merge_fact_source_evidence
                         cand_proof = {
@@ -1662,6 +1690,13 @@ class FactDedupResolver:
                 if preference != 'new':
                     old = safe_importance(existing)
                     cand['importance'] = max(cur, old)
+                    if (
+                        not is_private_pair
+                        and not cand.get('absorbed')
+                        and not existing.get('absorbed')
+                        and (exist_source == 'messenger_note' or existing.get('messenger_note') is True)
+                    ):
+                        cand['messenger_note'] = True
                 if (
                     is_private_pair
                     and cand_source == 'user_observation'

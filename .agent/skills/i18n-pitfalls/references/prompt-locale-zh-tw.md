@@ -16,7 +16,7 @@
 - ⚠️ `detect_language(text)` 只报文字系统，繁体和简体都是 `zh`。「从用户文本检测语言」的地方要用 `detect_prompt_language(text, default, ui_language=...)`，它在检测到中文时用界面语言区分繁简。`ui_language` 传**会话的 `user_language`**（前端 i18n 的真值），不要用进程级的 `get_global_language_full()`（来自 Steam 或系统语言）：用户在应用里切过语言时两者不一致。
 - ⚠️ `if short in ("zh", "ja")` 这类分支（选中文引号、顿号之类）在调用方改传完整 locale 之后会漏掉 `zh-TW`，繁体用户掉进 ASCII 分支。改传参方式时把这类分支一起搜出来。
 - **「是否保留繁体」的开关必须和调用点改传完整 locale 放在同一次改动里。** 只翻开关：调用点传的短码早已把繁简压成一样，等于没改。只改调用点：归一函数又把繁体压回去。
-- 有些地方有意不改成完整 locale，理由写在各自的注释里，不要顺手「统一」：对外 API 契约里的短码；`prompts_directives._trim_term`（它选的是助词表的族，繁简共用一份）。
+- 有些地方有意不改成完整 locale，理由写在各自的注释里，不要顺手「统一」：对外 API 契约里的短码。
 
 ## 2. 两类「按语言分的表」，坏法不一样
 

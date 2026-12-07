@@ -1,7 +1,7 @@
 """Focused compatibility tests for proactive Phase 2 streaming generation."""
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import ANY, AsyncMock
 
 import pytest
 
@@ -212,6 +212,212 @@ def test_final_prefix_parser_only_removes_leading_heading(raw, expected) -> None
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("prefix", "source"),
+    [
+        ("[屏幕/插件]，", "CHAT"),
+        ("[Screen / Plugin]：", "CHAT"),
+        ("\ufeff[螢幕／外掛]、", "CHAT"),
+        ("[插件]；", "CHAT"),
+        ("[网络/插件]，", "WEB"),
+        ("[Plugin / WEB]，", "WEB"),
+        ("[窗口标题]：", "CHAT"),
+        ("插件：，", "CHAT"),
+        ("網路：、", "WEB"),
+        ("屏幕：\n", "CHAT"),
+        ("[屏幕/插件]，[MUSIC]，", "MUSIC"),
+        ("[CHAT]\n[屏幕/插件]，", "CHAT"),
+        ("（Screen/Plugin）", "CHAT"),
+        ("(屏幕／插件)，", "CHAT"),
+    ],
+)
+@pytest.mark.parametrize(
+    "body",
+    [
+        "要不要先试试把字幕字号调大一点？",
+        "你刚才说的[下一步]，现在要做吗？",
+        "试试 /help，或者先休息一会儿。",
+    ],
+)
+async def test_phase2_recovers_imitated_source_framing(monkeypatch, prefix, source, body):
+    _patch_runtime_guards(monkeypatch)
+    raw = prefix + body
+    expected = generation.Phase2Generation(
+        result=None, full_text=body, response_text=body, source_tag=source,
+    )
+    for chunks in ([raw], list(raw)):
+        generated = await _generate(_FakeManager(), chunks, expects_source_tag=True)
+        assert generated == expected
+
+
+def test_phase2_replays_model_parenthesized_source_label():
+    body = "是模组加载报错还是运行的时候出问题呀？"
+    assert generation._parse_proactive_phase2_prefix(
+        "（Screen/Plugin）" + body, final=True,
+    ) == (body, "CHAT")
+    for text in ("（屏幕）有点亮", "（屏幕感知到你在对比不同镜头）这两个差别大吗？"):
+        assert generation._parse_proactive_phase2_prefix(text, final=True) == (text, "")
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("来源：屏幕／插件\n要休息吗？\n[插件]：也可以先喝水。", "要休息吗？\n也可以先喝水。"),
+        ("（屏幕感知到进度条在移动）\n要休息吗？", "要休息吗？"),
+        ("[屏幕观察：用户正在剪辑视频] 要休息吗？", "要休息吗？"),
+        ("，[屏幕][插件][网络]，要休息吗？", "要休息吗？"),
+        ("【屏幕/插件】要休息吗？\n［屏幕／插件］喝点水吧。", "要休息吗？\n喝点水吧。"),
+        ('{"source":"屏幕/插件","text":"要休息吗？"}', "要休息吗？"),
+        ('```json\n{"source":"屏幕/插件","text":"要休息吗？"}\n```', "要休息吗？"),
+        ("source: screen/plugin\ntext: 要休息吗？", "要休息吗？"),
+        ("[1分钟前·屏幕/插件] 要休息吗？", "要休息吗？"),
+        ("（我猜）是调试卡住了吧？", "（我猜）是调试卡住了吧？"),
+        ("（看到你回来真开心）今天过得怎么样？", "（看到你回来真开心）今天过得怎么样？"),
+        ("（看到你在整理照片）要帮忙分类吗？", "要帮忙分类吗？"),
+        (
+            "这篇讲得挺清楚：\n[屏幕/设置](https://example.org) 里能改。",
+            "这篇讲得挺清楚：\n[屏幕/设置](https://example.org) 里能改。",
+        ),
+        (
+            "参考这里：\n[屏幕/插件](https://example.org) 里能改。",
+            "参考这里：\n[屏幕/插件](https://example.org) 里能改。",
+        ),
+        ("参考这里：\n[屏幕/插件]里能改。", "参考这里：\n里能改。"),
+        (
+            "[屏幕/插件](https://example.org) 里能改。",
+            "[屏幕/插件](https://example.org) 里能改。",
+        ),
+        ("[屏幕/插件]里能改。", "里能改。"),
+        ("[屏幕](笑)你又在熬夜了", "(笑)你又在熬夜了"),
+        ("[Screen](lol) still up?", "(lol) still up?"),
+        ("[屏幕/设置](www.example.org) 里能改。", "[屏幕/设置](www.example.org) 里能改。"),
+        ("[屏幕/插件](/settings) 里能改。", "[屏幕/插件](/settings) 里能改。"),
+        (
+            "[屏幕/插件](https://en.wikipedia.org/wiki/Plug-in_(computing)) 看看这个。",
+            "[屏幕/插件](https://en.wikipedia.org/wiki/Plug-in_(computing)) 看看这个。",
+        ),
+        ("给你推荐一首歌：", "给你推荐一首歌："),
+        ("Guess what:", "Guess what:"),
+        ("（屏幕）看起来有点亮。\n插件安装好了。", "（屏幕）看起来有点亮。\n插件安装好了。"),
+        ('{"source":"插件"}', ""),
+        ('{"text":', ""),
+        ("source: screen/plugin", ""),
+        ("要不我们先，", ""),
+        ("先说一句。\n[屏幕/插件", ""),
+    ],
+)
+def test_phase2_cleans_and_validates_every_reply_line(raw, expected):
+    assert generation._clean_proactive_reply(raw) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retry_text", ["[CHAT]再试一次吧。", '[CHAT]{"source":"插件"}'])
+async def test_phase2_retries_invalid_envelope_once(monkeypatch, retry_text):
+    _patch_runtime_guards(monkeypatch)
+    retry = AsyncMock(return_value=SimpleNamespace(content=retry_text))
+    monkeypatch.setattr(_FakeStreamingLLM, "ainvoke", retry, raising=False)
+    mgr = _FakeManager()
+    generated = await _generate(mgr, list('[CHAT]{"source":"插件"}'))
+    retry.assert_awaited_once()
+    if retry_text.endswith("。"):
+        mgr.handle_new_message.assert_not_awaited()
+        assert generated.response_text == "再试一次吧。"
+    else:
+        mgr.handle_new_message.assert_awaited_once_with(still_owned=ANY)
+        assert generated.result.body["reason_code"] == contracts.PROACTIVE_REASON_PASS_GENERATION_EMPTY
+        assert not generated.response_text
+
+
+@pytest.mark.asyncio
+async def test_phase2_retries_provider_truncation_even_without_terminal_punctuation(monkeypatch):
+    _patch_runtime_guards(monkeypatch)
+
+    async def truncated_stream(_self, _messages):
+        yield SimpleNamespace(content="[CHAT]想问一下你现在")
+        yield SimpleNamespace(content="", finish_reason="length")
+
+    retry = AsyncMock(return_value=SimpleNamespace(content="[CHAT]你现在有空吗？"))
+    monkeypatch.setattr(_FakeStreamingLLM, "astream", truncated_stream)
+    monkeypatch.setattr(_FakeStreamingLLM, "ainvoke", retry, raising=False)
+    generated = await _generate(_FakeManager(), [])
+    retry.assert_awaited_once()
+    assert generated.response_text == "你现在有空吗？"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "raw",
+    [
+        '[CHAT]{"text":"PASS"}',
+        '[CHAT]{"text":"[PASS]"}',
+        '[CHAT]{"text":"先休息\\u005bPASS\\u005d再聊。"}',
+    ],
+)
+async def test_phase2_pass_revealed_by_unwrapping_is_not_delivered(monkeypatch, raw):
+    _patch_runtime_guards(monkeypatch)
+    mgr = _FakeManager()
+    generated = await _generate(mgr, [raw])
+    assert generated.result.body["reason_code"] == contracts.PROACTIVE_REASON_PASS_MODEL_PASS
+    assert not generated.response_text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tag", ["[CHAT]", ""])
+@pytest.mark.parametrize(
+    "body",
+    [
+        "[屏幕/插件](https://example.org) 里能改。",
+        "[屏幕/插件](https://en.wikipedia.org/wiki/Plug-in_(computing)) 看看这个。",
+    ],
+)
+async def test_phase2_keeps_first_line_markdown_link(monkeypatch, tag, body):
+    _patch_runtime_guards(monkeypatch)
+    raw = tag + body
+    for chunks in ([raw], list(raw)):
+        generated = await _generate(
+            _FakeManager(), chunks, expects_source_tag=raw.startswith("[CHAT]"),
+        )
+        assert generated.response_text == body
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "raw",
+    ["[屏幕](笑)你又在熬夜了", "[CHAT][屏幕](笑)你又在熬夜了"],
+)
+async def test_phase2_non_url_parenthetical_does_not_shield_leaked_label(monkeypatch, raw):
+    _patch_runtime_guards(monkeypatch)
+    for chunks in ([raw], list(raw)):
+        generated = await _generate(_FakeManager(), chunks, expects_source_tag=False)
+        assert generated.response_text == "(笑)你又在熬夜了"
+
+
+@pytest.mark.asyncio
+async def test_phase2_pipe_fence_applies_after_envelope_decoding(monkeypatch):
+    _patch_runtime_guards(monkeypatch)
+    generated = await _generate(_FakeManager(), ['[CHAT]{"text":"a\\uff5cb\\uff5cc"}'])
+    assert generated.result.body["reason_code"] == contracts.PROACTIVE_REASON_PASS_GENERATION_EMPTY
+    assert not generated.response_text
+
+
+@pytest.mark.asyncio
+async def test_phase2_format_fix_result_still_passes_pipe_fence(monkeypatch):
+    _patch_runtime_guards(monkeypatch)
+
+    async def truncated_stream(_self, _messages):
+        yield SimpleNamespace(content="[CHAT]想问一下你现在")
+        yield SimpleNamespace(content="", finish_reason="length")
+
+    retry = AsyncMock(return_value=SimpleNamespace(content="[CHAT]先喝水|再休息|慢慢来。"))
+    monkeypatch.setattr(_FakeStreamingLLM, "astream", truncated_stream)
+    monkeypatch.setattr(_FakeStreamingLLM, "ainvoke", retry, raising=False)
+    generated = await _generate(_FakeManager(), [])
+    retry.assert_awaited_once()
+    assert generated.result.body["reason_code"] == contracts.PROACTIVE_REASON_PASS_GENERATION_EMPTY
+    assert not generated.response_text
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("raw", ["[Screen]\n[PASS]", "当前屏幕观察\n[PASS]", "[CHAT]\n[PASS]"])
 async def test_pass_after_prefix_is_blocked_at_every_split(monkeypatch, raw) -> None:
     _patch_runtime_guards(monkeypatch)
@@ -219,7 +425,7 @@ async def test_pass_after_prefix_is_blocked_at_every_split(monkeypatch, raw) -> 
         mgr = _FakeManager()
         generated = await _generate(mgr, [raw[:cut], raw[cut:]])
         assert generated.result.body["reason_code"] == contracts.PROACTIVE_REASON_PASS_MODEL_PASS
-        mgr.handle_new_message.assert_awaited_once_with()
+        mgr.handle_new_message.assert_awaited_once_with(still_owned=ANY)
 
 
 @pytest.mark.asyncio
@@ -265,7 +471,7 @@ async def test_label_only_output_becomes_generation_empty(monkeypatch) -> None:
         generated.result.body["reason_code"]
         == contracts.PROACTIVE_REASON_PASS_GENERATION_EMPTY
     )
-    mgr.handle_new_message.assert_awaited_once_with()
+    mgr.handle_new_message.assert_awaited_once_with(still_owned=ANY)
 
 
 @pytest.mark.asyncio
@@ -285,7 +491,7 @@ async def test_bare_pass_returns_model_pass_and_clears_proactive_tts(
     )
     assert generated.full_text == ""
     assert generated.response_text == ""
-    mgr.handle_new_message.assert_awaited_once_with()
+    mgr.handle_new_message.assert_awaited_once_with(still_owned=ANY)
 
 
 @pytest.mark.asyncio
@@ -302,7 +508,7 @@ async def test_pass_sentinel_split_across_chunks_is_still_blocked(
         generated.result.body["reason_code"]
         == contracts.PROACTIVE_REASON_PASS_MODEL_PASS
     )
-    mgr.handle_new_message.assert_awaited_once_with()
+    mgr.handle_new_message.assert_awaited_once_with(still_owned=ANY)
 
 
 @pytest.mark.asyncio
@@ -397,7 +603,7 @@ async def test_initial_phase2_generation_aborts_after_ui_engagement(
 
     guard_output.assert_not_awaited()
     if expects_cleanup:
-        mgr.handle_new_message.assert_awaited_once_with()
+        mgr.handle_new_message.assert_awaited_once_with(still_owned=ANY)
     else:
         mgr.handle_new_message.assert_not_awaited()
     assert output.result is not None

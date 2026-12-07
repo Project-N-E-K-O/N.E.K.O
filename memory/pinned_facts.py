@@ -665,10 +665,23 @@ def _lowered(raw: Any) -> Optional[str]:
     return raw.strip().lower() if isinstance(raw, str) else None
 
 
+def _extra_removal(target: str, index: int, reason: Any) -> Dict[str, Any]:
+    """A remove beyond a candidate's decision, in parse_retirements' shape."""
+    return {
+        "target": target,
+        "outcome": OUTCOME_INVALID,
+        "reason": _normalize_reason(reason),
+        "candidate": index,
+        "evidence": None,
+    }
+
+
 def parse_resolve_decisions(
     results: Any,
     candidate_count: int,
     valid_ids: set[str],
+    *,
+    extra_removals: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[int, Tuple[str, Optional[str]]]:
     """Validated ``{candidate index: (action, target id)}`` from the model answer.
 
@@ -678,6 +691,16 @@ def parse_resolve_decisions(
     remove maps to ``(None, None)``, i.e. drop the candidate: it reports that
     something stopped being true, which is not worth an entry of its own.
     Retire items are not candidate decisions (see parse_retirements).
+
+    A further remove for a candidate that already has its decision ("moved
+    to Friday, day trip" replacing one entry and removing the two about
+    staying two nights) still says that entry no longer holds. With
+    ``extra_removals`` given, each such remove naming another listed id is
+    appended to it in parse_retirements' shape (outcome ``invalid``, the
+    candidate as evidence), so the caller can apply it as a retirement.
+    The same holds whatever the order: a replace of another entry that
+    follows a remove for the same candidate becomes its decision, and the
+    remove's target goes to ``extra_removals`` instead.
     """
     decisions: Dict[int, Tuple[str, Optional[str]]] = {}
     if isinstance(results, dict):
@@ -688,9 +711,31 @@ def parse_resolve_decisions(
         if not isinstance(item, dict):
             continue
         index = _coerce_candidate_index(item.get("candidate"), candidate_count)
-        if index is None or index in decisions:
+        if index is None:
             continue
         action = _lowered(item.get("action"))
+        if index in decisions:
+            if extra_removals is None:
+                continue
+            target = item.get("target")
+            target = target.strip() if isinstance(target, str) else ""
+            if target not in valid_ids:
+                continue
+            decided_action, decided_target = decisions[index]
+            if action == ACTION_REMOVE and target != decided_target:
+                extra_removals.append(
+                    _extra_removal(target, index, item.get("reason")),
+                )
+            elif (action == ACTION_REPLACE and decided_action in (ACTION_REMOVE, None)
+                    and decided_target != target):
+                # "remove B, replace A": replacing A is what the candidate
+                # itself does; B still goes, as a retirement. A remove and a
+                # replace of the same entry keep the remove: a candidate that
+                # may only retract (see _retraction_only) can still apply it.
+                if decided_target is not None:
+                    extra_removals.append(_extra_removal(decided_target, index, None))
+                decisions[index] = (ACTION_REPLACE, target)
+            continue
         if action not in _ACTIONS:
             continue
         if action == ACTION_ADD:
@@ -1638,11 +1683,15 @@ class PinnedFactStore:
                 parsed: Dict[int, Tuple[str, Optional[str]]] = {}
                 if results is not None:
                     reviewed_at = ts
+                    extra_removals: List[Dict[str, Any]] = []
                     parsed = parse_resolve_decisions(
                         results, len(batch),
                         {e["id"] for e in active} | {r["id"] for r in removed},
+                        extra_removals=extra_removals,
                     )
-                    retirements = self._admission_retirements(results, active, batch, ts)
+                    retirements = self._admission_retirements(
+                        results, active, batch, ts, extra_removals=extra_removals,
+                    )
                 resolved_by_model = resolved_by_model or bool(parsed) or bool(retirements)
                 # No usable answer for a candidate: add it. apply_decisions turns
                 # an add of a text that is already live into a renewal of that
@@ -1694,22 +1743,37 @@ class PinnedFactStore:
 
     @staticmethod
     def _admission_retirements(
-        results: Any, active: List[Dict[str, Any]], batch: List[Dict[str, Any]], ts: float,
+        results: Any,
+        active: List[Dict[str, Any]],
+        batch: List[Dict[str, Any]],
+        ts: float,
+        *,
+        extra_removals: Optional[List[Dict[str, Any]]] = None,
     ) -> List[Dict[str, Any]]:
         """The retirements of a resolve answer that may be applied.
 
         Evidence is a cited candidate; its conversation time dates the
         retirement (apply checks that it is not older than the entry). An
         uncited one stands only as retirement_allowed permits, dated now.
+        ``extra_removals`` (see parse_resolve_decisions) join them, after the
+        model's own retire items; at most one per entry is kept, the first
+        that may be applied.
         """
         by_id = {entry["id"]: entry for entry in active}
+        items = parse_retirements(results, set(by_id), len(batch)) + [
+            item for item in extra_removals or [] if item["target"] in by_id
+        ]
         allowed: List[Dict[str, Any]] = []
-        for item in parse_retirements(results, set(by_id), len(batch)):
+        seen: set[str] = set()
+        for item in items:
+            if item["target"] in seen:
+                continue
             cited = batch[item["candidate"]] if item["candidate"] is not None else None
             if not retirement_allowed(
                 by_id[item["target"]], item["outcome"], evidenced=cited is not None, now=ts,
             ):
                 continue
+            seen.add(item["target"])
             allowed.append(dict(item, noted_at=cited["noted_at"] if cited else ts))
         return allowed
 
@@ -1958,6 +2022,7 @@ class PinnedFactStore:
                 timeout=MEMORY_LLM_HARD_TIMEOUT_SECONDS, max_retries=0,
                 max_completion_tokens=LLM_OUTPUT_GUARD_MAX_TOKENS,  # runaway guard; the answer is a short JSON list
                 provider_type=api_config.get("provider_type"),
+                api_protocol=api_config.get("api_protocol"),
             )
             try:
                 resp = await llm.ainvoke(prompt)  # noqa: LLM_INPUT_BUDGET  # prompt built by _build_review_prompt: entries capped at PINNED_FACT_TEXT_MAX_TOKENS, conversation at PINNED_FACT_REVIEW_CONVERSATION_MAX_TOKENS.

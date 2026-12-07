@@ -3,11 +3,13 @@ import modelBindingsMessages from '../model-bindings/ru'
 import marketFeedbackMessages from '../market-feedback/ru'
 import authoringMessages from '../authoring/ru'
 import powerMessages from '../power/ru'
+import pythonPackageMessages from '../python-packages/ru'
 
 /**
  * Русский языковой пакет
  */
 export default {
+  pythonPackages: pythonPackageMessages,
   authoring: authoringMessages,
   marketFeedback: marketFeedbackMessages,
   modelApi: modelApiMessages,
@@ -289,6 +291,7 @@ export default {
       package_capacity_exceeded: "Пакет превышает ограничения объёма.",
       package_unsupported_format: "Этот формат пакета не поддерживается.",
       package_embedding_identity_mismatch: "Векторы пакета не соответствуют требуемой модели.",
+      package_unsupported_embedding_spec: "Векторы этого пакета используют неподдерживаемую или неверную спецификацию модели. Если пакет создан более новой версией приложения, сначала обновите приложение.",
       market_auth_required: "Сначала войдите в маркет.",
       market_not_connected: "Перед публикацией подключитесь к маркету.",
       market_publication_not_confirmed: "Подтвердите публичное распространение.",
@@ -534,6 +537,27 @@ export default {
     updateAllProgress: 'Обновление {done}/{total}',
     updateSucceeded: 'Обновлено: {name}',
     manualRequired: 'Обновите этот плагин на странице магазина',
+    bundleUpgradeUnavailable: 'В магазине можно обновлять на месте только пакеты с одним плагином.',
+    previewTitle: 'Предпросмотр обновления',
+    previewVersions: 'Версия {from} → {to}',
+    previewPermission: {
+      added: 'Добавлено объявление разрешения: {permission}',
+      removed: 'Удалено объявление разрешения: {permission}',
+      changed: 'Изменились условия использования разрешения: {permission}',
+    },
+    previewPermissionsUnchanged: 'Список разрешений и условия их использования прежние.',
+    previewPermissionsUnknown: 'Не удалось сравнить все объявления разрешений.',
+    previewUndeclaredPermission: {
+      while_in_use_only: 'Для необъявленных разрешений теперь доступен только вариант «Только пока я пользуюсь».',
+      anytime_available: 'Для необъявленных разрешений теперь доступен вариант «В любое время».',
+    },
+    previewLockChanged: 'Файл фиксации зависимостей изменился. При следующем запуске плагину может потребоваться установка зависимостей.',
+    previewPythonMismatch: 'Новая версия требует Python {required}. На этом устройстве N.E.K.O использует {current}.',
+    previewLockPythonUnknown: 'Не удалось проверить требование к версии Python в файле блокировки зависимостей.',
+    previewConfirm: 'Подтвердить обновление',
+    previewUnavailable: 'Предпросмотр недоступен. Сведения о версии есть на странице магазина.',
+    previewExpired: 'Срок действия предпросмотра истёк. Запустите обновление ещё раз.',
+    previewConfirmFailed: 'Не удалось подтвердить обновление. Проверьте состояние и повторите попытку.',
   },
   settings: {
     channel: 'Канал обновлений',
@@ -589,6 +613,7 @@ export default {
     autoPending: 'Маршруты выбираются по реальному пакету и уточняются во время загрузки.',
     githubSource: 'Прокси GitHub',
     pypiSource: 'Зеркало PyPI (зависимости плагинов)',
+    pypiAuto: 'Автоматически (замерить скорость и выбрать самое быстрое)',
     resetHistory: 'Выбрать источники заново при следующей установке',
     resetSuccess: 'История очищена; следующая установка выберет источники заново.',
     resetFailed: 'Не удалось очистить недавнюю историю загрузок.',
@@ -827,6 +852,8 @@ export default {
       openLogs: 'Посмотреть журналы',
       loadError: 'Не удалось загрузить интерфейс плагина',
       noUI: 'У этого плагина нет пользовательского интерфейса',
+      serviceNotRunningTitle: 'Сервис плагина не запущен',
+      serviceNotRunningDescription: 'Запустите плагин, чтобы запустить его локальный веб-сервис и открыть эту панель.',
       hostedTsxPending: 'Рендеринг Hosted TSX скоро будет доступен',
       markdownPending: 'Рендеринг Markdown-обучения скоро будет доступен',
       autoPending: 'Автоматические панели скоро будут доступны',
@@ -840,6 +867,7 @@ export default {
       controlError: 'Ошибка элемента управления UI плагина',
       hostedRuntimePending: 'Vue-контейнер распознал этот Surface. TSX, Markdown и Auto рендереры будут подключены позже.',
       parseDocumentConfirm: 'Разрешить плагину «{plugin}» разобрать документ «{file}»?',
+      parseDocumentConfirmBatch: 'Разрешить плагину «{plugin}» разобрать следующие документы ({count})?',
       actionConfirmTitle: 'Подтверждение действия плагина «{plugin}»',
       actionConfirmDefault: 'Выполнить это действие?',
       actionConfirmTimeout: 'Время подтверждения истекло, действие не выполнено.',

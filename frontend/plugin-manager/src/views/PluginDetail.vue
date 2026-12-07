@@ -562,7 +562,7 @@ function relayHostedSurfaceMessageToStaticUi(data: unknown) {
   // panels are the only legacy-UI iframe owners; do not mount a duplicate
   // hidden relay for the same /ui/ document.
   for (const surface of displayedPanelSurfaces.value) {
-    if (surface.mode === 'static') {
+    if (surface.mode === 'static' || surface.mode === 'service') {
       panelSurfaceFrameRefs.get(surface.id)?.sendSurfaceMessage(data)
     }
   }

@@ -188,6 +188,7 @@ def _empty_pool() -> dict[str, Any]:
     return {
         "version": POOL_VERSION,
         "updated_at": None,
+        "owner_entity_id": None,
         "legacy_barriers": _seeded_barriers(),
         "account_index": {},
         "entities": {},
@@ -298,6 +299,7 @@ class _Draft:
                     published.get("platform_identity_scope") or {}
                 ).items()
             },
+            "owner_entity_id": published.get("owner_entity_id"),
         }
         self._owned_entities: set[str] = set()
 
@@ -582,6 +584,12 @@ def _normalize_pool(data: Any) -> dict[str, Any]:
             if str(entity_id or "").strip() and isinstance(entry, dict):
                 pool["forgotten"][str(entity_id)] = dict(entry)
 
+    raw_owner = data.get("owner_entity_id")
+    if isinstance(raw_owner, str) and raw_owner.strip():
+        resolved_owner = _resolve_entity_locked(pool, raw_owner.strip())
+        if resolved_owner and resolved_owner not in pool["forgotten"]:
+            pool["owner_entity_id"] = resolved_owner
+
     for container in ("channel_collisions", "platform_identity_scope"):
         raw = data.get(container)
         if isinstance(raw, dict):
@@ -681,6 +689,64 @@ class TrustSnapshot:
     @property
     def loaded(self) -> bool:
         return self._loaded
+
+    @property
+    def owner_entity_id(self) -> str | None:
+        """Resolved active owner entity id, or None when unloaded/unset/forgotten."""
+        if not self._loaded:
+            return None
+        raw_owner = self._pool.get("owner_entity_id")
+        if not isinstance(raw_owner, str) or not raw_owner.strip():
+            return None
+        resolved = _resolve_entity_locked(self._pool, raw_owner.strip())
+        if not resolved or resolved in (self._pool.get("forgotten") or {}):
+            return None
+        return resolved
+
+    def is_owner_account(self, account_id: Any) -> bool:
+        """Server-derived owner verdict (fail-closed).
+
+        True iff the pool is loaded, ``account_id`` resolves to the persisted
+        ``owner_entity_id``, that entity is not forgotten, and the account's
+        platform declares ``actor_scope == "global"``.
+        """
+        if not self._loaded:
+            return False
+        normalized = normalize_account_id(account_id)
+        if normalized is None:
+            return False
+        owner_id = self.owner_entity_id
+        if not owner_id:
+            return False
+        entity_id = self.entity_of(normalized)
+        if entity_id != owner_id:
+            return False
+        platform = account_platform(normalized)
+        scope = self.platform_identity_scope(platform)
+        return scope.get("actor_scope") == "global"
+
+    def owner_summary(self) -> dict[str, Any]:
+        """Read-only summary of the persisted owner entity and its bound accounts."""
+        owner_id = self.owner_entity_id
+        accounts: list[dict[str, Any]] = []
+        if owner_id:
+            entity = (self._pool.get("entities") or {}).get(owner_id) or {}
+            for acc_id, rec in sorted((entity.get("accounts") or {}).items()):
+                plat = account_platform(acc_id)
+                scope = self.platform_identity_scope(plat)
+                accounts.append({
+                    "account_id": acc_id,
+                    "platform": plat,
+                    "bound_at": (rec or {}).get("bound_at"),
+                    "bound_by": (rec or {}).get("bound_by"),
+                    "actor_scope": scope.get("actor_scope") or "unknown",
+                    "is_owner": scope.get("actor_scope") == "global",
+                })
+        return {
+            "loaded": self._loaded,
+            "owner_entity_id": owner_id,
+            "accounts": accounts,
+        }
 
     def entity_of(self, account_id: Any) -> str | None:
         if not self._loaded:
@@ -870,7 +936,7 @@ class TrustSnapshot:
         """Read-only diagnostic view of one account. Never returns the ledger rings."""
         normalized = normalize_account_id(account_id)
         if normalized is None:
-            return {"account_id": None, "known": False}
+            return {"account_id": None, "known": False, "is_owner": False}
         entity_id = self.entity_of(normalized)
         adjustment_sum, activity_sum = self.trust_inputs(normalized)
         entity = (self._pool.get("entities") or {}).get(entity_id or "") or {}
@@ -878,6 +944,8 @@ class TrustSnapshot:
         return {
             "account_id": normalized,
             "known": bool(record),
+            "loaded": self._loaded,
+            "is_owner": self.is_owner_account(normalized),
             "entity_id": entity_id,
             "platform": account_platform(normalized),
             "barrier_pending": self.barrier_pending(
@@ -1574,6 +1642,8 @@ def _merge_entities_locked(
     absorbed["merged_at"] = now
     # Full inverse of merge needs to know which accounts came in with it.
     absorbed["merged_accounts"] = moving
+    if draft.pool.get("owner_entity_id") == absorbed["entity_id"]:
+        draft.pool["owner_entity_id"] = survivor["entity_id"]
     survivor["updated_at"] = now
     return survivor["entity_id"]
 
@@ -1702,6 +1772,8 @@ def _unbind_locked(
     entity["accounts"].pop(account_id, None)
     _release_canonical_locked(entity, account_id, now=now)
     entity["updated_at"] = now
+    if draft.pool.get("owner_entity_id") == entity_id and not entity["accounts"]:
+        draft.pool["owner_entity_id"] = None
     generation = int(record.get("generation", 0) or 0) + 1
     entities = draft.pool["entities"]
     forgotten = draft.pool["forgotten"]
@@ -1759,6 +1831,8 @@ def _forget_entity_locked(
     for account_id in accounts:
         draft.pool["account_index"].pop(account_id, None)
     draft.pool["entities"].pop(target, None)
+    if draft.pool.get("owner_entity_id") == target:
+        draft.pool["owner_entity_id"] = None
     draft.pool["forgotten"][target] = {
         "forgotten_at": now, "accounts": accounts,
     }
@@ -1969,3 +2043,143 @@ async def aensure_account(
 
     persisted, value = await asyncio.to_thread(_with_pool_write, _mutator)
     return (value, bool(persisted)) if report_persisted else value
+
+
+_OWNER_BOUND_BY_VALUES = frozenset({"user_ui", "user_pairing_code"})
+
+
+async def abind_owner_account(
+    account_id: Any, *, bound_by: str = "user_ui", require_unlinked: bool | None = None,
+) -> dict[str, Any]:
+    """Bind an external account into the single persisted owner entity. HUMAN-TRIGGERED ONLY.
+
+    When ``require_unlinked`` is True (the default for ``user_pairing_code``),
+    refuses to bind an account that currently shares a non-owner entity with
+    other linked accounts so pairing a single account can never silently elevate
+    co-linked accounts to owner or leave merged accounts behind on rollback.
+    """
+    normalized = normalize_account_id(account_id)
+    if normalized is None:
+        raise TrustIdentityError("invalid account_id")
+    source_tag = str(bound_by or "").strip()
+    if source_tag not in _OWNER_BOUND_BY_VALUES:
+        raise TrustIdentityError("invalid bound_by for owner binding")
+    effective_require_unlinked = (
+        source_tag == "user_pairing_code" if require_unlinked is None else bool(require_unlinked)
+    )
+
+    def _mutator(draft: _Draft) -> tuple[bool, Any]:
+        now = _now_iso()
+        raw_owner = draft.pool.get("owner_entity_id")
+        owner_id = (
+            draft.resolve_entity(raw_owner)
+            if isinstance(raw_owner, str) and raw_owner.strip()
+            else None
+        )
+        if owner_id and owner_id in draft.pool["forgotten"]:
+            owner_id = None
+        pre_owner_accounts: set[str] = set()
+        if owner_id is not None:
+            owner_entity = draft.entity(owner_id)
+            if owner_entity is not None:
+                pre_owner_accounts = set((owner_entity.get("accounts") or {}).keys())
+        current = draft.entity_of(normalized)
+        if current is not None and current != owner_id and effective_require_unlinked:
+            current_entity = draft.entity(current)
+            current_accounts = (current_entity or {}).get("accounts") or {}
+            if any(aid != normalized for aid in current_accounts):
+                raise TrustIdentityError(
+                    "account is linked to other accounts; unbind it first",
+                    status_code=409,
+                )
+        if owner_id is None:
+            draft.account(normalized, create=True, now=now)
+            entity_id = draft.entity_of(normalized)
+            if entity_id is None:  # pragma: no cover - defensive
+                raise TrustIdentityError("could not ensure account", status_code=500)
+            entity = draft.entity(entity_id)
+            if entity is not None and normalized in entity["accounts"]:
+                entity["accounts"][normalized]["bound_by"] = source_tag
+                entity["accounts"][normalized]["bound_at"] = now
+                entity["updated_at"] = now
+            draft.pool["owner_entity_id"] = entity_id
+            post_accounts = set(((entity or {}).get("accounts") or {}).keys())
+            return True, {
+                "entity_id": entity_id,
+                "owner_entity_id": entity_id,
+                "changed": True,
+                "bound_by": source_tag,
+                "added_accounts": sorted(post_accounts - pre_owner_accounts),
+            }
+        if current == owner_id:
+            entity = draft.entity(owner_id)
+            changed = False
+            if entity is not None and normalized in entity["accounts"]:
+                if entity["accounts"][normalized].get("bound_by") != source_tag:
+                    entity["accounts"][normalized]["bound_by"] = source_tag
+                    entity["accounts"][normalized]["bound_at"] = now
+                    entity["updated_at"] = now
+                    changed = True
+            return changed, {
+                "entity_id": owner_id,
+                "owner_entity_id": owner_id,
+                "changed": changed,
+                "bound_by": source_tag,
+                "added_accounts": [],
+            }
+        changed, bind_result = _bind_locked(
+            draft, normalized, owner_id, now=now, bound_by=source_tag,
+            require_unbound=False,
+        )
+        resolved_owner = draft.resolve_entity(draft.pool.get("owner_entity_id")) or bind_result.get("entity_id")
+        draft.pool["owner_entity_id"] = resolved_owner
+        resolved_entity = draft.entity(resolved_owner) if resolved_owner else None
+        post_accounts = set(((resolved_entity or {}).get("accounts") or {}).keys())
+        return changed, {
+            **bind_result,
+            "owner_entity_id": resolved_owner,
+            "added_accounts": sorted(post_accounts - pre_owner_accounts),
+        }
+
+    persisted, value = await asyncio.to_thread(_with_pool_write, _mutator)
+    result = dict(value or {})
+    result["persisted"] = bool(persisted)
+    result["account_id"] = normalized
+    result["is_owner"] = trust_snapshot().is_owner_account(normalized)
+    return result
+
+
+async def aunbind_owner_account(account_id: Any) -> dict[str, Any]:
+    """Detach an external account from the persisted owner entity. HUMAN-TRIGGERED ONLY."""
+    normalized = normalize_account_id(account_id)
+    if normalized is None:
+        raise TrustIdentityError("invalid account_id")
+
+    def _mutator(draft: _Draft) -> tuple[bool, Any]:
+        now = _now_iso()
+        raw_owner = draft.pool.get("owner_entity_id")
+        owner_id = (
+            draft.resolve_entity(raw_owner)
+            if isinstance(raw_owner, str) and raw_owner.strip()
+            else None
+        )
+        if not owner_id or draft.entity_of(normalized) != owner_id:
+            return False, {
+                "entity_id": draft.entity_of(normalized),
+                "owner_entity_id": owner_id,
+                "changed": False,
+            }
+        changed, unbind_result = _unbind_locked(
+            draft, normalized, now=now, require_provenance=False,
+        )
+        return changed, {
+            **unbind_result,
+            "owner_entity_id": draft.pool.get("owner_entity_id"),
+        }
+
+    persisted, value = await asyncio.to_thread(_with_pool_write, _mutator)
+    result = dict(value or {})
+    result["persisted"] = bool(persisted)
+    result["account_id"] = normalized
+    result["is_owner"] = trust_snapshot().is_owner_account(normalized)
+    return result

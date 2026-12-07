@@ -13,7 +13,7 @@ import logging
 import re
 from typing import Any, Callable, Mapping, Sequence
 
-from config.providers import focus_extra_body
+from config.providers import API_PROTOCOL_CHAT_TEMPLATE, focus_extra_body, normalize_api_protocol
 from config.prompts.prompts_theater import NUMERIC_V2_CONTEXT_READING_INSTRUCTION
 
 from utils.llm_client import HumanMessage, create_chat_llm_async
@@ -117,6 +117,11 @@ NUMERIC_V2_DISPUTE_JUDGE_MAX_OUTPUT_TOKENS = 4096
 NUMERIC_V2_TRANSITION_FAILURE_REASON_MAX_TOKENS = 80
 # Narrow transition-only checks inspect author prohibitions with small input/output and a short deadline.
 NUMERIC_V2_CONTRACT_CHECK_TIMEOUT_SECONDS = 8.0
+# The single-pass final audit may run past the reserved 8 s into whatever is left
+# of the turn deadline (the caller still bounds it by the remaining time), so the
+# generation reserve is unchanged. deepseek-flash p90 ~6 s with a tail at 8+ s;
+# at a hard 8 s about 1 in 12 audits was cut off and the turn fell back.
+NUMERIC_V2_SINGLE_PASS_CONTRACT_TIMEOUT_SECONDS = 15.0
 NUMERIC_V2_CONTRACT_CHECK_MAX_OUTPUT_TOKENS = 160
 NUMERIC_V2_FIXED_NARRATION_EVIDENCE_MAX_TOKENS = 80
 logger = logging.getLogger(__name__)
@@ -403,6 +408,7 @@ class NumericV2MetricEvaluator:
                 str(config["base_url"]),
                 config.get("api_key"),
                 provider_type=config.get("provider_type"),
+                api_protocol=config.get("api_protocol"),
                 timeout=NUMERIC_V2_EVALUATOR_TIMEOUT_SECONDS,
                 max_retries=0,
                 max_completion_tokens=output_budget,
@@ -697,7 +703,7 @@ class NumericV2MetricEvaluator:
         try:
             client = await create_chat_llm_async(
                 str(config["model"]), str(config["base_url"]), config.get("api_key"),
-                provider_type=config.get("provider_type"), timeout=timeout_seconds, max_retries=0,
+                provider_type=config.get("provider_type"), api_protocol=config.get("api_protocol"), timeout=timeout_seconds, max_retries=0,
                 max_completion_tokens=260 if review_progress or pending_offer else 128,
             )
             async with client:
@@ -815,8 +821,13 @@ class NumericV2MetricEvaluator:
             )
         config = await _model_config(self.config_manager)
         # Override registered thinking parameters for this call only, without changing ordinary chat/later quick-review settings.
-        extra_body = focus_extra_body(str(config["model"]), str(config["base_url"])) if dispute_review else None
-        if dispute_review and extra_body is None:
+        extra_body = focus_extra_body(str(config["model"]), config.get("api_protocol")) if dispute_review else None
+        # A chat_template slot turns thinking on through chat_template_kwargs
+        # (thinking_on below), so it needs no registered focus form.
+        if (
+            dispute_review and extra_body is None
+            and normalize_api_protocol(config.get("api_protocol")) != API_PROTOCOL_CHAT_TEMPLATE
+        ):
             raise NumericV2EvaluatorUnavailableError("numeric_v2_dispute_review_unavailable")
         default_timeout = NUMERIC_V2_DISPUTE_JUDGE_TIMEOUT_SECONDS if dispute_review else NUMERIC_V2_TRANSITION_JUDGE_TIMEOUT_SECONDS
         timeout = default_timeout if timeout_seconds is None else min(default_timeout, max(0.05, float(timeout_seconds)))
@@ -944,10 +955,13 @@ class NumericV2MetricEvaluator:
                 str(config["base_url"]),
                 config.get("api_key"),
                 provider_type=config.get("provider_type"),
+                api_protocol=config.get("api_protocol"),
                 timeout=timeout,
                 max_retries=0,
                 max_completion_tokens=output_budget,
                 **({"extra_body": extra_body} if dispute_review else {}),
+                **({"thinking_on": True} if dispute_review and normalize_api_protocol(
+                    config.get("api_protocol")) == API_PROTOCOL_CHAT_TEMPLATE else {}),
             )
             async with client:
                 def output_schema(**kwargs):
@@ -1016,10 +1030,12 @@ class NumericV2MetricEvaluator:
         async def run_player_action_call():
             client = await create_chat_llm_async(
                 str(config["model"]), str(config["base_url"]), config.get("api_key"),
-                provider_type=config.get("provider_type"), timeout=timeout, max_retries=0,
+                provider_type=config.get("provider_type"), api_protocol=config.get("api_protocol"), timeout=timeout, max_retries=0,
                 max_completion_tokens=(NUMERIC_V2_DISPUTE_JUDGE_MAX_OUTPUT_TOKENS if dispute_review
                                        else NUMERIC_V2_TRANSITION_JUDGE_MAX_OUTPUT_TOKENS),
                 **({"extra_body": extra_body} if dispute_review else {}),
+                **({"thinking_on": True} if dispute_review and normalize_api_protocol(
+                    config.get("api_protocol")) == API_PROTOCOL_CHAT_TEMPLATE else {}),
             )
             schema = {"type": "object", "properties": {
                 "body_violations": {"type": "array", "maxItems": 1,
@@ -1138,7 +1154,7 @@ class NumericV2MetricEvaluator:
         try:
             client = await create_chat_llm_async(
                 str(config["model"]), str(config["base_url"]), config.get("api_key"),
-                provider_type=config.get("provider_type"), timeout=timeout_seconds,
+                provider_type=config.get("provider_type"), api_protocol=config.get("api_protocol"), timeout=timeout_seconds,
                 max_retries=0, max_completion_tokens=240,
             )
             async with client:

@@ -22,7 +22,16 @@ from typing import TYPE_CHECKING, Any, AsyncIterator
 if TYPE_CHECKING:
     pass
 
-from .cache_control import _inject_cache_control
+from .cache_control import (
+    _extract_full_cache_hints,
+    _has_openai_cache_control,
+    _inject_cache_control,
+    _is_cache_control_rejection,
+    _split_system_prefix_blocks_with_static,
+    _strip_openai_cache_control,
+)
+
+_OPENAI_SENTINEL = object()
 from .lifecycle import (
     _active_character, _dialog_slop_lang, _close_async_openai_client_from_sync_best_effort,
     _close_chat_openai_clients_best_effort, _get_default_ssl_context,
@@ -105,6 +114,72 @@ def _plain_dict(value: Any) -> dict | None:
     return None
 
 
+def _is_mock_object(obj: Any) -> bool:
+    """Return True when ``obj`` is a unittest.mock proxy (avoids infinite attr trees)."""
+    return getattr(type(obj), "__module__", "").startswith("unittest.mock")
+
+
+def _filter_results_triggered(results: Any, _depth: int = 0) -> bool:
+    """Return True if Azure/OpenAI-compatible filter metadata marks content filtered."""
+    if not results or _depth > 3 or isinstance(results, (str, bytes, bool, int, float)):
+        return False
+    items = results if isinstance(results, list) else [results]
+    for item in items:
+        if item is None or isinstance(item, (str, bytes, bool, int, float)):
+            continue
+        plain = item if isinstance(item, dict) else _plain_dict(item)
+        if isinstance(plain, dict):
+            nested = plain.get("content_filter_results")
+            if nested is not None and _filter_results_triggered(nested, _depth + 1):
+                return True
+            if plain.get("filtered") is True:
+                return True
+            for val in plain.values():
+                val_dict = val if isinstance(val, dict) else _plain_dict(val)
+                if isinstance(val_dict, dict) and val_dict.get("filtered") is True:
+                    return True
+            continue
+
+        if getattr(item, "filtered", None) is True:
+            return True
+        nested = getattr(item, "content_filter_results", None)
+        if nested is not None and (
+            isinstance(nested, (dict, list)) or not _is_mock_object(nested)
+        ):
+            if _filter_results_triggered(nested, _depth + 1):
+                return True
+        if not _is_mock_object(item) and isinstance(getattr(item, "__dict__", None), dict):
+            for val in vars(item).values():
+                if getattr(val, "filtered", None) is True:
+                    return True
+    return False
+
+
+def _has_explicit_output_safety_filter(container: Any, choice: Any) -> bool:
+    """Return True when choice/container carries explicit output filter metadata."""
+    if choice is not None and _filter_results_triggered(
+        getattr(choice, "content_filter_results", None)
+    ):
+        return True
+    return container is not None and _filter_results_triggered(
+        getattr(container, "content_filter_results", None)
+    )
+
+
+def _has_openai_safety_filter_signal(container: Any, choice: Any, msg_or_delta: Any) -> bool:
+    """Return True when OpenAI-compatible payload carries refusal/content_filter metadata."""
+    refusal = getattr(msg_or_delta, "refusal", None) if msg_or_delta is not None else None
+    if isinstance(refusal, str) and bool(refusal.strip()):
+        return True
+    if _has_explicit_output_safety_filter(container, choice):
+        return True
+    if container is not None and _filter_results_triggered(
+        getattr(container, "prompt_filter_results", None)
+    ):
+        return True
+    return False
+
+
 def _merge_extra_content(old: dict | None, new: dict) -> dict:
     """Merge a streamed ``extra_content`` fragment into the accumulated one.
 
@@ -154,10 +229,14 @@ class ChatOpenAI:
         request_timeout: float | Any | None = None,
         default_headers: dict | None = None,
         enable_cache_control: bool = False,
+        cache_conversation: bool = False,
+        rolling_tail: bool = False,
         tools: list[dict] | None = None,
         tool_choice: str | dict | None = None,
         keepalive_expiry: float | None = None,
         use_shared_http_pool: bool = True,
+        api_protocol: str | None = None,
+        thinking_on: bool = False,
         **_kwargs: Any,
     ):
         """``keepalive_expiry`` keeps idle connections open that many seconds
@@ -173,14 +252,27 @@ class ChatOpenAI:
         # Project rule: this client never sends a temperature; every provider
         # uses its own default (scripts/check_no_temperature.py enforces it in CI).
         self.extra_body: dict = extra_body or {}
+        # Request dialect of the slot (config.providers.normalize_api_dialect):
+        # the chosen provider key, or a custom slot's protocol. Provider-specific
+        # request shaping is looked up by it; "" adds nothing provider-specific.
+        from config.providers import normalize_api_dialect
+        self.api_protocol = normalize_api_dialect(api_protocol)
+        # Whether calls on this client are Focus (thinking-on) turns unless a call
+        # says otherwise; read only by the chat_template protocol.
+        self.thinking_on = bool(thinking_on)
         self.max_completion_tokens = max_completion_tokens
         self.max_tokens = max_tokens
-        # When True, _params() stamps a body-level Anthropic-style
-        # cache_control marker onto the cache breakpoint message. Set by
-        # create_chat_llm via config.providers.get_cache_kwargs for providers
-        # with requires_body_flag (Anthropic direct / Anthropic-compat). Header
-        # cache providers (DashScope) leave this False — their header does the job.
+        # When True, _params() stamps body-level cache_control markers onto the
+        # leading system prefix (and, when cache_conversation=True, the last
+        # non-ephemeral user message; or when rolling_tail=True, the last
+        # non-ephemeral non-system message). Activated by create_chat_llm for
+        # providers with requires_body_flag=True when a caller opts in via
+        # explicit_cache / cache_conversation.
         self.enable_cache_control = enable_cache_control
+        self.cache_conversation = cache_conversation
+        self.rolling_tail = rolling_tail
+        self._cache_control_rejected = False
+        self._provider_supports_cache_control: bool | None = None
 
         if model_kwargs and "extra_body" in model_kwargs:
             self.extra_body = {**self.extra_body, **model_kwargs["extra_body"]}
@@ -340,18 +432,19 @@ class ChatOpenAI:
         )
 
     def _is_anthropic(self) -> bool:
-        return bool(self.base_url) and "api.anthropic.com" in str(self.base_url)
+        from config.providers import is_anthropic_official_dialect
+        return is_anthropic_official_dialect(getattr(self, "api_protocol", ""))
 
     def _token_limit_field(self) -> str:
-        """Output-cap field for this endpoint, resolved on first use and cached
-        (base_url does not change after construction)."""
+        """Output-cap field for this slot's dialect, resolved on first use and
+        cached (the dialect does not change after construction)."""
         field = self.__dict__.get("_resolved_token_limit_field")
         if field is None:
             if self._is_anthropic():
                 field = "max_tokens"
             else:
                 from config.providers import get_token_limit_field
-                field = get_token_limit_field(self.base_url)
+                field = get_token_limit_field(getattr(self, "api_protocol", ""))
             self._resolved_token_limit_field = field
         return field
 
@@ -381,11 +474,61 @@ class ChatOpenAI:
         (and any other SDK-accepted kwarg) without mutating the instance —
         critical when a single ChatOpenAI is shared across concurrent code
         paths (e.g. background ping vs. main task in computer_use)."""
+        raw_messages = (
+            messages if isinstance(messages, (list, tuple, str))
+            else list(messages)
+        )
+        explicit_cache_override = overrides.pop("explicit_cache", _OPENAI_SENTINEL)
+        cache_conv_override = overrides.pop("cache_conversation", _OPENAI_SENTINEL)
+        rolling_tail_override = overrides.pop("rolling_tail", _OPENAI_SENTINEL)
+
+        cache_rejected = bool(getattr(self, "_cache_control_rejected", False))
+        provider_supports_cache = getattr(self, "_provider_supports_cache_control", None)
+        explicit_disabled_by_override = False
+        if cache_rejected:
+            effective_enable_cache = False
+        elif explicit_cache_override is _OPENAI_SENTINEL and cache_conv_override is _OPENAI_SENTINEL:
+            effective_enable_cache = bool(getattr(self, "enable_cache_control", False))
+        else:
+            req_explicit = (
+                bool(getattr(self, "enable_cache_control", False))
+                if explicit_cache_override is _OPENAI_SENTINEL
+                else bool(explicit_cache_override)
+            )
+            req_conv = (
+                False
+                if cache_conv_override is _OPENAI_SENTINEL
+                else bool(cache_conv_override)
+            )
+            requested_enable = bool(req_explicit or req_conv)
+            explicit_disabled_by_override = not requested_enable
+            effective_enable_cache = requested_enable and (
+                provider_supports_cache is not False
+            )
+
+        prefix_splits: dict[int, int] = {}
+        static_system_indices: set[int] = set()
+        ephemeral_indices: set[int] = set()
+        if effective_enable_cache:
+            prefix_splits, static_system_indices, ephemeral_indices = _extract_full_cache_hints(
+                raw_messages
+            )
+
         p: dict[str, Any] = {
             "model": self.model,
-            "messages": _normalize_messages(messages),
+            "messages": _normalize_messages(raw_messages),
             "stream": stream,
         }
+        split_system_indices: set[int] = set()
+        if prefix_splits:
+            (
+                p["messages"],
+                split_system_indices,
+                static_system_indices,
+                ephemeral_indices,
+            ) = _split_system_prefix_blocks_with_static(
+                p["messages"], prefix_splits, ephemeral_indices, static_system_indices
+            )
         # Provider-aware routing of token-limit field:
         #   Anthropic SDK / Anthropic-compat endpoints → max_tokens
         #   OpenAI-compat endpoints → whatever config.providers registers for the
@@ -406,11 +549,19 @@ class ChatOpenAI:
             limit_value = int(token_limit)
             p[limit_field] = limit_value
         extra_body = overrides.pop("extra_body", self.extra_body)
-        # Router hosts that want a top-level reasoning_effort (Requesty, Opper;
+        # Focus (thinking-on) turn marker, set by the Focus callers next to their
+        # focus_extra_body override; only the chat_template protocol reads it.
+        thinking_on = bool(overrides.pop("thinking_on", getattr(self, "thinking_on", False)))
+        # Router providers that want a top-level reasoning_effort (Requesty, Opper;
         # see config.providers.ROUTER_REASONING). Applied at request time so
         # Focus overrides use the same wire dialect.
-        from config.providers import rewrite_router_reasoning
-        extra_body, router_effort = rewrite_router_reasoning(self.base_url, self.model, extra_body)
+        from config.providers import apply_api_protocol_thinking, rewrite_router_reasoning
+        extra_body, router_effort = rewrite_router_reasoning(
+            getattr(self, "api_protocol", ""), self.model, extra_body,
+        )
+        extra_body = apply_api_protocol_thinking(
+            getattr(self, "api_protocol", ""), extra_body, thinking_on=thinking_on,
+        )
         if router_effort is not None:
             p['reasoning_effort'] = router_effort
         if extra_body:
@@ -474,19 +625,54 @@ class ChatOpenAI:
                 # Prompt-only rewriting is best effort and must not break an LLM call.
                 pass
 
-        # Body-level cache flag: stamp an Anthropic-style cache_control marker
-        # onto the cache breakpoint. Gated on the provider opting in via
-        # requires_body_flag (no live provider does today, so this is a no-op
-        # for current traffic) — header-cache providers leave this False. Runs
-        # after character substitution so the marked text is already resolved,
-        # and before the leak check (which transparently scans list-of-parts
-        # content) so a promoted string still gets audited for placeholder leaks.
-        if self.enable_cache_control:
+        # Body-level cache flag: stamp cache_control breakpoints onto the
+        # leading system prefix (and optionally the latest non-ephemeral user
+        # turn). Runs after placeholder substitution so marked text is already
+        # resolved (while prefix_splits was computed before substitution so raw
+        # string offsets stay exact), and before the leak check (which scans
+        # list-of-parts content).
+        if effective_enable_cache:
+            if cache_conv_override is not _OPENAI_SENTINEL:
+                effective_cache_conv = bool(cache_conv_override)
+            elif explicit_cache_override is not _OPENAI_SENTINEL:
+                # Passing explicit_cache=True alone requests BP1-only, matching create_chat_llm.
+                effective_cache_conv = False
+            else:
+                effective_cache_conv = bool(getattr(self, "cache_conversation", False))
+            if rolling_tail_override is not _OPENAI_SENTINEL:
+                effective_rolling_tail = bool(rolling_tail_override) and not effective_cache_conv
+            elif (
+                explicit_cache_override is not _OPENAI_SENTINEL
+                and cache_conv_override is _OPENAI_SENTINEL
+            ):
+                # Explicit BP1-only per-call override does not inherit instance rolling_tail=True.
+                effective_rolling_tail = False
+            else:
+                effective_rolling_tail = (
+                    bool(getattr(self, "rolling_tail", False)) and not effective_cache_conv
+                )
+            bp1_system_only = bool(
+                (
+                    explicit_cache_override is not _OPENAI_SENTINEL
+                    or cache_conv_override is not _OPENAI_SENTINEL
+                )
+                and not effective_cache_conv
+                and not effective_rolling_tail
+            )
             p["messages"] = _inject_cache_control(
                 p["messages"],
-                rolling_tail=True,
+                cache_conversation=effective_cache_conv,
+                rolling_tail=effective_rolling_tail,
                 skip_cache_write=skip_cache_write,
+                system_only=bp1_system_only,
+                split_system_indices=split_system_indices,
+                static_system_indices=static_system_indices,
+                ephemeral_indices=ephemeral_indices,
             )
+        elif (cache_rejected or explicit_disabled_by_override) and _has_openai_cache_control(
+            p["messages"]
+        ):
+            p["messages"] = _strip_openai_cache_control(p["messages"])
 
         # Catch prompt-template leaks: literal {placeholder} that should have
         # been .format()-ed before reaching the wire. See
@@ -536,6 +722,78 @@ class ChatOpenAI:
         if getattr(self, "_closed", False):
             raise RuntimeError("Cannot send a request, as the client has been closed.")
 
+    def _can_retry_without_cache_control(self, params: dict[str, Any], exc: BaseException) -> bool:
+        """Return True when a 400/422 error warrants a single stripped retry for this request.
+
+        Stateless across concurrent callers: each request's local ``downgraded``
+        flag caps retries to at most one per call so concurrent in-flight
+        requests can all recover cleanly on a cache-rejecting endpoint before
+        ``_cache_control_rejected`` latches on the first successful fallback.
+        """
+        if not _has_openai_cache_control(params.get("messages")):
+            return False
+        if _is_cache_control_rejection(exc):
+            return True
+        status = getattr(exc, "status_code", None)
+        if status not in (400, 422):
+            return False
+        low = str(exc).lower()
+        return not any(
+            marker in low
+            for marker in (
+                "context length",
+                "too long",
+                "maximum context",
+                "token limit",
+                "exceed",
+                "input_schema",
+                "api key",
+                "unauthorized",
+                "rate limit",
+                "data_inspection_failed",
+                "content_filter",
+                "content management policy",
+                "inappropriate content",
+                "moderation",
+            )
+        )
+
+    async def _acreate_with_cache_fallback(self, params: dict[str, Any]) -> Any:
+        downgraded = False
+        for _attempt in range(2):
+            try:
+                resp = await self._aclient.chat.completions.create(**params)
+                if downgraded:
+                    self._cache_control_rejected = True
+                return resp
+            except Exception as exc:
+                if downgraded or not self._can_retry_without_cache_control(params, exc):
+                    raise
+                params = {
+                    **params,
+                    "messages": _strip_openai_cache_control(params["messages"]),
+                }
+                downgraded = True
+        raise RuntimeError("unreachable cache fallback retry state")
+
+    def _create_with_cache_fallback(self, params: dict[str, Any]) -> Any:
+        downgraded = False
+        for _attempt in range(2):
+            try:
+                resp = self._client.chat.completions.create(**params)
+                if downgraded:
+                    self._cache_control_rejected = True
+                return resp
+            except Exception as exc:
+                if downgraded or not self._can_retry_without_cache_control(params, exc):
+                    raise
+                params = {
+                    **params,
+                    "messages": _strip_openai_cache_control(params["messages"]),
+                }
+                downgraded = True
+        raise RuntimeError("unreachable cache fallback retry state")
+
     # --- sync / async invoke ---
 
     async def ainvoke(self, messages: Any, **overrides: Any) -> LLMResponse:
@@ -543,33 +801,53 @@ class ChatOpenAI:
         ``_params()`` so concurrent callers on the same client don't
         clobber each other's budgets. See ``ainvoke_raw`` for details."""
         self._ensure_not_closed()
-        resp = await self._aclient.chat.completions.create(**self._params(messages, **overrides))
+        resp = await self._acreate_with_cache_fallback(self._params(messages, **overrides))
         # Defensive read: some upstreams (e.g. free-agent-model) return valid nonempty choices
         # with message=None; direct .message.content would crash with NoneType.
         choice = resp.choices[0] if resp.choices else None
         msg = choice.message if choice else None
         content = strip_thinking_segments(getattr(msg, "content", None))
+        finish_reason = getattr(choice, "finish_reason", None) if choice else None
+        if finish_reason in (None, "stop") and (
+            _has_explicit_output_safety_filter(resp, choice)
+            or (
+                not content
+                and not getattr(msg, "tool_calls", None)
+                and _has_openai_safety_filter_signal(resp, choice, msg)
+            )
+        ):
+            finish_reason = "content_filter"
         usage_dict = _dump_usage(resp.usage)
         return LLMResponse(
             content=content,
             response_metadata={
                 "token_usage": usage_dict,
-                "finish_reason": getattr(choice, "finish_reason", None) if choice else None,
+                "finish_reason": finish_reason,
             },
         )
 
     def invoke(self, messages: Any, **overrides: Any) -> LLMResponse:
         """Sync twin of ``ainvoke``. See its docstring for ``overrides``."""
-        resp = self._client.chat.completions.create(**self._params(messages, **overrides))
+        resp = self._create_with_cache_fallback(self._params(messages, **overrides))
         choice = resp.choices[0] if resp.choices else None
         msg = choice.message if choice else None
         content = strip_thinking_segments(getattr(msg, "content", None))
+        finish_reason = getattr(choice, "finish_reason", None) if choice else None
+        if finish_reason in (None, "stop") and (
+            _has_explicit_output_safety_filter(resp, choice)
+            or (
+                not content
+                and not getattr(msg, "tool_calls", None)
+                and _has_openai_safety_filter_signal(resp, choice, msg)
+            )
+        ):
+            finish_reason = "content_filter"
         usage_dict = _dump_usage(resp.usage)
         return LLMResponse(
             content=content,
             response_metadata={
                 "token_usage": usage_dict,
-                "finish_reason": getattr(choice, "finish_reason", None) if choice else None,
+                "finish_reason": finish_reason,
             },
         )
 
@@ -587,14 +865,14 @@ class ChatOpenAI:
         kwargs like ``timeout`` without touching ``self.*`` — required when
         a single client is shared across concurrent code paths."""
         self._ensure_not_closed()
-        return await self._aclient.chat.completions.create(
-            **self._params(messages, **overrides)
+        return await self._acreate_with_cache_fallback(
+            self._params(messages, **overrides)
         )
 
     def invoke_raw(self, messages: Any, **overrides: Any):
         """Sync twin of `ainvoke_raw`. See its docstring for ``overrides``."""
-        return self._client.chat.completions.create(
-            **self._params(messages, **overrides)
+        return self._create_with_cache_fallback(
+            self._params(messages, **overrides)
         )
 
     # --- async streaming ---
@@ -611,79 +889,128 @@ class ChatOpenAI:
         - terminal usage chunk
         """
         self._ensure_not_closed()
-        stream = await self._aclient.chat.completions.create(
-            **self._params(messages, stream=True, **overrides)
-        )
-        try:
-            async for chunk in stream:
-                choice = chunk.choices[0] if chunk.choices else None
-                delta = choice.delta if choice else None
-                content = delta.content if delta and delta.content else ""
-                tool_call_deltas: list[dict] | None = None
-                if delta is not None:
-                    raw_tool_calls = getattr(delta, "tool_calls", None) or []
-                    if raw_tool_calls:
-                        tool_call_deltas = []
-                        for tc in raw_tool_calls:
-                            # SDK objects → plain dicts. ``index`` ties fragments
-                            # of the same call together across chunks.
-                            fn = getattr(tc, "function", None)
-                            frag = {
-                                "index": getattr(tc, "index", 0),
-                                "id": getattr(tc, "id", "") or "",
-                                "type": getattr(tc, "type", "function") or "function",
-                                "function": {
-                                    "name": getattr(fn, "name", "") if fn else "",
-                                    "arguments": getattr(fn, "arguments", "") if fn else "",
-                                },
-                            }
-                            # Nonstandard ``extra_content``: Gemini OpenAI-compatible
-                            # endpoints (including lanlan.app overseas free routes) put thought_signature
-                            # here and require verbatim return with the tool call next turn; dropping it
-                            # consistently yields 400 INVALID_ARGUMENT. Pass through only, without parsing:
-                            # preserve whatever other providers put here too.
-                            extra_content = _plain_dict(getattr(tc, "extra_content", None))
-                            if extra_content:
-                                frag["extra_content"] = extra_content
-                            tool_call_deltas.append(frag)
-                # Thinking models place reasoning in nonstandard ``delta.reasoning_content``
-                # (openai-python BaseModel extra=allow permits unknown fields via
-                # getattr). Ordinary endpoints lack it; getattr returns None.
-                reasoning_content = (
-                    getattr(delta, "reasoning_content", None) if delta else None
-                )
-                finish_reason = getattr(choice, "finish_reason", None) if choice else None
-                # Only present when the request asked for logprobs.
-                top_logprobs = top_logprobs_of(getattr(choice, "logprobs", None)) if choice else []
-                if not any(top_logprobs):
-                    top_logprobs = []  # logprobs without top_logprobs: nothing to pass on
-                if content or tool_call_deltas or finish_reason or reasoning_content or top_logprobs:
-                    yield LLMStreamChunk(
-                        content=content,
-                        tool_call_deltas=tool_call_deltas,
-                        finish_reason=finish_reason,
-                        reasoning_content=reasoning_content,
-                        top_logprobs=top_logprobs or None,
+        params = self._params(messages, stream=True, **overrides)
+        yielded_any = False
+        downgraded = False
+        for _attempt in range(2):
+            stream = None
+            safety_filtered_seen = False
+            try:
+                stream = await self._aclient.chat.completions.create(**params)
+                async for chunk in stream:
+                    choice = chunk.choices[0] if chunk.choices else None
+                    delta = choice.delta if choice else None
+                    content = delta.content if delta and delta.content else ""
+                    tool_call_deltas: list[dict] | None = None
+                    if delta is not None:
+                        raw_tool_calls = getattr(delta, "tool_calls", None) or []
+                        if raw_tool_calls:
+                            tool_call_deltas = []
+                            for tc in raw_tool_calls:
+                                # SDK objects → plain dicts. ``index`` ties fragments
+                                # of the same call together across chunks.
+                                fn = getattr(tc, "function", None)
+                                frag = {
+                                    "index": getattr(tc, "index", 0),
+                                    "id": getattr(tc, "id", "") or "",
+                                    "type": getattr(tc, "type", "function") or "function",
+                                    "function": {
+                                        "name": getattr(fn, "name", "") if fn else "",
+                                        "arguments": getattr(fn, "arguments", "") if fn else "",
+                                    },
+                                }
+                                # Nonstandard ``extra_content``: Gemini OpenAI-compatible
+                                # endpoints (including lanlan.app overseas free routes) put thought_signature
+                                # here and require verbatim return with the tool call next turn; dropping it
+                                # consistently yields 400 INVALID_ARGUMENT. Pass through only, without parsing:
+                                # preserve whatever other providers put here too.
+                                extra_content = _plain_dict(getattr(tc, "extra_content", None))
+                                if extra_content:
+                                    frag["extra_content"] = extra_content
+                                tool_call_deltas.append(frag)
+                    # Thinking models place reasoning in nonstandard ``delta.reasoning_content``
+                    # (openai-python BaseModel extra=allow permits unknown fields via
+                    # getattr). Ordinary endpoints lack it; getattr returns None.
+                    reasoning_content = (
+                        getattr(delta, "reasoning_content", None) if delta else None
                     )
-                # Terminal chunk with usage info (stream_options={"include_usage": True})
-                if chunk.usage is not None:
-                    usage_dict = _dump_usage(chunk.usage)
-                    yield LLMStreamChunk(
-                        content="",
-                        usage_metadata=usage_dict,
-                        response_metadata={"token_usage": usage_dict},
-                    )
-        finally:
-            close_fn = getattr(stream, "aclose", None)
-            if not callable(close_fn):
-                close_fn = getattr(stream, "close", None)
-            if callable(close_fn):
-                try:
-                    res = close_fn()
-                    if inspect.isawaitable(res):
-                        await res
-                except Exception:
-                    pass
+                    finish_reason = getattr(choice, "finish_reason", None) if choice else None
+                    explicit_filter = _has_explicit_output_safety_filter(chunk, choice)
+                    if finish_reason in (None, "stop") and (
+                        explicit_filter
+                        or (
+                            not content
+                            and not tool_call_deltas
+                            and _has_openai_safety_filter_signal(chunk, choice, delta)
+                        )
+                    ):
+                        finish_reason = "content_filter"
+                    if finish_reason and finish_reason != "stop" and (
+                        finish_reason == "content_filter"
+                        or explicit_filter
+                        or _has_openai_safety_filter_signal(chunk, choice, delta)
+                    ):
+                        safety_filtered_seen = True
+                    elif (
+                        safety_filtered_seen
+                        and finish_reason == "stop"
+                        and not tool_call_deltas
+                    ):
+                        finish_reason = "content_filter"
+                    # Only present when the request asked for logprobs.
+                    top_logprobs = top_logprobs_of(getattr(choice, "logprobs", None)) if choice else []
+                    if not any(top_logprobs):
+                        top_logprobs = []  # logprobs without top_logprobs: nothing to pass on
+                    if content or tool_call_deltas or finish_reason or reasoning_content or top_logprobs:
+                        if downgraded:
+                            self._cache_control_rejected = True
+                        yielded_any = True
+                        yield LLMStreamChunk(
+                            content=content,
+                            tool_call_deltas=tool_call_deltas,
+                            finish_reason=finish_reason,
+                            reasoning_content=reasoning_content,
+                            top_logprobs=top_logprobs or None,
+                        )
+                    # Terminal chunk with usage info (stream_options={"include_usage": True})
+                    if chunk.usage is not None:
+                        if downgraded:
+                            self._cache_control_rejected = True
+                        usage_dict = _dump_usage(chunk.usage)
+                        yielded_any = True
+                        yield LLMStreamChunk(
+                            content="",
+                            usage_metadata=usage_dict,
+                            response_metadata={"token_usage": usage_dict},
+                        )
+                if downgraded:
+                    self._cache_control_rejected = True
+                return
+            except Exception as exc:
+                if (
+                    yielded_any
+                    or downgraded
+                    or not self._can_retry_without_cache_control(params, exc)
+                ):
+                    raise
+                params = {
+                    **params,
+                    "messages": _strip_openai_cache_control(params["messages"]),
+                }
+                downgraded = True
+            finally:
+                if stream is not None:
+                    close_fn = getattr(stream, "aclose", None)
+                    if not callable(close_fn):
+                        close_fn = getattr(stream, "close", None)
+                    if callable(close_fn):
+                        try:
+                            res = close_fn()
+                            if inspect.isawaitable(res):
+                                await res
+                        except Exception:
+                            # Best-effort stream cleanup on exit.
+                            pass
 
     @staticmethod
     def collect_tool_calls(deltas_per_chunk: list[list[dict] | None]) -> list[ToolCallAggregate]:

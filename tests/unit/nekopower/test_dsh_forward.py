@@ -168,21 +168,23 @@ def test_what_a_registered_provider_needs_is_added_as_the_model_client_adds_it()
     from config.providers import get_extra_body, get_token_limit_field
     from utils.llm_client import create_chat_llm
 
-    # Whatever the registry says for these endpoints, the forwarder says the same.
-    for name, base_url in [
-        ("qwen-flash", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
-        ("deepseek-chat", "https://api.deepseek.com/v1"),
-        ("glm-4.5-flash", "https://open.bigmodel.cn/api/paas/v4"),
-        ("some-local-model", "http://127.0.0.1:11434/v1"),
+    # Whatever the registry says for these providers, the forwarder says the same.
+    for name, base_url, dialect in [
+        ("qwen-flash", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen"),
+        ("deepseek-chat", "https://api.deepseek.com/v1", "deepseek"),
+        ("glm-4.5-flash", "https://open.bigmodel.cn/api/paas/v4", "glm"),
+        ("some-local-model", "http://127.0.0.1:11434/v1", ""),
     ]:
-        _url, headers, body = prepare_request(_payload(), ModelConfig(model=name, base_url=base_url, api_key="k"))
-        client = create_chat_llm(name, base_url, "k", max_completion_tokens=8192, streaming=True)
+        _url, headers, body = prepare_request(
+            _payload(), ModelConfig(model=name, base_url=base_url, api_key="k", api_protocol=dialect),
+        )
+        client = create_chat_llm(name, base_url, "k", max_completion_tokens=8192, streaming=True, api_protocol=dialect)
         expected = client._params([{"role": "user", "content": "hi"}], stream=True)
         merged = {**{k: v for k, v in expected.items() if k != "extra_body"}, **(expected.get("extra_body") or {})}
-        limit_field = get_token_limit_field(base_url)
+        limit_field = get_token_limit_field(dialect)
         assert body[limit_field] == merged[limit_field] == 8192
         assert ("max_completion_tokens" in body) == (limit_field == "max_completion_tokens")
-        for key, value in (get_extra_body(name, base_url) or {}).items():
+        for key, value in (get_extra_body(name, dialect) or {}).items():
             assert merged.get(key) == value
         for key in set(merged) - {"messages", "tools", "model", "stream", "stream_options"}:
             assert body[key] == merged[key], (name, key)
@@ -195,8 +197,11 @@ def test_auto_resolution_can_be_switched_off() -> None:
     from config.providers import get_extra_body
 
     name, base_url = "qwen-flash", "https://dashscope.aliyuncs.com/compatible-mode/v1"
-    registered = get_extra_body(name, base_url) or {}
-    _url, _headers, body = prepare_request(_payload(), ModelConfig(model=name, base_url=base_url, api_key="k", auto_extra_body=False))
+    registered = get_extra_body(name, "qwen") or {}
+    assert registered
+    _url, _headers, body = prepare_request(_payload(), ModelConfig(
+        model=name, base_url=base_url, api_key="k", api_protocol="qwen", auto_extra_body=False,
+    ))
     assert all(key not in body for key in registered)
 
 
@@ -204,7 +209,11 @@ def test_which_models_are_forwarded() -> None:
     assert unsupported_reason(ModelConfig(model="m", base_url="http://10.0.0.5:8080/v1")) is None
     assert "address" in str(unsupported_reason(ModelConfig(model="m")))
     assert "Anthropic" in str(unsupported_reason(ModelConfig(model="m", base_url="https://x.invalid/v1", provider_type="anthropic")))
-    assert "Anthropic" in str(unsupported_reason(ModelConfig(model="claude", base_url="https://api.anthropic.com/v1")))
+    # Claude / Kimi Code / the custom anthropic protocol: by the slot's dialect, not the address.
+    for dialect in ("claude", "kimi_code", "anthropic"):
+        assert "Anthropic" in str(unsupported_reason(ModelConfig(
+            model="claude", base_url="https://api.anthropic.com/v1", api_protocol=dialect)))
+    assert unsupported_reason(ModelConfig(model="claude", base_url="https://api.anthropic.com/v1")) is None
     # The ChatGPT subscription is OAuth + Responses on the host's own client: the
     # built-in runtime takes these sessions instead of dsh.
     assert "ChatGPT" in str(unsupported_reason(ModelConfig(

@@ -318,6 +318,9 @@ window.LanLan1.setEmotion = function(emotion) {
         return;
     }
     if (activeType === 'pngtuber') return;
+    // While music plays, a chat emotion briefly takes over the listening pose
+    // (models that ship expressions/listening.exp3.json only).
+    if (window.nekoMusicListening && window.nekoMusicListening.applyChatEmotion(emotion)) return;
     // Live2D 模式
     if (window.live2dManager && window.live2dManager.currentModel) {
         window.live2dManager.setEmotion(emotion);

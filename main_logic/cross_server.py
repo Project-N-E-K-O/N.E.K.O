@@ -111,6 +111,22 @@ def _snapshot_settings_write_generation(lanlan_name: str | None = None) -> int |
         return None
 
 
+def _builtin_toolkit_available(lanlan_name: str) -> bool:
+    """Whether her toolkit is the built-in one (not disabled, no plugin holding the name).
+
+    Unknown (no live session manager, or a lookup failure) counts as available.
+    """
+    try:
+        from main_logic.self_settings.service import resolve_session_manager
+
+        mapping = resolve_session_manager(None)
+        mgr = mapping.get(lanlan_name) if mapping is not None else None
+        is_builtin = getattr(mgr, "_toolkit_is_builtin", None) if mgr is not None else None
+        return bool(is_builtin()) if callable(is_builtin) else True
+    except Exception:
+        return True
+
+
 async def _publish_turn_check_with_fallback(
     lanlan_name: str,
     trigger: str,
@@ -159,6 +175,7 @@ async def _publish_turn_check_with_fallback(
                 external_intent = gate_signal_for(lanlan_name, user_text)
             except Exception:
                 external_intent = None
+        builtin_toolkit = _builtin_toolkit_available(lanlan_name)
         resolved_write_gen = (
             settings_write_generation
             if isinstance(settings_write_generation, int) and not isinstance(settings_write_generation, bool)
@@ -173,6 +190,7 @@ async def _publish_turn_check_with_fallback(
             conversation_id=conversation_id,
             external_intent=external_intent,
             language=language,
+            **({} if builtin_toolkit else {"builtin_toolkit": False}),
             **({"source_message_ref": source_ref} if source_ref else {}),
             **({"settings_write_generation": resolved_write_gen} if resolved_write_gen is not None else {}),
         )
@@ -260,6 +278,35 @@ from main_logic.mirror_meta import (
 
 _USER_IMAGE_INPUT_TYPES = frozenset({"screen", "camera", "avatar_drop_image", "user_image"})
 AVATAR_DROP_SOURCE = "avatar-drop"
+_MAX_MERGED_PROACTIVE_HISTORY_CHARS = 2000
+_PROACTIVE_HISTORY_PARTS = "_proactive_history_parts"
+
+
+def _merge_proactive_history_message(items: list[tuple[dict, str]]) -> dict:
+    """Coalesce a recent run while keeping original message boundaries for the next merge."""
+    recent_parts = (
+        part
+        for message, text in reversed(items)
+        for part in reversed(message.get(_PROACTIVE_HISTORY_PARTS, (text,)))
+    )
+    newest = next(recent_parts)
+    parts = [newest]
+    remaining = _MAX_MERGED_PROACTIVE_HISTORY_CHARS - len(newest)
+    for text in recent_parts:
+        if text == parts[-1]:
+            continue
+        cost = len(text) + 1  # Newline separator.
+        if cost > remaining:
+            break
+        parts.append(text)
+        remaining -= cost
+    parts.reverse()
+    merged = {**items[-1][0], 'content': [{'type': 'text', 'text': "\n".join(parts)}]}
+    if len(parts) > 1:
+        merged[_PROACTIVE_HISTORY_PARTS] = tuple(parts)
+    else:
+        merged.pop(_PROACTIVE_HISTORY_PARTS, None)
+    return merged
 
 
 def merge_unsynced_tail_assistants(chat_history, last_synced_index):
@@ -299,16 +346,13 @@ def merge_unsynced_tail_assistants(chat_history, last_synced_index):
 
     has_agent_callback = any(_is_agent_callback_msg(msg) for msg, _ in non_empty_items)
     if not has_agent_callback:
-        # Keep only the latest idle proactive message, discarding older redundancy to avoid persistent-memory growth.
-        last_msg, last_text = non_empty_items[-1]
-        merged = {**last_msg, 'content': [{'type': 'text', 'text': last_text}]}
         removed = consecutive - 1
-        chat_history[first_idx:] = [merged]
-        logger.info(f"[cleanup] 精简了 {consecutive} 条未同步的连续主动搭话消息，仅保留最后一条")
+        chat_history[first_idx:] = [_merge_proactive_history_message(non_empty_items)]
+        logger.info(f"[cleanup] 合并了 {consecutive} 条未同步的连续主动搭话消息")
         return removed
 
     # Preserve distinct plugin/task-agent callback replies (capped to latest 2)
-    # alongside at most the latest 1 plain idle proactive message in chronological
+    # alongside the latest run of plain idle proactive messages in chronological
     # order so an idle proactive comment never wipes out an unsynced report.
     callback_indices = [
         idx for idx, (msg, _) in enumerate(non_empty_items) if _is_agent_callback_msg(msg)
@@ -316,11 +360,17 @@ def merge_unsynced_tail_assistants(chat_history, last_synced_index):
     plain_indices = [
         idx for idx, (msg, _) in enumerate(non_empty_items) if not _is_agent_callback_msg(msg)
     ][-1:]
-    keep_indices = sorted(set(callback_indices) | set(plain_indices))
-    retained = [
-        {**non_empty_items[idx][0], 'content': [{'type': 'text', 'text': non_empty_items[idx][1]}]}
-        for idx in keep_indices
-    ]
+    retained_by_index = {
+        idx: {**non_empty_items[idx][0], 'content': [{'type': 'text', 'text': non_empty_items[idx][1]}]}
+        for idx in callback_indices
+    }
+    if plain_indices:
+        latest_plain = plain_indices[0]
+        first_plain = latest_plain
+        while first_plain > 0 and not _is_agent_callback_msg(non_empty_items[first_plain - 1][0]):
+            first_plain -= 1
+        retained_by_index[latest_plain] = _merge_proactive_history_message(non_empty_items[first_plain:latest_plain + 1])
+    retained = [retained_by_index[idx] for idx in sorted(retained_by_index)]
     removed = consecutive - len(retained)
     if removed <= 0:
         return 0
@@ -450,10 +500,32 @@ def _new_memory_message_id() -> str:
 _LINE_CONTEXT_KEY = "line_context"
 _LINE_CONTEXT_LIVE_VISION = "live_vision"
 _LINE_CONTEXT_SYSTEM_PUSH = "system_push"
+_PLAYING_GAME_KEY = "playing_game"
+
+
+def _normalize_playing_game_stamp(value: object) -> dict[str, str] | None:
+    """Normalize a serialized catalog-game stamp for user-message metadata."""
+    if not isinstance(value, dict):
+        return None
+    canonical = value.get("canonical")
+    if not isinstance(canonical, str):
+        return None
+    canonical = canonical.strip()
+    if not canonical:
+        return None
+    raw_alias = value.get("alias")
+    alias = raw_alias.strip() if isinstance(raw_alias, str) else ""
+    return {"canonical": canonical, "alias": alias or canonical}
 
 
 def _append_user_input_cache_to_history(
-    chat_history: list, text: object, sources: set[str], proof=None, *, live_vision: bool = False,
+    chat_history: list,
+    text: object,
+    sources: set[str],
+    proof=None,
+    *,
+    live_vision: bool = False,
+    playing_game: dict[str, str] | None = None,
 ) -> bool:
     user_text = str(text or "")
     if not user_text:
@@ -468,6 +540,9 @@ def _append_user_input_cache_to_history(
             item["source"] = normalized_sources[0]
     if live_vision:
         item.setdefault("metadata", {})[_LINE_CONTEXT_KEY] = _LINE_CONTEXT_LIVE_VISION
+    normalized_game = _normalize_playing_game_stamp(playing_game)
+    if normalized_game is not None:
+        item.setdefault("metadata", {})[_PLAYING_GAME_KEY] = normalized_game
     if proof:
         item.setdefault("metadata", {})["chat_original_source"] = dict(proof)
     else:
@@ -501,6 +576,13 @@ def _live_vision_mark_after_turn_end(marked: bool, pending_user_text: str) -> bo
     previous one, not theirs.
     """
     return bool(marked and pending_user_text)
+
+
+def _playing_game_mark_after_turn_end(
+    marked: dict[str, str] | None, pending_user_text: str,
+) -> dict[str, str] | None:
+    """Keep a pending turn's catalog-game stamp only while user text stays un-flushed."""
+    return marked if (marked is not None and pending_user_text) else None
 
 
 def _assistant_history_message(
@@ -896,8 +978,15 @@ async def _post_memory_server(
     url = f"http://127.0.0.1:{MEMORY_SERVER_PORT}/{endpoint}/{encoded_name}"
 
     client = get_internal_http_client()
+    history = []
+    for message in payload:
+        if _PROACTIVE_HISTORY_PARTS in message:
+            # Merge state belongs to the unsynced buffer, not the persisted history.
+            message = message.copy()
+            del message[_PROACTIVE_HISTORY_PARTS]
+        history.append(message)
     request_payload = {
-        "input_history": json.dumps(payload, indent=2, ensure_ascii=False),
+        "input_history": json.dumps(history, indent=2, ensure_ascii=False),
     }
     # Only a live explicit frontend/session locale is durable provenance.
     # A renderer locale is a request-local fallback, never a substitute for the
@@ -1263,6 +1352,8 @@ async def run_sync_connector(
     # A live screen / camera frame arrived, or the transcript said so, since
     # the last user line was recorded: that line is marked as said while sharing.
     user_input_live_vision = False
+    # First non-empty static-catalog game seen while assembling the current user line.
+    user_input_playing_game: dict[str, str] | None = None
     # When the last screen / camera frame came in (monotonic; 0.0 = none yet).
     user_input_live_frame_at = 0.0
     pending_user_images: list = []
@@ -1507,9 +1598,11 @@ async def run_sync_connector(
                                     _append_user_input_cache_to_history(
                                         chat_history, user_input_cache, user_input_sources, user_input_proof,
                                         live_vision=user_input_live_vision,
+                                        playing_game=user_input_playing_game,
                                     )
                                     user_input_cache = ''
                                 user_input_live_vision = False
+                                user_input_playing_game = None
                                 current_turn = 'assistant'
                                 text_output_request_id = message["data"].get("request_id")
                                 current_turn_start_index = len(chat_history)
@@ -1564,6 +1657,12 @@ async def run_sync_connector(
                                 user_input_live_frame_at, time.monotonic(),
                             ):
                                 user_input_live_vision = True
+                            if user_input_playing_game is None:
+                                incoming_game = _normalize_playing_game_stamp(
+                                    message["data"].get("playing_game"),
+                                )
+                                if incoming_game is not None:
+                                    user_input_playing_game = incoming_game
                             if user_input_cache == '':
                                 user_input_proof = message['data'].get('chat_original_source')
                                 await _try_send_json(sync_slot, {'type': 'user_activity'})  # Interrupt frontend audio playback.
@@ -1635,9 +1734,11 @@ async def run_sync_connector(
                                     _append_user_input_cache_to_history(
                                         chat_history, user_input_cache, user_input_sources, user_input_proof,
                                         live_vision=user_input_live_vision,
+                                        playing_game=user_input_playing_game,
                                     )
                                     user_input_cache = ''
                                 user_input_live_vision = False
+                                user_input_playing_game = None
                                 
                                 # Then process unfinished output buffers, if any.
                                 current_turn = 'user'
@@ -1742,6 +1843,9 @@ async def run_sync_connector(
                                 text_output_proof = None
                                 user_input_live_vision = _live_vision_mark_after_turn_end(
                                     user_input_live_vision, user_input_cache,
+                                )
+                                user_input_playing_game = _playing_game_mark_after_turn_end(
+                                    user_input_playing_game, user_input_cache,
                                 )
                                 # Only kind == 'avatar_interaction' enters isolation; otherwise process as
                                 # proactive / normal.
@@ -1909,9 +2013,11 @@ async def run_sync_connector(
                                     _append_user_input_cache_to_history(
                                         chat_history, user_input_cache, user_input_sources, user_input_proof,
                                         live_vision=user_input_live_vision,
+                                        playing_game=user_input_playing_game,
                                     )
                                     user_input_cache = ''
                                 user_input_live_vision = False
+                                user_input_playing_game = None
                                 
                                 # Then process any unfinished output buffers.
                                 current_turn = 'user'
@@ -2038,6 +2144,7 @@ async def run_sync_connector(
                         turn_checked_history_len = 0
                         last_synced_index = 0
                         user_input_cache = ''
+                        user_input_playing_game = None
                         user_input_sources.clear()
                         text_output_cache = ''
                         text_output_request_id = None

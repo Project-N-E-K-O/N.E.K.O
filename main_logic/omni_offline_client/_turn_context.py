@@ -29,11 +29,17 @@ never holds (``config.turn_context_settings``):
 
 A resident block becomes resident only once the provider answered the turn
 that carried it; until then it belongs to that turn alone.
+
+A tool result may be evidence for one reply only (``ToolResult.
+expires_with_reply``, e.g. the toolkit's ``music.status``). The reply records
+such results and replaces them with an expiry receipt when it ends, so the
+evidence never becomes later turns' context.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import contextvars
+from dataclasses import dataclass, field
 from typing import Any, Iterable, Optional, Sequence
 
 from config.turn_context_settings import (
@@ -49,6 +55,24 @@ from ._shared import SystemMessage, logger
 # reaches a provider; the request view reads the mark to tell these synthetic
 # user-role messages from what the user really said.
 TURN_CONTEXT_MARK = "turn_context"
+
+
+# What a reply-scoped tool result reads once its reply has ended.
+CONTEXT_TOOL_EXPIRED = '{"status": "context_expired"}'
+
+
+@dataclass(eq=False)
+class _ContextToolTurn:
+    client: Any
+    generation: int
+    results: list = field(default_factory=list)
+    closed: bool = False
+
+
+# The reply (one stream_text / prompt_ephemeral call) the running task serves.
+_context_tool_turn: contextvars.ContextVar[Optional[_ContextToolTurn]] = contextvars.ContextVar(
+    "neko_context_tool_turn", default=None,
+)
 
 
 def is_turn_context_message(message) -> bool:
@@ -102,6 +126,64 @@ class _RecalledMemoryEntry:
 
 
 class _TurnContextMixin:
+    # ---- reply-scoped tool results (one reply each) ----
+    def _open_context_tool_turn(self, generation: int) -> _ContextToolTurn:
+        """Open this reply's record of reply-scoped results; called once the
+        reply's generation began, in the task that runs the reply.
+
+        A reply it supersedes may not have reached its own close yet while its
+        results already sit in the history: they expire here, before this
+        reply builds a request."""
+        open_turns = getattr(self, "_open_context_tool_turns", None)
+        if not isinstance(open_turns, list):
+            open_turns = []
+            self._open_context_tool_turns = open_turns
+        for older in list(open_turns):
+            if older.generation != generation:
+                self._close_context_tool_turn(older)
+        turn = _ContextToolTurn(self, generation)
+        open_turns.append(turn)
+        _context_tool_turn.set(turn)
+        return turn
+
+    def _close_context_tool_turn(self, turn: Optional[_ContextToolTurn]) -> None:
+        """Expire every reply-scoped result the reply produced."""
+        if turn is None or turn.closed:
+            return
+        turn.closed = True
+        for message in turn.results:
+            message["content"] = CONTEXT_TOOL_EXPIRED
+        turn.results.clear()
+        open_turns = getattr(self, "_open_context_tool_turns", None)
+        if isinstance(open_turns, list) and turn in open_turns:
+            open_turns.remove(turn)
+        if _context_tool_turn.get() is turn:
+            _context_tool_turn.set(None)
+
+    def _registered_request_tools(self) -> list:
+        """Registered tools a request may carry: only with a handler bound."""
+        if getattr(self, "on_tool_call", None) is None:
+            return []
+        return list(getattr(self, "_tool_definitions", None) or ())
+
+    def _request_tool_definitions(self) -> list:
+        """Every tool definition the current request carries."""
+        return list(self._registered_request_tools())
+
+    def _record_context_tool_result(self, tool_result_message: dict) -> None:
+        """Record a reply-scoped result so the reply's end expires it."""
+        turn = _context_tool_turn.get()
+        if (
+            turn is not None
+            and turn.client is self
+            and not turn.closed
+            and turn.generation == getattr(self, "_active_response_generation", None)
+        ):
+            turn.results.append(tool_result_message)
+            return
+        # No live reply owns it: never leave the evidence behind.
+        tool_result_message["content"] = CONTEXT_TOOL_EXPIRED
+
     def _resident_entries(self) -> list:
         entries = getattr(self, "_resident_turn_context", None)
         if entries is None:

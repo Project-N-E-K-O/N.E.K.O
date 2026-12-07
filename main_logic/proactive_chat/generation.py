@@ -16,9 +16,9 @@
 """Parsers and output guards for proactive Phase 1/2 generation."""
 
 import asyncio
+import json
 from contextlib import aclosing, suppress
 import logging
-import unicodedata
 import re
 from dataclasses import dataclass
 from functools import lru_cache, partial
@@ -38,14 +38,14 @@ from config import (
     focus_extra_body,
     leaks_thinking_in_content,
 )
+from config.providers import API_PROTOCOL_CHAT_TEMPLATE, normalize_api_protocol
 from config.prompts.prompts_directives import (
-    is_semantically_empty_term,
-    term_needs_case_sensitive_match,
     render_format_fix_instruction,
     render_regen_avoid_instruction,
 )
 from config.prompts.prompts_proactive import (
     BEGIN_GENERATE,
+    PROACTIVE_PHASE2_BEGIN_REMINDER,
     build_unified_phase1_prompt,
     get_proactive_generate_prompt,
 )
@@ -57,7 +57,9 @@ from memory.anti_repeat_effects import (
     record_anti_repeat_decision,
 )
 from utils.llm_client import (
+    CACHE_STATIC_PREFIX_LEN_KEY,
     HumanMessage,
+    StaticPrefixText,
     SystemMessage,
     ThinkingStreamStripper,
     chat_retry_error_types,
@@ -95,7 +97,7 @@ from .state import (
     _find_verbatim_recent_proactive_chat,
     _is_recent_proactive_material,
     _proactive_material_key,
-    _proactive_turn_still_owned,
+    _release_proactive_turn,
 )
 
 logger = get_module_logger(__name__, "Main")
@@ -140,85 +142,15 @@ def _append_directives_section(
     return (memory_context or "") + block
 
 
-# Scripts with/without word boundaries: CJK/kana/Hangul concatenate without spaces, requiring substrings; Latin,
-# Cyrillic/Greek use spaces, so substrings collide inside longer words. Banning ``it``
-# matches ``favorite`` / ``waiting``, silencing all proactive speech (adversarial review
-# dropped 3/3 drafts). If term contains any unspaced-script character, fall back to substrings.
-_BOUNDARYLESS_SCRIPT_RE = re.compile(
-    r"[⺀-鿿぀-ヿ가-힯豈-﫿ｦ-ﾟ]"
-)
-
-# Word-delimited alphabet: ASCII + extended Latin (Spanish/Portuguese accents) + Greek + Cyrillic.
-# ⚠️ Never use ``\b``: Python ``\w`` includes Han, so ``\b`` never fires between
-# letters and Han; ``今天work很累`` has ``\w`` on both sides of ``work``,
-# and ``\bwork\b`` misses entirely. Mixed-language speech (user says "stop talking about
-# work", character says "今天work怎么样") is explicitly supported repeatedly by
-# prompts_directives. Blanket \b misses the main scenario (CodeRabbit caught;
-# 3/3 missed). Check neighboring word characters from same script family, not generic \w.
-_LATIN_WORD_CHAR = r"0-9A-Za-zÀ-ɏͰ-ϿЀ-ӿ"
-_LATIN_EDGE_RE = re.compile(rf"[{_LATIN_WORD_CHAR}]")
-
-
-def _normalize_for_match(text: str) -> str:
-    """Unicode-normalize so composed and decomposed accents compare equal.
-
-    A term captured from decomposed input (``e`` + combining acute) and a draft
-    written in composed form (``é``) are different strings byte-for-byte, so an
-    accented Spanish/Portuguese ban would silently never match.
-    """
-    return unicodedata.normalize("NFC", text)
-
-
-def _directive_term_in_draft(
-    term: str, draft_folded: str, *, fold_case: bool = True,
-) -> bool:
-    """Whether ``term`` occurs in a draft the caller already normalized.
-
-    Latin/Cyrillic/Greek terms match only when not glued to another letter of
-    the same family; CJK/kana/hangul are written without spaces and can only
-    be matched as substrings.
-
-    ⚠️ ``fold_case`` must agree with how the caller prepared ``draft_folded``:
-    True expects a casefolded draft, False expects one that kept its case. A
-    capitalized term (``US``, ``Us``, ``Her``) is a proper name, and matching it
-    case-insensitively would fire on every ordinary ``us`` / ``her`` in the
-    draft — the pronoun-silencing P1 all over again. See
-    ``term_needs_case_sensitive_match``.
-    """
-    normalized_term = _normalize_for_match(term)
-    folded_term = normalized_term.casefold() if fold_case else normalized_term
-    if not folded_term:
-        return False
-    if _BOUNDARYLESS_SCRIPT_RE.search(folded_term):
-        return folded_term in draft_folded
-    # ⚠️ Boundaries matter only when both term ends are word-delimited characters. ``my ex`` ends
-    # with letters, fine; punctuation-ended terms from permissive extraction place lookarounds
-    # outside punctuation, nearly always missing. Fall back to substrings, favoring extra blocking.
-    if not (_LATIN_EDGE_RE.match(folded_term[0])
-            and _LATIN_EDGE_RE.match(folded_term[-1])):
-        return folded_term in draft_folded
-    # re already caches compiled patterns; no extra lru_cache.
-    return re.search(
-        rf"(?<![{_LATIN_WORD_CHAR}]){re.escape(folded_term)}"
-        rf"(?![{_LATIN_WORD_CHAR}])",
-        draft_folded,
-    ) is not None
-
-
 def _proactive_directive_hits(lanlan_name: str, draft: str) -> list[str]:
-    """Active ban-topic terms that literally appear in a proactive draft.
+    """Active ban-topic terms that a proactive draft mentions.
 
-    Matching is case-insensitive and script-folded on both sides, on word
-    boundaries for Latin-script terms and as substrings for the boundaryless
-    scripts (see ``_directive_term_in_draft``). Extraction upstream deliberately
-    over-kills, on the grounds that a false positive costs one skipped proactive
-    message while a miss costs the user being annoyed again by the exact thing
-    they just asked about — and this stays consistent with that.
-
-    Bare referents (the demonstratives, "this", "it") are skipped: matching on
-    the most common word in the language would silence proactive chat wholesale
-    for the directive's whole lifetime. They stay in the soft prompt block,
-    where the model has the context needed to interpret them.
+    The matching rule (script folding, NFKC, word boundaries for spaced
+    scripts, bare referents skipped, case kept for pronoun-shaped names) is
+    ``memory.user_directives.find_directive_term_hits``, shared with recall's
+    shared-experience filter so both hard consumers agree on what counts as a
+    mention. Bare referents stay in the soft prompt block, where the model has
+    the context needed to interpret them.
 
     Never raises: recall failures degrade to "no hit" so the anti-repeat gates
     downstream keep their existing behaviour.
@@ -226,65 +158,19 @@ def _proactive_directive_hits(lanlan_name: str, draft: str) -> list[str]:
     if not draft or not draft.strip():
         return []
     try:
-        from memory.user_directives import get_user_directives_manager
+        from memory.user_directives import (
+            find_directive_term_hits,
+            get_user_directives_manager,
+        )
         terms = get_user_directives_manager().get_active_terms(
             lanlan_name or "default",
         )
+        if not terms:
+            return []
+        return find_directive_term_hits(draft, terms)
     except Exception as exc:  # pragma: no cover - defensive
         logger.debug("[UserDirectives] proactive gate skipped: %s", exc)
         return []
-    if not terms:
-        return []
-    # Lazy import: narrow entrypoints may not load memory layer, matching this function's
-    # other memory access patterns.
-    # ⚠️ Both import and invocation belong in try. Docstring promises never raises, while
-    # lazy import specifically accounts for missing memory layers, exactly the raising case.
-    # Outside try breaks contract in its sole relevant scenario (get_active_terms above
-    # is guarded, only this site missed it).
-    def _no_fold(text: str) -> str:
-        return text
-
-    # ⚠️ Fold Traditional/Simplified on both sides. Input-method switch gives "别再提遊戲", storing Traditional term,
-    # while locale outputs Simplified "游戏"; literal mismatch misses, pushing explicitly banned
-    # topics at users. memory.script_fold already serves this purpose
-    # (#2584 same recall-side issue); reuse, avoiding anti_repeat's duplicate
-    # tokenization implementations diverging independently.
-    # ⚠️ Normalize Unicode too: Spanish/Portuguese accents may persist decomposed (e + combining accent),
-    # byte-distinct from composed é, silently never matching accented terms (Codex).
-    try:
-        from memory.script_fold import fold_script
-        folded = _normalize_for_match(fold_script(draft)).casefold()
-    except Exception as exc:  # pragma: no cover - defensive
-        # ⚠️ Fallback continues matching without folding, never abandons entire gate. Folding handles cross-script
-        # variants (遊戲/游戏); losing it still blocks most same-script matches. Immediate
-        # return [] instead pushes explicitly banned topics at users; degraded matching is
-        # never worse than abandonment on any input.
-        logger.debug("[UserDirectives] script fold unavailable: %s", exc)
-        fold_script = _no_fold
-        folded = _normalize_for_match(draft).casefold()
-    # ⚠️ Pure demonstratives (``这个`` / ``this`` / ``それ``) use soft constraints only, never hard blocks.
-    # Extraction stores them ("别再讲这个了"), already pinned by existing tests and
-    # outside this change. But substring matching ubiquitous Chinese words silences all proactive
-    # speech throughout directive lifetime (escalating TTL up to 30 days), with no current
-    # UI to inspect/delete it. Criteria/harm are consumer-side, so resolve there.
-    # ⚠️ Retain original-case draft for proper-name terms (``US`` / ``Us`` / ``Her``).
-    # Lowercase forms are table pronouns; casefold would match every ordinary draft
-    # ``us`` / ``her``. Treating them as exempt pronouns instead permits explicitly banned
-    # topics. Both are P1; decide from term's own case, consistently on both sides.
-    cased = _normalize_for_match(fold_script(draft))
-    hits: list[str] = []
-    for t in terms:
-        if not t or is_semantically_empty_term(t):
-            continue
-        folded_t = fold_script(t)
-        case_sensitive = term_needs_case_sensitive_match(folded_t)
-        if _directive_term_in_draft(
-            folded_t,
-            cased if case_sensitive else folded,
-            fold_case=not case_sensitive,
-        ):
-            hits.append(t)
-    return hits
 
 
 def _merge_regen_avoid_terms(*term_groups: Any) -> list[str]:
@@ -333,6 +219,9 @@ class ProactiveModelConfig:
     vision_is_custom: bool = False
     # utils.legacy_vision.ImageModelChoice behind the vision_* fields, if any.
     image_choice: Any = None
+    # Interface protocol of each route (config.providers.API_PROTOCOLS).
+    conversation_api_protocol: str | None = None
+    vision_api_protocol: str | None = None
 
     @property
     def has_vision_model(self) -> bool:
@@ -373,6 +262,13 @@ def _chat_image_refusal_hook(model_config: ProactiveModelConfig) -> Callable[[],
     return mark
 
 
+# The Phase 2 templates read: persona and decision rules that never change
+# with the round, then (from this slot on) the rules written for the round's
+# mix of material, ending with the output format slot, then the round blocks.
+_PHASE2_MATERIAL_RULES_SLOT = "{source_instruction}"
+_PHASE2_RULES_END_SLOT = "{output_format_section}"
+
+
 @dataclass(frozen=True, slots=True)
 class Phase2PromptContext:
     """Bounded business context used to render the existing Phase 2 prompt."""
@@ -390,27 +286,71 @@ class Phase2PromptContext:
     source_instruction: str
     output_format_section: str
 
-    def render(self, *, proactive_lang: str, master_name: str) -> str:
-        return get_proactive_generate_prompt(
+    def render_parts(self, *, proactive_lang: str, master_name: str) -> tuple[str, str, str]:
+        """Render the prompt as three consecutive pieces.
+
+        The first is the persona and the decision rules, identical in every
+        round whatever material it has. The second is the rest of the rules,
+        written for the round's mix of material (screen, web, music, meme):
+        the source instructions and the output format. The third is the
+        blocks that change every round. Joined in order they are the prompt.
+        """
+        template = get_proactive_generate_prompt(
             proactive_lang,
             self.music_playing_hint,
             has_music=bool(self.music_section),
             has_meme=bool(self.meme_section),
             master_name=master_name,
-        ).format(
-            character_prompt=self.character_prompt,
-            inner_thoughts=self.inner_thoughts,
-            state_section=self.state_section,
-            memory_context=self.memory_context,
-            recent_chats_section=self.recent_chats_section,
-            screen_section=self.screen_section,
-            external_section=self.external_section,
-            music_section=self.music_section,
-            meme_section=self.meme_section,
-            master_name=master_name,
-            source_instruction=self.source_instruction,
-            output_format_section=self.output_format_section,
         )
+        values = {
+            "character_prompt": self.character_prompt,
+            "inner_thoughts": self.inner_thoughts,
+            "state_section": self.state_section,
+            "memory_context": self.memory_context,
+            "recent_chats_section": self.recent_chats_section,
+            "screen_section": self.screen_section,
+            "external_section": self.external_section,
+            "music_section": self.music_section,
+            "meme_section": self.meme_section,
+            "master_name": master_name,
+            "source_instruction": self.source_instruction,
+            "output_format_section": self.output_format_section,
+        }
+        rules_tpl, slot, rounds_tpl = template.partition(_PHASE2_RULES_END_SLOT)
+        if not slot:
+            return "", template.format(**values), ""
+        head_tpl, material_slot, material_tpl = (rules_tpl + slot).partition(
+            _PHASE2_MATERIAL_RULES_SLOT
+        )
+        return (
+            head_tpl.format(**values),
+            (material_slot + material_tpl).format(**values),
+            rounds_tpl.format(**values),
+        )
+
+    def render(self, *, proactive_lang: str, master_name: str) -> str:
+        """Render persona, rules, then the blocks that change every round.
+
+        The returned text knows where its unchanging head ends
+        (``static_prefix_len``): right before the rules that depend on the
+        round's mix of material, so the head is the same text in every round.
+        """
+        head, material_rules, rounds = self.render_parts(
+            proactive_lang=proactive_lang, master_name=master_name
+        )
+        return StaticPrefixText(head + material_rules + rounds, len(head))
+
+
+def _phase2_system_message(system_prompt: str) -> SystemMessage:
+    """Build the Phase 2 system message, marking where its unchanging head ends.
+
+    Providers that take a cache breakpoint in the request body split the
+    message at the end of its unchanging head; for every other provider the offset is dropped before
+    sending and the text goes out as one plain string.
+    """
+    split_pos = getattr(system_prompt, "static_prefix_len", None)
+    metadata = {CACHE_STATIC_PREFIX_LEN_KEY: split_pos} if split_pos else {}
+    return SystemMessage(content=str(system_prompt), metadata=metadata)
 
 
 def _proactive_llm_retry_error_types() -> tuple[type[BaseException], ...]:
@@ -465,11 +405,15 @@ async def _make_proactive_llm(
     live_consent_check: Callable[[], bool] | None = None,
     round_is_current: Callable[[], bool] | None = None,
     vision_consent_required: bool = False,
+    cache_static_prefix: bool = False,
 ):
     """Create the configured proactive-chat model without owning lifecycle state.
 
     ``vision_consent_required`` gates a text-only call whose prompt carries
     screen- or window-derived material the same way as an image call.
+    ``cache_static_prefix`` asks for one cache breakpoint at the end of the
+    system message's fixed head and none on the conversation; it does
+    nothing on providers without request-body breakpoints.
     """
     needs_vision_consent = use_vision or vision_consent_required
 
@@ -491,11 +435,13 @@ async def _make_proactive_llm(
         base_url = model_config.vision_base_url
         api_key = model_config.vision_api_key
         provider_type = model_config.vision_provider_type
+        api_protocol = model_config.vision_api_protocol
     else:
         model = model_config.conversation_model
         base_url = model_config.conversation_base_url
         api_key = model_config.conversation_api_key
         provider_type = model_config.conversation_provider_type
+        api_protocol = model_config.conversation_api_protocol
 
     from config import DIALOG_LLM_STREAM_TIMEOUT_SECONDS
 
@@ -505,8 +451,16 @@ async def _make_proactive_llm(
         "timeout": DIALOG_LLM_STREAM_TIMEOUT_SECONDS,
         "provider_type": provider_type,
     }
+    if api_protocol:
+        kwargs["api_protocol"] = api_protocol
+    if cache_static_prefix:
+        kwargs["explicit_cache"] = True
+        kwargs["cache_conversation"] = False
     if not disable_thinking:
-        kwargs["extra_body"] = focus_extra_body(model, base_url)
+        kwargs["extra_body"] = focus_extra_body(model, api_protocol)
+        if normalize_api_protocol(api_protocol) == API_PROTOCOL_CHAT_TEMPLATE:
+            # Focus turn marker; only the chat_template protocol reads it.
+            kwargs["thinking_on"] = True
     llm = await create_chat_llm_async(  # noqa: LLM_OUTPUT_BUDGET
         model,
         base_url,
@@ -847,8 +801,7 @@ async def _finalize_messenger_phase2_output(
         or "[PASS]" in cleaned.upper()
         or _text_is_pass_sentinel(cleaned)
     ):
-        if _proactive_turn_still_owned(mgr, proactive_sid):
-            await mgr.handle_new_message()
+        await _release_proactive_turn(mgr, proactive_sid)
         return Phase2Generation(
             result=ProactiveChatResult(
                 body=_proactive_pass_body(
@@ -866,8 +819,7 @@ async def _finalize_messenger_phase2_output(
         or "[PASS]" in cleaned.upper()
         or _text_is_pass_sentinel(cleaned)
     ):
-        if _proactive_turn_still_owned(mgr, proactive_sid):
-            await mgr.handle_new_message()
+        await _release_proactive_turn(mgr, proactive_sid)
         return Phase2Generation(
             result=ProactiveChatResult(
                 body=_proactive_pass_body(
@@ -877,10 +829,9 @@ async def _finalize_messenger_phase2_output(
             )
         )
 
-    response_text = _strip_proactive_intent_label_leak(cleaned.strip())
+    response_text = _clean_proactive_reply(cleaned)
     if "[PASS]" in response_text.upper() or _text_is_pass_sentinel(response_text):
-        if _proactive_turn_still_owned(mgr, proactive_sid):
-            await mgr.handle_new_message()
+        await _release_proactive_turn(mgr, proactive_sid)
         return Phase2Generation(
             result=ProactiveChatResult(
                 body=_proactive_pass_body(
@@ -903,8 +854,7 @@ async def _finalize_messenger_phase2_output(
             lanlan_name,
             pipe_count,
         )
-        if _proactive_turn_still_owned(mgr, proactive_sid):
-            await mgr.handle_new_message()
+        await _release_proactive_turn(mgr, proactive_sid)
         return Phase2Generation(
             result=ProactiveChatResult(
                 body=_proactive_pass_body(
@@ -922,8 +872,7 @@ async def _finalize_messenger_phase2_output(
             token_count,
             PROACTIVE_PHASE2_OUTPUT_MAX_TOKENS,
         )
-        if _proactive_turn_still_owned(mgr, proactive_sid):
-            await mgr.handle_new_message()
+        await _release_proactive_turn(mgr, proactive_sid)
         return Phase2Generation(
             result=ProactiveChatResult(
                 body=_proactive_pass_body(
@@ -978,6 +927,7 @@ async def _run_phase2_generation(
     window_source_active: bool = False,
     messenger_privacy_mode_check: Callable[[], Awaitable[bool]] | None = None,
     messenger_supports_images: bool | None = None,
+    for_owner_block: str = "",
 ) -> Phase2GuardedOutput:
     """Own Phase 2 messages, model stream, and output guards.
 
@@ -991,7 +941,19 @@ async def _run_phase2_generation(
     use_vision = bool(screenshot_b64 and model_config.has_vision_model)
     disable_thinking = use_vision or not focus_thinking
     begin_text = _loc(BEGIN_GENERATE, proactive_lang)
-    human_text = f"{dynamic_context}\n\n{begin_text}" if dynamic_context else begin_text
+    # The reminder sits last in the user turn: models followed it there while
+    # ignoring the same rules in the middle of the system prompt.
+    reminder = _loc(PROACTIVE_PHASE2_BEGIN_REMINDER, proactive_lang).replace(
+        "{master}", master_name
+    )
+    begin_block = f"{reminder}\n\n{begin_text}"
+    base_human_text = (
+        f"{dynamic_context}\n\n{begin_block}" if dynamic_context else begin_block
+    )
+    clean_for_owner = str(for_owner_block or "").strip()
+    human_text = (
+        f"{clean_for_owner}\n\n{base_human_text}" if clean_for_owner else base_human_text
+    )
     if use_vision:
         human_content: Any = [
             {
@@ -1003,7 +965,7 @@ async def _run_phase2_generation(
     else:
         human_content = human_text
     messages = [
-        SystemMessage(content=system_prompt),
+        _phase2_system_message(system_prompt),
         HumanMessage(content=human_content),
     ]
     actual_model = (
@@ -1034,6 +996,7 @@ async def _run_phase2_generation(
         live_consent_check=live_consent_check,
         round_is_current=round_is_current,
         vision_consent_required=vision_consent_required,
+        cache_static_prefix=True,
     )
     pending_degraded_system_prompt = degraded_system_prompt
 
@@ -1046,7 +1009,7 @@ async def _run_phase2_generation(
         ):
             try:
                 if await privacy_mode_check():
-                    messages[0] = SystemMessage(content=pending_degraded_system_prompt)
+                    messages[0] = _phase2_system_message(pending_degraded_system_prompt)
                     pending_degraded_system_prompt = None
                     if on_privacy_degraded is not None:
                         on_privacy_degraded()
@@ -1075,8 +1038,7 @@ async def _run_phase2_generation(
             )
 
         if _messenger_preempted():
-            if _proactive_turn_still_owned(mgr, proactive_sid):
-                await mgr.handle_new_message()
+            await _release_proactive_turn(mgr, proactive_sid)
             return Phase2GuardedOutput(
                 result=ProactiveChatResult(
                     body=_proactive_pass_body(
@@ -1129,10 +1091,10 @@ async def _run_phase2_generation(
                     proactive_lang=proactive_lang,
                     master_name=master_name,
                 )
-                messages[0] = SystemMessage(content=safe_legacy_prompt)
+                messages[0] = _phase2_system_message(safe_legacy_prompt)
                 pending_degraded_system_prompt = None
             elif pending_degraded_system_prompt is not None:
-                messages[0] = SystemMessage(content=pending_degraded_system_prompt)
+                messages[0] = _phase2_system_message(pending_degraded_system_prompt)
                 pending_degraded_system_prompt = None
             if on_privacy_degraded is not None:
                 on_privacy_degraded()
@@ -1168,8 +1130,7 @@ async def _run_phase2_generation(
                 "[%s] vision consent revoked before proactive messenger turn",
                 lanlan_name,
             )
-            if _proactive_turn_still_owned(mgr, proactive_sid):
-                await mgr.handle_new_message()
+            await _release_proactive_turn(mgr, proactive_sid)
             return Phase2GuardedOutput(
                 result=ProactiveChatResult(
                     body=_proactive_pass_body(
@@ -1180,8 +1141,7 @@ async def _run_phase2_generation(
             )
 
         if _messenger_preempted():
-            if _proactive_turn_still_owned(mgr, proactive_sid):
-                await mgr.handle_new_message()
+            await _release_proactive_turn(mgr, proactive_sid)
             return Phase2GuardedOutput(
                 result=ProactiveChatResult(
                     body=_proactive_pass_body(
@@ -1203,12 +1163,13 @@ async def _run_phase2_generation(
             full_locale=full_locale,
             prompt_context=prompt_context,
             fallback_system_prompt=str(messages[0].content),
-            human_text=human_text,
+            human_text=base_human_text,
             screenshot_b64=screenshot_b64,
             privacy_mode=privacy_active,
             vision_allowed=vision_allowed,
             images_supported=(messenger_supports_images is not False),
             window_source_active=window_source_active,
+            for_owner_block=clean_for_owner,
             log=active_logger,
         )
         messenger_outcome = await request_messenger_proactive_turn(
@@ -1232,8 +1193,7 @@ async def _run_phase2_generation(
                 "[%s] proactive messenger abandoned after user takeover during turn",
                 lanlan_name,
             )
-            if _proactive_turn_still_owned(mgr, proactive_sid):
-                await mgr.handle_new_message()
+            await _release_proactive_turn(mgr, proactive_sid)
             return Phase2GuardedOutput(
                 result=ProactiveChatResult(
                     body=_proactive_pass_body(
@@ -1255,8 +1215,7 @@ async def _run_phase2_generation(
                         "[%s] privacy mode enabled during proactive messenger turn; suppressing reply",
                         lanlan_name,
                     )
-                    if _proactive_turn_still_owned(mgr, proactive_sid):
-                        await mgr.handle_new_message()
+                    await _release_proactive_turn(mgr, proactive_sid)
                     return Phase2GuardedOutput(
                         result=ProactiveChatResult(
                             body=_proactive_pass_body(
@@ -1308,8 +1267,7 @@ async def _run_phase2_generation(
             "[%s] proactive Phase 2 abandoned after user interaction during generation",
             lanlan_name,
         )
-        if _proactive_turn_still_owned(mgr, proactive_sid):
-            await mgr.handle_new_message()
+        await _release_proactive_turn(mgr, proactive_sid)
         return Phase2GuardedOutput(
             result=ProactiveChatResult(
                 body=_proactive_pass_body(
@@ -1436,6 +1394,7 @@ async def _generate_phase2_stream(
     full_text = ""
     pipe_count = 0
     aborted = False
+    truncated = False
     abort_reason_code: str | None = None
     pass_probe = ""
     pass_probe_len = 5  # len("[PASS]") - 1
@@ -1492,6 +1451,12 @@ async def _generate_phase2_stream(
             ) as llm:
                 async with aclosing(llm.astream(messages)) as stream:
                     async for chunk in stream:
+                        # LLMStreamChunk carries the stop reason on the chunk
+                        # itself; response_metadata only holds token usage.
+                        truncated |= getattr(chunk, "finish_reason", None) in {
+                            "length",
+                            "max_tokens",
+                        }
                         if on_model_reply is not None:
                             on_model_reply()
                             on_model_reply = None
@@ -1615,8 +1580,16 @@ async def _generate_phase2_stream(
         elif cleaned.strip():
             await _emit_safe(cleaned)
 
-    if not aborted and full_text.strip() and not source_tag and expects_source_tag:
-        print(f"[{lanlan_name}] Phase 2 输出无合法来源标签，尝试格式自救 regen")
+    invalid_reply = truncated or (
+        bool(full_text.strip()) and not _clean_proactive_reply(full_text)
+    )
+    if not aborted and (
+        invalid_reply or (full_text.strip() and not source_tag and expects_source_tag)
+    ):
+        fix_trigger = (
+            "truncated" if truncated else "invalid_reply" if invalid_reply else "missing_tag"
+        )
+        print(f"[{lanlan_name}] Phase 2 输出格式不合格（{fix_trigger}），尝试格式自救 regen")
         if mgr.state.is_proactive_preempted(proactive_sid):
             _abort(PROACTIVE_REASON_DELIVERY_PREEMPTED)
         else:
@@ -1637,6 +1610,7 @@ async def _generate_phase2_stream(
             else:
                 fix_human_content = fix_human_text
             fix_text = ""
+            fix_truncated = False
             try:
                 async with asyncio.timeout(20.0):
                     async with await make_llm(
@@ -1652,6 +1626,8 @@ async def _generate_phase2_stream(
                             if hasattr(fix_response, "content")
                             else ""
                         ) or ""
+                        fix_metadata = getattr(fix_response, "response_metadata", None) or {}
+                        fix_truncated = fix_metadata.get("finish_reason") in {"length", "max_tokens"}
             except Exception as exc:
                 active_logger.warning(
                     "[%s] Phase 2 格式自救 regen 失败: %s",
@@ -1662,9 +1638,10 @@ async def _generate_phase2_stream(
             fixed = (fix_text or "").strip()
             fixed, fix_tag = _parse_proactive_phase2_prefix(fixed, final=True)
             if (
-                fix_tag
+                (fix_tag or not expects_source_tag)
+                and not fix_truncated
                 and fix_tag != "PASS"
-                and fixed.strip()
+                and _clean_proactive_reply(fixed)
                 and "[PASS]" not in fixed.upper()
             ):
                 source_tag = fix_tag
@@ -1691,15 +1668,14 @@ async def _generate_phase2_stream(
     )
     if aborted or not full_text.strip():
         final_reason = abort_reason_code or PROACTIVE_REASON_PASS_GENERATION_EMPTY
-        if _proactive_turn_still_owned(mgr, proactive_sid):
-            await mgr.handle_new_message()
+        if await _release_proactive_turn(mgr, proactive_sid):
             active_logger.debug(
                 "[%s] Phase 2 abort，已中断 TTS + 前端音频", lanlan_name
             )
         else:
             active_logger.info(
-                "[%s] Phase 2 abort 但用户已接管 (state preempted)，"
-                "跳过 TTS 清理避免误伤正常回复",
+                "[%s] Phase 2 abort，sid 未轮换（已被接管或不再归属），"
+                "不再继续清理以免误伤正常回复",
                 lanlan_name,
             )
         return Phase2Generation(
@@ -1714,14 +1690,34 @@ async def _generate_phase2_stream(
     full_text, leak_tag = _strip_proactive_screen_tag_leak(full_text)
     if leak_tag and not source_tag:
         source_tag = leak_tag
-    response_text = _strip_proactive_intent_label_leak(full_text.strip())
+    response_text = _clean_proactive_reply(full_text)
+    if "[PASS]" in response_text.upper() or _text_is_pass_sentinel(response_text):
+        # An envelope such as ``{"text":"PASS"}`` or an escaped ``[PASS]``
+        # only reveals the sentinel after unwrapping, so the in-stream PASS
+        # probes never saw it.
+        await _release_proactive_turn(mgr, proactive_sid)
+        return Phase2Generation(
+            result=ProactiveChatResult(
+                body=_proactive_pass_body(
+                    PROACTIVE_REASON_PASS_MODEL_PASS,
+                    message="Phase 2 清理后为 PASS",
+                )
+            )
+        )
+    # The format-fix result never passes through _emit_safe, and decoding a
+    # JSON envelope can surface pipes (e.g. ``｜``) the stream never saw,
+    # so re-apply the stream's fence and length limit to the final text.
+    if response_text and (
+        sum(response_text.count(mark) for mark in ("|", "｜")) >= 2
+        or count_tokens(response_text) > PROACTIVE_PHASE2_OUTPUT_MAX_TOKENS
+    ):
+        print(f"[{lanlan_name}] Phase 2 清理后正文未通过竖线/长度检查，drop")
+        response_text = ""
     if not response_text:
-        if _proactive_turn_still_owned(mgr, proactive_sid):
-            await mgr.handle_new_message()
-        else:
+        if not await _release_proactive_turn(mgr, proactive_sid):
             active_logger.info(
-                "[%s] cleaned proactive output is empty but user already "
-                "took over; skip TTS cleanup",
+                "[%s] cleaned proactive output is empty; sid not rotated "
+                "(taken over or no longer owned)",
                 lanlan_name,
             )
         return Phase2Generation(
@@ -1882,8 +1878,7 @@ async def _guard_phase2_output(
             f"[{lanlan_name}] 主动搭话命中用户明确要求回避的话题，已拦截 "
             f"({len(directive_hits)} 项)"
         )
-        if _proactive_turn_still_owned(mgr, proactive_sid):
-            await mgr.handle_new_message()
+        await _release_proactive_turn(mgr, proactive_sid)
         return _output(
             result=ProactiveChatResult(
                 body=_proactive_pass_body(
@@ -1944,11 +1939,9 @@ async def _guard_phase2_output(
             f"(similarity={similarity_score:.3f}, "
             f"threshold={_PROACTIVE_SIMILARITY_THRESHOLD:.2f})"
         )
-        if _proactive_turn_still_owned(mgr, proactive_sid):
-            await mgr.handle_new_message()
-        else:
+        if not await _release_proactive_turn(mgr, proactive_sid):
             active_logger.info(
-                "[%s] repeat guard hit but user already took over; skip TTS cleanup",
+                "[%s] repeat guard hit; sid not rotated (taken over or no longer owned)",
                 lanlan_name,
             )
         return _output(
@@ -2179,8 +2172,7 @@ async def _guard_phase2_output(
                 "[%s] proactive regen abandoned after user interaction",
                 lanlan_name,
             )
-            if _proactive_turn_still_owned(mgr, proactive_sid):
-                await mgr.handle_new_message()
+            await _release_proactive_turn(mgr, proactive_sid)
             return _output(
                 result=ProactiveChatResult(
                     body=_proactive_pass_body(
@@ -2191,24 +2183,32 @@ async def _guard_phase2_output(
             )
 
         cleaned = (regen_text or "").strip()
+        # Unwrapping drops envelope fields such as ``"source":"[PASS]"``, so
+        # the raw reply is checked for the opt-out marker first.
+        raw_regen_pass = "[PASS]" in cleaned.upper()
         cleaned, regen_source_tag = _parse_proactive_phase2_prefix(cleaned, final=True)
         cleaned, regen_leak_tag = _strip_proactive_screen_tag_leak(cleaned)
         if regen_leak_tag == "PASS" or not regen_source_tag:
             regen_source_tag = regen_leak_tag
-        cleaned = _strip_proactive_intent_label_leak(cleaned.strip())
+        cleaned = _clean_proactive_reply(cleaned)
         if (
-            regen_source_tag == "PASS"
+            raw_regen_pass
+            or regen_source_tag == "PASS"
             or (expects_source_tag and not regen_source_tag)
             or not cleaned.strip()
             or "[PASS]" in cleaned.upper()
+            or _text_is_pass_sentinel(cleaned)
+            # Same fence and length limit as the stream path; decoding can
+            # surface pipes the raw text only held as escapes.
+            or sum(cleaned.count(mark) for mark in ("|", "｜")) >= 2
+            or count_tokens(cleaned) > PROACTIVE_PHASE2_OUTPUT_MAX_TOKENS
         ):
             record_regen_effect("regen_failed")
             active_logger.info(
                 "[%s] proactive BM25 regen returned empty/PASS/untagged, drop",
                 lanlan_name,
             )
-            if _proactive_turn_still_owned(mgr, proactive_sid):
-                await mgr.handle_new_message()
+            await _release_proactive_turn(mgr, proactive_sid)
             return _output(
                 result=ProactiveChatResult(
                     body=_proactive_pass_body(
@@ -2265,8 +2265,7 @@ async def _guard_phase2_output(
                 lanlan_name,
                 len(regen_directive_hits),
             )
-            if _proactive_turn_still_owned(mgr, proactive_sid):
-                await mgr.handle_new_message()
+            await _release_proactive_turn(mgr, proactive_sid)
             return _output(
                 result=ProactiveChatResult(
                     body=_proactive_pass_body(
@@ -2306,8 +2305,7 @@ async def _guard_phase2_output(
                 lanlan_name,
                 regen_total,
             )
-            if _proactive_turn_still_owned(mgr, proactive_sid):
-                await mgr.handle_new_message()
+            await _release_proactive_turn(mgr, proactive_sid)
             return _output(
                 result=ProactiveChatResult(
                     body=_proactive_pass_body(
@@ -2357,8 +2355,7 @@ async def _guard_phase2_output(
                 regen_unanswered_repeat_signal.considered_count,
                 regen_unanswered_repeat_signal.best_similarity,
             )
-            if _proactive_turn_still_owned(mgr, proactive_sid):
-                await mgr.handle_new_message()
+            await _release_proactive_turn(mgr, proactive_sid)
             return _output(
                 result=ProactiveChatResult(
                     body=_proactive_pass_body(
@@ -2400,8 +2397,7 @@ async def _guard_phase2_output(
                 lanlan_name,
                 regen_similarity,
             )
-            if _proactive_turn_still_owned(mgr, proactive_sid):
-                await mgr.handle_new_message()
+            await _release_proactive_turn(mgr, proactive_sid)
             return _output(
                 result=ProactiveChatResult(
                     body=_proactive_pass_body(
@@ -2441,11 +2437,9 @@ async def _guard_phase2_output(
         is_music_used = False
         music_content = None
         source_tag = "PASS"
-        if _proactive_turn_still_owned(mgr, proactive_sid):
-            await mgr.handle_new_message()
-        else:
+        if not await _release_proactive_turn(mgr, proactive_sid):
             active_logger.info(
-                "[%s] 降级拦截 abort 但用户已接管 (state preempted)，跳过 TTS 清理",
+                "[%s] 降级拦截 abort，sid 未轮换（已被接管或不再归属）",
                 lanlan_name,
             )
         return _output(
@@ -2640,7 +2634,21 @@ _PROACTIVE_LEGAL_SOURCE_TAGS = frozenset({"CHAT", "WEB", "PASS", "MUSIC", "MEME"
 _PROACTIVE_SCREEN_TAG_LEAKS = frozenset({"SCREEN", "SCREENSHOT", "VISION", "WINDOW"})
 
 
-_PROACTIVE_BRACKET_TAG_RE = re.compile(r"^\[([A-Za-z][A-Za-z0-9_-]{0,31})\]\s*")
+_PROACTIVE_BRACKET_TAG_RE = re.compile(
+    r"^(?:\[(?P<square>[^\[\]\r\n]{1,64})\]"
+    r"|\((?P<ascii_paren>[^()\r\n]{1,64})\)"
+    r"|（(?P<wide_paren>[^（）\r\n]{1,64})）)"
+)
+
+
+# Markdown link target right after a ``[label]``; matched at an explicit pos.
+# Only URL-like targets count, so ``[屏幕](笑)`` is still a leaked label.
+# One level of balanced parentheses is allowed inside the URL, as in
+# ``https://en.wikipedia.org/wiki/Plug-in_(computing)``.
+_PROACTIVE_LINK_TARGET_PATTERN = (
+    r"\((?:[a-z][a-z0-9+.-]*://|www\.|/|#)(?:[^()\s]|\([^()\s]*\))*\)"
+)
+_PROACTIVE_LINK_TARGET_RE = re.compile(_PROACTIVE_LINK_TARGET_PATTERN, re.I)
 
 
 _PROACTIVE_LEGAL_TAG_RE = re.compile(
@@ -2722,6 +2730,13 @@ _PROACTIVE_SOURCE_PREFIX_LABELS = (
     ("窗口标题", "CHAT"),
     ("当前界面", "CHAT"),
     ("屏幕", "CHAT"),
+    ("螢幕", "CHAT"),
+    ("插件", "CHAT"),
+    ("外掛", "CHAT"),
+    ("plugin", "CHAT"),
+    ("网络", "WEB"),
+    ("網路", "WEB"),
+    ("web", "WEB"),
     ("screenshot", "CHAT"),
     ("screen", "CHAT"),
     ("vision", "CHAT"),
@@ -2736,7 +2751,14 @@ _PROACTIVE_BARE_PREFIX_LABELS = frozenset(
     label
     for label, source_tag in _PROACTIVE_SOURCE_PREFIX_LABELS
     if source_tag == "CHAT"
-    and label not in {"screen", "screenshot", "vision", "window"}
+    and label not in {"screen", "screenshot", "vision", "window", "plugin", "插件", "外掛"}
+)
+
+_PROACTIVE_BRACKET_SOURCE_LABELS = {
+    label.casefold(): source_tag for label, source_tag in _PROACTIVE_SOURCE_PREFIX_LABELS
+}
+_PROACTIVE_BRACKET_SOURCE_LABELS.update(
+    (label.casefold(), "CHAT") for label in _PROACTIVE_SCREEN_TAG_LEAKS
 )
 
 
@@ -2835,12 +2857,41 @@ def _normalize_proactive_label_gap(rest: str) -> str:
 
 
 def _starts_with_proactive_source_tag(text: str) -> bool:
-    """Return whether text begins with a legal or known screen source tag."""
+    """Return whether text begins with a legal or known leaked source tag."""
     match = _PROACTIVE_BRACKET_TAG_RE.match(text)
     if not match:
         return False
-    tag = match.group(1).upper()
-    return tag in _PROACTIVE_LEGAL_SOURCE_TAGS or tag in _PROACTIVE_SCREEN_TAG_LEAKS
+    return (
+        (match.group("square") or "").upper() in _PROACTIVE_LEGAL_SOURCE_TAGS
+        or bool(_recover_proactive_bracket_source(match))
+    )
+
+
+def _recover_proactive_bracket_source(match: re.Match[str]) -> str:
+    """Recover only bracket labels made entirely of known source names."""
+    square, ascii_paren, wide_paren = match.groups()
+    if square is not None and _PROACTIVE_LINK_TARGET_RE.match(match.string, match.end()):
+        # ``[屏幕/插件](url)`` is a Markdown link label, not a leaked source.
+        return ""
+    label = square or ascii_paren or wide_paren
+    parts = re.split(r"[/／]", label)
+    if square is None and len(parts) == 1:
+        return ""
+    sources = [
+        _PROACTIVE_BRACKET_SOURCE_LABELS.get(part.strip().casefold(), "")
+        for part in parts
+    ]
+    if not all(sources):
+        return ""
+    return next((source for source in sources if source != "CHAT"), "CHAT")
+
+
+def _strip_proactive_source_separator(text: str) -> str:
+    return re.sub(
+        rf"^[\s{_PROACTIVE_LEADING_INVISIBLES}：:，,、；;。！？!?]+",
+        "",
+        text,
+    )
 
 
 def _strip_proactive_label_tail(rest: str) -> str:
@@ -3065,7 +3116,7 @@ def _strip_proactive_source_prefix(body: str) -> tuple[str, str] | None:
                 or matched_label == label
                 or matched_label.isupper()
             ):
-                return rest[colon.end() :].lstrip(), source_tag
+                return _strip_proactive_source_separator(rest[colon.end() :]), source_tag
 
             # Only the conservative bare-label subset may stand alone or as
             # an entire line. A glued phrase such as ``当前屏幕观察到……``
@@ -3165,11 +3216,11 @@ def _strip_proactive_known_prefix_tag_leak(text: str) -> tuple[str, str]:
 
     if not recovered_tag:
         return text, ""
-    return body, recovered_tag
+    return _strip_proactive_source_separator(body), recovered_tag
 
 
 def _strip_proactive_screen_tag_leak(text: str) -> tuple[str, str]:
-    """Strip mistakenly emitted screen-source tags (e.g. ``[Screen]``) from Phase 2 text.
+    """Strip mistakenly emitted source labels (e.g. ``[Screen/Plugin]``) from Phase 2 text.
 
     In proactive screen-only scenarios the model occasionally spits the screen
     source out as a leading tag. Semantically such a tag just means "chatting
@@ -3202,10 +3253,10 @@ def _strip_proactive_screen_tag_leak(text: str) -> tuple[str, str]:
         normalized_body = _PROACTIVE_LEADING_IGNORABLE_RE.sub("", text, count=1)
         normalized_match = _PROACTIVE_BRACKET_TAG_RE.match(normalized_body)
         if normalized_match:
-            normalized_tag = normalized_match.group(1).upper()
+            normalized_tag = (normalized_match.group("square") or "").upper()
             if (
                 normalized_tag in _PROACTIVE_LEGAL_SOURCE_TAGS
-                or normalized_tag in _PROACTIVE_SCREEN_TAG_LEAKS
+                or _recover_proactive_bracket_source(normalized_match)
             ):
                 leading = ""
                 body = normalized_body
@@ -3213,14 +3264,15 @@ def _strip_proactive_screen_tag_leak(text: str) -> tuple[str, str]:
                 normalized_leading = True
     if not match:
         return text, prefix_tag
-    tag = match.group(1).upper()
+    tag = (match.group("square") or "").upper()
     if tag in _PROACTIVE_LEGAL_SOURCE_TAGS:
         if prefix_tag or normalized_leading:
-            return leading + body[match.end() :].lstrip(), tag
+            return leading + _strip_proactive_source_separator(body[match.end() :]), tag
         return text, ""
-    if tag not in _PROACTIVE_SCREEN_TAG_LEAKS:
+    bracket_source = _recover_proactive_bracket_source(match)
+    if not bracket_source:
         return text, prefix_tag
-    rest = body[match.end() :].lstrip()
+    rest = _strip_proactive_source_separator(body[match.end() :])
     rest, nested_prefix_tag = _strip_proactive_known_prefix_tag_leak(rest)
     normalized_rest = _PROACTIVE_LEADING_IGNORABLE_RE.sub("", rest, count=1)
     # Support [Screen][CHAT]: remove leaked label then adopt following valid source tag,
@@ -3228,10 +3280,126 @@ def _strip_proactive_screen_tag_leak(text: str) -> tuple[str, str]:
     legal = _PROACTIVE_LEGAL_TAG_RE.match(normalized_rest)
     if legal:
         return (
-            leading + normalized_rest[legal.end() :].lstrip(),
+            leading + _strip_proactive_source_separator(normalized_rest[legal.end() :]),
             legal.group(1).upper(),
         )
-    return leading + rest, nested_prefix_tag or prefix_tag or "CHAT"
+    return leading + rest, nested_prefix_tag or prefix_tag or bracket_source
+
+
+_PROACTIVE_SOURCE_LINE_RE = re.compile(r"^(?:来源|來源|source)\s*[：:]\s*(.*)$", re.I)
+_PROACTIVE_TEXT_FIELD_RE = re.compile(r"^text\s*[：:]\s*", re.I)
+_PROACTIVE_ANNOTATION_RE = re.compile(
+    r"^(?:\[(?P<square>[^\]\r\n]+)\]|［(?P<wide>[^］\r\n]+)］"
+    r"|【(?P<corner>[^】\r\n]+)】|\((?P<paren>[^()\r\n]+)\)"
+    r"|（(?P<full_paren>[^（）\r\n]+)）)"
+)
+_PROACTIVE_OBSERVATION_RE = re.compile(
+    r"^(?:(?:从|從)?(?:屏幕|螢幕)(?:感知|观察|觀察|画面读取|畫面讀取|上的)"
+    r"|观察到|觀察到|(?:看见|看見|看到)你(?:正在|在)|(?:画面中|畫面中)用户|(?:画面中|畫面中)用戶"
+    r"|(?:代码编辑器|程式碼編輯器)\s+(?:看见|看見|看到))"
+)
+_PROACTIVE_STATUS_LABEL_RE = re.compile(
+    r"^(?:光标停留位置|游標停留位置|字幕状态|字幕狀態)\s*[：:]"
+)
+_PROACTIVE_RESIDUAL_FRAMING_RE = re.compile(
+    r"^\s*(?:```json|\{\s*[\"']|text\s*[：:]"
+    r"|[\[［【（(]\s*(?:屏幕|螢幕|screen|source|插件|plugin)"
+    r"(?:\s*[/／：:]|\s*$)|[（(]\s*(?:屏幕感知|螢幕感知|观察到|觀察到))",
+    re.I,
+)
+# ``[屏幕/设置](https://...)`` is a Markdown link label, not leftover source framing.
+_PROACTIVE_MARKDOWN_LINK_RE = re.compile(
+    r"^\s*\[[^\[\]\r\n]+\]" + _PROACTIVE_LINK_TARGET_PATTERN, re.I
+)
+_PROACTIVE_HISTORY_PREFIX_RE = re.compile(
+    r"^(?:刚刚|剛剛|\d+\s*(?:分钟|分鐘|小时|小時)前)\s*[·・]\s*"
+)
+
+
+def _unwrap_proactive_reply(text: str) -> str:
+    """Read known reply envelopes without treating arbitrary prose as a field."""
+    json_fence = re.fullmatch(r"```(?:json)?\s*\n(.*?)\n```", text, re.I | re.S)
+    if json_fence:
+        text = json_fence.group(1).strip()
+    if text.startswith(("{", "[")):
+        try:
+            record = json.loads(text)
+        except (ValueError, RecursionError):
+            if json_fence or text.startswith(("{", "[{")):
+                return ""
+        else:
+            if isinstance(record, dict) and isinstance(record.get("text"), str):
+                return record["text"].strip()
+            return ""
+
+    if re.match(r"^source\s*[：:]", text, re.I):
+        source, _, rest = text.partition("\n")
+        if _PROACTIVE_SOURCE_LINE_RE.fullmatch(source):
+            field = _PROACTIVE_TEXT_FIELD_RE.match(rest.lstrip())
+            if field:
+                return rest.lstrip()[field.end() :].strip()
+        return ""
+    return text
+
+
+def _strip_proactive_annotation(line: str) -> str | None:
+    candidate = _strip_proactive_source_separator(line)
+    if _PROACTIVE_MARKDOWN_LINK_RE.match(candidate):
+        # Keep ``[屏幕/插件](url)`` intact; only a bare label is framing.
+        return None
+    if _PROACTIVE_SOURCE_LINE_RE.fullmatch(candidate):
+        return ""
+    status = _PROACTIVE_STATUS_LABEL_RE.match(candidate)
+    if status:
+        return _strip_proactive_source_separator(candidate[status.end() :])
+    legal = _PROACTIVE_LEGAL_TAG_RE.match(candidate)
+    if legal and legal.group(1).upper() != "PASS":
+        return _strip_proactive_source_separator(candidate[legal.end() :])
+    cleaned, source = _strip_proactive_screen_tag_leak(candidate)
+    if source:
+        return cleaned
+    match = _PROACTIVE_ANNOTATION_RE.match(candidate)
+    if not match:
+        return None
+    label = next(part.strip() for part in match.groups() if part is not None)
+    label = _PROACTIVE_HISTORY_PREFIX_RE.sub("", label)
+    prefix = re.split(r"[：:]", label, maxsplit=1)[0]
+    known_label = all(
+        part.strip().casefold() in _PROACTIVE_BRACKET_SOURCE_LABELS
+        for part in re.split(r"[/／]", prefix)
+    )
+    parenthetical = match.group("paren") is not None or match.group("full_paren") is not None
+    if (
+        (known_label and (not parenthetical or prefix != label))
+        or _PROACTIVE_OBSERVATION_RE.match(label)
+    ):
+        return _strip_proactive_source_separator(candidate[match.end() :])
+    return None
+
+
+def _clean_proactive_reply(text: str) -> str:
+    """Return a speakable reply, or an empty string when its framing is unsafe."""
+    text = _unwrap_proactive_reply(text.strip())
+    lines = []
+    for line in text.splitlines():
+        for _ in range(4):
+            cleaned = _strip_proactive_annotation(line)
+            if cleaned is None or cleaned == line:
+                break
+            line = cleaned
+        if _strip_proactive_annotation(line) is not None or (
+            _PROACTIVE_RESIDUAL_FRAMING_RE.match(line)
+            and not _PROACTIVE_MARKDOWN_LINK_RE.match(line)
+        ):
+            return ""
+        if line.strip():
+            lines.append(line)
+    response = _strip_proactive_intent_label_leak("\n".join(lines).strip())
+    # A trailing colon / semicolon is a normal lead-in to an attached song or
+    # link card; only comma-like endings still read as a cut-off half sentence.
+    if response.endswith((",", "，", "、")):
+        return ""
+    return response
 
 
 # Decoration a model may wrap a leaked label in (markdown bold/heading/bullet,

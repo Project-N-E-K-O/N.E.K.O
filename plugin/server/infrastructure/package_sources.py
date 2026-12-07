@@ -19,6 +19,7 @@ from typing import Any, Literal
 from urllib.parse import urlparse, urlsplit
 
 from plugin.logging_config import get_logger
+from plugin.neko_plugin_cli.core.uv_lock_install import PYPI_INDEX_ROUTES
 from plugin.server.infrastructure.package_download import package_http_client, run_file_operation
 from utils.file_utils import atomic_write_json, read_json_tolerating_replace
 
@@ -35,14 +36,13 @@ GITHUB_DOWNLOAD_SOURCES = (
 )
 # The official index first, then mirrors that serve the same simple pages and
 # link files by the same /packages/ paths, so uv checks the same hashes.
-PYPI_DIRECT_SOURCE_ID = "pypi-direct"
-PYPI_INDEX_SOURCES = (
-    (PYPI_DIRECT_SOURCE_ID, "https://pypi.org/simple/"),
-    ("pypi-tuna", "https://pypi.tuna.tsinghua.edu.cn/simple/"),
-    ("pypi-aliyun", "https://mirrors.aliyun.com/pypi/simple/"),
-    ("pypi-ustc", "https://mirrors.ustc.edu.cn/pypi/simple/"),
-    ("pypi-tencent", "https://mirrors.cloud.tencent.com/pypi/simple/"),
-)
+# Shared with the plugin CLI, which accepts a uv.lock locked against any of them.
+PYPI_DIRECT_SOURCE_ID = PYPI_INDEX_ROUTES[0][0]
+PYPI_INDEX_SOURCES = PYPI_INDEX_ROUTES
+# Not a mirror: the PyPI choice "measure the routes and take the fastest", as
+# auto mode does. The default, so a setting that never named a PyPI mirror
+# (a file from before the PyPI family included) does not pin one.
+PYPI_AUTO_SOURCE_ID = "pypi-auto"
 DownloadMode = Literal["auto", "direct", "specified"]
 
 
@@ -71,6 +71,7 @@ class SourceFamily:
     family_id: str
     # (route id, base URL); the first is the origin itself.
     sources: tuple[tuple[str, str], ...]
+    # What a retired id maps to: a mirror, or for PyPI PYPI_AUTO_SOURCE_ID.
     default_mirror_id: str
     # Mirrors that were offered once and have since gone away. A preference
     # that still names one falls back to the default mirror instead of being
@@ -131,7 +132,8 @@ GITHUB_FAMILY = SourceFamily(
 PYPI_FAMILY = SourceFamily(
     family_id="pypi",
     sources=PYPI_INDEX_SOURCES,
-    default_mirror_id="pypi-tuna",
+    # Retired mirrors fall back to measuring, as a setting without one does.
+    default_mirror_id=PYPI_AUTO_SOURCE_ID,
     retired_ids=frozenset(),
     matches=is_pypi_simple,
     rewrite="rebase",
@@ -162,10 +164,18 @@ class DownloadPreferences:
 
     mode: DownloadMode = "auto"
     specified_source_id: str = GITHUB_FAMILY.default_mirror_id
-    specified_pypi_source_id: str = PYPI_FAMILY.default_mirror_id
+    # PYPI_AUTO_SOURCE_ID or a PyPI mirror id.
+    specified_pypi_source_id: str = PYPI_AUTO_SOURCE_ID
 
     def specified_for(self, family: SourceFamily) -> str:
         return self.specified_pypi_source_id if family is PYPI_FAMILY else self.specified_source_id
+
+
+def resolve_pypi_choice(source_id: Any) -> str:
+    """The PyPI choice of a specified-mode setting: PYPI_AUTO_SOURCE_ID or a mirror id."""
+    if source_id == PYPI_AUTO_SOURCE_ID:
+        return PYPI_AUTO_SOURCE_ID
+    return PYPI_FAMILY.resolve_mirror_id(source_id)
 
 
 def preferences_path() -> Path:
@@ -181,7 +191,7 @@ def load_preferences() -> tuple[DownloadPreferences, bool]:
     the server cannot replace a choice that is only temporarily unreadable.
     One whose content is invalid does not: that choice is already lost.
     A file from before the PyPI family has no PyPI mirror and gets the
-    default one; an unusable PyPI mirror alone does not cost the GitHub one.
+    default, PYPI_AUTO_SOURCE_ID; an unusable PyPI mirror alone does not cost the GitHub one.
     """
     try:
         return read_preferences()
@@ -210,7 +220,7 @@ def read_preferences() -> tuple[DownloadPreferences, bool]:
     pypi_source_id = raw.get("specified_pypi_source_id") if isinstance(raw, dict) else None
     if pypi_source_id is not None:
         try:
-            pypi = PYPI_FAMILY.resolve_mirror_id(pypi_source_id)
+            pypi = resolve_pypi_choice(pypi_source_id)
         except (ValueError, TypeError) as exc:
             logger.warning("ignoring invalid PyPI index preference: {}", exc)
     try:
@@ -224,13 +234,26 @@ def read_preferences() -> tuple[DownloadPreferences, bool]:
     ), True
 
 
+def saved_pypi_choice() -> str | None:
+    """The usable PyPI choice the preferences file holds; None when it has none or cannot be read."""
+    try:
+        raw = read_json_tolerating_replace(preferences_path())
+    except (OSError, ValueError):
+        return None
+    value = raw.get("specified_pypi_source_id") if isinstance(raw, dict) else None
+    try:
+        return None if value is None else resolve_pypi_choice(value)
+    except (ValueError, TypeError):
+        return None
+
+
 def validate_preferences(
     mode: str, source_id: str, pypi_source_id: str | None = None,
 ) -> DownloadPreferences:
     if mode not in ("auto", "direct", "specified"):
         raise ValueError("Unknown package download mode")
     github = GITHUB_FAMILY.resolve_mirror_id(source_id)
-    pypi = PYPI_FAMILY.default_mirror_id if pypi_source_id is None else PYPI_FAMILY.resolve_mirror_id(pypi_source_id)
+    pypi = PYPI_AUTO_SOURCE_ID if pypi_source_id is None else resolve_pypi_choice(pypi_source_id)
     return DownloadPreferences(mode=mode, specified_source_id=github, specified_pypi_source_id=pypi)  # type: ignore[arg-type]
 
 
@@ -611,8 +634,9 @@ def pypi_index_url(source_id: str) -> str:
 async def select_pypi_index_url(preferences: DownloadPreferences | None = None) -> str:
     """The PyPI simple index that should be used now, for uv's default index.
 
-    Direct mode is the official index and specified mode the chosen mirror.
-    Auto mode measures every PyPI route when the recorded measurements are
+    Direct mode is the official index and specified mode the chosen mirror;
+    a specified setting whose PyPI choice is PYPI_AUTO_SOURCE_ID (the
+    default) is chosen as in auto mode. Auto mode measures every PyPI route when the recorded measurements are
     stale and the last probe is long enough ago, then takes the route
     expected to answer first. Probing has a timeout and stops when the caller
     is cancelled. Must run on the loop that owns the route statistics.
@@ -621,7 +645,7 @@ async def select_pypi_index_url(preferences: DownloadPreferences | None = None) 
         preferences, _ = await run_file_operation(load_preferences)
     if preferences.mode == "direct":
         return pypi_index_url(PYPI_FAMILY.direct_id)
-    if preferences.mode == "specified":
+    if preferences.mode == "specified" and preferences.specified_pypi_source_id != PYPI_AUTO_SOURCE_ID:
         return pypi_index_url(preferences.specified_pypi_source_id)
     try:
         await refresh_pypi_routes()

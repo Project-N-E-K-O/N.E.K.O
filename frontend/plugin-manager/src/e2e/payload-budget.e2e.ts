@@ -62,6 +62,11 @@ test('keeps the complete initial route script and stylesheet payload bounded', a
   // 905_000 (~891.9 KB measured, +1.5%): the zh-CN fallback and active en-US
   // packs each grew ~7 KB with the self-settings copy (#4391) plus ~3 KB of
   // ask metadata helpers, while SettingChangesTab and AskBox stay lazy-loaded.
-  expect(scriptBytes).toBeLessThan(905_000)
+  // Raised to 930_000 in #3652 (~916.5 KB measured; ~5.5 KB per pack for
+  // Python package dependency copy), and to 940_000 in #4446 (~922 KB combined;
+  // ~3 KB per pack for 12-category remote-unlock & governance approval copy),
+  // while RemoteUnlockCard, ChannelsTab, SettingChangesTab, AskBox, and the
+  // authoring dependency page stay lazy-loaded.
+  expect(scriptBytes).toBeLessThan(940_000)
   expect(stylesheetBytes).toBeLessThan(120_000)
 })

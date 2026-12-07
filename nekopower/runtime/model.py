@@ -705,9 +705,17 @@ def to_wire_messages(
     (e.g. runtime notices followed by user text) are merged into a single user
     turn to improve cross-provider compatibility and keep trailing cache
     breakpoints stable.
+
+    Without ``anthropic`` the system prompt stays one string with the boundary
+    collapsed to a blank line; its ``metadata`` records where the static head
+    ends (``cache_static_prefix_len``). The OpenAI-compatible client reads that
+    only when explicit caching is in effect (to cut the head into a system
+    message of its own for breakpoint 1) and strips ``metadata`` before
+    sending, so every other endpoint receives the same bytes as before.
     """
     from config.prompts import prompts_nekopower as texts
-    from nekopower.runtime.prompt import split_system_prompt, strip_system_prompt_boundary, wrap_system_reminder
+    from nekopower.runtime.prompt import split_system_prompt, wrap_system_reminder
+    from utils.llm_client.cache_control import CACHE_STATIC_PREFIX_LEN_KEY
 
     wire: list[dict[str, Any]] = []
     if system:
@@ -730,7 +738,15 @@ def to_wire_messages(
             else:
                 wire.append({"role": "system", "content": static or dynamic})
         else:
-            wire.append({"role": "system", "content": strip_system_prompt_boundary(system)})
+            # Same text as ``strip_system_prompt_boundary(system)``.
+            static, dynamic = split_system_prompt(system)
+            system_entry: dict[str, Any] = {
+                "role": "system",
+                "content": "\n\n".join(part for part in (static, dynamic) if part),
+            }
+            if static and dynamic:
+                system_entry["metadata"] = {CACHE_STATIC_PREFIX_LEN_KEY: len(static)}
+            wire.append(system_entry)
     deferred_images: list[dict[str, Any]] = []
 
     def append_user(content: Any) -> None:
@@ -922,8 +938,14 @@ def usage_from_metadata(metadata: dict[str, Any]) -> Usage:
                 if isinstance(raw_top, int) and not isinstance(raw_top, bool) and raw_top >= 0:
                     cache_read = raw_top
                     break
-        fresh = max(0, number("prompt_tokens", "input_tokens") - cache_read)
         cache_write = 0
+        for details in (prompt_details, input_details):
+            if isinstance(details, dict):
+                raw_created = details.get("cache_creation_input_tokens")
+                if isinstance(raw_created, int) and not isinstance(raw_created, bool) and raw_created >= 0:
+                    cache_write = raw_created
+                    break
+        fresh = max(0, number("prompt_tokens", "input_tokens") - cache_read - cache_write)
     reasoning: int | None = None
     completion_details = metadata.get("completion_tokens_details")
     if isinstance(completion_details, dict) and isinstance(
@@ -1839,8 +1861,12 @@ class LLMClientProvider:
         on_model_fallback: Callable[[ModelFallbackInfo], None] | None = None,
         prepare_fallback: FallbackPreparer | None = None,
         allow_fallback: Callable[[ModelConfig], bool] | None = None,
+        explicit_cache: bool = False,
     ) -> None:
         self._config = config
+        # Ask OpenAI-compatible endpoints that take body-level breakpoints for
+        # them (``_create_client``); worth it where many requests share a head.
+        self._explicit_cache = bool(explicit_cache)
         self._client_factory = client_factory
         self._fallback_client_factory = fallback_client_factory
         self._client: Any = None
@@ -1918,7 +1944,7 @@ class LLMClientProvider:
 
     async def _create_client(self, target: ModelConfig | None = None) -> Any:
         from utils.http.pool_utils import DEFAULT_HTTP_KEEPALIVE_EXPIRY_SECONDS
-        from utils.llm_client import create_chat_llm_async
+        from utils.llm_client import _is_anthropic_endpoint, create_chat_llm_async
 
         config = target if target is not None else self._config
         extra: dict[str, Any] = {}
@@ -1926,6 +1952,19 @@ class LLMClientProvider:
             extra["extra_body"] = config.extra_body
         elif not config.auto_extra_body:
             extra["extra_body"] = None
+        if self._explicit_cache and not _is_anthropic_endpoint(
+            provider_type=config.provider_type, dialect=config.api_protocol,
+        ):
+            # Breakpoint 1 on the static head of the system prompt, breakpoint 2
+            # on the newest message whatever its role: in a tool loop the user
+            # message stays where it is while assistant and tool turns follow it,
+            # so a breakpoint kept on the newest user message (cache_conversation)
+            # would fall behind. Only providers registered for body-level
+            # breakpoints get them (config.providers); the rest are sent the same
+            # request as without. Anthropic endpoints keep their default (both
+            # breakpoints), which passing explicit_cache alone would narrow.
+            extra["explicit_cache"] = True
+            extra["rolling_tail"] = True
         return await create_chat_llm_async(
             config.model,
             config.base_url,
@@ -1936,6 +1975,7 @@ class LLMClientProvider:
             keepalive_expiry=DEFAULT_HTTP_KEEPALIVE_EXPIRY_SECONDS,
             provider_type=config.provider_type,
             streaming=True,
+            **({"api_protocol": config.api_protocol} if config.api_protocol else {}),
             **extra,
         )
 
@@ -2030,11 +2070,16 @@ class LLMClientProvider:
         signal: CancellationToken | None = None,
         skip_cache_write: bool = False,
         strip_images: bool = False,
+        strip_images_on_fallback: bool = False,
         tool_choice: str | None = None,
         use_fallback: bool = False,
         used_fallback_out: list[bool] | None = None,
     ) -> AssistantMessage:
         """Run one request to completion and return the assistant message.
+
+        ``strip_images_on_fallback``: leave pictures out whenever the request
+        goes to the fallback model, asked for (``use_fallback``) or taken after
+        the primary failed, while ``strip_images`` is False.
 
         Raises ``ContextOverflowError`` or ``ModelRequestError`` on failure.
         """
@@ -2051,6 +2096,7 @@ class LLMClientProvider:
                 max_tokens,
                 skip_cache_write=skip_cache_write,
                 strip_images=strip_images,
+                strip_images_on_fallback=strip_images_on_fallback,
                 tool_choice=tool_choice,
                 use_fallback=use_fallback,
                 allow_session_compact=False,
@@ -2090,6 +2136,7 @@ class LLMClientProvider:
         *,
         skip_cache_write: bool = False,
         strip_images: bool = False,
+        strip_images_on_fallback: bool = False,
         tool_choice: str | None = None,
         use_fallback: bool = False,
         allow_session_compact: bool = False,
@@ -2186,6 +2233,15 @@ class LLMClientProvider:
                 built_overrides: dict[str, Any] = {"tools": built_wire_tools}
                 if tool_choice and built_wire_tools:
                     built_overrides["tool_choice"] = tool_choice
+                    if tool_choice == "none" and self._explicit_cache and not is_anthropic:
+                        # DashScope leaves the tool definitions out of the prompt
+                        # when tool_choice is "none", so this request shares no
+                        # prefix with the tool loop's requests: it cannot read
+                        # their cache, and a breakpoint on it would only write
+                        # (at the write price) a prefix that nothing reads. Sent
+                        # without breakpoints, as before explicit caching; an
+                        # endpoint that never takes them gets the same bytes.
+                        built_overrides["explicit_cache"] = False
                 if target_max_tokens is not None:
                     built_overrides["max_completion_tokens"] = target_max_tokens
                 if skip_cache_write:
@@ -2196,6 +2252,7 @@ class LLMClientProvider:
                 eff_supports_images = (
                     (self._fallback_supports_images if target_used_fallback else self._supports_images)
                     and not strip_images
+                    and not (target_used_fallback and strip_images_on_fallback)
                 )
                 withheld_set = self._fallback_withheld if target_used_fallback else self._withheld
                 # The pictures this request carries, oldest first, as far as they are sent at all.

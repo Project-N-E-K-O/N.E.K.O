@@ -937,11 +937,14 @@
 
     function getMusicPlayUrlClaimKey(response) {
         if (!response || !response.url) return '';
-        return JSON.stringify([
+        var parts = [
             String(response.url || '').trim(),
             String(response.name || '').trim(),
             String(response.artist || '').trim()
-        ]);
+        ];
+        // A toolkit play carries its own id: asking for the same song again is a new request.
+        if (response.request_id) parts.push(String(response.request_id));
+        return JSON.stringify(parts);
     }
 
     function hasMusicPlayUrlClaim(key) {
@@ -1099,8 +1102,13 @@
         return !hasLocalMusicOwnerOrPending() && (hasRemoteMusicLeaderHint() || hasMusicPlayUrlClaim(key));
     }
 
-    async function dispatchMusicPlayUrlResponse(response, reason) {
+    async function dispatchMusicPlayUrlResponse(response, reason, playOptions) {
         if (!response || !response.url || typeof window.dispatchMusicPlay !== 'function') {
+            return false;
+        }
+        playOptions = playOptions || {};
+        if (typeof playOptions.isCurrent === 'function' && !playOptions.isCurrent()) {
+            console.log('[Music] 跳过过期的播放指令：之后已收到停止指令');
             return false;
         }
         var key = getMusicPlayUrlClaimKey(response);
@@ -1110,10 +1118,29 @@
             url: response.url,
             cover: response.cover || undefined
         };
+        // music_ui only manages its own player: a jukebox song on the
+        // jukebox's own player or window would play on alongside. Stopped
+        // before the hand-over, not after: the jukebox stops through
+        // getPlayer(), which prefers music_ui's player once it exists, and
+        // would then pause the requested song instead of its own. A voided
+        // play (checked above) leaves the jukebox alone.
+        if (playOptions.source === 'toolkit') {
+            // A jukebox play still queued or resolving its song (search, link
+            // preflight) is not playing yet but would start later and take
+            // over the shared player: void it too, as a toolkit stop does,
+            // without moving playRequestId (an idle restore may be under way).
+            _jukeboxSupersedeGeneration += 1;
+            if (isJukeboxPlaying()) {
+                handleJukeboxControlResponse({ type: 'jukebox_control', command: { action: 'stop' } });
+            } else if (window.Jukebox && !window.Jukebox.__nativeBridgeFacade
+                && typeof window.Jukebox.voidPendingPlay === 'function') {
+                window.Jukebox.voidPendingPlay();
+            }
+        }
         var dispatchResult;
         try {
             dispatchResult = await window.dispatchMusicPlay(track, {
-                source: 'music_play_url',
+                source: playOptions.source || 'music_play_url',
                 reason: reason || 'websocket'
             });
         } catch (error) {
@@ -1146,7 +1173,7 @@
         return false;
     }
 
-    function handleMusicPlayUrlResponse(response) {
+    function handleMusicPlayUrlResponse(response, playOptions) {
         if (!response || !response.url || typeof window.dispatchMusicPlay !== 'function') {
             return;
         }
@@ -1167,7 +1194,7 @@
                         console.log('[Music] 跳过 music_play_url：其他窗口已接管播放');
                         return;
                     }
-                    dispatchMusicPlayUrlResponse(response, 'chat-fallback');
+                    dispatchMusicPlayUrlResponse(response, 'chat-fallback', playOptions);
                 }, MUSIC_PLAY_URL_SECONDARY_CONFIRM_MS);
             }, getMusicPlayUrlFollowerGraceMs());
             return;
@@ -1178,7 +1205,77 @@
             return;
         }
 
-        dispatchMusicPlayUrlResponse(response, 'websocket');
+        dispatchMusicPlayUrlResponse(response, 'websocket', playOptions);
+    }
+
+    // Player commands of the toolkit tool (main_logic/toolkit/music.py).
+    // A play shares music_play_url's cross-window arbitration: the main window
+    // plays, a multi-window chat page only falls back. A stop is carried out
+    // by whichever window owns the player and is a no-op elsewhere; it also
+    // voids a play that is still waiting for that arbitration.
+    var _musicCommandStopGeneration = 0;
+
+    // Whether the jukebox may be making sound: its own player exists here, or
+    // its standalone window announced itself as the control owner. A stop is
+    // not sent otherwise, so it never loads the jukebox just to stop nothing.
+    function isJukeboxPlaying() {
+        try {
+            var loader = window.__nekoJukeboxLoader;
+            if (loader && typeof loader.hasControlOwner === 'function' && loader.hasControlOwner()) return true;
+            // The native bridge facade has no control path; see the stop branch.
+            if (window.Jukebox && window.Jukebox.__nativeBridgeFacade) return false;
+            var state = window.Jukebox && window.Jukebox.State;
+            // What plays, not what exists: State.player outlives a stop, and a
+            // second stop through the jukebox's own path would cut short the
+            // idle-animation restore the first one started. isPlaying also
+            // covers a song on music_ui's shared player and one still loading
+            // its dance.
+            return !!(state && (state.isPlaying || state.isPaused || state.isVMDPlaying));
+        } catch (_) {
+            return false;
+        }
+    }
+
+    function handleMusicCommandResponse(response) {
+        if (!response || typeof response !== 'object') return;
+        if (response.op === 'play') {
+            if (!response.url) return;
+            var arrivalGeneration = _musicCommandStopGeneration;
+            handleMusicPlayUrlResponse(response, {
+                source: 'toolkit',
+                isCurrent: function () { return arrivalGeneration === _musicCommandStopGeneration; }
+            });
+            return;
+        }
+        if (response.op === 'stop') {
+            _musicCommandStopGeneration++;
+            if (typeof window.cancelQueuedMusicDispatch === 'function') window.cancelQueuedMusicDispatch();
+            // A play already inside the player's start pipeline (URL check,
+            // library load, init) has no player instance yet: void its token.
+            if (typeof window.cancelPendingMusicMediaReady === 'function') window.cancelPendingMusicMediaReady();
+            var player = typeof window.getMusicPlayerInstance === 'function' ? window.getMusicPlayerInstance() : null;
+            if (player && typeof window.destroyMusicPlayer === 'function') {
+                window.destroyMusicPlayer(true, true, true);
+            }
+            // A jukebox play still waiting for its shards to load is voided
+            // like a queued one, without loading anything for it.
+            _jukeboxSupersedeGeneration += 1;
+            // The jukebox runs a player of its own (Jukebox.State.player), or
+            // lives in its own window: stop it through its control path,
+            // which forwards to the owner and dedupes across windows.
+            if (isJukeboxPlaying()) {
+                handleJukeboxControlResponse({ type: 'jukebox_control', command: { action: 'stop' } });
+            } else if (window.Jukebox && window.Jukebox.__nativeBridgeFacade) {
+                // The native bridge facade only runs the dance. Its stopVMD
+                // also voids one still loading and is a no-op when nothing
+                // plays or loads, so an idle restore under way goes on.
+                if (typeof window.Jukebox.stopVMD === 'function') window.Jukebox.stopVMD(false);
+            } else if (window.Jukebox && typeof window.Jukebox.voidPendingPlay === 'function') {
+                // A first jukebox play still resolving its link has no player
+                // yet: void it, without disturbing an idle restore under way.
+                window.Jukebox.voidPendingPlay();
+            }
+        }
     }
 
     // 多窗口分发形态下同一条 WS 消息会被 RAW_MESSAGE 转发给多个窗口，chat 窗口和
@@ -1271,6 +1368,20 @@
                 console.log('[Jukebox] 点歌台控制完成:', result);
             }).catch(function (error) {
                 console.warn('[Jukebox] 点歌台控制失败:', error);
+            }).then(function () {
+                // The synchronous cancel of a stop left the idle restore owed.
+                // A local stop has settled it already; when the stop went to the
+                // owner window or failed, settle it here so the model is not left
+                // in a dance pose.
+                if (normalizedControlAction === 'stop'
+                    && window.Jukebox
+                    && typeof window.Jukebox.settleIdleRestore === 'function') {
+                    try {
+                        window.Jukebox.settleIdleRestore();
+                    } catch (error) {
+                        console.warn('[Jukebox] 恢复待机动画失败:', error);
+                    }
+                }
             });
         };
 
@@ -1318,7 +1429,13 @@
                     // 不该把正在放的歌停掉。判据与顶替那套一致。
                     window.Jukebox.cancelActivePlayback({
                         silenceAudio: normalizedControlAction !== 'next'
-                            && normalizedControlAction !== 'previous'
+                            && normalizedControlAction !== 'previous',
+                        // The queued stop below bumps playRequestId again and
+                        // would abandon an idle restore started now; let it
+                        // restore once instead (runCommand settles any leftover).
+                        // The sound still stops now; the idle pose comes back
+                        // when the stop's turn in the queue comes.
+                        deferIdleRestore: normalizedControlAction === 'stop'
                     });
                 } catch (error) {
                     console.warn('[Jukebox] 作废本地在途播放失败:', error);
@@ -1846,6 +1963,7 @@
         if (window._structuredGeminiStreaming) {
             window._realisticGeminiBuffer = '';
             window._structuredGeminiStreaming = false;
+            flushPendingPartialPolicyStatus(false);
             return;
         }
         var rest = typeof window._realisticGeminiBuffer === 'string'
@@ -1864,6 +1982,99 @@
                 window.processRealisticQueue(window._realisticGeminiVersion || 0);
             }
         }
+        flushPendingPartialPolicyStatus(false);
+    }
+
+    function hasPendingRealisticOutputBacklog() {
+        if (window._isProcessingRealisticQueue) return true;
+        if (Array.isArray(window._realisticGeminiQueue) && window._realisticGeminiQueue.length > 0) {
+            return true;
+        }
+        return typeof window._realisticGeminiBuffer === 'string'
+            && window._realisticGeminiBuffer.trim().length > 0;
+    }
+
+    function normalizePartialPolicyRequestId(requestId) {
+        if (requestId === undefined || requestId === null) return '';
+        var normalized = String(requestId).trim();
+        return normalized || '';
+    }
+
+    function clearPendingPartialPolicyStatus() {
+        var pending = S._pendingPartialPolicyNotice;
+        if (pending && pending.timer) {
+            clearTimeout(pending.timer);
+        }
+        S._pendingPartialPolicyNotice = null;
+    }
+
+    function clearPendingPartialPolicyStatusForRequest(requestId) {
+        var normalizedRequestId = normalizePartialPolicyRequestId(requestId);
+        if (!normalizedRequestId) {
+            return;
+        }
+        if (normalizePartialPolicyRequestId(S.assistantTurnRequestId) === normalizedRequestId) {
+            S.assistantTurnRequestId = null;
+        }
+        var pending = S._pendingPartialPolicyNotice;
+        if (!pending || !pending.requestId || pending.requestId !== normalizedRequestId) {
+            return;
+        }
+        clearPendingPartialPolicyStatus();
+    }
+
+    function flushPendingPartialPolicyStatus(forceOnVersionMismatch) {
+        var pending = S._pendingPartialPolicyNotice;
+        if (!pending || !pending.text) {
+            S._pendingPartialPolicyNotice = null;
+            return false;
+        }
+        var currentVersion = window._realisticGeminiVersion || 0;
+        if (currentVersion !== pending.version && !forceOnVersionMismatch) {
+            clearPendingPartialPolicyStatus();
+            return false;
+        }
+        if (hasPendingRealisticOutputBacklog()) {
+            return false;
+        }
+        clearPendingPartialPolicyStatus();
+        appendAssistantStatusMessage(pending.text);
+        return true;
+    }
+
+    function schedulePartialPolicyStatusMessage(text, requestId) {
+        if (!text) return;
+        clearPendingPartialPolicyStatus();
+        if (!hasPendingRealisticOutputBacklog()) {
+            appendAssistantStatusMessage(text);
+            return;
+        }
+        var version = window._realisticGeminiVersion || 0;
+        var ownerRequestId = normalizePartialPolicyRequestId(requestId)
+            || normalizePartialPolicyRequestId(S.assistantTurnRequestId)
+            || '';
+        var scheduleCheckTimer = function () {
+            var pending = S._pendingPartialPolicyNotice;
+            if (!pending || pending.version !== version) {
+                return;
+            }
+            if ((window._realisticGeminiVersion || 0) !== version) {
+                clearPendingPartialPolicyStatus();
+                return;
+            }
+            if (hasPendingRealisticOutputBacklog()) {
+                pending.timer = setTimeout(scheduleCheckTimer, 5000);
+                return;
+            }
+            flushPendingPartialPolicyStatus(false);
+        };
+        var timer = setTimeout(scheduleCheckTimer, 30000);
+        S._pendingPartialPolicyNotice = {
+            text: text,
+            version: version,
+            requestId: ownerRequestId,
+            timer: timer
+        };
     }
 
     function clearPendingUserActivityCancel() {
@@ -1924,20 +2135,19 @@
         );
     }
 
-    // 一轮 AI 文本说完后的统一收尾：音乐指令（可选）+ 情感分析 + 字幕翻译。
+    // 一轮 AI 文本说完后的统一收尾：情感分析 + 字幕翻译。
     // 'turn end'（用户发起）与 'turn end agent_callback'（主动消息 / 热切换回调）
     // 两条路径共用，避免 emotion / 字幕逻辑再像以前那样在两个分支间悄悄走样
     // ——旧版 agent_callback 分支漏掉了 emotion 分析，导致主动消息时头像表情僵住，
     // 且这类用户在 telemetry 上表现为「有 galgame_options 调用却从无 emotion 调用」。
-    // 唯一保留的分支差异：
-    //   - music commands：proactive 轮默认关闭（主动消息自动放歌过于侵入）；
+    // 保留的分支差异：
+    //   - reactions：proactive 轮关闭；
     //   - proactive 调度：仅 'turn end' 分支 reschedule，agent_callback 不排，
     //     防止 proactive 自己触发下一条 proactive。
     // emotion 本身是只读的（仅向头像推一条表情，不触发对话 / 记忆 / 再投递），
     // 没有自触发风险，因此 proactive 轮也应当照常触发。
     function finalizeAssistantTurn(assistantTurnId, options) {
         options = options || {};
-        var enableMusic = options.enableMusic !== false;
         var reactionTarget = options.enableReactions !== false ? S.messageReactionTarget : null;
         S.messageReactionTarget = null;
 
@@ -1953,12 +2163,8 @@
 
         var fullText = (bufferedFullText && bufferedFullText.trim()) ? bufferedFullText : fallbackFromBubble;
 
-        // Trigger music bubble generation
-        if (enableMusic && typeof window.processMusicCommands === 'function' && fullText) {
-            window.processMusicCommands(fullText);
-        }
-
-        // Strip music commands before emotion analysis / subtitle translation
+        // Strip stray [play_music:] tags before emotion analysis / subtitle translation.
+        // Playback is requested only through the toolkit tool (music_command).
         fullText = fullText.replace(/\[play_music:[^\]]*(\]|$)/g, '').trim();
 
         var isSpokenSplit = window._geminiTurnSpokenSplit === true;
@@ -2202,6 +2408,7 @@
         S.assistantSpeechActiveTurnId = null;
         S.assistantTurnId = null;
         window._nekoAssistantTurnId = null;
+        S.assistantTurnRequestId = null;
         S.assistantTurnCompletedId = null;
         S.assistantTurnSettledId = null;
         S.assistantTurnCompletionSource = null;
@@ -2257,14 +2464,21 @@
         window.currentGeminiMessage = null;
         window.currentTurnGeminiBubbles = [];
         window.realisticGeminiCurrentTurnId = null;
+        S.assistantTurnRequestId = null;
+        clearPendingPartialPolicyStatus();
         logAssistantLifecycle('stopAssistantTextOutputOnSessionEnd', {
             source: source || 'session_end'
         });
     }
 
-    window.addEventListener('neko-assistant-turn-start', clearPendingUserActivityCancel);
-    window.addEventListener('neko-assistant-speech-start', clearPendingUserActivityCancel);
-    window.addEventListener('neko-assistant-speech-cancel', clearPendingUserActivityCancel);
+    if (typeof window.addEventListener === 'function') {
+        window.addEventListener('neko-assistant-turn-start', clearPendingUserActivityCancel);
+        window.addEventListener('neko-assistant-speech-start', clearPendingUserActivityCancel);
+        window.addEventListener('neko-assistant-speech-cancel', clearPendingUserActivityCancel);
+        window.addEventListener('neko-realistic-queue-idle', function () {
+            flushPendingPartialPolicyStatus(false);
+        });
+    }
 
     // ========================  Convenience helpers  ========================
 
@@ -3139,6 +3353,9 @@
         if (typeof window.cancelQueuedMusicDispatch === 'function') {
             window.cancelQueuedMusicDispatch();
         }
+        // A toolkit play of the old connection may still be waiting out the
+        // cross-window arbitration timers (handleMusicCommandResponse).
+        _musicCommandStopGeneration++;
 
         S._conversationLanguageHydration = hydrateConversationLanguage(currentLanlanName);
         // 新连接重置模型就绪标志，等待模型重新加载
@@ -3750,11 +3967,15 @@
                         S.lastVoiceUserMessage = null;
                         S.lastVoiceUserMessageTime = 0;
                     }
+                    var assistantResponseRequestId = resolveAssistantRequestId(response.request_id, assistantResponseMeta);
                     if (isNewMessage || sealedContinuation) {
                         S.assistantTurnId = null;
                         window._nekoAssistantTurnId = null;
+                        S.assistantTurnRequestId = assistantResponseRequestId || null;
                         S.assistantPendingTurnServerId = normalizeAssistantTurnId(response.turn_id);
                         S.assistantTurnAwaitingBubble = true;
+                    } else if (!S.assistantTurnRequestId && assistantResponseRequestId) {
+                        S.assistantTurnRequestId = assistantResponseRequestId;
                     }
                     if (!S.assistantTurnId
                             && S.assistantTurnAwaitingBubble
@@ -3843,6 +4064,7 @@
                     emitAssistantSpeechCancel('response_discarded');
                     S.assistantTurnId = null;
                     window._nekoAssistantTurnId = null;
+                    S.assistantTurnRequestId = null;
                     clearPendingAssistantTurnStart();
                     // will_retry 时后端会再发一次 LLM 请求，对外仍然是"这一轮还在跑"——
                     // 但上面的 clearPendingAssistantTurnStart 已经把 awaitingBubble /
@@ -3861,6 +4083,7 @@
                     window._realisticGeminiBuffer = '';
                     window._pendingMusicCommand = '';
                     window._realisticGeminiVersion = (window._realisticGeminiVersion || 0) + 1;
+                    clearPendingPartialPolicyStatus();
                     // 重置并发锁，确保正在 sleep 的 processRealisticQueue 循环
                     // 醒来后通过 version 检查退出，且不会阻塞下一轮启动
                     window._isProcessingRealisticQueue = false;
@@ -3954,11 +4177,15 @@
                     //                                must NOT rollback the input here.
                     var _isResponseTooLong = false;
                     var _isLengthTruncated = false;
+                    var _discardErrorCode = '';
                     if (!response.will_retry && response.message) {
                         try {
                             var _pdm = typeof response.message === 'string' ? JSON.parse(response.message) : response.message;
-                            if (_pdm && _pdm.code === 'RESPONSE_TOO_LONG') _isResponseTooLong = true;
-                            else if (_pdm && _pdm.code === 'RESPONSE_LENGTH_TRUNCATED') _isLengthTruncated = true;
+                            if (_pdm && typeof _pdm.code === 'string') {
+                                _discardErrorCode = _pdm.code;
+                                if (_pdm.code === 'RESPONSE_TOO_LONG') _isResponseTooLong = true;
+                                else if (_pdm.code === 'RESPONSE_LENGTH_TRUNCATED') _isLengthTruncated = true;
+                            }
                         } catch (_) { /* ignore */ }
                     }
 
@@ -3996,14 +4223,25 @@
                                 window._lastSubmittedRequestId = '';
                             }
                         }
-                        var retryMsg = window.t ? window.t('console.aiRetrying') : '猫娘链接出现异常，校准中…';
-                        var failMsg = window.t ? window.t('console.aiFailed') : '猫娘链接出现异常';
-                        if (typeof window.showStatusToast === 'function') {
-                            window.showStatusToast(response.will_retry ? retryMsg : failMsg, 2500);
+                        var translatedDiscardMsg = (!response.will_retry && response.message && window.translateStatusMessage)
+                            ? window.translateStatusMessage(response.message)
+                            : response.message;
+                        var _isPolicyDiscard = _discardErrorCode === 'API_POLICY_VIOLATION'
+                            || _discardErrorCode === 'API_POLICY_VIOLATION_PARTIAL';
+                        if (_isPolicyDiscard && translatedDiscardMsg) {
+                            if (typeof window.hideVoicePreparingToast === 'function') window.hideVoicePreparingToast();
+                            if (typeof window.showStatusToast === 'function') {
+                                window.showStatusToast(translatedDiscardMsg, 8000, { important: true });
+                            }
+                        } else {
+                            var retryMsg = window.t ? window.t('console.aiRetrying') : '猫娘链接出现异常，校准中…';
+                            var failMsg = window.t ? window.t('console.aiFailed') : '猫娘链接出现异常';
+                            if (typeof window.showStatusToast === 'function') {
+                                window.showStatusToast(response.will_retry ? retryMsg : failMsg, 2500);
+                            }
                         }
 
                         if (!response.will_retry && response.message) {
-                            var translatedDiscardMsg = window.translateStatusMessage ? window.translateStatusMessage(response.message) : response.message;
                             appendAssistantStatusMessage(translatedDiscardMsg);
                         } else {
                             var cc3 = chatContainer();
@@ -4906,7 +5144,7 @@
                         return;
                     }
 
-                    var criticalErrorCodes = ['SESSION_START_CRITICAL', 'MEMORY_SERVER_CRASHED', 'API_KEY_REJECTED', 'API_RATE_LIMIT_SESSION', 'ERROR_1007_ARREARS', 'AGENT_QUOTA_EXCEEDED', 'RESPONSE_TIMEOUT', 'CONNECTION_TIMEOUT'];
+                    var criticalErrorCodes = ['SESSION_START_CRITICAL', 'MEMORY_SERVER_CRASHED', 'API_KEY_REJECTED', 'API_RATE_LIMIT_SESSION', 'ERROR_1007_ARREARS', 'AGENT_QUOTA_EXCEEDED', 'RESPONSE_TIMEOUT', 'CONNECTION_TIMEOUT', 'API_POLICY_VIOLATION', 'API_POLICY_VIOLATION_PARTIAL'];
                     var isCriticalError = statusCode && criticalErrorCodes.indexOf(statusCode) !== -1;
                     if (isCriticalError) {
                         console.log(window.t('console.seriousErrorHidePreparing'));
@@ -4915,6 +5153,8 @@
 
                     var translatedMessage = window.translateStatusMessage ? window.translateStatusMessage(response.message) : response.message;
 
+                    var policyViolationCodes = ['API_POLICY_VIOLATION', 'API_POLICY_VIOLATION_PARTIAL'];
+                    var isPolicyViolation = statusCode && policyViolationCodes.indexOf(statusCode) !== -1;
                     // TTS 水印提示需要更长显示时间和更高优先级，避免被后续消息覆盖
                     var stickyInfoCodes = ['TTS_WATERMARK_DETECTED'];
                     var isStickyInfo = statusCode && stickyInfoCodes.indexOf(statusCode) !== -1;
@@ -4926,9 +5166,20 @@
 
                     if (typeof window.showStatusToast === 'function') window.showStatusToast(
                         translatedMessage,
-                        isStickyInfo ? 8000 : (isHighPriorityInfo ? 7000 : 4000),
+                        (isPolicyViolation || isStickyInfo) ? 8000 : (isHighPriorityInfo ? 7000 : 4000),
                         { important: isCriticalError, priority: isStickyInfo ? 50 : (isHighPriorityInfo ? 80 : undefined) }
                     );
+
+                    if (isPolicyViolation && translatedMessage) {
+                        if (statusCode === 'API_POLICY_VIOLATION') {
+                            S.pendingTextTurnSubmitAt = 0;
+                            clearPendingRollbackForRequest(response.request_id);
+                            clearPendingPartialPolicyStatus();
+                            appendAssistantStatusMessage(translatedMessage);
+                        } else {
+                            schedulePartialPolicyStatusMessage(translatedMessage, response.request_id);
+                        }
+                    }
 
                     if (statusCode === 'CHARACTER_DISCONNECTED') {
                         if (S.isRecording === false && !S.isTextSessionActive) {
@@ -6019,10 +6270,12 @@
 
                 // -------- system turn abandoned --------
                 // The reply to this request was interrupted: release only what was
-                // held for that request (rollback draft, last-submitted marker).
+                // held for that request (rollback draft, last-submitted marker,
+                // deferred partial policy notice).
                 // Never seal a bubble here; the interrupting turn owns the current one.
                 } else if (response.type === 'system' && response.data === 'turn abandoned') {
                     clearPendingRollbackForRequest(response.request_id);
+                    clearPendingPartialPolicyStatusForRequest(response.request_id);
 
                 // -------- system turn end (agent_callback — no proactive chat) --------
                 } else if (response.type === 'system' && response.data === 'turn end agent_callback') {
@@ -6063,12 +6316,13 @@
                         logAssistantLifecycle('ws:turn_end_agent_callback:clear_pending');
                     }
                     clearPendingAssistantTurnStart();
+                    S.assistantTurnRequestId = null;
 
                     // 主动消息 / 热切换回调也产生了 AI 文本（来自 send_lanlan_response），
-                    // 与正常 'turn end' 走同一套收尾（emotion + 字幕）。music 关闭——
-                    // 主动消息不自动放歌；也不在此调 scheduleProactiveChat（见上方
+                    // 与正常 'turn end' 走同一套收尾（emotion + 字幕）。不在此调
+                    // scheduleProactiveChat（见上方
                     // "skipping proactive chat schedule"），防 proactive 自触发。
-                    finalizeAssistantTurn(agentCallbackTurnId, { enableMusic: false, enableReactions: false });
+                    finalizeAssistantTurn(agentCallbackTurnId, { enableReactions: false });
 
                 // -------- system turn end --------
                 } else if (response.type === 'system' && response.data === 'turn end') {
@@ -6111,6 +6365,7 @@
                         logAssistantLifecycle('ws:turn_end:clear_pending');
                     }
                     clearPendingAssistantTurnStart();
+                    S.assistantTurnRequestId = null;
 
                     // Emotion analysis & subtitle on turn completion —— 与
                     // agent_callback 路径共用 finalizeAssistantTurn；正常轮启用 music。
@@ -6600,68 +6855,6 @@
                         showAutoCloseMicToast(response);
                     });
 
-                // -------- music action --------
-                } else if (response.action === 'music') {
-                    var searchTerm = response.search_term;
-                    if (searchTerm) {
-                        console.log('[Music] Received music action with search term: ' + searchTerm);
-                        if (typeof window.showStatusToast === 'function') {
-                            var searchMsg = window.t('music.searching', { query: searchTerm, defaultValue: '正在为您搜索: ' + searchTerm });
-                            window.showStatusToast(searchMsg, 2000);
-                        }
-
-                        window._currentMusicSearchEpoch = (window._currentMusicSearchEpoch || 0) + 1;
-                        var myEpoch = window._currentMusicSearchEpoch;
-
-                        fetch('/api/music/search?query=' + encodeURIComponent(searchTerm))
-                            .then(function (res) { return res.json(); })
-                            .then(function (result) {
-                                if (typeof myEpoch !== 'undefined' && typeof window._currentMusicSearchEpoch !== 'undefined') {
-                                    if (myEpoch !== window._currentMusicSearchEpoch) {
-                                        console.log('[Music] 丢弃过期的搜索结果: ' + searchTerm);
-                                        return;
-                                    }
-                                }
-                                if (result.netease_cookie_invalid && typeof window.showStatusToast === 'function') {
-                                    var now2 = Date.now();
-                                    if (!window._cookieWarnLastTime || now2 - window._cookieWarnLastTime > 300000) {
-                                        var musiccookieWarnMsg2 = (window.t && window.t('music.cookieExpired')) || '音乐Cookie已失效';
-                                        window.showStatusToast(musiccookieWarnMsg2, 5000);
-                                        window._cookieWarnLastTime = now2;
-                                    }
-                                }
-
-                                if (result.success) {
-                                    if (result.data && result.data.length > 0) {
-                                        var track = result.data[0];
-                                        if (typeof window.dispatchMusicPlay === 'function') window.dispatchMusicPlay(track);
-                                    } else {
-                                        console.warn('[Music] API did not find a song for: ' + searchTerm);
-                                        if (typeof window.showStatusToast === 'function') {
-                                            var notFoundMsg = window.t('music.notFound', { query: searchTerm, defaultValue: '找不到歌曲: ' + searchTerm });
-                                            window.showStatusToast(notFoundMsg, 3000);
-                                        }
-                                    }
-                                } else {
-                                    console.error('[Music] Music search API returned error:', result.message || result.error);
-                                    if (typeof window.showStatusToast === 'function') {
-                                        var failMsg2 = window.safeT ? window.safeT('music.searchFailed', '音乐搜索失败') : '音乐搜索失败';
-                                        var detailMsg = result.message || result.error || failMsg2;
-                                        window.showStatusToast(detailMsg, 3000);
-                                    }
-                                }
-                            })
-                            .catch(function (e4) {
-                                if (typeof myEpoch !== 'undefined' && typeof window._currentMusicSearchEpoch !== 'undefined') {
-                                    if (myEpoch !== window._currentMusicSearchEpoch) return;
-                                }
-                                console.error('[Music] Music search API call failed:', e4);
-                                if (typeof window.showStatusToast === 'function') {
-                                    var failMsg3 = window.safeT ? window.safeT('music.searchFailed', '音乐搜索失败') : '音乐搜索失败';
-                                    window.showStatusToast(failMsg3, 3000);
-                                }
-                            });
-                    }
                 // -------- music allowlist add --------
                 } else if (response.type === 'music_allowlist_add') {
                     if (window.MusicPluginAPI && (response.domains || response.http_urls)) {
@@ -6672,6 +6865,10 @@
                 // -------- music play url --------
                 } else if (response.type === 'music_play_url') {
                     handleMusicPlayUrlResponse(response);
+
+                // -------- music command (toolkit tool) --------
+                } else if (response.type === 'music_command') {
+                    handleMusicCommandResponse(response);
 
                 // -------- jukebox control --------
                 } else if (response.type === 'jukebox_control') {

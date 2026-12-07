@@ -3,11 +3,13 @@ import modelBindingsMessages from '../model-bindings/es'
 import marketFeedbackMessages from '../market-feedback/es'
 import authoringMessages from '../authoring/es'
 import powerMessages from '../power/es'
+import pythonPackageMessages from '../python-packages/es'
 
 /**
  * Paquete de idioma español
  */
 export default {
+  pythonPackages: pythonPackageMessages,
   authoring: authoringMessages,
   marketFeedback: marketFeedbackMessages,
   modelApi: modelApiMessages,
@@ -289,6 +291,7 @@ export default {
       package_capacity_exceeded: "El paquete supera los límites de capacidad.",
       package_unsupported_format: "Este formato de paquete no es compatible.",
       package_embedding_identity_mismatch: "Los vectores no coinciden con la especificación del modelo requerido.",
+      package_unsupported_embedding_spec: "Los vectores de este paquete usan una especificación de modelo no compatible o no válida. Si lo creó una versión más reciente de la aplicación, actualiza la aplicación primero.",
       market_auth_required: "Inicia sesión en el mercado primero.",
       market_not_connected: "Conecta con el mercado antes de publicar.",
       market_publication_not_confirmed: "Confirma el alcance público antes de publicar.",
@@ -534,6 +537,27 @@ export default {
     updateAllProgress: 'Actualizando {done}/{total}',
     updateSucceeded: 'Actualizado: {name}',
     manualRequired: 'Actualiza este plugin desde la página del mercado',
+    bundleUpgradeUnavailable: 'El mercado solo puede actualizar en el mismo sitio los paquetes con un único plugin.',
+    previewTitle: 'Vista previa de la actualización',
+    previewVersions: 'Versión {from} → {to}',
+    previewPermission: {
+      added: 'Nueva declaración de permiso: {permission}',
+      removed: 'Declaración de permiso eliminada: {permission}',
+      changed: 'Permiso con condiciones de uso modificadas: {permission}',
+    },
+    previewPermissionsUnchanged: 'Los permisos y sus condiciones de uso no han cambiado.',
+    previewPermissionsUnknown: 'No se pudieron comparar todas las declaraciones de permisos.',
+    previewUndeclaredPermission: {
+      while_in_use_only: 'Para los permisos no declarados solo se puede elegir «Solo mientras lo uso».',
+      anytime_available: 'Para los permisos no declarados ya se puede elegir «En cualquier momento».',
+    },
+    previewLockChanged: 'Cambió el archivo de bloqueo de dependencias. El plugin podría necesitar instalarlas la próxima vez que se inicie.',
+    previewPythonMismatch: 'La nueva versión declara Python {required}. En este dispositivo, N.E.K.O usa {current}.',
+    previewLockPythonUnknown: 'No se pudo comprobar el requisito de Python en el archivo de bloqueo de dependencias.',
+    previewConfirm: 'Confirmar actualización',
+    previewUnavailable: 'No se puede previsualizar esta actualización. Consulta la versión en la página del mercado.',
+    previewExpired: 'Caducó la vista previa. Vuelve a iniciar la actualización para revisarla.',
+    previewConfirmFailed: 'No se pudo confirmar la actualización. Comprueba su estado e inténtalo de nuevo.',
   },
   settings: {
     channel: 'Canal de actualización',
@@ -589,6 +613,7 @@ export default {
     autoPending: 'Las rutas se seleccionan con el paquete real y se ajustan durante la descarga.',
     githubSource: 'Proxy de GitHub',
     pypiSource: 'Réplica de PyPI (dependencias de plugins)',
+    pypiAuto: 'Automático (medir y elegir el más rápido)',
     resetHistory: 'Elegir fuentes de nuevo en la próxima instalación',
     resetSuccess: 'Historial reciente borrado; la próxima instalación elegirá las fuentes de nuevo.',
     resetFailed: 'No se pudo borrar el historial reciente de descargas.',
@@ -827,6 +852,8 @@ export default {
       openLogs: 'Ver registros',
       loadError: 'Error al cargar la UI del plugin',
       noUI: 'Este plugin no tiene UI personalizada',
+      serviceNotRunningTitle: 'El servicio del plugin no está en ejecución',
+      serviceNotRunningDescription: 'Inicia este plugin para arrancar su servicio web local y cargar este panel.',
       hostedTsxPending: 'El renderizado Hosted TSX estará disponible pronto',
       markdownPending: 'El renderizado de tutoriales Markdown estará disponible pronto',
       autoPending: 'Los paneles autogenerados estarán disponibles pronto',
@@ -840,6 +867,7 @@ export default {
       controlError: 'Error de control de la UI del plugin',
       hostedRuntimePending: 'El contenedor Vue reconoció esta Surface. Los renderizadores TSX, Markdown y Auto se conectarán en una fase posterior.',
       parseDocumentConfirm: '¿Permitir que el plugin "{plugin}" analice el documento "{file}"?',
+      parseDocumentConfirmBatch: '¿Permitir que el plugin "{plugin}" analice los siguientes documentos ({count})?',
       actionConfirmTitle: 'Confirmar acción del plugin "{plugin}"',
       actionConfirmDefault: '¿Ejecutar esta acción?',
       actionConfirmTimeout: 'La confirmación expiró, por lo que la acción no se ejecutó.',

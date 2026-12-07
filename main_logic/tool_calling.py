@@ -205,6 +205,10 @@ class ToolResult:
     # trimming; never serialized into ``output``. ``OmniOfflineClient``
     # anchors them strictly to persisted tool-result messages in live history.
     recalled_memory_ids: Tuple[str, ...] = field(default=(), repr=False, compare=False)
+    # Host-only: the result is evidence for the running reply alone. The
+    # offline client replaces it with an expiry receipt when the reply ends,
+    # so it never becomes context of later turns.
+    expires_with_reply: bool = field(default=False, repr=False, compare=False)
 
     def output_as_json_string(self) -> str:
         """Render ``output`` as the JSON string that OpenAI Realtime / GLM /
@@ -641,7 +645,8 @@ class ToolRegistry:
         return list(self._tools.keys())
 
     def all(self) -> List[ToolDefinition]:
-        return list(self._tools.values())
+        """Return registered tools sorted by name for deterministic wire tool prefixes."""
+        return [self._tools[name] for name in sorted(self._tools.keys())]
 
     def clear(self, *, source: Optional[str] = None) -> int:
         """Remove all tools, or only those with a matching ``metadata.source``.
@@ -736,16 +741,18 @@ class ToolRegistry:
 
         ``dialect`` ∈ {"openai_chat", "openai_realtime", "gemini"}.
         Provider adapters in the clients call this to fill the wire
-        ``tools`` field at session-config time.
+        ``tools`` field at session-config time. Sorted by tool name so
+        registration/re-registration order never churns the cached tool prefix.
         """
         if not self._tools:
             return []
+        ordered = self.all()
         if dialect == "openai_chat":
-            return [t.to_openai_chat() for t in self._tools.values()]
+            return [t.to_openai_chat() for t in ordered]
         if dialect == "openai_realtime":
-            return [t.to_openai_realtime() for t in self._tools.values()]
+            return [t.to_openai_realtime() for t in ordered]
         if dialect == "gemini":
-            return [t.to_gemini_function_declaration() for t in self._tools.values()]
+            return [t.to_gemini_function_declaration() for t in ordered]
         raise ToolRegistryError(f"unknown dialect: {dialect}")
 
     def gemini_tools_config(self) -> List[Any]:
@@ -761,7 +768,7 @@ class ToolRegistry:
             from google.genai import types as genai_types  # noqa: WPS433
         except Exception as e:
             raise ToolRegistryError(f"google-genai SDK unavailable: {e}")
-        decls = [t.to_gemini_function_declaration() for t in self._tools.values()]
+        decls = [t.to_gemini_function_declaration() for t in self.all()]
         return [genai_types.Tool(function_declarations=decls)]
 
 

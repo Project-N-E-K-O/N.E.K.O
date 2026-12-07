@@ -16,6 +16,11 @@
 import hashlib
 import uuid
 
+from main_logic.provider_failure_signals import (
+    _is_safety_violation_signal,
+    classify_provider_failure_text,
+    clean_safety_reason_token,
+)
 from ._shared import (
     GEMINI_CANCELLED_TERMINAL_TTL_SECONDS,
     GEMINI_TURN_IMAGE_MIME,
@@ -851,8 +856,9 @@ class _GeminiMixin:
                     break
                 except Exception as e:
                     error_msg = str(e)
-                    # Detect normal closure: contains 'closed' or WebSocket normal close code 1000.
-                    if "closed" in error_msg.lower() or "1000" in error_msg:
+                    classified = classify_provider_failure_text(error_msg)
+                    # Detect normal closure only when the exception carries no provider failure signal.
+                    if classified is None and ("closed" in error_msg.lower() or "1000" in error_msg):
                         logger.info("Gemini session closed")
                         break
                     else:
@@ -1142,6 +1148,7 @@ class _GeminiMixin:
                         self._gemini_user_transcript_after_interrupt = False
                         self._is_first_text_chunk = True  # Reset the first-chunk flag.
                         self._gemini_current_transcript = ""  # Clear accumulation.
+                        self._gemini_turn_emitted_output = False
                         if not self._skip_until_next_response and not self._interrupted and self.on_new_message:
                             await self.on_new_message()
                             if not event_owner_is_current():
@@ -1175,6 +1182,7 @@ class _GeminiMixin:
                         text = output_trans.text
                         self._gemini_current_transcript += text
                         if not self._skip_until_next_response and not self._interrupted and self.on_text_delta:
+                            self._gemini_turn_emitted_output = True
                             self._ai_recent_activity_time = time.time()
                             await self._observed_text_callback(self.on_text_delta, text, self._is_first_text_chunk)
                             if not event_owner_is_current():
@@ -1192,6 +1200,7 @@ class _GeminiMixin:
                         if hasattr(part, 'inline_data') and part.inline_data:
                             if isinstance(part.inline_data.data, bytes):
                                 if not self._skip_until_next_response and not self._interrupted and self.on_audio_delta:
+                                    self._gemini_turn_emitted_output = True
                                     self._ai_recent_activity_time = time.time()
                                     await self.on_audio_delta(part.inline_data.data)
                                     if not event_owner_is_current():
@@ -1263,6 +1272,35 @@ class _GeminiMixin:
                         )
                     if not _owed_to_cancelled and event_owner_is_current() and not self._skip_until_next_response:
                         self._close_realtime_conversation_observation("cancelled" if was_interrupted else "completed")
+                        turn_complete_reason = getattr(server_content, 'turn_complete_reason', None)
+                        if (
+                            not was_interrupted
+                            and turn_complete_reason
+                            and _is_safety_violation_signal(turn_complete_reason)
+                            and self.on_status_message
+                        ):
+                            had_output = bool(
+                                getattr(self, '_gemini_turn_emitted_output', False)
+                                or getattr(self, '_audio_delta_count', 0) > 0
+                                or getattr(self, '_output_transcript_buffer', '')
+                                or getattr(self, '_current_response_transcript', '')
+                            )
+                            reason_token = clean_safety_reason_token(turn_complete_reason)
+                            status_code = (
+                                "API_POLICY_VIOLATION_PARTIAL"
+                                if had_output
+                                else "API_POLICY_VIOLATION"
+                            )
+                            details = {"model": getattr(self, "model", None)}
+                            if reason_token:
+                                details["finish_reason"] = reason_token
+                            await self.on_status_message(json.dumps({
+                                "code": status_code,
+                                "details": details,
+                            }))
+                            if not event_owner_is_current():
+                                return
+                    self._gemini_turn_emitted_output = False
                     if self._skip_until_next_response:
                         self._skip_until_next_response = False
                         logger.info("Gemini: skipped response (prime_context priming)")
@@ -1291,6 +1329,7 @@ class _GeminiMixin:
                         logger.info("Gemini: skipped response interrupted, reset skip flag")
                     self._interrupted = True
                     self._is_responding = False
+                    self._gemini_turn_emitted_output = False
                     # Send accumulated user input on interruption too.
                     if self._gemini_user_transcript:
                         self._gemini_user_transcript_after_interrupt = True

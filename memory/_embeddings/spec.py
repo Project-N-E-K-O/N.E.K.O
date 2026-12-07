@@ -8,7 +8,9 @@ import threading
 
 from .resources import resource_file_identity
 
-PROCESSING_VERSION = "neko-onnx-last-token-truncate-l2-v1"
+# The knowledge-pack processing version (``utils.knowledge_package``): v2 is
+# the Query/Document-prefixed encoding memory uses as well.
+PROCESSING_VERSION = "neko-onnx-last-token-truncate-l2-v2"
 _cache_lock = threading.Lock()
 _fingerprints: dict[tuple, dict[str, str]] = {}
 _tokenizers: dict[tuple, object] = {}
@@ -21,7 +23,11 @@ def specification(service, *, max_length: int) -> dict | None:
     loading path. Any failure returns None, which affects knowledge packs only
     and never disables memory vectors. Digests are cached per file identity.
     """
-    if service.is_disabled() or not service.model_id():
+    # Knowledge packs carry the prefixed encoding's id, the one memory
+    # stamps; v1 packs (no prefixes, the id without its marker) are no
+    # longer produced.
+    model_id = service.model_id()
+    if service.is_disabled() or not model_id:
         return None
     model_path = Path(service._model_file_path())
     paths = {"model": model_path, "external_data": Path(str(model_path) + "_data"),
@@ -45,7 +51,7 @@ def specification(service, *, max_length: int) -> dict | None:
                     return None
                 _fingerprints.clear()
                 _fingerprints[identity] = hashes
-            return {"model_id": service.model_id(), "profile": service._profile_id,
+            return {"model_id": model_id, "profile": service._profile_id,
                     "dimension": service.dim(), "quantization": service.quantization(),
                     "max_length": max_length, "weights_sha256": dict(hashes),
                     "processing_version": PROCESSING_VERSION}

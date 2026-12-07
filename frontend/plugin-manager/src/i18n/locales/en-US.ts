@@ -3,11 +3,13 @@ import modelBindingsMessages from '../model-bindings/en-US'
 import marketFeedbackMessages from '../market-feedback/en-US'
 import authoringMessages from '../authoring/en-US'
 import powerMessages from '../power/en-US'
+import pythonPackageMessages from '../python-packages/en-US'
 
 /**
  * English language pack
  */
 export default {
+  pythonPackages: pythonPackageMessages,
   authoring: authoringMessages,
   marketFeedback: marketFeedbackMessages,
   modelApi: modelApiMessages,
@@ -289,6 +291,7 @@ export default {
       package_capacity_exceeded: "The package exceeds capacity limits.",
       package_unsupported_format: "This knowledge package format is not supported.",
       package_embedding_identity_mismatch: "The package vectors do not match the required model specification.",
+      package_unsupported_embedding_spec: "This package's vectors use a model specification that is unsupported or invalid. If it was made by a newer version of the app, update the app first.",
       market_auth_required: "Sign in to the market first.",
       market_not_connected: "Connect to a market before publishing.",
       market_publication_not_confirmed: "Confirm the public sharing scope before publishing.",
@@ -534,6 +537,27 @@ export default {
     updateAllProgress: 'Updating {done}/{total}',
     updateSucceeded: 'Updated: {name}',
     manualRequired: 'Update this one from the Plugin Market page',
+    bundleUpgradeUnavailable: 'The Plugin Market can only upgrade single-plugin packages in place.',
+    previewTitle: 'Upgrade preview',
+    previewVersions: 'Version {from} → {to}',
+    previewPermission: {
+      added: 'New permission declaration: {permission}',
+      removed: 'Removed permission declaration: {permission}',
+      changed: 'Changed permission conditions: {permission}',
+    },
+    previewPermissionsUnchanged: 'Permission IDs and usage conditions are unchanged.',
+    previewPermissionsUnknown: 'Some permission declarations could not be compared.',
+    previewUndeclaredPermission: {
+      while_in_use_only: 'For undeclared permissions, the available option is “Only while I use it”.',
+      anytime_available: '“Any time” grants are now available for undeclared permissions.',
+    },
+    previewLockChanged: 'The dependency lockfile changed. The plugin may need to install dependencies the next time it starts.',
+    previewPythonMismatch: 'The new version declares Python {required}. This device runs N.E.K.O on {current}.',
+    previewLockPythonUnknown: 'Could not check the Python requirement in the dependency lockfile.',
+    previewConfirm: 'Confirm upgrade',
+    previewUnavailable: 'This upgrade cannot be previewed. Check its release on the Plugin Market page.',
+    previewExpired: 'The upgrade preview expired. Start the update again to review it.',
+    previewConfirmFailed: 'Could not confirm the upgrade. Check its status and try again.',
   },
   settings: {
     channel: 'Update channel',
@@ -589,6 +613,7 @@ export default {
     autoPending: 'Routes are selected using the actual package and adjusted during download.',
     githubSource: 'GitHub proxy',
     pypiSource: 'PyPI mirror (plugin dependencies)',
+    pypiAuto: 'Auto (measure and pick the fastest)',
     resetHistory: 'Choose sources again on next install',
     resetSuccess: 'Recent transfer history cleared; the next install will select sources again.',
     resetFailed: 'Could not clear the recent transfer history.',
@@ -827,6 +852,8 @@ export default {
       openLogs: 'View logs',
       loadError: 'Failed to load plugin UI',
       noUI: 'This plugin has no custom UI',
+      serviceNotRunningTitle: 'Plugin service is not running',
+      serviceNotRunningDescription: 'Start this plugin to launch its local web service and open this panel.',
       hostedTsxPending: 'Hosted TSX rendering is coming soon',
       markdownPending: 'Markdown guide rendering is coming soon',
       autoPending: 'Auto-generated panels are coming soon',
@@ -840,6 +867,7 @@ export default {
       controlError: 'Plugin UI control error',
       hostedRuntimePending: 'The Vue container recognized this surface. TSX, Markdown, and Auto renderers will be connected in a later phase.',
       parseDocumentConfirm: 'Allow plugin "{plugin}" to parse document "{file}"?',
+      parseDocumentConfirmBatch: 'Allow plugin "{plugin}" to parse the following {count} documents?',
       actionConfirmTitle: 'Confirm action from plugin "{plugin}"',
       actionConfirmDefault: 'Run this action?',
       actionConfirmTimeout: 'The confirmation timed out, so the action was not run.',

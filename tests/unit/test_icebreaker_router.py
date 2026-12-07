@@ -556,6 +556,80 @@ async def test_icebreaker_context_deduped_response_keeps_memory_cached_field(mon
     assert memory_cache_calls == []
 
 
+class _RealDedupAppendContextManager(_FakeAppendContextManager):
+    """Routes append_context through LLMSessionManager's real request-id dedup."""
+
+    def __init__(self):
+        super().__init__()
+        from main_logic.core import LLMSessionManager
+
+        # Built without __init__, like test_new_user_icebreaker_context's
+        # _make_mgr: only the fields append_context reads on this path are set.
+        # If append_context starts reading another one, this fails with an
+        # AttributeError that has nothing to do with the icebreaker.
+        real = LLMSessionManager.__new__(LLMSessionManager)
+        real.session = SimpleNamespace(_conversation_history=[])
+        real.session_ready = True
+        real.is_preparing_new_session = False
+        real.message_cache_for_new_session = []
+        real.next_session_context_messages = []
+        real.lanlan_name = "Lan"
+        real.master_name = "Master"
+        self.real = real
+        self._append = LLMSessionManager.append_context
+
+    async def append_context(self, **kwargs):
+        self.calls.append(kwargs)
+        return await self._append(self.real, **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_icebreaker_free_text_reply_sharing_the_users_request_id_is_kept(monkeypatch):
+    """The page sends the composer's request id with the user's free text and
+    with the reply to it. The reply must reach history; a retry of either line
+    is still deduplicated."""
+    mgr = _RealDedupAppendContextManager()
+    memory_cache_calls = []
+
+    async def fake_cache_memory(**kwargs):
+        memory_cache_calls.append(kwargs)
+        return True, ""
+
+    monkeypatch.setattr(icebreaker_router, "get_session_manager", lambda: {"Lan": mgr})
+    monkeypatch.setattr(system_router, "_validate_local_mutation_request", _allow_local_mutation)
+    monkeypatch.setattr(icebreaker_router, "_cache_icebreaker_context_memory", fake_cache_memory)
+    icebreaker_route_state.activate_icebreaker_route("Lan", "icebreaker-day1-test")
+
+    def line(role, text):
+        return _FakeRequest({
+            "lanlan_name": "Lan",
+            "role": role,
+            "text": text,
+            "session_id": "icebreaker-day1-test",
+            "request_id": "req-free-1",
+            "event": {"free_text": True, "request_id": "req-free-1"},
+        })
+
+    user = await icebreaker_router.icebreaker_context(line("user", "昨晚不才聊了火锅嘛"))
+    reply = await icebreaker_router.icebreaker_context(line("assistant", "看来你对吃的印象很深呀"))
+    retry = await icebreaker_router.icebreaker_context(line("assistant", "看来你对吃的印象很深呀"))
+    user_retry = await icebreaker_router.icebreaker_context(line("user", "昨晚不才聊了火锅嘛"))
+
+    assert user["ok"] is True and "deduped" not in user
+    assert reply["ok"] is True and "deduped" not in reply
+    assert retry["ok"] is True and retry["deduped"] is True
+    assert user_retry["ok"] is True and user_retry["deduped"] is True
+    assert [message.content for message in mgr.real.session._conversation_history] == [
+        "昨晚不才聊了火锅嘛",
+        "看来你对吃的印象很深呀",
+    ]
+    assert mgr.real.next_session_context_messages == [
+        {"role": "Master", "text": "昨晚不才聊了火锅嘛"},
+        {"role": "Lan", "text": "看来你对吃的印象很深呀"},
+    ]
+    assert [call["role"] for call in memory_cache_calls] == ["user", "assistant"]
+
+
 @pytest.mark.asyncio
 async def test_icebreaker_context_falls_back_to_active_session_id(monkeypatch):
     mgr = _FakeAppendContextManager()

@@ -961,12 +961,14 @@ class NumericV2Actor:
                 try:
                     request_messages = await asyncio.to_thread(
                         _ensure_actor_messages_fit, messages, max_tokens=max_input_tokens)
+                    cache_ordered = False
                     if optimized_turn_enabled():
                         from .numeric_v2_prompt_cache import cache_ordered_messages
                         ordered = cache_ordered_messages(request_messages)
                         # The extra framing must fit the same admitted wire budget.
                         if _messages_tokens(ordered) <= max_input_tokens:
                             request_messages = ordered
+                            cache_ordered = True
                     config = await config_task
                 finally:
                     if not config_task.done():
@@ -981,9 +983,15 @@ class NumericV2Actor:
                     str(config["base_url"]),
                     config.get("api_key"),
                     provider_type=config.get("provider_type"),
+                    api_protocol=config.get("api_protocol"),
                     timeout=NUMERIC_V2_ACTOR_TIMEOUT_SECONDS,
                     max_retries=0,
                     max_completion_tokens=max_output_tokens,
+                    explicit_cache=(
+                        cache_ordered
+                        and not suggestions_only
+                        and not transition_suggestions_only
+                    ),
                 )
                 client_finished_at = time.monotonic()
                 async with client:

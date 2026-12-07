@@ -21,6 +21,12 @@
         "handling": "Accepted. Fallback age of a staging file without created_at, compared with a 365-day TTL; only wrong if simulated time is more than a year ahead of real time."
       }
     },
+    "app/memory_server/legacy_ingame_cleanup.py": {
+      "file_mtime": {
+        "count": 1,
+        "handling": "Change signature (inode, size, mtime) of the files the one-off in-game cleanup works on, to notice a writer in between; never compared with 'now'."
+      }
+    },
     "memory/_embeddings/resources.py": {
       "file_mtime": {
         "count": 2,
@@ -63,6 +69,12 @@
         "handling": "Change signature of archive shards; never compared with 'now'."
       }
     },
+    "memory/facts/forget_archive.py": {
+      "file_mtime": {
+        "count": 1,
+        "handling": "Harmless. A change signature only: the embedding worker's skip check for an unchanged fact archive compares every archive file's mtime and size with the previous scan's, never with 'now'."
+      }
+    },
     "memory/facts/persistence.py": {
       "file_mtime": {
         "count": 1,
@@ -73,6 +85,12 @@
       "file_mtime": {
         "count": 1,
         "handling": "Change signature for the parsed-pool cache; never compared with 'now'."
+      }
+    },
+    "memory/legacy_ingame_cleanup.py": {
+      "file_mtime": {
+        "count": 1,
+        "handling": "Accepted. Fallback date of a cleanup backup directory whose name carries no timestamp; the ones the cleanup makes are named after the simulated time and never get here."
       }
     },
     "memory/long_term_sync.py": {

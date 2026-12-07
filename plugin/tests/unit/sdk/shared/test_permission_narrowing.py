@@ -933,7 +933,8 @@ def test_a_plain_entry_the_loader_scans_in_is_closed_by_its_hook(tmp_path, hook_
     assert (resolved is None) is closed
 
 
-def test_loader_fallback_keeps_an_entry_and_a_timer_sharing_an_id_apart(tmp_path, monkeypatch):
+@pytest.mark.parametrize("fallback", [False, True], ids=["collection", "fallback"])
+def test_loader_keeps_an_entry_and_a_timer_sharing_an_id_apart(tmp_path, monkeypatch, fallback):
     from plugin.core.host import _initial_entry_tables
 
     @neko_plugin
@@ -950,14 +951,32 @@ def test_loader_fallback_keeps_an_entry_and_a_timer_sharing_an_id_apart(tmp_path
     def broken(**_kwargs):
         raise RuntimeError("collect failed")
 
-    # The fallback scan runs only when collect_entries() fails.
-    monkeypatch.setattr(instance, "collect_entries", broken)
+    if fallback:
+        monkeypatch.setattr(instance, "collect_entries", broken)
     _entry_map, meta_map, events = _initial_entry_tables(instance, ctx.logger)
     assert set(events) == {"plugin_entry", "timer"}
-    # Each keeps its own metadata (the last scanned one owns meta_map["dual"]).
-    assert meta_map["dual"].event_type in {"plugin_entry", "timer"}
-    expected = (NET,) if meta_map["dual"].event_type == "plugin_entry" else (FS,)
-    assert meta_map["dual"].permissions == expected
+    assert meta_map["dual"].event_type == "plugin_entry"
+    assert meta_map["dual"].permissions == (NET,)
+    assert events["timer"]["dual"] == instance.as_timer
+
+
+def test_shared_id_timer_keeps_its_registration_when_entry_is_refused(tmp_path):
+    from plugin.core.host import _initial_entry_tables
+
+    @neko_plugin
+    class P(NekoPluginBase):
+        @plugin_entry(id="dual", permissions=[ENV])
+        async def as_entry(self, **_): ...
+
+        @timer_interval(id="dual", seconds=5, permissions=[FS])
+        async def as_timer(self, **_): ...
+
+    ctx = _ctx(tmp_path)
+    instance = P(ctx)
+    _entry_map, meta_map, events = _initial_entry_tables(instance, ctx.logger)
+    assert events == {"timer": {"dual": instance.as_timer}}
+    assert meta_map["dual"].permissions == (FS,)
+    assert instance._entry_state("dual") == "closed"
 
 
 def test_add_entry_on_a_bound_router_applies_entry_hooks(tmp_path):

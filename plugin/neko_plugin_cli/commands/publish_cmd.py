@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterator
+from contextlib import contextmanager
+import logging
 import math
 from dataclasses import dataclass
 from pathlib import Path
@@ -443,6 +446,9 @@ def _publish_github(
         # A clean rebuild by default must not silently drop an unreconciled
         # backup of vendor/; only an explicit `sync --clean` may.
         discard_backups=False,
+        # Nor may it empty a hand-maintained vendor/ when no external
+        # dependency is declared; only an explicit sync does that.
+        clear_empty_vendor=False,
     )
     if deps_cmd.handle_sync(sync_args) != 0:
         raise RuntimeError(
@@ -948,6 +954,30 @@ def _raise_if_release_run_failed(run: dict | None, *, tag: str) -> None:
     )
 
 
+@contextmanager
+def _quiet_release_lookup(api_url: str) -> Iterator[None]:
+    """Keep the CLI's wait message visible when HTTPX INFO logging is enabled."""
+
+    def keep_record(record: logging.LogRecord) -> bool:
+        args = record.args
+        return not (
+            record.levelno == logging.INFO
+            and record.msg == 'HTTP Request: %s %s "%s %d %s"'
+            and isinstance(args, tuple)
+            and len(args) == 5
+            and args[0] == "GET"
+            and str(args[1]) == api_url
+            and args[3] == 404
+        )
+
+    logger = logging.getLogger("httpx")
+    logger.addFilter(keep_record)
+    try:
+        yield
+    finally:
+        logger.removeFilter(keep_record)
+
+
 def _wait_for_release(
     repository: str,
     *,
@@ -972,7 +1002,7 @@ def _wait_for_release(
     )
     deadline = time.monotonic() + max(timeout, 0)
     unready_assets = missing_release_assets({}, plugin_id)
-    with httpx.Client(timeout=30.0) as client:
+    with _quiet_release_lookup(api_url), httpx.Client(timeout=30.0) as client:
         while True:
             assets_ready = False
             response = _github_get(client, api_url, headers=headers, deadline=deadline)

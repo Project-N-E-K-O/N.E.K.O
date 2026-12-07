@@ -119,7 +119,12 @@ from config import (
     HYBRID_RECALL_TIME_BUDGET,
     HYBRID_RECALL_TOKEN_CACHE_MAX_BYTES,
     HYBRID_RECALL_VEC_CACHE_MAX_BYTES,
+    HYBRID_RECALL_WINDOW_LIST_MAX,
+    RECALL_PRIOR_MAX_LINES,
+    RECALL_RENDER_WINDOW_LIST_MAX_TOKENS,
+    RECALL_RENDER_WINDOW_LIST_SLACK_TOKENS,
 )
+from memory._embeddings.schema import EmbeddingPurpose
 from memory.evidence import evidence_score
 from memory.script_fold import fold_script
 from utils.logger_config import get_module_logger
@@ -777,7 +782,7 @@ async def _cosine_rank(
     # BM25 results. If awaiting this task caused upstream ``hybrid_recall`` to drop BM25 on errors,
     # recall would become empty, defeating hybrid design.
     try:
-        query_vectors = await service.embed_batch([query])
+        query_vectors = await service.embed_batch([query], purpose=EmbeddingPurpose.QUERY)
         if not query_vectors or query_vectors[0] is None:
             return []
         qvec = query_vectors[0]
@@ -1203,18 +1208,19 @@ async def _aload_reflections_for_recall(
 
 
 def _muted_topic_terms(lanlan_name: str) -> list[str]:
-    """Topics the user currently asked not to hear about, casefolded.
+    """Topics the user currently asked not to hear about, as stored.
 
     These are the ban-topic directives (the user telling the character to
     stop bringing something up) that also feed the system prompt and
     proactive chat. They expire, and a card comes back when the directive
-    covering it does.
+    covering it does. Case is kept: the matcher decides per term whether it
+    matters (``US`` the country vs. ``us``).
     """
     try:
         from memory.user_directives import get_user_directives_manager
 
         return [
-            term.casefold()
+            term
             for term in get_user_directives_manager().get_active_terms(lanlan_name)
             if isinstance(term, str) and term.strip()
         ]
@@ -1224,13 +1230,22 @@ def _muted_topic_terms(lanlan_name: str) -> list[str]:
 
 
 def _drop_muted_experiences(rows: list[dict], terms: list[str]) -> list[dict]:
-    """``rows`` minus the cards whose title or text holds one of ``terms``."""
+    """``rows`` minus the cards whose title or text mentions one of ``terms``.
+
+    Same matching rule as proactive chat's output gate
+    (``find_directive_term_hits``): word boundaries for spaced scripts, so a
+    ban on "it" no longer hides every card containing "favorite"; bare
+    referents ("这个", "me") never hide anything; Traditional/Simplified
+    folded.
+    """  # noqa: DOCSTRING_CJK
     if not terms:
         return rows
+    from memory.user_directives import find_directive_term_hits
+
     kept = []
     for row in rows:
-        haystack = f"{row.get('title') or ''}\n{row.get('text') or ''}".casefold()
-        if not any(term in haystack for term in terms):
+        haystack = f"{row.get('title') or ''}\n{row.get('text') or ''}"
+        if not find_directive_term_hits(haystack, terms):
             kept.append(row)
     return kept
 
@@ -1492,6 +1507,80 @@ def _overlaps_window(entry: dict, win_start, win_end) -> bool:
     return s < win_end and e >= win_start
 
 
+def _recall_row(d: dict, score: float | None) -> dict:
+    """One entry as ``/query_memory`` returns it.
+
+    ``prior`` (what the entry replaced, ``memory.recall_prior``) is present
+    only on an entry that has some: every other row is exactly what it was
+    before the key existed.
+    """
+    row = {
+        "id": d.get('id') or '',
+        "text": d.get('text') or '',
+        "tier": d.get('_tier') or 'unknown',
+        "entity": d.get('entity'),
+        "subject_kind": d.get('subject_kind'),
+        "subject_id": d.get('subject_id'),
+        "scope": d.get('scope') or 'legacy_private',
+        "score": score,
+        # created_at is memory persistence time; event_start/end_at are actual event
+        # anchors (schema v2, derived from event_when_raw). They can differ greatly
+        # (last week's all-nighter recorded today), so include both, preferring event
+        # anchors when rendering when events happened.
+        "created_at": d.get('created_at'),
+        "event_start_at": d.get('event_start_at'),
+        "event_end_at": d.get('event_end_at'),
+    }
+    prior = d.get('_prior')
+    if prior:
+        row["prior"] = prior
+    return row
+
+
+def _window_listing(in_window: list[dict]) -> list[dict] | None:
+    """Every in-window entry, oldest first, or None to rank as before.
+
+    Lists a window of at most ``HYBRID_RECALL_WINDOW_LIST_MAX`` entries whose
+    block fits ``RECALL_RENDER_WINDOW_LIST_MAX_TOKENS``. The main side renders
+    it with ``render_recall_block`` under its own overview line, in the
+    caller's locale; the same render runs here in every locale, against that
+    budget less ``RECALL_RENDER_WINDOW_LIST_SLACK_TOKENS``, and a listing that
+    loses a line in any of them is ranked instead. So an overview saying
+    "all N" never sits above fewer lines, whichever locale the caller uses
+    and whether token counts come from tiktoken or its byte-count fallback.
+    Runs in a worker thread (token counting).
+    """
+    if not in_window or len(in_window) > HYBRID_RECALL_WINDOW_LIST_MAX:
+        return None
+    rows: list[tuple[tuple, int, dict]] = []
+    for position, d in enumerate(in_window):
+        if not str(d.get('text') or '').strip():
+            continue
+        win = _entry_event_window(d)
+        if win is None:
+            continue
+        rows.append((win, position, d))
+    if not rows:
+        return None
+    # By the date each line shows (recall_render labels an entry by its event
+    # end before its start, as ``_entry_event_window`` anchors it), then start:
+    # an entry spanning several days sits with the day its label names.
+    rows.sort(key=lambda row: (row[0][1], row[0][0], row[1]))
+    listing = [_recall_row(d, None) for _win, _position, d in rows]
+
+    from config.prompts.prompts_turn_context import RECALL_MEMORY_WINDOW_LIST_HEADER
+    from memory.recall_render import render_recall_block
+
+    budget = RECALL_RENDER_WINDOW_LIST_MAX_TOKENS - RECALL_RENDER_WINDOW_LIST_SLACK_TOKENS
+    for lang, header in RECALL_MEMORY_WINDOW_LIST_HEADER.items():
+        block = render_recall_block(
+            listing, lang, header_template=header, total_max_tokens=budget,
+        )
+        if block.dropped:
+            return None
+    return listing
+
+
 def _embedding_service_state() -> str:
     """Short label for the embedding service state, for the recall log line.
 
@@ -1529,6 +1618,7 @@ def _prepare_recall_pools(
     include_legacy_private: bool | None,
     time_window: tuple | None,
     experiences: list[dict] | None = None,
+    with_prior: bool = False,
 ) -> tuple[list[dict], list[dict]]:
     """Build ``(bm25_pool, embedding_pool)`` from the loaded rows.
 
@@ -1578,6 +1668,17 @@ def _prepare_recall_pools(
         experience_tagged, subjects, include_legacy_private=include_legacy_private,
     )
 
+    if with_prior:
+        # What an entry replaced, read off the rows already loaded (retired
+        # reflections are in ``active_reflections``; they never enter a pool,
+        # the hard filter below drops them). After the scope filter: a prior
+        # belongs to the subject of an entry that already passed it.
+        from memory.recall_prior import attach_priors
+        attach_priors(
+            refl_tagged + persona_tagged, active_reflections,
+            max_lines=RECALL_PRIOR_MAX_LINES,
+        )
+
     # Joint semantic + time retrieval: given time_window, hard-filter candidate pool by event time
     # before subsequent BM25/cosine scoring.
     if time_window is not None:
@@ -1613,6 +1714,8 @@ async def hybrid_recall(
     persona_manager=None,
     budget_ms: int | None = None,
     experience_store=None,
+    list_window: bool = False,
+    with_prior: bool = False,
 ) -> dict[str, Any]:
     """End-to-end hybrid recall — the function the ``/query_memory``
     HTTP endpoint should call.
@@ -1633,6 +1736,15 @@ async def hybrid_recall(
         BM25 + cosine + RRF runs over the in-window entries — i.e. "memories
         related to the query within that period". When absent, full-corpus
         semantic recall (old behavior).
+      list_window: with ``time_window``, return a small window whole, oldest
+        first, instead of ranking it (``_window_listing``); the response then
+        carries ``"window_listing": True``. Only the main chat's
+        ``recall_memory`` asks for it: it renders the listing with its own
+        budget, while callers that cut results to a few lines need the best
+        matches first.
+      with_prior: add ``prior`` to the entries that replaced an earlier
+        wording (``memory.recall_prior``). Asked for by the main chat's
+        ``recall_memory`` alone; other callers get the rows as before.
 
     Returns:
       ::
@@ -1706,7 +1818,24 @@ async def hybrid_recall(
         include_legacy_private=include_legacy_private,
         time_window=time_window,
         experiences=list(experiences),
+        with_prior=with_prior,
     )
+
+    if list_window and time_window is not None and bm25_pool:
+        listing = await asyncio.to_thread(_window_listing, bm25_pool)
+        if listing is not None:
+            elapsed_ms = (time.time() - start) * 1000.0
+            logger.info(
+                "[hybrid_recall] %s: window listing pool=%d returned=%d | %.0fms",
+                lanlan_name, len(bm25_pool), len(listing), elapsed_ms,
+            )
+            return {
+                "results": listing,
+                "query": query,
+                "candidates_total": len(bm25_pool),
+                "elapsed_ms": round(elapsed_ms, 1),
+                "window_listing": True,
+            }
 
     # stop_names: strip master/neko nicknames so high-DF entity names do not
     # dominate BM25 IDF.
@@ -1770,26 +1899,7 @@ async def hybrid_recall(
         budget_total=HYBRID_RECALL_BUDGET_TOTAL,
     )
 
-    results = [
-        {
-            "id": d.get('id') or '',
-            "text": d.get('text') or '',
-            "tier": d.get('_tier') or 'unknown',
-            "entity": d.get('entity'),
-            "subject_kind": d.get('subject_kind'),
-            "subject_id": d.get('subject_id'),
-            "scope": d.get('scope') or 'legacy_private',
-            "score": round(d.get('_rrf_score', 0.0), 6),
-            # created_at is memory persistence time; event_start/end_at are actual event
-            # anchors (schema v2, derived from event_when_raw). They can differ greatly
-            # (last week's all-nighter recorded today), so include both, preferring event
-            # anchors when rendering when events happened.
-            "created_at": d.get('created_at'),
-            "event_start_at": d.get('event_start_at'),
-            "event_end_at": d.get('event_end_at'),
-        }
-        for d in fused
-    ]
+    results = [_recall_row(d, round(d.get('_rrf_score', 0.0), 6)) for d in fused]
 
     elapsed_ms = (time.time() - start) * 1000.0
     # Embedding-service state: log why embedding path gives zero directly. Otherwise
@@ -1834,8 +1944,14 @@ def _rank_recall_by_time(
     win_end: datetime,
     subjects=None,
     include_legacy_private: bool | None = None,
-) -> tuple[list[dict], int, int]:
-    """Build and temporally rank the candidate pool off the event loop."""
+    list_window: bool = False,
+    with_prior: bool = False,
+) -> tuple[list[dict], int, int, bool]:
+    """Build and temporally rank the candidate pool off the event loop.
+
+    Returns ``(results, pool size, in-window count, listed)``; ``listed`` is
+    True when ``list_window`` returned the whole window (``_window_listing``).
+    """
     from memory.recall import MemoryRecallReranker
     from memory.scopes import filter_entries_for_subjects
 
@@ -1854,6 +1970,9 @@ def _rank_recall_by_time(
     pool_raw = filter_entries_for_subjects(
         pool_raw, subjects, include_legacy_private=include_legacy_private,
     )
+    if with_prior:
+        from memory.recall_prior import attach_priors
+        attach_priors(pool_raw, active_reflections, max_lines=RECALL_PRIOR_MAX_LINES)
     pool = MemoryRecallReranker._hard_filter(pool_raw)
 
     # (outside-window flag 0/1, distance seconds, event start s, doc).
@@ -1876,29 +1995,20 @@ def _rank_recall_by_time(
         # rank it first. Primary 0/1 guarantees in-window before outside (Codex).
         scored.append((0 if in_window else 1, dist, s, d))
 
+    if list_window:
+        listing = _window_listing([d for outside, _, _, d in scored if outside == 0])
+        if listing is not None:
+            return listing, len(pool), len(listing), True
+
     # Secondary distance ascending; tertiary (win_start - s) timedelta ascending = s descending,
     # putting recent events first without datetime.timestamp() (naive local time, ambiguous DST,
     # pre-1970 Windows OSError). Exclude doc from key to avoid dict comparison.
     scored.sort(key=lambda t: (t[0], t[1], win_start - t[2]))
     top = scored[:HYBRID_RECALL_TIME_BUDGET]
     in_window_count = sum(1 for outside, _, _, _ in top if outside == 0)
-    results = [
-        {
-            "id": d.get('id') or '',
-            "text": d.get('text') or '',
-            "tier": d.get('_tier') or 'unknown',
-            "entity": d.get('entity'),
-            "subject_kind": d.get('subject_kind'),
-            "subject_id": d.get('subject_id'),
-            "scope": d.get('scope') or 'legacy_private',
-            "score": None,  # Temporal path has no semantic scoring.
-            "created_at": d.get('created_at'),
-            "event_start_at": d.get('event_start_at'),
-            "event_end_at": d.get('event_end_at'),
-        }
-        for _, _, _, d in top
-    ]
-    return results, len(pool), in_window_count
+    # Temporal path has no semantic scoring.
+    results = [_recall_row(d, None) for _, _, _, d in top]
+    return results, len(pool), in_window_count, False
 
 
 async def recall_by_time(
@@ -1911,6 +2021,8 @@ async def recall_by_time(
     include_legacy_private: bool | None = None,
     persona_manager=None,
     experience_store=None,
+    list_window: bool = False,
+    with_prior: bool = False,
 ) -> dict[str, Any]:
     """Time-based recall — return the few entries (facts, reflections,
     left-out persona, and shared experiences) whose event time is **closest
@@ -1931,6 +2043,9 @@ async def recall_by_time(
     ``HYBRID_RECALL_TIME_BUDGET`` entries. In-window entries (distance 0)
     naturally rank first; with an empty window the result degrades to the
     temporally nearest few and sets ``fallback_nearest=True``.
+    With ``list_window`` (the main chat's ``recall_memory``) a small window
+    comes back whole, oldest first, instead (``_window_listing``), and the
+    response carries ``"window_listing": True``.
 
     Candidate pool = active facts + active reflections + archived facts
     + private persona entries left out of the system prompt + shared
@@ -1976,7 +2091,7 @@ async def recall_by_time(
             logger.debug("[recall_by_time] persona residency skipped: %s", exc)
             persona_left_out = []
 
-    results, pool_size, in_window_count = await asyncio.to_thread(
+    results, pool_size, in_window_count, listed = await asyncio.to_thread(
         _rank_recall_by_time,
         facts_snap,
         reflections_snap,
@@ -1988,16 +2103,18 @@ async def recall_by_time(
         win_end=win_end,
         subjects=subjects,
         include_legacy_private=include_legacy_private,
+        list_window=list_window,
+        with_prior=with_prior,
     )
     fallback_nearest = bool(results) and in_window_count == 0
     elapsed_ms = (time.time() - start_t) * 1000.0
     logger.info(
-        "[recall_by_time] %s: time=%s window=[%s,%s) pool=%d returned=%d in_window=%d | %.0fms",
+        "[recall_by_time] %s: time=%s window=[%s,%s) pool=%d returned=%d in_window=%d listed=%s | %.0fms",
         lanlan_name, time_spec,
         win_start.isoformat(), win_end.isoformat(),
-        pool_size, len(results), in_window_count, elapsed_ms,
+        pool_size, len(results), in_window_count, listed, elapsed_ms,
     )
-    return {
+    response = {
         "results": results,
         "query": "",
         "time": time_spec,
@@ -2006,3 +2123,6 @@ async def recall_by_time(
         "fallback_nearest": fallback_nearest,
         "elapsed_ms": round(elapsed_ms, 1),
     }
+    if listed:
+        response["window_listing"] = True
+    return response

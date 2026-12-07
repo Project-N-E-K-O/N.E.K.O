@@ -121,6 +121,8 @@
           v-else-if="step.id === 'verify'"
           :project-id="projectId"
           :environment="toolchain?.tool_environment"
+          :dependency-revision="dependencyRevision"
+          @dependencies="emit('dependencies')"
         />
         <AuthoringProjectSubmission
           :key="status.repository.github_repository ?? ''"
@@ -261,7 +263,9 @@ const props = defineProps<{
   /** plugin.toml name and description: the defaults of a new Market draft. */
   pluginName: string
   pluginDescription: string
+  dependencyRevision?: number
 }>()
+const emit = defineEmits<{ dependencies: [] }>()
 const { t } = useI18n()
 const describeError = useProjectErrorMessage()
 const root = ref<HTMLElement>()
@@ -531,7 +535,9 @@ async function loadMarketListing() {
     : []
   const versions = await fetchMarketPluginVersions(pluginId)
   if (disposed || read !== marketReads) return
-  marketListed.value = versions ? versions.some((item) => item.version === tag) : null
+  const releaseVersion = tag.replace(/^v/i, '')
+  marketListed.value = versions?.some(({ version }) => typeof version === 'string'
+    && version.replace(/^v/i, '') === releaseVersion) ?? null
   const receipts = await receiptsRequest
   if (disposed || read !== marketReads || !repository || !Array.isArray(receipts)) return
   const pinned = requestId ? receipts.find(item => item.id === requestId) : undefined

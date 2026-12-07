@@ -80,11 +80,16 @@
                 // Only the switch handler knows whether a stamped receipt is already satisfied
                 // or must retry a failed load. Keep legacy and other message dedupe unchanged.
                 var stampedSwitch = message.action === 'catgirl_switched'
-                    && Number.isSafeInteger(message.switch_revision) && message.switch_revision > 0;
+                    && Number.isSafeInteger(message.switch_revision)
+                    && message.switch_revision > 0;
+                var switchRecoverySync = message.action === 'request_catgirl_switch_recovery_state'
+                    || message.action === 'catgirl_switch_recovery_state'
+                    || message.action === 'catgirl_switch_recovery_retry'
+                    || message.action === 'catgirl_switch_recovery_retry_superseded';
                 const scopedAvatar = message.avatar_scope != null
                     && (message.action === 'request_avatar' || message.action === 'avatar_updated');
                 if (
-                    !stampedSwitch && !scopedAvatar &&
+                    !stampedSwitch && !switchRecoverySync && !scopedAvatar &&
                     !I.isIcebreakerBridgeAction(message.action)
                     &&
                     !I.shouldBypassYuiGuideMessageDedup(message.action, message)
@@ -161,6 +166,24 @@
                                     : 0
                             });
                         }
+                        break;
+                    }
+                    case 'catgirl_switch_recovery_retry': {
+                        const retryCatgirl = event.data.catgirl_name || event.data.new_catgirl || '';
+                        if (!retryCatgirl) break;
+                        if (typeof window.handleCatgirlSwitch === 'function') {
+                            window.handleCatgirlSwitch(retryCatgirl, retryCatgirl, {
+                                switchRevision: Number.isSafeInteger(event.data.switch_revision)
+                                    ? event.data.switch_revision
+                                    : 0,
+                                recoveryRetry: true,
+                                retryId: typeof event.data.retry_id === 'string' ? event.data.retry_id : ''
+                            });
+                        }
+                        break;
+                    }
+                    case 'request_catgirl_switch_recovery_state': {
+                        window.appCharacter?.publishCurrentModelRecoveryState?.();
                         break;
                     }
                     case 'model_manager_window_state':

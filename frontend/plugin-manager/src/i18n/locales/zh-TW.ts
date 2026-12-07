@@ -3,11 +3,13 @@ import modelBindingsMessages from '../model-bindings/zh-TW'
 import marketFeedbackMessages from '../market-feedback/zh-TW'
 import authoringMessages from '../authoring/zh-TW'
 import powerMessages from '../power/zh-TW'
+import pythonPackageMessages from '../python-packages/zh-TW'
 
 /**
  * 繁體中文語言包
  */
 export default {
+  pythonPackages: pythonPackageMessages,
   authoring: authoringMessages,
   marketFeedback: marketFeedbackMessages,
   modelApi: modelApiMessages,
@@ -289,6 +291,7 @@ export default {
       package_capacity_exceeded: "知識包超過容量限制。",
       package_unsupported_format: "尚不支援此知識包格式。",
       package_embedding_identity_mismatch: "包內向量不符合要求的模型規格。",
+      package_unsupported_embedding_spec: "這個知識包的向量所用的模型規格不受支援或無效；如果它來自較新版本的應用程式，請先更新應用程式。",
       market_auth_required: "請先登入市場帳號。",
       market_not_connected: "請先連線市場再發布。",
       market_publication_not_confirmed: "發布前請確認公開範圍。",
@@ -534,6 +537,27 @@ export default {
     updateAllProgress: '正在更新 {done}/{total}',
     updateSucceeded: '已更新：{name}',
     manualRequired: '請至外掛市集頁面更新此外掛',
+    bundleUpgradeUnavailable: '外掛市集目前僅支援單一外掛套件就地升級。',
+    previewTitle: '升級預覽',
+    previewVersions: '版本 {from} → {to}',
+    previewPermission: {
+      added: '新增權限宣告：{permission}',
+      removed: '移除權限宣告：{permission}',
+      changed: '權限宣告的使用條件有變更：{permission}',
+    },
+    previewPermissionsUnchanged: '權限項目與使用條件沒有變更。',
+    previewPermissionsUnknown: '無法完整比較權限宣告。',
+    previewUndeclaredPermission: {
+      while_in_use_only: '未宣告的權限只能選「僅在我使用時」。',
+      anytime_available: '未宣告的權限可選擇「任何時候」授權。',
+    },
+    previewLockChanged: '相依套件鎖定檔案已變更。升級後首次啟動可能需要安裝相依套件。',
+    previewPythonMismatch: '新版本需要 Python {required}，本機 N.E.K.O 使用 {current}。',
+    previewLockPythonUnknown: '無法檢查相依性鎖定檔中的 Python 版本需求。',
+    previewConfirm: '確認升級',
+    previewUnavailable: '目前無法預覽這次升級，可至外掛市集頁面查看。',
+    previewExpired: '升級預覽已過期，請重新發起更新。',
+    previewConfirmFailed: '無法確認這次升級，請檢查工作狀態後重試。',
   },
   settings: {
     channel: '更新通道',
@@ -589,6 +613,7 @@ export default {
     autoPending: '安裝時依實際外掛套件選擇線路；下載中會調整。',
     githubSource: 'GitHub 代理',
     pypiSource: 'PyPI 鏡像（外掛相依套件）',
+    pypiAuto: '自動（測速後選最快的）',
     resetHistory: '下次安裝重新選源',
     resetSuccess: '已清除短期記錄，下次安裝將重新選源。',
     resetFailed: '無法清除短期下載記錄。',
@@ -827,6 +852,8 @@ export default {
       openLogs: '查看日誌',
       loadError: '載入外掛介面失敗',
       noUI: '該外掛沒有自訂介面',
+      serviceNotRunningTitle: '外掛服務尚未啟動',
+      serviceNotRunningDescription: '請先啟動此外掛以開啟其本機 Web 服務並載入此面板。',
       hostedTsxPending: 'Hosted TSX 渲染即將支援',
       markdownPending: 'Markdown 教程渲染即將支援',
       autoPending: '自動生成面板即將支援',
@@ -840,6 +867,7 @@ export default {
       controlError: '外掛介面控制項錯誤',
       hostedRuntimePending: '前端容器已識別到該 Surface。TSX/Markdown/Auto 渲染器會在後續階段接入。',
       parseDocumentConfirm: '是否允許外掛「{plugin}」解析文件「{file}」？',
+      parseDocumentConfirmBatch: '是否允許外掛「{plugin}」解析以下 {count} 份文件？',
       actionConfirmTitle: '確認外掛「{plugin}」的操作',
       actionConfirmDefault: '要執行這個操作嗎？',
       actionConfirmTimeout: '確認已逾時，操作未執行。',

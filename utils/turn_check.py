@@ -40,7 +40,7 @@ TIER_TURN_CHECK = "turn_check"
 TURN_CHECK_NONE_WEIGHT = 0.75
 
 # Valid canonical scopes for non-"none" verdicts.
-_SCOPE_ANNOTATION_RE = re.compile(r"^(settings|external|both)(?:\s*[(（:：-][^|/]*)?$")
+_SCOPE_ANNOTATION_RE = re.compile(r"^(settings|external|builtin|both)(?:\s*[(（:：-][^|/]*)?$")
 
 _EMBEDDED_OBJECT_RE = re.compile(r"\{[^{}]*(?:\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}[^{}]*)*\}")
 _OPENING_FENCE_RE = re.compile(r"\A```[A-Za-z0-9_-]*[ \t]*\r?\n?")
@@ -56,7 +56,7 @@ class TurnVerdict:
     # The action the turn was about, in one sentence; empty for "none".
     task: str = ""
     model_calls: int = 0
-    # Normalized scope: "settings", "external", "both", or "" when kind == "none".
+    # Normalized scope: "settings", "external", "builtin", "both", or "" when kind == "none".
     scope: str = ""
     # Raw parsed scope returned by the model before defaulting/guarding ("" if absent/invalid).
     raw_scope: str = ""
@@ -453,7 +453,7 @@ class ConfiguredTurnCheckLLM:
             or (not config.get("api_key") and config.get("provider_type") != "chatgpt")
         ):
             raise _TurnCheckUnconfiguredError("recognition model slot is not configured")
-        key = ("recognition", config.get("api_key"), config.get("base_url"), config.get("model"), config.get("provider_type"), budget)
+        key = ("recognition", config.get("api_key"), config.get("base_url"), config.get("model"), config.get("provider_type"), config.get("api_protocol"), budget)
         cached = self._clients.get(budget)
         if cached is not None and cached[0] == key:
             chosen = cached[1]
@@ -470,6 +470,7 @@ class ConfiguredTurnCheckLLM:
             timeout=120.0,
             keepalive_expiry=DEFAULT_HTTP_KEEPALIVE_EXPIRY_SECONDS,
             provider_type=config.get("provider_type"),
+            api_protocol=config.get("api_protocol"),
         )
         previous = self._clients.get(budget)
         if previous is not None and previous[0] == key:

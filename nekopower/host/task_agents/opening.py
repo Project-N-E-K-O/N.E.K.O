@@ -694,12 +694,24 @@ class OpeningMixin:
         """
         import secrets
 
-        from config.nekopower_settings import SESSION_ASK_MAX_REQUESTS
+        from config.nekopower_settings import (
+            MESSENGER_ASK_SESSION_DIALOGUE_MAX_REQUESTS,
+            SESSION_ASK_MAX_REQUESTS,
+        )
         from config.prompts import prompts_nekopower_sessions as words
 
         asker = await self._ledger.get(commission.parent_id) if commission.parent_id else None
         place = await self._ledger.get_session(asker.session_id) if asker is not None and asker.session_id else None
         copy = await self._ledger.get_session(commission.session_id) if commission.session_id else None
+        ask_requests = self._ask_dialogue_fork_max_requests.get(commission.id)
+        if ask_requests is None and commission.ask_max_requests is not None:
+            ask_requests = max(1, int(commission.ask_max_requests))
+        if ask_requests is None and copy is not None and copy.forked_from:
+            fork_src = await self._ledger.get_session(copy.forked_from)
+            if fork_src is not None and fork_src.kind == "dialogue":
+                ask_requests = int(MESSENGER_ASK_SESSION_DIALOGUE_MAX_REQUESTS)
+        if ask_requests is None:
+            ask_requests = SESSION_ASK_MAX_REQUESTS
         lanlan = place.lanlan_name if place is not None else commission.lanlan_name
         whose = (
             words.SESSION_WHOSE if copy is None or copy.lanlan_name == lanlan else words.SESSION_WHOSE_OTHER
@@ -708,7 +720,7 @@ class OpeningMixin:
         intro = words.ASK_OPENING_FRAME.format(
             asker=place.name if place is not None else commission.parent_id,
             whose=whose,
-            requests=SESSION_ASK_MAX_REQUESTS,
+            requests=ask_requests,
             nonce=nonce,
         )
         return words.frame(intro, commission.dispatch_text, nonce)

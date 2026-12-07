@@ -3261,6 +3261,26 @@ async def test_a_task_an_earlier_process_left_is_shown_with_who_works_on_it(wiri
     assert wiring.mount_module.hud.get(rows[0].id) is None
 
 
+async def test_a_task_an_earlier_process_left_is_shown_with_the_milestone_its_familiar_reported(wiring, tmp_path):
+    from nekopower.host.ledger import Ledger
+
+    earlier = Ledger(tmp_path / "nekopower" / "ledger.db")
+    row, _ = await earlier.create(
+        lanlan_name="Lan", title="tidy the downloads", dispatch_text="tidy the downloads", source="dispatch", route="task_agent"
+    )
+    await earlier.transition(row.id, "working")
+    await earlier.append_event(row.id, "report", {"status": "progress", "summary": "Scanned 2,314 files."})
+    # It rests until a time it set: the one kind of work under way a later process keeps as it was.
+    await earlier.run(lambda conn: conn.execute("UPDATE commissions SET resting_since = 1.0 WHERE id = ?", (row.id,)))
+    await earlier.close()
+
+    await wiring.mount_module.ready_host()
+
+    # Read anew by this process: the card shows where the work got to, as a query tells it.
+    assert (await wiring.host_mount.get_host().ledger.get(row.id)).status == "working"
+    assert wiring.mount_module.hud.get(row.id)["milestone"] == "Scanned 2,314 files."
+
+
 async def test_reading_who_works_on_a_task_fails_and_what_was_left_is_taken_in_all_the_same(wiring, tmp_path, monkeypatch):
     from nekopower.host import mount
     from nekopower.host.ledger import Ledger

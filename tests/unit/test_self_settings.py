@@ -350,6 +350,23 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     ledger_mod.set_default_ledger(None)
 
 
+async def _reconcile_as_next_process(env: dict[str, Any], **kwargs: Any) -> dict[str, int]:
+    """Run startup reconciliation as if a later process owned the ledger (settles rows left by this one)."""
+    from main_logic.self_settings.reconcile import reconcile_self_settings_ledger
+
+    async def _memory_ready(**_kw: Any) -> bool:
+        return True
+
+    return await reconcile_self_settings_ledger(
+        config_manager=env["cm"],
+        ledger=env["ledger"],
+        current_owner_id="next-proc",
+        session_manager=env["sm"],
+        wait_for_memory_ready=_memory_ready,
+        **kwargs,
+    )
+
+
 def _mock_extractor(monkeypatch: pytest.MonkeyPatch, intent: ExtractedIntent | None) -> list[dict[str, Any]]:
     """Patch extract_intent_with_llm so service tests stay deterministic while still testing fast paths."""
     calls: list[dict[str, Any]] = []
@@ -2381,7 +2398,7 @@ async def test_concurrent_force_rollback_does_not_mutate_disk_or_hooks_for_loser
 
     write_calls = 0
     orig_save_conv = prefs.save_versioned
-    orig_record = ledger.record_change
+    orig_finalize = ledger.finalize_change
     entered_first_record = asyncio.Event()
     second_conv_read_applied = asyncio.Event()
     release_first_record = asyncio.Event()
@@ -2391,11 +2408,12 @@ async def test_concurrent_force_rollback_does_not_mutate_disk_or_hooks_for_loser
         write_calls += 1
         return orig_save_conv(fields, expected_revision=expected_revision, audit_origin=audit_origin)
 
-    async def _gated_record(*args, **kwargs):
-        if kwargs.get("reverts_change_id") == cid_conv and not entered_first_record.is_set():
+    async def _gated_finalize(change_id, **kwargs):
+        row = await orig_get_change(change_id)
+        if row and row.get("via") == "rollback" and not entered_first_record.is_set():
             entered_first_record.set()
             await release_first_record.wait()
-        return await orig_record(*args, **kwargs)
+        return await orig_finalize(change_id, **kwargs)
 
     async def _watch_conv_get(cid: str):
         rec = await orig_get_change(cid)
@@ -2404,7 +2422,7 @@ async def test_concurrent_force_rollback_does_not_mutate_disk_or_hooks_for_loser
         return rec
 
     monkeypatch.setattr(service, "save_global_conversation_settings_versioned", _counting_save_conv)
-    monkeypatch.setattr(ledger, "record_change", _gated_record)
+    monkeypatch.setattr(ledger, "finalize_change", _gated_finalize)
     monkeypatch.setattr(ledger, "get_change", _watch_conv_get)
 
     t1 = asyncio.create_task(service.rollback_change(cid_conv, force=True, session_manager=sm, ledger=ledger))
@@ -2430,7 +2448,7 @@ async def test_concurrent_force_rollback_does_not_mutate_disk_or_hooks_for_loser
     assert len(broadcasts) == 1
 
     # (b) character_language: racing force=True rollbacks invoke apply hook exactly once.
-    monkeypatch.setattr(ledger, "record_change", orig_record)
+    monkeypatch.setattr(ledger, "finalize_change", orig_finalize)
     monkeypatch.setattr(ledger, "get_change", orig_get_change)
     lang_apply_calls = 0
     current_char_lang = {"value": "zh-CN"}
@@ -2579,12 +2597,12 @@ async def test_codex_p2_1_cancellation_completes_post_lock_noise_reduction_and_b
 
     entered_ledger = asyncio.Event()
     release_ledger = asyncio.Event()
-    orig_record = ledger.record_change
+    orig_finalize = ledger.finalize_change
 
-    async def _gated_record(*args, **kwargs):
+    async def _gated_finalize(*args, **kwargs):
         entered_ledger.set()
         await release_ledger.wait()
-        return await orig_record(*args, **kwargs)
+        return await orig_finalize(*args, **kwargs)
 
     nr_events: list[tuple[bool, bool]] = []
     broadcast_lock_states: list[bool] = []
@@ -2605,7 +2623,7 @@ async def test_codex_p2_1_cancellation_completes_post_lock_noise_reduction_and_b
                 await res
 
     monkeypatch.setattr(chat_avatar_connections, "notify_conversation_settings_changed", _spy_notify, raising=False)
-    monkeypatch.setattr(ledger, "record_change", _gated_record)
+    monkeypatch.setattr(ledger, "finalize_change", _gated_finalize)
     configure_host(apply_noise_reduction_if_current=_spy_nr)
 
     task = asyncio.create_task(
@@ -3235,16 +3253,17 @@ async def test_coderabbit_ledger_failure_compensates_persisted_mutation_safely(
     isolated_env,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """Ledger failure after persisting compensates back to prior value with CAS guard so external writes are never clobbered."""
+    """Two-phase ledger: a failed begin leaves disk untouched; a failed finalize keeps the write and is settled at startup."""
     prefs = isolated_env["prefs"]
     cm = isolated_env["cm"]
     sm = isolated_env["sm"]
     ledger = isolated_env["ledger"]
     broadcasts = isolated_env["broadcasts"]
     broadcasts.clear()
+    orig_begin = ledger.begin_change
+    orig_finalize = ledger.finalize_change
 
-    # (a) Conversation setting: ledger write raises -> compensated back to False using expected_revision, 0 broadcasts.
-    initial_rev = prefs.revision
+    # (a) begin_change raises before anything is written: disk untouched, save never called, no broadcast.
     seen_revisions: list[int | None] = []
     orig_save = prefs.save_versioned
 
@@ -3252,11 +3271,11 @@ async def test_coderabbit_ledger_failure_compensates_persisted_mutation_safely(
         seen_revisions.append(expected_revision)
         return orig_save(fields, expected_revision=expected_revision, audit_origin=audit_origin)
 
-    async def _boom_record(*_a, **_kw):
+    async def _boom_ledger(*_a, **_kw):
         raise RuntimeError("sqlite disk full")
 
     monkeypatch.setattr(service, "save_global_conversation_settings_versioned", _spy_save)
-    monkeypatch.setattr(ledger, "record_change", _boom_record)
+    monkeypatch.setattr(ledger, "begin_change", _boom_ledger)
 
     res_conv = await service._apply_setting_mutation(
         SETTING_SPECS["subtitleEnabled"],
@@ -3269,19 +3288,15 @@ async def test_coderabbit_ledger_failure_compensates_persisted_mutation_safely(
     )
     assert res_conv == {"success": False, "error": "ledger_write_failed"}
     assert prefs.settings["subtitleEnabled"] is False
+    assert seen_revisions == []
     assert broadcasts == []
-    assert seen_revisions[-1] == initial_rev + 1  # expected_revision matched the written revision
+    assert await ledger.list_changes(include_internal=True) == []
 
-    # (b) Concurrent external revision bump before compensation -> compensation respects expected_revision and does NOT clobber.
-    async def _external_bump_then_boom(*_a, **_kw):
-        # Simulate external writer advancing revision and setting subtitleEnabled=True.
-        prefs.revision += 1
-        prefs.settings["subtitleEnabled"] = True
-        prefs.settings["focusModeEnabled"] = True
-        raise RuntimeError("sqlite locked")
-
-    monkeypatch.setattr(ledger, "record_change", _external_bump_then_boom)
-    res_ext = await service._apply_setting_mutation(
+    # (b) finalize_change raises after the write: the write stays (no rollback), no broadcast,
+    # the in_progress row is hidden and startup reconciliation promotes it to applied.
+    monkeypatch.setattr(ledger, "begin_change", orig_begin)
+    monkeypatch.setattr(ledger, "finalize_change", _boom_ledger)
+    res_fin = await service._apply_setting_mutation(
         SETTING_SPECS["subtitleEnabled"],
         True,
         lanlan_name="Lanlan",
@@ -3290,13 +3305,24 @@ async def test_coderabbit_ledger_failure_compensates_persisted_mutation_safely(
         session_manager=sm,
         ledger=ledger,
     )
-    assert res_ext == {"success": False, "error": "ledger_write_failed"}
-    # External writer's value MUST survive because expected_revision conflicted.
+    assert res_fin == {"success": False, "error": "ledger_write_failed"}
     assert prefs.settings["subtitleEnabled"] is True
-    assert prefs.settings["focusModeEnabled"] is True
+    assert len(seen_revisions) == 1
+    assert broadcasts == []
+    assert await ledger.list_changes() == []
+    pending = await ledger.list_pending_reconciliation(exclude_owner_id="next-proc")
+    assert len(pending) == 1 and pending[0]["setting_key"] == "subtitleEnabled"
 
-    # (c) user_profile ledger failure restores prior profile under character_config_mutation_lock.
-    monkeypatch.setattr(ledger, "record_change", _boom_record)
+    monkeypatch.setattr(ledger, "finalize_change", orig_finalize)
+    summary = await _reconcile_as_next_process(isolated_env)
+    assert summary["applied"] == 1
+    rows = await ledger.list_changes()
+    assert len(rows) == 1
+    assert rows[0]["setting_key"] == "subtitleEnabled" and rows[0]["status"] == "applied"
+    assert rows[0]["new_value"] is True
+
+    # (c) user_profile: begin_change failure leaves the profile untouched.
+    monkeypatch.setattr(ledger, "begin_change", _boom_ledger)
     res_prof = await service._apply_setting_mutation(
         SETTING_SPECS["user.profile"],
         {"hobby": "sailing"},
@@ -3510,7 +3536,7 @@ async def test_round2_persona_preset_ledger_failure_restores_disk_and_resyncs_in
     isolated_env,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """persona_preset ledger failure after init_one rolls back disk and re-invokes init_one to resync runtime."""
+    """persona_preset: begin failure writes nothing; finalize failure keeps the write and is settled at startup."""
     from utils.config_manager import get_reserved
     from utils.persona_presets import list_persona_presets
 
@@ -3529,15 +3555,18 @@ async def test_round2_persona_preset_ledger_failure_restores_disk_and_resyncs_in
     async def _noop_clear(_cm, _name, *, expected_generation=None):
         del expected_generation
 
-    async def _boom_record(*_a, **_kw):
+    async def _boom_ledger(*_a, **_kw):
         raise RuntimeError("sqlite ledger failed")
 
-    monkeypatch.setattr(ledger, "record_change", _boom_record)
+    orig_begin = ledger.begin_change
+    orig_finalize = ledger.finalize_change
+    monkeypatch.setattr(ledger, "begin_change", _boom_ledger)
     configure_host(
         get_init_one_catgirl=lambda: _spy_init_one,
         clear_character_recent_history=_noop_clear,
     )
 
+    # (a) begin_change fails before anything is written: no disk change, no init_one.
     res = await service._apply_setting_mutation(
         spec,
         p1,
@@ -3549,8 +3578,36 @@ async def test_round2_persona_preset_ledger_failure_restores_disk_and_resyncs_in
     )
     assert res == {"success": False, "error": "ledger_write_failed"}
     assert get_reserved(cm.characters["\u732b\u5a18"]["Lanlan"], "persona_override", default=None) is None
-    assert len(init_calls) == 2
-    assert init_calls[0][0] == "Lanlan" and init_calls[1] == ("Lanlan", {"is_new": False})
+    assert init_calls == []
+
+    # (b) finalize_change fails after the write: the preset stays, the in_progress row owes a recent clear.
+    monkeypatch.setattr(ledger, "begin_change", orig_begin)
+    monkeypatch.setattr(ledger, "finalize_change", _boom_ledger)
+    res = await service._apply_setting_mutation(
+        spec,
+        p1,
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res == {"success": False, "error": "ledger_write_failed"}
+    override = get_reserved(cm.characters["\u732b\u5a18"]["Lanlan"], "persona_override", default=None)
+    assert isinstance(override, dict) and override.get("preset_id") == p1
+    assert len(init_calls) == 1 and init_calls[0][0] == "Lanlan"  # no second manual resync
+    assert await ledger.list_changes() == []
+    pending = await ledger.list_pending_reconciliation(exclude_owner_id="next-proc")
+    assert len(pending) == 1 and pending[0]["pending_recent_clear"] is True
+
+    # (c) startup reconciliation promotes the row to applied (recent-history recovery
+    # is covered end-to-end in test_self_settings_reconcile.py).
+    monkeypatch.setattr(ledger, "finalize_change", orig_finalize)
+    summary = await _reconcile_as_next_process(isolated_env)
+    assert summary["applied"] == 1
+    rows = await ledger.list_changes()
+    assert len(rows) == 1 and rows[0]["setting_key"] == "character.persona_preset"
+    assert rows[0]["status"] == "applied"
 
 
 @pytest.mark.asyncio
@@ -3993,15 +4050,31 @@ async def test_round2_character_language_unset_compensation_and_slow_close_frame
         apply_calls.append((name, language))
         return {"success": True, "language": language, "previous_language": None}
 
-    async def _boom_record(*_a, **_kw):
+    async def _boom_ledger(*_a, **_kw):
         raise RuntimeError("ledger unavailable")
 
     configure_host(
         read_character_language_preference=_read_none,
         apply_character_language_preference=_apply_char_lang,
     )
-    orig_record = ledger.record_change
-    monkeypatch.setattr(ledger, "record_change", _boom_record)
+    orig_begin = ledger.begin_change
+    orig_finalize = ledger.finalize_change
+    monkeypatch.setattr(ledger, "begin_change", _boom_ledger)
+    res_unset = await service._apply_setting_mutation(
+        SETTING_SPECS["character.language_preference"],
+        "ja",
+        lanlan_name="Lanlan",
+        lang="en",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res_unset == {"success": False, "error": "ledger_write_failed"}
+    assert apply_calls == []  # begin failed before anything was written
+
+    # A finalize failure keeps the write (no compensating apply_hook call) and leaves an in_progress row.
+    monkeypatch.setattr(ledger, "begin_change", orig_begin)
+    monkeypatch.setattr(ledger, "finalize_change", _boom_ledger)
     res_unset = await service._apply_setting_mutation(
         SETTING_SPECS["character.language_preference"],
         "ja",
@@ -4013,9 +4086,13 @@ async def test_round2_character_language_unset_compensation_and_slow_close_frame
     )
     assert res_unset == {"success": False, "error": "ledger_write_failed"}
     assert apply_calls == [("Lanlan", "ja")]  # No second synthetic global-fallback apply_hook write!
+    leftovers = await ledger.list_changes(include_internal=True, status="in_progress")
+    assert len(leftovers) == 1 and leftovers[0]["setting_key"] == "character.language_preference"
+    assert await ledger.list_changes() == []
 
     # (b) Slow WS closed-frame send (> inline grace, < 5.0s ceiling) does not block approval and still finishes.
-    monkeypatch.setattr(ledger, "record_change", orig_record)
+    monkeypatch.setattr(ledger, "finalize_change", orig_finalize)
+    assert await ledger.abort_in_progress_change(leftovers[0]["change_id"]) is True
     close_started = asyncio.Event()
     release_close = asyncio.Event()
     close_delivered = asyncio.Event()
@@ -4253,14 +4330,14 @@ async def test_round3_persona_preset_preserves_recent_history_when_ledger_commit
     mgr.session = object()
     mgr.end_session = _fake_end_session
 
-    async def _boom_record(*_a: Any, **_kw: Any) -> dict[str, Any]:
+    async def _boom_finalize(*_a: Any, **_kw: Any) -> dict[str, Any]:
         raise RuntimeError("disk full on ledger")
 
     configure_host(
         clear_character_recent_history=_fake_clear,
         get_init_one_catgirl=lambda: _fake_init_one,
     )
-    monkeypatch.setattr(ledger, "record_change", _boom_record)
+    monkeypatch.setattr(ledger, "finalize_change", _boom_finalize)
 
     res = await service._apply_setting_mutation(
         spec,
@@ -4272,13 +4349,17 @@ async def test_round3_persona_preset_preserves_recent_history_when_ledger_commit
         ledger=ledger,
     )
     assert res == {"success": False, "error": "ledger_write_failed"}
-    # Disk rolled back + init_one re-invoked, and recent history was NEVER cleared!
-    assert init_calls == ["Lanlan", "Lanlan"]
+    # The write stays (no rollback, no second manual init_one) and recent history was NEVER cleared!
+    assert init_calls == ["Lanlan"]
     assert clear_calls == []
-    # Even a late connector settlement callback firing after failure MUST NOT clear recent history!
+    # Even a late connector settlement callback firing after failure MUST NOT clear recent history
+    # (ledger_committed was never set).
     assert len(late_settlement_cbs) == 1
     await late_settlement_cbs[0]()
     assert clear_calls == []
+    # The in_progress row still owes the clear, which startup reconciliation makes good.
+    pending = await ledger.list_pending_reconciliation(exclude_owner_id="next-proc")
+    assert len(pending) == 1 and pending[0]["pending_recent_clear"] is True
 
 
 @pytest.mark.asyncio
@@ -6057,16 +6138,16 @@ async def test_round6_expected_character_uid_forwarded_on_char_lang_write_compen
         persist_ui_language_and_sync=_persist_ui_and_sync,
     )
 
-    # 1. character.language_preference write forwards expected_character_uid="uid-1", and ledger-failure
-    #    compensation forwards BOTH expected_language="ja" AND expected_character_uid="uid-1".
+    # 1. character.language_preference write forwards expected_character_uid="uid-1"; a ledger finalize
+    #    failure keeps the write (no compensating apply) and leaves an in_progress row carrying the uid.
     spec_lang = resolve_setting_spec("character.language_preference")
     assert spec_lang is not None
-    orig_record = ledger.record_change
+    orig_finalize = ledger.finalize_change
 
-    async def _fail_record_once(*_a: Any, **_kw: Any):
+    async def _fail_finalize(*_a: Any, **_kw: Any):
         raise RuntimeError("sqlite disk full")
 
-    monkeypatch.setattr(ledger, "record_change", _fail_record_once)
+    monkeypatch.setattr(ledger, "finalize_change", _fail_finalize)
     fail_res = await service._apply_setting_mutation(
         spec_lang,
         "ja",
@@ -6077,14 +6158,19 @@ async def test_round6_expected_character_uid_forwarded_on_char_lang_write_compen
         ledger=ledger,
     )
     assert fail_res["success"] is False and fail_res["error"] == "ledger_write_failed"
-    assert len(apply_invocations) == 2
+    assert len(apply_invocations) == 1
     assert apply_invocations[0]["language"] == "ja"
     assert apply_invocations[0]["expected_character_uid"] == "uid-1"
-    assert apply_invocations[1]["language"] == "en"
-    assert apply_invocations[1]["expected_language"] == "ja"
-    assert apply_invocations[1]["expected_character_uid"] == "uid-1"
-    assert char_lang["Lanlan"] == "en"
-    monkeypatch.setattr(ledger, "record_change", orig_record)
+    assert char_lang["Lanlan"] == "ja"  # the write is kept, not rolled back
+    pending_rows = await ledger.list_pending_reconciliation(exclude_owner_id="next-proc")
+    assert len(pending_rows) == 1
+    assert pending_rows[0]["metadata"]["character_uid"] == "uid-1"
+    assert "previous_explicit_durable" in pending_rows[0]["metadata"]
+    assert pending_rows[0]["metadata"]["previous_explicit_durable"] == "en"
+    # Restore the ledger and the pre-test state so parts 2-4 run unchanged.
+    monkeypatch.setattr(ledger, "finalize_change", orig_finalize)
+    assert await ledger.abort_in_progress_change(pending_rows[0]["change_id"]) is True
+    char_lang["Lanlan"] = "en"
 
     # 2. ui.language forward apply records synced_character_uid="uid-1".
     spec_ui = resolve_setting_spec("ui.language")
@@ -6770,3 +6856,67 @@ async def test_persona_reload_notice_uses_message_code_and_single_language_fallb
         "details": {"message": service._RELOAD_PERSONA_FALLBACK},
     }
     cards.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_persona_preset_v2_custom_prompt_guard_and_joint_version_rollback(isolated_env):
+    """self_settings rejects v2-only presets on v1 custom-prompt cards and skips entire rollback on concurrent version change."""
+    from utils.config_manager import delete_reserved, get_reserved, set_reserved
+    from utils.persona_presets import build_persona_override_payload
+
+    spec = resolve_setting_spec("character.persona_preset")
+    assert spec is not None
+    cm = isolated_env["cm"]
+    sm = isolated_env["sm"]
+    ledger = isolated_env["ledger"]
+    char_payload = cm.characters["\u732b\u5a18"]["Lanlan"]
+
+    # (a) Hand-written custom system_prompt card at v1 rejects v2-only preset 'natural_chat'.
+    set_reserved(char_payload, "system_prompt", "Hand-written custom prompt for Clara.")
+    set_reserved(char_payload, "persona_prompt_version", "v1")
+    delete_reserved(char_payload, "persona_override")
+    res_reject = await service._apply_setting_mutation(
+        spec,
+        "natural_chat",
+        lanlan_name="Lanlan",
+        lang="zh-CN",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res_reject["success"] is False
+    assert res_reject["error"] == "custom_system_prompt_unsupported"
+    assert get_reserved(char_payload, "persona_override", default=None) is None
+    assert get_reserved(char_payload, "persona_prompt_version") == "v1"
+
+    # (b) Clearing classic_genki/v1 saves empty override + base v1; if concurrent writer toggles base to v2
+    # before init_one fails, surgical rollback skips the ENTIRE persona rollback (does not restore v1 override).
+    delete_reserved(char_payload, "system_prompt")
+    delete_reserved(char_payload, "persona_prompt_version")
+    v1_override = build_persona_override_payload(
+        "classic_genki",
+        source="user_selection",
+        selected_at="2026-12-07T00:00:00Z",
+        lang="zh-CN",
+        prompt_version="v1",
+    )
+    assert v1_override is not None
+    set_reserved(char_payload, "persona_override", v1_override)
+
+    async def _concurrent_v2_toggle_then_fail(_name, **_kwargs):
+        set_reserved(cm.characters["\u732b\u5a18"]["Lanlan"], "persona_prompt_version", "v2")
+        raise RuntimeError("init_one boom after concurrent v2 toggle")
+
+    configure_host(get_init_one_catgirl=lambda: _concurrent_v2_toggle_then_fail)
+    res_clear = await service._apply_setting_mutation(
+        spec,
+        None,
+        lanlan_name="Lanlan",
+        lang="zh-CN",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res_clear["success"] is False and res_clear["error"] == "persona_preset_apply_failed"
+    assert get_reserved(cm.characters["\u732b\u5a18"]["Lanlan"], "persona_prompt_version") == "v2"
+    assert get_reserved(cm.characters["\u732b\u5a18"]["Lanlan"], "persona_override", default=None) is None

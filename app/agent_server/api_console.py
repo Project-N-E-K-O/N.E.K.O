@@ -1334,6 +1334,41 @@ def build_console_router(
         ):
             raise _refuse(400, "bad_text", field="selected")
         host = await get_host()
+        from nekopower.host.governance import (
+            ApprovalValidationConflictError,
+            approval_id_from_task_id,
+            is_approval_task_id,
+        )
+
+        if is_approval_task_id(commission_id):
+            if not text.strip() and not choice:
+                raise _refuse(400, "bad_text", field="text")
+            q_id = approval_id_from_task_id(commission_id)
+            if not q_id or (question_id is not None and question_id != q_id):
+                raise _refuse(409, "not_taken")
+            governance = getattr(host, "governance", None)
+            if governance is None:
+                raise _refuse(409, "not_taken")
+            effective_note = (note or (text if choice else "")).strip()
+            if len(effective_note) > 300:
+                raise _refuse(400, "bad_text", field="note")
+            try:
+                resolved = await governance.resolve_approval_desktop(
+                    q_id,
+                    choice or text,
+                    note=effective_note,
+                    raise_on_validation_conflict=True,
+                )
+            except ValueError:
+                raise _refuse(400, "bad_text", field="choice") from None
+            except ApprovalValidationConflictError as exc:
+                raise _refuse(409, "approval_conflict", reason=exc.reason) from None
+            if resolved is None:
+                raise _refuse(409, "not_taken")
+            response: dict[str, Any] = {"success": True, "approval": resolved}
+            if note:
+                response["note_taken"] = True
+            return response
         if not text.strip() and not choice:
             # Nothing said: what was picked is the answer, where something was, and only to
             # questions that offer something to pick. Any other question would be handed nothing.
@@ -1395,20 +1430,32 @@ def build_console_router(
 
         host = await get_host()
         waiting = await host.ledger.select(statuses=("waiting_user",), oldest_first=True)
-        return {
+        questions: list[dict[str, Any]] = [
+            {
+                "task_id": commission.id,
+                "title": commission.title,
+                "lanlan_name": commission.lanlan_name,
+                "route": commission.route,
+                "question": page_question(commission.question(), commission.lang or "en"),
+            }
+            for commission in waiting
+            if commission.question()
+        ]
+        governance = getattr(host, "governance", None)
+        governance_unavailable = False
+        if governance is not None and callable(getattr(governance, "list_pending_question_rows", None)):
+            try:
+                questions.extend(await governance.list_pending_question_rows())
+            except Exception:  # noqa: BLE001 - isolate governance read failures from regular commission questions
+                logger.warning("reading pending governance approval cards failed", exc_info=True)
+                governance_unavailable = True
+        body: dict[str, Any] = {
             "success": True,
-            "questions": [
-                {
-                    "task_id": commission.id,
-                    "title": commission.title,
-                    "lanlan_name": commission.lanlan_name,
-                    "route": commission.route,
-                    "question": page_question(commission.question(), commission.lang or "en"),
-                }
-                for commission in waiting
-                if commission.question()
-            ],
+            "questions": questions,
         }
+        if governance_unavailable:
+            body["governance_unavailable"] = True
+        return body
 
     @router.post("/commissions/{commission_id}/stop")
     async def stop_commission(commission_id: str) -> dict[str, Any]:
@@ -2253,5 +2300,9 @@ def build_console_router(
         if result is None:
             raise _refuse(404, "no_cron_job")
         return {"success": True, **result}
+
+    from .api_messenger import register_messenger_console_routes
+
+    register_messenger_console_routes(router, get_host, character=character, refuse=_refuse)
 
     return router

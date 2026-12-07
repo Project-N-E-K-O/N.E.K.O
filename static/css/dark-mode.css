@@ -988,10 +988,6 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
   border-color: #3a5a6e;
 }
 
-[data-theme="dark"] .api-key-info.newbie-recommend {
-  background: #2d2d2d;
-}
-
 [data-theme="dark"] .api-key-info h3,
 [data-theme="dark"] .api-key-info li {
   color: #4aa3df;

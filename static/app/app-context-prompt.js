@@ -7,6 +7,8 @@
  *
  * 本模块只负责「要不要弹 + 弹什么 + 用户选了之后改哪个设置」：
  *   - 对所有用户生效（原 A/B 实验组 vision_chat_default_off 的机制已合并进 main）；
+ *   - activityContextPromptEnabled 可持久关闭两类提示，不改变主动搭话或屏幕来源；
+ *     设置里的开关和弹窗里的「不再提醒」改的是同一个值，拦截只在前端做；
  *   - 每个 app 会话每类（play / work）最多弹一次（模块级标志，刷新页面即新会话）；
  *   - play（游戏/娱乐）→ 问要不要开启主动搭话里的「屏幕分享来源」；
  *   - work（专注工作）→ 问要不要关掉「屏幕分享来源」避嫌（不动搭话频率，尊重用户原设定）。
@@ -43,6 +45,7 @@
     // 本会话就再也看不到这次弹窗了。按类别存（而非单槽）避免决议前先后收到
     // play + work 时只剩最后一个、另一类被吞——与「每会话每类一次」语义保持一致。
     const _pendingContexts = new Set();
+    let _pendingGeneration = 0;
 
     // 读 flag 当前值：优先 window 镜像，回退 appState。
     function _flag(name) {
@@ -216,10 +219,42 @@
         // 抑制开始时撤回尚未作答的弹窗并重新入队；已决定、只剩淡出的
         // 弹窗仍算本会话已处理，不重新提问。
         const context = _activeContext;
-        if (!context || _activePromptResolved) return;
+        if (!context || _activePromptResolved || _cancelActivePrompt || !_isEnabled()) return;
         if (context === 'play') _shownPlay = false;
         else if (context === 'work') _shownWork = false;
         _pendingContexts.add(context);
+        _cancelActivePrompt = true;
+        if (_activePromptOverlay && typeof _activePromptOverlay.click === 'function') {
+            _activePromptOverlay.click();
+        }
+    }
+
+    function _isEnabled() {
+        const value = typeof window.activityContextPromptEnabled !== 'undefined'
+            ? window.activityContextPromptEnabled : S.activityContextPromptEnabled;
+        return value !== false;
+    }
+
+    // "Don't remind me" in the dialog: the same switch as in the proactive chat
+    // settings. Screen sharing and proactive chat stay as they are; only the
+    // two suggestion dialogs stop. Saving also syncs other windows.
+    function _disableFromPrompt() {
+        _setFlag('activityContextPromptEnabled', false);
+        try {
+            if (typeof window.saveNEKOSettings === 'function') {
+                window.saveNEKOSettings();
+            }
+        } catch (e) {
+            console.warn('[context-prompt] saveNEKOSettings 失败:', e);
+        }
+        syncSetting();
+    }
+
+    function syncSetting() {
+        if (_isEnabled()) return;
+        _pendingGeneration += 1;
+        _pendingContexts.clear();
+        if (!_activeContext) return;
         _cancelActivePrompt = true;
         if (_activePromptOverlay && typeof _activePromptOverlay.click === 'function') {
             _activePromptOverlay.click();
@@ -235,16 +270,21 @@
         }
         // 请她离开模式：所有主动搭话已静默，弹窗无意义
         if (window.__nekoGoodbyeSilentState && window.__nekoGoodbyeSilentState.active) return;
-        // 教程抑制期间：暂存信号（不标已弹），收口后由 active:false 事件重放。
-        if (_isHomeTutorialSuppressing()) {
-            _pendingContexts.add(context);
-            return;
-        }
         // settings 还没合并就绪（branch 未决议，nekoTelemetryBranch 为 undefined）：暂存
         // 这次事件，等 neko:telemetry-branch-resolved 再重放。不能直接丢——后端一次性推送
         // 不会重发。GET 失败时 branch 永远 undefined、该事件也永不重放，等于 fail-closed
         // （settings 没就绪宁可漏弹，避免拿首启默认值误判 _isActionable）。
         if (typeof window.nekoTelemetryBranch === 'undefined') {
+            _pendingContexts.add(context);
+            return;
+        }
+        // Checked only once settings are merged: before that the value may be
+        // a stale local copy that the server is about to replace. Checked
+        // before tutorial buffering, so a signal that arrives while the switch
+        // is off is dropped, not replayed after a later re-enable.
+        if (!_isEnabled()) { syncSetting(); return; }
+        // 教程抑制期间：暂存信号（不标已弹），收口后由 active:false 事件重放。
+        if (_isHomeTutorialSuppressing()) {
             _pendingContexts.add(context);
             return;
         }
@@ -281,12 +321,13 @@
                 closeOnClickOutside: true,
                 closeOnEscape: true,
                 buttons: [
+                    { value: 'never', text: tr('contextPrompt.never', '不再提醒'), variant: 'secondary' },
                     { value: 'decline', text: cfg.decline, variant: 'secondary' },
                     { value: 'accept', text: cfg.accept, variant: 'primary' },
                 ],
                 onShown: function (modal) {
                     _activePromptOverlay = modal && modal.overlay ? modal.overlay : null;
-                    if (_cancelActivePrompt || S.gameRouteActive || _isGoodbyeActive()) {
+                    if (_cancelActivePrompt || !_isEnabled() || S.gameRouteActive || _isGoodbyeActive()) {
                         _cancelActivePrompt = true;
                         if (_activePromptOverlay && typeof _activePromptOverlay.click === 'function') {
                             _activePromptOverlay.click();
@@ -300,7 +341,9 @@
                     }
                 },
             });
-            if (decision === 'accept') {
+            if (decision === 'never') {
+                _disableFromPrompt();
+            } else if (decision === 'accept' && !_cancelActivePrompt && _isEnabled()) {
                 _apply(context);
             }
         } catch (e) {
@@ -323,10 +366,16 @@
     // （重放途中新攒的事件由当前弹窗 finally 再触发一次 drain 接住）。
     function _drainPending() {
         if (_pendingContexts.size === 0) return;
+        // Before settings are merged (e.g. a tutorial ends first), keep the
+        // signals: the switch value is still a local copy, and
+        // neko:telemetry-branch-resolved drains them once it is merged.
+        if (typeof window.nekoTelemetryBranch === 'undefined') return;
+        const generation = _pendingGeneration;
         const pend = Array.from(_pendingContexts);
         _pendingContexts.clear();
         (async function () {
             for (const ctx of pend) {
+                if (generation !== _pendingGeneration || !_isEnabled()) return;
                 // 按单个 ctx 隔离异常：play/work 是一次性事件，前一个意外抛错不能连累
                 // 后一个不被消费（否则那类本会话就丢了）。
                 try {
@@ -396,5 +445,5 @@
         }
     });
 
-    window.appContextPrompt = { handle };
+    window.appContextPrompt = { handle, syncSetting };
 })();

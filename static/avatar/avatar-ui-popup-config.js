@@ -47,6 +47,13 @@ function createSettingsPopupShowSync(prefix) {
         // The switch lives in the animation settings side panel, which is
         // appended to document.body, not to the popup.
         syncCheckbox(document.querySelector(`#${prefix}-mouse-tracking-toggle`), mouseTracking);
+        const contextPrompt = document.querySelector(`#${prefix}-activity-context-prompt`);
+        if (contextPrompt && typeof window.activityContextPromptEnabled !== 'undefined') {
+            contextPrompt.checked = window.activityContextPromptEnabled !== false;
+            if (typeof window.updateChatModeStyle === 'function') {
+                requestAnimationFrame(() => window.updateChatModeStyle(contextPrompt));
+            }
+        }
         if (window.CHAT_MODE_CONFIG) {
             window.CHAT_MODE_CONFIG.forEach(config => {
                 const cb = document.querySelector(`#${prefix}-proactive-${config.mode}-chat`);

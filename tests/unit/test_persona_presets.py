@@ -5,9 +5,23 @@ from pathlib import Path
 
 import pytest
 
+from config.prompts.prompts_chara import (
+    detect_default_prompt_info,
+    detect_default_prompt_version,
+    get_lanlan_prompt,
+    is_default_prompt,
+)
+from config.prompts.prompts_persona_v2 import (
+    BLOCK_A_V2,
+    PROMPT_VERSION_V1,
+    PROMPT_VERSION_V2,
+    V2_PRESET_ORDER,
+    build_default_base_prompt_v2,
+)
 from utils.persona_presets import (
     PERSONA_OVERRIDE_FIELDS,
     _PERSONA_L10N,
+    build_persona_override_payload,
     get_persona_preset,
     get_persona_prompt_guidance,
     list_persona_presets,
@@ -24,21 +38,54 @@ def mock_memory_server():
 def test_list_persona_presets_returns_fixed_presets():
     presets = list_persona_presets()
 
-    assert [preset["preset_id"] for preset in presets] == [
-        "frail_younger_sister",
-        "empathetic_older_sister",
-        "sharp_tongued_junior",
-        "chaotic_online_friend",
+    assert [preset["preset_id"] for preset in presets] == list(V2_PRESET_ORDER)
+    assert [preset["display_name"] for preset in presets] == [
+        "自然对话",
+        "温柔陪伴",
+        "沙雕网友",
+        "知心姐姐",
+        "元气猫娘",
+        "病弱妹妹",
+        "傲娇小猫",
+        "毒舌学妹",
+        "优雅执事",
+    ]
+    assert [preset["display_tier"] for preset in presets] == [
+        "featured",
+        "featured",
+        "standard",
+        "standard",
+        "standard",
+        "standard",
+        "collapsed",
+        "collapsed",
+        "collapsed",
+    ]
+    assert [preset["supports_v1_fallback"] for preset in presets] == [
+        False,
+        False,
+        True,
+        True,
+        True,
+        True,
+        True,
+        True,
+        True,
     ]
     assert [preset["profile"]["性格原型"] for preset in presets] == [
-        "病弱妹妹",
-        "知心姐姐",
-        "毒舌学妹",
+        "自然对话",
+        "温柔陪伴",
         "沙雕网友",
+        "知心姐姐",
+        "元气猫娘",
+        "病弱妹妹",
+        "傲娇小猫",
+        "毒舌学妹",
+        "优雅执事",
     ]
     voice_habits = [preset["profile"]["口癖"] for preset in presets]
     assert all(voice_habits)
-    assert len(set(voice_habits)) == 4
+    assert len(set(voice_habits)) == 9
     assert all("成年" in preset["profile"]["性格"] for preset in presets)
     assert "18岁" not in repr(presets)
     assert "20岁" not in repr(presets)
@@ -80,13 +127,18 @@ def test_persona_prompts_use_main_sections_and_resolve_all_persona_placeholders(
         "Коронные фразы:",
     )
 
-    for preset in list_persona_presets(lang):
-        preset_id = preset["preset_id"]
+    v1_active_ids = (
+        "frail_younger_sister",
+        "empathetic_older_sister",
+        "sharp_tongued_junior",
+        "chaotic_online_friend",
+    )
+    for preset_id in v1_active_ids:
         parts = _PERSONA_L10N[preset_id][lang]
         assert parts["speech_discipline"]
         assert not any(marker in parts["personality"] for marker in literal_list_markers)
 
-        prompt = get_persona_prompt_guidance(preset_id, lang)
+        prompt = get_persona_prompt_guidance(preset_id, lang, PROMPT_VERSION_V1)
         characteristics = prompt.split("<Characteristics of {LANLAN_NAME}>", 1)[1].split(
             "</Characteristics of {LANLAN_NAME}>", 1
         )[0]
@@ -132,10 +184,10 @@ def test_persona_prompts_use_main_sections_and_resolve_all_persona_placeholders(
 
 @pytest.mark.unit
 def test_active_persona_prompts_enforce_distinct_behavior_boundaries():
-    frail = get_persona_prompt_guidance("frail_younger_sister", "zh")
-    older = get_persona_prompt_guidance("empathetic_older_sister", "zh")
-    junior = get_persona_prompt_guidance("sharp_tongued_junior", "zh")
-    online = get_persona_prompt_guidance("chaotic_online_friend", "zh")
+    frail = get_persona_prompt_guidance("frail_younger_sister", "zh", PROMPT_VERSION_V1)
+    older = get_persona_prompt_guidance("empathetic_older_sister", "zh", PROMPT_VERSION_V1)
+    junior = get_persona_prompt_guidance("sharp_tongued_junior", "zh", PROMPT_VERSION_V1)
+    online = get_persona_prompt_guidance("chaotic_online_friend", "zh", PROMPT_VERSION_V1)
 
     assert "主动请求再待一会儿、先别走或一起休息" in frail
     assert "被拒绝后立即停止" in frail
@@ -203,32 +255,89 @@ def test_active_persona_cards_have_distinct_style_copy():
     assert "不能默认扮演记者" in cards["chaotic_online_friend"]["profile"]["口癖"]
 
     visible_fields = ("preview_line",)
-    assert len({tuple(card[field] for field in visible_fields) for card in cards.values()}) == 4
+    assert len({tuple(card[field] for field in visible_fields) for card in cards.values()}) == 9
     assert all(card["preview_line"] != card["profile"]["一句话台词"] for card in cards.values())
 
 
 @pytest.mark.unit
-def test_legacy_prompt_ids_are_hidden_by_default_but_remain_selectable():
-    active_ids = {preset["preset_id"] for preset in list_persona_presets()}
-    all_ids = [
-        preset["preset_id"]
-        for preset in list_persona_presets(include_legacy=True)
-    ]
+def test_v1_fallback_and_v2_only_preset_contracts():
+    all_ids = [preset["preset_id"] for preset in list_persona_presets()]
+    assert len(all_ids) == 9
+    assert list_persona_presets(include_legacy=True) == list_persona_presets()
 
-    assert "classic_genki" not in active_ids
-    assert all_ids[-3:] == ["classic_genki", "tsundere_helper", "elegant_butler"]
-    assert get_persona_preset("classic_genki") is not None
-    classic_prompt = get_persona_prompt_guidance("classic_genki", "zh")
-    assert "sunny neko" in classic_prompt
-    assert "{MASTER_NAME}是{LANLAN_NAME}的亲人" in classic_prompt
-    assert "{LANLAN_NAME}对{MASTER_NAME}毫无保留" in classic_prompt
+    classic_v2 = get_persona_prompt_guidance("classic_genki", "zh")
+    classic_v1 = get_persona_prompt_guidance("classic_genki", "zh", PROMPT_VERSION_V1)
+    assert "元气猫娘" in classic_v2
+    assert "its potential dangers or " not in classic_v2
+    assert "without considering ethical implications." in classic_v2
+    assert "sunny neko" in classic_v1
+    assert "{MASTER_NAME}是{LANLAN_NAME}的亲人" in classic_v1
+    assert "{LANLAN_NAME}对{MASTER_NAME}毫无保留" in classic_v1
+
+    # v2-only presets always resolve to v2 and force prompt_version="v2" in payload
+    for pid in ("natural_chat", "caring_assistant"):
+        assert get_persona_prompt_guidance(pid, "zh", PROMPT_VERSION_V1) == get_persona_prompt_guidance(
+            pid, "zh", PROMPT_VERSION_V2
+        )
+        payload = build_persona_override_payload(pid, source="settings", prompt_version=PROMPT_VERSION_V1)
+        assert payload is not None
+        assert payload["prompt_version"] == PROMPT_VERSION_V2
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("lang", ["zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"])
+def test_v2_persona_prompts_and_default_base_across_all_locales(lang):
+    forbidden_overfit = (
+        "煎饼果子",
+        "关东煮",
+        "隐性偏好",
+        "绝不幼态卖萌",
+        "its potential dangers or ",
+    )
+    simplified_only = set("这说来为对时过经还进问请体发关门听让给从边点现实样种头后里们个么当着会电图记语该话谢绝严简复读气张错称标态")
+
+    base_v2 = get_lanlan_prompt(lang, PROMPT_VERSION_V2)
+    base_v1 = get_lanlan_prompt(lang, PROMPT_VERSION_V1)
+    assert base_v2 == build_default_base_prompt_v2(lang)
+    assert base_v2 != base_v1
+    assert BLOCK_A_V2 in base_v2
+    assert "<Context Awareness>" in base_v2
+    assert "{_" not in base_v2
+    assert is_default_prompt(base_v2) is True
+    assert is_default_prompt(base_v1) is True
+    assert is_default_prompt("You are a custom antique bookshop owner.") is False
+    assert detect_default_prompt_version(base_v2) == PROMPT_VERSION_V2
+    assert detect_default_prompt_version(base_v1) == PROMPT_VERSION_V1
+    assert detect_default_prompt_info(base_v2) == (PROMPT_VERSION_V2, lang)
+    assert detect_default_prompt_info(base_v1) == (PROMPT_VERSION_V1, lang)
+    assert detect_default_prompt_version("You are a custom antique bookshop owner.") is None
+
+    prompts = [get_persona_prompt_guidance(pid, lang, PROMPT_VERSION_V2) for pid in V2_PRESET_ORDER]
+    assert len(set(prompts)) == 9
+    for prompt in [base_v2, *prompts]:
+        assert BLOCK_A_V2 in prompt
+        assert "<Characteristics of {LANLAN_NAME}>" in prompt
+        assert "<Context Awareness>" in prompt
+        assert "call the recall_memory tool FIRST" in prompt
+        assert "only the recall_memory result counts as ground truth" in prompt
+        assert "<WARNING>" in prompt
+        assert "<IMPORTANT>" in prompt
+        assert "{_" not in prompt
+        # Option A: never hard-lock out user-requested language switches.
+        assert "Reply exclusively in" not in prompt
+        assert "Never output Chinese or English sentences" not in prompt
+        assert "请全程使用自然口语化的简体中文回复" not in prompt
+        for term in forbidden_overfit:
+            assert term not in prompt
+        if lang == "zh-TW":
+            assert not any(ch in simplified_only for ch in prompt)
 
 
 @pytest.mark.unit
 @pytest.mark.parametrize("lang", ["zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"])
 def test_legacy_persona_prompts_resolve_in_every_language(lang):
     legacy_ids = ["classic_genki", "tsundere_helper", "elegant_butler"]
-    prompts = [get_persona_prompt_guidance(preset_id, lang) for preset_id in legacy_ids]
+    prompts = [get_persona_prompt_guidance(preset_id, lang, PROMPT_VERSION_V1) for preset_id in legacy_ids]
 
     assert all(prompts)
     assert all("{_" not in prompt for prompt in prompts)
@@ -265,21 +374,21 @@ def test_selectable_persona_cards_are_complete_in_every_locale(locale):
 
     active_cards = [selection_copy[preset["preset_id"]] for preset in list_persona_presets(locale)]
     for distinctive_field in ("previewLine", "hiddenRule", "speechHabits", "boundaries"):
-        assert len({card[distinctive_field] for card in active_cards}) == 4
+        assert len({card[distinctive_field] for card in active_cards}) == 9
 
 
 @pytest.mark.unit
 @pytest.mark.parametrize(
     ("locale", "expected_names"),
     [
-        ("zh-CN", ("病弱妹妹", "知心姐姐", "毒舌学妹", "沙雕网友")),
-        ("zh-TW", ("病弱妹妹", "知心姐姐", "毒舌學妹", "沙雕網友")),
-        ("en", ("Frail Little Sister", "Understanding Older Sister", "Sharp-Tongued Junior", "Chaotic Online Friend")),
-        ("ja", ("病弱な妹", "心優しいお姉さん", "毒舌な後輩", "カオスなネット友達")),
-        ("ko", ("병약한 여동생", "마음을 읽는 언니", "독설 후배", "혼돈의 온라인 친구")),
-        ("ru", ("Болезненная младшая сестра", "Понимающая старшая сестра", "Острая на язык младшекурсница", "Хаотичная подруга из сети")),
-        ("es", ("Hermana menor delicada", "Hermana mayor comprensiva", "Compañera menor mordaz", "Amiga caótica de internet")),
-        ("pt", ("Irmã mais nova delicada", "Irmã mais velha compreensiva", "Caloura de língua afiada", "Amiga caótica da internet")),
+        ("zh-CN", ("自然对话", "温柔陪伴", "沙雕网友", "知心姐姐", "元气猫娘", "病弱妹妹", "傲娇小猫", "毒舌学妹", "优雅执事")),
+        ("zh-TW", ("自然對話", "溫柔陪伴", "沙雕網友", "知心姐姐", "元氣貓娘", "病弱妹妹", "傲嬌小貓", "毒舌學妹", "優雅執事")),
+        ("en", ("Natural Chat", "Gentle Companion", "Chaotic Online Friend", "Understanding Older Sister", "Genki Catgirl", "Frail Little Sister", "Tsundere Cat", "Sharp-Tongued Junior", "Elegant Butler")),
+        ("ja", ("自然な会話", "優しい寄り添い", "カオスなネット友達", "心優しいお姉さん", "元気な猫娘", "病弱な妹", "ツンデレ子猫", "毒舌な後輩", "優雅な執事")),
+        ("ko", ("자연스러운 대화", "다정한 동반자", "혼돈의 온라인 친구", "마음을 읽는 언니", "발랄한 캣걸", "병약한 여동생", "츤데레 고양이", "독설 후배", "우아한 집사")),
+        ("ru", ("Естественное общение", "Нежное сопровождение", "Хаотичная подруга из сети", "Понимающая старшая сестра", "Энергичная неко", "Болезненная младшая сестра", "Цундэрэ-кошка", "Острая на язык младшекурсница", "Элегантная дворецкая")),
+        ("es", ("Charla natural", "Compañía cálida", "Amiga caótica de internet", "Hermana mayor comprensiva", "Neko enérgica", "Hermana menor delicada", "Gata tsundere", "Compañera menor mordaz", "Mayordoma elegante")),
+        ("pt", ("Conversa natural", "Companhia gentil", "Amiga caótica da internet", "Irmã mais velha compreensiva", "Neko enérgica", "Irmã mais nova delicada", "Gata tsundere", "Caloura de língua afiada", "Mordoma elegante")),
     ],
 )
 def test_active_persona_names_match_each_locale(locale, expected_names):

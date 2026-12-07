@@ -62,6 +62,13 @@ from config.prompts.prompts_memory import (
     get_recent_history_manager_prompt, get_detailed_recent_history_manager_prompt,
     get_further_summarize_prompt, get_history_review_prompt,
     get_summary_stale_hint, render_summary_experience_addendum,
+    get_playing_game_context_tag, get_recent_compress_playing_game_addendum,
+)
+from memory.message_sources import (
+    PLAYING_GAME_KEY,
+    has_playing_game_context,
+    message_playing_game,
+    validate_playing_game,
 )
 from utils.cloudsave_runtime import MaintenanceModeError, assert_cloudsave_writable
 from utils.language_utils import (
@@ -1749,6 +1756,7 @@ class CompressedRecentHistoryManager:
             timeout=30, max_retries=0,
             max_completion_tokens=LLM_OUTPUT_GUARD_MAX_TOKENS,  # runaway guard; generous so variable-length summary/JSON isn't truncated
             provider_type=api_config.get('provider_type'),
+            api_protocol=api_config.get('api_protocol'),
         )
 
     def _get_review_llm(self, max_completion_tokens: int = MEMORY_THINKING_OUTPUT_MAX_TOKENS):
@@ -1774,8 +1782,12 @@ class CompressedRecentHistoryManager:
             api_config['api_key'] or None,
             timeout=MEMORY_LLM_HARD_TIMEOUT_SECONDS, max_retries=0,
             max_completion_tokens=max_completion_tokens,  # thinking shares this budget with the corrected-dialogue JSON
-            extra_body=memory_thinking_extra_body(api_config['base_url'], max_completion_tokens),
+            extra_body=memory_thinking_extra_body(api_config.get('api_protocol'), max_completion_tokens),
             provider_type=api_config.get('provider_type'),
+            api_protocol=api_config.get('api_protocol'),
+            # Review thinks on purpose: a chat_template slot must send
+            # enable_thinking=true, not the normal-turn false.
+            thinking_on=True,
         )
 
     def _append_and_persist_locked(
@@ -2651,7 +2663,7 @@ class CompressedRecentHistoryManager:
             for msg in locale_messages
         )
 
-    def _render_messages_to_text(self, messages, lanlan_name):
+    def _render_messages_to_text(self, messages, lanlan_name, *, lang=None):
         """Render messages for summary LLM with head/tail-preserving truncation and role prefixes.  # noqa: DOCSTRING_CJK
 
         Messages exceeding RECENT_PER_MESSAGE_MAX_TOKENS retain both ends
@@ -2660,13 +2672,29 @@ class CompressedRecentHistoryManager:
         """
         name_mapping = self.name_mapping.copy()
         name_mapping['ai'] = lanlan_name
+        resolved_lang = lang
         lines = []
         for msg in messages:
-            role = name_mapping.get(getattr(msg, 'type', ''), getattr(msg, 'type', ''))
-            lines.append(f"{role} | {self._render_message_content(msg)}")
+            role_type = getattr(msg, 'type', '')
+            role = name_mapping.get(role_type, role_type)
+            playing_game = message_playing_game(msg, role_type)
+            prefix = role
+            if playing_game is not None:
+                if resolved_lang is None:
+                    resolved_lang = _detect_recent_prompt_language(
+                        self._summary_prompt_locale_text(messages),
+                    )
+                tag = get_playing_game_context_tag(
+                    playing_game[0], playing_game[1], resolved_lang,
+                )
+                if tag:
+                    prefix = f"{role} {tag}"
+            lines.append(f"{prefix} | {self._render_message_content(msg)}")
         return "\n".join(lines)
 
-    def _build_summary_prompt(self, messages_text, detailed, *, locale_text=None):
+    def _build_summary_prompt(
+        self, messages_text, detailed, *, locale_text=None, has_playing_game: bool = False,
+    ):
         """Build Stage-1 summary prompt without stale-hint prefix, shared by single compression and segmented map.
 
         ``{MASTER_NAME}`` is a literal placeholder for master's real name in negative-feedback retention
@@ -2679,15 +2707,21 @@ class CompressedRecentHistoryManager:
         )
         master_name = self.name_mapping['human']
         if not detailed:
-            return (
+            prompt = (
                 get_recent_history_manager_prompt(lang)
                 .replace("%s", messages_text)
                 .replace("{MASTER_NAME}", master_name)
             )
-        return (
-            (get_detailed_recent_history_manager_prompt(lang) % messages_text)
-            .replace("{MASTER_NAME}", master_name)
-        )
+        else:
+            prompt = (
+                (get_detailed_recent_history_manager_prompt(lang) % messages_text)
+                .replace("{MASTER_NAME}", master_name)
+            )
+        if has_playing_game:
+            prompt += "\n\n" + get_recent_compress_playing_game_addendum(lang).replace(
+                "{MASTER_NAME}", master_name,
+            )
+        return prompt
 
     async def _invoke_summary_llm(self, prompt, *, extras=None):
         """Call summary LLM (3 retries + exponential network/429 backoff); return summary string on success,
@@ -2749,14 +2783,14 @@ class CompressedRecentHistoryManager:
                 retries += 1
         return None
 
-    def _split_messages_by_budget(self, messages, lanlan_name):
+    def _split_messages_by_budget(self, messages, lanlan_name, *, lang=None):
         """Split messages by rendered cumulative tokens, each ≤ RECENT_COMPRESS_INPUT_BUDGET_TOKENS.
         Never split individual messages, already truncated per message to ≤500 tokens."""
         from utils.tokenize import count_tokens
         budget = RECENT_COMPRESS_INPUT_BUDGET_TOKENS
         chunks, cur, cur_tok = [], [], 0
         for msg in messages:
-            t = count_tokens(self._render_messages_to_text([msg], lanlan_name))
+            t = count_tokens(self._render_messages_to_text([msg], lanlan_name, lang=lang))
             if cur and cur_tok + t > budget:
                 chunks.append(cur)
                 cur, cur_tok = [], 0
@@ -2791,7 +2825,8 @@ class CompressedRecentHistoryManager:
             if locale_text is not None
             else self._summary_prompt_locale_text(messages)
         )
-        chunks = self._split_messages_by_budget(messages, lanlan_name)
+        overall_lang = _detect_recent_prompt_language(overall_locale)
+        chunks = self._split_messages_by_budget(messages, lanlan_name, lang=overall_lang)
         partials = []
         for chunk in chunks:
             has_user = any(
@@ -2803,11 +2838,14 @@ class CompressedRecentHistoryManager:
                 if has_user
                 else overall_locale
             )
+            chunk_lang = _detect_recent_prompt_language(chunk_locale)
+            chunk_has_game = has_playing_game_context(chunk)
             s = await self._invoke_summary_llm(
                 self._build_summary_prompt(
-                    self._render_messages_to_text(chunk, lanlan_name),
+                    self._render_messages_to_text(chunk, lanlan_name, lang=chunk_lang),
                     detailed,
                     locale_text=chunk_locale,
+                    has_playing_game=chunk_has_game,
                 )
             )
             if s is None:
@@ -2855,8 +2893,10 @@ class CompressedRecentHistoryManager:
         # replies without source labels, but with every comment kept, so no
         # content the user saw is lost to the summary.
         messages = strip_screen_labels(list(messages))
-        messages_text = self._render_messages_to_text(messages, lanlan_name)
         locale_text = self._summary_prompt_locale_text(messages)
+        lang = _detect_recent_prompt_language(locale_text)
+        messages_text = self._render_messages_to_text(messages, lanlan_name, lang=lang)
+        was_segmented = False
         # Oversized input (growing uncompressible backlog) → segmented map-reduce first to reduce
         # per-call input and avoid timeout. Normal input bypasses this path.
         if await acount_tokens(messages_text) > RECENT_COMPRESS_INPUT_BUDGET_TOKENS:
@@ -2867,12 +2907,13 @@ class CompressedRecentHistoryManager:
                 logger.warning(f"[RecentHistory] {lanlan_name} 分段压缩失败，跳过本轮压缩")
                 return None
             messages_text = reduced
+            was_segmented = True
 
-        lang = _detect_recent_prompt_language(locale_text)
         prompt = self._build_summary_prompt(
             messages_text,
             detailed,
             locale_text=locale_text,
+            has_playing_game=(not was_segmented and has_playing_game_context(messages)),
         )
         # Shared experiences ride this call: only the final Stage-1 prompt asks
         # for them (never a segment or a reduce step), and only when the user
@@ -3514,10 +3555,33 @@ class CompressedRecentHistoryManager:
                     diary_key = diary_keys.pop(source_slot, None)
                     if diary_key is not None:
                         sync_metadata[recent_file.RECENT_IDEMPOTENCY_META_KEY] = diary_key
-                    if sync_metadata:
+                    rep_meta = dict(message_metadata(replacement))
+                    stripped_untrusted_game = False
+                    validated_game = (
+                        validate_playing_game(source.get(PLAYING_GAME_KEY))
+                        if getattr(replacement, 'type', '') in ('human', 'user')
+                        else None
+                    )
+                    if validated_game is not None:
+                        canonical, alias = validated_game
+                        sync_metadata[PLAYING_GAME_KEY] = {
+                            'canonical': canonical,
+                            'alias': alias,
+                        }
+                    elif PLAYING_GAME_KEY in rep_meta and source_index not in truncated_set:
+                        rep_meta.pop(PLAYING_GAME_KEY, None)
+                        stripped_untrusted_game = True
+                    if sync_metadata or stripped_untrusted_game:
                         replacement = _copy_message_metadata(
-                            replacement, {**message_metadata(replacement), **sync_metadata},
+                            replacement, {**rep_meta, **sync_metadata},
                         )
+                else:
+                    rep_meta = message_metadata(replacement)
+                    if PLAYING_GAME_KEY in rep_meta:
+                        cleaned_meta = {
+                            k: v for k, v in rep_meta.items() if k != PLAYING_GAME_KEY
+                        }
+                        replacement = _copy_message_metadata(replacement, cleaned_meta)
                 retained.append(replacement)
                 retained_sources.append(source_index)
             take_count = min(capacity, len(retained))

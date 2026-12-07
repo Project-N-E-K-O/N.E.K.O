@@ -369,6 +369,8 @@ class GreetingMixin:
 
             async with self.lock:
                 self.current_speech_id = str(uuid4())
+                # A turn she starts herself: the toolkit refuses calls from it.
+                self._assistant_turn_speech_id = self.current_speech_id
                 self._tts_done_queued_for_turn = False
 
             if hasattr(self.session, 'update_max_response_length'):
@@ -718,12 +720,17 @@ class GreetingMixin:
             ),
         )
 
-        async def _record_committed_side_effects() -> None:
+        async def _record_committed_side_effects(spoken_text: str) -> None:
             if surfaced_topic_key:
                 try:
                     surfaced_resp = await _mem_client.post(
                         f"http://127.0.0.1:{greeting_memory_server_port}/record_surfaced/{greeting_name}",
-                        json={"reflection_ids": [surfaced_topic_key]},
+                        # The reflection waits for the user's feedback only
+                        # if the greeting actually brought it up.
+                        json={
+                            "reflection_ids": [surfaced_topic_key],
+                            "spoken_text": spoken_text,
+                        },
                         timeout=5.0,
                     )
                     if not surfaced_resp.is_success:
@@ -819,7 +826,7 @@ class GreetingMixin:
                 )
 
             if surfaced_topic_key or _holiday_token is not None:
-                self._fire_task(_record_committed_side_effects())
+                self._fire_task(_record_committed_side_effects(bookkeeping_text))
 
         logger.debug(
             "[%s] trigger_greeting: instruction built "
@@ -861,6 +868,8 @@ class GreetingMixin:
                         logger.info("[%s] trigger_greeting: preempted before sid claim, skipping", self.lanlan_name)
                         return
                     self.current_speech_id = str(uuid4())
+                    # A turn she starts herself: the toolkit refuses calls from it.
+                    self._assistant_turn_speech_id = self.current_speech_id
                     self._tts_done_queued_for_turn = False
                     self._tts_done_pending_until_ready = False
                     proactive_sid = self.current_speech_id
@@ -1103,6 +1112,8 @@ class GreetingMixin:
                         logger.info("[%s] trigger_cat_greeting: preempted before sid claim, skipping", self.lanlan_name)
                         return
                     self.current_speech_id = str(uuid4())
+                    # A turn she starts herself: the toolkit refuses calls from it.
+                    self._assistant_turn_speech_id = self.current_speech_id
                     self._tts_done_queued_for_turn = False
                     self._tts_done_pending_until_ready = False
                     proactive_sid = self.current_speech_id
@@ -1235,6 +1246,8 @@ class GreetingMixin:
                         logger.info("[%s] trigger_new_character_greeting: preempted before sid claim, skipping", self.lanlan_name)
                         return
                     self.current_speech_id = str(uuid4())
+                    # A turn she starts herself: the toolkit refuses calls from it.
+                    self._assistant_turn_speech_id = self.current_speech_id
                     self._tts_done_queued_for_turn = False
                     self._tts_done_pending_until_ready = False
                     proactive_sid = self.current_speech_id

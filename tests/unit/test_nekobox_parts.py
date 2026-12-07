@@ -15,7 +15,7 @@ import pytest
 import tests.nekobox
 from tests.nekobox import __main__ as cli
 from tests.nekobox import atomic_io, keys, loops, paths, realroot
-from tests.nekobox.config import Ports, RunConfigError, load_run_config, parse_run_config
+from tests.nekobox.config import Ports, Routine, RunConfigError, load_run_config, parse_run_config
 from tests.nekobox.frontend.headless import HeadlessFrontend
 from tests.nekobox.llm import FORBIDDEN_EXTRA_BODY_KEYS
 from tests.nekobox.recorder import RunRecorder
@@ -37,15 +37,19 @@ def _module_names() -> list[str]:
 
 def test_every_nekobox_module_imports():
     names = _module_names()
-    assert "tests.nekobox.judge.judge_runner" in names and "tests.nekobox.engine" in names
+    assert "tests.nekobox.evals.judge_model" in names and "tests.nekobox.engine" in names
     for name in names:
         importlib.import_module(name)
 
 
 def test_nothing_of_the_old_testbench_is_left_importable():
     names = _module_names()
-    removed = ("pipeline", "routers", "sandbox", "virtual_clock", "session_store", "chat_runner", "memory_runner")
+    # ``tests.nekobox.evals.pipeline`` is the evaluation's own; the old testbench had one at its top level.
+    removed = ("routers", "sandbox", "virtual_clock", "session_store", "chat_runner", "memory_runner")
     assert not [name for name in names if name.rsplit(".", 1)[-1] in removed]
+    assert "tests.nekobox.pipeline" not in names
+    # The schema-driven scorer kept from the testbench went when the evaluation got its own judges.
+    assert not [name for name in names if name.startswith("tests.nekobox.judge")]
     # A checkout that had the old directory keeps it after switching branches
     # (git leaves untracked caches and local data behind), so "is it gone" is
     # asked of its source files, not of the directory.
@@ -62,7 +66,8 @@ def test_orchestrator_side_imports_no_product_module(tmp_path):
     code = (
         "import json, sys\n"
         "from pathlib import Path\n"
-        "import tests.nekobox.engine, tests.nekobox.__main__, tests.nekobox.judge.judge_runner\n"
+        "import tests.nekobox.engine, tests.nekobox.__main__, tests.nekobox.mcp_server\n"
+        "import tests.nekobox.evals.pipeline, tests.nekobox.evals.patrol\n"
         "from tests.nekobox.config import Ports\n"
         "from tests.nekobox.stack import process, provision\n"
         "process.arm_write_guard()\n"
@@ -104,22 +109,6 @@ def test_child_environment_carries_what_the_shared_isolation_helper_sets(tmp_pat
             assert env[key].split(os.pathsep)[: len(value.split(os.pathsep))] == value.split(os.pathsep)
         else:
             assert env.get(key) == value, key
-
-
-def test_judge_material_loads_its_shipped_schemas():
-    from tests.nekobox.judge import judge_runner, scoring_schema
-    from tests.nekobox.model_config import ModelGroupConfig
-
-    listed = scoring_schema.list_schemas()
-    ids = {item["id"] for item in listed}
-    assert {"builtin_human_like", "builtin_prompt_test", "builtin_comparative_basic"} <= ids
-    schema = judge_runner.load_schema_by_id("builtin_human_like")
-    judger = judge_runner.make_judger(
-        judge_model=ModelGroupConfig(base_url="http://example.invalid/v1", model="m"), schema=schema
-    )
-    assert judger._resolve_config().model == "m"
-    with pytest.raises(judge_runner.JudgeRunError):
-        judge_runner.make_judger(judge_model=ModelGroupConfig(), schema=schema)._resolve_config()
 
 
 # ------------------------------------------------------------------ run config
@@ -194,12 +183,17 @@ def test_values_of_the_wrong_kind_are_refused_by_name_when_the_file_is_read():
         ("simuser", "timeout", True, "a number"),
         ("simuser", "key_source", None, "an object"),
         ("simuser", "key_source", "file_section", "an object"),
+        ("simuser", "budget_usd", -1.0, "0 or more"),
+        ("simuser", "budget_usd", float("inf"), "0 or more"),
+        ("simuser", "budget_usd", float("nan"), "0 or more"),
+        ("simuser", "floor_messages_per_day", -1, "0 or more"),
+        ("simuser", "floor_refusals", 2.5, "whole number"),
         ("ports", "base", "47900", "whole number"),
         ("ports", "base", 47900.5, "whole number"),
         ("ports", "base", 0, "whole number"),
         ("ports", "base", 65500, "whole number"),
-        ("routine", "wake_time", 740, "a string"),
-        ("routine", "morning_turns", "3-6", "a list"),
+        ("routine", "monday", "07:50-08:40", "a list"),
+        ("routine", "skip_day_probability", 0.07, "a list"),
         ("proactive", "max_requests_per_linger", 2.5, "whole number"),
         ("proactive", "enabled", "yes", "true or false"),
         ("neko", "core_config_overrides", [], "an object"),
@@ -209,11 +203,11 @@ def test_values_of_the_wrong_kind_are_refused_by_name_when_the_file_is_read():
     # Lists are checked down to their items: a range is exactly two of the
     # declared kind, an open-ended list any number of them.
     for section, key, value, said in (
-        ("routine", "morning_turns", [3], "'routine.morning_turns' must have exactly 2 items"),
-        ("routine", "morning_turns", [3, 6, 9], "'routine.morning_turns' must have exactly 2 items"),
-        ("routine", "morning_turns", ["abc", 6], "'routine.morning_turns.0.' must be a whole number"),
-        ("routine", "morning_turns", [3, 6.5], "'routine.morning_turns.1.' must be a whole number"),
-        ("routine", "morning_chat_window", ["07:50", 840], "'routine.morning_chat_window.1.' must be a string"),
+        ("routine", "monday", [["morning", "07:50", "08:40"]], r"'routine.monday.0.' must have exactly 4 items"),
+        ("routine", "monday", [["morning", "07:50", 840, 0.5]], r"'routine.monday.0..2.' must be a string"),
+        ("routine", "monday", [["morning", "07:50", "08:40", "often"]], r"'routine.monday.0..3.' must be a number"),
+        ("routine", "skip_day_probability", [0.1] * 6, "'routine.skip_day_probability' must have exactly 7 items"),
+        ("app_closed", "overnight", [[0.3, 0.5, 0.2]], r"'app_closed.overnight.0.' must have exactly 2 items"),
         ("routine", "never_skip_days", [1, "two"], "'routine.never_skip_days.1.' must be a whole number"),
         ("speed", "read_seconds_bounds", [2.0], "'speed.read_seconds_bounds' must have exactly 2 items"),
         ("proactive", "enabled_modes", ["video", 3], "'proactive.enabled_modes.1.' must be a string"),
@@ -221,11 +215,20 @@ def test_values_of_the_wrong_kind_are_refused_by_name_when_the_file_is_read():
         with pytest.raises(RunConfigError, match=said):
             parse_run_config({**base, section: {key: value}})
     # A pair of numbers is a range and has an order; a pair of times may run past midnight.
-    for section, key, value in (("routine", "morning_turns", [6, 3]), ("speed", "read_seconds_bounds", [25.0, 2.0]),
+    for section, key, value in (("app_closed", "crash_after_seconds", [600, 60]), ("speed", "read_seconds_bounds", [25.0, 2.0]),
                                 ("proactive", "linger_seconds", [900, 120])):
         with pytest.raises(RunConfigError, match=f"'{section}.{key}' is a range"):
             parse_run_config({**base, section: {key: value}})
-    assert parse_run_config({**base, "routine": {"late_night_window": ["23:40", "01:30"], "morning_turns": [4, 4]}})
+    assert parse_run_config({**base, "routine": {"monday": [["late_night", "23:40", "01:30", 0.5]]}})
+    # Two chances are not a range: their order is theirs.
+    assert parse_run_config({**base, "app_closed": {"leaving_for_work": [0.7, 0.1]}}).app_closed.leaving_for_work == (0.7, 0.1)
+    for closed, said in (({"leaving_for_work": [0.7, 0.5]}, "together at most 1"), ({"overnight": [[0.3, 0.5]] * 6}, "7 pairs"),
+                         ({"restart_probability": 1.5}, "between 0 and 1")):
+        with pytest.raises(RunConfigError, match=said):
+            parse_run_config({**base, "app_closed": closed})
+    for bands in ([[0.5, 20.0, 90.0]], [[1.0, 90.0, 20.0]], []):
+        with pytest.raises(RunConfigError, match="turn_seconds"):
+            parse_run_config({**base, "speed": {"turn_seconds": bands}})
     # The top-level values are checked like the rest: the string "false" is not a boolean.
     for key, value, said in (("greeting", "false", "'greeting' must be true or false"), ("greeting", 0, "'greeting' must be"),
                              ("persona", 7, "'persona' must be a string"), ("name", ["x"], "'name' must be a string"),
@@ -234,9 +237,9 @@ def test_values_of_the_wrong_kind_are_refused_by_name_when_the_file_is_read():
         with pytest.raises(RunConfigError, match=said):
             parse_run_config({**base, key: value})
     assert parse_run_config({**base, "greeting": False}).greeting is False
-    open_ended = parse_run_config({**base, "routine": {"never_skip_days": [], "morning_turns": [3, 6]},
+    open_ended = parse_run_config({**base, "routine": {"never_skip_days": [], "monday": []},
                                    "proactive": {"enabled_modes": ["video"]}, "speed": {"read_seconds_bounds": [2, 25.5]}})
-    assert open_ended.routine.never_skip_days == () and open_ended.routine.morning_turns == (3, 6)
+    assert open_ended.routine.never_skip_days == () and open_ended.routine.monday == ()
     assert open_ended.proactive.enabled_modes == ("video",) and open_ended.speed.read_seconds_bounds == (2, 25.5)
     fine = parse_run_config({**base, "simuser": {"timeout": 90, "key_source": {"env_prefix": "NEKOBOX_SIMUSER"}},
                              "ports": {"base": 65535 - 63}, "proactive": {"enabled": False}})
@@ -301,10 +304,11 @@ def test_a_run_directory_is_always_a_plain_child_of_the_runs_directory(tmp_path,
 def test_config_lists_become_tuples_and_override_defaults():
     config = parse_run_config({
         "name": "x", "start": "2027-03-01T07:30:00",
-        "routine": {"morning_turns": [1, 2], "skip_day_probability": 0.0},
+        "routine": {"monday": [["morning", "07:00", "08:00", 1.0]], "skip_day_probability": [0, 0, 0, 0, 0, 0, 0]},
         "speed": {"wake_min_delay": 30},
     })
-    assert config.routine.morning_turns == (1, 2)
+    assert config.routine.monday == (("morning", "07:00", "08:00", 1.0),)
+    assert config.routine.tuesday == Routine().tuesday and config.routine.skip_day_probability == (0,) * 7
     assert config.speed.wake_min_delay == 30
 
 
@@ -603,8 +607,11 @@ def test_call_tracker_counts_what_is_in_flight_and_holds_after_a_rate_limit(tmp_
     calls = tracker.calls_since(0)
     assert [call["status"] for call in calls["calls"]] == [200, 429]
     assert calls["calls"][0]["model"] == "free-model" and calls["totals"]["rate_limited"] == 1
-    recorded = [json.loads(line) for line in (tmp_path / "neko_llm_requests.jsonl").read_text(encoding="utf-8").splitlines()]
+    recorded = [json.loads(line) for line in (tmp_path / instrument.LLM_CALLS_FILE).read_text(encoding="utf-8").splitlines()]
     assert recorded[0]["request"]["messages"][0]["content"] == "hi"
+    # Both model calls are on file, each with a line in the index; the loopback calls are not.
+    index = [json.loads(line) for line in (tmp_path / instrument.LLM_CALLS_INDEX_FILE).read_text(encoding="utf-8").splitlines()]
+    assert [row["status"] for row in index] == [200, 429] and [row["seq"] for row in index] == [recorded[0]["seq"], recorded[1]["seq"]]
 
 
 def test_long_strings_in_recorded_requests_are_shortened():

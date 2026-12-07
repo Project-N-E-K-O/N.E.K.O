@@ -129,6 +129,7 @@ function createPickerContext({ translations = null, fetchImpl = null } = {}) {
         add(`${modelType}ModelUrl`);
         add(`${modelType}ModelApiKey`);
         add(`${modelType}ModelId`, { 'data-i18n-placeholder': 'api.modelExamplePlaceholder', placeholder: 'e.g., gpt-3.5-turbo' });
+        add(`${modelType}ModelApiProtocol`);
     });
 
     const state = {
@@ -171,6 +172,8 @@ function createPickerContext({ translations = null, fetchImpl = null } = {}) {
             return fetchImpl ? fetchImpl(url, init) : Promise.reject(new Error('fetch not stubbed'));
         },
         MODEL_TYPES,
+        API_PROTOCOL_MODEL_TYPES: Function(`${sourceBetween('const API_PROTOCOL_MODEL_TYPES = ', 'const API_PROTOCOL_OPTIONS')}; return API_PROTOCOL_MODEL_TYPES;`)(),
+        API_PROTOCOL_OPTIONS: Function(`${sourceBetween('const API_PROTOCOL_OPTIONS = ', '// Model types that support')}; return API_PROTOCOL_OPTIONS;`)(),
         MASKED_SECRET_SENTINEL: MASKED,
         MODEL_PROVIDER_FIELD_BY_TYPE: {
             conversation: 'conversation_model',
@@ -530,6 +533,20 @@ test('custom slots send the masked sentinel only together with their own endpoin
     assert.deepEqual(plain(context.resolveSlotModelPickerRequest('memory')), {
         body: { url: 'https://example.test/v1', api_key: MASKED, model_type: 'memory', provider_type: 'openai_compatible' },
     });
+});
+
+test('custom slots list models the way their protocol speaks', () => {
+    const { context, el, setSlot } = createPickerContext();
+    setSlot('memory', 'custom');
+    el('memoryModelUrl').value = 'https://gateway.example.test/v1';
+    el('memoryModelApiKey').value = 'sk-typed';
+    el('memoryModelApiProtocol').value = 'anthropic';
+    assert.deepEqual(plain(context.resolveSlotModelPickerRequest('memory')), {
+        body: { url: 'https://gateway.example.test/v1', api_key: 'sk-typed', model_type: 'memory',
+                provider_type: 'openai_compatible', api_protocol: 'anthropic' },
+    });
+    el('memoryModelApiProtocol').value = '';
+    assert.equal(plain(context.resolveSlotModelPickerRequest('memory')).body.api_protocol, undefined);
 });
 
 test('slots whose input is not used never offer the picker', () => {

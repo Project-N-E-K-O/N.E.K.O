@@ -3,11 +3,13 @@ import modelBindingsMessages from '../model-bindings/zh-CN'
 import marketFeedbackMessages from '../market-feedback/zh-CN'
 import authoringMessages from '../authoring/zh-CN'
 import powerMessages from '../power/zh-CN'
+import pythonPackageMessages from '../python-packages/zh-CN'
 
 /**
  * 中文语言包
  */
 export default {
+  pythonPackages: pythonPackageMessages,
   authoring: authoringMessages,
   marketFeedback: marketFeedbackMessages,
   modelApi: modelApiMessages,
@@ -289,6 +291,7 @@ export default {
       package_capacity_exceeded: "知识包超过容量限制。",
       package_unsupported_format: "暂不支持此知识包格式。",
       package_embedding_identity_mismatch: "包内向量不符合要求的模型规格。",
+      package_unsupported_embedding_spec: "这个知识包的向量所用的模型规格不受支持或无效；如果它来自更新版本的应用，请先更新应用。",
       market_auth_required: "请先登录市场账号。",
       market_not_connected: "请先连接市场再发布。",
       market_publication_not_confirmed: "发布前请确认公开范围。",
@@ -534,6 +537,27 @@ export default {
     updateAllProgress: '正在更新 {done}/{total}',
     updateSucceeded: '已更新：{name}',
     manualRequired: '请到插件市场页更新此插件',
+    bundleUpgradeUnavailable: '插件市场目前仅支持单插件包原地升级。',
+    previewTitle: '升级预览',
+    previewVersions: '版本 {from} → {to}',
+    previewPermission: {
+      added: '新增权限声明：{permission}',
+      removed: '移除权限声明：{permission}',
+      changed: '权限声明的使用条件有变更：{permission}',
+    },
+    previewPermissionsUnchanged: '权限项目与使用条件无变化。',
+    previewPermissionsUnknown: '无法完整比较权限声明。',
+    previewUndeclaredPermission: {
+      while_in_use_only: '未声明的权限只能选「仅在我使用时」。',
+      anytime_available: '未声明的权限可选择「任何时候」授权。',
+    },
+    previewLockChanged: '依赖锁文件有变化。升级后首次启动可能需要安装依赖。',
+    previewPythonMismatch: '新版本要求 Python {required}，本机 N.E.K.O 使用 {current}。',
+    previewLockPythonUnknown: '无法检查依赖锁文件中的 Python 版本要求。',
+    previewConfirm: '确认升级',
+    previewUnavailable: '当前无法预览此升级，可到插件市场页查看。',
+    previewExpired: '升级预览已过期，请重新发起更新。',
+    previewConfirmFailed: '无法确认此次升级，请检查任务状态后重试。',
   },
   settings: {
     channel: '更新渠道',
@@ -589,6 +613,7 @@ export default {
     autoPending: '安装时按实际插件包选择线路；下载中会调整。',
     githubSource: 'GitHub 代理',
     pypiSource: 'PyPI 镜像（插件依赖）',
+    pypiAuto: '自动（测速后选最快的）',
     resetHistory: '下次安装重新选源',
     resetSuccess: '已清除短期记录，下次安装将重新选源。',
     resetFailed: '无法清除短期下载记录。',
@@ -827,6 +852,8 @@ export default {
       openLogs: '查看日志',
       loadError: '加载插件界面失败',
       noUI: '该插件没有自定义界面',
+      serviceNotRunningTitle: '插件服务未启动',
+      serviceNotRunningDescription: '请先启动该插件以启动其本地 Web 服务并加载此面板。',
       hostedTsxPending: 'Hosted TSX 渲染即将支持',
       markdownPending: 'Markdown 教程渲染即将支持',
       autoPending: '自动生成面板即将支持',
@@ -840,6 +867,7 @@ export default {
       controlError: '插件界面控件错误',
       hostedRuntimePending: '前端容器已经识别到该 Surface。TSX/Markdown/Auto 渲染器会在后续阶段接入。',
       parseDocumentConfirm: '是否允许插件“{plugin}”解析文档“{file}”？',
+      parseDocumentConfirmBatch: '是否允许插件“{plugin}”解析以下 {count} 个文档？',
       actionConfirmTitle: '确认插件“{plugin}”的操作',
       actionConfirmDefault: '要执行这个操作吗？',
       actionConfirmTimeout: '确认已超时，操作未执行。',

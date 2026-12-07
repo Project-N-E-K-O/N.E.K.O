@@ -34,6 +34,7 @@ from collections import deque
 from urllib.parse import urlparse
 
 from utils.config_manager import get_config_manager
+from utils.free_route import is_free_overseas_route
 from utils.tts.providers.stepfun import STEPFUN_TTS_DEFAULT_VOICE, get_stepfun_tts_default_voice, normalize_stepfun_tts_voice
 
 from .._infra import (
@@ -217,7 +218,7 @@ def run_step_protocol_tts_worker(
             tts_url = _adjust_free_tts_url("wss://www.lanlan.tech/tts")
         else:
             tts_url = "wss://api.stepfun.com/v1/realtime/audio?model=step-tts-2"
-        is_lanlan_app = 'lanlan.app' in tts_url
+        is_lanlan_app = is_free_overseas_route(is_free, tts_url)
         tts_host = urlparse(tts_url).hostname or tts_url
         ws = None
         # Socket opened ahead of the next speech on core's preconnect request,

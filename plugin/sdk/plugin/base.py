@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import contextlib
+import functools
 import math
 import threading
 import time
@@ -309,6 +310,13 @@ class NekoPluginBase(_SharedNekoPluginBase):
     @property
     def plugin_id(self) -> str:
         return str(getattr(self.ctx, "plugin_id", "plugin"))
+
+    @functools.cached_property
+    def service(self) -> Any:
+        """Facade for binding or declaring a local HTTP/SSE/WebSocket service."""
+        from .service import PluginServiceFacade
+
+        return PluginServiceFacade(self)
 
     @property
     def plugin_dir(self) -> Path:
@@ -693,15 +701,15 @@ class NekoPluginBase(_SharedNekoPluginBase):
                 ))
         return entries
 
-    def collect_entries(self, wrap_with_hooks: bool = True) -> dict[str, EventHandler]:
-        entries = super().collect_entries(wrap_with_hooks=wrap_with_hooks)
+    def _collect_event_handlers(self, wrap_with_hooks: bool = True) -> dict[tuple[str, str], EventHandler]:
+        entries = super()._collect_event_handlers(wrap_with_hooks=wrap_with_hooks)
         # Snapshot: another thread may add or remove an entry meanwhile.
         for entry_id, item in list(self._dynamic_entries.items()):
             if item.get("enabled", True):
                 meta = item.get("meta")
                 handler = item.get("handler")
                 if meta is not None and callable(handler):
-                    entries[entry_id] = EventHandler(meta=meta, handler=handler)
+                    entries[(meta.event_type, entry_id)] = EventHandler(meta=meta, handler=handler)
         return entries
 
     def report_status(self, status: dict[str, Any]) -> None:

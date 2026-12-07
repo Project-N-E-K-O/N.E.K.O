@@ -12,7 +12,7 @@ from uuid import uuid4
 import anyio
 
 from plugin.logging_config import get_logger
-from plugin.server.domain.model_config import ModelSlot
+from plugin.server.domain.model_config import ModelSlot, wire_protocol
 
 from .errors import ModelGatewayError
 from .observation import AttemptObservation
@@ -503,7 +503,8 @@ class ModelExecutor:
             item = {
                 "attempt_id": uuid4().hex,
                 "slot_id": slot_id,
-                "protocol": slot.protocol,
+                # The usage ledger records the API spoken (chat_template is Chat Completions).
+                "protocol": wire_protocol(slot.protocol),
                 "model": slot.model,
                 "status": "success",
                 "error_code": None,

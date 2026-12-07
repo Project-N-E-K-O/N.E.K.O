@@ -21,7 +21,8 @@ import weakref
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, Iterator, Optional
+from typing import TYPE_CHECKING, Any, Dict, Iterable, Iterator, Optional
+from urllib.parse import quote
 
 from config import (
     MAIN_SERVER_PORT,
@@ -40,12 +41,15 @@ from plugin.sdk.shared.permissions.runtime import PERMISSIONS_UPDATE
 from plugin.core.entry_executor import EntryExecutor, execute_entry_command
 from plugin.core.entry_points import normalize_plugin_entry_point, plugin_package_matches_directory
 from plugin.core.model_gateway_access import model_gateway_access
+from plugin.core.service_proxy_registry import plugin_service_registry
 from plugin.core.rpc import request_deadline
 from plugin.core.state import state
 from plugin.core import system_audit
 from plugin.core.source_imports import ensure_plugins_namespace as _ensure_plugins_namespace
 from plugin.logging_config import logger
 from plugin.sdk import PERSIST_ATTR
+from plugin.sdk.shared.core.base import NekoPluginBase, _entries_by_id, is_computed_attribute
+from plugin.sdk.shared.core.events import EventHandler
 
 if TYPE_CHECKING:
     # Keep server API models out of the child startup import path. The SDK
@@ -350,6 +354,41 @@ async def _await_within_budget(awaitable: Any, budget: float) -> tuple[bool, Any
     return False, None
 
 
+def _iter_plugin_methods(instance: Any) -> Iterator[tuple[str, Any]]:
+    """Bind callable members without reading properties or other computed attributes."""
+    for name, _ in inspect.getmembers_static(instance):
+        if is_computed_attribute(instance, name):
+            continue
+        member = getattr(instance, name, None)
+        if callable(member):
+            yield name, member
+
+
+def _entry_tables_from_handlers(
+    handlers: Iterable[tuple[str, EventHandler]],
+) -> tuple[Dict[str, Any], Dict[str, Any], Dict[str, Dict[str, Any]]]:
+    records = list(handlers)
+    entries = _entries_by_id(records)
+    events: Dict[str, Dict[str, Any]] = {}
+    for entry_id, item in records:
+        event_type = getattr(item.meta, "event_type", None) or "plugin_entry"
+        events.setdefault(event_type, {})[entry_id] = item.handler
+    return (
+        {entry_id: item.handler for entry_id, item in entries.items()},
+        {entry_id: item.meta for entry_id, item in entries.items()},
+        events,
+    )
+
+
+def _collect_entry_tables(instance: Any) -> tuple[Dict[str, Any], Dict[str, Any], Dict[str, Dict[str, Any]]]:
+    collect = instance.collect_entries
+    if getattr(collect, "__func__", None) is NekoPluginBase.collect_entries:
+        collected = instance._collect_event_handlers(wrap_with_hooks=True)
+        return _entry_tables_from_handlers((entry_id, item) for (_, entry_id), item in collected.items())
+    # A plugin may override the SDK method to supply its own entry table.
+    return _entry_tables_from_handlers(collect(wrap_with_hooks=True).items())
+
+
 def _initial_entry_tables(instance: Any, logger: Any) -> tuple[Dict[str, Any], Dict[str, Any], Dict[str, Dict[str, Any]]]:
     """The plugin process's first entry tables: ``collect_entries()``, else a method scan.
 
@@ -362,14 +401,8 @@ def _initial_entry_tables(instance: Any, logger: Any) -> tuple[Dict[str, Any], D
     collected_ok = False
     if hasattr(instance, "collect_entries") and callable(instance.collect_entries):
         try:
-            collected = instance.collect_entries(wrap_with_hooks=True)
+            entry_map, entry_meta_map, events_by_type = _collect_entry_tables(instance)
             collected_ok = True
-            for eid, event_handler in collected.items():
-                entry_map[eid] = event_handler.handler
-                entry_meta_map[eid] = event_handler.meta
-                etype = getattr(event_handler.meta, "event_type", "plugin_entry")
-                events_by_type.setdefault(etype, {})
-                events_by_type[etype][eid] = event_handler.handler
             logger.info("Plugin entries collected via collect_entries(): {}", list(entry_map.keys()))
         except Exception as e:
             logger.warning("Failed to collect entries via collect_entries(): {}, falling back to scan", e)
@@ -387,7 +420,7 @@ def _initial_entry_tables(instance: Any, logger: Any) -> tuple[Dict[str, Any], D
         # collect_entries() failed.
         narrow = getattr(instance, "_apply_permission_narrowing", None)
         scanned: list[tuple[str, Any, Any]] = []
-        for name, member in inspect.getmembers(instance, predicate=callable):
+        for name, member in _iter_plugin_methods(instance):
             if name.startswith("_") and not hasattr(member, EVENT_META_ATTR):
                 continue
             event_meta = getattr(member, EVENT_META_ATTR, None)
@@ -400,8 +433,6 @@ def _initial_entry_tables(instance: Any, logger: Any) -> tuple[Dict[str, Any], D
         kept: Dict[tuple[str, str], Any] | None = None
         check_failed = False
         if callable(narrow):
-            from plugin.sdk.shared.core.events import EventHandler as _SdkEventHandler
-
             try:
                 kept = {}
                 by_type: Dict[str, Dict[str, Any]] = {}
@@ -409,7 +440,7 @@ def _initial_entry_tables(instance: Any, logger: Any) -> tuple[Dict[str, Any], D
                     if event_meta:
                         by_type.setdefault(str(getattr(event_meta, "event_type", None) or "plugin_entry"), {})[
                             str(getattr(event_meta, "id", name))
-                        ] = _SdkEventHandler(meta=event_meta, handler=member)
+                        ] = EventHandler(meta=event_meta, handler=member)
                 for etype_key, group in by_type.items():
                     for eid_key, item in narrow(group).items():
                         kept[(etype_key, eid_key)] = item
@@ -418,6 +449,7 @@ def _initial_entry_tables(instance: Any, logger: Any) -> tuple[Dict[str, Any], D
                 check_failed = True
                 logger.warning("Permission narrowing check failed during fallback scan: {}", e)
 
+        accepted: list[tuple[str, EventHandler]] = []
         for name, member, event_meta in scanned:
             if event_meta:
                 eid = getattr(event_meta, "id", name)
@@ -435,24 +467,11 @@ def _initial_entry_tables(instance: Any, logger: Any) -> tuple[Dict[str, Any], D
                     if key not in kept:
                         continue
                     event_meta = kept[key].meta
-                etype = getattr(event_meta, "event_type", "plugin_entry")
-                events_by_type.setdefault(etype, {})
-                events_by_type[etype][eid] = member
-                # The id-keyed maps hold one handler and its metadata per id:
-                # a plugin_entry keeps them when another event type shares the
-                # id (that one stays in events_by_type). Same type: later wins.
-                current = entry_meta_map.get(eid)
-                if (
-                    current is not None
-                    and (getattr(current, "event_type", None) or "plugin_entry") == "plugin_entry"
-                    and (etype or "plugin_entry") != "plugin_entry"
-                ):
-                    continue
-                entry_map[eid] = member
-                entry_meta_map[eid] = event_meta  # Store EventMeta for custom settings.
+                accepted.append((eid, EventHandler(meta=event_meta, handler=member)))
             # Members without event metadata are not mapped: they are not
             # declared entries. Plain methods the manifest declares are
             # reached through the executor's attribute fallback.
+        entry_map, entry_meta_map, events_by_type = _entry_tables_from_handlers(accepted)
         logger.info("Plugin instance created. Mapped entries: {}", list(entry_map.keys()))
     return entry_map, entry_meta_map, events_by_type
 
@@ -1461,6 +1480,7 @@ def _plugin_process_runner(
     message_uplink_endpoint: str,
     image_uplink_endpoint: str | None = None,
     model_gateway_options: dict[str, str] | None = None,
+    service_options: dict[str, Any] | None = None,
 ) -> None:
     """Separate-process runner communicating with hosts through ZMQ."""
     uplink_token = str(uplink_token or "").strip()
@@ -1512,6 +1532,19 @@ def _plugin_process_runner(
     system_auditor = _install_system_audit(
         plugin_id, config_path, project_root, launch_permissions, message_sender, logger,
     )
+    ctx: Any = None
+
+    def _stop_plugin_service() -> None:
+        if ctx is None or not getattr(ctx, "_service_enabled", False):
+            return
+        inst = getattr(ctx, "_instance", None)
+        svc = inst.__dict__.get("service") if inst is not None and hasattr(inst, "__dict__") else None
+        stopper = getattr(svc, "_stop_managed_asgi", None)
+        if callable(stopper):
+            try:
+                stopper()
+            except Exception as exc:
+                logger.debug("[Plugin Process] Service stop failed: {}", exc)
 
     try:
         _prepare_child_plugin_import_roots(logger)
@@ -1554,10 +1587,20 @@ def _plugin_process_runner(
             _instance=None,
             _model_gateway_base_url=(model_gateway_options or {}).get("base_url", ""),
             _model_gateway_token=(model_gateway_options or {}).get("token", ""),
+            _service_enabled=bool((service_options or {}).get("enabled", False)),
+            _service_websocket=bool((service_options or {}).get("websocket", False)),
+            _service_token=str((service_options or {}).get("token", "") or ""),
+            _service_host_base_url=str((service_options or {}).get("host_base_url", "") or ""),
+            _service_public_path=str((service_options or {}).get("public_path", "") or ""),
+            _service_permission_checks_disabled=bool(
+                (service_options or {}).get("permission_checks_disabled", False)
+            ),
         )
         # The context owns this instance's credential from now on.
         if model_gateway_options is not None:
             model_gateway_options.clear()
+        if service_options is not None:
+            service_options.clear()
         ctx._permissions = launch_permissions
         if initial_permissions is None:
             logger.warning(
@@ -1727,7 +1770,7 @@ def _plugin_process_runner(
 
         def _rebuild_ui_context_map() -> None:
             ui_context_map.clear()
-            for _name, member in inspect.getmembers(instance, predicate=callable):
+            for _name, member in _iter_plugin_methods(instance):
                 meta = _get_ui_context_meta(member)
                 if not meta:
                     continue
@@ -1786,10 +1829,12 @@ def _plugin_process_runner(
                 # Per-entry tolerance: invalid metadata drops only that action,
                 # not the entire authorization whitelist, which makes every panel button return 403.
                 try:
+                    entry_meta = entry_meta_map.get(entry_id)
+                    if (getattr(entry_meta, "event_type", None) or "plugin_entry") != "plugin_entry":
+                        continue
                     ui_meta = _get_ui_action_meta(handler)
                     if not ui_meta:
                         continue
-                    entry_meta = entry_meta_map.get(entry_id)
                     action_id = str(ui_meta.get("id") or entry_id)
                     raw_schema = getattr(entry_meta, "input_schema", None)
                     actions.append({
@@ -1825,16 +1870,13 @@ def _plugin_process_runner(
 
         def _rebuild_entry_map() -> None:
             """Rebuild entry_map and events_by_type."""
-            collected = instance.collect_entries(wrap_with_hooks=True)
+            new_entries, new_metadata, new_events = _collect_entry_tables(instance)
             entry_map.clear()
+            entry_map.update(new_entries)
             entry_meta_map.clear()
+            entry_meta_map.update(new_metadata)
             events_by_type.clear()
-            for eid, eh in collected.items():
-                entry_map[eid] = eh.handler
-                entry_meta_map[eid] = eh.meta
-                etype = getattr(eh.meta, "event_type", "plugin_entry")
-                events_by_type.setdefault(etype, {})
-                events_by_type[etype][eid] = eh.handler
+            events_by_type.update(new_events)
             ctx._entry_map = entry_map
 
         # The components generation the maps reflect, read before the snapshot:
@@ -1899,6 +1941,19 @@ def _plugin_process_runner(
                 }
                 if startup_config_fingerprint:
                     startup_data["config_fingerprint"] = startup_config_fingerprint
+                if startup_success and ctx._service_enabled:
+                    svc = (
+                        instance.__dict__.get("service")
+                        if hasattr(instance, "__dict__")
+                        else None
+                    )
+                    bound_port = getattr(svc, "local_port", None)
+                    if (
+                        isinstance(bound_port, int)
+                        and not isinstance(bound_port, bool)
+                        and 1 <= bound_port <= 65535
+                    ):
+                        startup_data["service_port"] = bound_port
                 if startup_error is not None:
                     startup_data["startup_error"] = startup_error
                 res_sender.put(
@@ -1949,9 +2004,25 @@ def _plugin_process_runner(
                 error_msg = f"Error in lifecycle.unfreeze: {str(e)}"
                 logger.exception(error_msg)
 
+        if startup_error is None and ctx._service_enabled:
+            svc = getattr(instance, "service", None)
+            starter = getattr(svc, "_start_managed_asgi_if_declared", None)
+            if callable(starter):
+                try:
+                    with ctx._handler_scope("service.asgi"):
+                        asyncio.run(_run_with_model_client_cleanup(ctx, _run_with_downlink(starter())))
+                except (KeyboardInterrupt, SystemExit):
+                    raise
+                except Exception as e:
+                    error_msg = f"Error starting plugin service: {str(e)}"
+                    logger.exception(error_msg)
+                    startup_error = error_msg
+
+        ctx._service_startup_ok = startup_error is None
         _send_startup_result(startup_error)
         if startup_error is not None and startup_failure_policy == "fail":
             logger.info("[Plugin Process] Startup failed with policy='fail'; skipping auto-start work")
+            _stop_plugin_service()
             _close_system_audit(system_auditor)
             try:
                 ctx.close()
@@ -2273,7 +2344,16 @@ def _plugin_process_runner(
                 if msg_type == PERMISSIONS_UPDATE:
                     try:
                         with ctx._handler_scope("lifecycle.permissions_update"):
-                            ctx.permissions.apply(msg)
+                            accepted = ctx.permissions.apply(msg)
+                        if accepted:
+                            checks_off = msg.get("checks_disabled")
+                            if isinstance(checks_off, bool):
+                                ctx._service_permission_checks_disabled = checks_off
+                            if ctx._service_enabled:
+                                svc = getattr(instance, "service", None)
+                                sync_fn = getattr(svc, "_sync_permission_state", None)
+                                if callable(sync_fn):
+                                    await _run_with_downlink(sync_fn())
                     except Exception:
                         logger.exception("[Plugin Process] failed to apply permission update")
                     continue
@@ -2350,6 +2430,8 @@ def _plugin_process_runner(
         except Exception:
             pass
 
+        _stop_plugin_service()
+
         shutdown_fn = lifecycle_events.get("shutdown")
         if shutdown_fn:
             try:
@@ -2380,6 +2462,7 @@ def _plugin_process_runner(
                     pass
         except Exception:
             pass
+        _stop_plugin_service()
         try:
             shutdown_fn = lifecycle_events.get("shutdown")
             if shutdown_fn:
@@ -2401,6 +2484,7 @@ def _plugin_process_runner(
     except Exception as e:
         # Process crash: record details.
         logger.exception("Plugin process {} crashed", plugin_id)
+        _stop_plugin_service()
         _close_system_audit(system_auditor)
         # Try reporting errors through the result queue.
         try:
@@ -2482,6 +2566,11 @@ class PluginHost:
         self._model_gateway_starting = False
         # Mutated only for launch; no credentials enter environment/config/logs.
         self._model_gateway_options: dict[str, str] = {}
+        self._service_enabled = False
+        self._service_websocket = False
+        self._service_token = ""
+        self._service_starting = False
+        self._service_options: dict[str, Any] = {}
         if source_only:
             self._startup_options["source_only"] = True
 
@@ -2507,6 +2596,7 @@ class PluginHost:
                     None,
                 ),
                 "model_gateway_options": self._model_gateway_options,
+                "service_options": self._service_options,
             },
             # Plugin code may spawn subprocesses/Managers; daemon process would forbid that.
             daemon=False,
@@ -2516,14 +2606,28 @@ class PluginHost:
             plugin_id=plugin_id,
             transport=self.transport,
             process_status=lambda: self.process.is_alive() if self.process.pid is not None else None,
+            on_process_exit=self._on_process_exit,
         )
-    
+
+    def _on_process_exit(self) -> None:
+        self._revoke_model_gateway_access()
+        self._revoke_service_access()
+
+    def set_service_config(self, *, enabled: bool, websocket: bool = False) -> None:
+        """Configure whether this plugin exposes a local reverse-proxied HTTP/WS service."""
+        self._service_enabled = bool(enabled)
+        self._service_websocket = bool(enabled and websocket)
+
     def clear_inherited_credentials(self, *, keep_launch_options: bool = False) -> None:
         """Erase copied host secrets while retaining this child's launch arguments."""
         self._model_gateway_token = ""
+        self._service_token = ""
         options = getattr(self, "_model_gateway_options", None)
         if not keep_launch_options and options is not None:
             options.clear()
+        svc_options = getattr(self, "_service_options", None)
+        if not keep_launch_options and svc_options is not None:
+            svc_options.clear()
 
     def _start_process(
         self, *, deadline: float | None = None, cancel_event: threading.Event | None = None,
@@ -2576,6 +2680,24 @@ class PluginHost:
                 "base_url": f"{resolve_user_plugin_base()}/api/models/v1",
                 "token": self._model_gateway_token,
             })
+            if self._service_enabled:
+                from plugin.core.capability_policy import checks_disabled as _permission_checks_disabled
+
+                self._service_starting = True
+                self._service_token = plugin_service_registry.issue(
+                    self.plugin_id,
+                    self._service_is_alive,
+                    websocket_enabled=self._service_websocket,
+                )
+                self._service_options.clear()
+                self._service_options.update({
+                    "enabled": True,
+                    "websocket": self._service_websocket,
+                    "token": self._service_token,
+                    "host_base_url": resolve_user_plugin_base(),
+                    "public_path": f"/plugin/{quote(self.plugin_id, safe='')}/service/",
+                    "permission_checks_disabled": bool(_permission_checks_disabled()),
+                })
             _refresh_child_storage_layout_env(self.logger)
             if should_wait_for_startup:
                 creation_deadline = time.monotonic() + float(startup_timeout)
@@ -2586,6 +2708,7 @@ class PluginHost:
         except asyncio.CancelledError:
             creation_cancelled.set()
             self._revoke_model_gateway_access()
+            self._revoke_service_access()
             # Canceling to_thread does not stop spawn or its argument pickling.
             # Keep launch options and transport intact until the worker exits,
             # then stop any child it created. Repeated caller cancellation must
@@ -2600,6 +2723,7 @@ class PluginHost:
             raise
         except BaseException as exc:
             self._revoke_model_gateway_access()
+            self._revoke_service_access()
             self.logger.error(
                 "Plugin {} process failed to start, shutting down comm_manager",
                 self.plugin_id,
@@ -2617,14 +2741,17 @@ class PluginHost:
             raise
         finally:
             self._model_gateway_starting = False
+            self._service_starting = False
             # multiprocessing has copied these arguments into the child. Do not
             # leave launch credentials for future forked sibling plugins.
             self._model_gateway_options.clear()
+            self._service_options.clear()
         self.logger.info("Plugin {} process started (pid: {})", self.plugin_id, self.process.pid)
 
         # Validate process state.
         if not self.process.is_alive():
             self._revoke_model_gateway_access()
+            self._revoke_service_access()
             exitcode = self.process.exitcode
             self.logger.error(
                 "Plugin {} process is not alive after startup (exitcode: {})",
@@ -2686,6 +2813,20 @@ class PluginHost:
                     if isinstance(fingerprint, str) and fingerprint:
                         self.applied_config_fingerprint = fingerprint
                         self.applied_config_loaded_at = datetime.now(timezone.utc).isoformat()
+                    service_port = startup_result.get("service_port")
+                    if (
+                        self._service_enabled
+                        and self._service_token
+                        and not self.comm_manager.has_service_port_update(self._service_token)
+                        and isinstance(service_port, int)
+                        and not isinstance(service_port, bool)
+                        and 1 <= service_port <= 65535
+                    ):
+                        plugin_service_registry.bind_port(
+                            self.plugin_id,
+                            self._service_token,
+                            service_port,
+                        )
                 return startup_result
             except asyncio.CancelledError:
                 await self._abort_startup_after_failure(timeout=PLUGIN_SHUTDOWN_TIMEOUT)
@@ -2727,6 +2868,7 @@ class PluginHost:
 
     async def _abort_startup_after_failure(self, timeout: float) -> None:
         self._revoke_model_gateway_access()
+        self._revoke_service_access()
         try:
             if getattr(self, "_process_stop_event", None) is not None:
                 self._process_stop_event.set()
@@ -2758,6 +2900,7 @@ class PluginHost:
         """
         self.logger.info(f"Shutting down plugin {self.plugin_id}")
         self._revoke_model_gateway_access()
+        self._revoke_service_access()
 
         # Set out-of-band stop event first so the child can exit promptly.
         try:
@@ -2790,6 +2933,7 @@ class PluginHost:
         Does not await async tasks; prefer shutdown().
         """
         self._revoke_model_gateway_access()
+        self._revoke_service_access()
         try:
             if getattr(self, "_process_stop_event", None) is not None:
                 self._process_stop_event.set()
@@ -2945,6 +3089,8 @@ class PluginHost:
         alive = self.process.is_alive() and self.process.exitcode is None
         if not alive and not getattr(self, "_model_gateway_starting", False):
             self._revoke_model_gateway_access()
+        if not alive and not getattr(self, "_service_starting", False):
+            self._revoke_service_access()
         return alive
 
     def _model_gateway_is_alive(self) -> bool:
@@ -2959,6 +3105,17 @@ class PluginHost:
         self._model_gateway_token = ""
         if token:
             model_gateway_access.revoke(token)
+
+    def _service_is_alive(self) -> bool:
+        return self._service_starting or (
+            self.process.is_alive() and self.process.exitcode is None
+        )
+
+    def _revoke_service_access(self) -> None:
+        token = getattr(self, "_service_token", "")
+        self._service_token = ""
+        if token:
+            plugin_service_registry.revoke(token)
     
     def health_check(self) -> HealthCheckResponse:
         """Perform health checks and return detailed status."""
@@ -3008,6 +3165,7 @@ class PluginHost:
         
         if result.get("success"):
             self._revoke_model_gateway_access()
+            self._revoke_service_access()
             await asyncio.to_thread(self._shutdown_process, timeout)
             await self.comm_manager.shutdown(timeout=timeout)
             state.remove_downlink_sender(self.plugin_id)
@@ -3029,6 +3187,7 @@ class PluginHost:
             True on successful closure, False on timeout/error.
         """
         self._revoke_model_gateway_access()
+        self._revoke_service_access()
         if not self.process.is_alive():
             self.logger.info(f"Plugin {self.plugin_id} process already stopped")
             return True

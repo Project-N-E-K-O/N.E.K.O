@@ -16,10 +16,18 @@ function isSelfSettingsBlock(block: AskBlock): boolean {
     || Boolean(detail.setting_change && typeof detail.setting_change === 'object' && !Array.isArray(detail.setting_change));
 }
 
+function isGovernanceApprovalBlock(block: AskBlock): boolean {
+  const question = (block.question && typeof block.question === 'object' ? block.question : {}) as Record<string, unknown>;
+  const detail = (question.detail && typeof question.detail === 'object' ? question.detail : {}) as Record<string, unknown>;
+  return block.taskId.startsWith('approval:')
+    || question.domain === 'messenger_governance'
+    || Boolean(typeof detail.approval_id === 'string' && detail.approval_id.trim());
+}
+
 function resolveAskDetailRef(block: AskBlock, fallbackTab: PowerDetailRef['tab']): PowerDetailRef | null {
-  // Self-settings confirmation cards live in main_server, not the familiar commission store:
+  // Self-settings and messenger governance approval cards are not familiar commissions:
   // never route them to CommissionDetail.vue (which would 404).
-  if (isSelfSettingsBlock(block)) return null;
+  if (isSelfSettingsBlock(block) || isGovernanceApprovalBlock(block)) return null;
   const rawRef = (block.question as Record<string, unknown> | null | undefined)?.commission_ref;
   const parsed = powerDetailRefSchema.safeParse(rawRef);
   if (parsed.success) {
@@ -75,6 +83,22 @@ export interface SettingChangeView {
   conflictWarnings: SettingConflictWarning[];
   diffs: SettingDiffItem[];
   hasLongDiff: boolean;
+}
+
+export interface GovernanceApprovalView {
+  approvalId: string;
+  approvalKind: string;
+  actionKind: string;
+  targetScope: string;
+  ultraHighRiskCategory: string;
+  desktopOnly: boolean;
+  limitKey: string;
+  delta: number | null;
+  proposedEffective: number | null;
+  durationHours: number | null;
+  unit: string;
+  reason: string;
+  evidenceExcerpt: string;
 }
 
 const PRESET_ID_PATTERN = /^[a-z0-9_]+$/;
@@ -403,12 +427,31 @@ export function askView(question: Record<string, unknown>) {
     || question.category === 'self_setting'
     || question.category === 'self_persona';
   const isSelfPersona = Boolean(settingChange?.isPersona) || question.category === 'self_persona';
+  const isGovernanceApproval = question.domain === 'messenger_governance' || Boolean(text(detail.approval_id));
+  const governanceApproval: GovernanceApprovalView | null = isGovernanceApproval ? {
+    approvalId: text(detail.approval_id) || text(question.id),
+    approvalKind: text(detail.approval_kind),
+    actionKind: text(detail.action_kind),
+    targetScope: text(detail.target_scope),
+    ultraHighRiskCategory: text(detail.ultra_high_risk_category),
+    desktopOnly: detail.desktop_only === true,
+    limitKey: text(detail.limit_key),
+    delta: typeof detail.delta === 'number' ? detail.delta : null,
+    proposedEffective: typeof detail.proposed_effective === 'number' ? detail.proposed_effective : null,
+    durationHours:
+      typeof detail.duration_hours === 'number' && Number.isFinite(detail.duration_hours) && detail.duration_hours > 0
+        ? detail.duration_hours
+        : null,
+    unit: text(detail.unit),
+    reason: text(detail.reason) || text(question.line),
+    evidenceExcerpt: text(detail.evidence_excerpt),
+  } : null;
   const rawOptions = Array.isArray(question.options) && question.options.length > 0
     ? question.options
     : (Array.isArray(question.choices) ? question.choices : []);
   const options = rawOptions.filter((option): option is string => {
     if (typeof option !== 'string' || !(option in CHOICE_WORDS)) return false;
-    if (isSelfSetting && !SETTING_CHOICES.includes(option)) return false;
+    if ((isSelfSetting || isGovernanceApproval) && !SETTING_CHOICES.includes(option)) return false;
     return true;
   });
   const questions: AskQuestion[] = (Array.isArray(question.questions) ? question.questions : []).flatMap((item, index) => {
@@ -502,6 +545,8 @@ export function askView(question: Record<string, unknown>) {
     settingChange,
     isSelfSetting,
     isSelfPersona,
+    governanceApproval,
+    isGovernanceApproval,
     options,
     questions,
     quick: questions.length === 1 && !questions[0].multi,
@@ -636,7 +681,9 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
     ? i18n(titleKey, block.title || '')
     : (view.isSelfSetting
       ? i18n('agent.ask.settings.title', block.title || 'Confirm setting change')
-      : (block.title || ''));
+      : (view.isGovernanceApproval
+        ? i18n('agent.ask.governance.title', block.title || 'Approval required')
+        : (block.title || '')));
   const hasStructuredSettingCard = Boolean(
     view.settingChange && (view.settingChange.settingKey || view.settingChange.diffs.length > 0),
   );
@@ -722,6 +769,54 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
           </button>
         </div>
       ) : null}
+
+      {view.governanceApproval ? (() => {
+        const gov = view.governanceApproval;
+        const signedDelta = gov.delta != null ? `${gov.delta >= 0 ? '+' : ''}${gov.delta}${gov.unit ? ` ${gov.unit}` : ''}` : '';
+        return (
+          <div className="nekopower-ask-setting" data-ask-governance="true" data-approval-id={gov.approvalId}>
+            <div className="nekopower-ask-setting-meta">
+              {gov.approvalId ? <span className="nekopower-ask-setting-key"><code>{gov.approvalId}</code>{gov.actionKind ? ` · ${gov.actionKind}` : ''}</span> : null}
+              {gov.ultraHighRiskCategory ? (
+                <span className="nekopower-ask-setting-badge is-persona" data-governance-ultra-risk={gov.ultraHighRiskCategory}>
+                  {i18n('agent.ask.governance.ultraHighRisk', 'High risk')}: {gov.ultraHighRiskCategory}
+                </span>
+              ) : null}
+              {gov.desktopOnly ? (
+                <span className="nekopower-ask-setting-badge is-high" data-governance-desktop-only="true">
+                  {i18n('agent.ask.governance.desktopOnly', 'Desktop only')}
+                </span>
+              ) : null}
+            </div>
+            {gov.targetScope ? (
+              <p className="nekopower-ask-cwd" data-governance-scope="true">
+                {i18n('agent.ask.governance.scopeLabel', 'Scope')}: <code>{gov.targetScope}</code>
+              </p>
+            ) : null}
+            {gov.approvalKind === 'limit_raise' && gov.limitKey && signedDelta ? (
+              <p className="nekopower-ask-cwd" data-governance-limit="true">
+                {i18n('agent.ask.governance.limitAdjustment', 'Temporary limit adjustment')}: <code>{gov.limitKey}</code> ({signedDelta}
+                {gov.proposedEffective != null
+                  ? ` → ${gov.proposedEffective}${gov.unit ? ` ${gov.unit}` : ''} (${i18n('agent.ask.governance.atRequestTime', 'at request time')})`
+                  : ''})
+              </p>
+            ) : null}
+            {gov.approvalKind === 'limit_raise' ? (
+              <p className="nekopower-ask-cwd" data-governance-duration="true">
+                {i18n('agent.ask.governance.durationLabel', 'Duration')}:{' '}
+                {gov.durationHours != null
+                  ? i18n('agent.ask.governance.durationHours', '{{hours}}h', { hours: String(gov.durationHours) })
+                  : i18n('agent.ask.governance.untilUtcMidnight', 'until UTC midnight')}
+              </p>
+            ) : null}
+            {gov.evidenceExcerpt ? (
+              <p className="nekopower-ask-cwd" data-governance-evidence="true">
+                {i18n('agent.ask.governance.evidenceLabel', 'Evidence')}: {gov.evidenceExcerpt}
+              </p>
+            ) : null}
+          </div>
+        );
+      })() : null}
 
       {view.settingChange || personaDiffMissing ? (() => {
         const sc = view.settingChange;

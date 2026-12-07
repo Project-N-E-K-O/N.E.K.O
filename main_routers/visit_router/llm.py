@@ -57,6 +57,7 @@ async def one_shot(prompt: str, *, max_tokens: int, timeout: float, model_type: 
             (api_cfg or {}).get("base_url"),
             (api_cfg or {}).get("api_key"),
             provider_type=(api_cfg or {}).get("provider_type"),
+            api_protocol=(api_cfg or {}).get("api_protocol"),
             max_completion_tokens=max_tokens,
             timeout=timeout,
             max_retries=1,

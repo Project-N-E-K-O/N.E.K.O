@@ -37,12 +37,34 @@ from ._shared import (
     safe_importance,
 )
 
+# The key names of an event_when payload; any other key is model text and stays out of the log.
+_EVENT_WHEN_KEYS = frozenset({'start', 'end', 'offset', 'unit'})
+
+
+def _says_no_time(raw) -> bool:
+    """An event_when that means "no time" (null, empty, null bounds) rather than a broken one.
+
+    A unit beside null bounds (``{"start": null, "end": null, "unit": "day"}``)
+    still says nothing about when. A dict with any other key (``{"yesterday":
+    null}``) is a broken one and is reported.
+    """
+    if raw is None or raw == [] or raw == {}:
+        return True
+    if isinstance(raw, str):
+        return raw.strip().lower() in ('', 'null', 'none')
+    if isinstance(raw, dict):
+        return set(raw) <= {'start', 'end', 'unit'} and raw.get('start') is None and raw.get('end') is None
+    return False
+
+
 class WritePipelineMixin:
     # Source-tier whitelist. 'user_observation' = ground truth from path A user messages;
-    # 'ai_disclosure' = path B AI disclosures/screen context (lower trust tier).
-    # Legacy facts without source fall back to 'user_observation' (backward-compatible: all facts
-    # before this PR came from user messages).
-    _SOURCE_VALUES = frozenset({'user_observation', 'ai_disclosure'})
+    # 'ai_disclosure' = path B AI disclosures/screen context (lower trust tier);
+    # 'messenger_note' = scoped real-time notes filed by external messenger channels
+    # (caller-authorized only; untrusted LLM extraction output may only claim _MODEL_SOURCE_VALUES,
+    # and 'messenger_note' is never allowed on legacy_private rows).
+    _MODEL_SOURCE_VALUES = frozenset({'user_observation', 'ai_disclosure'})
+    _SOURCE_VALUES = _MODEL_SOURCE_VALUES | frozenset({'messenger_note'})
 
     _SOURCE_DEFAULT = 'user_observation'
 
@@ -92,6 +114,7 @@ class WritePipelineMixin:
         source_accepted: list[dict] | None = None,
         extraction_path: str | None = None,
         progress_pass: str | None = None,
+        allow_messenger_note: bool = False,
     ) -> list[dict]:
         # Collect near-duplicate pairs under lock, submit only afterward: submission needs
         # FactDedupResolver's per-character lock, while aresolve reverses the order,
@@ -114,7 +137,7 @@ class WritePipelineMixin:
         if memory_subject is None and (retirements or source_messages):
             extracted = [{**candidate,
                 'entity': candidate.get('entity') if candidate.get('entity') in ('master', 'neko', 'relationship') else 'master',
-                'source': candidate.get('source') if isinstance(candidate.get('source'), str) and candidate.get('source') in self._SOURCE_VALUES else default_source}
+                'source': candidate.get('source') if isinstance(candidate.get('source'), str) and candidate.get('source') in self._MODEL_SOURCE_VALUES else default_source}
                 if isinstance(candidate, dict) else candidate for candidate in extracted]
         # The held-back proof and queue id are this device's own records. A model
         # output carrying the same keys must not pass for one: drop them first.
@@ -210,6 +233,7 @@ class WritePipelineMixin:
                         if extraction_path is not None else {}
                     ),
                     **({'held_back_out': held_back} if review_queue is not None else {}),
+                    **({'allow_messenger_note': True} if allow_messenger_note else {}),
                 )
                 progressed = source_messages
                 if review_queue is not None:
@@ -248,7 +272,10 @@ class WritePipelineMixin:
     async def _asave_retirement_review_queue_locked(self, lanlan_name, queue_key, brought_ids, held_back, source_messages):
         """Keep candidates still waiting for review; returns (identities waiting, identities now settled)."""
         from memory import retirement_review_queue
-        from memory.long_term_sync import STORED_PROOF, fact_source_evidence
+        from memory.long_term_sync import STORED_PROOF, conversation_present, fact_source_evidence
+        # The clock its offsets count from, the same one the prompt called "now".
+        wall_clock = datetime.now()
+        anchor_at = (conversation_present(source_messages, wall_clock) or wall_clock).isoformat()
         added = []
         for candidate in held_back:
             if candidate.get(retirement_review_queue.QUEUE_ID):
@@ -259,7 +286,7 @@ class WritePipelineMixin:
                                          source=candidate.get('source', 'user_observation'))
             if proof:
                 added.append({**{name: value for name, value in candidate.items() if name != 'source_indices'},
-                              STORED_PROOF: proof, retirement_review_queue.ANCHOR: datetime.now().isoformat()})
+                              STORED_PROOF: proof, retirement_review_queue.ANCHOR: anchor_at})
         if not brought_ids and not added:
             return set(), []
         directory = os.path.join(self._config_manager.memory_dir, lanlan_name)
@@ -303,6 +330,7 @@ class WritePipelineMixin:
         extracted: list[dict],
         *,
         subject: MemorySubject | dict,
+        allow_messenger_note: bool = True,
     ) -> list[dict]:
         """Persist already extracted facts for an explicitly scoped adapter request."""
         memory_subject = coerce_subject(subject)
@@ -320,6 +348,7 @@ class WritePipelineMixin:
             extracted,
             subject=memory_subject,
             expected_subject_generation=expected_subject_generation,
+            allow_messenger_note=allow_messenger_note,
         )
 
     async def _apersist_new_facts_locked(
@@ -338,6 +367,7 @@ class WritePipelineMixin:
         source_accepted: list[dict] | None = None,
         extraction_path: str | None = None,
         held_back_out: list | None = None,
+        allow_messenger_note: bool = False,
     ) -> list[dict]:
         """Dedup (SHA-256 + FTS5) + persist. importance < 5 facts are KEPT
         (RFC §3.1.3)—downstream `get_unabsorbed_facts(min_importance=5)`
@@ -386,6 +416,13 @@ class WritePipelineMixin:
         if default_source not in self._SOURCE_VALUES:
             default_source = self._SOURCE_DEFAULT
         memory_subject = coerce_subject(subject)
+        # Only caller-authorized scoped paths (apersist_scoped_facts / default_source='messenger_note')
+        # may admit 'messenger_note'; untrusted LLM extraction items are restricted to _MODEL_SOURCE_VALUES.
+        allowed_item_sources = (
+            self._SOURCE_VALUES
+            if (allow_messenger_note or default_source == 'messenger_note') and memory_subject is not None
+            else self._MODEL_SOURCE_VALUES
+        )
 
         from memory.long_term_sync import retirement_evidence, fact_source_evidence, FactEvidenceUnavailable, STORED_PROOF
         from memory.retirement_review_queue import RETRY_LATER
@@ -412,6 +449,13 @@ class WritePipelineMixin:
                 from memory.recent import _await_recent_mutation_to_completion
                 await _await_recent_mutation_to_completion(save_repairs)
         source_provenance = {}
+        # The extraction prompt stated the latest timed line of these messages as
+        # "now" and asked for offsets from it, so they resolve against that time,
+        # not against when the facts are saved (a window extracted late, such as
+        # a retry or a replay after a restart, would shift every event).
+        from memory.long_term_sync import conversation_present
+        said_present = conversation_present(source_messages, datetime.now()) if source_messages else None
+        said_present_iso = said_present.isoformat() if said_present is not None else None
         # A candidate brought back from the review queue carries its own proof; it is
         # checked (and keeps its provenance) even with no retirements or messages left.
         brought_proof = any(isinstance(candidate, dict) and STORED_PROOF in candidate for candidate in extracted)
@@ -452,7 +496,18 @@ class WritePipelineMixin:
             extracted = accepted
             effect_keys = accepted_effects
         if source_accepted is not None:
-            source_accepted.extend(candidate for candidate in extracted if isinstance(candidate, dict))
+            for candidate in extracted:
+                if not isinstance(candidate, dict):
+                    continue
+                raw_cand_source = candidate.get('source')
+                cand_source = (
+                    raw_cand_source
+                    if isinstance(raw_cand_source, str) and raw_cand_source in allowed_item_sources
+                    else default_source
+                )
+                if cand_source == 'messenger_note' and memory_subject is None:
+                    continue
+                source_accepted.append(candidate)
 
         new_facts: list[dict] = []
         # Stage-2 candidates (new fact, existing fact, text overlap). Only collect into caller's
@@ -462,6 +517,7 @@ class WritePipelineMixin:
         # referencing facts not yet in facts.json would hold dangling references.
         near_dup_pairs: list[tuple[dict, dict, float]] = []
         upgraded_count = 0
+        preserved_note_count = 0
         provenance_updated_count = 0
         # (entry, original source, original signal_processed): restore in-place upgrades on persistence/index
         # failure, otherwise retries hit guard and skip saving.
@@ -736,14 +792,17 @@ class WritePipelineMixin:
                         )
                         entity = 'master'
 
-                # Source resolution: explicit LLM source first + whitelist + default fallback.
+                # Source resolution: explicit item source within allowed_item_sources + default fallback.
                 raw_source = fact.get('source')
                 # Type first: a list/dict source is unhashable and would abort the
                 # whole batch; it falls back to the default like any other junk.
-                if isinstance(raw_source, str) and raw_source in self._SOURCE_VALUES:
+                if isinstance(raw_source, str) and raw_source in allowed_item_sources:
                     source = raw_source
                 else:
                     source = default_source
+                # Fail-closed: messenger_note is strictly scoped and must never enter legacy_private.
+                if source == 'messenger_note' and memory_subject is None:
+                    continue
 
                 # Stage 1: SHA-256 exact dedup（+ source monotonic upgrade）。
                 # Daily import uses event_date + text as exact key: same-day retries remain idempotent,
@@ -763,39 +822,70 @@ class WritePipelineMixin:
                 if memory_subject is not None:
                     hash_input = f"{memory_subject.key}\n{memory_subject.scope}\n{hash_input}"
                 content_hash = hashlib.sha256(hash_input.encode()).hexdigest()[:16]
+                upgrade_extra_keys = (
+                    self._SIGNAL_RESET_PENDING,
+                    'external_import',
+                    'tags',
+                    'event_start_at',
+                    'importance',
+                    'messenger_note',
+                )
+
+                def _snapshot_upgrade_extra(entry: dict) -> dict:
+                    return {
+                        k: (
+                            list(entry[k]) if isinstance(entry[k], list)
+                            else dict(entry[k]) if isinstance(entry[k], dict)
+                            else entry[k]
+                        )
+                        for k in upgrade_extra_keys
+                        if k in entry
+                    }
+
+                def _preserve_messenger_note_origin(survivor: dict | None) -> None:
+                    nonlocal preserved_note_count
+                    if (
+                        survivor is None
+                        or source != 'messenger_note'
+                        or survivor.get('source') == 'messenger_note'
+                        or survivor.get('messenger_note') is True
+                        or survivor.get('absorbed') is True
+                        or survivor.get('subject_archived_at')
+                    ):
+                        return
+                    survivor_id = _readable_fact_id(survivor)
+                    if survivor_id is None or survivor_id not in facts_by_id:
+                        return
+                    upgraded_snapshots.append((
+                        survivor,
+                        survivor.get('source', self._SOURCE_DEFAULT),
+                        survivor.get('signal_processed'),
+                        _snapshot_upgrade_extra(survivor),
+                    ))
+                    survivor['messenger_note'] = True
+                    preserved_note_count += 1
+
                 if content_hash in existing_hashes:
                     existing = hash_to_existing.get(content_hash)
                     _reconcile_existing_provenance(existing, dedup_stage='exact')
                     if (
                         existing is not None
-                        and existing.get('source', self._SOURCE_DEFAULT) == 'ai_disclosure'
+                        and existing.get('source', self._SOURCE_DEFAULT) in ('ai_disclosure', 'messenger_note')
                         and source == 'user_observation'
                     ):
                         # Path A user messages confirm ai_disclosure facts previously written by path B:
                         # upgrade source and reenter Stage-2 evidence loop (when importance >= 5).
                         # Scoped facts and weak clues (importance < 5) stay signal_processed=True.
-                        extra_keys = (
-                            self._SIGNAL_RESET_PENDING,
-                            'external_import',
-                            'tags',
-                            'event_start_at',
-                            'importance',
-                        )
-                        extra_snapshot = {
-                            k: (
-                                list(existing[k]) if isinstance(existing[k], list)
-                                else dict(existing[k]) if isinstance(existing[k], dict)
-                                else existing[k]
-                            )
-                            for k in extra_keys
-                            if k in existing
-                        }
+                        extra_snapshot = _snapshot_upgrade_extra(existing)
+                        prev_source = existing.get('source', self._SOURCE_DEFAULT)
                         upgraded_snapshots.append((
                             existing,
-                            existing.get('source', self._SOURCE_DEFAULT),
+                            prev_source,
                             existing.get('signal_processed'),
                             extra_snapshot,
                         ))
+                        if prev_source == 'messenger_note':
+                            existing['messenger_note'] = True
                         existing['source'] = 'user_observation'
                         if memory_subject is None:
                             existing['importance'] = max(
@@ -823,6 +913,8 @@ class WritePipelineMixin:
                         if existing.get('signal_processed') is False:
                             existing[self._SIGNAL_RESET_PENDING] = True
                         upgraded_count += 1
+                    else:
+                        _preserve_messenger_note_origin(existing)
                     continue
 
                 # Stage 2: FTS5 near-duplicate retrieval (lightweight, no LLM).
@@ -952,6 +1044,7 @@ class WritePipelineMixin:
                             _reconcile_existing_provenance(
                                 duplicate_hit, dedup_stage='semantic',
                             )
+                            _preserve_messenger_note_origin(duplicate_hit)
                         continue
 
                 if memory_subject is None and self._dedup_resolver is not None:
@@ -980,17 +1073,33 @@ class WritePipelineMixin:
 
                 created_at_iso = datetime.now().isoformat()
                 # Event timing (schema v2): LLM outputs relative offsets + units; system
-                # resolves ISO timestamps anchored at created_at. Facts lack temporal_scope, but event
+                # resolves ISO timestamps anchored at the conversation's "now" (created_at
+                # when unknown). Facts lack temporal_scope, but event
                 # start is needed for outdated-block rendering/future rechecks; fallback_start=True
                 # guarantees event_start_at. end_at is optional (facts mostly describe immediate
                 # observations without explicit end).
                 event_when_raw = normalize_event_when(fact.get('event_when'))
+                if event_when_raw is None and not _says_no_time(fact.get('event_when')):
+                    # Unreadable even in the flattened shape: stored without an event time.
+                    # Only its shape is logged: the model can put conversation text in
+                    # the keys too, so only the schema's own key names are printed.
+                    raw_when = fact.get('event_when')
+                    known = sorted(k for k in raw_when if k in _EVENT_WHEN_KEYS) if isinstance(raw_when, dict) else []
+                    other = len(raw_when) - len(known) if isinstance(raw_when, dict) else 0
+                    _facts_facade.logger.warning(
+                        f"[FactStore] {lanlan_name}: event_when 无法解析，按没有事件时间写入"
+                        f"（{type(raw_when).__name__}，键 {known}，另有 {other} 个其他键）"
+                    )
                 # A candidate that waited for retired-assertion review keeps the time it was extracted.
                 from memory.retirement_review_queue import ANCHOR as _review_anchor
-                # Only an explicit relative time uses it; without one the start falls back to
+                # Only an explicit relative time uses either; without one the start falls back to
                 # created_at as for any fact, so it is not mistaken for an event window.
-                anchor = (fact.get(_review_anchor) if event_when_raw and isinstance(fact.get(_review_anchor), str)
-                          else created_at_iso)
+                if not event_when_raw:
+                    anchor = created_at_iso
+                elif isinstance(fact.get(_review_anchor), str):
+                    anchor = fact[_review_anchor]
+                else:
+                    anchor = said_present_iso or created_at_iso
                 event_start_at, event_end_at = compute_event_timestamps(
                     event_when_raw,
                     anchor,
@@ -1055,6 +1164,8 @@ class WritePipelineMixin:
                 fact_entry.update(source_provenance.get(id(fact), {}))
                 if memory_subject is not None:
                     fact_entry.update(memory_subject.as_entry_fields())
+                if source == 'messenger_note':
+                    fact_entry['messenger_note'] = True
                 if request_provenance and source == 'user_observation':
                     # Whitelisted, request-derived fields only. Model-produced
                     # lookalike keys never enter request_provenance.
@@ -1117,7 +1228,7 @@ class WritePipelineMixin:
             # upgrade persistence, B after A hits hash but
             # differing sources lose in-place modifications, and next startup's facts.json reload
             # wipes the upgrade.
-            if new_facts or upgraded_count or provenance_updated_count:
+            if new_facts or upgraded_count or preserved_note_count or provenance_updated_count:
                 save_task = _facts_facade.asyncio.create_task(self.asave_facts(lanlan_name))
                 try:
                     await _facts_facade.asyncio.shield(save_task)

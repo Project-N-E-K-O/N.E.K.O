@@ -1897,14 +1897,38 @@ class FactsMixin:
                     ]
                     removed_entries = len(entries) - len(kept)
                     entries[:] = kept
+                    handled_cids = section.get('_handled_correction_ids')
+                    if isinstance(handled_cids, dict) and memory_subject.scope in handled_cids:
+                        handled_cids.pop(memory_subject.scope, None)
+                        if not handled_cids:
+                            section.pop('_handled_correction_ids', None)
+                        section_metadata_changed = True
                     section_subject = persona_subject_from_section(
                         section_key, section,
                     )
                     if not section.get('facts'):
+                        has_other_handled = bool(
+                            isinstance(section.get('_handled_correction_ids'), dict)
+                            and section['_handled_correction_ids']
+                        )
                         if (
                             section_subject is not None
                             and section_subject.key == memory_subject.key
                             and section_subject.scope == memory_subject.scope
+                        ):
+                            if not has_other_handled:
+                                persona.pop(section_key, None)
+                                section_dropped = True
+                            else:
+                                for field in memory_subject.as_entry_fields():
+                                    section.pop(field, None)
+                                section.pop('display_name', None)
+                                section_metadata_changed = True
+                        elif (
+                            section_subject is None
+                            and section_metadata_changed
+                            and not has_other_handled
+                            and not section.get('display_name')
                         ):
                             persona.pop(section_key, None)
                             section_dropped = True
