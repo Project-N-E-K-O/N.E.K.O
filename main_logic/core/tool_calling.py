@@ -396,11 +396,17 @@ class ToolCallingMixin:
                               output=rejected["output"], is_error=True)
         if call.name == "read_current_screen" and provisional_entry is not None:
             # The same tool runs: its provisional mark becomes the turn's, if
-            # that turn has not closed meanwhile (which cleared the entry).
+            # that turn has not closed meanwhile (which cleared the entry) and
+            # is still the current one. A realtime user input only moves
+            # current_speech_id on, so the entry can outlive its turn; the
+            # lineage also follows a reply carried to a new id.
             provisional = getattr(self, "_turn_provisional_acts", None)
             if isinstance(provisional, set) and provisional_entry in provisional:
                 provisional.discard(provisional_entry)
-                self._turn_acted_through_tools = True
+                if fallback_turn_id in self._toolkit_turn_lineage(
+                    str(getattr(self, "current_speech_id", "") or "")
+                ):
+                    self._turn_acted_through_tools = True
         if builtin_screen_reader:
             from main_logic.screen_inspection import _owner, failure
 

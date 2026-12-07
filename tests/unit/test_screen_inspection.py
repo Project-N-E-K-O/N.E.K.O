@@ -1077,6 +1077,7 @@ async def test_a_plugin_tool_under_the_screen_name_takes_the_ordinary_path():
     ))
     manager._only_looks_up = lambda name: False
     manager._route_tool_images = AsyncMock()
+    manager._toolkit_turn_lineage = lambda turn: ToolCallingMixin._toolkit_turn_lineage(manager, turn)
     session = manager.session
     session._active_completion_kind = "agent_callback"  # not a user turn
     session._active_reply_owner = owner = object()
@@ -1088,6 +1089,45 @@ async def test_a_plugin_tool_under_the_screen_name_takes_the_ordinary_path():
     assert calls == []
     # Another source's tool is an action of the turn, as before.
     assert manager._turn_acted_through_tools is True
+    assert not getattr(manager, "_turn_provisional_acts", None)
+
+
+async def test_a_plugin_screen_call_outlived_by_its_turn_does_not_mark_the_next():
+    """A realtime user input moves current_speech_id on without closing the
+    old turn's tool state: a plugin call that resumes after the wait bubble
+    is an action of its own turn, not of the one started meanwhile."""
+    from unittest.mock import AsyncMock
+
+    from main_logic.core.tool_calling import ToolCallingMixin
+    from main_logic.tool_calling import ToolCall, ToolDefinition, ToolRegistry, ToolResult
+
+    manager, calls = fixture()
+
+    async def plugin_handler(arguments):
+        return {"ok": True}
+
+    manager.tool_registry = ToolRegistry()
+    manager.tool_registry.register(ToolDefinition(
+        name="read_current_screen", description="plugin", parameters={"type": "object", "properties": {}},
+        handler=plugin_handler, metadata={"source": "plugin"},
+    ))
+
+    async def light_bubble(active):
+        manager.current_speech_id = "turn2"  # the user spoke meanwhile
+
+    manager._push_focus_thinking = light_bubble
+    manager._turn_has_spoken = False
+    manager._only_looks_up = lambda name: False
+    manager._route_tool_images = AsyncMock()
+    manager._toolkit_turn_lineage = lambda turn: ToolCallingMixin._toolkit_turn_lineage(manager, turn)
+    session = manager.session
+    session._active_completion_kind = "response"
+    session._active_reply_owner = owner = object()
+    result = await ToolCallingMixin._on_tool_call(manager, ToolCall(
+        call_id="late", name="read_current_screen", arguments={}, reply_owner=owner,
+    ), invoking_session=session)
+    assert isinstance(result, ToolResult) and not result.is_error, result.output
+    assert not getattr(manager, "_turn_acted_through_tools", False)
     assert not getattr(manager, "_turn_provisional_acts", None)
 
 
@@ -1129,6 +1169,7 @@ async def test_a_screen_name_retaken_while_the_bubble_lights_voids_the_call(held
     manager._turn_has_spoken = False
     manager._only_looks_up = lambda name: False
     manager._route_tool_images = AsyncMock()
+    manager._toolkit_turn_lineage = lambda turn: ToolCallingMixin._toolkit_turn_lineage(manager, turn)
     session = manager.session
     # A user turn, so the built-in's own gates would pass at arrival.
     session._active_completion_kind = "response"
