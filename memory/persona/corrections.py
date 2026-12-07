@@ -724,6 +724,42 @@ def _has_target_ambiguous_identities(
     )
 
 
+def _stamped_entry_matches_correction_row(
+    persona: dict,
+    entity: str,
+    item_subject,
+    target_cid: str,
+    row: dict,
+) -> bool:
+    """Return True when a fact entry carrying ``target_cid`` matches ``row``'s wording."""
+    section = persona.get(entity)
+    if not isinstance(section, dict):
+        return False
+    facts = section.get('facts')
+    if not isinstance(facts, list):
+        return False
+    old_text = str(row.get('old_text') or '').strip()
+    new_text = str(row.get('new_text') or '').strip()
+    candidates = {t for t in (old_text, new_text) if t}
+    if not candidates:
+        return False
+    for entry in facts:
+        if not (
+            _entry_matches_correction_scope(entry, item_subject)
+            and _has_applied_cid(entry, target_cid)
+        ):
+            continue
+        if isinstance(entry, dict):
+            entry_text = str(entry.get('text') or '').strip()
+            if entry_text in candidates:
+                return True
+            if old_text:
+                for hist in entry.get('version_history') or []:
+                    if isinstance(hist, dict) and str(hist.get('text') or '').strip() == old_text:
+                        return True
+    return False
+
+
 def _backfill_ambiguous_correction_ids(
     corrections: list[dict],
     target_indices: set[int],
@@ -737,10 +773,13 @@ def _backfill_ambiguous_correction_ids(
     extra queue writes. Duplicate legacy rows (and accidentally duplicated
     explicit IDs) get durable unique IDs before LLM invocation so every row
     can be unambiguously matched, stamped, and replayed without extra LLM calls.
-    When an explicit ID is duplicated, a row already committed in ``persona``
-    retains its original replay ID, while any reassigned ``needs_confirm`` row
-    preserves the original ID in ``clarification_receipt_id`` so an in-flight
-    ``amark_clarification_surfaced`` receipt still maps to the asked row.
+    When an explicit ID is duplicated and already committed in ``persona``, the
+    committed row retains its original replay ID only when its owner can be
+    uniquely distinguished; otherwise the ambiguous explicit-ID group is left
+    untouched rather than guessing by queue order. Any reassigned
+    ``needs_confirm`` row preserves the original ID in
+    ``clarification_receipt_id`` so an in-flight ``amark_clarification_surfaced``
+    receipt still maps to the asked row.
     """
     if not corrections or not target_indices:
         return False
@@ -763,6 +802,7 @@ def _backfill_ambiguous_correction_ids(
         if isinstance(row, dict) and str(row.get('correction_id') or '').strip()
     }
     explicit_keeper_idx: dict[str, int] = {}
+    unresolved_explicit_identities: set[tuple[str, ...]] = set()
     for ident in target_ambiguous:
         if ident[0] != 'id':
             continue
@@ -771,7 +811,7 @@ def _backfill_ambiguous_correction_ids(
             idx for idx, row in enumerate(corrections)
             if isinstance(row, dict) and _correction_queue_identity(row) == ident
         ]
-        applied_normal_indices: list[int] = []
+        applied_normal_entries: list[tuple[int, str, object | None]] = []
         if isinstance(persona, dict):
             for idx in matching_indices:
                 row = corrections[idx]
@@ -784,7 +824,7 @@ def _backfill_ambiguous_correction_ids(
                         persona, scope_info[0], scope_info[1], cid,
                     )
                 ):
-                    applied_normal_indices.append(idx)
+                    applied_normal_entries.append((idx, scope_info[0], scope_info[1]))
         clarification_candidates: list[tuple[float, int]] = []
         for idx in matching_indices:
             row = corrections[idx]
@@ -797,11 +837,36 @@ def _backfill_ambiguous_correction_ids(
                 clarification_candidates.append(
                     (marked_ts if marked_ts is not None else 0.0, idx)
                 )
-        if applied_normal_indices:
-            # Preserve the replay identity of a row already committed in persona
-            # so replay still hits the zero-LLM pre-check; any reassigned
+        if len(applied_normal_entries) == 1:
+            # Exactly one normal row's scope carries this committed ID: keep it
+            # on that row so replay hits the zero-LLM pre-check; any reassigned
             # needs_confirm sibling keeps the old ID in clarification_receipt_id.
-            explicit_keeper_idx[cid] = applied_normal_indices[0]
+            explicit_keeper_idx[cid] = applied_normal_entries[0][0]
+        elif len(applied_normal_entries) > 1:
+            # Multiple normal rows match the committed ID in the same scope:
+            # distinguish strictly by stamped fact-entry wording (never guess
+            # by queue order, and never guess over textless section markers).
+            has_textless_marker = any(
+                isinstance(persona, dict)
+                and _has_section_handled_cid(persona.get(ent), subj, cid)
+                for _idx, ent, subj in applied_normal_entries
+            )
+            matched_by_entry = (
+                []
+                if has_textless_marker
+                else [
+                    idx
+                    for idx, ent, subj in applied_normal_entries
+                    if isinstance(persona, dict)
+                    and _stamped_entry_matches_correction_row(
+                        persona, ent, subj, cid, corrections[idx],
+                    )
+                ]
+            )
+            if len(matched_by_entry) == 1:
+                explicit_keeper_idx[cid] = matched_by_entry[0]
+            else:
+                unresolved_explicit_identities.add(ident)
         elif clarification_candidates:
             # Prefer keeping the original ID on the earliest needs_confirm row
             # (matching get_due_clarification's selection order) so an in-flight
@@ -827,7 +892,7 @@ def _backfill_ambiguous_correction_ids(
         if not isinstance(row, dict):
             continue
         identity = _correction_queue_identity(row)
-        if identity not in target_ambiguous:
+        if identity not in target_ambiguous or identity in unresolved_explicit_identities:
             continue
         if identity[0] == 'legacy':
             preferred = (
@@ -923,12 +988,12 @@ def _correction_replay_token(
     ambiguous_identities: set[tuple[str, ...]],
 ) -> str:
     """Return a stable replay marker for a correction row, including unambiguous legacy rows."""
-    cid = str(item.get('correction_id') or '').strip()
-    if cid:
-        return cid
     identity = _correction_queue_identity(item)
     if identity is None or identity in ambiguous_identities:
         return ''
+    cid = str(item.get('correction_id') or '').strip()
+    if cid:
+        return cid
     digest = hashlib.sha256(
         '\x1f'.join(identity).encode('utf-8')
     ).hexdigest()[:24]
@@ -1882,6 +1947,12 @@ class CorrectionsMixin:
                         pre_applied_pairs = []
                         llm_pairs = []
                         for idx, item in pairs:
+                            item_ident = _correction_queue_identity(item)
+                            if item_ident in ambiguous_precheck:
+                                # Unresolvably ambiguous duplicate explicit IDs
+                                # cannot safely be mapped by queue order; leave
+                                # them queued without consuming or invoking LLM.
+                                continue
                             replay_cid = _correction_replay_token(item, ambiguous_precheck)
                             scope_info = _resolve_correction_item_scope(item) if replay_cid else None
                             if (
@@ -1899,6 +1970,8 @@ class CorrectionsMixin:
                     continue
                 break
 
+            if not pre_applied_pairs and not llm_pairs:
+                return 0
             pre_applied_indices = {i for i, _ in pre_applied_pairs}
             if not llm_pairs:
                 return await self._apply_correction_results(

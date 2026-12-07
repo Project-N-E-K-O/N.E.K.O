@@ -1059,3 +1059,110 @@ async def test_mixed_batch_llm_error_swallows_unexpected_drain_exception_and_ret
     rem = await pm.aload_pending_corrections("Xiaotian")
     fresh_row = next(r for r in rem if r["old_text"] == "Fresh old")
     assert fresh_row.get("resolve_attempts") == 1
+
+
+@pytest.mark.asyncio
+async def test_duplicate_explicit_id_with_committed_second_row_preserves_second_and_arbitrates_first(
+    tmp_path,
+):
+    """When two normal rows share an explicit ID in the same scope and only the SECOND
+    row's resulting fact carries that ID, disambiguation must keep the ID on the second
+    row (zero-LLM replay) and arbitrate the first unapplied row via the LLM."""
+    from memory.persona import corrections as corrections_mod
+
+    pm, _ = _install(str(tmp_path))
+    await _seed_master_fact(pm, "Xiaotian", "First old fact")
+    await _seed_master_fact(
+        pm, "Xiaotian", "Committed second fact",
+        applied_correction_id="dup_cid_second",
+        applied_correction_ids=["dup_cid_second"],
+    )
+    await corrections_mod.atomic_write_json_async(
+        pm._corrections_path("Xiaotian"),
+        [
+            {
+                "correction_id": "dup_cid_second",
+                "entity": "master",
+                "old_text": "First old fact",
+                "new_text": "First new fact",
+                "created_at": "2026-01-01T00:00:00",
+            },
+            {
+                "correction_id": "dup_cid_second",
+                "entity": "master",
+                "old_text": "Second old fact",
+                "new_text": "Committed second fact",
+                "created_at": "2026-01-02T00:00:00",
+            },
+        ],
+        indent=2,
+        ensure_ascii=False,
+    )
+
+    llm, calls = _make_counting_llm([{"index": 0, "action": "keep_new"}])
+    with patch("utils.llm_client.create_chat_llm", return_value=llm):
+        resolved = await pm.resolve_corrections("Xiaotian")
+
+    assert resolved == 2
+    assert len(calls) == 1
+    assert "First old fact" in calls[0]
+    assert "Second old fact" not in calls[0]
+    assert await pm.aload_pending_corrections("Xiaotian") == []
+    texts = [e["text"] for e in pm._get_section_facts(await pm.aensure_persona("Xiaotian"), "master")]
+    assert texts == ["Committed second fact", "First new fact"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("marker_kind", ["rewritten_merge", "section_handled"])
+async def test_duplicate_explicit_id_with_indistinguishable_committed_marker_leaves_rows_queued(
+    tmp_path, marker_kind,
+):
+    """When two normal rows share an explicit ID in the same scope and the committed
+    marker cannot reliably identify which row owns it, resolve_corrections must leave
+    both rows queued without guessing by queue order or invoking the LLM."""
+    from memory.persona import corrections as corrections_mod
+    from memory.persona.corrections import _record_section_handled_cid
+
+    pm, _ = _install(str(tmp_path))
+    if marker_kind == "rewritten_merge":
+        await _seed_master_fact(
+            pm, "Xiaotian", "Rewritten wording matching neither row",
+            applied_correction_id="dup_ambig_x",
+            applied_correction_ids=["dup_ambig_x"],
+        )
+    else:
+        persona = await pm.aensure_persona("Xiaotian")
+        _record_section_handled_cid(persona, "master", None, "dup_ambig_x")
+        await pm.asave_persona("Xiaotian", persona)
+
+    rows = [
+        {
+            "correction_id": "dup_ambig_x",
+            "entity": "master",
+            "old_text": "First old fact",
+            "new_text": "First new fact",
+            "created_at": "2026-01-01T00:00:00",
+        },
+        {
+            "correction_id": "dup_ambig_x",
+            "entity": "master",
+            "old_text": "Second old fact",
+            "new_text": "Second new fact",
+            "created_at": "2026-01-02T00:00:00",
+        },
+    ]
+    await corrections_mod.atomic_write_json_async(
+        pm._corrections_path("Xiaotian"), rows, indent=2, ensure_ascii=False,
+    )
+
+    llm, calls = _make_counting_llm(
+        error=AssertionError("Indistinguishable duplicate explicit IDs must not invoke LLM"),
+    )
+    with patch("utils.llm_client.create_chat_llm", return_value=llm):
+        resolved = await pm.resolve_corrections("Xiaotian")
+
+    assert resolved == 0
+    assert calls == []
+    remaining = await pm.aload_pending_corrections("Xiaotian")
+    assert len(remaining) == 2
+    assert [r["correction_id"] for r in remaining] == ["dup_ambig_x", "dup_ambig_x"]
