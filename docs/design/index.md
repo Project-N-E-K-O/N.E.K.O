@@ -16,7 +16,7 @@ These documents preserve design intent and implementation context. They are grou
 - [Image message history](./image-message-history) — Current contract for `utils/image_history.py`: how offline image turns keep or drop pixels in history and leave an attachment receipt.
 - [Image-generation plugin contract and task-agent media loop](./image-gen-plugin-contract) — The vendor-neutral request/result schema for optional image-generation and editing plugins, and how task-agent image artifacts are validated and shown inline in chat (#4291).
 - [LLM prompt budget](./llm-prompt-budget)
-- [Local integration branch maintenance](./local-integration-maintenance) — Current contract for `scripts/maintain_local.py`: backing up, reviewing and merging upstream changes into a personal `local/…` branch.
+- [Local integration branch maintenance](./local-integration-maintenance) — Current contract for `scripts/maintain_local.py`: backing up, reviewing and merging upstream changes into a personal `local/…` branch. A checkout that never carries local commits can use `scripts/dev_launcher` instead: it fast-forwards the official branch, syncs dependencies, builds the frontends and starts the backend.
 - [Plugin model slots](./plugin-model-slots) — Current contract for plugin-only model settings (`config/plugin_models.json`), manifest-declared usage bindings, SDK access and the Plugin API page.
 - [Proactive reason-code guide](./proactive-reason-code-guide.zh-CN)
 - [User activity tracker](./user-activity-tracker)

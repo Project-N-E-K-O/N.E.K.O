@@ -1645,9 +1645,7 @@
                     S.spatialDistanceGainNode.gain.value = 1;
 
                     S.speakerGainNode = S.audioPlayerContext.createGain();
-                    var vol = (typeof window.getSpeakerVolume === 'function')
-                        ? window.getSpeakerVolume() : 100;
-                    S.speakerGainNode.gain.value = vol / 100;
+                    S.speakerGainNode.gain.value = voiceChannel.gain();
 
                     S.globalAnalyser.connect(S.spatialPannerNode);
                     S.spatialPannerNode.connect(S.spatialDistanceGainNode);
@@ -2289,43 +2287,230 @@
         }
     }
 
-    // ======================== Speaker volume control ========================
+    // ======================== Volume channels ========================
+    // 两条对称的音量通道：她的声音（voice，0–200%）和系统音效（sfx，0–100%）。
+    // 每条有「音量」和「静音」两个值，各存各的：静音时音量数值留着，取消静音回到原来的大小。
+    // 界面上的音量条（快捷面板、设置窗口、语音面板）都通过 window.appVolume 读写；谁改了都会发
+    // neko:volume-changed，别处跟着重画。别的窗口改了（桌面端是多窗口），靠 storage 事件跟过来。
 
-    function saveSpeakerVolumeSetting() {
-        try {
-            localStorage.setItem('neko_speaker_volume', String(S.speakerVolume));
-            console.log('扬声器音量设置已保存: ' + S.speakerVolume + '%');
-        } catch (err) {
-            console.error('保存扬声器音量设置失败:', err);
+    var VOLUME_CHANGED_EVENT = 'neko:volume-changed';
+
+    function createVolumeChannel(spec) {
+        function gain() {
+            return S[spec.mutedField] === true ? 0 : S[spec.volumeField] / 100;
         }
-    }
 
-    function loadSpeakerVolumeSetting() {
-        try {
-            var saved = localStorage.getItem('neko_speaker_volume');
-            if (saved !== null) {
-                var vol = parseInt(saved, 10);
-                if (!isNaN(vol) && vol >= 0 && vol <= C.MAX_SPEAKER_VOLUME) {
-                    S.speakerVolume = vol;
-                    console.log('已加载扬声器音量设置: ' + S.speakerVolume + '%');
-                } else {
-                    console.warn('无效的扬声器音量值 ' + saved + '，使用默认值 ' + C.DEFAULT_SPEAKER_VOLUME + '%');
-                    S.speakerVolume = C.DEFAULT_SPEAKER_VOLUME;
+        function save() {
+            try {
+                localStorage.setItem(spec.volumeKey, String(S[spec.volumeField]));
+                localStorage.setItem(spec.mutedKey, S[spec.mutedField] === true ? '1' : '0');
+            } catch (err) {
+                console.error('保存音量设置失败 (' + spec.name + '):', err);
+            }
+        }
+
+        function load() {
+            var volume = spec.fallback;
+            var muted = false;
+            try {
+                var saved = localStorage.getItem(spec.volumeKey);
+                if (saved !== null) {
+                    var parsed = parseInt(saved, 10);
+                    if (!isNaN(parsed) && parsed >= 0 && parsed <= spec.max) volume = parsed;
+                    else console.warn('无效的音量值 ' + saved + ' (' + spec.name + ')，使用默认值 ' + spec.fallback + '%');
                 }
-            } else {
-                console.log('未找到扬声器音量设置，使用默认值 ' + C.DEFAULT_SPEAKER_VOLUME + '%');
-                S.speakerVolume = C.DEFAULT_SPEAKER_VOLUME;
+                muted = localStorage.getItem(spec.mutedKey) === '1';
+            } catch (err) {
+                console.error('加载音量设置失败 (' + spec.name + '):', err);
             }
-
-            // Apply immediately to audio pipeline if already initialised
-            if (S.speakerGainNode) {
-                S.speakerGainNode.gain.setTargetAtTime(S.speakerVolume / 100, S.speakerGainNode.context.currentTime, 0.05);
-            }
-        } catch (err) {
-            console.error('加载扬声器音量设置失败:', err);
-            S.speakerVolume = C.DEFAULT_SPEAKER_VOLUME;
+            S[spec.volumeField] = volume;
+            S[spec.mutedField] = muted;
+            spec.apply();
         }
+
+        // settled === false：还在拖动途中（没松手）。界面靠它分清「停下来的音量」和「路过的音量」
+        function notify(settled) {
+            try {
+                window.dispatchEvent(new CustomEvent(VOLUME_CHANGED_EVENT, {
+                    detail: { channel: spec.name, settled: settled !== false }
+                }));
+            } catch (_) {}
+        }
+
+        // 停稳了（松手、点了静音）：通道自己还有后续要做的事时在这里做（她的声音要告诉后端）
+        function settled() {
+            if (typeof spec.onSettled === 'function') spec.onSettled();
+        }
+
+        // persist === false：拖动途中，只让声音跟着变，不写存储
+        function setVolume(volume, persist) {
+            var next = Math.round(Number(volume));
+            if (!(next >= 0 && next <= spec.max)) return false;
+            S[spec.volumeField] = next;
+            spec.apply();
+            if (persist !== false) save();
+            notify(persist !== false);
+            if (persist !== false) settled();
+            return true;
+        }
+
+        function setMuted(muted) {
+            S[spec.mutedField] = muted === true;
+            spec.apply();
+            save();
+            notify();
+            settled();
+        }
+
+        return {
+            name: spec.name,
+            max: spec.max,
+            base: spec.base,
+            knee: spec.knee,
+            volumeKey: spec.volumeKey,
+            mutedKey: spec.mutedKey,
+            gain: gain,
+            save: save,
+            load: load,
+            notify: notify,
+            get: function () { return S[spec.volumeField]; },
+            // 听不见：静音着，或者音量是 0
+            isSilent: function () { return S[spec.mutedField] === true || !(S[spec.volumeField] > 0); },
+            preview: function (volume) { setVolume(volume, false); },
+            commit: function (volume) { setVolume(volume, true); },
+            setVolume: setVolume,
+            isMuted: function () { return S[spec.mutedField] === true; },
+            setMuted: setMuted,
+            // 返回一个取消订阅的函数
+            subscribe: function (listener) {
+                var handler = function (event) {
+                    if (event && event.detail && event.detail.channel === spec.name) listener(event.detail.settled !== false);
+                };
+                window.addEventListener(VOLUME_CHANGED_EVENT, handler);
+                return function () { window.removeEventListener(VOLUME_CHANGED_EVENT, handler); };
+            }
+        };
     }
+
+    function applySpeakerOutputGain() {
+        if (!S.speakerGainNode) return;
+        S.speakerGainNode.gain.setTargetAtTime(voiceChannel.gain(), S.speakerGainNode.context.currentTime, 0.05);
+    }
+
+    // ---- 她的声音听不见的时候，让后端也停掉语音合成 ----
+    // 静音（点喇叭，或者音量拖到 0）只是前端把输出压到 0；后端不知道的话照样为每句回复合成语音。
+    // 接口 POST /api/config/tts_mute {muted}：后端只把值记下来，冷却 5 秒后在下一个轮次边界停掉或恢复合成，
+    // 不刷新页面、不打断对话（冷却在后端，所以连点几下这里照发，后端不会来回切）。
+    // 它记的是和 AI 服务页「关闭语音播报」同一个开关，所以这里**只撤销自己打开的那一次**：
+    //   - 变成听不见时先问后端现在的值。已经关着（用户在别处关的）就不动它，也不记账
+    //   - 是这里把它关掉的才记一笔（本地存储，几个窗口共用）；重新听得见时，记过账才去恢复
+    // 反过来不做：后端关着播报不等于界面静音。语音通话里模型自己的声音不走语音合成，
+    // 把「关闭语音播报」当成静音会把那一路声音也压掉。
+    // 后端没有这个接口（旧版本）或者请求失败：什么都不记，下次状态变化、下次打开页面再试。
+    var TTS_MUTE_ENDPOINT = '/api/config/tts_mute';
+    var TTS_MUTE_OWNED_KEY = 'neko_tts_muted_by_volume';
+
+    // deps: isSilent()，request(method, body) 返回 Promise（成功给 { muted }，失败给 null），getOwned() / setOwned(bool)
+    function createTtsMuteSync(deps) {
+        var chain = Promise.resolve();
+        function step() {
+            var silent = deps.isSilent() === true;
+            var owned = deps.getOwned() === true;
+            if (silent && !owned) {
+                return deps.request('GET').then(function (current) {
+                    if (!current || current.muted === true) return null;
+                    // 等应答的工夫又听得见了：不关
+                    if (deps.isSilent() !== true) return null;
+                    return deps.request('POST', { muted: true }).then(function (saved) {
+                        if (!saved) return null;
+                        deps.setOwned(true);
+                        // 请求在路上时别的窗口取消了静音：那边看到还没记账就没去恢复，这里记完账再对一次
+                        return deps.isSilent() === true ? null : step();
+                    });
+                });
+            }
+            if (!silent && owned) {
+                return deps.request('POST', { muted: false }).then(function (saved) {
+                    if (saved) deps.setOwned(false);
+                });
+            }
+            return null;
+        }
+        // 一个接一个地做：上一次的请求没回来，下一次不抢跑
+        return function sync() {
+            chain = chain.then(step).catch(function () {});
+            return chain;
+        };
+    }
+
+    function requestTtsMute(method, body) {
+        var headers = { Accept: 'application/json' };
+        var security = window.nekoLocalMutationSecurity;
+        var ready = body && security && typeof security.getMutationHeaders === 'function'
+            ? Promise.resolve(security.getMutationHeaders()).catch(function () { return null; })
+            : Promise.resolve(null);
+        return ready.then(function (extra) {
+            var options = { method: method, headers: headers, credentials: 'same-origin' };
+            if (body) {
+                headers['Content-Type'] = 'application/json';
+                if (extra) Object.assign(headers, extra);
+                options.body = JSON.stringify(body);
+            }
+            return fetch(TTS_MUTE_ENDPOINT, options);
+        }).then(function (response) {
+            return response && response.ok ? response.json() : null;
+        }).then(function (data) {
+            return data && data.success === true && typeof data.muted === 'boolean' ? data : null;
+        }).catch(function () { return null; });
+    }
+
+    var syncTtsMute = createTtsMuteSync({
+        isSilent: function () { return voiceChannel.isSilent(); },
+        request: requestTtsMute,
+        getOwned: function () {
+            try { return localStorage.getItem(TTS_MUTE_OWNED_KEY) === '1'; } catch (_) { return false; }
+        },
+        setOwned: function (owned) {
+            try {
+                if (owned) localStorage.setItem(TTS_MUTE_OWNED_KEY, '1');
+                else localStorage.removeItem(TTS_MUTE_OWNED_KEY);
+            } catch (_) {}
+        }
+    });
+
+    var voiceChannel = createVolumeChannel({
+        name: 'voice',
+        volumeField: 'speakerVolume', mutedField: 'speakerMuted',
+        volumeKey: 'neko_speaker_volume', mutedKey: 'neko_speaker_muted',
+        max: C.MAX_SPEAKER_VOLUME, base: C.DEFAULT_SPEAKER_VOLUME, knee: C.SPEAKER_VOLUME_KNEE_RATIO,
+        fallback: C.DEFAULT_SPEAKER_VOLUME,
+        apply: applySpeakerOutputGain,
+        onSettled: function () { syncTtsMute(); }
+    });
+
+    // 系统音效没有常驻的音频节点：每个音效在开始播的那一刻读一次 window.getSfxGain()
+    var sfxChannel = createVolumeChannel({
+        name: 'sfx',
+        volumeField: 'sfxVolume', mutedField: 'sfxMuted',
+        volumeKey: 'neko_sfx_volume', mutedKey: 'neko_sfx_muted',
+        max: C.MAX_SFX_VOLUME, base: C.MAX_SFX_VOLUME, knee: 1,
+        fallback: C.DEFAULT_SFX_VOLUME,
+        apply: function () {}
+    });
+
+    function saveSpeakerVolumeSetting() { voiceChannel.save(); }
+    function loadSpeakerVolumeSetting() { voiceChannel.load(); }
+    function saveSfxVolumeSetting() { sfxChannel.save(); }
+    function loadSfxVolumeSetting() { sfxChannel.load(); }
+
+    // 别的窗口改了音量：读回来，让这个窗口的声音和界面都跟上
+    window.addEventListener('storage', function (event) {
+        [voiceChannel, sfxChannel].forEach(function (channel) {
+            if (event.key !== channel.volumeKey && event.key !== channel.mutedKey) return;
+            channel.load();
+            channel.notify();
+        });
+    });
 
     // ======================== Read-only queries ========================
 
@@ -2359,35 +2544,14 @@
 
     // ======================== Window-level backward-compat exports ========================
 
-    window.setSpeakerVolume = function (vol) {
-        if (vol >= 0 && vol <= C.MAX_SPEAKER_VOLUME) {
-            S.speakerVolume = vol;
-            if (S.speakerGainNode) {
-                S.speakerGainNode.gain.setTargetAtTime(vol / 100, S.speakerGainNode.context.currentTime, 0.05);
-            }
-            saveSpeakerVolumeSetting();
-            // Update UI slider if it exists — slider 走非线性轨道(0..1000)，需反向映射；
-            // 色值与 app-audio-capture.js 的 applySpeakerVolumeVisual 保持一致
-            var slider = document.getElementById('speaker-volume-slider');
-            var valueDisplay = document.getElementById('speaker-volume-value');
-            var color = vol > C.DEFAULT_SPEAKER_VOLUME ? '#ff9f43' : '#4f8cff';
-            if (slider) {
-                slider.value = String(Math.round(window.appUtils.valueToKneeTrack(
-                    vol, C.DEFAULT_SPEAKER_VOLUME, C.MAX_SPEAKER_VOLUME, C.SPEAKER_VOLUME_KNEE_RATIO
-                ) * 1000));
-                slider.style.accentColor = color;
-            }
-            if (valueDisplay) {
-                valueDisplay.textContent = vol + '%';
-                valueDisplay.style.color = color;
-            }
-            console.log('扬声器音量已设置: ' + vol + '%');
-        }
-    };
-
-    window.getSpeakerVolume = function () {
-        return S.speakerVolume;
-    };
+    // 界面上的音量条不用在这里一条条去改：它们订阅了通道，setVolume 发的事件会让它们重画
+    window.setSpeakerVolume = function (vol) { voiceChannel.setVolume(vol, true); };
+    window.getSpeakerVolume = function () { return voiceChannel.get(); };
+    window.setSfxVolume = function (vol) { sfxChannel.setVolume(vol, true); };
+    window.getSfxVolume = function () { return sfxChannel.get(); };
+    // 各个音效开始播的时候乘上它：0–1，静音时是 0
+    window.getSfxGain = function () { return sfxChannel.gain(); };
+    window.appVolume = { voice: voiceChannel, sfx: sfxChannel };
 
     // ======================== External voice taps (visit voice relay) ========================
 
@@ -2472,6 +2636,8 @@
     mod.reconcileSelectedSpeakerDevices = reconcileSelectedSpeakerDevices;
     mod.saveSpeakerVolumeSetting = saveSpeakerVolumeSetting;
     mod.loadSpeakerVolumeSetting = loadSpeakerVolumeSetting;
+    mod.saveSfxVolumeSetting = saveSfxVolumeSetting;
+    mod.loadSfxVolumeSetting = loadSfxVolumeSetting;
 
     bindAssistantSpeechLifecycleEvents();
 
@@ -2492,6 +2658,16 @@
     window.reconcileSelectedSpeakerDevices = reconcileSelectedSpeakerDevices;
     window.saveSpeakerVolumeSetting = saveSpeakerVolumeSetting;
     window.loadSpeakerVolumeSetting = loadSpeakerVolumeSetting;
+    window.saveSfxVolumeSetting = saveSfxVolumeSetting;
+    window.loadSfxVolumeSetting = loadSfxVolumeSetting;
+
+    // 两条通道一加载就读一次存着的值：有的页面（桌面端的聊天窗）不走 app-settings 的那遍初始化
+    voiceChannel.load();
+    sfxChannel.load();
+    // 页面开着以后对一次账：上次静音着就关了页面，或者后端重装过，这里和后端可能对不上。
+    // 等页面加载完再做（取写接口要用的校验头那个模块这时才就绪）
+    mod.createTtsMuteSync = createTtsMuteSync;
+    window.addEventListener('load', function () { setTimeout(syncTtsMute, 3000); }, { once: true });
 
     window.appAudioPlayback = mod;
 })();

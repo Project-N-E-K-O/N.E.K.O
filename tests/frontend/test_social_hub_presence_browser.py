@@ -342,7 +342,18 @@ class SocialHubPresenceBrowserTests(unittest.TestCase):
     def test_dark_menu_keeps_theme_after_leaving_panel(self):
         self.page.evaluate("document.documentElement.dataset.theme='dark'")
         self.open_menu()
-        self.assertEqual(self.page.locator(MENU).evaluate('e=>getComputedStyle(e).getPropertyValue("--hub-text").trim()'), '#edf5ff')
+        # The hub takes its colours from the shared design tokens (neko-ui.css): in the dark theme the
+        # menu's text colour is the dark value of --nk-ink, even though the menu sits outside the panel.
+        light_ink = self.page.evaluate('''() => {
+            const html = document.documentElement, was = html.dataset.theme;
+            delete html.dataset.theme;
+            const value = getComputedStyle(html).getPropertyValue("--nk-ink").trim();
+            html.dataset.theme = was;
+            return value;
+        }''')
+        dark_ink = self.page.evaluate('getComputedStyle(document.documentElement).getPropertyValue("--nk-ink").trim()')
+        self.assertNotEqual(dark_ink, light_ink)
+        self.assertEqual(self.page.locator(MENU).evaluate('e=>getComputedStyle(e).getPropertyValue("--hub-text").trim()'), dark_ink)
 
     def test_power_save_crop_keeps_panel_and_menu_beside_the_button(self):
         body = {**BODY, 'friends': BODY['friends'][:1], 'recommendations': []}
@@ -475,7 +486,12 @@ class SocialHubPresenceBrowserTests(unittest.TestCase):
     def test_animation_completion_keeps_menu_attached_to_current_anchor(self):
         self.page.emulate_media(reduced_motion='no-preference')
         self.open_menu()
-        self.page.wait_for_timeout(220)
+        # The panel's entrance length comes from the motion tokens: wait for it to end, not a fixed time.
+        self.page.evaluate('''async () => {
+            const panel = document.querySelector('.neko-social-hub-panel');
+            await Promise.all(panel.getAnimations().filter(a => !a.effect.pseudoElement).map(a => a.finished));
+            await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        }''')
         self.assert_options_hit_test()
         self.assertTrue(self.page.evaluate('''() => {
             const a=document.querySelector('.neko-social-hub-presence-picker').getBoundingClientRect();

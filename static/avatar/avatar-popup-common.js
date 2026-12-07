@@ -521,32 +521,68 @@
         const effectiveRight = effectiveSidePanelWidth > 0
             ? popupRect.right + gap + effectiveSidePanelWidth
             : popupRect.right;
-        if (preserveDirection) {
-            opensLeft = popup.dataset.opensLeft === 'true';
-        } else if (effectiveRight > viewport.right - rightMargin) {
-            const button = document.getElementById(`${buttonPrefix}${buttonId}`);
+        // 圆钮栏站在她左边（data-nk-side="left"）时，面板优先朝左开，离她更远；左边放不下才朝右。
+        const toolbarHost = typeof popup.closest === 'function' ? popup.closest('[id$="-floating-buttons"]') : null;
+        const prefersLeft = !!(toolbarHost && toolbarHost.dataset && toolbarHost.dataset.nkSide === 'left');
+        const button = document.getElementById(`${buttonPrefix}${buttonId}`);
+        const triggerButton = triggerIcon && triggerIcon.parentElement ? triggerIcon.parentElement : null;
+        const applyOpensLeft = () => {
             const buttonWidth = button ? button.offsetWidth : 48;
             popup.style.left = 'auto';
             popup.style.right = '0';
             popup.style.marginLeft = '0';
-            // 从 popup 定位容器的右边缘到按钮左边缘的实际距离，确保面板不遮挡按钮
+            // 从 popup 定位容器的右边缘到按钮（或展开小钮，取更靠左的那个）左边缘的实际距离，确保面板不遮挡它们
             // 注意：popup 在 transform:scale(X) 容器内，getBoundingClientRect 返回视觉坐标（已缩放），
             // 但 CSS margin 作用于本地坐标系（未缩放），需要除以 scale 转换
             let rightClearance = buttonWidth + gap;
             if (button && popup.parentElement) {
                 const parentRect = popup.parentElement.getBoundingClientRect();
                 const buttonRect = button.getBoundingClientRect();
-                rightClearance = toLocalCssPx(parentRect.right - buttonRect.left, sidePanelScale) + gap;
+                const triggerRect = triggerButton ? triggerButton.getBoundingClientRect() : null;
+                let anchorLeft = triggerRect && triggerRect.width > 0
+                    ? Math.min(buttonRect.left, triggerRect.left)
+                    : buttonRect.left;
+                // 栏镜像到她左边时，麦克风的展开小钮比圆钮更靠外：整栏的左缘都要让出来，面板才不会压住它
+                if (prefersLeft && toolbarHost) {
+                    anchorLeft = Math.min(anchorLeft, toolbarHost.getBoundingClientRect().left);
+                }
+                rightClearance = toLocalCssPx(parentRect.right - anchorLeft, sidePanelScale) + gap;
             }
             popup.style.marginRight = `${Math.max(rightClearance, 0)}px`;
-            opensLeft = true;
-            if (triggerIcon) triggerIcon.style.transform = 'rotate(180deg)';
-        } else {
-            popup.style.left = popup.style.left || '100%';
+        };
+        const applyOpensRight = () => {
+            popup.style.left = popup.style.left && popup.style.left !== 'auto' ? popup.style.left : '100%';
             popup.style.right = 'auto';
-            popup.style.marginLeft = `${gap}px`;
+            // 镜像布局下按钮在展开小钮的右边：从定位容器右缘再让出按钮，面板才不会压住它
+            let leftClearance = gap;
+            if (button && popup.parentElement) {
+                const parentRect = popup.parentElement.getBoundingClientRect();
+                const buttonRect = button.getBoundingClientRect();
+                leftClearance += Math.max(0, toLocalCssPx(buttonRect.right - parentRect.right, sidePanelScale));
+            }
+            popup.style.marginLeft = `${leftClearance}px`;
             popup.style.marginRight = '0';
-            if (triggerIcon) triggerIcon.style.transform = 'rotate(0deg)';
+        };
+        if (preserveDirection) {
+            opensLeft = popup.dataset.opensLeft === 'true';
+        } else {
+            const overflowsRight = effectiveRight > viewport.right - rightMargin;
+            let goLeft = overflowsRight;
+            if (prefersLeft && !overflowsRight) {
+                // 先按朝左摆好再量：左边（连同给侧面板预留的宽度）放得下就朝左
+                applyOpensLeft();
+                const leftRect = getPopupPlacementRect(popup, placementApi);
+                goLeft = leftRect.left - reservedWidth >= viewport.left + topMargin;
+                if (!goLeft) resetPopupPosition(popup);
+            }
+            if (goLeft) {
+                applyOpensLeft();
+                opensLeft = true;
+                if (triggerIcon) triggerIcon.style.transform = 'rotate(180deg)';
+            } else {
+                applyOpensRight();
+                if (triggerIcon) triggerIcon.style.transform = 'rotate(0deg)';
+            }
         }
 
         popup.dataset.opensLeft = String(opensLeft);
@@ -1067,6 +1103,102 @@
         }, 300);
     }
 
+    // ── 圆钮栏的站位（Live2D / VRM / MMD / PNGTuber 共用）──
+    // 圆钮栏站在她的外侧：她在屏幕右半边时站她左边，在左半边时站她右边，面板再往外开，不盖住她。
+    const TOOLBAR_SIDE_HYSTERESIS = 0.06;   // 中线两侧各 6% 屏宽内保持原来的一侧，拖过中线时不来回跳
+    const TOOLBAR_EDGE_INSET = 0.18;        // 从她的包围盒边缘往里收一点：包围盒通常比看得见的身体宽
+    const TOOLBAR_FALLBACK_WIDTH = 70;      // 栏还没显示、量不到宽度时的估计值（圆钮 48 + 展开小钮）
+    const TOOLBAR_ORB_SIZE = 48;
+    const TOOLBAR_LOCK_GAP = 14;
+    const TOOLBAR_LOCK_SIZE = 32;
+
+    // 圆钮固定大小，不再跟着模型缩放（原来小模型下按钮会缩到 24px，看不清也点不准）。
+    function getToolbarScale() {
+        return 1;
+    }
+
+    // 锁挂在栏的正下方，是栏的一部分：栏贴到屏幕下边缘时要给它留出位置（锁的高度加间距），
+    // 否则锁被屏幕边缘顶住、栏还在往下走，锁就压到最后一颗圆钮上了。
+    function getToolbarLockReserve(scale) {
+        const factor = Number(scale) > 0 ? Number(scale) : 1;
+        return (TOOLBAR_LOCK_SIZE + TOOLBAR_LOCK_GAP) * factor;
+    }
+
+    function resolveToolbarSide(host, modelCenterX, viewportWidth) {
+        const previous = host && host.dataset ? host.dataset.nkSide : '';
+        const ratio = viewportWidth > 0 ? modelCenterX / viewportWidth : 0.5;
+        let side = previous;
+        if (side !== 'left' && side !== 'right') {
+            side = ratio >= 0.5 ? 'left' : 'right';
+        } else if (side === 'right' && ratio > 0.5 + TOOLBAR_SIDE_HYSTERESIS) {
+            side = 'left';
+        } else if (side === 'left' && ratio < 0.5 - TOOLBAR_SIDE_HYSTERESIS) {
+            side = 'right';
+        }
+        if (host && host.dataset && host.dataset.nkSide !== side) {
+            host.dataset.nkSide = side;
+        }
+        return side;
+    }
+
+    function measureToolbar(host) {
+        if (!host) return { width: TOOLBAR_FALLBACK_WIDTH, height: 0 };
+        const width = host.offsetWidth;
+        const height = host.offsetHeight;
+        if (width > 0 && height > 0) {
+            host._nkToolbarSize = { width, height };
+        }
+        return host._nkToolbarSize || { width: TOOLBAR_FALLBACK_WIDTH, height: 0 };
+    }
+
+    /**
+     * 圆钮栏的高度（未缩放）：量得到就用量到的（喵能力收进面板后实际是四颗），
+     * 栏还没显示过、量不到时用调用方给的估计值。
+     */
+    function resolveToolbarHeight(host, estimatedHeight) {
+        const measured = measureToolbar(host).height;
+        return measured > 0 ? measured : estimatedHeight;
+    }
+
+    /**
+     * 圆钮栏左上角的横坐标（屏幕坐标，未做出屏夹取，调用方照旧自己夹）。
+     * bounds 是她在屏幕上的左右边界；scale 是栏的缩放（现在恒为 1）。
+     */
+    function resolveToolbarLeft(host, bounds, viewportWidth, scale) {
+        const left = Number(bounds && bounds.left) || 0;
+        const right = Number(bounds && bounds.right) || 0;
+        const side = resolveToolbarSide(host, (left + right) / 2, viewportWidth);
+        const inset = Math.max(0, right - left) * TOOLBAR_EDGE_INSET;
+        // 每次都量：顺带把栏的宽高缓存到 host._nkToolbarSize，栏隐藏时（量不到）沿用上一次的值
+        const toolbarWidth = measureToolbar(host).width * (Number(scale) > 0 ? Number(scale) : 1);
+        if (side === 'left') {
+            return left + inset - toolbarWidth;
+        }
+        return right - inset;
+    }
+
+    /**
+     * 锁的位置：挂在圆钮栏正下方，和圆钮同一列。栏的位置还没定时返回 null，调用方用原来的位置兜底。
+     */
+    function resolveLockIconPosition(ownerPrefix, lockSize) {
+        const host = ownerPrefix ? document.getElementById(`${ownerPrefix}-floating-buttons`) : null;
+        if (!host || !host.style) return null;
+        const hostLeft = Number.parseFloat(host.style.left);
+        const hostTop = Number.parseFloat(host.style.top);
+        if (!Number.isFinite(hostLeft) || !Number.isFinite(hostTop)) return null;
+        const size = measureToolbar(host);
+        if (!(size.height > 0)) return null;
+        const scale = parseTransformScale(host.style.transform);
+        const iconSize = Number(lockSize) > 0 ? Number(lockSize) : 32;
+        const orbCenterX = host.dataset.nkSide === 'left'
+            ? hostLeft + (size.width - TOOLBAR_ORB_SIZE / 2) * scale
+            : hostLeft + (TOOLBAR_ORB_SIZE / 2) * scale;
+        return {
+            left: orbCenterX - iconSize / 2,
+            top: hostTop + size.height * scale + TOOLBAR_LOCK_GAP * scale
+        };
+    }
+
     window.AvatarPopupUI = {
         positionPopup,
         resetPopupPosition,
@@ -1082,6 +1214,12 @@
         hasVisibleSidePanel,
         hasVisibleSocialHub,
         hasVisibleOverlay,
-        isRectOverlappedByVisibleOverlay
+        isRectOverlappedByVisibleOverlay,
+        getToolbarScale,
+        getToolbarLockReserve,
+        resolveToolbarSide,
+        resolveToolbarLeft,
+        resolveToolbarHeight,
+        resolveLockIconPosition
     };
 })();

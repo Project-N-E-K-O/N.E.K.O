@@ -12,7 +12,25 @@ APP_SETTINGS_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "ap
 
 APP_AUDIO_CAPTURE_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-audio-capture.js"
 
+APP_SETTINGS_STORE_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-settings-store.js"
+
 pytestmark = pytest.mark.integration_serial
+
+
+def _asr_toggle_write():
+    """The independent-ASR toggle's write path.
+
+    The voice panel's toggle was removed; the settings
+    window writes through the read/write layer, whose independentAsrEnabled
+    entry sets the state and persists via window.persistVoiceSettingChange().
+    """
+    store = APP_SETTINGS_STORE_PATH.read_text(encoding="utf-8")
+    assert (
+        "if (typeof window.persistVoiceSettingChange === 'function') window.persistVoiceSettingChange();"
+        in store
+    )
+    body = store.split("\n        independentAsrEnabled: {\n", 1)[1]
+    return body.split("\n        },\n", 1)[0]
 
 
 def test_independent_asr_toggle_awaits_server_sync_before_next_session():
@@ -27,10 +45,8 @@ def test_independent_asr_toggle_awaits_server_sync_before_next_session():
     persist_block = capture_source.split(
         "function persistVoiceSettingChange() {", 1
     )[1].split("function markVoiceSettingsPending", 1)[0]
-    toggle_block = capture_source.split(
-        "var asrToggle = createVoiceSettingToggle(", 1
-    )[1].split("asrRow.appendChild(asrCopy);", 1)[0]
-    assert "persistVoiceSettingChange();" in toggle_block
+    toggle_block = _asr_toggle_write()
+    assert "return persistVoice();" in toggle_block
     assert "window.appSettings.saveSettings({ skipServerSync: true });" in persist_block
     assert "window.appSettings.syncSettingsToServer({ userInitiated: true })" in persist_block
     assert "S.pendingSettingsSyncPromise = syncPromise;" in persist_block
@@ -124,14 +140,12 @@ def test_settings_hydration_marked_on_server_merge_and_user_change():
     # The independent-ASR toggle handler reaches that marker via
     # syncSettingsToServer({ userInitiated: true }); the saveSettings call it
     # makes skips the internal server sync, so the direct call is the seam.
-    toggle_handler = capture_source.split(
-        "var asrToggle = createVoiceSettingToggle(", 1
-    )[1].split("asrRow.appendChild(asrCopy);", 1)[0]
+    toggle_handler = _asr_toggle_write()
     persist_block = capture_source.split(
         "function persistVoiceSettingChange() {", 1
     )[1].split("function markVoiceSettingsPending", 1)[0]
-    assert "S.independentAsrEnabled = enabled;" in toggle_handler
-    assert "persistVoiceSettingChange();" in toggle_handler
+    assert "S.independentAsrEnabled = value === true;" in toggle_handler
+    assert "return persistVoice();" in toggle_handler
     assert "window.appSettings.syncSettingsToServer({ userInitiated: true })" in persist_block
 
     # Boot must NOT mark hydration: the first-launch initialization save goes
@@ -214,13 +228,11 @@ def test_user_toggle_during_get_failure_marks_hydration_posts_and_stamps():
     websocket_source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
 
     # The toggle's direct sync call is user-initiated and still POSTs.
-    toggle_block = capture_source.split(
-        "var asrToggle = createVoiceSettingToggle(", 1
-    )[1].split("asrRow.appendChild(asrCopy);", 1)[0]
+    toggle_block = _asr_toggle_write()
     persist_block = capture_source.split(
         "function persistVoiceSettingChange() {", 1
     )[1].split("function markVoiceSettingsPending", 1)[0]
-    assert "persistVoiceSettingChange();" in toggle_block
+    assert "return persistVoice();" in toggle_block
     assert "window.appSettings.syncSettingsToServer({ userInitiated: true })" in persist_block
 
     # saveSettings' full (non-skipServerSync) path is the other user seam —

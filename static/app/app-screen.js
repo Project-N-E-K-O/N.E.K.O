@@ -3542,24 +3542,16 @@
         }
 
         function appendDeferredLoadButton(targetPopup, deferredOptions, buttonText) {
-            var deferredLoadButton = document.createElement('button');
-            deferredLoadButton.type = 'button';
-            deferredLoadButton.className = 'screen-source-deferred-load';
-            deferredLoadButton.dataset.nekoScreenSourceDeferredLoad = '';
-            deferredLoadButton.textContent = buttonText || (window.t
-                ? window.t('app.screenSource.clickToChoose')
-                : '点击选择屏幕来源');
-            Object.assign(deferredLoadButton.style, {
-                width: '100%',
-                padding: '12px',
-                border: 'none',
-                borderRadius: '6px',
-                background: 'var(--neko-popup-hover)',
-                color: 'var(--neko-popup-text)',
-                cursor: 'pointer',
-                fontSize: '13px',
-                textAlign: 'center'
+            // 通用按钮组件（static/neko-ui.js）。类名 screen-source-deferred-load 保留，别处按它找这个按钮。
+            var deferredLoadButton = window.NekoUI.createButton({
+                label: buttonText || (window.t
+                    ? window.t('app.screenSource.clickToChoose')
+                    : '点击选择屏幕来源'),
+                variant: 'secondary',
+                block: true,
+                className: 'screen-source-deferred-load'
             });
+            deferredLoadButton.dataset.nekoScreenSourceDeferredLoad = '';
             deferredLoadButton.addEventListener('click', function (event) {
                 event.stopPropagation();
                 if (!targetPopup.isConnected || !deferredLoadButton.isConnected) return;

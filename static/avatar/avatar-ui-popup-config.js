@@ -34,8 +34,11 @@ function createSettingsPopupShowSync(prefix) {
         syncCheckbox(document.querySelector(`#${prefix}-visit-enabled`), window.visitEnabled);
         syncCheckbox(document.querySelector(`#${prefix}-visit-voice`), window.visitVoiceEnabled);
         syncCheckbox(popup.querySelector(`#${prefix}-proactive-chat`), window.proactiveChatEnabled);
-        // proactive-vision 走 inverted（"隐私模式" UI 显示），与 avatar-ui-popup.js 对齐
-        syncCheckbox(popup.querySelector(`#${prefix}-proactive-vision`), window.proactiveVisionEnabled, true);
+        // proactive-vision：旧菜单里是反着显示的「隐私模式」，快捷面板里是正着显示的「看屏幕」。
+        // 建开关时把是否取反记在了 checkbox 上（data-neko-inverted），这里按它对齐。
+        const visionCheckbox = popup.querySelector(`#${prefix}-proactive-vision`);
+        syncCheckbox(visionCheckbox, window.proactiveVisionEnabled,
+            !(visionCheckbox && visionCheckbox.dataset && visionCheckbox.dataset.nekoInverted === 'false'));
         // Same reading as the mask module: only an explicit false is off.
         syncCheckbox(popup.querySelector(`#${prefix}-capture-self-ui-mask`),
             typeof window.captureSelfUiMaskEnabled === 'undefined' ? undefined : window.captureSelfUiMaskEnabled !== false);

@@ -5300,8 +5300,13 @@
             }
             const lockGap = 28;
             const lockVerticalGap = 80;
-            const targetX = rect.right * 0.7 + rect.left * 0.3 + lockGap;
-            const targetY = rect.top * 0.3 + rect.bottom * 0.7 + lockVerticalGap;
+            // 锁挂在圆钮栏正下方（公共函数给位置）；栏的位置还没定时用原来的位置兜底
+            const lockAnchorUi = window.AvatarPopupUI;
+            const lockAnchor = lockAnchorUi && typeof lockAnchorUi.resolveLockIconPosition === 'function'
+                ? lockAnchorUi.resolveLockIconPosition('pngtuber', 32)
+                : null;
+            const targetX = lockAnchor ? lockAnchor.left : rect.right * 0.7 + rect.left * 0.3 + lockGap;
+            const targetY = lockAnchor ? lockAnchor.top : rect.top * 0.3 + rect.bottom * 0.7 + lockVerticalGap;
             const defaultMaxTop = window.innerHeight - 40;
             const maxTop = typeof window.getNekoYuiGuideLockIconMaxTop === 'function'
                 ? window.getNekoYuiGuideLockIconMaxTop(defaultMaxTop, 40)
@@ -6773,14 +6778,25 @@
                     visibleButtons.length * baseButtonSize + Math.max(0, visibleButtons.length - 1) * baseGap
                 );
                 const targetToolbarHeight = rect.height / 2;
-                const scale = Math.max(0.5, Math.min(1, targetToolbarHeight / baseToolbarHeight));
+                // 圆钮固定大小、站在她外侧（四种形象共用 AvatarPopupUI 里的站位函数）
+                const toolbarUi = window.AvatarPopupUI;
+                const scale = toolbarUi && typeof toolbarUi.getToolbarScale === 'function'
+                    ? toolbarUi.getToolbarScale(rect.height, baseToolbarHeight)
+                    : Math.max(0.5, Math.min(1, targetToolbarHeight / baseToolbarHeight));
                 const actualToolbarHeight = baseToolbarHeight * scale;
                 const actualToolbarWidth = baseButtonWidth * scale;
-                const targetX = rect.right * 0.8 + rect.left * 0.2;
+                const targetX = toolbarUi && typeof toolbarUi.resolveToolbarLeft === 'function'
+                    ? toolbarUi.resolveToolbarLeft(buttonsContainer, rect, window.innerWidth, scale)
+                    : rect.right * 0.8 + rect.left * 0.2;
                 const maxX = Math.max(12, window.innerWidth - actualToolbarWidth - 12);
                 const left = Math.max(12, Math.min(targetX, maxX));
-                const maxTop = Math.max(12, window.innerHeight - actualToolbarHeight - 12);
-                let top = rect.top + (rect.height - actualToolbarHeight) / 2;
+                // 下边界要给挂在栏下面的锁留位置
+                const lockReserve = toolbarUi && typeof toolbarUi.getToolbarLockReserve === 'function'
+                    ? toolbarUi.getToolbarLockReserve(scale)
+                    : 0;
+                const maxTop = Math.max(12, window.innerHeight - actualToolbarHeight - 12 - lockReserve);
+                // 居中时按「圆钮加锁」整列的高度算，整列的中线对在她的中线上
+                let top = rect.top + (rect.height - actualToolbarHeight - lockReserve) / 2;
                 top = Math.max(12, Math.min(maxTop, top));
                 buttonsContainer.style.flexDirection = 'column';
                 buttonsContainer.style.transformOrigin = 'left top';
@@ -7007,9 +7023,15 @@
                     triggerBtn.className = 'pngtuber-trigger-btn';
                     triggerBtn.setAttribute('aria-label', 'Open popup');
                     const iconVersion = window.APP_VERSION ? `?v=${window.APP_VERSION}` : '?v=1.0.0';
-                    triggerImg = document.createElement('img');
-                    triggerImg.src = '/static/icons/play_trigger_icon.png' + iconVersion;
-                    triggerImg.alt = '';
+                    // 展开小钮的图标：线性箭头（没有图标库时退回原来的图片）
+                    const useLineTriggerIcon = !!(window.NekoIcons && window.NekoIcons.has('chev-right'));
+                    triggerImg = document.createElement(useLineTriggerIcon ? 'span' : 'img');
+                    if (useLineTriggerIcon) {
+                        triggerImg.appendChild(window.NekoIcons.create('chev-right'));
+                    } else {
+                        triggerImg.src = '/static/icons/play_trigger_icon.png' + iconVersion;
+                        triggerImg.alt = '';
+                    }
                     triggerImg.className = `pngtuber-trigger-icon-${config.id}`;
                     Object.assign(triggerImg.style, {
                         width: '22px', height: '22px', objectFit: 'contain', pointerEvents: 'none',

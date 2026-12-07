@@ -46,6 +46,7 @@ def _install_toolbar(
     for part in BUTTON_PARTS:
         page.add_script_tag(path=str(ROOT / "static/avatar/avatar-ui-buttons" / part))
     for filename in (
+        "static/neko-ui.js",
         "static/avatar/avatar-popup-common.js", "static/avatar/avatar-ui-popup.js",
         "static/avatar/avatar-ui-popup-config.js", "static/live2d/live2d-ui-buttons.js",
     ):
@@ -138,7 +139,7 @@ def _assert_usable(result: dict, width: int, height: int) -> None:
 
 
 @pytest.mark.frontend
-@pytest.mark.parametrize("key", ["screen", "device", "voice-recognition", "speaker-device"])
+@pytest.mark.parametrize("key", ["screen", "device", "speaker-device"])
 @pytest.mark.parametrize("scale", [0.5, 0.75, 1])
 @pytest.mark.parametrize("pet", [False, True])
 def test_voice_panel_uses_other_side_without_moving_usable_owner(page: Page, key, scale, pet):
@@ -154,7 +155,7 @@ def test_voice_panel_uses_other_side_without_moving_usable_owner(page: Page, key
 
 @pytest.mark.frontend
 @pytest.mark.parametrize("height", [400, 420, 480, 540])
-@pytest.mark.parametrize("key", ["screen", "device", "voice-recognition"])
+@pytest.mark.parametrize("key", ["screen", "device", "speaker-device"])
 def test_voice_panel_remains_operable_in_short_windows(page: Page, height, key):
     _install_toolbar(page, height=height)
     _open_action(page, key)
