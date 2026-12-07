@@ -93,8 +93,16 @@
         return manager && manager.currentModel && typeof manager.setTemporaryPoseOverride === 'function' ? manager : null;
     }
 
+    // The shell's audio session also carries her voice, so it only counts as
+    // music while the built-in player is playing at a volume above zero.
     function builtInPlayerAudible() {
-        try { return typeof window.isMusicAudible === 'function' && window.isMusicAudible() === true; } catch (_) { return false; }
+        try {
+            if (typeof window.getMusicPlaybackSnapshot === 'function') {
+                const snap = window.getMusicPlaybackSnapshot();
+                return !!snap && snap.audible === true && snap.muted !== true;
+            }
+            return typeof window.isMusicAudible === 'function' && window.isMusicAudible() === true;
+        } catch (_) { return false; }
     }
 
     // ---- stream -----------------------------------------------------------
@@ -109,16 +117,20 @@
     // server restarts) leaves EventSource CONNECTING and the browser retries
     // by itself every `retry:` (3 s, set by the server). An HTTP error (403,
     // 500) closes it for good; that one is retried here with a growing delay.
+    // A stream closed for good counts as one more refusal: 1 s, 2 s, 4 s ...
+    // up to a minute before the next try; a received event resets it.
+    function noteRefused() {
+        if (!source || source.readyState !== 2) return;
+        failures += 1;
+        retryAt = performance.now() + Math.min(RETRY_MAX_MS, HOUSEKEEPING_MS * Math.pow(2, failures - 1));
+        haveTempo = false;
+        closeStream();
+    }
+
     function openStream() {
         const self = builtInPlayerAudible();
         const now = performance.now();
-        if (source && source.readyState === 2) {
-            // 1 s, 2 s, 4 s ... up to a minute; a received event resets it.
-            failures += 1;
-            retryAt = now + Math.min(RETRY_MAX_MS, HOUSEKEEPING_MS * Math.pow(2, failures - 1));
-            haveTempo = false;
-            closeStream();
-        }
+        noteRefused();
         if (source && sourceSelf === self) return;
         // Also while the page was hidden or the feature switched off meanwhile.
         if (!source && now < retryAt - 100) return;   // the timer drifts a little
@@ -367,6 +379,7 @@
     // model swaps and the setting without hooking each of them.
     function housekeeping() {
         if (!active()) {
+            noteRefused();   // a refusal right before hiding still backs off
             if (source) closeStream();
             if (installedOn) uninstall();
             return;

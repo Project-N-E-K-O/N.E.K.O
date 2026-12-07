@@ -436,3 +436,17 @@ def test_a_player_that_stops_hands_over_to_the_one_still_playing():
                   {"pid": 2, "name": "qqmusic.exe", "peak": 0.3}], 11.0)
     snap = lane.tick(Meters(), 10.0 + groove.HOLD_SECONDS + 0.1)
     assert snap["mode"] == "music" and snap["app"] == "QQ Music"
+
+
+def test_a_candidate_that_stopped_since_the_scan_is_not_handed_the_beat():
+    class Meters:
+        def read_peak(self, pid):
+            return 0.0   # both players are silent by now
+
+    lane = groove._Lane(False)
+    lane.on_scan([{"pid": 1, "name": "spotify.exe", "peak": 0.3}], 10.0)
+    lane.on_scan([{"pid": 1, "name": "spotify.exe", "peak": 0.0},
+                  {"pid": 2, "name": "qqmusic.exe", "peak": 0.3}], 11.0)
+    snap = lane.tick(Meters(), 10.0 + groove.HOLD_SECONDS + 0.1)
+    assert snap["mode"] == "idle"
+    assert lane.current is None
