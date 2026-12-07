@@ -2574,7 +2574,7 @@ class CoreConfigMixin:
                 return API_PROTOCOL_DEFAULT
 
             def _assist() -> str:
-                return _on_endpoint(core_config.get('assistApi'), [core_config.get('OPENROUTER_URL')])
+                return _on_assist_endpoint(effective_url)
 
             def _core() -> str:
                 core_key = str(core_config.get('CORE_API_TYPE') or '').strip()
@@ -2660,10 +2660,40 @@ class CoreConfigMixin:
         })
 
         def _on_assist_endpoint(url: object) -> str:
-            """The assist provider's key while ``url`` is the assist provider's URL."""
+            """The assist provider's key while ``url`` is the assist provider's URL.
+
+            The counterpart of ``_core()`` in ``_resolved_api_dialect_for_model``.
+            ``_core()`` starts from the profile's own addresses and also accepts them
+            rewritten for the user's route; here OPENROUTER_URL already is the rewritten
+            one, so the profile's own address is accepted too, but only where the route
+            rewrite would have changed it (the free ``lanlan.tech`` host): the agent
+            tiers keep that address (see the AGENT_TIER_URL_KEYS exemption in
+            get_core_config), and it is still the assist provider's own endpoint.
+            """
             assist_key = str(core_config.get('assistApi') or '').strip()
-            assist_url = str(core_config.get('OPENROUTER_URL') or '').strip()
-            if assist_key and assist_url and same_endpoint(str(url or '').strip(), assist_url):
+            url = str(url or '').strip()
+            if not (assist_key and url):
+                return ''
+
+            def _region_rewritten(candidate: str) -> bool:
+                # Host match, as in _adjust_free_api_url (only lanlan.tech is rewritten).
+                try:
+                    host = (urlparse(candidate).hostname or '').lower()
+                except ValueError:
+                    return False
+                return any(host == h or host.endswith('.' + h) for h in self._REGION_HOSTS_RAW)
+
+            endpoints = [core_config.get('OPENROUTER_URL')]
+            assist_profile = get_assist_api_profiles().get(assist_key)
+            if isinstance(assist_profile, dict):
+                endpoints.extend(
+                    c for c in self._provider_url_candidates(assist_profile, 'OPENROUTER_URL', 'OPENROUTER_URLS')
+                    if _region_rewritten(c)
+                )
+            if any(
+                str(endpoint or '').strip() and same_endpoint(url, str(endpoint))
+                for endpoint in endpoints
+            ):
                 return assist_key
             return ''
 
