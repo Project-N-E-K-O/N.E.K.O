@@ -3176,6 +3176,40 @@ async def test_silence_timeout_does_not_stop_a_replacement_recorder():
     mgr.end_session.assert_awaited_once()
 
 
+async def test_free_silence_timeout_skips_the_display_when_replaced_during_the_toast():
+    # The free-service toast awaits before the display's auto_close_mic; a
+    # session installed meanwhile must not have its microphone stopped by it.
+    old_recorder, chat = _fake_socket_pair()
+    new_recorder, _unused = _fake_socket_pair()
+    mgr = _make_routable_audio_manager(True)
+    mgr._begin_voice_input_connection("socket-a")
+    _authorize_core_lease(mgr)
+    mgr._set_voice_input_websocket("socket-a", old_recorder)
+    mgr.websocket = chat
+    mgr.pending_session = None
+    mgr.hot_swap_audio_cache = _InertHotSwapCache()
+    mgr.core_api_type = "paid"
+    mgr.end_session = AsyncMock()
+    timed_out_session = SimpleNamespace(_api_type="free", _model_lower="", model="")
+    mgr.session = timed_out_session
+    display_sent = []
+    chat.send_json = AsyncMock(side_effect=lambda payload: display_sent.append(payload))
+
+    async def _replace_session_during_toast(_status: str) -> None:
+        mgr.session = object()
+        mgr._begin_voice_input_connection("socket-b")
+        mgr._set_voice_input_websocket("socket-b", new_recorder)
+
+    mgr.send_status = _replace_session_during_toast
+
+    await LLMSessionManager.handle_silence_timeout(mgr, expected_session=timed_out_session)
+
+    assert display_sent == []
+    assert new_recorder.sent == []
+    assert old_recorder.sent == []
+    mgr.end_session.assert_awaited_once()
+
+
 async def test_silence_timeout_skips_when_only_the_lease_moved():
     # The test above moves session AND lease together, so session_still_current
     # is already false and the lease half of the guard is never exercised.

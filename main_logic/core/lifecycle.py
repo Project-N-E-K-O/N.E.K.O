@@ -199,7 +199,19 @@ class LifecycleMixin:
                 "api_type": timeout_api_type,
                 "message": f"{self.lanlan_name}检测到长时间无语音输入，已自动关闭麦克风"
             }
-            if self.websocket and hasattr(self.websocket, 'client_state') and self.websocket.client_state == self.websocket.client_state.CONNECTED:
+            # The toast above awaits without self.lock, so a replacement session
+            # can take over meanwhile; the display stops whatever microphone is
+            # live on auto_close_mic, so a stale timeout must not send it there.
+            display_session_current = expected_session is None or (
+                expected_session is self.session
+                or expected_session is self.pending_session
+            )
+            if (
+                display_session_current
+                and self.websocket
+                and hasattr(self.websocket, 'client_state')
+                and self.websocket.client_state == self.websocket.client_state.CONNECTED
+            ):
                 try:
                     await self.websocket.send_json(auto_close_payload)
                 except WebSocketDisconnect:
