@@ -314,6 +314,10 @@ class TaskAgentManager(
         # Commissions whose closed session an answer is taking up again right
         # now; a second answer to the same question is refused meanwhile.
         self._answering_closed: set[str] = set()
+        # Ref-count backing for ``_answering_closed`` so an overlapping closed-answer
+        # handoff from a freshly opened session neither drops its accepted answer nor
+        # loses its fence when an earlier ``_answer_closed`` invocation unwinds.
+        self._answering_closed_refs: dict[str, int] = {}
         # Being queued to be taken up again, while that status is written.
         self._requeueing: set[str] = set()
         # What is taking a commission up again, or queueing it, right now
@@ -5894,6 +5898,21 @@ class TaskAgentManager(
                 ):
                     self._spawn(self._handoff_preserved_notes(commission_id))
 
+    def _claim_answering_closed(self, commission_id: str) -> Callable[[Any], None]:
+        """Claim ``commission_id`` in ``_answering_closed`` with a one-shot ref-counted release handle.
+
+        Uses ``RefCountFence`` on ``_answering_closed_refs`` with an ``on_zero``
+        discard from ``_answering_closed`` so an overlapping closed-answer handoff
+        (for example, a freshly opened session accepting ``held_answer`` and closing
+        before an earlier ``_answer_closed`` call unwinds ``_take_up_again``) neither
+        drops the accepted answer nor lets the earlier caller clear the active fence.
+        """
+        self._answering_closed.add(commission_id)
+        return RefCountFence(self._answering_closed_refs).acquire(
+            commission_id,
+            on_zero=lambda: self._answering_closed.discard(commission_id),
+        )
+
     async def _release_and_handoff_closed_answer(
         self,
         commission_id: str,
@@ -5911,7 +5930,7 @@ class TaskAgentManager(
         claimed = (kept is not None or unloaded is not None or untaken is not None) and not self._closed
         # Claimed synchronously before ``_release``, so an answer arriving
         # before it is handed on is refused rather than taking its place.
-        release_claim = ActiveSetFence(self._answering_closed).try_claim(commission_id) if claimed else None
+        release_claim = self._claim_answering_closed(commission_id) if claimed else None
         handoff: asyncio.Task[Any] | None = None
         try:
             await self._release(commission_id)
@@ -7342,7 +7361,7 @@ class TaskAgentManager(
             if self._closed or commission_id in self._answering_closed:
                 # Another answer is taking it up again: that one is its next work.
                 return False
-            self._answering_closed.add(commission_id)
+            release_claim = self._claim_answering_closed(commission_id)
         try:
             if self._closed:
                 return False
@@ -7370,7 +7389,7 @@ class TaskAgentManager(
         finally:
             if release_claim is not None:
                 release_claim()
-            else:
+            elif not self._answering_closed_refs.get(commission_id):
                 self._answering_closed.discard(commission_id)
 
     async def redirect(
@@ -8244,7 +8263,7 @@ class TaskAgentManager(
         finally:
             if release_claim is not None:
                 release_claim()
-            else:
+            elif not self._answering_closed_refs.get(commission_id):
                 self._answering_closed.discard(commission_id)
 
     # Returns the limit the user set on the page about the runtime, in

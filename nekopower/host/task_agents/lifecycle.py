@@ -73,19 +73,21 @@ Commission placement transitions in ``TaskAgentManager``::
 Concurrency fence taxonomy (in-memory only; never persisted)
 ------------------------------------------------------------
 * **Active-set fences** (``set[K]``):
-  - Wrapped with ``ActiveSetFence``: ``_settling_for_queue``, ``_answering_closed``,
-    ``_requeueing``, ``_handing_claims``, ``_made_for_hand_over``.
-    Cross-task claims (``_answering_closed``, ``_requeueing``) use ``claim()`` /
-    ``try_claim()`` so a queued ``done_callback`` cannot clear a later caller's
-    claim after the owning invocation has already released its own.
+  - Wrapped with ``ActiveSetFence``: ``_settling_for_queue``, ``_requeueing``,
+    ``_handing_claims``, ``_made_for_hand_over``. Cross-task exclusive claims
+    (``_requeueing``) use ``claim()`` so a queued ``done_callback`` cannot clear
+    a later caller's claim after the owning invocation has already released its own.
   - Semantically equivalent manual sets (not yet migrated): ``_taking_up``,
     ``_merging``, ``_telling_of_copies``, ``_copies_on_the_way``,
     ``_registering_forks``, ``_side_ask_dirs``, ``_staff_proposing``.
 * **Reference-counted fences** (``dict[K, int]``):
-  - Wrapped with ``RefCountFence``: ``_noting``, ``_handing_back_to`` (scoped
-    carry-on / hand-back paths; ``_beside``'s cross-method hold stays manual),
-    ``_taint_persisting``, ``_usage_writes_for``. Wrapped entries are always
-    deleted when their count reaches zero (never left as ``0``).
+  - Wrapped with ``RefCountFence``: ``_answering_closed_refs`` (maintains
+    ``_answering_closed`` via ``on_zero`` discard so overlapping closed-answer
+    handoffs never drop an accepted answer or lose their fence early),
+    ``_noting``, ``_handing_back_to`` (scoped carry-on / hand-back paths;
+    ``_beside``'s cross-method hold stays manual), ``_taint_persisting``,
+    ``_usage_writes_for``. Wrapped entries are always deleted when their count
+    reaches zero (never left as ``0``).
   - Semantically equivalent manual ref-count dicts (not yet migrated):
     ``_copying_from``, ``_staff_asking``.
 * **Scalar counters** (``int``, not dict-keyed — do not pass to ``RefCountFence``):
