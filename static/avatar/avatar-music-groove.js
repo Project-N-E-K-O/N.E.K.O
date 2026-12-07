@@ -25,7 +25,6 @@
     const SOURCE = 'music_groove';
     const PRIORITY = 5;
     const STORAGE_KEY = 'neko.musicGroove.enabled';
-    const SELF_APP = 'N.E.K.O';   // the app label the server gives the built-in player
 
     // Peak offsets in degrees on a standard rig (head ±30, body ±10); scaled
     // to each model's own parameter range.
@@ -60,7 +59,7 @@
     let source = null, sourceSelf = false, unsupported = false;
     // A stream the server keeps refusing is retried with a growing delay.
     let failures = 0, retryAt = 0;
-    let feed = { mode: 'idle', energy: 0, onset: 0, punch: 0, bpm: 0, confidence: 0, phase: 0, app: null };
+    let feed = { mode: 'idle', energy: 0, onset: 0, punch: 0, bpm: 0, confidence: 0, phase: 0, app: null, self: false };
     let feedAt = 0;
     let installedOn = null, installedEntry = null;
     let speaking = 0;
@@ -106,26 +105,26 @@
         if (!keepFeed) feed = { ...feed, mode: 'idle' };
     }
 
+    // Two kinds of failure: a network error (the port is closed while the
+    // server restarts) leaves EventSource CONNECTING and the browser retries
+    // by itself every `retry:` (3 s, set by the server). An HTTP error (403,
+    // 500) closes it for good; that one is retried here with a growing delay.
     function openStream() {
         const self = builtInPlayerAudible();
-        // EventSource gives up for good on an HTTP error (for example while the
-        // server restarts): a closed stream counts as no stream.
-        const alive = !!source && source.readyState !== 2;
-        if (alive && sourceSelf === self) return;
-        if (source && !alive) {
-            // Refused (403 / 500) or the server is restarting: back off
+        const now = performance.now();
+        if (source && source.readyState === 2) {
             // 1 s, 2 s, 4 s ... up to a minute; a received event resets it.
-            const now = performance.now();
-            if (!retryAt) {
-                failures += 1;
-                retryAt = now + Math.min(RETRY_MAX_MS, HOUSEKEEPING_MS * Math.pow(2, failures - 1));
-            }
-            if (now < retryAt - 100) return;   // the timer drifts a little
-            retryAt = 0;
+            failures += 1;
+            retryAt = now + Math.min(RETRY_MAX_MS, HOUSEKEEPING_MS * Math.pow(2, failures - 1));
+            haveTempo = false;
+            closeStream();
         }
+        if (source && sourceSelf === self) return;
+        // Also while the page was hidden or the feature switched off meanwhile.
+        if (!source && now < retryAt - 100) return;   // the timer drifts a little
         // Switching include_self keeps the last beat until the new stream
-        // speaks, unless that beat came from the shell the page just dropped.
-        const keep = alive && !(sourceSelf && !self && feed.app === SELF_APP);
+        // speaks, unless that beat came from the built-in player just dropped.
+        const keep = !!source && !(sourceSelf && !self && feed.self);
         if (!keep) haveTempo = false;
         closeStream(keep);
         sourceSelf = self;
@@ -140,6 +139,7 @@
             try { data = JSON.parse(event.data); } catch (_) { return; }
             if (!data || typeof data !== 'object') return;
             failures = 0;
+            retryAt = 0;
             if (data.mode === 'unsupported') {
                 unsupported = true;
                 closeStream();
@@ -185,7 +185,8 @@
             onset: clamp(Number(data.onset) || 0, 0, 1),
             punch: clamp(Number(data.punch) || 0, 0, 1),
             bpm, confidence: clamp(conf, 0, 1), phase,
-            app
+            app,
+            self: data.self === true
         };
         feedAt = now;
         if (!installedHere()) maybeInstall();
@@ -261,7 +262,7 @@
         if (haveTempo) {
             // Pull the motion onto the beat grid (slightly ahead of it, to
             // hide render latency) over about half a second.
-            const goal = (halfTime ? beat / 2 : beat) + LEAD_BEATS;
+            const goal = (halfTime ? (beat + LEAD_BEATS) / 2 : beat + LEAD_BEATS);
             let err = (goal - motion) % 1;
             if (err > 0.5) err -= 1;
             if (err < -0.5) err += 1;

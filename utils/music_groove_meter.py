@@ -528,14 +528,17 @@ class _Lane:
         self.include_self = include_self
         self.tracker = TempoTracker()
         self.current: dict[str, Any] | None = None
+        self.best: dict[str, Any] | None = None   # the loudest player at the last scan
         self.last_audible = 0.0
 
     def reset(self) -> None:
         self.current = None
+        self.best = None
         self.tracker.reset()
 
     def on_scan(self, rows: list[dict[str, Any]], now: float) -> None:
         found = pick_music_session(rows, include_self=self.include_self)
+        self.best = found
         if found is None:
             if self.current is not None and now - self.last_audible > HOLD_SECONDS:
                 self.reset()
@@ -565,9 +568,16 @@ class _Lane:
             self.last_audible = now
         self.tracker.push(peak, now)
         if now - self.last_audible > HOLD_SECONDS:
+            # Hand over straight to another player that was playing at the last
+            # scan, instead of going idle and fading back in a second later.
+            nxt = self.best if self.best and self.best["pid"] != self.current["pid"] else None
             self.reset()
-            return MusicGrooveMonitor._idle_snapshot()
-        return {"mode": "music", "app": self.current["label"], **self.tracker.features(now)}
+            if nxt is None:
+                return MusicGrooveMonitor._idle_snapshot()
+            self.current, self.best, self.last_audible = nxt, nxt, now
+        return {"mode": "music", "app": self.current["label"],
+                "self": normalize_process_name(self.current.get("name", "")) in SELF_APP_PROCESSES,
+                **self.tracker.features(now)}
 
 
 class MusicGrooveMonitor:
@@ -592,7 +602,7 @@ class MusicGrooveMonitor:
 
     @staticmethod
     def _idle_snapshot(mode: str = "idle") -> dict[str, Any]:
-        return {"mode": mode, "app": None, "energy": 0.0, "onset": 0.0, "punch": 0.0,
+        return {"mode": mode, "app": None, "self": False, "energy": 0.0, "onset": 0.0, "punch": 0.0,
                 "bpm": 0.0, "confidence": 0.0, "phase": 0.0}
 
     def subscribe(self, include_self: bool = False) -> None:
@@ -626,11 +636,12 @@ class MusicGrooveMonitor:
             snap["phase"] = round((snap.get("phase", 0.0) + bpm / 60.0 * age) % 1.0, 4)
         return seq, snap
 
-    def _publish(self, plain: dict[str, Any], with_self: dict[str, Any]) -> None:
+    def _publish(self, plain: dict[str, Any], with_self: dict[str, Any], at: float | None = None) -> None:
+        """Store both lanes' state; ``at`` is the moment their beat phase refers to."""
         with self._lock:
             self._snapshots = {False: plain, True: with_self}
             self._seq += 1
-            self._published_at = time.monotonic()
+            self._published_at = time.monotonic() if at is None else at
 
     def _should_stop(self) -> bool:
         with self._lock:
@@ -719,7 +730,7 @@ class MusicGrooveMonitor:
                         lane.on_scan(rows, now)
             snaps = {key: lane.tick(meters, now) if wanted[key] else self._idle_snapshot()
                      for key, lane in lanes.items()}
-            self._publish(snaps[False], snaps[True])
+            self._publish(snaps[False], snaps[True], at=now)
             next_tick += period
             delay = next_tick - time.monotonic()
             if delay < -0.5:

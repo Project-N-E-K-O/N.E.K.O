@@ -389,7 +389,7 @@ test('a tempo hovering around the half-time edge does not shake the pose', async
 
 test('dropping the built-in player drops its beat at once', async () => {
     const h = harness({ audible: true });
-    await h.run(3, h.music(120, { app: 'N.E.K.O' }));
+    await h.run(3, h.music(120, { app: 'N.E.K.O', self: true }));
     assert.equal(h.api.snapshot().app, 'N.E.K.O');
     h.window.isMusicAudible = () => false;
     h.emit('neko-music-playback-change');
@@ -406,4 +406,37 @@ test('switching to the built-in player keeps an outside player\'s beat meanwhile
     assert.equal(h.stream.url, '/api/music/groove/stream?include_self=true');
     assert.equal(h.api.snapshot().mode, 'music');
     assert.ok(h.api.snapshot().bpm > 100);
+});
+
+test('a network error is left to the browser, which retries by itself', async () => {
+    const h = harness();
+    await h.run(1, h.music());
+    h.stream.readyState = 0;   // CONNECTING: the port is closed while the server restarts
+    await h.run(10);
+    assert.equal(h.sources.length, 1);
+});
+
+test('the old beat stops as soon as the stream is refused', async () => {
+    const h = harness();
+    await h.run(3, h.music());
+    assert.ok(h.api.snapshot().bpm > 100);
+    h.stream.readyState = 2;
+    await h.run(1.1);
+    assert.equal(h.api.snapshot().bpm, 0);
+    assert.equal(h.api.snapshot().mode, 'idle');
+});
+
+test('switching the feature off and on keeps backing off', async () => {
+    const h = harness();
+    await h.run(0.5);
+    for (let i = 0; i < 4; i++) { h.stream.readyState = 2; await h.run(1 / 60); while (h.sources[h.sources.length - 1].readyState === 2) await h.run(1); }
+    h.stream.readyState = 2;
+    await h.run(1.1);   // refused a fifth time: the next try is 16 s away
+    const count = h.sources.length;
+    h.api.setEnabled(false);
+    h.api.setEnabled(true);
+    await h.run(5);
+    assert.equal(h.sources.length, count);
+    await h.run(13);
+    assert.equal(h.sources.length, count + 1);
 });

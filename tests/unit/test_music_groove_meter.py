@@ -263,6 +263,9 @@ def test_pages_get_the_source_they_asked_for(monkeypatch):
     try:
         assert _wait(lambda: monitor.snapshot(True)[1]["app"] == "N.E.K.O")
         assert _wait(lambda: monitor.snapshot(False)[1]["app"] == "Spotify")
+        # The page tells the built-in player by this flag, not by the label.
+        assert monitor.snapshot(True)[1]["self"] is True
+        assert monitor.snapshot(False)[1]["self"] is False
     finally:
         monitor.unsubscribe(include_self=True)
         monitor.unsubscribe()
@@ -418,3 +421,18 @@ def test_the_phase_is_given_as_of_the_moment_it_is_read():
     monitor._published_at = time.monotonic() - 0.2   # 0.4 beat ago at 120 BPM
     phase = monitor.snapshot()[1]["phase"]
     assert abs(phase - 0.5) < 0.03, phase
+
+
+def test_a_player_that_stops_hands_over_to_the_one_still_playing():
+    class Meters:
+        def read_peak(self, pid):
+            return 0.0 if pid == 1 else 0.3
+
+    lane = groove._Lane(False)
+    lane.on_scan([{"pid": 1, "name": "spotify.exe", "peak": 0.3}], 10.0)
+    lane.tick(Meters(), 10.0)
+    # Spotify stops but keeps its session; QQ Music is playing meanwhile.
+    lane.on_scan([{"pid": 1, "name": "spotify.exe", "peak": 0.0},
+                  {"pid": 2, "name": "qqmusic.exe", "peak": 0.3}], 11.0)
+    snap = lane.tick(Meters(), 10.0 + groove.HOLD_SECONDS + 0.1)
+    assert snap["mode"] == "music" and snap["app"] == "QQ Music"

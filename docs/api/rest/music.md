@@ -71,7 +71,7 @@ Server-sent events (`event: groove`) with the beat of the music app that is curr
 
 **Query:** `include_self` — `true` while the built-in player is audible, so the desktop shell's own audio session also counts as music. Each connection gets the source picked for its own setting: a page without it never follows the shell.
 
-**Event data:** `{ "mode": "music" | "idle" | "error", "app": "Spotify", "energy": 0.8, "onset": 0.2, "punch": 0.4, "bpm": 128.0, "confidence": 0.95, "phase": 0.31 }` — `phase` is the position inside the current beat (0 = on the beat). `error` means the audio meters failed; the server rebuilds them every few seconds while pages stay connected. On platforms other than Windows a single `{ "mode": "unsupported" }` is sent.
+**Event data:** `{ "mode": "music" | "idle" | "error", "app": "Spotify", "self": false, "energy": 0.8, "onset": 0.2, "punch": 0.4, "bpm": 128.0, "confidence": 0.95, "phase": 0.31 }` — `phase` is the position inside the current beat (0 = on the beat). `self` is `true` when the source is the desktop shell's own built-in player. `error` means the audio meters failed; the server rebuilds them every few seconds while pages stay connected. On platforms other than Windows a single `{ "mode": "unsupported" }` is sent.
 
 ::: info
 Only processes on the built-in list of desktop music players count (NetEase Cloud Music, QQ Music, KuGou, Kuwo, Spotify, Apple Music, foobar2000, …); browsers, video players and games never do. Nothing is recorded: the server reads the per-app peak meter that Windows exposes for each audio session, and only while at least one page is connected.
