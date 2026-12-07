@@ -279,6 +279,14 @@ provider default applies. Explicit request values override slot defaults. An omi
 output budget defaults to 1024 tokens. Unknown fields, unsupported modalities,
 unmatched tool results and missing declared slot capabilities are rejected.
 
+The final message may be an assistant message with `"prefix": true` and
+nonempty text content, for chat prefix completion (DeepSeek's form: the model
+continues that text instead of answering it). The mark is accepted nowhere
+else, never added by the gateway, and forwarded as sent on the OpenAI backend;
+providers that do not support it may reject the request, and the plugin
+decides what to do then. The Anthropic backend sends a final assistant message
+as its native prefill and drops the mark.
+
 The OpenAI adapter forwards the supported Chat Completions request and preserves
 response/chunk extensions without claiming that they work across providers.
 The Anthropic adapter converts to native Messages and maps text, tool calls,

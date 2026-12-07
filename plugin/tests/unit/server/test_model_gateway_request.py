@@ -316,3 +316,89 @@ def test_assistant_optional_fields_do_not_open_extra_features(slot, body, extra)
 def test_invalid_request_body_has_a_stable_safe_error(slot, invalid):
     with pytest.raises(ModelGatewayError):
         prepare_chat_request(slot, invalid)
+
+
+# Chat prefix completion (DeepSeek "prefix": true): the final assistant
+# message is continued instead of answered. Requests without the field must be
+# exactly as before; with it, only the final plain-text assistant message.
+def _prefix_body(body, **message):
+    body["messages"].append({"role": "assistant", "content": '{"choice":', "prefix": True, **message})
+    return body
+
+
+def test_final_assistant_prefix_is_accepted_and_forwarded(slot, body):
+    original = copy.deepcopy(_prefix_body(body))
+    result = prepare_chat_request(slot, body)
+    assert result["messages"][-1] == {"role": "assistant", "content": '{"choice":', "prefix": True}
+    assert body == original
+
+
+@pytest.mark.parametrize("messages", [
+    [{"role": "user", "content": "Hi"}],
+    [{"role": "system", "content": "Rules"}, {"role": "user", "content": "Hi"},
+     {"role": "assistant", "content": '{"choice":'}],
+    [{"role": "user", "content": "Hi"}, {"role": "assistant", "content": "answer", "annotations": [], "tool_calls": []},
+     {"role": "user", "content": "Again"}],
+])
+def test_requests_without_prefix_never_gain_it(slot, body, messages):
+    body["messages"] = messages
+    result = prepare_chat_request(slot, body)
+    assert all("prefix" not in message for message in result["messages"])
+
+
+@pytest.mark.parametrize("value", [False, None, 1, "true", {}])
+def test_prefix_is_marked_only_with_true(slot, body, value):
+    _prefix_body(body, prefix=value)
+    with pytest.raises(ModelGatewayError) as error:
+        prepare_chat_request(slot, body)
+    assert error.value.param == "messages[1].prefix"
+
+
+def test_prefix_must_be_the_final_message(slot, body):
+    _prefix_body(body)
+    body["messages"].append({"role": "user", "content": "More"})
+    with pytest.raises(ModelGatewayError) as error:
+        prepare_chat_request(slot, body)
+    assert error.value.param == "messages[1].prefix"
+
+
+@pytest.mark.parametrize("role", ["system", "developer", "user"])
+def test_prefix_on_other_roles_stays_unsupported(slot, body, role):
+    body["messages"] = [{"role": role, "content": "text", "prefix": True}]
+    with pytest.raises(ModelGatewayError) as error:
+        prepare_chat_request(slot, body)
+    assert error.value.code == "unsupported_parameter"
+    assert error.value.param == "messages[0]"
+
+
+def test_prefix_on_a_tool_result_stays_unsupported(slot, body):
+    body["messages"] += [
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "call_1", "type": "function", "function": {"name": "weather", "arguments": "{}"}},
+        ]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "sunny", "prefix": True},
+    ]
+    with pytest.raises(ModelGatewayError) as error:
+        prepare_chat_request(slot, body)
+    assert error.value.code == "unsupported_parameter"
+
+
+@pytest.mark.parametrize("message", [
+    {"content": ""},
+    {"content": [{"type": "text", "text": '{"choice":'}]},
+    {"content": "start", "refusal": "no"},
+])
+def test_prefix_needs_plain_nonempty_text(slot, body, message):
+    _prefix_body(body, **message)
+    with pytest.raises(ModelGatewayError) as error:
+        prepare_chat_request(slot, body)
+    assert error.value.param == "messages[1].prefix"
+
+
+def test_prefix_cannot_carry_tool_calls(slot, body):
+    _prefix_body(body, content="start", tool_calls=[
+        {"id": "call_1", "type": "function", "function": {"name": "weather", "arguments": "{}"}},
+    ])
+    with pytest.raises(ModelGatewayError) as error:
+        prepare_chat_request(slot, body)
+    assert error.value.param == "messages[1].prefix"
