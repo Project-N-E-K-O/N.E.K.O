@@ -585,13 +585,17 @@ class _GenaiMixin:
         # Track early exit after zero execution with already streamed text, so logs do not
         # falsely claim iteration exhaustion when cap=3 may stop in round 1.
         zero_exec_break = False
-        for tool_iter in range(getattr(self, "screen_tool_iterations", self.max_tool_iterations)):
+        # The cap that ended the loop, for its log line: the round count at the
+        # break, taken then (a later look at the request may see a released image).
+        round_cap = getattr(self, "screen_tool_iterations", self.max_tool_iterations)
+        for tool_iter in range(round_cap):
             if not generation_is_active():
                 return
             await self._revalidate_screen_capture_slots(tool_image_slots, tool_bus_frames)
             if not generation_is_active():
                 return
             if self._tool_rounds_spent(tool_iter, tool_image_slots, lambda: request_view(messages)):
+                round_cap = tool_iter
                 break
             self._ensure_genai_client()
             system_instruction, contents = _genai_messages_to_contents(
@@ -1009,7 +1013,7 @@ class _GenaiMixin:
                 "(dropped nameless function_call parts); forcing final answer "
                 "without tools",
                 "zero-execution round after streaming text" if zero_exec_break
-                else f"tool iteration cap {self._tool_round_cap(tool_image_slots, lambda: request_view(messages))} reached",
+                else f"tool iteration cap {round_cap} reached",
             )
         elif zero_exec_break:
             # Prior successful calls followed by a zero-execution visible-text round do not
@@ -1020,7 +1024,7 @@ class _GenaiMixin:
                 "tool calls so far; forcing final answer without tools",
                 executed_tool_calls,
             )
-        elif self._tool_round_cap(tool_image_slots, lambda: request_view(messages)) == 1:
+        elif round_cap == 1:
             # cap=1 is the intended QQ single-round budget; normal recall necessarily
             # exhausts it, so log INFO, symmetric with OpenAI.
             logger.info(
@@ -1030,7 +1034,7 @@ class _GenaiMixin:
         else:
             logger.warning(
                 "OmniOfflineClient(genai): tool iteration cap %d reached; forcing final answer without tools",
-                self._tool_round_cap(tool_image_slots, lambda: request_view(messages)),
+                round_cap,
             )
         # Forced-finalize matches OpenAI: remove tools and regenerate final text
         # from accumulated results, preventing total silence at caps.

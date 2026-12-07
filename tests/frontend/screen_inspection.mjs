@@ -198,7 +198,30 @@ for (const fits of [true, false]) {
     assert.equal(f.sent[0].success,true);assert.equal(f.sent[0].data_url,'data:image/jpeg;base64,fits');
     assert.deepEqual(sizes,[[3840,2160]]);
 }
-console.log('Frontend: 19 scenarios passed');
+for (const [width,height] of [[7680,4320],[1920,1080]]) {
+    // The same for an 8K JPEG (the desktop shell's native frames), read from
+    // its SOF segment past an EXIF one; a 1080p JPEG is never decoded.
+    const f=fixture(); delete window.electronDesktopCapturer;
+    const exif=Buffer.alloc(4+300); exif.writeUInt16BE(0xffe1,0); exif.writeUInt16BE(302,2);
+    const sof=Buffer.from([0xff,0xc0,0,17,8,height>>8,height&255,width>>8,width&255,3]);
+    const jpeg='data:image/jpeg;base64,'+Buffer.concat([Buffer.from([0xff,0xd8]),exif,sof,Buffer.alloc(20)]).toString('base64');
+    window.appScreen={fetchBackendScreenshot:async()=>({dataUrl:jpeg})};
+    const sizes=[]; let decoded=0;
+    global.Image=class{set src(v){decoded++;this.naturalWidth=width;this.naturalHeight=height;queueMicrotask(()=>this.onload());}};
+    global.document={createElement:()=>({
+        getContext:()=>({fillRect(){},drawImage(){}}),
+        toDataURL(type){sizes.push([this.width,this.height]);return 'data:image/jpeg;base64,fits';}})};
+    try { await run({operation:'overview',request_id:'8k-jpeg'},f.state,f.socket); }
+    finally { delete window.appScreen; delete global.Image; }
+    assert.equal(f.sent[0].success,true);
+    if(width===7680){
+        assert.equal(f.sent[0].data_url,'data:image/jpeg;base64,fits');
+        assert.deepEqual(sizes,[[3840,2160]]);
+    }else{
+        assert.equal(f.sent[0].data_url,jpeg);assert.equal(decoded,0);assert.deepEqual(sizes,[]);
+    }
+}
+console.log('Frontend: 21 scenarios passed');
 // Legacy Linux bridges must use the shared portal-risk inference.
 {
     const f=fixture(); delete window.electronDesktopCapturer.sourceEnumerationMayPrompt;

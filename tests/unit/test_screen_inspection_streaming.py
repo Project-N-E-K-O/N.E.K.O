@@ -5,6 +5,7 @@ import base64
 import copy
 import io
 import json
+import logging
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -830,8 +831,9 @@ def _scripted_tool_round(provider, name, call_id, arguments=None):
 @pytest.mark.parametrize("provider", ["openai", "gemini"])
 @pytest.mark.parametrize("first", [
     "other_tool", "screen_captured", "screen_declined", "screen_imageless", "screen_then_user_message",
+    "screen_released_in_last_round",
 ])
-async def test_only_a_reply_that_captured_the_screen_gets_extra_tool_rounds(provider, first, monkeypatch):
+async def test_only_a_reply_that_captured_the_screen_gets_extra_tool_rounds(provider, first, monkeypatch, caplog):
     from main_logic.tool_calling import ToolDefinition
     from tests.unit.test_tool_calling import _GenaiChunk, _GenaiPart
     from tests.unit.test_offline_turn_cancellation_e2e import _text
@@ -844,6 +846,12 @@ async def test_only_a_reply_that_captured_the_screen_gets_extra_tool_rounds(prov
         if first == "screen_then_user_message" and len(lookups) == 1:
             # Another turn saves a user message: the request projection turns
             # this reply's earlier screenshot into a receipt.
+            from utils.llm_client import HumanMessage
+
+            client._conversation_history.append(HumanMessage(content="synthetic later message"))
+        if first == "screen_released_in_last_round" and len(lookups) == 3:
+            # The same, but during the last extra round: the loop has already
+            # run all of them, and its log must still name that cap.
             from utils.llm_client import HumanMessage
 
             client._conversation_history.append(HumanMessage(content="synthetic later message"))
@@ -895,13 +903,15 @@ async def test_only_a_reply_that_captured_the_screen_gets_extra_tool_rounds(prov
 
         client.llm.astream = offered
 
-    await asyncio.wait_for(client.stream_text("Check a few things for me"), 5)
+    with caplog.at_level(logging.WARNING):
+        await asyncio.wait_for(client.stream_text("Check a few things for me"), 5)
 
-    rounds = 4 if first == "screen_captured" else 2
+    rounds = 4 if first in ("screen_captured", "screen_released_in_last_round") else 2
     if first == "screen_then_user_message":
         # Round 2 starts after the later message: the projected request no
         # longer carries the screenshot, so no extra rounds.
         rounds = 2
     assert offered_tools == [True] * rounds + [False]
-    assert len(captures) == (1 if first in ("screen_captured", "screen_then_user_message") else 0)
+    assert len(captures) == (0 if first in ("other_tool", "screen_declined", "screen_imageless") else 1)
     assert len(lookups) == rounds - (0 if first == "other_tool" else 1)
+    assert f"tool iteration cap {rounds} reached" in caplog.text

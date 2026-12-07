@@ -38,24 +38,46 @@ const MAX_DATA_URL_LENGTH = 12 * 1024 * 1024;
 // The backend decodes at most this many pixels per image (MAX_IMAGE_PIXELS).
 const MAX_IMAGE_PIXELS = 25_000_000;
 
-// Pixel count from a PNG data URL's IHDR chunk, without decoding the image;
-// 0 when it is not a readable PNG.
-function pngPixels(dataUrl) {
-    const prefix = 'data:image/png;base64,';
-    if (!dataUrl.startsWith(prefix)) return 0;
+// Pixel count from a PNG (IHDR) or JPEG (SOF segment) data URL's header,
+// without decoding the image; 0 when it cannot be read there.
+const JPEG_HEADER_BASE64 = 88_000; // ~64 KiB: EXIF/ICC segments come before SOF
+function framePixels(dataUrl) {
+    const comma = dataUrl.indexOf(',');
+    const meta = dataUrl.slice(0, comma);
     try {
-        const head = atob(dataUrl.slice(prefix.length, prefix.length + 32));
-        if (head.slice(12, 16) !== 'IHDR') return 0;
-        const u32 = at => head.charCodeAt(at) * 0x1000000 + (head.charCodeAt(at + 1) << 16)
-            + (head.charCodeAt(at + 2) << 8) + head.charCodeAt(at + 3);
-        return u32(16) * u32(20);
+        if (meta === 'data:image/png;base64') {
+            const head = atob(dataUrl.slice(comma + 1, comma + 33));
+            if (head.slice(12, 16) !== 'IHDR') return 0;
+            const u32 = at => head.charCodeAt(at) * 0x1000000 + (head.charCodeAt(at + 1) << 16)
+                + (head.charCodeAt(at + 2) << 8) + head.charCodeAt(at + 3);
+            return u32(16) * u32(20);
+        }
+        if (meta !== 'data:image/jpeg;base64' && meta !== 'data:image/jpg;base64') return 0;
+        let end = Math.min(dataUrl.length, comma + 1 + JPEG_HEADER_BASE64);
+        end -= (end - comma - 1) % 4;
+        const head = atob(dataUrl.slice(comma + 1, end));
+        const byte = at => head.charCodeAt(at);
+        if (byte(0) !== 0xff || byte(1) !== 0xd8) return 0;
+        for (let at = 2; at + 9 <= head.length;) {
+            if (byte(at) !== 0xff) return 0;
+            const marker = byte(at + 1);
+            if (marker === 0xff) { at += 1; continue; }
+            // SOF0-SOF15, except DHT (C4), JPG (C8) and DAC (CC).
+            if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+                return ((byte(at + 5) << 8) | byte(at + 6)) * ((byte(at + 7) << 8) | byte(at + 8));
+            }
+            if (marker === 0xd9 || marker === 0xda) return 0;
+            at += 2 + ((byte(at + 2) << 8) | byte(at + 3));
+        }
+        return 0;
     } catch (_) {
         return 0;
     }
 }
 
 // A lossless frame of a large, busy screen (4K/5K) can exceed the size
-// ceiling, and an 8K one the backend's pixel limit. Re-encode it as JPEG 0.85,
+// ceiling, and an 8K one (PNG, or the desktop shell's JPEG) the backend's
+// pixel limit. Re-encode it as JPEG 0.85,
 // first halved until under the pixel limit, then at half size per step while
 // still too large, so small text stays as sharp as the limits allow.
 // Transparent areas become white, as the backend's decode does. Still too
@@ -63,7 +85,7 @@ function pngPixels(dataUrl) {
 async function fitDataUrl(dataUrl) {
     if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')
         || typeof Image === 'undefined') return dataUrl;
-    if (dataUrl.length <= MAX_DATA_URL_LENGTH && pngPixels(dataUrl) <= MAX_IMAGE_PIXELS) return dataUrl;
+    if (dataUrl.length <= MAX_DATA_URL_LENGTH && framePixels(dataUrl) <= MAX_IMAGE_PIXELS) return dataUrl;
     const image = new Image();
     await new Promise((resolve, reject) => {
         image.onload = resolve;

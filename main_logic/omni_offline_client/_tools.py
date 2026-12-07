@@ -1298,12 +1298,6 @@ class _ToolingMixin(_TurnContextMixin):
             for message in request()
         )
 
-    def _tool_round_cap(self, slots, request=None) -> int:
-        """The cap that ended a tool loop, for its log line."""
-        return (self.max_tool_iterations
-                if self._tool_rounds_spent(self.max_tool_iterations, slots, request)
-                else getattr(self, "screen_tool_iterations", self.max_tool_iterations))
-
     @staticmethod
     def _has_tool_image_slots(slots) -> bool:
         """Only delivered screen images relax the pipe guard.
@@ -1638,13 +1632,17 @@ class _ToolingMixin(_TurnContextMixin):
         # Whether zero-execution with already-streamed text exited early, mirroring genai:
         # cap logs must not falsely claim iterations exhausted.
         zero_exec_break = False
-        for tool_iter in range(getattr(self, "screen_tool_iterations", self.max_tool_iterations)):
+        # The cap that ended the loop, for its log line: the round count at the
+        # break, taken then (a later look at the request may see a released image).
+        round_cap = getattr(self, "screen_tool_iterations", self.max_tool_iterations)
+        for tool_iter in range(round_cap):
             if not generation_is_active():
                 return
             await self._revalidate_screen_capture_slots(tool_image_slots, tool_bus_frames)
             if not generation_is_active():
                 return
             if self._tool_rounds_spent(tool_iter, tool_image_slots, lambda: request_view(messages)):
+                round_cap = tool_iter
                 break
             deltas_per_chunk: list = []
             finish_reason: Optional[str] = None
@@ -1851,7 +1849,7 @@ class _ToolingMixin(_TurnContextMixin):
                 "streamed nameless tool_call fragments); forcing final answer "
                 "without tools",
                 "zero-execution round after streaming text" if zero_exec_break
-                else f"tool iteration cap {self._tool_round_cap(tool_image_slots, lambda: request_view(messages))} reached",
+                else f"tool iteration cap {round_cap} reached",
             )
         elif zero_exec_break:
             # Earlier rounds executed tools, final zero-execution round already streamed text: loop did not
@@ -1862,7 +1860,7 @@ class _ToolingMixin(_TurnContextMixin):
                 "executed tool calls so far; forcing final answer without tools",
                 executed_tool_calls,
             )
-        elif self._tool_round_cap(tool_image_slots, lambda: request_view(messages)) == 1:
+        elif round_cap == 1:
             # cap=1 is an intentional caller budget (QQ: one recall per turn); one
             # successful tool round necessarily exhausts iterations without runaway. INFO avoids
             # ordinary recalls flooding warnings and drowning real cap signals.
@@ -1873,7 +1871,7 @@ class _ToolingMixin(_TurnContextMixin):
         else:
             logger.warning(
                 "OmniOfflineClient: tool iteration cap %d reached; forcing final answer without tools",
-                self._tool_round_cap(tool_image_slots, lambda: request_view(messages)),
+                round_cap,
             )
         # Forced finalization: after tool iteration caps, remove tools and call once more for final
         # text based on accumulated results. Otherwise weak models loop tool_calls
