@@ -26,28 +26,35 @@
 }
 
 .container-content {
-  padding: var(--nk-s-6) var(--nk-s-8) var(--nk-s-8);
+  padding: var(--nk-s-5) var(--nk-s-6) var(--nk-s-8);
   background: transparent;
 }
 
 .container-content > * {
-  max-width: 1080px;
+  max-width: 860px;
   margin-left: auto;
   margin-right: auto;
 }
 
+.cloudsave-overview {
+  display: grid;
+  gap: 10px;
+  margin-bottom: var(--nk-s-5);
+}
+
 .page-subtitle {
-  margin: 0 auto var(--nk-s-4);
-  color: var(--nk-ink-2);
+  margin: 0;
+  color: var(--nk-ink-3);
   font: var(--nk-type-hint);
   letter-spacing: var(--nk-type-hint-track);
 }
 
 .page-meta-row {
   display: flex;
+  flex: none;
   align-items: center;
-  gap: var(--nk-s-3);
-  margin-top: var(--nk-s-1);
+  gap: var(--nk-s-2);
+  margin-top: 0;
 }
 
 /* ---------- 按钮 ---------- */
@@ -115,19 +122,83 @@
   box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
 }
 
+/* 顶部状态摘要条：默认折叠为单行，首屏直接把舞台让给角色存档列表 */
 .cloudsave-status-card {
-  padding: var(--nk-s-5) var(--nk-s-6);
-  margin-bottom: var(--nk-s-4);
+  padding: 0;
+  margin: 0;
+  overflow: hidden;
+  animation: nk-rise var(--nk-t-base) var(--nk-ease) backwards;
+}
+
+.cloudsave-status-summary {
+  list-style: none;
   display: flex;
-  flex-direction: column;
-  gap: var(--nk-s-2);
-  animation: nk-rise var(--nk-t-base) var(--nk-ease) both;
+  align-items: center;
+  gap: var(--nk-s-3);
+  padding: 11px 16px;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color var(--nk-t-fast) ease;
+}
+
+.cloudsave-status-summary::-webkit-details-marker {
+  display: none;
+}
+
+.cloudsave-status-summary:hover {
+  background: var(--nk-primary-soft);
+}
+
+.cloudsave-status-summary::after {
+  content: "";
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-inline-start: auto;
+  background: var(--nk-ink-3);
+  -webkit-mask: var(--nk-caret-mask) center / contain no-repeat;
+          mask: var(--nk-caret-mask) center / contain no-repeat;
+  transition: transform var(--nk-t-base) var(--nk-ease);
+}
+
+.cloudsave-status-card[open] > .cloudsave-status-summary::after {
+  transform: rotate(180deg);
+}
+
+.cloudsave-status-indicator {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--nk-primary);
+  box-shadow: 0 0 0 3px var(--nk-primary-soft);
 }
 
 #cloudsave-provider-status {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.cloudsave-status-card[open] #cloudsave-provider-status {
+  display: block;
+  -webkit-line-clamp: unset;
+  overflow: visible;
   color: var(--nk-ink);
-  font: var(--nk-type-row);
-  letter-spacing: var(--nk-type-row-track);
+}
+
+.cloudsave-status-details {
+  display: grid;
+  gap: 8px;
+  padding: 12px 18px 14px;
+  border-top: 1px solid var(--nk-line);
+  background: var(--nk-surface-2);
 }
 
 #cloudsave-provider-scope {
@@ -140,11 +211,11 @@
   display: inline-flex;
   align-items: center;
   max-width: 100%;
-  min-height: 30px;
-  padding: 0 14px;
+  min-height: 26px;
+  padding: 0 12px;
   border-radius: var(--nk-r-pill);
   background: var(--nk-primary-soft);
-  color: var(--nk-primary-ink-base);
+  color: var(--nk-ink);
   font: var(--nk-type-label);
   font-weight: 500;
   letter-spacing: var(--nk-type-label-track);
@@ -153,21 +224,65 @@
   text-overflow: ellipsis;
 }
 
-/* 重名提醒：统一走语义警告色（--nk-warn / --nk-warn-soft） */
+/* 重名提醒：默认折叠为单行暖黄提示条，展开看完整说明 */
 .cloudsave-name-note {
-  margin-bottom: var(--nk-s-5);
-  padding: var(--nk-s-4) var(--nk-s-5);
-  border-radius: var(--nk-r-card);
+  margin: 0;
+  padding: 0;
+  border-radius: var(--nk-r-ctl);
   background: var(--nk-warn-soft);
-  border: 1px solid color-mix(in srgb, var(--nk-warn) 28%, transparent);
-  animation: nk-rise var(--nk-t-base) var(--nk-ease) 40ms both;
+  border: 1px solid color-mix(in srgb, var(--nk-warn) 26%, transparent);
+  overflow: hidden;
+  animation: nk-rise var(--nk-t-base) var(--nk-ease) 40ms backwards;
+}
+
+.cloudsave-name-note-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 16px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.cloudsave-name-note-summary::-webkit-details-marker {
+  display: none;
+}
+
+.cloudsave-name-note-summary::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--nk-warn);
+}
+
+.cloudsave-name-note-summary::after {
+  content: "";
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-inline-start: auto;
+  background: var(--nk-warn);
+  -webkit-mask: var(--nk-caret-mask) center / contain no-repeat;
+          mask: var(--nk-caret-mask) center / contain no-repeat;
+  transition: transform var(--nk-t-base) var(--nk-ease);
+}
+
+.cloudsave-name-note[open] > .cloudsave-name-note-summary::after {
+  transform: rotate(180deg);
 }
 
 .cloudsave-name-note-title {
-  margin-bottom: var(--nk-s-2);
+  margin: 0;
   color: var(--nk-warn);
-  font: var(--nk-type-row);
-  letter-spacing: var(--nk-type-row-track);
+  font: 500 var(--nk-fs-sm)/1.4 var(--nk-font);
+  letter-spacing: calc(var(--nk-ls, 1) * .04em);
+}
+
+.cloudsave-name-note-content {
+  padding: 0 16px 14px 34px;
 }
 
 .cloudsave-name-note-body {
@@ -190,7 +305,7 @@
   display: grid;
   gap: var(--nk-s-4);
   padding: var(--nk-s-5) var(--nk-s-6) var(--nk-s-6);
-  animation: nk-rise var(--nk-t-base) var(--nk-ease) 80ms both;
+  animation: nk-rise var(--nk-t-base) var(--nk-ease) 80ms backwards;
 }
 
 .cloudsave-group-header {
@@ -506,9 +621,13 @@
 
 /* ---------- 响应式 ---------- */
 @media (max-width: 768px) {
-  .container-header {
+  body.nk-standalone-page .container-header.nk-page-header {
     align-items: flex-start;
     flex-direction: column;
+  }
+
+  .cloudsave-status-summary {
+    flex-wrap: wrap;
   }
 
   .container-content {

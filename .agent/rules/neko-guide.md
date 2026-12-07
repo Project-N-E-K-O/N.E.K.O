@@ -167,6 +167,7 @@ NekoPower（喵能力，`nekopower/`）里同一样东西，界面和代码用�
 | `packaging-pitfalls` | 改 Nuitka 参数、打包和校验脚本、构建工作流、内置资源、依赖、`docs/` 站点 |
 | `package-split-contracts` | 改已经拆成包的后端大文件（`main_logic/core`、`app/memory_server`、`utils/config_manager`、`nekopower/host/task_agents` 等），或要再拆别的大文件 |
 | `frontend-architecture` | 改 `static/`、`templates/`、`frontend/react-neko-chat/`，或排查「网页正常、桌面端不对」 |
+| `ui-system-refactor` | 新建或重做任何前端页面、独立窗口或弹窗（晴窗与星辉视觉语言、反平铺信息架构、提交前自检） |
 | `avatar-rendering` | 改 Live2D / VRM / MMD 渲染、帧率、形象周边的弹窗和点击穿透、内置模型和动作文件 |
 | `voice-realtime-tts` | 改语音会话启停、热切换、realtime 客户端、外部 TTS、独立 ASR |
 | `llm-providers-and-prompts` | 改厂商参数、接入新的 provider 或网关、写或翻译提示词、改反套话改写 |

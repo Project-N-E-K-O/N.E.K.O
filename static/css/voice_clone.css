@@ -89,21 +89,54 @@ body {
 }
 
 /* ---------- 表单主卡与音色列表卡：标准 .nk-card 材质 ---------- */
+/* 填充模式用 backwards，避免动画结束后持有 stacking context 遮挡单栏下弹出的自定义下拉菜单 */
 .voice-register-main,
 .voice-list-section {
   width: 100%;
-  max-width: 760px;
+  max-width: 720px;
   margin: 0 auto;
-  padding: var(--nk-s-6);
+  padding: var(--nk-s-5) var(--nk-s-6);
   border-radius: var(--nk-r-card);
   background: var(--nk-card);
   box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
-  animation: nk-rise var(--nk-t-base) var(--nk-ease) both;
+  animation: nk-rise var(--nk-t-base) var(--nk-ease) backwards;
+}
+
+.voice-register-main {
+  position: relative;
+  z-index: 2;
 }
 
 .voice-list-section {
+  position: relative;
+  z-index: 1;
   margin-top: var(--nk-s-5);
   animation-delay: 60ms;
+}
+
+/* 模式双列与参数双列：消除上半区 7 层竖直平铺感，任一项被 JS 隐藏时自动平滑占满 */
+.voice-mode-grid,
+.voice-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: var(--nk-s-4);
+  align-items: end;
+  margin-bottom: var(--nk-s-4);
+}
+
+.voice-mode-grid:not(:has(> :not([style*="display: none"]))),
+.voice-meta-grid:not(:has(> :not([style*="display: none"]))) {
+  margin-bottom: 0;
+}
+
+.voice-mode-grid > .field-row,
+.voice-meta-grid > .field-row {
+  margin-bottom: 0;
+  min-width: 0;
+}
+
+.voice-meta-grid > .voice-vllm-row {
+  grid-column: 1 / -1;
 }
 
 /* ---------- 表单字段与输入控件 ---------- */
@@ -111,11 +144,11 @@ body {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  margin-bottom: var(--nk-s-5);
+  margin-bottom: var(--nk-s-4);
 }
 
 .field-row > label:not(.hint) {
-  margin: 0 0 8px;
+  margin: 0 0 6px;
   color: var(--nk-ink);
   font: var(--nk-type-row);
   letter-spacing: var(--nk-type-row-track);
@@ -129,10 +162,10 @@ body {
 
 .hint {
   display: block;
-  margin: -2px 0 8px;
+  margin: 0 0 6px;
   color: var(--nk-ink-3);
-  font: var(--nk-type-hint);
-  letter-spacing: var(--nk-type-hint-track);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
 }
 
 .field-row input[type="text"],
@@ -155,7 +188,7 @@ body {
 .field-row input[type="text"],
 .field-row input[type="url"] {
   min-height: 42px;
-  border-radius: var(--nk-r-pill);
+  border-radius: var(--nk-r-ctl);
 }
 
 .field-row textarea {
@@ -197,7 +230,7 @@ body {
 
 .remote-voice-provider-controls > .api-provider-dropdown,
 .remote-voice-provider-controls > select {
-  flex: 1 1 auto;
+  flex: 1 1 0%;
   min-width: 0;
 }
 
@@ -518,15 +551,15 @@ button.api-provider-dropdown-option:disabled {
   cursor: not-allowed;
 }
 
-/* ---------- 克隆输入区（固定最小高度防止切换跳动） ---------- */
+/* ---------- 克隆输入区（紧凑工作区，去掉空旷大白框） ---------- */
 .clone-input-container {
-  min-height: 164px;
+  min-height: 108px;
   width: 100%;
-  padding: var(--nk-s-4) var(--nk-s-5);
+  padding: 14px 16px;
   background: var(--nk-surface-2);
   border: var(--nk-stroke) dashed var(--nk-line-strong);
   border-radius: var(--nk-r-ctl);
-  margin-bottom: var(--nk-s-5);
+  margin-bottom: var(--nk-s-4);
   position: relative;
   overflow-y: auto;
 }
@@ -566,7 +599,11 @@ button.api-provider-dropdown-option:disabled {
 /* ---------- 选择文件（浅底次动作）与唯一主按钮「注册音色」（点亮+星角） ---------- */
 .file-input-wrapper {
   position: relative;
-  margin-top: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 2px;
 }
 
 .file-input-wrapper input[type="file"] {
@@ -628,9 +665,9 @@ button.api-provider-dropdown-option:disabled {
 }
 
 .file-name-display {
-  display: block;
-  margin-top: 10px;
-  color: var(--nk-primary-ink-base);
+  display: inline-block;
+  margin-top: 0;
+  color: var(--nk-ink-2);
   font: var(--nk-type-hint);
   letter-spacing: var(--nk-type-hint-track);
   overflow-wrap: anywhere;
@@ -764,6 +801,19 @@ button.api-provider-dropdown-option:disabled {
 .container-content .result.error,
 .error {
   color: var(--nk-danger);
+}
+
+/* 保留注册失败时的错误闪烁提醒（voice_clone.js 添加 .error-flash） */
+@keyframes error-flash {
+  50% {
+    background: var(--nk-danger-soft);
+  }
+}
+
+.error-flash {
+  padding: 6px 10px;
+  border-radius: var(--nk-r-row);
+  animation: error-flash .3s ease-in-out 2;
 }
 
 .result .vllm-omni-clone-configuration-warning {
@@ -1019,24 +1069,27 @@ button.api-provider-dropdown-option:disabled {
           mask: var(--vc-ico-trash) center / contain no-repeat;
 }
 
-/* ---------- 最大化双栏布局（双卡片并排） ---------- */
-@media (min-width: 980px) {
-  html.neko-window-maximized .container-content {
+/* ---------- 宽屏默认左右双栏工作台（>= 960px 生效，最大化同样双栏） ---------- */
+@media (min-width: 960px) {
+  .container-content {
     display: grid;
-    grid-template-columns: minmax(380px, 44%) minmax(420px, 1fr);
-    gap: var(--nk-s-6);
+    grid-template-columns: minmax(440px, 1.15fr) minmax(320px, 0.85fr);
+    gap: var(--nk-s-5);
     align-items: start;
-    padding: var(--nk-s-6) var(--nk-s-8) var(--nk-s-8);
+    max-width: 1220px;
+    width: 100%;
+    margin: 0 auto;
+    padding: var(--nk-s-5) var(--nk-s-6) var(--nk-s-8);
   }
 
-  html.neko-window-maximized .voice-register-main {
+  .voice-register-main {
     grid-column: 1;
     max-width: none;
     margin: 0;
     min-width: 0;
   }
 
-  html.neko-window-maximized .voice-list-section {
+  .voice-list-section {
     grid-column: 2;
     align-self: stretch;
     display: flex;
@@ -1047,10 +1100,17 @@ button.api-provider-dropdown-option:disabled {
     margin: 0;
   }
 
-  html.neko-window-maximized .voice-list-bg {
+  .voice-list-bg {
     flex: 1 1 auto;
     min-height: 300px;
     max-height: none;
+  }
+}
+
+@media (min-width: 980px) {
+  html.neko-window-maximized .container-content {
+    max-width: none;
+    padding: var(--nk-s-6) var(--nk-s-8) var(--nk-s-8);
   }
 }
 
@@ -1370,6 +1430,10 @@ button.api-provider-dropdown-option:disabled {
 }
 
 /* ---------- 弹窗 3：声音预览失败提示 (.voice-preview-notice-*) ---------- */
+@keyframes vc-backdrop-fade-in {
+  from { opacity: 0; }
+}
+
 .voice-preview-notice-backdrop {
   position: fixed;
   inset: 0;
@@ -1381,7 +1445,7 @@ button.api-provider-dropdown-option:disabled {
   background: var(--nk-scrim);
   -webkit-backdrop-filter: blur(6px);
           backdrop-filter: blur(6px);
-  animation: nk-rise var(--nk-t-fast) var(--nk-ease) both;
+  animation: vc-backdrop-fade-in var(--nk-t-fast) ease-out both;
 }
 
 .voice-preview-notice-backdrop.is-closing {
@@ -1396,6 +1460,7 @@ button.api-provider-dropdown-option:disabled {
   background: var(--nk-surface-solid);
   box-shadow: var(--nk-shadow-2);
   font-family: var(--nk-font);
+  animation: nk-rise var(--nk-t-fast) var(--nk-ease) backwards;
 }
 
 .voice-preview-notice-header {
@@ -1495,7 +1560,7 @@ button.api-provider-dropdown-option:disabled {
 .remote-voice-overlay {
   position: fixed;
   inset: 0;
-  z-index: var(--nk-z-dialog);
+  z-index: calc(var(--nk-z-dialog) + 10);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1720,10 +1785,6 @@ button.api-provider-dropdown-option:disabled {
     border-radius: var(--nk-r-card);
   }
 
-  .remote-voice-entry {
-    margin-top: 8px !important;
-  }
-
   .remote-voice-provider-controls {
     flex-wrap: wrap;
   }
@@ -1760,7 +1821,9 @@ button.api-provider-dropdown-option:disabled {
   .silence-modal,
   .voice-preview-notice-backdrop,
   .voice-preview-notice-backdrop.is-closing,
-  .remote-voice-dialog {
+  .voice-preview-notice-card,
+  .remote-voice-dialog,
+  .error-flash {
     animation: none !important;
   }
 }

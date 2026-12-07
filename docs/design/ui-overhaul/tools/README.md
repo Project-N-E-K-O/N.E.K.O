@@ -51,6 +51,25 @@
 - 界面语言跟浏览器语言走，脚本里固定成了 `zh-CN`；也可以在地址后面加 `?lang=zh-CN`。
 - 脚本不会点保存、删除这类按钮。写新计划时也不要点。
 
+## 独立页合同与反平铺自检
+
+独立窗口页面（`/theater`、`/voice_identity`、`/voice_clone`、`/cloudsave_manager` 等共用 `static/css/neko-page.css` 的页面）除了把样式表加进 `design-lint.cjs` 的 `PAGE_CSS` 名单外，还由 Playwright 合同测试 `tests/frontend/test_standalone_pages_stellar.py` 守门：
+
+```bash
+uv run pytest tests/frontend/test_standalone_pages_stellar.py
+```
+
+这份测试不需要预先起真后端（测试内通过本地 mock 路由加载真实模板与静态资源），自动验证：
+
+- **三套配色一致**：晴窗（日间不出现金色）、星辉（夜间不出现天蓝）、黑金三套配色下的主题变量与文字对比度。
+- **反平铺结构红线（规范 2.10）**：
+  - 首屏先见主角（如云存档顶部概览默认折叠，`我的角色` 列表出现在视口上半区）；
+  - 单栏舞台收宽且中英混排标题字距不拉散（如声纹页舞台宽度 `<= 720px`、`Owner 声纹` 字距受控、已录入状态下主开关卡自动排在资源准备卡之前、首启弹窗底部详细说明默认收起）；
+  - 工作台双栏与窄屏不塌（如声音克隆 `1280px` 默认双栏且主提交按钮在首屏可见、`420px` 窄屏服务商与导入按钮保持同行、`760px` 单栏下拉不被下方卡片遮挡）；
+  - 破坏性按钮退到行尾、长无空格标题正常换行、通用弹窗保留 Theme Studio 变量覆盖与最顶层层级。
+
+以后每迁移一个独立页面，都在 `design-lint.cjs` 登记样式表，并把该页的反平铺结构断言补进 `tests/frontend/test_standalone_pages_stellar.py`。
+
 ## 假数据
 
 `probe.cjs` 的计划里可以给 GET 接口配假数据：在某一项里写 `"mock": { "/api/community/visit-hub": { … } }`，页面请求这个地址时直接拿到假数据。用来拍真后端给不出来的状态（喵宇宙登录后有好友）。`plan-selfcheck.json` 里有现成的一份，`design-lint.cjs` 和 `motion-audit.cjs` 也读它。

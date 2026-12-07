@@ -156,7 +156,7 @@ body.nk-standalone-page .nk-page-header__title {
   margin: 0;
   color: var(--nk-ink);
   font: var(--nk-type-title);
-  letter-spacing: var(--nk-type-title-track);
+  letter-spacing: calc(var(--nk-ls, 1) * .06em);
   text-box: trim-both cap alphabetic;
 }
 
@@ -229,24 +229,23 @@ body.nk-standalone-page .neko-window-controls .close-page-btn:focus-visible {
   outline-offset: 2px;
 }
 
-/* ---------- 4. common_dialogs.js 模态弹窗晴窗星辉化 ---------- */
+/* ---------- 4. common_dialogs.js 模态弹窗晴窗星辉化（保留 Theme Studio 覆盖点与原最高层级） ---------- */
 body.nk-standalone-page .modal-overlay {
-  background: var(--nk-scrim);
+  background: var(--nts-overlay-bg, var(--nk-scrim));
   -webkit-backdrop-filter: blur(6px);
           backdrop-filter: blur(6px);
-  z-index: var(--nk-z-dialog);
 }
 
 body.nk-standalone-page .modal-dialog {
   width: min(460px, calc(100vw - 32px));
   max-width: 100%;
-  border-radius: var(--nk-r-panel);
+  border-radius: var(--nts-modal-radius, var(--nk-r-panel));
   border: var(--nk-stroke) solid var(--nk-line-strong);
-  background: var(--nk-surface-solid);
-  color: var(--nk-ink);
+  background: var(--nts-modal-bg, var(--nk-surface-solid));
+  color: var(--nts-modal-text, var(--nk-ink));
   box-shadow: var(--nk-shadow-2);
   font-family: var(--nk-font);
-  animation: nk-rise var(--nk-t-base) var(--nk-ease) both;
+  animation: nk-rise var(--nk-t-base) var(--nk-ease) backwards;
 }
 
 body.nk-standalone-page .modal-header {
@@ -256,14 +255,14 @@ body.nk-standalone-page .modal-header {
 
 body.nk-standalone-page .modal-title {
   margin: 0;
-  color: var(--nk-ink);
+  color: var(--nts-modal-text, var(--nk-ink));
   font: var(--nk-type-card);
   letter-spacing: var(--nk-type-card-track);
 }
 
 body.nk-standalone-page .modal-body {
   padding: var(--nk-s-5) var(--nk-s-6);
-  color: var(--nk-ink-2);
+  color: var(--nts-modal-text, var(--nk-ink-2));
   font: var(--nk-fw-text) var(--nk-fs-md)/1.65 var(--nk-font);
   letter-spacing: var(--nk-track);
 }

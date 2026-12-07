@@ -218,7 +218,7 @@ PAGE_SPECS = {
         "template": "voice_identity.html",
         "path": "/voice_identity",
         "context": {"static_asset_version": "stellar-test"},
-        "ready_selector": "#voice-identity-profile-status",
+        "ready_selector": "#voice-identity-profile-controls:not([hidden])",
         "title_selector": ".voice-identity-header h2",
     },
     "voice_clone": {
@@ -238,6 +238,8 @@ def _mount_page(
     theme: str = "light",
     palette: str | None = None,
     viewport: tuple[int, int] = (1180, 780),
+    include_csrf: bool = True,
+    ready_selector: str | None = None,
 ) -> None:
     spec = PAGE_SPECS[page_key]
     html = TEMPLATES.get_template(spec["template"]).render(**spec["context"])
@@ -283,6 +285,8 @@ def _mount_page(
             payload = VOICE_IDENTITY_READINESS
         elif path == "/api/config/page_config":
             payload = {"lanlan_name": "小葵", "language": "zh-CN"}
+            if include_csrf:
+                payload["autostart_csrf_token"] = "stellar-csrf-token"
         elif path == "/api/config/steam_language":
             payload = {
                 "success": True,
@@ -344,7 +348,14 @@ def _mount_page(
     page.route("**/*", route_handler)
     page.goto(f"http://neko.test{spec['path']}", wait_until="domcontentloaded")
     page.wait_for_function("() => !window.i18next || window.i18next.isInitialized", timeout=10000)
-    page.wait_for_selector(spec["ready_selector"], timeout=10000)
+    page.wait_for_selector(ready_selector or spec["ready_selector"], timeout=10000)
+    if page_key == "voice_identity":
+        page.evaluate(
+            """() => {
+                const guide = document.getElementById('voice-identity-guide');
+                if (guide && guide.open) guide.close();
+            }"""
+        )
     if palette:
         page.evaluate("(id) => window.nekoTheme && window.nekoTheme.palettes && window.nekoTheme.palettes.set(id)", palette)
     elif theme == "dark":
@@ -532,14 +543,44 @@ def test_cloudsave_expand_uses_vector_caret_and_styled_common_dialog(page: Page)
             const btn = document.querySelector('.cloudsave-item-expand');
             const cs = getComputedStyle(btn);
             const before = getComputedStyle(btn, '::before');
+            const overviewRect = document.querySelector('.cloudsave-overview').getBoundingClientRect();
+            const listRect = document.querySelector('.cloudsave-list').getBoundingClientRect();
             return {
                 hasRasterBg: cs.backgroundImage.includes('.png'),
                 hasMask: (before.maskImage && before.maskImage !== 'none')
                     || (before.webkitMaskImage && before.webkitMaskImage !== 'none'),
+                overviewCompact: overviewRect.height <= 160,
+                listAboveFold: listRect.top < 260,
             };
         }"""
     )
-    assert expand_state == {"hasRasterBg": False, "hasMask": True}
+    assert expand_state == {
+        "hasRasterBg": False,
+        "hasMask": True,
+        "overviewCompact": True,
+        "listAboveFold": True,
+    }
+
+    # Verify common_dialogs modal preserves top-most z-index and honors Theme Studio --nts-* overrides.
+    page.evaluate(
+        """() => {
+            document.documentElement.style.setProperty('--nts-modal-bg', 'rgb(12, 34, 56)');
+            window.showAlert('Theme studio check');
+        }"""
+    )
+    page.wait_for_selector(".modal-overlay .modal-dialog")
+    dialog_state = page.evaluate(
+        """() => {
+            const overlay = document.querySelector('.modal-overlay');
+            const dialog = document.querySelector('.modal-dialog');
+            return {
+                overlayZ: Number(getComputedStyle(overlay).zIndex),
+                modalBg: getComputedStyle(dialog).backgroundColor,
+            };
+        }"""
+    )
+    assert dialog_state["overlayZ"] >= 1000000
+    assert dialog_state["modalBg"] == "rgb(12, 34, 56)"
 
 
 @pytest.mark.frontend
@@ -573,11 +614,10 @@ def test_voice_identity_preserves_560px_readiness_breakpoint(page: Page) -> None
 
 @pytest.mark.frontend
 def test_voice_clone_maximized_dual_column_and_import_button_alignment(page: Page) -> None:
-    _mount_page(page, "voice_clone", theme="light", viewport=(1280, 820))
-    # Switch provider to minimax so #importExistingVoice becomes visible next to the dropdown.
+    _mount_page(page, "voice_clone", theme="light", viewport=(1180, 780))
+    # Wide desktop viewport (>= 960px) shows dual-column studio by default without needing maximize.
     page.evaluate(
         """() => {
-            document.documentElement.classList.add('neko-window-maximized');
             const select = document.getElementById('voiceProvider');
             select.value = 'minimax';
             select.dispatchEvent(new Event('change', { bubbles: true }));
@@ -593,6 +633,7 @@ def test_voice_clone_maximized_dual_column_and_import_button_alignment(page: Pag
             const btn = document.getElementById('importExistingVoice');
             const dropRect = dropdown ? dropdown.getBoundingClientRect() : null;
             const btnRect = btn ? btn.getBoundingClientRect() : null;
+            const registerBtn = document.querySelector('.register-voice-btn').getBoundingClientRect();
             return {
                 dualColumn: list.left > form.left + 100 && Math.abs(list.top - form.top) < 40,
                 importAligned: Boolean(
@@ -600,7 +641,123 @@ def test_voice_clone_maximized_dual_column_and_import_button_alignment(page: Pag
                     && btnRect.left >= dropRect.right - 1
                     && Math.abs(btnRect.top - dropRect.top) < 12
                 ),
+                submitAboveFold: registerBtn.bottom <= 780,
             };
         }"""
     )
-    assert layout == {"dualColumn": True, "importAligned": True}
+    assert layout == {"dualColumn": True, "importAligned": True, "submitAboveFold": True}
+
+
+@pytest.mark.frontend
+def test_voice_clone_single_column_ref_language_dropdown_stays_above_voice_list(page: Page) -> None:
+    _mount_page(page, "voice_clone", theme="light", viewport=(760, 820))
+    page.wait_for_timeout(450)
+    page.locator("#refLanguage-dropdown-trigger").click()
+    page.wait_for_selector(".api-provider-dropdown.open .api-provider-dropdown-option")
+    hit = page.evaluate(
+        """() => {
+            const options = document.querySelectorAll('.api-provider-dropdown.open .api-provider-dropdown-option');
+            const last = options[options.length - 1];
+            last.scrollIntoView({ block: 'nearest' });
+            const rect = last.getBoundingClientRect();
+            const target = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+            return Boolean(target && last.contains(target));
+        }"""
+    )
+    assert hit is True
+
+
+@pytest.mark.frontend
+def test_voice_identity_anti_flat_layout_and_collapsed_guide_notes(page: Page) -> None:
+    _mount_page(page, "voice_identity", theme="light", viewport=(1180, 780))
+    layout = page.evaluate(
+        """() => {
+            const content = document.querySelector('.voice-identity-content').getBoundingClientRect();
+            const titleStyle = getComputedStyle(document.querySelector('.voice-identity-header h2'));
+            const profileRect = document.getElementById('voice-identity-profile-controls').getBoundingClientRect();
+            const resourceRect = document.getElementById('voice-identity-resource-card').getBoundingClientRect();
+            const guideNotes = document.querySelector('details.voice-identity-guide-notes');
+            return {
+                stageBounded: content.width <= 720,
+                titleTrackingTight: parseFloat(titleStyle.letterSpacing) <= 2.2,
+                enrolledProfileBeforeResource: profileRect.top < resourceRect.top,
+                guideNotesCollapsedByDefault: Boolean(guideNotes && !guideNotes.open),
+            };
+        }"""
+    )
+    assert layout == {
+        "stageBounded": True,
+        "titleTrackingTight": True,
+        "enrolledProfileBeforeResource": True,
+        "guideNotesCollapsedByDefault": True,
+    }
+
+
+@pytest.mark.frontend
+def test_voice_clone_narrow_420px_keeps_provider_and_import_on_same_row(page: Page) -> None:
+    _mount_page(page, "voice_clone", theme="light", viewport=(420, 820))
+    page.evaluate(
+        """() => {
+            const select = document.getElementById('voiceProvider');
+            select.value = 'minimax';
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+        }"""
+    )
+    page.wait_for_selector("#importExistingVoice:not([hidden])", timeout=5000)
+    page.wait_for_timeout(80)
+    layout = page.evaluate(
+        """() => {
+            const dropdown = document.querySelector('.remote-voice-provider-controls .api-provider-dropdown');
+            const btn = document.getElementById('importExistingVoice');
+            const dropRect = dropdown.getBoundingClientRect();
+            const btnRect = btn.getBoundingClientRect();
+            return {
+                sameRow: btnRect.left >= dropRect.right - 1 && Math.abs(btnRect.top - dropRect.top) < 12,
+                dropdownWideEnough: dropRect.width >= 160,
+                fitsViewport: btnRect.right <= 420.5,
+            };
+        }"""
+    )
+    assert layout == {"sameRow": True, "dropdownWideEnough": True, "fitsViewport": True}
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_voice_identity_uninitialized_error_state_follows_stellar_tokens(page: Page, theme: str) -> None:
+    _mount_page(
+        page,
+        "voice_identity",
+        theme=theme,
+        include_csrf=False,
+        ready_selector="#voice-identity-profile-status",
+    )
+    result = _audit_typography_and_theme(
+        page,
+        theme=theme,
+        title_selector=PAGE_SPECS["voice_identity"]["title_selector"],
+    )
+    assert result["bodyFontMatches"] is True
+    assert result["titleFontMatches"] is True
+    assert result["maxWeight"] <= 500
+    assert result["fontIssues"] == []
+    assert result["colorIssues"] == []
+
+
+@pytest.mark.frontend
+def test_theater_story_card_wraps_unspaced_long_titles_without_horizontal_clip(page: Page) -> None:
+    _mount_page(page, "theater", theme="light", viewport=(1180, 780))
+    metrics = page.evaluate(
+        """() => {
+            const title = document.querySelector('.theater-story-card strong');
+            title.textContent = 'SupercalifragilisticexpialidociousVeryLongUnspacedStoryTitleWithoutSpaces';
+            const startRect = document.getElementById('theater-start-btn').getBoundingClientRect();
+            const deleteRect = document.getElementById('theater-delete-btn').getBoundingClientRect();
+            return {
+                titleOverflow: title.scrollWidth - title.clientWidth,
+                deletePushedRight: deleteRect.left > startRect.right + 40,
+            };
+        }"""
+    )
+    assert metrics["titleOverflow"] <= 1
+    assert metrics["deletePushedRight"] is True
+

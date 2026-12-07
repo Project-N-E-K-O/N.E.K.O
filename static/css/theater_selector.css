@@ -93,7 +93,7 @@ body.theater-page {
   margin: 0;
   color: var(--nk-ink);
   font: var(--nk-type-title);
-  letter-spacing: var(--nk-type-title-track);
+  letter-spacing: calc(var(--nk-ls, 1) * .06em);
   text-box: trim-both cap alphabetic;
 }
 
@@ -334,7 +334,7 @@ min-height:0}
 .theater-selector-layout {
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(280px, 34%) minmax(0, 1fr);
+  grid-template-columns: minmax(268px, 31%) minmax(0, 1fr);
   gap: var(--nk-s-4);
   padding: var(--nk-s-4);
 }
@@ -420,6 +420,7 @@ min-height:0}
 .theater-selector-shell .theater-story-card {
   position: relative;
   width: 100%;
+  min-width: 0;
   min-height: 72px;
   margin: 0 0 10px;
   padding: 14px 16px;
@@ -479,15 +480,21 @@ min-height:0}
 }
 
 .theater-story-card strong {
+  min-width: 0;
+  max-width: 100%;
   font: var(--nk-type-row);
   letter-spacing: var(--nk-type-row-track);
   color: inherit;
+  overflow-wrap: anywhere;
 }
 
 .theater-story-card span {
+  min-width: 0;
+  max-width: 100%;
   font: var(--nk-type-note);
   letter-spacing: var(--nk-type-note-track);
   color: var(--nk-ink-2);
+  overflow-wrap: anywhere;
 }
 
 /* 规矩 2：点亮的东西上面只放 --nk-on-lit */
@@ -549,16 +556,38 @@ min-height:0}
 }
 
 .theater-detail-content {
+  max-width: 740px;
+  margin: 0 auto;
   padding: var(--nk-s-6) var(--nk-s-8) var(--nk-s-8);
-  animation: nk-rise var(--nk-t-base) var(--nk-ease) both;
+  animation: nk-rise var(--nk-t-base) var(--nk-ease) backwards;
+}
+
+/* 剧目 Hero 头：眉标状态 + 30px 展示宋体剧名 + 主次分明操作条 */
+.theater-hero {
+  margin-bottom: var(--nk-s-5);
+  padding-bottom: var(--nk-s-5);
+  border-bottom: 1px solid var(--nk-line);
 }
 
 .theater-detail-heading {
+  display: grid;
+  gap: var(--nk-s-2);
+  margin-bottom: var(--nk-s-4);
+}
+
+.theater-detail-kicker {
   display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: var(--nk-s-4);
-  margin-bottom: var(--nk-s-5);
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--nk-s-3);
+}
+
+.theater-detail-heading p {
+  margin: 0;
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+  letter-spacing: calc(var(--nk-ls, 1) * .08em);
+  text-transform: uppercase;
 }
 
 /* 内容区大标题：本屏唯一 30px 细宋体大字（同设置窗口 .nk-set__title） */
@@ -566,40 +595,66 @@ min-height:0}
   margin: 0;
   color: var(--nk-ink);
   font: var(--nk-fw-thin) var(--nk-fs-2xl)/1.25 var(--nk-font-display);
-  letter-spacing: calc(var(--nk-ls, 1) * .2em);
+  letter-spacing: calc(var(--nk-ls, 1) * .06em);
 }
 
 .theater-session-badge {
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
-  height: 28px;
-  padding: 0 14px;
+  height: 24px;
+  padding: 0 12px;
   border-radius: var(--nk-r-pill);
-  color: var(--nk-primary-ink-base);
+  color: var(--nk-ink);
   background: var(--nk-primary-soft);
   font: 500 var(--nk-fs-xs)/1 var(--nk-font);
-  letter-spacing: calc(var(--nk-ls, 1) * .1em);
+  letter-spacing: calc(var(--nk-ls, 1) * .06em);
   white-space: nowrap;
 }
 
+/* 操作条：自然紧凑横排，主动作点亮居左，破坏性删除退居最右低调收纳 */
 .theater-detail-actions {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--nk-s-3);
-  margin-bottom: var(--nk-s-4);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
 }
 
 .theater-session-hint {
-  grid-column: 1 / -1;
-  margin: 0 0 2px;
+  flex: 1 0 100%;
+  margin: 0 0 4px;
   color: var(--nk-ink-2);
   font: var(--nk-type-hint);
   letter-spacing: var(--nk-type-hint-track);
 }
 
-.theater-detail-actions button {
-  min-height: 44px;
+.theater-detail-actions .theater-primary.is-current-primary {
+  min-width: 132px;
+  min-height: 42px;
+  padding: 0 26px;
+}
+
+.theater-detail-actions .theater-primary:not(.is-current-primary),
+.theater-detail-actions #theater-end-btn {
+  min-width: 96px;
+  min-height: 40px;
+  padding: 0 20px;
+}
+
+.theater-detail-actions #theater-delete-btn {
+  margin-inline-start: auto;
+  min-height: 34px;
+  padding: 0 14px;
+  background: transparent;
+  border-color: color-mix(in srgb, var(--nk-danger) 30%, transparent);
+  color: var(--nk-danger);
+  font: 500 var(--nk-fs-xs)/1 var(--nk-font);
+  letter-spacing: calc(var(--nk-ls, 1) * .08em);
+}
+
+.theater-detail-actions #theater-delete-btn:hover:not(:disabled) {
+  background: var(--nk-danger-soft);
+  border-color: transparent;
 }
 
 .theater-inline-feedback {
@@ -617,7 +672,19 @@ min-height:0}
   background: var(--nk-danger-soft);
 }
 
-/* 详情内容卡片：标准 .nk-card 六成白 / 暗玻璃微提亮 */
+/* 统一剧目设定书页卡：前情提要与双角色对照合在一张完整 .nk-card 内，告别割裂碎盒 */
+.theater-dossier-card {
+  margin-bottom: var(--nk-s-5);
+  border-radius: var(--nk-r-card);
+  background: var(--nk-card);
+  box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
+  overflow: hidden;
+}
+
+.theater-dossier-card:not(:has(> :not([hidden]))) {
+  display: none;
+}
+
 .theater-intro-card {
   padding: var(--nk-s-5) var(--nk-s-6);
   border-radius: var(--nk-r-card);
@@ -625,8 +692,20 @@ min-height:0}
   box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
 }
 
+.theater-dossier-card .theater-intro-card {
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
 .theater-intro-card h2 {
-  margin: 0 0 var(--nk-s-3);
+  margin: 0 0 var(--nk-s-2);
+  color: var(--nk-ink-3);
+  font: var(--nk-type-label);
+  letter-spacing: calc(var(--nk-ls, 1) * .1em);
+}
+
+.theater-memory-card h2 {
   color: var(--nk-ink);
   font: var(--nk-type-card);
   letter-spacing: var(--nk-type-card-track);
@@ -634,24 +713,45 @@ min-height:0}
 
 .theater-intro-card p {
   margin: 0;
-  color: var(--nk-ink-2);
-  font: var(--nk-fw-text) var(--nk-fs-md)/1.75 var(--nk-font);
+  color: var(--nk-ink);
+  font: var(--nk-fw-text) var(--nk-fs-md)/1.8 var(--nk-font);
   letter-spacing: var(--nk-track);
   white-space: pre-line;
 }
 
 .theater-intro-background {
-  margin: var(--nk-s-4) 0;
+  margin: 0;
+  padding: 22px 24px 20px;
+}
+
+.theater-intro-background p {
+  padding-inline-start: 14px;
+  border-inline-start: 2.5px solid var(--nk-primary);
 }
 
 .theater-role-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--nk-s-4);
+  border-top: 1px solid var(--nk-line);
+  background: var(--nk-surface-2);
+}
+
+.theater-role-card {
+  padding: 18px 24px 20px;
+}
+
+.theater-role-card + .theater-role-card {
+  border-inline-start: 1px solid var(--nk-line);
+}
+
+.theater-role-card p {
+  color: var(--nk-ink-2);
+  font: var(--nk-fw-text) var(--nk-fs-sm)/1.7 var(--nk-font);
 }
 
 .theater-memory-card {
-  margin-top: var(--nk-s-4);
+  margin-top: 0;
+  padding: var(--nk-s-5) var(--nk-s-6);
 }
 
 .theater-memory-heading {
@@ -668,9 +768,20 @@ min-height:0}
   letter-spacing: var(--nk-type-hint-track);
 }
 
-.theater-memory-heading button {
+.theater-memory-heading .theater-secondary.theater-danger {
   flex: 0 0 auto;
-  min-height: 36px;
+  min-height: 32px;
+  padding: 0 14px;
+  background: transparent;
+  border-color: color-mix(in srgb, var(--nk-danger) 28%, transparent);
+  color: var(--nk-danger);
+  font: 500 var(--nk-fs-xs)/1 var(--nk-font);
+  letter-spacing: calc(var(--nk-ls, 1) * .08em);
+}
+
+.theater-memory-heading .theater-secondary.theater-danger:hover:not(:disabled) {
+  background: var(--nk-danger-soft);
+  border-color: transparent;
 }
 
 .theater-memory-list {
@@ -839,9 +950,13 @@ min-height:0}
     padding: var(--nk-s-5);
   }
 
-  .theater-role-grid,
-  .theater-detail-actions {
-    grid-template-columns: 1fr 1fr;
+  .theater-role-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .theater-role-card + .theater-role-card {
+    border-inline-start: 0;
+    border-top: 1px solid var(--nk-line);
   }
 }
 
@@ -878,9 +993,8 @@ min-height:0}
     border-radius: var(--nk-r-card);
   }
 
-  .theater-role-grid,
-  .theater-detail-actions {
-    grid-template-columns: 1fr;
+  .theater-detail-actions #theater-delete-btn {
+    margin-inline-start: 0;
   }
 
   .theater-memory-heading {

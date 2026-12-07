@@ -1,0 +1,102 @@
+# 📐 反平铺排版实战手册（叙事、主次、引导、折叠、密度）
+
+本手册沉淀自四个独立窗口页面（小剧场 `/theater`、Owner 声纹 `/voice_identity`、声音克隆 `/voice_clone`、云存档管理 `/cloudsave_manager`）从旧版迁移到「晴窗与星辉」过程中的真实复盘。
+
+---
+
+## 一、为什么「换完皮肤还是很丑」？
+
+项目老页面最普遍的结构债是**平铺**：把副标题、运行环境解释、重名警告、前置步骤、详细规则、操作按钮和核心数据列表，按 DOM 顺序一块接一块全摊开。
+
+哪怕把所有颜色、圆角、投影都换成 `--nk-*` 变量，平铺的页面依然会让人觉得「密密麻麻、很累、没重点、像后台调试页」：
+
+| 常见平铺反模式 | 用户第一眼感受 | 正确改法 |
+|---|---|---|
+| 页面顶部连铺「副标题 + 3 行环境说明 + 3 段重名警告」，占去 400px+ 高度 | 翻半屏文字才见到正事，视觉疲劳 | 顶部概览折叠为默认关闭的原生 `<details>`：1 行状态条 + 1 行提醒条，把主列表抬进首屏上半区 |
+| 单流程页面直接铺满 `1080px` 宽容器 | 文字细长散漫，按钮飘在最右边，眼神要横跨整屏 | 单流程舞台收窄到 `640px–760px`（`min(680px, calc(100% - 32px))`），双栏右侧阅读正文 `<= 740px` |
+| 状态不变叙事：已启用后仍把「首次资源准备」放最上面并亮起主按钮 | 搞不清此刻该点哪，主开关反被压在下面 | 用纯 CSS `:has()` 识别状态：已启用时把核心控制卡提到前面，把准备按钮降成浅底次动作 |
+| 动作栏用固定 4 列 `grid` + 等重粉色删除按钮 | 隐藏 1～2 个按钮后出现刺眼空槽；删除钮比主按钮还显眼 | 动作栏改 `flex` 自然排布；只亮 1 颗 `--nk-lit` 主按钮，破坏性动作改透明底细红边并 `margin-inline-start: auto` 退至行尾 |
+| 表单 7 个字段逐行全宽堆叠 + 巨大空旷文件上传框 + 必须最大化才进双栏 | 上半区又长又平，填完还得滚动找按钮和列表 | `>= 960px` 默认双栏工作台；同一步选项两列并排（如来源 + 方式、语种 + 前缀）；上传区收紧到紧凑水平条 |
+| 卡片里再套一层带圆角和阴影的小卡片（碎盒套娃） | 画面切得稀碎，线条过多 | 同属一个对象的相邻信息合进同一张 `.nk-card`，内部只用 `1px solid var(--nk-line)` 和 `var(--nk-surface-2)` 区分 |
+| 首启「使用说明」弹窗把 3 步操作 + 3 大段技术说明全展开 | 刚点开就撞上一堵字墙，直接想关掉 | 3 步做成清晰编号条目（`1 / 2 / 3`），底部 3 段原理/时长细则收进默认关闭的 `<details>` |
+| 对含英文词的标题套用中文宽字距（`.18em`–`.20em`） | `Owner 声纹` 被拉散成 `O w n e r 声纹` | 含拉丁字母的页头/标题收紧字距到 `calc(var(--nk-ls, 1) * .04em)`～`.06em` |
+
+---
+
+## 二、零 JS 改动实现渐进披露与状态叙事的常用技巧
+
+重做旧页面时，很多业务 JS 牵涉 Electron IPC、i18n 文本写入、测试契约与定时刷新。优先用纯 HTML/CSS 完成信息架构重构，零业务回归风险：
+
+### 1. 原生 `<details>` 折叠长说明（兼容 JS 动态写入 `textContent`）
+
+```html
+<details class="overview-card">
+  <summary class="overview-summary">
+    <span class="overview-dot" aria-hidden="true"></span>
+    <span id="current-item" class="pill"></span>
+    <span id="status-line" class="status-clamp"></span>
+    <span class="caret" aria-hidden="true"></span>
+  </summary>
+  <div class="overview-detail">
+    <p id="scope-note"></p>
+    <p id="subtitle-note"></p>
+  </div>
+</details>
+```
+
+- 保持原有元素 `id` 和 `data-i18n` 不变，JS 照常更新文案。
+- 收起态用 `-webkit-line-clamp: 1` 让摘要永远只占 1 行；点开后展示完整段落。
+- 若展开态里需要重复读完摘要全文，在 `details[open]` 下解除摘要截断（`-webkit-line-clamp: unset`），避免信息丢失。
+- **注意检查既有测试**：如果老测试会在折叠块内查元素滚动或可见性（如 `voice_identity_electron.cjs` 测 `#voice-identity-rule-note` 滚动），需同步在测试里先验证默认折叠，再点击展开测内部滚动。
+
+### 2. 纯 CSS `:has()` 驱动双状态叙事主次
+
+```css
+/* 已保存声纹时（#profile-controls 显示），将核心开关卡提到资源卡之前 */
+.stage:has(#profile-controls:not([hidden])) .profile-card {
+  order: 2;
+}
+.stage:has(#profile-controls:not([hidden])) .resource-card {
+  order: 3;
+}
+/* 同时把前置准备主按钮降级为安静的浅底次按钮，把唯一视觉焦点让给主开关 */
+.stage:has(#profile-controls:not([hidden])) #prepare-btn {
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink-base);
+  box-shadow: none;
+}
+```
+
+### 3. 破坏性按钮静默退边
+
+```css
+.action-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.action-bar .btn-danger-quiet {
+  margin-inline-start: auto;
+  background: transparent;
+  border: var(--nk-stroke) solid color-mix(in srgb, var(--nk-danger) 30%, transparent);
+  color: var(--nk-danger);
+}
+```
+
+### 4. 容器动画不制造低层 Stacking Context（避免挡住下拉菜单）
+
+- 给带自定义浮层/下拉菜单的卡片加进场动画时，**不要**用 `animation-fill-mode: both` 或 `forwards` 残留 `transform`（或同时给含下拉的上半区明确较高的 `z-index`）：使用 `animation: nk-rise var(--nk-t-base) var(--nk-ease) backwards;`，动画结束后 `transform` 释放，不会把浮层锁在下方兄弟卡片下面。
+
+---
+
+## 三、交付前必须写进自动化的「反平铺」断言
+
+每次迁移独立页，都在 `tests/frontend/test_standalone_pages_stellar.py` 补齐几何合同测试，把肉眼发现的问题变成永久防线：
+
+1. **首屏主角高度**：核心列表或主提交按钮的 `top` / `bottom` 落在标准桌面视口（如 `1280×760`）合理高度内；顶部默认折叠说明块高度受控且 `details.open === false`。
+2. **舞台宽度与字距**：单流程页容器宽度 `<= 720px`；含英文标题计算 `letterSpacing` 不超过阈值（`<= 2.2px`）。
+3. **状态叙事顺序**：已启用状态下主控卡 `top < 前置准备卡 top`。
+4. **双栏与窄屏不塌**：桌面端双栏并排（`right.left > left.left`）；窄屏（如 `420px`）同行控件不误换行；展开的自定义下拉菜单用 `document.elementFromPoint` 验证不被下方卡片遮挡。
+5. **破坏性按钮退边**：在有主按钮的动作栏里，删除按钮的 `left` 位于主按钮右侧且不与主按钮平分等宽网格。

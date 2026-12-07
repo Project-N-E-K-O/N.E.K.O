@@ -223,6 +223,9 @@ app.whenReady().then(async () => {
         guideLayout = await win.webContents.executeJavaScript(`(() => {
             const dialog = document.getElementById('voice-identity-guide');
             const body = dialog.querySelector('.voice-identity-guide-body');
+            const notesDetails = dialog.querySelector('details.voice-identity-guide-notes');
+            const notesCollapsedByDefault = Boolean(notesDetails && !notesDetails.open);
+            if (notesDetails) notesDetails.open = true;
             const confirm = document.getElementById('voice-identity-guide-confirm');
             body.scrollTop = 0;
             const initialRule = document.getElementById('voice-identity-rule-note').getBoundingClientRect().toJSON();
@@ -231,6 +234,7 @@ app.whenReady().then(async () => {
             const x = Math.floor(confirmRect.left + confirmRect.width / 2);
             const y = Math.floor(confirmRect.top + confirmRect.height / 2);
             return {
+                notesCollapsedByDefault,
                 viewport: { width: innerWidth, height: innerHeight },
                 dialog: dialog.getBoundingClientRect().toJSON(),
                 body: body.getBoundingClientRect().toJSON(),
