@@ -34,7 +34,7 @@ function buildWebsocketStatusHarness(locale) {
     const translateStatusMessage = loadTranslateStatusMessage(locale);
     const localeJson = require(path.join(root, 'static/locales', `${locale}.json`));
 
-    const helperStart = wsSource.indexOf('    function hasPendingRealisticOutputBacklog() {');
+    const helperStart = wsSource.indexOf('    function flushRealisticBufferOnTurnEnd() {');
     const helperEnd = wsSource.indexOf('    function clearPendingUserActivityCancel()', helperStart);
     assert.ok(helperStart >= 0 && helperEnd > helperStart, 'Failed to slice partial policy defer helpers');
 
@@ -52,6 +52,7 @@ function buildWebsocketStatusHarness(locale) {
 
     const toasts = [];
     const appendedStatus = [];
+    const outputTimeline = [];
     const clearedRollbacks = [];
     let hidePreparingCount = 0;
     const S = {
@@ -112,16 +113,29 @@ function buildWebsocketStatusHarness(locale) {
     const helperScope = {
         window,
         S,
-        appendAssistantStatusMessage: text => appendedStatus.push(text),
+        appendAssistantStatusMessage: text => {
+            appendedStatus.push(text);
+            outputTimeline.push(text);
+        },
+        resolveAssistantLifecycleTurnId: () => 'turn-1',
+        emitAssistantLifecycleEvent: () => {},
         setTimeout: fakeSetTimeout,
         clearTimeout: fakeClearTimeout,
         console: { log() {}, warn() {}, error() {} },
         document: { getElementById() { return null; } },
     };
+    window.processRealisticQueue = function () {
+        while (Array.isArray(window._realisticGeminiQueue) && window._realisticGeminiQueue.length > 0) {
+            const item = window._realisticGeminiQueue.shift();
+            if (item && item.text) outputTimeline.push(item.text);
+        }
+        window._isProcessingRealisticQueue = false;
+        window.dispatchEvent({ type: 'neko-realistic-queue-idle' });
+    };
     const helperFns = vm.runInNewContext(
         `${wsSource.slice(helperStart, helperEnd)}
         window.addEventListener('neko-realistic-queue-idle', function () { flushPendingPartialPolicyStatus(false); });
-        ({ hasPendingRealisticOutputBacklog, clearPendingPartialPolicyStatus, flushPendingPartialPolicyStatus, schedulePartialPolicyStatusMessage });`,
+        ({ flushRealisticBufferOnTurnEnd, hasPendingRealisticOutputBacklog, clearPendingPartialPolicyStatus, flushPendingPartialPolicyStatus, schedulePartialPolicyStatusMessage });`,
         helperScope,
     );
 
@@ -164,9 +178,11 @@ function buildWebsocketStatusHarness(locale) {
         window,
         toasts,
         appendedStatus,
+        outputTimeline,
         clearedRollbacks,
         scheduledTimers,
         clearedTimerIds,
+        flushRealisticBufferOnTurnEnd: helperFns.flushRealisticBufferOnTurnEnd,
         flushPendingPartialPolicyStatus: helperFns.flushPendingPartialPolicyStatus,
         getHidePreparingCount: () => hidePreparingCount,
         runStatus(payload, requestId = 'req-1') {
@@ -177,7 +193,10 @@ function buildWebsocketStatusHarness(locale) {
                 payload,
                 payload.details || null,
                 S,
-                text => appendedStatus.push(text),
+                text => {
+                    appendedStatus.push(text);
+                    outputTimeline.push(text);
+                },
                 id => window.reactChatWindowHost.clearPendingRollbackDraft(id),
                 () => null,
                 helperFns.schedulePartialPolicyStatusMessage,
@@ -335,16 +354,32 @@ test('turn abandoned clears pending partial policy notice even when buffer has l
     assert.equal(h.appendedStatus.length, 0);
 });
 
-test('API_POLICY_VIOLATION_PARTIAL 30s fallback timer does not orphan notice when buffer has un-flushed fragment and queue is idle', () => {
+test('API_POLICY_VIOLATION_PARTIAL 30s timer waits while buffer holds un-flushed fragment and appends only after turn-end flush', () => {
     const h = buildWebsocketStatusHarness('en');
     h.window._realisticGeminiBuffer = 'trailing fragment without punctuation';
     h.window._isProcessingRealisticQueue = false;
 
     h.runStatus({ code: 'API_POLICY_VIOLATION_PARTIAL', details: { finish_reason: 'content_filter' } }, 'req-frag');
+    assert.equal(h.toasts.length, 1);
+    assert.equal(h.toasts[0].options.important, true);
     assert.ok(h.S._pendingPartialPolicyNotice);
     assert.equal(h.scheduledTimers.length, 1);
+    assert.deepEqual(h.outputTimeline, []);
 
+    // Even after 30s with idle queue, do not inject notice before buffered fragment flushes.
     h.scheduledTimers[0].fn();
+    assert.deepEqual(h.outputTimeline, []);
+    assert.equal(h.appendedStatus.length, 0);
+    assert.equal(h.scheduledTimers.length, 2);
+    assert.equal(h.scheduledTimers[1].ms, 5000);
+    assert.ok(h.S._pendingPartialPolicyNotice);
+
+    // Delayed turn-end flush emits the buffered fragment first, then appends the policy notice strictly after it.
+    h.flushRealisticBufferOnTurnEnd();
     assert.equal(h.S._pendingPartialPolicyNotice, null);
-    assert.equal(h.appendedStatus.length, 1);
+    assert.equal(h.scheduledTimers[1].cleared, true);
+    assert.deepEqual(h.outputTimeline, [
+        'trailing fragment without punctuation',
+        h.toasts[0].message,
+    ]);
 });

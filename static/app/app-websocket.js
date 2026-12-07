@@ -1921,12 +1921,11 @@
                 clearPendingPartialPolicyStatus();
                 return;
             }
-            if (hasPendingRealisticOutputBacklog() && window._isProcessingRealisticQueue) {
+            if (hasPendingRealisticOutputBacklog()) {
                 pending.timer = setTimeout(scheduleCheckTimer, 5000);
                 return;
             }
-            clearPendingPartialPolicyStatus();
-            appendAssistantStatusMessage(pending.text);
+            flushPendingPartialPolicyStatus(false);
         };
         var timer = setTimeout(scheduleCheckTimer, 30000);
         S._pendingPartialPolicyNotice = {
