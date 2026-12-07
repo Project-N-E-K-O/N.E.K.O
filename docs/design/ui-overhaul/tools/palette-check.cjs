@@ -121,14 +121,18 @@ function measure({ required }) {
     card: [['上端', over(iceTop, cardFill)], ['下端', over(iceBottom, cardFill)]],
     lit: [['起头', litA], ['正中', mid(litA, litB)], ['那一头', litB]],
   };
-  const hosts = { sky, ice, card, lit: bare };
+  // 晴空上的次要按钮：抬起一层的底（--nk-surface-2）叠在晴空上；按钮的字是主色的字，不跟晴空里的图标色
+  const raised = resolve(sky, 'var(--nk-surface-2)');
+  if (raised) grounds.skyButton = [['上端', over(skyA, raised)], ['下端', over(skyB, raised)]];
+  const hosts = { sky, ice, card, lit: bare, skyButton: sky };
 
   const rows = [];
   const add = (label, where, name, min, kind) => {
-    const fills = grounds[where];
+    // 底读不出来（比如抬起一层的底不是颜色）：这一项记成读不出
+    const fills = grounds[where] || [['', null]];
     const numbers = fills.map(([spot, fill]) => {
       const ink = resolve(hosts[where], `var(${name})`);
-      if (!ink) return [spot, null];
+      if (!ink || !fill) return [spot, null];
       return [spot, contrast(over(fill, ink), fill)];
     });
     rows.push({ label, where, name, min, kind, numbers });
@@ -137,6 +141,7 @@ function measure({ required }) {
   add('晴空上的次要字', 'sky', '--nk-ink-2', 4.5, 'text');
   add('晴空上的图标', 'sky', '--nk-icon', 3, 'mark');
   add('晴空上控件的边', 'sky', '--nk-edge', 3, 'mark');
+  add('晴空上次要按钮的字', 'skyButton', '--nk-primary-ink-base', 4.5, 'text');
   add('内容区上的字', 'ice', '--nk-ink', 4.5, 'text');
   add('内容区上的说明', 'ice', '--nk-ink-2', 4.5, 'text');
   add('内容区上最淡的字', 'ice', '--nk-ink-3', 4.5, 'text');

@@ -718,8 +718,9 @@
   box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
   --nk-starcorner-inset: var(--nk-stroke);
 }
+/* 次要按钮的字在哪儿都是主色的字（--nk-primary-ink-base）：晴空玻璃把 --nk-primary-ink 换成了图标色，图标只要 3:1，字要 4.5；一种控件一个样子 */
 :root .nk-btn--secondary {
-  color: var(--nk-primary-ink);
+  color: var(--nk-primary-ink-base);
   background: var(--nk-surface-2);
   border-color: var(--nk-edge);
 }
