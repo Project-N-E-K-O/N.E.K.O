@@ -99,9 +99,9 @@ async function _agentHudMutationFetch(url, options) {
     return send(true);
 }
 
-// [ARCHIVED / ALPHA] 省算力模式已整体归档并移除入口（桌面端默认关闭、仅 alpha flag 启用），
-// 此处悬浮窗抑制兼容代码暂保留不清理，留待后续版本重新验收后复用。
-// 桌面版的省算力模式（N.E.K.O.-PC，Windows/macOS）正把桌宠窗口裁到模型附近：这时不显示任务悬浮窗
+// [ARCHIVED / ALPHA] 完整「节能模式」已整体归档并移除入口（桌面端默认关闭、仅 alpha flag 启用），
+// 「节能探身」在贴边探身裁剪期间仍复用此处悬浮窗抑制逻辑，兼容代码保留不清理。
+// 桌面版的节能模式 / 节能探身（N.E.K.O.-PC，Windows/macOS）正把桌宠窗口裁到模型附近：这时不显示任务悬浮窗
 // （owner 2026-11-26 定；离模型远的悬浮窗本来也会被裁掉）。裁剪期间壳才挂
 // __nekoNiriPetPhysicalCrop；__nekoLive2DPeekHostStage 只在 Windows/macOS 的壳里有，用来和 Linux
 // 上常开的物理裁剪分开。没有 isActive 就当没在裁剪（和 avatar-popup-common.js 同一口径）。
@@ -1107,7 +1107,7 @@ window.AgentHUD._createAgentPopupContent = function (popup) {
                     });
                 });
             }
-            // 桌面版的省算力模式把桌宠窗口裁到模型附近时不显示悬浮窗（isPetPowerSaveCropActive）：开关下面说一句。
+            // 桌面版的节能模式 / 节能探身把桌宠窗口裁到模型附近时不显示悬浮窗（isPetPowerSaveCropActive）：开关下面说一句。
             // 平时藏着，裁剪期间由 agent_ui_v2.js 打开（面板每次打开都会 render，裁剪状态变了也刷新）。
             const cropNote = document.createElement('div');
             cropNote.id = `${avatarPrefix}-agent-taskhud-crop-note`;
@@ -1115,7 +1115,7 @@ window.AgentHUD._createAgentPopupContent = function (popup) {
             cropNote.setAttribute('data-i18n', 'settings.toggles.taskHudHiddenByPowerSave');
             cropNote.textContent = window.t
                 ? window.t('settings.toggles.taskHudHiddenByPowerSave')
-                : '省算力模式下不显示悬浮窗';
+                : '节能模式下不显示悬浮窗';
             Object.assign(cropNote.style, {
                 fontSize: '11px',
                 lineHeight: '1.4',

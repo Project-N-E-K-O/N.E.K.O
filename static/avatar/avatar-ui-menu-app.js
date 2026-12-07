@@ -417,8 +417,11 @@
         add('globalAlwaysOnTop', 'alwaysOnTop', '全局置顶', '让她一直显示在其他窗口上面');
         add('windowMode', 'windowMode', '窗口模式', '显示成普通窗口，直播软件能选到她；切换后会重新加载',
             '让她显示成普通窗口、出现在任务栏里，直播软件能选到她。切换后会重新加载。');
-        // [ARCHIVED / ALPHA] 省算力模式入口已移除：新版本 UI 大变动导致该模式无法如期通过验收，
+        // [ARCHIVED / ALPHA] 完整「节能模式」（powerSaveMode）入口已移除：新版本 UI 大变动导致该模式无法如期通过验收，
         // 留待后续版本重新适配与验收；底层运行时兼容代码与多语言文案暂保留不清理，桌面端由 alpha flag 门控。
+        // 此处替换为「节能探身」，仅在贴边探身期间裁剪窗口。
+        add('peekPowerSaveMode', 'peekPowerSave', '节能探身', '仅在贴边探身时把她的窗口缩到探身区域；目前只对 Live2D 模型生效',
+            '仅在贴边探身期间把她的透明窗口缩小到屏幕边缘露出的区域，减少显卡绘制面积；平时仍保持整屏。目前只对 Live2D 模型生效，裁剪期间不显示喵能力的任务悬浮窗。');
         add('preventSystemSleep', 'preventSleep', '防止电脑睡眠', '她还在的时候，尽量不让电脑进入睡眠');
         add('linuxUseNativeNotify', 'nativeNotify', '使用系统通知', '用系统自带的通知显示消息；关掉后用内置的通知窗口');
         return card;

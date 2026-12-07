@@ -91,6 +91,7 @@ const WRITES = {
     windowMode: [true, ['streamerMode', true]],
     serverMode: [true, ['mobileMode', true]],
     preventSystemSleep: [true, ['preventSystemSleep', true]],
+    peekPowerSaveMode: [true, ['petPeekPowerSaveMode', true]],
     edgePeekEnabled: [true, ['widgetModeEnabled', true]],
     edgePeekStealthEnabled: [true, ['widgetModeStealthEnabled', true]],
     edgePeekLockEnabled: [true, ['edgePeekLockEnabled', true]],
@@ -123,6 +124,7 @@ test('every key reads its own place in the snapshot', () => {
         startupDefaultForm: 'cat', goodbyeIdleAppearance: 'ball', catResourceGroup: 'yui_neko',
         autoLaunch: { enabled: true, supported: true }, globalAlwaysOnTop: false, streamerMode: true, isMobileMode: true,
         preventSystemSleep: { active: true }, petPowerSaveMode: { enabled: true, supported: false },
+        petPeekPowerSaveMode: { enabled: true },
         widgetMode: { enabled: true, stealthEnabled: true, edgePeekLockEnabled: true },
         useSystemProxy: false, compatibilityMode: true, windowsDisableWgcCapture: true,
         startupSandboxFallback: { level: 2, reason: 'gpu' }, hotkeysEnabled: false, version: '1.2.3',
@@ -154,7 +156,7 @@ test('every key reads its own place in the snapshot', () => {
         ],
         startupDefaultForm: 'cat', goodbyeIdleAppearance: 'ball', catResourceGroup: 'yui_neko',
         autostartEnabled: true, autostartSupported: true,
-        globalAlwaysOnTop: false, windowMode: true, serverMode: true, preventSystemSleep: true,
+        globalAlwaysOnTop: false, windowMode: true, serverMode: true, preventSystemSleep: true, peekPowerSaveMode: true,
         edgePeekEnabled: true, edgePeekStealthEnabled: true, edgePeekLockEnabled: true,
         disableProxy: true, compatibilityMode: true, windowsDisableWgcCapture: true,
         linuxForceX11: false, linuxUseNativeNotify: true,
@@ -263,11 +265,12 @@ test('settings that only exist on some systems are available only there', () => 
 test('what the machine cannot do, or the shell has not looked up yet, is unavailable', () => {
     const { table, snapshot } = tableOnly();
     const s = snapshot({
-        preventSystemSleep: { supported: false }, petPowerSaveMode: { supported: false }, widgetMode: { loaded: false },
+        preventSystemSleep: { supported: false }, petPowerSaveMode: { supported: false },
+        petPeekPowerSaveMode: { supported: false }, widgetMode: { loaded: false },
     });
-    ['preventSystemSleep', 'edgePeekEnabled', 'edgePeekStealthEnabled', 'edgePeekLockEnabled']
+    ['preventSystemSleep', 'peekPowerSaveMode', 'edgePeekEnabled', 'edgePeekStealthEnabled', 'edgePeekLockEnabled']
         .forEach((key) => assert.equal(table.keys[key].available(s), false, key));
-    // 省算力模式已归档并移除设置入口，不再暴露 powerSaveMode 键。
+    // 完整节能模式已归档并移除设置入口，不再暴露 powerSaveMode 键。
     assert.equal(table.keys.powerSaveMode, undefined);
 });
 

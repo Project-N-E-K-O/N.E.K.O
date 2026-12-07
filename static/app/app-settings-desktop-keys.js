@@ -176,8 +176,10 @@
         windowMode: flag('streamerMode', 'streamerMode'),                                    // 壳里的名字是 streamerMode
         serverMode: flag('isMobileMode', 'mobileMode'),                                      // 壳里的名字是手机模式
         preventSystemSleep: flag('preventSystemSleep.active', 'preventSystemSleep', (snapshot) => pick(snapshot, 'preventSystemSleep.supported') === true),
-        // [ARCHIVED / ALPHA] powerSaveMode（省算力模式）入口已随模块整体归档移除：新版本 UI 大变动导致无法如期通过验收，
+        // [ARCHIVED / ALPHA] powerSaveMode（完整节能模式）入口已随模块整体归档移除：新版本 UI 大变动导致无法如期通过验收，
         // 留待后续版本重新适配；底层兼容代码暂保留不清理，桌面端默认关闭并由 alpha flag 门控。
+        // 节能探身：仅在贴边探身期间裁剪桌宠窗口（Windows/macOS），替代已归档的完整节能模式入口。
+        peekPowerSaveMode: flag('petPeekPowerSaveMode.enabled', 'petPeekPowerSaveMode', (snapshot) => pick(snapshot, 'petPeekPowerSaveMode.supported') === true),
 
         // 贴边探身：前两个和页面里的同名。壳还没查到状态（loaded 为假）时先不给用
         edgePeekEnabled: flag('widgetMode.enabled', 'widgetModeEnabled', (snapshot) => pick(snapshot, 'widgetMode.loaded') === true),

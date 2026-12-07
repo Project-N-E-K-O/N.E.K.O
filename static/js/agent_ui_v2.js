@@ -38,7 +38,7 @@
             'mmd-agent-taskhud-crop-note', 'pngtuber-agent-taskhud-crop-note'
         ),
     });
-    // [ARCHIVED / ALPHA] 省算力模式已整体归档并移除入口（桌面端默认关闭、仅 alpha flag 启用），此处提示兼容逻辑暂保留不清理。
+    // [ARCHIVED / ALPHA] 完整「节能模式」已整体归档并移除入口，「节能探身」裁剪期间仍复用此提示逻辑。
     // 桌面版的省算力模式正把桌宠窗口裁到模型附近时，任务悬浮窗不显示（common-ui-hud.js 的
     // isPetPowerSaveCropActive），「显示悬浮窗」下面说一句。面板 render 时刷新，裁剪状态变了也刷新。
     const isPetPowerSaveCropActive = () => !!(
