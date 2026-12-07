@@ -238,7 +238,8 @@ class TtsLifecycleMixin:
                     idle_since = now
                 elif now - idle_since >= settle:
                     requests = self._tts_switch_requests
-                    core_config = await self._config_manager.aget_core_config()
+                    # Strict: a file that cannot be read must not pass for "not disabled".
+                    core_config = await asyncio.to_thread(self._config_manager.get_core_config, strict=True)
                     disabled = bool(core_config.get('DISABLE_TTS', False))
                     # Rechecked after that await; nothing is awaited from here to the
                     # retirement. A request saved meanwhile starts its own cooldown.

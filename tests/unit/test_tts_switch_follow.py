@@ -35,19 +35,23 @@ class _FakeThread:
 class _Config:
     def __init__(self, disabled):
         self.disabled = disabled
-        # Called while the config is being read (after the value is taken).
+        # Run on the event loop while the config is being read (after the value is taken).
         self.on_read = None
+        self.loop = None
         # How many reads fail before they succeed.
         self.failures = 0
+        self.strict_reads = 0
 
-    async def aget_core_config(self):
+    def get_core_config(self, *, strict=False):
+        # Called in a worker thread (asyncio.to_thread).
+        self.strict_reads += bool(strict)
         if self.failures:
             self.failures -= 1
             raise OSError("core_config.json is locked")
         value = self.disabled
         if self.on_read is not None:
-            self.on_read()
-        await asyncio.sleep(0)
+            # Queued before the read's own completion, so it runs first.
+            self.loop.call_soon_threadsafe(self.on_read)
         return {"DISABLE_TTS": value}
 
 
@@ -164,6 +168,8 @@ def test_unmute_restores_the_worker_the_same_way():
     mgr = _run(scenario())
     assert mgr.rebuilds == [(False, False)]
     assert not mgr.worker_disabled()
+    # An unreadable file must fail the read, not pass for "not disabled".
+    assert mgr._config_manager.strict_reads == 1
 
 
 def test_request_while_waiting_starts_the_cooldown_again():
@@ -211,6 +217,7 @@ def test_request_while_the_config_is_read_waits_its_own_cooldown():
             mgr._config_manager.disabled = False
             mgr.follow()
 
+        mgr._config_manager.loop = asyncio.get_running_loop()
         mgr._config_manager.on_read = unmute_meanwhile
         await _finish(mgr.follow())
         return mgr

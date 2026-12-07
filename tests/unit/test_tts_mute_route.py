@@ -87,10 +87,17 @@ def env(monkeypatch, tmp_path):
     def saved():
         return json.loads((storage.config_dir / "core_config.json").read_text(encoding="utf-8"))
 
-    async def aget_core_config():
-        return {"DISABLE_TTS": saved().get("disableTts") is True}
+    def get_core_config(*, strict=False):
+        # As ConfigManager.get_core_config: a damaged file raises only when strict.
+        try:
+            disabled = saved().get("disableTts") is True
+        except ValueError:
+            if strict:
+                raise
+            disabled = False
+        return {"DISABLE_TTS": disabled}
 
-    storage.aget_core_config = aget_core_config
+    storage.get_core_config = get_core_config
 
     async def _noop(*_args, **_kwargs):
         return None
@@ -193,6 +200,14 @@ def test_get_reads_the_saved_switch(env):
         assert client.get("/api/config/tts_mute").json() == {"success": True, "muted": False}
         client.post("/api/config/tts_mute", json={"muted": True}, headers=_headers())
         assert client.get("/api/config/tts_mute").json() == {"success": True, "muted": True}
+
+
+def test_get_reports_a_damaged_file_instead_of_unmuted(env, tmp_path):
+    (tmp_path / "config" / "core_config.json").write_bytes(b'{"disableTts": tr')
+    with TestClient(env.app) as client:
+        r = client.get("/api/config/tts_mute")
+    assert r.json()["success"] is False
+    assert r.json()["error_code"] == "read_failed"
 
 
 def test_legacy_core_api_toggle_still_resets_everything(env):

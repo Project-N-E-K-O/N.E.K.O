@@ -1248,7 +1248,8 @@ async def get_tts_mute():
     """Whether her voice is muted: the saved "disable TTS" switch (``disableTts``)."""
     try:
         from utils.config_manager import get_config_manager
-        core_config = await get_config_manager().aget_core_config()
+        # Strict: a file that cannot be read is a failure here, not "not muted".
+        core_config = await asyncio.to_thread(get_config_manager().get_core_config, strict=True)
         return {"success": True, "muted": bool(core_config.get('DISABLE_TTS', False))}
     except Exception as e:
         return _tts_mute_failure("read_failed", str(e))
