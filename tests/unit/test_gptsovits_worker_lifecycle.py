@@ -20,6 +20,15 @@ from main_logic.tts_client.workers import gptsovits
 
 
 _EOF = object()
+# Pure hang guards: every wait returns as soon as its condition holds, so
+# healthy runs take milliseconds. A Windows CI runner can stall a process for
+# several seconds (#3779, #4457, #4618); 10 s leaves headroom for runner stalls
+# while staying well below GPTSOVITS_END_TIMEOUT_SECONDS (30 s).
+_HANG_GUARD_SECONDS = 10.0
+# Interrupt/shutdown waits where the cancelled task sits inside open_socket()'s
+# 10 s recv() timeout must stay strictly below 10 s so a broken cancellation
+# fails here instead of being masked by that timeout.
+_CANCEL_GUARD_SECONDS = 5.0
 
 
 def _wav(value=1000, *, rate=48000, samples=4800):
@@ -145,7 +154,7 @@ class _Responses(queue.Queue):
         with self.mutex:
             return list(self.queue)
 
-    def wait(self, predicate, timeout=2):
+    def wait(self, predicate, timeout=_HANG_GUARD_SECONDS):
         with self.changed:
             return self.changed.wait_for(lambda: predicate(self.snapshot()), timeout)
 
@@ -177,19 +186,26 @@ class _Worker:
         self.thread.start()
 
     def ready(self):
-        assert self.responses.wait(lambda items: ("__ready__", True) in items)
+        ok = self.responses.wait(
+            lambda items: any(isinstance(item, tuple) and item[0] == "__ready__" for item in items)
+        )
+        items = self.responses.snapshot()
+        assert ok and ("__ready__", True) in items, (
+            f"worker did not become ready: thread_alive={self.thread.is_alive()}, responses={items!r}"
+        )
 
     def put(self, sid, text=None):
         self.requests.put((sid, text))
 
     def done(self, sid):
-        assert self.responses.wait(lambda items: ("__audio_done__", sid) in items)
+        ok = self.responses.wait(lambda items: ("__audio_done__", sid) in items)
+        assert ok, f"speech {sid!r} did not finish: thread_alive={self.thread.is_alive()}, responses={self.responses.snapshot()!r}"
 
     def close(self):
         for socket in self.sockets:
             socket.release()
         self.put(TTS_SHUTDOWN_SENTINEL)
-        self.thread.join(5)
+        self.thread.join(_HANG_GUARD_SECONDS)
         assert not self.thread.is_alive(), "worker or socket cleanup leaked"
 
 
@@ -217,7 +233,7 @@ def test_ended_speeches_drain_in_order_without_an_interrupt(worker):
     run.ready()
     run.put("first", "First sentence.")
     run.put(None)
-    assert first.end_sent.wait(2)
+    assert first.end_sent.wait(_HANG_GUARD_SECONDS)
     run.put("second", "Second sentence.")
     run.put(None)
     run.put("third", "Third sentence.")
@@ -226,7 +242,7 @@ def test_ended_speeches_drain_in_order_without_an_interrupt(worker):
     assert not first.close_started.is_set()
 
     for sid, socket in (("first", first), ("second", second), ("third", third)):
-        assert socket.end_sent.wait(2)
+        assert socket.end_sent.wait(_HANG_GUARD_SECONDS)
         socket.feed(_wav(rate=32000, samples=3200))
         socket.finish()
         run.done(sid)
@@ -247,20 +263,20 @@ def test_end_wait_does_not_block_interrupt_or_the_next_speech(worker):
     run = worker(probe, old, new)
     run.ready()
     run.put("old", "Old sentence.")
-    assert old.append_sent.wait(2)
+    assert old.append_sent.wait(_HANG_GUARD_SECONDS)
     run.put(None)
-    assert old.end_sent.wait(2)
+    assert old.end_sent.wait(_HANG_GUARD_SECONDS)
     run.put("queued", "Queued sentence.")
     run.put(None)
     # Never release old's synthesis/done gate. The control queue must still run.
     run.put("__interrupt__")
     run.put("new", "New sentence.")
-    assert old.closed.wait(2), "interrupt is stuck behind normal end"
-    assert new.append_sent.wait(2)
+    assert old.closed.wait(_HANG_GUARD_SECONDS), "interrupt is stuck behind normal end"
+    assert new.append_sent.wait(_HANG_GUARD_SECONDS)
     assert [m["data"] for m in new.sent if m["cmd"] == "append"] == ["New sentence."]
     new.feed(_wav(2000))
     run.put(None)
-    assert new.end_sent.wait(2)
+    assert new.end_sent.wait(_HANG_GUARD_SECONDS)
     new.finish()
     run.done("new")
     items = run.responses.snapshot()
@@ -275,10 +291,10 @@ def test_normal_end_preserves_audio_identity_tail_and_completion_order(worker, r
     run = worker(probe, speech)
     run.ready()
     run.put("speech", "A normal sentence.")
-    assert speech.append_sent.wait(2)
+    assert speech.append_sent.wait(_HANG_GUARD_SECONDS)
     speech.feed(_wav(rate=rate, samples=rate // 10))
     run.put(None)
-    assert speech.end_sent.wait(2)
+    assert speech.end_sent.wait(_HANG_GUARD_SECONDS)
     run.put(None)  # Duplicate completion must not send another end.
     speech.finish()
     run.done("speech")
@@ -299,16 +315,16 @@ def test_cancelled_receiver_cannot_publish_late_audio_error_or_done(worker, late
     run = worker(probe, old, new)
     run.ready()
     run.put("old", "Old sentence.")
-    assert old.append_sent.wait(2)
-    assert old.receiver_waiting.wait(2)
+    assert old.append_sent.wait(_HANG_GUARD_SECONDS)
+    assert old.receiver_waiting.wait(_HANG_GUARD_SECONDS)
     run.put("__interrupt__")
-    assert old.closed.wait(2)
+    assert old.closed.wait(_HANG_GUARD_SECONDS)
     assert old.late_attempted.is_set()
     run.put("new", "New sentence.")
-    assert new.append_sent.wait(2)
+    assert new.append_sent.wait(_HANG_GUARD_SECONDS)
     new.feed(_wav(2345))
     run.put(None)
-    assert new.end_sent.wait(2)
+    assert new.end_sent.wait(_HANG_GUARD_SECONDS)
     new.finish()
     run.done("new")
     items = run.responses.snapshot()
@@ -327,14 +343,14 @@ def test_interrupt_cancels_network_waits_without_releasing_the_old_gate(worker, 
     run.ready()
     run.put("old", "Old sentence.")
     entered = old.connect_started if stage == "connect" else old.ready_waiting if stage == "ready" else old.append_sent
-    assert entered.wait(2)
+    assert entered.wait(_HANG_GUARD_SECONDS)
     run.put("__interrupt__")
     run.put("new", "New sentence.")
-    assert old.closed.wait(2), f"interrupt blocked by {stage}"
-    assert new.append_sent.wait(2)
+    assert old.closed.wait(_CANCEL_GUARD_SECONDS), f"interrupt blocked by {stage}"
+    assert new.append_sent.wait(_HANG_GUARD_SECONDS)
     assert not gate.is_set()
     run.put(None)
-    assert new.end_sent.wait(2)
+    assert new.end_sent.wait(_HANG_GUARD_SECONDS)
     new.finish()
     run.done("new")
     if stage in ("connect", "ready"):
@@ -347,17 +363,17 @@ def test_retired_cleanup_cannot_close_the_replacement_session(worker):
     run = worker(probe, old, middle, new)
     run.ready()
     run.put("old", "Old sentence.")
-    assert old.append_sent.wait(2)
+    assert old.append_sent.wait(_HANG_GUARD_SECONDS)
     run.put("middle", "Middle sentence.")
-    assert old.close_started.wait(2)
-    assert middle.append_sent.wait(2), "old cleanup blocked control dispatch"
+    assert old.close_started.wait(_HANG_GUARD_SECONDS)
+    assert middle.append_sent.wait(_HANG_GUARD_SECONDS), "old cleanup blocked control dispatch"
     run.put("new", "New sentence.")
-    assert new.append_sent.wait(2)
+    assert new.append_sent.wait(_HANG_GUARD_SECONDS)
     close_gate.set()
-    assert old.closed.wait(2)
+    assert old.closed.wait(_HANG_GUARD_SECONDS)
     assert not new.closed.is_set()
     run.put(None)
-    assert new.end_sent.wait(2)
+    assert new.end_sent.wait(_HANG_GUARD_SECONDS)
     new.finish()
     run.done("new")
     assert ("__audio_done__", "old") not in run.responses.snapshot()
@@ -369,11 +385,11 @@ def test_shutdown_can_exit_while_end_is_waiting(worker):
     run = worker(probe, speech)
     run.ready()
     run.put("speech", "A sentence.")
-    assert speech.append_sent.wait(2)
+    assert speech.append_sent.wait(_HANG_GUARD_SECONDS)
     run.put(None)
-    assert speech.end_sent.wait(2)
+    assert speech.end_sent.wait(_HANG_GUARD_SECONDS)
     run.put(TTS_SHUTDOWN_SENTINEL)
-    run.thread.join(2)
+    run.thread.join(_HANG_GUARD_SECONDS)
     assert not run.thread.is_alive(), "shutdown waited for old synthesis"
     assert speech.closed.is_set()
     assert ("__audio_done__", "speech") not in run.responses.snapshot()
@@ -384,15 +400,15 @@ def test_failed_send_closes_its_socket_and_scopes_the_error(worker):
     run = worker(probe, failed, new)
     run.ready()
     run.put("failed", "A failed sentence.")
-    assert failed.closed.wait(2)
+    assert failed.closed.wait(_HANG_GUARD_SECONDS)
     assert run.responses.wait(lambda items: any(item[0] == "__error__" for item in items))
     items = run.responses.snapshot()
     error_index = next(i for i, item in enumerate(items) if item[0] == "__error__")
     assert items[error_index - 1] == ("__tts_sentence_failed__", "failed", "")
     run.put("new", "A new sentence.")
-    assert new.append_sent.wait(2)
+    assert new.append_sent.wait(_HANG_GUARD_SECONDS)
     run.put(None)
-    assert new.end_sent.wait(2)
+    assert new.end_sent.wait(_HANG_GUARD_SECONDS)
     new.finish()
     run.done("new")
 
@@ -402,11 +418,11 @@ def test_voice_prefix_and_reserved_advanced_fields_keep_the_existing_contract(wo
     run = worker(probe, speech, voice='gsv:example|{"cmd":"bad","voice_id":"bad","speed_factor":1.1}')
     run.ready()
     run.put("speech", "A sentence.")
-    assert speech.append_sent.wait(2)
+    assert speech.append_sent.wait(_HANG_GUARD_SECONDS)
     for socket in (probe, speech):
         assert socket.sent[0] == {"cmd": "init", "voice_id": "example", "speed_factor": 1.1}
     run.put(None)
-    assert speech.end_sent.wait(2)
+    assert speech.end_sent.wait(_HANG_GUARD_SECONDS)
     speech.finish()
     run.done("speech")
 
@@ -415,7 +431,7 @@ def test_startup_failure_closes_the_probe_and_exits_without_queue_input(worker):
     probe = _Socket(fail_init=True)
     run = worker(probe)
     assert run.responses.wait(lambda items: ("__ready__", False) in items)
-    run.thread.join(2)
+    run.thread.join(_HANG_GUARD_SECONDS)
     assert not run.thread.is_alive()
     assert probe.closed.is_set()
 
@@ -426,13 +442,13 @@ def test_shutdown_can_cancel_initial_probe(worker, stage):
     probe = _Socket(**{"connect_gate" if stage == "connect" else "ready_gate": gate})
     run = worker(probe)
     entered = probe.connect_started if stage == "connect" else probe.ready_waiting
-    assert entered.wait(2)
+    assert entered.wait(_HANG_GUARD_SECONDS)
     run.put(TTS_SHUTDOWN_SENTINEL)
-    run.thread.join(2)
+    run.thread.join(_CANCEL_GUARD_SECONDS)
     assert not run.thread.is_alive()
     assert probe.closed.is_set()
     assert not gate.is_set()
-    assert ("__ready__", True) not in run.responses.snapshot()
+    assert not any(isinstance(item, tuple) and item[0] == "__ready__" for item in run.responses.snapshot())
 
 
 def test_interrupt_cancels_connection_retry_without_replaying_the_old_text(worker):
@@ -440,13 +456,13 @@ def test_interrupt_cancels_connection_retry_without_replaying_the_old_text(worke
     run = worker(probe, failed, new)
     run.ready()
     run.put("old", "Old sentence.")
-    assert failed.closed.wait(2)
+    assert failed.closed.wait(_HANG_GUARD_SECONDS)
     run.put("__interrupt__")
     run.put("new", "New sentence.")
-    assert new.append_sent.wait(2)
+    assert new.append_sent.wait(_HANG_GUARD_SECONDS)
     assert [item["data"] for item in new.sent if item["cmd"] == "append"] == ["New sentence."]
     run.put(None)
-    assert new.end_sent.wait(2)
+    assert new.end_sent.wait(_HANG_GUARD_SECONDS)
     new.finish()
     run.done("new")
     assert ("__audio_done__", "old") not in run.responses.snapshot()
@@ -473,15 +489,15 @@ def test_terminal_failure_settles_the_speech_after_socket_cleanup(worker, monkey
     run = worker(probe, speech)
     run.ready()
     run.put("speech", "A sentence.")
-    assert speech.append_sent.wait(2)
+    assert speech.append_sent.wait(_HANG_GUARD_SECONDS)
     run.put(None)
-    assert speech.end_sent.wait(2)
+    assert speech.end_sent.wait(_HANG_GUARD_SECONDS)
     if failure == "close_without_done":
         speech.events.put(_EOF)
-    assert speech.close_started.wait(2)
+    assert speech.close_started.wait(_HANG_GUARD_SECONDS)
     assert ("__audio_done__", "speech") not in run.responses.snapshot()
     close_gate.set()
-    assert speech.closed.wait(2)
+    assert speech.closed.wait(_HANG_GUARD_SECONDS)
     run.done("speech")
     items = run.responses.snapshot()
     error_index = next(i for i, item in enumerate(items) if item[0] == "__error__")
@@ -495,7 +511,7 @@ def test_filtered_speech_keeps_its_own_end_and_needs_no_connection(worker):
     run.ready()
     run.put("first", "First sentence.")
     run.put(None)
-    assert first.end_sent.wait(2)
+    assert first.end_sent.wait(_HANG_GUARD_SECONDS)
     run.put("filtered", "=。=")
     run.put(None)
     run.put("following", "^_^")
@@ -505,7 +521,7 @@ def test_filtered_speech_keeps_its_own_end_and_needs_no_connection(worker):
     first.feed(_wav())
     first.finish()
     run.done("filtered")
-    assert following.end_sent.wait(2)
+    assert following.end_sent.wait(_HANG_GUARD_SECONDS)
     assert [m["data"] for m in following.sent if m["cmd"] == "append"] == ["Following sentence."]
     following.feed(_wav())
     following.finish()
@@ -523,16 +539,16 @@ def test_interrupt_during_failed_terminal_cleanup_suppresses_old_done(worker):
     run.ready()
     run.put("old", "Old sentence.")
     run.put(None)
-    assert old.end_sent.wait(2)
+    assert old.end_sent.wait(_HANG_GUARD_SECONDS)
     old.events.put(_EOF)
-    assert old.close_started.wait(2)
+    assert old.close_started.wait(_HANG_GUARD_SECONDS)
 
     run.put("__interrupt__")
     run.put("new", "New sentence.")
     run.put(None)
-    assert new.end_sent.wait(2)
+    assert new.end_sent.wait(_HANG_GUARD_SECONDS)
     close_gate.set()
-    assert old.closed.wait(2)
+    assert old.closed.wait(_HANG_GUARD_SECONDS)
     new.feed(_wav())
     new.finish()
     run.done("new")
@@ -545,11 +561,11 @@ def test_interrupt_discards_resampler_tail_instead_of_flushing_old_audio(worker)
     run = worker(probe, speech)
     run.ready()
     run.put("speech", "A sentence.")
-    assert speech.append_sent.wait(2)
+    assert speech.append_sent.wait(_HANG_GUARD_SECONDS)
     speech.feed(_wav(rate=32000, samples=37))
-    assert speech.binary_seen.wait(2)
+    assert speech.binary_seen.wait(_HANG_GUARD_SECONDS)
     run.put("__interrupt__")
-    assert speech.closed.wait(2)
+    assert speech.closed.wait(_HANG_GUARD_SECONDS)
     assert _audio(run.responses.snapshot()) == []
     assert ("__audio_done__", "speech") not in run.responses.snapshot()
 
@@ -559,11 +575,14 @@ def test_interrupt_discards_resampler_tail_instead_of_flushing_old_audio(worker)
 async def test_real_websocket_disconnect_after_end_reaches_server(monkeypatch):
     old_end = asyncio.Event()
     old_closed = asyncio.Event()
+    server_events = []
 
     async def handler(socket):
+        server_events.append("connected")
         try:
             assert json.loads(await socket.recv())["cmd"] == "init"
             await socket.send(json.dumps({"type": "ready"}))
+            server_events.append("ready")
             text = ""
             async for raw in socket:
                 message = json.loads(raw)
@@ -571,19 +590,28 @@ async def test_real_websocket_disconnect_after_end_reaches_server(monkeypatch):
                     text += message["data"]
                 elif message["cmd"] == "end":
                     if text == "Old sentence.":
+                        server_events.append("old_end")
                         old_end.set()
                         # Simulate blocked inference. Only the actual close
                         # handshake can release this server handler.
                         await socket.wait_closed()
+                        server_events.append("old_closed")
                         old_closed.set()
                     else:
                         await socket.send(_wav(2000))
                         await socket.send(json.dumps({"type": "done"}))
+                        server_events.append("new_done")
                         await socket.close()
                     break
         except websockets.exceptions.ConnectionClosed:
             pass
+        finally:
+            server_events.append("handler_exit")
 
+    # Keep any system or environment proxy (and Windows registry proxy probes)
+    # away from the local 127.0.0.1 server.
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
     async with websockets.serve(handler, "127.0.0.1", 0) as server:
         listeners = tuple(server.sockets)
         port = server.sockets[0].getsockname()[1]
@@ -595,23 +623,38 @@ async def test_real_websocket_disconnect_after_end_reaches_server(monkeypatch):
             args=(requests, responses, "", "example"), daemon=True)
         thread.start()
         try:
-            assert await asyncio.to_thread(responses.wait, lambda items: ("__ready__", True) in items)
+            ready_seen = await asyncio.to_thread(
+                responses.wait,
+                lambda items: any(isinstance(item, tuple) and item[0] == "__ready__" for item in items),
+            )
+            items = responses.snapshot()
+            assert ready_seen and ("__ready__", True) in items, (
+                f"worker did not become ready within {_HANG_GUARD_SECONDS:g}s: "
+                f"thread_alive={thread.is_alive()}, responses={items!r}, server_events={server_events!r}"
+            )
             requests.put(("old", "Old sentence."))
             requests.put((None, None))
-            await asyncio.wait_for(old_end.wait(), 3)
+            await asyncio.wait_for(old_end.wait(), _HANG_GUARD_SECONDS)
             requests.put(("__interrupt__", None))
             requests.put(("new", "New sentence."))
             requests.put((None, None))
-            await asyncio.wait_for(old_closed.wait(), 3)
-            assert await asyncio.to_thread(responses.wait, lambda items: ("__audio_done__", "new") in items)
+            await asyncio.wait_for(old_closed.wait(), _HANG_GUARD_SECONDS)
+            done_seen = await asyncio.to_thread(
+                responses.wait,
+                lambda items: ("__audio_done__", "new") in items,
+            )
             items = responses.snapshot()
+            assert done_seen, (
+                f"new speech did not finish within {_HANG_GUARD_SECONDS:g}s: "
+                f"thread_alive={thread.is_alive()}, responses={items!r}, server_events={server_events!r}"
+            )
             assert ("__audio_done__", "old") not in items
             assert [item[1] for item in _audio(items)] == ["new"]
         finally:
             requests.put((TTS_SHUTDOWN_SENTINEL, None))
             server.close()
             await server.wait_closed()
-            await asyncio.to_thread(thread.join, 5)
+            await asyncio.to_thread(thread.join, _HANG_GUARD_SECONDS)
             assert not thread.is_alive()
     assert all(listener.fileno() == -1 for listener in listeners)
 
@@ -652,5 +695,5 @@ logs.cleanup()
 '''
     result = subprocess.run([sys.executable, "-B", "-c", script],
                             cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True,
-                            encoding="utf-8", errors="replace", timeout=30)
+                            encoding="utf-8", errors="replace", timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
