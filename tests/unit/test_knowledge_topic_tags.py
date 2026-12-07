@@ -9,7 +9,7 @@ from services.knowledge import querying, service as service_module
 from services.knowledge.passive import PASSIVE_LEXICAL_TOP, PASSIVE_PACK_LEADERS, PackEvidence, PackThresholds, recognition_candidate, select_hits
 from services.knowledge.retrieval import SemanticMatch
 from services.knowledge.store import NAMED_CANDIDATES, StoredEntry
-from services.knowledge.topics import TopicGroups, choice_group, resolve_choices
+from services.knowledge.topics import TopicGroups, choice_group, content_tags, prefixed_choice_names, resolve_choices
 from tests.knowledge_fixtures import _import, _pack, _started
 
 pytestmark = pytest.mark.unit
@@ -489,6 +489,15 @@ async def test_authored_choice_prefix_needs_an_unambiguous_whole_name(tmp_path):
             assert (await service.turn_context(text=text))["knowledge"]["card_ids"] == ids
     finally:
         await service.stop()
+
+
+def test_grouped_prefixes_are_literal_and_do_not_supply_search_keywords():
+    tags = ("catalog", "match:sentence-prefix:foo|bar", "match:sentence-prefixes:could you | kindly ||")
+    assert list(content_tags(tags)) == ["catalog"]
+    for opening in ("foo|bar", "could you", "kindly"):
+        assert prefixed_choice_names(f"{opening}, subscribe", {1: tags}) == {"subscribe": {1}}
+    assert prefixed_choice_names("foo, subscribe", {1: tags}) == {}
+    assert prefixed_choice_names("unkindly, subscribe", {1: tags}) == {}
 
 
 async def test_korean_polite_choice_name_keeps_the_authored_direction(tmp_path):

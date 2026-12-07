@@ -30,6 +30,7 @@ if TYPE_CHECKING:
 _WHOLE_NAME = "match:whole-name"
 _SENTENCE_START = "match:sentence-start"
 _SENTENCE_PREFIX = "match:sentence-prefix:"
+_SENTENCE_PREFIXES = "match:sentence-prefixes:"
 _LOCALE = r"[a-z]{2,3}(?:-[a-z0-9]{1,8})*"
 _TRANSLATION = re.compile(rf"translation:([a-z0-9][a-z0-9._-]*):({_LOCALE})", re.ASCII)
 _CHOICE = re.compile(r"match:choice(?:-stem)?:([a-z0-9][a-z0-9._-]*):(.+)", re.ASCII)
@@ -43,7 +44,8 @@ def content_tags(tags: Sequence[str]) -> Iterable[str]:
     for tag in tags:
         key = tag.lower()
         if (key in {_WHOLE_NAME, _SENTENCE_START} or _TRANSLATION.fullmatch(key)
-                or _CHOICE.fullmatch(key) or key.startswith((_ACTION, _UNLESS_FOLLOWED, _UNLESS_PRECEDED, _SENTENCE_PREFIX))):
+                or _CHOICE.fullmatch(key)
+                or key.startswith((_ACTION, _UNLESS_FOLLOWED, _UNLESS_PRECEDED, _SENTENCE_PREFIX, _SENTENCE_PREFIXES))):
             continue
         yield tag
 
@@ -67,8 +69,14 @@ def choice_group(tags: tuple[str, ...]) -> str | None:
 
 @lru_cache(maxsize=512)
 def _choice_prefixes(tags: tuple[str, ...]) -> tuple[str, ...]:
-    return tuple(key[len(_SENTENCE_PREFIX):].strip() for tag in tags
-                 if (key := strict_surface(tag)).startswith(_SENTENCE_PREFIX) and key[len(_SENTENCE_PREFIX):].strip())
+    prefixes = []
+    for tag in tags:
+        key = strict_surface(tag)
+        if key.startswith(_SENTENCE_PREFIX):
+            prefixes.append(key[len(_SENTENCE_PREFIX):])
+        elif key.startswith(_SENTENCE_PREFIXES):
+            prefixes.extend(key[len(_SENTENCE_PREFIXES):].split("|"))
+    return tuple(prefix.strip() for prefix in prefixes if prefix.strip())
 
 
 def prefixed_choice_names(text: str, members: Mapping[int, tuple[str, ...]]) -> dict[str, set[int]]:
