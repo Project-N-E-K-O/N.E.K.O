@@ -111,7 +111,8 @@ slow_seconds = 180
   失败同样下次重试。构建失败且产物仍缺失时只降级警告（页面可能不可用），不阻止启动。
 - **dev 模式**：产物缺失、上次构建失败、或**改动落在 dev server 项目之外**（例如主聊天界面
   `frontend/react-neko-chat`，后端直接提供它的打包产物）时，先构建一次再启动 `npm run dev`；
-  落在 dev server 项目里的改动交给 vite，不触发完整构建。项目的 `package.json` /
+  落在 dev server 项目里的改动交给 vite，暂不触发完整构建。启动器按项目记录待更新的打包产物；
+  移出 `dev_servers` 或切到 build 模式后，即使没有新的 Git 差异，也会补构建。项目的 `package.json` /
   `package-lock.json` 有变化、上次安装失败、或 `node_modules` 缺失时才会重装，安装成功后清除
   重试标记（`node_modules` 缺失或需要重装时，**先**写下重试标记再跑 npm，中途被打断下次也会补装）。
   dev server 在后端**就绪之后**才启动，并把后端协商出的插件服务端口通过 `VITE_BACKEND_URL`

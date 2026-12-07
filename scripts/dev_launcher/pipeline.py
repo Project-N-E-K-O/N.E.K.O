@@ -66,9 +66,8 @@ class WorkPlan:
     deps: bool = False
     frontend: bool = False
     node_projects: tuple[str, ...] = ()
-    #: A static-build input changed, but only inside a project a dev server serves.
-    #: No build is needed now; a later build-mode run still owes one.
-    static_stale: bool = False
+    #: Packaged projects whose changed sources are served by Vite for now.
+    deferred_build_projects: tuple[str, ...] = ()
 
 
 class Pipeline:
@@ -214,30 +213,22 @@ class Pipeline:
         it has no way to tell is stale.
         """
         config = self.config
-        if config.frontend.mode == "dev":
-            served = frontend_mod.dev_server_projects(
-                config.repo.path, config.frontend.dev_servers
-            )
-            # The projects with a dev server serve their own sources; everything else
-            # is only refreshed by a real build.
-            frontend = frontend_mod.static_frontend_changed(paths, served)
-            # A served project still has a packaged build output the backend serves.
-            # Dev mode does not need to refresh it, but switching to build mode later
-            # must, and by then the checkout shows no diff.
-            static_stale = not frontend and frontend_mod.frontend_files_changed(paths)
-            # A project the build compiles but no dev server serves still needs its
-            # dependencies reinstalled before that build (the script skips npm ci
-            # once vite exists).
-            built = frontend_mod.dev_server_projects(
-                config.repo.path, frontend_mod.BUILD_INSTALL_PROJECTS
-            )
-            projects = tuple(dict.fromkeys((*served, *built)))
-        else:
-            projects = frontend_mod.dev_server_projects(
-                config.repo.path, frontend_mod.BUILD_INSTALL_PROJECTS
-            )
-            frontend = frontend_mod.frontend_files_changed(paths)
-            static_stale = False
+        repo = config.repo.path
+        dev_mode = config.frontend.mode == "dev"
+        served = frontend_mod.dev_server_projects(repo, config.frontend.dev_servers) if dev_mode else ()
+        # Vite serves its configured projects directly. Other changed build inputs
+        # still require a full build; changes inside served projects can be deferred.
+        frontend = (
+            frontend_mod.static_frontend_changed(paths, served)
+            if dev_mode
+            else frontend_mod.frontend_files_changed(paths)
+        )
+        deferred: tuple[str, ...] = ()
+        if served and not frontend:
+            changed = tuple(path for path in paths if frontend_mod.frontend_files_changed((path,)))
+            deferred = tuple(project for project in served if any(path.startswith(f"{project}/") for path in changed))
+        built = frontend_mod.dev_server_projects(repo, frontend_mod.BUILD_INSTALL_PROJECTS)
+        projects = tuple(dict.fromkeys((*served, *built)))
         return WorkPlan(
             deps=frontend_mod.needs_dependency_sync(paths),
             frontend=frontend,
@@ -246,8 +237,18 @@ class Pipeline:
                 for project in projects
                 if frontend_mod.node_dependencies_stale(paths, project)
             ),
-            static_stale=static_stale,
+            deferred_build_projects=deferred,
         )
+
+    def _deferred_build_due_in_dev_mode(self) -> bool:
+        projects = self._state.deferred_build_projects
+        if projects is None:
+            return True  # Legacy state cannot tell us which project needs the build.
+        if not projects:
+            return False
+        config = self.config
+        served = frontend_mod.dev_server_projects(config.repo.path, config.frontend.dev_servers)
+        return not set(projects).issubset(served)
 
     def _remind_plugin_mutation_origins(self, config: LauncherConfig) -> None:
         """Point to the actual Vite origin without changing the backend's trust settings."""
@@ -275,9 +276,12 @@ class Pipeline:
         if plan.frontend and not self._state.frontend_pending:
             self._state.frontend_pending = True
             changed = True
-        if plan.static_stale and not self._state.static_build_stale:
-            self._state.static_build_stale = True
-            changed = True
+        deferred = self._state.deferred_build_projects
+        if plan.deferred_build_projects and deferred is not None:
+            combined = tuple(sorted(set(deferred).union(plan.deferred_build_projects)))
+            if combined != deferred:
+                self._state.deferred_build_projects = combined
+                changed = True
         for project in plan.node_projects:
             if not self._state.node_deps_pending.get(project):
                 self._state.node_deps_pending[project] = True
@@ -404,14 +408,17 @@ class Pipeline:
 
         if config.frontend.mode == "dev":
             report.frontend_action = "dev-server"
-            # The backend still serves the packaged frontends, so a fresh checkout, a
-            # previous failed build, or a change outside the dev-server projects needs
-            # one build before the dev server.
+            deferred_build_due = self._deferred_build_due_in_dev_mode()
+            # The backend still serves the packaged frontends. Build if Vite will
+            # no longer serve any project with an outstanding bundle.
             if (
                 plan.frontend
                 or frontend_mod.frontend_outputs_missing(repo)
                 or self._state.frontend_pending
+                or deferred_build_due
             ):
+                if deferred_build_due:
+                    self.bus.write("先前推迟的静态前端构建尚未完成，本次补构建")
                 self.state("构建前端", "dev 模式需要一份静态产物，先构建一次")
                 # The build script skips npm ci once vite exists, and the dev-server
                 # step that would reinstall never runs when the backend is reused or
@@ -425,7 +432,7 @@ class Pipeline:
                     if built:
                         # This build refreshed every packaged output, including the
                         # projects dev mode was serving directly.
-                        self._state.static_build_stale = False
+                        self._state.deferred_build_projects = ()
                     self._save_state()
                 report.frontend_degraded = not built and frontend_mod.frontend_outputs_missing(repo)
                 if report.frontend_degraded:
@@ -451,7 +458,7 @@ class Pipeline:
                 if not dry_run:
                     self._state.frontend_pending = not built
                     if built:
-                        self._state.static_build_stale = False
+                        self._state.deferred_build_projects = ()
                     self._save_state()
                 report.frontend_degraded = not built and frontend_mod.frontend_outputs_missing(repo)
                 if report.frontend_degraded:

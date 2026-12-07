@@ -523,3 +523,104 @@ def test_embedded_static_sdk_change_rebuilds_even_with_existing_dist(work, tmp_p
     assert result.ok
     assert builds == [True]
     assert not frontend.frontend_files_changed(["static/plugin-ui-sdk/README.md", "static/app/app.js"])
+
+
+@pytest.mark.parametrize(
+    ("mode", "dev_servers", "should_build"),
+    [
+        ("dev", ("plugin-manager",), False),
+        ("dev", ("plugin-manager", "react-neko-chat"), False),
+        ("dev", ("react-neko-chat",), True),
+        ("build", ("plugin-manager",), True),
+    ],
+)
+def test_deferred_bundle_rebuilds_when_its_dev_server_is_removed(work, tmp_path, monkeypatch, mode, dev_servers, should_build):
+    for project in ("plugin-manager", "react-neko-chat"):
+        directory = work / "frontend" / project
+        directory.mkdir(parents=True)
+        (directory / "package.json").write_text("{}", encoding="utf-8")
+    _commit_all(work, "add frontend projects")
+    base = gitops.current_head(work)
+    (work / "frontend/plugin-manager/app.ts").write_text("export const version = 2", encoding="utf-8")
+    _commit_all(work, "update only plugin-manager")
+
+    record = tmp_path / "launch-state.json"
+    LaunchState(pending_update_base=base).save(record)
+    config = _config(
+        work,
+        state_path=record,
+        frontend=FrontendConfig(mode="dev", dev_servers=("plugin-manager",)),
+        update=UpdateConfig(enabled=False),
+    )
+    builds = []
+    monkeypatch.setattr(frontend, "frontend_outputs_missing", lambda repo: False)
+    monkeypatch.setattr(frontend, "build_frontend", lambda *a, **k: builds.append(True) or True)
+
+    assert Pipeline(config, LogBus()).run().ok
+    assert builds == []
+    saved = LaunchState.load(record)
+    assert saved.static_build_stale
+    assert not saved.pending_update_base
+
+    next_config = dataclasses.replace(config, frontend=FrontendConfig(mode=mode, dev_servers=dev_servers))
+    assert Pipeline(next_config, LogBus()).run().ok
+    assert builds == ([True] if should_build else [])
+    assert LaunchState.load(record).static_build_stale is (not should_build)
+
+
+def test_legacy_stale_build_state_forces_one_dev_build(work, tmp_path, monkeypatch):
+    record = tmp_path / "launch-state.json"
+    record.write_text('{"static_build_stale": true}', encoding="utf-8")
+    config = _config(
+        work, state_path=record, frontend=FrontendConfig(mode="dev"), update=UpdateConfig(enabled=False)
+    )
+    builds = []
+    monkeypatch.setattr(frontend, "frontend_outputs_missing", lambda repo: False)
+    monkeypatch.setattr(frontend, "build_frontend", lambda *a, **k: builds.append(True) or True)
+
+    for _ in range(2):
+        assert Pipeline(config, LogBus()).run().ok
+    assert builds == [True]
+    assert not LaunchState.load(record).static_build_stale
+
+
+def test_deferred_build_projects_accumulate_and_survive_failed_build(work, tmp_path, monkeypatch):
+    record = tmp_path / "launch-state.json"
+    config = _config(
+        work,
+        state_path=record,
+        frontend=FrontendConfig(mode="dev", dev_servers=("plugin-manager", "react-neko-chat")),
+        update=UpdateConfig(enabled=False),
+    )
+    monkeypatch.setattr(frontend, "frontend_outputs_missing", lambda repo: False)
+    monkeypatch.setattr(frontend, "build_frontend", lambda *a, **k: pytest.fail("still served by Vite"))
+
+    for name in config.frontend.dev_servers:
+        directory = work / "frontend" / name
+        directory.mkdir(parents=True)
+        (directory / "package.json").write_text("{}", encoding="utf-8")
+    _commit_all(work, "add frontend projects")
+    for name in config.frontend.dev_servers:
+        state = LaunchState.load(record)
+        state.pending_update_base = gitops.current_head(work)
+        state.save(record)
+        (work / "frontend" / name / "app.ts").write_text("export const changed = true", encoding="utf-8")
+        _commit_all(work, f"update {name}")
+        assert Pipeline(config, LogBus()).run().ok
+
+    stale = ("frontend/plugin-manager", "frontend/react-neko-chat")
+    assert LaunchState.load(record).deferred_build_projects == stale
+    only_chat = dataclasses.replace(config, frontend=FrontendConfig(mode="dev", dev_servers=("react-neko-chat",)))
+    builds = []
+    monkeypatch.setattr(frontend, "build_frontend", lambda *a, **k: builds.append(True) or False)
+    assert Pipeline(only_chat, LogBus()).run().ok
+    assert builds == [True]
+    assert LaunchState.load(record).frontend_pending
+    assert LaunchState.load(record).deferred_build_projects == stale
+
+    monkeypatch.setattr(frontend, "build_frontend", lambda *a, **k: builds.append(True) or True)
+    assert Pipeline(only_chat, LogBus()).run().ok
+    assert builds == [True, True]
+    saved = LaunchState.load(record)
+    assert not saved.frontend_pending
+    assert saved.deferred_build_projects == ()

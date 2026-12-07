@@ -34,9 +34,13 @@ class LaunchState:
     #: HEAD before an update whose diff has not been turned into a saved plan yet.
     #: Cleared only after ``_record_plan`` persisted the work it owes.
     pending_update_base: str = ""
-    #: A static-build input changed while dev mode served it; a later build-mode
-    #: run must rebuild even though the checkout no longer shows a diff.
-    static_build_stale: bool = False
+    #: Projects whose static bundles need a build once Vite stops serving them.
+    #: None means an older record marked a build stale without naming the projects.
+    deferred_build_projects: tuple[str, ...] | None = ()
+
+    @property
+    def static_build_stale(self) -> bool:
+        return self.deferred_build_projects is None or bool(self.deferred_build_projects)
 
     @classmethod
     def load(cls, path: Path | None) -> LaunchState:
@@ -53,22 +57,29 @@ class LaunchState:
         # Missing keys are valid for older records; malformed values must not
         # silently discard outstanding work.
         node_pending = raw.get("node_deps_pending", {})
+        deferred = raw.get("deferred_build_projects", [])
         if (
             not isinstance(node_pending, dict)
             or any(not isinstance(value, bool) for value in node_pending.values())
             or not isinstance(raw.get("pending_update_base", ""), str)
+            or (
+                deferred is not None
+                and (not isinstance(deferred, list) or any(not isinstance(key, str) or not key for key in deferred))
+            )
             or any(
                 not isinstance(raw.get(key, False), bool)
                 for key in ("deps_pending", "frontend_pending", "static_build_stale")
             )
         ):
             raise StateLoadError(f"启动状态格式不正确：{path}")
+        if deferred == [] and raw.get("static_build_stale", False):
+            deferred = None  # Older launchers did not record which project changed.
         return cls(
             deps_pending=raw.get("deps_pending", False),
             frontend_pending=raw.get("frontend_pending", False),
             node_deps_pending=node_pending,
             pending_update_base=raw.get("pending_update_base", ""),
-            static_build_stale=raw.get("static_build_stale", False),
+            deferred_build_projects=None if deferred is None else tuple(deferred),
         )
 
     def save(self, path: Path | None) -> None:
@@ -76,9 +87,11 @@ class LaunchState:
             return
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_suffix(path.suffix + ".tmp")
-        temporary.write_text(
-            json.dumps(dataclasses.asdict(self), indent=2) + "\n", encoding="utf-8"
-        )
+        raw = dataclasses.asdict(self)
+        # Keep the coarse flag so a launcher downgraded to an older version
+        # still knows that build mode owes a rebuild.
+        raw["static_build_stale"] = self.static_build_stale
+        temporary.write_text(json.dumps(raw, indent=2) + "\n", encoding="utf-8")
         temporary.replace(path)
 
 
