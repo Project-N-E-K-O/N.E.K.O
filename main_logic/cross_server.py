@@ -135,6 +135,7 @@ async def _publish_turn_check_with_fallback(
     conversation_id: str | None = None,
     language: str | None = None,
     settings_write_generation: int | None = None,
+    user_turn_serial: int | None = None,
 ) -> bool:
     """Ask the agent process to check the turn that just ended, via EventBus with ack/retry.
 
@@ -193,6 +194,7 @@ async def _publish_turn_check_with_fallback(
             **({} if builtin_toolkit else {"builtin_toolkit": False}),
             **({"source_message_ref": source_ref} if source_ref else {}),
             **({"settings_write_generation": resolved_write_gen} if resolved_write_gen is not None else {}),
+            **({"user_turn_serial": user_turn_serial} if _is_plain_int(user_turn_serial) else {}),
         )
         if sent:
             logger.debug("[%s] turn check forwarded with ack: trigger=%s", lanlan_name, trigger)
@@ -208,6 +210,10 @@ async def _publish_turn_check_with_fallback(
     return False
 
 
+def _is_plain_int(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 async def _run_local_self_settings_turn_check(
     lanlan_name: str,
     *,
@@ -217,8 +223,10 @@ async def _run_local_self_settings_turn_check(
     language: str | None = None,
     source_message_ref: str | None = None,
     initial_write_generation: int | None = None,
+    builtin_turn_serial: int | None = None,
+    settings_gate: bool = True,
 ):
-    """Run the NekoPower-OFF in-process self-settings turn check."""
+    """Run the NekoPower-OFF in-process turn check (self settings, and builtin when gated in)."""
     from main_logic.self_settings.turn_check import run_local_self_settings_turn_check
 
     return await run_local_self_settings_turn_check(
@@ -229,6 +237,9 @@ async def _run_local_self_settings_turn_check(
         conversation_id=conversation_id,
         source_message_ref=source_message_ref,
         initial_write_generation=initial_write_generation,
+        **({"builtin_turn_serial": builtin_turn_serial} if _is_plain_int(builtin_turn_serial) else {}),
+        # Only when the builtin gate alone let the turn in.
+        **({} if settings_gate else {"settings_gate": False}),
     )
 
 
@@ -1196,6 +1207,8 @@ async def run_sync_connector(
         return cid.strip() if isinstance(cid, str) and cid.strip() else None
 
     local_turn_check_task: asyncio.Task[Any] | None = None
+    # Whether the in-flight local check was let in by the settings gate.
+    local_turn_check_is_settings = False
     draining_local_turn_check_tasks: set[asyncio.Task[Any]] = set()
 
     def _cancel_local_turn_check() -> None:
@@ -1211,17 +1224,42 @@ async def run_sync_connector(
         conversation_id: str | None,
         language: str | None,
         settings_write_generation: int | None = None,
+        user_turn_serial: int | None = None,
+        toolkit_called: bool = False,
     ) -> bool:
-        nonlocal local_turn_check_task
+        nonlocal local_turn_check_task, local_turn_check_is_settings
         turn = _turn_to_check(messages)
         if turn is None:
             return False
         user_text, reply_text, _has_attachments, source_ref = turn
         if not user_text.strip():
             return False
-        from utils.turn_check import looks_like_settings_request
+        from utils.turn_check import looks_like_builtin_request, looks_like_settings_request
 
-        if not looks_like_settings_request(user_text, reply_text):
+        # The builtin side is looked at only when she did not call the
+        # toolkit this turn: a call's own result already told her what happened.
+        # Nor when her toolkit is not the built-in one: nothing would run it.
+        builtin_serial = (
+            user_turn_serial
+            if _is_plain_int(user_turn_serial)
+            and not toolkit_called
+            and looks_like_builtin_request(user_text, reply_text)
+            and _builtin_toolkit_available(lanlan_name)
+            else None
+        )
+        settings_candidate = looks_like_settings_request(user_text, reply_text)
+        if builtin_serial is None and not settings_candidate:
+            return False
+        if (
+            not settings_candidate
+            and local_turn_check_is_settings
+            and local_turn_check_task is not None
+            and not local_turn_check_task.done()
+        ):
+            # A turn that only looks like something she can do herself does not
+            # cut short an earlier settings check; its own check is skipped. An
+            # earlier builtin-only check is superseded as usual (its follow-up
+            # would be stale anyway once the user spoke again).
             return False
         # Only cancel an older in-flight local check when a new settings-like turn supersedes it
         # so polite chitchat turns ("thanks") never interrupt an in-flight settings check.
@@ -1243,6 +1281,9 @@ async def run_sync_connector(
                     language=language,
                     source_message_ref=source_ref,
                     initial_write_generation=resolved_write_gen,
+                    builtin_turn_serial=builtin_serial,
+                    # Only when the builtin gate alone let the turn in.
+                    **({} if settings_candidate else {"settings_gate": False}),
                 )
             except asyncio.CancelledError:
                 raise
@@ -1251,6 +1292,7 @@ async def run_sync_connector(
 
         task = asyncio.create_task(_runner(), name=f"LocalSelfSettingsTurnCheck-{lanlan_name}")
         local_turn_check_task = task
+        local_turn_check_is_settings = settings_candidate
 
         def _clear_slot(done_task: asyncio.Task[Any]) -> None:
             nonlocal local_turn_check_task
@@ -1915,6 +1957,10 @@ async def run_sync_connector(
                                 # for a turn in which she called a tool that acts: then that tool's result
                                 # is the one judgement of the turn.
                                 acted_through_tools = bool(message.get("acted_through_tools")) if isinstance(message, dict) else False
+                                # Which user turn this was, and whether she called the toolkit in it
+                                # (main_logic.toolkit.turn_check holds a builtin verdict against them).
+                                turn_user_serial = message.get("user_turn_serial") if isinstance(message, dict) else None
+                                turn_toolkit_called = bool(message.get("toolkit_called")) if isinstance(message, dict) else False
                                 if not shutdown_event.is_set():
                                     selected_pending_user_images, remaining_pending_user_images = (
                                         _partition_pending_user_images_for_turn(
@@ -1960,6 +2006,8 @@ async def run_sync_connector(
                                                     conversation_id=turn_conversation_id or uuid.uuid4().hex,
                                                     language=_current_analyze_language(),
                                                     settings_write_generation=turn_settings_write_generation,
+                                                    # Only a turn without a toolkit call may get a builtin follow-up.
+                                                    user_turn_serial=None if turn_toolkit_called else turn_user_serial,
                                                 )
                                                 if sent:
                                                     logger.debug(f"[{lanlan_name}] turn check sent (turn_end), messages={len(recent)}")
@@ -1969,6 +2017,8 @@ async def run_sync_connector(
                                                     conversation_id=turn_conversation_id,
                                                     language=_current_analyze_language(),
                                                     settings_write_generation=turn_settings_write_generation,
+                                                    user_turn_serial=turn_user_serial,
+                                                    toolkit_called=turn_toolkit_called,
                                                 )
                                         elif acted_through_tools:
                                             _cancel_local_turn_check()
@@ -2076,6 +2126,9 @@ async def run_sync_connector(
                                                     conversation_id=session_conversation_id or uuid.uuid4().hex,
                                                     language=_current_analyze_language(),
                                                     settings_write_generation=session_settings_write_generation,
+                                                    user_turn_serial=(
+                                                        None if message.get("toolkit_called") else message.get("user_turn_serial")
+                                                    ),
                                                 )
                                                 if sent:
                                                     logger.debug(f"[{lanlan_name}] turn check sent (session_end), messages={len(recent)}")
@@ -2085,6 +2138,8 @@ async def run_sync_connector(
                                                     conversation_id=session_conversation_id,
                                                     language=_current_analyze_language(),
                                                     settings_write_generation=session_settings_write_generation,
+                                                    user_turn_serial=message.get("user_turn_serial"),
+                                                    toolkit_called=bool(message.get("toolkit_called")),
                                                 )
                                     except asyncio.TimeoutError:
                                         logger.debug(f"[{lanlan_name}] 发送轮次核对请求超时 (session end)")

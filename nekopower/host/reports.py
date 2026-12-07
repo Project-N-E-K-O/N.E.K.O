@@ -47,6 +47,10 @@ KIND_QUESTION = "question"
 KIND_CORRECTION = "correction"
 KIND_RECEIPT = "receipt"
 KIND_SELF_SETTINGS_TURN_CHECK = "self_settings_turn_check"
+# A "builtin" turn-check verdict handed back to main_server. Carries no words
+# of the turn: main_server has the conversation.
+KIND_BUILTIN_TURN_CHECK = "builtin_turn_check"
+
 
 CHANNEL_PLUGIN = "user_plugin"
 CHANNEL_TASK_AGENT = "task_agent"
@@ -907,6 +911,27 @@ class Reporter:
             "delivery_mode": delivery_mode,
         }
         return await self._add(commission, KIND_CORRECTION, payload)
+
+    async def builtin_turn_check(
+        self,
+        lanlan_name: str,
+        *,
+        event_id: str,
+        verdict: str,
+        lang: str,
+        user_turn_serial: int,
+        created_at: float | None = None,
+    ) -> int:
+        """Queue a "builtin" verdict for ``main_server`` (main_logic.toolkit.turn_check)."""
+        payload = {
+            "event_id": event_id,
+            "lanlan_name": lanlan_name,
+            "verdict": verdict,
+            "lang": lang,
+            "user_turn_serial": int(user_turn_serial),
+            "created_at": float(created_at if created_at is not None else self._ledger._clock()),
+        }
+        return await self._add(None, KIND_BUILTIN_TURN_CHECK, payload)
 
     async def self_settings_turn_check(
         self,

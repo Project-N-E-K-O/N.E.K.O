@@ -266,6 +266,26 @@ def looks_like_settings_request(user_text: str, reply_text: str = "") -> bool:
     return any(pattern.search(combined) for pattern in _SettingCues.gate())
 
 
+_builtin_cues: list[re.Pattern[str]] | None = None
+
+
+def _builtin_cue_patterns() -> list[re.Pattern[str]]:
+    global _builtin_cues
+    if _builtin_cues is None:
+        from config.prompts.prompts_toolkit import TOOLKIT_TURN_CHECK_CUES
+
+        _builtin_cues = _compile_cue_table(TOOLKIT_TURN_CHECK_CUES)
+    return _builtin_cues
+
+
+def looks_like_builtin_request(user_text: str, reply_text: str = "") -> bool:
+    """Zero-token pre-gate: whether this turn may be about something she can do herself (the toolkit)."""
+    combined = "\n".join(part for part in (str(user_text or "").strip(), str(reply_text or "").strip()) if part)
+    if not combined:
+        return False
+    return any(pattern.search(combined) for pattern in _builtin_cue_patterns())
+
+
 def looks_like_strict_neko_setting(user_text: str, task: str = "") -> bool:
     """Zero-token strict guard: whether an ``external`` verdict clearly names a N.E.K.O. setting.
 
