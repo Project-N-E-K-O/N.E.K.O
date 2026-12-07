@@ -622,12 +622,13 @@ def test_desktop_shows_each_system_its_own_rows(page: Page, platform: str, prese
     errors = _install(page, snapshot={"platform": platform})
     _open(page, "desktop")
     everywhere = [
-        "开机自启", "全局置顶", "窗口模式", "省算力模式", "防止电脑睡眠",
+        "开机自启", "全局置顶", "窗口模式", "节能探身", "防止电脑睡眠",
         "服务器模式", "可信域名", "配对密钥", "禁用代理（直连）", "更改存储位置",
         "主服务端口", "记忆服务端口", "Agent 和工具服务端口", "插件服务端口",
     ]
     titles = _titles(page, visible_only=False)
     assert set(everywhere) <= set(titles), sorted(set(everywhere) - set(titles))
+    assert "节能模式" not in titles and "省算力模式" not in titles
     assert set(present) <= set(titles), sorted(set(present) - set(titles))
     assert not set(absent) & set(titles), sorted(set(absent) & set(titles))
     # The rarely touched group starts folded: its rows are there but not on screen.
@@ -641,12 +642,15 @@ def test_desktop_shows_each_system_its_own_rows(page: Page, platform: str, prese
 def test_desktop_leaves_out_what_this_machine_cannot_do(page: Page) -> None:
     errors = _install(page, snapshot={
         "preventSystemSleep": {"supported": False},
-        "petPowerSaveMode": {"supported": False},
+        # 即使旧版桌面壳仍声称支持完整节能模式，新版设置页入口也已移除；节能探身按 supported 决定显隐。
+        "petPowerSaveMode": {"supported": True, "enabled": True},
+        "petPeekPowerSaveMode": {"supported": False},
         "autoLaunch": {"supported": False},
     })
     _open(page, "desktop")
     titles = _titles(page, visible_only=False)
-    assert "防止电脑睡眠" not in titles and "省算力模式" not in titles
+    assert "防止电脑睡眠" not in titles and "节能探身" not in titles
+    assert "节能模式" not in titles and "省算力模式" not in titles
     # Autostart stays, greyed out, with the reason in italics.
     row = _row(page, "开机自启")
     assert row.get_attribute("aria-disabled") == "true"
@@ -662,7 +666,7 @@ def test_desktop_switches_write_their_own_patches(page: Page) -> None:
     assert _row(page, "开机自启").get_attribute("aria-checked") == "false"
 
     _forget(page)
-    for title in ("开机自启", "全局置顶", "窗口模式", "省算力模式", "防止电脑睡眠", "禁用代理（直连）"):
+    for title in ("开机自启", "全局置顶", "窗口模式", "节能探身", "防止电脑睡眠", "禁用代理（直连）"):
         row = _row(page, title)
         row.scroll_into_view_if_needed()
         row.click()
@@ -671,7 +675,7 @@ def test_desktop_switches_write_their_own_patches(page: Page) -> None:
         ["autoLaunch", True],
         ["globalAlwaysOnTop", False],
         ["streamerMode", True],
-        ["petPowerSaveMode", True],
+        ["petPeekPowerSaveMode", True],
         ["preventSystemSleep", True],
         ["disableProxy", True],
     ]
