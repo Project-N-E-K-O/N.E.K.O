@@ -1477,8 +1477,11 @@ async def test_a_builtin_verdict_is_left_alone_with_nekopower_off(env) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_gated_builtin_verdict_wakes_her_with_nekopower_off(env) -> None:
-    # The builtin keyword gate let the turn in (cross_server passes its user turn serial).
+@pytest.mark.parametrize("settings_gate", [True, False])
+async def test_a_gated_builtin_verdict_wakes_her_with_nekopower_off(env, settings_gate) -> None:
+    # The builtin keyword gate let the turn in (cross_server passes its user
+    # turn serial); with the settings gate or without it (only the builtin
+    # gate let it in), a builtin verdict is followed up.
     env.mgr._user_turn_serial = 4
     env.mgr._last_closed_turn_toolkit = (4, ())
     env.mgr._toolkit_followup_grant = None
@@ -1494,6 +1497,7 @@ async def test_a_gated_builtin_verdict_wakes_her_with_nekopower_off(env) -> None
         ledger=env.ledger,
         config_manager=env.cm,
         builtin_turn_serial=4,
+        **({} if settings_gate else {"settings_gate": False}),
     )
     assert out.reason == "builtin_can_do"
     ((callback, kwargs),) = env.mgr.proactive_callbacks

@@ -1408,9 +1408,14 @@ class TurnMixin:
 
         outcomes = tuple(counted_calls(getattr(self, "_turn_toolkit_outcomes", None)))
         previous = getattr(self, "_last_closed_turn_toolkit", None)
+        same_user_turn = isinstance(previous, tuple) and previous[0] == serial
         # A turn she starts without calling the toolkit (a report, a greeting)
-        # does not wipe out the record of the user turn before it.
-        if outcomes or not (isinstance(previous, tuple) and previous[0] == serial):
+        # does not wipe out the record of the user turn before it, and the
+        # responses of one user turn (a realtime reply, then its continuation
+        # after a tool call) add up.
+        if same_user_turn and outcomes:
+            self._last_closed_turn_toolkit = (serial, tuple(previous[1]) + outcomes)
+        elif not same_user_turn:
             self._last_closed_turn_toolkit = (serial, outcomes)
         self._turn_toolkit_outcomes = []
         # A builtin follow-up's toolkit grant ends with the turn it was bound to.
@@ -1444,7 +1449,11 @@ class TurnMixin:
         self._closing_user_turn_serial = serial
         from main_logic.toolkit.turn_check import counted_calls
 
-        if counted_calls(getattr(self, "_turn_toolkit_outcomes", None)):
+        # Any response of the same user turn counts (a realtime reply that
+        # only read the music state, closed before its continuation ends).
+        previous = getattr(self, "_last_closed_turn_toolkit", None)
+        earlier = previous[1] if isinstance(previous, tuple) and previous[0] == serial else ()
+        if counted_calls(getattr(self, "_turn_toolkit_outcomes", None)) or counted_calls(earlier):
             message['toolkit_called'] = True
 
     def _drop_tool_wait_bubble(self) -> None:
@@ -1709,6 +1718,15 @@ class TurnMixin:
         remember = getattr(self, "_remember_bounded", None)
         if previous_speech_id and self.current_speech_id and callable(remember):
             remember("_tool_continued_from", str(self.current_speech_id), str(previous_speech_id))
+        # And the same user turn: its turn end carries that turn's serial
+        # under the new id (_note_turn_toolkit_state).
+        table = getattr(self, "_user_turn_serial_by_speech_id", None)
+        if previous_speech_id and self.current_speech_id and isinstance(table, dict):
+            serial = table.get(str(previous_speech_id))
+            if serial is not None:
+                table[str(self.current_speech_id)] = serial
+                while len(table) > 32:
+                    table.pop(next(iter(table)))
 
     def _reply_turn_is_current(self, reply_turn: _ReplyTurn) -> bool:
         """Does this reply still own the host's turn?

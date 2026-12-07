@@ -300,6 +300,14 @@ class ToolCallingMixin:
             self._tool_wait_bubble = True
             try:
                 await light_bubble(True)
+            except asyncio.CancelledError:
+                if toolkit_entry is not None and toolkit_entry[1] == PENDING:
+                    # Called, but it never ran: nor did it act.
+                    toolkit_entry[1] = INTERRUPTED
+                    provisional = getattr(self, "_turn_provisional_acts", None)
+                    if provisional_entry is not None and isinstance(provisional, set):
+                        provisional.discard(provisional_entry)
+                raise
             except Exception:
                 logger.debug("[%s] lighting the tool-wait bubble failed", self.lanlan_name, exc_info=True)
         if call.reply_owner is not None:

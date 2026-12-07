@@ -43,10 +43,12 @@ normally refuses calls. Queuing one issues a grant that is bound to the turn
 that delivers the notice (``bind_grant``): only that turn may use the
 toolkit, once it acts, while the user has said nothing new and within the
 same TTL (``grant_allows``). Another turn she starts (a greeting, an
-unrelated report) is still refused. A text turn's grant ends with that
-turn; a realtime inject's lasts across the continuation that answers a tool
-call (``release_grant_after_turn``) and ends when a newer inject is sent
-(``bind_grant``). A notice carried into a new session by
+unrelated report) is still refused, and so is a turn whose text lost the
+notice to the length cap. A text turn's grant is unbound when that turn
+closes (a retry of the same notice may bind it again); a realtime inject's
+lasts across the continuation that answers a tool call
+(``release_grant_after_turn``) and ends when another proactive turn is sent
+in voice (``end_inject_grant``). A notice carried into a new session by
 a hot swap (``prime_context``) is not bound to any turn: she is told, and a
 call from that turn is refused as any other turn she starts.
 
@@ -177,23 +179,27 @@ def _toolkit_still_builtin(mgr: Any) -> bool:
         return True
 
 
-def bind_grant(mgr: Any, callbacks: Any, turn: str) -> bool:
+def bind_grant(mgr: Any, callbacks: Any, turn: str, *, instruction: Optional[str] = None) -> bool:
     """Bind the grant to ``turn`` when it delivers the follow-up notice.
 
     ``turn`` is the speech id of the turn that delivers ``callbacks``, or
     ``REALTIME_INJECT`` for a realtime proactive inject. Called with the
-    batch actually handed to the model. A notice delivered again (a retry
-    after a failed attempt) moves the unused grant to the turn now
-    delivering it.
+    batch actually handed to the model; ``instruction`` is the text it got,
+    which must still hold the notice (a long batch is cut at its end). A
+    notice delivered again (a retry after a failed attempt) moves the unused
+    grant to the turn now delivering it.
     """
     grant = _grant(mgr)
     if grant is None or not turn:
         return False
-    if not any(_notice_serial(cb) == grant[0] for cb in (callbacks or ())):
-        if turn == REALTIME_INJECT and grant[2] == REALTIME_INJECT:
+    notices = [cb for cb in (callbacks or ()) if _notice_serial(cb) == grant[0]]
+    if instruction is not None:
+        notices = [cb for cb in notices if _notice_text_in(cb, instruction)]
+    if not notices:
+        if turn == REALTIME_INJECT:
             # A newer inject speaks now: the one that carried the notice is
             # over, and its unused grant ends with it.
-            mgr._toolkit_followup_grant = None
+            end_inject_grant(mgr)
         return False
     mgr._toolkit_followup_grant = (grant[0], grant[1], str(turn))
     return True
@@ -228,6 +234,18 @@ def grant_allows(
     return bound in [turn for turn in lineage if turn]
 
 
+def _notice_text_in(callback: dict, instruction: str) -> bool:
+    text = str(callback.get("summary") or "").strip()
+    return bool(text) and text in str(instruction or "")
+
+
+def end_inject_grant(mgr: Any) -> None:
+    """End a grant bound to a realtime inject: another proactive turn is sent."""
+    grant = _grant(mgr)
+    if grant is not None and grant[2] == REALTIME_INJECT:
+        mgr._toolkit_followup_grant = None
+
+
 def consume_grant(mgr: Any) -> None:
     mgr._toolkit_followup_grant = None
 
@@ -238,13 +256,19 @@ def release_grant_after_turn(mgr: Any, closing_turn_ids: tuple) -> None:
     A realtime inject's grant is left alone: a response.done also closes the
     turn before the continuation that answers a tool call (music.status,
     then music.play), which still speaks for the inject. It ends when used,
-    at its deadline, when the user speaks, or when a newer inject is sent.
+    at its deadline, when the user speaks, or when another proactive turn
+    is sent in voice (a newer inject, a voice nudge). A text turn's grant is
+    unbound when its turn closes, so only a retry of the same notice can
+    bind it again.
     """
     grant = _grant(mgr)
     if grant is None or grant[2] is None or grant[2] == REALTIME_INJECT:
         return
     if grant[2] in closing_turn_ids:
-        mgr._toolkit_followup_grant = None
+        # Unbound, not ended: no turn may use it until the notice is handed
+        # to the model again (a retry after an attempt that produced
+        # nothing); a notice already delivered is not queued again.
+        mgr._toolkit_followup_grant = (grant[0], grant[1], None)
 
 
 def _submit(mgr: Any, callback: dict, coalesce_key: str) -> bool:

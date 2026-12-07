@@ -125,11 +125,57 @@ def test_a_grant_ends_with_the_turn_it_was_bound_to():
     tc.release_grant_after_turn(mgr, ("user-turn-7", ""))
     assert tc.grant_allows(mgr, "callback-1")
     tc.release_grant_after_turn(mgr, ("callback-1", "callback-1"))
-    assert mgr._toolkit_followup_grant is None
+    # Unbound: no turn may use it, only a retry of the notice can bind it again.
+    assert mgr._toolkit_followup_grant == (5, float("inf"), None)
+    assert not tc.grant_allows(mgr, "callback-1")
     # Not yet bound: a turn closing before delivery leaves it alone.
     mgr._toolkit_followup_grant = (5, float("inf"), None)
     tc.release_grant_after_turn(mgr, ("callback-1", "callback-1"))
     assert mgr._toolkit_followup_grant is not None
+
+
+def test_a_retry_after_an_attempt_that_produced_nothing_gets_the_grant_back():
+    mgr = _Mgr()
+    assert tc.deliver_builtin_followup(mgr, verdict="unable", lang="en", user_turn_serial=5) == "can_do"
+    (callback, _), = mgr.proactive
+    assert tc.bind_grant(mgr, [callback], "callback-1")
+    # The first prompt_ephemeral said nothing; its turn closes, the notice is queued again.
+    tc.release_grant_after_turn(mgr, ("callback-1",))
+    assert tc.bind_grant(mgr, [callback], "callback-2")
+    assert tc.grant_allows(mgr, "callback-2")
+    # A used grant does not come back.
+    tc.consume_grant(mgr)
+    assert not tc.bind_grant(mgr, [callback], "callback-3")
+
+
+def test_no_grant_when_the_notice_was_cut_from_the_instruction():
+    mgr = _Mgr()
+    assert tc.deliver_builtin_followup(mgr, verdict="unable", lang="en", user_turn_serial=5) == "can_do"
+    (callback, _), = mgr.proactive
+    assert not tc.bind_grant(mgr, [{"summary": "a long report"}, callback], "callback-1", instruction="a long report …")
+    assert not tc.grant_allows(mgr, "callback-1")
+    assert tc.bind_grant(mgr, [callback], "callback-1", instruction="notice: " + callback["summary"])
+    assert tc.grant_allows(mgr, "callback-1")
+
+
+def test_a_voice_nudge_ends_an_inject_grant():
+    mgr = _Mgr()
+    mgr._toolkit_followup_grant = (5, float("inf"), tc.REALTIME_INJECT)
+    tc.end_inject_grant(mgr)
+    assert mgr._toolkit_followup_grant is None
+    # A text-bound or unbound grant is not an inject's.
+    mgr._toolkit_followup_grant = (5, float("inf"), "callback-1")
+    tc.end_inject_grant(mgr)
+    assert mgr._toolkit_followup_grant is not None
+
+
+def test_the_nudge_ends_the_inject_grant_before_it_speaks():
+    import inspect
+
+    from main_logic.core.proactive import ProactiveMixin
+
+    src = inspect.getsource(ProactiveMixin.trigger_voice_proactive_nudge)
+    assert src.index("end_inject_grant(self)") < src.index("session.prompt_ephemeral(")
 
 
 def test_a_realtime_inject_grant_outlives_the_responses_of_its_inject():
@@ -169,7 +215,8 @@ def test_one_notice_per_user_turn_also_after_its_grant_ended():
     assert tc.deliver_builtin_followup(mgr, verdict="promised", lang="en", user_turn_serial=5) == "not_called"
     (callback, _), = mgr.proactive
     assert tc.bind_grant(mgr, [callback], "callback-1")
-    tc.release_grant_after_turn(mgr, ("callback-1",))
+    # Used by the follow-up turn: the grant is gone.
+    tc.consume_grant(mgr)
     assert mgr._toolkit_followup_grant is None
     # The session end judges the same turn again.
     assert tc.deliver_builtin_followup(mgr, verdict="promised", lang="en", user_turn_serial=5) == "duplicate"
@@ -340,6 +387,50 @@ def test_the_turn_end_names_its_user_turn_and_keeps_its_calls():
     assert turn._last_closed_turn_toolkit == (4, ())
 
 
+def test_a_toolkit_call_counts_for_every_response_of_its_user_turn():
+    # Realtime: the first response only read the music state and closed; the
+    # continuation of the same user turn ends without a call of its own.
+    turn = _Turn()
+    turn._user_turn_serial = 3
+    turn._turn_toolkit_outcomes = [["music.status", "observation"]]
+    first: dict = {}
+    turn.note(first)
+    turn.close()
+    continuation: dict = {}
+    turn.note(continuation)
+    turn.close()
+    assert continuation == {"user_turn_serial": 3, "toolkit_called": True}
+    # Calls of both responses add up.
+    turn._turn_toolkit_outcomes = [["music.play", "handed_to_player"]]
+    turn.note({})
+    turn.close()
+    assert turn._last_closed_turn_toolkit == (3, (["music.status", "observation"], ["music.play", "handed_to_player"]))
+    # A new user turn starts from nothing.
+    turn._user_turn_serial = 4
+    message: dict = {}
+    turn.note(message)
+    assert message == {"user_turn_serial": 4}
+
+
+def test_a_carried_reply_keeps_its_user_turn_serial():
+    # Hot swap / truncation recovery moves reply A to a new id; then the user
+    # starts B; A ends last under its new id.
+    from main_logic.core.turn import TurnMixin
+
+    turn = _Turn()
+    turn._user_turn_serial = 1
+    turn._user_turn_serial_by_speech_id = {"a": 1}
+    turn._open_reply_turn = None
+    turn._assistant_turn_speech_id = None
+    turn.current_speech_id = "a2"
+    TurnMixin._carry_reply_turn(turn, "a")
+    turn._user_turn_serial = 2
+    turn._user_turn_serial_by_speech_id["b"] = 2
+    message: dict = {}
+    turn.note(message, speech_id="a2")
+    assert message["user_turn_serial"] == 1
+
+
 def test_a_late_turn_end_carries_the_serial_of_its_own_user_turn():
     turn = _Turn()
     # What _note_user_turn records for two text inputs, A then B.
@@ -431,6 +522,47 @@ def test_a_call_cancelled_before_it_finished_counts_as_called_not_acted(monkeypa
     assert mgr._turn_toolkit_outcomes == [[TOOLKIT_TOOL_NAME, tc.INTERRUPTED]]
     assert tc.followup_reason("promised", ((TOOLKIT_TOOL_NAME, tc.INTERRUPTED),)) is None
     assert tc.followup_reason("claimed_done", ((TOOLKIT_TOOL_NAME, tc.INTERRUPTED),)) == "not_done"
+
+
+def test_a_call_cancelled_while_the_wait_bubble_lights_counts_as_called_not_acted():
+    started = asyncio.Event()
+
+    async def bubble(on):
+        started.set()
+        await asyncio.Event().wait()
+
+    mgr = _manager()
+    mgr._register_toolkit_tool()
+    mgr._push_focus_thinking = bubble
+    mgr._turn_has_spoken = False
+
+    async def run():
+        call = asyncio.ensure_future(mgr._on_tool_call(
+            ToolCall(name=TOOLKIT_TOOL_NAME, arguments={"component": "music", "action": "stop"}, call_id="c1"),
+        ))
+        await started.wait()
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+
+    asyncio.run(run())
+    assert mgr._turn_toolkit_outcomes == [[TOOLKIT_TOOL_NAME, tc.INTERRUPTED]]
+    # Nor is the turn marked as acted by it.
+    assert not getattr(mgr, "_turn_provisional_acts", set())
+
+
+def test_the_voice_mirror_of_a_notice_is_checked_like_the_notice():
+    import inspect
+
+    from main_logic.core.proactive import ProactiveMixin
+
+    src = inspect.getsource(ProactiveMixin.enqueue_agent_callback)
+    assert 'extra_entry["context_type"] = "toolkit"' in src
+    mirror = {"context_type": "toolkit", "metadata": {"user_turn_serial": 5}}
+    mgr = _Mgr(serial=6)
+    assert not tc.notice_is_current(mgr, mirror)
+    mgr._user_turn_serial = 5
+    assert tc.notice_is_current(mgr, mirror)
 
 
 def test_a_call_another_source_ran_is_no_toolkit_call_of_the_turn():
