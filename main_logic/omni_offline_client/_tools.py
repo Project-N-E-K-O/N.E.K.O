@@ -84,7 +84,9 @@ _TOOLS_REFUSAL_REQUEST_QUALIFIERS = (
 class _ToolingMixin(_TurnContextMixin):
     # The request view below splices the session's resident turn context
     # (``_turn_context``), so every client that builds one carries it.
-    def _dialog_messages_for_provider(self, messages, *, instruction=None, own_rounds=None):
+    def _dialog_messages_for_provider(
+        self, messages, *, instruction=None, own_rounds=None, image_history_boundary=None,
+    ):
         """Build the request view of ``messages``; the saved history is untouched.
 
         ``instruction`` is a ``prompt_ephemeral`` turn's message, which the
@@ -121,6 +123,26 @@ class _ToolingMixin(_TurnContextMixin):
         """
         context_ids = self._turn_context_message_ids(instruction)
         messages = self._with_resident_context(messages)
+        # Insert knowledge while anchors still have their canonical identities;
+        # pixel-free copies belong only to this request, never to the session.
+        if image_history_boundary is not None:
+            # Platform turns share words, not earlier turns' pixels. The
+            # mutable ref follows current-user replacements on retry. If it
+            # is lost, fail closed rather than forwarding historical images.
+            boundary = _find_by_identity(messages, -1, image_history_boundary[0])
+            boundary = len(messages) if boundary < 0 else boundary
+            projected = []
+            for index, message in enumerate(messages):
+                content = message.get("content") if isinstance(message, dict) else message.content
+                clean = without_image_pixels(content) if index < boundary else content
+                if clean is not content:
+                    message = copy(message)
+                    if isinstance(message, dict):
+                        message["content"] = clean
+                    else:
+                        message.content = clean
+                projected.append(message)
+            messages = projected
         if instruction is not None:
             messages = self._with_instruction(messages, instruction, own_rounds)
         # The synthetic context blocks are not the user's turn: the screen
@@ -142,26 +164,9 @@ class _ToolingMixin(_TurnContextMixin):
         image_history_boundary = overrides.pop("_image_history_boundary", None)
 
         def request_view(messages):
-            if image_history_boundary is not None:
-                # Platform turns share words, not earlier turns' pixels. The
-                # mutable ref follows current-user replacements on retry. If it
-                # is lost, fail closed rather than forwarding historical images.
-                boundary = _find_by_identity(messages, -1, image_history_boundary[0])
-                boundary = len(messages) if boundary < 0 else boundary
-                projected = []
-                for index, message in enumerate(messages):
-                    content = message.get("content") if isinstance(message, dict) else message.content
-                    clean = without_image_pixels(content) if index < boundary else content
-                    if clean is not content:
-                        message = copy(message)
-                        if isinstance(message, dict):
-                            message["content"] = clean
-                        else:
-                            message.content = clean
-                    projected.append(message)
-                messages = projected
             return self._dialog_messages_for_provider(
                 messages, instruction=instruction, own_rounds=tool_rounds,
+                image_history_boundary=image_history_boundary,
             )
         return tool_rounds, instruction, request_view
 
@@ -1355,11 +1360,9 @@ class _ToolingMixin(_TurnContextMixin):
         if (
             tools_payload
             and getattr(self, "_openai_tools_unsupported_with_images", False)
-            # A proactive turn's images ride its instruction, which history
-            # does not hold.
-            and self._messages_carry_images(
-                [*messages, *([instruction] if instruction is not None else [])]
-            )
+            # Judge the actual request: platform history may omit old pixels,
+            # while proactive images ride an instruction absent from history.
+            and self._messages_carry_images(request_view(messages))
         ):
             tools_payload = None
         if tools_payload:

@@ -145,3 +145,82 @@ async def test_request_projection_follows_replaced_boundary_and_fails_closed():
     assert _pixels(view([old, replaced]), "openai") == ["replacement"]
     assert not _pixels(view([old, current]), "openai")
     assert "private-desktop.png" in _wire(old.content)
+
+
+@pytest.mark.parametrize("provider", ["openai", "gemini"])
+@pytest.mark.parametrize("cap", [1, 3])
+async def test_platform_preserves_resident_knowledge_after_image_and_text_anchors(provider, cap):
+    from tests.unit.test_turn_context_request_view import _context, _text_step, _round_step, _view
+
+    client = _client(provider, handler=_noop_tool, cap=cap)
+    client.script = [_text_step(provider, "desktop answer")]
+    await client.stream_text(
+        "image anchor", turn_context=_context(resident="image knowledge", ephemeral=None),
+        turn_images=[_png_b64(5, 5, (10, 20, 30))],
+    )
+    image_anchor = next(m for m in client._conversation_history
+                        if "image anchor" in _wire(getattr(m, "content", None)))
+    original_content = _wire(image_anchor.content)
+    await client.stream_text(
+        "text anchor", turn_context=_context(resident="text knowledge", ephemeral=None, ids=("text-pack",)),
+    )
+    client.requests.clear()
+    client.script = [_round_step(provider, "c1"), _text_step(provider, "QQ answer")]
+    await client.stream_text("QQ tools", consume_pending_images=False)
+    assert len(client.requests) == 2
+    await client.stream_text("QQ next", consume_pending_images=False)
+    for payload in client.requests:
+        texts = [text for _, text, _ in _view(payload, provider)]
+        image_at = next(i for i, text in enumerate(texts) if "image anchor" in text)
+        assert texts[image_at + 1] == "image knowledge"
+        assert texts[texts.index("text anchor") + 1] == "text knowledge"
+        assert texts.count("image knowledge") == texts.count("text knowledge") == 1
+        assert not _pixels(payload, provider)
+    assert any(m is image_anchor for m in client._conversation_history)
+    assert _wire(image_anchor.content) == original_content
+    assert client.resident_turn_context_ids() == ["pack/芙宁娜", "text-pack"]
+    client.requests.clear()
+    client.script = [_text_step(provider, "desktop again")]
+    await client.stream_text("desktop next")
+    assert _pixels(client.requests[0], provider)
+    texts = [text for _, text, _ in _view(client.requests[0], provider)]
+    image_at = next(i for i, text in enumerate(texts) if "image anchor" in text)
+    assert texts[image_at + 1] == "image knowledge"
+    assert texts[texts.index("text anchor") + 1] == "text knowledge"
+
+
+@pytest.mark.parametrize("current_image", [False, True])
+async def test_image_tool_incompatibility_uses_actual_platform_request(current_image):
+    executed = []
+
+    async def handler(call):
+        executed.append(call.name)
+        return await _noop_tool(call)
+
+    client = _client(handler=handler)
+    old = _history(client)
+    client._openai_tools_unsupported_with_images = True
+    original_stream = client.llm.astream
+    options = []
+
+    def capture(messages, **kwargs):
+        options.append(kwargs)
+        return original_stream(messages, **kwargs)
+
+    client.llm.astream = capture
+    client.script = ([[_text("image answer"), _text("", "stop")]] if current_image
+                     else [[_tool_calls("c1")], [_text("lookup answer"), _text("", "stop")]])
+    await client.stream_text(
+        "QQ request", consume_pending_images=False,
+        turn_images=[_png_b64(5, 5, (10, 20, 30))] if current_image else None,
+    )
+    assert bool(options[0].get("tools")) is not current_image
+    assert bool(_pixels(client.requests[0], "openai")) is current_image
+    assert executed == ([] if current_image else ["lookup"])
+    assert "private-desktop.png" in _wire(old.content)
+    client.requests.clear()
+    options.clear()
+    client.script = [[_text("desktop image answer"), _text("", "stop")]]
+    await client.stream_text("desktop next")
+    assert _pixels(client.requests[0], "openai")
+    assert not options[0].get("tools")
