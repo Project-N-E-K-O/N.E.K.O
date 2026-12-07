@@ -3112,6 +3112,107 @@ async def test_reopening_second_pending_settle_sync_clears_stale_ambiguous_repla
     assert rem[0].get("ambiguous_replay_id") is True
 
 
+@pytest.mark.asyncio
+async def test_reopening_legacy_id_pending_settle_sync_preserves_receipt_alias_and_sibling_ambiguity(
+    tmp_path,
+):
+    """When a legacy pending_settle_sync row carrying only ``id`` (no ``correction_id``) is
+    reopened by fresh evidence and assigned a fresh ``correction_id``, its old ``id`` must be
+    preserved as a receipt alias (or ambiguous alias when shared with a legacy ``id`` sibling)
+    so late receipts still record character cooldown without incrementing any sibling."""
+    from memory.persona import corrections as corrections_mod
+
+    pm, _ = _install(str(tmp_path))
+    await _seed_master_fact(pm, "Xiaotian", "Legacy reopen solo old")
+    t0 = 1_700_000_000.0
+    await corrections_mod.atomic_write_json_async(
+        pm._corrections_path("Xiaotian"),
+        [
+            {
+                "id": "legacy_solo_x",
+                "entity": "master",
+                "old_text": "Legacy reopen solo old",
+                "new_text": "Legacy reopen solo new",
+                "status": "pending_settle_sync",
+                "clarification_reopened": True,
+                "seen_evidence_tokens": ["ev_1"],
+                "created_at": "2026-01-01T00:00:00",
+            },
+        ],
+        indent=2,
+        ensure_ascii=False,
+    )
+
+    await pm._aqueue_correction(
+        "Xiaotian", "Legacy reopen solo old", "Legacy reopen solo new", "master",
+        new_source="dialogue", new_source_id="ev_2",
+    )
+    rows = await pm.aload_pending_corrections("Xiaotian")
+    assert len(rows) == 1
+    assert rows[0]["correction_id"] != "legacy_solo_x"
+    assert rows[0].get("clarification_receipt_id") == "legacy_solo_x"
+
+    t_late = t0 + 180.0
+    assert await pm.amark_clarification_surfaced(
+        "Xiaotian", ["legacy_solo_x"], count_ask=True, now=t_late,
+    ) == ["legacy_solo_x"]
+    assert pm._read_clarification_last_surfaced_at("Xiaotian", now=t_late) == t_late
+
+    # Now test shared legacy ``id`` with a needs_confirm sibling.
+    await _seed_master_fact(pm, "Xiaotian", "Legacy reopen shared A old")
+    await _seed_master_fact(pm, "Xiaotian", "Legacy reopen shared B old")
+    await corrections_mod.atomic_write_json_async(
+        pm._corrections_path("Xiaotian"),
+        [
+            {
+                "id": "legacy_shared_x",
+                "entity": "master",
+                "old_text": "Legacy reopen shared A old",
+                "new_text": "Legacy reopen shared A new",
+                "status": "pending_settle_sync",
+                "clarification_reopened": True,
+                "seen_evidence_tokens": ["ev_1"],
+                "created_at": "2026-01-01T00:00:00",
+            },
+            {
+                "id": "legacy_shared_x",
+                "entity": "master",
+                "old_text": "Legacy reopen shared B old",
+                "new_text": "Legacy reopen shared B new",
+                "status": "needs_confirm",
+                "clarification_marked_at": t0 + 10.0,
+                "clarification_ask_count": 0,
+                "clarification_last_surfaced_at": None,
+                "created_at": "2026-01-02T00:00:00",
+            },
+        ],
+        indent=2,
+        ensure_ascii=False,
+    )
+
+    await pm._aqueue_correction(
+        "Xiaotian", "Legacy reopen shared A old", "Legacy reopen shared A new", "master",
+        new_source="dialogue", new_source_id="ev_2",
+    )
+    shared_rows = await pm.aload_pending_corrections("Xiaotian")
+    row_a = next(r for r in shared_rows if r["old_text"] == "Legacy reopen shared A old")
+    row_b = next(r for r in shared_rows if r["old_text"] == "Legacy reopen shared B old")
+    assert row_a["correction_id"] != "legacy_shared_x"
+    assert row_b["correction_id"] != "legacy_shared_x"
+    assert "legacy_shared_x" in (row_a.get("ambiguous_clarification_receipt_ids") or [])
+    assert "legacy_shared_x" in (row_b.get("ambiguous_clarification_receipt_ids") or [])
+
+    t_late_shared = t0 + 360.0
+    assert await pm.amark_clarification_surfaced(
+        "Xiaotian", ["legacy_shared_x"], count_ask=True, now=t_late_shared,
+    ) == ["legacy_shared_x"]
+    after_shared = await pm.aload_pending_corrections("Xiaotian")
+    row_b_after = next(r for r in after_shared if r["old_text"] == "Legacy reopen shared B old")
+    assert row_b_after["clarification_ask_count"] == 0
+    assert pm._read_clarification_last_surfaced_at("Xiaotian", now=t_late_shared) == t_late_shared
+
+
+
 
 
 

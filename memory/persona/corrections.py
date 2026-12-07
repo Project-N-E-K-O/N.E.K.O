@@ -1650,8 +1650,11 @@ class CorrectionsMixin:
                         # that old ID as ambiguous so it cannot later appear as
                         # the sole owner of the stamp during pre-LLM replay.
                         old_settle_cid = str(existing.get('correction_id') or '').strip()
+                        old_legacy_ident = (
+                            None if old_settle_cid else _correction_queue_identity(existing)
+                        )
                         existing_scope = _resolve_correction_item_scope(existing)
-                        if old_settle_cid and existing_scope is not None:
+                        if (old_settle_cid or old_legacy_ident is not None) and existing_scope is not None:
                             existing_bucket = (
                                 existing_scope[0],
                                 _handled_scope_bucket_key(existing_scope[1]),
@@ -1663,7 +1666,10 @@ class CorrectionsMixin:
                                     or is_clarification_pending(sibling)
                                 ):
                                     continue
-                                if str(sibling.get('correction_id') or '').strip() != old_settle_cid:
+                                if old_settle_cid:
+                                    if str(sibling.get('correction_id') or '').strip() != old_settle_cid:
+                                        continue
+                                elif _correction_queue_identity(sibling) != old_legacy_ident:
                                     continue
                                 sib_scope = _resolve_correction_item_scope(sibling)
                                 if (
@@ -1672,6 +1678,7 @@ class CorrectionsMixin:
                                 ):
                                     sibling['ambiguous_replay_id'] = True
                         if _may_have_in_flight_clarification_receipt(existing):
+                            old_clr_cid = _clarification_id(existing)
                             other_indices = [
                                 sib_idx for sib_idx, sib in enumerate(corrections)
                                 if sib is not existing
@@ -1681,12 +1688,12 @@ class CorrectionsMixin:
                                 _preserve_pruned_clarification_ambiguity([existing], other_rows)
                                 for sib_idx, updated_sib in zip(other_indices, other_rows):
                                     corrections[sib_idx] = updated_sib
-                            if old_settle_cid:
+                            if old_clr_cid:
                                 old_shared = (
-                                    old_settle_cid in _row_ambiguous_clarification_receipt_ids(existing)
+                                    old_clr_cid in _row_ambiguous_clarification_receipt_ids(existing)
                                     or any(
                                         _may_have_in_flight_clarification_receipt(sib)
-                                        and old_settle_cid in (
+                                        and old_clr_cid in (
                                             _clarification_id(sib),
                                             *_row_clarification_receipt_ids(sib),
                                             *_row_ambiguous_clarification_receipt_ids(sib),
@@ -1695,7 +1702,7 @@ class CorrectionsMixin:
                                     )
                                 )
                                 _add_clarification_receipt_id(
-                                    existing, old_settle_cid, ambiguous=old_shared,
+                                    existing, old_clr_cid, ambiguous=old_shared,
                                 )
                         used_cids = {
                             tok
