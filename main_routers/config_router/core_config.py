@@ -1235,6 +1235,85 @@ async def update_core_config(request: Request):
             _core_api_save_lock.release()
 
 
+@router.get("/tts_mute")
+async def get_tts_mute():
+    """Whether her voice is muted: the saved "disable TTS" switch (``disableTts``)."""
+    try:
+        from utils.config_manager import get_config_manager
+        core_config = await get_config_manager().aget_core_config()
+        return {"success": True, "muted": bool(core_config.get('DISABLE_TTS', False))}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+@router.post("/tts_mute")
+async def update_tts_mute(request: Request):
+    """Save whether her voice is muted, without the reset of ``/core_api``.
+
+    Body ``{"muted": bool}``, saved as ``disableTts``: the "disable TTS"
+    switch of the API settings page and the desktop shell. Unlike a save
+    through ``/core_api`` no page is told to reload, no session is ended and
+    nothing is reloaded: each live session follows the switch by itself
+    once it has stayed put for a cooldown, at a turn boundary
+    (``schedule_tts_switch_follow``). Answers with the saved value.
+    """
+    media_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if media_type != "application/json":
+        return JSONResponse(
+            {"success": False, "error": "Content-Type must be application/json"},
+            status_code=415,
+        )
+    try:
+        data = await request.json()
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return JSONResponse({"success": False, "error": "invalid JSON"}, status_code=400)
+    if not isinstance(data, dict):
+        return JSONResponse({"success": False, "error": "invalid data"}, status_code=400)
+    validation_error = _validate_local_mutation_request(
+        request,
+        payload=data,
+        error_defaults={"success": False},
+    )
+    if validation_error is not None:
+        return validation_error
+    fields = {key: value for key, value in data.items() if key != "_csrf_token"}
+    if set(fields) != {"muted"} or not isinstance(fields["muted"], bool):
+        return JSONResponse(
+            {"success": False, "error": 'body must be {"muted": true|false}'},
+            status_code=400,
+        )
+    muted = fields["muted"]
+
+    def _save_muted(fresh_cfg):
+        fresh_cfg['disableTts'] = muted
+        return fresh_cfg['disableTts']
+
+    try:
+        from utils.config_manager import get_config_manager
+        config_manager = get_config_manager()
+        # disableTts is one of the fields a /core_api save diffs against its snapshot.
+        async with _core_api_save_lock:
+            saved = await config_manager.aupdate_json_config('core_config.json', _save_muted)
+    except MaintenanceModeError:
+        raise
+    except Exception as e:
+        logger.warning("Saving the TTS mute switch failed: %s", e)
+        return {"success": False, "error": str(e)}
+
+    following = 0
+    for lanlan_name, mgr in get_session_manager().items():
+        follow = getattr(mgr, "schedule_tts_switch_follow", None)
+        if follow is None:
+            continue
+        try:
+            follow()
+            following += 1
+        except Exception as e:
+            logger.warning("Session of %s will not follow the TTS mute switch: %s", lanlan_name, e)
+    logger.info("TTS mute switch saved: muted=%s; %d session manager(s) follow it", saved, following)
+    return {"success": True, "muted": saved}
+
+
 @router.get("/api_providers")
 async def get_api_providers_config():
     """Get the API provider config (for frontend use)."""

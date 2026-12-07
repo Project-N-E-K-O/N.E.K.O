@@ -74,8 +74,12 @@ On success the response is `{"success": true, "models": [{"id": "...", "name": "
 | `GET /api/config/core_api` | Read the effective core/assist/audio provider configuration. Stored secrets are masked before they are returned. |
 | `POST /api/config/core_api` | Merge validated provider settings into the core configuration and notify/restart affected sessions. A masked secret sent back by the UI is not treated as a replacement key. |
 | `GET /api/config/api_providers` | Return the provider catalog and frontend metadata loaded from the runtime provider configuration. |
+| `GET /api/config/tts_mute` | Read whether her voice is muted: `{ "success": true, "muted": bool }`, the saved `disableTts` switch. |
+| `POST /api/config/tts_mute` | Save `{ "muted": bool }` as `disableTts` without the reset of `POST /api/config/core_api`: no page reload, no session ended. Answers with the saved value. |
 
 The POST body follows the field names returned to the first-party setup UI (for example `coreApi`, `coreApiKey`, `assistApi`, and provider-specific fields). This is a flexible JSON object rather than a fixed Pydantic schema.
+
+`POST /api/config/tts_mute` takes exactly `{ "muted": true | false }` (anything else is `400`) and needs the `X-CSRF-Token` header like the other local writes. A live session follows the saved switch by itself: once it has stayed put for a cooldown (5 seconds) and nothing is being said, the TTS worker is rebuilt from it (a silent one while muted). Switched back within the cooldown, nothing is rebuilt. A reply already being spoken is not cut, and a voice call is not reconnected. Sessions whose voice comes from the realtime model itself do not use the switch.
 
 ### GPT-SoVITS
 
@@ -145,6 +149,8 @@ POST /api/config/list_models
 GET  /api/config/core_api
 POST /api/config/core_api
 GET  /api/config/api_providers
+GET  /api/config/tts_mute
+POST /api/config/tts_mute
 POST /api/config/gptsovits/list_voices
 POST /api/config/gptsovits/test_connectivity
 GET  /api/config/steam_language
