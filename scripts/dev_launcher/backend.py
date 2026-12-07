@@ -11,15 +11,17 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
-import queue
 import subprocess
 import sys
 import threading
 import time
 import urllib.error
 import urllib.request
+from collections import deque
 from collections.abc import Callable
 from pathlib import Path
+
+from dotenv.main import DotEnv
 
 from utils.single_instance import legacy_state_dirs, record_path as official_record_path
 
@@ -28,7 +30,15 @@ from .logbus import LogBus
 
 HEALTH_APP_SIGNATURE = "N.E.K.O"
 HEALTH_PATHS = ("/health",)
-SERVICE_PORTS = ("MAIN_SERVER_PORT", "MEMORY_SERVER_PORT", "TOOL_SERVER_PORT")
+_SERVICE_ROLES = {
+    "MAIN_SERVER_PORT": "main",
+    "MEMORY_SERVER_PORT": "memory",
+    "TOOL_SERVER_PORT": "agent",
+}
+SERVICE_PORTS = tuple(_SERVICE_ROLES)
+#: Bound the history and the pending lines independently of the speed of a log sink.
+_LOG_BACKLOG = 600
+_EVENT_HISTORY = 128
 #: Key of the plugin server in ``port_plan.internal_selected``.
 PLUGIN_SERVER_PORT_KEY = "USER_PLUGIN_SERVER_PORT"
 #: Tells ``launcher.py`` that we will spawn the next generation ourselves after a
@@ -42,39 +52,14 @@ _HEALTH_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def _read_dotenv(path: Path) -> dict[str, str]:
-    """Minimal ``.env`` parser (KEY=VALUE, comments, quotes) without requiring python-dotenv."""
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
+    """Read values with launcher.py's load_dotenv(override=False) rules, without exporting them."""
+    if os.environ.get("PYTHON_DOTENV_DISABLED", "").casefold() in {"1", "true", "t", "yes", "y"}:
         return {}
-    values: dict[str, str] = {}
-    for raw_line in text.splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
-            continue
-        if line.startswith("export ") and len(line) > 7:
-            line = line[7:].strip()
-        if "=" not in line:
-            continue
-        key, raw_value = line.split("=", 1)
-        key = key.strip()
-        if not key:
-            continue
-        value = raw_value.strip()
-        quote = value[:1]
-        closing = value.find(quote, 1) if quote in {"'", '"'} else -1
-        if closing != -1:
-            # A quoted value may be followed by an inline comment; dotenv stops at
-            # the matching quote, not at the end of the line.
-            value = value[1:closing]
-        else:
-            # Strip inline comments on unquoted values (dotenv convention: whitespace + '#').
-            for idx, ch in enumerate(value):
-                if ch == "#" and idx > 0 and value[idx - 1].isspace():
-                    value = value[:idx].rstrip()
-                    break
-        values[key] = value
-    return values
+    try:
+        values = DotEnv(path, encoding="utf-8", override=False).dict()
+    except (OSError, UnicodeError):
+        return {}
+    return {key: value for key, value in values.items() if value is not None}
 
 
 def _configured_state_dir(repo: Path | None) -> Path | None:
@@ -146,13 +131,7 @@ def _parse_record(path: Path) -> RuntimeRecord | None:
     if not isinstance(raw, dict) or raw.get("app") != HEALTH_APP_SIGNATURE:
         return None
     ports_raw = raw.get("ports")
-    ports: dict[str, int] = {}
-    if isinstance(ports_raw, dict):
-        ports = {
-            str(key): int(value)
-            for key, value in ports_raw.items()
-            if isinstance(value, (int, float))
-        }
+    ports = _int_ports(ports_raw) if isinstance(ports_raw, dict) else {}
     pid = raw.get("pid")
     return RuntimeRecord(
         instance_id=str(raw.get("instance_id") or ""),
@@ -202,22 +181,28 @@ class HealthSnapshot:
 
 
 def probe_services(ports: dict[str, int], *, timeout: float = 1.5) -> HealthSnapshot:
-    """All three services must answer, share one instance id, and report ok."""
+    """Require distinct ports with all three roles healthy for one instance."""
     services: dict[str, str] = {}
     instance_ids: set[str] = set()
+    seen_ports: set[int] = set()
     missing: list[str] = []
-    for key in SERVICE_PORTS:
+    for key, role in _SERVICE_ROLES.items():
         port = ports.get(key)
-        if not port:
+        if not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535 or port in seen_ports:
             missing.append(key)
             continue
+        seen_ports.add(port)
         payload = http_health(port, timeout=timeout)
-        if payload is None or payload.get("status") != "ok":
+        if payload is None or payload.get("status") != "ok" or payload.get("service") != role:
             missing.append(key)
             continue
-        services[key] = str(payload.get("service") or key)
-        instance_ids.add(str(payload.get("instance_id") or ""))
-    ready = len(services) == len(SERVICE_PORTS) and len(instance_ids) == 1 and "" not in instance_ids
+        instance_id = payload.get("instance_id")
+        if not isinstance(instance_id, str) or not instance_id:
+            missing.append(key)
+            continue
+        services[key] = role
+        instance_ids.add(instance_id)
+    ready = not missing and len(instance_ids) == 1
     return HealthSnapshot(
         ready=ready,
         instance_id=next(iter(instance_ids)) if len(instance_ids) == 1 else "",
@@ -234,9 +219,9 @@ class LaunchEvent:
 
 def _int_ports(raw: dict) -> dict[str, int]:
     return {
-        str(key): int(value)
+        str(key): value
         for key, value in raw.items()
-        if isinstance(value, (int, float)) and not isinstance(value, bool)
+        if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 65535
     }
 
 
@@ -257,6 +242,37 @@ def parse_event_line(line: str) -> LaunchEvent | None:
     return LaunchEvent(name=name, payload=payload if isinstance(payload, dict) else {})
 
 
+class _LogBacklog:
+    """Bounded handoff from the stdout reader to a single log writer."""
+
+    def __init__(self) -> None:
+        self._lines: deque[str] = deque(maxlen=_LOG_BACKLOG)
+        self._dropped = 0
+        self._closed = False
+        self._condition = threading.Condition()
+
+    def put(self, line: str) -> None:
+        with self._condition:
+            if len(self._lines) == self._lines.maxlen:
+                self._dropped += 1
+            self._lines.append(line)
+            self._condition.notify()
+
+    def get(self) -> tuple[str | None, int]:
+        with self._condition:
+            self._condition.wait_for(lambda: bool(self._lines) or self._closed)
+            if not self._lines:
+                return None, 0
+            dropped, self._dropped = self._dropped, 0
+            return self._lines.popleft(), dropped
+
+    def close(self) -> None:
+        with self._condition:
+            # EOF is separate from the buffer, so it cannot be dropped or blocked.
+            self._closed = True
+            self._condition.notify()
+
+
 class Backend:
     """One backend, either spawned by us or attached from the runtime record."""
 
@@ -268,7 +284,8 @@ class Backend:
         self.instance_id = ""
         self.ports: dict[str, int] = {}
         self.internal_ports: dict[str, int] = {}
-        self.events: list[LaunchEvent] = []
+        self.events: deque[LaunchEvent] = deque(maxlen=_EVENT_HISTORY)
+        self._ready_event = False
         self.failure_message = ""
         #: Set when the backend lost the single-instance lock to another runtime;
         #: holds that owner's record (possibly empty) from the event payload.
@@ -283,7 +300,7 @@ class Backend:
         self._reader: threading.Thread | None = None
         #: Log lines move through a queue so a slow sink cannot stall the reader
         #: thread and leave control events unread after the process exits.
-        self._log_queue: queue.Queue[str | None] | None = None
+        self._log_queue: _LogBacklog | None = None
         self._writer: threading.Thread | None = None
 
     # -- attach ---------------------------------------------------------- #
@@ -296,8 +313,12 @@ class Backend:
         """
         if not self.config.startup.reuse_existing:
             return None
-        record = read_runtime_record(repo=self.config.repo.path)
-        if record is None or not record.alive_state:
+        state_dir = _configured_state_dir(self.config.repo.path)
+        record = read_runtime_record(
+            path=state_dir / "launcher.json" if state_dir is not None else None,
+            repo=self.config.repo.path,
+        )
+        if record is None or not record.alive_state or (state_dir is not None and not record.instance_id):
             return None
         snapshot = probe_services(record.ports, timeout=1.0)
         if not snapshot.ready:
@@ -333,10 +354,10 @@ class Backend:
         self._ensure_log_pipeline()
         self._reader.start()
 
-    def _ensure_log_pipeline(self) -> queue.Queue[str | None]:
-        """Create the log queue and its forwarding thread on first use."""
+    def _ensure_log_pipeline(self) -> _LogBacklog:
+        """Create the log buffer and its forwarding thread on first use."""
         if self._log_queue is None:
-            self._log_queue = queue.Queue()
+            self._log_queue = _LogBacklog()
         if self._writer is None:
             self._writer = threading.Thread(target=self._forward_logs, daemon=True)
             self._writer.start()
@@ -351,10 +372,12 @@ class Backend:
         """
         assert self._log_queue is not None
         while True:
-            line = self._log_queue.get()
+            line, dropped = self._log_queue.get()
             if line is None:
                 return
             try:
+                if dropped:
+                    self.bus.write(f"后端日志积压，已略过 {dropped} 行旧日志")
                 self.bus.write(line)
             except Exception:
                 # A closed sink must not kill the forwarding thread; the next
@@ -374,6 +397,8 @@ class Backend:
                 if event is not None:
                     with self._lock:
                         self.events.append(event)
+                        if event.name == "startup_ready":
+                            self._ready_event = True
                         if self._duplicate_owner is None and (
                             event.name == "startup_in_progress"
                             or (
@@ -414,7 +439,7 @@ class Backend:
                             self.internal_ports.update(_int_ports(internal))
                 log_queue.put(line)
         finally:
-            log_queue.put(None)
+            log_queue.close()
 
     def relaunch_requested(self) -> bool:
         """True when the backend asked the owner to spawn the next generation."""
@@ -445,7 +470,7 @@ class Backend:
 
     def saw_ready_event(self) -> bool:
         with self._lock:
-            return any(event.name == "startup_ready" for event in self.events)
+            return self._ready_event
 
     def saw_failure_event(self) -> bool:
         with self._lock:
@@ -511,6 +536,7 @@ def _wait_for_existing_instance(
     owner: dict,
     *,
     repo: Path | None = None,
+    isolated_state_dir: Path | None = None,
     deadline: float,
     on_progress: Callable[[str], None] | None,
     should_stop: Callable[[], bool] | None,
@@ -527,15 +553,21 @@ def _wait_for_existing_instance(
     while True:
         if should_stop is not None and should_stop():
             return ReadyResult(ready=False, reason="用户取消了启动")
-        record = read_runtime_record(repo=repo)
+        record = read_runtime_record(
+            path=isolated_state_dir / "launcher.json" if isolated_state_dir is not None else None,
+            repo=repo,
+        )
         ports: dict[str, int] = {}
         record_id = ""
-        if record is not None and record.alive_state and (
-            not expected or record.instance_id == expected
+        if (
+            record is not None
+            and record.alive_state
+            and (record.instance_id or isolated_state_dir is None)
+            and (not expected or record.instance_id == expected)
         ):
             ports = record.ports
             record_id = record.instance_id
-        if not ports and owner_ports:
+        if not ports and owner_ports and isolated_state_dir is None:
             ports = owner_ports
             record_id = expected
         if ports:
@@ -574,6 +606,7 @@ def wait_until_ready(
     base_deadline = started + config.startup.timeout_seconds
     hard_deadline = started + max(config.startup.timeout_seconds, config.startup.slow_seconds)
     deadline = base_deadline
+    isolated_state_dir = _configured_state_dir(config.repo.path)
     identity_warned = False
     event_warned = False
 
@@ -581,12 +614,23 @@ def wait_until_ready(
         seen = getattr(backend, "attach_existing", None)
         return callable(seen) and bool(seen())
 
-    def attach_refused() -> ReadyResult:
-        return ReadyResult(
-            ready=False,
-            reason="默认端口上已有 N.E.K.O 实例在运行（reuse_existing = false，未复用）",
-            exit_code=backend.exit_code,
-        )
+    def attach_refusal(instance_id: str, ports: dict[str, int]) -> ReadyResult | None:
+        if not config.startup.reuse_existing:
+            reason = "默认端口上已有 N.E.K.O 实例在运行（reuse_existing = false，未复用）"
+        elif isolated_state_dir is not None:
+            record = read_runtime_record(path=isolated_state_dir / "launcher.json")
+            if (
+                record is not None
+                and record.alive_state
+                and instance_id
+                and record.instance_id == instance_id
+                and all(key in ports and record.ports.get(key) == ports[key] for key in SERVICE_PORTS)
+            ):
+                return None
+            reason = "默认端口上的 N.E.K.O 实例无法由当前运行状态目录确认，未跨目录复用"
+        else:
+            return None
+        return ReadyResult(ready=False, reason=reason, exit_code=backend.exit_code)
 
     while True:
         if should_stop is not None and should_stop():
@@ -601,13 +645,15 @@ def wait_until_ready(
             if attaching():
                 # The healthy services belong to the instance our backend handed
                 # over to, not to a process we own: report it as reused.
-                if not config.startup.reuse_existing:
-                    return attach_refused()
+                ports = dict(backend.ports)
+                refusal = attach_refusal(snapshot.instance_id, ports)
+                if refusal is not None:
+                    return refusal
                 return ReadyResult(
                     ready=True,
                     reason="attach_existing",
                     instance_id=snapshot.instance_id,
-                    ports=dict(backend.ports),
+                    ports=ports,
                     attached=True,
                 )
             if on_progress and not event_ready:
@@ -673,15 +719,15 @@ def wait_until_ready(
                 # Handed over to an instance already on the default ports, but our
                 # probe has not confirmed it yet: wait for that instance instead of
                 # calling the clean exit a crash.
-                if not config.startup.reuse_existing:
-                    return attach_refused()
-                owner = {
-                    "instance_id": getattr(backend, "instance_id", ""),
-                    "ports": dict(getattr(backend, "ports", {})),
-                }
+                instance_id = getattr(backend, "instance_id", "")
+                ports = dict(getattr(backend, "ports", {}))
+                refusal = attach_refusal(instance_id, ports)
+                if refusal is not None:
+                    return refusal
                 return _wait_for_existing_instance(
-                    owner,
+                    {"instance_id": instance_id, "ports": ports},
                     repo=config.repo.path,
+                    isolated_state_dir=isolated_state_dir,
                     deadline=hard_deadline,
                     on_progress=on_progress,
                     should_stop=should_stop,
@@ -700,6 +746,7 @@ def wait_until_ready(
                 return _wait_for_existing_instance(
                     owner,
                     repo=config.repo.path,
+                    isolated_state_dir=isolated_state_dir,
                     deadline=hard_deadline,
                     on_progress=on_progress,
                     should_stop=should_stop,

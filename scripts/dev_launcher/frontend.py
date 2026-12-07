@@ -44,6 +44,9 @@ def frontend_files_changed(paths: Sequence[str]) -> bool:
     for path in paths:
         if path.startswith("frontend/"):
             return True
+        if path == "static/plugin-ui-sdk/display.js":
+            # plugin-manager's hosted UI kit embeds this external source via ?raw.
+            return True
         if path.startswith("scripts/unpack_builtin_pngtuber.py"):
             return True
         if path in {"build_frontend.bat", "build_frontend.sh"}:
@@ -340,6 +343,7 @@ def start_dev_servers(
     on_started: Callable[[DevServer], None] | None = None,
     on_deps_result: Callable[[str, bool], None] | None = None,
     plugin_server_port: int | None = None,
+    should_stop: Callable[[], bool] | None = None,
 ) -> list[DevServer]:
     """Start one vite dev server per configured project and wait until it listens.
 
@@ -362,6 +366,8 @@ def start_dev_servers(
     pending_flags = pending if pending is not None else {}
     port = config.frontend.dev_port
     for name in config.frontend.dev_servers:
+        if should_stop is not None and should_stop():
+            break
         directory = project_directory(repo, name)
         relative = directory.relative_to(repo).as_posix()
         if not (directory / "package.json").is_file():
@@ -388,16 +394,22 @@ def start_dev_servers(
             pending_flags[relative] = True
             if on_deps_result is not None:
                 on_deps_result(relative, False)
+        if should_stop is not None and should_stop():
+            break
         installed = ensure_node_dependencies(
             directory, bus, timeout=config.frontend.build_timeout_seconds, reinstall=reinstall
         )
         if on_deps_result is not None:
             on_deps_result(relative, installed)
-        if not installed:
+        if installed:
+            pending_flags.pop(relative, None)
+        else:
             pending_flags[relative] = True
+        if should_stop is not None and should_stop():
+            break
+        if not installed:
             port += 1
             continue
-        pending_flags.pop(relative, None)
         popen_kwargs: dict[str, object] = {}
         if sys.platform == "win32":
             popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
@@ -429,12 +441,17 @@ def start_dev_servers(
 
             deadline = time.monotonic() + config.frontend.dev_start_timeout_seconds
             while time.monotonic() < deadline:
+                if should_stop is not None and should_stop():
+                    break
                 if _port_open(port):
                     break
                 if process.poll() is not None:
                     break
                 time.sleep(0.3)
 
+            if should_stop is not None and should_stop():
+                terminate_process_tree(process)
+                break
             if process.poll() is not None or not _port_open(port):
                 reason = (
                     f"进程退出（exit {process.returncode}）"

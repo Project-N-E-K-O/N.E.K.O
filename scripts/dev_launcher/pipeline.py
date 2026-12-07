@@ -125,6 +125,11 @@ class Pipeline:
         finally:
             self.stop_dev_servers()
 
+    def _cancelled_result(self, report: RunReport) -> PipelineResult:
+        report.ready = False
+        self.stop_all()
+        return PipelineResult(ok=False, report=report, failure=build_failure("已取消"), kind=KIND_CANCELLED)
+
     # -- helpers --------------------------------------------------------- #
 
     def _save_state(self) -> None:
@@ -178,6 +183,8 @@ class Pipeline:
             self._save_state()
         deps_ok = True
         for relative in projects:
+            if self.cancelled:
+                break
             installed = frontend_mod.ensure_node_dependencies(
                 frontend_mod.project_directory(self.config.repo.path, relative),
                 self.bus,
@@ -243,21 +250,16 @@ class Pipeline:
         )
 
     def _remind_plugin_mutation_origins(self, config: LauncherConfig) -> None:
-        """Warn once when the plugin manager under vite will be refused by the backend.
-
-        The plugin server only trusts its own local origins, so the vite page cannot
-        fetch a CSRF token for start / stop / install. Trusting it is an explicit
-        developer opt-in, so this only logs and never injects the variable.
-        """
-        names = [name.rstrip("/").split("/")[-1] for name in config.frontend.dev_servers]
-        if "plugin-manager" not in names:
+        """Point to the actual Vite origin without changing the backend's trust settings."""
+        plugin = next((server for server in self.dev_servers if server.name == "plugin-manager"), None)
+        if plugin is None:
             return
-        if os.environ.get(PLUGIN_MUTATION_ORIGINS_ENV, "").strip():
+        allowed = os.environ.get(PLUGIN_MUTATION_ORIGINS_ENV)
+        if allowed is None:
+            allowed = backend_mod.repo_dotenv(config.repo.path).get(PLUGIN_MUTATION_ORIGINS_ENV, "")
+        if allowed.strip():
             return
-        if backend_mod.repo_dotenv(config.repo.path).get(PLUGIN_MUTATION_ORIGINS_ENV, "").strip():
-            return
-        # start_dev_servers hands out one port per configured project, in order.
-        origin = f"http://localhost:{config.frontend.dev_port + names.index('plugin-manager')}"
+        origin = f"http://localhost:{plugin.port}"
         self.bus.write(
             f"提示：未设置 {PLUGIN_MUTATION_ORIGINS_ENV}，插件管理页（{origin}）的启动 / 停止 / 安装插件"
             f"会被来源校验拦下。需要时在环境或检出目录 .env 里设置 "
@@ -382,8 +384,7 @@ class Pipeline:
                 self._save_state()
 
         if self.cancelled:
-            self.stop_all()
-            return PipelineResult(ok=False, report=report, failure=build_failure("已取消"), kind=KIND_CANCELLED)
+            return self._cancelled_result(report)
 
         sync_failed = False
         if plan.deps or self._state.deps_pending:
@@ -397,6 +398,9 @@ class Pipeline:
                 self._save_state()
         elif report.updated:
             self.bus.write("依赖文件无变化，跳过 uv sync")
+
+        if self.cancelled:
+            return self._cancelled_result(report)
 
         if config.frontend.mode == "dev":
             report.frontend_action = "dev-server"
@@ -457,8 +461,7 @@ class Pipeline:
                 self.bus.write("前端源码无变化，跳过构建")
 
         if self.cancelled:
-            self.stop_all()
-            return PipelineResult(ok=False, report=report, failure=build_failure("已取消"), kind=KIND_CANCELLED)
+            return self._cancelled_result(report)
 
         if not config.launch.enabled:
             self.bus.write("配置里关闭了启动")
@@ -487,7 +490,11 @@ class Pipeline:
             self.state("已就绪", "（模拟）")
             return PipelineResult(ok=True, report=report, dev_servers=list(self.dev_servers))
 
+        if self.cancelled:
+            return self._cancelled_result(report)
         snapshot = backend.try_attach()
+        if self.cancelled:
+            return self._cancelled_result(report)
         if snapshot is not None:
             # Reuse the verified snapshot: probing again could miss a service that
             # exited in between and still report success.
@@ -533,6 +540,8 @@ class Pipeline:
     ) -> PipelineResult:
         relaunches = 0
         while True:
+            if self.cancelled:
+                return self._cancelled_result(report)
             try:
                 backend.spawn()
             except OSError as exc:
@@ -554,7 +563,9 @@ class Pipeline:
                 self.stop_backend()
                 self.stop_dev_servers()
                 raise
-            if result.relaunch and not self.cancelled:
+            if self.cancelled:
+                return self._cancelled_result(report)
+            if result.relaunch:
                 if relaunches < MAX_STARTUP_RELAUNCHES:
                     relaunches += 1
                     self.bus.write("启动期间存储位置已变更，重新启动 N.E.K.O …")
@@ -578,15 +589,7 @@ class Pipeline:
             text = result.reason or "启动未完成"
             # The backend we spawned is still alive on timeout; never leave it
             # holding the ports for the next launch.
-            self.stop_backend()
-            self.stop_dev_servers()
-            if self.cancelled:
-                return PipelineResult(
-                    ok=False,
-                    report=report,
-                    failure=build_failure("已取消"),
-                    kind=KIND_CANCELLED,
-                )
+            self.stop_all()
             return self._fail(report, text, exit_code=result.exit_code)
 
         if result.attached:
@@ -612,7 +615,6 @@ class Pipeline:
                     for project in self._installed_this_run
                 )
             ]
-            self._remind_plugin_mutation_origins(config)
             self.state("启动前端 dev server", "热更新模式")
             self.dev_servers = frontend_mod.start_dev_servers(
                 config,
@@ -623,15 +625,20 @@ class Pipeline:
                 on_started=self.dev_servers.append,
                 on_deps_result=self._record_deps_result,
                 plugin_server_port=backend.plugin_server_port(),
+                should_stop=lambda: self.cancelled,
             )
             if self.cancelled:
-                # npm install and waiting for vite can take minutes after readiness;
-                # cancel() during that window must not end in a successful result.
-                self.stop_all()
-                return PipelineResult(
-                    ok=False, report=report, failure=build_failure("已取消"), kind=KIND_CANCELLED
-                )
-            if backend.exited():
+                return self._cancelled_result(report)
+
+            # Check for a migration exit across the health probe as well as before it.
+            exited = backend.exited()
+            snapshot = None
+            if not exited and backend.ports:
+                snapshot = backend.healthy()
+                if self.cancelled:
+                    return self._cancelled_result(report)
+                exited = backend.exited()
+            if exited:
                 drain = getattr(backend, "drain_events", None)
                 if callable(drain):
                     drain()
@@ -655,8 +662,7 @@ class Pipeline:
             # exited or lost a service since wait_until_ready() returned. Only a
             # backend that reported ports can be probed again; readiness without
             # ports means wait_until_ready() had nothing to probe either.
-            if backend.ports:
-                snapshot = backend.healthy()
+            if snapshot is not None:
                 expected = getattr(backend, "instance_id", "") or report.instance_id
                 if not snapshot.ready or (expected and snapshot.instance_id != expected):
                     report.ready = False
@@ -667,6 +673,7 @@ class Pipeline:
                         "后端在启动前端 dev server 后失去就绪状态",
                         exit_code=exit_code,
                     )
+            self._remind_plugin_mutation_origins(config)
             if not self.dev_servers:
                 self.bus.write("没有 dev server 成功启动，前端可能不可用")
                 report.frontend_action = "dev-server-failed"

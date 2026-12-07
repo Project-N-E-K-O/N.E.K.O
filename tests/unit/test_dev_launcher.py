@@ -14,7 +14,10 @@ import subprocess
 import sys
 import threading
 import time
+from io import StringIO
 from pathlib import Path
+from textwrap import dedent
+from types import SimpleNamespace
 
 import pytest
 
@@ -37,6 +40,7 @@ from scripts.dev_launcher.errors import build_failure, classify, diagnostics_rep
 from scripts.dev_launcher.logbus import LogBus
 from scripts.dev_launcher.pipeline import KIND_REPO, Pipeline
 from scripts.dev_launcher.state import LaunchState
+from tests.process_isolation import child_process_env
 
 
 # --------------------------------------------------------------------------- #
@@ -567,16 +571,73 @@ def test_health_requires_the_app_signature() -> None:
         server.server_close()
 
 
-def test_health_probe_ignores_env_proxy(monkeypatch) -> None:
+def _run_launcher_probe(tmp_path: Path, source: str, *args: str, env=None) -> str:
+    result = subprocess.run(
+        [sys.executable, "-c", dedent(source), *args],
+        cwd=PROJECT_ROOT,
+        env={**child_process_env(tmp_path / "runtime", env), "PYTHONIOENCODING": "utf-8"},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=15,
+    )
+    assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
+    return result.stdout
+
+
+def test_health_probe_ignores_env_proxy(tmp_path: Path) -> None:
+    from http.server import BaseHTTPRequestHandler
+
+    requests: list[str] = []
+
+    class RejectingProxy(BaseHTTPRequestHandler):
+        def log_message(self, *_args) -> None:
+            pass
+
+        def do_GET(self) -> None:  # noqa: N802
+            requests.append(self.path)
+            self.send_error(502)
+
     server, port = _serve(_health_handler("N.E.K.O", "inst-1"))
+    proxy, proxy_port = _serve(RejectingProxy)
     try:
-        # A dead proxy in the environment must not affect a localhost probe.
-        monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
-        monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")
-        assert backend_mod.http_health(port, timeout=2) is not None
+        # Import the launcher in a fresh process so an opener accidentally built
+        # with the default proxy handlers at import time is also caught.
+        proxy_url = f"http://127.0.0.1:{proxy_port}"
+        env = dict(os.environ)
+        env.pop("REQUEST_METHOD", None)  # Avoid urllib's CGI-specific proxy behavior.
+        env.update(
+            http_proxy=proxy_url, HTTP_PROXY=proxy_url,
+            no_proxy="example.invalid", NO_PROXY="example.invalid",
+        )
+        _run_launcher_probe(
+            tmp_path,
+            """
+            import sys
+            import urllib.error
+            import urllib.request
+            from scripts.dev_launcher import backend
+
+            port = int(sys.argv[1])
+            url = f"http://127.0.0.1:{port}/health"
+            try:
+                with urllib.request.build_opener().open(url, timeout=2):
+                    raise AssertionError("the default opener must use the rejecting proxy")
+            except urllib.error.HTTPError as exc:
+                if exc.code != 502:
+                    raise
+            health = backend.http_health(port, timeout=2)
+            if health is None or health.get("instance_id") != "inst-1":
+                raise AssertionError("the launcher probe must reach the actual health endpoint")
+            """,
+            str(port),
+            env=env,
+        )
+        assert requests == [f"http://127.0.0.1:{port}/health"]
     finally:
-        server.shutdown()
-        server.server_close()
+        for listener in (server, proxy):
+            listener.shutdown()
+            listener.server_close()
 
 
 def test_all_services_must_share_one_instance() -> None:
@@ -1583,22 +1644,43 @@ def test_termination_handlers_do_nothing_on_windows(monkeypatch) -> None:
     assert installed == {}
 
 
+def _probe_termination_signals(tmp_path: Path, *signals: str) -> list[str]:
+    stdout = _run_launcher_probe(
+        tmp_path,
+        """
+        import os
+        import signal
+        import sys
+        from scripts.dev_launcher import __main__ as cli
+
+        first, *during_cleanup = [getattr(signal, name) for name in sys.argv[1:]]
+        # A signal without the launcher handler can terminate this child, never pytest.
+        for signum in (signal.SIGTERM, signal.SIGHUP):
+            signal.signal(signum, signal.SIG_DFL)
+        restore = cli.install_termination_handlers()
+        try:
+            try:
+                os.kill(os.getpid(), first)
+            except KeyboardInterrupt:
+                print("caught KeyboardInterrupt", flush=True)
+                for signum in during_cleanup:
+                    os.kill(os.getpid(), signum)
+                if during_cleanup:
+                    print("cleanup survived", flush=True)
+            else:
+                raise AssertionError("termination signal was not routed to KeyboardInterrupt")
+        finally:
+            restore()
+        """,
+        *signals,
+    )
+    return stdout.splitlines()
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals only")
 @pytest.mark.parametrize("signame", ["SIGTERM", "SIGHUP"])
-def test_termination_signals_raise_keyboard_interrupt(signame: str) -> None:
-    from scripts.dev_launcher import __main__ as cli
-
-    signum = getattr(signal, signame)
-    previous = signal.signal(signum, signal.SIG_DFL)
-    restore = None
-    try:
-        restore = cli.install_termination_handlers()
-        with pytest.raises(KeyboardInterrupt):
-            os.kill(os.getpid(), signum)
-    finally:
-        if restore is not None:
-            restore()
-        signal.signal(signum, previous)
+def test_termination_signals_raise_keyboard_interrupt(tmp_path: Path, signame: str) -> None:
+    assert "caught KeyboardInterrupt" in _probe_termination_signals(tmp_path, signame)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals only")
@@ -1657,29 +1739,10 @@ def test_install_skips_a_signal_that_is_already_ignored(monkeypatch) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals only")
-def test_a_second_signal_cannot_interrupt_the_cleanup() -> None:
-    from scripts.dev_launcher import __main__ as cli
-
-    old_hup = signal.signal(signal.SIGHUP, signal.SIG_DFL)
-    old_term = signal.signal(signal.SIGTERM, signal.SIG_DFL)
-    restore = None
-    try:
-        restore = cli.install_termination_handlers()
-        with pytest.raises(KeyboardInterrupt):
-            os.kill(os.getpid(), signal.SIGHUP)
-            time.sleep(0.05)
-
-        assert signal.getsignal(signal.SIGHUP) == signal.SIG_IGN
-        assert signal.getsignal(signal.SIGTERM) == signal.SIG_IGN
-
-        # The cleanup the first signal started must survive a second one.
-        os.kill(os.getpid(), signal.SIGHUP)
-        time.sleep(0.05)
-    finally:
-        if restore is not None:
-            restore()
-        signal.signal(signal.SIGHUP, old_hup)
-        signal.signal(signal.SIGTERM, old_term)
+def test_a_second_signal_cannot_interrupt_the_cleanup(tmp_path: Path) -> None:
+    # Both follow-up signals must be ignored after the first interrupts startup.
+    lines = _probe_termination_signals(tmp_path, "SIGHUP", "SIGHUP", "SIGTERM")
+    assert lines[-2:] == ["caught KeyboardInterrupt", "cleanup survived"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals only")
@@ -3273,12 +3336,14 @@ def test_drain_events_reports_an_incomplete_read() -> None:
 
 def test_a_blocked_log_sink_does_not_delay_control_events(monkeypatch) -> None:
     backend = backend_mod.Backend(_config(Path(".")), LogBus())
+    entered = threading.Event()
     release = threading.Event()
     written: list[str] = []
 
     def slow_write(line: str) -> None:
         written.append(line)
-        release.wait(timeout=2)
+        entered.set()
+        release.wait()
 
     monkeypatch.setattr(backend.bus, "write", slow_write)
 
@@ -3299,24 +3364,21 @@ def test_a_blocked_log_sink_does_not_delay_control_events(monkeypatch) -> None:
         stdout = FakeStdout()
 
     backend.process = FakeProcess()
-    backend._log_queue = __import__("queue").Queue()
-    backend._writer = threading.Thread(target=backend._forward_logs, daemon=True)
-    backend._writer.start()
+    backend._ensure_log_pipeline()
     reader = threading.Thread(target=backend._pump, daemon=True)
     reader.start()
     try:
-        deadline = time.monotonic() + 2
-        while time.monotonic() < deadline and not backend.relaunch_requested():
-            time.sleep(0.01)
+        assert entered.wait(timeout=2)
+        reader.join(timeout=2)
+        assert not reader.is_alive()
         assert backend.relaunch_requested() is True
-        deadline = time.monotonic() + 2
-        while time.monotonic() < deadline and not written:
-            time.sleep(0.01)
         assert written == ["plain log"]
     finally:
         release.set()
         reader.join(timeout=1)
+        assert backend._writer is not None
         backend._writer.join(timeout=1)
+        assert not reader.is_alive() and not backend._writer.is_alive()
 
 
 # --------------------------------------------------------------------------- #
@@ -3500,33 +3562,64 @@ def test_dev_mode_attach_handoff_succeeds_without_an_early_exit_failure(
 
 
 def _dev_reminder_lines(tmp_path: Path, monkeypatch, *, dotenv: str | None = None) -> list[str]:
-    _seed_, work = _seed(tmp_path)
+    work = tmp_path / "work"
+    work.mkdir()
+    _git(work, "init", "-b", "main")
+    _git(work, "commit", "--allow-empty", "-m", "initial")
     if dotenv is not None:
         (work / ".env").write_text(dotenv, encoding="utf-8")
-    seen_env: list[object] = []
 
-    def fake_start(config, bus, **_kwargs):
-        seen_env.append(os.environ.get("NEKO_PLUGIN_MUTATION_ALLOWED_ORIGINS"))
-        return []
+    key = "NEKO_PLUGIN_MUTATION_ALLOWED_ORIGINS"
+    parent_value = os.environ.get(key)
+    child_values: list[dict[str, str]] = []
+    real_popen = subprocess.Popen
+
+    def fake_popen(command, *args, **kwargs):
+        if command != ["noop"]:
+            return real_popen(command, *args, **kwargs)
+        env = kwargs["env"]
+        child_values.append({key: env[key]} if key in env else {})
+        return SimpleNamespace(stdout=StringIO(), poll=lambda: None)
 
     monkeypatch.setattr(frontend_mod, "frontend_outputs_missing", lambda repo: False)
-    monkeypatch.setattr(frontend_mod, "start_dev_servers", fake_start)
-    _ready_backend_stubs(monkeypatch)
+    # With the first project skipped, the plugin-manager gets the first actual port.
+    monkeypatch.setattr(
+        frontend_mod,
+        "start_dev_servers",
+        lambda *args, **kwargs: [SimpleNamespace(name="plugin-manager", port=5180)],
+    )
+    monkeypatch.setattr(backend_mod.Backend, "try_attach", lambda self: None)
+    monkeypatch.setattr(backend_mod.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(
+        backend_mod,
+        "wait_until_ready",
+        lambda *args, **kwargs: backend_mod.ReadyResult(ready=True, instance_id="test"),
+    )
     bus = LogBus()
     config = _config(
         work,
-        frontend=FrontendConfig(mode="dev", dev_servers=("plugin-manager",), dev_port=5180),
+        update=UpdateConfig(enabled=False),
+        frontend=FrontendConfig(mode="dev", dev_servers=("missing", "plugin-manager"), dev_port=5180),
         launch=LaunchConfig(enabled=True, command=("noop",)),
     )
+    pipeline = Pipeline(config, bus, state=LaunchState())
+    try:
+        result = pipeline.run(dry_run=False)
+    finally:
+        if pipeline.backend is not None:
+            assert pipeline.backend.drain_events(timeout=2)
+            if pipeline.backend._writer is not None:
+                pipeline.backend._writer.join(timeout=2)
+                assert not pipeline.backend._writer.is_alive()
 
-    Pipeline(config, bus, state=LaunchState()).run(dry_run=False)
+    assert result.ok
+    # Assert on the environment sent by the real Backend.spawn(), not a later lookup.
+    # A checkout .env is read by the source launcher, not injected into Popen here.
+    assert child_values == ([{key: parent_value}] if parent_value is not None else [{}])
+    assert os.environ.get(key) == parent_value
+    return [line for line in bus.tail(200) if key in line]
 
-    # The launcher only reminds; it never widens the backend's origin check itself.
-    assert seen_env == [os.environ.get("NEKO_PLUGIN_MUTATION_ALLOWED_ORIGINS")]
-    return [line for line in bus.tail(200) if "NEKO_PLUGIN_MUTATION_ALLOWED_ORIGINS" in line]
 
-
-@pytest.mark.usefixtures("official_origin")
 def test_dev_mode_reminds_about_plugin_mutation_origins(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.delenv("NEKO_PLUGIN_MUTATION_ALLOWED_ORIGINS", raising=False)
 
@@ -3536,7 +3629,6 @@ def test_dev_mode_reminds_about_plugin_mutation_origins(tmp_path: Path, monkeypa
     assert "NEKO_PLUGIN_MUTATION_ALLOWED_ORIGINS=http://localhost:5180" in lines[0]
 
 
-@pytest.mark.usefixtures("official_origin")
 def test_dev_mode_reminder_is_silent_when_the_origin_is_configured(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -3545,7 +3637,6 @@ def test_dev_mode_reminder_is_silent_when_the_origin_is_configured(
     assert _dev_reminder_lines(tmp_path, monkeypatch) == []
 
 
-@pytest.mark.usefixtures("official_origin")
 def test_dev_mode_reminder_reads_the_checkout_dotenv(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.delenv("NEKO_PLUGIN_MUTATION_ALLOWED_ORIGINS", raising=False)
 

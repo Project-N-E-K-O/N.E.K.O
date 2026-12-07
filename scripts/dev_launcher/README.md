@@ -20,21 +20,25 @@
 
 ## 快速开始
 
+首次使用先在启动器所在检出执行 `uv sync`，准备 Python 环境。之后由启动器按需同步目标检出的依赖。
+
 ```bash
 # 1. 生成配置，把 repo.path 改成你的检出目录
-uv run python -m scripts.dev_launcher --init-config
+uv run --no-sync python -m scripts.dev_launcher --init-config
 
-# 2. 空跑一遍，看看会做什么（不改任何文件）
-uv run python -m scripts.dev_launcher --dry-run
+# 2. 空跑一遍，不更新检出或同步依赖
+uv run --no-sync python -m scripts.dev_launcher --dry-run
 
 # 3. 正式运行
-uv run python -m scripts.dev_launcher --config dev_launcher.toml
+uv run --no-sync python -m scripts.dev_launcher --config dev_launcher.toml
 ```
+
+`--no-sync` 只跳过**外层** `uv run` 的隐式同步；正式运行仍会按启动器自己的计划同步依赖。
 
 `--no-update` 跳过 git 更新；`--no-launch` 只准备当前环境，不启动后端。
 
 如果更新差异读取失败，先重试。若旧基准确实无法取回（例如在原路径重新浅克隆），
-运行 `uv run python -m scripts.dev_launcher --config dev_launcher.toml --recover-update`：
+运行 `uv run --no-sync python -m scripts.dev_launcher --config dev_launcher.toml --recover-update`：
 本次跳过拉取，先保存依赖同步和前端构建待办，再清除旧基准并重新准备当前检出。
 如果恢复在清除旧基准前中断，而旧基准仍无法解析，请再次运行 `--recover-update`；
 `--no-update` 只跳过拉取，不能修复缺失的基准。旧基准已清除或仍可解析时，普通启动即可重试待办。
@@ -103,7 +107,7 @@ slow_seconds = 180
   避免启动时再隐式同步一次又失败（例如离线）。
 - **先记待办，成功再清**：算完本次 diff 就把「欠 uv sync / 欠一次前端构建 / 欠一次 npm 安装」
   写进状态文件，任何一步被跳过（复用后端、`--no-launch`）或中途按了 Ctrl+C，下次启动都会补上。
-- **前端按需**：`frontend/` 或构建脚本有变化、或 `maintain_local.BUILD_OUTPUTS` 缺失时才构建；
+- **前端按需**：`frontend/`、打包时嵌入的静态 SDK 或构建脚本有变化，或 `maintain_local.BUILD_OUTPUTS` 缺失时才构建；
   失败同样下次重试。构建失败且产物仍缺失时只降级警告（页面可能不可用），不阻止启动。
 - **dev 模式**：产物缺失、上次构建失败、或**改动落在 dev server 项目之外**（例如主聊天界面
   `frontend/react-neko-chat`，后端直接提供它的打包产物）时，先构建一次再启动 `npm run dev`；
@@ -117,14 +121,15 @@ slow_seconds = 180
 - **dev 模式下的插件管理页**：插件服务默认只信任主服务和插件服务端口上的本地来源，vite 页面
   （`http://localhost:<dev_port>`，默认 5173）拿不到 CSRF token，启动 / 停止 / 安装插件都会被拦下。
   使用 `frontend.mode = "dev"` 前，请在启动器所在环境或检出目录的 `.env` 里设置
-  `NEKO_PLUGIN_MUTATION_ALLOWED_ORIGINS=http://localhost:5173`（改了 `dev_port` 要同步改；多个来源用逗号分隔）。
-  启动器**不会**自动注入这个变量（仓库有意让开发者显式开启），未设置时只在日志里提醒一次。
+  `NEKO_PLUGIN_MUTATION_ALLOWED_ORIGINS=http://localhost:5173`（以插件管理 dev server 实际监听的 URL 为准；
+  多个来源用逗号分隔）。启动器**不会**自动注入这个变量，未设置时只在日志里提示实际来源。
   详见 [`frontend/plugin-manager/README.md`](../../frontend/plugin-manager/README.md)。
 - **复用已有后端时**：不启动前端 dev server（避免白起 vite 又被立刻关掉），日志会说明跳过。
   拉起的源码后端发现默认端口上已有完整的 N.E.K.O、发出 `attach_existing` 并以 0 退出时，
-  也按复用处理（`reuse_existing = false` 时报失败），不会误报为「后端进程提前退出」。
-- **就绪判定不只看端口**：三个服务的 `/health` 必须都返回 `app = "N.E.K.O"`、`status = ok`，
-  且 `instance_id` 与本进程从 `port_event` / `port_plan` 拿到的实例标识一致。
+  也按复用处理（`reuse_existing = false` 时报失败），不会误报为「后端进程提前退出」。显式设置
+  `NEKO_RUNTIME_STATE_DIR` 时，必须由该目录的运行记录确认同一实例，否则报告冲突，不跨目录接管。
+- **就绪判定不只看端口**：主服务、记忆服务和工具服务的三个不同端口必须分别报告对应的 `/health` 角色，
+  都返回 `app = "N.E.K.O"`、`status = ok`，且 `instance_id` 与本进程从 `port_event` / `port_plan` 拿到的实例标识一致。
 - **失败要清干净**：本次拉起的后端和 dev server 在失败、超时、取消（含启动过程中的
   Ctrl+C 和别的异常）时都会被停掉，不会留下占端口的残留进程；成功启动后交给 CLI 管理
   （复用的已有实例不会被停）。停止 dev server 时按进程组结束：`npm run` 只是包装进程，
@@ -137,7 +142,8 @@ slow_seconds = 180
 ## 测试
 
 ```bash
-uv run pytest tests/unit/test_dev_launcher.py tests/unit/test_dev_launcher_safety.py tests/unit/test_dev_launcher_redaction.py
+uv run pytest tests/unit/test_dev_launcher.py tests/unit/test_dev_launcher_safety.py \
+  tests/unit/test_dev_launcher_ownership.py tests/unit/test_dev_launcher_redaction.py
 ```
 
 覆盖配置解析、真实临时仓库上的 fetch/merge、分叉、分支守卫、健康检查的实例一致性、

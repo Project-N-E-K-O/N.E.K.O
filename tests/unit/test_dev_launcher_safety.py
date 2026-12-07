@@ -15,9 +15,9 @@ import pytest
 
 from scripts.dev_launcher import __main__ as cli
 from scripts.dev_launcher import backend, frontend, gitops
-from scripts.dev_launcher.config import FastGithubConfig, FrontendConfig, UpdateConfig
+from scripts.dev_launcher.config import FastGithubConfig, FrontendConfig, LaunchConfig, UpdateConfig
 from scripts.dev_launcher.logbus import LogBus
-from scripts.dev_launcher.pipeline import Pipeline, PipelineResult, RunReport
+from scripts.dev_launcher.pipeline import KIND_CANCELLED, Pipeline, PipelineResult, RunReport
 from scripts.dev_launcher.state import LaunchState
 from tests.unit.test_dev_launcher import _commit_all, _config, _dev_config, _git
 
@@ -392,3 +392,134 @@ def test_explicit_recovery_replaces_missing_base_with_durable_work(work, tmp_pat
     assert not pending.pending_update_base
     assert not pending.deps_pending  # Successful sync is recorded independently.
     assert pending.frontend_pending  # Failed preparation still needs a retry.
+
+
+@pytest.mark.parametrize("synced", [True, False])
+def test_cancel_during_uv_sync_does_not_start_frontend(work, tmp_path, monkeypatch, synced):
+    state_path = tmp_path / "launcher-state.json"
+    project = "frontend/plugin-manager"
+    package = work / project / "package.json"
+    package.parent.mkdir(parents=True)
+    package.write_text("{}", encoding="utf-8")
+    launch = Pipeline(_config(work, state_path=state_path, update=UpdateConfig(enabled=False)), LogBus())
+    LaunchState(deps_pending=True, frontend_pending=True, node_deps_pending={project: True}).save(state_path)
+
+    def sync(*args, **kwargs):
+        launch.cancel()
+        return synced
+
+    monkeypatch.setattr(frontend, "sync_dependencies", sync)
+    monkeypatch.setattr(frontend, "ensure_node_dependencies", lambda *a, **k: pytest.fail("started npm after cancel"))
+    monkeypatch.setattr(frontend, "build_frontend", lambda *a, **k: pytest.fail("built frontend after cancel"))
+    result = launch.run()
+
+    assert not result.ok and result.kind == KIND_CANCELLED
+    assert result.report.deps_synced is synced
+    saved = LaunchState.load(state_path)
+    assert saved.deps_pending is not synced
+    assert saved.frontend_pending
+    assert saved.node_deps_pending == {project: True}
+
+
+@pytest.mark.parametrize("reuse", [False, True])
+def test_cancel_while_confirming_backend_readiness(work, monkeypatch, reuse):
+    config = _config(work, update=UpdateConfig(enabled=False), launch=LaunchConfig())
+    launch = Pipeline(config, LogBus())
+    stopped = []
+    spawned = []
+    monkeypatch.setattr(frontend, "frontend_outputs_missing", lambda repo: False)
+
+    def attach(instance):
+        if reuse:
+            instance.attached = True
+            launch.cancel()
+            return backend.HealthSnapshot(True, "existing", {}, ())
+        return None
+
+    def ready(*args, **kwargs):
+        launch.cancel()
+        return backend.ReadyResult(ready=True, instance_id="owned")
+
+    monkeypatch.setattr(backend.Backend, "try_attach", attach)
+    monkeypatch.setattr(backend.Backend, "spawn", lambda self: spawned.append(self))
+    monkeypatch.setattr(backend.Backend, "stop", lambda self: stopped.append(self))
+    monkeypatch.setattr(backend, "wait_until_ready", ready)
+    result = launch.run()
+
+    assert not result.ok and result.kind == KIND_CANCELLED
+    assert not result.report.ready
+    assert spawned == stopped
+    assert len(stopped) == (0 if reuse else 1)
+
+
+def test_cancel_after_dev_install_does_not_spawn_or_install_next_project(tmp_path, monkeypatch):
+    config = _config(tmp_path, frontend=FrontendConfig(mode="dev", dev_servers=("plugin-manager", "second")))
+    for name in config.frontend.dev_servers:
+        package = tmp_path / "frontend" / name / "package.json"
+        package.parent.mkdir(parents=True)
+        package.write_text("{}", encoding="utf-8")
+    installed = []
+    stopped = False
+    flags = {"frontend/plugin-manager": True, "frontend/second": True}
+
+    def install(directory, *args, **kwargs):
+        nonlocal stopped
+        installed.append(directory.name)
+        stopped = True
+        return True
+
+    monkeypatch.setattr(frontend.shutil, "which", lambda name: "npm")
+    monkeypatch.setattr(frontend, "_port_open", lambda port: False)
+    monkeypatch.setattr(frontend, "ensure_node_dependencies", install)
+    monkeypatch.setattr(frontend.subprocess, "Popen", lambda *a, **k: pytest.fail("started Vite after cancel"))
+    assert frontend.start_dev_servers(config, LogBus(), dry_run=False, pending=flags, should_stop=lambda: stopped) == []
+    assert installed == ["plugin-manager"]
+    assert flags == {"frontend/second": True}
+
+
+def test_dev_health_recheck_keeps_a_clean_migration_handoff(work, monkeypatch):
+    config = dataclasses.replace(_dev_config(work), update=UpdateConfig(enabled=False))
+    saw = []
+    stopped = []
+    monkeypatch.setattr(frontend, "frontend_outputs_missing", lambda repo: False)
+    monkeypatch.setattr(frontend, "start_dev_servers", lambda *a, **k: [])
+    monkeypatch.setattr(backend.Backend, "try_attach", lambda self: None)
+    monkeypatch.setattr(backend.Backend, "spawn", lambda self: self.ports.update(MAIN_SERVER_PORT=48911))
+    monkeypatch.setattr(backend.Backend, "exited", lambda self: "health" in saw)
+
+    def unhealthy(self):
+        saw.append("health")
+        return backend.HealthSnapshot(False, "", {}, ())
+
+    monkeypatch.setattr(backend.Backend, "healthy", unhealthy)
+    monkeypatch.setattr(backend.Backend, "exit_code", property(lambda self: 0))
+    monkeypatch.setattr(backend.Backend, "drain_events", lambda self: saw.append("drained") or True)
+    monkeypatch.setattr(backend.Backend, "relaunch_requested", lambda self: "drained" in saw)
+    monkeypatch.setattr(backend.Backend, "stop", lambda self: stopped.append(self))
+    monkeypatch.setattr(backend, "wait_until_ready", lambda *a, **k: backend.ReadyResult(ready=True))
+    result = Pipeline(config, LogBus()).run()
+
+    assert result.ok and not result.report.ready
+    assert saw == ["health", "drained"]
+    assert not stopped
+    assert result.backend.relaunch_requested()
+
+
+@pytest.mark.parametrize("mode", ["build", "dev"])
+def test_embedded_static_sdk_change_rebuilds_even_with_existing_dist(work, tmp_path, monkeypatch, mode):
+    state_path = tmp_path / "launcher-state.json"
+    base = gitops.current_head(work)
+    sdk = work / "static/plugin-ui-sdk/display.js"
+    sdk.parent.mkdir(parents=True)
+    sdk.write_text("// a new SDK", encoding="utf-8")
+    _commit_all(work, "change embedded SDK")
+    LaunchState(pending_update_base=base).save(state_path)
+    config = _config(work, state_path=state_path, frontend=FrontendConfig(mode=mode), update=UpdateConfig(enabled=False))
+    builds = []
+    monkeypatch.setattr(frontend, "frontend_outputs_missing", lambda repo: False)
+    monkeypatch.setattr(frontend, "build_frontend", lambda *a, **k: builds.append(True) or True)
+    result = Pipeline(config, LogBus()).run()
+
+    assert result.ok
+    assert builds == [True]
+    assert not frontend.frontend_files_changed(["static/plugin-ui-sdk/README.md", "static/app/app.js"])
