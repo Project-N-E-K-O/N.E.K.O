@@ -440,3 +440,29 @@ test('switching the feature off and on keeps backing off', async () => {
     await h.run(13);
     assert.equal(h.sources.length, count + 1);
 });
+
+test('a built-in player turned down to zero does not count as music', async () => {
+    const h = harness();
+    h.window.getMusicPlaybackSnapshot = () => ({ audible: true, muted: true, volume: 0 });
+    h.emit('neko-music-playback-change');
+    await h.run(0.1);
+    assert.equal(h.stream.url, '/api/music/groove/stream');
+    h.window.getMusicPlaybackSnapshot = () => ({ audible: true, muted: false, volume: 0.4 });
+    h.emit('neko-music-playback-change');
+    assert.equal(h.stream.url, '/api/music/groove/stream?include_self=true');
+});
+
+test('a refusal right before the page is hidden still backs off', async () => {
+    const h = harness();
+    await h.run(0.5);
+    for (let i = 0; i < 3; i++) { h.stream.readyState = 2; await h.run(1 / 60); while (h.sources[h.sources.length - 1].readyState === 2) await h.run(1); }
+    h.stream.readyState = 2;            // refused a fourth time ...
+    h.context.document.hidden = true;   // ... and the window is hidden before the next tick
+    await h.run(1.1);
+    h.context.document.hidden = false;
+    const count = h.sources.length;
+    await h.run(3);
+    assert.equal(h.sources.length, count, 'the 8 s back-off still applies');
+    await h.run(6);
+    assert.equal(h.sources.length, count + 1);
+});
