@@ -1101,6 +1101,12 @@ def test_voice_dispatched_survives_discard_until_terminal_commission_end():
     mgr._tainted_commissions = set()
     mgr._ask_dialogue_fork_max_requests = {}
     mgr._held_by = {}
+    mgr._queue = []
+    mgr._taking_up = set()
+    mgr._requeueing = set()
+    mgr._winding_up = {}
+    mgr._refused_more = set()
+    mgr._usage_asks = {}
     mgr._tree_commission_changed = lambda _c, _p: None
 
     # Transient discard (e.g. start failure before opening) keeps voice origin mark.
@@ -1109,7 +1115,7 @@ def test_voice_dispatched_survives_discard_until_terminal_commission_end():
 
     # Terminal transition (done / cancelled) clears the voice origin mark.
     mgr._on_commission_change(
-        SimpleNamespace(id="c-voice", status="done", route="task_agent", session_id=None),
+        SimpleNamespace(id="c-voice", status="done", route="task_agent", session_id=None, parent_id=None),
         "working",
     )
     assert "c-voice" not in mgr._voice_dispatched

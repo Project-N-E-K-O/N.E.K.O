@@ -313,7 +313,7 @@ def test_clean_c_prompts_preserve_structure_watermark_and_scope_schema(lang: str
     for needle in (*TURN_CHECK_VERDICTS, *TURN_CHECK_SCOPES, '"verdict"', '"task"', '"scope"'):
         assert needle in prompt, f"{lang}: missing {needle}"
     l7 = lines[-1]
-    assert "external|settings|both" in l7
+    assert "external|settings|builtin|both" in l7
     assert l7.index('"verdict"') < l7.index('"task"') < l7.index('"scope"')
 
 

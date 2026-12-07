@@ -2207,3 +2207,177 @@ async def test_real_itunes_integration():
         raise e
     finally:
         await crawler.close()
+
+
+async def _race_one_vs_one_more_time(strict_title: bool):
+    import asyncio as _asyncio
+
+    def crawler(rows, delay=0.0):
+        mock = MagicMock()
+        mock._cookie_invalid = False
+
+        async def search(*_args, **_kwargs):
+            if delay:
+                await _asyncio.sleep(delay)
+            return rows
+
+        mock.search = search
+        return mock
+
+    empty = []
+    crawlers = {
+        'netease': crawler(empty),
+        'qqmusic': crawler(empty),
+        'itunes': crawler([{'name': 'One', 'artist': 'Metallica', 'url': 'https://example.test/one.m4a'}], delay=0.05),
+        'soundcloud': crawler([{'name': 'One More Time', 'artist': 'Metallica', 'url': 'https://example.test/omt.mp3'}]),
+        'fma': crawler(empty),
+        'bandcamp': crawler(empty),
+    }
+    with (
+        patch('utils.music_crawlers.get_music_crawlers', return_value=crawlers),
+        patch('utils.music_crawlers.is_china_region', return_value=False),
+    ):
+        return await fetch_music_content(
+            'One Metallica', limit=1, requested_song='One', requested_artist='Metallica',
+            bypass_recommendation_dedupe=True, strict_title=strict_title,
+        )
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_a_strict_title_request_is_not_won_by_a_longer_title_found_first():
+    response = await _race_one_vs_one_more_time(strict_title=True)
+    assert response['success'] is True
+    assert [row['name'] for row in response['data']] == ['One']
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_without_strict_title_the_search_keeps_its_own_matching():
+    # Default callers are unchanged: the search's own pick may take a longer title.
+    response = await _race_one_vs_one_more_time(strict_title=False)
+    assert response['success'] is True
+    assert response['data'][0]['name'] == 'One More Time'
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("requested, candidate, ok", [
+    ("One", "One", True),
+    ("One", "One (Remastered)", True),
+    ("One", "One - Live", True),
+    ("One", "One More Time", False),
+    ("One", "One-Eyed", False),
+    ("Don't Look Back in Anger", "Don’t Look Back in Anger (Live)", True),
+    ("", "One", False),
+])
+def test_requested_title_matches(requested, candidate, ok):
+    from utils.music_crawlers import requested_title_matches
+
+    assert requested_title_matches(requested, candidate) is ok
+
+
+@pytest.mark.unit
+def test_strict_title_decides_the_title_alone_and_still_checks_the_artist():
+    from utils.music_crawlers import _filter_requested_music_results
+
+    rows = [
+        {'name': 'One More Time', 'artist': 'Oasis'},
+        {'name': 'Don’t (Live)', 'artist': 'Oasis'},
+        {'name': "Don't", 'artist': 'Someone Else'},
+    ]
+    picked = _filter_requested_music_results(rows, requested_song="Don't", requested_artist='Oasis', strict_title=True)
+    assert [r['name'] for r in picked] == ['Don’t (Live)']
+    assert _filter_requested_music_results(
+        [{'name': 'One More Time', 'artist': 'Daft Punk'}],
+        requested_song='One', requested_artist='Daft Punk', strict_title=True,
+    ) == []
+    # The default mode keeps its own heuristics.
+    assert _filter_requested_music_results(
+        [{'name': 'One More Time', 'artist': 'Daft Punk'}],
+        requested_song='One', requested_artist='Daft Punk',
+    )[0]['name'] == 'One More Time'
+
+
+@pytest.mark.unit
+def test_strict_title_keeps_every_version_of_the_song_exact_first():
+    from utils.music_crawlers import _filter_requested_music_results
+
+    rows = [
+        {'name': 'One (Live)', 'artist': 'Metallica', 'url': 'https://example.test/live'},
+        {'name': 'One More Time', 'artist': 'Metallica', 'url': 'https://example.test/omt'},
+        {'name': 'One', 'artist': 'Metallica', 'url': 'https://example.test/one'},
+    ]
+    picked = _filter_requested_music_results(rows, requested_song='One', requested_artist='Metallica', strict_title=True)
+    # Both versions stay for the audio check, the exact title first.
+    assert [r['name'] for r in picked] == ['One', 'One (Live)']
+
+
+@pytest.mark.unit
+def test_strict_title_ranks_the_closer_artist_first_among_same_titles():
+    from utils.music_crawlers import _filter_requested_music_results
+
+    rows = [
+        {'name': '晴天', 'artist': '周杰伦翻唱社', 'url': 'https://example.test/cover'},
+        {'name': '晴天', 'artist': '周杰伦', 'url': 'https://example.test/original'},
+    ]
+    picked = _filter_requested_music_results(rows, requested_song='晴天', requested_artist='周杰伦', strict_title=True)
+    assert [r['url'] for r in picked] == ['https://example.test/original', 'https://example.test/cover']
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_a_dead_link_of_one_version_does_not_hide_another():
+    rows = [
+        {'name': 'One (Live)', 'artist': 'Metallica', 'url': 'https://example.test/live'},
+        {'name': 'One', 'artist': 'Metallica', 'url': 'https://example.test/one'},
+    ]
+
+    def crawler(result):
+        mock = MagicMock()
+        mock._cookie_invalid = False
+        mock.search = AsyncMock(return_value=result)
+        return mock
+
+    async def playable(candidates, **_kwargs):
+        return [c for c in candidates if not c['url'].endswith('/one')]  # "One" is dead
+
+    crawlers = {name: crawler([]) for name in ('netease', 'qqmusic', 'soundcloud', 'fma', 'bandcamp')}
+    crawlers['itunes'] = crawler(rows)
+    with (
+        patch('utils.music_crawlers.get_music_crawlers', return_value=crawlers),
+        patch('utils.music_crawlers.is_china_region', return_value=False),
+        patch('utils.music_crawlers.filter_playable_candidates', side_effect=playable),
+    ):
+        response = await fetch_music_content(
+            'One Metallica', limit=1, requested_song='One', requested_artist='Metallica',
+            bypass_recommendation_dedupe=True, verify_audio=True, strict_title=True,
+        )
+    assert response['success'] is True
+    assert [r['name'] for r in response['data']] == ['One (Live)']
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_a_strict_title_request_keeps_the_exact_title_first_after_the_final_reorder():
+    rows = [
+        {'name': 'D.I.S.C.O. (Live)', 'artist': 'Ottawan', 'url': 'https://example.test/live'},
+        {'name': 'DISCO', 'artist': 'Ottawan', 'url': 'https://example.test/exact'},
+    ]
+
+    def crawler(result):
+        mock = MagicMock()
+        mock._cookie_invalid = False
+        mock.search = AsyncMock(return_value=result)
+        return mock
+
+    crawlers = {name: crawler([]) for name in ('netease', 'qqmusic', 'soundcloud', 'fma', 'bandcamp')}
+    crawlers['itunes'] = crawler(rows)
+    with (
+        patch('utils.music_crawlers.get_music_crawlers', return_value=crawlers),
+        patch('utils.music_crawlers.is_china_region', return_value=False),
+    ):
+        response = await fetch_music_content(
+            'D.I.S.C.O.', limit=2, requested_song='D.I.S.C.O.',
+            bypass_recommendation_dedupe=True, strict_title=True,
+        )
+    assert [r['name'] for r in response['data']] == ['DISCO', 'D.I.S.C.O. (Live)']

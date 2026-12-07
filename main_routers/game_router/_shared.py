@@ -85,13 +85,20 @@ def _log_game_debug_material(
     )
 
 
-def _infer_service_source(base_url: str, model: str = "", api_type: str = "") -> Dict[str, str]:
-    """Infer a compact provider label for logs/debug responses."""
+def _infer_service_source(
+    base_url: str, model: str = "", api_type: str = "", api_protocol: str = "",
+) -> Dict[str, str]:
+    """A compact provider label for logs / debug responses, from the explicit fields only.
+
+    The label is the slot's request dialect (the chosen provider key, or a
+    custom slot's protocol), else its realtime api type, else ``custom``. The
+    address and the model name are reported as they are but never used to name
+    a provider.
+    """
     raw_url = str(base_url or "").strip()
     raw_model = str(model or "").strip()
     raw_api_type = str(api_type or "").strip()
-    model_lower = raw_model.lower()
-    api_lower = raw_api_type.lower()
+    raw_dialect = str(api_protocol or "").strip()
 
     host = ""
     try:
@@ -99,25 +106,7 @@ def _infer_service_source(base_url: str, model: str = "", api_type: str = "") ->
     except Exception:
         host = ""
 
-    provider = "unknown"
-    if api_lower == "local" or host in {"localhost", "127.0.0.1"}:
-        provider = "local"
-    elif api_lower == "gemini" or "gemini" in model_lower or "googleapis.com" in host or "generativelanguage" in host:
-        provider = "gemini"
-    elif "qwen" in model_lower or "dashscope" in host or "aliyuncs.com" in host:
-        provider = "qwen"
-    elif "glm" in model_lower or "bigmodel.cn" in host:
-        provider = "glm"
-    elif "gpt" in model_lower or "openai" in host:
-        provider = "openai"
-    elif "openrouter" in host:
-        provider = "openrouter"
-    elif "lanlan.app" in host and "free" in model_lower:
-        provider = "lanlan-free"
-    elif api_lower:
-        provider = api_lower
-    elif host:
-        provider = host
+    provider = raw_dialect.lower() or raw_api_type.lower() or "custom"
 
     label_parts = [provider]
     if raw_model:
@@ -127,6 +116,7 @@ def _infer_service_source(base_url: str, model: str = "", api_type: str = "") ->
         "provider": provider,
         "model": raw_model,
         "api_type": raw_api_type,
+        "api_protocol": raw_dialect,
         "base_url": raw_url,
         "host": host,
         "label": " / ".join(label_parts),

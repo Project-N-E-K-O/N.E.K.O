@@ -287,7 +287,7 @@ def _needs_anthropic(cfg: WarmupConfig) -> bool:
     from utils.llm_client.anthropic_client import _is_anthropic_endpoint
 
     return any(
-        _is_anthropic_endpoint(slot.get("base_url"), slot.get("provider_type"))
+        _is_anthropic_endpoint(provider_type=slot.get("provider_type"), dialect=slot.get("api_protocol"))
         for slot in cfg.llm_slot_configs
     )
 
@@ -304,7 +304,9 @@ def _needs_gemini(cfg: WarmupConfig) -> bool:
     from utils.genai_route import is_native_genai_route
 
     return any(
-        is_native_genai_route(str(slot.get("model") or ""), str(slot.get("base_url") or ""))
+        is_native_genai_route(
+            str(slot.get("model") or ""), str(slot.get("base_url") or ""), dialect=slot.get("api_protocol"),
+        )
         for slot in cfg.llm_slot_configs
     )
 

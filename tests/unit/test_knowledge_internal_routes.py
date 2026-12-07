@@ -437,13 +437,14 @@ async def test_one_bad_text_does_not_fail_its_whole_batch(monkeypatch):
     service = _ready_embedding_service(monkeypatch)
 
     def infer(texts):
-        if "poison" in texts:
+        if any(text.endswith("poison") for text in texts):
             raise RuntimeError("tokenizer choked")
         return [[float(len(text))] for text in texts]
 
     monkeypatch.setattr(service, "_infer_blocking", infer)
     shared = knowledge_routes._SharedEmbedder(service)
-    assert await shared.embed_batch(["ok", "poison", "fine"]) == [[2.0], None, [4.0]]
+    # Cards reach the model behind "Document: " (10 characters).
+    assert await shared.embed_batch(["ok", "poison", "fine"]) == [[12.0], None, [14.0]]
     assert service.is_available()
 
 
@@ -463,14 +464,14 @@ async def test_items_after_failing_ones_are_still_tried(monkeypatch):
     service = _ready_embedding_service(monkeypatch)
 
     def infer(texts):
-        if any(text.startswith("bad") for text in texts):
+        if any(text.startswith("Document: bad") for text in texts):
             raise RuntimeError("tokenizer choked")
         return [[float(len(text))] for text in texts]
 
     monkeypatch.setattr(service, "_infer_blocking", infer)
     shared = knowledge_routes._SharedEmbedder(service)
     # Two separate bad texts first: the healthy rest is not failed untried.
-    assert await shared.embed_batch(["bad1", "bad2", "ok", "fine"]) == [None, None, [2.0], [4.0]]
+    assert await shared.embed_batch(["bad1", "bad2", "ok", "fine"]) == [None, None, [12.0], [14.0]]
 
 
 async def test_cross_site_browser_requests_are_refused(client):

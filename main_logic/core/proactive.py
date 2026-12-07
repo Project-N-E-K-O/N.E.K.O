@@ -1646,6 +1646,8 @@ class ProactiveMixin:
                 )
                 return False
             self.current_speech_id = str(uuid4())
+            # A turn she starts herself: the toolkit refuses calls from it.
+            self._assistant_turn_speech_id = self.current_speech_id
             self._tts_done_queued_for_turn = False
             self._tts_done_pending_until_ready = False
             claim_sid = self.current_speech_id
@@ -2521,6 +2523,10 @@ class ProactiveMixin:
                 if voice_sess.on_sid_rotate is not None:
                     try:
                         await voice_sess.on_sid_rotate()
+                        # This rotation starts her turn; it does not continue
+                        # a tool call of the turn before it.
+                        if isinstance(getattr(self, "_tool_continued_from", None), dict):
+                            self._tool_continued_from.pop(str(self.current_speech_id or ""), None)
                     except asyncio.CancelledError:
                         raise
                     except Exception as exc:
@@ -3119,6 +3125,8 @@ class ProactiveMixin:
                     self.pending_agent_callbacks.extend(active_callbacks)
                     return False
                 self.current_speech_id = str(uuid4())
+                # A turn she starts herself: the toolkit refuses calls from it.
+                self._assistant_turn_speech_id = self.current_speech_id
                 self._tts_done_queued_for_turn = False
                 self._tts_done_pending_until_ready = False
                 proactive_sid = self.current_speech_id

@@ -174,6 +174,7 @@ def test_fact_extraction_ai_aware_inlines_rubric_and_event_when_schema(lang):
         "{MASTER_NAME}",
         "{KNOWN_POOL}",
         "{CONVERSATION}",
+        "{NOW}",
     }, lang
 
 

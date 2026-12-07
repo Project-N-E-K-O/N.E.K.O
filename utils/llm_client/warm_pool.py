@@ -65,7 +65,9 @@ def _normalize_pool_kwargs(base_url: str, provider_type: str | None, kwargs: dic
         return {}
     from .anthropic_client import _is_anthropic_endpoint
 
-    is_anthropic = _is_anthropic_endpoint(base_url, provider_type)
+    is_anthropic = _is_anthropic_endpoint(
+        provider_type=provider_type, dialect=kwargs.get("api_protocol"),
+    )
     normalized: dict[str, Any] = {}
     for k, v in kwargs.items():
         if k == "rolling_tail" and v is False:

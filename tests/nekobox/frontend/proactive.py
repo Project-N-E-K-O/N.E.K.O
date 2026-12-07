@@ -36,14 +36,19 @@ back to the initial pace.
 
 What is an approximation, and why it is acceptable for a text-only sandbox:
 
-- The page has gates this model treats as always open: tutorial and
-  ice-breaker periods, the goodbye state, a game route being active, another
-  window being the leader, the system having just woken from sleep.
+- The new-user icebreaker's hold (while it runs, and for two hours after
+  one left unfinished) and the conversation settings (proactive chat off,
+  its modes, its interval) are the page's features
+  (:mod:`tests.nekobox.frontend.features`); the engine asks them before every
+  firing. The tour itself is not played. The other gates of the page are
+  treated as always open: the goodbye state, a game route being active,
+  another window being the leader, the system having just woken from sleep.
 - "The input box is focused or the user is typing" delays the page's timer by
   at least 30 s; here the simulated user never has a half-typed message while
   idle, so only the rule "no request within 20 s of a user message" is kept.
 - Music modes need a player; the headless frontend always reports that
-  nothing is playing.
+  nothing is playing. A song card waiting for a decision counts as music
+  taken, as on the page; an accepted song is never played.
 - The page skips a firing while NEKO is still speaking; speech is off here.
 """
 from __future__ import annotations

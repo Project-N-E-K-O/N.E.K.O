@@ -33,6 +33,22 @@ from ._shared import (
     safe_importance,
 )
 
+
+def _prompt_clock(messages: list, conversation_at: datetime | None) -> datetime | None:
+    """The clock the pinned section resolves ``event_when`` offsets against.
+
+    The extraction prompt states the latest timed message as "now"
+    (``conversation_present``), so the pinned section uses that same time.
+    The caller's ``conversation_at`` is often a later row the prompt never
+    shows (the window's last row is usually the character's reply), and on
+    either side of midnight a day apart; it is only the fallback for messages
+    with no known time.
+    """
+    from memory.long_term_sync import conversation_present
+
+    return conversation_present(messages) or conversation_at
+
+
 class SignalsMixin:
     async def _aload_signal_targets(
         self, lanlan_name: str,
@@ -470,6 +486,7 @@ class SignalsMixin:
         - dispatch failure (caller side) → the caller doesn't call amark;
           retried next round
         """
+        conversation_at = _prompt_clock(messages, conversation_at)
         extracted = await self._allm_extract_facts(
             lanlan_name, messages, treat_malformed_as_failure=True,
         )
@@ -669,6 +686,7 @@ class SignalsMixin:
         # It is not a transaction lock or rollback of a commit already in flight.
         if authorization_check is not None:
             authorization_check()
+        conversation_at = _prompt_clock(messages, conversation_at)
         memory_subject = coerce_subject(subject)
         expected_subject_generation = (
             self._subject_forget_generation(lanlan_name, memory_subject)

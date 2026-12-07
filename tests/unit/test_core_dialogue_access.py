@@ -356,7 +356,7 @@ async def test_real_start_filters_tool_definitions(monkeypatch, input_mode):
     manager._dialogue_access = RestrictedDialogueAccess(frozenset({"safe"}))
     manager.tool_registry = ToolRegistry()
     safe, _, _ = add_tools(manager)
-    del manager._build_initial_prompt
+    del manager._build_initial_prompt_parts
     manager._dialogue_context = ContextSource()
     memory = asyncio.create_task(manager._start_session_fetch_new_dialog("cat", 1))
     try:
@@ -381,7 +381,7 @@ async def test_real_hot_swap_filters_tool_definitions(monkeypatch):
     manager._dialogue_access = RestrictedDialogueAccess(frozenset({"safe"}))
     manager.tool_registry = ToolRegistry()
     safe, _, _ = add_tools(manager)
-    del manager._build_initial_prompt
+    del manager._build_initial_prompt_parts
     manager._dialogue_context = ContextSource()
     try:
         await manager._background_prepare_pending_session()

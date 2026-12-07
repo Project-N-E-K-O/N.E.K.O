@@ -232,34 +232,55 @@ def _parse_base_url(base_url: str | None):
         return None
     if "://" not in raw:
         raw = f"//{raw}"
-    return urlparse(raw)
+    try:
+        return urlparse(raw)
+    except ValueError:
+        # A malformed hand-entered address (e.g. an unclosed IPv6 bracket) is
+        # passed to the SDK as typed instead of failing client construction.
+        return None
 
-def _is_kimi_code_anthropic_base_url(base_url: str | None) -> bool:
-    parsed = _parse_base_url(base_url)
-    if parsed is None:
-        return False
-    # api.kimi.ai is the overseas host of the same Kimi Code service.
-    return (parsed.hostname or "").lower() in ("api.kimi.com", "api.kimi.ai") and parsed.path.rstrip("/") == "/coding"
+def _normalize_anthropic_sdk_base_url(base_url: str | None, dialect: str | None = None) -> str | None:
+    """Drop a bare ``/v1`` path in Anthropic's own dialect: the SDK appends ``/v1/messages``."""
+    from config.providers import is_anthropic_official_dialect
 
-def _normalize_anthropic_sdk_base_url(base_url: str | None) -> str | None:
+    if not is_anthropic_official_dialect(dialect):
+        return base_url
     parsed = _parse_base_url(base_url)
     if parsed is None:
         return base_url
-    if (parsed.hostname or "").lower() == "api.anthropic.com" and parsed.path.rstrip("/") == "/v1":
+    if parsed.path.rstrip("/") == "/v1":
         scheme = parsed.scheme or "https"
+        # The query (if any) goes out as request query parameters:
+        # _anthropic_sdk_base_url_query. Left on the base URL, the SDK would
+        # append /v1/messages after it.
         return f"{scheme}://{parsed.netloc}"
     return base_url
 
-def _is_anthropic_endpoint(base_url: str | None, provider_type: str | None = None) -> bool:
-    """Detect endpoints that speak the Anthropic Messages API format."""
+
+def _anthropic_sdk_base_url_query(base_url: str | None, dialect: str | None = None) -> dict[str, str]:
+    """Query parameters of a ``/v1`` URL that ``_normalize_anthropic_sdk_base_url`` drops.
+
+    A gateway may route on them (e.g. a tenant); they are sent with every
+    request through the SDK's ``default_query``."""
+    from urllib.parse import parse_qsl
+
+    if _normalize_anthropic_sdk_base_url(base_url, dialect) == base_url:
+        return {}
+    parsed = _parse_base_url(base_url)
+    # A mapping, as the SDK's default_query takes; a repeated key keeps its last
+    # value (the SDK would send a list value as ``key[]=``).
+    return dict(parse_qsl(parsed.query, keep_blank_values=True)) if parsed is not None else {}
+
+def _is_anthropic_endpoint(*, provider_type: str | None = None, dialect: str | None = None) -> bool:
+    """Whether a slot speaks the Anthropic Messages API format.
+
+    Decided by the slot's provider type and request dialect (the chosen
+    provider or protocol), never by the address."""
+    from config.providers import is_anthropic_messages_dialect
+
     if provider_type and str(provider_type).lower() == "anthropic":
         return True
-    parsed = _parse_base_url(base_url)
-    if parsed is None:
-        return False
-    if (parsed.hostname or "").lower() == "api.anthropic.com":
-        return True
-    return _is_kimi_code_anthropic_base_url(base_url)
+    return is_anthropic_messages_dialect(dialect)
 
 def _detect_image_media_type(image_bytes: bytes) -> str:
     """Guess image media type from magic bytes."""
@@ -943,19 +964,28 @@ class ChatAnthropic:
         tool_choice: str | dict | None = None,
         keepalive_expiry: float | None = None,
         use_shared_http_pool: bool = True,
+        api_protocol: str | None = None,
         **_kwargs: Any,
     ):
         """``keepalive_expiry`` keeps idle connections open that many seconds
         (httpx closes them after 5 s by default), for a client kept and reused
-        across calls that come further apart than that."""
+        across calls that come further apart than that.
+
+        ``api_protocol`` is the slot's request dialect
+        (``config.providers.normalize_api_dialect``): Anthropic's own dialect
+        and Kimi Code are told apart by it, not by the address."""
         anthropic_cls, async_anthropic_cls = Anthropic, AsyncAnthropic
         if anthropic_cls is None or async_anthropic_cls is None:
             try:
                 from anthropic import Anthropic as anthropic_cls, AsyncAnthropic as async_anthropic_cls
             except Exception as exc:
                 raise RuntimeError("anthropic package is required for Anthropic-compatible providers") from exc
+        from config.providers import normalize_api_dialect
+
         self.model = model
-        self.base_url = _normalize_anthropic_sdk_base_url(base_url)
+        self.api_protocol = normalize_api_dialect(api_protocol)
+        self.base_url = _normalize_anthropic_sdk_base_url(base_url, self.api_protocol)
+        _base_url_query = _anthropic_sdk_base_url_query(base_url, self.api_protocol)
         self.extra_body = dict(extra_body) if extra_body else {}
         self._max_tokens = _coerce_anthropic_max_tokens(
             max_tokens if max_tokens is not None else max_completion_tokens
@@ -996,6 +1026,8 @@ class ChatAnthropic:
         )
         if _timeout is not None:
             client_kw["timeout"] = _timeout
+        if _base_url_query:
+            client_kw["default_query"] = _base_url_query
         # Set the neko/<version> User-Agent to override the SDK's built-in UA (AsyncAnthropic/Python x.y.z),
         # preventing Cloudflare "Manage AI bots" rules from blocking custom API endpoints. Do not override a UA already
         # explicitly set in default_headers by the caller (for example, Kimi Code's claude-code/0.1.0).
@@ -1287,6 +1319,9 @@ class ChatAnthropic:
         overrides.pop("explicit_cache", None)
         overrides.pop("cache_conversation", None)
         overrides.pop("rolling_tail", None)
+        # Focus-turn marker for the OpenAI-side chat_template protocol; the
+        # thinking knob of this API already travels in the Focus extra_body.
+        overrides.pop("thinking_on", None)
         extra_body = overrides.pop("extra_body", _SENTINEL)
         if extra_body:
             _apply_anthropic_body_fields(payload, extra_body)
@@ -1332,8 +1367,10 @@ class ChatAnthropic:
         instance_conv = bool(getattr(self, "cache_conversation", True))
         if explicit_override is _SENTINEL and conv_override is _SENTINEL:
             return instance_enable, bool(instance_conv and instance_enable)
+        from config.providers import is_kimi_code_dialect
+
         if (
-            _is_kimi_code_anthropic_base_url(getattr(self, "base_url", None))
+            is_kimi_code_dialect(getattr(self, "api_protocol", ""))
             and not instance_enable
         ):
             return False, False
@@ -1463,9 +1500,14 @@ class ChatAnthropic:
             return False
         if getattr(self, "_cache_control_probed", False):
             return False
+        from config.providers import normalize_api_dialect
+
         parsed = _parse_base_url(getattr(self, "base_url", None))
         host = (parsed.hostname or "").lower() if parsed is not None else ""
-        if not host or host == "api.anthropic.com":
+        # The named Claude provider is Anthropic's own endpoint, which names the
+        # field it rejects. A custom slot with the ``anthropic`` protocol may be
+        # any gateway speaking that protocol, so it keeps the probe.
+        if not host or normalize_api_dialect(getattr(self, "api_protocol", "")) == "claude":
             return False
         low = str(exc).lower()
         if any(
@@ -1480,6 +1522,12 @@ class ChatAnthropic:
                 "api key",
                 "unauthorized",
                 "rate limit",
+                "data_inspection_failed",
+                "content_filter",
+                "content management policy",
+                "inappropriate content",
+                "content filtering",
+                "moderation",
             )
         ):
             return False
@@ -1595,6 +1643,7 @@ class ChatAnthropic:
                 # to contiguous 0-based tool_call_deltas indices while keeping replay_* on
                 # raw content-block indices.
                 tool_block_indices: dict[int, int] = {}
+                emitted_finish_reason = False
                 stream = self._aclient.messages.stream(**payload)
                 try:
                     async with stream as response_stream:
@@ -1683,12 +1732,21 @@ class ChatAnthropic:
                                     _remember_streamed_tool_turn(replay_blocks, replay_json, replay_context_key)
                                     replay_blocks = {}
                                 if finish_reason:
+                                    emitted_finish_reason = True
                                     mapped_reason = _anthropic_stop_reason_to_finish_reason(finish_reason)
                                     yielded_any = True
                                     yield LLMStreamChunk(content="", finish_reason=mapped_reason)
                             elif event_type == "message_stop":
                                 message = getattr(event, "message", None)
                                 _merge_anthropic_usage(usage_dict, getattr(message, "usage", None))
+                                stop_reason = getattr(message, "stop_reason", None)
+                                if stop_reason and not emitted_finish_reason:
+                                    emitted_finish_reason = True
+                                    yielded_any = True
+                                    yield LLMStreamChunk(
+                                        content="",
+                                        finish_reason=_anthropic_stop_reason_to_finish_reason(stop_reason),
+                                    )
                     if downgrade_mode is not None:
                         self._record_cache_downgrade(downgrade_mode)
                     break

@@ -2,8 +2,10 @@
 
 Both are fixed data files in ``tests/nekobox/simuser/data/``:
 
-- ``persona_<id>.json`` -- who the person is, how they talk, and the stable
-  facts about them (each with an id).
+- ``persona_<id>.json`` -- who the person is, how they talk, the stable
+  facts about them (each with an id), and ``install``: why she installed
+  the companion and on what. She installs it on day 1, so every run starts
+  with a new user.
 - ``calendar_<id>.json`` -- what happens to them on each simulated day. Every
   event carries facts, each with an id; a fact with ``supersedes`` takes back
   or corrects one said on an earlier day. An event's ``time`` says from when
@@ -104,6 +106,16 @@ class Day:
     schedule: DaySchedule = DaySchedule()
 
 
+@dataclass(frozen=True)
+class Install:
+    """How she came to have the companion. She installs it on the first day of the calendar, a new user."""
+
+    #: Why she installed it, in her own terms.
+    why: str
+    #: What she installed it on.
+    device: str
+
+
 @dataclass
 class Persona:
     id: str
@@ -114,6 +126,8 @@ class Persona:
     days: list[Day]
     starts_on_weekday: int
     facts_by_id: dict[str, Fact] = field(default_factory=dict)
+    #: The persona file's ``install``; None for a persona written before runs began with a new user.
+    install: Install | None = None
 
     def day(self, number: int) -> Day | None:
         for day in self.days:
@@ -249,7 +263,26 @@ def parse_persona(persona_raw: dict[str, Any], calendar_raw: dict[str, Any]) -> 
         days=days,
         starts_on_weekday=weekday,
         facts_by_id=facts_by_id,
+        install=_install(persona_raw.get("install")),
     )
+
+
+#: The calendar day she installs the companion on: every run begins with it, so it is the first.
+INSTALL_DAY = 1
+
+
+def _install(raw: Any) -> Install | None:
+    """A persona's ``install``: on day 1, why, and on what. Absent is None; anything else wrong is refused."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or set(raw) - {"day", "why", "device"}:
+        raise PersonaError("'install' is an object with 'day', 'why' and 'device'")
+    if raw.get("day") != INSTALL_DAY:
+        raise PersonaError(f"'install.day' must be {INSTALL_DAY}: a run begins on the day she installs the companion")
+    why, device = str(raw.get("why") or "").strip(), str(raw.get("device") or "").strip()
+    if not why or not device:
+        raise PersonaError("'install' needs 'why' and 'device'")
+    return Install(why=why, device=device)
 
 
 def _clock_time(value: Any, where: str) -> str:
@@ -309,6 +342,8 @@ __all__ = [
     "DaySchedule",
     "Event",
     "Fact",
+    "INSTALL_DAY",
+    "Install",
     "Persona",
     "PersonaError",
     "known_from_minute",

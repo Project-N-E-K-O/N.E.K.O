@@ -595,6 +595,7 @@ def test_every_memory_server_background_spawn_is_drainable():
 
     tracked: set[tuple[str, str]] = set()
     untracked: set[tuple[str, str]] = set()
+    durable_callers: set[tuple[str, str]] = set()
     for source_path in sorted(Path(memory_server_package.__file__).parent.glob("*.py")):
         tree = ast.parse(source_path.read_text(encoding="utf-8"))
         parents: dict[ast.AST, ast.AST] = {}
@@ -615,9 +616,11 @@ def test_every_memory_server_background_spawn_is_drainable():
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
+            key = (source_path.name, enclosing.get(node, "<module>"))
+            if _callee_name(node) == "_spawn_outbox_op":
+                durable_callers.add(key)
             if _callee_name(node) != "_spawn_background_task":
                 continue
-            key = (source_path.name, enclosing.get(node, "<module>"))
             parent = parents.get(node)
             if isinstance(parent, ast.Call) and _callee_name(parent) == (
                 "_track_character_post_turn_task"
@@ -627,9 +630,14 @@ def test_every_memory_server_background_spawn_is_drainable():
                 untracked.add(key)
 
     assert untracked == covered_elsewhere
-    assert ("routes.py", "_new_dialog") in tracked
     assert ("routes.py", "api_reflect") in tracked
-    assert ("outbox_infra.py", "_replay_pending_outbox") in tracked
+    assert ("outbox_infra.py", "_spawn_outbox_op") in tracked
+    assert ("outbox_infra.py", "_schedule_resumed_outbox_replay") in tracked
+    assert durable_callers == {
+        ("routes.py", "_new_dialog"),
+        ("post_turn.py", "_spawn_outbox_post_turn_signals"),
+        ("outbox_infra.py", "_replay_pending_outbox_for"),
+    }
 
 
 @pytest.mark.unit

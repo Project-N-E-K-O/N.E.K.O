@@ -23,8 +23,8 @@ The current-round LLM sees the user's original words; no intervention needed
 here. But on the next session restart (archive-triggered / cold start /
 reconnect), that message has long been wiped by ``compress_history`` and the
 model steps on the landmine again. So confirmed terms are persisted, and
-``_build_initial_prompt`` splices a block into the system prompt tail at
-startup.
+``_build_initial_prompt_parts`` splices a block into the session's system
+prompt at startup (after the long-term memory, before the inner thoughts).
 
 Where entries come from
 --------
@@ -54,7 +54,7 @@ this module:
 
 Design notes
 --------
-- **Dedup key**: ``(kind, term.casefold())``. Repeated hits → refresh
+- **Dedup key**: ``(kind, _term_key(term))`` (NFKC + casefold). Repeated hits → refresh
   ``last_seen_at`` / ``expire_at`` + ``hit_count += 1``; new entries get stored.
 - **Storage**: ``memory/{name}/user_directives.json``. Schema: see ``_default_payload``.
   Capped at ``USER_DIRECTIVE_MAX_STORED`` rows; overflow rotates the
@@ -239,6 +239,7 @@ def _normalize_entry(raw: Any) -> Optional[Dict[str, Any]]:
             "hit_count": max(1, hit_count),
             "source": raw.get("source") or "regex",
             **_written_at_field(raw.get("written_at")),
+            **_turn_ids_field(raw.get("turn_ids")),
         }
     except Exception:
         return None
@@ -265,6 +266,23 @@ _RACY_WINDOW_SECONDS = 2.0
 # Smallest step between two ``written_at`` values of one file. Comfortably
 # above float resolution for current epoch seconds (~2.4e-7).
 _WRITE_MARK_STEP = 1e-5
+
+
+# Turns already counted per entry, newest last. An unfinished outbox operation
+# can wait for a replay across any number of later turns, so the window is
+# sized to the entry's own lifetime rather than to "the last few turns": at
+# most one hit per turn and a 30-day lifetime cap make 64 different turns
+# hitting one term while an older operation is still pending implausible,
+# and the list stays a few hundred bytes per entry.
+_TURN_IDS_KEPT = 64
+
+
+def _turn_ids_field(raw: Any) -> Dict[str, List[str]]:
+    """``{"turn_ids": [...]}`` for a usable stored list, else ``{}``."""
+    if not isinstance(raw, list):
+        return {}
+    ids = [item for item in raw if isinstance(item, str) and item][-_TURN_IDS_KEPT:]
+    return {"turn_ids": ids} if ids else {}
 
 
 def _write_mark(entry: Dict[str, Any]) -> float:
@@ -332,13 +350,30 @@ def _english_plural_suffix(term: str) -> str:
 
 
 def _normalize_for_match(text: str) -> str:
-    """Unicode-normalize so composed and decomposed accents compare equal.
+    """Compatibility-normalize (NFKC) the copy used for comparison only.
 
-    A term stored from decomposed input (``e`` + combining acute) and a text
-    written in composed form (``é``) are different strings byte-for-byte, so an
-    accented Spanish/Portuguese ban would silently never match.
-    """
-    return unicodedata.normalize("NFC", text)
+    - Composed and decomposed accents compare equal (``e`` + combining acute
+      vs ``é``), or an accented Spanish/Portuguese ban would never match.
+    - Full-width and half-width forms compare equal (``ＰＳ５`` vs ``PS5``,
+      half-width ``ｶﾀｶﾅ`` vs ``カタカナ``), and compatibility ideographs fold
+      to their unified form: these are the same word written differently.
+    - Side effect: ``①`` / ``™`` / ``㎏`` / superscript digits fold to plain
+      ``1`` / ``TM`` / ``kg`` / digits, which can add a few matches. Acceptable
+      here because the hard gates already lean toward blocking (a false hit
+      costs one skipped line).
+
+    Stored terms, rendered prompts and logs never see this form.
+    """  # noqa: DOCSTRING_CJK
+    return unicodedata.normalize("NFKC", text)
+
+
+def _term_key(term: str) -> str:
+    """Identity of a stored term: ``ＰＳ５`` and ``ps5`` are one entry.
+
+    Same folding the hard gates match with, so a term they treat as one word
+    is stored, refreshed and removed as one entry.
+    """  # noqa: DOCSTRING_CJK
+    return _normalize_for_match(term).casefold()
 
 
 def _term_in_text(term: str, text_prepared: str, *, fold_case: bool = True) -> bool:
@@ -383,7 +418,7 @@ def find_directive_term_hits(text: str, terms: Iterable[str]) -> List[str]:
 
     - Traditional/Simplified folded on both sides (``memory.script_fold``): a
       ban typed as "遊戲" must still catch "游戏".
-    - Unicode NFC on both sides.
+    - Unicode NFKC on both sides, comparison copies only (``_normalize_for_match``).
     - Word boundaries for Latin/Cyrillic/Greek terms (an English plural
       ``s`` / ``es`` on the last word still counts), substrings for scripts
       written without spaces, ignoring whitespace between Han / kana
@@ -409,17 +444,22 @@ def find_directive_term_hits(text: str, terms: Iterable[str]) -> List[str]:
     # because narrow entry points are exactly where it can fail.
     try:
         from memory.script_fold import fold_script
-        folded = _normalize_for_match(fold_script(text)).casefold()
+        folded = fold_script(_normalize_for_match(text)).casefold()
     except Exception as exc:  # pragma: no cover - defensive
         logger.debug("[UserDirectives] script fold unavailable: %s", exc)
         fold_script = _no_fold
         folded = _normalize_for_match(text).casefold()
-    cased = _normalize_for_match(fold_script(text))
+    # Same order as the term side: NFKC first, then the script fold, or a
+    # compatibility form (a Kangxi radical) folds differently on each side.
+    cased = fold_script(_normalize_for_match(text))
     hits: List[str] = []
     for term in term_list:
-        if is_semantically_empty_term(term):
+        # Normalize before the referent and case checks: a full-width "ＵＳ"
+        # or "ｔｈｉｓ" must be judged as the "US" / "this" it folds to.
+        normalized_term = _normalize_for_match(term)
+        if is_semantically_empty_term(normalized_term):
             continue
-        folded_term = fold_script(term)
+        folded_term = fold_script(normalized_term)
         case_sensitive = term_needs_case_sensitive_match(folded_term)
         if _term_in_text(
             folded_term,
@@ -450,9 +490,11 @@ class UserDirectivesManager:
         self._cache_read_at: Dict[str, float] = {}
         # Per-file ``write_mark``: the highest ``written_at`` handed out so far.
         self._write_mark: Dict[str, float] = {}
-        # Monotonic time of recent removals per character (term casefold, or
-        # None for a clear); see ``record(unless_removed_since=...)``.
-        self._removed_at: Dict[str, Dict[Optional[str], float]] = {}
+        # Removal counter value of recent removals per character (term
+        # casefold, or None for a clear); see ``record(unless_removed_since=...)``.
+        self._removed_at: Dict[str, Dict[Optional[str], int]] = {}
+        # Increments on every removal / clear (see ``removal_mark``).
+        self._removal_seq = 0
         self._locks: Dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
         # Process-local flags for characters with newly persisted directives not yet injected into live sessions.
@@ -543,25 +585,37 @@ class UserDirectivesManager:
         read_at = self._cache_read_at.get(name, 0.0)
         return read_at - disk_stat[0] / 1e9 >= _RACY_WINDOW_SECONDS
 
-    def _note_removed(self, name: str, term_folded: Optional[str]) -> None:
+    def _note_removed(self, name: str, term_key: Optional[str]) -> None:
         """Remember a removal (``None`` = the whole list) for in-flight writers.
 
         Caller holds the character lock. Process memory only: the requests it
         protects (background confirmations started before the removal) do not
         outlive the process either.
         """
+        with self._pending_guard:
+            self._removal_seq += 1
+            seq = self._removal_seq
         stamps = self._removed_at.setdefault(name, {})
-        stamps[term_folded] = time.monotonic()
+        stamps[term_key] = seq
         if len(stamps) > _REMOVED_AT_MAX:
             for key in sorted(stamps, key=stamps.get)[: len(stamps) - _REMOVED_AT_MAX]:
                 stamps.pop(key, None)
 
-    def _removed_since(self, name: str, key: tuple, since: float) -> bool:
-        """Whether ``key``'s term, or the whole list, was removed after ``since``."""
+    def removal_mark(self) -> int:
+        """The current removal counter; pass it later as ``unless_removed_since``.
+
+        A counter, not a clock: a clock with coarse ticks (Windows, ~15.6 ms)
+        can give a removal and a request started right after it the same
+        stamp. Every removal takes the next number, so "removed after the
+        request started" is exact.
+        """
+        with self._pending_guard:
+            return self._removal_seq
+
+    def _removed_since(self, name: str, key: tuple, since: int) -> bool:
+        """Whether ``key``'s term, or the whole list, was removed after mark ``since``."""
         stamps = self._removed_at.get(name) or {}
-        return any(
-            stamps.get(k, float("-inf")) >= since for k in (key[1], None)
-        )
+        return any(stamps.get(k, 0) > since for k in (key[1], None))
 
     def invalidate_cache(self, name: str) -> None:
         """Drop cached directives for ``name`` so the next read reloads from disk."""
@@ -726,10 +780,11 @@ class UserDirectivesManager:
         source: str = "manual",
         now: Optional[float] = None,
         said_at: Optional[float] = None,
-        unless_removed_since: Optional[float] = None,
+        unless_removed_since: Optional[int] = None,
+        turn_id: Optional[str] = None,
         raise_on_error: bool = False,
     ) -> Dict[str, Any]:
-        """Register a directive; an existing ``(kind, term.casefold())`` hit refreshes it.
+        """Register a directive; an existing ``(kind, _term_key(term))`` hit refreshes it.
 
         Returns the final persisted dict (with merged/refreshed fields); invalid
         input (term not a str / empty after trim / length out of range) or a
@@ -739,6 +794,10 @@ class UserDirectivesManager:
         The write boundary goes through ``_normalize_term`` -- sharing the same
         length invariant as ``_normalize_entry``'s read validation, so the
         on-disk state always satisfies ``[_TERM_MIN_LEN, _TERM_MAX_LEN]``.
+
+        ``unless_removed_since`` must be a value returned by ``removal_mark()``
+        (a removal counter, not a time): the write is dropped if the term was
+        removed, or the list cleared, after that mark was taken.
         """
         if not name:
             return {}
@@ -746,7 +805,7 @@ class UserDirectivesManager:
         if term_norm is None:
             return {}
         term = term_norm
-        key = (kind, term.casefold())
+        key = (kind, _term_key(term))
         with self._get_lock(name):
             # ``ts`` is when the user said it (the caller may pass the turn's
             # time, which can be older than an entry written a moment ago).
@@ -760,7 +819,7 @@ class UserDirectivesManager:
             # dated in the past, nor push out a directive that still is.
             said = float(said_at) if said_at is not None else ts
             if unless_removed_since is not None and self._removed_since(
-                name, key, float(unless_removed_since),
+                name, key, int(unless_removed_since),
             ):
                 # The user removed this term (or cleared the list) while the
                 # request was being confirmed; putting it back would undo that.
@@ -779,9 +838,19 @@ class UserDirectivesManager:
             )
             self._write_mark[name] = written_at
             prev = [dict(e) for e in entries]
+            self._merge_same_key_unlocked(name, entries, key)
+            entries = self._cache.get(name, entries)
             target: Optional[Dict[str, Any]] = None
             for e in entries:
-                if (e["kind"], e["term"].casefold()) == key:
+                if (e["kind"], _term_key(e["term"])) == key:
+                    if turn_id and turn_id in (e.get("turn_ids") or ()):
+                        # The same turn again (an outbox replay after a restart):
+                        # already counted, so nothing is written. Reported as
+                        # "not written" so the caller does not flag a pending
+                        # injection or count it as stored. Any merge above
+                        # is undone too: the cache must match the file.
+                        self._cache[name] = prev
+                        return {}
                     hits = int(e.get("hit_count", 1)) + 1
                     # Never moved backwards: an older turn confirmed after a newer
                     # one must not shorten a directive that is already longer-lived.
@@ -796,6 +865,8 @@ class UserDirectivesManager:
                     )
                     e["hit_count"] = hits
                     e["written_at"] = written_at
+                    if turn_id:
+                        e["turn_ids"] = (list(e.get("turn_ids") or ()) + [turn_id])[-_TURN_IDS_KEPT:]
                     if _SOURCE_RANK.get(source, 0) > _SOURCE_RANK.get(e.get("source"), 0):
                         e["source"] = source
                     target = e
@@ -811,6 +882,7 @@ class UserDirectivesManager:
                     "hit_count": 1,
                     "source": source,
                     "written_at": written_at,
+                    **({"turn_ids": [turn_id]} if turn_id else {}),
                 }
                 entries.append(target)
             # Rotate both refreshed and newly inserted entries to enforce storage cap.
@@ -820,10 +892,44 @@ class UserDirectivesManager:
             except Exception:
                 self._cache[name] = prev
                 raise
-            if status == _SAVE_SKIPPED:
+            if status in (_SAVE_SKIPPED, _SAVE_FAILED):
+                # Not on disk: the cache must not claim it is (nor remember the
+                # turn id), or a retry of the same turn would be taken as done.
                 self._cache[name] = prev
                 return {}
             return self._report_if_kept(name, target)
+
+    def _merge_same_key_unlocked(
+        self, name: str, entries: List[Dict[str, Any]], key: tuple,
+    ) -> None:
+        """Fold entries that only differ in width into the first one.
+
+        Files written before the key folded width can hold ``ＰＳ５`` and
+        ``ps5`` as two entries. When ``key`` is written again they become one,
+        keeping the user's first spelling, the summed hits, the longest
+        lifetime and every counted turn id, so the refresh lands on the whole
+        history. Only the writing path calls this, so readers never rewrite.
+        """  # noqa: DOCSTRING_CJK
+        same = [e for e in entries if (e["kind"], _term_key(e["term"])) == key]
+        if len(same) < 2:
+            return
+        head, rest = same[0], same[1:]
+        turn_ids: List[str] = []
+        for e in same:
+            for tid in e.get("turn_ids") or ():
+                if tid not in turn_ids:
+                    turn_ids.append(tid)
+        head["hit_count"] = sum(int(e.get("hit_count", 1)) for e in same)
+        head["created_at"] = min(float(e.get("created_at", 0)) for e in same)
+        head["last_seen_at"] = max(float(e.get("last_seen_at", 0)) for e in same)
+        head["expire_at"] = max(float(e.get("expire_at", 0)) for e in same)
+        head["source"] = max(
+            (e.get("source") for e in same), key=lambda s: _SOURCE_RANK.get(s, 0),
+        )
+        if turn_ids:
+            head["turn_ids"] = turn_ids[-_TURN_IDS_KEPT:]
+        dropped = {id(e) for e in rest}
+        self._cache[name] = [e for e in entries if id(e) not in dropped]
 
     def _report_if_kept(
         self, name: str, entry: Dict[str, Any],
@@ -1002,7 +1108,7 @@ class UserDirectivesManager:
             if removed:
                 prev = list(entries)
                 self._cache[name] = kept
-                if self._save_unlocked(name) == _SAVE_SKIPPED:
+                if self._save_unlocked(name) in (_SAVE_SKIPPED, _SAVE_FAILED):
                     self._cache[name] = prev
                     return 0
             return removed
@@ -1055,7 +1161,9 @@ class UserDirectivesManager:
                 # reader already reported (see ``record``).
                 self._load_unlocked(name)
                 self._cache[name] = []
-                if self._save_unlocked(name) == _SAVE_SKIPPED:
+                if self._save_unlocked(name) in (_SAVE_SKIPPED, _SAVE_FAILED):
+                    # Not on disk: drop the cache so the next read shows the
+                    # file as it is, not a list that only looks cleared.
                     self._cache.pop(name, None)
                     self._cache_stat.pop(name, None)
         # Clearing all injectable content must clear pending flags too, avoiding empty
@@ -1067,10 +1175,10 @@ class UserDirectivesManager:
         """Remove a specific ban-topic directive by case-insensitive term match."""
         if not name or not isinstance(term, str) or not term.strip():
             return False
-        target = term.strip().casefold()
+        target = _term_key(term.strip())
         with self._get_lock(name):
             entries = self._load_unlocked(name)
-            kept = [e for e in entries if str(e.get("term") or "").casefold() != target]
+            kept = [e for e in entries if _term_key(str(e.get("term") or "")) != target]
             if len(kept) == len(entries):
                 return False
             self._note_removed(name, target)
@@ -1081,7 +1189,7 @@ class UserDirectivesManager:
             except Exception:
                 self._cache[name] = prev
                 raise
-            if status == _SAVE_SKIPPED:
+            if status in (_SAVE_SKIPPED, _SAVE_FAILED):
                 self._cache[name] = prev
                 return False
             return True
@@ -1141,7 +1249,8 @@ class UserDirectivesManager:
         source: str = "manual",
         now: Optional[float] = None,
         said_at: Optional[float] = None,
-        unless_removed_since: Optional[float] = None,
+        unless_removed_since: Optional[int] = None,
+        turn_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         import asyncio
 
@@ -1155,6 +1264,7 @@ class UserDirectivesManager:
                 now=now,
                 said_at=said_at,
                 unless_removed_since=unless_removed_since,
+                turn_id=turn_id,
                 raise_on_error=True,
             )
             if result:

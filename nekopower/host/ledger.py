@@ -64,6 +64,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import sqlite3
 import threading
@@ -76,6 +77,11 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from nekopower.host import call_audit, growth
+from nekopower.host.inbound_state import (
+    INBOUND_STATE_COLUMNS,
+    INBOUND_STATE_INDEXES,
+    backfill_inbound_state_conn,
+)
 from nekopower.host.timeline import parse_cursor, question_text, read_before, read_timeline, read_waits
 
 logger = logging.getLogger(__name__)
@@ -247,8 +253,15 @@ HOST_ENDED_REASON = "the host process ended before this finished"
 # share_no_entities) and ``commissions.origin_trust_tier``. 18: composable
 # messenger governance, unified limit bonuses, single-use Q<id> approvals,
 # remote 1A unlocks, audit, and zero-copy shared artifacts / grants. 19:
-# per-channel consolidation cursors and owner inbox queue for proactive turns.)
-_SCHEMA_VERSION = 19
+# per-channel consolidation cursors and owner inbox queue for proactive turns.
+# 20: an inbound external message carries its own dispatch state on its
+# ``channel_messages`` row (``nekopower.host.inbound_state``), and a budget
+# reservation names the claim it was made under; earlier rows are given theirs.)
+_SCHEMA_VERSION = 20
+# The first version in which an inbound external message carries its own dispatch
+# state: the messages of a ledger of an earlier one are given theirs from
+# ``dispatch_pending`` and the approval records.
+_INBOUND_STATE_SINCE_VERSION = 20
 # The first version in which a task agent that lasts is a row of its own
 # (``agents``): the sessions of a ledger of an earlier one are given theirs.
 _AGENTS_SINCE_VERSION = 11
@@ -329,6 +342,9 @@ CREATE TABLE IF NOT EXISTS commissions (
     tokens_cache_read INTEGER NOT NULL DEFAULT 0,
     tokens_cache_write INTEGER NOT NULL DEFAULT 0,
     usage_allowed INTEGER,
+    usage_refused INTEGER NOT NULL DEFAULT 0,
+    wind_up_left INTEGER,
+    ask_max_requests INTEGER,
     origin_trust_tier TEXT NOT NULL DEFAULT 'T0'
 );
 CREATE INDEX IF NOT EXISTS commissions_by_owner ON commissions (lanlan_name, status);
@@ -376,7 +392,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     space_tainted INTEGER NOT NULL DEFAULT 0,
     agent_id TEXT,
     forked_event_rowid INTEGER,
-    model_set TEXT NOT NULL DEFAULT ''
+    model_set TEXT NOT NULL DEFAULT '',
+    adhoc INTEGER NOT NULL DEFAULT 0
 );
 CREATE UNIQUE INDEX IF NOT EXISTS sessions_by_name ON sessions (lanlan_name, name);
 CREATE INDEX IF NOT EXISTS sessions_by_project ON sessions (lanlan_name, project, kind);
@@ -668,6 +685,20 @@ class Commission:
     # is to go on; None for the setting (``TASK_AGENT_USAGE_LIMIT_TOKENS``).
     # Raised when the user allows more.
     usage_allowed: int | None = None
+    # Non-zero on the root commission once the user refuses extra usage for
+    # the current round; preserved while resting (including across host
+    # restarts) and cleared when the round ends or a new round starts.
+    usage_refused: int = 0
+    # Remaining wrap-up model requests after usage was refused for the
+    # current round; None when not winding up, 0 when wrap-up is exhausted.
+    # Preserved while resting (including across host restarts) and cleared
+    # when the round ends, a new round starts, or extra usage is allowed.
+    wind_up_left: int | None = None
+    # Effective request ceiling persisted when a cross-session ``ask`` fork
+    # commission is filed (governed ``dialogue_ask_max_requests`` or
+    # ``session_ask_max_requests``); None for non-ask commissions or rows
+    # created before this column existed.
+    ask_max_requests: int | None = None
     # The preset its session had when somebody last began to work on it: what it was
     # done as counts by this (``growth.py``). Written with the move to ``working``,
     # and by nothing else. None for one nobody worked on, and for one of a ledger
@@ -717,6 +748,9 @@ _ADDED_COLUMNS: tuple[tuple[str, str], ...] = (
     ("tokens_cache_read", "INTEGER NOT NULL DEFAULT 0"),
     ("tokens_cache_write", "INTEGER NOT NULL DEFAULT 0"),
     ("usage_allowed", "INTEGER"),
+    ("usage_refused", "INTEGER NOT NULL DEFAULT 0"),
+    ("wind_up_left", "INTEGER"),
+    ("ask_max_requests", "INTEGER"),
     ("relation", "TEXT"),
     ("handed_by", "TEXT"),
     ("beside_leader", "TEXT"),
@@ -733,7 +767,19 @@ _TRUST_TIER_RANK: dict[str, int] = {"T0": 0, "T1": 1, "T2": 2}
 # immutable ``origin_trust_tier``.
 _UPDATABLE: frozenset[str] = (
     frozenset(_COMMISSION_COLUMNS)
-    - {"id", "status", "created_at", "host_instance", "resting_since", "usage_allowed", "preset", "origin_trust_tier"}
+    - {
+        "id",
+        "status",
+        "created_at",
+        "host_instance",
+        "resting_since",
+        "usage_allowed",
+        "usage_refused",
+        "wind_up_left",
+        "ask_max_requests",
+        "preset",
+        "origin_trust_tier",
+    }
     - frozenset(_USAGE_COLUMNS)
 )
 
@@ -869,6 +915,11 @@ class Session:
     # user set it also where that slot cannot be used any more and the
     # preset's default is (``model_fallback`` says why): the user takes it away.
     model_set: str = ""
+    # Non-zero for an ad-hoc project member opened via the staff ``open`` tool:
+    # shelved as idle after ``SESSION_ADHOC_MEMBER_LIFETIME_HOURS`` instead of
+    # ``SESSION_SINGLE_LIFETIME_DAYS`` so it releases its project slot sooner.
+    # Cleared when explicitly recalled by the user.
+    adhoc: int = 0
 
     @property
     def tokens(self) -> int:
@@ -910,7 +961,32 @@ class Agent:
             return "dismissed"
         if session.kind not in SHELVED_KINDS:
             return ""
-        return "idle" if now - max(session.last_active_at, self.recalled_at or 0.0) >= lifetime else ""
+        effective = lifetime if math.isinf(lifetime) else session_idle_lifetime(session, lifetime)
+        return "idle" if now - max(session.last_active_at, self.recalled_at or 0.0) >= effective else ""
+
+
+def session_idle_lifetime(session: Session, default_lifetime: float | None = None) -> float:
+    """Return the idle-shelving lifetime in seconds for ``session``.
+
+    Ad-hoc project members opened via the staff ``open`` tool (``session.adhoc``)
+    use ``SESSION_ADHOC_MEMBER_LIFETIME_HOURS`` (capped by ``default_lifetime``
+    when a shorter explicit finite bound is supplied); all other shelvable
+    sessions use ``SESSION_SINGLE_LIFETIME_DAYS``. An infinite
+    ``default_lifetime`` is preserved verbatim (used when work is under way).
+    """
+    if default_lifetime is not None and math.isinf(default_lifetime):
+        return float(default_lifetime)
+    from config import nekopower_settings as settings
+
+    base = (
+        float(default_lifetime)
+        if default_lifetime is not None
+        else float(settings.SESSION_SINGLE_LIFETIME_DAYS) * 86400.0
+    )
+    if session.kind == "line" and session.adhoc:
+        adhoc_seconds = max(0.0, float(settings.SESSION_ADHOC_MEMBER_LIFETIME_HOURS) * 3600.0)
+        return min(base, adhoc_seconds)
+    return base
 
 
 _AGENT_COLUMNS: tuple[str, ...] = tuple(item.name for item in fields(Agent))
@@ -964,6 +1040,7 @@ _ADDED_SESSION_COLUMNS: tuple[tuple[str, str], ...] = (
     ("agent_id", "TEXT"),
     ("forked_event_rowid", "INTEGER"),
     ("model_set", "TEXT NOT NULL DEFAULT ''"),
+    ("adhoc", "INTEGER NOT NULL DEFAULT 0"),
 )
 # The columns that say which model a session's task agent is sent to, other than whether it goes free.
 _MODEL_TEXT_COLUMNS: tuple[str, ...] = ("model_slot", "model_name", "model_ident", "model_fallback", "model_tier")
@@ -978,7 +1055,7 @@ _SESSION_UPDATABLE: frozenset[str] = (
     frozenset(_SESSION_COLUMNS)
     - {
         "id", "lanlan_name", "kind", "created_at", "forked_from", "forked_at", "forked_event_rowid",
-        "context_tokens", "preset", "preset_told", "model_was", "agent_id", "model_set",
+        "context_tokens", "preset", "preset_told", "model_was", "agent_id", "model_set", "adhoc",
     }
     - frozenset(_USAGE_COLUMNS)
     - _CARD_COLUMNS
@@ -1034,13 +1111,18 @@ class UsageStanding:
 
     Of the commission no task agent started (``root``): what the task
     agents it started use is its own, and it is the one the user allows
-    more for.
+    more for. ``refused`` records whether the user refused extra usage on
+    ``root`` during the current round; ``wind_up_left`` records how many
+    wrap-up requests the queried commission still has left (None if it has
+    not been told to wind up yet).
     """
 
     root: str
     used: int
     # None: nothing was allowed beyond the setting yet.
     allowed: int | None
+    refused: bool = False
+    wind_up_left: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1904,6 +1986,8 @@ class Ledger:
             conn.execute("CREATE INDEX IF NOT EXISTS commissions_by_session ON commissions (session_id)")
             conn.execute("CREATE INDEX IF NOT EXISTS sessions_by_forked_from ON sessions (forked_from)")
             conn.execute("CREATE INDEX IF NOT EXISTS sessions_by_agent ON sessions (agent_id)")
+            for statement in INBOUND_STATE_INDEXES:
+                conn.execute(statement)
             if version < _SESSIONS_SINCE_VERSION:
                 # Only a ledger of a build without sessions. In one of this
                 # build a commission without a session was never given one
@@ -1936,6 +2020,18 @@ class Ledger:
                 # so: such a row works in its project's directory like any member there, and is
                 # seated and takes its turn by the tools it starts with.
                 conn.execute("UPDATE sessions SET seat = '' WHERE seat = 'reads'")
+            if version < _INBOUND_STATE_SINCE_VERSION:
+                # The inbound messages of a build that kept their dispatch state in
+                # ``dispatch_pending`` and the approval payloads: each is given its
+                # state on its own row. All of it or none, before the version is
+                # written, so one cut off here is made again.
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    backfill_inbound_state_conn(conn, now=self._clock())
+                except BaseException:
+                    conn.execute("ROLLBACK")
+                    raise
+                conn.execute("COMMIT")
             conn.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
             # Where the file stands, before this process writes to it.
             high = conn.execute(
@@ -1970,12 +2066,14 @@ class Ledger:
                                                    ("chat_type", "TEXT NOT NULL DEFAULT 'group'"),
                                                    ("lanlan_name", "TEXT NOT NULL DEFAULT ''"),
                                                    ("dispatch_pending", "INTEGER NOT NULL DEFAULT 0"),
-                                                   ("prefilter_passed", "INTEGER NOT NULL DEFAULT 0"))),
+                                                   ("prefilter_passed", "INTEGER NOT NULL DEFAULT 0"),
+                                                   *INBOUND_STATE_COLUMNS)),
                              ("channel_outbox", (("chat_type", "TEXT NOT NULL DEFAULT 'group'"),
                                                  ("peer_sender_id", "TEXT NOT NULL DEFAULT ''"),
                                                  ("lease_token", "TEXT NOT NULL DEFAULT ''"))),
                              ("budget_usage_ledger", (("platform", "TEXT NOT NULL DEFAULT ''"),
-                                                      ("chat_type", "TEXT NOT NULL DEFAULT ''")))):
+                                                      ("chat_type", "TEXT NOT NULL DEFAULT ''"),
+                                                      ("lease_token", "TEXT NOT NULL DEFAULT ''")))):
             present = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
             for name, kind in added:
                 if name not in present:
@@ -2675,6 +2773,9 @@ class Ledger:
     # -- commissions ------------------------------------------------------
 
     def _insert(self, conn: sqlite3.Connection, values: dict[str, Any], *, source_message_ref: str | None = None) -> Commission:
+        reserved = {"usage_allowed", "usage_refused", "wind_up_left"} & set(values)
+        if reserved:
+            raise ValueError(f"commission usage-limit fields cannot be set on insert: {sorted(reserved)}")
         now = self._clock()
         row: dict[str, Any] = {name: None for name in _COMMISSION_COLUMNS}
         row.update(
@@ -2686,6 +2787,7 @@ class Ledger:
             updated_at=now,
             host_instance=self.instance,
             origin_trust_tier="T0",
+            usage_refused=0,
             **{name: 0 for name in _USAGE_COLUMNS},
         )
         row.update(values)
@@ -2693,6 +2795,10 @@ class Ledger:
             raise ValueError(f"unknown status {row['status']!r}")
         if row["source"] not in SOURCES:
             raise ValueError(f"unknown source {row['source']!r}")
+        raw_ask_cap = row.get("ask_max_requests")
+        if raw_ask_cap is not None:
+            if isinstance(raw_ask_cap, bool) or not isinstance(raw_ask_cap, int) or raw_ask_cap < 1:
+                raise ValueError(f"ask_max_requests must be a positive integer, got {raw_ask_cap!r}")
         tier = str(row.get("origin_trust_tier") or "T0")
         if tier not in _TRUST_TIER_RANK:
             raise ValueError(f"unknown origin_trust_tier {tier!r}")
@@ -2928,6 +3034,14 @@ class Ledger:
                 changes["preset"] = worked_as
         if status in ENDED_STATUSES:
             changes.setdefault("ended_at", now)
+        if status in ENDED_STATUSES or current.status in ENDED_STATUSES:
+            # Entering an ended status closes the current round; leaving an
+            # ended status opens a fresh round. Resting commissions move
+            # between ``working`` and ``queued`` without touching ENDED_STATUSES,
+            # so their refusal and remaining wind-up requests stay on record.
+            changes["wind_up_left"] = None
+            if current.parent_id is None:
+                changes["usage_refused"] = 0
         if status != "waiting_user":
             changes.setdefault("pending_question", None)
         # Whatever it becomes, it no longer rests: it is taken up, or over.
@@ -3236,6 +3350,7 @@ class Ledger:
         row["agent_id"] = None
         row["forked_event_rowid"] = None
         row["model_set"] = ""
+        row["adhoc"] = 0
         row.update(values)
         if row.get("forked_from"):
             if row.get("forked_event_rowid") is None:
@@ -3244,6 +3359,7 @@ class Ledger:
             if not row.get("space_tainted") and self._session_is_tainted_conn(conn, str(row["forked_from"])):
                 row["space_tainted"] = 1
         row["space_tainted"] = 1 if row.get("space_tainted") else 0
+        row["adhoc"] = 1 if row.get("adhoc") else 0
         if row["seat"] not in SEATS:
             raise ValueError(f"unknown seat of a session {row['seat']!r}")
         if row["status"] not in SESSION_STATUSES:
@@ -3361,7 +3477,13 @@ class Ledger:
             if held is not None:
                 root = _commission(self._root(conn, held.id))
                 if root is not None:
-                    standing = UsageStanding(root.id, root.tokens, root.usage_allowed)
+                    standing = UsageStanding(
+                        root.id,
+                        root.tokens,
+                        root.usage_allowed,
+                        bool(root.usage_refused),
+                        held.wind_up_left,
+                    )
             return session, held, latest, standing
 
         return await self.run(work)
@@ -4874,8 +4996,54 @@ class Ledger:
             return ""
         agent = _agent(conn.execute("SELECT * FROM agents WHERE id = ?", (session.agent_id,)).fetchone())
         if agent is None:
-            return "idle" if session.kind in SHELVED_KINDS and now - session.last_active_at >= lifetime else ""
+            effective = lifetime if math.isinf(lifetime) else session_idle_lifetime(session, lifetime)
+            return "idle" if session.kind in SHELVED_KINDS and now - session.last_active_at >= effective else ""
         return agent.shelved(session, now, lifetime)
+
+    async def discard_unbriefed_session(self, session_id: str) -> bool:
+        """Atomically remove an ad-hoc member shell that never received any work or references.
+
+        Only removes a ``kind='line'`` session with ``adhoc != 0`` when it has
+        zero commissions, child/fork sessions, messages, wake requests,
+        worktrees, cron jobs, or channel bindings attached, and deletes its
+        dedicated ``agents`` / ``agent_events`` rows alongside it so a failed
+        briefing frees the project slot immediately. Returns whether removed.
+        """
+
+        def work(conn: sqlite3.Connection) -> bool:
+            session = _session(conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone())
+            if session is None or session.kind != "line" or not session.adhoc:
+                return False
+            checks: tuple[tuple[str, tuple[Any, ...]], ...] = (
+                ("SELECT 1 FROM commissions WHERE session_id = ? LIMIT 1", (session.id,)),
+                ("SELECT 1 FROM sessions WHERE parent_id = ? OR forked_from = ? LIMIT 1", (session.id, session.id)),
+                ("SELECT 1 FROM messages WHERE from_session = ? OR to_session = ? LIMIT 1", (session.id, session.id)),
+                ("SELECT 1 FROM wake_requests WHERE session_id = ? LIMIT 1", (session.id,)),
+                ("SELECT 1 FROM worktrees WHERE session_id = ? LIMIT 1", (session.id,)),
+                ("SELECT 1 FROM cron_jobs WHERE session_id = ? LIMIT 1", (session.id,)),
+                ("SELECT 1 FROM channel_bindings WHERE session_id = ? LIMIT 1", (session.id,)),
+            )
+            for sql, params in checks:
+                if conn.execute(sql, params).fetchone() is not None:
+                    return False
+            if session.agent_id:
+                other = conn.execute(
+                    "SELECT 1 FROM sessions WHERE agent_id = ? AND id != ? LIMIT 1",
+                    (session.agent_id, session.id),
+                ).fetchone()
+                if other is not None:
+                    return False
+                conn.execute(
+                    "DELETE FROM agent_events WHERE agent_id = ? OR session_id = ?",
+                    (session.agent_id, session.id),
+                )
+                conn.execute("DELETE FROM agents WHERE id = ?", (session.agent_id,))
+            else:
+                conn.execute("DELETE FROM agent_events WHERE session_id = ?", (session.id,))
+            cursor = conn.execute("DELETE FROM sessions WHERE id = ?", (session.id,))
+            return cursor.rowcount > 0
+
+        return await self.run(work)
 
     def _agent_event(
         self, conn: sqlite3.Connection, agent_id: str | None, session_id: str | None, kind: str, payload: dict[str, Any]
@@ -4903,6 +5071,32 @@ class Ledger:
             return None
         self._event(conn, on["id"], kind, payload)
         return str(on["id"])
+
+    async def known_session_dir_refs(self) -> tuple[set[str], set[str]]:
+        """Return ``(known_ids, known_dirs)`` referenced by any session or commission row.
+
+        ``known_ids`` contains every ``sessions.id`` and ``commissions.id`` on
+        record (legacy commissions may own ``projects/<p>/sessions/<cid>``).
+        ``known_dirs`` contains every normalized non-empty ``session_dir``
+        recorded on either table. Read inside one transaction for orphan
+        directory reconciliation.
+        """
+        import os
+
+        def work(conn: sqlite3.Connection) -> tuple[set[str], set[str]]:
+            known_ids: set[str] = set()
+            known_dirs: set[str] = set()
+            for table in ("sessions", "commissions"):
+                for row in conn.execute(f"SELECT id, session_dir FROM {table}"):
+                    rid = row["id"]
+                    if rid:
+                        known_ids.add(str(rid))
+                    sdir = row["session_dir"]
+                    if sdir:
+                        known_dirs.add(os.path.normcase(os.path.normpath(str(sdir))))
+            return known_ids, known_dirs
+
+        return await self.run(work)
 
     async def agent_of(self, session_id: str | None) -> Agent | None:
         """Return the task agent a session is one of; None for a session that has none, or is not on record."""
@@ -5381,7 +5575,10 @@ class Ledger:
                     conn, session.id, "recalled", {"session": session.id, "to": session.id, "project": session.project, "by": by}
                 )
                 if seat is not None:
-                    conn.execute("UPDATE sessions SET seat = ? WHERE id = ?", (seat, session.id))
+                    conn.execute("UPDATE sessions SET seat = ?, adhoc = 0 WHERE id = ?", (seat, session.id))
+                    session = _session(conn.execute("SELECT * FROM sessions WHERE id = ?", (session.id,)).fetchone())
+                elif session.adhoc:
+                    conn.execute("UPDATE sessions SET adhoc = 0 WHERE id = ?", (session.id,))
                     session = _session(conn.execute("SELECT * FROM sessions WHERE id = ?", (session.id,)).fetchone())
                 return session, _agent(conn.execute("SELECT * FROM agents WHERE id = ?", (agent.id,)).fetchone()), True
             # (Nothing is under way in the session itself: looked at above.)
@@ -5393,9 +5590,9 @@ class Ledger:
                 (session.id, *sorted(TREE_STATES_PENDING)),
             ).fetchone():
                 raise ValueError("tree_not_landed")
-            # The name is the task agent's: the session it leaves gives it up.
+            # The name is the task agent's: the session it leaves gives it up (and any ad-hoc mark).
             conn.execute(
-                "UPDATE sessions SET name = ? WHERE id = ?",
+                "UPDATE sessions SET name = ?, adhoc = 0 WHERE id = ?",
                 (self._free_name(conn, session.lanlan_name, f"{session.name} (past)"), session.id),
             )
             made = self._insert_session(
@@ -5485,9 +5682,10 @@ class Ledger:
         with ``loose``; all of both otherwise. ``limit`` of them from
         ``offset`` on. One transaction.
         """
-        from config.nekopower_settings import SESSION_SINGLE_LIFETIME_DAYS
+        from config.nekopower_settings import SESSION_ADHOC_MEMBER_LIFETIME_HOURS, SESSION_SINGLE_LIFETIME_DAYS
 
         lifetime = SESSION_SINGLE_LIFETIME_DAYS * 86400.0
+        adhoc_lifetime = min(lifetime, max(0.0, float(SESSION_ADHOC_MEMBER_LIFETIME_HOURS) * 3600.0))
         clauses: list[str] = []
         params: list[Any] = []
         if lanlan_name is not None:
@@ -5504,22 +5702,23 @@ class Ledger:
 
         def work(conn: sqlite3.Connection) -> tuple[list[ShelvedRow], int]:
             at = self._clock() if now is None else now
+            lifetime_expr = "CASE WHEN s.kind = 'line' AND s.adhoc != 0 THEN ? ELSE ? END"
             source = (
                 "FROM agents a JOIN sessions s ON s.id = a.session_id WHERE " + " AND ".join(clauses) + " "
                 f"AND NOT EXISTS (SELECT 1 FROM commissions c WHERE c.session_id = s.id AND c.status IN ({marks})) "
                 # (Leaders and dialogue channel sessions are listed only once explicitly dismissed, never for idleness.)
                 "AND (a.dismissed_at IS NOT NULL OR "
-                "(s.kind NOT IN ('project', 'dialogue') AND ? - MAX(s.last_active_at, COALESCE(a.recalled_at, 0)) >= ?))"
+                f"(s.kind NOT IN ('project', 'dialogue') AND ? - MAX(s.last_active_at, COALESCE(a.recalled_at, 0)) >= {lifetime_expr}))"
             )
-            given = [*params, *sorted(UNDER_WAY_STATUSES), at, lifetime]
+            given = [*params, *sorted(UNDER_WAY_STATUSES), at, adhoc_lifetime, lifetime]
             total = int(conn.execute(f"SELECT COUNT(*) AS found {source}", given).fetchone()["found"])
             rows = conn.execute(
                 f"SELECT s.*, a.id AS of_agent {source} "
                 # By when each was shelved: dismissed, or out of use for the lifetime (counted from
                 # when it was last recalled, where that was later than its last commission).
-                "ORDER BY COALESCE(a.dismissed_at, MAX(s.last_active_at, COALESCE(a.recalled_at, 0)) + ?) DESC, "
+                f"ORDER BY COALESCE(a.dismissed_at, MAX(s.last_active_at, COALESCE(a.recalled_at, 0)) + {lifetime_expr}) DESC, "
                 "s.rowid DESC LIMIT ? OFFSET ?",
-                [*given, lifetime, max(int(limit), 0), max(int(offset), 0)],
+                [*given, adhoc_lifetime, lifetime, max(int(limit), 0), max(int(offset), 0)],
             ).fetchall()
             found: list[ShelvedRow] = []
             for row in rows:
@@ -5532,6 +5731,7 @@ class Ledger:
                     "WHERE session_id IN (SELECT id FROM mine) AND parent_id IS NULL AND status = 'done'",
                     (agent.id,),
                 ).fetchone()
+                effective_lifetime = session_idle_lifetime(session, lifetime)
                 found.append(
                     ShelvedRow(
                         agent=agent,
@@ -5540,7 +5740,7 @@ class Ledger:
                         since=float(
                             agent.dismissed_at
                             if agent.dismissed_at is not None
-                            else max(session.last_active_at, agent.recalled_at or 0.0) + lifetime
+                            else max(session.last_active_at, agent.recalled_at or 0.0) + effective_lifetime
                         ),
                         done=int(done["done"]),
                         counted=growth.read_done(conn, agent.id),
@@ -5781,6 +5981,7 @@ class Ledger:
         notice_after: float,
         limits: MessageLimits,
         forbid_tainted_sender: bool = False,
+        require_target: bool = False,
     ) -> tuple[Message | None, str, float]:
         """Put a note of one session for another on record, to be handed over; ``(message, refusal, wait)``.
 
@@ -5804,6 +6005,11 @@ class Ledger:
 
         def work(conn: sqlite3.Connection) -> tuple[Message | None, str, float]:
             now = self._clock()
+            if require_target and conn.execute(
+                "SELECT 1 FROM sessions WHERE id = ? LIMIT 1",
+                (to_session,),
+            ).fetchone() is None:
+                return None, "unknown", 0.0
             if from_commission is not None:
                 # As it stands now, in this transaction, and not as it stood
                 # when the call came in.
@@ -6837,10 +7043,17 @@ class Ledger:
         """Return how much the work a commission belongs to has used and how much it may; None for an unknown one."""
 
         def work(conn: sqlite3.Connection) -> UsageStanding | None:
+            row = conn.execute("SELECT wind_up_left FROM commissions WHERE id = ?", (commission_id,)).fetchone()
             root = _commission(self._root(conn, commission_id))
-            if root is None:
+            if row is None or root is None:
                 return None
-            return UsageStanding(root.id, root.tokens, root.usage_allowed)
+            return UsageStanding(
+                root.id,
+                root.tokens,
+                root.usage_allowed,
+                bool(root.usage_refused),
+                row["wind_up_left"],
+            )
 
         return await self.run(work)
 
@@ -6849,7 +7062,9 @@ class Ledger:
 
         Written with the commission no task agent started, from what it
         has used when this is written: what was used while the user was
-        being asked is not taken from what they allowed.
+        being asked is not taken from what they allowed. Also clears any
+        current-round refusal on the root and wind-up countdowns on its
+        commission tree.
         """
 
         def work(conn: sqlite3.Connection) -> UsageStanding | None:
@@ -6857,9 +7072,77 @@ class Ledger:
             if root is None:
                 return None
             allowed = root.tokens + max(0, int(tokens))
-            conn.execute("UPDATE commissions SET usage_allowed = ? WHERE id = ?", (allowed, root.id))
+            conn.execute(
+                "UPDATE commissions SET usage_allowed = ?, usage_refused = 0 WHERE id = ?",
+                (allowed, root.id),
+            )
+            conn.execute(
+                "WITH RECURSIVE tree(id) AS ("
+                "SELECT ? UNION ALL "
+                "SELECT c.id FROM commissions c JOIN tree t ON c.parent_id = t.id"
+                ") UPDATE commissions SET wind_up_left = NULL WHERE id IN (SELECT id FROM tree)",
+                (root.id,),
+            )
             self._event(conn, root.id, "usage_allowed", {"used": root.tokens, "allowed": allowed})
-            return UsageStanding(root.id, root.tokens, allowed)
+            return UsageStanding(root.id, root.tokens, allowed, False, None)
+
+        return await self.run(work)
+
+    async def note_usage_refusal(
+        self, commission_id: str, *, wind_up_left: int | None = None
+    ) -> UsageStanding | None:
+        """Persist current-round usage refusal on the root and optional remaining wind-up steps on ``commission_id``.
+
+        State table for per-round usage refusal and wind-up (columns ``usage_refused``
+        and ``wind_up_left`` on ``commissions``):
+
+        - U0 working (refused=0, wind_up=NULL) --user denies--> refused=1 on root,
+          wind_up=max(0, R-1) on commission (skipped if already in ENDED_STATUSES)
+        - U1 working (wind_up=N > 0) --budget step--> wind_up=N-1 (``set_usage_wind_up``)
+        - U2 working (wind_up=0) --budget step--> status='blocked' -> U5 clears both
+        - U3 working (resting) -> queued -> working: both columns preserved across rest
+          and host restart (``_reconcile`` leaves resting commissions untouched)
+        - U4 allow_usage: raises ``usage_allowed``, clears ``usage_refused=0`` on root
+          and ``wind_up_left=NULL`` across its commission tree
+        - U5/U6 entering or leaving ``ENDED_STATUSES`` in ``_transition``: clears
+          ``wind_up_left=NULL`` on commission and ``usage_refused=0`` when root
+        """
+
+        def work(conn: sqlite3.Connection) -> UsageStanding | None:
+            row = conn.execute(
+                "SELECT id, status, wind_up_left FROM commissions WHERE id = ?",
+                (commission_id,),
+            ).fetchone()
+            root = _commission(self._root(conn, commission_id))
+            if row is None or root is None:
+                return None
+            refused = bool(root.usage_refused)
+            if root.status not in ENDED_STATUSES:
+                conn.execute("UPDATE commissions SET usage_refused = 1 WHERE id = ?", (root.id,))
+                refused = True
+            stored_left = row["wind_up_left"]
+            if wind_up_left is not None and row["status"] not in ENDED_STATUSES:
+                stored_left = max(0, int(wind_up_left))
+                conn.execute(
+                    "UPDATE commissions SET wind_up_left = ? WHERE id = ?",
+                    (stored_left, commission_id),
+                )
+            return UsageStanding(root.id, root.tokens, root.usage_allowed, refused, stored_left)
+
+        return await self.run(work)
+
+    async def set_usage_wind_up(self, commission_id: str, wind_up_left: int) -> bool:
+        """Persist the remaining wrap-up request count for a live (non-ended) commission."""
+        ended = tuple(sorted(ENDED_STATUSES))
+        marks = ", ".join("?" for _ in ended)
+        remaining = max(0, int(wind_up_left))
+
+        def work(conn: sqlite3.Connection) -> bool:
+            cursor = conn.execute(
+                f"UPDATE commissions SET wind_up_left = ? WHERE id = ? AND status NOT IN ({marks})",
+                (remaining, commission_id, *ended),
+            )
+            return cursor.rowcount > 0
 
         return await self.run(work)
 

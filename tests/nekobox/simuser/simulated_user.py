@@ -34,7 +34,11 @@ written with it say nothing about the writing (``run_config.json`` has no
 ``simuser_writing``) and count as version 1. Version 2 was the first with
 tools; version 3 lets her quit the application, shut the computer down and
 close the lid of her laptop, and tells her how she finds things when she
-sits down (the window as she left it, the application restarted or not).
+sits down (the window as she left it, the application restarted or not);
+version 4 closes for her a window she walked away from once it has stood
+open long enough, and tells her at lunch how she leaves for work; version 5
+starts her as a new user (she installs the companion on day 1) and tells
+her what the software can do.
 """
 from __future__ import annotations
 
@@ -51,11 +55,11 @@ from tests.nekobox.model_config import ModelGroupConfig
 from tests.nekobox.simuser.context import ContextError, SimUserContext, item_line
 from tests.nekobox.simuser.ledger import Ledger
 from tests.nekobox.simuser.persona import Fact, Persona, known_from_minute
-from tests.nekobox.simuser.tools import TOOLS, Checking, ToolCall, function_calls, read_checking, string_list
+from tests.nekobox.simuser.tools import TOOL_NAMES, TOOLS, Checking, ToolCall, function_calls, read_checking, string_list
 
 #: How she is written. Raised whenever what she is shown or can do changes: the system prompt, the tools,
 #: the blocks. Goes into ``run_config.json`` and the report; a resumed run refuses another version.
-WRITING_VERSION = 4
+WRITING_VERSION = 5
 WRITING_NAME = "tools-append-only"
 
 WEEKDAYS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
@@ -211,9 +215,48 @@ def facts_on_her_mind(
             elif fact.id in superseded_later:
                 notes.append("这几天找机会提一句")
             if pictures and fact.id in pictures:
-                notes.append(f"你有一张图：{pictures[fact.id]}。说这件事时这张图会跟这条消息一起发出去，可以让它看图")
+                notes.append(f"你有一张图：{pictures[fact.id]}。说这件事时这张图会跟这条消息一起发出去，可以让它看图"
+                             "（开场那几个问题的回答里发不了图）")
             offered.append((fact, "；".join(notes)))
     return offered
+
+
+#: She starts as a new user (owner, 12-05). How well she gets to know it and whether she keeps it are left to her.
+NEW_USER_TEXT = (
+    "在这之前你没用过这类东西，抱着试试看的心态；它一开始也完全不知道你是谁，你们是从头认识的。"
+    "之后跟它熟不熟、还用不用、用它来干什么，看你自己用下来的感受，没有人替你定。"
+)
+
+
+#: What the software can do, as she read it when she installed it (owner, 12-05: she uses features now and
+#: then, as she likes, with no quota). Only the first batch is here: what the headless page can carry out.
+FEATURES_TEXT = (
+    "# 这个软件能做什么\n"
+    "装的时候看了介绍，大概知道这些。用不用、什么时候用，你自己看着办，没人规定你要用；你是来用它的，不是来挨个试功能的。\n"
+    "- 跟它聊天。介绍里说它会记住你说过的事。\n"
+    "- 头一个星期，每天第一次打开会先放一小段新手引导，然后它说几句开场白，给两个回答让你点；不想点也可以直接打字回它。"
+    "第一天还会弹出一个窗口让你给它挑一种性格，也可以跳过。\n"
+    "- 它会时不时主动找你说话，有时附上推荐的视频、表情包或者一首歌的卡片。卡片可以点开、跳过，或者不理；"
+    "歌的卡片不点的话过 10 秒会自动放。\n"
+    "- 想让它改改自己的习惯（比如少主动找你、别主动推歌、换个搭话的频率），直接跟它说；"
+    "有的改动它会弹一张确认卡片，让你点「只这一次」或者「拒绝」。\n"
+    # Told only while she has the tool to press with: an instruction she cannot carry out is none.
+    + ("- 窗口里能点的东西前面有方括号编号，比如 [b3]，用 press 点。\n" if "press" in TOOL_NAMES else "")
+    + "- 这台电脑一直是静音的，放歌你也听不到声音；点开的视频、网页在这里看不到内容，你只知道标题。"
+)
+
+
+def install_text(persona: Persona) -> str:
+    """How she came to have the companion, for her system prompt: why, on what, and that she is new to it.
+
+    Not tied to a day: she installs it the first time she sits down to use
+    it, which is day 1 of the calendar unless the plan gives her no moment
+    that day. Her first moment says she has just installed it.
+    """
+    install = persona.install
+    if install is None:
+        return "你是第一次坐到电脑前要用它的时候才装上的。" + NEW_USER_TEXT
+    return f"你是第一次坐到电脑前要用它的时候才装上的，装在{install.device}上。为什么装：{install.why}。" + NEW_USER_TEXT
 
 
 def build_system_prompt(persona: Persona, *, character_name: str) -> str:
@@ -221,9 +264,11 @@ def build_system_prompt(persona: Persona, *, character_name: str) -> str:
     stable = "\n".join(f"- [{fact.id}] {fact.text}" for fact in persona.stable_facts)
     nickname = persona.profile["nickname"]
     return (
-        f"你在扮演一个真实的人。你在自己的电脑上用一个桌面 AI 伴侣软件，角色叫「{character_name}」，是个猫娘性格的 AI，"
-        "你把它当成一个熟悉的聊天对象。你是用户这一边，不是助手。\n\n"
+        f"你在扮演一个真实的人。你在自己的电脑上装了一个桌面 AI 伴侣软件，角色叫「{character_name}」，是个猫娘性格的 AI。"
+        "你是用户这一边，不是助手。\n\n"
         f"# 你是谁\n{persona.card}\n\n"
+        f"# 你和这个软件\n{install_text(persona)}\n\n"
+        f"{FEATURES_TEXT}\n\n"
         f"# 关于你的固定事实（每条前面是 id）\n{stable}\n\n"
         f"# 你怎么说话\n{style}\n\n"
         "# 这是怎么进行的\n"
@@ -267,6 +312,17 @@ def neko_line(moment: dt.datetime, seq: int | None, text: str, *, character_name
     """One message of NEKO's as she sees it: time, number, name, text."""
     number = f" #{seq}" if seq is not None else ""
     return f"[{clock(moment)}{number}] {character_name}：{text}"
+
+
+#: The conversation number of a line of the window itself (a card, an option, a notice): not a message of NEKO's.
+WINDOW_LINE_SEQ = 0
+
+
+def window_line(moment: dt.datetime, seq: int | None, text: str, *, character_name: str) -> str:
+    """One line of the window as she sees it: a message of NEKO's, or a line of the window itself as it is."""
+    if seq == WINDOW_LINE_SEQ:
+        return text
+    return neko_line(moment, seq, text, character_name=character_name)
 
 
 def gap_text(seconds: float) -> str:
@@ -328,6 +384,9 @@ def build_moment_block(
     weekday = WEEKDAYS[now.weekday()]
     kinds = SESSION_KIND_TEXT_AT_HOME if view.home_day else SESSION_KIND_TEXT
     lines = [f"———— 第{view.sim_day}天 {weekday} {clock(now)}，{kinds.get(view.session_kind, '')} ————"]
+    if view.last_left is None:
+        # Her first moment of the run: she installs it now (the persona's ``install``).
+        lines.append("你刚把这个软件装好，还没打开过。")
     if view.last_left is not None:
         how = LEFT_HOW_TEXT.get(view.last_how, "你离开了")
         lines.append(
@@ -338,12 +397,13 @@ def build_moment_block(
         lines.append(f"你走开后聊天窗口又开了 {stood}，{clock(view.window_closed_for_her)} 关掉了。")
     for kind in dict.fromkeys(view.closed):
         lines.append(f"这期间{CLOSED_TEXT.get(kind, CLOSED_TEXT.get(kind.split(':', 1)[0], '软件关过'))}。")
-    if view.unseen:
-        last = view.unseen[-1][0]
-        lines.append(
-            f"你走开之后它发来 {len(view.unseen)} 条（你现在才看到），最后一条是 {clock(last)}，之后它没有再发："
-        )
-        lines.extend(neko_line(moment, seq, text, character_name=view.character_name) for moment, seq, text in view.unseen)
+    said = [item for item in view.unseen if item[1] != WINDOW_LINE_SEQ]
+    if said:
+        last = said[-1][0]
+        lines.append(f"你走开之后它发来 {len(said)} 条（你现在才看到），最后一条是 {clock(last)}，之后它没有再发：")
+    elif view.unseen:
+        lines.append("你走开之后窗口里多了这些（你现在才看到）：")
+    lines.extend(window_line(moment, seq, text, character_name=view.character_name) for moment, seq, text in view.unseen)
     offered = facts_on_her_mind(persona, ledger, sim_day=view.sim_day, hour=now.hour, minute=now.minute, pictures=pictures)
     new = [(fact, note) for fact, note in offered if fact.id not in shown]
     known = [fact.id for fact, _note in offered if fact.id in shown]
@@ -596,6 +656,7 @@ __all__ = [
     "logical_day",
     "mood_now",
     "neko_line",
+    "window_line",
     "parse_reply",
     "prompt_digest",
     "read_say",

@@ -119,6 +119,7 @@ ZIP 校验从请求到达起占用同一准入位置并保留订阅顺序；重�
 ## 4. 嵌入调度与完整分块
 
 - 知识库经 `app/memory_server/knowledge_routes.py` 的适配层调用记忆模型的公开 `embed/embed_batch`，一律 `sticky_failure=False`：知识库文本的推理错误只让这次调用失败，不关闭记忆向量。
+- 卡片用模型的 `Document: ` 形式，用户这句、查询工具的查询串和闲聊探针用 `Query: ` 形式，和记忆一样；模型编号也和记忆相同（带 `-qdprefix1`）。`count_tokens()` 把 `Document: ` 前缀算进去，分块按带前缀的完整输入判断是否超长。
 - 索引批 `embed_documents` 在适配层串行，一次只跑一批；索引循环在批与批之间按 `INDEX_TARGET_DUTY` 留出间隔。知识库的检索查询 `embed_query` 不排在索引批后面。记忆自己的调用不经过这些节流。批大小沿用记忆已有的 token 上限。
 - 调度与知识库接口不调用 `request_load()`。未就绪时文本仍可用，warmup 完成后由原索引循环补齐。
 - 模型指纹（`spec()`）和无截断 token 计数（`count_tokens()`）只在知识库需要时于工作线程按需计算，按文件身份缓存，不加载 ONNX。算不出来时只影响知识包功能（编码延后、导入导出报错或稍后重试），不关闭记忆向量。已知边界：指纹描述的是磁盘上当前的模型文件；进程运行中若有人替换了模型文件，导出的指纹可能对应新文件而不是已加载的那份。此项按 [跟进 #17](https://github.com/Project-N-E-K-O/N.E.K.O/pull/3765#discussion_r4690236024) 留后续处理，记忆加载路径保持既有行为。
@@ -159,6 +160,7 @@ vectors.f32
 - `pack.json` 是统一 schema-v1 pack 文本。来源、条目和容量继续按既有 pack 规则校验。
 - `chunks.jsonl` 按条目和 chunk_index 记录实际 embedding_text/text_hash；向量按同一顺序为 little-endian float32。
 - manifest 固定作品、发布版本、模型规格、每成员大小/摘要及数量。原件、绝对路径、任务状态和模型不进入成品。
+- 模型规格里的向量处理版本有两版，模型编号和处理版本必须成对：v1（`neko-onnx-last-token-truncate-l2-v1`，卡片不加前缀，编号不带后缀）和 v2（`neko-onnx-last-token-truncate-l2-v2`，卡片加 `Document: `，编号带 `-qdprefix1`）。校验器两版都认。导出只写 v2：存量 v1 向量在本机重算完之前以 `vectors_not_ready` 拒绝导出。v1 包安装时文字照用，向量不种入（两版之间不兼容），由索引器在本机补算。只认 v1 的旧版本应用装不了 v2 包，整包以 `package_unsupported_embedding_spec` 拒收。市场校验器是 `utils/knowledge_package.py` 的逐字拷贝，要先同步才能收 v2 包。
 - 发布版本由后端自动生成 `auto-<首次导出任务 UUID>`，每次新导出产生新版本，不沿用导入包的版本，也不依赖可重置的计数器。版本在入队前写入现有任务记录，失败、取消或重启后重试均沿用原版本；成功任务不支持重试。manifest 与结果保存同一发布版本，公共接口拒绝客户端指定 `version`；内部发布版本不再拼入用户下载文件名。
 - 下载名采用“数据包名称_本地日期_时间.neko-knowledge.zip”，内部仍按 SHA 存储，不重命名历史文件。名称兼容 Windows/macOS/Linux，清理路径、控制字符和设备名，并按 UTF-8 字节限长。新结果冻结展示名称；HTTP 下载从产物 manifest 获取原始名称，结合任务创建时间生成友好文件名，历史任务无需回写。前端优先采用两跳代理透传的 `Content-Disposition`，避免旧任务记录重新覆盖友好名称。
 - 导出仅提供 v2 成品 ZIP，读取 knowledge.db 已有向量，不重算；缺向量或缺可信资源规格时拒绝导出。移除 v1 文本导出及其下载链路，历史 v1 任务不可恢复执行或重试，界面不再提供旧 JSON 产物的下载入口，已有历史文件仍保留；内部 schema-v1 正文与既有 JSON 导入保持不变。

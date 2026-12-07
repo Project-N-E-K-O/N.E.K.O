@@ -644,7 +644,7 @@ test('finalization calls emotion once and carries original target through delaye
  assert.equal(calls,1);assert.equal(f.applied[0][0].id,'original');
 });
 test('agent callback still analyzes avatar emotion but cannot react to a user',async()=>{
- const f=finalizeFixture(async()=>result('😊'));f.context.finalize('agent',{enableMusic:false,enableReactions:false});
+ const f=finalizeFixture(async()=>result('😊'));f.context.finalize('agent',{enableReactions:false});
  await f.timers.find(t=>t.delay===100).fn();assert.equal(f.applied[0][0],null);
 });
 test('emotion timeout ignores late response',async()=>{
@@ -666,7 +666,7 @@ test('a pending reaction is collected after the avatar emotion and attached to t
 test('a pending reaction is not collected without a reaction target',async()=>{
  const fetched=[];const f=finalizeFixture(async()=>({emotion:'happy',confidence:0.9,reaction:null,reaction_pending:'tok-2'}));
  f.window.fetchEmotionReaction=async token=>{fetched.push(token);return null;};
- f.context.finalize('agent',{enableMusic:false,enableReactions:false});await f.timers.find(t=>t.delay===100).fn();await flush();
+ f.context.finalize('agent',{enableReactions:false});await f.timers.find(t=>t.delay===100).fn();await flush();
  assert.deepEqual(fetched,[]);
 });
 test('emotion failure never creates a reaction',async()=>{

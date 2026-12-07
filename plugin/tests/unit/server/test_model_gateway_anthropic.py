@@ -586,3 +586,14 @@ def test_plugin_temperature_never_reaches_an_anthropic_request():
             slot, {"model": "analysis", "messages": [{"role": "user", "content": "Hi"}], "temperature": value}
         )
         assert "temperature" not in prepare_request(gateway_request)
+
+
+def test_completion_prefix_mark_is_not_sent_to_messages_api():
+    # A final assistant message is Anthropic's own prefill; the OpenAI-side
+    # "prefix" mark has no Messages field and must not reach the provider.
+    result = prepare_request(_request(messages=[
+        {"role": "user", "content": "Hello"},
+        {"role": "assistant", "content": '{"choice":', "prefix": True},
+    ]))
+    assert result["messages"][-1] == {"role": "assistant", "content": [{"type": "text", "text": '{"choice":'}]}
+    assert "prefix" not in json.dumps(result)

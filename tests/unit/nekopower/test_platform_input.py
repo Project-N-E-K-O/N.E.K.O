@@ -93,7 +93,7 @@ async def ingress(tmp_path, monkeypatch):
     source = PlatformSource("test_media", True)
     await bridge.bind_plugin_platform(source.binding_id, source.platform)
     scheduled = Mock()
-    monkeypatch.setattr(bridge, "_schedule_batch_dispatch", scheduled)
+    monkeypatch.setattr(bridge, "_kick_channel", scheduled)
     async def send(**changes):
         return await bridge.handle_platform_inbound(source, {
             "platform": source.platform, "chat_type": "group", "external_chat_id": "g",
@@ -108,6 +108,22 @@ async def ingress(tmp_path, monkeypatch):
         trust_store.reset_for_tests()
 
 
+async def _latest_item(host, bridge):
+    # Read exactly the durable columns used by the upstream claim/recovery path.
+    from nekopower.host.channel_adapter import _CLAIM_COLUMNS_SQL
+
+    return await host.ledger.run(lambda conn: bridge._items_from_rows_conn(
+        conn, conn.execute(_CLAIM_COLUMNS_SQL + "ORDER BY m.id DESC LIMIT 1").fetchall(),
+    )[0])
+
+
+async def _dispatch_stored(bridge, monkeypatch):
+    from tests.unit.nekopower.messenger_dispatch_helpers import dispatch_now
+
+    monkeypatch.setattr(bridge, "_kick_channel", type(bridge)._kick_channel.__get__(bridge))
+    await dispatch_now(bridge)
+
+
 async def test_media_only_persisted_deduped_and_recovered(ingress):
     host, bridge, source, scheduled, send = ingress
     attachments = [{"type": "image", "url": "//cdn.example/image", "name": "picture.png"},
@@ -115,7 +131,7 @@ async def test_media_only_persisted_deduped_and_recovered(ingress):
                    {"type": "file", "name": "report.pdf"}]
     first = await send(attachments=attachments)
     assert first["accepted"]
-    item = scheduled.call_args.args[1]
+    item = (await _latest_item(host, bridge))
     assert item["content"]["text"] == "" and len(item["content"]["attachments"]) == 3
     assert item["trust_tier"] == "T2" and not item["is_owner"]
     row = await host.ledger.run(lambda c: dict(c.execute("SELECT * FROM channel_messages").fetchone()))
@@ -125,8 +141,10 @@ async def test_media_only_persisted_deduped_and_recovered(ingress):
     scheduled.reset_mock()
     await bridge.recover_pending_inbound()
     assert scheduled.call_count == 1
-    assert scheduled.call_args.args[1]["content"] == item["content"]
-    assert scheduled.call_args.args[1]["text"] == item["text"]
+    step = await bridge._claim_next_batch(item["channel_slug"], debounced=True)
+    assert step.claim is not None
+    assert step.claim.items[0]["content"] == item["content"]
+    assert step.claim.items[0]["text"] == item["text"]
 
 
 async def test_references_resolve_in_scope_without_recursive_expansion(ingress):
@@ -134,22 +152,22 @@ async def test_references_resolve_in_scope_without_recursive_expansion(ingress):
     await send(text="original text")
     await send(external_message_id="m2", text="my reply", quoted_message_id="m1",
                reference={"text": "forged", "status": "resolved"})
-    item = scheduled.call_args.args[1]
+    item = (await _latest_item(host, bridge))
     assert item["content"]["reference"]["text"] == "original text"
     assert "forged" not in item["text"]
     await send(external_message_id="m3", quoted_message_id="m2")
-    quote = scheduled.call_args.args[1]["content"]["reference"]
+    quote = (await _latest_item(host, bridge))["content"]["reference"]
     assert quote["text"] == "my reply" and "original text" not in str(quote)
     for changes in (
         {"external_chat_id": "other", "quoted_message_id": "m1"},
         {"external_message_id": "m4", "quoted_message_id": "missing"},
     ):
         await send(**changes)
-        assert scheduled.call_args.args[1]["content"]["reference"]["status"] == "unavailable"
+        assert (await _latest_item(host, bridge))["content"]["reference"]["status"] == "unavailable"
     await bridge.set_channel_policy(platform=source.platform, external_chat_id="g", chat_type="group",
                                     lanlan_name="AnotherCat", authorized=True)
     await send(external_message_id="m5", quoted_message_id="m1")
-    assert scheduled.call_args.args[1]["content"]["reference"]["status"] == "unavailable"
+    assert (await _latest_item(host, bridge))["content"]["reference"]["status"] == "unavailable"
 
 
 async def test_rejected_content_does_not_persist(ingress):
@@ -168,7 +186,7 @@ async def test_rejected_content_does_not_persist(ingress):
 async def test_quote_of_delivered_bot_reply_uses_scoped_delivery_id(ingress):
     host, bridge, source, scheduled, send = ingress
     await send(text="hello")
-    inbound = scheduled.call_args.args[1]
+    inbound = (await _latest_item(host, bridge))
     queued = await bridge.enqueue_outbound(
         channel_slug=inbound["channel_slug"], plugin_id=source.binding_id,
         platform=source.platform, external_chat_id="g", text="bot reply",
@@ -179,17 +197,17 @@ async def test_quote_of_delivered_bot_reply_uses_scoped_delivery_id(ingress):
     out = pulled["items"][0]
     # Neither an unsent outbox item nor its internal semantic key is a quote.
     await send(external_message_id="before-ack", quoted_message_id="bot-wire-id")
-    assert scheduled.call_args.args[1]["content"]["reference"]["status"] == "unavailable"
+    assert (await _latest_item(host, bridge))["content"]["reference"]["status"] == "unavailable"
     ack = await bridge.ack_outbound(source.binding_id, {
         "outbox_id": out["outbox_id"], "attempt_token": out["attempt_token"],
         "status": "delivered", "external_msg_id": "bot-wire-id",
     })
     assert ack["ok"]
     await send(external_message_id="after-ack", quoted_message_id="bot-wire-id")
-    quote = scheduled.call_args.args[1]["content"]["reference"]
+    quote = (await _latest_item(host, bridge))["content"]["reference"]
     assert quote["text"] == "bot reply" and quote["direction"] == "out"
     await send(external_chat_id="other", quoted_message_id="bot-wire-id")
-    assert scheduled.call_args.args[1]["content"]["reference"]["status"] == "unavailable"
+    assert (await _latest_item(host, bridge))["content"]["reference"]["status"] == "unavailable"
 
 
 async def test_group_dialogue_receives_attachment_notice_not_download_url(ingress, monkeypatch):
@@ -197,8 +215,9 @@ async def test_group_dialogue_receives_attachment_notice_not_download_url(ingres
     host, bridge, source, scheduled, send = ingress
     await send(attachments=[{"type": "audio", "url": "https://cdn.example/signed-secret",
                               "transcript": "hello from voice"}])
-    result = await bridge.process_batch([scheduled.call_args.args[1]])
-    assert result.ok
+    await _dispatch_stored(bridge, monkeypatch)
+    from tests.unit.nekopower.messenger_dispatch_helpers import state_by_external
+    assert (await state_by_external(host.ledger, "m1"))["outcome"] == "replied"
     prompt = bridge._channels.calls[-1]["prompt_text"]
     assert "hello from voice" in prompt and '"body_status": "platform_transcript"' in prompt
     assert '"body_status": "not_read"' not in prompt
@@ -240,13 +259,14 @@ def test_malformed_qq_attachment_containers_do_not_crash(value):
     assert QQOpenPlatformConnection._extract_attachments({"attachments": value}) == []
 
 
-async def test_group_media_reaches_scoped_reply_not_owner_core(ingress, monkeypatch):
+@pytest.mark.parametrize("retry_busy", [False, True])
+async def test_group_media_reaches_scoped_reply_not_owner_core(ingress, monkeypatch, retry_busy):
     from types import SimpleNamespace
     import httpx
     from nekopower.host import platform_core_client
     host, bridge, source, scheduled, send = ingress
     await send(attachments=[{"type": "image", "url": "https://cdn.example/signed"}])
-    item = scheduled.call_args.args[1]
+    item = (await _latest_item(host, bridge))
     bridge._owner_core_turn = AsyncMock(side_effect=AssertionError("group entered private Core"))
     post = AsyncMock(return_value=httpx.Response(200, json={
         "texts": ["resolved document excerpt; image_attached"],
@@ -254,8 +274,26 @@ async def test_group_media_reaches_scoped_reply_not_owner_core(ingress, monkeypa
     }, request=httpx.Request("POST", "http://test/internal/platform/media")))
     monkeypatch.setattr(platform_core_client, "get_internal_http_client", lambda: SimpleNamespace(post=post))
     monkeypatch.setattr(platform_core_client.instance_access, "instance_key", lambda: "test-key")
-    result = await bridge.process_batch([item])
-    assert result.ok
+    if retry_busy:
+        from nekopower.host.channel import DialogueTurnResult
+
+        original_turn = bridge._channels.run_dialogue_turn
+        attempts = 0
+
+        async def busy_once(**kwargs):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                return DialogueTurnResult(ok=False, fallback=False, reason="session_busy")
+            return await original_turn(**kwargs)
+
+        monkeypatch.setattr(bridge._channels, "run_dialogue_turn", busy_once)
+    await _dispatch_stored(bridge, monkeypatch)
+    post.assert_awaited_once()
+    if retry_busy:
+        assert attempts == 2
+    from tests.unit.nekopower.messenger_dispatch_helpers import state_by_external
+    assert (await state_by_external(host.ledger, "m1"))["outcome"] == "replied"
     call = bridge._channels.calls[-1]
     assert "resolved document excerpt" in call["prompt_text"]
     assert "not_read" not in call["prompt_text"] and "signed" not in call["prompt_text"]

@@ -280,12 +280,22 @@ async def _reconcile_after_language_change(
                 "error": "语言偏好已保存，但当前会话语言刷新失败",
             })
 
-    # A setter can update the live locale before a later tool/session refresh
-    # raises.  Isolate whenever the pre-call locale truly differed, even if the
-    # reconciliation did not return normally; exact repeats and provenance-only
-    # promotion remain side-effect free.
-    needs_context_isolation = result["changed"] or live_locale_changed
-    if not needs_context_isolation:
+    # Only a real change of the *durable* locale may clear recent history.  A
+    # live-locale mismatch alone (the manager drifted from the persisted value,
+    # e.g. a same-value UI-language PUT) is repaired by the setter above and
+    # must never destroy conversation history: the durable preference did not
+    # move, so there is no language switch to isolate from.  This also covers a
+    # setter that updated the live locale and then raised -- the live state now
+    # matches the unchanged durable locale, and the failure is already surfaced
+    # as ``partial_success``.  Exact repeats and provenance-only promotion stay
+    # side-effect free as before.
+    if not result["changed"]:
+        if live_locale_changed:
+            # The live locale was just realigned, so the response still has to
+            # prove this language is the durable one: a session start can
+            # persist a newer locale while this request is in flight, and that
+            # must surface as a conflict rather than a stale success.
+            await _finalize_freshness(name, normalized, result)
         return result
 
     # This is intentionally a partial reset: recent conversation text can steer

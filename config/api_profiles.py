@@ -45,6 +45,7 @@ DEFAULT_CORE_CONFIG = {
     "assistApiKeyStandardcompute": "",
     "assistApiKeyCheaperinference": "",
     "assistApiKeyMartllm": "",
+    "assistApiKeyWorldrouter": "",
     "assistApiKeyGrok": "",
     "assistApiKeyDoubao": "",
     "assistApiKeyDoubaoTts": "",
@@ -327,6 +328,18 @@ DEFAULT_ASSIST_API_PROFILES = {
         'VISION_MODEL': "google/gemini-3.1-flash-lite",
         'AGENT_MODEL': "google/gemini-3-flash-preview",
     },
+    'worldrouter': {
+        'OPENROUTER_URL': "https://inference-api.worldrouter.ai/v1",
+        'CONVERSATION_MODEL': "claude-sonnet-4-6:value-lite",
+        # WorldRouter cannot switch deepseek-v4-flash thinking off (measured 2026-12-06); see
+        # config.providers._WORLDROUTER_REASONING for the numbers and the Claude alias.
+        'MEMORY_MODEL': "deepseek-v4-flash",
+        'RECOGNITION_MODEL': "deepseek-v4-flash",
+        'DECISION_MODEL': "deepseek-v4-flash",
+        'DECISION_PROTOCOL': "chat_fallback",
+        'VISION_MODEL': "claude-sonnet-4-6:value-lite",
+        'AGENT_MODEL': "claude-sonnet-4-6:value-lite",
+    },
     'vllm_omni': {
         'OPENROUTER_URL': "ws://localhost:8091/v1",
         'CONVERSATION_MODEL': "",
@@ -423,6 +436,7 @@ DEFAULT_ASSIST_API_KEY_FIELDS = {
     'standardcompute': 'ASSIST_API_KEY_STANDARDCOMPUTE',
     'cheaperinference': 'ASSIST_API_KEY_CHEAPERINFERENCE',
     'martllm': 'ASSIST_API_KEY_MARTLLM',
+    'worldrouter': 'ASSIST_API_KEY_WORLDROUTER',
     'grok': 'ASSIST_API_KEY_GROK',
     'doubao': 'ASSIST_API_KEY_DOUBAO',
     'doubao_tts': 'ASSIST_API_KEY_DOUBAO_TTS',

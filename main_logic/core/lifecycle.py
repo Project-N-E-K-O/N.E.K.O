@@ -31,12 +31,12 @@ from websockets import exceptions as web_exceptions
 from fastapi import WebSocket, WebSocketDisconnect
 from main_logic.omni_realtime_client import OmniRealtimeClient
 from main_logic.omni_offline_client import OmniOfflineClient
-from main_logic.music_context import music_context_tools
 from main_logic.dialogue_context import DIALOGUE_CONTEXT_LOAD_TIMEOUT_S, load_context_text
 from main_logic.session_state import session_reply_in_progress
 from main_logic.provider_failure_signals import (
     CODES_REQUIRING_MSG_DETAIL,
     classify_provider_failure_text,
+    extract_safety_violation_error_code,
 )
 from main_logic.proactive_delivery import (
     DELIVERY_RETRACTED_KEY,
@@ -164,16 +164,24 @@ class LifecycleMixin:
             # chat window leaves mgr.websocket pointing at the dead socket until
             # that disconnect's voice handover repoints it, and the silence
             # timeout can fire inside exactly that window.
+            def _timeout_session_current() -> bool:
+                # Re-evaluated after each await below: nothing here holds self.lock.
+                return expected_session is None or (
+                    expected_session is self.session
+                    or expected_session is self.pending_session
+                )
+
             session_for_reason = expected_session or self.session or self.pending_session
+            # The type the session itself enabled the timeout on (the realtime
+            # client still reads an empty type on the lanlan route as free), so
+            # the notice names the same cause. No model-name check of its own here.
             timeout_api_type = str(
-                getattr(session_for_reason, "_api_type", "") or getattr(self, "core_api_type", "") or ""
-            ).lower()
-            timeout_model = str(
-                getattr(session_for_reason, "_model_lower", "")
-                or getattr(session_for_reason, "model", "")
+                getattr(session_for_reason, "_effective_api_type", "")
+                or getattr(session_for_reason, "_api_type", "")
+                or getattr(self, "core_api_type", "")
                 or ""
             ).lower()
-            is_free_timeout = timeout_api_type == "free" or "free" in timeout_model
+            is_free_timeout = timeout_api_type == "free"
             timeout_reason_code = (
                 "free_api_silence_timeout" if is_free_timeout else "silence_timeout"
             )
@@ -200,7 +208,15 @@ class LifecycleMixin:
                 "api_type": timeout_api_type,
                 "message": f"{self.lanlan_name}检测到长时间无语音输入，已自动关闭麦克风"
             }
-            if self.websocket and hasattr(self.websocket, 'client_state') and self.websocket.client_state == self.websocket.client_state.CONNECTED:
+            # The toast above awaits without self.lock, so a replacement session
+            # can take over meanwhile; the display stops whatever microphone is
+            # live on auto_close_mic, so a stale timeout must not send it there.
+            if (
+                _timeout_session_current()
+                and self.websocket
+                and hasattr(self.websocket, 'client_state')
+                and self.websocket.client_state == self.websocket.client_state.CONNECTED
+            ):
                 try:
                     await self.websocket.send_json(auto_close_payload)
                 except WebSocketDisconnect:
@@ -232,10 +248,7 @@ class LifecycleMixin:
             # Game owner exempt, mirroring _revoke_lease_for_blocked_route.
             # (The FREE_API_AUTO_CLOSE_VOICE send_status above stays
             # current-socket-only on purpose: it is a pure toast.)
-            session_still_current = expected_session is None or (
-                expected_session is self.session
-                or expected_session is self.pending_session
-            )
+            session_still_current = _timeout_session_current()
             lease_still_current = voice_lease_identity == getattr(
                 self, "_voice_lease_connection_id", ""
             )
@@ -379,6 +392,10 @@ class LifecycleMixin:
                 status_payload = {"code": status_code}
                 if status_code in CODES_REQUIRING_MSG_DETAIL:
                     status_payload["details"] = {"msg": message_text}
+                elif status_code == "API_POLICY_VIOLATION":
+                    safety_code = extract_safety_violation_error_code(message_text)
+                    if safety_code:
+                        status_payload["details"] = {"finish_reason": safety_code}
                 await self.send_status(json.dumps(status_payload))
         logger.info("💥 Realtime connection recovery requested.")
         # CHARACTER_DISCONNECTED makes a recording frontend restart the voice
@@ -796,6 +813,13 @@ class LifecycleMixin:
             elif 'HTTP 503' in error_str:
                 await self.send_status(json.dumps({"code": "UPSTREAM_SERVER_BUSY"}))
                 self._check_start_operation()
+            elif classify_provider_failure_text(error_str) == 'API_POLICY_VIOLATION':
+                safety_code = extract_safety_violation_error_code(error_str)
+                policy_payload = {"code": "API_POLICY_VIOLATION"}
+                if safety_code:
+                    policy_payload["details"] = {"finish_reason": safety_code}
+                await self.send_status(json.dumps(policy_payload))
+                self._check_start_operation()
             elif classify_provider_failure_text(error_str) == 'API_QUOTA_TIME':
                 # Free servers reject a spent quota with a close frame right
                 # after the handshake, which can land inside start_session.
@@ -891,6 +915,11 @@ class LifecycleMixin:
         if task is not None and not task.done():
             task.cancel()
         self._idle_session_reset_task = None
+        # Same for a follower of the TTS switch still in its cooldown.
+        follow = getattr(self, "_tts_switch_follow_task", None)
+        if follow is not None and not follow.done():
+            follow.cancel()
+        self._tts_switch_follow_task = None
 
     def _ensure_idle_session_reset_loop(self) -> None:
         """Lazily start the idle reset background task. Idempotent, safe to call repeatedly."""
@@ -1803,6 +1832,8 @@ class LifecycleMixin:
             vision_api_key=legacy_vision.get('api_key', ''),
             provider_type=conversation_config.get('provider_type'),
             vision_provider_type=legacy_vision.get('provider_type'),
+            api_protocol=conversation_config.get('api_protocol'),
+            vision_api_protocol=legacy_vision.get('api_protocol', '') if legacy_vision else None,
             image_choice=image_choice,
             on_text_delta=self.handle_text_data,
             on_input_transcript=self.handle_text_input_transcript,
@@ -1821,9 +1852,6 @@ class LifecycleMixin:
             enable_long_response_summary=external_tts_enabled,
         )
         session.on_proactive_done = self.handle_proactive_complete
-        # The listening tools ride a reply only while this character has an
-        # ongoing or recent playback (main_logic.music_context).
-        session.context_tools_provider = lambda: music_context_tools(self)
         # A reply whose completion is skipped is closed by whoever took it
         # over: a displacing user reply reports it here; the owed wrap-up is
         # paid once the session goes idle (the interrupted reply's own
@@ -1881,15 +1909,17 @@ class LifecycleMixin:
         )
         next_context = self._snapshot_next_session_context_messages()
         try:
-            initial_prompt = await self._build_initial_prompt()
-            initial_prompt += await self._start_session_fetch_new_dialog(
+            prompt_parts = await self._build_initial_prompt_parts()
+            memory_text = await self._start_session_fetch_new_dialog(
                 self.lanlan_name,
                 self.memory_server_port,
             )
-            # One call for both slices: a screen chain split across them is
-            # judged as one run (see _convert_cache_to_str).
-            initial_prompt += self._convert_cache_to_str(
-                list(next_context) + list(cached_turns)
+            initial_prompt = self._compose_session_prompt(
+                prompt_parts,
+                memory_text,
+                # One call for both slices: a screen chain split across them is
+                # judged as one run (see _convert_cache_to_str).
+                self._convert_cache_to_str(list(next_context) + list(cached_turns)),
             )
             self._bind_session_lifecycle_callbacks(candidate)
             await self._connect_owned_session(candidate, initial_prompt, native_audio=False)
@@ -2431,7 +2461,7 @@ class LifecycleMixin:
         # then passes reflexive B==B CAS and overwrites B, creating another orphan.
         guard_max_length = self._get_text_guard_max_length()
         _lang = normalize_sys_prompt_locale(self.user_language)
-        initial_prompt = await self._build_initial_prompt()
+        prompt_parts = await self._build_initial_prompt_parts()
         self._check_start_operation()
         next_session_context_messages = self._snapshot_next_session_context_messages()
         start_prompt_context_owner = object()
@@ -2444,15 +2474,16 @@ class LifecycleMixin:
         try:
             _nd_text = await new_dialog_task
             self._check_start_operation()
-            initial_prompt += (
-                _nd_text
-                + self._convert_cache_to_str(next_session_context_messages)
+            initial_prompt = self._compose_session_prompt(
+                prompt_parts,
+                _nd_text,
+                self._convert_cache_to_str(next_session_context_messages)
                 # Choose wording for the session's actual mode: text mode previously announced continuing
                 # by voice too, because input_mode branching happened only during client creation
                 # below while this message was assembled unconditionally.
                 + get_context_summary_ready(_lang, input_mode=input_mode).format(
                     name=self.lanlan_name, master=self.master_name,
-                )
+                ),
             )
             logger.info(f"[语音会话诊断] 记忆上下文获取完成 (耗时: {time.time() - mem_start:.2f}秒)")
         except ConnectionError:
@@ -2950,7 +2981,7 @@ class LifecycleMixin:
                 self.pending_session
             )
 
-            initial_prompt = await self._build_initial_prompt()
+            prompt_parts = await self._build_initial_prompt_parts()
             next_session_context_messages = list(getattr(self, "next_session_context_messages", []) or [])
             self.initial_next_session_context_snapshot_len = len(next_session_context_messages)
             self.initial_cache_snapshot_len = len(self.message_cache_for_new_session)
@@ -2973,11 +3004,12 @@ class LifecycleMixin:
                 for entry in list(next_session_context_messages) + list(initial_cache_snapshot)
             ]
             self._primed_context_snapshot = primed_context
-            initial_prompt += (
-                history_text
+            initial_prompt = self._compose_session_prompt(
+                prompt_parts,
+                history_text,
                 # One call for both slices: a screen chain split across them
                 # is judged as one run (see _convert_cache_to_str).
-                + self._convert_cache_to_str(primed_context)
+                self._convert_cache_to_str(primed_context),
             )
             self._bind_session_lifecycle_callbacks(self.pending_session)
             await self._connect_owned_session(self.pending_session, initial_prompt, native_audio=not self.pending_use_tts)

@@ -272,7 +272,7 @@ def is_semantically_empty_term(term: str) -> bool:
     for such terms, so ``US`` no longer matches the ``us`` in "Want us to…" —
     fixing only this half would silence proactive chat wholesale instead.
 
-    ⚠️ NFC first. Accented Spanish/Portuguese entries (``él`` / ``mí`` / ``você``)
+    ⚠️ Normalized first (NFKC, the same form the hard gates compare in). Accented Spanish/Portuguese entries (``él`` / ``mí`` / ``você``)
     can reach the store decomposed (``e`` + combining acute) from an IME or a
     pasted string, which is a different codepoint sequence from the composed
     form written in the table above — the lookup would silently miss and the
@@ -305,9 +305,9 @@ def close_cjk_gaps(text: str) -> str:
 
 
 def _normalize_referent(term: str) -> str:
-    """NFC, trimmed, whitespace between Han / kana dropped ("这 个" → "这个"),
+    """NFKC, trimmed, whitespace between Han / kana dropped ("这 个" → "这个"),
     other whitespace runs folded to one space ("This  Topic")."""  # noqa: DOCSTRING_CJK
-    return " ".join(close_cjk_gaps(unicodedata.normalize("NFC", term)).split())
+    return " ".join(close_cjk_gaps(unicodedata.normalize("NFKC", term)).split())
 
 
 def _is_capitalized_single_word(normalized: str) -> bool:
@@ -369,7 +369,11 @@ _ZH_CUE_RELUCTANCE_VERBS = (
     "聊", "听", "谈", "提", "讨论", "说", "讲",
     "再聊", "再听", "再提", "再说", "再讲", "再谈", "再讨论",
 )
-_ZH_CUE_FIXED = ("换个话题", "换话题", "聊点别的", "聊别的", "说点别的")
+_ZH_CUE_FIXED = (
+    ("换个话题", "换话题", "聊点别的", "聊别的", "说点别的")
+    # No 少说: "以后少说也得存十万" (少说 = "at least") is not a request.
+    + _compose_cues(("以后", "往后", "今后"), ("",), ("少提", "少聊", "少讲"))
+)
 
 _ZH_TW_CUE_NEGATORS = ("別", "不要", "不許", "不准", "甭")
 _ZH_TW_CUE_MIDDLES = (
@@ -385,7 +389,10 @@ _ZH_TW_CUE_RELUCTANCE_VERBS = (
     "聊", "聽", "談", "提", "討論", "說", "講",
     "再聊", "再聽", "再提", "再說", "再講", "再談", "再討論",
 )
-_ZH_TW_CUE_FIXED = ("換個話題", "換話題", "聊點別的", "聊別的", "說點別的")
+_ZH_TW_CUE_FIXED = (
+    ("換個話題", "換話題", "聊點別的", "聊別的", "說點別的")
+    + _compose_cues(("以後", "往後", "今後"), ("",), ("少提", "少聊", "少講"))
+)
 
 EXPLICIT_BAN_PREFILTER_I18N: dict[str, tuple] = {
     "zh": (
@@ -411,13 +418,14 @@ EXPLICIT_BAN_PREFILTER_I18N: dict[str, tuple] = {
         "don't ask me about", "don't ask about", "don't recommend",
         "don't call me", "do not call me", "never call me",
         "don't want to talk about", "don't wanna talk about", "don't wanna hear about",
+        "rather not talk about", "can we not talk about", "can we not discuss",
         "do not want to talk about", "don't want to hear about",
         "no more talk about", "change the topic", "change the subject",
         "drop the subject", "drop the topic", "off limits", "off-limits", "off the table",
         "no-go topic", "forbidden topic",
     ),
     "ja": (
-        "話はやめて", "話をやめて", "話はしないで", "話をしないで",
+        "話はやめて", "話をやめて", "話はしないで", "話をしないで", "話はなしで",
         "話はしたくない", "話をしたくない", "話は嫌", "話はいや", "話もうやめ",
         "話しないで", "話するな", "話すな", "話やめて", "話題にしないで",
         "話は止めて", "話を止めて", "話はよして", "二度としないで", "ことは言うな",
@@ -432,6 +440,7 @@ EXPLICIT_BAN_PREFILTER_I18N: dict[str, tuple] = {
         "얘기하지마", "이야기하지마", "말하지마", "꺼내지마", "언급하지마",
         "묻지마", "물어보지마", "부르지마", "추천하지마",
         "얘기그만", "이야기그만", "얘기는그만", "이야기는그만",
+        "얘기하지말자", "얘기는하지말자", "이야기하지말자", "이야기는하지말자",
         "그만얘기", "그만이야기", "얘기는하기싫", "이야기는하기싫",
         "얘기는하지마", "이야기는하지마", "화제바꾸", "주제바꾸", "얘기하기싫",
         "이야기하기싫", "듣기싫",
@@ -443,6 +452,7 @@ EXPLICIT_BAN_PREFILTER_I18N: dict[str, tuple] = {
         "смени тему", "сменим тему", "давай сменим тему",
         "не называй меня", "не зови меня",
         "не хочу говорить о", "не хочу говорить об", "не хочу говорить про",
+        "давай не будем о", "давай не будем об", "давай не будем про", "не заводи разговор",
         "не хочу об этом говорить", "не хочу про это говорить",
         "не хочу больше говорить",
         "прекрати говорить", "прекрати упоминать",
@@ -452,7 +462,7 @@ EXPLICIT_BAN_PREFILTER_I18N: dict[str, tuple] = {
         "не советуй",
     ),
     "es": (
-        "no hables de", "no me hables de", "deja de hablar de",
+        "no hables de", "no me hables de", "deja de hablar de", "ni me hables de", "ni me hables del",
         "no hables sobre", "no quiero hablar sobre", "deja de hablar sobre",
         "para de hablar", "no sigas hablando",
         "no hables del", "no me hables del", "deja de hablar del",
@@ -464,6 +474,9 @@ EXPLICIT_BAN_PREFILTER_I18N: dict[str, tuple] = {
     ),
     "pt": (
         "não fale de", "não fale sobre", "não fala de", "não fala sobre",
+        "não toca no assunto", "não toca nesse assunto", "não toca nisso",
+        "nem me fala de", "nem me fala do", "nem me fala da", "nem me fala dos", "nem me fala das",
+        "nem me fale de", "nem me fale do", "nem me fale da", "nem me fale dos", "nem me fale das",
         "pare de falar", "para de falar", "não mencione", "pare de mencionar",
         "muda de assunto", "mude de assunto", "vamos mudar de assunto",
         "não me chame de", "não quero falar de", "não quero falar sobre",
@@ -562,6 +575,13 @@ def _build_cue_matchers() -> tuple:
 _CUE_SPACELESS, _CUE_JA_SHARED, _CUE_SPACED_RE = _build_cue_matchers()
 
 
+# Words like 特别 / 个别 / 性别 also contain "别 + verb" ("特别提醒", "个别谈话")
+# and do reach the model. That is deliberate: every attempt to mask them by
+# rule also hid real requests next to such words ("毒性别提醒我了",
+# "仨个别提到我前任"), and a hidden request is a ban lost for good, while a
+# let-through costs one background call the model rejects.
+
+
 def has_explicit_ban_cue(text: str) -> bool:
     """Whether ``text`` contains an explicit "stop raising X / stop calling me X" cue.
 
@@ -622,7 +642,7 @@ DIRECTIVE_EXTRACTION_PROMPT = {
 判定规则：
 1. 只有当用户明确要求以后别再提某个具体话题，或别再用某个具体称呼叫自己时，才提取。
 2. 以下情况一律不提取：玩笑或调侃（如"哈哈别说了"）；惯用语或感叹（如"你别说，这游戏还挺好玩"、"别提有多开心了"）；客套（如"别说谢谢啦"）；没有具体对象的闭嘴或暂停（如"别说话"、"先别说了"）；转述别人的话（如"他叫我别提这个方案"）。
-3. 核心词要干净简短（2 到 12 个字，或 1 到 4 个外文单词），沿用用户原话里的说法；不要整句，不要语气词，不要带"了""的"之类的助词。例如"不想聊工作了 现在只想眯会儿"只提取"工作"。
+3. 核心词要干净简短（2 到 12 个字，或 1 到 4 个外文单词；无论如何不超过 40 个字符），沿用用户原话里的说法；不要整句，不要语气词，不要带"了""的"之类的助词。例如"不想聊工作了 现在只想眯会儿"只提取"工作"。
 4. 用户说"这个""那个"时，如果能从上面的对话里唯一确定具体话题，就输出那个话题的核心词；确定不了就不输出。
 5. 最多输出 3 条。
 
@@ -641,7 +661,7 @@ DIRECTIVE_EXTRACTION_PROMPT = {
 判定規則：
 1. 只有當使用者明確要求以後別再提某個具體話題，或別再用某個具體稱呼叫自己時，才提取。
 2. 以下情況一律不提取：玩笑或調侃（如「哈哈別說了」）；慣用語或感嘆（如「你別說，這遊戲還挺好玩」、「別提有多開心了」）；客套（如「別說謝謝啦」）；沒有具體對象的閉嘴或暫停（如「別說話」、「先別說了」）；轉述別人的話（如「他叫我別提這個方案」）。
-3. 核心詞要乾淨簡短（2 到 12 個字，或 1 到 4 個外文單字），沿用使用者原話裡的說法；不要整句，不要語氣詞，不要帶「了」「的」之類的助詞。例如「不想聊工作了 現在只想瞇一下」只提取「工作」。
+3. 核心詞要乾淨簡短（2 到 12 個字，或 1 到 4 個外文單字；無論如何不超過 40 個字元），沿用使用者原話裡的說法；不要整句，不要語氣詞，不要帶「了」「的」之類的助詞。例如「不想聊工作了 現在只想瞇一下」只提取「工作」。
 4. 使用者說「這個」「那個」時，如果能從上面的對話裡唯一確定具體話題，就輸出那個話題的核心詞；確定不了就不輸出。
 5. 最多輸出 3 條。
 
@@ -660,7 +680,7 @@ DIRECTIVE_EXTRACTION_PROMPT = {
 Rules:
 1. Extract only when the user clearly asks that a specific topic not be raised again, or that a specific name or label not be used for them again.
 2. Never extract: jokes or teasing ("haha stop it"); idioms or exclamations ("you know what, this game is actually fun"); politeness ("don't say thanks"); a request to be quiet or pause with no specific object ("stop talking", "don't say anything yet"); someone else's words being reported ("he told me not to mention the plan").
-3. Keep each term clean and short (1 to 4 words, or 2 to 12 characters in languages written without spaces), worded as the user worded it. No whole sentences, no filler words. For example, from "I don't want to talk about work anymore, I just want a nap" extract only "work".
+3. Keep each term clean and short (1 to 4 words, or 2 to 12 characters in languages written without spaces; never more than 40 characters), worded as the user worded it. No whole sentences, no filler words. For example, from "I don't want to talk about work anymore, I just want a nap" extract only "work".
 4. If the user says "this" or "that" and the conversation above pins down exactly one topic, output that topic's core term; otherwise output nothing for it.
 5. Output at most 3 entries.
 
@@ -679,7 +699,7 @@ Output JSON only, no explanation. If nothing qualifies, output {"bans": []}; oth
 判定ルール：
 1. ユーザーが具体的な話題を今後出さないでほしい、または具体的な呼び方をやめてほしいと明確に求めている場合にのみ取り出す。
 2. 次の場合は取り出さない：冗談やからかい（「はは、やめてよ」）、慣用句や感嘆（「言わないでよ、最高に楽しかった」）、遠慮や社交辞令（「お礼なんて言わないで」）、対象のない「黙って」「ちょっと待って」、他人の発言の引用（「彼にその企画の話はするなと言われた」）。
-3. 語は短く簡潔に（2〜12文字、またはスペースで区切る言語なら1〜4語）、ユーザーの言い方をそのまま使う。文全体や終助詞は含めない。例：「もう仕事の話はしたくない、ちょっと寝たい」なら「仕事」だけ。
+3. 語は短く簡潔に（2〜12文字、またはスペースで区切る言語なら1〜4語。どんな場合も40文字以内）、ユーザーの言い方をそのまま使う。文全体や終助詞は含めない。例：「もう仕事の話はしたくない、ちょっと寝たい」なら「仕事」だけ。
 4. 「これ」「それ」と言っている場合、上の会話から具体的な話題が一つに特定できればその語を出し、特定できなければ出さない。
 5. 最大3件まで。
 
@@ -698,7 +718,7 @@ JSON だけを出力し、説明は書かない。該当なしなら {"bans": []
 판정 규칙:
 1. 사용자가 특정 주제를 앞으로 꺼내지 말라고, 또는 특정 호칭을 쓰지 말라고 분명히 요청할 때만 뽑는다.
 2. 다음은 뽑지 않는다: 농담이나 장난("하하 그만해"), 관용구나 감탄("말도 마, 진짜 재밌었어"), 예의상 하는 말("고맙다는 말은 하지 마"), 대상이 없는 "조용히 해", "잠깐 말하지 마", 다른 사람의 말을 전하는 경우("그가 그 기획 얘기는 꺼내지 말래").
-3. 핵심어는 짧고 깔끔하게(2~12자, 또는 띄어 쓰는 언어라면 1~4단어), 사용자가 쓴 표현 그대로. 문장 전체나 어미·조사는 넣지 않는다. 예: "이제 회사 얘기는 하기 싫어, 좀 자고 싶어"라면 "회사"만 뽑는다.
+3. 핵심어는 짧고 깔끔하게(2~12자, 또는 띄어 쓰는 언어라면 1~4단어; 어떤 경우에도 40자 이하), 사용자가 쓴 표현 그대로. 문장 전체나 어미·조사는 넣지 않는다. 예: "이제 회사 얘기는 하기 싫어, 좀 자고 싶어"라면 "회사"만 뽑는다.
 4. 사용자가 "이거", "그거"라고 했을 때 위 대화에서 구체적인 주제가 하나로 정해지면 그 핵심어를 내고, 정해지지 않으면 내지 않는다.
 5. 최대 3개까지.
 
@@ -717,7 +737,7 @@ JSON만 출력하고 설명은 쓰지 않는다. 해당 없으면 {"bans": []}, 
 Правила:
 1. Выделяйте только когда пользователь явно просит больше не поднимать конкретную тему или не использовать конкретное обращение к нему.
 2. Не выделяйте: шутки и подколки («ха-ха, хватит»), устойчивые выражения и восклицания («и не говори, игра отличная»), вежливость («не надо благодарить»), просьбу помолчать без конкретного предмета («помолчи», «пока не говори»), пересказ чужих слов («он сказал мне не упоминать этот план»).
-3. Ключевое слово должно быть коротким и чистым (1–4 слова), в той же словоформе, в какой его написал пользователь (не приводите к начальной форме). Без целых предложений и слов-паразитов. Например, из «не хочу больше говорить о работе, хочу вздремнуть» выделите только «работе».
+3. Ключевое слово должно быть коротким и чистым (1–4 слова, в любом случае не длиннее 40 символов), в той же словоформе, в какой его написал пользователь (не приводите к начальной форме). Без целых предложений и слов-паразитов. Например, из «не хочу больше говорить о работе, хочу вздремнуть» выделите только «работе».
 4. Если пользователь говорит «это» или «то», а из разговора выше однозначно понятна конкретная тема, выведите её ключевое слово; иначе ничего не выводите.
 5. Не более 3 записей.
 
@@ -736,7 +756,7 @@ JSON만 출력하고 설명은 쓰지 않는다. 해당 없으면 {"bans": []}, 
 Reglas:
 1. Extrae solo cuando el usuario pida claramente que no se vuelva a sacar un tema concreto, o que no se use un nombre o apodo concreto con él.
 2. Nunca extraigas: bromas («jaja, para ya»), frases hechas o exclamaciones («no me digas, el juego está genial»), cortesía («no hace falta que me des las gracias»), pedir silencio o una pausa sin objeto concreto («cállate», «no digas nada aún»), palabras de otra persona que el usuario repite («me dijo que no mencionara el proyecto»).
-3. Cada término debe ser corto y limpio (1 a 4 palabras), con las palabras del usuario. Nada de frases completas ni muletillas. Por ejemplo, de «no quiero hablar más del trabajo, solo quiero una siesta» extrae solo «trabajo».
+3. Cada término debe ser corto y limpio (1 a 4 palabras, nunca más de 40 caracteres), con las palabras del usuario. Nada de frases completas ni muletillas. Por ejemplo, de «no quiero hablar más del trabajo, solo quiero una siesta» extrae solo «trabajo».
 4. Si el usuario dice «esto» o «eso» y la conversación de arriba determina un único tema concreto, devuelve ese término; si no, no devuelvas nada para ello.
 5. Como máximo 3 entradas.
 
@@ -755,7 +775,7 @@ Devuelve solo JSON, sin explicaciones. Si nada aplica, devuelve {"bans": []}; si
 Regras:
 1. Extraia apenas quando o usuário pedir claramente que um tema específico não seja mais trazido, ou que um nome ou apelido específico não seja mais usado com ele.
 2. Nunca extraia: piadas ou provocações («haha, para com isso»), expressões feitas ou exclamações («nem me fale, o jogo é ótimo»), cortesia («não precisa agradecer»), pedido de silêncio ou pausa sem objeto específico («fica quieto», «não fala nada ainda»), palavras de outra pessoa que o usuário repete («ele me pediu para não mencionar o projeto»).
-3. Cada termo deve ser curto e limpo (1 a 4 palavras), com as palavras do usuário. Nada de frases inteiras nem palavras de preenchimento. Por exemplo, de «não quero mais falar de trabalho, só quero cochilar» extraia apenas «trabalho».
+3. Cada termo deve ser curto e limpo (1 a 4 palavras, nunca mais de 40 caracteres), com as palavras do usuário. Nada de frases inteiras nem palavras de preenchimento. Por exemplo, de «não quero mais falar de trabalho, só quero cochilar» extraia apenas «trabalho».
 4. Se o usuário disser «isso» ou «aquilo» e a conversa acima determinar um único tema específico, devolva esse termo; caso contrário, não devolva nada para isso.
 5. No máximo 3 entradas.
 
@@ -868,7 +888,9 @@ def render_directives_block(terms: List[str], lang: str) -> str:
 # Anti-repeat: inject recent high-frequency topic-word guidance.
 # ---------------------------------------------------------------------------
 # Source: memory.anti_repeat.AntiRepeatCorpus.top_recent_topics. Inject like
-# USER_DIRECTIVES_PROMPT_BLOCK, at _build_initial_prompt's end after the ban list.
+# USER_DIRECTIVES_PROMPT_BLOCK, right after the ban list: both are in the volatile
+# part of the session prompt (NotifyMixin._build_initial_prompt_parts), which goes
+# after the long-term memory and before the inner thoughts.
 # Shared by proactive and regular replies: proactive also uses BM25 total-score thresholds
 # to regenerate/drop, while regular relies only on this soft prompt constraint.
 #
@@ -941,8 +963,9 @@ def render_recent_topics_block(terms: List[str], lang: str) -> str:
 # ---------------------------------------------------------------------------
 # Source: memory.habitual_phrases.HabitualPhraseStore.prompt_phrases, a file the
 # memory server recomputes in the background without any model call. Injected
-# right after RECENT_TOPIC_HINT_PROMPT_BLOCK at session start only: realtime
-# voice swallows a mid-session system injection (see notify.py).
+# at session start only, at the end of the head of the session prompt (after the
+# character card, before the long-term memory; see notify.py): realtime voice
+# swallows a mid-session system injection.
 #
 # Topics are WHAT she talks about; these are HOW she says it. The closing line
 # asks for different wording, never a different meaning, and deliberately

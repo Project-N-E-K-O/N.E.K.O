@@ -31,6 +31,7 @@ from ._shared import (
 )
 from .notify import (
     create_derived_task_claim_token,
+    notify_memory_server_outbox_replay,
     notify_memory_server_reload,
     release_memory_server_character,
     send_reload_page_notice,
@@ -978,6 +979,7 @@ async def _resume_released_character_admission(
         resumed = await notify_memory_server_reload(
             reason=reason,
             release_derived_task_claims={name: (claim_token,)},
+            replay_released_outbox=True,
         )
     except Exception as exc:
         return f"notify_memory_server_reload failed: {exc}"
@@ -1166,6 +1168,9 @@ async def _rollback_character_operation(
         except Exception as exc:
             rollback_errors.append(f"recent delete rollback failed: {exc}")
     release_character_recent_transaction(recent_transaction)
+    # Replay only once the character's files and roster have been restored.
+    # Tombstone and runtime initialization errors still belong in the diagnostic.
+    memory_restored = not rollback_errors
 
     if tombstone_snapshot is not None:
         try:
@@ -1186,6 +1191,7 @@ async def _rollback_character_operation(
             reason=reason,
             resume_derived_task_names=resume_derived_task_names,
             release_derived_task_claims=release_derived_task_claims,
+            replay_released_outbox=memory_restored and bool(release_derived_task_claims),
         )
         if not reload_notified:
             rollback_errors.append("notify_memory_server_reload failed: returned False")
@@ -1992,7 +1998,12 @@ async def _rename_catgirl_transaction(
             )
             if is_current_catgirl:
                 switch_revision = _advance_current_catgirl_switch_revision(new_name)
-            if finalize_cancelled:
+            # The rename can still roll back after the earlier config reload.
+            # Resume the moved ledger only after committing and releasing its file locks.
+            _, replay_cancelled = await _await_coroutine_to_completion(
+                notify_memory_server_outbox_replay(new_name),
+            )
+            if finalize_cancelled or replay_cancelled:
                 raise asyncio.CancelledError
 
         except asyncio.CancelledError:
@@ -2169,7 +2180,13 @@ async def set_current_catgirl(request: Request):
         if catgirl_name not in latest_characters.get('猫娘', {}):
             return JSONResponse({'success': False, 'error': '指定的猫娘不存在'}, status_code=404)
         old_catgirl = latest_characters.get('当前猫娘', '')
-        ensure_current_catgirl_switch_revision(old_catgirl)
+        if old_catgirl and _is_current_catgirl_voice_session_starting(old_catgirl, latest_characters, session_manager):
+            return JSONResponse({
+                'success': False,
+                'code': 'VOICE_SESSION_STARTING',
+                'error': '语音会话正在启动，请稍后再切换角色',
+                'retryable': True,
+            }, status_code=409)
         if old_catgirl and old_catgirl in session_manager:
             mgr = session_manager[old_catgirl]
             if mgr.is_active:
@@ -2179,18 +2196,43 @@ async def set_current_catgirl(request: Request):
                         'success': False,
                         'error': '语音状态下无法切换角色，请先停止语音对话后再切换'
                     }, status_code=400)
+        ensure_current_catgirl_switch_revision(old_catgirl)
         latest_characters['当前猫娘'] = catgirl_name
         await _config_manager.asave_characters(latest_characters)
         switch_revision = _advance_current_catgirl_switch_revision(catgirl_name)
     # Fast path: switching changes only 当前猫娘; per-k prompt / voice_id / thread remain unchanged,
     # requiring only refreshed globals. With 20 nekos this reduces O(N) to O(1).
+    # Disk config and switch_revision are already committed above; runtime refresh or cleanup
+    # failures must not abort the catgirl_switched broadcast with HTTP 500.
+    runtime_refresh_failed = False
     switch_current_catgirl_fast = get_switch_current_catgirl_fast()
-    await switch_current_catgirl_fast()
+    try:
+        await switch_current_catgirl_fast()
+    except Exception as exc:
+        runtime_refresh_failed = True
+        logger.warning(
+            "Character switch runtime refresh failed after commit: old=%s new=%s err=%s",
+            old_catgirl,
+            catgirl_name,
+            exc,
+            exc_info=True,
+        )
 
     # Character-card switches reuse the same frontend paw panel and global tool-service state.
     # Reset old state first so the new card cannot inherit the previous card's toggles on refresh.
+    # Agent disable is best-effort (the tool server may not be running), so failures here are
+    # logged without setting runtime_refresh_failed or aborting the catgirl_switched broadcast.
     if old_catgirl != catgirl_name:
-        await force_disable_agent_for_character_switch(catgirl_name, old_catgirl)
+        try:
+            await force_disable_agent_for_character_switch(catgirl_name, old_catgirl)
+        except Exception as exc:
+            logger.warning(
+                "Character switch agent disable failed after commit: old=%s new=%s err=%s",
+                old_catgirl,
+                catgirl_name,
+                exc,
+                exc_info=True,
+            )
 
     # B8: if the previous character had an active external route (game),
     # finalize it immediately. Otherwise the heartbeat-based timeout (10-60s)
@@ -2261,7 +2303,10 @@ async def set_current_catgirl(request: Request):
         logger.warning("⚠️ 没有找到任何活跃的WebSocket连接来通知猫娘切换")
         logger.warning("提示：请确保前端页面已打开并建立了WebSocket连接，且已调用start_session")
 
-    return {"success": True, "switch_revision": switch_revision}
+    response_payload = {"success": True, "switch_revision": switch_revision}
+    if runtime_refresh_failed:
+        response_payload["runtime_refresh_failed"] = True
+    return response_payload
 
 
 @router.post('/reload')

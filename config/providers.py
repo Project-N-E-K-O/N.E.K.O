@@ -29,7 +29,6 @@ import copy
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import urlsplit
 
 
 # ────────────────────────────────────────────────────────────────
@@ -310,12 +309,12 @@ MODELS_EXTRA_BODY_MAP: dict[str, dict] = {
 }
 
 
-def get_extra_body(model: str, base_url: str | None = None) -> dict | None:
+def get_extra_body(model: str, dialect: str | None = None) -> dict | None:
     """Return the extra_body config for the given model name.
 
-    ``base_url`` lets a router host map its own model id onto the registered
-    upstream id (see ``ROUTER_REASONING``); without it the lookup is by model
-    name only.
+    ``dialect`` (the slot's request dialect, see ``normalize_api_dialect``)
+    lets a router provider map its own model id onto the registered upstream
+    id (see ``ROUTER_REASONING``); without it the lookup is by model name only.
 
     Returns:
         The matching extra_body dict; an empty dict when the model needs no
@@ -323,14 +322,14 @@ def get_extra_body(model: str, base_url: str | None = None) -> dict | None:
     """
     if not model:
         return None
-    return MODELS_EXTRA_BODY_MAP.get(resolve_router_model(model, base_url), {})
+    return MODELS_EXTRA_BODY_MAP.get(resolve_router_model(model, dialect), {})
 
 
-def get_agent_extra_body(model: str, base_url: str | None = None) -> dict | None:
+def get_agent_extra_body(model: str, dialect: str | None = None) -> dict | None:
     """Return extra_body for Agent calls based on a single global switch."""
     if not AGENT_USE_EXTRA_BODY:
         return None
-    return get_extra_body(model, base_url)
+    return get_extra_body(model, dialect)
 
 
 # Focused cognition (thinking on) converts each provider's thinking-off extra_body to its thinking-on form.
@@ -362,7 +361,7 @@ MODELS_FOCUS_EXTRA_BODY_MAP: dict[str, dict] = {
 }
 
 
-def focus_extra_body(model: str, base_url: str | None = None) -> dict | None:
+def focus_extra_body(model: str, dialect: str | None = None) -> dict | None:
     """extra_body for a Focus (thinking-on) turn.
 
     Regular turns send the provider's thinking-DISABLED extra_body (see
@@ -387,7 +386,7 @@ def focus_extra_body(model: str, base_url: str | None = None) -> dict | None:
     Returns ``None`` when the model has no registered extra_body."""
     if not model:
         return None
-    enabled = MODELS_FOCUS_EXTRA_BODY_MAP.get(resolve_router_model(model, base_url))
+    enabled = MODELS_FOCUS_EXTRA_BODY_MAP.get(resolve_router_model(model, dialect))
     # deepcopy: enabled is a shared module-level constant, possibly nested
     # (Gemini's thinking_config); a caller mutating the result must not poison
     # the registry. Cheap — focus_extra_body runs once per focus turn.
@@ -415,6 +414,9 @@ UPSTREAM_REASONING_FLOOR: dict[str, str] = {
     "gemini-3.8-flash": "low",
     "gpt-5-nano": "minimal",
     "minimax-m3.1-flash": "low",
+    # MiniMax M4 requires adaptive thinking and shares the Flash effort range.
+    # https://platform.minimax.cn/docs/api-reference/text-openai-api
+    "minimax-m4": "low",
 }
 UPSTREAM_REASONING_FLOOR_PREFIXES: tuple[tuple[str, str], ...] = (
     ("claude-", "low"),
@@ -570,6 +572,28 @@ _MARTLLM_REASONING = RouterReasoningConfig(
     strip_prefixes=("deepseek/",),
     efforts=MARTLLM_REASONING_EFFORT,
 )
+# WorldRouter (inference-api.worldrouter.ai/v1). Observed (2026-12-06):
+#   - claude-sonnet-4-6:value-lite does not think by default (0 reasoning tokens), accepts
+#     thinking:{type:disabled} (200, 0 reasoning tokens), and turns thinking on with
+#     thinking:{type:adaptive} (116-185 reasoning tokens on logic prompts) or top-level
+#     reasoning_effort=low (22-125; reasoning_effort=none returns 400). Aliasing it onto
+#     claude-sonnet-4-6 keeps regular turns explicitly disabled and matches native Claude /
+#     OrcaRouter / Atlas Cloud on Focus (kept off until Claude gets an adaptive enable form
+#     repo-wide, which this row then inherits). max_completion_tokens and max_tokens both
+#     cap its output.
+#   - deepseek-v4-flash already resolves to the native DeepSeek entry (thinking:{type:disabled}),
+#     but WorldRouter ignores every thinking-off knob tried on it (18-40 reasoning tokens on a
+#     short arithmetic prompt; 728-2250 on a ~2.6KB memory-extraction prompt) and silently
+#     ignores max_completion_tokens, while max_tokens caps reasoning + content together and
+#     can leave content empty under a tight cap. It stays the memory / recognition / decision
+#     default for now; deepseek-v4-1-flash returned 403 and the v4.1 uncensored variant still
+#     thinks (200-250 reasoning tokens).
+_WORLDROUTER_REASONING = RouterReasoningConfig(
+    strip_prefixes=("",),
+    model_aliases={
+        "claude-sonnet-4-6:value-lite": "claude-sonnet-4-6",
+    },
+)
 # Subscription plan gateways that list upstream models under their own ids. They pass
 # the vendor's thinking knob through (assumed; not yet tested with real plan keys), so
 # only the ids are mapped onto registry entries; the body is sent unchanged.
@@ -590,30 +614,33 @@ _LOWERCASE_MINIMAX_REASONING = RouterReasoningConfig(
     },
 )
 
+# Request dialect -> router row. The dialect is the provider the user chose for
+# the slot (``normalize_api_dialect``); a custom slot's protocol never selects a
+# router row. OpenRouter needs none: its dialect is the registry's own form.
 ROUTER_REASONING: dict[str, RouterReasoningConfig] = {
-    "router.requesty.ai": _REQUESTY_REASONING,
-    "router.eu.requesty.ai": _REQUESTY_REASONING,
-    "api.opper.ai": _OPPER_REASONING,
-    "api.orcarouter.ai": _ORCAROUTER_REASONING,
-    "api.atlascloud.ai": _ATLASCLOUD_REASONING,
-    "api.martllm.com": _MARTLLM_REASONING,
-    "tokenhub.tencentmaas.com": _TENCENT_TOKEN_PLAN_REASONING,
-    "ollama.com": _LOWERCASE_MINIMAX_REASONING,
-    "opencode.ai": _LOWERCASE_MINIMAX_REASONING,
+    "requesty": _REQUESTY_REASONING,
+    "opper": _OPPER_REASONING,
+    "orcarouter": _ORCAROUTER_REASONING,
+    "atlascloud": _ATLASCLOUD_REASONING,
+    "martllm": _MARTLLM_REASONING,
+    "worldrouter": _WORLDROUTER_REASONING,
+    "tencent_token_plan": _TENCENT_TOKEN_PLAN_REASONING,
+    "ollama_cloud": _LOWERCASE_MINIMAX_REASONING,
+    "opencode_go": _LOWERCASE_MINIMAX_REASONING,
 }
 
 
-def router_reasoning_config(base_url: str | None) -> RouterReasoningConfig | None:
-    """Router row for an endpoint, matched on the exact hostname."""
-    return ROUTER_REASONING.get(urlsplit(str(base_url or "")).hostname or "")
+def router_reasoning_config(dialect: str | None) -> RouterReasoningConfig | None:
+    """Router row for a request dialect, or ``None`` when it is not a router."""
+    return ROUTER_REASONING.get(normalize_api_dialect(dialect))
 
 
-def resolve_router_model(model: str, base_url: str | None) -> str:
-    """Registry id for ``model`` as named on ``base_url``'s router.
+def resolve_router_model(model: str, dialect: str | None) -> str:
+    """Registry id for ``model`` as named by the ``dialect``'s router.
 
-    Returns ``model`` unchanged when it is registered as is, when the endpoint
+    Returns ``model`` unchanged when it is registered as is, when the dialect
     is not a router in ``ROUTER_REASONING``, or when no registered id matches."""
-    config = router_reasoning_config(base_url)
+    config = router_reasoning_config(dialect)
     if config is None or not model or model in MODELS_EXTRA_BODY_MAP:
         return model
     for prefix in config.strip_prefixes:
@@ -628,11 +655,11 @@ def resolve_router_model(model: str, base_url: str | None) -> str:
 
 
 def rewrite_router_reasoning(
-    base_url: str | None, model: str, extra_body: dict | None,
+    dialect: str | None, model: str, extra_body: dict | None,
 ) -> tuple[dict | None, str | None]:
     """Translate a registered thinking body into a router's top-level ``reasoning_effort``.
 
-    Applies the endpoint's ``ROUTER_REASONING`` row: OpenRouter's
+    Applies the dialect's ``ROUTER_REASONING`` row: OpenRouter's
     ``reasoning:{effort}`` becomes a top-level effort, or, for models in the
     row's ``efforts`` table, the model's registered regular (thinking-off) or
     focus (thinking-on) knob is replaced by the effort for that mode. The
@@ -640,7 +667,7 @@ def rewrite_router_reasoning(
     an explicit ``reasoning_effort`` already in ``extra_body`` wins, and the
     input dict is never mutated. Returns ``(extra_body, None)`` when nothing
     applies."""
-    config = router_reasoning_config(base_url)
+    config = router_reasoning_config(dialect)
     if config is None or not extra_body:
         return extra_body, None
     effort = None
@@ -652,7 +679,7 @@ def rewrite_router_reasoning(
             effort = extra_body.pop("reasoning_effort", reasoning["effort"])
     efforts = config.efforts.get(model)
     if efforts:
-        upstream = resolve_router_model(model, base_url)
+        upstream = resolve_router_model(model, dialect)
         forms = (
             (MODELS_EXTRA_BODY_MAP.get(upstream), efforts[0]),
             (MODELS_FOCUS_EXTRA_BODY_MAP.get(upstream), efforts[1]),
@@ -666,6 +693,159 @@ def rewrite_router_reasoning(
     if effort is None:
         return extra_body, None
     return extra_body, clamp_reasoning_effort(model, effort)
+
+
+# Interface protocol a user picks for a hand-entered ("custom") API slot.
+# The empty value is the plain OpenAI-compatible default and rewrites nothing.
+# ``anthropic`` / ``gemini`` / ``dashscope`` speak like Anthropic's Messages API,
+# Google's Gemini API and Alibaba DashScope (Bailian) do at their official
+# addresses. ``chat_template`` is the local inference engines (llama.cpp
+# ``--jinja``, vLLM, SGLang) that read the thinking switch only from the chat
+# template's kwargs, ``{"chat_template_kwargs": {"enable_thinking": ...}}``; the
+# top-level knobs of hosted providers are ignored there. The protocol comes only
+# from the user's explicit choice, never from the address or the model name.
+API_PROTOCOL_DEFAULT = ""
+API_PROTOCOL_ANTHROPIC = "anthropic"
+API_PROTOCOL_GEMINI = "gemini"
+API_PROTOCOL_DASHSCOPE = "dashscope"
+API_PROTOCOL_CHAT_TEMPLATE = "chat_template"
+API_PROTOCOLS: tuple[str, ...] = (
+    API_PROTOCOL_DEFAULT,
+    API_PROTOCOL_ANTHROPIC,
+    API_PROTOCOL_GEMINI,
+    API_PROTOCOL_DASHSCOPE,
+    API_PROTOCOL_CHAT_TEMPLATE,
+)
+# Text-model slots (core_config.json field prefixes) that carry
+# ``{prefix}ModelApiProtocol``; the realtime, TTS, image and ASR slots speak
+# other wire protocols and have no such field.
+API_PROTOCOL_SLOT_PREFIXES: tuple[str, ...] = (
+    "conversation", "memory", "recognition", "decision", "agent", "agentAdvanced",
+    "agentSmall", "gameMain", "gameSummary", "gameRecognition",
+)
+# Slots whose stored protocol the runtime reads. The vision slot has no
+# settings card any more, but an old custom vision slot still sends requests:
+# migration gives it a protocol the page neither shows nor posts.
+API_PROTOCOL_RUNTIME_SLOT_PREFIXES: tuple[str, ...] = API_PROTOCOL_SLOT_PREFIXES + ("vision",)
+
+
+def normalize_api_protocol(value: Any) -> str:
+    """Return a known protocol value; anything unknown is the default (no rewriting).
+
+    This is the stored per-slot setting (``{prefix}ModelApiProtocol``) and only
+    ever holds one of ``API_PROTOCOLS``. The runtime request dialect, which may
+    also be a provider key, goes through ``normalize_api_dialect``."""
+    protocol = str(value or "").strip().lower()
+    return protocol if protocol in API_PROTOCOLS else API_PROTOCOL_DEFAULT
+
+
+# Request dialect: what ``get_model_api_config`` puts under ``api_protocol``
+# and the request-shaping helpers below take. A custom slot's dialect is its
+# protocol (``API_PROTOCOLS``); every other text slot's is the key of the
+# provider the user chose (``deepseek``, ``qwen_intl``, ``claude``, a
+# subscription plan id such as ``bailian_token_plan``, ...). Provider-specific
+# behaviour is looked up by that key in the tables below, never by the address.
+# Empty means unknown / plain OpenAI-compatible.
+def normalize_api_dialect(value: Any) -> str:
+    """Return the request dialect as a lookup key ('' when unset)."""
+    return str(value or "").strip().lower()
+
+
+# Dialects that speak the Anthropic Messages API: the named Claude provider, the
+# custom ``anthropic`` protocol, and Kimi Code (assist provider and plan).
+ANTHROPIC_OFFICIAL_DIALECTS: frozenset[str] = frozenset({"claude", API_PROTOCOL_ANTHROPIC})
+KIMI_CODE_DIALECT = "kimi_code"
+ANTHROPIC_MESSAGES_DIALECTS: frozenset[str] = ANTHROPIC_OFFICIAL_DIALECTS | {KIMI_CODE_DIALECT}
+
+
+def is_anthropic_official_dialect(dialect: Any) -> bool:
+    """Requests in Anthropic's own dialect (``api.anthropic.com`` behaviour)."""
+    return normalize_api_dialect(dialect) in ANTHROPIC_OFFICIAL_DIALECTS
+
+
+def is_kimi_code_dialect(dialect: Any) -> bool:
+    """Requests to Kimi Code's Anthropic-protocol coding endpoint."""
+    return normalize_api_dialect(dialect) == KIMI_CODE_DIALECT
+
+
+def is_kimi_code_coding_url(base_url: Any) -> bool:
+    """Kimi Code's coding endpoint (api.kimi.com / api.kimi.ai, path ``/coding``).
+
+    The one address check left for request shaping: a hand-entered slot (the
+    custom ``anthropic`` protocol, a manual plugin ``anthropic_messages``
+    slot) has no Kimi Code protocol to pick, and Kimi Code answers only the
+    coding client's User-Agent. The named Kimi Code provider and plan do not
+    need it (their dialect says so); its regions and models are not all
+    offered there, so these slots cannot always switch to it.
+    """
+    from urllib.parse import urlparse
+
+    raw = str(base_url or "").strip()
+    if not raw:
+        return False
+    try:
+        parsed = urlparse(raw if "://" in raw else f"//{raw}")
+        host = (parsed.hostname or "").lower()
+    except ValueError:
+        return False
+    return host in ("api.kimi.com", "api.kimi.ai") and parsed.path.rstrip("/") == "/coding"
+
+
+def custom_slot_dialect(protocol: Any, base_url: Any) -> str:
+    """Request dialect of a hand-entered (custom) slot: its protocol, except that
+    the ``anthropic`` protocol on Kimi Code's coding endpoint is Kimi Code.
+
+    Shared by the runtime slot resolution and the settings page probes
+    (connectivity test, model list), so they send the same requests. Only the
+    custom protocols count (anything else is the default, as when stored): a
+    built-in provider key is never a custom slot's protocol."""
+    dialect = normalize_api_protocol(protocol)
+    if dialect == API_PROTOCOL_ANTHROPIC and is_kimi_code_coding_url(base_url):
+        return KIMI_CODE_DIALECT
+    return dialect
+
+
+def is_anthropic_messages_dialect(dialect: Any) -> bool:
+    """Requests that use the Anthropic Messages API wire format."""
+    return normalize_api_dialect(dialect) in ANTHROPIC_MESSAGES_DIALECTS
+
+
+def is_gemini_native_dialect(dialect: Any) -> bool:
+    """Requests in Google's own Gemini dialect (the named provider or the protocol)."""
+    return normalize_api_dialect(dialect) == API_PROTOCOL_GEMINI
+
+
+def apply_api_protocol_thinking(
+    api_protocol: Any, body: dict | None, *, thinking_on: bool = False,
+) -> dict | None:
+    """Write the thinking switch the way the slot's protocol expects it.
+
+    Only ``chat_template`` changes anything: ``chat_template_kwargs.enable_thinking``
+    is set to ``thinking_on`` (False on regular turns, True on Focus turns). An
+    ``enable_thinking`` the caller already put inside ``chat_template_kwargs``
+    wins, then an explicit top-level ``enable_thinking`` (a registered model's
+    own knob), then ``thinking_on``. Other kwargs entries are kept, the top-level
+    ``enable_thinking`` stays where it is, and the input is never mutated. For
+    every other protocol the input object is returned as is.
+
+    A ``thinking_on=True`` caller must also pass the Focus form of the body
+    (``focus_extra_body``): a registered model's top-level ``enable_thinking``
+    outranks ``thinking_on``, so the regular (thinking-off) body would keep
+    thinking off."""
+    if normalize_api_protocol(api_protocol) != API_PROTOCOL_CHAT_TEMPLATE:
+        return body
+    existing = (body or {}).get("chat_template_kwargs")
+    if existing is not None and not isinstance(existing, dict):
+        # A caller-supplied value of another shape is theirs to keep.
+        return body
+    kwargs = dict(existing or {})
+    if "enable_thinking" not in kwargs:
+        kwargs["enable_thinking"] = (
+            body["enable_thinking"] if body and "enable_thinking" in body else bool(thinking_on)
+        )
+    rewritten = dict(body or {})
+    rewritten["chat_template_kwargs"] = kwargs
+    return rewritten
 
 
 # Background memory calls intentionally enabling thinking (review, signal detection, refine, reflection synthesis, etc.) normally omit
@@ -698,15 +878,15 @@ EXTRA_BODY_SILICON_MEMORY_THINKING = {"enable_thinking": True, "thinking_budget"
 EXTRA_BODY_KIMI_MEMORY_THINKING = {"reasoning_effort": "low"}
 
 
-def memory_thinking_extra_body(base_url: str | None, output_cap: int) -> dict | None:
+def memory_thinking_extra_body(dialect: str | None, output_cap: int) -> dict | None:
     """extra_body for a memory call that deliberately keeps thinking on.
 
-    Resolved per endpoint (see ``CacheProviderConfig.memory_thinking_extra_body``).
+    Resolved per request dialect (see ``CacheProviderConfig.memory_thinking_extra_body``).
     ``None`` means "send no extra_body" (the model's native thinking), which is
     what those call sites did before. A ``thinking_budget`` is clamped to half
     of ``output_cap`` so the answer keeps room when the request falls back to
     a smaller cap on endpoints where the cap bounds thinking + answer."""
-    provider = resolve_cache_provider(base_url)
+    provider = resolve_cache_provider(dialect)
     body = provider.memory_thinking_extra_body if provider is not None else None
     if not body:
         return None
@@ -749,7 +929,9 @@ class CacheProviderConfig:
     provider_id: str
     name: str
     base_url: str                   # Typical complete URL (tests/documentation).
-    base_url_pattern: str           # Used for substring matching.
+    # Address pattern the pre-dialect lookup matched on; read only by
+    # utils.config_manager.legacy_endpoint_dialect (config migration, tests).
+    base_url_pattern: str
     cache_mode: str                 # "session" | "auto" | "upstream"
     requires_header: bool
     # Whether request body needs body-level cache markers (Anthropic-style
@@ -830,9 +1012,12 @@ _DASHSCOPE_EXPLICIT_CACHE_EXCLUDES: tuple[str, ...] = (
 
 
 CACHE_PROVIDERS: dict[str, CacheProviderConfig] = {
-    # qwen_intl / qwen_us / qwen_coding_intl must precede qwen so regional and
-    # coding hostnames match their own entries before dashscope.aliyuncs.com;
-    # qwen_token_plan* use maas.aliyuncs.com and sit alongside them for grouping.
+    # Requests pick a row by dialect (DIALECT_CACHE_PROVIDER below). The order
+    # matters only to the pre-dialect address lookup kept for config migration
+    # (utils.config_manager.legacy_endpoint_dialect): qwen_intl / qwen_us /
+    # qwen_coding_intl must precede qwen so regional and coding hostnames match
+    # their own entries before dashscope.aliyuncs.com; qwen_token_plan* use
+    # maas.aliyuncs.com and sit alongside them for grouping.
     #
     # DashScope implicit cache hit rate is very low in practice, so DashScope
     # OpenAI-compatible entries advertise requires_body_flag=True for explicit
@@ -1123,82 +1308,65 @@ CACHE_PROVIDERS: dict[str, CacheProviderConfig] = {
 }
 
 
-def _resolve_cache_provider_with_match(
-    base_url: str | None,
-) -> tuple[CacheProviderConfig | None, bool]:
-    """Return ``(provider, host_matched)`` for ``base_url``.
-
-    Host/workspace matches set ``host_matched=True`` so explicit body-level
-    ``cache_control`` only fires on verified endpoints, while legacy substring
-    fallback still preserves headers, token limits, and thinking budgets on
-    path-encoded relays across all providers.
-    """
-    if not base_url:
-        return None, False
-    stripped = base_url.strip()
-    if not stripped:
-        return None, False
-    try:
-        parsed = urlsplit(stripped)
-        host = (parsed.hostname or "").lower()
-        path = (parsed.path or "").lower()
-    except ValueError:
-        host = ""
-        path = ""
-    if host:
-        for provider in CACHE_PROVIDERS.values():
-            pattern = provider.base_url_pattern.lower()
-            if "/" in pattern:
-                pat_host, _, pat_path = pattern.partition("/")
-                pat_prefix = "/" + pat_path
-                if (
-                    (host == pat_host or host.endswith("." + pat_host))
-                    and (path == pat_prefix or path.startswith(pat_prefix + "/"))
-                ):
-                    return provider, True
-            elif host == pattern or host.endswith("." + pattern):
-                return provider, True
-        if host.endswith(".maas.aliyuncs.com"):
-            labels = host[: -len(".maas.aliyuncs.com")].split(".")
-            if len(labels) == 2 and all(labels):
-                region = labels[1]
-                if region.startswith("us-"):
-                    return CACHE_PROVIDERS["qwen_us"], True
-                if region.startswith("cn-") and region != "cn-hongkong":
-                    return CACHE_PROVIDERS["qwen"], True
-                return CACHE_PROVIDERS["qwen_intl"], True
-    # Legacy substring fallback for path-encoded relays / malformed URLs: matches
-    # standard CACHE_PROVIDERS patterns (two-label maas.aliyuncs.com workspace
-    # subdomains only match by hostname above) to keep session headers,
-    # token_limit_field, and memory_thinking_extra_body intact while leaving
-    # host_matched=False so explicit cache_control never fires.
-    lower_url = stripped.lower()
-    for provider in CACHE_PROVIDERS.values():
-        if provider.base_url_pattern.lower() in lower_url:
-            return provider, False
-    return None, False
+# Request dialect -> CACHE_PROVIDERS row. Rows of one behaviour class are
+# interchangeable (e.g. every DashScope row); the region a built-in key's URL is
+# in never changes the behaviour, so one row per dialect reproduces it. Dialects
+# absent here (and the NULL rows openai / step / gemini / grok / doubao) get no
+# header, no body cache flag, ``max_completion_tokens`` and no memory body.
+DIALECT_CACHE_PROVIDER: dict[str, str] = {
+    # DashScope (Bailian) and its plan gateways, plus the custom protocol.
+    "qwen": "qwen",
+    "qwen_intl": "qwen_intl",
+    "bailian_token_plan": "qwen_token_plan",
+    "bailian_coding_plan": "qwen",
+    API_PROTOCOL_DASHSCOPE: "qwen",
+    "openai": "openai",
+    "chatgpt": "openai",
+    "glm": "glm",
+    "glm_coding_plan": "glm",
+    "step": "step",
+    "step_plan": "step",
+    "silicon": "silicon",
+    "deepseek": "deepseek",
+    "gemini": "gemini",
+    "kimi": "kimi",
+    "grok": "grok",
+    "doubao": "doubao",
+    "ark_coding_plan": "doubao",
+    "opencode_go": "opencode_go",
+    "claude": "anthropic",
+    API_PROTOCOL_ANTHROPIC: "anthropic",
+}
 
 
-def resolve_cache_provider(base_url: str | None) -> CacheProviderConfig | None:
-    """Identify the provider by hostname or legacy URL substring fallback."""
-    provider, _ = _resolve_cache_provider_with_match(base_url)
-    return provider
+# Dialects that share a row's header / token field / memory body but never get
+# body-level cache_control: the custom ``dashscope`` protocol may front a relay
+# (relays never got the body flag before, and an unknown gateway may reject it).
+DIALECTS_WITHOUT_BODY_CACHE: frozenset[str] = frozenset({API_PROTOCOL_DASHSCOPE})
 
 
-def get_cache_kwargs(base_url: str | None, model: str | None = None) -> dict[str, Any]:
+def resolve_cache_provider(dialect: str | None) -> CacheProviderConfig | None:
+    """CACHE_PROVIDERS row of a request dialect, or ``None``.
+
+    Returns the shared row object itself (never a copy): OpenCode Go's session
+    header value is made once per process and must stay the same."""
+    key = DIALECT_CACHE_PROVIDER.get(normalize_api_dialect(dialect))
+    return CACHE_PROVIDERS.get(key) if key else None
+
+
+def get_cache_kwargs(dialect: str | None, model: str | None = None) -> dict[str, Any]:
     """Return the cache-related kwargs for constructing an LLM client.
 
-    Two *orthogonal* cache-engagement mechanisms, keyed off the resolved
-    provider — a provider may need neither, either, or both:
+    Two *orthogonal* cache-engagement mechanisms, keyed off the dialect's
+    provider row — a provider may need neither, either, or both:
 
       - ``requires_header`` → inject the provider's session-cache header
         (e.g. DashScope ``x-dashscope-session-cache: enable`` or OpenCode Go
         ``x-opencode-session``).
       - ``requires_body_flag`` + optional model allowlist/excludes → advertise
         explicit body-level ``cache_control: {"type": "ephemeral"}`` support
-        for ``model`` when ``base_url`` matches by hostname (DashScope
-        OpenAI-compatible Qwen models; direct ``api.anthropic.com`` uses
-        ``ChatAnthropic`` rather than ``ChatOpenAI``).
+        for ``model`` (DashScope OpenAI-compatible Qwen models; Anthropic's
+        own dialect uses ``ChatAnthropic`` rather than ``ChatOpenAI``).
         ``create_chat_llm`` activates this capability on ``ChatOpenAI`` only
         when a caller opts in via ``explicit_cache=True`` /
         ``cache_conversation=True`` so one-shot calls keep platform implicit
@@ -1207,7 +1375,7 @@ def get_cache_kwargs(base_url: str | None, model: str | None = None) -> dict[str
     Returns:
         {"default_headers": dict, "enable_cache_control": bool}
     """
-    provider, host_matched = _resolve_cache_provider_with_match(base_url)
+    provider = resolve_cache_provider(dialect)
     if provider is None:
         return {"default_headers": {}, "enable_cache_control": False}
     headers: dict[str, str] = {}
@@ -1215,17 +1383,20 @@ def get_cache_kwargs(base_url: str | None, model: str | None = None) -> dict[str
         headers[provider.header_name] = provider.header_value or ""
     return {
         "default_headers": headers,
-        "enable_cache_control": host_matched and provider.supports_body_cache_for_model(model),
+        "enable_cache_control": (
+            normalize_api_dialect(dialect) not in DIALECTS_WITHOUT_BODY_CACHE
+            and provider.supports_body_cache_for_model(model)
+        ),
     }
 
 
-def get_token_limit_field(base_url: str | None) -> str:
-    """Return the output-cap field an OpenAI-compatible endpoint honours.
+def get_token_limit_field(dialect: str | None) -> str:
+    """Return the output-cap field the dialect's endpoint honours.
 
-    Unknown endpoints keep ``max_completion_tokens`` (the OpenAI spec field);
+    Unknown dialects keep ``max_completion_tokens`` (the OpenAI spec field);
     see ``CacheProviderConfig.token_limit_field`` for the providers that ignore
     it. Anthropic-protocol clients do not consult this."""
-    provider = resolve_cache_provider(base_url)
+    provider = resolve_cache_provider(dialect)
     if provider is None:
         return "max_completion_tokens"
     return provider.token_limit_field

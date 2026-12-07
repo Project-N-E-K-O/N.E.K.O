@@ -307,6 +307,19 @@ class ContextAppendResult:
 
 
 @dataclass(frozen=True)
+class OpeningPromptParts:
+    """What the session prompt has besides memory, by how often it changes.
+
+    ``head`` stays the same from one session to the next, ``volatile`` may
+    differ at every rebuild. Built by ``NotifyMixin._build_initial_prompt_parts``
+    and put around the memory text by ``NotifyMixin._compose_session_prompt``.
+    """
+
+    head: str
+    volatile: str
+
+
+@dataclass(frozen=True)
 class FreshScreenshot:
     """One Phase-2 screenshot fetch, tagged with where the image came from.
 
@@ -386,6 +399,12 @@ class _ReplyTurn:
 _reply_observation_owner = contextvars.ContextVar("reply_observation_owner", default=None)
 _tool_call_fallback_turn_id: contextvars.ContextVar[str] = contextvars.ContextVar(
     "tool_call_fallback_turn_id",
+    default="",
+)
+# Whose a running toolkit call is ("user" / "her"), decided when it arrived
+# (ToolCallingMixin._on_tool_call); "" outside a toolkit call.
+_toolkit_call_arrival_owner: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "toolkit_call_arrival_owner",
     default="",
 )
 # Per-call sink populated by ``_handle_recall_memory_call`` so ``_on_tool_call``

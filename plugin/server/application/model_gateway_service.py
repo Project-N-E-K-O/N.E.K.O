@@ -20,8 +20,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     import httpx
 
-from plugin.server.domain.model_config import ModelSlot
-from plugin.server.infrastructure.host_model_slots import adapt_host_follow_request, client_headers
+from plugin.server.domain.model_config import ModelSlot, wire_protocol
+from plugin.server.infrastructure.host_model_slots import adapt_host_follow_request, client_headers, slot_dialect
 from plugin.server.model_gateway import anthropic, openai
 from plugin.server.model_gateway.errors import ModelGatewayError, upstream_error
 from plugin.server.model_gateway.observation import AttemptObservation
@@ -37,7 +37,7 @@ MAX_ERROR_USAGE_BYTES = 64 * 1024
 
 def _endpoint(slot: ModelSlot) -> str:
     base = slot.base_url.rstrip("/")
-    if slot.protocol == "openai_chat":
+    if wire_protocol(slot.protocol) == "openai_chat":
         return base + "/chat/completions"
     # Anthropic's SDK uses /v1/messages; accept a base with or without /v1.
     return base + ("/messages" if base.endswith("/v1") else "/v1/messages")
@@ -51,7 +51,7 @@ def _headers(slot: ModelSlot) -> dict[str, str]:
     headers = ensure_user_agent({"Accept": "application/json, text/event-stream", "Content-Type": "application/json"})
     if slot.protocol == "anthropic_messages":
         headers["anthropic-version"] = "2023-06-01"
-        headers.update(client_headers(slot.protocol, slot.base_url))
+        headers.update(client_headers(slot.protocol, slot_dialect(slot)))
         if slot.api_key:
             headers["x-api-key"] = slot.api_key
     elif slot.api_key:
@@ -103,6 +103,13 @@ def _prepare(
     request = prepare_chat_request(slot, body)
     # Host-follow slots send what the main app sends for the same model.
     request, provider_headers = adapt_host_follow_request(slot, request)
+    # The slot's interface protocol, as the main app's client applies it.
+    # prepare_chat_request does not accept enable_thinking or
+    # chat_template_kwargs from plugins, so a chat_template plugin slot always
+    # sends thinking off.
+    from config.providers import apply_api_protocol_thinking
+
+    request = apply_api_protocol_thinking(slot.protocol, request) or request
     try:
         httpx.URL(_endpoint(slot))
     except (httpx.InvalidURL, ValueError, UnicodeError) as exc:

@@ -518,7 +518,10 @@ there. As many as the leader is told of (``LEADER_ROSTER_MEMBERS``)."""
 # ---------------------------------------------------------------------------
 
 TASK_AGENT_MAX_CONCURRENT = 10
-"""Task agents at work at the same time; further commissions wait in the queue."""
+"""Task agents at work at the same time; further commissions wait in the queue.
+The default of the registered limit ``task_agent_max_concurrent``, which
+temporary ``limit_bonuses`` can raise by at most 5: kept below
+``DSH_SESSION_SLOTS``."""
 
 TASK_AGENT_MAX_TOOL_CALLS_PER_TURN = 100
 """Maximum number of tool calls executed from a single assistant reply.
@@ -1074,6 +1077,15 @@ where prompt caching has been observed (``cache_read > 0`` or
 pre-compaction to avoid paying full-price input on sessions that may never
 resume."""
 
+TASK_AGENT_SUMMARY_IMAGES_WARM_SECONDS = 300.0
+"""How long after the session's last reply from its primary model a summary
+request still carries the pictures of the conversation (where prompt caching
+works for the model): the head of the request is then likely still in the
+provider's cache, which most keep for five minutes after the last read, and
+leaving the pictures out would make everything after the first one a miss.
+Later, or before any reply in this opening, they are left out: read at the
+full price, they would only add to the request."""
+
 MODEL_CACHE_TTL_MIN_SECONDS = 180.0
 """Lower floor for learned prompt-cache TTL estimates (3 minutes)."""
 
@@ -1175,6 +1187,13 @@ do the ones a task agent started for part of its work, or copies
 (``Ledger.session_alive``). Counted from when a commission in the session last
 changed its status, which is when the last one ended."""
 
+SESSION_ADHOC_MEMBER_LIFETIME_HOURS = 24
+"""How long after its last commission ended an ad-hoc project member opened via
+the staff ``open`` tool stays active before being shelved as idle (freeing its
+project member slot in ``PROJECT_MEMBERS_MAX``). Recalled explicitly by the user
+(``recall_agent``), it is promoted out of ad-hoc status and uses the standard
+member lifetime."""
+
 DEFERRED_COMMISSION_SECONDS = 3600.0
 """How long a deferred plugin result may stay open before the commission fails."""
 
@@ -1268,18 +1287,23 @@ SESSION_MESSAGE_TARGET_INTERVAL_SECONDS = 60.0
 
 SESSION_MESSAGES_PER_HOUR = 20
 """Notes one session may write within an hour, to whomever. The questions it
-asks (``SESSION_ASKS_PER_HOUR``) are counted apart and take none of these."""
+asks (``SESSION_ASKS_PER_HOUR``) are counted apart and take none of these.
+The default of the registered limit ``session_messages_per_hour``, which
+temporary ``limit_bonuses`` can raise."""
 
 SESSION_ASKS_PER_HOUR = 10
 """Questions one session may ask other sessions within an hour (``ask_session``),
 counted apart from its notes. Each one has a copy of the other session's
 conversation answer it, and every request of that copy carries the whole of
-that conversation."""
+that conversation. The default of the registered limit
+``session_asks_per_hour``, which temporary ``limit_bonuses`` can raise."""
 
 SESSION_ASK_MAX_REQUESTS = 8
 """Model requests the copy that answers such a question may make; with them
 used up its run ends, and the asker is told what came of it. A question is
-cut to ``SESSION_MESSAGE_MAX_TOKENS`` like a note."""
+cut to ``SESSION_MESSAGE_MAX_TOKENS`` like a note. The default of the
+registered limit ``session_ask_max_requests``, which temporary
+``limit_bonuses`` can raise."""
 
 SESSION_MESSAGE_QUEUE_MAX = 50
 """Notes that may wait to be handed to one session at a time; with that many
@@ -2793,6 +2817,14 @@ MESSENGER_APPROVAL_TTL_SECONDS = 24 * 3600
 MESSENGER_APPROVAL_REQUESTS_PER_CHANNEL_HOUR = 6
 """Per-channel hourly cap on newly created external ``Q<id>`` approval requests (anti-spam)."""
 
+MESSENGER_HOST_LIMIT_RAISE_FRACTION = 0.5
+"""Share of a budget rule's limit the host asks for when that rule holds an external message back.
+
+When a message is stopped by a budget before the model is called, the host opens one
+temporary limit-raise card for the owner: the larger of this share of the rule's limit
+and twice the blocked batch's estimated usage, capped by the limit's ``max_bonus``.
+"""
+
 MESSENGER_DIALOGUE_EXTERNAL_MAX_REQUESTS_BONUS = 15
 """Hard maximum cumulative bonus above ``DIALOGUE_EXTERNAL_TURN_MAX_REQUESTS`` allowed via ``limit_bonuses``."""
 
@@ -2838,23 +2870,17 @@ MESSENGER_OWNER_INBOX_MAX_VIEWS = 3
 MESSENGER_CHANNEL_EXPERIENCE_MAX_ACTIVE = 40
 """Independent active card cap for ``kind='channel'`` shared experience cards."""
 
-MESSENGER_MESSAGE_SESSION_PER_HOUR = 20
-"""Default hourly cap on cross-session ``message_session`` sends per session."""
-
-MESSENGER_MESSAGE_SESSION_COOLDOWN_SECONDS = 60
-"""Default per-target cooldown (seconds) for cross-session ``message_session`` sends."""
+# Cross-session ``message_session`` / ``ask_session`` of messenger dialogue sessions
+# run through the same paths as task agents' and share their hourly caps, cooldown
+# and depth (``SESSION_MESSAGES_PER_HOUR``, ``SESSION_ASKS_PER_HOUR``,
+# ``SESSION_MESSAGE_TARGET_INTERVAL_SECONDS``, ``SESSION_MESSAGE_MAX_DEPTH``); the
+# hourly caps can be raised for a while through ``limit_bonuses``.
 
 MESSENGER_MESSAGE_SESSION_MAX_TOKENS = 1_500
 """Hard token ceiling for a single cross-session ``message_session`` or ``ask_session`` payload."""
 
-MESSENGER_ASK_SESSION_PER_HOUR = 10
-"""Default hourly cap on cross-session ``ask_session`` requests per session."""
-
 MESSENGER_ASK_SESSION_DIALOGUE_MAX_REQUESTS = 3
 """Hard ceiling on model requests inside a forked dialogue session answering ``ask_session``."""
-
-MESSENGER_CROSS_SESSION_MAX_DEPTH = 2
-"""Default maximum relay depth for cross-session message chains."""
 
 MESSENGER_MAIN_SIDE_ANSWER_PER_HOUR = 10
 """Default hourly cap on main-session body-side side-answer calls, counted globally across all requester sessions."""

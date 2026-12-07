@@ -293,6 +293,7 @@ export default {
       package_capacity_exceeded: "Пакет превышает ограничения объёма.",
       package_unsupported_format: "Этот формат пакета не поддерживается.",
       package_embedding_identity_mismatch: "Векторы пакета не соответствуют требуемой модели.",
+      package_unsupported_embedding_spec: "Векторы этого пакета используют неподдерживаемую или неверную спецификацию модели. Если пакет создан более новой версией приложения, сначала обновите приложение.",
       market_auth_required: "Сначала войдите в маркет.",
       market_not_connected: "Перед публикацией подключитесь к маркету.",
       market_publication_not_confirmed: "Подтвердите публичное распространение.",

@@ -704,6 +704,8 @@ class OpeningMixin:
         place = await self._ledger.get_session(asker.session_id) if asker is not None and asker.session_id else None
         copy = await self._ledger.get_session(commission.session_id) if commission.session_id else None
         ask_requests = self._ask_dialogue_fork_max_requests.get(commission.id)
+        if ask_requests is None and commission.ask_max_requests is not None:
+            ask_requests = max(1, int(commission.ask_max_requests))
         if ask_requests is None and copy is not None and copy.forked_from:
             fork_src = await self._ledger.get_session(copy.forked_from)
             if fork_src is not None and fork_src.kind == "dialogue":

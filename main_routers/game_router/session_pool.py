@@ -319,6 +319,10 @@ async def _build_and_register_game_session(
         base_url=char_info['base_url'],
         api_key=char_info['api_key'],
         model=char_info['model'],
+        # Same wire protocol as the game_main slot (e.g. ChatGPT subscription goes through OAuth);
+        # mirrors visit_router and every other game_router LLM call site.
+        provider_type=char_info.get('provider_type'),
+        api_protocol=char_info.get('api_protocol'),
         on_text_delta=on_text_delta,
         max_response_length=100,  # Keep game dialogue short
         lanlan_name=char_info['lanlan_name'],
@@ -390,6 +394,7 @@ async def _build_and_register_game_session(
             char_info.get('base_url', ''),
             char_info.get('model', ''),
             char_info.get('api_type', ''),
+            char_info.get('api_protocol', ''),
         ),
         'last_activity': time.time(),
         'lock': asyncio.Lock(),

@@ -18,6 +18,38 @@ pytestmark = pytest.mark.unit
 # ---------------------------------------------------------------------------
 
 
+# Provider behaviour follows the provider a slot chose (its request dialect), not
+# the address. These are the built-in providers whose own URLs the tests use; a
+# client built without an ``api_protocol`` here stands for that provider's slot.
+_PROVIDER_OF = {
+    "https://dashscope.aliyuncs.com/compatible-mode/v1": "qwen",
+    "https://dashscope-intl.aliyuncs.com/compatible-mode/v1": "qwen_intl",
+    "https://dashscope-us.aliyuncs.com/compatible-mode/v1": "qwen_intl",
+    "https://coding.dashscope.aliyuncs.com/v1": "bailian_coding_plan",
+    "https://coding-intl.dashscope.aliyuncs.com/v1": "bailian_coding_plan",
+    "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1": "bailian_token_plan",
+    "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1": "bailian_token_plan",
+    "https://api.openai.com/v1": "openai",
+    "https://api.deepseek.com/v1": "deepseek",
+    "https://open.bigmodel.cn/api/paas/v4": "glm",
+    "https://api.anthropic.com/v1": "claude",
+}
+
+
+@pytest.fixture(autouse=True)
+def _slots_carry_their_provider(monkeypatch):
+    from utils import llm_client
+
+    real = llm_client.create_chat_llm
+
+    def create_chat_llm(model, base_url=None, api_key=None, *args, **kwargs):
+        if "api_protocol" not in kwargs:
+            kwargs["api_protocol"] = _PROVIDER_OF.get(base_url)
+        return real(model, base_url, api_key, *args, **kwargs)
+
+    monkeypatch.setattr(llm_client, "create_chat_llm", create_chat_llm)
+
+
 @pytest.mark.parametrize(
     ("endpoint_url", "expected_id"),
     [
@@ -31,29 +63,37 @@ pytestmark = pytest.mark.unit
     ],
 )
 def test_dashscope_endpoints_resolve_with_body_flag_and_headers(endpoint_url: str, expected_id: str) -> None:
-    """Every DashScope Chat Completions endpoint resolves with explicit cache support."""
+    """Every DashScope Chat Completions endpoint's provider gets explicit cache support."""
     from config.providers import get_cache_kwargs, resolve_cache_provider
+    from utils.config_manager.legacy_endpoint_dialect import legacy_resolve_cache_provider
 
-    provider = resolve_cache_provider(endpoint_url)
+    # The pre-dialect address rule (kept for config migration) found these rows ...
+    legacy = legacy_resolve_cache_provider(endpoint_url)
+    assert legacy is not None and legacy.provider_id == expected_id
+    # ... and the provider whose URL it is resolves to a row of the same behaviour.
+    dialect = _PROVIDER_OF[endpoint_url]
+    provider = resolve_cache_provider(dialect)
     assert provider is not None
-    assert provider.provider_id == expected_id
     assert provider.requires_body_flag is True
     assert provider.requires_header is True
     assert provider.memory_thinking_extra_body is not None
 
-    cache_kw = get_cache_kwargs(endpoint_url, model="qwen3.8-flash")
-    assert cache_kw["enable_cache_control"] is True
-    assert cache_kw["default_headers"] == {"x-dashscope-session-cache": "enable"}
+    # The built-in provider keeps body-level cache_control; the custom dashscope
+    # protocol (possibly a relay) gets the header only.
+    for key, body_cache in ((dialect, True), ("dashscope", False)):
+        cache_kw = get_cache_kwargs(key, model="qwen3.8-flash")
+        assert cache_kw["enable_cache_control"] is body_cache
+        assert cache_kw["default_headers"] == {"x-dashscope-session-cache": "enable"}
 
-    for omitted_or_blank in (None, "", "   "):
-        no_model_kw = get_cache_kwargs(endpoint_url, model=omitted_or_blank)
-        assert no_model_kw["enable_cache_control"] is False
-        assert no_model_kw["default_headers"] == {"x-dashscope-session-cache": "enable"}
+        for omitted_or_blank in (None, "", "   "):
+            no_model_kw = get_cache_kwargs(key, model=omitted_or_blank)
+            assert no_model_kw["enable_cache_control"] is False
+            assert no_model_kw["default_headers"] == {"x-dashscope-session-cache": "enable"}
 
 
 def test_non_dashscope_providers_keep_body_flag_disabled() -> None:
     """Only Anthropic and DashScope entries enable requires_body_flag in CACHE_PROVIDERS."""
-    from config.providers import CACHE_PROVIDERS, get_cache_kwargs
+    from config.providers import CACHE_PROVIDERS, DIALECT_CACHE_PROVIDER, get_cache_kwargs
 
     expected_body_flag_ids = {
         "anthropic",
@@ -65,29 +105,31 @@ def test_non_dashscope_providers_keep_body_flag_disabled() -> None:
         "qwen_token_plan_intl",
     }
     for provider_id, cfg in CACHE_PROVIDERS.items():
+        assert cfg.requires_body_flag is (provider_id in expected_body_flag_ids), provider_id
+    for dialect, provider_id in DIALECT_CACHE_PROVIDER.items():
+        cfg = CACHE_PROVIDERS[provider_id]
         kw = get_cache_kwargs(
-            cfg.base_url,
+            dialect,
             model="qwen3.8-flash" if cfg.body_flag_model_prefixes else None,
         )
-        if provider_id in expected_body_flag_ids:
-            assert cfg.requires_body_flag is True
-            assert kw["enable_cache_control"] is True
-        else:
-            assert cfg.requires_body_flag is False
-            assert kw["enable_cache_control"] is False
+        expected = provider_id in expected_body_flag_ids and dialect != "dashscope"
+        assert kw["enable_cache_control"] is expected, dialect
 
-    assert get_cache_kwargs(CACHE_PROVIDERS["anthropic"].base_url)["enable_cache_control"] is True
-    assert get_cache_kwargs(CACHE_PROVIDERS["anthropic"].base_url, model="")["enable_cache_control"] is True
+    for dialect in ("claude", "anthropic"):
+        assert get_cache_kwargs(dialect)["enable_cache_control"] is True
+        assert get_cache_kwargs(dialect, model="")["enable_cache_control"] is True
 
 
-def test_resolve_cache_provider_hostname_and_workspace_domains() -> None:
-    """resolve_cache_provider matches hostnames and relay fallbacks while body cache stays host-only."""
-    from config.providers import (
-        get_cache_kwargs,
-        get_token_limit_field,
-        memory_thinking_extra_body,
-        resolve_cache_provider,
+def test_legacy_address_rule_hostname_and_workspace_domains() -> None:
+    """The pre-dialect address rule (now only for config migration) matches hostnames and
+    relay fallbacks while body cache stays host-only."""
+    from utils.config_manager.legacy_endpoint_dialect import (
+        legacy_cache_provider_with_match,
+        legacy_resolve_cache_provider as resolve_cache_provider,
     )
+
+    def host_matched(url):
+        return legacy_cache_provider_with_match(url)[1]
 
     cn_ws_url = "https://ws123.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
     intl_ws_url = "https://ws123.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
@@ -106,45 +148,37 @@ def test_resolve_cache_provider_hostname_and_workspace_domains() -> None:
     assert hk_ws is not None and hk_ws.provider_id == "qwen_intl"
     assert us_ws is not None and us_ws.provider_id == "qwen_us"
     assert opencode is not None and opencode.provider_id == "opencode_go"
-    assert get_cache_kwargs(cn_ws_url, model="qwen3.8-flash")["enable_cache_control"] is True
-    assert get_cache_kwargs(intl_ws_url, model="qwen3.8-flash")["enable_cache_control"] is True
+    assert host_matched(cn_ws_url) is True
+    assert host_matched(intl_ws_url) is True
 
     # Non-workspace maas host shapes must NOT match.
     assert resolve_cache_provider("https://foo.maas.aliyuncs.com/v1") is None
     assert resolve_cache_provider("https://a.b.cn-beijing.maas.aliyuncs.com/v1") is None
     assert resolve_cache_provider("https://proxy.example.com/ws123.cn-beijing.maas.aliyuncs.com/v1") is None
 
-    # Path-encoded relays preserve header / token-limit / thinking settings across ALL providers,
-    # while host_matched=False keeps body-level enable_cache_control disabled.
+    # Path-encoded relays match through the substring fallback, with host_matched=False.
     relay_dashscope = "https://relay.example.com/dashscope.aliyuncs.com/compatible-mode/v1"
     resolved_relay_ds = resolve_cache_provider(relay_dashscope)
     assert resolved_relay_ds is not None and resolved_relay_ds.provider_id == "qwen"
-    assert memory_thinking_extra_body(relay_dashscope, 8192) is not None
-    relay_ds_kw = get_cache_kwargs(relay_dashscope, model="qwen3.8-flash")
-    assert relay_ds_kw["default_headers"] == {"x-dashscope-session-cache": "enable"}
-    assert relay_ds_kw["enable_cache_control"] is False
+    assert host_matched(relay_dashscope) is False
 
     relay_anthropic = "https://proxy.example.com/api.anthropic.com/v1"
     resolved_relay_anth = resolve_cache_provider(relay_anthropic)
     assert resolved_relay_anth is not None and resolved_relay_anth.provider_id == "anthropic"
-    assert get_token_limit_field(relay_anthropic) == "max_tokens"
-    assert get_cache_kwargs(relay_anthropic)["enable_cache_control"] is False
+    assert host_matched(relay_anthropic) is False
 
     relay_ds_url = "https://relay.example.com/api.deepseek.com/v1"
     relay_ds = resolve_cache_provider(relay_ds_url)
     assert relay_ds is not None and relay_ds.provider_id == "deepseek"
-    assert get_token_limit_field(relay_ds_url) == "max_tokens"
 
     relay_opencode = resolve_cache_provider("https://relay.example.com/opencode.ai/inference/go/v1")
     assert relay_opencode is not None and relay_opencode.provider_id == "opencode_go"
 
-    # Malformed IPv6 URLs must not raise ValueError from urlsplit(), and must not enable body cache.
+    # Malformed IPv6 URLs must not raise ValueError from urlsplit(), and must not count as host matches.
     assert resolve_cache_provider("http://[fe80::1/v1") is None
     malformed_qwen = resolve_cache_provider("http://[fe80::1/dashscope.aliyuncs.com/v1")
     assert malformed_qwen is not None and malformed_qwen.provider_id == "qwen"
-    assert get_cache_kwargs("http://[fe80::1/dashscope.aliyuncs.com/v1", model="qwen3.8-flash")[
-        "enable_cache_control"
-    ] is False
+    assert host_matched("http://[fe80::1/dashscope.aliyuncs.com/v1") is False
     malformed_ds = resolve_cache_provider("http://[fe80::1/api.deepseek.com/v1")
     assert malformed_ds is not None and malformed_ds.provider_id == "deepseek"
 
@@ -191,6 +225,23 @@ def test_dashscope_model_name_gating_allows_qwen_and_blocks_incompatible(model: 
 # ---------------------------------------------------------------------------
 # 2. create_chat_llm opt-in gating
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("dialect", ["", "dashscope"])
+def test_dashscope_url_without_the_bailian_provider_never_enables_body_cache(dialect) -> None:
+    """The address alone grants nothing: a slot that did not choose a Bailian provider
+    (no dialect, or the custom ``dashscope`` protocol) sends no body cache_control,
+    even when its caller opts in. (The autouse fixture only fills a missing dialect.)"""
+    from utils.llm_client import create_chat_llm
+
+    llm = create_chat_llm(
+        "qwen3.8-flash", "https://dashscope.aliyuncs.com/compatible-mode/v1", "k",
+        api_protocol=dialect, explicit_cache=True, cache_conversation=True,
+    )
+    try:
+        assert llm.enable_cache_control is False
+    finally:
+        llm.close()
 
 
 def test_create_chat_llm_requires_caller_opt_in_for_explicit_cache() -> None:
@@ -579,6 +630,7 @@ async def test_omni_offline_client_wiring_and_prime_context_preserve_boundary(mo
     dashscope_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
     client = OmniOfflineClient(
         base_url=dashscope_url,
+        api_protocol="qwen",
         api_key="k",
         model="qwen3.8-flash",
     )
@@ -639,6 +691,7 @@ async def test_omni_offline_client_wiring_and_prime_context_preserve_boundary(mo
                 return_value={
                     "model": "qwen3.7-flash",
                     "base_url": dashscope_url,
+                    "api_protocol": "qwen",
                     "api_key": "k",
                     "provider_type": "openai_compatible",
                 }
@@ -671,6 +724,7 @@ async def test_omni_offline_prompt_ephemeral_marks_instruction_so_bp2_skips_it()
     real_llm = ChatOpenAI(
         model="qwen3.8-flash",
         base_url=dashscope_url,
+        api_protocol="qwen",
         api_key="k",
         enable_cache_control=True,
         cache_conversation=True,
@@ -714,6 +768,7 @@ async def test_visit_one_shot_turn_without_history_skips_bp2_on_disposable_user(
         api_config={
             "model": "qwen3.8-flash",
             "base_url": dashscope_url,
+            "api_protocol": "qwen",
             "api_key": "k",
             "provider_type": "openai_compatible",
         },
@@ -817,6 +872,7 @@ async def test_game_session_disables_bp2_on_events_and_skips_explicit_cache_on_p
         "master_name": "Master",
         "model": "qwen3.8-flash",
         "base_url": dashscope_url,
+        "api_protocol": "qwen",
         "api_key": "k",
         "user_language": "zh",
         "user_language_full": "zh-CN",
@@ -891,6 +947,7 @@ async def test_omni_offline_history_replacement_skips_bp2_during_turn_and_restor
     real_llm = ChatOpenAI(
         model="qwen3.8-flash",
         base_url=dashscope_url,
+        api_protocol="qwen",
         api_key="k",
         enable_cache_control=True,
         cache_conversation=True,
@@ -1021,6 +1078,7 @@ async def test_tool_result_images_marked_ephemeral_so_bp2_stays_on_durable_user(
     real_llm = ChatOpenAI(
         model="qwen3.8-flash",
         base_url=dashscope_url,
+        api_protocol="qwen",
         api_key="k",
         enable_cache_control=True,
         cache_conversation=True,
@@ -1199,6 +1257,7 @@ async def test_bp2_stops_before_first_ephemeral_and_bp1_uses_first_split_system(
     real_llm = ChatOpenAI(
         model="qwen3.8-flash",
         base_url=dashscope_url,
+        api_protocol="qwen",
         api_key="k",
         enable_cache_control=True,
         cache_conversation=True,
@@ -1282,6 +1341,7 @@ async def test_live_frames_marked_ephemeral_until_stripped_and_preserves_other_e
         real_llm = ChatOpenAI(
             model="qwen3.8-flash",
             base_url=dashscope_url,
+            api_protocol="qwen",
             api_key="k",
             enable_cache_control=True,
             cache_conversation=True,
@@ -1418,6 +1478,7 @@ async def test_evicting_active_live_frame_turn_transfers_history_replacement_cle
     real_llm = ChatOpenAI(
         model="qwen3.8-flash",
         base_url=dashscope_url,
+        api_protocol="qwen",
         api_key="k",
         enable_cache_control=True,
         cache_conversation=True,
@@ -1541,6 +1602,7 @@ async def test_input_transcript_callback_failure_cleans_up_history_replacement_a
     real_llm = ChatOpenAI(
         model="qwen3.8-flash",
         base_url=dashscope_url,
+        api_protocol="qwen",
         api_key="k",
         enable_cache_control=True,
         cache_conversation=True,
@@ -1772,7 +1834,7 @@ def test_dsh_forward_prepare_request_preserves_headers_without_body_injection() 
     ):
         _url, headers, body = prepare_request(
             payload,
-            ModelConfig(model="qwen3.8-flash", base_url=url, api_key="k"),
+            ModelConfig(model="qwen3.8-flash", base_url=url, api_key="k", api_protocol=_PROVIDER_OF[url]),
         )
         assert headers["x-dashscope-session-cache"] == "enable"
         assert body["messages"][0] == {"role": "system", "content": "System rules"}

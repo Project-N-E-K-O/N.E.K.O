@@ -47,7 +47,7 @@ from memory.persona import (
     _is_mentioned,
 )
 
-from memory.stop_names import acollect_stop_names
+from memory.stop_names import acollect_stop_names, collect_stop_names
 
 
 
@@ -461,9 +461,44 @@ class SurfacingMixin:
         pending = await self.aget_pending_reflections(lanlan_name)
         return self._filter_followup_candidates(pending)
 
+    @staticmethod
+    def _spoken_reflection_ids(
+        reflection_ids: list[str],
+        reflections: list[dict],
+        spoken_text: str | None,
+        stop_names: list[str] | None,
+    ) -> set[str] | None:
+        """The offered reflections the delivered line actually brought up.
+
+        ``None`` when the caller sent no line: every offered id then counts as
+        said, as before ``spoken_text`` existed. Uses the same mention rule as
+        the repetition sniffing of confirmed reflections (``_is_mentioned``).
+        """
+        if spoken_text is None:
+            return None
+        id_to_text = {
+            r.get('id'): r.get('text', '')
+            for r in reflections
+            if isinstance(r, dict) and r.get('id')
+        }
+        return {
+            rid for rid in reflection_ids
+            if _is_mentioned(id_to_text.get(rid, ''), spoken_text, stop_names)
+        }
+
     def _apply_record_surfaced(
         self, reflection_ids: list[str], reflections: list[dict], surfaced: list[dict],
+        *, spoken_ids: set[str] | None = None,
     ) -> tuple[bool, list[dict]]:
+        """Start the cooldown of every offered reflection; open a feedback row
+        only for the ones she said.
+
+        The feedback check reads the user's next lines as an answer to the
+        rows in surfaced.json. A reflection that sat in her prompt but never
+        reached her line was not put to the user, so it gets no row: only its
+        cooldown starts, so it is not offered again at once. ``spoken_ids``
+        ``None`` treats every offered id as said.
+        """
         now = datetime.now()
         now_str = now.isoformat()
         next_eligible = (now + timedelta(minutes=REFLECTION_COOLDOWN_MINUTES)).isoformat()
@@ -476,6 +511,8 @@ class SurfacingMixin:
                 cooldown_changed = True
 
         for rid in reflection_ids:
+            if spoken_ids is not None and rid not in spoken_ids:
+                continue
             found = False
             for s in surfaced:
                 if s.get('reflection_id') == rid:
@@ -493,33 +530,55 @@ class SurfacingMixin:
                 })
         return cooldown_changed, surfaced
 
-    def record_surfaced(self, lanlan_name: str, reflection_ids: list[str]) -> None:
-        """Record which reflections were actually mentioned in proactive chat.
+    def record_surfaced(
+        self, lanlan_name: str, reflection_ids: list[str],
+        *, spoken_text: str | None = None,
+    ) -> None:
+        """Record the reflections a delivered proactive line was offered.
 
         Called AFTER the reply is sent, not during candidate selection.
-        Also refreshes the cooldown on surfaced reflections.
+        Every offered reflection starts its cooldown; only the ones
+        ``spoken_text`` (the delivered line) brings up wait for the user's
+        feedback (see ``_apply_record_surfaced``).
         """
         if not reflection_ids:
             return
+        stop_names = (
+            collect_stop_names(self._config_manager, lanlan_name)
+            if spoken_text is not None else None
+        )
         surfaced = self.load_surfaced(lanlan_name)
         reflections = self.load_reflections(lanlan_name)
         cooldown_changed, surfaced = self._apply_record_surfaced(
             reflection_ids, reflections, surfaced,
+            spoken_ids=self._spoken_reflection_ids(
+                reflection_ids, reflections, spoken_text, stop_names,
+            ),
         )
         if cooldown_changed:
             self.save_reflections(lanlan_name, reflections)
         self.save_surfaced(lanlan_name, surfaced)
 
-    async def arecord_surfaced(self, lanlan_name: str, reflection_ids: list[str]) -> None:
+    async def arecord_surfaced(
+        self, lanlan_name: str, reflection_ids: list[str],
+        *, spoken_text: str | None = None,
+    ) -> None:
         """P2.a.2: per-character asyncio.Lock serializes reflections.json /
         surfaced.json writes, avoiding races with synth / promote."""
         if not reflection_ids:
             return
+        stop_names = (
+            await acollect_stop_names(self._config_manager, lanlan_name)
+            if spoken_text is not None else None
+        )
         async with self._get_alock(lanlan_name):
             surfaced = await self.aload_surfaced(lanlan_name)
             reflections = await self.aload_reflections(lanlan_name)
             cooldown_changed, surfaced = self._apply_record_surfaced(
                 reflection_ids, reflections, surfaced,
+                spoken_ids=self._spoken_reflection_ids(
+                    reflection_ids, reflections, spoken_text, stop_names,
+                ),
             )
             if cooldown_changed:
                 await self.asave_reflections(lanlan_name, reflections)
@@ -597,6 +656,7 @@ class SurfacingMixin:
                 timeout=60, max_retries=0,
                 max_completion_tokens=LLM_OUTPUT_GUARD_MAX_TOKENS,  # runaway guard; generous so variable-length JSON isn't truncated
                 provider_type=api_config.get('provider_type'),
+                api_protocol=api_config.get('api_protocol'),
             )
             from utils.prompt_fence import fence_safe
 

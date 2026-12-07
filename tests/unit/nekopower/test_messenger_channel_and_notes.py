@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import sqlite3
 import time
 from pathlib import Path
 from typing import Any
@@ -51,6 +52,12 @@ from plugin.sdk.shared.permissions import PLUGIN_PERMISSION_DENIED
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.messaging.handlers import messenger as zmq_messenger
 from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host
+from tests.unit.nekopower.messenger_dispatch_helpers import (
+    dispatch_now,
+    message_state,
+    state_by_external,
+    store_message,
+)
 from utils import preferences
 
 pytestmark = pytest.mark.unit
@@ -1569,28 +1576,27 @@ async def test_round2_outbox_lease_revocation_dm_quarantine_live_owner_dedup_spl
             platform="qq", external_chat_id="owner_dm", chat_type="dm",
             lanlan_name="Xiao8", authorized=True, respond_mode="always",
         )
-        # Simulate queued batch whose cached trust_tier was T1, but owner was unbound before dispatch.
+        # A stored message whose cached trust_tier was T1, but the owner was unbound before dispatch.
         await trust_store.aunbind_owner_account("qq:owner_dm")
-        await adapter.process_batch([{
-            "id": 999,
-            "event_id": "M999",
-            "channel_slug": "ext_qq_dm-test",
-            "channel_kind": "ext_qq_dm",
-            "session_key": "owner_dm",
-            "plugin_id": "qq-bridge",
-            "platform": "qq",
-            "chat_type": "dm",
-            "external_chat_id": "owner_dm",
-            "external_message_id": "m_stale_t1",
-            "sender_id": "owner_dm",
-            "sender_name": "FormerOwner",
-            "text": "TRY_TEAM_NOTE",
-            "trust_tier": "T1",
-            "is_owner": True,
-            "mentioned": False,
-            "lanlan_name": "Xiao8",
-        }])
+        stale_id = await store_message(
+            host.ledger,
+            channel_slug="ext_qq_dm-test",
+            plugin_id="qq-bridge",
+            platform="qq",
+            chat_type="dm",
+            external_chat_id="owner_dm",
+            external_message_id="m_stale_t1",
+            sender_id="owner_dm",
+            sender_name="FormerOwner",
+            text="TRY_TEAM_NOTE",
+            trust_tier="T1",
+            is_owner=True,
+            lanlan_name="Xiao8",
+            created_at=clock.now,
+        )
+        await dispatch_now(adapter)
         assert note_outcomes and "owner channel" in note_outcomes[-1]
+        assert (await message_state(host.ledger, stale_id))["status"] == "done"
 
         # 4. Per-chat inbound deduplication: same external_message_id '1' in room1 and room2 BOTH accepted.
         for room in ("room1", "room2"):
@@ -2557,20 +2563,19 @@ async def test_round6_coderabbit_hardening_null_prefs_case_share_no_cas_and_cont
             platform="qq", external_chat_id="dm_mix", chat_type="dm",
             lanlan_name="Xiao8", authorized=True, respond_mode="always",
         )
-        await adapter.process_batch([
-            {
-                "id": 1, "event_id": "M1", "channel_slug": "ext_qq_dm-mix", "channel_kind": "ext_qq_dm",
-                "session_key": "dm_mix", "plugin_id": "qq-bridge", "platform": "qq", "chat_type": "dm",
-                "external_chat_id": "dm_mix", "sender_id": "stranger_mix", "sender_name": "S",
-                "text": "MIXED_TEAM", "lanlan_name": "Xiao8",
-            },
-            {
-                "id": 2, "event_id": "M2", "channel_slug": "ext_qq_dm-mix", "channel_kind": "ext_qq_dm",
-                "session_key": "dm_mix", "plugin_id": "qq-bridge", "platform": "qq", "chat_type": "dm",
-                "external_chat_id": "dm_mix", "sender_id": "owner_mix", "sender_name": "O",
-                "text": "ok", "lanlan_name": "Xiao8",
-            },
-        ])
+        mix_common = {
+            "channel_slug": "ext_qq_dm-mix", "plugin_id": "qq-bridge", "platform": "qq", "chat_type": "dm",
+            "external_chat_id": "dm_mix", "lanlan_name": "Xiao8", "created_at": time.time(),
+        }
+        await store_message(
+            host.ledger, external_message_id="mix_1", sender_id="stranger_mix", sender_name="S",
+            text="MIXED_TEAM", **mix_common,
+        )
+        await store_message(
+            host.ledger, external_message_id="mix_2", sender_id="owner_mix", sender_name="O",
+            text="ok", **mix_common,
+        )
+        await dispatch_now(adapter)
         assert team_note_results and "rejected" in team_note_results[0].lower()
 
         # Role switch during debounce drops stale-character batch instead of mixing channel_slug.
@@ -2579,15 +2584,16 @@ async def test_round6_coderabbit_hardening_null_prefs_case_share_no_cas_and_cont
             platform="qq", external_chat_id="grp_switch", chat_type="group",
             lanlan_name="CharB", authorized=True, respond_mode="always",
         )
-        res_stale = await adapter.process_batch([
-            {
-                "id": 3, "event_id": "M3", "channel_slug": "ext_qq_group-charA", "channel_kind": "ext_qq_group",
-                "session_key": "grp_switch", "plugin_id": "qq-bridge", "platform": "qq", "chat_type": "group",
-                "external_chat_id": "grp_switch", "sender_id": "u1", "sender_name": "U1",
-                "text": "for CharA", "lanlan_name": "CharA", "mentioned": True,
-            },
-        ])
-        assert res_stale is None and len(fake_channels.calls) == calls_before
+        stale_id = await store_message(
+            host.ledger, channel_slug="ext_qq_group-charA", plugin_id="qq-bridge", platform="qq",
+            chat_type="group", external_chat_id="grp_switch", external_message_id="m_char_a",
+            sender_id="u1", sender_name="U1", text="for CharA", lanlan_name="CharA", mentioned=True,
+            created_at=time.time(),
+        )
+        await dispatch_now(adapter)
+        stale_state = await message_state(host.ledger, stale_id)
+        assert stale_state["status"] == "done" and stale_state["outcome"] == "unauthorized"
+        assert len(fake_channels.calls) == calls_before
 
         # Flipping authorized group -> authorized dm expires pending group outbox rows.
         enq_grp = await adapter.enqueue_outbound(
@@ -2687,13 +2693,17 @@ async def test_round7_codex_shutdown_replay_ack_dedup_and_timeout_fence(
         default_lanlan_provider=lambda: "Xiao8",
     )
     try:
-        replayed = await adapter2.recover_pending_inbound()
-        assert replayed == 1
+        restart_state = await state_by_external(host2.ledger, "m_restart_1")
+        assert restart_state["status"] == "pending" and restart_state["attempts"] == 0
+        await adapter2.recover_pending_inbound()
         await adapter2.drain_pending_dispatches()
         assert len(channels2.calls) == 1
         assert "survive restart please" in channels2.calls[0]["prompt_text"]
-        # Subsequent recovery finds nothing left pending.
-        assert await adapter2.recover_pending_inbound() == 0
+        # Nothing is left pending, so a second pass runs nothing again.
+        assert (await state_by_external(host2.ledger, "m_restart_1"))["outcome"] == "replied"
+        await adapter2.recover_pending_inbound()
+        await adapter2.drain_pending_dispatches()
+        assert len(channels2.calls) == 1
         # Acknowledge the replayed turn's own outbox reply before testing retry budget isolation.
         replayed_out = await adapter2.pull_outbound("qq-bridge", {"limit": 10})
         assert len(replayed_out["items"]) == 1
@@ -2926,26 +2936,26 @@ async def test_round7_coderabbit_hardening(
             return out
 
         channels.run_dialogue_turn = _switch_mid_turn  # type: ignore[method-assign]
-        await adapter.process_batch([
-            {
-                "event_id": "M999",
-                "external_message_id": "m_mid_switch",
-                "channel_slug": "ext_qq_group-mid",
-                "channel_kind": "ext_qq_group",
-                "session_key": "grp_mid_switch",
-                "platform": "qq",
-                "chat_type": "group",
-                "external_chat_id": "grp_mid_switch",
-                "plugin_id": "qq-bridge",
-                "sender_id": "u1",
-                "sender_name": "U1",
-                "text": "hi CharA",
-                "lanlan_name": "CharA",
-                "mentioned": True,
-            }
-        ])
+        mid_id = await store_message(
+            host.ledger,
+            channel_slug="ext_qq_group-mid",
+            plugin_id="qq-bridge",
+            platform="qq",
+            chat_type="group",
+            external_chat_id="grp_mid_switch",
+            external_message_id="m_mid_switch",
+            sender_id="u1",
+            sender_name="U1",
+            text="hi CharA",
+            lanlan_name="CharA",
+            mentioned=True,
+            created_at=clock.now,
+        )
+        await dispatch_now(adapter)
         pulled_mid = await adapter.pull_outbound("qq-bridge", {"limit": 10})
         assert pulled_mid["items"] == []
+        mid_state = await message_state(host.ledger, mid_id)
+        assert mid_state["status"] == "done" and mid_state["outcome"] == "unauthorized"
 
         # 6. Lease-time TTL recheck expires rows whose created_at crosses TTL during pull_outbound.
         await adapter.set_channel_policy(
@@ -2997,7 +3007,7 @@ async def test_round7_coderabbit_hardening(
 async def test_round8_coderabbit_recovery_atomic_outbox_and_ack_token(
     tmp_path: Path, isolated_trust_pool: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Verify Round-8 fixes: normalized retired_hides, recovery retry on transient DB error, atomic outbox+dispatch_pending clear, push-exception isolation, and strict tokenless failed-ACK rejection."""
+    """Verify Round-8 fixes: normalized retired_hides, recovery retry on transient DB error, atomic outbox+message close, push-exception isolation, and strict tokenless failed-ACK rejection."""
     from nekopower.host.service import NekoPowerHost
 
     del isolated_trust_pool
@@ -3040,8 +3050,8 @@ async def test_round8_coderabbit_recovery_atomic_outbox_and_ack_token(
     pre_runner_observations: list[tuple[int, int]] = []
 
     async def _flaky_pusher(_plugin_id: str, item: dict[str, Any]) -> bool | None:
-        # Pause before process_batch returns to _run_channel_queue: verify BOTH outbox row
-        # and dispatch_pending == 0 were already atomically committed in insert_outbox().
+        # Pause inside the push (after the closing transition committed): verify BOTH the outbox
+        # row and the message's terminal state were committed in the same transaction (T6).
         def _inspect(conn: Any) -> tuple[int, int]:
             outbox_cnt = int(
                 conn.execute(
@@ -3052,7 +3062,7 @@ async def test_round8_coderabbit_recovery_atomic_outbox_and_ack_token(
             pending_cnt = int(
                 conn.execute(
                     "SELECT COUNT(*) FROM channel_messages "
-                    "WHERE external_message_id = 'm_r8_1' AND dispatch_pending = 1"
+                    "WHERE external_message_id = 'm_r8_1' AND status != 'done'"
                 ).fetchone()[0]
             )
             return outbox_cnt, pending_cnt
@@ -3096,8 +3106,8 @@ async def test_round8_coderabbit_recovery_atomic_outbox_and_ack_token(
         assert attempts_seen == 2
         assert adapter._recovery_completed is True
 
-        # 3. Enqueue atomically clears dispatch_pending even if downlink push raises,
-        #    so restart recovery never replays already-replied M1.
+        # 3. The reply is stored in the same transaction that ends M1 even if downlink push raises,
+        #    so restart recovery never replays an already-replied M1.
         accepted = await adapter.handle_inbound(
             "qq-bridge",
             {
@@ -3112,9 +3122,13 @@ async def test_round8_coderabbit_recovery_atomic_outbox_and_ack_token(
         )
         assert accepted["accepted"] is True
         await adapter.drain_pending_dispatches()
-        # Verified BEFORE runner cleanup: outbox existed and dispatch_pending was already 0.
+        # Verified inside the push: outbox existed and M1 was already done.
         assert pre_runner_observations == [(1, 0)]
-        assert await adapter.recover_pending_inbound() == 0
+        m1_state = await state_by_external(host.ledger, "m_r8_1")
+        assert m1_state["status"] == "done" and m1_state["outcome"] == "replied"
+        await adapter.recover_pending_inbound()
+        await adapter.drain_pending_dispatches()
+        assert len(channels.calls) == 1
         # Uncertain push error keeps initial lease held (no immediate duplicate Pull),
         # then recovers cleanly via Pull once the lease expires.
         pulled_held = await adapter.pull_outbound("qq-bridge", {"limit": 10})
@@ -3134,13 +3148,20 @@ async def test_round8_coderabbit_recovery_atomic_outbox_and_ack_token(
         )
         assert real_fail["changed"] is True and real_fail["attempts"] == 1
 
-        # 5. Transient failure before outbox commit preserves dispatch_pending=1 for recovery.
-        orig_enqueue = adapter.enqueue_outbound
+        # 5. A transient failure of the closing transaction (T6) retries only that transaction:
+        #    the model is not run again, and the reply is stored once it goes through.
+        orig_insert = adapter._insert_outbox_conn
+        insert_failures = 0
 
-        async def _boom_enqueue(**_kwargs: Any) -> dict[str, Any]:
-            raise RuntimeError("transient_ledger_error")
+        def _boom_once_insert(conn: Any, prep: Any) -> Any:
+            nonlocal insert_failures
+            if insert_failures == 0:
+                insert_failures += 1
+                raise sqlite3.OperationalError("database is locked")
+            return orig_insert(conn, prep)
 
-        adapter.enqueue_outbound = _boom_enqueue  # type: ignore[method-assign]
+        adapter._insert_outbox_conn = _boom_once_insert  # type: ignore[method-assign]
+        calls_before_m2 = len(channels.calls)
         try:
             res_fail = await adapter.handle_inbound(
                 "qq-bridge",
@@ -3157,10 +3178,11 @@ async def test_round8_coderabbit_recovery_atomic_outbox_and_ack_token(
             assert res_fail["accepted"] is True
             await adapter.drain_pending_dispatches()
         finally:
-            adapter.enqueue_outbound = orig_enqueue  # type: ignore[method-assign]
-        assert await adapter.recover_pending_inbound() == 1
-        await adapter.drain_pending_dispatches()
-        assert await adapter.recover_pending_inbound() == 0
+            adapter._insert_outbox_conn = orig_insert  # type: ignore[method-assign]
+        assert insert_failures == 1
+        assert len(channels.calls) == calls_before_m2 + 1
+        m2_state = await state_by_external(host.ledger, "m_r8_2")
+        assert m2_state["status"] == "done" and m2_state["outcome"] == "replied"
     finally:
         await adapter.shutdown()
         await host.shutdown()
@@ -3236,7 +3258,7 @@ async def test_round9_codex_and_coderabbit_fixes(
     assert await zmq_messenger.push_messenger_outbound("qq-bridge", {"outbox_id": 99}) is None
 
     # 3. Runtime enqueue retry recovers on attempt 2 without re-running model,
-    #    and transient DM owner-check outage keeps dispatch_pending=1 without running model.
+    #    and transient DM owner-check outage keeps the message pending without running model.
     host_root = tmp_path / "host_r9"
     clock = _Clock(1_970_000_000.0)
     host = NekoPowerHost(root=host_root)
@@ -3261,16 +3283,16 @@ async def test_round9_codex_and_coderabbit_fixes(
             lanlan_name="Xiao8", authorized=True, respond_mode="always",
         )
         enq_calls = 0
-        orig_enqueue = adapter.enqueue_outbound
+        orig_insert = adapter._insert_outbox_conn
 
-        async def _flaky_once_enqueue(**kwargs: Any) -> dict[str, Any]:
+        def _flaky_once_insert(conn: Any, prep: Any) -> Any:
             nonlocal enq_calls
             enq_calls += 1
             if enq_calls == 1:
-                raise RuntimeError("sqlite_busy_once")
-            return await orig_enqueue(**kwargs)
+                raise sqlite3.OperationalError("database is locked")
+            return orig_insert(conn, prep)
 
-        adapter.enqueue_outbound = _flaky_once_enqueue  # type: ignore[method-assign]
+        adapter._insert_outbox_conn = _flaky_once_insert  # type: ignore[method-assign]
         try:
             res = await adapter.handle_inbound(
                 "qq-bridge",
@@ -3287,11 +3309,12 @@ async def test_round9_codex_and_coderabbit_fixes(
             assert res["accepted"] is True
             await adapter.drain_pending_dispatches()
         finally:
-            adapter.enqueue_outbound = orig_enqueue  # type: ignore[method-assign]
+            adapter._insert_outbox_conn = orig_insert  # type: ignore[method-assign]
         # Recovered on attempt 2 WITHOUT re-running dialogue turn!
         assert enq_calls == 2
         assert len(channels.calls) == 1
-        assert await adapter.recover_pending_inbound() == 0
+        r9_state = await state_by_external(host.ledger, "m_r9_retry")
+        assert r9_state["status"] == "done" and r9_state["outcome"] == "replied"
 
         # Unconfigured owner DM: accept while owner confirmed, then simulate trust_store outage during dispatch.
         dm_acc = await adapter.handle_inbound(
@@ -3311,7 +3334,7 @@ async def test_round9_codex_and_coderabbit_fixes(
         calls_before_outage = len(channels.calls)
 
         adapter._debounce_seconds = 5.0
-        # Test process_batch + _run_channel_queue directly under transient trust outage.
+        # Dispatch the stored message under a transient trust outage.
         orig_live = adapter._live_owner_status
 
         async def _outage_live(_p: str, _s: str) -> tuple[bool, bool]:
@@ -3345,13 +3368,15 @@ async def test_round9_codex_and_coderabbit_fixes(
             await adapter.drain_pending_dispatches()
         finally:
             adapter._live_owner_status = orig_live  # type: ignore[method-assign]
-        # Model MUST NOT have run during outage, and dispatch_pending MUST remain 1!
+        # Model MUST NOT have run during outage; the message waits for a retry (T7a).
         assert len(channels.calls) == calls_before_outage
-        assert await adapter.recover_pending_inbound() == 1
-        await adapter.drain_pending_dispatches()
+        outage_state = await state_by_external(host.ledger, "m_r9_dm_2")
+        assert outage_state["status"] == "pending" and outage_state["attempts"] == 1
+        clock.now += 61.0
+        await dispatch_now(adapter)
         # Once trust store recovered, replay succeeded cleanly!
         assert len(channels.calls) == calls_before_outage + 1
-        assert await adapter.recover_pending_inbound() == 0
+        assert (await state_by_external(host.ledger, "m_r9_dm_2"))["outcome"] == "replied"
     finally:
         await adapter.shutdown()
         await host.shutdown()
@@ -3413,39 +3438,43 @@ async def test_round10_pre_exec_retention_runtime_replay_and_source_accepted(
             lanlan_name="CharA", authorized=True, respond_mode="always",
         )
 
-        # 2. Direct process_batch call returns DialogueTurnResult(ok=False, fallback=False, reason="trust_store_unavailable") without TypeError.
+        # 2. A stored DM dispatched while the trust store is down is not run and waits for a retry (T7a).
         orig_live = adapter._live_owner_status
 
         async def _down_live(_p: str, _s: str) -> tuple[bool, bool]:
             return False, False
 
+        direct_id = await store_message(
+            host.ledger,
+            channel_slug="ext_qq_dm-direct",
+            plugin_id="qq-bridge",
+            platform="qq",
+            chat_type="dm",
+            external_chat_id="dm_direct",
+            external_message_id="m_direct_unavail",
+            sender_id="u_r10_owner",
+            sender_name="Owner",
+            text="hi",
+            lanlan_name="Xiao8",
+            created_at=clock.now,
+        )
+        calls_before_direct = len(channels.calls)
         adapter._live_owner_status = _down_live  # type: ignore[method-assign]
         try:
-            direct_res = await adapter.process_batch([
-                {
-                    "id": 9001,
-                    "event_id": "M9001",
-                    "external_message_id": "m_direct_unavail",
-                    "channel_slug": "ext_qq_dm-direct",
-                    "channel_kind": "ext_qq_dm",
-                    "session_key": "dm_direct",
-                    "platform": "qq",
-                    "chat_type": "dm",
-                    "external_chat_id": "dm_direct",
-                    "plugin_id": "qq-bridge",
-                    "sender_id": "u_r10_owner",
-                    "sender_name": "Owner",
-                    "text": "hi",
-                    "lanlan_name": "Xiao8",
-                    "mentioned": False,
-                }
-            ])
+            await dispatch_now(adapter)
         finally:
             adapter._live_owner_status = orig_live  # type: ignore[method-assign]
-        assert direct_res is not None
-        assert direct_res.ok is False and direct_res.fallback is False and direct_res.reason == "trust_store_unavailable"
+        direct_state = await message_state(host.ledger, direct_id)
+        assert direct_state["status"] == "pending" and direct_state["attempts"] == 1
+        assert direct_state["next_attempt_at"] > clock.now
+        assert len(channels.calls) == calls_before_direct
+        # Once the trust store is back the DM retry goes through, before step 3 counts its own retries.
+        clock.now = direct_state["next_attempt_at"] + 0.01
+        await dispatch_now(adapter)
+        assert (await message_state(host.ledger, direct_id))["outcome"] == "replied"
+        assert len(channels.calls) == calls_before_direct + 1
 
-        # 3. Codex P2 + Runtime replay timer: agent_api_not_ready preserves dispatch_pending=1 and self-heals at runtime without restart!
+        # 3. Codex P2 + Runtime replay timer: agent_api_not_ready keeps the message pending and self-heals at runtime without restart!
         orig_run = channels.run_dialogue_turn
         turn_attempts = 0
 
@@ -3473,15 +3502,22 @@ async def test_round10_pre_exec_retention_runtime_replay_and_source_accepted(
                 },
             )
             assert acc["accepted"] is True
-            # Wait briefly for runtime _retry_timer_task to replay attempts 2 and 3 automatically!
-            deadline = time.monotonic() + 2.0
-            while turn_attempts < 3 and time.monotonic() < deadline:
-                await asyncio.sleep(0.02)
             await adapter.drain_pending_dispatches()
+            assert turn_attempts == 1
+            quota_state = await state_by_external(host.ledger, "m_r10_quota")
+            assert quota_state["status"] == "pending"
+            # The channel's own timer retries once the backoff has passed: no restart needed.
+            for expected_attempts in (2, 3):
+                clock.now = max(clock.now, quota_state["next_attempt_at"]) + 0.01
+                deadline = time.monotonic() + 2.0
+                while turn_attempts < expected_attempts and time.monotonic() < deadline:
+                    await asyncio.sleep(0.02)
+                await adapter.drain_pending_dispatches()
+                quota_state = await state_by_external(host.ledger, "m_r10_quota")
         finally:
             channels.run_dialogue_turn = orig_run  # type: ignore[method-assign]
         assert turn_attempts == 3
-        assert await adapter.recover_pending_inbound() == 0
+        assert quota_state["status"] == "done" and quota_state["outcome"] == "replied"
 
         # 4. Atomic expected_lanlan_name check in enqueue_outbound rejects stale character reply,
         #    and enqueue_outbound returns trust_store_unavailable (not channel_revoked) on DM trust outage.
@@ -3521,7 +3557,7 @@ async def test_round10_pre_exec_retention_runtime_replay_and_source_accepted(
 async def test_round11_codex_and_coderabbit_fixes(
     tmp_path: Path, isolated_trust_pool: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Verify Round-11 fixes: Path B label accounting with messenger_note, unhashable fact id guard, character reassignment expires pending outbox, retry timer reschedules on failure, tool_used quota_exhausted does not replay, contiguous plugin_id batch splitting, _mark_batch_dispatched retry, and owner-unbind epoch fencing."""
+    """Verify Round-11 fixes: Path B label accounting with messenger_note, unhashable fact id guard, character reassignment expires pending outbox, retry timer reschedules on failure, tool_used quota_exhausted does not replay, contiguous plugin_id batch splitting, closing-write retry, and owner-unbind epoch fencing."""
     from nekopower.host.service import NekoPowerHost
 
     del isolated_trust_pool
@@ -3630,7 +3666,7 @@ async def test_round11_codex_and_coderabbit_fixes(
         assert (await adapter.pull_outbound("qq-bridge", {"limit": 10}))["items"] == []
         adapter._downlink_pusher = _capture_push
 
-        # 5. CodeRabbit Minor: quota_exhausted AFTER tool_used=True clears dispatch_pending (never replays tools).
+        # 5. CodeRabbit Minor: quota_exhausted AFTER tool_used=True ends the message (never replays tools).
         orig_run = channels.run_dialogue_turn
 
         async def _tool_then_quota(**_kwargs: Any) -> DialogueTurnResult:
@@ -3654,28 +3690,47 @@ async def test_round11_codex_and_coderabbit_fixes(
             await adapter.drain_pending_dispatches()
         finally:
             channels.run_dialogue_turn = orig_run  # type: ignore[method-assign]
-        assert await adapter.recover_pending_inbound() == 0
+        # A failure after tools ran is final (T7b): it is never run again.
+        tool_quota_state = await state_by_external(host.ledger, "m_r11_tool_quota")
+        assert tool_quota_state["status"] == "done"
+        assert tool_quota_state["outcome"] == "failed:quota_exhausted"
 
-        # 6. Codex P2 + CodeRabbit Major: _run_pending_retry reschedules itself if recover_pending_inbound fails once.
+        # 6. Codex P2 + CodeRabbit Major: the channel runner reschedules itself if a claim fails once.
         retry_calls = 0
-        orig_rec = adapter.recover_pending_inbound
+        orig_claim = adapter._claim_next_batch
 
-        async def _fail_once_recover() -> int:
+        async def _fail_once_claim(slug: str, *, debounced: bool) -> Any:
             nonlocal retry_calls
             retry_calls += 1
             if retry_calls == 1:
-                raise RuntimeError("ledger_locked_during_timer")
-            return await orig_rec()
+                raise RuntimeError("ledger_locked_during_claim")
+            return await orig_claim(slug, debounced=debounced)
 
-        adapter.recover_pending_inbound = _fail_once_recover  # type: ignore[method-assign]
+        adapter._claim_next_batch = _fail_once_claim  # type: ignore[method-assign]
         try:
-            adapter._schedule_pending_retry()
+            acc_retry = await adapter.handle_inbound(
+                "qq-bridge",
+                {
+                    "platform": "qq",
+                    "chat_type": "group",
+                    "external_chat_id": "grp_r11",
+                    "sender_id": "u_g11",
+                    "external_message_id": "m_r11_claim_retry",
+                    "text": "claim fails once",
+                    "mentioned": True,
+                },
+            )
+            assert acc_retry["accepted"] is True
             deadline = time.monotonic() + 2.0
-            while retry_calls < 2 and time.monotonic() < deadline:
+            while time.monotonic() < deadline:
+                if (await state_by_external(host.ledger, "m_r11_claim_retry"))["status"] == "done":
+                    break
+                clock.now += 0.05
                 await asyncio.sleep(0.02)
         finally:
-            adapter.recover_pending_inbound = orig_rec  # type: ignore[method-assign]
-        assert retry_calls == 2
+            adapter._claim_next_batch = orig_claim  # type: ignore[method-assign]
+        assert retry_calls >= 2
+        assert (await state_by_external(host.ledger, "m_r11_claim_retry"))["outcome"] == "replied"
 
         # 7. CodeRabbit Major: owner unbind racing between _live_owner_status and insert_outbox fences enqueue & push.
         orig_live = adapter._live_owner_status
@@ -3704,12 +3759,9 @@ async def test_round11_codex_and_coderabbit_fixes(
         assert raced["queued"] is False and raced["reason"] == "channel_revoked"
         assert len(pushed_frames) == pushed_before
 
-        # 8. _mark_batch_dispatched failure on a finished tool_used=True turn retains _scheduled_msg_ids
-        #    and retries ONLY the completion write without re-running dialogue.
-        # Inject the failure at the shared completion-write helper used by both
-        # _mark_batch_dispatched and _flush_pending_mark_dispatched, instead of
-        # sniffing ledger.run callbacks by their bytecode constants.
-        orig_clear_dispatched = adapter._clear_dispatched_conn
+        # 8. A transient failure of the closing write of a finished tool_used=True turn retries only
+        #    that write: the turn is never run again.
+        orig_close = adapter._close_claim_conn
         mark_fail_attempts = 0
         tool_quota_runs = 0
         orig_run_mark = channels.run_dialogue_turn
@@ -3719,19 +3771,19 @@ async def test_round11_codex_and_coderabbit_fixes(
             tool_quota_runs += 1
             return DialogueTurnResult(ok=False, fallback=True, tool_used=True, reason="quota_exhausted")
 
-        def _fail_mark_write(*args: Any, **kwargs: Any) -> Any:
+        def _fail_close_write(*args: Any, **kwargs: Any) -> Any:
             nonlocal mark_fail_attempts
             mark_fail_attempts += 1
-            if mark_fail_attempts <= 3:
-                raise RuntimeError("sqlite_locked_on_mark")
-            return orig_clear_dispatched(*args, **kwargs)
+            if mark_fail_attempts <= 2:
+                raise sqlite3.OperationalError("database is locked")
+            return orig_close(*args, **kwargs)
 
         await adapter.set_channel_policy(
             platform="qq", external_chat_id="grp_mark_retry", chat_type="group",
             lanlan_name="CharB", authorized=True, respond_mode="always",
         )
         channels.run_dialogue_turn = _tool_quota_once  # type: ignore[method-assign]
-        monkeypatch.setattr(adapter, "_clear_dispatched_conn", _fail_mark_write)
+        monkeypatch.setattr(adapter, "_close_claim_conn", _fail_close_write)
         try:
             acc_silent = await adapter.handle_inbound(
                 "qq-bridge",
@@ -3747,27 +3799,17 @@ async def test_round11_codex_and_coderabbit_fixes(
             )
             assert acc_silent["accepted"] is True
             await adapter.drain_pending_dispatches()
-            # After 3 immediate mark failures, ID remains protected in _scheduled_msg_ids & _pending_mark_dispatched_ids!
-            assert tool_quota_runs == 1
-            assert mark_fail_attempts == 3
-            assert len(adapter._pending_mark_dispatched_ids) == 1
-            assert adapter._pending_mark_dispatched_ids.issubset(adapter._scheduled_msg_ids)
-            # Recovery while mark is pending MUST skip it (never re-run finished tool turn).
-            assert await adapter.recover_pending_inbound() == 0
         finally:
-            monkeypatch.setattr(adapter, "_clear_dispatched_conn", orig_clear_dispatched)
-        # Wait for deferred _retry_timer_task to flush the completion write only.
-        deadline = time.monotonic() + 2.0
-        while adapter._pending_mark_dispatched_ids and time.monotonic() < deadline:
-            await asyncio.sleep(0.02)
-        channels.run_dialogue_turn = orig_run_mark  # type: ignore[method-assign]
-        assert not adapter._pending_mark_dispatched_ids
+            monkeypatch.setattr(adapter, "_close_claim_conn", orig_close)
+            channels.run_dialogue_turn = orig_run_mark  # type: ignore[method-assign]
         assert tool_quota_runs == 1
-        assert await adapter.recover_pending_inbound() == 0
+        assert mark_fail_attempts == 3
+        mark_state = await state_by_external(host.ledger, "m_r11_mark_retry")
+        assert mark_state["status"] == "done" and mark_state["outcome"] == "failed:quota_exhausted"
 
-        # 9. Driven through handle_inbound -> _run_channel_queue -> process_batch:
+        # 9. Driven through handle_inbound -> the channel runner:
         #    post-turn trust_store_unavailable after tool_used=True executes once, enqueues no reply,
-        #    clears dispatch_pending, and never replays the tool turn after trust store recovers.
+        #    ends the message, and never replays the tool turn after trust store recovers.
         post_turn_runs = 0
         outage_triggered = False
         orig_run2 = channels.run_dialogue_turn
@@ -3805,7 +3847,10 @@ async def test_round11_codex_and_coderabbit_fixes(
             adapter._live_owner_status = orig_live  # type: ignore[method-assign]
         assert post_turn_runs == 1
         assert (await adapter.pull_outbound("qq-bridge", {"limit": 10}))["items"] == []
-        assert await adapter.recover_pending_inbound() == 0
+        # The executed turn is closed without a reply instead of being run again.
+        post_state = await state_by_external(host.ledger, "m_post_tool_outage")
+        assert post_state["status"] == "done"
+        assert post_state["outcome"] == "failed:trust_store_unavailable"
 
         # 10. Establishing first explicit DM policy over a default-character owner DM keeps replies
         #     matching the same character and expires replies belonging to a different character.
@@ -3898,7 +3943,7 @@ async def test_round11_codex_and_coderabbit_fixes(
         assert bridge.facts[-1]["subject_kind"] == "participant"
         assert bridge.facts[-1]["scope"] == "dm:dm_conv_A"
 
-        # 12. Codex P2: exhausted enqueue_outbound after tool_used=True does NOT replay tools.
+        # 12. Codex P2: an outbox write that keeps failing after tool_used=True does NOT replay tools.
         enq_tool_runs = 0
 
         async def _tool_reply_for_enq(**_kwargs: Any) -> DialogueTurnResult:
@@ -3906,13 +3951,13 @@ async def test_round11_codex_and_coderabbit_fixes(
             enq_tool_runs += 1
             return DialogueTurnResult(ok=True, fallback=False, text="reply after tool", tool_used=True, tools_called=("note",))
 
-        orig_enq2 = adapter.enqueue_outbound
+        orig_insert2 = adapter._insert_outbox_conn
 
-        async def _always_boom_enq(**_kwargs: Any) -> dict[str, Any]:
-            raise RuntimeError("persistent_db_error")
+        def _always_boom_insert(conn: Any, prep: Any) -> Any:
+            raise sqlite3.OperationalError("database is locked")
 
         channels.run_dialogue_turn = _tool_reply_for_enq  # type: ignore[method-assign]
-        adapter.enqueue_outbound = _always_boom_enq  # type: ignore[method-assign]
+        adapter._insert_outbox_conn = _always_boom_insert  # type: ignore[method-assign]
         try:
             acc_enq = await adapter.handle_inbound(
                 "qq-bridge",
@@ -3930,9 +3975,10 @@ async def test_round11_codex_and_coderabbit_fixes(
             await adapter.drain_pending_dispatches()
         finally:
             channels.run_dialogue_turn = orig_run2  # type: ignore[method-assign]
-            adapter.enqueue_outbound = orig_enq2  # type: ignore[method-assign]
+            adapter._insert_outbox_conn = orig_insert2  # type: ignore[method-assign]
         assert enq_tool_runs == 1
-        assert await adapter.recover_pending_inbound() == 0
+        boom_state = await state_by_external(host.ledger, "m_r11_tool_enq_boom")
+        assert boom_state["status"] == "done" and boom_state["outcome"] == "failed:ledger_unavailable"
     finally:
         await adapter.shutdown()
         await host.shutdown()
@@ -4061,22 +4107,23 @@ async def test_round16_cloud_review_fixes(
         finally:
             bridge.get_trust_profile = orig_get_profile  # type: ignore[method-assign]
 
-        # Neither channel rotated its session; both inbound rows remain dispatch_pending=1.
+        # Neither channel rotated its session; both inbound rows wait for a retry (T7a).
         grp_binding_mid = await host.ledger.get_channel_binding("Xiao8", "ext_qq_group", "grp_r16")
         dm_binding_mid = await host.ledger.get_channel_binding("Xiao8", "ext_qq_dm", "u_owner16")
         assert grp_binding_mid is not None and grp_binding_mid.session_id == grp_sid_before
         assert dm_binding_mid is not None and dm_binding_mid.session_id == dm_sid_before
         pending_count = await host.ledger.run(
             lambda conn: conn.execute(
-                "SELECT COUNT(*) FROM channel_messages WHERE dispatch_pending = 1"
+                "SELECT COUNT(*) FROM channel_messages WHERE status = 'pending' AND direction = 'in'"
             ).fetchone()[0]
         )
         assert pending_count == 2
 
         # Once trust store recovers, pending messages replay on the EXACT same sessions.
-        requeued = await adapter.recover_pending_inbound()
-        assert requeued == 2
-        await adapter.drain_pending_dispatches()
+        clock.now += 61.0
+        await dispatch_now(adapter)
+        assert (await state_by_external(host.ledger, "m_r16_g2"))["outcome"] == "replied"
+        assert (await state_by_external(host.ledger, "m_r16_d2"))["outcome"] == "replied"
         grp_binding_after = await host.ledger.get_channel_binding("Xiao8", "ext_qq_group", "grp_r16")
         dm_binding_after = await host.ledger.get_channel_binding("Xiao8", "ext_qq_dm", "u_owner16")
         assert grp_binding_after is not None and grp_binding_after.session_id == grp_sid_before
@@ -4117,7 +4164,7 @@ async def test_round16_cloud_review_fixes(
         out_ref_res = await search_handler({"query": "hello", "sender_ref": f"M{out_row['id']}"})
         assert "No sender found" in out_ref_res
 
-        # 3. Optional #1: agent_dismissed is terminal (clears dispatch_pending, keeps history row).
+        # 3. Optional #1: agent_dismissed is terminal (the message ends, its history row stays).
         orig_run = channels.run_dialogue_turn
 
         async def _dismissed_turn(**_kwargs: Any) -> DialogueTurnResult:
@@ -4141,13 +4188,13 @@ async def test_round16_cloud_review_fixes(
             await adapter.drain_pending_dispatches()
         finally:
             channels.run_dialogue_turn = orig_run  # type: ignore[method-assign]
-        assert await adapter.recover_pending_inbound() == 0
         kept_dismissed = await host.ledger.run(
             lambda conn: conn.execute(
-                "SELECT text, dispatch_pending FROM channel_messages WHERE external_message_id = 'm_r16_dismissed'"
+                "SELECT text, status, outcome FROM channel_messages WHERE external_message_id = 'm_r16_dismissed'"
             ).fetchone()
         )
-        assert kept_dismissed is not None and kept_dismissed["dispatch_pending"] == 0
+        assert kept_dismissed is not None and kept_dismissed["text"] == "msg while dismissed"
+        assert kept_dismissed["status"] == "done" and kept_dismissed["outcome"] == "failed:agent_dismissed"
 
         # 4. Optional #2: rebinding plugin to a new platform expires old platform pending outbox rows.
         enq_rebind = await adapter.enqueue_outbound(
@@ -4207,25 +4254,19 @@ async def test_round16_cloud_review_fixes(
             bridge.get_trust_profile = orig_get_profile2  # type: ignore[method-assign]
         assert "qq:u_slow" in cancelled_siblings
 
-        # 4c. CodeRabbit Minor: out-of-order queued batch ([M2, M1]) is sorted by ledger id before dispatch.
-        seen_order: list[int] = []
-        orig_proc = adapter.process_batch
-
-        async def _spy_proc(batch: Sequence[dict[str, Any]], *, _retried: bool = False) -> DialogueTurnResult | None:
-            seen_order.extend(int(it["id"]) for it in batch)
-            return None
-
-        adapter.process_batch = _spy_proc  # type: ignore[method-assign]
-        try:
-            adapter._pending_batches["slug_order_test"].extend([
-                {"id": 20, "event_id": "M20", "plugin_id": "qq-bridge", "chat_type": "dm", "platform": "qq", "sender_id": "u1", "text": "second"},
-                {"id": 10, "event_id": "M10", "plugin_id": "qq-bridge", "chat_type": "dm", "platform": "qq", "sender_id": "u1", "text": "first"},
-            ])
-            adapter._ensure_channel_runner("slug_order_test")
-            await adapter.drain_pending_dispatches()
-        finally:
-            adapter.process_batch = orig_proc  # type: ignore[method-assign]
-        assert seen_order == [10, 20]
+        # 4c. CodeRabbit Minor: a batch is claimed in ledger id order, so the prompt lists M1 before M2.
+        order_common = {
+            "channel_slug": "slug_order_test", "plugin_id": "qq-bridge", "platform": "qq", "chat_type": "dm",
+            "external_chat_id": "u_owner16", "sender_id": "u_owner16", "lanlan_name": "Xiao8",
+            "created_at": clock.now,
+        }
+        first_id = await store_message(host.ledger, external_message_id="ord_1", text="first", **order_common)
+        second_id = await store_message(host.ledger, external_message_id="ord_2", text="second", **order_common)
+        calls_before_order = len(channels.calls)
+        await dispatch_now(adapter)
+        assert len(channels.calls) == calls_before_order + 1
+        order_prompt = channels.calls[-1]["prompt_text"]
+        assert order_prompt.index(f"[M{first_id}]") < order_prompt.index(f"[M{second_id}]")
     finally:
         await adapter.shutdown()
         await host.shutdown()

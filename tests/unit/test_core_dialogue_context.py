@@ -218,7 +218,7 @@ async def test_desktop_memory_failures_still_abort_bootstrap(make_manager, monke
 async def test_real_session_creation_uses_selected_context(monkeypatch, forbid_desktop, input_mode):
     from tests.unit.test_session_llm_start_paths import _make_manager
     manager = _make_manager(monkeypatch, input_mode=input_mode)
-    del manager._build_initial_prompt  # Exercise the real Core implementation.
+    del manager._build_initial_prompt_parts  # Exercise the real Core implementation.
     manager._dialogue_context = ContextSource()
     memory = asyncio.create_task(manager._start_session_fetch_new_dialog("cat", 1))
     try:
@@ -244,7 +244,7 @@ async def test_real_hot_swap_uses_source_and_closes_candidate_on_revocation(
     from tests.unit.test_chat_context_reinjection import _manager
     manager, pending = _manager(monkeypatch)
     active = manager.session
-    del manager._build_initial_prompt
+    del manager._build_initial_prompt_parts
     source = ContextSource()
     manager._dialogue_context = source
     if revoked:
@@ -303,3 +303,12 @@ async def test_incomplete_selected_source_never_falls_back(make_manager, forbid_
             await manager._build_initial_prompt()
         else:
             await manager._start_session_fetch_new_dialog("cat", 1)
+
+
+async def test_scoped_prompt_parts_preserve_upstream_cache_boundary(make_manager, forbid_desktop):
+    manager = make_manager(ContextSource())
+    parts = await manager._build_initial_prompt_parts()
+    assert parts.head == "SCOPED_PERSONA|" and parts.volatile == ""
+    prompt = manager._compose_session_prompt(parts, "SCOPED_HISTORY", "|CURRENT_TURN")
+    assert prompt == "SCOPED_PERSONA|SCOPED_HISTORY|CURRENT_TURN"
+    assert prompt.static_prefix_len == len(parts.head)

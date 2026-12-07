@@ -50,6 +50,8 @@ from ._shared import (
     _SUMMARY_LATE_FINISH_SLACK,
     _UNLIMITED_BUDGET,
     _budget_to_max_tokens,
+    _clean_safety_reason_token,
+    _extract_safety_violation_error_code,
     _find_summary_terminator,
     _is_api_key_rejected_error,
     _is_gibberish_response,
@@ -204,11 +206,16 @@ class _StreamingMixin:
     @staticmethod
     def _build_initial_system_message(instructions: str) -> SystemMessage:
         from config.prompts.prompts_memory import find_static_prefix_end
-        from utils.llm_client import CACHE_STATIC_PREFIX_LEN_KEY
+        from utils.llm_client import CACHE_STATIC_PREFIX_LEN_KEY, StaticPrefixText
 
-        split_pos = find_static_prefix_end(instructions)
+        if isinstance(instructions, StaticPrefixText):
+            # The session's assembler says where the head that stays the same
+            # between sessions ends (``NotifyMixin._compose_session_prompt``).
+            split_pos = instructions.static_prefix_len
+        else:
+            split_pos = find_static_prefix_end(instructions)
         metadata = {CACHE_STATIC_PREFIX_LEN_KEY: split_pos} if split_pos else {}
-        return SystemMessage(content=instructions, metadata=metadata)
+        return SystemMessage(content=str(instructions), metadata=metadata)
 
     async def connect(self, instructions: str, native_audio=False) -> None:
         """Initialize the client with system instructions."""
@@ -272,10 +279,12 @@ class _StreamingMixin:
                 base_url = self.vision_base_url
                 api_key = self.vision_api_key if self.vision_api_key and self.vision_api_key != '' else None
                 provider_type = getattr(self, "vision_provider_type", None)
+                api_protocol = getattr(self, "vision_api_protocol", "")
             else:
                 base_url = self.base_url
                 api_key = self.api_key
                 provider_type = getattr(self, "provider_type", None)
+                api_protocol = getattr(self, "api_protocol", "")
 
             # Matching model IDs alone cannot return early: vision and conversation may share an ID but use
             # different URL / key / protocol (e.g. a local Ollama multimodal host, or an Anthropic-style
@@ -284,7 +293,7 @@ class _StreamingMixin:
             if new_model == self.model and _same_route(
                 base_url, api_key, provider_type,
                 self.base_url, self.api_key, getattr(self, "provider_type", None),
-            ):
+            ) and (api_protocol or "") == (getattr(self, "api_protocol", "") or ""):
                 return True
 
             logger.info(f"Switching model from {self.model} to {new_model}")
@@ -323,6 +332,7 @@ class _StreamingMixin:
                 timeout=DIALOG_LLM_STREAM_TIMEOUT_SECONDS,  # hang-guard; generous so normal/long replies aren't truncated
                 keepalive_expiry=DEFAULT_HTTP_KEEPALIVE_EXPIRY_SECONDS,
                 provider_type=provider_type,
+                api_protocol=api_protocol,
                 explicit_cache=bool(getattr(self, "_explicit_cache", True)),
                 cache_conversation=bool(getattr(self, "_cache_conversation", True)),
             )
@@ -360,6 +370,7 @@ class _StreamingMixin:
             # Sync protocol with route too: next switch_model no-op check and conversation branch
             # both read it; stale values make an already-switched session appear unswitched.
             self.provider_type = provider_type
+            self.api_protocol = api_protocol
             if route_changed:
                 # Defensive getattr matches this file: test stubs using __new__ to bypass __init__
                 # lack this field, and the helper is also a no-op for None.
@@ -377,7 +388,7 @@ class _StreamingMixin:
             # a leak, but closing early releases connections promptly. Responses use its .aio half,
             # which synchronous close() cannot close; close both halves (_close_genai_client).
             old_genai = self._genai_client
-            self._use_genai_sdk = _should_use_genai_sdk(self.model, self.base_url)
+            self._use_genai_sdk = _should_use_genai_sdk(self.model, self.base_url, dialect=self.api_protocol)
             self._genai_client = None
             self._genai_tools_unsupported = False
             # Give tools another chance after switching: tools rejection was the prior model's capability limit.
@@ -627,7 +638,7 @@ class _StreamingMixin:
         callback: Optional[
             Callable[[str, int, int, bool, Optional[str]], Awaitable[None]]
         ] = None,
-    ) -> None:
+    ) -> bool:
         """
         Notify the upper layer that the current reply was discarded, so the frontend bubble can be cleared / the user informed
         """
@@ -635,8 +646,10 @@ class _StreamingMixin:
         if discard_callback:
             try:
                 await discard_callback(reason, attempt, max_attempts, will_retry, message)
+                return True
             except Exception as e:
                 logger.warning(f"通知 response_discarded 失败: {e}")
+        return False
 
     async def _summarize_tail_for_tts(self, prefix: str, tail: str) -> Optional[str]:
         """Small-model call for the long-reply summary path.
@@ -727,6 +740,7 @@ class _StreamingMixin:
                 max_completion_tokens=400,
                 timeout=30,
                 provider_type=emotion_provider_type,
+                api_protocol=emotion_config.get('api_protocol'),
             )
         except Exception as e:
             logger.warning("summary: 构造 emotion LLM 失败: %s", e)
@@ -777,7 +791,7 @@ class _StreamingMixin:
     @staticmethod
     def _focus_stream_overrides(
         thinking_on: bool, model: str, base_max_tokens: int | None = None,
-        base_url: str | None = None,
+        api_protocol: str | None = None,
     ) -> dict:
         """Per-call streaming overrides for a Focus turn.
 
@@ -797,7 +811,9 @@ class _StreamingMixin:
         unknown models → None, non-thinking providers only preserving their
         non-thinking extras) there is no reasoning to reserve for, and a needless
         +800 could push a request past a model's output ceiling near the cap /
-        summary floor. The bump is layered on ``base_max_tokens`` (the live
+        summary floor. A ``chat_template`` slot is the exception: it turns thinking
+        on through ``chat_template_kwargs`` even for an unknown model, so it gets the
+        headroom unless the model's own explicit switch keeps thinking off. The bump is layered on ``base_max_tokens`` (the live
         instance ceiling, already reflecting summary-mode lift / vision-model
         switch), so it composes with both. ``base_max_tokens=None`` (unlimited
         budget) omits the field — the request stays uncapped. The Python-side
@@ -812,9 +828,20 @@ class _StreamingMixin:
         """
         if not thinking_on:
             return {}
-        from config.providers import focus_extra_body, get_extra_body
-        fb = focus_extra_body(model, base_url)
-        overrides: dict = {"extra_body": fb}
+        from config.providers import (
+            API_PROTOCOL_CHAT_TEMPLATE,
+            apply_api_protocol_thinking,
+            focus_extra_body,
+            get_extra_body,
+            normalize_api_protocol,
+        )
+        fb = focus_extra_body(model, api_protocol)
+        # ``thinking_on`` tells a chat_template slot that this is a thinking-on
+        # turn. It is set on every Focus turn, not only when the current slot has
+        # a protocol: a tool loop can switch to a vision slot mid-turn and reuses
+        # these overrides. Every client drops the marker before the request is
+        # built, so slots without a protocol send exactly what they sent before.
+        overrides: dict = {"extra_body": fb, "thinking_on": True}
         # Headroom only when Focus actually enables thinking for this provider:
         # ``fb is None`` ⇒ no thinking-enable override at all (unknown model);
         # ``fb == get_extra_body(model)`` ⇒ focus form equals the regular
@@ -822,11 +849,16 @@ class _StreamingMixin:
         # preserving their own extras). Either way there's no reasoning to
         # reserve for, and a needless +800 could push a request past a model's
         # output ceiling.
-        if (
-            base_max_tokens is not None
-            and fb is not None
-            and fb != get_extra_body(model, base_url)
-        ):
+        thinking_engaged = fb is not None and fb != get_extra_body(model, api_protocol)
+        if not thinking_engaged and normalize_api_protocol(api_protocol) == API_PROTOCOL_CHAT_TEMPLATE:
+            # A chat_template slot turns thinking on through chat_template_kwargs
+            # even for an unregistered model (fb None), unless the model's own
+            # explicit switch keeps it off; reserve the same headroom then.
+            kwargs = (apply_api_protocol_thinking(api_protocol, fb, thinking_on=True) or {}).get(
+                "chat_template_kwargs"
+            )
+            thinking_engaged = isinstance(kwargs, dict) and kwargs.get("enable_thinking") is True
+        if base_max_tokens is not None and thinking_engaged:
             overrides["max_completion_tokens"] = base_max_tokens + FOCUS_THINKING_EXTRA_TOKENS
         return overrides
 
@@ -1639,6 +1671,9 @@ class _StreamingMixin:
                     status_reported = True
                     break
                 try:
+                    self._last_finish_reason = None
+                    self._last_block_reason = None
+                    self._last_prompt_tokens = None
                     assistant_message = ""
                     assistant_message_total = ""
                     guard_attempt = 0
@@ -1651,6 +1686,8 @@ class _StreamingMixin:
                         if not self._resume_response_generation(response_generation):
                             status_reported = True
                             break
+                        self._last_finish_reason = None
+                        self._last_block_reason = None
                         tail = getattr(reply_owner, "reply_tail", None)
                         if tail is not None:
                             tail.discard_attempt()
@@ -1894,7 +1931,8 @@ class _StreamingMixin:
                         # summary-mode lift / vision switch), ``None`` stays
                         # uncapped.
                         _focus_overrides = self._focus_stream_overrides(
-                            thinking_on, self.model, base_url=getattr(self, "base_url", None),
+                            thinking_on, self.model,
+                            api_protocol=getattr(self, "api_protocol", None),
                             base_max_tokens=(
                                 getattr(getattr(self, "llm", None), "max_completion_tokens", None)
                             ),
@@ -2648,17 +2686,25 @@ class _StreamingMixin:
                     # max_tool_iterations exhausted after persisting pre-tool text without a final reply.
                     if assistant_message_total:
                         break
+                    if _is_safety_violation_signal(
+                        getattr(self, "_last_finish_reason", None),
+                        getattr(self, "_last_block_reason", None),
+                    ):
+                        observation_failed = True
+                        break
 
                 except _llm_retry_error_types() as e:
                     # Synchronously, before any await below: a retry resends
                     # this turn's message. Not when this error ends the turn
-                    # (last attempt, arrears, rejected key; same tests as below).
+                    # (last attempt, arrears, rejected key, safety block; same tests as below).
                     _resend_error_lower = str(e).lower()
+                    _safety_code = _extract_safety_violation_error_code(e)
                     if (
                         attempt < max_retries - 1
                         and '欠费' not in _resend_error_lower
                         and 'standing' not in _resend_error_lower
                         and not _is_api_key_rejected_error(e)
+                        and _safety_code is None
                     ):
                         _hold_in_flight_for_resend()
                     else:
@@ -2698,7 +2744,7 @@ class _StreamingMixin:
                             # Best-effort telemetry must never affect error reporting / retry flow.
                             pass
 
-                    # Report billing/API-key errors immediately and terminate; report quota errors but keep retrying.
+                    # Report billing/API-key/safety errors immediately and terminate; report quota errors but keep retrying.
                     if '欠费' in error_str_lower or 'standing' in error_str_lower:
                         logger.error(f"OmniOfflineClient: 检测到欠费错误，直接上报: {e}")
                         _count_llm_error()
@@ -2711,6 +2757,38 @@ class _StreamingMixin:
                         _count_llm_error(api_key_rejected=True)
                         if self.on_status_message:
                             await self.on_status_message(json.dumps({"code": "API_KEY_REJECTED"}))
+                            status_reported = True
+                        break
+                    elif _safety_code is not None:
+                        logger.warning(
+                            "OmniOfflineClient: upstream safety policy blocked request (%s): %s",
+                            _safety_code, error_type,
+                        )
+                        _count_llm_error()
+                        safety_payload = {
+                            "code": "API_POLICY_VIOLATION",
+                            "details": {
+                                "finish_reason": _safety_code,
+                                "error_type": error_type,
+                                "model": getattr(self, "model", None),
+                            },
+                        }
+                        if assistant_message_total and discard_callback:
+                            status_reported = await self._notify_response_discarded(
+                                f"safety_filter:{error_type}",
+                                attempt + 1,
+                                max_retries,
+                                will_retry=False,
+                                message=json.dumps(safety_payload),
+                                callback=discard_callback,
+                            )
+                        if not status_reported and self.on_status_message:
+                            status_payload = (
+                                {**safety_payload, "code": "API_POLICY_VIOLATION_PARTIAL"}
+                                if assistant_message_total
+                                else safety_payload
+                            )
+                            await self.on_status_message(json.dumps(status_payload))
                             status_reported = True
                         break
                     elif 'quota' in error_str_lower or 'time limit' in error_str_lower:
@@ -2778,6 +2856,28 @@ class _StreamingMixin:
                         status_error_payload = {"code": "API_KEY_REJECTED"}
                         discard_error_payload = status_error_payload
                         error_msg = f"💥 文本生成异常: 检测到 API Key 被拒绝: {type(e).__name__}: {e}"
+                    elif (safety_code := _extract_safety_violation_error_code(e)) is not None:
+                        _safety_details = {
+                            "finish_reason": safety_code,
+                            "error_type": type(e).__name__,
+                            "model": getattr(self, "model", None),
+                        }
+                        status_error_payload = {
+                            "code": (
+                                "API_POLICY_VIOLATION_PARTIAL"
+                                if assistant_message_total
+                                else "API_POLICY_VIOLATION"
+                            ),
+                            "details": _safety_details,
+                        }
+                        discard_error_payload = {
+                            "code": "API_POLICY_VIOLATION",
+                            "details": _safety_details,
+                        }
+                        error_msg = (
+                            f"🛡️ 文本生成被上游安全策略拦截 ({safety_code}): "
+                            f"{type(e).__name__}: {e}"
+                        )
                     elif is_image_unsupported_error(e) and not (
                         getattr(self, "vision_model", "")
                         and self.model == self.vision_model
@@ -2837,21 +2937,14 @@ class _StreamingMixin:
                     # Whole-turn decision: _total covers tool_round_persisted resetting
                     # final-segment while pre-tool text remains in frontend.
                     if assistant_message_total and discard_callback:
-                        try:
-                            await self._notify_response_discarded(
-                                f"text_gen_error:{type(e).__name__}",
-                                attempt + 1,
-                                max_retries,
-                                will_retry=False,
-                                message=json.dumps(discard_error_payload),
-                                callback=discard_callback,
-                            )
-                            status_reported = True
-                        except Exception as _notify_err:
-                            logger.warning(
-                                "通知 response_discarded(after partial) 失败: %s",
-                                _notify_err,
-                            )
+                        status_reported = await self._notify_response_discarded(
+                            f"text_gen_error:{type(e).__name__}",
+                            attempt + 1,
+                            max_retries,
+                            will_retry=False,
+                            message=json.dumps(discard_error_payload),
+                            callback=discard_callback,
+                        )
                     if not status_reported and self.on_status_message:
                         await self.on_status_message(json.dumps(status_error_payload))
                         status_reported = True
@@ -2947,18 +3040,54 @@ class _StreamingMixin:
                         prompt_tokens = getattr(self, "_last_prompt_tokens", None)
                         model = getattr(self, "model", None)
                         if _is_safety_violation_signal(finish_reason, block_reason):
+                            cleaned_finish = _clean_safety_reason_token(finish_reason)
+                            cleaned_block = _clean_safety_reason_token(block_reason)
                             await self.on_status_message(json.dumps({
                                 "code": "API_POLICY_VIOLATION",
                                 "details": {
-                                    "msg": "LLM completion was blocked by upstream safety policy.",
-                                    "finish_reason": finish_reason,
-                                    "block_reason": block_reason,
+                                    "finish_reason": cleaned_finish if cleaned_finish is not None else finish_reason,
+                                    "block_reason": cleaned_block if cleaned_block is not None else block_reason,
                                     "prompt_tokens": prompt_tokens,
                                     "model": model,
                                 },
                             }))
                         else:
                             await self.on_status_message(json.dumps({"code": "LLM_NO_RESPONSE"}))
+                elif (
+                    not response_cancelled
+                    and not task_cancelled
+                    and bool(assistant_message_total)
+                    and not guard_exhausted
+                    and not status_reported
+                    and _is_safety_violation_signal(
+                        getattr(self, "_last_finish_reason", None),
+                        getattr(self, "_last_block_reason", None),
+                    )
+                ):
+                    finish_reason = getattr(self, "_last_finish_reason", None)
+                    block_reason = getattr(self, "_last_block_reason", None)
+                    prompt_tokens = getattr(self, "_last_prompt_tokens", None)
+                    model = getattr(self, "model", None)
+                    logger.warning(
+                        "OmniOfflineClient.stream_text: 回复在流式输出途中触发安全过滤截断 "
+                        "(finish_reason=%s block_reason=%s prompt_tokens=%s model=%s)",
+                        finish_reason,
+                        block_reason,
+                        prompt_tokens,
+                        model,
+                    )
+                    if self.on_status_message:
+                        cleaned_finish = _clean_safety_reason_token(finish_reason)
+                        cleaned_block = _clean_safety_reason_token(block_reason)
+                        await self.on_status_message(json.dumps({
+                            "code": "API_POLICY_VIOLATION_PARTIAL",
+                            "details": {
+                                "finish_reason": cleaned_finish if cleaned_finish is not None else finish_reason,
+                                "block_reason": cleaned_block if cleaned_block is not None else block_reason,
+                                "prompt_tokens": prompt_tokens,
+                                "model": model,
+                            },
+                        }))
             finally:
                 completion_taken_over = not self._take_completion(response_generation)
 
