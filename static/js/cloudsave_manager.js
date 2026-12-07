@@ -1700,9 +1700,6 @@
             ) {
                 return true;
             }
-            if (Array.isArray(item.warnings) && item.warnings.some(w => /conflict|origin_mismatch/i.test(String(w || '')))) {
-                return true;
-            }
         }
         return false;
     }

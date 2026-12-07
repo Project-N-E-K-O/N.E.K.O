@@ -435,7 +435,7 @@ nekoTheme.palettes.register({ id, base, labelKey, label, released })
 - **弹出、展开、切换与收起都要有过渡**，不许瞬间出现、瞬间消失。四类常见场景：
   - 自己写的弹层：进场加类名 `nk-surface-enter`，收起用 `NekoUI.playLeave(元素, 播完做什么)`，播完才摘。
   - 旧代码直接摘掉、后面的逻辑又依赖「已经摘掉」的：摘之前调 `NekoUI.leaveGhost(元素)`，原地留一个替身淡出，旧逻辑不动。
-  - 原生 `<dialog>` 与 `<details>`：`<dialog>` 配合 `@starting-style` 与 `transition-behavior: allow-discrete` 实现打开与关闭双程过渡（含 `::backdrop` 淡入淡出）；`<details>` 利用 `neko-ui.css` 内置的 `::details-content` 平滑展开收起；业务脚本靠 `[hidden]` 显隐的子面板与提示区，展开时在 `:not([hidden])` 上挂 `nk-dropdown-in` / `nk-panel-reveal`，收起时先调 `NekoUI.playLeave(元素, () => { 元素.hidden = true; })`（或配合 CSS `allow-discrete` / `0fr <-> 1fr` 网格过渡）播完再隐藏，避免直接置 `hidden` 导致瞬间消失。
+  - 原生 `<dialog>` 与 `<details>`：`<dialog>` 配合 `@starting-style` 与 `transition-behavior: allow-discrete` 实现打开与关闭双程过渡（含 `::backdrop` 淡入淡出）；`<details>` 利用 `neko-ui.css` 内置的 `::details-content` 平滑展开收起；业务脚本靠 `[hidden]` 显隐的子面板与提示区，展开时在 `:not([hidden])` 选择器上声明 `animation: nk-panel-reveal var(--nk-t-base) var(--nk-ease) backwards;`（向下展开的下拉用 `nk-dropdown-in`），收起时先调 `NekoUI.playLeave`（或配合 CSS `allow-discrete` / `0fr <-> 1fr` 网格过渡）播完再隐藏。注意 `playLeave` 会添加 `nk-surface-leave` 且本身不提供取消句柄：收起回调执行前必须先核对最新展开/代际状态，仅在仍应隐藏时设 `hidden = true` 并移除 `nk-surface-leave`；若面板在退场动画播完前被重新展开，须立即使旧退场回调失效并移除 `nk-surface-leave`，避免把已重新展开的面板再次隐藏或残留透明不可点状态。
   - 主从列表切换（如选剧页左列表切右详情）：**禁止在点击选项时清空并重建整个列表 DOM**（重建会直接杀死 CSS 过渡与 `NekoUI.flash` 点亮动效），应当原地复用节点并仅在真正切换到新项时触发 `NekoUI.flash(选中项)` 与详情区 `nk-content-swap`。
 - **同一个弹层或详情只是后台刷新同一份内容时不重播进场**，否则会一闪一闪。
 - **动效从触发它的东西那里出发，方向与几何位置一致，收起时回到它来的地方。** 向下展开的下拉菜单与折叠内容必须用 `nk-dropdown-in`（自触发框下沿轻轻垂落，负 Y 到 0），**禁止把自下而上浮起的 `nk-rise` 套到向下展开的下拉列表上**（否则会出现「从下往上冒出」的违和感）；仅当下拉因视口空间不足向上弹出（`data-nk-placement="up"`）时才用 `nk-rise`。

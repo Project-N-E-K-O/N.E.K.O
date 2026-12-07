@@ -1106,6 +1106,24 @@ def test_voice_identity_dialog_close_no_explosion_dedup_hint_and_nudge_pauses(pa
     page.wait_for_timeout(80)
     assert page.evaluate("() => getComputedStyle(document.getElementById('voice-identity-repair')).animationName") == "none"
 
+    # Under reduced motion, .status-dot.ready keeps a green halo and .switch-track transition is disabled in Chromium.
+    page.emulate_media(reduced_motion="reduce")
+    page.wait_for_timeout(60)
+    reduced = page.evaluate(
+        """() => {
+            const dot = document.getElementById('voice-identity-status-dot');
+            const track = document.querySelector('.switch-track');
+            return {
+                dotAnim: getComputedStyle(dot).animationName,
+                dotShadow: getComputedStyle(dot).boxShadow,
+                trackTransition: getComputedStyle(track).transitionDuration,
+            };
+        }"""
+    )
+    assert reduced["dotAnim"] == "none"
+    assert "136, 152, 168" not in reduced["dotShadow"] and reduced["dotShadow"] != "none"
+    assert reduced["trackTransition"] in ("0s", "0.00001s")
+
 
 @pytest.mark.frontend
 def test_voice_clone_provider_prefix_validation_and_nk_button_motion(page: Page) -> None:
@@ -1178,13 +1196,42 @@ def test_voice_clone_provider_prefix_validation_and_nk_button_motion(page: Page)
         "minimaxCleared": True,
     }
 
-    # Verify design-language click motion on segmented toggle, primary button, and secondary button.
+    # Verify design-language click motion on segmented toggle, primary button, and secondary button,
+    # and ensure switching to Voice Design keeps the design submit label instead of resetting to voice.register.
     page.locator("#btnVoiceSourceDesign").click()
     page.wait_for_timeout(60)
     seg_anim = page.evaluate(
-        "() => ({ lit: document.getElementById('btnVoiceSourceDesign').classList.contains('is-just-lit'), anim: getComputedStyle(document.getElementById('btnVoiceSourceDesign')).animationName })"
+        """() => ({
+            lit: document.getElementById('btnVoiceSourceDesign').classList.contains('is-just-lit'),
+            anim: getComputedStyle(document.getElementById('btnVoiceSourceDesign')).animationName,
+            registerTextKey: document.querySelector('.register-voice-btn .register-text')?.getAttribute('data-i18n'),
+        })"""
     )
-    assert seg_anim == {"lit": True, "anim": "nk-wash"}
+    assert seg_anim["lit"] is True
+    assert seg_anim["anim"] == "nk-wash"
+    assert seg_anim["registerTextKey"] != "voice.register"
+
+    # Clicking a disabled loading preview button must keep pointer-events: auto and never apply the voice.
+    preview_guard = page.evaluate(
+        """() => {
+            const btn = document.querySelector('.voice-preview-btn');
+            const item = btn.closest('.voice-list-item');
+            btn.disabled = true;
+            btn.dataset.previewState = 'loading';
+            let applied = false;
+            const origFetch = window.fetch;
+            window.fetch = (...args) => {
+                if (String(args[0] || '').includes('voice_id')) applied = true;
+                return origFetch(...args);
+            };
+            const pe = getComputedStyle(btn).pointerEvents;
+            btn.click();
+            item.querySelector('.voice-actions').click();
+            window.fetch = origFetch;
+            return { pointerEvents: pe, applied };
+        }"""
+    )
+    assert preview_guard == {"pointerEvents": "auto", "applied": False}
 
     page.locator(".register-voice-btn").click()
     page.wait_for_timeout(60)

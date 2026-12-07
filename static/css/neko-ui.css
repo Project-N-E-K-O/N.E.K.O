@@ -1431,6 +1431,7 @@
 .nk-status-dot--ok {
   --nk-status-dot-color: var(--nk-dot-ok);
   background: var(--nk-dot-ok);
+  box-shadow: 0 0 0 5px color-mix(in srgb, var(--nk-dot-ok) 22%, transparent);
   animation: nk-status-pulse 3.4s ease-in-out infinite;
 }
 .nk-status-dot--warn {

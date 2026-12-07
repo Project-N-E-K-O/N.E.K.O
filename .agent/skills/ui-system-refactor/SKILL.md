@@ -45,7 +45,7 @@ Project N.E.K.O. 的权威界面规范是仓库文档 [`docs/design/ui-overhaul/
    - **禁止同句提示重复贴两遍**：当下方资源卡已展示完全相同的状态提示时，上方关联按钮的 `aria-describedby` 提示需视觉去重（保留读屏文本，不把同一句话上下贴两遍）。
 3. **动态显隐零瞬切，方向从触发器出发，关闭中途帧严禁塌陷**：
    - 原生 `<details>` 依托 `neko-ui.css` 内置 `::details-content` 平滑展开；原生 `<dialog>` 配 `@starting-style` + `transition-behavior: allow-discrete`（含 `::backdrop`）做到打开与关闭双程过渡——**硬性避坑：`flex-direction: column` 等布局属性必须写在基础选择器上而非 `[open]` 内**，否则关闭移除 `[open]` 的 360ms 过渡期内元素会瞬回 `flex-direction: row`，把弹窗和按钮拉成竖条爆版！
-   - 业务 JS 切换 `[hidden]` 的子面板、进度条、提示语在 `:not([hidden])` 上挂 `nk-dropdown-in` 或 `nk-panel-reveal`；运行态状态圆点用 `.nk-status-dot--ok` 提供柔和呼吸，状态文案切换时做轻量 `nk-content-swap`。
+   - 业务 JS 切换 `[hidden]` 的子面板、进度条、提示语时，在 `:not([hidden])` 选择器上声明 `animation: nk-panel-reveal var(--nk-t-base) var(--nk-ease) backwards;`（向下展开的下拉改用 `nk-dropdown-in`）；运行态状态圆点用 `.nk-status-dot--ok` 提供柔和呼吸，状态文案切换时做轻量 `nk-content-swap`。
    - **下拉菜单方向红线**：向下展开的下拉菜单与折叠体只能用 `nk-dropdown-in`（负 Y 垂落到 0），**严禁套用自下而上浮起的 `nk-rise`**。
    - **列表选项切换红线**：切换选中项时严禁 `list.textContent = ''` 清空重建全部选项 DOM（会直接杀死所有 CSS 过渡与 `NekoUI.flash` 点亮动效），必须原地复用节点更新 `aria-selected` 并触发 `NekoUI.flash` + 详情区 `nk-content-swap`（同一项后台刷新数据时不重播）。
 4. **折叠区文案只写用户真想知道的事**：

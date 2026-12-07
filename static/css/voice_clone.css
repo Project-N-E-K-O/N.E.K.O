@@ -850,6 +850,16 @@ button.api-provider-dropdown-option:disabled {
   cursor: pointer;
 }
 
+/* 保留禁用态操作按钮自身命中区域，防止加载中/不可用试听按钮被点击穿透到底层列表项触发应用音色 */
+.voice-actions .nk-btn:disabled {
+  pointer-events: auto;
+  cursor: not-allowed;
+}
+
+.voice-preview-btn[data-preview-state="loading"]:disabled {
+  cursor: progress;
+}
+
 .voice-preview-btn[data-preview-state="playing"],
 .voice-preview-btn[data-preview-state="playing"]:disabled {
   background: var(--nk-lit);

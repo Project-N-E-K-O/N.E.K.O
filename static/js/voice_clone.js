@@ -1720,10 +1720,10 @@ function switchVoiceSource(source) {
         if (voiceDesignSection) voiceDesignSection.style.display = 'none';
         switchCloneMethod(currentCloneMethod);
     }
+    normalizePrefixInputForProvider();
     updateRegisterButtonForVoiceSource();
     updateRefLanguageForVoiceSource(provider);
     updateVoiceDesignHint(provider);
-    normalizePrefixInputForProvider();
 }
 
 function updateVoiceSourceForProvider(provider) {
@@ -2731,7 +2731,10 @@ async function loadVoices() {
                 item.appendChild(infoDiv);
                 item.appendChild(voiceActions);
                 item.setAttribute('aria-label', window.t ? window.t('voice.applyVoiceAria', { name: displayName }) : `应用音色 ${displayName}`);
-                item.addEventListener('click', () => applyVoiceToCurrentCharacter(voiceId, displayName, item));
+                item.addEventListener('click', (event) => {
+                    if (event.target && event.target.closest('.voice-actions')) return;
+                    applyVoiceToCurrentCharacter(voiceId, displayName, item);
+                });
                 item.addEventListener('keydown', (event) => {
                     if (event.target !== item) return;
                     if (event.key === 'Enter' || event.key === ' ') {
@@ -2883,7 +2886,10 @@ async function loadVoices() {
 
             item.appendChild(infoDiv);
             item.appendChild(voiceActions);
-            item.addEventListener('click', () => { if (available) applyVoiceToCurrentCharacter(voiceId, displayName, item); });
+            item.addEventListener('click', (event) => {
+                if (event.target && event.target.closest('.voice-actions')) return;
+                if (available) applyVoiceToCurrentCharacter(voiceId, displayName, item);
+            });
             item.addEventListener('keydown', (event) => {
                 if (event.target !== item) return;
                 if (event.key === 'Enter' || event.key === ' ') {
@@ -2956,7 +2962,10 @@ async function loadVoices() {
                 item.appendChild(infoDiv);
                 item.appendChild(voiceActions);
                 item.setAttribute('aria-label', window.t ? window.t('voice.applyVoiceAria', { name: displayName }) : `应用音色 ${displayName}`);
-                item.addEventListener('click', () => applyVoiceToCurrentCharacter(voiceId, displayName, item));
+                item.addEventListener('click', (event) => {
+                    if (event.target && event.target.closest('.voice-actions')) return;
+                    applyVoiceToCurrentCharacter(voiceId, displayName, item);
+                });
                 item.addEventListener('keydown', (event) => {
                     if (event.target !== item) return;
                     if (event.key === 'Enter' || event.key === ' ') {
@@ -3039,7 +3048,10 @@ async function loadVoices() {
                     item.appendChild(infoDiv);
                     item.appendChild(voiceActions);
                     item.setAttribute('aria-label', window.t ? window.t('voice.applyVoiceAria', { name: displayName }) : `应用音色 ${displayName}`);
-                    item.addEventListener('click', () => applyVoiceToCurrentCharacter(voiceId, displayName, item));
+                    item.addEventListener('click', (event) => {
+                        if (event.target && event.target.closest('.voice-actions')) return;
+                        applyVoiceToCurrentCharacter(voiceId, displayName, item);
+                    });
                     item.addEventListener('keydown', (event) => {
                         if (event.target !== item) return;
                         if (event.key === 'Enter' || event.key === ' ') {

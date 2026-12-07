@@ -68,8 +68,8 @@
 ```
 
 ```css
-/* 已保存声纹时（#voice-identity-profile-controls 显示），把前置准备主按钮降级为安静的浅底次按钮，把唯一视觉焦点让给主开关 */
-.voice-identity-content:has(#voice-identity-profile-controls:not([hidden])) #voice-identity-prepare {
+/* 已保存声纹且资源不再待加载时（data-next-action="none" 且未标为待办主动作），才把前置准备按钮降级为安静次按钮；已有声纹但资源未加载或待修复时仍保留主按钮点亮与 .nk-nudge 引导 */
+.voice-identity-content:has(#voice-identity-profile-controls:not([hidden])) #voice-identity-resource-card[data-next-action="none"] #voice-identity-prepare:not(.is-guided-action) {
   background: var(--nk-primary-soft);
   color: var(--nk-primary-ink-base);
   box-shadow: none;

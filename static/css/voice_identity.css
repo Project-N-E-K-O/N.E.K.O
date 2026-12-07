@@ -217,6 +217,7 @@ select {
 .status-dot.ready {
   --nk-status-dot-color: var(--nk-dot-ok);
   background: var(--nk-dot-ok);
+  box-shadow: 0 0 0 6px color-mix(in srgb, var(--nk-dot-ok) 22%, transparent);
   animation: nk-status-pulse 3.4s ease-in-out infinite;
 }
 
@@ -1994,9 +1995,18 @@ body.nk-standalone-page .voice-identity-guide-notes > summary:focus-visible {
   .resource-summary,
   .switch-track,
   .switch-track::before,
-  .switch-track::after,
-  .readiness-card input[type="range"]::-webkit-slider-thumb,
-  .readiness-card input[type="range"]::-moz-range-thumb,
+  .switch-track::after {
+    transition: none !important;
+  }
+
+  .readiness-card input[type="range"]::-webkit-slider-thumb {
+    transition: none !important;
+  }
+
+  .readiness-card input[type="range"]::-moz-range-thumb {
+    transition: none !important;
+  }
+
   #voice-identity-resource-progress::-webkit-progress-value {
     transition: none !important;
   }
