@@ -271,6 +271,9 @@ class Backend:
         #: Set when the backend emitted ``storage_migration_restart`` and expects
         #: us to spawn a fresh generation once it exits cleanly.
         self._relaunch_requested = False
+        #: Set when the backend found a complete N.E.K.O already on the default
+        #: ports and handed over to it (``attach_existing``) instead of starting.
+        self._attach_existing = False
         self._lock = threading.Lock()
         self._reader: threading.Thread | None = None
         #: Log lines move through a queue so a slow sink cannot stall the reader
@@ -377,6 +380,18 @@ class Backend:
                             self._duplicate_owner = owner if isinstance(owner, dict) else {}
                         if event.name == "storage_migration_restart":
                             self._relaunch_requested = True
+                        # ``port_plan`` already names the other instance (its
+                        # ``instance_id`` differs from ``launcher_instance_id``) one
+                        # line before ``attach_existing``; noting it here means a
+                        # health probe landing between the two lines cannot mistake
+                        # that instance for the one we spawned.
+                        if event.name == "attach_existing" or (
+                            event.name == "port_plan"
+                            and isinstance(event.payload.get("launcher_instance_id"), str)
+                            and event.payload.get("launcher_instance_id")
+                            != event.payload.get("instance_id")
+                        ):
+                            self._attach_existing = True
                         if event.name == "startup_failure":
                             self.failure_message = str(
                                 event.payload.get("message") or event.payload.get("reason") or ""
@@ -400,6 +415,11 @@ class Backend:
         """True when the backend asked the owner to spawn the next generation."""
         with self._lock:
             return self._relaunch_requested
+
+    def attach_existing(self) -> bool:
+        """True when the backend handed over to an instance that was already running."""
+        with self._lock:
+            return self._attach_existing
 
     def duplicate_owner(self) -> dict | None:
         """The other runtime's record when this backend exited as a duplicate."""
@@ -552,6 +572,17 @@ def wait_until_ready(
     identity_warned = False
     event_warned = False
 
+    def attaching() -> bool:
+        seen = getattr(backend, "attach_existing", None)
+        return callable(seen) and bool(seen())
+
+    def attach_refused() -> ReadyResult:
+        return ReadyResult(
+            ready=False,
+            reason="默认端口上已有 N.E.K.O 实例在运行（reuse_existing = false，未复用）",
+            exit_code=backend.exit_code,
+        )
+
     while True:
         if should_stop is not None and should_stop():
             return ReadyResult(ready=False, reason="用户取消了启动")
@@ -562,6 +593,18 @@ def wait_until_ready(
         expected_matches = not expected or snapshot.instance_id == expected
 
         if snapshot.ready and expected_matches:
+            if attaching():
+                # The healthy services belong to the instance our backend handed
+                # over to, not to a process we own: report it as reused.
+                if not config.startup.reuse_existing:
+                    return attach_refused()
+                return ReadyResult(
+                    ready=True,
+                    reason="attach_existing",
+                    instance_id=snapshot.instance_id,
+                    ports=dict(backend.ports),
+                    attached=True,
+                )
             if on_progress and not event_ready:
                 on_progress("三个服务已就绪，正在确认实例标识")
             return ReadyResult(
@@ -620,6 +663,23 @@ def wait_until_ready(
                     ready=False,
                     reason="后端已退出，但输出未读完，无法确认退出原因",
                     exit_code=backend.exit_code,
+                )
+            if attaching() and backend.exit_code == 0:
+                # Handed over to an instance already on the default ports, but our
+                # probe has not confirmed it yet: wait for that instance instead of
+                # calling the clean exit a crash.
+                if not config.startup.reuse_existing:
+                    return attach_refused()
+                owner = {
+                    "instance_id": getattr(backend, "instance_id", ""),
+                    "ports": dict(getattr(backend, "ports", {})),
+                }
+                return _wait_for_existing_instance(
+                    owner,
+                    repo=config.repo.path,
+                    deadline=hard_deadline,
+                    on_progress=on_progress,
+                    should_stop=should_stop,
                 )
             owner_of = getattr(backend, "duplicate_owner", None)
             owner = owner_of() if callable(owner_of) else None

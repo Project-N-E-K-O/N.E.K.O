@@ -3317,3 +3317,178 @@ def test_a_blocked_log_sink_does_not_delay_control_events(monkeypatch) -> None:
         release.set()
         reader.join(timeout=1)
         backend._writer.join(timeout=1)
+
+
+# --------------------------------------------------------------------------- #
+# attach_existing handoff is a reuse, not an early exit (#4568 round-3)
+# --------------------------------------------------------------------------- #
+
+
+_EXISTING_PORTS = {"MAIN_SERVER_PORT": 48911, "MEMORY_SERVER_PORT": 48912, "TOOL_SERVER_PORT": 48913}
+
+
+def _attach_handoff_backend(
+    tmp_path: Path, *, reuse_existing: bool = True, with_attach_event: bool = True
+) -> backend_mod.Backend:
+    """A backend whose output is the real attach path: port_plan, attach_existing, exit 0."""
+    import io
+
+    lines = [
+        {
+            "event": "port_plan",
+            "payload": {
+                "instance_id": "existing-1",
+                "launcher_instance_id": "spawned-1",
+                "selected": _EXISTING_PORTS,
+                "internal_selected": {},
+            },
+        }
+    ]
+    if with_attach_event:
+        lines.append(
+            {
+                "event": "attach_existing",
+                "payload": {
+                    "instance_id": "existing-1",
+                    "launcher_instance_id": "spawned-1",
+                    "selected": _EXISTING_PORTS,
+                },
+            }
+        )
+
+    class ExitedProcess:
+        returncode = 0
+        stdout = io.StringIO("".join("NEKO_EVENT " + json.dumps(line) + "\n" for line in lines))
+
+        def poll(self):
+            return 0
+
+    config = _config(
+        tmp_path,
+        startup=StartupConfig(timeout_seconds=5, slow_seconds=5, reuse_existing=reuse_existing),
+    )
+    backend = backend_mod.Backend(config, LogBus())
+    backend.process = ExitedProcess()
+    backend._pump()
+    return backend
+
+
+def _healthy_existing(monkeypatch) -> list[dict]:
+    probed: list[dict] = []
+
+    def probe(ports, timeout=1.0):
+        probed.append(dict(ports))
+        return backend_mod.HealthSnapshot(True, "existing-1", {"MAIN_SERVER_PORT": "main"}, ())
+
+    monkeypatch.setattr(backend_mod, "probe_services", probe)
+    return probed
+
+
+def test_attach_existing_handoff_is_reported_as_reuse(tmp_path: Path, monkeypatch) -> None:
+    backend = _attach_handoff_backend(tmp_path)
+    _healthy_existing(monkeypatch)
+
+    assert backend.attach_existing() is True
+    result = backend_mod.wait_until_ready(backend, backend.config)
+
+    assert result.ready is True
+    assert result.attached is True
+    assert result.instance_id == "existing-1"
+    assert result.ports == _EXISTING_PORTS
+
+
+def test_port_plan_alone_already_marks_the_handoff(tmp_path: Path, monkeypatch) -> None:
+    """A probe landing between port_plan and attach_existing must not claim ownership."""
+    backend = _attach_handoff_backend(tmp_path, with_attach_event=False)
+    _healthy_existing(monkeypatch)
+
+    result = backend_mod.wait_until_ready(backend, backend.config)
+
+    assert result.ready is True
+    assert result.attached is True
+
+
+def test_attach_existing_handoff_respects_reuse_existing_false(
+    tmp_path: Path, monkeypatch
+) -> None:
+    backend = _attach_handoff_backend(tmp_path, reuse_existing=False)
+    _healthy_existing(monkeypatch)
+
+    result = backend_mod.wait_until_ready(backend, backend.config)
+
+    assert result.ready is False
+    assert result.attached is False
+    assert "reuse_existing = false" in result.reason
+
+
+def test_attach_existing_handoff_waits_for_the_instance_after_a_clean_exit(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Exit seen before the first healthy probe: wait for the instance, do not fail."""
+    backend = _attach_handoff_backend(tmp_path)
+    calls: list[int] = []
+
+    def probe(ports, timeout=1.0):
+        calls.append(1)
+        ready = len(calls) > 1
+        return backend_mod.HealthSnapshot(
+            ready, "existing-1" if ready else "", {"MAIN_SERVER_PORT": "main"} if ready else {}, ()
+        )
+
+    monkeypatch.setattr(backend_mod, "probe_services", probe)
+    monkeypatch.setattr(backend_mod, "read_runtime_record", lambda path=None, **_kwargs: None)
+
+    result = backend_mod.wait_until_ready(backend, backend.config)
+
+    assert result.ready is True
+    assert result.attached is True
+    assert result.ports == _EXISTING_PORTS
+
+
+def test_normal_port_plan_is_not_a_handoff(tmp_path: Path) -> None:
+    import io
+
+    payload = {
+        "event": "port_plan",
+        "payload": {"instance_id": "own-1", "selected": _EXISTING_PORTS, "internal_selected": {}},
+    }
+
+    class FakeProcess:
+        stdout = io.StringIO("NEKO_EVENT " + json.dumps(payload) + "\n")
+
+    backend = backend_mod.Backend(_config(tmp_path), LogBus())
+    backend.process = FakeProcess()
+    backend._pump()
+
+    assert backend.attach_existing() is False
+
+
+@pytest.mark.usefixtures("official_origin")
+def test_dev_mode_attach_handoff_succeeds_without_an_early_exit_failure(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """dev mode: the handoff goes down the reuse branch instead of failing after vite starts."""
+    _seed_, work = _seed(tmp_path)
+    starts: list[bool] = []
+    handoff = _attach_handoff_backend(tmp_path / "handoff")
+
+    def fake_spawn(self: backend_mod.Backend) -> None:
+        self.process = handoff.process
+        self.instance_id = handoff.instance_id
+        self.ports = dict(handoff.ports)
+        self._attach_existing = True
+
+    monkeypatch.setattr(frontend_mod, "frontend_outputs_missing", lambda repo: False)
+    monkeypatch.setattr(
+        frontend_mod, "start_dev_servers", lambda *a, **k: starts.append(True) or []
+    )
+    monkeypatch.setattr(backend_mod.Backend, "try_attach", lambda self: None)
+    monkeypatch.setattr(backend_mod.Backend, "spawn", fake_spawn)
+    _healthy_existing(monkeypatch)
+
+    result = Pipeline(_dev_config(work), LogBus(), state=LaunchState()).run(dry_run=False)
+
+    assert result.ok is True
+    assert result.report.attached is True
+    assert result.backend is not None and result.backend.attached is True
+    assert starts == []
