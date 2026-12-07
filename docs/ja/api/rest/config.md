@@ -74,8 +74,12 @@
 | `GET /api/config/core_api` | core/assist/audio provider の実効設定を取得。保存済み secret は mask されます。 |
 | `POST /api/config/core_api` | 検証済み設定を merge し、影響する session を通知/再起動。UI が返した mask は新しい key として扱いません。 |
 | `GET /api/config/api_providers` | runtime provider catalog と frontend metadata を返します。 |
+| `GET /api/config/tts_mute` | 彼女の声がミュートかどうか（保存済みの `disableTts`）を `{ "success": true, "muted": bool }` で返します。 |
+| `POST /api/config/tts_mute` | `{ "muted": bool }` を `disableTts` として保存します。`POST /api/config/core_api` と違い、ページの再読み込みも session の終了も行いません。保存した値を返します。 |
 
 POST body は `coreApi`、`coreApiKey`、`assistApi` など同梱設定 UI の field と provider 固有 field を使う拡張可能 JSON です。
+
+`POST /api/config/tts_mute` の body は `{ "muted": true | false }` のみです（それ以外は `400`）。他のローカル書き込みと同じく `X-CSRF-Token` ヘッダーが必要です。進行中の session は保存された値に自分で追従します。値がクールダウン（5 秒）の間変わらず、発話中でもないときに TTS worker を作り直します（ミュート中は無音の worker）。クールダウン中に元へ戻した場合は何も作り直しません。話している途中の返答は切らず、音声通話も再接続しません。realtime モデル自身の声を使う session はこのスイッチを使いません。
 
 ### GPT-SoVITS
 
@@ -143,6 +147,8 @@ POST /api/config/list_models
 GET  /api/config/core_api
 POST /api/config/core_api
 GET  /api/config/api_providers
+GET  /api/config/tts_mute
+POST /api/config/tts_mute
 POST /api/config/gptsovits/list_voices
 POST /api/config/gptsovits/test_connectivity
 GET  /api/config/steam_language

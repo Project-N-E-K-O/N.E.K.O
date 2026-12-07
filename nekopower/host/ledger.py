@@ -344,6 +344,7 @@ CREATE TABLE IF NOT EXISTS commissions (
     usage_allowed INTEGER,
     usage_refused INTEGER NOT NULL DEFAULT 0,
     wind_up_left INTEGER,
+    ask_max_requests INTEGER,
     origin_trust_tier TEXT NOT NULL DEFAULT 'T0'
 );
 CREATE INDEX IF NOT EXISTS commissions_by_owner ON commissions (lanlan_name, status);
@@ -693,6 +694,11 @@ class Commission:
     # Preserved while resting (including across host restarts) and cleared
     # when the round ends, a new round starts, or extra usage is allowed.
     wind_up_left: int | None = None
+    # Effective request ceiling persisted when a cross-session ``ask`` fork
+    # commission is filed (governed ``dialogue_ask_max_requests`` or
+    # ``session_ask_max_requests``); None for non-ask commissions or rows
+    # created before this column existed.
+    ask_max_requests: int | None = None
     # The preset its session had when somebody last began to work on it: what it was
     # done as counts by this (``growth.py``). Written with the move to ``working``,
     # and by nothing else. None for one nobody worked on, and for one of a ledger
@@ -744,6 +750,7 @@ _ADDED_COLUMNS: tuple[tuple[str, str], ...] = (
     ("usage_allowed", "INTEGER"),
     ("usage_refused", "INTEGER NOT NULL DEFAULT 0"),
     ("wind_up_left", "INTEGER"),
+    ("ask_max_requests", "INTEGER"),
     ("relation", "TEXT"),
     ("handed_by", "TEXT"),
     ("beside_leader", "TEXT"),
@@ -769,6 +776,7 @@ _UPDATABLE: frozenset[str] = (
         "usage_allowed",
         "usage_refused",
         "wind_up_left",
+        "ask_max_requests",
         "preset",
         "origin_trust_tier",
     }
@@ -2786,6 +2794,10 @@ class Ledger:
             raise ValueError(f"unknown status {row['status']!r}")
         if row["source"] not in SOURCES:
             raise ValueError(f"unknown source {row['source']!r}")
+        raw_ask_cap = row.get("ask_max_requests")
+        if raw_ask_cap is not None:
+            if isinstance(raw_ask_cap, bool) or not isinstance(raw_ask_cap, int) or raw_ask_cap < 1:
+                raise ValueError(f"ask_max_requests must be a positive integer, got {raw_ask_cap!r}")
         tier = str(row.get("origin_trust_tier") or "T0")
         if tier not in _TRUST_TIER_RANK:
             raise ValueError(f"unknown origin_trust_tier {tier!r}")
@@ -5058,6 +5070,32 @@ class Ledger:
             return None
         self._event(conn, on["id"], kind, payload)
         return str(on["id"])
+
+    async def known_session_dir_refs(self) -> tuple[set[str], set[str]]:
+        """Return ``(known_ids, known_dirs)`` referenced by any session or commission row.
+
+        ``known_ids`` contains every ``sessions.id`` and ``commissions.id`` on
+        record (legacy commissions may own ``projects/<p>/sessions/<cid>``).
+        ``known_dirs`` contains every normalized non-empty ``session_dir``
+        recorded on either table. Read inside one transaction for orphan
+        directory reconciliation.
+        """
+        import os
+
+        def work(conn: sqlite3.Connection) -> tuple[set[str], set[str]]:
+            known_ids: set[str] = set()
+            known_dirs: set[str] = set()
+            for table in ("sessions", "commissions"):
+                for row in conn.execute(f"SELECT id, session_dir FROM {table}"):
+                    rid = row["id"]
+                    if rid:
+                        known_ids.add(str(rid))
+                    sdir = row["session_dir"]
+                    if sdir:
+                        known_dirs.add(os.path.normcase(os.path.normpath(str(sdir))))
+            return known_ids, known_dirs
+
+        return await self.run(work)
 
     async def agent_of(self, session_id: str | None) -> Agent | None:
         """Return the task agent a session is one of; None for a session that has none, or is not on record."""

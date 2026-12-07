@@ -29,6 +29,7 @@ from typing import Any
 from nekopower.host.ledger import Commission, Session
 from nekopower.host.paths import DEFAULT_PROJECT
 from nekopower.host.permissions import OPEN_SESSION, PermissionDecision
+from .lifecycle import ActiveSetFence
 from .types import (
     logger,
     LEAD_NAME,
@@ -983,14 +984,14 @@ class DelegationMixin:
         from config.prompts import prompts_nekopower_brain as texts
 
         commission_id = self._at_work_in(session_id)
-        if commission_id in self._handing_claims:
+        release_claim = ActiveSetFence(self._handing_claims).try_claim(commission_id)
+        if release_claim is None:
             # Another call for it is at work beside this one (two in one turn): one hands it over.
             raise RuntimeError(texts.HAND_OVER_TWICE)
-        self._handing_claims.add(commission_id)
         try:
             return await self._hand_over(session_id, commission_id, payload, ahead=ahead)
         finally:
-            self._handing_claims.discard(commission_id)
+            release_claim()
 
     async def _hand_over(
         self, session_id: str, commission_id: str, payload: dict[str, Any], *, ahead: bool = False
@@ -1122,14 +1123,14 @@ class DelegationMixin:
                 # Made for this commission, which is on its way to it from here on: not merged
                 # or dismissed while its model is settled (``on_its_way_to``). Let go of with
                 # nothing awaited before the mark below is set, which keeps it from then on.
-                self._made_for_hand_over.add(target.id)
+                release_made = ActiveSetFence(self._made_for_hand_over).claim(target.id)
             made = True
             changes = bool(template.changes_files)
             try:
                 # The model it is sent to, by its preset: the leader's unless the user set another.
                 await self.settle_model(target)
             finally:
-                self._made_for_hand_over.discard(target.id)
+                release_made()
         if ahead:
             # To a member that is there: nothing is asked.
             return {}

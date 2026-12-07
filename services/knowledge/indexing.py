@@ -241,22 +241,22 @@ class VectorIndexer:
             try:
                 # Resolved inside the guard: a missing retained ZIP must not
                 # stop ordinary backfill of this or any other pack.
-                path = self._runtime.artifact_path(record.archive_sha256)
+                path = await self._runtime._thread(self._runtime.artifact_path, record.archive_sha256)
                 checked = await self._runtime._thread(read_archive, path, expected_spec=specification)
                 if checked["artifact_sha256"] != record.archive_sha256:
                     self._runtime._seed_failures[key] = stamp
                     continue
                 async def write():
                     if self._runtime._registry.packs.get(pack_id) != record:
-                        return None  # Retry the same archive against the new policy record.
-                    return await self._runtime._thread(self._runtime._store.seed_pack_vectors, pack_id, checked["seed_vectors"])
-                stored = await self._runtime._locked(write, wait=True)
-                if stored is None:
-                    continue
-                if stored:
-                    self._runtime._vectors_dirty = True
-                self._runtime._seeded_artifacts.add(key)
-                self._runtime._seed_failures.pop(key, None)
+                        return  # Retry the same archive against the new policy record.
+                    stored = await self._runtime._thread(
+                        self._runtime._store.seed_pack_vectors, pack_id, checked["seed_vectors"])
+                    if stored:
+                        self._runtime._vectors_dirty = True
+                    self._runtime._seeded_artifacts.add(key)
+                    self._runtime._seed_failures.pop(key, None)
+
+                await self._runtime._locked(write, wait=True)
             except KnowledgePackError:
                 # Valid canonical text can still use ordinary backfill. Only a
                 # verdict on the bytes is remembered; I/O errors (a file locked

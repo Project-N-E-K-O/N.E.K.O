@@ -40,6 +40,7 @@ from ..shared_state import (
 from utils.tts.providers.elevenlabs import (
     ELEVENLABS_TTS_VOICE_PREFIX,
 )
+from utils.free_route import is_free_mainland_route, is_free_overseas_route
 from utils.config_manager import (
     get_reserved,
 )
@@ -207,7 +208,7 @@ async def _synthesize_step_voice_preview(
     )
     headers = {"Authorization": f"Bearer {audio_api_key or ''}"}
     lang_hint = "ja" if preview_language == "ja" else None
-    is_lanlan_app = "lanlan.app" in tts_url
+    is_lanlan_app = is_free_overseas_route(free_mode, tts_url)
     session_id = ""
     pcm_chunks: list[bytes] = []
     wav_meta: tuple[int, int, int] | None = None
@@ -471,12 +472,10 @@ async def get_voices():
             }
         result["native_voices"] = native_catalog
 
-    # Free preset voices work only with core=free, independent of assist; core_url must still target
-    # lanlan.tech free. should_block_free_voice_for_route handles overseas lanlan.app fallback.
+    # Free preset voices work only with core=free, independent of assist, and only on the
+    # mainland free route. should_block_free_voice_for_route handles the overseas fallback.
     # core_config is already available; read CORE_API_TYPE directly, equivalent to is_free_voice(), avoiding another read.
-    # Normalize CORE_URL with or '': .get(k,'') still returns None for present null values,
-    # and `in None` would raise TypeError and return /voices 500.
-    if core_config.get('CORE_API_TYPE') == 'free' and 'lanlan.tech' in (core_config.get('CORE_URL') or ''):
+    if is_free_mainland_route(core_config.get('CORE_API_TYPE') == 'free', core_config.get('CORE_URL')):
         from utils.api_config_loader import get_free_voices
         free_voices = get_free_voices()
         if free_voices:

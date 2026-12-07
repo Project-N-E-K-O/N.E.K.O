@@ -55,6 +55,12 @@ from nekopower.host.reports import CHANNEL_TASK_AGENT, Reporter
 from nekopower.host.runtimes import RUNTIME_BUILTIN, RUNTIME_DSH, Runtimes
 from nekopower.host.tree_work import TreeWork
 from nekopower import TASK_CONTROL_TOOLS
+from .lifecycle import (
+    ActiveSetFence,
+    CleanupScope,
+    RefCountFence,
+    cleanup_commission_state,
+)
 from .types import (
     logger,
     _FORK_REMOVE_RETRIES,
@@ -308,6 +314,10 @@ class TaskAgentManager(
         # Commissions whose closed session an answer is taking up again right
         # now; a second answer to the same question is refused meanwhile.
         self._answering_closed: set[str] = set()
+        # Ref-count backing for ``_answering_closed`` so an overlapping closed-answer
+        # handoff from a freshly opened session neither drops its accepted answer nor
+        # loses its fence when an earlier ``_answer_closed`` invocation unwinds.
+        self._answering_closed_refs: dict[str, int] = {}
         # Being queued to be taken up again, while that status is written.
         self._requeueing: set[str] = set()
         # What is taking a commission up again, or queueing it, right now
@@ -373,6 +383,9 @@ class TaskAgentManager(
         # While it is: when the quota is next asked on behalf of something
         # that waits to be woken (ledger clock).
         self._quota_asked_again_at = 0.0
+        # Monotonic counter incremented on every shared free-quota denial so
+        # stale async quota probes resolving ``True`` cannot clear a newer refusal.
+        self._quota_deny_epoch = 0
         # ``nekopower.host.wakes.SessionWakes``, or None: told when there is
         # something new to hand over, or when what was held may go now.
         self._waker: Any = None
@@ -422,6 +435,7 @@ class TaskAgentManager(
         # Idle sessions that are to be summed up, each with the timer that
         # says when; those being summed up right now, each with its task.
         self._idle_timers: dict[str, asyncio.TimerHandle] = {}
+        self._idle_schedule_seq = 0
         self._idle_schedule_gen: dict[str, int] = {}
         self._compacting: dict[str, asyncio.Task[Any]] = {}
         # How many times in a row the host asked a session to sum itself up
@@ -472,6 +486,13 @@ class TaskAgentManager(
         # Not among the tasks shutting down gives up on: each is carried
         # through, to a copy that is on record or to one that is removed.
         self._fork_records: set[asyncio.Task[Any]] = set()
+        # Session IDs whose fork files have been written by the runtime and are
+        # awaiting ledger registration in ``_put_fork_on_record``.
+        self._registering_forks: set[str] = set()
+        # Normalized directory paths of active ``side_ask`` read-only forks.
+        self._side_ask_dirs: set[str] = set()
+        # Serializes background orphan directory reconciliation sweeps.
+        self._orphan_dirs_lock = asyncio.Lock()
         # What requests used that the ledger did not take when it was to be
         # written, by session and commission (requests, input, output,
         # cache reads, cache writes, and how long the conversation was as
@@ -483,6 +504,8 @@ class TaskAgentManager(
         # gives up on: what such a write comes to (written, or owed) is
         # for it alone to tell.
         self._usage_writes: set[asyncio.Task[Any]] = set()
+        # Number of in-flight usage writes per session for safe idle-table pruning.
+        self._usage_writes_for: dict[str, int] = {}
         # How many are reading the account of a commission right now: no
         # write of usage begins meanwhile (``_usage_read``), and which
         # were put off for it. And where what is put off is noted apart
@@ -506,6 +529,9 @@ class TaskAgentManager(
         # the newest is looked at, the ledger written and the count
         # noted with nothing of the same session in between.
         self._usage_locks: dict[str, asyncio.Lock] = {}
+        # Waiter reference counts for ``_usage_locks`` so idle locks are never
+        # dropped while another coroutine holds a reference to them.
+        self._usage_lock_refs: dict[str, int] = {}
         # When each session last made a model request (the loop's clock):
         # whether a provider most likely still has the head of its requests
         # in its cache, for a copy of it (``_carry_on_in_copy``).
@@ -624,7 +650,10 @@ class TaskAgentManager(
         self._tainted_sessions: set[str] = set()
         # Per-session clear generation counter so stale taint retries from a
         # pre-clear history never overwrite a freshly cleared session.
+        self._session_taint_seq = 0
         self._session_taint_gen: dict[str, int] = {}
+        # Number of in-flight ``_persist_session_taint`` tasks per session.
+        self._taint_persisting: dict[str, int] = {}
         # Session IDs mapped to the clear generation whose space_tainted=1 write
         # failed and should be retried on the next boundary.
         self._unpersisted_tainted_sessions: dict[str, int] = {}
@@ -709,6 +738,165 @@ class TaskAgentManager(
         self._governed_most = most
         if give_out and self.limit > before and self._queue and not self._closed:
             self._spawn(self._start_next())
+
+    async def on_budget_changed(self) -> None:
+        """Refresh the governed concurrency limit immediately after a governance budget change.
+
+        Invoked directly by ``GovernanceStore``'s ``on_budget_changed`` hook
+        with no timer or polling loop: when a temporary concurrency bonus raises
+        ``task_agent_max_concurrent``, queued commissions start right away.
+        """
+        if self._closed:
+            return
+        await self._read_limit(give_out=True)
+
+    def _live_session_dir_snapshot(self) -> tuple[set[str], set[str]]:
+        """Return ``(live_ids, live_dirs)`` currently referenced by in-memory manager state."""
+        live_ids: set[str] = set()
+        live_dirs: set[str] = set()
+        live_ids.update(self._forks)
+        live_ids.update(self._fork_dirs)
+        live_ids.update(self._registering_forks)
+        live_ids.update(self._forks_given_up)
+        live_ids.update(self._held_by)
+        live_ids.update(self._clearing)
+        live_ids.update(self._held)
+        live_ids.update(self._copying_from)
+        live_ids.update(self._compacting)
+        live_ids.update(self._idle_over)
+        for live in self._sessions.values():
+            if live.session_id:
+                live_ids.add(live.session_id)
+        for sid in self._session_of.values():
+            if sid:
+                live_ids.add(sid)
+        for raw in (*self._fork_dirs.values(), *self._forks_given_up.values()):
+            if raw:
+                live_dirs.add(os.path.normcase(os.path.normpath(str(raw))))
+        live_dirs.update(self._side_ask_dirs)
+        return live_ids, live_dirs
+
+    async def reconcile_orphan_dirs(self) -> dict[str, list[str]]:
+        """Sweep stale ``side_ask`` temp dirs and unrecorded fork/session directories.
+
+        Runs lazily on first host use (never at startup). Protects every
+        session/commission recorded in the ledger, every in-flight fork or
+        ``side_ask`` directory tracked in memory, symlinks/reparse points, and
+        any unrecorded session directory that contains a non-empty ``work/``
+        directory.
+        """
+        import shutil
+        import stat
+        from pathlib import Path
+
+        def _is_reparse_or_link(path: Path) -> bool:
+            try:
+                if path.is_symlink():
+                    return True
+                st = os.lstat(path)
+                reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+                if reparse_flag and (getattr(st, "st_file_attributes", 0) & reparse_flag):
+                    return True
+                return not stat.S_ISDIR(st.st_mode)
+            except OSError:
+                return True
+
+        def _has_nonempty_work_dir(path: Path) -> bool:
+            work = path / "work"
+            if not os.path.lexists(str(work)):
+                return False
+            if _is_reparse_or_link(work):
+                return True
+            try:
+                with os.scandir(work) as it:
+                    return next(it, None) is not None
+            except OSError:
+                return True
+
+        def _scan_candidates() -> tuple[list[Path], list[Path]]:
+            side_ask_candidates: list[Path] = []
+            fork_candidates: list[Path] = []
+            side_root = self._paths.side_ask_temp_dir()
+            if side_root.is_dir() and not _is_reparse_or_link(side_root):
+                try:
+                    with os.scandir(side_root) as entries:
+                        for entry in entries:
+                            if not entry.name.startswith("neko-sideask-"):
+                                continue
+                            cand = side_root / entry.name
+                            if not _is_reparse_or_link(cand):
+                                side_ask_candidates.append(cand)
+                except OSError:
+                    logger.warning("scanning side-ask temp directory %s failed", side_root, exc_info=True)
+            projects_root = self._paths.projects_sessions_root()
+            if projects_root.is_dir() and not _is_reparse_or_link(projects_root):
+                try:
+                    with os.scandir(projects_root) as proj_entries:
+                        proj_dirs = [projects_root / e.name for e in proj_entries if not _is_reparse_or_link(projects_root / e.name)]
+                except OSError:
+                    logger.warning("scanning projects directory %s failed", projects_root, exc_info=True)
+                    proj_dirs = []
+                for proj_dir in proj_dirs:
+                    sessions_dir = proj_dir / "sessions"
+                    if not sessions_dir.is_dir() or _is_reparse_or_link(sessions_dir):
+                        continue
+                    try:
+                        with os.scandir(sessions_dir) as sess_entries:
+                            for entry in sess_entries:
+                                cand = sessions_dir / entry.name
+                                if not _is_reparse_or_link(cand):
+                                    fork_candidates.append(cand)
+                    except OSError:
+                        logger.warning("scanning sessions directory %s failed", sessions_dir, exc_info=True)
+            return side_ask_candidates, fork_candidates
+
+        def _remove_dir(path: Path) -> bool:
+            if not os.path.lexists(str(path)) or _is_reparse_or_link(path):
+                return False
+            shutil.rmtree(path, ignore_errors=True)
+            return not os.path.lexists(str(path))
+
+        async with self._orphan_dirs_lock:
+            result: dict[str, list[str]] = {"side_ask_removed": [], "fork_removed": []}
+            if self._closed:
+                return result
+            live_ids_before, live_dirs_before = self._live_session_dir_snapshot()
+            side_ask_candidates, fork_candidates = await asyncio.to_thread(_scan_candidates)
+            if self._closed or (not side_ask_candidates and not fork_candidates):
+                return result
+            # Snapshot live registrations AFTER the disk scan and BEFORE querying
+            # the ledger so a fork or side-ask created during `_scan_candidates`
+            # that finishes registering while `known_session_dir_refs` runs cannot
+            # slip between `live_ids_before`, `known_ids`, and `live_ids_after`.
+            live_ids_mid, live_dirs_mid = self._live_session_dir_snapshot()
+            known_ids, known_dirs = await self._ledger.known_session_dir_refs()
+            if self._closed:
+                return result
+            live_ids_after, live_dirs_after = self._live_session_dir_snapshot()
+            protected_ids = known_ids | live_ids_before | live_ids_mid | live_ids_after
+            protected_dirs = known_dirs | live_dirs_before | live_dirs_mid | live_dirs_after
+
+            for cand in side_ask_candidates:
+                if self._closed:
+                    break
+                norm = os.path.normcase(os.path.normpath(str(cand)))
+                if norm in protected_dirs:
+                    continue
+                if await asyncio.to_thread(_remove_dir, cand):
+                    result["side_ask_removed"].append(str(cand))
+
+            for cand in fork_candidates:
+                if self._closed:
+                    break
+                norm = os.path.normcase(os.path.normpath(str(cand)))
+                if cand.name in protected_ids or norm in protected_dirs:
+                    continue
+                if await asyncio.to_thread(_has_nonempty_work_dir, cand):
+                    continue
+                if await asyncio.to_thread(_remove_dir, cand):
+                    result["fork_removed"].append(str(cand))
+
+            return result
 
     @property
     def running(self) -> list[str]:
@@ -1180,11 +1368,73 @@ class TaskAgentManager(
 
     def _bump_session_taint_gen(self, session_id: str) -> int:
         """Advance a session's clear generation and drop any stale pre-clear taint state."""
-        gen = self._session_taint_gen.get(session_id, 0) + 1
+        self._session_taint_seq += 1
+        gen = self._session_taint_seq
         self._session_taint_gen[session_id] = gen
         self._tainted_sessions.discard(session_id)
         self._unpersisted_tainted_sessions.pop(session_id, None)
         return gen
+
+    def _spawn_persist_session_taint(self, session_id: str, tainted: bool, *, gen: int) -> None:
+        """Spawn ``_persist_session_taint`` with reference-counted tracking for safe pruning."""
+        release_taint = RefCountFence(self._taint_persisting).acquire(
+            session_id,
+            on_zero=lambda: self._prune_idle_session_state(session_id),
+        )
+        try:
+            task = self._spawn(self._persist_session_taint(session_id, tainted, gen=gen))
+        except BaseException:
+            release_taint()
+            raise
+        task.add_done_callback(release_taint)
+
+    def _is_session_idle_for_prune(self, session_id: str) -> bool:
+        """Return True when ``session_id`` has no live runtime slot, hold, compaction, or copy."""
+        if (
+            session_id in self._held_by
+            or session_id in self._clearing
+            or session_id in self._compacting
+            or session_id in self._idle_over
+            or session_id in self._copying_from
+            or session_id in self._held
+        ):
+            return False
+        return not any(live.session_id == session_id for live in self._sessions.values())
+
+    def _prune_idle_session_state(self, session_id: str | None) -> None:
+        """Prune per-session book-keeping entries once the session is idle and settled."""
+        if not session_id or not self._is_session_idle_for_prune(session_id):
+            return
+        if (
+            self._usage_writes_for.get(session_id, 0) == 0
+            and self._usage_lock_refs.get(session_id, 0) == 0
+            and not any(key[0] == session_id for key in self._usage_owed)
+            and not any(key[0] == session_id for key in self._usage_put_off)
+        ):
+            lock = self._usage_locks.get(session_id)
+            if lock is None or not lock.locked():
+                self._usage_locks.pop(session_id, None)
+                self._context_written.pop(session_id, None)
+        if (
+            self._taint_persisting.get(session_id, 0) == 0
+            and session_id not in self._tainted_sessions
+            and session_id not in self._unpersisted_tainted_sessions
+        ):
+            self._session_taint_gen.pop(session_id, None)
+
+    def _prune_terminal_session_of(self, commission_id: str, session_id: str | None = None) -> None:
+        """Remove a terminal commission's ``_session_of`` entry once it is no longer held or in hand."""
+        if (
+            commission_id in self._sessions
+            or commission_id in self._queue
+            or commission_id in self._taking_up
+            or commission_id in self._requeueing
+        ):
+            return
+        sid = session_id or self._session_of.get(commission_id)
+        if sid and self._held_by.get(sid) == commission_id:
+            return
+        self._session_of.pop(commission_id, None)
 
     def _mark_tainted(self, commission_id: str, session_id: str | None = None) -> None:
         """Record external-source taint on a commission and persist it onto its session."""
@@ -1201,7 +1451,7 @@ class TaskAgentManager(
             # enters ``except Exception`` is still flushed before the ledger closes.
             self._unpersisted_tainted_sessions[sid] = gen
             if not self._closed:
-                self._spawn(self._persist_session_taint(sid, True, gen=gen))
+                self._spawn_persist_session_taint(sid, True, gen=gen)
 
     async def _persist_session_taint(
         self, session_id: str, tainted: bool, *, gen: int | None = None
@@ -1662,14 +1912,11 @@ class TaskAgentManager(
             # a place that came free meanwhile is taken.
             # On record as on its way into the queue for as long as anything
             # is awaited: from here to the queue nothing is.
-            self._settling_for_queue.add(commission.id)
-            try:
+            with ActiveSetFence(self._settling_for_queue).hold(commission.id):
                 await self._settle_for_the_queue(commission.id)
                 queueable = await self._still_queueable(commission.id)
                 # A raise may have run out while it was settled: read before the looks below.
                 await self._read_limit()
-            finally:
-                self._settling_for_queue.discard(commission.id)
             stopped = commission.id in self._stopped_while_settling
             self._stopped_while_settling.discard(commission.id)
             if stopped or not queueable:
@@ -3240,6 +3487,8 @@ class TaskAgentManager(
         ask_cap = SESSION_ASK_MAX_REQUESTS
         if commission.source == "ask":
             dialogue_cap = self._ask_dialogue_fork_max_requests.get(commission.id)
+            if dialogue_cap is None and commission.ask_max_requests is not None:
+                dialogue_cap = int(commission.ask_max_requests)
             if dialogue_cap is None and kept.kind == "fork" and kept.forked_from:
                 fork_src = await self._ledger.get_session(kept.forked_from)
                 if fork_src is not None and fork_src.kind == "dialogue":
@@ -3710,7 +3959,6 @@ class TaskAgentManager(
         """
         self._cancel_control_calls(commission_id)
         session = self._sessions.pop(commission_id, None)
-        self._starting_workdirs.pop(commission_id, None)
         if session is not None:
             if session.handing_back is not None and session.session_id in self._tainted_sessions:
                 # Preserve commission-level taint so ``_wake_working()`` propagates it to
@@ -3718,42 +3966,22 @@ class TaskAgentManager(
                 self._tainted_commissions.add(commission_id)
             session.first_output.set()
             self._close_answer_receipts(session)
-        self._candidates.pop(commission_id, None)
-        self._excerpts.pop(commission_id, None)
-        # Keep _voice_dispatched across transient slot discards (e.g. failed _start
-        # retried later via tell); cleared on terminal commission end or drop_excerpt.
-        # What its opening message was to tell of copies: said with the next
-        # one, should this one's not have been taken.
-        self._forks_said.pop(commission_id, None)
-        self._handed_said.pop(commission_id, None)
-        self._merged_said.pop(commission_id, None)
-        self._merged_ids.pop(commission_id, None)
+        # Drop both slot-ephemeral and round-ephemeral tables from the shared lifecycle spec;
+        # terminal-only markers (e.g. ``_voice_dispatched``, ``_tainted_commissions``) stay
+        # until ``_on_commission_change`` observes ``done`` / ``cancelled``.
+        cleanup_commission_state(self, commission_id, CleanupScope.SLOT_EPHEMERAL, CleanupScope.ROUND_EPHEMERAL)
         self._drop_search_ruling(commission_id)
-        self._open_rulings.pop(commission_id, None)
-        self._staff_rulings.pop(commission_id, None)
         desk = getattr(self, "plugin_desk", None)
         if desk is not None:
             # Not the checks it has yet to take up: it may only be waiting for the user (dropped once it is over).
             desk.forget(commission_id, checks=False)
-        getattr(self, "_cron_rulings", {}).pop(commission_id, None)
-        self._pending_space_fp.pop(commission_id, None)
-        self._pending_prefetched.pop(commission_id, None)
-        self._pending_compaction_fp.pop(commission_id, None)
-        self._pending_input_taint.pop(commission_id, None)
-        self._pending_external_calls.pop(commission_id, None)
-        self._pending_space_reads.pop(commission_id, None)
-        self._authorized_space_reads.pop(commission_id, None)
-        self._session_workdirs.pop(commission_id, None)
-        self._queued_wanted.pop(commission_id, None)
-        self._queued_ready.pop(commission_id, None)
-        self._deferred_queued.discard(commission_id)
         if self._gateway is not None:
             self._gateway.revoke(commission_id)
         session_id = session.session_id if session is not None else self._session_of.get(commission_id)
         if session_id and not self._closed:
             pending_gen = self._unpersisted_tainted_sessions.get(session_id)
             if pending_gen is not None:
-                self._spawn(self._persist_session_taint(session_id, True, gen=pending_gen))
+                self._spawn_persist_session_taint(session_id, True, gen=pending_gen)
             self._spawn(self._settle_hold(session_id))
 
     async def _settle_hold(self, session_id: str) -> None:
@@ -3804,6 +4032,8 @@ class TaskAgentManager(
         # hours, and other commissions of the session are worked on
         # meanwhile. Woken, it waits for its session like any other.)
         del self._held_by[session_id]
+        if commission is not None and commission.status in ("done", "cancelled"):
+            self._prune_terminal_session_of(commission_id, session_id)
         if same_session and not commission.resting:
             # Nothing more is asked of the user for it, and nobody is told
             # to hand anything over: it is over (taken up again, a stuck
@@ -3822,6 +4052,7 @@ class TaskAgentManager(
             await self._discard_copy(unused_copy)
         else:
             await self._schedule_idle_compact(session_id)
+        self._prune_idle_session_state(session_id)
 
     def _settle_hold_of(self, commission_id: str) -> None:
         """Have the hold on a commission's session looked at again, if it holds one.
@@ -3860,17 +4091,8 @@ class TaskAgentManager(
                 # The checks it did not take up are for nobody now. (One blocked or failed may be
                 # taken up again when the user says more: its checks are kept for that.)
                 desk.forget(commission.id)
-            self._tainted_commissions.discard(commission.id)
-            # Only a commission that can never restart drops its governed request ceiling: ``failed`` /
-            # ``blocked`` ones may resume and must keep honouring the ceiling that was in force.
-            self._ask_dialogue_fork_max_requests.pop(commission.id, None)
-            self._voice_dispatched.discard(commission.id)
-            self._pending_input_taint.pop(commission.id, None)
-            self._pending_external_calls.pop(commission.id, None)
-            self._pending_compaction_fp.pop(commission.id, None)
-            self._pending_space_reads.pop(commission.id, None)
-            self._authorized_space_reads.pop(commission.id, None)
-            self._session_workdirs.pop(commission.id, None)
+            cleanup_commission_state(self, commission.id, CleanupScope.COMMISSION_TERMINAL)
+            self._prune_terminal_session_of(commission.id, commission.session_id)
         if (
             commission.status in ENDED_STATUSES
             and previous not in ENDED_STATUSES
@@ -3930,22 +4152,16 @@ class TaskAgentManager(
                     *self._handed_back_news.get(session.session_id, []),
                 ]
         if commission_id in self._queue or commission_id in self._requeueing:
-            # Queued to be taken up again: what was said meanwhile goes along
-            # with it, and so do its candidate plugins. It goes on holding
-            # its session (unless it already moved out of an old copy).
+            # Queued to be taken up again: drop slot-ephemeral state while keeping
+            # round-ephemeral tables (candidates, excerpts, rulings, queue predicates)
+            # for the next attempt. It goes on holding its session (unless it already
+            # moved out of an old copy).
             self._cancel_control_calls(commission_id)
             if session is not None:
                 session.first_output.set()
                 self._close_answer_receipts(session)
             self._sessions.pop(commission_id, None)
-            self._starting_workdirs.pop(commission_id, None)
-            self._pending_space_fp.pop(commission_id, None)
-            self._pending_prefetched.pop(commission_id, None)
-            self._pending_compaction_fp.pop(commission_id, None)
-            self._pending_input_taint.pop(commission_id, None)
-            self._pending_external_calls.pop(commission_id, None)
-            self._pending_space_reads.pop(commission_id, None)
-            self._authorized_space_reads.pop(commission_id, None)
+            cleanup_commission_state(self, commission_id, CleanupScope.SLOT_EPHEMERAL)
             if (
                 session is not None
                 and session.session_id
@@ -4099,18 +4315,12 @@ class TaskAgentManager(
         that change files before this was awaited, each of which is
         taken off again when it does not.
         """
-        if project:
-            self._noting[project] = self._noting.get(project, 0) + 1
+        fence = RefCountFence(self._noting).hold(project) if project else contextlib.nullcontext()
         try:
-            for other in sessions:
-                await self._note_writer(other, guessed=other in guessed, batch=True)
+            with fence:
+                for other in sessions:
+                    await self._note_writer(other, guessed=other in guessed, batch=True)
         finally:
-            if project:
-                left = self._noting.get(project, 1) - 1
-                if left > 0:
-                    self._noting[project] = left
-                else:
-                    self._noting.pop(project, None)
             # What waited is looked at once, now that all of them are noted.
             if self._queue and not self._closed:
                 self._spawn(self._start_next())
@@ -5250,13 +5460,9 @@ class TaskAgentManager(
             # fail the commission now finds no session and is ignored, so
             # without this it would stay working for nobody.
             untaken, session.untaken_answer = session.untaken_answer, None
-            claimed = (kept is not None or unloaded is not None or untaken is not None) and not self._closed
-            if claimed:
-                # Claimed synchronously before `_release`, so an answer arriving
-                # before it is handed on is refused rather than taking its place.
-                self._answering_closed.add(commission_id)
-            await self._release(commission_id)
-            if not claimed:
+            if not await self._release_and_handoff_closed_answer(
+                commission_id, kept=kept, unloaded=unloaded, untaken=untaken
+            ):
                 if (
                     not self._closed
                     and session.keep_notes
@@ -5264,22 +5470,6 @@ class TaskAgentManager(
                     and self._notes.get(commission_id)
                 ):
                     self._spawn(self._handoff_preserved_notes(commission_id))
-                return
-            if kept is not None:
-                self._spawn(self._answer_closed(commission_id, kept, claimed=True))
-            elif unloaded is not None:
-                self._spawn(
-                    self._answer_closed(
-                        commission_id,
-                        unloaded[0],
-                        claimed=True,
-                        question_id=unloaded[1],
-                        selected=unloaded[2],
-                        replied_in_chat=unloaded[3],
-                    )
-                )
-            else:
-                self._spawn(self._answer_untaken(commission_id, str(untaken)))
             return
         commission = await self._looked(lambda: self._ledger.get(commission_id))
         if commission is None:
@@ -5697,11 +5887,9 @@ class TaskAgentManager(
             kept, session.held_answer = session.held_answer, None
             unloaded, session.unloaded_answer = session.unloaded_answer, None
             untaken, session.untaken_answer = session.untaken_answer, None
-            claimed = (kept is not None or unloaded is not None or untaken is not None) and not self._closed
-            if claimed:
-                self._answering_closed.add(commission_id)
-            await self._release(commission_id)
-            if not claimed:
+            if not await self._release_and_handoff_closed_answer(
+                commission_id, kept=kept, unloaded=unloaded, untaken=untaken
+            ):
                 if (
                     not self._closed
                     and session.keep_notes
@@ -5709,22 +5897,71 @@ class TaskAgentManager(
                     and self._notes.get(commission_id)
                 ):
                     self._spawn(self._handoff_preserved_notes(commission_id))
-                return
+
+    def _claim_answering_closed(self, commission_id: str) -> Callable[[Any], None]:
+        """Claim ``commission_id`` in ``_answering_closed`` with a one-shot ref-counted release handle.
+
+        Uses ``RefCountFence`` on ``_answering_closed_refs`` with an ``on_zero``
+        discard from ``_answering_closed`` so an overlapping closed-answer handoff
+        (for example, a freshly opened session accepting ``held_answer`` and closing
+        before an earlier ``_answer_closed`` call unwinds ``_take_up_again``) neither
+        drops the accepted answer nor lets the earlier caller clear the active fence.
+        """
+        self._answering_closed.add(commission_id)
+        return RefCountFence(self._answering_closed_refs).acquire(
+            commission_id,
+            on_zero=lambda: self._answering_closed.discard(commission_id),
+        )
+
+    async def _release_and_handoff_closed_answer(
+        self,
+        commission_id: str,
+        *,
+        kept: str | None = None,
+        unloaded: tuple[Any, ...] | None = None,
+        untaken: str | None = None,
+    ) -> bool:
+        """Release a closing session slot and hand off any claimed answer with symmetric cleanup.
+
+        Guarantees ``commission_id`` is removed from ``_answering_closed`` even if
+        ``_release`` or ``_spawn`` raises or if the spawned handoff task is
+        cancelled before entering ``_answer_closed`` / ``_answer_untaken``.
+        """
+        claimed = (kept is not None or unloaded is not None or untaken is not None) and not self._closed
+        # Claimed synchronously before ``_release``, so an answer arriving
+        # before it is handed on is refused rather than taking its place.
+        release_claim = self._claim_answering_closed(commission_id) if claimed else None
+        handoff: asyncio.Task[Any] | None = None
+        try:
+            await self._release(commission_id)
+            if release_claim is None:
+                return False
             if kept is not None:
-                self._spawn(self._answer_closed(commission_id, kept, claimed=True))
+                handoff = self._spawn(
+                    self._answer_closed(commission_id, kept, claimed=True, release_claim=release_claim)
+                )
             elif unloaded is not None:
-                self._spawn(
+                handoff = self._spawn(
                     self._answer_closed(
                         commission_id,
                         unloaded[0],
                         claimed=True,
+                        release_claim=release_claim,
                         question_id=unloaded[1],
                         selected=unloaded[2],
                         replied_in_chat=unloaded[3],
                     )
                 )
             else:
-                self._spawn(self._answer_untaken(commission_id, str(untaken)))
+                handoff = self._spawn(
+                    self._answer_untaken(commission_id, str(untaken), release_claim=release_claim)
+                )
+            handoff.add_done_callback(release_claim)
+            return True
+        except BaseException:
+            if handoff is None and release_claim is not None:
+                release_claim()
+            raise
 
     async def _close_session(self, session: _Session) -> None:
         self._graceful_wind_up.pop(session.commission_id, None)
@@ -6427,11 +6664,8 @@ class TaskAgentManager(
             self._notes.setdefault(parent_id, []).append(message)
             _propagate_found_taint()
             return True
-        self._requeueing.add(parent_id)
-        try:
+        with ActiveSetFence(self._requeueing).hold(parent_id):
             moved = await self._ledger.transition(parent_id, "queued", reason=reason)
-        finally:
-            self._requeueing.discard(parent_id)
         if not moved.applied:
             # Not queued after all (it was stopped meanwhile, say).
             self._settle_hold_of(parent_id)
@@ -6898,11 +7132,23 @@ class TaskAgentManager(
         # Marked at once, before anything is awaited, so a sentence arriving
         # meanwhile joins this one (and a closing old session's ``_release``
         # keeps ``from_copy`` in ``_notes`` instead of discarding it).
-        self._requeueing.add(commission_id)
-        self._new_round_of(commission_id, same_round=same_round, excerpt=excerpt)
-        if from_copy:
-            self._notes.setdefault(commission_id, [])[0:0] = from_copy
-        queueing = self._spawn(self._requeue(commission_id, text, still_wanted=still_wanted))
+        release_requeue = ActiveSetFence(self._requeueing).claim(commission_id)
+        try:
+            self._new_round_of(commission_id, same_round=same_round, excerpt=excerpt)
+            if from_copy:
+                self._notes.setdefault(commission_id, [])[0:0] = from_copy
+            queueing = self._spawn(
+                self._requeue(
+                    commission_id,
+                    text,
+                    still_wanted=still_wanted,
+                    release_requeue=release_requeue,
+                )
+            )
+        except BaseException:
+            release_requeue()
+            raise
+        queueing.add_done_callback(release_requeue)
         self._note_under_way(commission_id, still_wanted, queueing)
         return await asyncio.shield(queueing)
 
@@ -6967,7 +7213,12 @@ class TaskAgentManager(
         return under_way[1]
 
     async def _requeue(
-        self, commission_id: str, text: str, *, still_wanted: Callable[[], bool] | None = None
+        self,
+        commission_id: str,
+        text: str,
+        *,
+        still_wanted: Callable[[], bool] | None = None,
+        release_requeue: Callable[[], None] | None = None,
     ) -> bool:
         # Marked (by the caller) while the status is written: the old
         # session's end meanwhile then keeps the candidate plugins and notes
@@ -6976,7 +7227,10 @@ class TaskAgentManager(
         try:
             moved = await self._ledger.transition(commission_id, "queued", reason="taken up again; waiting for a place")
         finally:
-            self._requeueing.discard(commission_id)
+            if release_requeue is not None:
+                release_requeue()
+            else:
+                self._requeueing.discard(commission_id)
         stopped = False
         if moved.applied and self._closed:
             # Shutting down emptied the queue while the status was written.
@@ -7090,6 +7344,7 @@ class TaskAgentManager(
         text: str,
         *,
         claimed: bool = False,
+        release_claim: Callable[[], None] | None = None,
         question_id: str | None = None,
         selected: dict[str, list[str]] | None = None,
         replied_in_chat: bool = False,
@@ -7106,7 +7361,7 @@ class TaskAgentManager(
             if self._closed or commission_id in self._answering_closed:
                 # Another answer is taking it up again: that one is its next work.
                 return False
-            self._answering_closed.add(commission_id)
+            release_claim = self._claim_answering_closed(commission_id)
         try:
             if self._closed:
                 return False
@@ -7132,7 +7387,10 @@ class TaskAgentManager(
             await self._ledger.append_event(commission_id, "answered", {"text": resumed_text, "resumed": True})
             return await self._take_up_again(commission_id, resumed_text, same_round=True)
         finally:
-            self._answering_closed.discard(commission_id)
+            if release_claim is not None:
+                release_claim()
+            elif not self._answering_closed_refs.get(commission_id):
+                self._answering_closed.discard(commission_id)
 
     async def redirect(
         self,
@@ -7344,7 +7602,6 @@ class TaskAgentManager(
         all temporary files on exit.
         """
         import shutil
-        import tempfile
         from pathlib import Path
 
         from config.prompts import prompts_nekopower as texts
@@ -7515,11 +7772,27 @@ class TaskAgentManager(
                         self._note_quota(False)
 
         ask_id = uuid.uuid4().hex
-        temp_dir = Path(await asyncio.to_thread(tempfile.mkdtemp, prefix="neko-sideask-"))
+        side_ask_root = await asyncio.to_thread(self._paths.side_ask_temp_dir)
+        temp_dir = side_ask_root / f"neko-sideask-{ask_id}"
+        norm_temp_dir = os.path.normcase(os.path.normpath(str(temp_dir)))
+        # Register before creating on disk so concurrent orphan reconciliation never
+        # mistakes this live side-ask directory for a crash leftover.
+        self._side_ask_dirs.add(norm_temp_dir)
         session_obj: TaskAgentSession | None = None
+        make_dir_task: asyncio.Future[Any] | None = None
+        fork_task: asyncio.Future[Any] | None = None
         try:
+            def _make_side_ask_dir() -> None:
+                side_ask_root.mkdir(parents=True, exist_ok=True)
+                temp_dir.mkdir(parents=True, exist_ok=False)
+
+            make_dir_task = asyncio.ensure_future(asyncio.to_thread(_make_side_ask_dir))
+            make_dir_task.add_done_callback(lambda done: done.cancelled() or done.exception())
+            await asyncio.shield(make_dir_task)
+            fork_task = asyncio.ensure_future(asyncio.to_thread(fork_record, source_dir, temp_dir))
+            fork_task.add_done_callback(lambda done: done.cancelled() or done.exception())
             try:
-                await asyncio.to_thread(fork_record, source_dir, temp_dir)
+                await asyncio.shield(fork_task)
             except ForkError as exc:
                 raise LookupError(str(exc)) from exc
 
@@ -7688,16 +7961,38 @@ class TaskAgentManager(
                 "error": error_msg,
             }
         finally:
-            if session_obj is not None:
-                try:
-                    await session_obj.close()
-                except Exception:  # noqa: BLE001 - best-effort cleanup of temp side-ask session
-                    pass
             try:
-                await _flush_usage_tasks()
-            except Exception:  # noqa: BLE001 - best-effort flush of fork usage accounting
-                logger.warning("flushing side-ask usage tasks failed", exc_info=True)
-            await asyncio.to_thread(shutil.rmtree, temp_dir, True)
+                if session_obj is not None:
+                    try:
+                        await session_obj.close()
+                    except Exception:  # noqa: BLE001 - best-effort cleanup of temp side-ask session
+                        pass
+                try:
+                    await _flush_usage_tasks()
+                except Exception:  # noqa: BLE001 - best-effort flush of fork usage accounting
+                    logger.warning("flushing side-ask usage tasks failed", exc_info=True)
+            finally:
+                async def _cleanup_side_ask_dir() -> None:
+                    try:
+                        # Wait for any in-flight dir creation or fork copy worker thread to
+                        # settle before deleting ``temp_dir`` so cancellation mid-setup cannot
+                        # race ``rmtree`` ahead of directory creation or open file handles.
+                        for pending_io in (make_dir_task, fork_task):
+                            if pending_io is not None and not pending_io.done():
+                                try:
+                                    await pending_io
+                                except Exception:  # noqa: BLE001 - best-effort wait before rmtree
+                                    pass
+                                except asyncio.CancelledError:
+                                    if not pending_io.cancelled():
+                                        raise
+                        await asyncio.to_thread(shutil.rmtree, temp_dir, True)
+                    finally:
+                        self._side_ask_dirs.discard(norm_temp_dir)
+
+                rm_task = asyncio.ensure_future(_cleanup_side_ask_dir())
+                rm_task.add_done_callback(lambda done: done.cancelled() or done.exception())
+                await asyncio.shield(rm_task)
 
     async def context_breakdown(self, session_id: str) -> dict[str, Any] | None:
         """Return a 6-part token diagnostic breakdown for ``session_id`` (LOOP-26)."""
@@ -7935,7 +8230,13 @@ class TaskAgentManager(
         if self._sessions.get(commission_id) is None:
             await self._handoff_preserved_notes(commission_id)
 
-    async def _answer_untaken(self, commission_id: str, text: str) -> None:
+    async def _answer_untaken(
+        self,
+        commission_id: str,
+        text: str,
+        *,
+        release_claim: Callable[[], None] | None = None,
+    ) -> None:
         """Take a commission up again with an answer its session closed before taking.
 
         The answer moved it to ``working``; it goes back to waiting for that
@@ -7960,7 +8261,10 @@ class TaskAgentManager(
                 # it for shutting down to end. It ends here, as they do.
                 await self._ledger.transition(commission_id, "failed", reason=_SHUT_DOWN_REASON)
         finally:
-            self._answering_closed.discard(commission_id)
+            if release_claim is not None:
+                release_claim()
+            elif not self._answering_closed_refs.get(commission_id):
+                self._answering_closed.discard(commission_id)
 
     # Returns the limit the user set on the page about the runtime, in
     # tokens, or None while the setting of the build holds

@@ -114,6 +114,72 @@ def _plain_dict(value: Any) -> dict | None:
     return None
 
 
+def _is_mock_object(obj: Any) -> bool:
+    """Return True when ``obj`` is a unittest.mock proxy (avoids infinite attr trees)."""
+    return getattr(type(obj), "__module__", "").startswith("unittest.mock")
+
+
+def _filter_results_triggered(results: Any, _depth: int = 0) -> bool:
+    """Return True if Azure/OpenAI-compatible filter metadata marks content filtered."""
+    if not results or _depth > 3 or isinstance(results, (str, bytes, bool, int, float)):
+        return False
+    items = results if isinstance(results, list) else [results]
+    for item in items:
+        if item is None or isinstance(item, (str, bytes, bool, int, float)):
+            continue
+        plain = item if isinstance(item, dict) else _plain_dict(item)
+        if isinstance(plain, dict):
+            nested = plain.get("content_filter_results")
+            if nested is not None and _filter_results_triggered(nested, _depth + 1):
+                return True
+            if plain.get("filtered") is True:
+                return True
+            for val in plain.values():
+                val_dict = val if isinstance(val, dict) else _plain_dict(val)
+                if isinstance(val_dict, dict) and val_dict.get("filtered") is True:
+                    return True
+            continue
+
+        if getattr(item, "filtered", None) is True:
+            return True
+        nested = getattr(item, "content_filter_results", None)
+        if nested is not None and (
+            isinstance(nested, (dict, list)) or not _is_mock_object(nested)
+        ):
+            if _filter_results_triggered(nested, _depth + 1):
+                return True
+        if not _is_mock_object(item) and isinstance(getattr(item, "__dict__", None), dict):
+            for val in vars(item).values():
+                if getattr(val, "filtered", None) is True:
+                    return True
+    return False
+
+
+def _has_explicit_output_safety_filter(container: Any, choice: Any) -> bool:
+    """Return True when choice/container carries explicit output filter metadata."""
+    if choice is not None and _filter_results_triggered(
+        getattr(choice, "content_filter_results", None)
+    ):
+        return True
+    return container is not None and _filter_results_triggered(
+        getattr(container, "content_filter_results", None)
+    )
+
+
+def _has_openai_safety_filter_signal(container: Any, choice: Any, msg_or_delta: Any) -> bool:
+    """Return True when OpenAI-compatible payload carries refusal/content_filter metadata."""
+    refusal = getattr(msg_or_delta, "refusal", None) if msg_or_delta is not None else None
+    if isinstance(refusal, str) and bool(refusal.strip()):
+        return True
+    if _has_explicit_output_safety_filter(container, choice):
+        return True
+    if container is not None and _filter_results_triggered(
+        getattr(container, "prompt_filter_results", None)
+    ):
+        return True
+    return False
+
+
 def _merge_extra_content(old: dict | None, new: dict) -> dict:
     """Merge a streamed ``extra_content`` fragment into the accumulated one.
 
@@ -741,12 +807,22 @@ class ChatOpenAI:
         choice = resp.choices[0] if resp.choices else None
         msg = choice.message if choice else None
         content = strip_thinking_segments(getattr(msg, "content", None))
+        finish_reason = getattr(choice, "finish_reason", None) if choice else None
+        if finish_reason in (None, "stop") and (
+            _has_explicit_output_safety_filter(resp, choice)
+            or (
+                not content
+                and not getattr(msg, "tool_calls", None)
+                and _has_openai_safety_filter_signal(resp, choice, msg)
+            )
+        ):
+            finish_reason = "content_filter"
         usage_dict = _dump_usage(resp.usage)
         return LLMResponse(
             content=content,
             response_metadata={
                 "token_usage": usage_dict,
-                "finish_reason": getattr(choice, "finish_reason", None) if choice else None,
+                "finish_reason": finish_reason,
             },
         )
 
@@ -756,12 +832,22 @@ class ChatOpenAI:
         choice = resp.choices[0] if resp.choices else None
         msg = choice.message if choice else None
         content = strip_thinking_segments(getattr(msg, "content", None))
+        finish_reason = getattr(choice, "finish_reason", None) if choice else None
+        if finish_reason in (None, "stop") and (
+            _has_explicit_output_safety_filter(resp, choice)
+            or (
+                not content
+                and not getattr(msg, "tool_calls", None)
+                and _has_openai_safety_filter_signal(resp, choice, msg)
+            )
+        ):
+            finish_reason = "content_filter"
         usage_dict = _dump_usage(resp.usage)
         return LLMResponse(
             content=content,
             response_metadata={
                 "token_usage": usage_dict,
-                "finish_reason": getattr(choice, "finish_reason", None) if choice else None,
+                "finish_reason": finish_reason,
             },
         )
 
@@ -808,6 +894,7 @@ class ChatOpenAI:
         downgraded = False
         for _attempt in range(2):
             stream = None
+            safety_filtered_seen = False
             try:
                 stream = await self._aclient.chat.completions.create(**params)
                 async for chunk in stream:
@@ -848,6 +935,28 @@ class ChatOpenAI:
                         getattr(delta, "reasoning_content", None) if delta else None
                     )
                     finish_reason = getattr(choice, "finish_reason", None) if choice else None
+                    explicit_filter = _has_explicit_output_safety_filter(chunk, choice)
+                    if finish_reason in (None, "stop") and (
+                        explicit_filter
+                        or (
+                            not content
+                            and not tool_call_deltas
+                            and _has_openai_safety_filter_signal(chunk, choice, delta)
+                        )
+                    ):
+                        finish_reason = "content_filter"
+                    if finish_reason and finish_reason != "stop" and (
+                        finish_reason == "content_filter"
+                        or explicit_filter
+                        or _has_openai_safety_filter_signal(chunk, choice, delta)
+                    ):
+                        safety_filtered_seen = True
+                    elif (
+                        safety_filtered_seen
+                        and finish_reason == "stop"
+                        and not tool_call_deltas
+                    ):
+                        finish_reason = "content_filter"
                     # Only present when the request asked for logprobs.
                     top_logprobs = top_logprobs_of(getattr(choice, "logprobs", None)) if choice else []
                     if not any(top_logprobs):

@@ -90,6 +90,13 @@ class LLMSessionManager(
         self.tts_response_queue = Queue()  # TTS response (thread queue).
         self.tts_thread = None  # TTS thread.
         self._tts_runtime_key = None
+        # Following the saved "disable TTS" switch in a live session
+        # (schedule_tts_switch_follow): the follower task, the end of the
+        # cooldown and a count of the requests, which tells a request that
+        # came in while the worker was being rebuilt.
+        self._tts_switch_follow_task = None
+        self._tts_switch_quiet_until = 0.0
+        self._tts_switch_requests = 0
         # Runtime fallback excludes only providers that failed in this session;
         # the remaining dispatcher order is never rewritten.
         # Runtime fallback excludes only providers failing this session; preserve remaining dispatch order.

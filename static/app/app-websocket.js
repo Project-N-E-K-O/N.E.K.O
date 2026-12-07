@@ -1846,6 +1846,7 @@
         if (window._structuredGeminiStreaming) {
             window._realisticGeminiBuffer = '';
             window._structuredGeminiStreaming = false;
+            flushPendingPartialPolicyStatus(false);
             return;
         }
         var rest = typeof window._realisticGeminiBuffer === 'string'
@@ -1864,6 +1865,99 @@
                 window.processRealisticQueue(window._realisticGeminiVersion || 0);
             }
         }
+        flushPendingPartialPolicyStatus(false);
+    }
+
+    function hasPendingRealisticOutputBacklog() {
+        if (window._isProcessingRealisticQueue) return true;
+        if (Array.isArray(window._realisticGeminiQueue) && window._realisticGeminiQueue.length > 0) {
+            return true;
+        }
+        return typeof window._realisticGeminiBuffer === 'string'
+            && window._realisticGeminiBuffer.trim().length > 0;
+    }
+
+    function normalizePartialPolicyRequestId(requestId) {
+        if (requestId === undefined || requestId === null) return '';
+        var normalized = String(requestId).trim();
+        return normalized || '';
+    }
+
+    function clearPendingPartialPolicyStatus() {
+        var pending = S._pendingPartialPolicyNotice;
+        if (pending && pending.timer) {
+            clearTimeout(pending.timer);
+        }
+        S._pendingPartialPolicyNotice = null;
+    }
+
+    function clearPendingPartialPolicyStatusForRequest(requestId) {
+        var normalizedRequestId = normalizePartialPolicyRequestId(requestId);
+        if (!normalizedRequestId) {
+            return;
+        }
+        if (normalizePartialPolicyRequestId(S.assistantTurnRequestId) === normalizedRequestId) {
+            S.assistantTurnRequestId = null;
+        }
+        var pending = S._pendingPartialPolicyNotice;
+        if (!pending || !pending.requestId || pending.requestId !== normalizedRequestId) {
+            return;
+        }
+        clearPendingPartialPolicyStatus();
+    }
+
+    function flushPendingPartialPolicyStatus(forceOnVersionMismatch) {
+        var pending = S._pendingPartialPolicyNotice;
+        if (!pending || !pending.text) {
+            S._pendingPartialPolicyNotice = null;
+            return false;
+        }
+        var currentVersion = window._realisticGeminiVersion || 0;
+        if (currentVersion !== pending.version && !forceOnVersionMismatch) {
+            clearPendingPartialPolicyStatus();
+            return false;
+        }
+        if (hasPendingRealisticOutputBacklog()) {
+            return false;
+        }
+        clearPendingPartialPolicyStatus();
+        appendAssistantStatusMessage(pending.text);
+        return true;
+    }
+
+    function schedulePartialPolicyStatusMessage(text, requestId) {
+        if (!text) return;
+        clearPendingPartialPolicyStatus();
+        if (!hasPendingRealisticOutputBacklog()) {
+            appendAssistantStatusMessage(text);
+            return;
+        }
+        var version = window._realisticGeminiVersion || 0;
+        var ownerRequestId = normalizePartialPolicyRequestId(requestId)
+            || normalizePartialPolicyRequestId(S.assistantTurnRequestId)
+            || '';
+        var scheduleCheckTimer = function () {
+            var pending = S._pendingPartialPolicyNotice;
+            if (!pending || pending.version !== version) {
+                return;
+            }
+            if ((window._realisticGeminiVersion || 0) !== version) {
+                clearPendingPartialPolicyStatus();
+                return;
+            }
+            if (hasPendingRealisticOutputBacklog()) {
+                pending.timer = setTimeout(scheduleCheckTimer, 5000);
+                return;
+            }
+            flushPendingPartialPolicyStatus(false);
+        };
+        var timer = setTimeout(scheduleCheckTimer, 30000);
+        S._pendingPartialPolicyNotice = {
+            text: text,
+            version: version,
+            requestId: ownerRequestId,
+            timer: timer
+        };
     }
 
     function clearPendingUserActivityCancel() {
@@ -2202,6 +2296,7 @@
         S.assistantSpeechActiveTurnId = null;
         S.assistantTurnId = null;
         window._nekoAssistantTurnId = null;
+        S.assistantTurnRequestId = null;
         S.assistantTurnCompletedId = null;
         S.assistantTurnSettledId = null;
         S.assistantTurnCompletionSource = null;
@@ -2257,14 +2352,21 @@
         window.currentGeminiMessage = null;
         window.currentTurnGeminiBubbles = [];
         window.realisticGeminiCurrentTurnId = null;
+        S.assistantTurnRequestId = null;
+        clearPendingPartialPolicyStatus();
         logAssistantLifecycle('stopAssistantTextOutputOnSessionEnd', {
             source: source || 'session_end'
         });
     }
 
-    window.addEventListener('neko-assistant-turn-start', clearPendingUserActivityCancel);
-    window.addEventListener('neko-assistant-speech-start', clearPendingUserActivityCancel);
-    window.addEventListener('neko-assistant-speech-cancel', clearPendingUserActivityCancel);
+    if (typeof window.addEventListener === 'function') {
+        window.addEventListener('neko-assistant-turn-start', clearPendingUserActivityCancel);
+        window.addEventListener('neko-assistant-speech-start', clearPendingUserActivityCancel);
+        window.addEventListener('neko-assistant-speech-cancel', clearPendingUserActivityCancel);
+        window.addEventListener('neko-realistic-queue-idle', function () {
+            flushPendingPartialPolicyStatus(false);
+        });
+    }
 
     // ========================  Convenience helpers  ========================
 
@@ -3750,11 +3852,15 @@
                         S.lastVoiceUserMessage = null;
                         S.lastVoiceUserMessageTime = 0;
                     }
+                    var assistantResponseRequestId = resolveAssistantRequestId(response.request_id, assistantResponseMeta);
                     if (isNewMessage || sealedContinuation) {
                         S.assistantTurnId = null;
                         window._nekoAssistantTurnId = null;
+                        S.assistantTurnRequestId = assistantResponseRequestId || null;
                         S.assistantPendingTurnServerId = normalizeAssistantTurnId(response.turn_id);
                         S.assistantTurnAwaitingBubble = true;
+                    } else if (!S.assistantTurnRequestId && assistantResponseRequestId) {
+                        S.assistantTurnRequestId = assistantResponseRequestId;
                     }
                     if (!S.assistantTurnId
                             && S.assistantTurnAwaitingBubble
@@ -3843,6 +3949,7 @@
                     emitAssistantSpeechCancel('response_discarded');
                     S.assistantTurnId = null;
                     window._nekoAssistantTurnId = null;
+                    S.assistantTurnRequestId = null;
                     clearPendingAssistantTurnStart();
                     // will_retry 时后端会再发一次 LLM 请求，对外仍然是"这一轮还在跑"——
                     // 但上面的 clearPendingAssistantTurnStart 已经把 awaitingBubble /
@@ -3861,6 +3968,7 @@
                     window._realisticGeminiBuffer = '';
                     window._pendingMusicCommand = '';
                     window._realisticGeminiVersion = (window._realisticGeminiVersion || 0) + 1;
+                    clearPendingPartialPolicyStatus();
                     // 重置并发锁，确保正在 sleep 的 processRealisticQueue 循环
                     // 醒来后通过 version 检查退出，且不会阻塞下一轮启动
                     window._isProcessingRealisticQueue = false;
@@ -3954,11 +4062,15 @@
                     //                                must NOT rollback the input here.
                     var _isResponseTooLong = false;
                     var _isLengthTruncated = false;
+                    var _discardErrorCode = '';
                     if (!response.will_retry && response.message) {
                         try {
                             var _pdm = typeof response.message === 'string' ? JSON.parse(response.message) : response.message;
-                            if (_pdm && _pdm.code === 'RESPONSE_TOO_LONG') _isResponseTooLong = true;
-                            else if (_pdm && _pdm.code === 'RESPONSE_LENGTH_TRUNCATED') _isLengthTruncated = true;
+                            if (_pdm && typeof _pdm.code === 'string') {
+                                _discardErrorCode = _pdm.code;
+                                if (_pdm.code === 'RESPONSE_TOO_LONG') _isResponseTooLong = true;
+                                else if (_pdm.code === 'RESPONSE_LENGTH_TRUNCATED') _isLengthTruncated = true;
+                            }
                         } catch (_) { /* ignore */ }
                     }
 
@@ -3996,14 +4108,25 @@
                                 window._lastSubmittedRequestId = '';
                             }
                         }
-                        var retryMsg = window.t ? window.t('console.aiRetrying') : '猫娘链接出现异常，校准中…';
-                        var failMsg = window.t ? window.t('console.aiFailed') : '猫娘链接出现异常';
-                        if (typeof window.showStatusToast === 'function') {
-                            window.showStatusToast(response.will_retry ? retryMsg : failMsg, 2500);
+                        var translatedDiscardMsg = (!response.will_retry && response.message && window.translateStatusMessage)
+                            ? window.translateStatusMessage(response.message)
+                            : response.message;
+                        var _isPolicyDiscard = _discardErrorCode === 'API_POLICY_VIOLATION'
+                            || _discardErrorCode === 'API_POLICY_VIOLATION_PARTIAL';
+                        if (_isPolicyDiscard && translatedDiscardMsg) {
+                            if (typeof window.hideVoicePreparingToast === 'function') window.hideVoicePreparingToast();
+                            if (typeof window.showStatusToast === 'function') {
+                                window.showStatusToast(translatedDiscardMsg, 8000, { important: true });
+                            }
+                        } else {
+                            var retryMsg = window.t ? window.t('console.aiRetrying') : '猫娘链接出现异常，校准中…';
+                            var failMsg = window.t ? window.t('console.aiFailed') : '猫娘链接出现异常';
+                            if (typeof window.showStatusToast === 'function') {
+                                window.showStatusToast(response.will_retry ? retryMsg : failMsg, 2500);
+                            }
                         }
 
                         if (!response.will_retry && response.message) {
-                            var translatedDiscardMsg = window.translateStatusMessage ? window.translateStatusMessage(response.message) : response.message;
                             appendAssistantStatusMessage(translatedDiscardMsg);
                         } else {
                             var cc3 = chatContainer();
@@ -4906,7 +5029,7 @@
                         return;
                     }
 
-                    var criticalErrorCodes = ['SESSION_START_CRITICAL', 'MEMORY_SERVER_CRASHED', 'API_KEY_REJECTED', 'API_RATE_LIMIT_SESSION', 'ERROR_1007_ARREARS', 'AGENT_QUOTA_EXCEEDED', 'RESPONSE_TIMEOUT', 'CONNECTION_TIMEOUT'];
+                    var criticalErrorCodes = ['SESSION_START_CRITICAL', 'MEMORY_SERVER_CRASHED', 'API_KEY_REJECTED', 'API_RATE_LIMIT_SESSION', 'ERROR_1007_ARREARS', 'AGENT_QUOTA_EXCEEDED', 'RESPONSE_TIMEOUT', 'CONNECTION_TIMEOUT', 'API_POLICY_VIOLATION', 'API_POLICY_VIOLATION_PARTIAL'];
                     var isCriticalError = statusCode && criticalErrorCodes.indexOf(statusCode) !== -1;
                     if (isCriticalError) {
                         console.log(window.t('console.seriousErrorHidePreparing'));
@@ -4915,6 +5038,8 @@
 
                     var translatedMessage = window.translateStatusMessage ? window.translateStatusMessage(response.message) : response.message;
 
+                    var policyViolationCodes = ['API_POLICY_VIOLATION', 'API_POLICY_VIOLATION_PARTIAL'];
+                    var isPolicyViolation = statusCode && policyViolationCodes.indexOf(statusCode) !== -1;
                     // TTS 水印提示需要更长显示时间和更高优先级，避免被后续消息覆盖
                     var stickyInfoCodes = ['TTS_WATERMARK_DETECTED'];
                     var isStickyInfo = statusCode && stickyInfoCodes.indexOf(statusCode) !== -1;
@@ -4926,9 +5051,20 @@
 
                     if (typeof window.showStatusToast === 'function') window.showStatusToast(
                         translatedMessage,
-                        isStickyInfo ? 8000 : (isHighPriorityInfo ? 7000 : 4000),
+                        (isPolicyViolation || isStickyInfo) ? 8000 : (isHighPriorityInfo ? 7000 : 4000),
                         { important: isCriticalError, priority: isStickyInfo ? 50 : (isHighPriorityInfo ? 80 : undefined) }
                     );
+
+                    if (isPolicyViolation && translatedMessage) {
+                        if (statusCode === 'API_POLICY_VIOLATION') {
+                            S.pendingTextTurnSubmitAt = 0;
+                            clearPendingRollbackForRequest(response.request_id);
+                            clearPendingPartialPolicyStatus();
+                            appendAssistantStatusMessage(translatedMessage);
+                        } else {
+                            schedulePartialPolicyStatusMessage(translatedMessage, response.request_id);
+                        }
+                    }
 
                     if (statusCode === 'CHARACTER_DISCONNECTED') {
                         if (S.isRecording === false && !S.isTextSessionActive) {
@@ -6028,10 +6164,12 @@
 
                 // -------- system turn abandoned --------
                 // The reply to this request was interrupted: release only what was
-                // held for that request (rollback draft, last-submitted marker).
+                // held for that request (rollback draft, last-submitted marker,
+                // deferred partial policy notice).
                 // Never seal a bubble here; the interrupting turn owns the current one.
                 } else if (response.type === 'system' && response.data === 'turn abandoned') {
                     clearPendingRollbackForRequest(response.request_id);
+                    clearPendingPartialPolicyStatusForRequest(response.request_id);
 
                 // -------- system turn end (agent_callback — no proactive chat) --------
                 } else if (response.type === 'system' && response.data === 'turn end agent_callback') {
@@ -6072,6 +6210,7 @@
                         logAssistantLifecycle('ws:turn_end_agent_callback:clear_pending');
                     }
                     clearPendingAssistantTurnStart();
+                    S.assistantTurnRequestId = null;
 
                     // 主动消息 / 热切换回调也产生了 AI 文本（来自 send_lanlan_response），
                     // 与正常 'turn end' 走同一套收尾（emotion + 字幕）。music 关闭——
@@ -6120,6 +6259,7 @@
                         logAssistantLifecycle('ws:turn_end:clear_pending');
                     }
                     clearPendingAssistantTurnStart();
+                    S.assistantTurnRequestId = null;
 
                     // Emotion analysis & subtitle on turn completion —— 与
                     // agent_callback 路径共用 finalizeAssistantTurn；正常轮启用 music。

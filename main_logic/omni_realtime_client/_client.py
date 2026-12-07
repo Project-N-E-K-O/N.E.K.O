@@ -539,6 +539,7 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         self._gemini_session = None  # Live session from SDK
         self._gemini_context_manager = None  # For proper cleanup
         self._gemini_current_transcript = ""  # Current response transcript for Gemini
+        self._gemini_turn_emitted_output = False
         self._gemini_user_transcript = ""  # Accumulated user input transcript
         self._gemini_user_transcript_after_interrupt = False
 
