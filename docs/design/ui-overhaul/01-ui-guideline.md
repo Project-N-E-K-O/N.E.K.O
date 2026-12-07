@@ -21,7 +21,7 @@
 > 设计语言暂定名「星辉」。本文是草案，标了「待定」的地方要等负责人和主美确认。
 > v0.2（同日）按负责人对第一版的反馈改了三处：圆形按钮保留并定为签名形状，文字和字重大幅减轻，字体换成思源宋体加思源黑体。
 
-配套的实物：变量和控件的样式在 `static/css/neko-ui.css`，控件的工厂在 `static/neko-ui.js`；全部控件在两个主题下的样子，打开体验页 [playground/index.html](playground/index.html) 看。
+配套的实物：变量和控件的样式在 `static/css/neko-ui.css`，控件的工厂在 `static/neko-ui.js`；全部控件在两个主题下的样子，打开体验页 `docs/design/ui-overhaul/playground/index.html` 看。
 
 ---
 

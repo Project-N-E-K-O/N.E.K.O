@@ -88,14 +88,6 @@
         root.style.removeProperty(name);
         afterTune.forEach((fn) => fn());
     }
-    // 没调过时的值（样式库给的）。只在这个主题下、这个变量没调时才读得到，读到就记下
-    const defaults = Object.fromEntries(SKINS.map((id) => [id, {}]));
-    function defaultOf(name) {
-        const bucket = defaults[themeNow()];
-        if (!isTuned(name)) bucket[name] = cssVar(name);
-        return bucket[name];
-    }
-
     const readouts = [];
     function varList(names) {
         const list = h('div', 'pg-vars');
@@ -1112,23 +1104,6 @@
         write: (value) => ({ [name]: `${value}ms` }),
         format: (value) => `${value}ms`
     });
-
-    // 扫光是一道写在 --nk-glint 里的渐变：宽度和亮度从它的色标里读、再拼回去
-    function readGlint() {
-        const text = cssVar('--nk-glint');
-        const stop = text.match(/transparent\s+([\d.]+)%/);
-        const alpha = text.match(/\/\s*([\d.]+)\s*\)/);
-        const color = text.match(/rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)/);
-        return {
-            width: stop ? Math.round((50 - Number(stop[1])) * 2) : 24,
-            alpha: alpha ? Number(alpha[1]) : 0.5,
-            color: color ? [color[1], color[2], color[3]].join(' ') : '255 255 255'
-        };
-    }
-    const glintValue = (width, alpha, color) => {
-        const half = width / 2;
-        return `linear-gradient(100deg, transparent ${50 - half}%, rgb(${color} / ${alpha}) 50%, transparent ${50 + half}%)`;
-    };
 
     function colorKnob(box, config) {
         const row = h('div', 'pg-knobrow');

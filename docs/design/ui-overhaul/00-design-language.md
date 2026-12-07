@@ -9,7 +9,7 @@
 - **五、自查**：每个检查查什么、怎么跑、及格线、提交前的清单。
 - 文末是**决定记录**：哪件事是什么时候、谁定的。
 
-对照图：[美术的晴窗稿上，每一块是哪一样](concepts/qingchuang-2026-12-07/zonggang-annotated.png)。想直接上手看，打开体验页 [playground/index.html](playground/index.html)（双击就行，见 4.4）。
+对照图：[美术的晴窗稿上，每一块是哪一样](concepts/qingchuang-2026-12-07/zonggang-annotated.png)。想直接上手看，打开体验页 `docs/design/ui-overhaul/playground/index.html`（双击就行，见 4.4）。
 
 现在做成这套样子的只有她身边的那一圈（圆钮、快捷面板、语音面板）和设置窗口，它们是模板；别的界面以后照这份文档改写。
 
@@ -355,7 +355,7 @@ nekoTheme.palettes.register({ id, base, labelKey, label, released })
 
 ### 4.4 体验页
 
-[playground/index.html](playground/index.html)，双击就能打开。不起后端、不连网络、不读写真实设置。它直接引用 `static/` 下的样式库和脚本，样式库改了它跟着变。
+`docs/design/ui-overhaul/playground/index.html`，双击就能打开。不起后端、不连网络、不读写真实设置。它直接引用 `static/` 下的样式库和脚本，样式库改了它跟着变。
 
 - **顶栏**：切配色（晴窗、星辉，以及做好了还没放出的）；「慢放」把所有动效放到四分之一速。
 - **四样东西**：各一块，旁边是变量名和现在的值。
@@ -368,7 +368,7 @@ nekoTheme.palettes.register({ id, base, labelKey, label, released })
 
 ## 五、自查
 
-工具都在 [tools/](tools/)，用仓库里现成的 Playwright 和本机的 Chrome，不用另外安装。除了头两个，都要先起本地后端（端口 48911）；它们只读页面，不建聊天连接、不改真实设置。
+工具都在 `docs/design/ui-overhaul/tools/`，用仓库里现成的 Playwright 和本机的 Chrome，不用另外安装。除了头两个，都要先起本地后端（端口 48911）；它们只读页面，不建聊天连接、不改真实设置。
 
 ### 5.1 每个检查查什么
 

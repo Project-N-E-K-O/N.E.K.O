@@ -18,9 +18,9 @@
 
 ## 别的东西
 
-- **体验页**：[playground/index.html](playground/index.html)。双击就能打开，不用起后端，不会动真实设置。两个主题、全部控件、面板、动效都在里面，能直接拖着调数值。
+- **体验页**：`docs/design/ui-overhaul/playground/index.html`。双击就能打开，不用起后端，不会动真实设置。两个主题、全部控件、面板、动效都在里面，能直接拖着调数值。
 - **对照图**：[美术的晴窗稿上，每一块是哪一样](concepts/qingchuang-2026-12-07/zonggang-annotated.png)。
-- **检查工具**：[tools/](tools/)，用法见 [tools/README.md](tools/README.md) 和主文件第五节。
+- **检查工具**：`docs/design/ui-overhaul/tools/`，用法见 [tools/README.md](tools/README.md) 和主文件第五节。
 - **[01-ui-guideline.md](01-ui-guideline.md)**：更早的一份规范。字体、字号、间距、对齐、文案、图标这些它写得更细，照旧有效；和主文件冲突的地方以主文件为准（它开头列了哪几节过期了）。
 
 ## 代码在哪
