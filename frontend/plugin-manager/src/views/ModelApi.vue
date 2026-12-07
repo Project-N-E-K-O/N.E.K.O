@@ -108,7 +108,7 @@
         </template>
         <template v-else>
         <div class="form-pair">
-          <el-form-item :label="t('modelApi.protocol')" required><el-select v-model="form.protocol" :disabled="saving"><el-option label="OpenAI Chat Completions" value="openai_chat" /><el-option label="Anthropic Messages" value="anthropic_messages" /><el-option label="llama.cpp / vLLM / SGLang (chat_template_kwargs)" value="chat_template" /></el-select></el-form-item>
+          <el-form-item :label="t('modelApi.protocol')" required><el-select v-model="form.protocol" :disabled="saving"><el-option label="OpenAI Chat Completions" value="openai_chat" /><el-option label="Anthropic Messages" value="anthropic_messages" /><el-option label="Alibaba Cloud Bailian (DashScope)" value="dashscope" /><el-option label="llama.cpp / vLLM / SGLang (chat_template_kwargs)" value="chat_template" /></el-select></el-form-item>
           <el-form-item :label="t('modelApi.model')" required><el-input v-model="form.model" data-testid="slot-model" maxlength="256" :disabled="saving" /></el-form-item>
         </div>
         <el-form-item :label="t('modelApi.endpoint')" required><el-input v-model="form.base_url" data-testid="slot-endpoint" :placeholder="endpointPlaceholder" :disabled="saving" /><p class="field-hint">{{ t('modelApi.endpointHint') }}</p></el-form-item>
@@ -169,6 +169,7 @@ const ENDPOINT_PLACEHOLDERS: Record<string, string> = {
   openai_chat: 'https://api.openai.com/v1',
   anthropic_messages: 'https://api.anthropic.com',
   chat_template: 'http://127.0.0.1:8080/v1',
+  dashscope: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
 }
 const endpointPlaceholder = computed(() => ENDPOINT_PLACEHOLDERS[form.protocol] ?? 'https://api.openai.com/v1')
 const keyUpdateRequired = computed(() => needsModelKeyUpdate(form, editingSlot.value))
@@ -183,6 +184,7 @@ const PROTOCOL_LABELS: Record<string, string> = {
   openai_chat: 'OpenAI Chat',
   anthropic_messages: 'Anthropic',
   chat_template: 'llama.cpp / vLLM / SGLang',
+  dashscope: 'DashScope',
 }
 const protocolLabel = (protocol: string) => PROTOCOL_LABELS[protocol] ?? 'OpenAI Chat'
 const hostSlotModelLabel = (slot: ModelSlot) => {

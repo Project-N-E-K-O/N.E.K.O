@@ -1187,6 +1187,13 @@ do the ones a task agent started for part of its work, or copies
 (``Ledger.session_alive``). Counted from when a commission in the session last
 changed its status, which is when the last one ended."""
 
+SESSION_ADHOC_MEMBER_LIFETIME_HOURS = 24
+"""How long after its last commission ended an ad-hoc project member opened via
+the staff ``open`` tool stays active before being shelved as idle (freeing its
+project member slot in ``PROJECT_MEMBERS_MAX``). Recalled explicitly by the user
+(``recall_agent``), it is promoted out of ad-hoc status and uses the standard
+member lifetime."""
+
 DEFERRED_COMMISSION_SECONDS = 3600.0
 """How long a deferred plugin result may stay open before the commission fails."""
 

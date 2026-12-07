@@ -20,10 +20,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     pass
 
-from .anthropic_client import (
-    ChatAnthropic, _SENTINEL, _is_anthropic_endpoint,
-    _is_kimi_code_anthropic_base_url,
-)
+from .anthropic_client import ChatAnthropic, _SENTINEL, _is_anthropic_endpoint
 from .openai_client import ChatOpenAI
 
 def create_chat_llm(
@@ -64,11 +61,15 @@ def create_chat_llm(
         api_key: API key.
         provider_type: Optional provider type hint ("anthropic" selects the
             Anthropic Messages API path).
-        api_protocol: Interface protocol of a custom API slot
-            (``config.providers.API_PROTOCOLS``), passed along the same chain
-            as ``provider_type``. Empty / None rewrites nothing;
-            ``"chat_template"`` writes the thinking switch into
-            ``chat_template_kwargs`` on the OpenAI-compatible client.
+        api_protocol: Request dialect of the slot, the ``api_protocol`` of
+            ``get_model_api_config`` passed along the same chain as
+            ``provider_type``: the chosen provider key for built-in slots, the
+            protocol (``config.providers.API_PROTOCOLS``) for custom ones.
+            Provider-specific behaviour (cache headers, token field, router
+            ids, Anthropic / Kimi Code handling) is looked up by it. Empty /
+            None adds nothing provider-specific; ``"chat_template"`` writes
+            the thinking switch into ``chat_template_kwargs`` on the
+            OpenAI-compatible client.
         thinking_on: The client is made for a Focus (thinking-on) turn, as
             its ``focus_extra_body`` says; only ``chat_template`` reads it.
             A call can also pass ``thinking_on`` itself.
@@ -89,7 +90,7 @@ def create_chat_llm(
             non-ephemeral non-system message (including assistant/tool turns).
         **kw: Forwarded to the selected client class.
     """
-    from config.providers import get_cache_kwargs, get_extra_body
+    from config.providers import get_cache_kwargs, get_extra_body, is_kimi_code_dialect
 
     if provider_type == "chatgpt":
         from .chatgpt_client import ChatChatGPT
@@ -99,7 +100,7 @@ def create_chat_llm(
             # User-supplied reasoning wins over the inferred model default.
             extra_body = (
                 explicit if ChatChatGPT._reasoning_params(explicit)
-                else get_extra_body(model, base_url) or None
+                else get_extra_body(model, api_protocol) or None
             )
         return ChatChatGPT(
             model=model, base_url=base_url, streaming=streaming,
@@ -108,12 +109,12 @@ def create_chat_llm(
             tools=tools, tool_choice=tool_choice, **kw,
         )
 
-    is_anthropic = _is_anthropic_endpoint(base_url, provider_type)
+    is_anthropic = _is_anthropic_endpoint(provider_type=provider_type, dialect=api_protocol)
 
-    cache_kw = get_cache_kwargs(base_url, model=model)
+    cache_kw = get_cache_kwargs(api_protocol, model=model)
 
     if extra_body is _SENTINEL:
-        resolved = get_extra_body(model, base_url)
+        resolved = get_extra_body(model, api_protocol)
         extra_body = resolved or None
 
     if is_anthropic:
@@ -121,7 +122,7 @@ def create_chat_llm(
         cache_default_headers = cache_kw.pop("default_headers", None) or {}
         default_headers = dict(cache_default_headers)
         default_headers.update(dict(kw.pop("default_headers", {}) or {}))
-        if _is_kimi_code_anthropic_base_url(base_url):
+        if is_kimi_code_dialect(api_protocol):
             default_headers.setdefault("User-Agent", "claude-code/0.1.0")
             merged_kw = {**cache_kw, **kw}
         else:
@@ -167,21 +168,14 @@ def create_chat_llm(
             tools=tools,
             tool_choice=tool_choice,
             default_headers=default_headers or None,
+            api_protocol=api_protocol,
             **merged_kw,
         )
 
-    # Anthropic API uses x-api-key rather than a Bearer token; inject dedicated headers.
     _api_key = api_key
     cache_default_headers = cache_kw.pop("default_headers", None) or {}
     caller_default_headers = kw.pop("default_headers", None) or {}
     merged_headers = {**cache_default_headers, **caller_default_headers}
-    if base_url and "api.anthropic.com" in base_url:
-        merged_headers.update({
-            "x-api-key": api_key or "",
-            "anthropic-version": "2023-06-01",
-        })
-        # OpenAI SDK requires a nonempty api_key; use a placeholder (actual authentication uses x-api-key).
-        _api_key = "anthropic-via-header"
     if merged_headers:
         kw["default_headers"] = merged_headers
 

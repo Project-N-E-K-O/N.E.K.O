@@ -87,3 +87,30 @@ async def test_game_session_openai_compatible_wire_unchanged_by_provider_type() 
     finally:
         await _cleanup(without_key, without_entry)
         await _cleanup(with_key, with_entry)
+
+
+@pytest.mark.asyncio
+async def test_game_session_custom_anthropic_gateway_uses_messages_client() -> None:
+    """A custom slot on an Anthropic-compatible gateway, picked by protocol rather than
+    address, resolves provider_type ``anthropic``; the game session must use the
+    Messages client for it, as every other game_router call site does."""
+    from utils.llm_client.anthropic_client import ChatAnthropic
+
+    char_info = {
+        **_BASE_CHAR_INFO,
+        "model": "claude-test",
+        "base_url": "https://gateway.example.test/anthropic",
+        "api_key": "sk-test",
+        "provider_type": "anthropic",
+        "api_protocol": "anthropic",
+    }
+    key = "XiaoLan:custom_test:provider_type_test:anthropic-gateway"
+    entry = None
+    try:
+        entry = await _build(key, char_info)
+        session = entry["session"]
+        assert session.provider_type == "anthropic"
+        assert session.api_protocol == "anthropic"
+        assert isinstance(session.llm, ChatAnthropic)
+    finally:
+        await _cleanup(key, entry)

@@ -277,7 +277,7 @@ class OmniOfflineClient(_ToolingMixin, _GenaiMixin, _StreamingMixin, _MediaMixin
             self.max_tool_iterations,
             int(screen_tool_iterations or 0),
         )
-        self._use_genai_sdk = _should_use_genai_sdk(self.model, self.base_url)
+        self._use_genai_sdk = _should_use_genai_sdk(self.model, self.base_url, dialect=self.api_protocol)
         self._genai_client = None  # initialized lazily inside _stream_text_genai
         self._genai_tools_unsupported = False  # set True if genai path falls back at runtime
         # Set True after an OpenAI-compatible endpoint explicitly rejects tools (e.g. Ollama llava returns

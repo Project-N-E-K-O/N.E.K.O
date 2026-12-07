@@ -1653,6 +1653,12 @@
         "apiProtocolLabel": "API 프로토콜",
         "apiProtocolOpenAI": "OpenAI 호환(기본값, 변환 없음)",
         "apiProtocolChatTemplate": "llama.cpp / vLLM / SGLang(생각 스위치를 chat_template_kwargs에 기록)",
+        "apiProtocolAnthropic": "Anthropic Messages",
+        "apiProtocolGemini": "Google Gemini (네이티브)",
+        "apiProtocolDashscope": "Alibaba Cloud Bailian (DashScope)",
+        "apiProtocolMigrationNotice": "이 슬롯은 예전에 주소를 보고 {{provider}}(으)로 처리되었습니다. {{provider}} 전용 설정을 유지하려면 제공자 목록에서 \"{{provider}}\"을(를) 선택하세요.",
+        "apiProtocolMigrationNoticePlan": "이 슬롯은 예전에 주소를 보고 {{provider}}(으)로 처리되었습니다. {{provider}} 전용 설정을 유지하려면 \"구독 및 요금제\"에서 {{provider}}을(를) 설정하세요.",
+        "apiProtocolMigrationDismiss": "확인",
         "apiProtocolHint": "공식 주소를 사용한다면 제공업체 목록에서 해당 업체를 직접 선택하세요. \"사용자 지정 API\"는 중계, 자체 호스팅 서비스, 로컬 추론 엔진 전용입니다",
         "keyAutoFilledFromModel": "Key는 선택한 모델 구성을 따릅니다",
         "keyBook": {

@@ -1174,6 +1174,7 @@ class ChannelService:
             try:
                 await on_prompt_taken(session.id)
             except asyncio.CancelledError:
+                prompt_taken_notified = False
                 raise
             except Exception as exc:  # noqa: BLE001 - a marker that cannot be kept must not fail the turn
                 prompt_taken_notified = False
@@ -1211,6 +1212,34 @@ class ChannelService:
                     )
             if saw_taken:
                 await _notify_prompt_taken()
+
+        async def _flush_close_events() -> None:
+            """Flush events still queued when the runtime session closes, within one cleanup deadline.
+
+            Covers events emitted during ``runtime.close()`` or arriving while earlier drained events
+            are being flushed, folding and persisting each drained event at most once within the
+            cleanup budget (events left queued once the deadline expires are not drained; a mid-flush
+            timeout or write error stops persistence while keeping already-drained usage in
+            DialogueTurnResult and usage_sink). Kept out of the turn's ``finally`` on purpose: Nuitka
+            loses a pending ``return`` value when that ``finally`` contains a ``while`` loop
+            (tests/unit/test_no_return_through_looping_finally.py).
+            """
+            cleanup_deadline = time.monotonic() + _STATUS_CLEANUP_TIMEOUT_SECONDS
+            while True:
+                remaining_cleanup = cleanup_deadline - time.monotonic()
+                if remaining_cleanup <= 0:
+                    _sync_usage_sink()
+                    return
+                close_usages, close_caps, close_taken = _drain_queued_usage_sync()
+                if not (close_usages or close_caps or close_taken):
+                    return
+                try:
+                    await asyncio.wait_for(
+                        _flush_drained_events(close_usages, close_caps, saw_taken=close_taken),
+                        timeout=remaining_cleanup,
+                    )
+                except Exception:  # noqa: BLE001 - best-effort bounded flush on close
+                    return
 
         try:
             # Synchronously claim the session before stopping compaction so an
@@ -1498,25 +1527,8 @@ class ChannelService:
             finally:
                 try:
                     # Fold and persist any final usage/model_capability/taken events emitted during
-                    # runtime.close(), or arriving while earlier drained events are being flushed,
-                    # before detaching the listener so DialogueTurnResult, usage_sink, TokenTracker,
-                    # and capability caches all see every event exactly once. The whole loop shares
-                    # one cleanup deadline.
-                    cleanup_deadline = time.monotonic() + _STATUS_CLEANUP_TIMEOUT_SECONDS
-                    while True:
-                        _close_usages, _close_caps, _close_taken = _drain_queued_usage_sync()
-                        if not (_close_usages or _close_caps or _close_taken):
-                            break
-                        remaining_cleanup = cleanup_deadline - time.monotonic()
-                        if remaining_cleanup <= 0:
-                            break
-                        try:
-                            await asyncio.wait_for(
-                                _flush_drained_events(_close_usages, _close_caps, saw_taken=_close_taken),
-                                timeout=remaining_cleanup,
-                            )
-                        except Exception:  # noqa: BLE001 - best-effort bounded flush on close
-                            break
+                    # runtime.close() before detaching the listener (see _flush_close_events).
+                    await _flush_close_events()
                 finally:
                     if listener_registered:
                         self._task_agents.unregister_dialogue_listener(session.id)

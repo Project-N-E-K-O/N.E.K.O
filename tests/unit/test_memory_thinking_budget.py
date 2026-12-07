@@ -23,43 +23,45 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 # ── provider registry ─────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("endpoint,field", [
-    ("https://api.deepseek.com/v1", "max_tokens"),
-    ("https://open.bigmodel.cn/api/paas/v4", "max_tokens"),
-    ("https://api.z.ai/api/paas/v4", "max_tokens"),
-    ("https://api.siliconflow.cn/v1", "max_tokens"),
-    ("https://api.siliconflow.com/v1", "max_tokens"),
-    ("https://dashscope.aliyuncs.com/compatible-mode/v1", "max_completion_tokens"),
-    ("https://ark.cn-beijing.volces.com/api/v3", "max_completion_tokens"),
-    ("https://api.openai.com/v1", "max_completion_tokens"),
-    ("https://llm.example.com/v1", "max_completion_tokens"),
+# By the request dialect: the chosen provider (or plan) key, or a custom protocol.
+@pytest.mark.parametrize("dialect,field", [
+    ("deepseek", "max_tokens"),
+    ("glm", "max_tokens"),
+    ("glm_coding_plan", "max_tokens"),
+    ("silicon", "max_tokens"),
+    ("qwen", "max_completion_tokens"),
+    ("dashscope", "max_completion_tokens"),
+    ("doubao", "max_completion_tokens"),
+    ("openai", "max_completion_tokens"),
+    ("anthropic", "max_tokens"),
+    ("", "max_completion_tokens"),
     (None, "max_completion_tokens"),
 ])
-def test_token_limit_field_per_host(endpoint, field):
+def test_token_limit_field_per_provider(dialect, field):
     from config.providers import get_token_limit_field
 
-    assert get_token_limit_field(endpoint) == field
+    assert get_token_limit_field(dialect) == field
 
 
-def _params_for(base_url: str) -> dict:
+def _params_for(base_url: str, dialect: str = "") -> dict:
     from utils.llm_client import ChatOpenAI
 
     client = ChatOpenAI(
         model="any-model", base_url=base_url, api_key="sk-test",
-        max_completion_tokens=321,
+        max_completion_tokens=321, api_protocol=dialect,
     )
     return client._params([{"role": "user", "content": "hi"}])
 
 
 def test_client_sends_max_tokens_to_hosts_that_ignore_completion_cap():
-    params = _params_for("https://api.deepseek.com/v1")
+    params = _params_for("https://api.deepseek.com/v1", "deepseek")
 
     assert params["max_tokens"] == 321
     assert "max_completion_tokens" not in params
 
 
 def test_client_keeps_completion_cap_for_other_hosts():
-    params = _params_for("https://dashscope.aliyuncs.com/compatible-mode/v1")
+    params = _params_for("https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen")
 
     assert params["max_completion_tokens"] == 321
     assert "max_tokens" not in params
@@ -70,7 +72,7 @@ def test_client_per_call_override_follows_host_field():
 
     client = ChatOpenAI(
         model="glm-5.1", base_url="https://open.bigmodel.cn/api/paas/v4",
-        api_key="sk-test", max_completion_tokens=100,
+        api_key="sk-test", max_completion_tokens=100, api_protocol="glm",
     )
     params = client._params(
         [{"role": "user", "content": "hi"}], max_completion_tokens=900,
@@ -114,26 +116,27 @@ def test_omni_streams_thinking_outside_content():
     assert leaks_thinking_in_content("qwen3.8-omni-flash") is False
 
 
-@pytest.mark.parametrize("endpoint,form", [
-    ("https://api.deepseek.com/v1", "EXTRA_BODY_DEEPSEEK_MEMORY_THINKING"),
+@pytest.mark.parametrize("dialect,form", [
+    ("deepseek", "EXTRA_BODY_DEEPSEEK_MEMORY_THINKING"),
     # Same DeepSeek models on DashScope ignore reasoning_effort; only
     # thinking_budget bounds them (and qwen) there.
-    ("https://dashscope.aliyuncs.com/compatible-mode/v1", "EXTRA_BODY_DASHSCOPE_MEMORY_THINKING"),
-    ("https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "EXTRA_BODY_DASHSCOPE_MEMORY_THINKING"),
-    ("https://dashscope-us.aliyuncs.com/compatible-mode/v1", "EXTRA_BODY_DASHSCOPE_MEMORY_THINKING"),
-    ("https://api.siliconflow.cn/v1", "EXTRA_BODY_SILICON_MEMORY_THINKING"),
-    ("https://api.siliconflow.com/v1", "EXTRA_BODY_SILICON_MEMORY_THINKING"),
+    ("qwen", "EXTRA_BODY_DASHSCOPE_MEMORY_THINKING"),
+    ("qwen_intl", "EXTRA_BODY_DASHSCOPE_MEMORY_THINKING"),
+    ("bailian_token_plan", "EXTRA_BODY_DASHSCOPE_MEMORY_THINKING"),
+    ("bailian_coding_plan", "EXTRA_BODY_DASHSCOPE_MEMORY_THINKING"),
+    ("dashscope", "EXTRA_BODY_DASHSCOPE_MEMORY_THINKING"),
+    ("silicon", "EXTRA_BODY_SILICON_MEMORY_THINKING"),
     # K3 defaults to max effort; low bounds the memory call's thinking.
-    ("https://api.moonshot.cn/v1", "EXTRA_BODY_KIMI_MEMORY_THINKING"),
-    ("https://open.bigmodel.cn/api/paas/v4", None),
-    ("https://llm.example.com/v1", None),
+    ("kimi", "EXTRA_BODY_KIMI_MEMORY_THINKING"),
+    ("glm", None),
+    ("", None),
     (None, None),
 ])
-def test_memory_thinking_extra_body_is_endpoint_dialect(endpoint, form):
+def test_memory_thinking_extra_body_is_endpoint_dialect(dialect, form):
     from config import providers as P
 
     expected = getattr(P, form) if form else None
-    assert P.memory_thinking_extra_body(endpoint, 8192) == expected
+    assert P.memory_thinking_extra_body(dialect, 8192) == expected
 
 
 def test_memory_thinking_budgets_match_shared_guard_and_are_copies():
@@ -144,7 +147,7 @@ def test_memory_thinking_budgets_match_shared_guard_and_are_copies():
     assert P.EXTRA_BODY_SILICON_MEMORY_THINKING["thinking_budget"] == LLM_OUTPUT_GUARD_MAX_TOKENS
     assert P.EXTRA_BODY_DASHSCOPE_MEMORY_THINKING["thinking_budget"] == LLM_OUTPUT_GUARD_MAX_TOKENS
 
-    body = P.memory_thinking_extra_body("https://api.deepseek.com/v1", 8192)
+    body = P.memory_thinking_extra_body("deepseek", 8192)
     body["reasoning_effort"] = "high"
     assert P.EXTRA_BODY_DEEPSEEK_MEMORY_THINKING == {"reasoning_effort": "low"}
 
@@ -155,15 +158,15 @@ def test_thinking_budget_leaves_half_of_a_smaller_cap_for_the_answer():
     from config import LLM_OUTPUT_GUARD_MAX_TOKENS, MEMORY_THINKING_OUTPUT_MAX_TOKENS
     from config import providers as P
 
-    dashscope = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    dashscope = "qwen"
     full = P.memory_thinking_extra_body(dashscope, MEMORY_THINKING_OUTPUT_MAX_TOKENS)
     fallback = P.memory_thinking_extra_body(dashscope, LLM_OUTPUT_GUARD_MAX_TOKENS)
     assert full == {"thinking_budget": 4096}
     assert fallback == {"thinking_budget": LLM_OUTPUT_GUARD_MAX_TOKENS // 2}
-    silicon = P.memory_thinking_extra_body("https://api.siliconflow.cn/v1", LLM_OUTPUT_GUARD_MAX_TOKENS)
+    silicon = P.memory_thinking_extra_body("silicon", LLM_OUTPUT_GUARD_MAX_TOKENS)
     assert silicon == {"enable_thinking": True, "thinking_budget": LLM_OUTPUT_GUARD_MAX_TOKENS // 2}
     # Forms without a budget are untouched.
-    assert P.memory_thinking_extra_body("https://api.deepseek.com/v1", 100) == {"reasoning_effort": "low"}
+    assert P.memory_thinking_extra_body("deepseek", 100) == {"reasoning_effort": "low"}
 
 
 # ── memory.thinking_llm ───────────────────────────────────────────
@@ -179,9 +182,12 @@ class _CapRejected(Exception):
 def _api_config(
     model: str = "qwen3.8-flash", base_url: str = "https://llm.example.com/v1",
 ) -> dict:
+    # A slot on a built-in provider's own address carries that provider's dialect.
+    dialect = {"https://dashscope.aliyuncs.com/compatible-mode/v1": "qwen"}.get(base_url)
     return {
         "model": model, "base_url": base_url,
         "api_key": "sk-test", "provider_type": "openai",
+        **({"api_protocol": dialect} if dialect else {}),
     }
 
 

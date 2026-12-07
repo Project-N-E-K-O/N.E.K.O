@@ -37,7 +37,8 @@ def test_requesty_regular_and_focus_wire_payloads(model, endpoint):
                          'finish_reason': 'stop'}],
         })
 
-    client = create_chat_llm(model, endpoint, 'test-key')
+    # The Requesty provider's dialect (looked up by provider, not by address).
+    client = create_chat_llm(model, endpoint, 'test-key', api_protocol='requesty')
     try:
         with openai.OpenAI(
             api_key='test-key', base_url=endpoint,
@@ -45,7 +46,7 @@ def test_requesty_regular_and_focus_wire_payloads(model, endpoint):
         ) as sdk:
             messages = [{'role': 'user', 'content': 'Synthetic reasoning test'}]
             for overrides in (
-                {}, {'extra_body': focus_extra_body(model)},
+                {}, {'extra_body': focus_extra_body(model, 'requesty')},
                 {'extra_body': None}, {'reasoning_effort': 'high'},
             ):
                 sdk.chat.completions.create(**client._params(messages, **overrides))
@@ -80,7 +81,8 @@ def test_other_endpoints_keep_existing_reasoning_dialect(endpoint):
 @pytest.mark.unit
 def test_requesty_preserves_explicit_effort_and_unrelated_extras():
     """A caller's native effort wins without mutating the shared extra-body data."""
-    client = create_chat_llm('google/gemini-2.5-flash', 'https://router.requesty.ai/v1', 'test-key')
+    client = create_chat_llm('google/gemini-2.5-flash', 'https://router.requesty.ai/v1', 'test-key',
+                             api_protocol='requesty')
     extras = {'reasoning': {'effort': 'none'}, 'reasoning_effort': 'medium',
               'requesty': {'tags': ['synthetic-test']}}
     try:

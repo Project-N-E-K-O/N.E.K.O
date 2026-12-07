@@ -103,7 +103,7 @@ def test_fallback_service_mirrors_the_purpose_contract():
     stub = embeddings_fallback.get_embedding_service()
     assert asyncio.run(stub.embed("x", purpose=EmbeddingPurpose.QUERY)) is None
     assert asyncio.run(stub.embed_batch(["a", "b"], purpose=EmbeddingPurpose.DOCUMENT)) == [None, None]
-    assert stub.knowledge_model_id() is None
+    assert stub.model_id() is None
     with pytest.raises(TypeError):
         asyncio.run(stub.embed_batch(["a"]))
     with pytest.raises(ValueError):
@@ -113,16 +113,16 @@ def test_fallback_service_mirrors_the_purpose_contract():
 # ── the two ids ──────────────────────────────────────────────────────
 
 
-def test_memory_and_knowledge_ids_differ_only_by_the_marker():
+def test_the_prefixed_and_raw_ids_differ_only_by_the_marker():
     svc = _ready_service()
-    assert svc.knowledge_model_id() == OLD_ID == build_model_id("local-text-retrieval-v1", 256, "int8", 1024)
+    assert OLD_ID == build_model_id("local-text-retrieval-v1", 256, "int8", 1024)
     assert svc.model_id() == NEW_ID == build_memory_model_id("local-text-retrieval-v1", 256, "int8", 1024)
     assert parse_dim_from_model_id(NEW_ID) == 256
     assert parse_dim_from_model_id(OLD_ID) == 256
     assert parse_dim_from_model_id("local-text-retrieval-v1-64d-fp32-mlen1024-qdprefix1") == 64
 
     svc._state = embeddings.EmbeddingState.DISABLED
-    assert svc.model_id() is None and svc.knowledge_model_id() is None
+    assert svc.model_id() is None
 
 
 def test_vectors_stamped_before_the_prefixes_read_as_stale():
@@ -137,23 +137,28 @@ def test_vectors_stamped_before_the_prefixes_read_as_stale():
     assert is_cached_embedding_valid(dict(entry, embedding_model_id=NEW_ID), "你好", NEW_ID)
 
 
-# ── knowledge keeps the raw algorithm and the old id ─────────────────
+# ── knowledge cards take the document form and memory's id ───────────
 
 
-def test_knowledge_adapter_embeds_raw_and_reports_the_old_id():
+def test_knowledge_adapter_embeds_cards_as_documents_and_what_searches_them_as_queries():
     from app.memory_server.knowledge_routes import _SharedEmbedder
 
     svc = _ready_service()
     shared = _SharedEmbedder(svc)
 
-    assert shared.model_id() == OLD_ID
+    assert shared.model_id() == NEW_ID
     asyncio.run(shared.embed("苹果"))
-    asyncio.run(shared.embed_query("苹果"))
+    asyncio.run(shared.embed_batch(["梨"]))
     asyncio.run(shared.embed_documents(["苹果", "香蕉"]))
-    assert svc.inputs == [["苹果"], ["苹果"], ["苹果", "香蕉"]]
+    asyncio.run(shared.embed_query("苹果"))
+    asyncio.run(shared.embed_queries(["晚安", "在吗"]))
+    assert svc.inputs == [
+        ["Document: 苹果"], ["Document: 梨"], ["Document: 苹果", "Document: 香蕉"],
+        ["Query: 苹果"], ["Query: 晚安", "Query: 在吗"],
+    ]
 
 
-def test_knowledge_spec_keeps_the_published_id_and_passes_the_package_check(tmp_path, monkeypatch):
+def test_knowledge_spec_carries_the_prefixed_id_and_passes_the_package_check(tmp_path, monkeypatch):
     from memory._embeddings import spec as spec_module
     from utils import knowledge_package
 
@@ -169,8 +174,9 @@ def test_knowledge_spec_keeps_the_published_id_and_passes_the_package_check(tmp_
 
     spec = spec_module.specification(svc, max_length=1024)
 
-    assert spec is not None and spec["model_id"] == OLD_ID
-    assert knowledge_package.validate_specification(spec)["model_id"] == OLD_ID
+    assert spec is not None and spec["model_id"] == NEW_ID
+    assert spec["processing_version"] == knowledge_package.PROCESSING_VERSION
+    assert knowledge_package.validate_specification(spec)["model_id"] == NEW_ID
 
 
 # ── every production call site states the purpose it needs ───────────
@@ -183,7 +189,9 @@ _EXPECTED_CALL_PURPOSES = {
     "memory/hybrid_recall.py": ["QUERY"],
     "memory/recall.py": ["DOCUMENT", "DOCUMENT"],  # fact texts compared entry-to-entry
     "memory/reflection/similarity.py": ["DOCUMENT"],
-    "app/memory_server/knowledge_routes.py": ["RAW", "RAW"],
+    # Cards (embed, embed_batch) in the document form; what searches them
+    # (embed_query, embed_queries) in the query form.
+    "app/memory_server/knowledge_routes.py": ["DOCUMENT", "DOCUMENT", "QUERY", "QUERY"],
     "scripts/runtime_memory_baseline.py": ["DOCUMENT"],
     "scripts/runtime_memory_soak.py": ["DOCUMENT"],
 }

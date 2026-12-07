@@ -177,7 +177,10 @@ async def test_offline_client_uses_the_given_offset_and_keeps_it_through_prime_c
     from main_logic.omni_offline_client import OmniOfflineClient
 
     client = OmniOfflineClient(
-        base_url="https://dashscope.aliyuncs.com/compatible-mode/v1", api_key="k", model="qwen3.8-flash"
+        base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+        api_key="k",
+        model="qwen3.8-flash",
+        api_protocol="qwen",
     )
     try:
         memory = _memory_text()

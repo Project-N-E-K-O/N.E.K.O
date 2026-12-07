@@ -112,6 +112,54 @@ async def test_discard_owner_survives_caller_cancellation_and_blocks_late_flush(
         await service.stop()
 
 
+async def test_cancelled_record_write_keeps_discard_behind_the_disk_write(tmp_path, monkeypatch):
+    service = KnowledgeService(tmp_path)
+    await service.start()
+    stamp = "2026-01-01T00:00:00Z"
+    job = ImportJob("d" * 32, "demo-memes", "queued", stamp, stamp)
+    service._remember_job(job)
+    record = service.root / "jobs" / (job.job_id + ".json")
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+    write_json = module.atomic_write_json
+
+    def pause_write(path, data):
+        if path == record and data["state"] == "cancelled":
+            started.set()
+            try:
+                assert release.wait(10)
+                return write_json(path, data)
+            finally:
+                finished.set()
+        return write_json(path, data)
+
+    monkeypatch.setattr(module, "atomic_write_json", pause_write)
+    cancel_request = discard_request = None
+    try:
+        await service._persist_job(job)
+        cancel_request = asyncio.create_task(service.cancel_job(job.job_id))
+        assert await asyncio.to_thread(started.wait, 5)
+        cancel_request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancel_request
+        assert service._job_persist_lock.locked(), "the cancelled caller released a running write's lock"
+
+        discard_request = asyncio.create_task(service.discard_job(job.job_id))
+        release.set()
+        assert await asyncio.wait_for(discard_request, 5)
+        assert finished.is_set()
+        assert not record.exists()
+
+        await service.stop()
+        service = KnowledgeService(tmp_path)
+        await service.start()
+        assert service.list_jobs() == []
+    finally:
+        release.set()
+        await asyncio.gather(*(task for task in (cancel_request, discard_request) if task is not None),
+                             return_exceptions=True)
+        await service.stop()
+
+
 @pytest.mark.parametrize("read_before_discard", [False, True])
 async def test_retry_and_discard_keep_only_independently_owned_inputs(tmp_path, monkeypatch, read_before_discard):
     service = KnowledgeService(tmp_path)

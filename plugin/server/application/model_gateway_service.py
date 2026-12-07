@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     import httpx
 
 from plugin.server.domain.model_config import ModelSlot, wire_protocol
-from plugin.server.infrastructure.host_model_slots import adapt_host_follow_request, client_headers
+from plugin.server.infrastructure.host_model_slots import adapt_host_follow_request, client_headers, slot_dialect
 from plugin.server.model_gateway import anthropic, openai
 from plugin.server.model_gateway.errors import ModelGatewayError, upstream_error
 from plugin.server.model_gateway.observation import AttemptObservation
@@ -51,7 +51,7 @@ def _headers(slot: ModelSlot) -> dict[str, str]:
     headers = ensure_user_agent({"Accept": "application/json, text/event-stream", "Content-Type": "application/json"})
     if slot.protocol == "anthropic_messages":
         headers["anthropic-version"] = "2023-06-01"
-        headers.update(client_headers(slot.protocol, slot.base_url))
+        headers.update(client_headers(slot.protocol, slot_dialect(slot)))
         if slot.api_key:
             headers["x-api-key"] = slot.api_key
     elif slot.api_key:

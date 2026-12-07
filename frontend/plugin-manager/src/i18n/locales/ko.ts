@@ -291,6 +291,7 @@ export default {
       package_capacity_exceeded: "팩이 용량 제한을 초과합니다.",
       package_unsupported_format: "지원하지 않는 지식 팩 형식입니다.",
       package_embedding_identity_mismatch: "팩의 벡터가 필요한 모델 사양과 일치하지 않습니다.",
+      package_unsupported_embedding_spec: "이 팩의 벡터가 사용하는 모델 사양이 지원되지 않거나 올바르지 않습니다. 더 새로운 버전의 앱에서 만든 팩이라면 먼저 앱을 업데이트하세요.",
       market_auth_required: "먼저 마켓에 로그인하세요.",
       market_not_connected: "공개하기 전에 마켓에 연결하세요.",
       market_publication_not_confirmed: "먼저 공개 범위를 확인하세요.",

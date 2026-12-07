@@ -3157,6 +3157,7 @@ class TaskAgentManager(
             ttl_info = await self._model_capabilities.cache_ttl_info(
                 getattr(model, "base_url", None),
                 model.model,
+                dialect=getattr(model, "api_protocol", None),
             )
         except asyncio.CancelledError:
             raise
@@ -3803,10 +3804,12 @@ class TaskAgentManager(
         # hours, and other commissions of the session are worked on
         # meanwhile. Woken, it waits for its session like any other.)
         del self._held_by[session_id]
-        if same_session:
+        if same_session and not commission.resting:
             # Nothing more is asked of the user for it, and nobody is told
             # to hand anything over: it is over (taken up again, a stuck
-            # one is asked about anew).
+            # one is asked about anew). A resting commission stays in the
+            # same round until it ends, so its usage refusal and remaining
+            # wind-up requests stay on record.
             self._usage_settled(commission)
         if self._queue:
             self._spawn(self._start_next())
@@ -3849,6 +3852,8 @@ class TaskAgentManager(
             self._side_said.pop(commission.id, None)
             if commission.id not in self._sessions:
                 self._notes.pop(commission.id, None)
+                if not commission.session_id or self._held_by.get(commission.session_id) != commission.id:
+                    self._usage_settled(commission)
         if commission.status in ("done", "cancelled"):
             desk = getattr(self, "plugin_desk", None)
             if desk is not None:

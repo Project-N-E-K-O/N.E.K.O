@@ -821,7 +821,7 @@ class NumericV2MetricEvaluator:
             )
         config = await _model_config(self.config_manager)
         # Override registered thinking parameters for this call only, without changing ordinary chat/later quick-review settings.
-        extra_body = focus_extra_body(str(config["model"]), str(config["base_url"])) if dispute_review else None
+        extra_body = focus_extra_body(str(config["model"]), config.get("api_protocol")) if dispute_review else None
         # A chat_template slot turns thinking on through chat_template_kwargs
         # (thinking_on below), so it needs no registered focus form.
         if (
@@ -960,7 +960,8 @@ class NumericV2MetricEvaluator:
                 max_retries=0,
                 max_completion_tokens=output_budget,
                 **({"extra_body": extra_body} if dispute_review else {}),
-                **({"thinking_on": True} if dispute_review and config.get("api_protocol") else {}),
+                **({"thinking_on": True} if dispute_review and normalize_api_protocol(
+                    config.get("api_protocol")) == API_PROTOCOL_CHAT_TEMPLATE else {}),
             )
             async with client:
                 def output_schema(**kwargs):
@@ -1033,7 +1034,8 @@ class NumericV2MetricEvaluator:
                 max_completion_tokens=(NUMERIC_V2_DISPUTE_JUDGE_MAX_OUTPUT_TOKENS if dispute_review
                                        else NUMERIC_V2_TRANSITION_JUDGE_MAX_OUTPUT_TOKENS),
                 **({"extra_body": extra_body} if dispute_review else {}),
-                **({"thinking_on": True} if dispute_review and config.get("api_protocol") else {}),
+                **({"thinking_on": True} if dispute_review and normalize_api_protocol(
+                    config.get("api_protocol")) == API_PROTOCOL_CHAT_TEMPLATE else {}),
             )
             schema = {"type": "object", "properties": {
                 "body_violations": {"type": "array", "maxItems": 1,
