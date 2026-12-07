@@ -932,3 +932,130 @@ async def test_backfill_write_awaits_retirement_before_releasing_data_lock_on_ca
     on_disk = await pm.aload_pending_corrections("Xiaotian")
     assert len(on_disk) == 3
     assert any(row.get("old_text") == "Concurrent old" for row in on_disk)
+
+
+@pytest.mark.asyncio
+async def test_duplicate_explicit_id_preserves_committed_normal_replay_and_clarification_receipt(
+    tmp_path,
+):
+    """When a committed normal row and a needs_confirm row share an explicit correction_id,
+    the normal row keeps its replay ID (0 LLM calls) while the reassigned needs_confirm row
+    keeps the old ID in clarification_receipt_id so amark_clarification_surfaced still maps."""
+    from memory.persona import corrections as corrections_mod
+
+    pm, _ = _install(str(tmp_path))
+    await _seed_master_fact(
+        pm, "Xiaotian", "Already committed preference",
+        applied_correction_id="shared_committed_x",
+        applied_correction_ids=["shared_committed_x"],
+    )
+    await _seed_master_fact(pm, "Xiaotian", "Clarify old")
+    await corrections_mod.atomic_write_json_async(
+        pm._corrections_path("Xiaotian"),
+        [
+            {
+                "correction_id": "shared_committed_x",
+                "entity": "master",
+                "old_text": "Old preference",
+                "new_text": "Already committed preference",
+                "created_at": "2026-01-01T00:00:00",
+            },
+            {
+                "correction_id": "shared_committed_x",
+                "entity": "master",
+                "old_text": "Clarify old",
+                "new_text": "Clarify new",
+                "status": "needs_confirm",
+                "clarification_marked_at": 1_700_000_000.0,
+                "clarification_ask_count": 0,
+                "clarification_last_surfaced_at": None,
+                "created_at": "2026-01-02T00:00:00",
+            },
+        ],
+        indent=2,
+        ensure_ascii=False,
+    )
+
+    llm, calls = _make_counting_llm(
+        error=AssertionError("Committed normal row must hit zero-LLM replay precheck"),
+    )
+    with patch("utils.llm_client.create_chat_llm", return_value=llm):
+        resolved = await pm.resolve_corrections("Xiaotian")
+
+    assert resolved == 1
+    assert calls == []
+    remaining = await pm.aload_pending_corrections("Xiaotian")
+    assert len(remaining) == 1
+    assert remaining[0]["status"] == "needs_confirm"
+    assert remaining[0]["correction_id"] != "shared_committed_x"
+    assert remaining[0]["clarification_receipt_id"] == "shared_committed_x"
+
+    # In-flight receipt carrying the old ID still increments the needs_confirm row.
+    recorded = await pm.amark_clarification_surfaced(
+        "Xiaotian", ["shared_committed_x"], count_ask=True, now=1_700_000_100.0,
+    )
+    assert recorded == ["shared_committed_x"]
+    after_surface = await pm.aload_pending_corrections("Xiaotian")
+    assert after_surface[0]["clarification_ask_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_empty_queue_returns_zero_without_raising_during_snapshot_recovery(tmp_path):
+    """When persona_corrections.json is absent or empty, resolve_corrections must return 0
+    without raising LongTermMemoryRecoveryRequired on every post_turn tick."""
+    from memory.long_term_sync import JOURNAL
+    from memory.persona import corrections as corrections_mod
+
+    pm, _ = _install(str(tmp_path))
+    await _seed_master_fact(pm, "Xiaotian", "Existing fact")
+    journal_path = os.path.join(str(tmp_path), "Xiaotian", JOURNAL)
+    with open(journal_path, "w", encoding="utf-8") as f:
+        json.dump({"phase": "open"}, f)
+
+    # Case 1: queue file missing.
+    assert await pm.resolve_corrections("Xiaotian") == 0
+
+    # Case 2: queue file exists and is empty [].
+    await corrections_mod.atomic_write_json_async(
+        pm._corrections_path("Xiaotian"), [], indent=2, ensure_ascii=False,
+    )
+    assert await pm.resolve_corrections("Xiaotian") == 0
+
+
+@pytest.mark.asyncio
+async def test_mixed_batch_llm_error_swallows_unexpected_drain_exception_and_returns_zero(
+    tmp_path, monkeypatch,
+):
+    """Best-effort pre-applied drain after an LLM failure must swallow recovery/value errors
+    and return 0 rather than leaking exceptions out of the LLM-failure fallback."""
+    from memory.long_term_sync import LongTermMemoryRecoveryRequired
+    from memory.persona import corrections as corrections_mod
+
+    pm, _ = _install(str(tmp_path))
+    await _seed_master_fact(
+        pm, "Xiaotian", "Done text",
+        applied_correction_id="cid_done_err",
+        applied_correction_ids=["cid_done_err"],
+    )
+    await _seed_master_fact(pm, "Xiaotian", "Fresh old")
+    await pm._aqueue_correction("Xiaotian", "Done old", "Done text", "master")
+    await pm._aqueue_correction("Xiaotian", "Fresh old", "Fresh new", "master")
+    q = await pm.aload_pending_corrections("Xiaotian")
+    q[0]["correction_id"] = "cid_done_err"
+    await corrections_mod.atomic_write_json_async(
+        pm._corrections_path("Xiaotian"), q, indent=2, ensure_ascii=False,
+    )
+
+    async def _fail_drain(*_args, **_kwargs):
+        raise LongTermMemoryRecoveryRequired()
+
+    monkeypatch.setattr(pm, "_apply_correction_results", _fail_drain)
+    llm, calls = _make_counting_llm(error=RuntimeError("upstream failure"))
+    with patch("utils.llm_client.create_chat_llm", return_value=llm):
+        resolved = await pm.resolve_corrections("Xiaotian")
+
+    assert resolved == 0
+    assert len(calls) == 1
+    rem = await pm.aload_pending_corrections("Xiaotian")
+    fresh_row = next(r for r in rem if r["old_text"] == "Fresh old")
+    assert fresh_row.get("resolve_attempts") == 1

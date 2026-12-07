@@ -706,9 +706,29 @@ def _find_ambiguous_correction_identities(
     return ambiguous
 
 
+def _has_target_ambiguous_identities(
+    corrections: list[dict],
+    target_indices: set[int],
+) -> bool:
+    """Return True when any row in ``target_indices`` has a duplicated queue identity."""
+    if not corrections or not target_indices:
+        return False
+    ambiguous_all = _find_ambiguous_correction_identities(corrections)
+    if not ambiguous_all:
+        return False
+    return any(
+        0 <= idx < len(corrections)
+        and (identity := _correction_queue_identity(corrections[idx])) is not None
+        and identity in ambiguous_all
+        for idx in target_indices
+    )
+
+
 def _backfill_ambiguous_correction_ids(
     corrections: list[dict],
     target_indices: set[int],
+    *,
+    persona: object = None,
 ) -> bool:
     """Assign unique ``correction_id`` values to ambiguous rows affecting ``target_indices``.
 
@@ -717,6 +737,10 @@ def _backfill_ambiguous_correction_ids(
     extra queue writes. Duplicate legacy rows (and accidentally duplicated
     explicit IDs) get durable unique IDs before LLM invocation so every row
     can be unambiguously matched, stamped, and replayed without extra LLM calls.
+    When an explicit ID is duplicated, a row already committed in ``persona``
+    retains its original replay ID, while any reassigned ``needs_confirm`` row
+    preserves the original ID in ``clarification_receipt_id`` so an in-flight
+    ``amark_clarification_surfaced`` receipt still maps to the asked row.
     """
     if not corrections or not target_indices:
         return False
@@ -747,6 +771,20 @@ def _backfill_ambiguous_correction_ids(
             idx for idx, row in enumerate(corrections)
             if isinstance(row, dict) and _correction_queue_identity(row) == ident
         ]
+        applied_normal_indices: list[int] = []
+        if isinstance(persona, dict):
+            for idx in matching_indices:
+                row = corrections[idx]
+                if is_clarification_pending(row) or is_pending_settle_sync(row):
+                    continue
+                scope_info = _resolve_correction_item_scope(row)
+                if (
+                    scope_info is not None
+                    and _is_correction_already_applied(
+                        persona, scope_info[0], scope_info[1], cid,
+                    )
+                ):
+                    applied_normal_indices.append(idx)
         clarification_candidates: list[tuple[float, int]] = []
         for idx in matching_indices:
             row = corrections[idx]
@@ -759,7 +797,12 @@ def _backfill_ambiguous_correction_ids(
                 clarification_candidates.append(
                     (marked_ts if marked_ts is not None else 0.0, idx)
                 )
-        if clarification_candidates:
+        if applied_normal_indices:
+            # Preserve the replay identity of a row already committed in persona
+            # so replay still hits the zero-LLM pre-check; any reassigned
+            # needs_confirm sibling keeps the old ID in clarification_receipt_id.
+            explicit_keeper_idx[cid] = applied_normal_indices[0]
+        elif clarification_candidates:
             # Prefer keeping the original ID on the earliest needs_confirm row
             # (matching get_due_clarification's selection order) so an in-flight
             # amark_clarification_surfaced receipt still maps to the asked row.
@@ -796,6 +839,11 @@ def _backfill_ambiguous_correction_ids(
         else:
             existing_cid = identity[1]
             if idx != explicit_keeper_idx.get(existing_cid):
+                if (
+                    is_clarification_pending(row)
+                    and not str(row.get('clarification_receipt_id') or '').strip()
+                ):
+                    row['clarification_receipt_id'] = existing_cid
                 row['correction_id'] = _mint_unique_cid()
                 changed = True
     return changed
@@ -1650,6 +1698,24 @@ class CorrectionsMixin:
             return []
         return []
 
+    def _load_corrections_under_fence_sync(self, name: str) -> list[dict] | None:
+        """Read ``persona_corrections.json`` inside the snapshot recovery fence off the event loop.
+
+        Returns ``None`` when the queue file does not exist on disk so callers
+        that mocked ``aload_pending_corrections`` are unaffected; raises
+        ``LongTermMemoryRecoveryRequired`` whenever recovery is pending or the
+        snapshot generation advances mid-read.
+        """
+        from memory.long_term_sync import consistent_view_read, require_consistent_views
+
+        path = self._corrections_path_readonly(name)
+        if not path or not os.path.exists(path):
+            return None
+        char_dir = os.path.dirname(path)
+        require_consistent_views(char_dir)
+        with consistent_view_read(path):
+            return self.load_pending_corrections(name)
+
     async def resolve_corrections(
         self,
         name: str,
@@ -1705,84 +1771,95 @@ class CorrectionsMixin:
             pre_applied_pairs: list[tuple[int, dict]] = []
             llm_pairs: list[tuple[int, dict]] = []
 
-            from memory.long_term_sync import (
-                consistent_view_read,
-                require_consistent_views,
-            )
+            from memory.long_term_sync import require_consistent_views
+
+            def _select_batch_pairs(rows: list[dict]) -> tuple[list[tuple[int, dict]], object]:
+                # Keep each batch within one isolation domain: all legacy private chats count as one domain (byte-for-byte compatible with
+                # pre-upgrade behavior); each @subject / scoped section is a separate domain.
+                # Without domain separation, memory text from different groups/private chats would appear together in one correction
+                # prompt, and irreversible keep/merge decisions could be influenced by neighboring domains'
+                # context (rewriting merged text could even mix up their wording). Entries outside this domain stay in
+                # the queue; the next resolve trigger processes whichever domain reaches the FIFO head.
+                selected: list[tuple[int, dict]] = []
+                domain_selected = None
+                for i, item in enumerate(rows):
+                    if is_clarification_pending(item) or is_pending_settle_sync(item):
+                        continue
+                    if safe_int_field(item, 'resolve_attempts') >= MEMORY_LIVENESS_MAX_ATTEMPTS:
+                        continue
+                    old_text = item.get('old_text', '')
+                    new_text = item.get('new_text', '')
+                    if old_text and new_text:
+                        entity_raw = item.get('entity')
+                        entity = (
+                            entity_raw.strip()
+                            if isinstance(entity_raw, str) else ''
+                        )
+                        if not entity:
+                            # A malformed correction with missing/empty/non-string entity is neither legacy
+                            # nor scoped: skip it for this batch and leave it queued (fail-closed,
+                            # matching how scopes.py read paths handle corrupt descriptors).
+                            continue
+                        if entity.startswith(SCOPED_PERSONA_PREFIX):
+                            # Domain = (section key, scope): custom
+                            # scopes for the same kind/id are separate isolation domains and must not share a batch. Old queue entries without a
+                            # scope field belong to the default scope (=key).
+                            domain = (
+                                entity,
+                                item.get('scope')
+                                or entity[len(SCOPED_PERSONA_PREFIX):],
+                            )
+                        else:
+                            domain = '__legacy__'
+                        if domain_selected is None:
+                            domain_selected = domain
+                        elif domain != domain_selected:
+                            continue
+                        selected.append((i, item))
+                    if len(selected) >= PERSONA_CORRECTION_BATCH_LIMIT:
+                        break
+                return selected, domain_selected
 
             for _attempt in range(2):
                 needs_settle_prune = False
                 async with self._get_alock(name):
-                    char_dir = os.path.join(str(self._config_manager.memory_dir), name)
-                    corrections_path = self._corrections_path_readonly(name)
-                    # Check snapshot recovery fence before reading/mutating the
-                    # queue so a half-recovered view is never written back to disk.
-                    await asyncio.to_thread(require_consistent_views, char_dir)
-                    if corrections_path is not None:
-                        with consistent_view_read(corrections_path):
-                            corrections = await self.aload_pending_corrections(name)
-                    else:
-                        corrections = await self.aload_pending_corrections(name)
+                    corrections = await self.aload_pending_corrections(name)
                     if not corrections:
                         return 0
                     if _attempt == 0 and any(is_pending_settle_sync(c) for c in corrections):
                         needs_settle_prune = True
                     else:
-                        # Keep each batch within one isolation domain: all legacy private chats count as one domain (byte-for-byte compatible with
-                        # pre-upgrade behavior); each @subject / scoped section is a separate domain.
-                        # Without domain separation, memory text from different groups/private chats would appear together in one correction
-                        # prompt, and irreversible keep/merge decisions could be influenced by neighboring domains'
-                        # context (rewriting merged text could even mix up their wording). Entries outside this domain stay in
-                        # the queue; the next resolve trigger processes whichever domain reaches the FIFO head.
-                        pairs = []
-                        batch_domain = None
-                        for i, item in enumerate(corrections):
-                            if is_clarification_pending(item) or is_pending_settle_sync(item):
-                                continue
-                            if safe_int_field(item, 'resolve_attempts') >= MEMORY_LIVENESS_MAX_ATTEMPTS:
-                                continue
-                            old_text = item.get('old_text', '')
-                            new_text = item.get('new_text', '')
-                            if old_text and new_text:
-                                entity_raw = item.get('entity')
-                                entity = (
-                                    entity_raw.strip()
-                                    if isinstance(entity_raw, str) else ''
-                                )
-                                if not entity:
-                                    # A malformed correction with missing/empty/non-string entity is neither legacy
-                                    # nor scoped: skip it for this batch and leave it queued (fail-closed,
-                                    # matching how scopes.py read paths handle corrupt descriptors).
-                                    continue
-                                if entity.startswith(SCOPED_PERSONA_PREFIX):
-                                    # Domain = (section key, scope): custom
-                                    # scopes for the same kind/id are separate isolation domains and must not share a batch. Old queue entries without a
-                                    # scope field belong to the default scope (=key).
-                                    domain = (
-                                        entity,
-                                        item.get('scope')
-                                        or entity[len(SCOPED_PERSONA_PREFIX):],
-                                    )
-                                else:
-                                    domain = '__legacy__'
-                                if batch_domain is None:
-                                    batch_domain = domain
-                                elif domain != batch_domain:
-                                    continue
-                                pairs.append((i, item))
-                            if len(pairs) >= PERSONA_CORRECTION_BATCH_LIMIT:
-                                break
+                        pairs, batch_domain = _select_batch_pairs(corrections)
                         if not pairs:
                             return 0
+                        char_dir = os.path.join(str(self._config_manager.memory_dir), name)
+                        # Before writing backfilled IDs, re-read the queue inside the
+                        # snapshot consistency fence off the event loop so a half-recovered
+                        # view is never written back to disk.
+                        if _has_target_ambiguous_identities(
+                            corrections, {i for i, _ in pairs},
+                        ):
+                            fenced_corrections = await asyncio.to_thread(
+                                self._load_corrections_under_fence_sync, name,
+                            )
+                            if fenced_corrections is not None:
+                                corrections = fenced_corrections
+                                if not corrections:
+                                    return 0
+                                pairs, batch_domain = _select_batch_pairs(corrections)
+                                if not pairs:
+                                    return 0
                         # Read persona under the snapshot consistency fence BEFORE
                         # any queue backfill write so a pending recovery aborts
                         # without mutating persona_corrections.json.
                         persona_view = await self._apeek_persona_locked(name)
                         # Assign durable correction_id values to ambiguous duplicate
-                        # legacy rows before calling the LLM so every row in the
-                        # batch carries a non-empty, unambiguous replay token.
+                        # rows before calling the LLM so every row in the batch
+                        # carries a non-empty, unambiguous replay token.
                         if _backfill_ambiguous_correction_ids(
-                            corrections, {i for i, _ in pairs},
+                            corrections,
+                            {i for i, _ in pairs},
+                            persona=persona_view,
                         ):
                             await asyncio.to_thread(require_consistent_views, char_dir)
                             assert_cloudsave_writable(
@@ -1942,7 +2019,7 @@ class CorrectionsMixin:
                             refresh_pending=True,
                             pre_applied_indices=pre_applied_indices,
                         )
-                    except (MaintenanceModeError, OSError) as drain_exc:
+                    except Exception as drain_exc:  # noqa: BLE001
                         logger.debug(
                             "[Persona] %s: pre-applied correction drain skipped after LLM error: %s",
                             name, type(drain_exc).__name__,
@@ -3408,7 +3485,12 @@ class CorrectionsMixin:
                 # _is_blocked_by_retirement so an explicit user decision can
                 # override an automated introspection retirement while leaving
                 # existing tombstones untouched.
-                if action == "keep_old" or already_applied:
+                if already_applied:
+                    logger.info(
+                        "[Persona] %s: manual correction skipped as already applied (action=%s entity=%s)",
+                        name, action, entity,
+                    )
+                elif action == "keep_old":
                     pass
                 elif action == "keep_both":
                     text_to_add = final_text or new_text
@@ -4447,9 +4529,17 @@ class CorrectionsMixin:
             persona = await asyncio.to_thread(self._read_persona_readonly, name)
             for item in raw:
                 cid = _clarification_id(item)
+                receipt_cid = (
+                    str(item.get('clarification_receipt_id') or '').strip()
+                    if isinstance(item, dict) else ''
+                )
+                matched_cid = (
+                    cid if cid in wanted
+                    else (receipt_cid if receipt_cid and receipt_cid in wanted else '')
+                )
                 if not is_clarification_pending(item):
-                    if cid and cid in wanted:
-                        reopened_race_ids.append(cid)
+                    if matched_cid:
+                        reopened_race_ids.append(matched_cid)
                     updated.append(item)
                     continue
                 ask_count = safe_int_field(item, 'clarification_ask_count')
@@ -4476,10 +4566,10 @@ class CorrectionsMixin:
                 in_prune_hold = asked_in_char_cooldown or (
                     pass_ts is not None and ts - pass_ts < pass_cooldown_seconds
                 )
-                if cid in wanted:
+                if matched_cid:
                     if not count_ask:
                         if pass_in_cooldown or counted_in_item_cooldown:
-                            already_recorded_ids.append(cid)
+                            already_recorded_ids.append(matched_cid)
                             updated.append(item)
                             continue
                         row = dict(item)
@@ -4494,13 +4584,13 @@ class CorrectionsMixin:
                         ):
                             row['clarification_last_counted_at'] = surfaced_ts
                         row['clarification_last_surfaced_at'] = ts
-                        matched_ids.append(cid)
+                        matched_ids.append(matched_cid)
                         updated.append(row)
                         continue
                     if counted_in_item_cooldown:
                         # Retry of an already-counted delivery inside the active
                         # per-item cooldown window: acknowledge without double-counting.
-                        already_recorded_ids.append(cid)
+                        already_recorded_ids.append(matched_cid)
                         updated.append(item)
                         continue
                     if ask_count < PERSONA_CLARIFICATION_MAX_ASKS:
@@ -4508,7 +4598,7 @@ class CorrectionsMixin:
                         row['clarification_ask_count'] = ask_count + 1
                         row['clarification_last_surfaced_at'] = ts
                         row['clarification_last_counted_at'] = ts
-                        matched_ids.append(cid)
+                        matched_ids.append(matched_cid)
                         updated.append(row)
                         continue
                 # Only prune unrelated settled rows when a consistent persona
@@ -4527,6 +4617,11 @@ class CorrectionsMixin:
                     pruned_settled_rows.append(item)
                     continue
                 updated.append(item)
+
+            handled_surfaced = set(matched_ids) | set(already_recorded_ids)
+            reopened_race_ids = [
+                r for r in reopened_race_ids if r not in handled_surfaced
+            ]
 
             if not matched_ids:
                 if reopened_race_ids:
