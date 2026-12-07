@@ -56,6 +56,10 @@ def fixture():
     # _on_tool_call consults these mixin helpers for every call.
     manager._self_settings_tool_name = lambda: "self_settings"
     manager._defers_acted_mark = lambda name: False
+    from main_logic.core.tool_calling import ToolCallingMixin
+
+    manager._toolkit_turn_owner = ToolCallingMixin._toolkit_turn_owner.__get__(manager)
+    manager._remember_bounded = ToolCallingMixin._remember_bounded.__get__(manager)
     return manager, calls
 
 
@@ -1005,8 +1009,9 @@ async def test_only_consent_or_scope_failures_drop_retained_snapshots(error, voi
         assert not crop.get("is_error") and crop["output"]["kind"] == "region"
 
 
+@pytest.mark.parametrize("replaced", [False, True])
 @pytest.mark.parametrize("error", ["scope_changed", "disabled"])
-async def test_a_void_scope_report_reaches_the_model_with_its_own_reason(error):
+async def test_a_void_scope_report_reaches_the_model_with_its_own_reason(error, replaced):
     """The report moves the capture owner (earlier evidence is void), but the
     call that received it is not superseded: the model is told to read again."""
     from unittest.mock import AsyncMock
@@ -1025,6 +1030,8 @@ async def test_a_void_scope_report_reaches_the_model_with_its_own_reason(error):
 
     async def fail(message):
         calls.append(message)
+        if replaced:
+            session._active_reply_owner = object()  # a new reply began meanwhile
         m.resolve_response(manager, manager.websocket, {
             "request_id": message["request_id"], "success": False, "error": error,
         })
@@ -1035,5 +1042,6 @@ async def test_a_void_scope_report_reaches_the_model_with_its_own_reason(error):
         call_id="void", name="read_current_screen", arguments={}, reply_owner=owner,
     ), invoking_session=session)
     assert m._owner(manager) != before
-    assert result.is_error and result.output["reason"] == error
-    assert result.output["message"] == m.text(error, None)
+    expected = "superseded" if replaced else error
+    assert result.is_error and result.output["reason"] == expected
+    assert result.output["message"] == m.text(expected, None)

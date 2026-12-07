@@ -490,8 +490,12 @@ class ToolCallingMixin:
             # The handler's own report that consent or the shared source is
             # gone moved the owner itself (earlier evidence is void); it
             # reaches the model as is, with its own guidance.
-            if reason and result.is_error and isinstance(result.output, dict) and (
+            # Only that move: a replaced session or reply still wins.
+            if reason == "superseded" and result.is_error and isinstance(result.output, dict) and (
                 result.output.get("reason") in ("disabled", "scope_changed")
+            ) and capture_owner[:-1] == _owner(self)[:-1] and (
+                call.reply_owner is None
+                or call.reply_owner == getattr(self.session, "_active_reply_owner", None)
             ):
                 reason = None
             if reason:

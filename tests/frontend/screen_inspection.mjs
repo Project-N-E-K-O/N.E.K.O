@@ -727,4 +727,18 @@ for (const stale of ['replaced','closing']) {
     await run({operation:'overview',request_id:stale},f.state,f.socket);
     assert.deepEqual(f.captures,[]); assert.deepEqual(f.sent,[]);
 }
+// Choosing another native window tells the backend at once, as a shared-tab switch does.
+await test('reselecting a native window sends the invalidate notice', async () => {
+    const f = sharingFixture({sources: [{id: 'screen:1', name: 'Screen'}, {id: 'window:2', name: 'Editor'},
+        {id: 'window:3', name: 'Mail'}]});
+    await f.window.selectScreenSource('window:2', 'Editor');
+    f.sent.length = 0;
+    await f.window.selectScreenSource('window:2', 'Editor');
+    assert.deepEqual(f.sent, [], 'the same choice again changes nothing');
+    await f.window.selectScreenSource('window:3', 'Mail');
+    assert.deepEqual(f.sent.filter(m => m.action === 'proactive_vision_invalidate').length, 1);
+    f.sent.length = 0; f.socket.readyState = 3;
+    await f.window.selectScreenSource('window:2', 'Editor');
+    assert.deepEqual(f.sent, [], 'nothing goes out on a closed connection');
+});
 completed = true;

@@ -487,7 +487,8 @@ async def test_astream_cache_downgrade_resend_can_be_vetoed(client_kind, allowed
         asked.append(True)
         return allowed
 
-    rejection = _FakeAPIError("unknown field cache_control", status_code=400)
+    # A generic 400 that names no field: the Anthropic client's one probe.
+    rejection = _FakeAPIError("invalid request body", status_code=400)
     if client_kind == "openai":
         llm = create_chat_llm("qwen3.8-flash", DASHSCOPE_URL, "k", explicit_cache=True)
 
@@ -510,7 +511,8 @@ async def test_astream_cache_downgrade_resend_can_be_vetoed(client_kind, allowed
         llm._aclient.chat.completions.create = _create
     else:
         llm = create_chat_llm(
-            "claude-sonnet-4-6", ANTHROPIC_URL, "k", provider_type="anthropic", explicit_cache=True
+            "gateway-model", "https://gateway.example.com", "k", provider_type="anthropic",
+            explicit_cache=True,
         )
 
         class _Stream:
@@ -546,6 +548,8 @@ async def test_astream_cache_downgrade_resend_can_be_vetoed(client_kind, allowed
                 [c async for c in llm.astream(messages, before_cache_retry=before_cache_retry)]
             assert len(calls) == 1
             assert llm._cache_control_rejected is False
+            # The veto spends nothing: a later request may still probe.
+            assert getattr(llm, "_cache_control_probed", False) is False
         assert asked == [True]
         assert all("before_cache_retry" not in call for call in calls)
     finally:

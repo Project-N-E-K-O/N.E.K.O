@@ -114,6 +114,8 @@ def failure(manager, code):
 
 
 def _owner(manager):
+    # The scope epoch stays last: tool dispatch tells a move of it alone
+    # (the handler's own void report) from a replaced session or reply.
     return (manager.session, manager.current_speech_id, id(manager.websocket), manager.websocket,
             getattr(manager, "_proactive_vision_revocation_epoch", 0),
             getattr(manager, "_screen_inspection_scope_epoch", 0))

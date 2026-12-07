@@ -69,6 +69,16 @@
         if (S.selectedScreenSourceId) screenSourceChoiceGeneration += 1;
         explicitScreenSourceSelectionGeneration = null;
         explicitScreenSourceSelectionTitle = null;
+        // The backend may hold evidence of the former source (a screen-read
+        // reply's frames, window list and snapshot ids) and send it on before
+        // it asks here again. This message moves its revocation epoch, so
+        // that evidence is released; like a shared-tab switch, it also stops
+        // proactive rounds in flight from using the screen.
+        try {
+            if (S.socket && S.socket.readyState === WebSocket.OPEN) {
+                S.socket.send(JSON.stringify({ action: 'proactive_vision_invalidate' }));
+            }
+        } catch (_) { }
     }
 
     function markCurrentScreenSourceSelectionExplicit(sourceTitle) {

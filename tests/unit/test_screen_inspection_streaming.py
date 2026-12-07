@@ -1146,9 +1146,10 @@ async def test_shared_tab_switch_notice_releases_this_replys_screen_evidence(pro
     assert manager._screen_inspection_state["images"] == {}
 
 
+@pytest.mark.parametrize("released_elsewhere", [False, True])
 @pytest.mark.parametrize("reenable", [False, True])
 @pytest.mark.parametrize("call", ["tool_round", "forced_final", "after_tools_refusal"])
-async def test_cache_downgrade_resend_rechecks_screen_consent(call, reenable, monkeypatch):
+async def test_cache_downgrade_resend_rechecks_screen_consent(call, reenable, released_elsewhere, monkeypatch):
     """The client's resend after a cache_control rejection must not carry a capture revoked meanwhile."""
     from main_logic.core.proactive import ProactiveMixin
 
@@ -1159,6 +1160,14 @@ async def test_cache_downgrade_resend_rechecks_screen_consent(call, reenable, mo
     recording = client.llm.astream
     snapshot = {}
     guards = []
+    live_slots = {}
+    revalidate = client._revalidate_screen_capture_slots
+
+    async def remember_slots(slots, bus_frames=None):
+        live_slots["args"] = (slots, bus_frames)
+        return await revalidate(slots, bus_frames)
+
+    client._revalidate_screen_capture_slots = remember_slots
 
     refused = []
 
@@ -1178,16 +1187,23 @@ async def test_cache_downgrade_resend_rechecks_screen_consent(call, reenable, mo
         # The first request after the screen read: the endpoint rejects its
         # cache_control markers, and the client resends what it already built.
         requests.append(copy.deepcopy(messages))
+        # The client resends the payload it built from this request, not the
+        # live messages: later releases do not reach that copy.
+        built = copy.deepcopy(messages)
 
         async def rejected_then_resent():
             snapshot["id"] = next(iter(manager._screen_inspection_state["images"]))
             ProactiveMixin.update_proactive_vision_consent(manager, False)
+            if released_elsewhere:
+                # Another check (e.g. a background plugin-bus copy) already
+                # released the capture from the live list.
+                await revalidate(*live_slots["args"])
             if reenable:
                 ProactiveMixin.update_proactive_vision_consent(manager, True)
             guards.append(before_cache_retry)
             if before_cache_retry is not None and not await before_cache_retry():
                 raise RuntimeError("400: unknown field cache_control")
-            async for chunk in recording(messages, **kwargs):
+            async for chunk in recording(built, **kwargs):
                 yield chunk
 
         return rejected_then_resent()

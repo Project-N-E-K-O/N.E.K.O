@@ -571,8 +571,8 @@ class _ToolingMixin(_TurnContextMixin):
                 # The captures are receipts now; the rebuilt request carries
                 # none, so this second pass has nothing left to veto.
                 logger.info(
-                    "OmniOfflineClient: screen consent ended while a request "
-                    "was pending; resending it without the screen captures"
+                    "OmniOfflineClient: screen evidence was released while a "
+                    "request was pending; resending it without the screen captures"
                 )
                 async for chunk in self._astream_declining_tools(
                     build_messages,
@@ -820,9 +820,18 @@ class _ToolingMixin(_TurnContextMixin):
         Given only while the request carries a screen capture (a slot with an
         owner), so requests without one call ``astream`` as before.
         """
-        if not any(len(slot) >= 5 and slot[4] is not None for slot in tool_image_slots or ()):
+        sent = [slot for slot in tool_image_slots or () if len(slot) >= 5 and slot[4] is not None]
+        if not sent:
             return None
-        return lambda: self._revalidate_screen_capture_slots(tool_image_slots, tool_bus_frames)
+
+        async def still_valid() -> bool:
+            # Judged by the slots this request was built with: one already
+            # released by another check (a background bus copy) is no longer
+            # in the live list, yet its capture is still in the built request.
+            live = await self._revalidate_screen_capture_slots(tool_image_slots, tool_bus_frames)
+            return live and all(any(slot is held for held in tool_image_slots) for slot in sent)
+
+        return still_valid
 
     async def _revalidate_screen_capture_slots(self, tool_image_slots, tool_bus_frames=None) -> bool:
         """Recheck screen consent at every provider-request boundary.

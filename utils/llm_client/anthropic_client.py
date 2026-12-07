@@ -1759,10 +1759,14 @@ class ChatAnthropic:
                         self._record_cache_downgrade(downgrade_mode)
                     break
                 except Exception as exc:
+                    probed = getattr(self, "_cache_control_probed", False)
                     fallback = self._cache_fallback_retry(payload, exc) if not yielded_any else None
-                    if fallback is not None and (
-                        before_cache_retry is None or await before_cache_retry()
-                    ):
+                    if fallback is not None and before_cache_retry is not None and not await before_cache_retry():
+                        # Vetoed: the one generic-400 probe was not spent, so
+                        # a later request can still downgrade.
+                        self._cache_control_probed = probed
+                        fallback = None
+                    if fallback is not None:
                         payload, downgrade_mode = fallback
                         usage_dict.clear()
                         replay_blocks.clear()
