@@ -2311,6 +2311,16 @@
             releaseScreenSharing(true, false, { resumeProactiveVision: false });
             return;
         }
+        // Only cached (a picker stream proactive vision or a screen read
+        // took): no manual share ends, so no screen_share_stopped. The backend
+        // may still hold evidence read from this stream; as for a shared-tab
+        // switch (capturehandlechange), move its revocation epoch so that
+        // evidence is released before the next request.
+        try {
+            if (S.socket && S.socket.readyState === WebSocket.OPEN) {
+                S.socket.send(JSON.stringify({ action: 'proactive_vision_invalidate' }));
+            }
+        } catch (_) { }
         S.screenCaptureStream = null;
         S.screenCaptureStreamLastUsed = null;
         if (S.screenCaptureStreamIdleTimer) {

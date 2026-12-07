@@ -1086,6 +1086,8 @@ async def test_a_plugin_tool_under_the_screen_name_takes_the_ordinary_path():
     ), invoking_session=session)
     assert isinstance(result, ToolResult) and not result.is_error, result.output
     assert result.screen_capture_owner is None
+    # The client keeps it an ordinary result (no screen receipt or redaction).
+    assert result.not_screen_evidence is True
     assert calls == []
     # Another source's tool is an action of the turn, as before.
     assert manager._turn_acted_through_tools is True

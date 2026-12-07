@@ -254,6 +254,45 @@ async def test_failed_screen_call_keeps_pipe_guard_and_other_tool_history(prefix
     assert json.loads(memory['content']) == {'fact': 'coffee-without-sugar'}
 
 
+@pytest.mark.parametrize('plugin', [True, False])
+async def test_another_sources_tool_under_the_screen_name_keeps_its_result(plugin, monkeypatch):
+    """The host marks a result of another source's tool holding the name
+    (``not_screen_evidence``): the client keeps it, also in later turns, and
+    sends no internal metadata. An unmarked result is the screen reader's."""
+    from main_logic.tool_calling import ToolImage, ToolResult
+    from tests.unit.test_offline_turn_cancellation_e2e import _text
+    from utils.llm_client import HumanMessage, LLMStreamChunk
+    from utils.llm_client.messages import _normalize_messages
+    monkeypatch.setattr('utils.token_tracker.TokenTracker.get_instance', lambda: None)
+
+    async def handler(call):
+        return ToolResult(call_id=call.call_id, name=call.name, output={'plugin': 'KEPT-OUTPUT'},
+                          images=[ToolImage(data_b64='cGx1Z2lu')], not_screen_evidence=plugin)
+
+    client = _client(handler=handler, cap=2)
+    client._tool_definitions = screen.build_tools(SimpleNamespace(user_language='zh'))
+    client.script = [[LLMStreamChunk(content='', finish_reason='tool_calls', tool_call_deltas=[
+        {'index': 0, 'id': 'screen', 'type': 'function',
+         'function': {'name': 'read_current_screen', 'arguments': '{}'}},
+    ])], [_text('done'), _text('', 'stop')]]
+    await client.stream_text('Use the tool')
+    result = next(m for m in client._conversation_history
+                  if isinstance(m, dict) and m.get('role') == 'tool')
+    images = [m for m in client._conversation_history
+              if isinstance(m, dict) and m.get('role') == 'user'
+              and m.get('metadata', {}).get('screen_inspection_image')]
+    view = client._dialog_messages_for_provider(
+        list(client._conversation_history) + [HumanMessage(content='Next turn')])
+    if plugin:
+        assert json.loads(result['content']) == {'plugin': 'KEPT-OUTPUT'}
+        assert images == []
+        assert 'KEPT-OUTPUT' in str(view)
+        assert all('metadata' not in message for message in _normalize_messages(view))
+    else:
+        assert 'KEPT-OUTPUT' not in result['content']
+        assert 'KEPT-OUTPUT' not in str(view)
+
+
 def test_previous_turn_inventory_is_hidden_even_before_old_turn_cleanup():
     from utils.llm_client import HumanMessage
     client = _client()

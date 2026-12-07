@@ -104,6 +104,24 @@ def _is_screen_image_message(message):
     return message_metadata(message).get("screen_inspection_image") is True
 
 
+def _is_screen_tool_result(result):
+    """Whether ``result`` gets the built-in screen reader's handling.
+
+    Another source's tool may hold the name; the host marks its results
+    (``not_screen_evidence``) and they stay ordinary tool results.
+    """
+    return result.name == "read_current_screen" and not getattr(result, "not_screen_evidence", False)
+
+
+def _is_screen_result_message(message):
+    """A screen reader's ``tool`` message (see ``_is_screen_tool_result``)."""
+    return (
+        isinstance(message, dict) and message.get("role") == "tool"
+        and message.get("name") == "read_current_screen"
+        and message_metadata(message).get("not_screen_evidence") is not True
+    )
+
+
 class _ToolingMixin(_TurnContextMixin):
     # The request view below splices the session's resident turn context
     # (``_turn_context``), so every client that builds one carries it.
@@ -262,10 +280,7 @@ class _ToolingMixin(_TurnContextMixin):
             0,
         )
         def is_screen_evidence(message):
-            return _is_screen_image_message(message) or (
-                isinstance(message, dict) and message.get("role") == "tool"
-                and message.get("name") == "read_current_screen"
-            )
+            return _is_screen_image_message(message) or _is_screen_result_message(message)
 
         released = {
             index for index, message in enumerate(paired[:last_user])
@@ -795,9 +810,7 @@ class _ToolingMixin(_TurnContextMixin):
         screen slot without an owner is released whenever any owner is stale.
         """
         message = slot[2]
-        if not (_is_screen_image_message(message) or (
-            isinstance(message, dict) and message.get("name") == "read_current_screen"
-        )):
+        if not (_is_screen_image_message(message) or _is_screen_result_message(message)):
             return False
         owner = slot[4] if len(slot) >= 5 else None
         return owner is None or any(owner == held for held in stale)
@@ -835,9 +848,7 @@ class _ToolingMixin(_TurnContextMixin):
             revoked = [
                 slot for slot in tool_image_slots
                 if any(slot is held for held in drained_slots) and (
-                    _is_screen_image_message(slot[2]) or (
-                        isinstance(slot[2], dict) and slot[2].get("name") == "read_current_screen"
-                    )
+                    _is_screen_image_message(slot[2]) or _is_screen_result_message(slot[2])
                 )
             ]
             tool_image_slots[:] = [
@@ -960,9 +971,7 @@ class _ToolingMixin(_TurnContextMixin):
             for slot in tool_image_slots:
                 if stale is None or self._screen_slot_is_stale(slot, stale):
                     message = slot[2]
-                    if stale is None and not (_is_screen_image_message(message) or (
-                        isinstance(message, dict) and message.get("name") == "read_current_screen"
-                    )):
+                    if stale is None and not (_is_screen_image_message(message) or _is_screen_result_message(message)):
                         retained_slots.append(slot)
                     else:
                         revoked_screen_slots.append(slot)
@@ -971,7 +980,7 @@ class _ToolingMixin(_TurnContextMixin):
             tool_image_slots[:] = retained_slots
             image_results[:] = [
                 item for item in image_results
-                if item[0].name != "read_current_screen" or (
+                if not _is_screen_tool_result(item[0]) or (
                     stale is not None
                     and getattr(item[0], "screen_capture_owner", None) is not None
                     and not any(item[0].screen_capture_owner == held for held in stale)
@@ -1018,15 +1027,20 @@ class _ToolingMixin(_TurnContextMixin):
                     "name": tool_call.name,
                     "content": result.output_as_json_string(),
                 }
+                if getattr(result, "not_screen_evidence", False):
+                    # Another source's tool under the screen reader's name:
+                    # internal metadata (never sent) keeps it ordinary.
+                    tool_result_message["metadata"] = {"not_screen_evidence": True}
+                screen_result = _is_screen_tool_result(result)
                 messages.append(tool_result_message)
                 tool_results.append(tool_result_message)
-                if tool_call.name == "read_current_screen" and tool_image_slots is not None:
+                if screen_result and tool_image_slots is not None:
                     if result.is_error and isinstance(result.output, dict) and result.output.get("reason") in (
                         "disabled", "scope_changed", "superseded",
                     ):
                         await revoke_stale_screen_evidence(denied=True)
                 if (
-                    tool_call.name == "read_current_screen" and tool_image_slots is not None
+                    screen_result and tool_image_slots is not None
                     and not result.is_error
                 ):
                     # A failure carries no evidence and stays readable: a
@@ -1272,7 +1286,7 @@ class _ToolingMixin(_TurnContextMixin):
 
         # Screen inspection needs overview + window + crop + one re-check.
         # Other tools retain their existing image-count and byte budgets.
-        if result.name == 'read_current_screen':
+        if _is_screen_tool_result(result):
             from main_logic.screen_inspection import MAX_IMAGES as image_limit
         else:
             image_limit = _TOOL_IMAGE_TURN_MAX_COUNT
@@ -1348,7 +1362,7 @@ class _ToolingMixin(_TurnContextMixin):
             "content": content,
             "metadata": {CACHE_EPHEMERAL_KEY: True},
         }
-        if result.name == "read_current_screen":
+        if _is_screen_tool_result(result):
             # Internal metadata survives history serialization but is omitted
             # from provider messages. A concurrent new turn can now release its
             # request view without mutating the old provider's in-flight image.
@@ -1378,7 +1392,7 @@ class _ToolingMixin(_TurnContextMixin):
         placeholder = _loc(TOOL_IMAGE_HISTORY_PLACEHOLDER, lang).format(
             tool_name=result.name, recall_suffix=recall_suffix,
         )
-        if result.name == "read_current_screen":
+        if _is_screen_tool_result(result):
             from config.prompts.prompts_screen_inspection import text as screen_text
             placeholder = screen_text("released", lang)
         slots.append((messages, index, message, placeholder))

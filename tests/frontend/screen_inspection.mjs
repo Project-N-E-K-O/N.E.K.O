@@ -762,4 +762,23 @@ await test('remapping the remembered window by title sends no invalidate notice'
     await f.window.selectScreenSource('window:3', 'Mail');
     assert.equal(f.sent.filter(m => m.action === 'proactive_vision_invalidate').length, 1);
 });
+// A picker stream only cached for proactive vision (no manual share) that
+// the browser ends: the backend may hold evidence read from it, so it is told
+// at once, as for a shared-tab switch. A stream no longer cached sends nothing.
+await test('a cached-only picker stream that ends sends the invalidate notice', async () => {
+    const f = sharingFixture();
+    const stream = sharedStream('monitor');
+    f.mediaDevices.getUserMedia = async () => { throw new Error('native capture unavailable'); };
+    f.mediaDevices.getDisplayMedia = async () => stream;
+    assert.equal(await f.window.acquireOrReuseCachedStream({allowPrompt: true}), stream);
+    assert.equal(f.state.screenCaptureStream, stream);
+    f.sent.length = 0;
+    f.window.appScreen.handleScreenCaptureTrackEnded(sharedStream('monitor'));
+    assert.deepEqual(f.sent, [], 'an uncached stream ending tells nothing');
+    assert.equal(f.state.screenCaptureStream, stream);
+    f.window.appScreen.handleScreenCaptureTrackEnded(stream);
+    assert.equal(f.state.screenCaptureStream, null);
+    assert.equal(f.sent.filter(m => m.action === 'proactive_vision_invalidate').length, 1);
+    assert.equal(f.sent.filter(m => m.action === 'screen_share_stopped').length, 0);
+});
 completed = true;

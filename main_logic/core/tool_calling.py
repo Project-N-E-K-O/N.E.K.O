@@ -514,6 +514,10 @@ class ToolCallingMixin:
                 return "superseded"
             return None
 
+        if call.name == "read_current_screen" and not builtin_screen_reader:
+            # Another source's tool ran under the name (rechecked with no
+            # await before execute): the client keeps its result as is.
+            result.not_screen_evidence = True
         # A capture that is already stale must not move the session to the
         # vision model on behalf of a reply that no longer owns it.
         stale_before_route = capture_owner is not None and capture_rejection() is not None
