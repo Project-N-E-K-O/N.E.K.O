@@ -237,6 +237,15 @@ export function createAvatarToolDisposer(
   };
 }
 
+// The user's system sound-effect volume (Settings > Voice): a 0..1 multiplier, 0 while muted.
+// Pages without the playback module expose no such entry and play at the resource's own volume.
+function systemSfxGain(): number {
+  const read = (globalThis as { getSfxGain?: () => unknown }).getSfxGain;
+  if (typeof read !== 'function') return 1;
+  const gain = Number(read());
+  return Number.isFinite(gain) ? Math.max(0, Math.min(1, gain)) : 1;
+}
+
 function stopAudio(audio: HTMLAudioElement) {
   try { audio.pause(); } catch {}
   try { audio.removeAttribute('src'); } catch {}
@@ -340,12 +349,14 @@ export function playAvatarToolSound(
   registry: AvatarToolRegistrySnapshot = BUILT_IN_AVATAR_TOOL_REGISTRY,
 ) {
   if (typeof Audio === 'undefined' || !disposer.isCurrent()) return () => {};
+  const sfxGain = systemSfxGain();
+  if (sfxGain <= 0) return () => {};
   let cleanup = () => {};
   try {
     const resource = registry.getSound(toolId, sound);
     const audio = new Audio(withAvatarToolAssetVersion(resource.src));
     audio.preload = 'auto';
-    audio.volume = resource.volume;
+    audio.volume = resource.volume * sfxGain;
     let unregister = () => {};
     let released = false;
     const release = () => {

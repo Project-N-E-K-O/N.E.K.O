@@ -1,0 +1,20 @@
+/* 设置窗口里「桌面」「关于」两个分区的排布（static/avatar/avatar-ui-menu-app.js）。
+   这里只管这两个分区里的东西怎么摆：输入框占多宽、一排按钮、一句结果、一段说明。
+   控件长什么样（输入框、折叠组、按钮、状态小标）都在样式库 neko-ui.css 里，行的样子在 neko-avatar-menu.css 里，这个文件不改它们 */
+
+/* 折叠组里再套一个折叠组（「改了要重启」里的「自定义服务地址」）：和它上面的行之间也是一条细线 */
+.nk-disclosure__body > .nk-setapp__fold { border-top: 1px solid var(--nk-line); }
+
+/* 「可信域名」：输入框在名字下面那一行，占满按钮左边剩下的宽度 */
+.nk-field--row.nk-setapp__field--wide { flex: 1 1 240px; width: auto; min-width: 0; }
+/* 自定义比例「宽 : 高」中间的冒号 */
+.nk-setapp__ratio-sep { color: var(--nk-ink-3); }
+
+/* 一组输入框下面的那一排按钮（恢复默认、保存、立即重启）：靠右，和行里的控件对在同一条右边线上 */
+.nk-setapp__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; padding: 12px 0; border-top: 1px solid var(--nk-line); }
+
+/* 一句结果（样式库的状态小标 .nk-status）：单独占一行，放在这一组的最下面 */
+.nk-setapp__status { display: flex; margin: 0; padding: 0 0 12px; }
+
+/* 「关于」卡片下面的那段说明：和名字下面的说明是同一种字，左边对着卡里的字 */
+.nk-setapp__note { margin: 12px 20px 0; color: var(--nk-ink-3); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }

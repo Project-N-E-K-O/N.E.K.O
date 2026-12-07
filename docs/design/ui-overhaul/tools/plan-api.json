@@ -1,0 +1,22 @@
+[
+  { "name": "api_key", "url": "/api_key", "wait": 3500, "steps": [
+      { "click": "#coreApiSelect-dropdown-trigger" }, { "wait": 500 }, { "shot": "s1-core-dropdown" }, { "key": "Escape" }, { "mouse": [1500, 500] }, { "wait": 300 },
+      { "click": "#assistApiSelect-dropdown-trigger" }, { "wait": 500 }, { "shot": "s2-assist-dropdown" }, { "key": "Escape" }, { "mouse": [1500, 500] }, { "wait": 300 },
+      { "click": "#api-quick-start-button" }, { "wait": 800 }, { "shot": "s3-quick-start" }
+  ] },
+  { "name": "api_key", "url": "/api_key", "wait": 3500, "viewport": [1600, 2400], "steps": [
+      { "click": "#key-book-toggle-btn" }, { "wait": 800 }, { "shot": "s4-keybook-open" }
+  ] },
+  { "name": "api_key", "url": "/api_key", "wait": 3500, "viewport": [1600, 3200], "steps": [
+      { "click": "#subscriptions-toggle-btn" }, { "wait": 1200 }, { "shot": "s5-subscriptions-open" }
+  ] },
+  { "name": "api_key", "url": "/api_key", "wait": 3500, "viewport": [1600, 4200], "steps": [
+      { "click": "#custom-api-toggle-btn" }, { "wait": 1200 }, { "shot": "s6-custom-open" }
+  ] },
+  { "name": "api_key", "url": "/api_key", "wait": 5000, "tour": true, "themes": ["light"], "steps": [
+      { "shot": "s7-first-run-tour" }
+  ] },
+  { "name": "api_key", "url": "/api_key", "wait": 3500, "viewport": [420, 860], "themes": ["light"], "steps": [
+      { "shot": "s8-narrow-420" }
+  ] }
+]
