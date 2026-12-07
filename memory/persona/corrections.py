@@ -97,6 +97,43 @@ def _may_have_in_flight_clarification_receipt(item: object) -> bool:
     )
 
 
+_MAX_CLARIFICATION_RECEIPT_IDS = 16
+
+
+def _row_clarification_receipt_ids(item: object) -> list[str]:
+    """Return deduplicated in-flight clarification receipt alias IDs carried by a row."""
+    if not isinstance(item, dict):
+        return []
+    aliases: list[str] = []
+    raw_single = item.get('clarification_receipt_id')
+    if isinstance(raw_single, str) and raw_single.strip():
+        aliases.append(raw_single.strip())
+    raw_many = item.get('clarification_receipt_ids')
+    if isinstance(raw_many, list):
+        for entry in raw_many:
+            if isinstance(entry, str) and entry.strip():
+                tok = entry.strip()
+                if tok not in aliases:
+                    aliases.append(tok)
+    return aliases
+
+
+def _add_clarification_receipt_id(row: dict, receipt_cid: str) -> None:
+    """Append a clarification receipt alias without discarding prior aliases."""
+    tok = str(receipt_cid or '').strip()
+    if not tok:
+        return
+    aliases = _row_clarification_receipt_ids(row)
+    if tok not in aliases:
+        aliases.append(tok)
+    if len(aliases) > _MAX_CLARIFICATION_RECEIPT_IDS:
+        aliases = aliases[-_MAX_CLARIFICATION_RECEIPT_IDS:]
+    if not str(row.get('clarification_receipt_id') or '').strip():
+        row['clarification_receipt_id'] = aliases[0]
+    if len(aliases) > 1 or 'clarification_receipt_ids' in row:
+        row['clarification_receipt_ids'] = aliases
+
+
 def _clarification_id(item: object) -> str:
     """Extract the stable identifier of a clarification row, or '' when absent."""
     if not isinstance(item, dict):
@@ -763,10 +800,9 @@ def _stamped_entry_matches_correction_row(
             entry_text = str(entry.get('text') or '').strip()
             if entry_text in candidates:
                 return True
-            if old_text:
-                for hist in entry.get('version_history') or []:
-                    if isinstance(hist, dict) and str(hist.get('text') or '').strip() == old_text:
-                        return True
+            for hist in entry.get('version_history') or []:
+                if isinstance(hist, dict) and str(hist.get('text') or '').strip() in candidates:
+                    return True
     return False
 
 
@@ -814,7 +850,7 @@ def _backfill_ambiguous_correction_ids(
         for tok in (
             str(row.get('correction_id') or '').strip(),
             str(row.get('id') or '').strip(),
-            str(row.get('clarification_receipt_id') or '').strip(),
+            *_row_clarification_receipt_ids(row),
         )
         if tok
     }
@@ -826,14 +862,14 @@ def _backfill_ambiguous_correction_ids(
             tok
             for tok in (
                 _clarification_id(row),
-                str(row.get('clarification_receipt_id') or '').strip(),
+                *_row_clarification_receipt_ids(row),
             )
             if tok
         }
         for tok in row_tokens:
             clarification_token_counts[tok] = clarification_token_counts.get(tok, 0) + 1
     explicit_keeper_idx: dict[str, int] = {}
-    unresolved_explicit_identities: set[tuple[str, ...]] = set()
+    unresolved_explicit_indices: set[int] = set()
     for ident in target_ambiguous:
         if ident[0] != 'id':
             continue
@@ -842,9 +878,10 @@ def _backfill_ambiguous_correction_ids(
             idx for idx, row in enumerate(corrections)
             if isinstance(row, dict) and _correction_queue_identity(row) == ident
         ]
-        if any(bool(corrections[idx].get('ambiguous_replay_id')) for idx in matching_indices):
-            unresolved_explicit_identities.add(ident)
-            continue
+        flagged_ambiguous_indices = {
+            idx for idx in matching_indices
+            if corrections[idx].get('ambiguous_replay_id') is True
+        }
         applied_entries: list[tuple[int, str, object | None]] = []
         if isinstance(persona, dict):
             for idx in matching_indices:
@@ -871,7 +908,14 @@ def _backfill_ambiguous_correction_ids(
                 clarification_candidates.append(
                     (marked_ts if marked_ts is not None else 0.0, idx)
                 )
-        if len(applied_entries) == 1:
+        if flagged_ambiguous_indices:
+            # Protect only rows already flagged as ambiguous or whose own
+            # (section, scope) actually carries cid in persona; rows in other
+            # sections/scopes that cannot match the old marker still receive a
+            # fresh unique ID so they are never permanently blocked.
+            unresolved_explicit_indices.update(flagged_ambiguous_indices)
+            unresolved_explicit_indices.update(idx for idx, _, _ in applied_entries)
+        elif len(applied_entries) == 1:
             # Exactly one non-clarification row's scope carries this committed
             # ID (whether normal or pending_settle_sync): keep it on that row
             # while any reassigned clarification sibling preserves the old ID
@@ -881,7 +925,9 @@ def _backfill_ambiguous_correction_ids(
             # Multiple candidates (normal and/or pending_settle_sync) match the
             # committed ID in the same scope: distinguish strictly by stamped
             # fact-entry wording (never guess by queue order, and never guess
-            # over textless section markers).
+            # over textless section markers). Leave only the colliding applied
+            # rows untouched while siblings in other sections/scopes (which
+            # cannot hit the committed marker) still receive fresh unique IDs.
             has_textless_marker = any(
                 isinstance(persona, dict)
                 and _has_section_handled_cid(persona.get(ent), subj, cid)
@@ -900,9 +946,33 @@ def _backfill_ambiguous_correction_ids(
                 ]
             )
             if len(matched_by_entry) == 1:
-                explicit_keeper_idx[cid] = matched_by_entry[0]
+                winner_idx = matched_by_entry[0]
+                winner_scope = next(
+                    (
+                        (ent, _handled_scope_bucket_key(subj))
+                        for idx, ent, subj in applied_entries
+                        if idx == winner_idx
+                    ),
+                    None,
+                )
+                has_same_scope_pending_sync_rival = (
+                    not is_pending_settle_sync(corrections[winner_idx])
+                    and any(
+                        idx != winner_idx
+                        and is_pending_settle_sync(corrections[idx])
+                        and (ent, _handled_scope_bucket_key(subj)) == winner_scope
+                        for idx, ent, subj in applied_entries
+                    )
+                )
+                if has_same_scope_pending_sync_rival:
+                    # A pending_settle_sync row already stamped persona; never
+                    # transfer its committed ID to a normal sibling in the same
+                    # scope even if later edits/evictions changed the entry text.
+                    unresolved_explicit_indices.update(idx for idx, _, _ in applied_entries)
+                else:
+                    explicit_keeper_idx[cid] = winner_idx
             else:
-                unresolved_explicit_identities.add(ident)
+                unresolved_explicit_indices.update(idx for idx, _, _ in applied_entries)
         elif clarification_token_counts.get(cid, 0) > 1:
             # Multiple clarification/reopened rows share this token (live ID or
             # receipt alias): rotate every colliding row to a fresh unique ID
@@ -934,7 +1004,7 @@ def _backfill_ambiguous_correction_ids(
         if not isinstance(row, dict):
             continue
         identity = _correction_queue_identity(row)
-        if identity not in target_ambiguous or identity in unresolved_explicit_identities:
+        if identity not in target_ambiguous or idx in unresolved_explicit_indices:
             continue
         if identity[0] == 'legacy':
             receipt_candidate = (
@@ -947,22 +1017,15 @@ def _backfill_ambiguous_correction_ids(
                 else ''
             )
             minted_cid = _mint_unique_cid(preferred_legacy)
-            if (
-                receipt_candidate
-                and minted_cid != receipt_candidate
-                and not str(row.get('clarification_receipt_id') or '').strip()
-            ):
-                row['clarification_receipt_id'] = receipt_candidate
+            if receipt_candidate and minted_cid != receipt_candidate:
+                _add_clarification_receipt_id(row, receipt_candidate)
             row['correction_id'] = minted_cid
             changed = True
         else:
             existing_cid = identity[1]
             if idx != explicit_keeper_idx.get(existing_cid):
-                if (
-                    _may_have_in_flight_clarification_receipt(row)
-                    and not str(row.get('clarification_receipt_id') or '').strip()
-                ):
-                    row['clarification_receipt_id'] = existing_cid
+                if _may_have_in_flight_clarification_receipt(row):
+                    _add_clarification_receipt_id(row, existing_cid)
                 row['correction_id'] = _mint_unique_cid()
                 changed = True
     return changed
@@ -4704,11 +4767,10 @@ class CorrectionsMixin:
                 if not _may_have_in_flight_clarification_receipt(item):
                     continue
                 cid = _clarification_id(item)
-                receipt_cid = (
-                    str(item.get('clarification_receipt_id') or '').strip()
-                    if isinstance(item, dict) else ''
-                )
-                for tok in {t for t in (cid, receipt_cid) if t and t in wanted}:
+                for tok in {
+                    t for t in (cid, *_row_clarification_receipt_ids(item))
+                    if t and t in wanted
+                }:
                     receipt_candidate_counts[tok] = receipt_candidate_counts.get(tok, 0) + 1
             ambiguous_wanted_ids = {
                 tok for tok, count in receipt_candidate_counts.items() if count > 1
@@ -4722,7 +4784,7 @@ class CorrectionsMixin:
                     for tok in (
                         str(row.get('correction_id') or '').strip(),
                         str(row.get('id') or '').strip(),
-                        str(row.get('clarification_receipt_id') or '').strip(),
+                        *_row_clarification_receipt_ids(row),
                     )
                     if tok
                 }
@@ -4738,14 +4800,9 @@ class CorrectionsMixin:
             persona = await asyncio.to_thread(self._read_persona_readonly, name)
             for item in raw:
                 cid = _clarification_id(item)
-                receipt_cid = (
-                    str(item.get('clarification_receipt_id') or '').strip()
-                    if isinstance(item, dict) else ''
-                )
-                matched_cid = (
-                    cid if cid in wanted
-                    else (receipt_cid if receipt_cid and receipt_cid in wanted else '')
-                )
+                receipt_cids = _row_clarification_receipt_ids(item)
+                matched_receipt = next((tok for tok in receipt_cids if tok in wanted), '')
+                matched_cid = cid if cid in wanted else matched_receipt
                 if not is_clarification_pending(item):
                     if matched_cid:
                         reopened_race_ids.append(matched_cid)
@@ -4756,12 +4813,12 @@ class CorrectionsMixin:
                     # avoid bumping per-item ask counts on an arbitrary or
                     # duplicate row, rotate any colliding live ID to a fresh
                     # unique ID so future issuances match uniquely, and keep
-                    # the old token only in clarification_receipt_id.
+                    # every old token in the alias list so follow-up delivery
+                    # receipts remain ambiguous instead of collapsing onto one row.
                     ambiguous_receipt_ids.append(matched_cid)
                     if cid == matched_cid:
                         rotated = dict(item)
-                        if not str(rotated.get('clarification_receipt_id') or '').strip():
-                            rotated['clarification_receipt_id'] = matched_cid
+                        _add_clarification_receipt_id(rotated, matched_cid)
                         rotated['correction_id'] = _mint_fresh_clarification_cid()
                         ambiguous_reassigned = True
                         updated.append(rotated)
@@ -4882,8 +4939,10 @@ class CorrectionsMixin:
                     operation="save",
                     target=f"memory/{name}/persona_corrections.json",
                 )
-                await atomic_write_json_async(
-                    path, updated, indent=2, ensure_ascii=False,
+                await await_retirement(
+                    atomic_write_json_async(
+                        path, updated, indent=2, ensure_ascii=False,
+                    )
                 )
             except (MaintenanceModeError, OSError) as exc:
                 logger.warning(
@@ -5016,7 +5075,20 @@ class CorrectionsMixin:
                     for idx, item in enumerate(raw):
                         if idx in remove_positions or not isinstance(item, dict):
                             continue
-                        if _correction_queue_identity(item) in unresolved_pruned_identities:
+                        item_ident = _correction_queue_identity(item)
+                        if item_ident not in unresolved_pruned_identities:
+                            continue
+                        if is_clarification_pending(item):
+                            continue
+                        scope_info = _resolve_correction_item_scope(item)
+                        item_cid = item_ident[1] if item_ident[0] == 'id' else ''
+                        if (
+                            item_cid
+                            and scope_info is not None
+                            and _is_correction_already_applied(
+                                persona, scope_info[0], scope_info[1], item_cid,
+                            )
+                        ):
                             item['ambiguous_replay_id'] = True
             kept = [item for idx, item in enumerate(raw) if idx not in remove_positions]
             removed = len(remove_positions)
@@ -5026,8 +5098,10 @@ class CorrectionsMixin:
                     operation="save",
                     target=f"memory/{name}/persona_corrections.json",
                 )
-                await atomic_write_json_async(
-                    path, kept, indent=2, ensure_ascii=False,
+                await await_retirement(
+                    atomic_write_json_async(
+                        path, kept, indent=2, ensure_ascii=False,
+                    )
                 )
             except (MaintenanceModeError, OSError) as exc:
                 logger.debug(
