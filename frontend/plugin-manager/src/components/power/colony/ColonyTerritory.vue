@@ -256,9 +256,13 @@ const heldLinks = computed(() => {
 
 const localOpened = ref('')
 const opened = computed({ get: () => props.openedAsk ?? localOpened.value, set: (id: string) => { localOpened.value = id; emit('openAsk', id) } })
-type InitialFocus = { id: string; commission: string | null | undefined; question: string | undefined; ready: boolean }
+type QuestionIdentity = { id: string; commission: string | null | undefined; question: string | undefined }
+type InitialFocus = QuestionIdentity & { ready: boolean }
+type DragFocus = QuestionIdentity & { element: HTMLElement }
 let initialFocus: InitialFocus | null = null
+let dragFocus: DragFocus | null = null
 watch(opened, id => {
+  dragFocus = null
   if (initialFocus?.id === id) return
   const member = waiting.value.find(member => member.id === id)
   initialFocus = member ? { id, commission: member.commission, question: member.ask?.id, ready: false } : null
@@ -291,12 +295,14 @@ watch(() => askPlacement.value.card, card => {
 })
 watch([held, () => askPlacement.value.card], () => {
   if (initialFocus?.ready) void completeInitialFocus(initialFocus)
+  if (dragFocus && !held.value) void restoreDragFocus(dragFocus)
 })
-function showQuestion(id: string) { initialFocus = null; opened.value = ''; emit('ask', id) }
+function showQuestion(id: string) { initialFocus = null; dragFocus = null; opened.value = ''; emit('ask', id) }
 function unavailableQuestion(id: string, question: string | undefined) {
   if (opened.value === id && waiting.value.some(member => member.id === id && member.ask?.id === question)) showQuestion(id)
 }
 async function openCard(id: string) {
+  dragFocus = null
   const member = waiting.value.find(member => member.id === id)
   initialFocus = member ? { id, commission: member.commission, question: member.ask?.id, ready: false } : null
   opened.value = id
@@ -309,9 +315,12 @@ async function focusCard(id: string) {
   pending.ready = true
   await completeInitialFocus(pending)
 }
-function currentInitialFocus(pending: InitialFocus) {
-  return initialFocus === pending && opened.value === pending.id && held.value !== pending.id &&
+function currentQuestion(pending: QuestionIdentity) {
+  return opened.value === pending.id && held.value !== pending.id &&
     waiting.value.some(member => member.id === pending.id && member.commission === pending.commission && member.ask?.id === pending.question)
+}
+function currentInitialFocus(pending: InitialFocus) {
+  return initialFocus === pending && currentQuestion(pending)
 }
 async function completeInitialFocus(pending: InitialFocus) {
   await nextTick()
@@ -319,10 +328,27 @@ async function completeInitialFocus(pending: InitialFocus) {
   await measureAsks()
   await nextTick()
   if (!currentInitialFocus(pending) || askPlacement.value.card?.id !== pending.id) return
+  // An asynchronous card must not take focus back from another part of the page.
+  if (document.activeElement !== document.body && !land.value?.contains(document.activeElement)) {
+    initialFocus = null
+    return
+  }
   const card = [...land.value?.querySelectorAll<HTMLElement>('[data-ask-of]') ?? []].find(el => el.dataset.askOf === pending.id)
   const button = card?.querySelector<HTMLButtonElement>('[data-testid="bubble-close"]')
   button?.focus({ preventScroll: true })
   if (button && document.activeElement === button) initialFocus = null
+}
+async function restoreDragFocus(pending: DragFocus) {
+  await nextTick()
+  if (dragFocus !== pending || !currentQuestion(pending)) return
+  await measureAsks()
+  await nextTick()
+  if (dragFocus !== pending || !currentQuestion(pending) || askPlacement.value.card?.id !== pending.id) return
+  dragFocus = null
+  // Hiding the card drops its focus to body. A new control chosen meanwhile takes precedence.
+  if (document.activeElement === document.body && pending.element.isConnected) {
+    pending.element.focus({ preventScroll: true })
+  }
 }
 function focusQuestionEntrance(id: string) {
   const label = askPlacement.value.labels[id] && askPlacement.value.card?.id !== id
@@ -335,6 +361,7 @@ function focusQuestionEntrance(id: string) {
 }
 async function closeCard(id: string) {
   initialFocus = null
+  dragFocus = null
   opened.value = ''
   await nextTick()
   await measureAsks()
@@ -358,6 +385,7 @@ watch(() => waiting.value.map(member => `${member.id}|${member.commission}|${mem
   const card = [...land.value?.querySelectorAll<HTMLElement>('[data-ask-of]') ?? []].find(el => el.dataset.askOf === id)
   const restore = focused instanceof HTMLElement && card?.contains(focused)
   initialFocus = null
+  dragFocus = null
   opened.value = ''
   await nextTick()
   await measureAsks()
@@ -391,6 +419,14 @@ function overGate(event: PointerEvent): boolean {
 function grab(id: string, event: PointerEvent) {
   if (event.button !== 0) return
   if (held.value && pointer !== null && event.pointerId !== pointer) return
+  const focused = document.activeElement
+  const member = waiting.value.find(member => member.id === id)
+  const card = focused instanceof HTMLElement ? focused.closest<HTMLElement>('[data-ask-of]') : null
+  dragFocus = member && opened.value === id && card?.dataset.askOf === id && land.value?.contains(card)
+    ? { id, commission: member.commission, question: member.ask?.id, element: focused as HTMLElement }
+    : null
+  // Keep the familiar's default pointer focus from replacing the hidden card's saved focus.
+  if (dragFocus) event.preventDefault()
   start = { x: event.clientX, y: event.clientY }
   moved = false
   held.value = id
@@ -615,6 +651,7 @@ onMounted(() => {
 watch(shown, members => { if (held.value && !members.some(member => member.id === held.value)) cancel() })
 onBeforeUnmount(() => {
   initialFocus = null
+  dragFocus = null
   document.removeEventListener('keydown', escapeCard)
   if (timer) clearInterval(timer)
   watching?.disconnect()

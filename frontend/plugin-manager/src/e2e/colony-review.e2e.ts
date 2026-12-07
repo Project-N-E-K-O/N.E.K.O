@@ -128,6 +128,90 @@ async function readyWhileHeld(page: Page) {
   )
 }
 
+async function focusOutsideColony(page: Page) {
+  await page.evaluate(() => {
+    const input = document.createElement('input')
+    input.dataset.testid = 'outside-colony'
+    document.body.append(input)
+  })
+  await page.getByTestId('outside-colony').fill('Continue typing elsewhere')
+}
+
+for (const duringDrag of [false, true]) {
+  test(`first question loading ${duringDrag ? 'during a drag' : 'normally'} respects focus outside the colony`, async ({
+    page,
+  }) => {
+    await setup(page)
+    const loading = await delayQuestionChunk(page)
+    await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+    await expect(page.locator('[data-cat="one"] .figure.sprite')).toBeVisible()
+    await expect(page.locator('[data-cat="one"]')).toHaveAttribute('style', /top: 80%/)
+    const request = page.waitForRequest((request) =>
+      /\/assets\/AskBubble-.*\.js/.test(request.url())
+    )
+    await page.locator('[data-ask-label="one"]').click()
+    await request
+    if (duringDrag) await holdFamiliar(page)
+    await focusOutsideColony(page)
+    loading.release()
+    if (duringDrag) {
+      await readyWhileHeld(page)
+      await page.mouse.up()
+    }
+    await expect(page.getByTestId('bubble-close')).toBeVisible()
+    await waitForPlacementSample(page)
+    await expect(page.getByTestId('outside-colony')).toBeFocused()
+    await expect(page.getByTestId('outside-colony')).toHaveValue('Continue typing elsewhere')
+  })
+}
+
+for (const finish of ['drop', 'cancel', 'outside', 'switch', 'replace']) {
+  test(`dragged reply restores its input focus safely on ${finish}`, async ({ page }) => {
+    let member = asking()
+    await setup(page, {
+      members: () => [member, asking('two'), card('a')],
+      positions: { one: { x: 50, y: 80 }, two: { x: 50, y: 20 }, a: { x: 20, y: 20 } },
+    })
+    await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+    await expect(page.locator('[data-cat="one"]')).toHaveAttribute('style', /top: 80%/)
+    await draft(page)
+    await expect(page.getByTestId('bubble-reply')).toBeFocused()
+    await holdFamiliar(page)
+    await expect(page.locator('[data-ask-of="one"] [data-ask-bubble]')).toBeHidden()
+    if (finish === 'outside') await focusOutsideColony(page)
+    if (finish === 'switch') {
+      await page.locator('[data-ask-label="two"]').focus()
+      await page.keyboard.press('Enter')
+      await expect(page.locator('[data-ask-of="two"] [data-testid="bubble-close"]')).toBeFocused()
+    }
+    if (finish === 'replace') {
+      member = asking('one', 'replacement')
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+      await expect(page.locator('[data-ask-bubble]')).toHaveCount(0)
+    }
+    if (finish === 'cancel')
+      await page.locator('[data-cat="one"]').dispatchEvent('pointercancel', { pointerId: 1 })
+    else await page.mouse.up()
+    await waitForPlacementSample(page)
+    if (finish === 'drop' || finish === 'cancel') {
+      await expect(page.getByTestId('bubble-reply')).toBeFocused()
+      await expect(page.getByTestId('bubble-reply')).toHaveValue('Unsubmitted reply')
+      await page.keyboard.type(' after dragging')
+      await expect(page.getByTestId('bubble-reply')).toHaveValue('Unsubmitted reply after dragging')
+    } else if (finish === 'outside') {
+      await expect(page.getByTestId('outside-colony')).toBeFocused()
+      await expect(page.getByTestId('bubble-reply')).toHaveValue('Unsubmitted reply')
+    } else if (finish === 'switch') {
+      await expect(page.locator('[data-ask-of="two"] [data-testid="bubble-close"]')).toBeFocused()
+    } else {
+      await expect(page.locator('[data-ask-bubble]')).toHaveCount(0)
+      await open(page)
+      await page.getByTestId('bubble-say').click()
+      await expect(page.getByTestId('bubble-reply')).toHaveValue('')
+    }
+  })
+}
+
 for (const duringDrag of [true, false]) {
   test(`first question loading ${duringDrag ? 'during' : 'after'} dragging completes the initial focus once`, async ({
     page,
@@ -352,6 +436,77 @@ test('a question chunk failing after close cannot open an obsolete dialog', asyn
 })
 
 for (const failed of [false, true]) {
+  test(`unborn familiars remain faded during figure loading and ${failed ? 'failure' : 'successful loading'}`, async ({
+    page,
+  }) => {
+    await setup(page)
+    await page.route('**/console/commissions?*', (route) =>
+      route.fulfill({
+        json: {
+          success: true,
+          more: false,
+          commissions: [
+            {
+              id: 'ghost',
+              title: 'Open another familiar',
+              status: 'waiting_user',
+              project: 'Review',
+              ask: {
+                id: 'q-ghost',
+                kind: 'permission',
+                category: 'open_beside',
+                options: ['once', 'deny'],
+                detail: {
+                  tool: 'beside',
+                  title: 'Open another familiar',
+                  preset: 'general',
+                  tree: true,
+                  member: 'Review/general-2',
+                  project: 'Review',
+                  beside: 'one',
+                  beside_session: 'one',
+                },
+              },
+            },
+          ],
+        },
+      })
+    )
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    await page.route('**/assets/FamiliarFigure-*.js', async (route) => {
+      await gate
+      if (failed) await route.abort('failed')
+      else await route.continue()
+    })
+    await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+    const ghost = page.locator('[data-cat="beside:ghost"]')
+    const fallback = ghost.locator('.figure')
+    await expect(ghost).toHaveAttribute('data-look', 'unborn')
+    await expect(ghost.locator('svg.cat-svg')).toBeVisible()
+    await expect(fallback).toHaveCSS('opacity', '0.45')
+    await expect(fallback).toHaveCSS('filter', 'grayscale(1)')
+    await expect(page.locator('[data-cat="one"] .figure')).toHaveCSS('opacity', '1')
+    const request = failed
+      ? page.waitForEvent('requestfailed', (request) =>
+          request.url().includes('/assets/FamiliarFigure-')
+        )
+      : undefined
+    release()
+    if (failed) {
+      await request
+      await waitForPlacementSample(page)
+      await expect(ghost.locator('svg.cat-svg')).toBeVisible()
+      await expect(fallback).toHaveCSS('opacity', '0.45')
+      await expect(fallback).toHaveCSS('filter', 'grayscale(1)')
+    } else {
+      await expect(ghost.locator('.figure.sprite')).toBeVisible()
+      await expect(ghost.locator('.body-motion')).toHaveCSS('filter', 'grayscale(1)')
+    }
+  })
+
   test(`figure ${failed ? 'failure keeps' : 'loading reserves'} the 42px and 54px SVG fallback`, async ({
     page,
   }) => {

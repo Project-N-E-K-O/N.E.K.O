@@ -162,8 +162,8 @@ export function useAskPlacement(options: {
         previous.left >= 2 &&
         previous.right <= bounds.width - 2 &&
         Math.abs(previous.top - expectedTop) < 1 &&
-        previous.right - previous.left === box.width &&
-        previous.bottom - previous.top === box.height &&
+        Math.abs(previous.right - previous.left - box.width) < 0.5 &&
+        Math.abs(previous.bottom - previous.top - box.height) < 0.5 &&
         anchor.x - previous.left >= 10 &&
         previous.right - anchor.x >= 10 &&
         !blockers.some((other) => overlaps(previous, other))

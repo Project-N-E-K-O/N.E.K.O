@@ -24,7 +24,11 @@ const Fallback = defineComponent(
       avatar: props.avatar,
       look: props.look === 'landing' || props.look === 'resolving' ? 'working' : props.look,
       leader: props.leader,
-      style: { display: 'block', margin: '0 auto' },
+      style: {
+        display: 'block',
+        margin: '0 auto',
+        ...(props.look === 'unborn' ? { opacity: 0.45, filter: 'grayscale(1)' } : {}),
+      },
     })
 )
 const Figure =
