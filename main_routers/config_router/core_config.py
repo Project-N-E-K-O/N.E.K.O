@@ -1235,6 +1235,14 @@ async def update_core_config(request: Request):
             _core_api_save_lock.release()
 
 
+def _tts_mute_failure(error_code: str, error: str, status_code: int = 200) -> JSONResponse:
+    """A failure of ``/tts_mute``: a stable ``error_code`` for the page, ``error`` in English."""
+    return JSONResponse(
+        {"success": False, "error": error, "error_code": error_code},
+        status_code=status_code,
+    )
+
+
 @router.get("/tts_mute")
 async def get_tts_mute():
     """Whether her voice is muted: the saved "disable TTS" switch (``disableTts``)."""
@@ -1243,7 +1251,7 @@ async def get_tts_mute():
         core_config = await get_config_manager().aget_core_config()
         return {"success": True, "muted": bool(core_config.get('DISABLE_TTS', False))}
     except Exception as e:
-        return {"success": False, "error": str(e)}
+        return _tts_mute_failure("read_failed", str(e))
 
 
 @router.post("/tts_mute")
@@ -1261,16 +1269,15 @@ async def update_tts_mute(request: Request):
     """
     media_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
     if media_type != "application/json":
-        return JSONResponse(
-            {"success": False, "error": "Content-Type must be application/json"},
-            status_code=415,
+        return _tts_mute_failure(
+            "unsupported_content_type", "Content-Type must be application/json", 415
         )
     try:
         data = await request.json()
     except (ValueError, UnicodeDecodeError, RecursionError):
-        return JSONResponse({"success": False, "error": "invalid JSON"}, status_code=400)
+        return _tts_mute_failure("invalid_json", "invalid JSON", 400)
     if not isinstance(data, dict):
-        return JSONResponse({"success": False, "error": "invalid data"}, status_code=400)
+        return _tts_mute_failure("invalid_body", 'body must be {"muted": true|false}', 400)
     validation_error = _validate_local_mutation_request(
         request,
         payload=data,
@@ -1280,10 +1287,7 @@ async def update_tts_mute(request: Request):
         return validation_error
     fields = {key: value for key, value in data.items() if key != "_csrf_token"}
     if set(fields) != {"muted"} or not isinstance(fields["muted"], bool):
-        return JSONResponse(
-            {"success": False, "error": 'body must be {"muted": true|false}'},
-            status_code=400,
-        )
+        return _tts_mute_failure("invalid_body", 'body must be {"muted": true|false}', 400)
     muted = fields["muted"]
 
     def _save_muted(fresh_cfg):
@@ -1305,7 +1309,7 @@ async def update_tts_mute(request: Request):
         raise
     except Exception as e:
         logger.warning("Saving the TTS mute switch failed: %s", e)
-        return {"success": False, "error": str(e)}
+        return _tts_mute_failure("save_failed", str(e))
 
     if was_muted == saved:
         # Saved again as it was: the cooldown of the last change is not started over.

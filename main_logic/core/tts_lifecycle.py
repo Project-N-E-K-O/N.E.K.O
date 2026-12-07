@@ -211,15 +211,17 @@ class TtsLifecycleMixin:
             task = asyncio.create_task(self._follow_tts_switch(
                 settle=TTS_SWITCH_SETTLE_SECONDS if settle is None else float(settle),
                 poll=TTS_SWITCH_POLL_SECONDS if poll is None else float(poll),
+                retry_after=cooldown,
             ))
             self._tts_switch_follow_task = task
         return task
 
-    async def _follow_tts_switch(self, *, settle, poll):
+    async def _follow_tts_switch(self, *, settle, poll, retry_after):
         loop = asyncio.get_running_loop()
         idle_since = None
-        try:
-            while True:
+        failed = False
+        while True:
+            try:
                 now = loop.time()
                 quiet_left = self._tts_switch_quiet_until - now
                 if quiet_left > 0:
@@ -248,10 +250,19 @@ class TtsLifecycleMixin:
                             return
                     idle_since = None
                 await asyncio.sleep(poll)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception("[%s] TTS switch not followed in the live session", getattr(self, "lanlan_name", ""))
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("[%s] TTS switch not followed in the live session", getattr(self, "lanlan_name", ""))
+                if failed:
+                    return
+                # Once more after a cooldown: saving the same value again would
+                # start no follower (the route schedules only on a change).
+                failed = True
+                idle_since = None
+                self._tts_switch_quiet_until = max(
+                    self._tts_switch_quiet_until, loop.time() + max(0.0, retry_after)
+                )
 
     def _tts_switch_turn_boundary(self) -> bool:
         """Nothing is being said or about to be: no reply, no audio queued or playing, no start or swap."""
@@ -284,7 +295,7 @@ class TtsLifecycleMixin:
                 session.enable_long_response_summary = bool(use_tts) and not disabled
         if getattr(self, "_pending_tts_disabled", None) is not None:
             self._pending_tts_disabled = disabled
-        rebuilt = False
+        retired = rebuilt = False
         runtime = self._snapshot_tts_runtime()
         if (getattr(self, "use_tts", False)
                 and runtime is not None
@@ -295,10 +306,14 @@ class TtsLifecycleMixin:
             # (_start_session_start_tts_if_needed). No live worker: the next
             # turn starts one from the saved config anyway.
             self._retire_tts_runtime(runtime)
+            retired = True
             await self.ensure_tts_pipeline_alive()
-            rebuilt = True
+            # A worker that cannot run beside the old one is started later by the
+            # capacity recovery, once the old one has exited.
+            replacement = self._snapshot_tts_runtime()
+            rebuilt = replacement is not None and replacement is not runtime
         logger.info(
-            "[%s] TTS switch followed in the live session: disabled=%s worker_rebuilt=%s",
-            getattr(self, "lanlan_name", ""), disabled, rebuilt,
+            "[%s] TTS switch followed in the live session: disabled=%s worker_retired=%s worker_rebuilt=%s",
+            getattr(self, "lanlan_name", ""), disabled, retired, rebuilt,
         )
         return rebuilt

@@ -37,8 +37,13 @@ class _Config:
         self.disabled = disabled
         # Called while the config is being read (after the value is taken).
         self.on_read = None
+        # How many reads fail before they succeed.
+        self.failures = 0
 
     async def aget_core_config(self):
+        if self.failures:
+            self.failures -= 1
+            raise OSError("core_config.json is locked")
         value = self.disabled
         if self.on_read is not None:
             self.on_read()
@@ -73,6 +78,8 @@ class _Manager(TtsLifecycleMixin):
         self.rebuilds = []
         # Called while a worker is being rebuilt.
         self.on_rebuild = None
+        # False: the new worker waits for the old one to exit (capacity recovery).
+        self.start_at_once = True
         self.ended = 0
         self.sent = []
         self._install_worker(worker_disabled)
@@ -89,6 +96,8 @@ class _Manager(TtsLifecycleMixin):
     async def ensure_tts_pipeline_alive(self, *, deadline=None):
         # As _start_tts_thread: a fresh worker built from the saved switch.
         self.rebuilds.append((self._config_manager.disabled, self.busy))
+        if not self.start_at_once:
+            return
         self._install_worker(self._config_manager.disabled)
         if self.on_rebuild is not None:
             self.on_rebuild()
@@ -231,6 +240,45 @@ def test_waits_for_a_pending_session_being_prepared():
     mgr, pending = _run(scenario())
     assert mgr.rebuilds == [(True, False)]
     assert pending.enable_long_response_summary is False
+
+
+def test_a_failure_is_retried_once_after_a_cooldown():
+    async def scenario():
+        mgr = _Manager(worker_disabled=False, saved_disabled=True)
+        mgr._config_manager.failures = 1
+        await _finish(mgr.follow())
+        return mgr
+
+    mgr = _run(scenario())
+    assert mgr.rebuilds == [(True, False)]
+    assert mgr.worker_disabled()
+
+
+def test_a_second_failure_gives_up():
+    async def scenario():
+        mgr = _Manager(worker_disabled=False, saved_disabled=True)
+        mgr._config_manager.failures = 5
+        task = mgr.follow()
+        await _finish(task)
+        return mgr, task
+
+    mgr, task = _run(scenario())
+    assert task.exception() is None
+    assert mgr._config_manager.failures == 3
+    assert mgr.rebuilds == []
+
+
+def test_worker_left_to_the_capacity_recovery_is_not_reported_rebuilt():
+    async def scenario():
+        mgr = _Manager(worker_disabled=False, saved_disabled=True)
+        mgr.start_at_once = False
+        old_runtime = mgr._snapshot_tts_runtime()
+        rebuilt = await mgr._apply_tts_switch_to_live_session(True)
+        return rebuilt, old_runtime
+
+    rebuilt, old_runtime = _run(scenario())
+    assert rebuilt is False
+    assert old_runtime.retired
 
 
 def test_idle_must_hold_for_the_settle_time():

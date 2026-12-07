@@ -168,12 +168,22 @@ def test_bad_requests_save_nothing(env):
             r = client.post("/api/config/tts_mute", json=body, headers=headers)
             assert r.status_code == status, (body, headers)
             assert r.json()["success"] is False
+            if status == 400:
+                assert r.json()["error_code"] == "invalid_body"
         r_plain = client.post(
             "/api/config/tts_mute",
             content='{"muted": true}',
             headers=_headers(**{"Content-Type": "text/plain"}),
         )
         assert r_plain.status_code == 415
+        assert r_plain.json()["error_code"] == "unsupported_content_type"
+        r_broken = client.post(
+            "/api/config/tts_mute",
+            content='{"muted": tr',
+            headers=_headers(**{"Content-Type": "application/json"}),
+        )
+        assert r_broken.status_code == 400
+        assert r_broken.json()["error_code"] == "invalid_json"
     assert env.saved()["disableTts"] is False
     assert env.mgr.follows == 0
 
