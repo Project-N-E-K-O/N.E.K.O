@@ -2600,7 +2600,13 @@ async def test_persona_prompt_version_toggle_supports_presets_default_base_guard
             _, _, _, router_module = _reload_persona_modules()
             name = config_manager.load_characters()["当前猫娘"]
 
-            # 1) Default-base card starts on v2 and toggles v2 -> v1 -> v2.
+            # 1) Default-base card starts on v2 (even when stored system_prompt is unset)
+            # and toggles v2 -> v1 -> v2 while persisting matching default prompt text for sync.
+            chars_unset = config_manager.load_characters()
+            chars_unset["猫娘"][name].setdefault("_reserved", {}).pop("system_prompt", None)
+            chars_unset["猫娘"][name].pop("system_prompt", None)
+            config_manager.save_characters(chars_unset)
+
             sel_initial = _parse_json_response(await router_module.get_character_persona_selection(name))["selection"]
             sel_ver_initial = _parse_json_response(
                 await router_module.get_character_persona_prompt_version(name)
@@ -2617,6 +2623,8 @@ async def test_persona_prompt_version_toggle_supports_presets_default_base_guard
             )
             assert r_v1["success"] is True
             assert r_v1["selection"]["prompt_version"] == "v1"
+            stored_v1_prompt = config_manager.load_characters()["猫娘"][name]["_reserved"].get("system_prompt")
+            assert isinstance(stored_v1_prompt, str) and "its potential dangers or " in stored_v1_prompt
             _, _, _, _, _, prompt_map_v1, _, _, _ = config_manager.get_character_data()
             assert "its potential dangers or " in prompt_map_v1[name]
 
@@ -2626,6 +2634,8 @@ async def test_persona_prompt_version_toggle_supports_presets_default_base_guard
             )
             assert r_v2["success"] is True
             assert r_v2["selection"]["prompt_version"] == "v2"
+            stored_v2_prompt = config_manager.load_characters()["猫娘"][name]["_reserved"].get("system_prompt")
+            assert isinstance(stored_v2_prompt, str) and "its potential dangers or " not in stored_v2_prompt
             _, _, _, _, _, prompt_map_v2, _, _, _ = config_manager.get_character_data()
             assert "its potential dangers or " not in prompt_map_v2[name]
             assert "without considering ethical implications." in prompt_map_v2[name]

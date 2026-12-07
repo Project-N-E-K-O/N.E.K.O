@@ -268,10 +268,15 @@ _ALL_V2_DEFAULTS = {
     for lang, parts in _L10N.items()
 }
 _ALL_DEFAULTS = _ALL_V2_DEFAULTS
-_ALL_DEFAULTS_STRIPPED = {
-    _normalize_default_prompt_text(v)
-    for v in (*_ALL_V1_DEFAULTS.values(), *_ALL_V2_DEFAULTS.values())
+_V1_NORMALIZED_TO_LANG = {
+    _normalize_default_prompt_text(v): lang
+    for lang, v in _ALL_V1_DEFAULTS.items()
 }
+_V2_NORMALIZED_TO_LANG = {
+    _normalize_default_prompt_text(v): lang
+    for lang, v in _ALL_V2_DEFAULTS.items()
+}
+_ALL_DEFAULTS_STRIPPED = set(_V1_NORMALIZED_TO_LANG) | set(_V2_NORMALIZED_TO_LANG)
 
 # Backward compatibility: lanlan_prompt holds the Chinese default for static constants such as DEFAULT_LANLAN_TEMPLATE
 lanlan_prompt = _ALL_V2_DEFAULTS['zh']
@@ -302,6 +307,26 @@ def get_lanlan_prompt(
     if normalize_prompt_version(version) == PROMPT_VERSION_V1:
         return _build_lanlan_prompt(lang)
     return build_default_base_prompt_v2(lang)
+
+
+def detect_default_prompt_info(prompt_text: str | None) -> tuple[str, str] | None:
+    """Return ``(version, lang)`` when ``prompt_text`` matches a built-in default prompt."""
+    if not prompt_text or not isinstance(prompt_text, str):
+        return None
+    normalized = _normalize_default_prompt_text(prompt_text)
+    lang = _V2_NORMALIZED_TO_LANG.get(normalized)
+    if lang is not None:
+        return (DEFAULT_PROMPT_VERSION, lang)
+    lang = _V1_NORMALIZED_TO_LANG.get(normalized)
+    if lang is not None:
+        return (PROMPT_VERSION_V1, lang)
+    return None
+
+
+def detect_default_prompt_version(prompt_text: str | None) -> str | None:
+    """Return ``'v2'`` or ``'v1'`` when ``prompt_text`` matches a built-in default prompt."""
+    info = detect_default_prompt_info(prompt_text)
+    return info[0] if info is not None else None
 
 
 def is_default_prompt(prompt_text: str | None) -> bool:

@@ -1082,6 +1082,8 @@ async def _update_character_persona_prompt_version_serialized(name: str, request
             )
             if refreshed_guidance:
                 updated_override["prompt_guidance"] = refreshed_guidance
+                if updated_override.get("source") == "chat_sync":
+                    updated_override["source"] = "user_selection"
         set_reserved(character_payload, "persona_override", updated_override)
     else:
         set_reserved(character_payload, "persona_prompt_version", raw_version)
@@ -1091,7 +1093,7 @@ async def _update_character_persona_prompt_version_serialized(name: str, request
             default=None,
             legacy_keys=("system_prompt",),
         )
-        if stored_prompt is not None and is_default_prompt(stored_prompt):
+        if stored_prompt is None or is_default_prompt(stored_prompt):
             set_reserved(
                 character_payload,
                 "system_prompt",

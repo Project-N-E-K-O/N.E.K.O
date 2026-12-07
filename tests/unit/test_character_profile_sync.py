@@ -1699,3 +1699,85 @@ async def test_retirement_pause_cannot_adopt_a_newer_activation(tmp_path, config
         assert runtime.state.binding(UID)["enabled"]
     finally:
         await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_default_base_prompt_version_survives_profile_sync_apply_and_import(config, tmp_path):
+    """Default-base v1/v2 selection survives export -> apply and export -> import_new without hash drift."""
+    from config.prompts.prompts_chara import get_lanlan_prompt
+    from utils.config_manager.persona_payload import (
+        _resolve_character_prompt_version,
+        _resolve_effective_character_prompt,
+    )
+    from utils.persona_presets import get_persona_prompt_guidance
+
+    async def commit(operation, *args, **kwargs):
+        return operation(*args, **kwargs)
+
+    # 1) Export from a default-base card switched to v1 even when stored system_prompt is unset.
+    source_v1 = copy.deepcopy(config.data["猫娘"]["Synthetic"])
+    source_v1["_reserved"].pop("system_prompt", None)
+    source_v1["_reserved"]["persona_prompt_version"] = "v1"
+    exported_v1 = export_profile("Synthetic", source_v1)
+    assert "its potential dangers or " in exported_v1["systemPrompt"]
+
+    # 2) Applying that remote head onto Device B restores persona_prompt_version="v1" and effective v1 prompt.
+    adapter = DesktopProfileAdapter(config)
+    store = ProfileStore(tmp_path / "profiles.db")
+    domain = ChatDomain(OWNER, UID).key()
+    store.observe(domain, await adapter.read(UID))
+    store.remote(domain, head())
+    store.remote(domain, head(exported_v1, 2))
+    assert await adapter.apply(UID, store.status(domain), commit)
+    raw_b = config.data["猫娘"]["Synthetic"]
+    assert raw_b["_reserved"]["persona_prompt_version"] == "v1"
+    assert _resolve_character_prompt_version(raw_b) == "v1"
+    assert "its potential dangers or " in _resolve_effective_character_prompt(raw_b)
+    # Re-exporting from Device B produces the exact same canonical profile bytes (zero drift).
+    assert encode_character_profile(await adapter.read(UID)) == encode_character_profile(exported_v1)
+
+    # 3) Switching back to v2 (or receiving a custom prompt) updates/clears persona_prompt_version cleanly.
+    exported_v2 = copy.deepcopy(exported_v1)
+    exported_v2["systemPrompt"] = get_lanlan_prompt("zh", "v2")
+    store.observe(domain, await adapter.read(UID))
+    store.remote(domain, head(exported_v1, 2))
+    store.remote(domain, head(exported_v2, 3))
+    assert await adapter.apply(UID, store.status(domain), commit)
+    raw_b_v2 = config.data["猫娘"]["Synthetic"]
+    assert raw_b_v2["_reserved"]["persona_prompt_version"] == "v2"
+    assert _resolve_character_prompt_version(raw_b_v2) == "v2"
+    assert "its potential dangers or " not in _resolve_effective_character_prompt(raw_b_v2)
+
+    exported_custom = copy.deepcopy(exported_v1)
+    exported_custom["systemPrompt"] = "custom portable prompt"
+    store.observe(domain, await adapter.read(UID))
+    store.remote(domain, head(exported_v2, 3))
+    store.remote(domain, head(exported_custom, 4))
+    assert await adapter.apply(UID, store.status(domain), commit)
+    raw_b_custom = config.data["猫娘"]["Synthetic"]
+    assert "persona_prompt_version" not in raw_b_custom["_reserved"]
+    assert raw_b_custom["_reserved"]["system_prompt"] == "custom portable prompt"
+
+    # 4) Importing into a fresh Device C via import_new preserves v1 base prompt and synced preset version.
+    imported_v1_profile = copy.deepcopy(exported_v1)
+    imported_v1_profile["name"] = "ImportedV1"
+    imported_name, existed = await adapter.import_new("c" * 32, imported_v1_profile, commit)
+    assert imported_name == "ImportedV1" and not existed
+    raw_c = config.data["猫娘"]["ImportedV1"]
+    assert raw_c["_reserved"]["persona_prompt_version"] == "v1"
+    assert _resolve_character_prompt_version(raw_c) == "v1"
+    assert "its potential dangers or " in _resolve_effective_character_prompt(raw_c)
+    assert encode_character_profile(await adapter.read("c" * 32)) == encode_character_profile(imported_v1_profile)
+
+    imported_preset_profile = copy.deepcopy(exported_v1)
+    imported_preset_profile["name"] = "ImportedPresetV1"
+    imported_preset_profile["persona"] = {
+        "presetId": "classic_genki",
+        "promptGuidance": get_persona_prompt_guidance("classic_genki", "zh", "v1"),
+        "fields": [{"key": "性格", "value": "元气"}],
+    }
+    imported_preset_name, existed_preset = await adapter.import_new("d" * 32, imported_preset_profile, commit)
+    assert imported_preset_name == "ImportedPresetV1" and not existed_preset
+    raw_d = config.data["猫娘"]["ImportedPresetV1"]
+    assert raw_d["_reserved"]["persona_override"]["prompt_version"] == "v1"
+    assert _resolve_character_prompt_version(raw_d) == "v1"

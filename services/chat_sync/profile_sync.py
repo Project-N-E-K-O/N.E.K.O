@@ -50,6 +50,23 @@ def _profile_name_invalid(name):
     return not validate_character_name(name, max_units=PROFILE_NAME_MAX_UNITS).ok or name != name.strip()
 
 
+def _infer_synced_persona_prompt_version(preset_id: str, prompt_guidance: str) -> str:
+    """Infer v1/v2 for a synced preset override so the card UI matches synced guidance."""
+    from config.prompts.prompts_persona_v2 import (
+        PROMPT_VERSION_V1,
+        PROMPT_VERSION_V2,
+        preset_supports_v1_fallback,
+    )
+
+    if (
+        preset_supports_v1_fallback(preset_id)
+        and isinstance(prompt_guidance, str)
+        and "its potential dangers or " in prompt_guidance
+    ):
+        return PROMPT_VERSION_V1
+    return PROMPT_VERSION_V2
+
+
 def export_profile(name: str, raw: dict) -> dict:
     """Project only portable raw fields; never infer aliases or copy reserved state."""
     from utils.config_manager import get_reserved
@@ -73,8 +90,24 @@ def export_profile(name: str, raw: dict) -> dict:
     if isinstance(override, dict):
         persona = {"presetId": override.get("preset_id", ""), "promptGuidance": override.get("prompt_guidance", ""),
                    "fields": fields(override.get("profile", {}))}
+    raw_system_prompt = get_reserved(raw, "system_prompt", default="", legacy_keys=("system_prompt",))
+    exported_system_prompt = raw_system_prompt
+    if not isinstance(override, dict) and isinstance(raw_system_prompt, str):
+        from config.prompts.prompts_chara import detect_default_prompt_info, get_lanlan_prompt
+        from config.prompts.prompts_persona_v2 import PROMPT_VERSION_V1, normalize_prompt_version
+
+        effective_version = normalize_prompt_version(
+            get_reserved(raw, "persona_prompt_version", default=None)
+        )
+        detected = detect_default_prompt_info(raw_system_prompt)
+        if detected is not None:
+            detected_version, detected_lang = detected
+            if detected_version != effective_version:
+                exported_system_prompt = get_lanlan_prompt(lang=detected_lang, version=effective_version)
+        elif not raw_system_prompt and effective_version == PROMPT_VERSION_V1:
+            exported_system_prompt = get_lanlan_prompt(version=PROMPT_VERSION_V1)
     profile = {"schemaVersion": 1, "name": name, "nickname": raw.get("昵称", ""),
-               "systemPrompt": get_reserved(raw, "system_prompt", default="", legacy_keys=("system_prompt",)),
+               "systemPrompt": exported_system_prompt,
                "fields": fields(ordinary, order if isinstance(order, list) else ()), "persona": persona}
     # Validation is shared byte-for-byte with the independent service codec.
     return decode_character_profile(encode_character_profile(profile))
@@ -406,16 +439,31 @@ class DesktopProfileAdapter:
             cleared_persona_state = target["persona"] is None and (
                 had_persona_override or removed_generated_persona_prompt
             )
+            from config.prompts.prompts_chara import detect_default_prompt_version
+
             raw["昵称"] = target["nickname"]
             set_reserved(raw, "field_order", [field["key"] for field in target["fields"]] + ["昵称"])
             set_reserved(raw, "system_prompt", target["systemPrompt"])
             raw.pop("system_prompt", None)
+            detected_base_version = detect_default_prompt_version(target["systemPrompt"])
+            if detected_base_version is not None:
+                set_reserved(raw, "persona_prompt_version", detected_base_version)
+            else:
+                delete_reserved(raw, "persona_prompt_version")
             if target["persona"] is None:
                 delete_reserved(raw, "persona_override")
             else:
                 persona = target["persona"]
-                set_reserved(raw, "persona_override", {"preset_id": persona["presetId"], "prompt_guidance": persona["promptGuidance"],
-                             "profile": {item["key"]: item["value"] for item in persona["fields"]}, "source": "chat_sync", "selected_at": ""})
+                set_reserved(raw, "persona_override", {
+                    "preset_id": persona["presetId"],
+                    "prompt_guidance": persona["promptGuidance"],
+                    "prompt_version": _infer_synced_persona_prompt_version(
+                        persona["presetId"], persona["promptGuidance"]
+                    ),
+                    "profile": {item["key"]: item["value"] for item in persona["fields"]},
+                    "source": "chat_sync",
+                    "selected_at": "",
+                })
             characters["猫娘"][target["name"]] = raw
             await commit(self.config.save_characters, characters)
             unsynced_token = None
@@ -445,9 +493,10 @@ class DesktopProfileAdapter:
     async def import_new(self, uid, profile, commit):
         """Explicit imports create once with the cloud UID and local avatar/voice defaults."""
         from config.character_defaults import DEFAULT_LANLAN_TEMPLATE
+        from config.prompts.prompts_chara import detect_default_prompt_version
         from utils import api_config_loader
         from utils.character_memory import character_config_mutation_lock
-        from utils.config_manager import set_reserved
+        from utils.config_manager import delete_reserved, set_reserved
         from utils.config_manager.reserved_schema import ensure_catgirl_character_id
 
         async with character_config_mutation_lock:
@@ -472,11 +521,24 @@ class DesktopProfileAdapter:
             ensure_catgirl_character_id(raw)
             set_reserved(raw, "voice_id", api_config_loader.get_new_character_default_voice_id())
             set_reserved(raw, "system_prompt", profile["systemPrompt"])
+            detected_base_version = detect_default_prompt_version(profile["systemPrompt"])
+            if detected_base_version is not None:
+                set_reserved(raw, "persona_prompt_version", detected_base_version)
+            else:
+                delete_reserved(raw, "persona_prompt_version")
             set_reserved(raw, "field_order", [field["key"] for field in profile["fields"]] + ["昵称"])
             if profile["persona"] is not None:
                 persona = profile["persona"]
-                set_reserved(raw, "persona_override", {"preset_id": persona["presetId"], "prompt_guidance": persona["promptGuidance"],
-                             "profile": {item["key"]: item["value"] for item in persona["fields"]}, "source": "chat_sync", "selected_at": ""})
+                set_reserved(raw, "persona_override", {
+                    "preset_id": persona["presetId"],
+                    "prompt_guidance": persona["promptGuidance"],
+                    "prompt_version": _infer_synced_persona_prompt_version(
+                        persona["presetId"], persona["promptGuidance"]
+                    ),
+                    "profile": {item["key"]: item["value"] for item in persona["fields"]},
+                    "source": "chat_sync",
+                    "selected_at": "",
+                })
             characters.setdefault("猫娘", {})[name] = raw
             await commit(self.config.save_characters, characters)
         # Do not mark a new-character greeting, select this role, or touch memory.

@@ -5,7 +5,12 @@ from pathlib import Path
 
 import pytest
 
-from config.prompts.prompts_chara import get_lanlan_prompt, is_default_prompt
+from config.prompts.prompts_chara import (
+    detect_default_prompt_info,
+    detect_default_prompt_version,
+    get_lanlan_prompt,
+    is_default_prompt,
+)
 from config.prompts.prompts_persona_v2 import (
     BLOCK_A_V2,
     PROMPT_VERSION_V1,
@@ -301,6 +306,11 @@ def test_v2_persona_prompts_and_default_base_across_all_locales(lang):
     assert is_default_prompt(base_v2) is True
     assert is_default_prompt(base_v1) is True
     assert is_default_prompt("You are a custom antique bookshop owner.") is False
+    assert detect_default_prompt_version(base_v2) == PROMPT_VERSION_V2
+    assert detect_default_prompt_version(base_v1) == PROMPT_VERSION_V1
+    assert detect_default_prompt_info(base_v2) == (PROMPT_VERSION_V2, lang)
+    assert detect_default_prompt_info(base_v1) == (PROMPT_VERSION_V1, lang)
+    assert detect_default_prompt_version("You are a custom antique bookshop owner.") is None
 
     prompts = [get_persona_prompt_guidance(pid, lang, PROMPT_VERSION_V2) for pid in V2_PRESET_ORDER]
     assert len(set(prompts)) == 9
@@ -308,6 +318,8 @@ def test_v2_persona_prompts_and_default_base_across_all_locales(lang):
         assert BLOCK_A_V2 in prompt
         assert "<Characteristics of {LANLAN_NAME}>" in prompt
         assert "<Context Awareness>" in prompt
+        assert "call the recall_memory tool FIRST" in prompt
+        assert "only the recall_memory result counts as ground truth" in prompt
         assert "<WARNING>" in prompt
         assert "<IMPORTANT>" in prompt
         assert "{_" not in prompt
