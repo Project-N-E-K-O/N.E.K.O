@@ -99,14 +99,14 @@ from config.prompts.prompts_turn_context import (
 from ._shared import logger
 
 
-def _held_by_builtin(registry, name: str) -> bool:
-    """Whether ``name`` is held by the built-in tool (or by nothing yet)."""
-    held = registry.get(name) if registry is not None else None
-    return held is None or (held.metadata or {}).get("source") == "builtin"
-
-
 class ToolCallingMixin:
     """Tool-calling surface methods (see module docstring)."""
+
+    @staticmethod
+    def _held_by_builtin(registry, name: str) -> bool:
+        """Whether ``name`` is held by the built-in tool (or by nothing yet)."""
+        held = registry.get(name) if registry is not None else None
+        return held is None or (held.metadata or {}).get("source") == "builtin"
 
     def _self_settings_tool_name(self) -> str:
         """Return the built-in self_settings tool name without requiring an eager import."""
@@ -262,7 +262,7 @@ class ToolCallingMixin:
         # Only the built-in screen reader gets its gates and capture
         # tracking: a tool of another source registered under the same name
         # takes the ordinary tool path, as before.
-        builtin_screen_reader = call.name == "read_current_screen" and _held_by_builtin(
+        builtin_screen_reader = call.name == "read_current_screen" and ToolCallingMixin._held_by_builtin(
             self.tool_registry, call.name
         )
         if builtin_screen_reader:
