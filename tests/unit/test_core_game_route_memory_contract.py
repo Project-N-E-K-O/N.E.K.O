@@ -3226,7 +3226,7 @@ async def test_finalize_pays_the_owed_wrap_up_even_while_a_swap_is_imminent():
     assert mgr._turn_wrap_up_owed is False
 
 
-def test_the_frontend_turn_abandoned_branch_only_releases_its_request():
+def test_the_frontend_turn_abandoned_branch_only_clears_pending_state():
     """'turn abandoned' must not seal a bubble or emit turn-end lifecycle
     events: the interrupting turn owns the current bubble."""
     import re
@@ -3242,7 +3242,10 @@ def test_the_frontend_turn_abandoned_branch_only_releases_its_request():
         line.strip() for line in match.group("body").splitlines()
         if line.strip() and not line.strip().startswith("//") and line.strip() != "}"
     ]
-    assert statements == ["clearPendingRollbackForRequest(response.request_id);"]
+    assert statements == [
+        "clearPendingRollbackForRequest(response.request_id);",
+        "clearPendingPartialPolicyStatus();",
+    ]
 
 
 @pytest.mark.unit
