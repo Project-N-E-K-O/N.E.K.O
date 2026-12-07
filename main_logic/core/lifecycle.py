@@ -896,6 +896,11 @@ class LifecycleMixin:
         if task is not None and not task.done():
             task.cancel()
         self._idle_session_reset_task = None
+        # Same for a follower of the TTS switch still in its cooldown.
+        follow = getattr(self, "_tts_switch_follow_task", None)
+        if follow is not None and not follow.done():
+            follow.cancel()
+        self._tts_switch_follow_task = None
 
     def _ensure_idle_session_reset_loop(self) -> None:
         """Lazily start the idle reset background task. Idempotent, safe to call repeatedly."""
