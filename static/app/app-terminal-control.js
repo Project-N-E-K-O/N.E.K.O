@@ -455,7 +455,12 @@
             return;
         }
         if (!takeNow && queueState === 'requesting') return;
-        if (!sendControl(takeNow ? 'take_now' : 'request')) return;
+        if (!sendControl(takeNow ? 'take_now' : 'request')) {
+            // No connection (server down, reconnecting): say so, the way
+            // sending a message does, instead of doing nothing.
+            toastText(window.t ? window.t('app.websocketNotConnected') : 'WebSocket未连接！', 4000);
+            return;
+        }
         requestCancelled = false;
         if (!queueState) {
             queueState = 'requesting';

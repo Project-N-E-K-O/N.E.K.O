@@ -1020,3 +1020,29 @@ test('in the desktop compact chat bar the card sits on the bar, wherever the win
     page.stop();
   }
 });
+
+test('asking for control without a connection says so instead of doing nothing', () => {
+  // Server down or reconnecting: the request cannot be sent, and the page
+  // stays read-only until the connection is back.
+  const toasts = [];
+  const appState = { socket: { readyState: 3, send() { throw new Error('closed'); } } };
+  const { control, stop } = loadModule({}, {
+    window: { appState, showStatusToast: (text) => toasts.push(text) },
+  });
+  try {
+    setRole(control, 'readonly');
+    toasts.length = 0;
+    control.requestControl();
+    assert.deepEqual(toasts, ['WebSocket未连接！']);
+    assert.equal(control.isReadonly(), true);
+    // Connected again: the request goes out, no toast.
+    const sent = [];
+    appState.socket = { readyState: 1, send: (text) => sent.push(JSON.parse(text)) };
+    toasts.length = 0;
+    control.requestControl();
+    assert.deepEqual(toasts, []);
+    assert.equal(sent[sent.length - 1].op, 'request');
+  } finally {
+    stop();
+  }
+});
