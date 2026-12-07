@@ -78,7 +78,7 @@ test('a play voided before dispatch is never handed to the player', async () => 
         isJukeboxPlaying: () => false,
         handleJukeboxControlResponse: () => {},
     });
-    const dispatch = vm.runInContext(`(function(){ ${source}\n return dispatchMusicPlayUrlResponse; })()`, ctx);
+    const dispatch = vm.runInContext(`(function(){ var _jukeboxSupersedeGeneration = 0; ${source}\n return dispatchMusicPlayUrlResponse; })()`, ctx);
     assert.equal(await dispatch({ url: '/u', name: 'n', artist: 'a' }, 'websocket', { source: 'toolkit', isCurrent: () => false }), false);
     assert.equal(dispatched.length, 0);
     assert.equal(await dispatch({ url: '/u', name: 'n', artist: 'a' }, 'websocket', { source: 'toolkit', isCurrent: () => true }), true);
@@ -253,17 +253,22 @@ test('the native bridge facade stopVMD voids a loading dance and leaves an idle 
 
 test('a toolkit play stops a jukebox playing on its own before the hand-over; a voided one does not', async () => {
     const source = slice('    async function dispatchMusicPlayUrlResponse(response, reason, playOptions) {', '    function handleMusicPlayUrlResponse(');
-    function harness(jukeboxPlaying) {
+    function harness(jukeboxPlaying, jukebox) {
         const events = [];
         const ctx = vm.createContext({
-            window: { dispatchMusicPlay: async () => { events.push('dispatch'); return true; } },
+            window: {
+                dispatchMusicPlay: async () => { events.push('dispatch'); return true; },
+                Jukebox: jukebox || { voidPendingPlay: () => events.push('jukebox:void') },
+            },
             console,
             getMusicPlayUrlClaimKey: () => 'k',
             claimMusicPlayUrl: () => 't',
             isJukeboxPlaying: () => jukeboxPlaying,
             handleJukeboxControlResponse: (msg) => events.push('jukebox:' + msg.command.action),
         });
-        return { dispatch: vm.runInContext(`(function(){ ${source}\n return dispatchMusicPlayUrlResponse; })()`, ctx), events };
+        const api = vm.runInContext(`(function(){ var _jukeboxSupersedeGeneration = 0; ${source}
+            return { dispatch: dispatchMusicPlayUrlResponse, generation: function () { return _jukeboxSupersedeGeneration; } }; })()`, ctx);
+        return { dispatch: api.dispatch, generation: api.generation, events };
     }
     const track = { url: '/u', name: 'n', artist: 'a' };
     // The jukebox stops through getPlayer(), which prefers music_ui's player
@@ -276,14 +281,25 @@ test('a toolkit play stops a jukebox playing on its own before the hand-over; a 
     await voided.dispatch(track, 'websocket', { source: 'toolkit', isCurrent: () => false });
     assert.deepEqual(voided.events, []);
 
+    assert.equal(voided.generation(), 0);
+
+    // Not playing yet, maybe still resolving its song: the pending jukebox play and any
+    // queued jukebox command are voided before the hand-over, playRequestId is left alone.
     const idle = harness(false);
     await idle.dispatch(track, 'websocket', { source: 'toolkit', isCurrent: () => true });
-    assert.deepEqual(idle.events, ['dispatch']);
+    assert.deepEqual(idle.events, ['jukebox:void', 'dispatch']);
+    assert.equal(idle.generation(), 1);
+
+    // The native bridge facade has no song to void.
+    const facade = harness(false, { __nativeBridgeFacade: true, voidPendingPlay: () => assert.fail('voided the facade') });
+    await facade.dispatch(track, 'websocket', { source: 'toolkit', isCurrent: () => true });
+    assert.deepEqual(facade.events, ['dispatch']);
 
     // A plugin's music_play_url keeps its old behaviour.
     const plugin = harness(true);
     await plugin.dispatch(track, 'websocket');
     assert.deepEqual(plugin.events, ['dispatch']);
+    assert.equal(plugin.generation(), 0);
 });
 
 test('the jukebox auto-advance gives up when a stop moved the cancel epoch meanwhile', () => {

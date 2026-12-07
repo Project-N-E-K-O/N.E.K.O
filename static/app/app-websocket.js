@@ -1124,8 +1124,18 @@
         // getPlayer(), which prefers music_ui's player once it exists, and
         // would then pause the requested song instead of its own. A voided
         // play (checked above) leaves the jukebox alone.
-        if (playOptions.source === 'toolkit' && isJukeboxPlaying()) {
-            handleJukeboxControlResponse({ type: 'jukebox_control', command: { action: 'stop' } });
+        if (playOptions.source === 'toolkit') {
+            // A jukebox play still queued or resolving its song (search, link
+            // preflight) is not playing yet but would start later and take
+            // over the shared player: void it too, as a toolkit stop does,
+            // without moving playRequestId (an idle restore may be under way).
+            _jukeboxSupersedeGeneration += 1;
+            if (isJukeboxPlaying()) {
+                handleJukeboxControlResponse({ type: 'jukebox_control', command: { action: 'stop' } });
+            } else if (window.Jukebox && !window.Jukebox.__nativeBridgeFacade
+                && typeof window.Jukebox.voidPendingPlay === 'function') {
+                window.Jukebox.voidPendingPlay();
+            }
         }
         var dispatchResult;
         try {
