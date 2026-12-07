@@ -3311,6 +3311,32 @@ async def test_silence_timeout_reason_follows_the_session_type(api_type, model, 
     assert [json.loads(x)["reason_code"] for x in recorder.sent] == [reason]
 
 
+async def test_silence_timeout_reason_matches_the_realtime_client_free_inference():
+    # The realtime client still reads an empty type with a free model on the
+    # lanlan route as the free service and times out on its 90 s budget; the
+    # notice must name that same cause.
+    client = OmniRealtimeClient(
+        base_url="wss://www.lanlan.tech/core", api_key="k", model="free-model", api_type="",
+    )
+    assert client._enable_silence_timeout
+    recorder, chat = _fake_socket_pair()
+    mgr = _make_routable_audio_manager(True)
+    mgr._begin_voice_input_connection("socket-a")
+    _authorize_core_lease(mgr)
+    mgr._set_voice_input_websocket("socket-a", recorder)
+    mgr.websocket = chat
+    mgr.pending_session = None
+    mgr.hot_swap_audio_cache = _InertHotSwapCache()
+    mgr.core_api_type = "paid"
+    mgr.session = client
+    mgr.end_session = AsyncMock()
+    mgr.send_status = AsyncMock()
+
+    await LLMSessionManager.handle_silence_timeout(mgr, expected_session=mgr.session)
+
+    assert [json.loads(x)["reason_code"] for x in recorder.sent] == ["free_api_silence_timeout"]
+
+
 async def test_unreadable_settings_fail_closed_instead_of_selecting_native():
     # Codex P2. load_global_conversation_settings() swallowed every IO/JSON
     # error and returned the SAME empty dict as a file with no settings yet, so

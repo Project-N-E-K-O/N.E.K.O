@@ -556,6 +556,9 @@ async def update_core_config(request: Request):
             # is stored (migrated earlier or picked by the user), it decides alone, as for
             # any explicit provider since #1830: the old switch no longer turns it off,
             # and no client in this repository sends that switch any more.
+            # Startup already runs and persists the migration, so a normal save never
+            # gets here: this only covers a config file replaced while the app runs
+            # (or written before the migration existed) and saved by an old client.
             if _tts_provider_before_migration is _MISSING:
                 core_cfg.pop('ttsModelProvider', None)
             else:
