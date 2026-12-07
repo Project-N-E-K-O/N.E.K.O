@@ -285,7 +285,8 @@ continues that text instead of answering it). The mark is accepted nowhere
 else, never added by the gateway, and forwarded as sent on the OpenAI backend;
 providers that do not support it may reject the request, and the plugin
 decides what to do then. The Anthropic backend sends a final assistant message
-as its native prefill and drops the mark.
+as its native prefill and drops the mark; Anthropic rejects a prefill that
+ends in whitespace.
 
 The OpenAI adapter forwards the supported Chat Completions request and preserves
 response/chunk extensions without claiming that they work across providers.

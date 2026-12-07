@@ -169,9 +169,9 @@ def _prefix_message(message: dict, path: str, *, final: bool) -> None:
     if not final:
         _invalid(param, "Only the final message can be a completion prefix.")
     content = message.get("content")
-    if not isinstance(content, str) or not content:
+    if not isinstance(content, str) or not content.strip():
         _invalid(param, "A completion prefix needs nonempty text content.")
-    if message.get("tool_calls") or message.get("refusal") is not None:
+    if message.get("tool_calls") or message.get("refusal"):
         _invalid(param, "A completion prefix cannot carry tool calls or refusal text.")
 
 

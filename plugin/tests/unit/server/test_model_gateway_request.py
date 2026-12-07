@@ -385,6 +385,7 @@ def test_prefix_on_a_tool_result_stays_unsupported(slot, body):
 
 @pytest.mark.parametrize("message", [
     {"content": ""},
+    {"content": " \n"},
     {"content": [{"type": "text", "text": '{"choice":'}]},
     {"content": "start", "refusal": "no"},
 ])
@@ -393,6 +394,16 @@ def test_prefix_needs_plain_nonempty_text(slot, body, message):
     with pytest.raises(ModelGatewayError) as error:
         prepare_chat_request(slot, body)
     assert error.value.param == "messages[1].prefix"
+
+
+@pytest.mark.parametrize("message", [
+    {"refusal": None, "tool_calls": []},
+    {"refusal": ""},
+])
+def test_prefix_accepts_empty_refusal_and_tool_call_fields(slot, body, message):
+    _prefix_body(body, **message)
+    result = prepare_chat_request(slot, body)
+    assert result["messages"][-1]["prefix"] is True
 
 
 def test_prefix_cannot_carry_tool_calls(slot, body):
