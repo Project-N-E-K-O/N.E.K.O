@@ -36,6 +36,7 @@ SPAWN = "system.process:spawn"
 ENV = "system.env:read"
 FS_READ = "system.fs:read"
 FS_WRITE = "system.fs:write"
+THEME_WRITE = "plugin_sdk.theme.packages:write"
 
 MARKET = PluginSource("market", "abcdef0123456789")
 MANUAL = PluginSource("manual")
@@ -1320,7 +1321,7 @@ def test_a_clear_that_changes_nothing_still_writes_nothing_under_the_same_source
 def test_unused_is_unknown_for_permissions_whose_uses_are_not_audited(env):
     from plugin.server.application.plugins import capability_gate
 
-    assert capability_gate.USAGE_AUDITED_PERMISSIONS == {MEMORY, CONVERSATIONS, PUSH, CONNECT, SPAWN, FS_READ, FS_WRITE}
+    assert capability_gate.USAGE_AUDITED_PERMISSIONS == {MEMORY, CONVERSATIONS, PUSH, CONNECT, SPAWN, FS_READ, FS_WRITE, THEME_WRITE}
     _weather(env)
     env.store.decide("weather", MODELS, "granted", source=MARKET)
     env.store.decide("weather", FS_READ, "granted", source=MARKET)

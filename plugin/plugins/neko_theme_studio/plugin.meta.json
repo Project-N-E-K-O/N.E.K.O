@@ -621,7 +621,7 @@
       "auto_start": false,
       "description": {
         "$i18n": "entries.open_native_settings.description",
-        "default": "返回主站主题包设置页 URL；插件不会代用户导入或激活。"
+        "default": "返回主站主题包设置页 URL，便于手动管理已安装主题。"
       },
       "event_key": "neko_theme_studio.open_native_settings",
       "event_type": "plugin_entry",
@@ -1751,7 +1751,7 @@
       "auto_start": false,
       "description": {
         "$i18n": "entries.open_native_settings.description",
-        "default": "返回主站主题包设置页 URL；插件不会代用户导入或激活。"
+        "default": "返回主站主题包设置页 URL，便于手动管理已安装主题。"
       },
       "dynamic": false,
       "enabled": true,
@@ -2979,7 +2979,7 @@
       "auto_start": false,
       "description": {
         "$i18n": "entries.open_native_settings.description",
-        "default": "返回主站主题包设置页 URL；插件不会代用户导入或激活。"
+        "default": "返回主站主题包设置页 URL，便于手动管理已安装主题。"
       },
       "dynamic": false,
       "enabled": true,
@@ -3390,7 +3390,7 @@
   },
   "schema_version": 5,
   "sdk_version": "0.1.0",
-  "source_bytes": 4102421,
+  "source_bytes": 4107899,
   "source_files": [
     ".gitignore",
     "DESIGN.md",
@@ -3521,5 +3521,5 @@
     "tests/test_native_package.py",
     "tests/test_smoke.py"
   ],
-  "source_sha256": "1aa10bab598005ba1c1c1d3f2837f9b3b1ddcd455283392168dc96c532f01449"
+  "source_sha256": "db65a70d0aa3bdf53da895b9efb7e54508bbfe434836d537a09f0ff861ee8737"
 }

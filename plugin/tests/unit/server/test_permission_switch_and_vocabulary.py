@@ -26,6 +26,7 @@ pytestmark = pytest.mark.plugin_unit
 
 REPO = Path(__file__).resolve().parents[4]
 MEMORY = "plugin_sdk.main_agent.memory:read"
+THEME_WRITE = "plugin_sdk.theme.packages:write"
 
 
 @pytest.fixture
@@ -220,7 +221,8 @@ def test_operation_table_and_route_use_permission_ids():
     assert set(capability_gate.CAPABILITY_BY_OPERATION.values()) <= set(PERMISSION_IDS)
     for operation, permission in capability_gate.CAPABILITY_BY_OPERATION.items():
         expected = MEMORY if operation.startswith(("MEMORY_", "USER_CONTEXT")) else (
-            "plugin_sdk.main_agent.conversations:read")
+            THEME_WRITE if operation == "THEME_PACKAGE_INSTALL_AND_ACTIVATE"
+            else "plugin_sdk.main_agent.conversations:read")
         assert permission == expected, operation
     for constant in (capability_gate.MEMORY_READ, capability_gate.CONVERSATIONS_READ, capability_gate.MESSAGES_PUSH):
         assert constant in PERMISSIONS

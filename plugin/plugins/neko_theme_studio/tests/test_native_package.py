@@ -31,6 +31,12 @@ REPO_ROOT = Path(
     PLUGIN_ROOT.parents[2],
 )
 
+if not (REPO_ROOT / "services" / "theme_packages.py").exists():
+    pytest.skip(
+        "host parser integration requires NEKO_PLUGIN_TEST_REPO_ROOT",
+        allow_module_level=True,
+    )
+
 
 def _install_sdk_stub() -> None:
     package = types.ModuleType("plugin")

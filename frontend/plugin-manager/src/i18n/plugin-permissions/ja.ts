@@ -33,6 +33,10 @@ const labels: PermissionLabels = {
     title: '外部メッセージチャンネルを橋渡し',
     description: '外部チャットプラットフォームとメッセンジャーの間でメッセージを送受信することがあります。',
   },
+  plugin_sdk_theme_packages_write: {
+    title: 'テーマパッケージをインストールして有効化',
+    description: 'N.E.K.O の外観を変更するテーマパッケージをインストールして有効化できます。',
+  },
 }
 
 export default labels

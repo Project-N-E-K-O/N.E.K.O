@@ -33,6 +33,10 @@ const labels: PermissionLabels = {
     title: 'Fazer ponte com canais de mensagens externos',
     description: 'Pode encaminhar mensagens entre plataformas de chat externas e o mensageiro.',
   },
+  plugin_sdk_theme_packages_write: {
+    title: 'Instalar e ativar pacotes de temas',
+    description: 'Pode instalar e ativar pacotes de temas que alteram a aparência do N.E.K.O.',
+  },
 }
 
 export default labels

@@ -690,6 +690,10 @@ class _PermissionsFallbackContext:
             )
         return cast(PluginPermissionsProtocol, self._fallback_permissions)
 
+    @property
+    def theme_packages(self) -> ThemePackagesClient:
+        return ThemePackagesClient(self._wrapped_ctx)
+
     def __getattr__(self, name: str) -> object:
         if name in ("_wrapped_ctx", "_fallback_permissions"):
             # Not set yet (e.g. copy creates the instance without __init__).
@@ -703,11 +707,14 @@ class _PermissionsFallbackContext:
 def ensure_sdk_context(ctx: PluginContextProtocol | object) -> PluginContextProtocol:
     if isinstance(ctx, (SdkContext, _PermissionsFallbackContext)):
         return cast(PluginContextProtocol, ctx)
-    if _is_sdk_context_compatible(ctx):
-        return cast(PluginContextProtocol, ctx)
-    if _is_sdk_context_compatible(ctx, tuple(n for n in _SDK_CONTEXT_ATTR_NAMES if n != "permissions")):
+    compatible_attrs = tuple(
+        n for n in _SDK_CONTEXT_ATTR_NAMES if n not in {"permissions", "theme_packages"}
+    )
+    if _is_sdk_context_compatible(ctx, compatible_attrs):
         # Compatible apart from ``permissions``: keep every existing call on
         # the original object rather than re-routing it through SdkContext.
+        if hasattr(ctx, "permissions") and hasattr(ctx, "theme_packages"):
+            return cast(PluginContextProtocol, ctx)
         return cast(PluginContextProtocol, _PermissionsFallbackContext(ctx))
     return cast(PluginContextProtocol, SdkContext(ctx))
 

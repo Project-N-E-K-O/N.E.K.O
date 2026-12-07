@@ -33,6 +33,10 @@ const labels = {
     title: 'Bridge external messaging channels',
     description: 'May forward messages between external chat platforms and the messenger runtime.',
   },
+  plugin_sdk_theme_packages_write: {
+    title: 'Install and activate theme packages',
+    description: 'May install and activate theme packages that change the appearance of N.E.K.O.',
+  },
 } satisfies Record<string, Label>
 
 export type PermissionLabels = Record<keyof typeof labels, Label>

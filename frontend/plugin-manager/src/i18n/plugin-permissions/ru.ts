@@ -33,6 +33,10 @@ const labels: PermissionLabels = {
     title: 'Мост внешних каналов сообщений',
     description: 'Может передавать сообщения между внешними чат-платформами и службой мессенджера.',
   },
+  plugin_sdk_theme_packages_write: {
+    title: 'Устанавливать и активировать пакеты тем',
+    description: 'Может устанавливать и активировать пакеты тем, меняющие внешний вид N.E.K.O.',
+  },
 }
 
 export default labels

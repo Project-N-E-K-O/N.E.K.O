@@ -22,6 +22,7 @@ const PERMISSION_IDS = [
   'system.env:read',
   'plugin_sdk.main_agent.messages:push',
   'plugin_sdk.messenger.channel:bridge',
+  'plugin_sdk.theme.packages:write',
 ]
 const LEGACY_NAMES = ['memory.read', 'conversations.read', 'messages.push']
 

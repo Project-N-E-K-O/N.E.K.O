@@ -33,6 +33,10 @@ const labels: PermissionLabels = {
     title: '외부 메시징 채널 브리지',
     description: '외부 채팅 플랫폼과 메신저 런타임 사이에서 메시지를 주고받을 수 있습니다.',
   },
+  plugin_sdk_theme_packages_write: {
+    title: '테마 패키지 설치 및 활성화',
+    description: 'N.E.K.O의 모양을 변경하는 테마 패키지를 설치하고 활성화할 수 있습니다.',
+  },
 }
 
 export default labels

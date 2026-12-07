@@ -33,6 +33,10 @@ const labels: PermissionLabels = {
     title: '橋接外部聊天通道',
     description: '可以在外部聊天平台與信使貓之間雙向收發訊息。',
   },
+  plugin_sdk_theme_packages_write: {
+    title: '安裝並啟用主題包',
+    description: '可以安裝並啟用主題包，改變 N.E.K.O 的外觀。',
+  },
 }
 
 export default labels
