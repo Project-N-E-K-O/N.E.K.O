@@ -1476,12 +1476,10 @@ async def _do_upgrade(
             rollback_status=replacement.rollback_status,
         )
         rel_code_path = getattr(replacement, "rel_code_path", None)
-        backup_dir = None
         if rel_code_path:
             result["rel_code_path"] = rel_code_path
         task["rollback"] = {
             "prepared": True,
-            "backup_dir": str(backup_dir) if backup_dir is not None else None,
             "rel_code_path": rel_code_path,
             "restored": False,
         }

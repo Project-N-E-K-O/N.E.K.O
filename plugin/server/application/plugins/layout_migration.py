@@ -302,7 +302,7 @@ def _cleanup_staging(
             # was not produced by these flows and must be left untouched.
             if not child.is_dir():
                 continue
-            shutil.rmtree(child)
+            rmtree_long(child)
         except OSError as exc:
             _record_cleanup_failure(child, exc)
             continue
@@ -583,6 +583,12 @@ def _migrate_legacy_plugin_layout_sync(
             cleaned_staging=tuple(cleaned),
         )
 
+    user_gen_ids = {
+        candidate.plugin_id
+        for candidate in catalog.list_user_candidates(include_projects=False)
+        if candidate.kind == "user_gen"
+    }
+
     for source in legacy_entries:
         manifest_path = source / "plugin.toml"
         if not source.is_dir() or not manifest_path.is_file():
@@ -593,10 +599,7 @@ def _migrate_legacy_plugin_layout_sync(
             # uninstalled; this prevents the legacy copy from resurrecting.
             skipped.append(directory_id)
             continue
-        if any(
-            candidate.kind == "user_gen"
-            for candidate in catalog.resolve_all_candidates(directory_id, include_projects=False)
-        ):
+        if directory_id in user_gen_ids:
             # An active .g/<8hex>/<directory_id> installation already occupies
             # the user execution root; record migrated id and skip flat migration cleanly.
             try:
@@ -723,7 +726,7 @@ def _migrate_legacy_plugin_layout_sync(
         finally:
             if staging.exists() and not _is_link_or_junction(staging):
                 try:
-                    shutil.rmtree(staging)
+                    rmtree_long(staging)
                 except OSError:
                     pass
 

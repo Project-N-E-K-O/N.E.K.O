@@ -15,6 +15,10 @@ from plugin.sdk.shared.permissions.state import PermissionState
 from plugin.server.application.plugins import capability_gate, permission_push, permission_service
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure import plugin_permissions
+from plugin.server.infrastructure.host_state_store import (
+    HOST_STATE_FILENAME,
+    HostStateStore,
+)
 from plugin.server.infrastructure.plugin_permissions import PluginPermissionStore, PluginSource
 
 MEMORY_READ = LEGACY_PERMISSION_NAMES["memory.read"]
@@ -60,9 +64,16 @@ def manager(tmp_path):
     return ConfigManager(tmp_path / "config")
 
 
+def _host_store(manager: ConfigManager) -> HostStateStore:
+    return HostStateStore(
+        path=manager.get_runtime_config_path(HOST_STATE_FILENAME),
+        config_manager=manager,
+    )
+
+
 @pytest.fixture
 def store(monkeypatch, manager):
-    store = PluginPermissionStore(manager, source_resolver=lambda _pid: None)
+    store = PluginPermissionStore(_host_store(manager), source_resolver=lambda _pid: None)
     monkeypatch.setattr(permission_service, "permission_store", store)
     monkeypatch.setattr(permission_service, "current_source", lambda _pid: None)
     monkeypatch.setattr(permission_service, "_last_records", {})
@@ -635,7 +646,7 @@ async def test_a_fallback_snapshot_is_rebuilt_once_reads_recover(monkeypatch, se
 
     monkeypatch.setattr(permission_service, "permission_record", flaky)
     # The store changes behind a failing read (e.g. edited on disk).
-    store._resolve_store()[0].mutate(lambda d: d["plugins"]["demo"]["permissions"]["permissions"].clear())
+    store._resolve_store().mutate(lambda d: d["plugins"]["demo"]["permissions"]["permissions"].clear())
     service.notify(frozenset({"demo"}))
     await _until(lambda: host.pushes and "demo" in service._timers)
     assert host.permissions.get(MEMORY_READ).status == "granted"  # last read
@@ -711,7 +722,7 @@ async def test_a_failed_send_keeps_retrying_an_unreadable_store(monkeypatch, ser
         return real_record(plugin_id)
 
     monkeypatch.setattr(permission_service, "permission_record", flaky)
-    store._resolve_store()[0].mutate(lambda d: d["plugins"]["demo"]["permissions"]["permissions"].clear())
+    store._resolve_store().mutate(lambda d: d["plugins"]["demo"]["permissions"]["permissions"].clear())
     host.fail = RuntimeError("downlink busy")  # the fallback push is not delivered either
     service.notify(frozenset({"demo"}))
     # The failing send happened and a read retry is pending.
@@ -765,7 +776,7 @@ async def test_a_fallback_launch_push_is_retried_by_the_service(monkeypatch, sto
             return real_record(plugin_id)
 
         monkeypatch.setattr(permission_service, "permission_record", flaky)
-        store._resolve_store()[0].mutate(lambda d: d["plugins"]["demo"]["permissions"]["permissions"].clear())
+        store._resolve_store().mutate(lambda d: d["plugins"]["demo"]["permissions"]["permissions"].clear())
         assert await permission_push.push_permissions("demo", host)
         await _until(lambda: "demo" in service._timers)
         broken["on"] = False
@@ -811,7 +822,7 @@ async def test_a_failed_send_after_a_read_retry_keeps_retrying(monkeypatch, serv
         return real_record(plugin_id)
 
     monkeypatch.setattr(permission_service, "permission_record", flaky)
-    store._resolve_store()[0].mutate(lambda d: d["plugins"]["demo"]["permissions"]["permissions"].clear())
+    store._resolve_store().mutate(lambda d: d["plugins"]["demo"]["permissions"]["permissions"].clear())
     service.notify(frozenset({"demo"}))
     await _until(lambda: host.pushes and "demo" in service._timers and _idle(service))
     # The read recovers but that send fails: a retry must remain.
@@ -907,9 +918,9 @@ async def test_push_soon_queues_only_on_a_running_service(monkeypatch, store, ho
 
 
 def test_the_first_read_is_remembered_even_though_it_loads_the_store(monkeypatch, manager):
-    store = PluginPermissionStore(manager, source_resolver=lambda _pid: None)
+    store = PluginPermissionStore(_host_store(manager), source_resolver=lambda _pid: None)
     store.decide("demo", MEMORY_READ, "granted")
-    fresh = PluginPermissionStore(manager, source_resolver=lambda _pid: None)  # not loaded yet
+    fresh = PluginPermissionStore(_host_store(manager), source_resolver=lambda _pid: None)  # not loaded yet
     monkeypatch.setattr(permission_service, "permission_store", fresh)
     monkeypatch.setattr(permission_service, "current_source", lambda _pid: None)
     monkeypatch.setattr(permission_service, "_last_records", {})
@@ -951,7 +962,7 @@ def test_a_read_overtaken_by_a_reload_is_read_again_before_it_is_remembered(monk
         if len(reads) == 1:
             # Another thread reloads the store (e.g. from a new path) and the
             # grant is now denied there; this read already saw "granted".
-            store._resolve_store()[0].mutate(
+            store._resolve_store().mutate(
                 lambda d: d["plugins"]["demo"]["permissions"]["permissions"][MEMORY_READ].__setitem__("state", "denied")
             )
             permission_service._on_store_change(None)

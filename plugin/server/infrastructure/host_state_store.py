@@ -54,14 +54,13 @@ Key architectural invariants:
 from __future__ import annotations
 
 import copy
-import hashlib
 import json
 import os
-import re
+import sys
 import threading
-import unicodedata
 from contextlib import suppress
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable, Mapping, TypeVar
 
 from plugin.logging_config import get_logger
@@ -73,16 +72,37 @@ from utils.file_utils import (
     publish_without_replacing,
     read_json_tolerating_replace,
 )
+from utils.plugin_host_state import (
+    DEFAULT_EXEC_ROOT_SCOPE,
+    ENV_HOST_STATE_PATH,
+    ENV_INSTALL_LOCK_PATH,
+    ENV_PLUGIN_CONFIG_ROOT,
+    HOST_STATE_FILENAME,
+    HOST_STATE_SCHEMA_VERSION,
+    LEGAL_AUTOSTART_GATES,
+    InvalidHostStateSchemaError as _InvalidHostStateSchemaError,
+    UnsupportedHostStateSchemaError as _UnsupportedSchemaVersionError,
+    comparable_path_identity as _comparable_path_identity,
+    compute_exec_root_scope,
+    effective_exec_root_scope,
+    find_install_by_rel_path_in_doc,
+    get_install_record_in_doc,
+    is_strict_int as _is_strict_int,
+    iter_installs_in_doc,
+    make_default_permissions_entry,
+    make_default_plugin_entry,
+    make_default_runtime_entry,
+    make_empty_host_state,
+    make_install_key,
+    normalize_rel_key,
+    resolve_env_host_state_override,
+    resolve_host_state_location_for_root,
+    resolve_storage_policy_path,
+    validate_host_state_document,
+    validate_relative_path,
+)
 
 logger = get_logger("server.infrastructure.host_state_store")
-
-HOST_STATE_FILENAME = "plugin_host_state.json"
-HOST_STATE_SCHEMA_VERSION = 1
-DEFAULT_EXEC_ROOT_SCOPE = "default"
-
-ENV_HOST_STATE_PATH = "NEKO_PLUGIN_HOST_STATE_PATH"
-ENV_INSTALL_LOCK_PATH = "NEKO_PLUGIN_INSTALL_LOCK_PATH"
-ENV_PLUGIN_CONFIG_ROOT = "PLUGIN_CONFIG_ROOT"
 
 # Stable error codes for control-plane failures.
 HOST_STATE_READ_FAILED = "PLUGIN_HOST_STATE_READ_FAILED"
@@ -93,103 +113,12 @@ HOST_STATE_READ_ERROR_CODES = frozenset(
     {HOST_STATE_READ_FAILED, HOST_STATE_CORRUPT, HOST_STATE_UNSUPPORTED_VERSION}
 )
 
-_LEGAL_ROOT_IDS = frozenset({"builtin", "user"})
-_LEGAL_CHANNELS = frozenset({"builtin", "manual", "imported", "market"})
-_LEGAL_REASONS = frozenset({"user_requested", "auto_dependency"})
-_LEGAL_GRANT_STATES = frozenset({"granted", "denied", "undecided"})
-LEGAL_AUTOSTART_GATES = frozenset({"none", "pending", "approved"})
-_PATH_SPLIT_RE = re.compile(r"[/\\]")
-
-_REQUIRED_TOP_LEVEL_KEYS = frozenset(
-    {
-        "schema_version",
-        "state_rev",
-        "exec_root_scope",
-        "permission_switch",
-        "installs",
-        "plugins",
-        "vendor_refs",
-        "pending_gc",
-        "legacy_layout_migrated_ids",
-    }
-)
-
 T = TypeVar("T")
 
 
 # ---------------------------------------------------------------------------
-# Internal validation exceptions
+# Canonical scope & location resolution (shared with utils.plugin_host_state)
 # ---------------------------------------------------------------------------
-
-
-class _UnsupportedSchemaVersionError(ValueError):
-    def __init__(self, found: int, *, supported: int = HOST_STATE_SCHEMA_VERSION) -> None:
-        super().__init__(f"Unsupported host state schema_version: {found}")
-        self.found = found
-        self.supported = supported
-
-
-class _InvalidHostStateSchemaError(ValueError):
-    pass
-
-
-# ---------------------------------------------------------------------------
-# Path identity & canonical scope resolution (also used by resolve_lock_path)
-# ---------------------------------------------------------------------------
-
-
-def _filesystem_is_case_insensitive(path: Path) -> bool:
-    """Probe the nearest existing ancestor without assuming platform defaults."""
-    probe = path
-    while not probe.exists() and probe.parent != probe:
-        probe = probe.parent
-    while probe.parent != probe:
-        name = probe.name
-        for index, character in enumerate(name):
-            swapped = character.swapcase()
-            if swapped == character:
-                continue
-            alternate = probe.with_name(f"{name[:index]}{swapped}{name[index + 1:]}")
-            try:
-                return os.path.samefile(probe, alternate)
-            except OSError:
-                return False
-        probe = probe.parent
-    return False
-
-
-def _normalise_unicode_path_identity(path: Path) -> str:
-    """Normalise Unicode only when alternate spellings name the same path."""
-    comparable = os.path.normpath(str(path))
-    nfc = unicodedata.normalize("NFC", comparable)
-    for alternate in {nfc, unicodedata.normalize("NFD", comparable)}:
-        if alternate == comparable:
-            continue
-        try:
-            if os.path.samefile(comparable, alternate):
-                return nfc
-        except OSError:
-            continue
-    return comparable
-
-
-def _comparable_path_identity(path: Path) -> str:
-    resolved = path.expanduser().resolve(strict=False)
-    comparable = _normalise_unicode_path_identity(resolved)
-    if _filesystem_is_case_insensitive(resolved):
-        comparable = comparable.casefold()
-    return comparable
-
-
-def compute_exec_root_scope(config_root: str | Path) -> str:
-    """Return the stable 16-hex scope hash for an execution root.
-
-    Single canonical implementation also used by ``resolve_lock_path`` so
-    ``plugin_host_state.<scope>.json`` aligns byte-for-byte with scoped
-    ``plugins.<scope>.lock.json``.
-    """
-    comparable = _comparable_path_identity(Path(config_root))
-    return hashlib.sha256(comparable.encode("utf-8")).hexdigest()[:16]
 
 
 def resolve_host_state_location(*, state_root: Path | None = None) -> tuple[Path, str]:
@@ -208,32 +137,9 @@ def resolve_host_state_location(*, state_root: Path | None = None) -> tuple[Path
        execution root (``<state_root.parent>/.neko-plugin-installations/plugins``).
     4. ``<state_root.parent>/plugin_host_state.json`` (default).
     """
-    execution_root = os.environ.get(ENV_PLUGIN_CONFIG_ROOT, "").strip()
-
-    def _effective_scope(default_exec_root: Path | None = None) -> str:
-        if not execution_root:
-            return DEFAULT_EXEC_ROOT_SCOPE
-        if default_exec_root is not None:
-            if _comparable_path_identity(Path(execution_root)) == _comparable_path_identity(
-                default_exec_root
-            ):
-                return DEFAULT_EXEC_ROOT_SCOPE
-        return compute_exec_root_scope(execution_root)
-
-    host_state_env = os.environ.get(ENV_HOST_STATE_PATH, "").strip()
-    if host_state_env:
-        resolved = Path(host_state_env).expanduser().resolve()
-        return resolved, _effective_scope()
-
-    install_lock_env = os.environ.get(ENV_INSTALL_LOCK_PATH, "").strip()
-    if install_lock_env:
-        lock_path = Path(install_lock_env).expanduser().resolve()
-        if lock_path.name == "plugins.lock.json":
-            sibling = lock_path.with_name(HOST_STATE_FILENAME)
-        else:
-            lock_scope = compute_exec_root_scope(lock_path)
-            sibling = lock_path.with_name(f"plugin_host_state.{lock_scope}.json")
-        return sibling, _effective_scope()
+    env_override = resolve_env_host_state_override()
+    if env_override is not None:
+        return env_override
 
     if state_root is None:
         from plugin.settings import get_plugin_state_root
@@ -243,495 +149,14 @@ def resolve_host_state_location(*, state_root: Path | None = None) -> tuple[Path
         resolved_state_root = Path(state_root).expanduser().resolve()
 
     data_root = resolved_state_root.parent.resolve()
-    default_exec_root = (data_root / ".neko-plugin-installations" / "plugins").resolve(strict=False)
-    scope = _effective_scope(default_exec_root)
-    if scope == DEFAULT_EXEC_ROOT_SCOPE:
-        return (data_root / HOST_STATE_FILENAME).resolve(), scope
-    return (data_root / f"plugin_host_state.{scope}.json").resolve(), scope
+    loc = resolve_host_state_location_for_root(data_root, honor_env_overrides=True)
+    return loc.host_state_path.resolve(), loc.exec_root_scope
 
 
 def resolve_host_state_path(*, state_root: Path | None = None) -> Path:
     """Resolve the absolute filesystem path of ``plugin_host_state.json``."""
     path, _scope = resolve_host_state_location(state_root=state_root)
     return path
-
-
-# ---------------------------------------------------------------------------
-# Relative path & schema validation
-# ---------------------------------------------------------------------------
-
-
-def validate_relative_path(value: Any, *, field_name: str = "rel_path") -> str:
-    """Validate that ``value`` is a safe relative path with zero absolute/escape forms.
-
-    Rejects:
-    - non-strings, empty strings, leading/trailing whitespace, NUL bytes;
-    - POSIX absolute paths (``/foo``);
-    - Windows absolute, drive-relative, and UNC paths (``C:\\foo``, ``C:/foo``,
-      ``C:foo``, ``\\\\server\\share\\x``, ``\\foo``);
-    - any ``..``, ``.``, or empty path segment (``a/../b``, ``./a``, ``a//b``).
-    """
-    if not isinstance(value, str) or not value or value.strip() != value:
-        raise ValueError(f"{field_name} must be a non-empty relative path string")
-    if "\x00" in value:
-        raise ValueError(f"{field_name} must not contain NUL bytes")
-    if value.startswith(("/", "\\")):
-        raise ValueError(f"{field_name} must be relative, not absolute: {value!r}")
-
-    win_path = PureWindowsPath(value)
-    posix_path = PurePosixPath(value)
-    if win_path.drive or win_path.root or win_path.is_absolute() or posix_path.is_absolute():
-        raise ValueError(f"{field_name} must be relative, not absolute: {value!r}")
-
-    segments = _PATH_SPLIT_RE.split(value)
-    if not segments or any(seg in ("", ".", "..") for seg in segments):
-        raise ValueError(f"{field_name} contains illegal path traversal or empty segment: {value!r}")
-    return value
-
-
-def _is_strict_int(value: Any) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
-
-
-def _validate_optional_str(value: Any, *, field_name: str) -> None:
-    if value is not None and not isinstance(value, str):
-        raise _InvalidHostStateSchemaError(f"{field_name} must be str or null")
-
-
-def make_install_key(root_id: str, rel_code_path: str) -> str:
-    """Return canonical ``<root_id>:<normalized_rel_code_path>`` key for ``doc["installs"]``."""
-    normalized_rel = str(rel_code_path or "").replace("\\", "/").strip("/")
-    return f"{root_id}:{normalized_rel}"
-
-
-def _normalize_rel_code_path_for_compare(rel_code_path: Any) -> str:
-    return HostStateStore.normalize_rel_key(rel_code_path)
-
-
-def iter_installs_in_doc(
-    doc: Mapping[str, Any],
-    *,
-    root_id: str | None = None,
-    include_removed: bool = False,
-    plugin_id: str | None = None,
-) -> list[tuple[str, dict[str, Any]]]:
-    """Return detached ``(install_key, install_record)`` pairs matching optional filters."""
-    installs = doc.get("installs")
-    if not isinstance(installs, Mapping):
-        return []
-    results: list[tuple[str, dict[str, Any]]] = []
-    for install_key, inst in installs.items():
-        if not isinstance(install_key, str) or not isinstance(inst, Mapping):
-            continue
-        if root_id is not None and inst.get("root_id") != root_id:
-            continue
-        if not include_removed and bool(inst.get("removed", False)):
-            continue
-        if plugin_id is not None and inst.get("plugin_id") != plugin_id:
-            continue
-        results.append((install_key, copy.deepcopy(dict(inst))))
-    return results
-
-
-def get_install_record_in_doc(
-    doc: Mapping[str, Any],
-    plugin_id: str,
-    *,
-    root_id: str | None = None,
-) -> dict[str, Any] | None:
-    """Return active non-removed install matching ``plugin_id`` (preferring ``user`` over ``builtin``)."""
-    if not plugin_id:
-        return None
-    candidates = iter_installs_in_doc(
-        doc, root_id=root_id, include_removed=False, plugin_id=plugin_id
-    )
-    if not candidates:
-        return None
-    candidates.sort(
-        key=lambda item: (
-            1 if item[1].get("root_id") == "user" else 0,
-            str(item[1].get("updated_at") or ""),
-            item[0],
-        ),
-        reverse=True,
-    )
-    return candidates[0][1]
-
-
-def find_install_by_rel_path_in_doc(
-    doc: Mapping[str, Any],
-    root_id: str,
-    rel_code_path: str,
-    *,
-    include_removed: bool = False,
-) -> tuple[str, dict[str, Any]] | None:
-    """Find ``(install_key, install_record)`` matching ``(root_id, rel_code_path)``."""
-    normalized_rel = str(rel_code_path or "").replace("\\", "/").strip("/")
-    if not normalized_rel:
-        return None
-    installs = doc.get("installs")
-    if isinstance(installs, Mapping):
-        exact_key = make_install_key(root_id, normalized_rel)
-        exact_inst = installs.get(exact_key)
-        if (
-            isinstance(exact_inst, Mapping)
-            and exact_inst.get("root_id") == root_id
-            and (include_removed or not bool(exact_inst.get("removed", False)))
-        ):
-            return exact_key, copy.deepcopy(dict(exact_inst))
-
-    target = _normalize_rel_code_path_for_compare(normalized_rel)
-    if not target:
-        return None
-    matches = [
-        (key, inst)
-        for key, inst in iter_installs_in_doc(
-            doc, root_id=root_id, include_removed=include_removed
-        )
-        if _normalize_rel_code_path_for_compare(inst.get("rel_code_path")) == target
-    ]
-    if not matches:
-        return None
-    matches.sort(
-        key=lambda item: (
-            1 if not bool(item[1].get("removed", False)) else 0,
-            str(item[1].get("updated_at") or ""),
-            item[0],
-        ),
-        reverse=True,
-    )
-    return matches[0]
-
-
-def make_default_runtime_entry() -> dict[str, Any]:
-    return {
-        "enabled": None,
-        "auto_start": None,
-        "autostart_gate": "none",
-    }
-
-
-def make_default_permissions_entry() -> dict[str, Any]:
-    return {
-        "source": None,
-        "permissions": {},
-        "legacy_denied": False,
-        "legacy_denial_superseded": False,
-        "grants_reset": None,
-        "source_changed_at": None,
-    }
-
-
-def make_default_plugin_entry() -> dict[str, Any]:
-    return {
-        "runtime": make_default_runtime_entry(),
-        "permissions": make_default_permissions_entry(),
-    }
-
-
-def make_empty_host_state(*, exec_root_scope: str = DEFAULT_EXEC_ROOT_SCOPE) -> dict[str, Any]:
-    return {
-        "schema_version": HOST_STATE_SCHEMA_VERSION,
-        "state_rev": 0,
-        "exec_root_scope": exec_root_scope,
-        "permission_switch": {
-            "checks_disabled": False,
-            "updated_at": None,
-        },
-        "installs": {},
-        "plugins": {},
-        "vendor_refs": {},
-        "pending_gc": [],
-        "legacy_layout_migrated_ids": [],
-    }
-
-
-def _validate_install_record(
-    install: Any,
-    *,
-    plugin_id: str,
-    field_prefix: str | None = None,
-    allow_null: bool = True,
-) -> None:
-    prefix = field_prefix or f"plugins.{plugin_id}.install"
-    if install is None:
-        if allow_null:
-            return
-        raise _InvalidHostStateSchemaError(f"{prefix} must be object")
-    if not isinstance(install, dict):
-        raise _InvalidHostStateSchemaError(
-            f"{prefix} must be object or null" if allow_null else f"{prefix} must be object"
-        )
-
-    root_id = install.get("root_id")
-    if not isinstance(root_id, str) or root_id not in _LEGAL_ROOT_IDS:
-        raise _InvalidHostStateSchemaError(f"{prefix}.root_id is invalid")
-
-    try:
-        validate_relative_path(
-            install.get("rel_code_path"),
-            field_name=f"{prefix}.rel_code_path",
-        )
-    except ValueError as exc:
-        raise _InvalidHostStateSchemaError(str(exc)) from exc
-
-    channel = install.get("channel")
-    if not isinstance(channel, str) or channel not in _LEGAL_CHANNELS:
-        raise _InvalidHostStateSchemaError(f"{prefix}.channel is invalid")
-
-    reason = install.get("reason")
-    if reason is not None and (not isinstance(reason, str) or reason not in _LEGAL_REASONS):
-        raise _InvalidHostStateSchemaError(f"{prefix}.reason is invalid")
-
-    source_detail = install.get("source_detail")
-    if source_detail is not None and not isinstance(source_detail, dict):
-        raise _InvalidHostStateSchemaError(
-            f"{prefix}.source_detail must be object or null"
-        )
-
-    _validate_optional_str(install.get("vendor_key"), field_name=f"{prefix}.vendor_key")
-    _validate_optional_str(
-        install.get("installed_at"), field_name=f"{prefix}.installed_at"
-    )
-    _validate_optional_str(install.get("updated_at"), field_name=f"{prefix}.updated_at")
-    _validate_optional_str(install.get("last_seen_at"), field_name=f"{prefix}.last_seen_at")
-    _validate_optional_str(install.get("removed_at"), field_name=f"{prefix}.removed_at")
-    if "removed" in install and not isinstance(install.get("removed"), bool):
-        raise _InvalidHostStateSchemaError(f"{prefix}.removed must be bool")
-    if "profile_dir" in install:
-        raise _InvalidHostStateSchemaError(
-            f"{prefix} must not contain absolute path field profile_dir"
-        )
-
-
-def _validate_runtime_record(runtime: Any, *, plugin_id: str) -> None:
-    if not isinstance(runtime, dict):
-        raise _InvalidHostStateSchemaError(f"plugins.{plugin_id}.runtime must be an object")
-    for legacy_key in ("autostart_approved", "autostart_pending"):
-        if legacy_key in runtime:
-            raise _InvalidHostStateSchemaError(
-                f"plugins.{plugin_id}.runtime.{legacy_key} is not supported in host state v1"
-            )
-    for opt_bool in ("enabled", "auto_start"):
-        val = runtime.get(opt_bool)
-        if val is not None and not isinstance(val, bool):
-            raise _InvalidHostStateSchemaError(
-                f"plugins.{plugin_id}.runtime.{opt_bool} must be bool or null"
-            )
-    gate = runtime.get("autostart_gate")
-    if not isinstance(gate, str) or gate not in LEGAL_AUTOSTART_GATES:
-        raise _InvalidHostStateSchemaError(
-            f"plugins.{plugin_id}.runtime.autostart_gate must be one of {sorted(LEGAL_AUTOSTART_GATES)}"
-        )
-
-
-def _validate_permissions_record(permissions: Any, *, plugin_id: str) -> None:
-    if not isinstance(permissions, dict):
-        raise _InvalidHostStateSchemaError(f"plugins.{plugin_id}.permissions must be an object")
-    for legacy_key in ("grants", "grants_reset_at", "grants_reset_reason"):
-        if legacy_key in permissions:
-            raise _InvalidHostStateSchemaError(
-                f"plugins.{plugin_id}.permissions.{legacy_key} is not supported in host state v1"
-            )
-
-    source = permissions.get("source")
-    if source is not None:
-        if not isinstance(source, dict) or not isinstance(source.get("channel"), str):
-            raise _InvalidHostStateSchemaError(f"plugins.{plugin_id}.permissions.source is invalid")
-        fp = source.get("fingerprint")
-        if fp is not None and not isinstance(fp, str):
-            raise _InvalidHostStateSchemaError(
-                f"plugins.{plugin_id}.permissions.source.fingerprint must be str or null"
-            )
-
-    grants = permissions.get("permissions")
-    if not isinstance(grants, dict):
-        raise _InvalidHostStateSchemaError(
-            f"plugins.{plugin_id}.permissions.permissions must be an object"
-        )
-    for perm_id, entry in grants.items():
-        if not isinstance(perm_id, str) or not perm_id or not isinstance(entry, dict):
-            raise _InvalidHostStateSchemaError(
-                f"plugins.{plugin_id}.permissions.permissions contains invalid entry"
-            )
-        state = entry.get("state")
-        if not isinstance(state, str) or state not in _LEGAL_GRANT_STATES:
-            raise _InvalidHostStateSchemaError(
-                f"plugins.{plugin_id}.permissions.permissions.{perm_id}.state is invalid"
-            )
-
-    for bool_field in ("legacy_denied", "legacy_denial_superseded"):
-        if bool_field not in permissions or not isinstance(permissions.get(bool_field), bool):
-            raise _InvalidHostStateSchemaError(
-                f"plugins.{plugin_id}.permissions.{bool_field} must be bool"
-            )
-
-    if "grants_reset" not in permissions:
-        raise _InvalidHostStateSchemaError(
-            f"plugins.{plugin_id}.permissions.grants_reset is required"
-        )
-    grants_reset = permissions.get("grants_reset")
-    if grants_reset is not None:
-        if not isinstance(grants_reset, dict):
-            raise _InvalidHostStateSchemaError(
-                f"plugins.{plugin_id}.permissions.grants_reset must be object or null"
-            )
-        _validate_optional_str(
-            grants_reset.get("at"),
-            field_name=f"plugins.{plugin_id}.permissions.grants_reset.at",
-        )
-        _validate_optional_str(
-            grants_reset.get("reason"),
-            field_name=f"plugins.{plugin_id}.permissions.grants_reset.reason",
-        )
-
-    _validate_optional_str(
-        permissions.get("source_changed_at"),
-        field_name=f"plugins.{plugin_id}.permissions.source_changed_at",
-    )
-
-
-def validate_host_state_document(raw: Any) -> dict[str, Any]:
-    """Strictly validate a ``plugin_host_state.json`` v1 document.
-
-    Raises ``_UnsupportedSchemaVersionError`` for ``schema_version > 1`` and
-    ``_InvalidHostStateSchemaError`` (subclass of ``ValueError``) for any
-    malformed schema, wrong type, or absolute/escape path.
-    """
-    if not isinstance(raw, dict):
-        raise _InvalidHostStateSchemaError("Host state document must be a JSON object")
-
-    version = raw.get("schema_version")
-    if not _is_strict_int(version):
-        raise _InvalidHostStateSchemaError("schema_version must be an integer")
-    if version > HOST_STATE_SCHEMA_VERSION:
-        raise _UnsupportedSchemaVersionError(version)
-    if version != HOST_STATE_SCHEMA_VERSION:
-        raise _InvalidHostStateSchemaError(f"Invalid schema_version: {version}")
-
-    if "install_source_aux_entries" in raw:
-        raise _InvalidHostStateSchemaError(
-            "install_source_aux_entries is not supported in host state v1"
-        )
-
-    missing = _REQUIRED_TOP_LEVEL_KEYS - set(raw.keys())
-    if missing:
-        raise _InvalidHostStateSchemaError(f"Missing required top-level keys: {sorted(missing)}")
-
-    state_rev = raw.get("state_rev")
-    if not _is_strict_int(state_rev) or state_rev < 0:
-        raise _InvalidHostStateSchemaError("state_rev must be a non-negative integer")
-
-    if not isinstance(raw.get("exec_root_scope"), str):
-        raise _InvalidHostStateSchemaError("exec_root_scope must be a string")
-
-    perm_switch = raw.get("permission_switch")
-    if not isinstance(perm_switch, dict):
-        raise _InvalidHostStateSchemaError("permission_switch must be an object")
-    if "checks_disabled" not in perm_switch or not isinstance(perm_switch.get("checks_disabled"), bool):
-        raise _InvalidHostStateSchemaError("permission_switch.checks_disabled must be bool")
-    _validate_optional_str(perm_switch.get("updated_at"), field_name="permission_switch.updated_at")
-
-    installs = raw.get("installs")
-    if not isinstance(installs, dict):
-        raise _InvalidHostStateSchemaError("installs must be an object")
-    for install_key, inst in installs.items():
-        if not isinstance(install_key, str) or not install_key:
-            raise _InvalidHostStateSchemaError("installs keys must be non-empty strings")
-        if not isinstance(inst, dict):
-            raise _InvalidHostStateSchemaError(f"installs.{install_key} must be object")
-        if not isinstance(inst.get("plugin_id"), str):
-            raise _InvalidHostStateSchemaError(
-                f"installs.{install_key}.plugin_id must be a string"
-            )
-        _validate_install_record(
-            inst,
-            plugin_id=str(inst.get("plugin_id") or install_key),
-            field_prefix=f"installs.{install_key}",
-            allow_null=False,
-        )
-        expected_key = make_install_key(inst["root_id"], inst["rel_code_path"])
-        if install_key != expected_key:
-            raise _InvalidHostStateSchemaError(
-                f"installs.{install_key} key does not match {expected_key!r}"
-            )
-
-    plugins = raw.get("plugins")
-    if not isinstance(plugins, dict):
-        raise _InvalidHostStateSchemaError("plugins must be an object")
-    for plugin_id, record in plugins.items():
-        if not isinstance(plugin_id, str) or not plugin_id:
-            raise _InvalidHostStateSchemaError("plugins keys must be non-empty strings")
-        if not isinstance(record, dict):
-            raise _InvalidHostStateSchemaError(f"plugins.{plugin_id} must be an object")
-        if "install" in record:
-            raise _InvalidHostStateSchemaError(
-                f"plugins.{plugin_id}.install is not supported in host state v1"
-            )
-        if "runtime" not in record:
-            raise _InvalidHostStateSchemaError(f"plugins.{plugin_id}.runtime is required")
-        _validate_runtime_record(record.get("runtime"), plugin_id=plugin_id)
-        if "permissions" not in record:
-            raise _InvalidHostStateSchemaError(f"plugins.{plugin_id}.permissions is required")
-        _validate_permissions_record(record.get("permissions"), plugin_id=plugin_id)
-
-    vendor_refs = raw.get("vendor_refs")
-    if not isinstance(vendor_refs, dict):
-        raise _InvalidHostStateSchemaError("vendor_refs must be an object")
-    for vendor_key, ref in vendor_refs.items():
-        if not isinstance(vendor_key, str) or not vendor_key or not isinstance(ref, dict):
-            raise _InvalidHostStateSchemaError("vendor_refs contains an invalid entry")
-        for req_str in ("lock_sha256", "python_tag", "created_at"):
-            if not isinstance(ref.get(req_str), str):
-                raise _InvalidHostStateSchemaError(f"vendor_refs.{vendor_key}.{req_str} must be str")
-        try:
-            validate_relative_path(
-                ref.get("rel_vendor_path"),
-                field_name=f"vendor_refs.{vendor_key}.rel_vendor_path",
-            )
-        except ValueError as exc:
-            raise _InvalidHostStateSchemaError(str(exc)) from exc
-
-    pending_gc = raw.get("pending_gc")
-    if not isinstance(pending_gc, list):
-        raise _InvalidHostStateSchemaError("pending_gc must be a list")
-    for idx, item in enumerate(pending_gc):
-        if not isinstance(item, dict):
-            raise _InvalidHostStateSchemaError(f"pending_gc[{idx}] must be an object")
-        if not isinstance(item.get("kind"), str) or not item["kind"]:
-            raise _InvalidHostStateSchemaError(f"pending_gc[{idx}].kind must be a non-empty str")
-        if not isinstance(item.get("enqueued_at"), str):
-            raise _InvalidHostStateSchemaError(f"pending_gc[{idx}].enqueued_at must be str")
-        try:
-            validate_relative_path(
-                item.get("rel_path"),
-                field_name=f"pending_gc[{idx}].rel_path",
-            )
-        except ValueError as exc:
-            raise _InvalidHostStateSchemaError(str(exc)) from exc
-
-    migrated_ids = raw.get("legacy_layout_migrated_ids")
-    if not isinstance(migrated_ids, list) or any(
-        not isinstance(item, str) or not item for item in migrated_ids
-    ):
-        raise _InvalidHostStateSchemaError(
-            "legacy_layout_migrated_ids must be a list of non-empty strings"
-        )
-
-    if "install_source_meta" in raw:
-        install_source_meta = raw.get("install_source_meta")
-        if not isinstance(install_source_meta, dict):
-            raise _InvalidHostStateSchemaError("install_source_meta must be an object")
-        _validate_optional_str(
-            install_source_meta.get("updated_at"),
-            field_name="install_source_meta.updated_at",
-        )
-        _validate_optional_str(
-            install_source_meta.get("created_at"),
-            field_name="install_source_meta.created_at",
-        )
-
-    return raw
 
 
 # ---------------------------------------------------------------------------
@@ -824,8 +249,76 @@ def _atomic_create_json_if_missing(path: Path, data: dict[str, Any]) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# HostStateStore
+# HostStateStore & immutable read view
 # ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class _StoreView:
+    path: Path | None
+    scope: str | None
+    snapshot: dict[str, Any] | None
+    state_rev: int | None
+    epoch: int
+    corrupt_locked: bool
+    corrupt_error: ServerDomainError | None
+    checks_disabled: bool
+    autostart_pending: frozenset[str]
+    legacy_import_meta: tuple[str | None, dict[str, Any] | None]
+
+
+def _empty_store_view(epoch: int = 0) -> _StoreView:
+    return _StoreView(
+        path=None,
+        scope=None,
+        snapshot=None,
+        state_rev=None,
+        epoch=epoch,
+        corrupt_locked=False,
+        corrupt_error=None,
+        checks_disabled=False,
+        autostart_pending=frozenset(),
+        legacy_import_meta=(None, None),
+    )
+
+
+def _build_store_view(
+    path: Path,
+    scope: str,
+    snapshot: dict[str, Any],
+    epoch: int,
+) -> _StoreView:
+    plugins = snapshot.get("plugins")
+    pending_ids: list[str] = []
+    if isinstance(plugins, Mapping):
+        for plugin_id, entry in plugins.items():
+            if not isinstance(plugin_id, str) or not isinstance(entry, Mapping):
+                continue
+            runtime = entry.get("runtime")
+            if isinstance(runtime, Mapping) and runtime.get("autostart_gate") == "pending":
+                pending_ids.append(plugin_id)
+    raw_imported_at = snapshot.get("imported_at")
+    imported_at = (
+        raw_imported_at
+        if raw_imported_at is None or isinstance(raw_imported_at, str)
+        else str(raw_imported_at)
+    )
+    raw_legacy_import = snapshot.get("legacy_import")
+    legacy_meta = (
+        copy.deepcopy(raw_legacy_import) if raw_legacy_import is not None else None
+    )
+    return _StoreView(
+        path=path,
+        scope=scope,
+        snapshot=snapshot,
+        state_rev=int(snapshot["state_rev"]),
+        epoch=epoch,
+        corrupt_locked=False,
+        corrupt_error=None,
+        checks_disabled=bool(snapshot["permission_switch"]["checks_disabled"]),
+        autostart_pending=frozenset(pending_ids),
+        legacy_import_meta=(imported_at, legacy_meta),
+    )
 
 
 class HostStateStore:
@@ -848,6 +341,8 @@ class HostStateStore:
 
         self._lock = threading.RLock()
         self._import_lock = threading.RLock()
+        self._location_lock = threading.Lock()
+        self._cached_location: tuple[tuple[Any, ...], Path, str] | None = None
         self._loaded_path: Path | None = None
         self._loaded_scope: str | None = None
         self._file_sig: tuple[int, int, int] | None = None
@@ -858,43 +353,80 @@ class HostStateStore:
         self._corrupt_error: ServerDomainError | None = None
         self._importing_legacy: bool = False
         self._untracked_generation_reclaim_pending: bool = False
+        self._view: _StoreView = _empty_store_view(0)
 
     @staticmethod
     def normalize_rel_key(rel_code_path: Any) -> str:
         """Normalize a relative install path for cross-platform key comparison."""
-        normalized = unicodedata.normalize(
-            "NFC", str(rel_code_path or "").replace("\\", "/").strip("/")
-        )
-        if os.name == "nt":
-            normalized = normalized.casefold()
-        return normalized
+        return normalize_rel_key(rel_code_path)
 
     # ------------------------------------------------------------------
     # Location & write fence helpers
     # ------------------------------------------------------------------
 
+    def _location_cache_key(self) -> tuple[Any, ...]:
+        env_key = (
+            os.environ.get(ENV_HOST_STATE_PATH, "").strip(),
+            os.environ.get(ENV_INSTALL_LOCK_PATH, "").strip(),
+            os.environ.get(ENV_PLUGIN_CONFIG_ROOT, "").strip(),
+            os.environ.get("NEKO_STORAGE_SELECTED_ROOT", "").strip(),
+            os.environ.get("NEKO_STORAGE_ANCHOR_ROOT", "").strip(),
+        )
+        policy_sig: tuple[int, int, int] | None = None
+        settings_getter = None
+        if (
+            self._path_override is None
+            and self._state_root_override is None
+            and not env_key[0]
+            and not env_key[1]
+            and not env_key[3]
+        ):
+            settings_mod = sys.modules.get("plugin.settings")
+            settings_getter = (
+                getattr(settings_mod, "get_plugin_state_root", None)
+                if settings_mod is not None
+                else None
+            )
+            policy_path = resolve_storage_policy_path()
+            try:
+                st = os.stat(policy_path)
+                policy_sig = (st.st_mtime_ns, st.st_size, st.st_ino)
+            except OSError:
+                policy_sig = None
+        return (
+            self._path_override,
+            self._state_root_override,
+            self._exec_root_scope_override,
+            env_key,
+            policy_sig,
+            settings_getter,
+        )
+
     def _resolve_location(self) -> tuple[Path, str]:
-        if self._path_override is not None:
-            scope = self._exec_root_scope_override
-            if scope is None:
-                exec_root = os.environ.get(ENV_PLUGIN_CONFIG_ROOT, "").strip()
-                if not exec_root:
-                    scope = DEFAULT_EXEC_ROOT_SCOPE
-                else:
+        key = self._location_cache_key()
+        with self._location_lock:
+            cached = self._cached_location
+            if cached is not None and cached[0] == key:
+                return cached[1], cached[2]
+            if self._path_override is not None:
+                scope = self._exec_root_scope_override
+                if scope is None:
+                    exec_root = os.environ.get(ENV_PLUGIN_CONFIG_ROOT, "").strip()
                     default_exec_root = (
                         self._path_override.parent / ".neko-plugin-installations" / "plugins"
                     ).resolve(strict=False)
-                    if _comparable_path_identity(Path(exec_root)) == _comparable_path_identity(
-                        default_exec_root
-                    ):
-                        scope = DEFAULT_EXEC_ROOT_SCOPE
-                    else:
-                        scope = compute_exec_root_scope(exec_root)
-            return self._path_override, scope
-        path, scope = resolve_host_state_location(state_root=self._state_root_override)
-        if self._exec_root_scope_override is not None:
-            scope = self._exec_root_scope_override
-        return path, scope
+                    scope = effective_exec_root_scope(
+                        exec_root, default_exec_root=default_exec_root
+                    )
+                path, resolved_scope = self._path_override, scope
+            else:
+                path, resolved_scope = resolve_host_state_location(
+                    state_root=self._state_root_override
+                )
+                if self._exec_root_scope_override is not None:
+                    resolved_scope = self._exec_root_scope_override
+            self._cached_location = (key, path, resolved_scope)
+            return path, resolved_scope
 
     @property
     def path(self) -> Path:
@@ -908,27 +440,23 @@ class HostStateStore:
 
     @property
     def corrupt_locked(self) -> bool:
-        with self._lock:
-            return self._corrupt_locked
+        return self._view.corrupt_locked
 
     @property
     def corrupt_error(self) -> ServerDomainError | None:
-        with self._lock:
-            return self._corrupt_error
+        return self._view.corrupt_error
 
     @property
     def state_rev(self) -> int:
-        with self._lock:
-            self._ensure_loaded_locked()
-            if self._corrupt_locked or self._snapshot is None:
-                return 0
-            return int(self._snapshot["state_rev"])
+        view = self._get_loaded_view()
+        if view.corrupt_locked or view.state_rev is None:
+            return 0
+        return view.state_rev
 
     @property
     def snapshot_epoch(self) -> int:
         """Monotonic in-memory epoch incremented whenever the cached snapshot changes."""
-        with self._lock:
-            return self._snapshot_epoch
+        return self._view.epoch
 
     def mark_untracked_generation_reclaim_pending(self) -> None:
         """Mark that startup should reclaim untracked ``.g`` generations."""
@@ -944,13 +472,8 @@ class HostStateStore:
 
     def loaded_cache_state(self) -> tuple[Path | None, int | None, bool]:
         """Return ``(loaded_path, cached_state_rev, corrupt_locked)`` without disk I/O."""
-        with self._lock:
-            rev = (
-                int(self._snapshot["state_rev"])
-                if not self._corrupt_locked and self._snapshot is not None
-                else None
-            )
-            return self._loaded_path, rev, self._corrupt_locked
+        view = self._view
+        return view.path, view.state_rev, view.corrupt_locked
 
     def _resolve_config_manager(self) -> Any:
         if self._config_manager_override is not None:
@@ -1007,10 +530,24 @@ class HostStateStore:
             self._corrupt_locked = True
             self._corrupt_from_legacy_import = from_legacy_import
             self._corrupt_error = error
+            self._view = _StoreView(
+                path=path,
+                scope=scope,
+                snapshot=None,
+                state_rev=None,
+                epoch=self._snapshot_epoch,
+                corrupt_locked=True,
+                corrupt_error=error,
+                checks_disabled=False,
+                autostart_pending=frozenset(),
+                legacy_import_meta=(None, None),
+            )
 
     def reset_cache(self) -> None:
         """Clear in-memory snapshot and ``corrupt_locked`` state (for tests / reload)."""
         with self._lock:
+            with self._location_lock:
+                self._cached_location = None
             self._loaded_path = None
             self._loaded_scope = None
             self._file_sig = None
@@ -1020,6 +557,7 @@ class HostStateStore:
             self._corrupt_from_legacy_import = False
             self._corrupt_error = None
             self._untracked_generation_reclaim_pending = False
+            self._view = _empty_store_view(self._snapshot_epoch)
 
     def _ensure_loaded_locked(self) -> None:
         if self._path_override is None and self._loaded_path is not None:
@@ -1048,6 +586,7 @@ class HostStateStore:
                 self._corrupt_locked = False
                 self._corrupt_from_legacy_import = False
                 self._corrupt_error = None
+                self._view = _empty_store_view(self._snapshot_epoch)
 
             try:
                 sig = _stat_signature(path)
@@ -1066,11 +605,13 @@ class HostStateStore:
                 self._loaded_path = path
                 self._loaded_scope = scope
                 self._file_sig = None
-                self._snapshot = make_empty_host_state(exec_root_scope=scope)
+                empty_doc = make_empty_host_state(exec_root_scope=scope)
+                self._snapshot = empty_doc
                 self._snapshot_epoch += 1
                 self._corrupt_locked = False
                 self._corrupt_from_legacy_import = False
                 self._corrupt_error = None
+                self._view = _build_store_view(path, scope, empty_doc, self._snapshot_epoch)
                 return True
             except OSError as exc:
                 logger.error("host_state_store: failed to stat {}: {}", path, type(exc).__name__)
@@ -1111,6 +652,7 @@ class HostStateStore:
             self._corrupt_locked = False
             self._corrupt_from_legacy_import = False
             self._corrupt_error = None
+            self._view = _build_store_view(path, scope, validated, self._snapshot_epoch)
             return True
 
     def _commit_written_cache_locked(
@@ -1137,6 +679,7 @@ class HostStateStore:
             self._file_sig = _stat_signature(path)
         except OSError:
             self._file_sig = None
+        self._view = _build_store_view(path, scope, expected_doc, self._snapshot_epoch)
 
     def commit_imported_document(self, document: dict[str, Any]) -> bool:
         """Atomically publish a freshly imported document iff ``plugin_host_state.json`` is absent.
@@ -1188,54 +731,54 @@ class HostStateStore:
         return _ensure_imported_or_load(self, **kwargs)
 
     # ------------------------------------------------------------------
-    # Hot reads (O(1) zero-I/O after initial load)
+    # Hot reads (O(1) zero-I/O, lock-free on immutable _StoreView once loaded)
     # ------------------------------------------------------------------
 
-    def _require_healthy_snapshot_locked(self) -> dict[str, Any]:
-        self._ensure_loaded_locked()
-        if self._corrupt_locked:
-            assert self._corrupt_error is not None
-            raise self._corrupt_error
-        assert self._snapshot is not None
-        return self._snapshot
+    def _get_loaded_view(self) -> _StoreView:
+        view = self._view
+        if view.snapshot is not None or view.corrupt_locked:
+            if self._path_override is not None:
+                return view
+            path, _scope = self._resolve_location()
+            if path == view.path:
+                return view
+        with self._lock:
+            self._ensure_loaded_locked()
+            return self._view
+
+    def _require_healthy_view(self) -> _StoreView:
+        view = self._get_loaded_view()
+        if view.corrupt_locked:
+            assert view.corrupt_error is not None
+            raise view.corrupt_error
+        assert view.snapshot is not None
+        return view
 
     def snapshot(self) -> dict[str, Any]:
         """Return a detached copy of the cached state; raises when ``corrupt_locked``."""
-        with self._lock:
-            return copy.deepcopy(self._require_healthy_snapshot_locked())
+        view = self._require_healthy_view()
+        assert view.snapshot is not None
+        return copy.deepcopy(view.snapshot)
+
+    def get_legacy_import_metadata(self) -> tuple[str | None, dict[str, Any] | None]:
+        """O(1) hot read of ``(imported_at, legacy_import)`` without full-doc deepcopy."""
+        view = self._require_healthy_view()
+        imported_at, info = view.legacy_import_meta
+        return imported_at, copy.deepcopy(info) if info is not None else None
 
     def is_permission_checks_disabled(self) -> bool:
         """O(1) hot read of the permission master switch. Fail-closed to ``False``."""
-        with self._lock:
-            self._ensure_loaded_locked()
-            if self._corrupt_locked or self._snapshot is None:
-                return False
-            return bool(self._snapshot["permission_switch"]["checks_disabled"])
+        view = self._get_loaded_view()
+        if view.corrupt_locked or view.snapshot is None:
+            return False
+        return view.checks_disabled
 
     def get_permission_switch(self) -> dict[str, Any]:
         """Return the permission master switch record. Fail-closed to checks enabled."""
-        with self._lock:
-            self._ensure_loaded_locked()
-            if self._corrupt_locked or self._snapshot is None:
-                return {"checks_disabled": False, "updated_at": None}
-            return copy.deepcopy(self._snapshot["permission_switch"])
-
-    def is_autostart_approved(self, plugin_id: str) -> bool:
-        """O(1) hot read of autostart gate approval. Fail-closed to ``False``."""
-        normalized = str(plugin_id or "").strip()
-        if not normalized:
-            return False
-        with self._lock:
-            self._ensure_loaded_locked()
-            if self._corrupt_locked or self._snapshot is None:
-                return False
-            entry = self._snapshot["plugins"].get(normalized)
-            if not isinstance(entry, dict):
-                return True
-            runtime = entry.get("runtime")
-            if not isinstance(runtime, dict):
-                return True
-            return runtime.get("autostart_gate") != "pending"
+        view = self._get_loaded_view()
+        if view.corrupt_locked or view.snapshot is None:
+            return {"checks_disabled": False, "updated_at": None}
+        return copy.deepcopy(view.snapshot["permission_switch"])
 
     def get_permissions_record(self, plugin_id: str) -> dict[str, Any]:
         """O(1) hot read of a plugin's permission record.
@@ -1244,12 +787,12 @@ class HostStateStore:
         ``details={"file": "plugin_host_state.json", ...}``) when
         ``corrupt_locked``.
         """
-        with self._lock:
-            snap = self._require_healthy_snapshot_locked()
-            entry = snap["plugins"].get(plugin_id)
-            if not isinstance(entry, dict):
-                return make_default_permissions_entry()
-            return copy.deepcopy(entry["permissions"])
+        view = self._require_healthy_view()
+        assert view.snapshot is not None
+        entry = view.snapshot["plugins"].get(plugin_id)
+        if not isinstance(entry, dict):
+            return make_default_permissions_entry()
+        return copy.deepcopy(entry["permissions"])
 
     def get_runtime_record(self, plugin_id: str, *, fail_closed: bool = True) -> dict[str, Any]:
         """O(1) hot read of a plugin's runtime record.
@@ -1258,18 +801,17 @@ class HostStateStore:
         if ``fail_closed=True``, or raises ``corrupt_error`` if
         ``fail_closed=False``.
         """
-        with self._lock:
-            self._ensure_loaded_locked()
-            if self._corrupt_locked:
-                if fail_closed:
-                    return make_default_runtime_entry()
-                assert self._corrupt_error is not None
-                raise self._corrupt_error
-            assert self._snapshot is not None
-            entry = self._snapshot["plugins"].get(plugin_id)
-            if not isinstance(entry, dict):
+        view = self._get_loaded_view()
+        if view.corrupt_locked:
+            if fail_closed:
                 return make_default_runtime_entry()
-            return copy.deepcopy(entry["runtime"])
+            assert view.corrupt_error is not None
+            raise view.corrupt_error
+        assert view.snapshot is not None
+        entry = view.snapshot["plugins"].get(plugin_id)
+        if not isinstance(entry, dict):
+            return make_default_runtime_entry()
+        return copy.deepcopy(entry["runtime"])
 
     def iter_installs(
         self,
@@ -1279,29 +821,29 @@ class HostStateStore:
         plugin_id: str | None = None,
     ) -> list[tuple[str, dict[str, Any]]]:
         """O(1) hot read of matching ``(install_key, install_record)`` entries; raises when ``corrupt_locked``."""
-        with self._lock:
-            snap = self._require_healthy_snapshot_locked()
-            return iter_installs_in_doc(
-                snap,
-                root_id=root_id,
-                include_removed=include_removed,
-                plugin_id=plugin_id,
-            )
+        view = self._require_healthy_view()
+        assert view.snapshot is not None
+        return iter_installs_in_doc(
+            view.snapshot,
+            root_id=root_id,
+            include_removed=include_removed,
+            plugin_id=plugin_id,
+        )
 
     def get_install_by_key(self, install_key: str) -> dict[str, Any] | None:
         """O(1) hot read of an install record by canonical ``install_key``; raises when ``corrupt_locked``."""
-        with self._lock:
-            snap = self._require_healthy_snapshot_locked()
-            inst = snap["installs"].get(install_key)
-            return copy.deepcopy(inst) if isinstance(inst, dict) else None
+        view = self._require_healthy_view()
+        assert view.snapshot is not None
+        inst = view.snapshot["installs"].get(install_key)
+        return copy.deepcopy(inst) if isinstance(inst, dict) else None
 
     def get_install_record(
         self, plugin_id: str, *, root_id: str | None = None
     ) -> dict[str, Any] | None:
         """O(1) hot read of a plugin's active install record; raises when ``corrupt_locked``."""
-        with self._lock:
-            snap = self._require_healthy_snapshot_locked()
-            return get_install_record_in_doc(snap, plugin_id, root_id=root_id)
+        view = self._require_healthy_view()
+        assert view.snapshot is not None
+        return get_install_record_in_doc(view.snapshot, plugin_id, root_id=root_id)
 
     def find_install_by_rel_path(
         self,
@@ -1311,40 +853,40 @@ class HostStateStore:
         include_removed: bool = False,
     ) -> tuple[str, dict[str, Any]] | None:
         """O(1) hot lookup of ``(install_key, install_record)`` by ``(root_id, rel_code_path)``; raises when ``corrupt_locked``."""
-        with self._lock:
-            snap = self._require_healthy_snapshot_locked()
-            return find_install_by_rel_path_in_doc(
-                snap,
-                root_id,
-                rel_code_path,
-                include_removed=include_removed,
-            )
+        view = self._require_healthy_view()
+        assert view.snapshot is not None
+        return find_install_by_rel_path_in_doc(
+            view.snapshot,
+            root_id,
+            rel_code_path,
+            include_removed=include_removed,
+        )
 
     def get_plugin_entry(self, plugin_id: str) -> dict[str, Any] | None:
         """O(1) hot read of a full plugin entry; raises when ``corrupt_locked``."""
-        with self._lock:
-            snap = self._require_healthy_snapshot_locked()
-            entry = snap["plugins"].get(plugin_id)
-            return copy.deepcopy(entry) if isinstance(entry, dict) else None
+        view = self._require_healthy_view()
+        assert view.snapshot is not None
+        entry = view.snapshot["plugins"].get(plugin_id)
+        return copy.deepcopy(entry) if isinstance(entry, dict) else None
 
     def get_vendor_ref(self, vendor_key: str) -> dict[str, Any] | None:
         """O(1) hot read of a vendor ref; raises when ``corrupt_locked``."""
-        with self._lock:
-            snap = self._require_healthy_snapshot_locked()
-            ref = snap["vendor_refs"].get(vendor_key)
-            return copy.deepcopy(ref) if isinstance(ref, dict) else None
+        view = self._require_healthy_view()
+        assert view.snapshot is not None
+        ref = view.snapshot["vendor_refs"].get(vendor_key)
+        return copy.deepcopy(ref) if isinstance(ref, dict) else None
 
     def list_pending_gc(self) -> list[dict[str, Any]]:
         """O(1) hot read of pending GC entries; raises when ``corrupt_locked``."""
-        with self._lock:
-            snap = self._require_healthy_snapshot_locked()
-            return copy.deepcopy(snap["pending_gc"])
+        view = self._require_healthy_view()
+        assert view.snapshot is not None
+        return copy.deepcopy(view.snapshot["pending_gc"])
 
     def list_legacy_layout_migrated_ids(self) -> list[str]:
         """O(1) hot read of migrated legacy layout plugin IDs; raises when ``corrupt_locked``."""
-        with self._lock:
-            snap = self._require_healthy_snapshot_locked()
-            return list(snap["legacy_layout_migrated_ids"])
+        view = self._require_healthy_view()
+        assert view.snapshot is not None
+        return list(view.snapshot["legacy_layout_migrated_ids"])
 
     # ------------------------------------------------------------------
     # Atomic mutation

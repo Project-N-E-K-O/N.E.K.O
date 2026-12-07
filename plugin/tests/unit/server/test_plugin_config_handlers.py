@@ -43,18 +43,27 @@ async def test_plugin_config_commit_resolves_authoritative_config_under_lock(
     )
     monkeypatch.setattr(rpc_handlers, "_get_live_host_sync", lambda _pid: fake_host)
 
-    async def _fake_persist(**_kwargs: object) -> dict[str, object]:
+    from plugin.server.application.config import command_service as command_service_mod
+
+    def _fake_persist(
+        pid: str,
+        _payload: dict[str, object],
+        *,
+        commit_guard: object = None,
+    ) -> dict[str, object]:
+        assert pid == plugin_id
+        assert commit_guard is not None
         return {"success": True, "plugin_id": plugin_id, "config": pre_lock_cfg}
 
     if operation == "update":
         monkeypatch.setattr(
-            rpc_handlers.config_command_service, "update_plugin_config", _fake_persist
+            command_service_mod, "infrastructure_update_plugin_config", _fake_persist
         )
         req: dict[str, object] = {"updates": {"feature": {"value": 1}}}
         handler = rpc_handlers.handle_plugin_config_update
     else:
         monkeypatch.setattr(
-            rpc_handlers.config_command_service, "replace_plugin_config", _fake_persist
+            command_service_mod, "infrastructure_replace_plugin_config", _fake_persist
         )
         req = {"config": {"feature": {"value": 1}}}
         handler = rpc_handlers.handle_plugin_config_replace
@@ -378,23 +387,23 @@ async def test_mutating_rpc_handlers_hold_single_lock_across_persist_and_commit(
 @pytest.mark.plugin_unit
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("handler_name", "method_name", "request_payload"),
+    ("handler_name", "infra_attr", "request_payload"),
     [
-        ("handle_plugin_config_update", "update_plugin_config", {"updates": {"feature": {"v": 2}}}),
-        ("handle_plugin_config_replace", "replace_plugin_config", {"config": {"feature": {"v": 2}}}),
+        ("handle_plugin_config_update", "infrastructure_update_plugin_config", {"updates": {"feature": {"v": 2}}}),
+        ("handle_plugin_config_replace", "infrastructure_replace_plugin_config", {"config": {"feature": {"v": 2}}}),
         (
             "handle_plugin_config_profile_upsert",
-            "upsert_plugin_profile_config",
+            "infrastructure_upsert_profile_config",
             {"profile_name": "work", "config": {"feature": {"v": 2}}, "make_active": True},
         ),
         (
             "handle_plugin_config_profile_delete",
-            "delete_plugin_profile_config",
+            "infrastructure_delete_profile_config",
             {"profile_name": "work"},
         ),
         (
             "handle_plugin_config_profile_activate",
-            "set_plugin_active_profile",
+            "infrastructure_set_active_profile",
             {"profile_name": "work"},
         ),
     ],
@@ -402,10 +411,12 @@ async def test_mutating_rpc_handlers_hold_single_lock_across_persist_and_commit(
 async def test_mutating_rpc_handlers_verify_host_identity_before_commit(
     monkeypatch: pytest.MonkeyPatch,
     handler_name: str,
-    method_name: str,
+    infra_attr: str,
     request_payload: dict[str, object],
 ) -> None:
-    plugin_id = f"demo_host_swap_{method_name}"
+    from plugin.server.application.config import command_service as command_service_mod
+
+    plugin_id = f"demo_host_swap_{infra_attr}"
     captured_host = SimpleNamespace(
         _config_rev=1,
         _live_config=None,
@@ -422,7 +433,7 @@ async def test_mutating_rpc_handlers_verify_host_identity_before_commit(
 
     monkeypatch.setattr(rpc_handlers, "_get_live_host_sync", lambda _pid: current_host[0])
 
-    async def _fake_persist(**_kwargs: object) -> dict[str, object]:
+    def _fake_persist(*_args: object, **_kwargs: object) -> dict[str, object]:
         # Simulate plugin restart swapping the host instance mid-flight.
         current_host[0] = replacement_host
         return {
@@ -431,7 +442,7 @@ async def test_mutating_rpc_handlers_verify_host_identity_before_commit(
             "affected_active": True,
         }
 
-    monkeypatch.setattr(rpc_handlers.config_command_service, method_name, _fake_persist)
+    monkeypatch.setattr(command_service_mod, infra_attr, _fake_persist)
     monkeypatch.setattr(
         rpc_handlers,
         "resolve_plugin_config",

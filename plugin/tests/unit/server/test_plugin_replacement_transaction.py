@@ -1612,3 +1612,145 @@ async def test_rollback_preserves_profiles_toml_when_precheck_exists_raises_oser
     assert profiles_path.is_file()
     assert profiles_path.read_text(encoding="utf-8") == original_content
     assert store.get_install_record("demo")["rel_code_path"] == old_rel
+
+
+@pytest.mark.asyncio
+async def test_b1_bundle_registration_failure_rolls_back_generation_dirs_and_raises(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """B1 regression: failed bundle HostStateStore registration rolls back promoted .g/ dirs and raises."""
+    from plugin import settings
+    from plugin.neko_plugin_cli.public import build_bundle
+    from plugin.server.application.plugin_cli import service as cli_service
+    from plugin.server.domain.errors import ServerDomainError
+    from plugin.server.infrastructure import (
+        authoring_project_store,
+        autostart_approvals,
+        host_state_store as hss,
+    )
+
+    user_root = tmp_path / "user"
+    builtin_root = tmp_path / "builtin"
+    packages_root = tmp_path / "packages"
+    profiles_root = tmp_path / "profiles"
+    state_root = tmp_path / "state"
+    for d in (user_root, builtin_root, packages_root, profiles_root, state_root):
+        d.mkdir(parents=True, exist_ok=True)
+
+    for key, val in (
+        ("USER_PLUGIN_CONFIG_ROOT", user_root),
+        ("BUILTIN_PLUGIN_CONFIG_ROOT", builtin_root),
+        ("USER_PLUGIN_PACKAGES_ROOT", packages_root),
+        ("USER_PACKAGE_PROFILES_ROOT", profiles_root),
+        ("PLUGIN_STATE_ROOT", state_root),
+    ):
+        monkeypatch.setattr(settings, key, val)
+    monkeypatch.setattr(settings, "get_user_plugin_exec_root", lambda **_k: user_root)
+    monkeypatch.setattr(settings, "get_plugin_state_root", lambda: state_root)
+    monkeypatch.setenv("NEKO_PLUGIN_OPERATION_LOCK_PATH", str(tmp_path / "operation.lock"))
+    monkeypatch.setenv("NEKO_PLUGIN_HOST_STATE_PATH", str(tmp_path / "plugin_host_state.json"))
+    monkeypatch.setattr(authoring_project_store, "list_records", lambda: [])
+    hss.reset_host_state_store_for_testing()
+    autostart_approvals._reset_cache_for_testing()
+
+    sources = []
+    for pid in ("bundle_alpha", "bundle_beta"):
+        src = tmp_path / "src" / pid
+        src.mkdir(parents=True)
+        (src / "plugin.toml").write_text(
+            f'[plugin]\nid = "{pid}"\nname = "{pid}"\nversion = "1.0.0"\ntype = "plugin"\n',
+            encoding="utf-8",
+        )
+        (src / "__init__.py").write_text("VALUE = 1\n", encoding="utf-8")
+        sources.append(src)
+    bundle_path = packages_root / "pair.neko-bundle"
+    build_bundle(sources, bundle_path, bundle_id="pair_bundle")
+
+    store = hss.get_host_state_store()
+    monkeypatch.setattr(cli_service, "get_install_source_manager", lambda: None)
+
+    def _fail_write(*_args: object, **_kwargs: object) -> None:
+        raise OSError("simulated disk write fence")
+
+    monkeypatch.setattr(hss, "atomic_write_json", _fail_write)
+
+    with pytest.raises(ServerDomainError) as exc_info:
+        await cli_service.PluginCliService().install(
+            package=str(bundle_path),
+            install_source="imported",
+        )
+
+    assert exc_info.value.code == hss.HOST_STATE_WRITE_FAILED
+    generations_root = user_root / ".g"
+    if generations_root.exists():
+        assert not any(generations_root.iterdir())
+    assert store.get_install_record("bundle_alpha") is None
+    assert store.get_install_record("bundle_beta") is None
+
+
+@pytest.mark.asyncio
+async def test_b7_same_channel_fingerprint_change_resets_permissions_in_commit_flip(
+    tmp_path: Path,
+) -> None:
+    """B7 regression: same-channel fingerprint changes reset permission grants atomically in CommitFlip."""
+    from plugin.server.infrastructure.host_state_store import (
+        make_default_permissions_entry,
+        make_default_plugin_entry,
+    )
+
+    _exec_root, store, catalog = _make_tx_env(tmp_path)
+    _seed_active_generation(
+        catalog,
+        store,
+        channel="imported",
+        source_detail={"package_filename": "a.neko-plugin", "package_sha256": "a" * 64},
+    )
+
+    def _grant(draft: dict) -> None:
+        entry = draft.setdefault("plugins", {}).setdefault(
+            "demo", make_default_plugin_entry()
+        )
+        perms = make_default_permissions_entry()
+        perms["source"] = {"channel": "imported", "fingerprint": "a" * 64}
+        perms["permissions"] = {
+            "plugin_sdk.main_agent.memory:read": {
+                "state": "granted",
+                "condition": "in_use",
+                "decided_at": "2026-08-29T00:00:00Z",
+            }
+        }
+        entry["permissions"] = perms
+
+    store.mutate(_grant)
+    tx = _build_tx(catalog, store)
+
+    async def _prepare(new_dir: Path) -> dict[str, object]:
+        (new_dir / "plugin.toml").write_text(NEW_PLUGIN_MANIFEST, encoding="utf-8")
+        return {}
+
+    # Same fingerprint preserves grants
+    await tx.install_or_replace(
+        InstallTransactionRequest(
+            plugin_id="demo",
+            channel="imported",
+            source_detail={"package_filename": "a.neko-plugin", "package_sha256": "a" * 64},
+            reset_permissions_on_channel_change=True,
+        ),
+        prepare_payload=_prepare,
+    )
+    snap_same = store.snapshot()
+    assert "plugin_sdk.main_agent.memory:read" in snap_same["plugins"]["demo"]["permissions"]["permissions"]
+
+    # Different same-channel fingerprint resets grants atomically
+    await tx.install_or_replace(
+        InstallTransactionRequest(
+            plugin_id="demo",
+            channel="imported",
+            source_detail={"package_filename": "b.neko-plugin", "package_sha256": "b" * 64},
+            reset_permissions_on_channel_change=True,
+        ),
+        prepare_payload=_prepare,
+    )
+    snap_diff = store.snapshot()
+    assert snap_diff["plugins"]["demo"]["permissions"]["permissions"] == {}

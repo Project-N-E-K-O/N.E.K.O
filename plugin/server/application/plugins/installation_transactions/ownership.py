@@ -112,7 +112,6 @@ def require_uninstall_ownership_for_host_state(
         store=resolved_store,
         catalog=resolved_catalog,
         plugin_dir=plugin_dir,
-        candidate_ids=(runtime_plugin_id, declared_plugin_id),
     )
     if install is None:
         raise _ownership_unknown(
@@ -181,9 +180,7 @@ def _find_matching_host_install_record(
     store: HostStateStore,
     catalog: PluginCodeCatalog,
     plugin_dir: Path,
-    candidate_ids: tuple[str, ...],
 ) -> dict[str, Any] | None:
-    _ = candidate_ids
     resolved_dir = plugin_dir.resolve(strict=False)
     try:
         target_root_id, target_rel = catalog.rel_code_path_for(resolved_dir)

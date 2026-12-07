@@ -2,11 +2,15 @@ from __future__ import annotations
 
 import os
 import sys
-import threading
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Protocol
 
+from plugin.core.config_locking import (
+    _plugin_update_locks,
+    _plugin_update_locks_guard,
+    get_plugin_update_lock,
+)
 from plugin.logging_config import get_logger
 
 logger = get_logger("server.infrastructure.config_locking")
@@ -20,9 +24,6 @@ class LockableFile(Protocol):
     def tell(self) -> int: ...
 
 
-_plugin_update_locks: dict[str, threading.RLock] = {}
-_plugin_update_locks_guard = threading.Lock()
-
 if sys.platform == "win32":
     try:
         import msvcrt as _msvcrt
@@ -35,19 +36,6 @@ else:
         import fcntl as _fcntl
     except ImportError:
         _fcntl = None
-
-
-def get_plugin_update_lock(plugin_id: str) -> threading.RLock:
-    with _plugin_update_locks_guard:
-        lock = _plugin_update_locks.get(plugin_id)
-        if lock is None:
-            # Runtime-config initialization can be reached from a resolver
-            # that already owns this plugin's read/write transaction.  A
-            # re-entrant lock keeps that nested synchronous path safe while
-            # preserving one shared lock per plugin.
-            lock = threading.RLock()
-            _plugin_update_locks[plugin_id] = lock
-        return lock
 
 
 @contextmanager

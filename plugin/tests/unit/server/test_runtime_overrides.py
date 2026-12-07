@@ -321,4 +321,4 @@ def test_b17_single_plugin_mutate_preserves_external_host_state_updates(
     }
     final_store = hss.HostStateStore(path=host_state_path)
     assert final_store.get_runtime_record("alpha")["autostart_gate"] == "approved"
-    assert final_store.is_autostart_approved("alpha") is True
+    assert (final_store.get_runtime_record("alpha", fail_closed=False) or {}).get("autostart_gate") != "pending"

@@ -8,7 +8,7 @@ paths on Windows while acting as clean pass-throughs on POSIX platforms.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 import ntpath
 import os
 from pathlib import Path
@@ -16,7 +16,6 @@ import shutil
 import stat
 import sys
 from typing import Any
-import zipfile
 
 _EXTENDED_PREFIX = "\\\\?\\"
 _DEVICE_PREFIX = "\\\\.\\"
@@ -36,7 +35,7 @@ def _is_windows() -> bool:
     return os.name == "nt"
 
 
-def _stat_is_symlink_or_junction(st: Any, path: Path | str | None = None) -> bool:
+def _stat_is_symlink_or_junction(st: Any) -> bool:
     if stat.S_ISLNK(getattr(st, "st_mode", 0)):
         return True
     attrs = getattr(st, "st_file_attributes", 0) or 0
@@ -46,15 +45,7 @@ def _stat_is_symlink_or_junction(st: Any, path: Path | str | None = None) -> boo
     if isinstance(reparse_tag, int) and reparse_tag != 0:
         return reparse_tag in _LINK_REPARSE_TAGS
     # When st_reparse_tag is unavailable or 0 (e.g. unit-test SimpleNamespace mocks),
-    # treat directory reparse points as link/junction boundaries for safety.
-    if isinstance(path, (str, Path, os.PathLike)):
-        is_junction = getattr(os.path, "isjunction", None)
-        if callable(is_junction):
-            try:
-                if is_junction(to_long_path(path)):
-                    return True
-            except OSError:
-                pass
+    # treat reparse points as link/junction boundaries fail-closed.
     return True
 
 
@@ -100,7 +91,7 @@ def is_symlink_or_junction(path: Path | str | Any) -> bool:
             st = os.lstat(long_target)
     except OSError:
         return False
-    return _stat_is_symlink_or_junction(st, path)
+    return _stat_is_symlink_or_junction(st)
 
 
 def to_long_path(path: Path | str) -> Path | str:
@@ -193,7 +184,7 @@ def _clear_readonly_and_retry(
         except OSError:
             st = None
         if st is not None:
-            if _stat_is_symlink_or_junction(st, failed_path):
+            if _stat_is_symlink_or_junction(st):
                 if not ignore_errors:
                     raise exc
                 return
@@ -215,7 +206,7 @@ def _clear_readonly_and_retry(
         ):
             try:
                 p_st = os.lstat(parent)
-                if not _stat_is_symlink_or_junction(p_st, parent) and stat.S_ISDIR(
+                if not _stat_is_symlink_or_junction(p_st) and stat.S_ISDIR(
                     p_st.st_mode
                 ):
                     os.chmod(parent, stat.S_IMODE(p_st.st_mode) | stat.S_IRWXU)
@@ -305,75 +296,7 @@ def replace_long(src: Path | str, dst: Path | str) -> None:
     os.replace(to_long_path(src), to_long_path(dst))
 
 
-def _validated_zip_member_parts(filename: str) -> tuple[str, ...]:
-    if "\x00" in filename:
-        raise ValueError(f"Unsafe zip member path contains NUL byte: {filename!r}")
-    normalized = filename.replace("\\", "/")
-    if normalized.startswith("/"):
-        raise ValueError(f"Unsafe absolute zip member path: {filename!r}")
-    parts = [part for part in normalized.split("/") if part not in ("", ".")]
-    if not parts:
-        return ()
-    first = parts[0]
-    if ":" in first:
-        raise ValueError(f"Unsafe drive-qualified zip member path: {filename!r}")
-    if any(part == ".." for part in parts):
-        raise ValueError(f"Unsafe traversal zip member path: {filename!r}")
-    return tuple(parts)
-
-
-def extract_zip_long(
-    archive: zipfile.ZipFile | Path | str,
-    dest: Path | str,
-    *,
-    members: Iterable[str | zipfile.ZipInfo] | None = None,
-    pwd: bytes | None = None,
-) -> Path:
-    """Extract a zip archive into ``dest`` safely, supporting Windows long paths.
-
-    Rejects absolute paths, drive-qualified paths, and ``..`` traversal entries.
-    Accepts either an already-open ``zipfile.ZipFile`` or a filesystem path.
-    """
-    dest_root = Path(dest).expanduser().resolve()
-    os.makedirs(to_long_path(dest_root), exist_ok=True)
-
-    def _extract_from(zf: zipfile.ZipFile) -> None:
-        selected = zf.infolist() if members is None else [
-            zf.getinfo(m) if isinstance(m, str) else m for m in members
-        ]
-        for info in selected:
-            parts = _validated_zip_member_parts(info.filename)
-            if not parts:
-                continue
-            target = dest_root.joinpath(*parts)
-            try:
-                target.resolve(strict=False).relative_to(dest_root)
-            except ValueError as exc:
-                raise ValueError(
-                    f"Zip member escapes destination directory: {info.filename!r}"
-                ) from exc
-
-            if info.is_dir():
-                os.makedirs(to_long_path(target), exist_ok=True)
-                continue
-
-            os.makedirs(to_long_path(target.parent), exist_ok=True)
-            with zf.open(info, "r", pwd=pwd) as src_fp, open(
-                to_long_path(target), "wb"
-            ) as dst_fp:
-                shutil.copyfileobj(src_fp, dst_fp)
-
-    if isinstance(archive, zipfile.ZipFile):
-        _extract_from(archive)
-    else:
-        with zipfile.ZipFile(to_long_path(archive), "r") as zf:
-            _extract_from(zf)
-
-    return dest_root
-
-
 __all__ = [
-    "extract_zip_long",
     "is_symlink_or_junction",
     "replace_long",
     "rmtree_long",

@@ -317,7 +317,10 @@ async def test_degraded_lock_creates_no_package_profile_and_reimport_succeeds(
     assert env.manager.is_degraded
     with pytest.raises(ServerDomainError) as captured:
         await env.service.install(package=str(package), install_source="imported")
-    assert captured.value.code == "PLUGIN_AUTOSTART_GATE_UNAVAILABLE"
+    assert captured.value.code in {
+        host_state_store_module.HOST_STATE_CORRUPT,
+        host_state_store_module.HOST_STATE_READ_FAILED,
+    }
     assert _find_active_dir(env) is None
     if retained:
         assert sentinel.read_bytes() == b"unowned legacy export"
@@ -1447,10 +1450,8 @@ async def test_local_upgrade_binds_from_the_lock_entry_while_the_registry_is_bus
 
     assert not result.get("install_source_warning")
     record = permission_service.permission_store.read(PLUGIN_ID)
-    assert record["source"] == {
-        "channel": "imported",
-        "fingerprint": previous.source_detail.package_sha256,
-    }
+    assert record["permissions"] == {}
+    assert record["grants_reset"]["reason"] == "source_changed"
     current = env.manager.entry_for_directory(_active_dir(env))
     assert current is not None
     assert current.source_detail.package_sha256 != previous.source_detail.package_sha256

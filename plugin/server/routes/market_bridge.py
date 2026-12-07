@@ -1353,7 +1353,6 @@ async def market_installed(
         ] = {}
         from plugin.server.application.plugins.code_catalog import (
             PluginCodeCatalog,
-            _normalize_rel_key,
             is_symlink_or_reparse_point,
         )
         from plugin.server.infrastructure.host_state_store import HostStateStore
@@ -1365,8 +1364,6 @@ async def market_installed(
             builtin_root=path_policy.builtin_plugins_root,
             host_state_store=host_store if isinstance(host_store, HostStateStore) else None,
         )
-        snap = catalog.healthy_snapshot()
-        pending_gc_keys = catalog.pending_gc_rel_keys(snap)
         seen_plugin_dirs: set[Path] = set()
 
         def _record_discovered_dir(root_kind: str, plugin_dir: Path) -> None:
@@ -1419,39 +1416,8 @@ async def market_installed(
                 continue
             root_kind = "builtin" if root.resolve() == path_policy.builtin_plugins_root.resolve() else "user"
             if root_kind == "user":
-                # 1. Active tracked generation installs (.g/<8hex>/<id>) in HostStateStore
-                for pid, inst in catalog.active_user_install_records(snap):
-                    candidate = catalog.candidate_from_user_install(
-                        pid,
-                        inst,
-                        pending_gc_keys=pending_gc_keys,
-                    )
-                    if candidate is not None and candidate.kind == "user_gen":
-                        _record_discovered_dir("user", candidate.plugin_dir)
-                # 2. Active .g/<8hex>/<id> entries from InstallSourceManager snapshot (covers mock managers)
-                if snapshot is not None:
-                    for lock_entry in snapshot.entries:
-                        if lock_entry.removed or lock_entry.root_id != "user":
-                            continue
-                        if _normalize_rel_key(lock_entry.directory_name) in pending_gc_keys:
-                            continue
-                        try:
-                            entry_dir = catalog.resolve_rel_code_path(
-                                lock_entry.directory_name,
-                                root_id="user",
-                            )
-                        except ValueError:
-                            continue
-                        if catalog.classify_path(entry_dir) == "user_gen":
-                            _record_discovered_dir("user", entry_dir)
-                # 3. Immediate flat user directories in sorted registry order (tracked flat + unmanaged drop-ins)
-                for manifest in sorted(root.glob("*/plugin.toml")):
-                    plugin_dir = manifest.parent
-                    if plugin_dir.name.startswith("."):
-                        continue
-                    if _normalize_rel_key(plugin_dir.name) in pending_gc_keys:
-                        continue
-                    _record_discovered_dir("user", plugin_dir)
+                for item in catalog.list_active_user_plugin_dirs():
+                    _record_discovered_dir("user", item.path)
             else:
                 for manifest in sorted(root.glob("*/plugin.toml")):
                     plugin_dir = manifest.parent

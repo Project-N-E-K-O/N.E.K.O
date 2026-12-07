@@ -65,6 +65,7 @@ import json
 import os
 import re
 import shutil
+import time
 import tomllib
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -670,7 +671,7 @@ def _parse_legacy_lock_file(
                 found=exc.found_version,
                 supported=2,
             ) from exc
-        raise _abort_corrupt(path.name, exc.message or exc.code) from exc
+        raise
 
     installs_by_key: dict[str, dict[str, Any]] = {}
     for entry in lock_doc["entries"]:
@@ -951,12 +952,36 @@ def _resolve_legacy_paths(
     )
 
 
+def _backup_corrupt_lock_file(path: Path) -> Path | None:
+    """Best-effort rename of a corrupt legacy lock file to ``<name>.bak-<epoch>``."""
+    epoch = int(time.time())
+    candidate = path.with_name(f"{path.name}.bak-{epoch}")
+    suffix = 1
+    while candidate.exists():
+        candidate = path.with_name(f"{path.name}.bak-{epoch}_{suffix}")
+        suffix += 1
+    try:
+        replace_with_busy_retry(path, candidate)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        logger.warning(
+            "legacy_host_state_import: failed to back up corrupt lock {} -> {}: {}",
+            path,
+            candidate,
+            type(exc).__name__,
+        )
+        return None
+    return candidate
+
+
 def _select_archivable_files(
     store: HostStateStore,
     *,
     resolved_data_root: Path,
     resolved_lock_path: Path,
     shared_candidates: tuple[Path, ...],
+    excluded_paths: tuple[Path, ...] = (),
 ) -> list[Path]:
     """Select legacy files safe to archive for ``store.exec_root_scope``.
 
@@ -968,10 +993,14 @@ def _select_archivable_files(
     """
     is_scoped = store.exec_root_scope != DEFAULT_EXEC_ROOT_SCOPE
     shared_default_lock = (resolved_data_root / LEGACY_LOCK_FILENAME).resolve()
+    excluded_resolved = {p.resolve(strict=False) for p in excluded_paths}
 
     candidates: list[Path] = []
     if not is_scoped or resolved_lock_path.resolve(strict=False) != shared_default_lock:
-        if resolved_lock_path.exists():
+        if (
+            resolved_lock_path.exists()
+            and resolved_lock_path.resolve(strict=False) not in excluded_resolved
+        ):
             candidates.append(resolved_lock_path)
         try:
             backups = sorted(
@@ -980,12 +1009,15 @@ def _select_archivable_files(
         except OSError:
             backups = []
         for bak in backups:
-            if bak.is_file():
+            if bak.is_file() and bak.resolve(strict=False) not in excluded_resolved:
                 candidates.append(bak)
 
     if not is_scoped:
         for candidate in shared_candidates:
-            if candidate.exists():
+            if (
+                candidate.exists()
+                and candidate.resolve(strict=False) not in excluded_resolved
+            ):
                 candidates.append(candidate)
 
     return candidates
@@ -1253,11 +1285,29 @@ def _ensure_imported_or_load_locked(
         #     to their active install source).
         lock_installs: dict[str, dict[str, Any]] = {}
         install_source_meta: dict[str, Any] | None = None
+        corrupt_lock_path: Path | None = None
         if has_lock:
-            lock_installs, install_source_meta = _parse_legacy_lock_file(
-                resolved_lock_path
-            )
-            imported_sources.append(resolved_lock_path.name)
+            try:
+                lock_installs, install_source_meta = _parse_legacy_lock_file(
+                    resolved_lock_path
+                )
+                imported_sources.append(resolved_lock_path.name)
+            except LegacyLockParseError as exc:
+                if exc.code == "unsupported_version":
+                    raise _abort_unsupported_version(
+                        resolved_lock_path.name,
+                        found=exc.found_version if exc.found_version is not None else 0,
+                        supported=2,
+                    ) from exc
+                logger.warning(
+                    "legacy_host_state_import: ignoring corrupt legacy lock file {} ({}); "
+                    "continuing import without lock installs",
+                    resolved_lock_path.name,
+                    exc.message or exc.code,
+                )
+                corrupt_lock_path = resolved_lock_path
+                lock_installs = {}
+                install_source_meta = None
 
         doc["installs"].update(lock_installs)
         existing_user_norm_keys: dict[str, str] = {
@@ -1412,6 +1462,17 @@ def _ensure_imported_or_load_locked(
     if callable(mark_pending):
         mark_pending()
 
+    # 5b. Back up a corrupt legacy lock file in place beside data_root (unless scoped
+    #     run would touch the shared default lock) and exclude it from archiving.
+    excluded_from_archive: tuple[Path, ...] = ()
+    if corrupt_lock_path is not None:
+        is_scoped = store.exec_root_scope != DEFAULT_EXEC_ROOT_SCOPE
+        shared_default_lock = (resolved_data_root / LEGACY_LOCK_FILENAME).resolve()
+        if not (is_scoped and corrupt_lock_path.resolve(strict=False) == shared_default_lock):
+            backup_path = _backup_corrupt_lock_file(corrupt_lock_path)
+            if backup_path is not None:
+                excluded_from_archive = (backup_path,)
+
     # 6. Move migrated legacy files into <DATA_ROOT>/.migrated-v1-archive/<timestamp>/.
     shared_candidates = (
         perms_path,
@@ -1427,6 +1488,7 @@ def _ensure_imported_or_load_locked(
         resolved_data_root=resolved_data_root,
         resolved_lock_path=resolved_lock_path,
         shared_candidates=shared_candidates,
+        excluded_paths=excluded_from_archive,
     )
     archive_dir, archived_files = _archive_migrated_files(
         data_root=resolved_data_root,

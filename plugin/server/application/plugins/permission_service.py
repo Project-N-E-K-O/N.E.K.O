@@ -21,10 +21,12 @@ import threading
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
-import unicodedata
 
 from plugin.logging_config import get_logger
-from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+from plugin.server.application.plugins.code_catalog import (
+    PluginCodeCatalog,
+    normalize_rel_key,
+)
 from plugin.server.domain.errors import ServerDomainError
 from plugin.sdk.shared.permissions.catalog import PERMISSIONS
 from plugin.sdk.shared.permissions.state import PermissionState
@@ -32,6 +34,7 @@ from plugin.server.infrastructure.host_state_store import (
     HOST_STATE_CORRUPT,
     HOST_STATE_UNSUPPORTED_VERSION,
 )
+from plugin.server.infrastructure.plugin_consent import permissions_to_consent_view
 from plugin.server.infrastructure.plugin_permissions import (
     CONDITION_IN_USE,
     CORRUPT,
@@ -131,13 +134,6 @@ def _candidates_key(candidates: tuple[object, ...]) -> tuple[object, ...]:
         except (TypeError, ValueError, OSError):
             resolved.append(None)
     return (candidates, tuple(resolved))
-
-
-def _norm_rel_key(rel_path: str) -> str:
-    normalized = unicodedata.normalize("NFC", rel_path.replace("\\", "/").strip("/"))
-    if os.name == "nt":
-        return normalized.casefold()
-    return normalized
 
 
 def _catalog_for_manager(manager) -> PluginCodeCatalog:
@@ -255,7 +251,7 @@ def _resolve_user_gen_source(
     except ValueError:
         return None
     rel_posix = rel_code_path.replace("\\", "/").strip("/")
-    target_rel_key = _norm_rel_key(rel_posix)
+    target_rel_key = normalize_rel_key(rel_posix)
 
     # Why not fall back to live HostStateStore reads + same_physical_path checks?
     # InstallSourceManager.snapshot() already projects HostStateStore["installs"] under
@@ -272,7 +268,7 @@ def _resolve_user_gen_source(
                 return _source_of(entry)
             return None
     for entry in user_entries:
-        if _norm_rel_key(entry.directory_name) == target_rel_key:
+        if normalize_rel_key(entry.directory_name) == target_rel_key:
             if entry.plugin_id in ("", plugin_id):
                 return _source_of(entry)
             return None
@@ -483,51 +479,7 @@ def consent_decision(record: dict | None) -> dict:
     dialog shows; an empty dict when nothing was decided. A whole-plugin
     denial superseded by a per-permission decision is no denial here.
     """
-    from plugin.server.infrastructure.plugin_permissions import (
-        LEGACY_APPROVED,
-        LEGACY_DENIAL_SUPERSEDED,
-        LEGACY_DENIED,
-        STATE_GRANTED,
-    )
-
-    if not record:
-        return {}
-    permissions = record.get("permissions") or {}
-    granted = sorted(
-        {
-            spec.legacy_name
-            for permission_id, entry in permissions.items()
-            if isinstance(entry, dict)
-            and entry.get("state") == STATE_GRANTED
-            and (spec := PERMISSIONS.get(permission_id)) is not None
-            and spec.legacy_name is not None
-        }
-    )
-    if record.get(LEGACY_DENIED) and not record.get(LEGACY_DENIAL_SUPERSEDED):
-        decision, approved = "denied", []
-    elif granted or record.get(LEGACY_APPROVED):
-        decision, approved = "approved", granted
-    else:
-        return {}
-    # When the dialog's decision was made: the newest granted entry of an
-    # approval; otherwise (a denial, or an approval without permissions) the
-    # record's last change, the closest stored time.
-    times = [
-        entry.get("decided_at")
-        for permission_id, entry in permissions.items()
-        if decision == "approved"
-        and isinstance(entry, dict)
-        and entry.get("state") == STATE_GRANTED
-        and isinstance(entry.get("decided_at"), str)
-        and (spec := PERMISSIONS.get(permission_id)) is not None
-        and spec.legacy_name is not None
-    ]
-    decided_at = max(times) if times else record.get("updated_at")
-    return {
-        "decision": decision,
-        "approved_capabilities": approved,
-        "decided_at": decided_at if isinstance(decided_at, str) else None,
-    }
+    return permissions_to_consent_view(record)
 
 
 def consent_record(plugin_id: str) -> dict:
@@ -698,7 +650,7 @@ def _directory_gone(
     if (
         root_id == "user"
         and pending_gc_keys
-        and _norm_rel_key(directory_name) in pending_gc_keys
+        and normalize_rel_key(directory_name) in pending_gc_keys
     ):
         return True
     target = _safe_entry_directory(root, directory_name)
@@ -771,7 +723,7 @@ def _uninstalled_plugin_cutoffs(manager) -> dict[str, datetime] | None:
     if host_snap is not None:
         for pid, inst in catalog.active_user_install_records(host_snap):
             rel = inst.get("rel_code_path")
-            if isinstance(rel, str) and rel and _norm_rel_key(rel) in pending_gc_keys:
+            if isinstance(rel, str) and rel and normalize_rel_key(rel) in pending_gc_keys:
                 continue
             if pid:
                 active.add(pid)

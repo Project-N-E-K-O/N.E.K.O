@@ -267,11 +267,11 @@ def test_full_legacy_import_converts_all_files_and_archives(tmp_path: Path):
     }
 
     # autostart_gate conversion
-    assert store.is_autostart_approved("alpha") is True
-    assert store.is_autostart_approved("beta") is False
-    assert store.is_autostart_approved("core_builtin") is True
-    assert store.is_autostart_approved("removed_plugin") is True
-    assert store.is_autostart_approved("never_installed") is True
+    assert (store.get_runtime_record("alpha", fail_closed=False) or {}).get("autostart_gate") != "pending"
+    assert not ((store.get_runtime_record("beta", fail_closed=False) or {}).get("autostart_gate") != "pending")
+    assert (store.get_runtime_record("core_builtin", fail_closed=False) or {}).get("autostart_gate") != "pending"
+    assert (store.get_runtime_record("removed_plugin", fail_closed=False) or {}).get("autostart_gate") != "pending"
+    assert (store.get_runtime_record("never_installed", fail_closed=False) or {}).get("autostart_gate") != "pending"
 
     # Runtime overrides
     assert store.get_runtime_record("alpha") == {
@@ -486,11 +486,14 @@ def test_3way_matrix_ignores_consents_when_marker_present(tmp_path: Path):
     ],
 )
 def test_strict_fail_closed_import_aborts_and_locks_on_any_bad_security_or_runtime_file(
+    monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     filename: str,
     payload: object,
     expected_code: str,
 ):
+    from plugin.server.infrastructure import autostart_approvals
+
     data_root, config_dir, store = _make_store(tmp_path)
 
     # Also place a valid switch (checks_disabled=True) when testing other files to prove fail-closed overrides it.
@@ -520,7 +523,11 @@ def test_strict_fail_closed_import_aborts_and_locks_on_any_bad_security_or_runti
     # Uniform fail-closed behavior on store
     assert store.corrupt_locked is True
     assert store.is_permission_checks_disabled() is False
-    assert store.is_autostart_approved("alpha") is False
+    monkeypatch.setattr(autostart_approvals, "_store", lambda: store)
+    assert autostart_approvals.is_autostart_approved("alpha") is False
+    with pytest.raises(ServerDomainError) as rt_exc:
+        store.get_runtime_record("alpha", fail_closed=False)
+    assert rt_exc.value.code == expected_code
 
     with pytest.raises(ServerDomainError) as perm_exc:
         store.get_permissions_record("alpha")
@@ -596,8 +603,8 @@ def test_flat_user_installs_imported_in_place_with_positive_autostart(tmp_path: 
     assert store.get_install_record("flat_ok")["rel_code_path"] == "flat_ok"
     assert store.get_install_record("flat_pending")["root_id"] == "user"
     assert store.get_install_record("flat_pending")["rel_code_path"] == "flat_pending"
-    assert store.is_autostart_approved("flat_ok") is True
-    assert store.is_autostart_approved("flat_pending") is False
+    assert (store.get_runtime_record("flat_ok", fail_closed=False) or {}).get("autostart_gate") != "pending"
+    assert not ((store.get_runtime_record("flat_pending", fail_closed=False) or {}).get("autostart_gate") != "pending")
 
 
 def test_scoped_lock_imported_when_plugin_config_root_set(monkeypatch, tmp_path: Path):
@@ -641,7 +648,7 @@ def test_scoped_lock_imported_when_plugin_config_root_set(monkeypatch, tmp_path:
     assert store.path.name == f"plugin_host_state.{scope}.json"
     assert store.snapshot()["exec_root_scope"] == scope
     assert store.get_install_record("scoped_p")["rel_code_path"] == "scoped_p"
-    assert store.is_autostart_approved("scoped_p") is True
+    assert (store.get_runtime_record("scoped_p", fail_closed=False) or {}).get("autostart_gate") != "pending"
     assert not scoped_lock.exists()
     assert (result.archive_dir / f"plugins.{scope}.lock.json").is_file()
 
@@ -833,21 +840,128 @@ def test_b6_pending_autostart_without_install_record_stays_pending(monkeypatch, 
     assert "orphan_p" in autostart_approvals.get_autostart_pending_snapshot()
 
 
-def test_b14_corrupt_lock_aborts_fail_closed_and_preserves_tombstones_and_aux_entries(
+def test_b14_corrupt_lock_backs_up_continues_import_and_preserves_tombstones_and_aux_entries(
     monkeypatch, tmp_path: Path
 ):
+    from plugin.server.application.install_source.manager import InstallSourceManager
     from utils.cloudsave_runtime import MaintenanceModeError
 
-    # 1. Corrupt lock file aborts import fail-closed.
+    # 1. Corrupt lock file is backed up beside data_root, valid sibling security files
+    #    are imported intact, and InstallSourceManager.reconcile() rebuilds installs from disk.
     bad_root = tmp_path / "bad_lock"
     bad_cfg = bad_root / "config"
+    bad_user_exec = bad_root / ".neko-plugin-installations" / "plugins"
+    bad_builtin = tmp_path / "bad_builtin"
     bad_store = HostStateStore(path=bad_root / HOST_STATE_FILENAME)
-    _write_json(bad_root / LEGACY_LOCK_FILENAME, "{broken lock json")
-    bad_res = ensure_imported_or_load(bad_store, data_root=bad_root, config_dir=bad_cfg)
-    assert bad_res.status == "corrupt_locked"
-    assert bad_res.error is not None
-    assert bad_res.error.code == HOST_STATE_CORRUPT
-    assert not bad_store.path.exists()
+
+    builtin_plugin_dir = bad_builtin / "builtin_p"
+    builtin_plugin_dir.mkdir(parents=True)
+    (builtin_plugin_dir / "plugin.toml").write_text(
+        '[plugin]\nid = "builtin_p"\nname = "Builtin Plugin"\nversion = "1.0.0"\n',
+        encoding="utf-8",
+    )
+
+    corrupt_lock = _write_json(bad_root / LEGACY_LOCK_FILENAME, "{broken lock json")
+    sibling_switch = _write_json(
+        bad_cfg / LEGACY_PERMISSION_SWITCH_FILENAME,
+        {"schema_version": 1, "checks_disabled": True, "updated_at": None},
+    )
+    sibling_pending = _write_json(
+        bad_cfg / LEGACY_AUTOSTART_PENDING_FILENAME,
+        {"schema_version": 1, "pending": ["pending_p"]},
+    )
+
+    bad_res = ensure_imported_or_load(
+        bad_store,
+        data_root=bad_root,
+        config_dir=bad_cfg,
+        user_exec_root=bad_user_exec,
+    )
+    assert bad_res.status == "imported"
+    assert not bad_store.corrupt_locked
+    assert bad_store.path.exists()
+    assert LEGACY_LOCK_FILENAME not in bad_res.imported_sources
+    assert not corrupt_lock.exists()
+    backups = list(bad_root.glob(f"{LEGACY_LOCK_FILENAME}.bak-*"))
+    assert len(backups) == 1
+    assert backups[0].parent == bad_root
+    assert backups[0].read_text(encoding="utf-8") == "{broken lock json"
+    assert not sibling_switch.exists()
+    assert not sibling_pending.exists()
+    assert bad_res.archive_dir is not None
+    assert not (bad_res.archive_dir / backups[0].name).exists()
+    assert (bad_res.archive_dir / "config" / LEGACY_PERMISSION_SWITCH_FILENAME).is_file()
+    assert bad_store.is_permission_checks_disabled() is True
+    assert (
+        (bad_store.get_runtime_record("pending_p", fail_closed=False) or {}).get(
+            "autostart_gate"
+        )
+        == "pending"
+    )
+
+    # Simulate a user plugin present on disk (not recovered from corrupt lock)
+    user_disk_dir = bad_user_exec / "disk_p"
+    user_disk_dir.mkdir(parents=True)
+    (user_disk_dir / "plugin.toml").write_text(
+        '[plugin]\nid = "disk_p"\nname = "Disk Plugin"\nversion = "1.0.0"\n',
+        encoding="utf-8",
+    )
+    assert bad_store.get_install_record("disk_p") is None
+    assert bad_store.get_install_record("builtin_p") is None
+
+    mgr = InstallSourceManager(
+        builtin_root=bad_builtin,
+        user_root=bad_user_exec,
+        host_state_store=bad_store,
+    )
+    mgr.reconcile()
+    assert bad_store.get_install_record("disk_p") is not None
+    assert bad_store.get_install_record("builtin_p") is not None
+
+    # 1b. Scoped import pointing at shared default plugins.lock.json must NOT rename it.
+    scoped_root = tmp_path / "scoped_corrupt_shared"
+    scoped_state = scoped_root / "plugins"
+    scoped_exec = tmp_path / "scoped_custom_exec"
+    scoped_exec.mkdir(parents=True)
+    shared_corrupt = _write_json(scoped_root / LEGACY_LOCK_FILENAME, "{broken shared lock")
+    with monkeypatch.context() as mp:
+        mp.delenv(ENV_HOST_STATE_PATH, raising=False)
+        mp.delenv(ENV_INSTALL_LOCK_PATH, raising=False)
+        mp.setenv(ENV_PLUGIN_CONFIG_ROOT, str(scoped_exec))
+        scoped_store = HostStateStore(state_root=scoped_state)
+        scoped_res = ensure_imported_or_load(
+            scoped_store,
+            data_root=scoped_root,
+            lock_path=shared_corrupt,
+            user_exec_root=scoped_exec,
+        )
+    assert scoped_res.status == "imported"
+    assert shared_corrupt.exists()
+    assert list(scoped_root.glob(f"{LEGACY_LOCK_FILENAME}.bak-*")) == []
+
+    # 1c. Unreadable lock file (OSError) still aborts fail-closed.
+    read_err_root = tmp_path / "read_err_lock"
+    read_err_cfg = read_err_root / "config"
+    read_err_store = HostStateStore(path=read_err_root / HOST_STATE_FILENAME)
+    _write_json(read_err_root / LEGACY_LOCK_FILENAME, {"schema_version": 2, "entries": []})
+    orig_read_bytes = importer.read_bytes_tolerating_replace
+
+    def _fail_lock_read(path: Path, *args, **kwargs):
+        if Path(path).parent == read_err_root and Path(path).name == LEGACY_LOCK_FILENAME:
+            raise PermissionError("lock read denied")
+        return orig_read_bytes(path, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(importer, "read_bytes_tolerating_replace", _fail_lock_read)
+        err_res = ensure_imported_or_load(
+            read_err_store,
+            data_root=read_err_root,
+            config_dir=read_err_cfg,
+        )
+    assert err_res.status == "corrupt_locked"
+    assert err_res.error is not None
+    assert err_res.error.code == HOST_STATE_READ_FAILED
+    assert not read_err_store.path.exists()
 
     # 2. Preserves removed tombstones, last_seen_at, bundle_ref, and secondary entries.
     data_root, config_dir, store = _make_store(tmp_path)
@@ -1128,7 +1242,7 @@ def test_p1_12_legacy_parser_tolerances_and_unsupported_version_mapping(tmp_path
     res = ensure_imported_or_load(store, data_root=data_root, config_dir=config_dir)
     assert res.status == "imported"
     assert store.get_install_record("p1") is not None
-    assert store.is_autostart_approved("p1") is False
+    assert not ((store.get_runtime_record("p1", fail_closed=False) or {}).get("autostart_gate") != "pending")
     assert store.get_runtime_record("p1") == {
         "enabled": False,
         "auto_start": None,
@@ -1382,7 +1496,7 @@ def test_autostart_pending_skips_non_string_items_cleanly(tmp_path: Path):
     assert result.status == "imported"
     assert not store.corrupt_locked
     assert set(store.snapshot()["plugins"].keys()) == {"valid_pending"}
-    assert store.is_autostart_approved("valid_pending") is False
+    assert not ((store.get_runtime_record("valid_pending", fail_closed=False) or {}).get("autostart_gate") != "pending")
 
 
 def test_ledger_entry_belongs_to_exec_root_accepts_only_flat_or_valid_gen_paths(tmp_path: Path):

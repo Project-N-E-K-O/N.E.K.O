@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -188,7 +189,14 @@ class TestPluginGarbageCollector:
         _rel_orphan, orphan_dir = catalog.allocate_generation_dir("crashed_p")
         _write_manifest(orphan_dir, "crashed_p")
 
-        report = gc.run()
+        # Default grace (300s) protects fresh orphans even when active gens exist.
+        fresh_report = gc.run()
+        assert fresh_report.orphan_generations_deleted == ()
+        assert fresh_report.orphan_vendors_deleted == ()
+        assert orphan_dir.parent.is_dir()
+        assert (exec_root / ".v" / orphan_vendor).is_dir()
+
+        report = gc.run(orphan_grace_seconds=0.0)
         assert f".g/{orphan_dir.parent.name}" in report.orphan_generations_deleted
         assert f".v/{orphan_vendor}" in report.orphan_vendors_deleted
         assert orphan_vendor in report.orphan_vendor_refs_pruned
@@ -269,7 +277,7 @@ class TestPluginGarbageCollector:
             raise PermissionError("WinError 32 locked dll")
 
         monkeypatch.setattr(gc_mod, "_delete_target_long", _fail_dir_delete)
-        report = gc.run()
+        report = gc.run(orphan_grace_seconds=0.0)
         assert report.orphan_vendors_deleted == ()
         assert not marker.exists()
         assert dll_file.is_file()
@@ -388,19 +396,19 @@ class TestPluginGarbageCollector:
         assert inst["removed"] is False
         assert inst["plugin_id"] == "demo"
         assert snap["plugins"]["demo"]["runtime"]["autostart_gate"] == "pending"
-        assert store.is_autostart_approved("demo") is False
+        assert (store.get_runtime_record("demo", fail_closed=False) or {}).get("autostart_gate") == "pending"
 
         # Subsequent GC pass preserves the recovered generation and sweeps only the superseded older one
-        report = gc.run()
+        report = gc.run(orphan_grace_seconds=0.0)
         assert newer_dir.is_dir()
         assert not older_dir.parent.exists()
         assert f".g/{older_dir.parent.name}" in report.orphan_generations_deleted
 
-    def test_gc_preserves_valid_generations_when_restored_host_state_has_empty_active_gens(
+    def test_gc_unified_grace_protects_fresh_orphans_and_sweeps_aged_with_zero_active_gens(
         self, tmp_path: Path
     ):
         exec_root, _builtin, _rt, store, catalog, gc = _make_env(tmp_path)
-        # Empty host state file (simulates backup restore before .g/ migration)
+        # Empty host state file (0 active gens)
         store.mutate(lambda _d: None)
         assert store.path.exists()
 
@@ -409,12 +417,23 @@ class TestPluginGarbageCollector:
         vendor_dir = exec_root / ".v" / "cp312-abcd12345678"
         vendor_dir.mkdir(parents=True)
 
+        # Fresh orphans are protected by default orphan_grace_seconds=300.0
         report = gc.run()
         assert report.total_deleted == 0
         assert valid_dir.is_dir()
         assert vendor_dir.is_dir()
         # GC must not mutate HostStateStore to re-register entries during gc.run()
         assert store.get_install_record("recovered_p") is None
+
+        # Aged orphans past 300s grace are swept consistently even with 0 active gens
+        old_ts = time.time() - 400.0
+        os.utime(valid_dir.parent, (old_ts, old_ts))
+        os.utime(vendor_dir, (old_ts, old_ts))
+        aged_report = gc.run()
+        assert f".g/{valid_dir.parent.name}" in aged_report.orphan_generations_deleted
+        assert f".v/{vendor_dir.name}" in aged_report.orphan_vendors_deleted
+        assert not valid_dir.parent.exists()
+        assert not vendor_dir.exists()
 
     def test_drain_legacy_uninstall_artifacts_handles_committed_and_ignores_uncommitted_backups(
         self, tmp_path: Path
@@ -567,6 +586,53 @@ class TestPluginGarbageCollector:
         assert not locked_dir.exists()
         assert not cleanup_manifest.exists()
 
+    def test_drain_legacy_package_profile_cleanup_rejects_out_of_root_paths(
+        self, tmp_path: Path
+    ):
+        import json
+
+        data_root = tmp_path / "data"
+        state_root = data_root / "plugins"
+        user_config_root = data_root / ".neko-plugin-installations" / "plugins"
+        state_root.mkdir(parents=True)
+        user_config_root.mkdir(parents=True)
+
+        outside_root = tmp_path / "outside"
+        outside_dir = (outside_root / f".victim.deleting-{'f' * 32}").resolve(strict=False)
+        outside_dir.mkdir(parents=True)
+        sentinel = outside_dir / "keep.txt"
+        sentinel.write_text("must-survive", encoding="utf-8")
+
+        traversal_raw = str(data_root / ".." / "outside" / f".victim.deleting-{'f' * 32}")
+        in_root_dir = (data_root / f".ok.deleting-{'e' * 32}").resolve(strict=False)
+        in_root_dir.mkdir(parents=True)
+        (in_root_dir / "old.toml").write_text("k = 'v'\n", encoding="utf-8")
+
+        cleanup_manifest = data_root / "package_profile_cleanup.json"
+        cleanup_manifest.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "staged_paths": [str(outside_dir), traversal_raw, str(in_root_dir)],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        drained = drain_legacy_uninstall_artifacts_sync(
+            user_exec_root=user_config_root,
+            state_root=state_root,
+            user_config_root=user_config_root,
+        )
+        assert drained == 1
+        assert not in_root_dir.exists()
+        assert outside_dir.is_dir()
+        assert sentinel.read_text(encoding="utf-8") == "must-survive"
+        assert json.loads(cleanup_manifest.read_text(encoding="utf-8")) == {
+            "schema_version": 1,
+            "staged_paths": [str(outside_dir), traversal_raw],
+        }
+
     def test_gc_drains_legacy_uninstall_artifacts_when_host_state_file_missing(
         self, tmp_path: Path
     ):
@@ -619,7 +685,7 @@ class TestPluginGarbageCollector:
             return real_scandir(path)
 
         monkeypatch.setattr(gc_mod.os, "scandir", _failing_scandir)
-        report = gc.run()
+        report = gc.run(orphan_grace_seconds=0.0)
         assert report.total_deleted == 0
         assert valid_dir.is_dir()
         assert vendor_dir.is_dir()
@@ -633,7 +699,6 @@ class TestPluginGarbageCollector:
         import plugin.server.application.plugins.gc as gc_mod
 
         exec_root, _builtin, _rt, store, catalog, gc = _make_env(tmp_path)
-        store.mutate(lambda _d: None)
         _rel_valid, valid_dir = catalog.allocate_generation_dir("keep_on_stat_or_read_err")
         _write_manifest(valid_dir, "keep_on_stat_or_read_err")
         vendor_dir = exec_root / ".v" / "cp312-abcd12345678"
@@ -664,6 +729,15 @@ class TestPluginGarbageCollector:
 
             monkeypatch.setattr(gc_mod.os, "lstat", _failing_lstat)
 
+        assert (
+            reclaim_untracked_generations_sync(
+                user_exec_root=exec_root,
+                host_state_store=store,
+            )
+            == ()
+        )
+        assert not store.path.exists()
+        store.mutate(lambda _d: None)
         report = gc.run()
         assert report.total_deleted == 0
         assert valid_dir.is_dir()
@@ -676,7 +750,6 @@ class TestPluginGarbageCollector:
         import plugin.server.application.plugins.gc as gc_mod
 
         exec_root, _builtin, _rt, store, catalog, gc = _make_env(tmp_path)
-        store.mutate(lambda _d: None)
         _rel_valid, valid_dir = catalog.allocate_generation_dir("keep_on_single_stat_err")
         _write_manifest(valid_dir, "keep_on_single_stat_err")
         vendor_dir = exec_root / ".v" / "cp312-abcd12345678"
@@ -702,8 +775,23 @@ class TestPluginGarbageCollector:
 
         monkeypatch.setattr(gc_mod.os, "lstat", _single_shot_lstat)
 
-        report = gc.run()
+        assert (
+            reclaim_untracked_generations_sync(
+                user_exec_root=exec_root,
+                host_state_store=store,
+            )
+            == ()
+        )
         assert failed_once["done"] is True
+        assert not store.path.exists()
+
+        store.mutate(lambda _d: None)
+        if failure_mode in {"gen_root", "gen_dir"}:
+            failed_once["done"] = False
+            report = gc.run(orphan_grace_seconds=0.0)
+            assert failed_once["done"] is True
+        else:
+            report = gc.run()
         assert report.total_deleted == 0
         assert valid_dir.is_dir()
         assert vendor_dir.is_dir()
@@ -729,6 +817,13 @@ class TestPluginGarbageCollector:
         assert not stale_flat.exists()
         assert valid_dir.is_dir()
         assert vendor_dir.is_dir()
+
+        # Explicit 0.0 grace sweeps consistently regardless of active generation count
+        sweep_report = gc.run(orphan_grace_seconds=0.0)
+        assert f".g/{valid_dir.parent.name}" in sweep_report.orphan_generations_deleted
+        assert f".v/{vendor_dir.name}" in sweep_report.orphan_vendors_deleted
+        assert not valid_dir.parent.exists()
+        assert not vendor_dir.exists()
 
 
 class TestPluginInstallationTransaction:
@@ -831,7 +926,7 @@ class TestPluginInstallationTransaction:
         # Also simulate an abrupt SIGKILL leaving an uncleaned .g/<8hex> orphan before flip
         _orphan_rel, orphan_dir = catalog.allocate_generation_dir("demo")
         _write_manifest(orphan_dir, "demo", version="2.1.0")
-        report = gc.run()
+        report = gc.run(orphan_grace_seconds=0.0)
         assert f".g/{orphan_dir.parent.name}" in report.orphan_generations_deleted
         assert old_dir.is_dir()
 
@@ -1749,10 +1844,25 @@ class TestTransactionHardeningTrack1B:
         )
         assert not store.path.exists()
 
-        # Restored empty HostStateStore must also abort orphan sweep conservatively
+        # Fresh orphans are protected under default 300s grace
         store.mutate(lambda _d: None)
         report = gc.run()
         assert report.total_deleted == 0
+        assert ok_dir.is_dir()
+        assert bad_dir.is_dir()
+        assert vendor_dir.is_dir()
+
+        # And gen_root scandir OSError aborts even with orphan_grace_seconds=0.0
+        gen_root_norm = os.path.normcase(os.path.normpath(str(to_long_path(exec_root / ".g"))))
+
+        def _gen_root_scandir(path="."):
+            if os.path.normcase(os.path.normpath(str(path))) == gen_root_norm:
+                raise PermissionError("transient EACCES on .g")
+            return real_scandir(path)
+
+        monkeypatch.setattr(gc_mod.os, "scandir", _gen_root_scandir)
+        abort_report = gc.run(orphan_grace_seconds=0.0)
+        assert abort_report.total_deleted == 0
         assert ok_dir.is_dir()
         assert bad_dir.is_dir()
         assert vendor_dir.is_dir()

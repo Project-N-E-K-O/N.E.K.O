@@ -24,19 +24,15 @@ Data lives under ``theater_root(config_manager) / "stage"``:
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import os
-import re
-import stat
-import sys
 import threading
 import time
-import unicodedata
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path
 
 from services.theater.paths import theater_root
+from utils import plugin_host_state
 
 from .expr_binding import ExprBindingMixin
 from .scene_media import SceneCGMixin, SceneMediaMixin, SourceDisabled
@@ -60,298 +56,15 @@ class _Reply(object):
         return self.content
 
 
-_GEN_DIR_RE = re.compile(r'^[0-9a-f]{8}$')
-_REPARSE_ATTR = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0)
-_LX_SYMLINK_REPARSE_TAG = 0xA000001D
-
-
-def _is_symlink_or_reparse_point(path):
-    try:
-        if os.path.islink(path):
-            return True
-        is_junction = getattr(os.path, 'isjunction', None)
-        if callable(is_junction) and is_junction(path):
-            return True
-        meta = os.lstat(path)
-    except OSError:
-        return False
-    if stat.S_ISLNK(getattr(meta, 'st_mode', 0)):
-        return True
-    reparse_attr = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0) or _REPARSE_ATTR
-    attrs = getattr(meta, 'st_file_attributes', 0) or 0
-    if not (reparse_attr and (attrs & reparse_attr)):
-        return False
-    reparse_tag = getattr(meta, 'st_reparse_tag', None)
-    if isinstance(reparse_tag, int) and reparse_tag != 0:
-        link_tags = (
-            getattr(stat, 'IO_REPARSE_TAG_SYMLINK', 0xA000000C),
-            getattr(stat, 'IO_REPARSE_TAG_MOUNT_POINT', 0xA0000003),
-            _LX_SYMLINK_REPARSE_TAG,
-        )
-        return reparse_tag in link_tags
-    return True
-
-
-def _normalize_rel_key(rel_path):
-    text = unicodedata.normalize('NFC', str(rel_path or '').replace('\\', '/').strip('/'))
-    return text.casefold() if os.name == 'nt' else text
-
-
-def _safe_resolve_user_plugin_dir(exec_root, rel_code_path):
-    """Resolve a validated relative user plugin path strictly inside ``exec_root``.
-
-    Accepts ``.g/<8hex>/<dir>`` and legacy flat ``<dir>``; rejects ``.v/``,
-    dot/underscore segments, absolute/drive paths, ``..`` traversal, and any
-    symlink or Windows reparse point along the path.
-    """
-    if not isinstance(rel_code_path, str) or not rel_code_path or rel_code_path.strip() != rel_code_path:
-        return None
-    if '\x00' in rel_code_path or rel_code_path.startswith(('/', '\\')):
-        return None
-    win_path = PureWindowsPath(rel_code_path)
-    if win_path.drive or win_path.root or win_path.is_absolute() or PurePosixPath(rel_code_path).is_absolute():
-        return None
-
-    parts = re.split(r'[/\\]', rel_code_path)
-    if not parts or any(seg in ('', '.', '..') for seg in parts):
-        return None
-
-    if len(parts) == 3 and parts[0] == '.g':
-        if _GEN_DIR_RE.fullmatch(parts[1]) is None or parts[2].startswith(('.', '_')):
-            return None
-    elif len(parts) == 1:
-        if parts[0].startswith(('.', '_')):
-            return None
-    else:
-        return None
-
-    if _is_symlink_or_reparse_point(exec_root):
-        return None
-    try:
-        exec_resolved = exec_root.resolve(strict=False)
-    except OSError:
-        return None
-    if _is_symlink_or_reparse_point(exec_resolved):
-        return None
-
-    cursor = exec_root
-    for part in parts:
-        cursor = cursor / part
-        if _is_symlink_or_reparse_point(cursor):
-            return None
-    try:
-        resolved = cursor.resolve(strict=False)
-        resolved.relative_to(exec_resolved)
-    except (OSError, ValueError):
-        return None
-    if resolved == exec_resolved:
-        return None
-    return cursor
-
-
-def _normalize_absolute_path(raw):
-    value = str(raw or '').strip()
-    if not value:
-        return None
-    try:
-        path = Path(value).expanduser()
-        if not path.is_absolute():
-            return None
-        return path.resolve(strict=False)
-    except Exception:  # noqa: BLE001
-        return None
-
-
-def _standard_runtime_root():
-    app_name = 'N.E.K.O'
-    if sys.platform == 'win32':
-        base = os.environ.get('LOCALAPPDATA') or os.environ.get('APPDATA')
-        if base:
-            return Path(base).expanduser().resolve(strict=False) / app_name
-        return Path.home() / 'AppData' / 'Local' / app_name
-    if sys.platform == 'darwin':
-        return Path.home() / 'Library' / 'Application Support' / app_name
-    xdg_data_home = os.environ.get('XDG_DATA_HOME')
-    base = Path(xdg_data_home).expanduser() if xdg_data_home else Path.home() / '.local' / 'share'
-    return base.resolve(strict=False) / app_name
-
-
-def _resolve_active_runtime_data_root():
-    """Mirror L4 runtime data root resolution without violating L2 -> L4 layering."""
-    selected_root = _normalize_absolute_path(os.environ.get('NEKO_STORAGE_SELECTED_ROOT'))
-    if selected_root is not None:
-        return selected_root
-    anchor_root = _normalize_absolute_path(os.environ.get('NEKO_STORAGE_ANCHOR_ROOT')) or _standard_runtime_root()
-    try:
-        payload = json.loads((anchor_root / 'state' / 'storage_policy.json').read_text(encoding='utf-8'))
-    except Exception:  # noqa: BLE001
-        payload = None
-    if isinstance(payload, dict):
-        policy_root = _normalize_absolute_path(payload.get('selected_root'))
-        if policy_root is not None:
-            return policy_root
-    return anchor_root
-
-
-def _filesystem_is_case_insensitive(path: Path) -> bool:
-    probe = path
-    while not probe.exists() and probe.parent != probe:
-        probe = probe.parent
-    while probe.parent != probe:
-        name = probe.name
-        for index, character in enumerate(name):
-            swapped = character.swapcase()
-            if swapped == character:
-                continue
-            alternate = probe.with_name(f'{name[:index]}{swapped}{name[index + 1:]}')
-            try:
-                return os.path.samefile(probe, alternate)
-            except OSError:
-                return False
-        probe = probe.parent
-    return False
-
-
-def _normalise_unicode_path_identity(path: Path) -> str:
-    comparable = os.path.normpath(str(path))
-    nfc = unicodedata.normalize('NFC', comparable)
-    for alternate in {nfc, unicodedata.normalize('NFD', comparable)}:
-        if alternate == comparable:
-            continue
-        try:
-            if os.path.samefile(comparable, alternate):
-                return nfc
-        except OSError:
-            continue
-    return comparable
-
-
-def _comparable_path_identity(path: Path) -> str:
-    resolved = path.expanduser().resolve(strict=False)
-    comparable = _normalise_unicode_path_identity(resolved)
-    if _filesystem_is_case_insensitive(resolved):
-        comparable = comparable.casefold()
-    return comparable
-
-
-def _compute_exec_root_scope(config_root: Path) -> str:
-    """Compute the same 16-hex scope hash as host_state_store.compute_exec_root_scope."""
-    comparable = _comparable_path_identity(Path(config_root))
-    return hashlib.sha256(comparable.encode('utf-8')).hexdigest()[:16]
-
-
-def _resolve_music_synth_locations(root, *, honor_env_overrides=None):
-    """Return ``(exec_root, host_state_path)`` for ``root``.
-
-    Honours ``NEKO_PLUGIN_HOST_STATE_PATH`` / ``NEKO_PLUGIN_INSTALL_LOCK_PATH`` /
-    ``PLUGIN_CONFIG_ROOT`` when ``honor_env_overrides`` is ``True`` or when
-    ``honor_env_overrides`` is ``None`` and ``root`` matches the active runtime
-    data root so standalone ``find_music_synth`` calls stay isolated.
-    """
-    default_exec_root = root / '.neko-plugin-installations' / 'plugins'
-    default_host_state = root / 'plugin_host_state.json'
-    host_state_override = os.environ.get('NEKO_PLUGIN_HOST_STATE_PATH', '').strip()
-    install_lock_override = os.environ.get('NEKO_PLUGIN_INSTALL_LOCK_PATH', '').strip()
-    exec_root_override = os.environ.get('PLUGIN_CONFIG_ROOT', '').strip()
-    if not (host_state_override or install_lock_override or exec_root_override):
-        return default_exec_root, default_host_state
-    if honor_env_overrides is False:
-        return default_exec_root, default_host_state
-    try:
-        if honor_env_overrides is None:
-            active_root = _resolve_active_runtime_data_root()
-            if _comparable_path_identity(root) != _comparable_path_identity(active_root):
-                return default_exec_root, default_host_state
-
-        exec_root = (
-            Path(exec_root_override).expanduser().resolve(strict=False)
-            if exec_root_override
-            else default_exec_root
-        )
-        if host_state_override:
-            return exec_root, Path(host_state_override).expanduser().resolve()
-        if install_lock_override:
-            lock_path = Path(install_lock_override).expanduser().resolve()
-            if lock_path.name == 'plugins.lock.json':
-                return exec_root, lock_path.with_name('plugin_host_state.json')
-            lock_scope = _compute_exec_root_scope(lock_path)
-            return exec_root, lock_path.with_name(f'plugin_host_state.{lock_scope}.json')
-        if _comparable_path_identity(exec_root) == _comparable_path_identity(default_exec_root):
-            return exec_root, default_host_state
-        scope = _compute_exec_root_scope(exec_root)
-        return exec_root, (root / f'plugin_host_state.{scope}.json').resolve(strict=False)
-    except Exception:  # noqa: BLE001
-        return default_exec_root, default_host_state
-
-
-def _music_synth_candidates(root, *, honor_env_overrides=None):
-    """Ordered candidate directories for ``music_synth`` under ``root``."""
-    exec_root, host_state_path = _resolve_music_synth_locations(
-        root, honor_env_overrides=honor_env_overrides
-    )
-    pending_gc_keys = set()
-    matched_installs = []
-
-    if not _is_symlink_or_reparse_point(host_state_path) and host_state_path.is_file():
-        try:
-            doc = json.loads(host_state_path.read_text(encoding='utf-8'))
-        except Exception:  # noqa: BLE001
-            doc = None
-        if isinstance(doc, dict):
-            ver = doc.get('schema_version')
-            if isinstance(ver, int) and not isinstance(ver, bool) and ver == 1:
-                raw_gc = doc.get('pending_gc')
-                if isinstance(raw_gc, list):
-                    for item in raw_gc:
-                        if isinstance(item, dict):
-                            rel = item.get('rel_path')
-                            if isinstance(rel, str) and rel.strip():
-                                pending_gc_keys.add(_normalize_rel_key(rel))
-                raw_installs = doc.get('installs')
-                if isinstance(raw_installs, dict):
-                    for install_key, inst in raw_installs.items():
-                        if not isinstance(inst, dict) or bool(inst.get('removed', False)):
-                            continue
-                        if inst.get('root_id') != 'user':
-                            continue
-                        rel_raw = inst.get('rel_code_path')
-                        if not isinstance(rel_raw, str) or not rel_raw:
-                            continue
-                        raw_pid = inst.get('plugin_id')
-                        stem = PurePosixPath(rel_raw.replace('\\', '/')).name
-                        effective_pid = (
-                            raw_pid.strip() if isinstance(raw_pid, str) and raw_pid.strip() else stem
-                        )
-                        if effective_pid != 'music_synth':
-                            continue
-                        if _normalize_rel_key(rel_raw) in pending_gc_keys:
-                            continue
-                        candidate_dir = _safe_resolve_user_plugin_dir(exec_root, rel_raw)
-                        if candidate_dir is None:
-                            continue
-                        is_gen = len(re.split(r'[/\\]', rel_raw)) == 3
-                        matched_installs.append(
-                            (
-                                (str(inst.get('updated_at') or ''), 1 if is_gen else 0, str(install_key)),
-                                candidate_dir,
-                            )
-                        )
-
-    matched_installs.sort(key=lambda item: item[0], reverse=True)
-    candidates = [item[1] for item in matched_installs]
-    if _normalize_rel_key('music_synth') not in pending_gc_keys:
-        legacy_dir = _safe_resolve_user_plugin_dir(exec_root, 'music_synth')
-        if legacy_dir is not None and legacy_dir not in candidates:
-            candidates.append(legacy_dir)
-    return candidates
-
-
 def find_music_synth(user_root, *, honor_env_overrides=None):
     """ACE-Step environment of the music_synth plugin, or {} when it is missing.
 
     Resolves the active installation from ``plugin_host_state.json`` (e.g.
     ``.neko-plugin-installations/plugins/.g/<8hex>/music_synth``) and falls back
-    to the legacy flat ``.neko-plugin-installations/plugins/music_synth`` path.
+    to the legacy flat ``.neko-plugin-installations/plugins/music_synth`` path
+    when ``plugin_host_state.json`` is missing or valid without an active entry.
+    Fails closed (returns ``{}``) when ``plugin_host_state.json`` exists on disk
+    but is corrupt or unsupported.
     Its paths come from its own data/config.json (compute_root / envs_dir / synth_python).
     Returns {'plugin_dir', 'worker', 'python', 'root'}; without the plugin music is unavailable.
     """
@@ -360,10 +73,15 @@ def find_music_synth(user_root, *, honor_env_overrides=None):
     root = Path(user_root)
     plugin = None
     worker = None
-    for candidate in _music_synth_candidates(root, honor_env_overrides=honor_env_overrides):
+    for candidate in plugin_host_state.find_active_user_plugin_dirs(
+        root, 'music_synth', honor_env_overrides=honor_env_overrides
+    ):
         workers_dir = candidate / 'workers'
         w = workers_dir / 'ace_worker.py'
-        if _is_symlink_or_reparse_point(workers_dir) or _is_symlink_or_reparse_point(w):
+        if (
+            plugin_host_state.is_symlink_or_reparse_point(workers_dir)
+            or plugin_host_state.is_symlink_or_reparse_point(w)
+        ):
             continue
         try:
             w.resolve(strict=False).relative_to(candidate.resolve(strict=False))

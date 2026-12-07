@@ -4,13 +4,11 @@ import os
 from pathlib import Path
 import stat
 from types import SimpleNamespace
-import zipfile
 
 import pytest
 
 from plugin.utils import long_path
 from plugin.utils.long_path import (
-    extract_zip_long,
     is_symlink_or_junction,
     replace_long,
     rmtree_long,
@@ -87,61 +85,6 @@ def test_replace_long_replaces_deep_path_atomically(tmp_path: Path) -> None:
     assert not os.path.exists(to_long_path(src))
     with open(to_long_path(dst), "rb") as fp:
         assert fp.read() == b"new-content"
-
-
-def test_extract_zip_long_extracts_deep_paths_and_subsets(tmp_path: Path) -> None:
-    archive_path = tmp_path / "deep.zip"
-    deep_rel = "/".join(f"dir_{i:02d}_{'x' * 35}" for i in range(8)) + "/leaf.txt"
-    with zipfile.ZipFile(archive_path, "w") as zf:
-        zf.writestr("empty_dir/", "")
-        zf.writestr("top.txt", "hello")
-        zf.writestr(deep_rel, "deep-value")
-
-    dest = tmp_path / "out"
-    result = extract_zip_long(archive_path, dest)
-    assert result == dest.resolve()
-
-    extracted_deep = dest.joinpath(*deep_rel.split("/"))
-    assert len(str(extracted_deep)) > 260
-    assert os.path.isdir(to_long_path(dest / "empty_dir"))
-    with open(to_long_path(extracted_deep), "rb") as fp:
-        assert fp.read() == b"deep-value"
-
-    # Also accepts an open ZipFile and explicit members list.
-    subset_dest = tmp_path / "subset"
-    with zipfile.ZipFile(archive_path, "r") as zf:
-        extract_zip_long(zf, subset_dest, members=["top.txt"])
-    assert (subset_dest / "top.txt").read_text(encoding="utf-8") == "hello"
-    assert not (subset_dest / "empty_dir").exists()
-
-    rmtree_long(dest)
-
-
-@pytest.mark.parametrize(
-    "bad_name",
-    [
-        "../escape.txt",
-        "safe/../../escape.txt",
-        "/etc/passwd",
-        "\\windows\\system32\\cmd.exe",
-        "C:/evil.txt",
-    ],
-)
-def test_extract_zip_long_rejects_unsafe_member_paths(
-    tmp_path: Path,
-    bad_name: str,
-) -> None:
-    archive_path = tmp_path / "bad.zip"
-    with zipfile.ZipFile(archive_path, "w") as zf:
-        zf.writestr(bad_name, "nope")
-
-    with pytest.raises(ValueError, match="Unsafe"):
-        extract_zip_long(archive_path, tmp_path / "dest")
-
-
-def test_validated_zip_member_parts_rejects_nul_byte() -> None:
-    with pytest.raises(ValueError, match="NUL"):
-        long_path._validated_zip_member_parts("bad\x00name.txt")
 
 
 def test_clear_readonly_and_retry_rejects_symlinks_and_parent_at_or_above_root(

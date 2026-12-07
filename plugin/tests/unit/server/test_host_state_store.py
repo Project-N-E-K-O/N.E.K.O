@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from plugin.server.domain.errors import ServerDomainError
+from plugin.server.infrastructure import autostart_approvals
 from plugin.server.infrastructure import host_state_store as hss
 from plugin.server.infrastructure.host_state_store import (
     DEFAULT_EXEC_ROOT_SCOPE,
@@ -299,9 +300,7 @@ def test_full_schema_v1_roundtrip_and_monotonic_state_rev(tmp_path: Path):
     assert store.mutate(_populate) == "ok"
     assert store.state_rev == 1
     assert store.is_permission_checks_disabled() is True
-    assert store.is_autostart_approved("demo") is True
-    assert store.is_autostart_approved("unknown") is True
-    assert store.is_autostart_approved("") is False
+    assert store.get_runtime_record("demo")["autostart_gate"] == "approved"
 
     # skip_if_unchanged leaves state_rev intact
     store.mutate(lambda _d: None, skip_if_unchanged=True)
@@ -313,7 +312,7 @@ def test_full_schema_v1_roundtrip_and_monotonic_state_rev(tmp_path: Path):
     assert snap["schema_version"] == HOST_STATE_SCHEMA_VERSION
     assert snap["state_rev"] == 1
     assert reloaded.is_permission_checks_disabled() is True
-    assert reloaded.is_autostart_approved("demo") is True
+    assert reloaded.get_runtime_record("demo")["autostart_gate"] == "approved"
     assert reloaded.get_permissions_record("demo")["permissions"]["memory.read"]["state"] == "granted"
     assert reloaded.get_install_by_key(demo_key)["rel_code_path"] == "releases/demo/1"
     assert reloaded.find_install_by_rel_path("user", "releases\\demo\\1")[0] == demo_key
@@ -334,13 +333,16 @@ def test_hot_reads_perform_zero_disk_io_after_initial_load(monkeypatch, tmp_path
 
     monkeypatch.setattr(hss, "_stat_signature", _fail_io)
     monkeypatch.setattr(hss, "read_json_tolerating_replace", _fail_io)
+    monkeypatch.setattr(autostart_approvals, "_store", lambda: store)
 
     assert store.state_rev == 1
     assert store.is_permission_checks_disabled() is True
-    assert store.is_autostart_approved("missing") is True
-    assert store.is_autostart_approved("") is False
+    assert autostart_approvals.is_autostart_approved("missing") is True
+    assert autostart_approvals.get_autostart_pending_snapshot() == frozenset()
     assert store.get_permissions_record("missing")["permissions"] == {}
     assert store.get_runtime_record("missing")["autostart_gate"] == "none"
+    assert store.get_legacy_import_metadata() == (None, None)
+    assert store.loaded_cache_state() == (state_path.resolve(), 1, False)
     assert store.get_install_record("missing") is None
     assert store.iter_installs() == []
     assert store.snapshot()["state_rev"] == 1
@@ -583,11 +585,18 @@ def _assert_fail_closed_locked(
     assert store.corrupt_error.details["file"] == HOST_STATE_FILENAME
     assert store.corrupt_error.details["corrupt_locked"] is True
 
-    # Forced fail-closed booleans
+    # Forced fail-closed booleans & records
     assert store.is_permission_checks_disabled() is False
     assert store.get_permission_switch() == {"checks_disabled": False, "updated_at": None}
-    assert store.is_autostart_approved("any_plugin") is False
     assert store.get_runtime_record("any_plugin")["autostart_gate"] == "none"
+
+    with pytest.raises(ServerDomainError) as rt_exc:
+        store.get_runtime_record("any_plugin", fail_closed=False)
+    assert rt_exc.value.code == expected_code
+
+    with pytest.raises(ServerDomainError) as meta_exc:
+        store.get_legacy_import_metadata()
+    assert meta_exc.value.code == expected_code
 
     # Structured error on permission lookup
     with pytest.raises(ServerDomainError) as perm_exc:
@@ -602,7 +611,7 @@ def _assert_fail_closed_locked(
     assert state_path.read_bytes() == original_bytes
 
 
-def test_corrupt_json_enters_uniform_fail_closed_locked(tmp_path: Path):
+def test_corrupt_json_enters_uniform_fail_closed_locked(monkeypatch, tmp_path: Path):
     state_path = tmp_path / HOST_STATE_FILENAME
     raw = b"{not valid json"
     state_path.write_bytes(raw)
@@ -610,6 +619,9 @@ def test_corrupt_json_enters_uniform_fail_closed_locked(tmp_path: Path):
     store = HostStateStore(path=state_path)
     store.refresh_if_changed()
     _assert_fail_closed_locked(store, state_path, HOST_STATE_CORRUPT, raw)
+    monkeypatch.setattr(autostart_approvals, "_store", lambda: store)
+    assert autostart_approvals.is_autostart_approved("any_plugin") is False
+    assert autostart_approvals.get_autostart_pending_snapshot() == frozenset()
 
 
 def test_newer_schema_version_enters_corrupt_locked(tmp_path: Path):
@@ -1002,3 +1014,157 @@ def test_find_install_by_rel_path_prefers_exact_key_over_newer_nfc_nfd_alias(tmp
     assert store_found is not None
     assert store_found[0] == nfc_key
     assert store_found[1]["plugin_id"] == "demo_nfc"
+
+
+def test_resolve_location_caches_and_invalidates_on_reset_env_and_policy_change(
+    monkeypatch, tmp_path: Path
+):
+    monkeypatch.delenv(ENV_HOST_STATE_PATH, raising=False)
+    monkeypatch.delenv(ENV_INSTALL_LOCK_PATH, raising=False)
+    monkeypatch.delenv(ENV_PLUGIN_CONFIG_ROOT, raising=False)
+    monkeypatch.delenv("NEKO_STORAGE_SELECTED_ROOT", raising=False)
+
+    anchor_root = tmp_path / "anchor"
+    policy_path = anchor_root / "state" / "storage_policy.json"
+    policy_path.parent.mkdir(parents=True)
+    root_a = tmp_path / "root_a"
+    root_b = tmp_path / "root_b"
+    policy_path.write_text(json.dumps({"selected_root": str(root_a)}), encoding="utf-8")
+    monkeypatch.setenv("NEKO_STORAGE_ANCHOR_ROOT", str(anchor_root))
+
+    calls = {"count": 0}
+
+    def _counting_resolve(*, state_root=None):
+        calls["count"] += 1
+        data = json.loads(policy_path.read_text(encoding="utf-8"))
+        return Path(data["selected_root"]) / HOST_STATE_FILENAME, DEFAULT_EXEC_ROOT_SCOPE
+
+    monkeypatch.setattr(hss, "resolve_host_state_location", _counting_resolve)
+
+    store = HostStateStore()
+    assert store.path == root_a / HOST_STATE_FILENAME
+    assert store.exec_root_scope == DEFAULT_EXEC_ROOT_SCOPE
+    assert store.path == root_a / HOST_STATE_FILENAME
+    assert calls["count"] == 1
+
+    # Updating storage_policy.json invalidates location cache without explicit reset.
+    policy_path.write_text(
+        json.dumps({"selected_root": str(root_b), "extra": "changed"}),
+        encoding="utf-8",
+    )
+    assert store.path == root_b / HOST_STATE_FILENAME
+    assert calls["count"] == 2
+
+    # Explicit reset_cache clears cached location too.
+    store.reset_cache()
+    assert store.path == root_b / HOST_STATE_FILENAME
+    assert calls["count"] == 3
+
+
+def test_store_view_hot_reads_do_not_block_behind_mutate_fsync_and_return_detached_copies(
+    monkeypatch, tmp_path: Path
+):
+    state_path = tmp_path / HOST_STATE_FILENAME
+    store = HostStateStore(path=state_path)
+
+    def _seed(draft: dict) -> None:
+        entry = make_default_plugin_entry()
+        entry["runtime"]["autostart_gate"] = "pending"
+        entry["permissions"]["permissions"]["fs.read"] = {"state": "granted"}
+        draft["plugins"]["demo"] = entry
+        draft["permission_switch"]["checks_disabled"] = False
+
+    store.mutate(_seed)
+    assert store._view.autostart_pending == frozenset({"demo"})
+
+    # Mutating returned single-plugin records must not mutate the cached _StoreView.
+    perm_rec = store.get_permissions_record("demo")
+    perm_rec["permissions"]["fs.read"]["state"] = "denied"
+    rt_rec = store.get_runtime_record("demo")
+    rt_rec["autostart_gate"] = "approved"
+    assert store.get_permissions_record("demo")["permissions"]["fs.read"]["state"] == "granted"
+    assert store.get_runtime_record("demo")["autostart_gate"] == "pending"
+
+    write_started = threading.Event()
+    allow_write_finish = threading.Event()
+    real_atomic_write = hss.atomic_write_json
+
+    def _slow_atomic_write(path, data, **kwargs):
+        write_started.set()
+        assert allow_write_finish.wait(timeout=5)
+        return real_atomic_write(path, data, **kwargs)
+
+    monkeypatch.setattr(hss, "atomic_write_json", _slow_atomic_write)
+
+    def _update(draft: dict) -> None:
+        draft["permission_switch"]["checks_disabled"] = True
+        draft["plugins"]["demo"]["runtime"]["autostart_gate"] = "approved"
+
+    mut_thread = threading.Thread(target=lambda: store.mutate(_update), daemon=True)
+    mut_thread.start()
+    assert write_started.wait(timeout=5)
+
+    # Hot reads must return immediately from the pre-commit _StoreView without blocking on self._lock.
+    read_done = threading.Event()
+    observed: dict[str, object] = {}
+
+    def _reader() -> None:
+        observed["checks_disabled"] = store.is_permission_checks_disabled()
+        observed["rev"] = store.state_rev
+        observed["perm"] = store.get_permissions_record("demo")
+        observed["rt"] = store.get_runtime_record("demo")
+        observed["cache"] = store.loaded_cache_state()
+        observed["legacy"] = store.get_legacy_import_metadata()
+        read_done.set()
+
+    reader_thread = threading.Thread(target=_reader, daemon=True)
+    reader_thread.start()
+    assert read_done.wait(timeout=2), "hot read blocked behind mutate fsync"
+    assert observed["checks_disabled"] is False
+    assert observed["rev"] == 1
+    assert observed["rt"]["autostart_gate"] == "pending"
+    assert observed["cache"] == (state_path.resolve(), 1, False)
+    assert observed["legacy"] == (None, None)
+
+    allow_write_finish.set()
+    mut_thread.join(timeout=5)
+    assert not mut_thread.is_alive()
+
+    assert store.is_permission_checks_disabled() is True
+    assert store.state_rev == 2
+    assert store.get_runtime_record("demo")["autostart_gate"] == "approved"
+    assert store._view.autostart_pending == frozenset()
+
+
+def test_get_legacy_import_metadata_returns_detached_copy_without_full_doc_deepcopy(
+    monkeypatch, tmp_path: Path
+):
+    state_path = tmp_path / HOST_STATE_FILENAME
+    doc = make_empty_host_state()
+    doc["imported_at"] = "2026-03-01T00:00:00Z"
+    doc["legacy_import"] = {"status": "imported", "plugins": 2, "skipped": 0}
+    state_path.write_text(json.dumps(doc), encoding="utf-8")
+
+    store = HostStateStore(path=state_path)
+    store.refresh_if_changed()
+
+    deepcopy_targets: list[object] = []
+    real_deepcopy = hss.copy.deepcopy
+
+    def _spy_deepcopy(obj, *args, **kwargs):
+        deepcopy_targets.append(obj)
+        return real_deepcopy(obj, *args, **kwargs)
+
+    monkeypatch.setattr(hss.copy, "deepcopy", _spy_deepcopy)
+
+    imported_at, info = store.get_legacy_import_metadata()
+    assert imported_at == "2026-03-01T00:00:00Z"
+    assert info == {"status": "imported", "plugins": 2, "skipped": 0}
+    # Must never deepcopy the full snapshot document.
+    assert all(target is not store._view.snapshot for target in deepcopy_targets)
+
+    # Returned dict is detached from cached view.
+    assert info is not None
+    info["plugins"] = 999
+    _, info2 = store.get_legacy_import_metadata()
+    assert info2 == {"status": "imported", "plugins": 2, "skipped": 0}

@@ -684,32 +684,6 @@ async def test_switch_keeps_builtin_grants_with_the_builtin_source(
     _exec_root, _builtin_root, builtin_dir, host_store, catalog = _make_env(tmp_path)
     monkeypatch.setenv("NEKO_PLUGIN_HOST_STATE_PATH", str(host_store.path))
 
-    class _Manager:
-        def get_runtime_config_path(self, name: str) -> Path:
-            return tmp_path / "perm" / name
-
-        def save_json_config(self, name: str, data: object) -> None:
-            path = self.get_runtime_config_path(name)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(data), encoding="utf-8")
-
-    legacy = tmp_path / "perm" / "plugin_consents.json"
-    legacy.parent.mkdir(parents=True)
-    legacy.write_text(
-        json.dumps(
-            {
-                "schema_version": 2,
-                "plugins": {
-                    "study_companion": {
-                        "decision": "approved",
-                        "approved_capabilities": ["memory.read"],
-                    }
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
-
     def _current(_plugin_id: str) -> PluginSource | None:
         inst = host_store.get_install_record("study_companion")
         if isinstance(inst, dict) and not bool(inst.get("removed", False)):
@@ -723,7 +697,6 @@ async def test_switch_keeps_builtin_grants_with_the_builtin_source(
 
     monkeypatch.setattr(permission_service, "current_source", _current)
     perm_store = PluginPermissionStore(
-        _Manager(),
         source_resolver=_current,
         host_state_store=host_store,
     )

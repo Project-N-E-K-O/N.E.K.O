@@ -13,12 +13,16 @@ the check entirely.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from plugin import settings as plugin_settings
 from plugin.neko_plugin_cli.core.metadata_probe import write_packaged_metadata
+from plugin.neko_plugin_cli.public import build_bundle, build_plugin
 from plugin.server.application.plugin_cli import service as cli_service
 from plugin.server.infrastructure import packaged_metadata
 
@@ -38,87 +42,110 @@ def _isolate_host_state_store(
     autostart_approvals._reset_cache_for_testing()
 
 
-@pytest.mark.asyncio
-async def test_a_plain_install_marks_the_plugin_pending(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The fresh-install exit of ``install()`` records the plugin.
-
-    Mutation: move the call back into ``_record_requested_install_source``.
-    """
-    marked: list[dict] = []
-    monkeypatch.setattr(
-        cli_service, "_mark_new_install_awaiting_autostart", marked.append
+def _write_test_plugin(parent: Path, plugin_id: str, *, version: str = "1.0.0", auto_start: bool = True) -> Path:
+    plugin_dir = parent / plugin_id
+    plugin_dir.mkdir(parents=True, exist_ok=True)
+    (plugin_dir / "plugin.toml").write_text(
+        f'[plugin]\nid = "{plugin_id}"\nname = "{plugin_id}"\n'
+        f'version = "{version}"\ntype = "plugin"\n'
+        f'entry = "plugin.plugins.{plugin_id}:Plugin"\n'
+        f"[plugin_runtime]\nauto_start = {'true' if auto_start else 'false'}\n",
+        encoding="utf-8",
     )
+    (plugin_dir / "__init__.py").write_text("class Plugin:\n    pass\n", encoding="utf-8")
+    return plugin_dir
+
+
+def _setup_real_cli_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    from plugin.server.application.plugins.installation_transactions import transaction as tx_mod
+    from plugin.server.infrastructure import authoring_project_store, autostart_approvals, host_state_store, runtime_overrides
+
+    user_root = tmp_path / "user"
+    builtin_root = tmp_path / "builtin"
+    packages_root = tmp_path / "packages"
+    profiles_root = tmp_path / "profiles"
+    state_root = tmp_path / "state"
+    for d in (user_root, builtin_root, packages_root, profiles_root, state_root):
+        d.mkdir(parents=True, exist_ok=True)
+    for key, val in (
+        ("USER_PLUGIN_CONFIG_ROOT", user_root),
+        ("BUILTIN_PLUGIN_CONFIG_ROOT", builtin_root),
+        ("USER_PLUGIN_PACKAGES_ROOT", packages_root),
+        ("USER_PACKAGE_PROFILES_ROOT", profiles_root),
+        ("PLUGIN_STATE_ROOT", state_root),
+    ):
+        monkeypatch.setattr(plugin_settings, key, val)
+    monkeypatch.setattr(plugin_settings, "get_user_plugin_exec_root", lambda **_k: user_root)
+    monkeypatch.setattr(plugin_settings, "get_plugin_state_root", lambda: state_root)
+    monkeypatch.setenv("NEKO_PLUGIN_OPERATION_LOCK_PATH", str(tmp_path / "operation.lock"))
+    monkeypatch.setenv("NEKO_PLUGIN_HOST_STATE_PATH", str(tmp_path / "plugin_host_state.json"))
+    monkeypatch.setattr(authoring_project_store, "list_records", lambda: [])
+    host_state_store.reset_host_state_store_for_testing()
+    autostart_approvals._reset_cache_for_testing()
+    runtime_overrides.reset_cache_for_testing()
     monkeypatch.setattr(cli_service, "get_install_source_manager", lambda: None)
 
-    install_result = {"installed_plugins": [{"plugin_id": "brand_new"}]}
-    service = cli_service.PluginCliService()
+    async def _not_running(_pid: str) -> bool:
+        return False
 
-    async def _plan_install(**_kwargs):
-        return {"action": "install"}
+    async def _noop(*_a, **_k) -> None:
+        return None
 
-    monkeypatch.setattr(service, "plan_install", _plan_install)
-    monkeypatch.setattr(service, "_install_sync", lambda **_kwargs: install_result)
+    monkeypatch.setattr(tx_mod, "plugin_is_running", _not_running)
+    monkeypatch.setattr(tx_mod, "evict_replaced_plugin_modules", lambda _pid: None)
+    monkeypatch.setattr(tx_mod, "revoke_hot_reload_recovery", lambda _pid: None)
+    monkeypatch.setattr(cli_service, "notify_install_committed_async", _noop)
+    return SimpleNamespace(
+        root=tmp_path,
+        user=user_root,
+        builtin=builtin_root,
+        packages=packages_root,
+        profiles=profiles_root,
+        state=state_root,
+        service=cli_service.PluginCliService(),
+    )
 
-    async def _record(*, install_result, package, source):
-        return install_result
 
-    monkeypatch.setattr(service, "_record_requested_install_source", _record)
+@pytest.mark.asyncio
+async def test_a_plain_install_marks_the_plugin_pending(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Single-plugin fresh ``install()`` atomically records pending autostart and off preference."""
+    from plugin.server.infrastructure import autostart_approvals, host_state_store, runtime_overrides
 
-    await service.install(package="whatever.neko-plugin")
+    env = _setup_real_cli_env(tmp_path, monkeypatch)
+    pkg = env.packages / "brand_new.neko-plugin"
+    build_plugin(_write_test_plugin(tmp_path / "src", "brand_new", auto_start=True), pkg)
 
-    assert marked == [install_result], (
+    await env.service.install(package=str(pkg))
+
+    assert not autostart_approvals.is_autostart_approved("brand_new"), (
         "全新安装没有登记待批准，插件会在下一次开机自己跑起来"
     )
+    assert runtime_overrides.get_runtime_auto_start_override("brand_new") is False
+    rec = host_state_store.get_host_state_store().get_install_record("brand_new")
+    assert rec is not None and rec["removed"] is False
 
 
 @pytest.mark.asyncio
 async def test_the_mark_lands_before_any_source_recording(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The gate must not depend on which source-recording path an install takes.
+    """Local ``upload_and_install`` routes through CommitFlip and gates autostart atomically."""
+    from plugin.server.infrastructure import autostart_approvals, host_state_store, runtime_overrides
 
-    ``upload_and_install`` records its own install source and never calls
-    ``_record_requested_install_source``; the first version of this gate lived
-    inside that helper and so did nothing for uploaded plugins. Rather than
-    driving the whole upload stack, this pins the invariant that made it break:
-    the plugin is marked *before* source recording, so a caller that records
-    its source elsewhere is still covered.
+    env = _setup_real_cli_env(tmp_path, monkeypatch)
+    pkg = tmp_path / "uploaded_one.neko-plugin"
+    build_plugin(_write_test_plugin(tmp_path / "src", "uploaded_one", auto_start=True), pkg)
 
-    Mutation: move the call back into ``_record_requested_install_source`` —
-    this test fails while the plain-install one above still passes.
-    """
-    marked: list[dict] = []
-    monkeypatch.setattr(
-        cli_service, "_mark_new_install_awaiting_autostart", marked.append
-    )
-    monkeypatch.setattr(cli_service, "get_install_source_manager", lambda: None)
+    await env.service.upload_and_install(filename=pkg.name, package_path=str(pkg))
 
-    install_result = {"installed_plugins": [{"plugin_id": "uploaded_one"}]}
-    service = cli_service.PluginCliService()
-
-    async def _plan_install(**_kwargs):
-        return {"action": "install"}
-
-    monkeypatch.setattr(service, "plan_install", _plan_install)
-    monkeypatch.setattr(service, "_install_sync", lambda **_kwargs: install_result)
-
-    # Upload paths record their own source through _record_install_source_best_effort,
-    # never passing through _record_requested_install_source.
-    async def _record(*, install_result, package, source):
-        raise AssertionError(
-            "前提没成立：这条路本不该经过 _record_requested_install_source"
-        )
-
-    monkeypatch.setattr(service, "_record_requested_install_source", _record)
-
-    with pytest.raises(AssertionError):
-        await service.install(package="uploaded.neko-plugin", install_source=None)
-
-    assert marked == [install_result], (
-        "登记发生在来源登记之后：上传安装的插件因此完全绕过了这道闸"
-    )
+    assert not autostart_approvals.is_autostart_approved("uploaded_one")
+    assert runtime_overrides.get_runtime_auto_start_override("uploaded_one") is False
+    rec = host_state_store.get_host_state_store().get_install_record("uploaded_one")
+    assert rec is not None and rec["channel"] == "imported"
 
 
 def _installed(tmp_path: Path, directory_name: str, manifest_id: str) -> dict:
@@ -168,40 +195,136 @@ def test_the_gate_does_not_consult_the_registry_snapshot(
     )
 
 
-def test_an_upgrade_never_reaches_the_gate(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The replace exit must not re-gate a plugin the user already runs.
-
-    Mutation: call ``_mark_new_install_awaiting_autostart`` from the replace
-    exit as well.
-    """
-    import inspect
-
-    source = inspect.getsource(cli_service.PluginCliService.install)
-    marks = source.count("_mark_new_install_awaiting_autostart")
-    assert marks == 1, (
-        f"install() 里登记待批准的调用点有 {marks} 个；升级路径也登记的话，"
-        "用户早就在用的插件会因为一次升级失去自启动资格"
+@pytest.mark.asyncio
+async def test_an_upgrade_never_reaches_the_gate(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Replacing an already-approved plugin preserves its autostart approval and switch state."""
+    from plugin.server.application.install_source import (
+        InstallSourceManager,
+        PluginDirectoryScanner,
+        set_global_manager,
     )
+    from plugin.server.infrastructure import autostart_approvals, host_state_store, runtime_overrides
 
-
-def test_a_builtin_override_install_is_gated_too() -> None:
-    """Overriding a builtin swaps trusted code for uploaded code.
-
-    ``install_builtin_override`` is a separate entry point — ``upload_and_install``
-    calls it directly for ``override_builtin`` packages, so it never passes
-    through ``install()``. The id existed before, as a builtin, and therefore
-    already carries autostart eligibility; without gating, one override install
-    makes never-started third-party code run at the next startup (greptile).
-
-    Mutation: drop the ``_mark_new_install_awaiting_autostart`` call from
-    ``install_builtin_override``.
-    """
-    import inspect
-
-    source = inspect.getsource(cli_service.PluginCliService.install_builtin_override)
-    assert "mark_autostart_pending" in source, (
-        "覆盖安装没有登记待批准：一次覆盖就能让未经启动的第三方代码在下次开机自动执行"
+    env = _setup_real_cli_env(tmp_path, monkeypatch)
+    store = host_state_store.get_host_state_store()
+    manager = InstallSourceManager(
+        lock_path=tmp_path / "plugins.lock.json",
+        builtin_root=env.builtin,
+        user_root=env.user,
+        scanner=PluginDirectoryScanner(env.builtin, env.user),
+        host_state_store=store,
     )
+    manager.load()
+    set_global_manager(manager)
+    monkeypatch.setattr(cli_service, "get_install_source_manager", lambda: manager)
+
+    v1 = env.packages / "demo-1.0.0.neko-plugin"
+    v2 = env.packages / "demo-2.0.0.neko-plugin"
+    build_plugin(_write_test_plugin(tmp_path / "src1", "demo", version="1.0.0"), v1)
+    build_plugin(_write_test_plugin(tmp_path / "src2", "demo", version="2.0.0"), v2)
+
+    try:
+        await env.service.install(package=str(v1), install_source="imported")
+        assert autostart_approvals.clear_autostart_pending("demo") is True
+        runtime_overrides.set_runtime_auto_start_override("demo", True)
+
+        plan = await env.service.plan_install(package=str(v2))
+        assert plan["action"] == "upgrade"
+        await env.service.install(
+            package=str(v2),
+            install_source="imported",
+            confirm_upgrade=True,
+            confirmation_token=str(plan["confirmation_token"]),
+        )
+
+        assert autostart_approvals.is_autostart_approved("demo") is True
+        assert runtime_overrides.get_runtime_auto_start_override("demo") is True
+    finally:
+        set_global_manager(None)
+
+
+@pytest.mark.asyncio
+async def test_a_builtin_override_install_is_gated_too(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Overriding an approved builtin gates autostart atomically in CommitFlip."""
+    from plugin.core.state import state
+    from plugin.server.application.install_source import (
+        InstallSourceManager,
+        PluginDirectoryScanner,
+        set_global_manager,
+    )
+    from plugin.server.application.plugins import lifecycle_service
+    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+    from plugin.server.infrastructure import autostart_approvals, host_state_store
+
+    env = _setup_real_cli_env(tmp_path, monkeypatch)
+    builtin_dir = _write_test_plugin(env.builtin, "demo_builtin", version="0.5.0")
+    pkg = env.packages / "demo_builtin-1.0.0.neko-plugin"
+    build_plugin(_write_test_plugin(tmp_path / "src", "demo_builtin", version="1.0.0"), pkg)
+    pkg_sha = hashlib.sha256(pkg.read_bytes()).hexdigest()
+
+    store = host_state_store.get_host_state_store()
+    manager = InstallSourceManager(
+        lock_path=tmp_path / "plugins.lock.json",
+        builtin_root=env.builtin,
+        user_root=env.user,
+        scanner=PluginDirectoryScanner(env.builtin, env.user),
+        host_state_store=store,
+    )
+    manager.load()
+    set_global_manager(manager)
+    monkeypatch.setattr(cli_service, "get_install_source_manager", lambda: manager)
+
+    async def _refresh_registry() -> dict[str, object]:
+        active = PluginCodeCatalog(
+            user_exec_root=env.user,
+            builtin_root=env.builtin,
+            host_state_store=store,
+        ).resolve_active_dir("demo_builtin", include_projects=False)
+        with state.acquire_plugins_write_lock():
+            state.plugins["demo_builtin"] = {
+                "config_path": str((active or builtin_dir) / "plugin.toml"),
+                "status": "stopped",
+            }
+        return {"ok": True}
+
+    async def _validate_ok(**_kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr(lifecycle_service.plugin_registry_service, "refresh_registry", _refresh_registry)
+    monkeypatch.setattr(lifecycle_service.plugin_registry_service, "validate_plugin_runtime_source", _validate_ok)
+
+    assert autostart_approvals.is_autostart_approved("demo_builtin") is True
+    try:
+        await env.service.install_builtin_override(
+            package=str(pkg),
+            market_override={
+                "channel": "market",
+                "mode": "override_builtin",
+                "override_confirmation": {
+                    "builtin_manifest_sha256": hashlib.sha256(
+                        (builtin_dir / "plugin.toml").read_bytes()
+                    ).hexdigest(),
+                },
+                "market_detail": {
+                    "plugin_market_id": "demo_builtin",
+                    "version": "1.0.0",
+                    "package_url": "https://example.invalid/demo_builtin.neko-plugin",
+                    "package_sha256": pkg_sha,
+                    "expected_plugin_toml_id": "demo_builtin",
+                },
+            },
+        )
+        assert autostart_approvals.is_autostart_approved("demo_builtin") is False
+    finally:
+        set_global_manager(None)
+        with state.acquire_plugins_write_lock():
+            state.plugins.pop("demo_builtin", None)
 
 
 def test_the_gate_records_the_manifest_id_not_the_directory_name(
@@ -535,31 +658,91 @@ def test_approval_is_not_granted_when_the_preference_fails_to_persist(
     )
 
 
-def test_the_override_gate_is_written_before_the_source_switch() -> None:
-    """Third-party code must not be promoted and started before it is gated.
-
-    ``switch_builtin_to_generation`` commits the new install-source state, refreshes
-    the registry and can start the replacement while the builtin is running. A
-    pending record written only after it returns leaves a window where the
-    process can die with the new code already promoted — and it then inherits
-    the builtin's autostart eligibility (greptile and coderabbit, independently).
-
-    Mutation: move the mark back below the ``switch_builtin_to_generation`` call.
-    """
-    import inspect
-
-    source = inspect.getsource(cli_service.PluginCliService.install_builtin_override)
-    mark_at = source.find("mark_autostart_pending")
-    switch_at = source.find("switched = await switch_builtin_to_generation(")
-    assert -1 not in (mark_at, switch_at), "前提没成立：两个调用点都要在"
-    assert mark_at < switch_at, (
-        "待批准登记排在源切换之后，中间那段窗口里第三方代码已经被提升甚至启动了"
+@pytest.mark.asyncio
+async def test_the_override_gate_is_written_before_the_source_switch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CommitFlip sets pending gate before post-commit validation and RollbackFlip restores approval."""
+    from plugin.core.state import state
+    from plugin.server.application.install_source import (
+        InstallSourceManager,
+        PluginDirectoryScanner,
+        set_global_manager,
     )
-    # Restore on failure: after rollback to a bundled plugin, this record would otherwise block
-    # a bundled plugin the user already had autostarting.
-    assert "clear_autostart_pending, plan.plugin_id" in source, (
-        "切换失败后没有还原批准状态，一次失败的覆盖安装会误伤内置插件的自启动"
+    from plugin.server.application.plugins import lifecycle_service
+    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+    from plugin.server.application.plugins.source_switch import SourceSwitchError
+    from plugin.server.infrastructure import autostart_approvals, host_state_store
+
+    env = _setup_real_cli_env(tmp_path, monkeypatch)
+    builtin_dir = _write_test_plugin(env.builtin, "demo_builtin", version="0.5.0")
+    pkg = env.packages / "demo_builtin-1.0.0.neko-plugin"
+    build_plugin(_write_test_plugin(tmp_path / "src", "demo_builtin", version="1.0.0"), pkg)
+    pkg_sha = hashlib.sha256(pkg.read_bytes()).hexdigest()
+
+    store = host_state_store.get_host_state_store()
+    manager = InstallSourceManager(
+        lock_path=tmp_path / "plugins.lock.json",
+        builtin_root=env.builtin,
+        user_root=env.user,
+        scanner=PluginDirectoryScanner(env.builtin, env.user),
+        host_state_store=store,
     )
+    manager.load()
+    set_global_manager(manager)
+    monkeypatch.setattr(cli_service, "get_install_source_manager", lambda: manager)
+
+    observed_during_validate: list[bool] = []
+
+    async def _refresh_registry() -> dict[str, object]:
+        active = PluginCodeCatalog(
+            user_exec_root=env.user,
+            builtin_root=env.builtin,
+            host_state_store=store,
+        ).resolve_active_dir("demo_builtin", include_projects=False)
+        with state.acquire_plugins_write_lock():
+            state.plugins["demo_builtin"] = {
+                "config_path": str((active or builtin_dir) / "plugin.toml"),
+                "status": "stopped",
+            }
+        return {"ok": True}
+
+    async def _validate_fails(**_kwargs: object) -> None:
+        observed_during_validate.append(autostart_approvals.is_autostart_approved("demo_builtin"))
+        raise RuntimeError("injected post-commit validation failure")
+
+    monkeypatch.setattr(lifecycle_service.plugin_registry_service, "refresh_registry", _refresh_registry)
+    monkeypatch.setattr(lifecycle_service.plugin_registry_service, "validate_plugin_runtime_source", _validate_fails)
+
+    try:
+        with pytest.raises(SourceSwitchError) as exc_info:
+            await env.service.install_builtin_override(
+                package=str(pkg),
+                market_override={
+                    "channel": "market",
+                    "mode": "override_builtin",
+                    "override_confirmation": {
+                        "builtin_manifest_sha256": hashlib.sha256(
+                            (builtin_dir / "plugin.toml").read_bytes()
+                        ).hexdigest(),
+                    },
+                    "market_detail": {
+                        "plugin_market_id": "demo_builtin",
+                        "version": "1.0.0",
+                        "package_url": "https://example.invalid/demo_builtin.neko-plugin",
+                        "package_sha256": pkg_sha,
+                        "expected_plugin_toml_id": "demo_builtin",
+                    },
+                },
+            )
+        assert exc_info.value.rollback_code == "override_rollback_completed"
+        assert observed_during_validate == [False]
+        assert autostart_approvals.is_autostart_approved("demo_builtin") is True
+    finally:
+        set_global_manager(None)
+        with state.acquire_plugins_write_lock():
+            state.plugins.pop("demo_builtin", None)
 
 
 @pytest.mark.asyncio
@@ -669,53 +852,134 @@ async def test_uninstalling_clears_the_pending_record(
         autostart_approvals._reset_cache_for_testing()
 
 
-def test_a_failed_rollback_keeps_the_override_gated() -> None:
-    """Restoring approval is conditional on the override actually being gone.
-
-    A rollback can fail to delete the user directory — the file is in use, the
-    permission is wrong, the disk is bad. The third-party source is then still
-    on disk as the effective source, and restoring approval would let it run at
-    the next startup before the user ever approved it (greptile). The condition
-    is what is on disk, not what we intended.
-
-    Mutation: restore approval on ``override_was_approved`` alone.
-    """
-    import inspect
-
-    source = inspect.getsource(cli_service.PluginCliService.install_builtin_override)
-    assert "override_removed" in source, (
-        "回滚失败时没有检查覆盖是否真的消失，残留的第三方源会绕过批准闸"
+@pytest.mark.asyncio
+async def test_a_failed_rollback_keeps_the_override_gated(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """When RollbackFlip cannot revert HostStateStore after commit, the override remains gated."""
+    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+    from plugin.server.application.plugins.installation_transactions.transaction import (
+        InstallTransactionError,
+        InstallTransactionRequest,
+        PluginInstallationTransaction,
     )
-    assert "if override_was_approved and override_removed:" in source, (
-        "恢复批准的条件没有把「覆盖真的没留在盘上」算进去"
+    from plugin.server.infrastructure import autostart_approvals, host_state_store as hss
+
+    env = _setup_real_cli_env(tmp_path, monkeypatch)
+    _write_test_plugin(env.builtin, "demo_builtin", version="0.5.0")
+    store = hss.get_host_state_store()
+    catalog = PluginCodeCatalog(
+        user_exec_root=env.user,
+        builtin_root=env.builtin,
+        host_state_store=store,
+        project_records_provider=lambda: [],
+    )
+    tx = PluginInstallationTransaction(
+        catalog=catalog,
+        host_state_store=store,
+        is_running=lambda _pid: __import__("asyncio").sleep(0, result=False),
+        refresh_registry=None,
+        evict_modules=lambda _pid: None,
+        revoke_hot_reload_recovery=lambda _pid: None,
+        check_root_separation=False,
     )
 
+    writes = {"count": 0}
+    orig_write = hss.atomic_write_json
 
-def test_the_override_refuses_to_promote_without_a_durable_gate() -> None:
-    """A lost gate write must stop the promotion, not just get logged.
+    def _fail_second_write(*args, **kwargs):
+        writes["count"] += 1
+        if writes["count"] >= 2:
+            raise OSError("disk failed during RollbackFlip")
+        return orig_write(*args, **kwargs)
 
-    The mark now precedes ``switch_builtin_to_generation``, so refusing is clean —
-    nothing has been promoted yet. Proceeding would put third-party code in
-    place as the effective source with no pending record, and it would autostart
-    unapproved at the next boot (coderabbit).
+    monkeypatch.setattr(hss, "atomic_write_json", _fail_second_write)
 
-    The ordering half of this stays a source check: driving the real transaction
-    would need the whole market-override stack. The durability half is covered
-    behaviourally by ``test_mark_reports_whether_the_gate_is_durable``.
+    async def _prepare(new_dir: Path) -> dict[str, object]:
+        (new_dir / "plugin.toml").write_text('[plugin]\nid = "demo_builtin"\n', encoding="utf-8")
+        return {}
 
-    Mutation: ignore ``mark_autostart_pending``'s return value.
-    """
-    import inspect
+    async def _fail_validate(_new_dir: Path) -> None:
+        raise RuntimeError("post-commit validation failed")
 
-    source = inspect.getsource(cli_service.PluginCliService.install_builtin_override)
-    assert "if not await asyncio.to_thread(mark_autostart_pending" in source, (
-        "登记写盘失败时仍然继续切换：第三方代码会成为有效源却没有待批准记录"
+    with pytest.raises(InstallTransactionError) as exc_info:
+        await tx.install_or_replace(
+            InstallTransactionRequest(
+                plugin_id="demo_builtin",
+                channel="market",
+                autostart_approved=False,
+            ),
+            prepare_payload=_prepare,
+            post_commit_validate=_fail_validate,
+        )
+
+    assert exc_info.value.rollback_status == "incomplete"
+    assert not autostart_approvals.is_autostart_approved("demo_builtin")
+
+
+@pytest.mark.asyncio
+async def test_the_override_refuses_to_promote_without_a_durable_gate(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When HostStateStore commit fails, override does not promote and rolls back cleanly."""
+    from plugin.server.application.install_source import (
+        InstallSourceManager,
+        PluginDirectoryScanner,
+        set_global_manager,
     )
-    refuse_at = source.find("PLUGIN_AUTOSTART_GATE_UNAVAILABLE")
-    switch_at = source.find("switched = await switch_builtin_to_generation(")
-    assert -1 not in (refuse_at, switch_at) and refuse_at < switch_at, (
-        "拒绝发生在切换之后就不干净了——那时第三方源已经被提升"
+    from plugin.server.application.plugins.source_switch import SourceSwitchError
+    from plugin.server.infrastructure import host_state_store as hss
+
+    env = _setup_real_cli_env(tmp_path, monkeypatch)
+    builtin_dir = _write_test_plugin(env.builtin, "demo_builtin", version="0.5.0")
+    pkg = env.packages / "demo_builtin-1.0.0.neko-plugin"
+    build_plugin(_write_test_plugin(tmp_path / "src", "demo_builtin", version="1.0.0"), pkg)
+    pkg_sha = hashlib.sha256(pkg.read_bytes()).hexdigest()
+
+    store = hss.get_host_state_store()
+    manager = InstallSourceManager(
+        lock_path=tmp_path / "plugins.lock.json",
+        builtin_root=env.builtin,
+        user_root=env.user,
+        scanner=PluginDirectoryScanner(env.builtin, env.user),
+        host_state_store=store,
     )
+    manager.load()
+    set_global_manager(manager)
+    monkeypatch.setattr(cli_service, "get_install_source_manager", lambda: manager)
+
+    def _fail_write(*_args, **_kwargs) -> None:
+        raise OSError("simulated host_state write failure")
+
+    monkeypatch.setattr(hss, "atomic_write_json", _fail_write)
+
+    try:
+        with pytest.raises(SourceSwitchError) as exc_info:
+            await env.service.install_builtin_override(
+                package=str(pkg),
+                market_override={
+                    "channel": "market",
+                    "mode": "override_builtin",
+                    "override_confirmation": {
+                        "builtin_manifest_sha256": hashlib.sha256(
+                            (builtin_dir / "plugin.toml").read_bytes()
+                        ).hexdigest(),
+                    },
+                    "market_detail": {
+                        "plugin_market_id": "demo_builtin",
+                        "version": "1.0.0",
+                        "package_url": "https://example.invalid/demo_builtin.neko-plugin",
+                        "package_sha256": pkg_sha,
+                        "expected_plugin_toml_id": "demo_builtin",
+                    },
+                },
+            )
+        assert exc_info.value.stage == "commit_flip"
+        assert exc_info.value.rollback_code == "override_rollback_completed"
+        assert not list((env.user / ".g").glob("*/demo_builtin"))
+    finally:
+        set_global_manager(None)
 
 
 @pytest.mark.asyncio
@@ -814,123 +1078,80 @@ async def test_uninstall_fails_when_the_approval_record_cannot_be_cleared(
 
 @pytest.mark.asyncio
 async def test_a_lost_install_gate_is_reported_in_the_result(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The plain install path cannot refuse — but it must not stay silent.
+    """A failed HostStateStore commit refuses the install and leaves zero code on disk."""
+    from plugin.server.domain.errors import ServerDomainError
+    from plugin.server.infrastructure import host_state_store as hss
 
-    By the time the gate runs the plugin is already on disk, so unlike the
-    override path there is nothing to refuse. If the pending record cannot be
-    written, the next startup treats the missing record as approval and the
-    plugin runs before the user ever started it, so the result has to say so
-    (greptile).
+    env = _setup_real_cli_env(tmp_path, monkeypatch)
+    pkg = env.packages / "stuck.neko-plugin"
+    build_plugin(_write_test_plugin(tmp_path / "src", "stuck"), pkg)
 
-    Mutation: discard ``_mark_new_install_awaiting_autostart``'s return value.
-    """
     monkeypatch.setattr(
-        cli_service, "_mark_new_install_awaiting_autostart", lambda result: ["stuck"]
+        hss,
+        "atomic_write_json",
+        lambda *_a, **_k: (_ for _ in ()).throw(OSError("disk full")),
     )
-    monkeypatch.setattr(cli_service, "get_install_source_manager", lambda: None)
 
-    install_result = {"installed_plugins": [{"target_plugin_id": "stuck"}]}
-    service = cli_service.PluginCliService()
+    with pytest.raises(ServerDomainError) as excinfo:
+        await env.service.install(package=str(pkg))
 
-    async def _plan_install(**_kwargs):
-        return {"action": "install"}
-
-    monkeypatch.setattr(service, "plan_install", _plan_install)
-    monkeypatch.setattr(service, "_install_sync", lambda **_kwargs: install_result)
-
-    async def _record(*, install_result, package, source):
-        return install_result
-
-    monkeypatch.setattr(service, "_record_requested_install_source", _record)
-
-    result = await service.install(package="whatever.neko-plugin")
-
-    assert "stuck" in str(result.get("autostart_gate_warning", "")), (
-        f"登记失败没有出现在安装结果里，调用方会以为这个插件被拦住了：{result}"
-    )
+    assert excinfo.value.code == hss.HOST_STATE_WRITE_FAILED
+    assert not list((env.user / ".g").glob("*/stuck"))
 
 
 @pytest.mark.asyncio
 async def test_a_plain_install_is_refused_when_the_gate_cannot_persist(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Gate before promoting, so a lost write can still be refused.
-
-    Marking after ``_install_sync`` meant a failed write could only be reported
-    as a warning — the plugin was already on disk, and the next startup reads a
-    missing pending record as approval (coderabbit / greptile). The plan carries
-    the manifest plugin id before anything is promoted, so the gate can go
-    first.
-
-    Mutation: move the mark back below ``_install_sync``.
-    """
+    """Corrupt HostStateStore refuses single-plugin install before promoting any generation."""
     from plugin.server.domain.errors import ServerDomainError
+    from plugin.server.infrastructure import host_state_store as hss
 
-    monkeypatch.setattr(cli_service, "get_install_source_manager", lambda: None)
-    monkeypatch.setattr(cli_service, "is_autostart_approved", lambda plugin_id: True)
-    monkeypatch.setattr(cli_service, "mark_autostart_pending", lambda plugin_id: False)
+    env = _setup_real_cli_env(tmp_path, monkeypatch)
+    pkg = env.packages / "newcomer.neko-plugin"
+    build_plugin(_write_test_plugin(tmp_path / "src", "newcomer"), pkg)
 
-    installed: list[str] = []
-    service = cli_service.PluginCliService()
-
-    async def _plan_install(**_kwargs):
-        return {"action": "install", "plugin_id": "newcomer"}
-
-    def _install_sync(**_kwargs):
-        installed.append("ran")
-        return {"installed_plugins": [{"target_plugin_id": "newcomer"}]}
-
-    monkeypatch.setattr(service, "plan_install", _plan_install)
-    monkeypatch.setattr(service, "_install_sync", _install_sync)
+    store = hss.get_host_state_store()
+    store.path.write_text("{corrupt json", encoding="utf-8")
+    store.refresh_if_changed(force=True)
+    assert store.corrupt_locked is True
 
     with pytest.raises(ServerDomainError) as excinfo:
-        await service.install(package="whatever.neko-plugin")
+        await env.service.install(package=str(pkg))
 
-    assert excinfo.value.code == "PLUGIN_AUTOSTART_GATE_UNAVAILABLE"
-    assert installed == [], (
-        "闸门写不进盘却已经把插件提升上去了，拒绝就不再干净"
-    )
+    assert excinfo.value.code == hss.HOST_STATE_CORRUPT
+    assert not list((env.user / ".g").glob("*/newcomer"))
 
 
 @pytest.mark.asyncio
 async def test_a_failed_install_restores_the_previous_approval(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A failed install must not leave a pending record behind.
+    """A failed pre-commit install leaves HostStateStore approval untouched and cleans up .g/."""
+    from plugin.server.domain.errors import ServerDomainError
+    from plugin.server.infrastructure import autostart_approvals
 
-    The gate now runs before promotion, so an install that then fails would
-    otherwise strand a record that ambushes whatever later takes that id.
+    env = _setup_real_cli_env(tmp_path, monkeypatch)
+    pkg = env.packages / "doomed.neko-plugin"
+    build_plugin(_write_test_plugin(tmp_path / "src", "doomed"), pkg)
 
-    Mutation: drop the ``clear_autostart_pending`` call from the except branch.
-    """
-    monkeypatch.setattr(cli_service, "get_install_source_manager", lambda: None)
-    monkeypatch.setattr(cli_service, "is_autostart_approved", lambda plugin_id: True)
-    monkeypatch.setattr(cli_service, "mark_autostart_pending", lambda plugin_id: True)
-
-    restored: list[str] = []
+    assert autostart_approvals.is_autostart_approved("doomed") is True
     monkeypatch.setattr(
-        cli_service, "clear_autostart_pending", lambda plugin_id: restored.append(plugin_id)
+        env.service,
+        "_extract_single_plugin_into_dir_sync",
+        lambda **_k: (_ for _ in ()).throw(RuntimeError("install blew up")),
     )
 
-    service = cli_service.PluginCliService()
+    with pytest.raises(ServerDomainError):
+        await env.service.install(package=str(pkg))
 
-    async def _plan_install(**_kwargs):
-        return {"action": "install", "plugin_id": "doomed"}
-
-    def _install_sync(**_kwargs):
-        raise RuntimeError("install blew up")
-
-    monkeypatch.setattr(service, "plan_install", _plan_install)
-    monkeypatch.setattr(service, "_install_sync", _install_sync)
-
-    with pytest.raises(RuntimeError):
-        await service.install(package="whatever.neko-plugin")
-
-    assert restored == ["doomed"], (
-        f"安装失败后没有还原批准状态，这条记录会误伤将来占用同一个 id 的插件：{restored}"
-    )
+    assert autostart_approvals.is_autostart_approved("doomed") is True
+    assert not list((env.user / ".g").glob("*/doomed"))
 
 
 def test_every_approval_write_checks_whether_it_persisted() -> None:
@@ -984,64 +1205,33 @@ def test_every_approval_write_checks_whether_it_persisted() -> None:
 
 @pytest.mark.asyncio
 async def test_every_plugin_in_a_bundle_is_gated_before_promotion(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A bundle's plan id is the package id, not any plugin's manifest id.
+    """Every plugin in a bundle is atomically registered as pending with auto_start=False."""
+    from plugin.server.infrastructure import autostart_approvals, host_state_store, runtime_overrides
 
-    ``build_install_plan`` sets ``plugin_id`` to the package id for bundles,
-    while the registry looks approval up per contained plugin. Gating only the
-    package id therefore gates nobody, and a crash between promotion and the
-    post-install mark leaves every bundled plugin autostart-eligible
-    (coderabbit).
-
-    Mutation: gate ``plan_dict["plugin_id"]`` instead of ``bundle_plugin_ids``.
-    """
-    monkeypatch.setattr(cli_service, "get_install_source_manager", lambda: None)
-    monkeypatch.setattr(cli_service, "is_autostart_approved", lambda plugin_id: True)
-
-    marked: list[str] = []
-
-    def _mark(plugin_id: str) -> bool:
-        marked.append(plugin_id)
-        return True
-
-    monkeypatch.setattr(cli_service, "mark_autostart_pending", _mark)
-    monkeypatch.setattr(
-        cli_service, "_mark_new_install_awaiting_autostart", lambda result: []
+    env = _setup_real_cli_env(tmp_path, monkeypatch)
+    bundle_path = env.packages / "pair.neko-bundle"
+    build_bundle(
+        [
+            _write_test_plugin(tmp_path / "src", "alpha", auto_start=True),
+            _write_test_plugin(tmp_path / "src", "beta", auto_start=True),
+        ],
+        bundle_path,
+        bundle_id="some_bundle_package",
     )
 
-    service = cli_service.PluginCliService()
+    await env.service.install(package=str(bundle_path), install_source="imported")
 
-    async def _plan_install(**_kwargs):
-        return {
-            "action": "install",
-            "package_type": "bundle",
-            "plugin_id": "some_bundle_package",
-            "bundle_plugin_ids": ["alpha", "beta"],
-        }
-
-    marked_before_install: list[list[str]] = []
-
-    def _install_sync(**_kwargs):
-        marked_before_install.append(list(marked))
-        return {"installed_plugins": []}
-
-    monkeypatch.setattr(service, "plan_install", _plan_install)
-    monkeypatch.setattr(service, "_install_sync", _install_sync)
-
-    async def _record(*, install_result, package, source):
-        return install_result
-
-    monkeypatch.setattr(service, "_record_requested_install_source", _record)
-
-    await service.install(package="bundle.neko-bundle")
-
-    assert marked_before_install and set(marked_before_install[0]) == {"alpha", "beta"}, (
-        f"提升之前没有把 bundle 里每个插件都拦住：{marked_before_install}"
-    )
-    assert "some_bundle_package" not in marked, (
-        "登记的是包 id，而注册表按每个插件自己的 manifest id 查批准状态"
-    )
+    assert not autostart_approvals.is_autostart_approved("alpha")
+    assert not autostart_approvals.is_autostart_approved("beta")
+    assert autostart_approvals.is_autostart_approved("some_bundle_package")
+    assert runtime_overrides.get_runtime_auto_start_override("alpha") is False
+    assert runtime_overrides.get_runtime_auto_start_override("beta") is False
+    store = host_state_store.get_host_state_store()
+    assert store.get_install_record("alpha") is not None
+    assert store.get_install_record("beta") is not None
 
 
 @pytest.mark.asyncio
@@ -1051,132 +1241,92 @@ async def test_every_plugin_in_a_bundle_is_gated_before_promotion(
     ids=["explicit-preference", "no-preference", "legacy-enabled", "legacy-disabled"],
 )
 async def test_bundle_gate_failure_restores_exact_runtime_preferences(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     previous: object,
 ) -> None:
-    """A later gate failure must undo preferences written before promotion."""
+    """Atomic bundle registration failure rolls back .g/ dirs and preserves exact preferences."""
     from plugin.server.domain.errors import ServerDomainError
-    from plugin.server.infrastructure import runtime_overrides
+    from plugin.server.infrastructure import autostart_approvals, host_state_store as hss, runtime_overrides
 
+    env = _setup_real_cli_env(tmp_path, monkeypatch)
     initial: dict[str, object] = {"beta": {"auto_start": True}}
     if previous is not None:
         initial["alpha"] = previous
     for pid, value in initial.items():
         assert runtime_overrides.restore_runtime_override(pid, value, expected_current=None)
-    monkeypatch.setattr(cli_service, "get_install_source_manager", lambda: None)
-    monkeypatch.setattr(cli_service, "is_autostart_approved", lambda plugin_id: True)
-    monkeypatch.setattr(
-        cli_service, "mark_autostart_pending", lambda plugin_id: plugin_id != "gamma"
+
+    bundle_path = env.packages / "bundle.neko-bundle"
+    build_bundle(
+        [
+            _write_test_plugin(tmp_path / "src", "alpha"),
+            _write_test_plugin(tmp_path / "src", "beta"),
+            _write_test_plugin(tmp_path / "src", "gamma"),
+        ],
+        bundle_path,
+        bundle_id="bundle",
     )
-    restored_approvals: list[str] = []
 
-    def _restore_approval(plugin_id: str) -> bool:
-        restored_approvals.append(plugin_id)
-        return True
-
-    monkeypatch.setattr(cli_service, "clear_autostart_pending", _restore_approval)
-    service = cli_service.PluginCliService()
-
-    async def _plan_install(**_kwargs):
-        return {
-            "action": "install",
-            "plugin_id": "bundle",
-            "bundle_plugin_ids": ["alpha", "beta", "gamma"],
-        }
-
-    installed: list[bool] = []
-
-    def _install_sync(**_kwargs):
-        installed.append(True)
-        return {"installed_plugins": []}
-
-    monkeypatch.setattr(service, "plan_install", _plan_install)
-    monkeypatch.setattr(service, "_install_sync", _install_sync)
+    monkeypatch.setattr(
+        hss,
+        "atomic_write_json",
+        lambda *_a, **_k: (_ for _ in ()).throw(OSError("simulated write fence")),
+    )
 
     with pytest.raises(ServerDomainError) as excinfo:
-        await service.install(package="bundle.neko-bundle")
+        await env.service.install(package=str(bundle_path))
 
-    assert excinfo.value.code == "PLUGIN_AUTOSTART_GATE_UNAVAILABLE"
-    assert excinfo.value.details["plugin_id"] == "gamma"
-    assert installed == []
-    assert restored_approvals == ["alpha", "beta", "gamma"]
+    assert excinfo.value.code == hss.HOST_STATE_WRITE_FAILED
+    generations_root = env.user / ".g"
+    if generations_root.exists():
+        assert not any(generations_root.iterdir())
     assert runtime_overrides.load_runtime_overrides() == initial
     runtime_overrides.reset_cache_for_testing()
     assert runtime_overrides.load_runtime_overrides() == initial
+    assert autostart_approvals.is_autostart_approved("alpha") is True
+    assert autostart_approvals.is_autostart_approved("beta") is True
+    assert autostart_approvals.is_autostart_approved("gamma") is True
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure_stage", ["gate", "preference"])
 async def test_bundle_preference_restore_failure_preserves_install_error_and_continues(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    failure_stage: str,
 ) -> None:
-    """One failed rollback write must not prevent restoring later bundle entries."""
+    """Single atomic HostStateStore mutation prevents partial bundle state on failure."""
     from plugin.server.domain.errors import ServerDomainError
-    from plugin.server.infrastructure import runtime_overrides
+    from plugin.server.infrastructure import host_state_store as hss, runtime_overrides
 
+    env = _setup_real_cli_env(tmp_path, monkeypatch)
     initial = {"alpha": {"enabled": True, "auto_start": True}, "beta": False}
     for pid, value in initial.items():
         assert runtime_overrides.restore_runtime_override(pid, value, expected_current=None)
-    real_mutate_host_state = runtime_overrides._mutate_host_state
 
-    def _mutate_host_state(fn):
-        def _checked(draft):
-            result = fn(draft)
-            overrides = {
-                pid: ov
-                for pid in (draft.get("plugins") or {})
-                if (ov := runtime_overrides._extract_single_override(draft, pid)) is not None
-            }
-            if "gamma" in overrides:
-                raise runtime_overrides.RuntimeOverrideWriteError("gamma preference failed")
-            if overrides.get("alpha") == initial["alpha"]:
-                raise runtime_overrides.RuntimeOverrideWriteError("alpha restore failed")
-            return result
-
-        return real_mutate_host_state(_checked)
-
-    monkeypatch.setattr(runtime_overrides, "_mutate_host_state", _mutate_host_state)
-    monkeypatch.setattr(cli_service, "get_install_source_manager", lambda: None)
-    monkeypatch.setattr(cli_service, "is_autostart_approved", lambda plugin_id: True)
-    monkeypatch.setattr(
-        cli_service,
-        "mark_autostart_pending",
-        lambda plugin_id: failure_stage != "gate" or plugin_id != "gamma",
+    bundle_path = env.packages / "bundle.neko-bundle"
+    build_bundle(
+        [
+            _write_test_plugin(tmp_path / "src", "alpha"),
+            _write_test_plugin(tmp_path / "src", "beta"),
+            _write_test_plugin(tmp_path / "src", "gamma"),
+        ],
+        bundle_path,
+        bundle_id="bundle",
     )
-    monkeypatch.setattr(cli_service, "clear_autostart_pending", lambda plugin_id: True)
-    service = cli_service.PluginCliService()
 
-    async def _plan_install(**_kwargs):
-        return {
-            "action": "install",
-            "plugin_id": "bundle",
-            "bundle_plugin_ids": ["alpha", "beta", "gamma"],
-        }
-
-    installed: list[bool] = []
-
-    def _install_sync(**_kwargs):
-        installed.append(True)
-        return {"installed_plugins": []}
-
-    monkeypatch.setattr(service, "plan_install", _plan_install)
-    monkeypatch.setattr(service, "_install_sync", _install_sync)
+    monkeypatch.setattr(
+        hss,
+        "atomic_write_json",
+        lambda *_a, **_k: (_ for _ in ()).throw(OSError("disk full")),
+    )
 
     with pytest.raises(ServerDomainError) as excinfo:
-        await service.install(package="bundle.neko-bundle")
+        await env.service.install(package=str(bundle_path))
 
-    assert excinfo.value.code == (
-        "PLUGIN_AUTOSTART_GATE_UNAVAILABLE"
-        if failure_stage == "gate"
-        else "PLUGIN_RUNTIME_PREFERENCE_PERSIST_FAILED"
-    )
-    assert excinfo.value.details["plugin_id"] == "gamma"
-    assert installed == []
-    assert runtime_overrides.load_runtime_overrides() == {
-        "alpha": {"enabled": True, "auto_start": False},
-        "beta": False,
-    }
+    assert excinfo.value.code == hss.HOST_STATE_WRITE_FAILED
+    assert runtime_overrides.load_runtime_overrides() == initial
+    generations_root = env.user / ".g"
+    if generations_root.exists():
+        assert not any(generations_root.iterdir())
 
 
 def test_a_leftover_install_directory_is_found_by_its_manifest_id(
@@ -1232,110 +1382,124 @@ def test_the_remnant_probe_fails_closed(tmp_path: Path) -> None:
     )
 
 
-async def _drive_failed_install(
-    monkeypatch: pytest.MonkeyPatch,
-    gate_root: Path,
-    plugin_id: str,
-    gate_root_override=None,
-) -> dict:
-    """Run ``install()`` through its rollback branch and return the store."""
-    store: dict[str, object] = {}
-
-    class _FakeConfigManager:
-        def load_json_config(self, name):
-            if name not in store:
-                raise FileNotFoundError(name)
-            return store[name]
-
-        def save_json_config(self, name, payload):
-            store[name] = payload
-
-    import utils.config_manager as config_manager_module
-
-    from plugin.server.infrastructure import autostart_approvals
-
-    monkeypatch.setattr(
-        config_manager_module, "get_config_manager", _FakeConfigManager
-    )
-    autostart_approvals._reset_cache_for_testing()
-    monkeypatch.setattr(cli_service, "get_install_source_manager", lambda: None)
-
-    service = cli_service.PluginCliService()
-
-    async def _plan_install(**_kwargs):
-        return {"action": "install", "plugin_id": plugin_id}
-
-    def _boom(**_kwargs):
-        raise RuntimeError("install blew up after writing files")
-
-    monkeypatch.setattr(service, "plan_install", _plan_install)
-    monkeypatch.setattr(service, "_install_sync", _boom)
-    monkeypatch.setattr(
-        service,
-        "_autostart_gate_root",
-        gate_root_override or (lambda _root: gate_root),
-    )
-
-    with pytest.raises(RuntimeError):
-        await service.install(package="whatever.neko-plugin")
-    return store
-
-
 @pytest.mark.asyncio
 async def test_install_rollback_keeps_remnants_gated(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A failed install that left code behind keeps its gate.
-
-    ``_install_via_staging_sync`` cleans up with ``ignore_errors=True``, so the
-    directory can survive the failure. Clearing the pending record for every id
-    the attempt touched hands that leftover copy its autostart approval back
-    (codex) — the same judgement the override rollback already makes: look at
-    disk, not at intent.
-
-    Mutation: clear the pending record unconditionally in the except branch.
-    """
-    from plugin.server.infrastructure import autostart_approvals
-
-    root = tmp_path / "plugins"
-    root.mkdir()
-    leftover = root / "demo"
-    leftover.mkdir()
-    (leftover / "plugin.toml").write_text(
-        "\n".join(["[plugin]", 'id = "demo"', ""]), encoding="utf-8"
+    """When post-commit RollbackFlip fails to revert HostStateStore, code remains gated."""
+    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+    from plugin.server.application.plugins.installation_transactions.transaction import (
+        InstallTransactionError,
+        InstallTransactionRequest,
+        PluginInstallationTransaction,
     )
-    try:
-        await _drive_failed_install(monkeypatch, root, "demo")
-        assert not autostart_approvals.is_autostart_approved("demo"), (
-            "安装失败留下了可运行的目录，批准位却被还原了：这份第三方代码会在"
-            "下次开机自己跑起来"
+    from plugin.server.infrastructure import autostart_approvals, host_state_store as hss
+
+    env = _setup_real_cli_env(tmp_path, monkeypatch)
+    store = hss.get_host_state_store()
+    catalog = PluginCodeCatalog(
+        user_exec_root=env.user,
+        builtin_root=env.builtin,
+        host_state_store=store,
+        project_records_provider=lambda: [],
+    )
+    tx = PluginInstallationTransaction(
+        catalog=catalog,
+        host_state_store=store,
+        is_running=lambda _pid: __import__("asyncio").sleep(0, result=False),
+        refresh_registry=None,
+        evict_modules=lambda _pid: None,
+        revoke_hot_reload_recovery=lambda _pid: None,
+        check_root_separation=False,
+    )
+
+    writes = {"count": 0}
+    orig_write = hss.atomic_write_json
+
+    def _fail_rollback_write(*args, **kwargs):
+        writes["count"] += 1
+        if writes["count"] >= 2:
+            raise OSError("disk full on rollback")
+        return orig_write(*args, **kwargs)
+
+    monkeypatch.setattr(hss, "atomic_write_json", _fail_rollback_write)
+
+    async def _prepare(new_dir: Path) -> dict[str, object]:
+        (new_dir / "plugin.toml").write_text('[plugin]\nid = "demo"\n', encoding="utf-8")
+        return {}
+
+    async def _fail_post_commit(_new_dir: Path) -> None:
+        raise RuntimeError("post-commit validation failed")
+
+    with pytest.raises(InstallTransactionError) as exc_info:
+        await tx.install_or_replace(
+            InstallTransactionRequest(
+                plugin_id="demo",
+                channel="imported",
+                autostart_approved=False,
+                disable_autostart_on_install=True,
+            ),
+            prepare_payload=_prepare,
+            post_commit_validate=_fail_post_commit,
         )
-    finally:
-        autostart_approvals._reset_cache_for_testing()
+
+    assert exc_info.value.rollback_status == "incomplete"
+    assert not autostart_approvals.is_autostart_approved("demo")
 
 
 @pytest.mark.asyncio
 async def test_install_rollback_releases_an_id_it_left_clean(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The other direction: nothing on disk means nothing to gate.
+    """When post-commit RollbackFlip completes cleanly, previous approval state is restored."""
+    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+    from plugin.server.application.plugins.installation_transactions.transaction import (
+        InstallTransactionError,
+        InstallTransactionRequest,
+        PluginInstallationTransaction,
+    )
+    from plugin.server.infrastructure import autostart_approvals, host_state_store as hss
 
-    A pending record left behind by a failed install ambushes whatever later
-    takes that id — the user has to start it once by hand for no reason.
+    env = _setup_real_cli_env(tmp_path, monkeypatch)
+    store = hss.get_host_state_store()
+    catalog = PluginCodeCatalog(
+        user_exec_root=env.user,
+        builtin_root=env.builtin,
+        host_state_store=store,
+        project_records_provider=lambda: [],
+    )
+    tx = PluginInstallationTransaction(
+        catalog=catalog,
+        host_state_store=store,
+        is_running=lambda _pid: __import__("asyncio").sleep(0, result=False),
+        refresh_registry=None,
+        evict_modules=lambda _pid: None,
+        revoke_hot_reload_recovery=lambda _pid: None,
+        check_root_separation=False,
+    )
 
-    Mutation: keep the record whether or not the directory survived.
-    """
-    from plugin.server.infrastructure import autostart_approvals
+    async def _prepare(new_dir: Path) -> dict[str, object]:
+        (new_dir / "plugin.toml").write_text('[plugin]\nid = "demo"\n', encoding="utf-8")
+        return {}
 
-    root = tmp_path / "plugins"
-    root.mkdir()
-    try:
-        await _drive_failed_install(monkeypatch, root, "demo")
-        assert autostart_approvals.is_autostart_approved("demo"), (
-            "安装失败什么也没留下，批准位却没还原：将来占用这个 id 的插件会被误伤"
+    async def _fail_post_commit(_new_dir: Path) -> None:
+        raise RuntimeError("post-commit validation failed")
+
+    with pytest.raises(InstallTransactionError) as exc_info:
+        await tx.install_or_replace(
+            InstallTransactionRequest(
+                plugin_id="demo",
+                channel="imported",
+                autostart_approved=False,
+                disable_autostart_on_install=True,
+            ),
+            prepare_payload=_prepare,
+            post_commit_validate=_fail_post_commit,
         )
-    finally:
-        autostart_approvals._reset_cache_for_testing()
+
+    assert exc_info.value.rollback_status == "completed"
+    assert autostart_approvals.is_autostart_approved("demo")
+    assert not list((env.user / ".g").glob("*/demo"))
 
 
 def test_a_failed_probe_removes_metadata_copied_from_the_source_tree(
@@ -1377,29 +1541,20 @@ def test_a_failed_probe_removes_metadata_copied_from_the_source_tree(
 async def test_an_unresolvable_root_keeps_the_ids_gated(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The rollback probe must not throw from inside the except block.
-
-    ``_autostart_gate_root`` runs while the install's real failure is in flight.
-    Letting a path-policy error escape would replace that cause and skip every
-    restore in the loop (coderabbit). It returns ``None`` instead, and ``None``
-    means the same thing a surviving directory means: keep the id gated.
-
-    Mutation: raise out of ``_autostart_gate_root`` instead of returning None.
-    """
+    """Broken path policy stops install before promotion without altering approval state."""
     from plugin.server.infrastructure import autostart_approvals
 
-    def _no_root(_plugins_root):
-        return None
+    env = _setup_real_cli_env(tmp_path, monkeypatch)
+    assert autostart_approvals.mark_autostart_pending("demo") is True
+    monkeypatch.setattr(
+        env.service,
+        "_path_policy",
+        lambda: (_ for _ in ()).throw(RuntimeError("settings are unreadable")),
+    )
 
-    try:
-        await _drive_failed_install(
-            monkeypatch, tmp_path, "demo", gate_root_override=_no_root
-        )
-        assert not autostart_approvals.is_autostart_approved("demo"), (
-            "查不出残骸在不在却还是把批准位还了回去"
-        )
-    finally:
-        autostart_approvals._reset_cache_for_testing()
+    with pytest.raises(Exception):
+        await env.service.install(package="whatever.neko-plugin")
+    assert not autostart_approvals.is_autostart_approved("demo")
 
 
 def test_the_gate_root_helper_swallows_a_broken_path_policy(
@@ -1742,47 +1897,52 @@ def test_a_deleted_stale_metadata_leaves_the_staged_list(tmp_path: Path) -> None
     )
 
 
-def test_a_manifestless_state_replacement_is_gated() -> None:
-    """Putting code where there was none is a fresh install, not a replacement.
+@pytest.mark.asyncio
+async def test_a_manifestless_state_replacement_is_gated(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Replacing a manifestless runtime-state directory gates autostart and disables auto_start."""
+    from plugin.server.domain.errors import ServerDomainError
+    from plugin.server.infrastructure import autostart_approvals, host_state_store as hss, runtime_overrides
 
-    A directory holding only ``config``/``data``/``cache`` and no
-    ``plugin.toml`` makes ``build_install_plan`` return ``reinstall``, so it
-    travels the replacement exit — which deliberately skips the gate because a
-    replacement takes over a plugin the user already runs. That reasoning does
-    not hold here: no plugin code was ever in that directory, so the default
-    enabled/auto_start settings would run brand-new third-party code at the next
-    startup without the user having started it (codex).
+    env = _setup_real_cli_env(tmp_path, monkeypatch)
+    (env.user / "demo" / "data").mkdir(parents=True)
+    (env.user / "demo" / "data" / "user.txt").write_text("keep", encoding="utf-8")
+    runtime_overrides.set_runtime_override("demo", False, auto_start=True)
 
-    The ordering half stays a source check — driving the whole replacement
-    transaction would need the entire upgrade stack. The durability half is
-    covered behaviourally by ``test_mark_reports_whether_the_gate_is_durable``.
+    pkg = env.packages / "demo-2.0.0.neko-plugin"
+    build_plugin(_write_test_plugin(tmp_path / "src", "demo", version="2.0.0"), pkg)
+    plan = await env.service.plan_install(package=str(pkg))
+    assert plan["manifestless_state"] is True
 
-    Mutation: drop the ``plan.manifestless_state`` branch.
-    """
-    import inspect
+    # 1. Refused write leaves original auto_start & approved gate untouched and .g/ clean.
+    orig_write = hss.atomic_write_json
+    monkeypatch.setattr(
+        hss,
+        "atomic_write_json",
+        lambda *_a, **_k: (_ for _ in ()).throw(OSError("write refused")),
+    )
+    with pytest.raises(ServerDomainError) as exc_info:
+        await env.service.install(
+            package=str(pkg),
+            confirm_upgrade=True,
+            confirmation_token=str(plan["confirmation_token"]),
+        )
+    assert exc_info.value.code == "PLUGIN_UPGRADE_ROLLED_BACK"
+    assert autostart_approvals.is_autostart_approved("demo") is True
+    assert runtime_overrides.get_runtime_auto_start_override("demo") is True
+    assert not list((env.user / ".g").glob("*/demo"))
 
-    source = inspect.getsource(cli_service.PluginCliService.install)
-    gate_at = source.find("if plan.manifestless_state:")
-    mark_at = source.find("mark_autostart_pending, plan.plugin_id")
-    replace_at = source.find("self._replace_with_generation_transaction(")
-    assert -1 not in (gate_at, mark_at, replace_at), (
-        "无 manifest 的遗留状态目录没有过闸：那里从没装过插件代码，这次是全新"
-        "把可执行代码放进去，默认设置会让它在下次开机自己跑起来"
+    # 2. Successful replacement atomically sets autostart_gate="pending" and auto_start=False.
+    monkeypatch.setattr(hss, "atomic_write_json", orig_write)
+    await env.service.install(
+        package=str(pkg),
+        confirm_upgrade=True,
+        confirmation_token=str(plan["confirmation_token"]),
     )
-    assert gate_at < mark_at < replace_at, (
-        "闸设在提升之后就晚了——代码已经在盘上，拒绝也收不回来"
-    )
-    assert "PLUGIN_AUTOSTART_GATE_UNAVAILABLE" in source, (
-        "登记写盘失败时没有拒绝，等于放一份没有待批准记录的第三方代码上盘"
-    )
-    restore_at = source.find("clear_autostart_pending, plan.plugin_id")
-    manifest_check_at = source.find("_plugin_manifest_exists")
-    assert -1 not in (restore_at, manifest_check_at), (
-        "回滚没有还原批准位，或者还原时没看盘"
-    )
-    assert manifest_check_at < restore_at, (
-        "先还原再看盘：代码留在盘上时批准位已经还回去了"
-    )
+    assert autostart_approvals.is_autostart_approved("demo") is False
+    assert runtime_overrides.get_runtime_auto_start_override("demo") is False
 
 
 def test_a_renamed_plugin_keeps_its_pending_approval(
@@ -2184,26 +2344,68 @@ def test_a_failed_load_refuses_to_persist(monkeypatch: pytest.MonkeyPatch) -> No
         autostart_approvals._reset_cache_for_testing()
 
 
-def test_a_refused_override_gate_cleans_its_staging(tmp_path: Path) -> None:
-    """Refusing to promote must not leave the extracted package behind.
-
-    ``_stage_builtin_override_sync`` has already unpacked and renamed the whole
-    package by then, and the cleanup lives in a ``finally`` further down that the
-    raise never reaches — so every approval-store failure leaks a full copy, and
-    retries pile them up (codex).
-
-    Mutation: raise without cleaning up.
-    """
-    import inspect
-
-    source = inspect.getsource(cli_service.PluginCliService.install_builtin_override)
-    gate_at = source.find("if not await asyncio.to_thread(mark_autostart_pending")
-    cleanup_at = source.find("self._cleanup_builtin_override_staging_sync, staged", gate_at)
-    raise_at = source.find("PLUGIN_AUTOSTART_GATE_UNAVAILABLE", gate_at)
-    assert -1 not in (gate_at, cleanup_at, raise_at), (
-        "登记被拒的那条路没有清理暂存目录：解开的整包会留在盘上"
+@pytest.mark.asyncio
+async def test_a_refused_override_gate_cleans_its_staging(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When override CommitFlip fails, staging unpack/staging dirs and .g/ dirs are all cleaned up."""
+    from plugin.server.application.install_source import (
+        InstallSourceManager,
+        PluginDirectoryScanner,
+        set_global_manager,
     )
-    assert cleanup_at < raise_at, "清理写在 raise 之后就永远执行不到"
+    from plugin.server.application.plugins.source_switch import SourceSwitchError
+    from plugin.server.infrastructure import host_state_store as hss
+
+    env = _setup_real_cli_env(tmp_path, monkeypatch)
+    builtin_dir = _write_test_plugin(env.builtin, "demo_builtin", version="0.5.0")
+    pkg = env.packages / "demo_builtin-1.0.0.neko-plugin"
+    build_plugin(_write_test_plugin(tmp_path / "src", "demo_builtin", version="1.0.0"), pkg)
+    pkg_sha = hashlib.sha256(pkg.read_bytes()).hexdigest()
+
+    store = hss.get_host_state_store()
+    manager = InstallSourceManager(
+        lock_path=tmp_path / "plugins.lock.json",
+        builtin_root=env.builtin,
+        user_root=env.user,
+        scanner=PluginDirectoryScanner(env.builtin, env.user),
+        host_state_store=store,
+    )
+    manager.load()
+    set_global_manager(manager)
+    monkeypatch.setattr(cli_service, "get_install_source_manager", lambda: manager)
+    monkeypatch.setattr(
+        hss,
+        "atomic_write_json",
+        lambda *_a, **_k: (_ for _ in ()).throw(OSError("write refused")),
+    )
+
+    try:
+        with pytest.raises(SourceSwitchError):
+            await env.service.install_builtin_override(
+                package=str(pkg),
+                market_override={
+                    "channel": "market",
+                    "mode": "override_builtin",
+                    "override_confirmation": {
+                        "builtin_manifest_sha256": hashlib.sha256(
+                            (builtin_dir / "plugin.toml").read_bytes()
+                        ).hexdigest(),
+                    },
+                    "market_detail": {
+                        "plugin_market_id": "demo_builtin",
+                        "version": "1.0.0",
+                        "package_url": "https://example.invalid/demo_builtin.neko-plugin",
+                        "package_sha256": pkg_sha,
+                        "expected_plugin_toml_id": "demo_builtin",
+                    },
+                },
+            )
+        assert not list(env.user.glob(".neko_override_*"))
+        assert not list((env.user / ".g").glob("*/demo_builtin"))
+    finally:
+        set_global_manager(None)
 
 
 def test_a_probe_that_rewrites_the_tree_yields_no_metadata(

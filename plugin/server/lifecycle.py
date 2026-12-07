@@ -545,10 +545,11 @@ class ServerLifecycleService:
                 store = get_host_state_store()
             except Exception:
                 store = None
-            consume_pending = getattr(
-                store, "consume_untracked_generation_reclaim_pending", None
+            pending_reclaim = (
+                store.consume_untracked_generation_reclaim_pending()
+                if store is not None
+                else False
             )
-            pending_reclaim = bool(callable(consume_pending) and consume_pending())
             if self._host_state_no_legacy_files or pending_reclaim:
                 try:
                     reclaimed = await asyncio.to_thread(reclaim_untracked_generations_sync)

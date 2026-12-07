@@ -2653,7 +2653,7 @@ async def test_market_full_lifecycle_install_upgrade_override_uninstall_preserve
             return {"ok": True}
 
         monkeypatch.setattr(lifecycle_service.plugin_registry_service, "refresh_registry", refresh_registry)
-        monkeypatch.setattr(source_switch, "plugin_is_running_for_source_switch", lambda _pid: _async_false())
+        monkeypatch.setattr(replacement_transaction, "plugin_is_running", lambda _pid: _async_false())
         override_res = await service.install_builtin_override(
             package=str(v2_pkg),
             market_override={

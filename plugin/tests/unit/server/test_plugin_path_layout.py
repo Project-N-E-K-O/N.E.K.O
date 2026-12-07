@@ -8,6 +8,7 @@ import plugin.settings as settings
 from plugin.server.application.install_source.manager import resolve_lock_path
 from plugin.server.application.plugin_cli.paths import PluginCliPathPolicy
 from plugin.server.infrastructure import host_state_store as host_state_module
+from utils import plugin_host_state as plugin_host_state_module
 
 pytestmark = pytest.mark.plugin_unit
 
@@ -19,8 +20,8 @@ def test_execution_root_scope_folds_case_only_on_case_insensitive_filesystems(
     lower = "C:/Users/Neko/plugins"
 
     monkeypatch.setattr(
-        host_state_module,
-        "_filesystem_is_case_insensitive",
+        plugin_host_state_module,
+        "filesystem_is_case_insensitive",
         lambda _path: True,
     )
     assert host_state_module.compute_exec_root_scope(upper) == host_state_module.compute_exec_root_scope(
@@ -28,8 +29,8 @@ def test_execution_root_scope_folds_case_only_on_case_insensitive_filesystems(
     )
 
     monkeypatch.setattr(
-        host_state_module,
-        "_filesystem_is_case_insensitive",
+        plugin_host_state_module,
+        "filesystem_is_case_insensitive",
         lambda _path: False,
     )
     assert host_state_module.compute_exec_root_scope(upper) != host_state_module.compute_exec_root_scope(
@@ -44,8 +45,8 @@ def test_execution_root_scope_preserves_unicode_distinctions_on_sensitive_filesy
     composed = tmp_path / "caf\N{LATIN SMALL LETTER E WITH ACUTE}"
     decomposed = tmp_path / "cafe\N{COMBINING ACUTE ACCENT}"
     monkeypatch.setattr(
-        host_state_module,
-        "_filesystem_is_case_insensitive",
+        plugin_host_state_module,
+        "filesystem_is_case_insensitive",
         lambda _path: False,
     )
 

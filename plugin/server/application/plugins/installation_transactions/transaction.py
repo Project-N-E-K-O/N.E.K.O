@@ -74,7 +74,6 @@ from plugin.server.application.plugins.code_catalog import (
     PluginCodeCatalog,
     is_symlink_or_reparse_point,
     normalize_rel_key,
-    to_long_path,
 )
 from plugin.server.application.plugins.gc import (
     GarbageCollectReport,
@@ -244,7 +243,8 @@ def validate_generation_manifest(plugin_id: str, plugin_dir: Path) -> Path:
 # ---------------------------------------------------------------------------
 
 
-async def _default_is_running(plugin_id: str) -> bool:
+async def plugin_is_running(plugin_id: str) -> bool:
+    """Return whether *plugin_id* currently has an active host."""
     if not plugin_id:
         return False
     from plugin.server.application.plugins.lifecycle_service import _plugin_is_running_sync
@@ -266,10 +266,6 @@ async def stop_plugin(plugin_id: str) -> None:
         raise
 
 
-async def _default_stop_plugin(plugin_id: str) -> None:
-    await stop_plugin(plugin_id)
-
-
 async def start_plugin(plugin_id: str) -> None:
     """Start *plugin_id* via :class:`PluginLifecycleService`."""
     if not plugin_id:
@@ -279,17 +275,39 @@ async def start_plugin(plugin_id: str) -> None:
     await PluginLifecycleService().start_plugin(plugin_id)
 
 
-async def _default_start_plugin(plugin_id: str) -> None:
+async def _dispatch_plugin_is_running(plugin_id: str) -> bool:
+    return await plugin_is_running(plugin_id)
+
+
+async def _dispatch_stop_plugin(plugin_id: str) -> None:
+    await stop_plugin(plugin_id)
+
+
+async def _dispatch_start_plugin(plugin_id: str) -> None:
     await start_plugin(plugin_id)
 
 
-async def plugin_is_running(plugin_id: str) -> bool:
-    """Return whether *plugin_id* currently has an active host."""
-    return await _default_is_running(plugin_id)
-
-
-async def _dispatch_plugin_is_running(plugin_id: str) -> bool:
-    return await plugin_is_running(plugin_id)
+def _source_identity(
+    channel: Any,
+    source_detail: Any,
+) -> tuple[str, str | None] | None:
+    if not isinstance(channel, str) or not channel:
+        return None
+    if channel == "market":
+        fp = (
+            str(source_detail.get("plugin_market_id") or "").strip()
+            if isinstance(source_detail, Mapping)
+            else ""
+        )
+        return ("market", fp) if fp else None
+    if channel == "imported":
+        fp = (
+            str(source_detail.get("package_sha256") or "").strip().lower()
+            if isinstance(source_detail, Mapping)
+            else ""
+        )
+        return ("imported", fp) if fp else None
+    return (channel, None)
 
 
 async def _default_refresh_registry() -> None:
@@ -466,8 +484,8 @@ class PluginInstallationTransaction:
         self._catalog_override = catalog
         self._gc_override = gc
         self._is_running = is_running or _dispatch_plugin_is_running
-        self._stop_plugin = stop_plugin or _default_stop_plugin
-        self._start_plugin = start_plugin or _default_start_plugin
+        self._stop_plugin = stop_plugin or _dispatch_stop_plugin
+        self._start_plugin = start_plugin or _dispatch_start_plugin
         self._refresh_registry: Callable[[], Awaitable[Any]] | None = (
             _default_refresh_registry
             if refresh_registry is _UNSET
@@ -750,14 +768,30 @@ class PluginInstallationTransaction:
                     if request.disable_autostart_on_install and not request.autostart_approved:
                         entry["runtime"]["auto_start"] = False
 
-                if request.reset_permissions_on_channel_change and (
-                    not isinstance(prev_install, Mapping)
-                    or prev_install.get("channel") != request.channel
-                ):
-                    commit_perms_changed = _plugin_permissions.reset_permissions_for_source_change_in_draft(
-                        draft,
-                        plugin_id,
-                    )
+                if request.reset_permissions_on_channel_change:
+                    if not isinstance(prev_install, Mapping):
+                        source_changed = True
+                    elif prev_install.get("channel") != request.channel:
+                        source_changed = True
+                    else:
+                        prev_source = _source_identity(
+                            prev_install.get("channel"),
+                            prev_install.get("source_detail"),
+                        )
+                        new_source = _source_identity(
+                            request.channel,
+                            request.source_detail,
+                        )
+                        source_changed = (
+                            prev_source is not None
+                            and new_source is not None
+                            and prev_source != new_source
+                        )
+                    if source_changed:
+                        commit_perms_changed = _plugin_permissions.reset_permissions_for_source_change_in_draft(
+                            draft,
+                            plugin_id,
+                        )
 
                 remove_pending_gc_in_draft(draft, new_rel_code_path)
                 norm_new = normalize_rel_key(new_rel_code_path)

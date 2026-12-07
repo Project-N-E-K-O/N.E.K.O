@@ -473,22 +473,6 @@ def _scan_valid_generation_candidates(
     return candidates_by_pid
 
 
-def _has_valid_untracked_generations(exec_root: Path, snap: Mapping[str, Any]) -> bool | None:
-    """Return True if untracked valid ``.g/`` exists, False if confirmed none, None on scan error."""
-    gen_root = exec_root / GENERATIONS_DIR_NAME
-    try:
-        if not _is_regular_dir(gen_root):
-            return False
-    except OSError as exc:
-        logger.warning("gc: failed to inspect {} during generation scan: {}", gen_root, exc)
-        return None
-    pending_gc_keys = _extract_pending_gc_keys(snap)
-    candidates = _scan_valid_generation_candidates(gen_root, pending_gc_keys)
-    if candidates is None:
-        return None
-    return bool(candidates)
-
-
 def reclaim_untracked_generations_sync(
     *,
     user_exec_root: Path | None = None,
@@ -512,12 +496,15 @@ def reclaim_untracked_generations_sync(
         else PluginCodeCatalog(host_state_store=store).user_exec_root
     )
     gen_root = exec_root / GENERATIONS_DIR_NAME
-    if (
-        not exec_root.is_dir()
-        or is_symlink_or_reparse_point(exec_root)
-        or not gen_root.is_dir()
-        or is_symlink_or_reparse_point(gen_root)
-    ):
+    try:
+        if not _is_regular_dir(exec_root) or not _is_regular_dir(gen_root):
+            return ()
+    except OSError as exc:
+        logger.warning(
+            "gc: failed to inspect {} during untracked generation reclaim: {}",
+            gen_root,
+            exc,
+        )
         return ()
 
     try:
@@ -681,7 +668,35 @@ def _drain_legacy_uninstall_backups(exec_root: Path) -> int:
     return drained
 
 
-def _drain_package_profile_cleanup_file(manifest: Path) -> int:
+def _is_strictly_under_any_root(target: Path, allowed_roots: tuple[Path, ...]) -> bool:
+    """Return True if resolved *target* is strictly beneath at least one root."""
+    try:
+        resolved_target = target.resolve(strict=False)
+    except (OSError, RuntimeError, ValueError):
+        return False
+    target_norm = Path(os.path.normcase(os.path.normpath(str(resolved_target))))
+    for root in allowed_roots:
+        try:
+            resolved_root = root.resolve(strict=False)
+        except (OSError, RuntimeError, ValueError):
+            continue
+        root_norm = Path(os.path.normcase(os.path.normpath(str(resolved_root))))
+        if target_norm == root_norm:
+            continue
+        try:
+            rel = target_norm.relative_to(root_norm)
+        except ValueError:
+            continue
+        if rel.parts and not any(part in {".", ".."} for part in rel.parts):
+            return True
+    return False
+
+
+def _drain_package_profile_cleanup_file(
+    manifest: Path,
+    *,
+    allowed_roots: tuple[Path, ...] | None = None,
+) -> int:
     from utils.file_utils import atomic_write_json
 
     if is_symlink_or_reparse_point(manifest.parent) or is_symlink_or_reparse_point(manifest):
@@ -710,6 +725,11 @@ def _drain_package_profile_cleanup_file(manifest: Path) -> int:
     else:
         return 0
 
+    effective_roots = (
+        allowed_roots
+        if allowed_roots is not None
+        else (manifest.parent.resolve(strict=False),)
+    )
     remaining: list[Any] = []
     drained = 0
     for raw_entry in entries:
@@ -720,8 +740,14 @@ def _drain_package_profile_cleanup_file(manifest: Path) -> int:
         if (
             not target.is_absolute()
             or _LEGACY_PROFILE_DELETING_RE.fullmatch(target.name) is None
+            or not _is_strictly_under_any_root(target, effective_roots)
             or _has_symlink_or_junction_ancestor(target)
         ):
+            if target.is_absolute() and not _is_strictly_under_any_root(target, effective_roots):
+                logger.warning(
+                    "gc: refusing out-of-root legacy profile staging path {!r}",
+                    raw_entry,
+                )
             remaining.append(raw_entry)
             continue
         long_target = to_long_path(target)
@@ -784,14 +810,29 @@ def drain_legacy_uninstall_artifacts_sync(
         if user_config_root is not None
         else settings.get_user_plugin_config_root().resolve(strict=False)
     )
+    resolved_profiles_root = settings.get_user_package_profiles_root(
+        state_root=resolved_state_root
+    ).resolve(strict=False)
     candidate_parents: list[Path] = []
     for parent_dir in (resolved_state_root.parent, resolved_user_config_root.parent):
         if parent_dir not in candidate_parents:
             candidate_parents.append(parent_dir)
 
+    allowed_roots = tuple(
+        dict.fromkeys(
+            (
+                *candidate_parents,
+                resolved_state_root,
+                resolved_user_config_root,
+                exec_root,
+                resolved_profiles_root,
+            )
+        )
+    )
     for parent_dir in candidate_parents:
         drained += _drain_package_profile_cleanup_file(
-            parent_dir / "package_profile_cleanup.json"
+            parent_dir / "package_profile_cleanup.json",
+            allowed_roots=allowed_roots,
         )
     return drained
 
@@ -850,7 +891,7 @@ class PluginGarbageCollector:
     def run(
         self,
         *,
-        orphan_grace_seconds: float = 0.0,
+        orphan_grace_seconds: float = 300.0,
         staging_grace_seconds: float = 3600.0,
         include_stale_staging: bool = False,
     ) -> GarbageCollectReport:
@@ -977,49 +1018,53 @@ class PluginGarbageCollector:
             store.mutate(_prune_pending, skip_if_unchanged=True)
 
         # 2 & 3. Sweep unreferenced orphan .g/<8hex> and .v/<vendor_key> directories.
-        # Safety invariant: never sweep valid manifest-bearing .g/ or .v/ trees
-        # when HostStateStore tracks zero active .g/ generations (e.g., restored
-        # backup) or when .g/ could not be scanned, and never mutate
-        # HostStateStore to re-register plugins inside gc.run() (which runs right
-        # after uninstall CommitFlip removes a row).
-        skip_orphan_sweep = (
-            not active_gen_ids
-            and _has_valid_untracked_generations(exec_root, snap) is not False
-        )
-        if skip_orphan_sweep:
-            logger.warning(
-                "gc: HostStateStore tracks no active .g generations while valid .g/ "
-                "manifests exist on disk (or .g/ could not be scanned); skipping orphan .g/.v sweep"
-            )
-
+        # Safety invariant: always protect recent orphans with orphan_grace_seconds
+        # (default 300s), conservatively abort the sweep if inspecting/scanning .g/
+        # raises OSError, and never mutate HostStateStore to re-register plugins
+        # inside gc.run().
         now_ts = time.time()
         orphan_gens_deleted: list[str] = []
+        orphan_gen_candidates: list[tuple[str, Path]] = []
+        abort_orphan_sweep = False
         gen_root = exec_root / GENERATIONS_DIR_NAME
-        if (
-            not skip_orphan_sweep
-            and gen_root.is_dir()
-            and not is_symlink_or_reparse_point(gen_root)
-        ):
+        try:
+            gen_root_is_dir = _is_regular_dir(gen_root)
+        except OSError as exc:
+            logger.warning("gc: failed to inspect {}: {}", gen_root, exc)
+            abort_orphan_sweep = True
+            gen_root_is_dir = False
+
+        if not abort_orphan_sweep and gen_root_is_dir:
             try:
-                gen_entries = sorted(os.scandir(to_long_path(gen_root)), key=lambda item: item.name)
+                gen_entries = sorted(
+                    os.scandir(to_long_path(gen_root)), key=lambda item: item.name
+                )
             except OSError as exc:
                 logger.warning("gc: failed to scan {}: {}", gen_root, exc)
-                gen_entries = []
-            for entry in gen_entries:
-                gen_name = entry.name
-                if gen_name in active_gen_ids:
-                    continue
-                gen_path = gen_root / gen_name
-                if is_symlink_or_reparse_point(gen_path):
-                    logger.warning("gc: skipping symlink under .g/: {}", gen_name)
-                    continue
-                if orphan_grace_seconds > 0:
+                abort_orphan_sweep = True
+            else:
+                for entry in gen_entries:
+                    gen_name = entry.name
+                    if gen_name in active_gen_ids:
+                        continue
+                    gen_path = gen_root / gen_name
                     try:
-                        age = now_ts - os.lstat(to_long_path(gen_path)).st_mtime
-                    except OSError:
+                        gen_stat = os.lstat(to_long_path(gen_path))
+                    except OSError as exc:
+                        logger.warning("gc: failed to stat {}: {}", gen_path, exc)
+                        abort_orphan_sweep = True
+                        break
+                    if is_symlink_or_reparse_point(gen_path):
+                        logger.warning("gc: skipping symlink under .g/: {}", gen_name)
                         continue
-                    if age < orphan_grace_seconds:
-                        continue
+                    if orphan_grace_seconds > 0:
+                        age = now_ts - gen_stat.st_mtime
+                        if age < orphan_grace_seconds:
+                            continue
+                    orphan_gen_candidates.append((gen_name, gen_path))
+
+        if not abort_orphan_sweep:
+            for gen_name, gen_path in orphan_gen_candidates:
                 try:
                     if _delete_target_long(gen_path):
                         orphan_gens_deleted.append(f"{GENERATIONS_DIR_NAME}/{gen_name}")
@@ -1030,7 +1075,7 @@ class PluginGarbageCollector:
         orphan_vendors_deleted: list[str] = []
         vendor_root = exec_root / VENDORS_DIR_NAME
         if (
-            not skip_orphan_sweep
+            not abort_orphan_sweep
             and vendor_root.is_dir()
             and not is_symlink_or_reparse_point(vendor_root)
         ):
@@ -1101,7 +1146,7 @@ class PluginGarbageCollector:
     async def collect_now(
         self,
         *,
-        orphan_grace_seconds: float = 0.0,
+        orphan_grace_seconds: float = 300.0,
         staging_grace_seconds: float = 3600.0,
         include_stale_staging: bool = False,
     ) -> GarbageCollectReport:

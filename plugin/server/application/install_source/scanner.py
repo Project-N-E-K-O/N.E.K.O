@@ -9,11 +9,12 @@ one. The output feeds the reconciler's three-way diff in
 Design notes
 ------------
 
-* **Top-level only**: only the immediate children of each root are scanned
-  — nested "plugin-inside-plugin" layouts are never treated as independent
-  plugins. This matches the primary-key semantics of Req 4.1, where the
-  key is ``(root_id, directory_name)`` and ``directory_name`` is always a
-  single path component under the root.
+* **Top-level & compact generation layouts**: immediate children of each root
+  are scanned (nested "plugin-inside-plugin" layouts are never treated as
+  independent plugins), alongside tracked ``.g/<8hex>/<id>`` generation
+  installs. In the ``(root_id, directory_name)`` key, ``directory_name``
+  carries the relative code path under the root (e.g. a single flat directory
+  name or a ``.g/<8hex>/<id>`` generation path).
 
 * **Hidden / private directories are skipped**: names starting with ``.``
   or ``_`` are ignored. These are reserved for VCS metadata

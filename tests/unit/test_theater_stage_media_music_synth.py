@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from services.theater.stage_media import service as stage_service
+from utils import plugin_host_state
 
 
 def _setup_compute_env(base: Path) -> tuple[Path, Path]:
@@ -100,12 +101,14 @@ def test_find_music_synth_prefers_newest_active_generation_over_older_and_flat(t
                 'plugin_id': 'music_synth',
                 'root_id': 'user',
                 'rel_code_path': '.g/11111111/music_synth',
+                'channel': 'market',
                 'updated_at': '2026-01-01T00:00:00Z',
             },
             'user:.g/22222222/music_synth': {
                 'plugin_id': 'music_synth',
                 'root_id': 'user',
                 'rel_code_path': '.g/22222222/music_synth',
+                'channel': 'market',
                 'updated_at': '2026-01-03T00:00:00Z',
             },
         },
@@ -135,6 +138,7 @@ def test_find_music_synth_ignores_removed_pending_gc_and_non_user_records(tmp_pa
                 'plugin_id': 'music_synth',
                 'root_id': 'user',
                 'rel_code_path': '.g/aaaaaaaa/music_synth',
+                'channel': 'market',
                 'removed': True,
                 'updated_at': '2026-01-05T00:00:00Z',
             },
@@ -142,22 +146,31 @@ def test_find_music_synth_ignores_removed_pending_gc_and_non_user_records(tmp_pa
                 'plugin_id': 'music_synth',
                 'root_id': 'user',
                 'rel_code_path': '.g/bbbbbbbb/music_synth',
+                'channel': 'market',
                 'updated_at': '2026-01-04T00:00:00Z',
             },
             'builtin:music_synth': {
                 'plugin_id': 'music_synth',
                 'root_id': 'builtin',
                 'rel_code_path': 'music_synth',
+                'channel': 'builtin',
                 'updated_at': '2026-01-06T00:00:00Z',
             },
             'user:.g/cccccccc/music_synth': {
                 'plugin_id': 'music_synth',
                 'root_id': 'user',
                 'rel_code_path': '.g/cccccccc/music_synth',
+                'channel': 'market',
                 'updated_at': '2026-01-01T00:00:00Z',
             },
         },
-        pending_gc=[{'rel_path': '.g/bbbbbbbb/music_synth'}],
+        pending_gc=[
+            {
+                'kind': 'release',
+                'rel_path': '.g/bbbbbbbb/music_synth',
+                'enqueued_at': '2026-01-04T00:00:00Z',
+            }
+        ],
     )
 
     result = stage_service.find_music_synth(str(tmp_path))
@@ -172,11 +185,8 @@ def test_find_music_synth_ignores_removed_pending_gc_and_non_user_records(tmp_pa
     [
         '.v/vendor_key',
         '.v/vendor_key/music_synth',
-        '../outside/music_synth',
         '.g/nothex00/music_synth',
         '.g/a1b2c3d4/.hidden',
-        '/abs/music_synth',
-        'C:/abs/music_synth',
         'nested/extra/music_synth',
     ],
 )
@@ -196,10 +206,55 @@ def test_find_music_synth_rejects_unsafe_rel_code_paths_and_falls_back_to_flat(t
                 'plugin_id': 'music_synth',
                 'root_id': 'user',
                 'rel_code_path': unsafe_rel_path,
+                'channel': 'market',
                 'updated_at': '2026-01-02T00:00:00Z',
             }
         },
     )
+
+    result = stage_service.find_music_synth(str(tmp_path))
+
+    assert result['plugin_dir'] == str(flat_dir)
+    assert result['python'] == str(py)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    'invalid_rel_path',
+    [
+        '../outside/music_synth',
+        '/abs/music_synth',
+        'C:/abs/music_synth',
+    ],
+)
+def test_find_music_synth_fails_closed_when_host_state_has_traversal_or_absolute_paths(
+    tmp_path, invalid_rel_path
+):
+    compute, _ = _setup_compute_env(tmp_path)
+    flat_dir = tmp_path / '.neko-plugin-installations' / 'plugins' / 'music_synth'
+    _setup_plugin_dir(flat_dir, compute)
+
+    _write_host_state(
+        tmp_path,
+        {
+            f'user:{invalid_rel_path}': {
+                'plugin_id': 'music_synth',
+                'root_id': 'user',
+                'rel_code_path': invalid_rel_path,
+                'channel': 'market',
+                'updated_at': '2026-01-02T00:00:00Z',
+            }
+        },
+    )
+
+    assert stage_service.find_music_synth(str(tmp_path)) == {}
+
+
+@pytest.mark.unit
+def test_find_music_synth_falls_back_to_flat_when_host_state_missing(tmp_path):
+    compute, py = _setup_compute_env(tmp_path)
+    flat_dir = tmp_path / '.neko-plugin-installations' / 'plugins' / 'music_synth'
+    _setup_plugin_dir(flat_dir, compute)
 
     result = stage_service.find_music_synth(str(tmp_path))
 
@@ -217,16 +272,13 @@ def test_find_music_synth_rejects_unsafe_rel_code_paths_and_falls_back_to_flat(t
         json.dumps({'schema_version': True, 'installs': {}}),
     ],
 )
-def test_find_music_synth_falls_back_to_flat_when_host_state_corrupt_or_unsupported(tmp_path, bad_content):
-    compute, py = _setup_compute_env(tmp_path)
+def test_find_music_synth_fails_closed_when_host_state_corrupt_or_unsupported(tmp_path, bad_content):
+    compute, _ = _setup_compute_env(tmp_path)
     flat_dir = tmp_path / '.neko-plugin-installations' / 'plugins' / 'music_synth'
     _setup_plugin_dir(flat_dir, compute)
     (tmp_path / 'plugin_host_state.json').write_text(bad_content, encoding='utf-8')
 
-    result = stage_service.find_music_synth(str(tmp_path))
-
-    assert result['plugin_dir'] == str(flat_dir)
-    assert result['python'] == str(py)
+    assert stage_service.find_music_synth(str(tmp_path)) == {}
 
 
 @pytest.mark.unit
@@ -243,6 +295,7 @@ def test_find_music_synth_uses_user_data_config_override_for_generation_install(
                 'plugin_id': 'music_synth',
                 'root_id': 'user',
                 'rel_code_path': gen_rel,
+                'channel': 'market',
             }
         },
     )
@@ -261,7 +314,17 @@ def test_find_music_synth_skips_pending_gc_legacy_flat_when_no_other_install(tmp
     compute, _ = _setup_compute_env(tmp_path)
     flat_dir = tmp_path / '.neko-plugin-installations' / 'plugins' / 'music_synth'
     _setup_plugin_dir(flat_dir, compute)
-    _write_host_state(tmp_path, {}, pending_gc=[{'rel_path': 'music_synth'}])
+    _write_host_state(
+        tmp_path,
+        {},
+        pending_gc=[
+            {
+                'kind': 'code',
+                'rel_path': 'music_synth',
+                'enqueued_at': '2026-01-01T00:00:00Z',
+            }
+        ],
+    )
 
     assert stage_service.find_music_synth(str(tmp_path)) == {}
 
@@ -286,6 +349,7 @@ def test_find_music_synth_ignores_symlinked_generation_dir(tmp_path):
                 'plugin_id': 'music_synth',
                 'root_id': 'user',
                 'rel_code_path': '.g/cafe1234/music_synth',
+                'channel': 'market',
             }
         },
     )
@@ -315,7 +379,7 @@ def test_is_symlink_or_reparse_point_allows_onedrive_cloud_and_blocks_links(
     )
     monkeypatch.setattr(os, 'lstat', fake_cloud_stat)
     monkeypatch.setattr(Path, 'lstat', fake_cloud_stat)
-    assert stage_service._is_symlink_or_reparse_point(sample) is False
+    assert plugin_host_state.is_symlink_or_reparse_point(sample) is False
 
     for bad_tag in (0xA000000C, 0xA0000003, 0xA000001D):
         fake_bad_stat = lambda _self_or_p, tag=bad_tag: SimpleNamespace(
@@ -323,7 +387,7 @@ def test_is_symlink_or_reparse_point_allows_onedrive_cloud_and_blocks_links(
         )
         monkeypatch.setattr(os, 'lstat', fake_bad_stat)
         monkeypatch.setattr(Path, 'lstat', fake_bad_stat)
-        assert stage_service._is_symlink_or_reparse_point(sample) is True
+        assert plugin_host_state.is_symlink_or_reparse_point(sample) is True
 
 
 @pytest.mark.unit
@@ -350,6 +414,7 @@ def test_find_music_synth_rejects_symlinked_workers_subdir(tmp_path):
                 'plugin_id': 'music_synth',
                 'root_id': 'user',
                 'rel_code_path': '.g/beef1234/music_synth',
+                'channel': 'market',
             }
         },
     )
@@ -369,20 +434,21 @@ def test_find_music_synth_rejects_workers_reparse_point_and_resolved_escape(tmp_
                 'plugin_id': 'music_synth',
                 'root_id': 'user',
                 'rel_code_path': '.g/beef5678/music_synth',
+                'channel': 'market',
             }
         },
     )
 
-    real_check = stage_service._is_symlink_or_reparse_point
+    real_check = plugin_host_state.is_symlink_or_reparse_point
     workers_dir = gen_dir / 'workers'
     monkeypatch.setattr(
-        stage_service,
-        '_is_symlink_or_reparse_point',
+        plugin_host_state,
+        'is_symlink_or_reparse_point',
         lambda p: True if Path(p) == workers_dir else real_check(p),
     )
     assert stage_service.find_music_synth(str(tmp_path)) == {}
 
-    monkeypatch.setattr(stage_service, '_is_symlink_or_reparse_point', real_check)
+    monkeypatch.setattr(plugin_host_state, 'is_symlink_or_reparse_point', real_check)
     worker_file = workers_dir / 'ace_worker.py'
     outside_target = tmp_path / 'outside' / 'ace_worker.py'
     real_resolve = Path.resolve
@@ -420,6 +486,7 @@ def test_find_music_synth_honors_env_overrides_only_for_active_runtime_root(tmp_
                 'plugin_id': 'music_synth',
                 'root_id': 'user',
                 'rel_code_path': gen_rel,
+                'channel': 'market',
                 'updated_at': '2026-01-02T00:00:00Z',
             }
         },
@@ -478,6 +545,7 @@ def test_ace_settings_honors_env_overrides_without_selected_root_env(tmp_path, m
                 'plugin_id': 'music_synth',
                 'root_id': 'user',
                 'rel_code_path': gen_rel,
+                'channel': 'market',
                 'updated_at': '2026-01-02T00:00:00Z',
             }
         },

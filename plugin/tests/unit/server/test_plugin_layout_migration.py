@@ -414,7 +414,7 @@ async def test_staging_cleanup_failure_does_not_block_other_cleanup_or_migration
         (path / "partial").write_text("partial", encoding="utf-8")
 
     original_is_dir = Path.is_dir
-    original_rmtree = shutil.rmtree
+    original_rmtree_long = migration_module.rmtree_long
 
     def sharing_violation(path: Path) -> PermissionError:
         return PermissionError(32, "Windows sharing violation", str(path))
@@ -429,12 +429,12 @@ async def test_staging_cleanup_failure_does_not_block_other_cleanup_or_migration
         monkeypatch.setattr(Path, "is_dir", fail_locked_is_dir)
     else:
 
-        def fail_locked_rmtree(path: str | Path, *args: object, **kwargs: object) -> None:
+        def fail_locked_rmtree_long(path: str | Path, *args: object, **kwargs: object) -> None:
             if Path(path) == locked:
                 raise sharing_violation(Path(path))
-            original_rmtree(path, *args, **kwargs)
+            original_rmtree_long(path, *args, **kwargs)
 
-        monkeypatch.setattr(shutil, "rmtree", fail_locked_rmtree)
+        monkeypatch.setattr(migration_module, "rmtree_long", fail_locked_rmtree_long)
 
     result = await migrate_legacy_plugin_layout(
         state_root=state_root,
@@ -945,19 +945,18 @@ async def test_promoted_rollback_uses_rmtree_long_and_falls_back_to_staging_clea
     )
 
     rmtree_long_calls: list[Path] = []
-    real_rmtree = shutil.rmtree
+    real_rmtree_long = migration_module.rmtree_long
 
-    def _failing_rmtree_long(path: Path | str, **_kwargs: object) -> None:
-        rmtree_long_calls.append(Path(path))
-        raise OSError("locked destination")
-
-    def _failing_finally_staging_rmtree(path: Path | str, *args: object, **kwargs: object) -> None:
-        if Path(path).name.startswith(".neko-layout-v1-rollback_busy-"):
+    def _failing_rmtree_long(path: Path | str, **kwargs: object) -> None:
+        p = Path(path)
+        if p == exec_root / "rollback_busy":
+            rmtree_long_calls.append(p)
+            raise OSError("locked destination")
+        if p.name.startswith(".neko-layout-v1-rollback_busy-"):
             raise OSError("staging still locked during rollback")
-        real_rmtree(path, *args, **kwargs)
+        real_rmtree_long(path, **kwargs)
 
     monkeypatch.setattr(migration_module, "rmtree_long", _failing_rmtree_long)
-    monkeypatch.setattr(shutil, "rmtree", _failing_finally_staging_rmtree)
 
     result = await migrate_legacy_plugin_layout(
         state_root=state_root,

@@ -54,10 +54,9 @@ def _push_states() -> None:
     permission_push_service.notify(None)
 
 
-def _ensure_store_loaded(store: HostStateStore, config_dir: Path | None) -> None:
+def _ensure_store_loaded(store: HostStateStore) -> None:
     if not store.path.exists():
-        kwargs: dict[str, Any] = {"data_root": config_dir, "config_dir": config_dir} if config_dir else {}
-        ensure_imported_or_load(store, **kwargs)
+        ensure_imported_or_load(store)
     else:
         store.refresh_if_changed()
 
@@ -65,19 +64,13 @@ def _ensure_store_loaded(store: HostStateStore, config_dir: Path | None) -> None
 class PermissionSwitchStore:
     def __init__(
         self,
-        manager=None,
+        host_state_store: HostStateStore | None = None,
         *,
         clock=time.monotonic,
         spawn=_start_thread,
         on_change=_push_states,
-        host_state_store: HostStateStore | None = None,
     ) -> None:
-        if host_state_store is None and isinstance(manager, HostStateStore):
-            host_state_store, manager = manager, None
-        self._manager_override = manager
         self._host_state_store_override = host_state_store
-        self._owned_store: HostStateStore | None = None
-        self._owned_store_path: Path | None = None
         self._clock = clock
         self._spawn = spawn
         self._on_change = on_change
@@ -90,18 +83,10 @@ class PermissionSwitchStore:
         self._generation = 0
         self._loading = False
 
-    def _resolve_store(self) -> tuple[HostStateStore, Path | None]:
+    def _resolve_store(self) -> HostStateStore:
         if self._host_state_store_override is not None:
-            return self._host_state_store_override, None
-        if self._manager_override is not None:
-            path = Path(self._manager_override.get_runtime_config_path(HOST_STATE_FILENAME))
-            config_dir = path.parent
-            if self._owned_store is None or self._owned_store_path != path:
-                cm = self._manager_override if hasattr(self._manager_override, "assert_json_config_writable") else None
-                self._owned_store = HostStateStore(path=path, config_manager=cm)
-                self._owned_store_path = path
-            return self._owned_store, config_dir
-        return get_host_state_store(), None
+            return self._host_state_store_override
+        return get_host_state_store()
 
     def _spawn_load_if_due(self, *, reset_cache: bool) -> bool:
         with self._lock:
@@ -125,7 +110,7 @@ class PermissionSwitchStore:
 
     def disabled(self) -> bool:
         """Whether checks are switched off. Never touches disk on the caller thread."""
-        store, _ = self._resolve_store()
+        store = self._resolve_store()
         store_path = store.path
         loaded_path, loaded_rev, corrupt_locked = store.loaded_cache_state()
         if corrupt_locked:
@@ -161,8 +146,8 @@ class PermissionSwitchStore:
         cache_key: tuple[Path, int] | None = None
         problem: str | None = None
         try:
-            store, config_dir = self._resolve_store()
-            _ensure_store_loaded(store, config_dir)
+            store = self._resolve_store()
+            _ensure_store_loaded(store)
             if store.corrupt_locked:
                 problem = store.corrupt_error.code if store.corrupt_error is not None else "corrupt_locked"
             else:
@@ -201,9 +186,9 @@ class PermissionSwitchStore:
             raise ValueError("disabled must be a bool")
         with self._write_lock:
             try:
-                store, config_dir = self._resolve_store()
+                store = self._resolve_store()
                 if not store.path.exists():
-                    _ensure_store_loaded(store, config_dir)
+                    _ensure_store_loaded(store)
 
                 def _apply(draft: dict[str, Any]) -> None:
                     draft["permission_switch"] = {

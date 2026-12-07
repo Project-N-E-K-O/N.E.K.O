@@ -47,12 +47,19 @@ class ConfigManager:
         self.saved.append(name)
 
 
+def _host_store(manager: ConfigManager) -> hss.HostStateStore:
+    return hss.HostStateStore(
+        path=manager.root / hss.HOST_STATE_FILENAME,
+        config_manager=manager,
+    )
+
+
 def _switch(manager, **kwargs):
     """A switch store that loads inline and records pushes."""
     kwargs.setdefault("spawn", lambda load: load())
     pushes = kwargs.pop("pushes", [])
     kwargs.setdefault("on_change", lambda: pushes.append(True))
-    return permission_switch.PermissionSwitchStore(manager, **kwargs)
+    return permission_switch.PermissionSwitchStore(_host_store(manager), **kwargs)
 
 
 @pytest.fixture
@@ -87,7 +94,7 @@ def _write_host_state(manager, *, checks_disabled: bool = False, **extra) -> Pat
 
 def test_import_is_archived_once_saved(manager):
     _legacy(manager)
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
 
     assert store.read("a")["permissions"][MEMORY]["legacy_any"] is True
     assert (manager.root / hss.HOST_STATE_FILENAME).is_file()
@@ -101,7 +108,7 @@ def test_marked_import_is_not_imported_again(manager):
     _legacy(manager)
     _marker(manager).write_text("{}", encoding="utf-8")
 
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
 
     assert store.read("a") == {}
     assert store.legacy_import()["status"] == IMPORT_ALREADY_DONE
@@ -114,21 +121,21 @@ def test_store_imported_earlier_ignores_legacy_consents_on_load(manager):
         json.dumps({"schema_version": 1, "plugins": {}}), encoding="utf-8"
     )
 
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
     assert store.read("a") == {}
     assert (manager.root / hss.HOST_STATE_FILENAME).is_file()
     assert not (manager.root / "plugin_consents.json").exists()
 
 
 def test_no_marker_without_a_legacy_file(manager):
-    PluginPermissionStore(manager).read("x")
+    PluginPermissionStore(_host_store(manager)).read("x")
     assert not _marker(manager).exists()
 
 
 def test_failed_import_commit_leaves_legacy_untouched_and_retries(manager):
     _legacy(manager)
     manager.fail[hss.HOST_STATE_FILENAME] = OSError("disk full")
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
 
     with pytest.raises(ServerDomainError) as exc:
         store.read("a")
@@ -153,7 +160,7 @@ def test_marker_that_cannot_be_checked_fails_the_read(manager, monkeypatch):
 
     monkeypatch.setattr(legacy_host_state_import.os, "stat", stat)
     with pytest.raises(ServerDomainError) as failure:
-        PluginPermissionStore(manager).read("a")
+        PluginPermissionStore(_host_store(manager)).read("a")
     assert failure.value.code == plugin_permissions.READ_FAILED
     assert failure.value.details["file"] == hss.HOST_STATE_FILENAME
     assert failure.value.details["corrupt_locked"] is True
@@ -214,7 +221,7 @@ def test_unreadable_store_logs_once_while_it_stays_unreadable(manager, logged, m
     manager.root.mkdir(parents=True)
     path = manager.root / hss.HOST_STATE_FILENAME
     path.write_text("{broken", encoding="utf-8")
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
 
     for _ in range(10):
         with pytest.raises(ServerDomainError):
@@ -230,7 +237,7 @@ def test_unreadable_store_logs_once_while_it_stays_unreadable(manager, logged, m
 
 def test_failing_saves_log_once_and_recovery_is_reported(manager, logged, monkeypatch):
     monkeypatch.setattr(plugin_permissions, "_errors", plugin_permissions._ErrorLog())
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
     store.read("a")
     manager.fail[hss.HOST_STATE_FILENAME] = OSError("disk full")
     for _ in range(5):
@@ -470,7 +477,7 @@ def test_uncheckable_marker_is_logged(manager, logged, monkeypatch):
     monkeypatch.setattr(legacy_host_state_import.os, "stat", stat)
     for _ in range(3):
         with pytest.raises(ServerDomainError):
-            PluginPermissionStore(manager).read("a")
+            PluginPermissionStore(_host_store(manager)).read("a")
     errors = [line for level, line in logged.lines if level == "error"]
     assert len(errors) == 1
     assert "PermissionError" in errors[0]
@@ -495,7 +502,7 @@ def test_a_concurrent_reader_does_not_read_the_file_again(manager, monkeypatch):
 def test_checks_never_read_the_file_on_their_own_thread(manager):
     _write_host_state(manager, checks_disabled=True)
     started = []
-    store = permission_switch.PermissionSwitchStore(manager, spawn=started.append, on_change=lambda: None)
+    store = permission_switch.PermissionSwitchStore(_host_store(manager), spawn=started.append, on_change=lambda: None)
 
     assert store.disabled() is False  # unknown yet: checks stay on
     assert store.disabled() is False and len(started) == 1  # one load in flight
@@ -505,7 +512,7 @@ def test_checks_never_read_the_file_on_their_own_thread(manager):
 
 def test_startup_load_reads_now(manager):
     _write_host_state(manager, checks_disabled=True)
-    store = permission_switch.PermissionSwitchStore(manager, spawn=lambda _load: None, on_change=lambda: None)
+    store = permission_switch.PermissionSwitchStore(_host_store(manager), spawn=lambda _load: None, on_change=lambda: None)
     assert store.load() is True and store.disabled() is True
 
 
@@ -537,7 +544,7 @@ def test_a_bulk_drop_after_failed_import_commits_once_disk_recovers(manager):
         "b": {"decision": "denied", "approved_capabilities": []},
     })
     manager.fail[hss.HOST_STATE_FILENAME] = OSError("disk full")
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
     with pytest.raises(ServerDomainError):
         store.read("a")
     del manager.fail[hss.HOST_STATE_FILENAME]
@@ -560,9 +567,9 @@ def test_each_logged_operation_reports_its_recovery(manager, logged, monkeypatch
 
     monkeypatch.setattr(legacy_host_state_import, "read_json_tolerating_replace", read)
     with pytest.raises(ServerDomainError):
-        PluginPermissionStore(manager).read("a")
+        PluginPermissionStore(_host_store(manager)).read("a")
     failing["legacy"] = False
-    PluginPermissionStore(manager).read("a")
+    PluginPermissionStore(_host_store(manager)).read("a")
     assert ("info", "plugin permission store can be read again (after 1 failure(s))") in logged.lines
 
 
@@ -578,7 +585,7 @@ def test_listener_recovery_is_tracked_per_listener(manager, logged, monkeypatch)
         return None
 
     monkeypatch.setattr(plugin_permissions, "_change_listeners", [flaky, healthy])
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
     store.decide("a", MEMORY, "granted")
     assert not any(level == "info" for level, _ in logged.lines)  # healthy recovers nothing
     state["fail"] = False
@@ -590,7 +597,7 @@ def test_listener_recovery_is_tracked_per_listener(manager, logged, monkeypatch)
 def test_binding_reports_recovery(manager, logged, monkeypatch):
     monkeypatch.setattr(plugin_permissions, "_errors", plugin_permissions._ErrorLog())
     plugin_permissions._errors.failed("bind", "X", "b={}", 1)
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
     store.decide("a", MEMORY, "granted")
     store.sync_source("a", plugin_permissions.PluginSource("market", "m"))  # first binding saved
     assert ("info", "plugin source bindings are saved again (after 1 failure(s))") in logged.lines
@@ -617,9 +624,9 @@ def test_an_unreadable_setting_on_a_later_start_turns_checks_back_on(manager):
 
 
 def test_a_legacy_file_that_appeared_after_the_store_is_not_marked(manager):
-    PluginPermissionStore(manager).read("x")  # created without a legacy file
+    PluginPermissionStore(_host_store(manager)).read("x")  # created without a legacy file
     _legacy(manager)
-    PluginPermissionStore(manager).read("x")
+    PluginPermissionStore(_host_store(manager)).read("x")
     assert not _marker(manager).exists()
 
 
@@ -645,7 +652,7 @@ async def test_a_switch_change_is_logged(switch_env, monkeypatch):
 def test_a_malformed_legacy_import_entry_does_not_break_the_store(manager, logged, monkeypatch, value):
     monkeypatch.setattr(plugin_permissions, "_errors", plugin_permissions._ErrorLog())
     _write_host_state(manager, legacy_import=value)
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
 
     assert store.read("a") == {}
     store.decide("a", MEMORY, "granted")
@@ -665,7 +672,7 @@ def test_listeners_with_the_same_name_are_tracked_apart(manager, logged, monkeyp
 
     failing, working = {"now": True}, {"now": False}
     monkeypatch.setattr(plugin_permissions, "_change_listeners", [make(failing), make(working)])
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
     store.decide("a", MEMORY, "granted")
     store.decide("a", MEMORY, "denied")
 
@@ -681,7 +688,7 @@ def test_b5_switch_reflects_host_state_rev_updates_and_fails_closed_on_corrupt_l
     assert store.load() is False
 
     # Mutate underlying HostStateStore directly (bumping state_rev): disabled() must see it.
-    host_store, _ = store._resolve_store()
+    host_store = store._resolve_store()
     host_store.mutate(
         lambda d: d["permission_switch"].__setitem__("checks_disabled", True)
     )
@@ -726,7 +733,7 @@ def test_b15_permission_store_maps_maintenance_mode_error_on_import_and_mutate(
 
     fenced = FenceManager(manager.root)
     monkeypatch.setattr(cloudsave_runtime, "assert_cloudsave_writable", _blocked)
-    perm_store = PluginPermissionStore(fenced)
+    perm_store = PluginPermissionStore(_host_store(fenced))
 
     with pytest.raises(ServerDomainError) as import_exc:
         perm_store.read("a")

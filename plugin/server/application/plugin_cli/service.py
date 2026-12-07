@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 from contextlib import suppress
 import functools
 from dataclasses import asdict, dataclass, replace
@@ -41,19 +42,18 @@ from plugin.server.application.plugin_lock_dependencies import (
     resolve_reusable_vendor_key,
 )
 from plugin.server.infrastructure.autostart_approvals import (
-    clear_autostart_pending,
     is_autostart_approved,
     mark_autostart_pending,
 )
 from plugin.server.infrastructure.host_state_store import (
     HostStateStore,
     get_host_state_store,
+    make_default_plugin_entry,
     make_install_key,
 )
 from plugin.server.infrastructure.runtime_overrides import (
     RuntimeOverridePersistenceError,
     get_runtime_override_entry,
-    restore_runtime_override,
     set_runtime_auto_start_override,
 )
 from plugin.server.application.plugin_cli.paths import PluginCliPathPolicy
@@ -62,6 +62,7 @@ from plugin.server.application.plugins.code_catalog import (
     PluginCodeCatalog,
     is_symlink_or_reparse_point,
 )
+from plugin.server.application.plugins.gc import remove_pending_gc_in_draft
 from plugin.server.application.plugins.project_sources import ProjectSourceFailure
 from plugin.server.application.plugin_cli.install_plan import (
     REPLACEMENT_ACTIONS,
@@ -76,7 +77,6 @@ from plugin.server.application.plugins.installation_transactions import (
     PluginInstallationTransaction,
     build_installation_transaction,
 )
-from plugin.server.application.plugins import source_switch
 from plugin.server.application.plugins.registry_service import PluginRegistryService
 from plugin.server.application.plugins.installation_transactions.manual_takeover import (
     is_manual_takeover_entry,
@@ -454,191 +454,147 @@ class PluginCliService:
                     status_code=409,
                     details=plan_dict,
                 )
-            # Register before elevation, matching the overwrite-install path. If registration happens after installation and the disk write
-            # fails, the plugin is already on disk and we can only warn — then on next startup, "no pending approval
-            # record" is treated as approved, so third-party code runs before the user's first launch (coderabbit
-            # / greptile). plan_dict's plugin_id comes from the bundled manifest and is available before elevation.
-            # A bundle's plan.plugin_id is the **package** ID, but the registry records approval for each plugin's own
-            # manifest ID — registering only the package ID would fail to block the entire group
-            # (coderabbit). So bundles use bundle_plugin_ids, single plugins use plugin_id.
+            policy = self._path_policy()
+            resolved_target_root = (
+                _require_within(
+                    Path(plugins_root).expanduser().resolve(),
+                    policy.user_plugins_root,
+                    field="plugins_root",
+                )
+                if plugins_root
+                else policy.user_plugins_root
+            )
+            package_type = str(plan_dict.get("package_type") or "")
             bundle_ids = [
                 str(item or "").strip()
                 for item in (plan_dict.get("bundle_plugin_ids") or ())
                 if str(item or "").strip()
             ]
-            gate_plugin_ids = bundle_ids or [
-                pid for pid in (str(plan_dict.get("plugin_id") or "").strip(),) if pid
-            ]
-            if preserve_autostart:
-                gate_plugin_ids = []
-            gate_restore: list[str] = []
-            autostart_pref_restore: list[tuple[str, object, object]] = []
-            for gate_plugin_id in gate_plugin_ids:
-                if await asyncio.to_thread(is_autostart_approved, gate_plugin_id):
-                    gate_restore.append(gate_plugin_id)
-                if not await asyncio.to_thread(mark_autostart_pending, gate_plugin_id):
-                    # Before rejecting, restore registrations already made during this attempt; do not leave partial state.
-                    for done in gate_restore:
-                        if not await asyncio.to_thread(clear_autostart_pending, done):
-                            logger.error(
-                                "could not restore the autostart approval for "
-                                "plugin_id={} while refusing the install; it must "
-                                "have auto-start explicitly approved",
-                                done,
-                            )
-                    for done, previous, written in autostart_pref_restore:
-                        if not await asyncio.to_thread(
-                            _restore_first_install_autostart, done, previous, written
-                        ):
-                            logger.error(
-                                "could not restore the auto-start preference for "
-                                "plugin_id={} while refusing the install",
-                                done,
-                            )
-                    raise ServerDomainError(
-                        code="PLUGIN_AUTOSTART_GATE_UNAVAILABLE",
-                        message=(
-                            "cannot record the plugin as awaiting approval; "
-                            "refusing to install code that would autostart "
-                            "unapproved"
-                        ),
-                        status_code=500,
-                        details={"plugin_id": gate_plugin_id},
-                    )
-                try:
-                    autostart_pref_restore.append(
-                        (
-                            gate_plugin_id,
-                            *await asyncio.to_thread(
-                                _persist_first_install_autostart_off, gate_plugin_id
-                            ),
-                        )
-                    )
-                except RuntimeOverridePersistenceError as exc:
-                    for done in gate_restore:
-                        if not await asyncio.to_thread(clear_autostart_pending, done):
-                            logger.error(
-                                "could not restore the autostart approval for "
-                                "plugin_id={} while refusing the install; it must "
-                                "have auto-start explicitly approved",
-                                done,
-                            )
-                    for done, previous, written in autostart_pref_restore:
-                        if not await asyncio.to_thread(
-                            _restore_first_install_autostart, done, previous, written
-                        ):
-                            logger.error(
-                                "could not restore the auto-start preference for "
-                                "plugin_id={} while refusing the install",
-                                done,
-                            )
-                    raise ServerDomainError(
-                        code="PLUGIN_RUNTIME_PREFERENCE_PERSIST_FAILED",
-                        message=(
-                            "cannot record auto-start as off; refusing to install "
-                            "a plugin that would default to auto-start"
-                        ),
-                        status_code=500,
-                        details={
-                            "plugin_id": gate_plugin_id,
-                            "error_type": type(exc).__name__,
-                        },
-                    ) from exc
-            try:
-                result = await asyncio.to_thread(
-                    self._install_sync,
-                    package=package,
-                    plugins_root=plugins_root,
-                    profiles_root=profiles_root,
-                    on_conflict=on_conflict,
-                    use_staging=use_staging,
-                    forced_directory_name=forced_directory_name,
-                    _allow_external_profiles_root=_allow_external_profiles_root,
-                )
-            except BaseException:
-                # Installation failed: restore the approval state exactly as it was — otherwise a failed install would leave pending-approval records for these IDs
-                # and could affect a future plugin with the same ID.
-                gate_root = await asyncio.to_thread(
-                    self._autostart_gate_root, plugins_root
-                )
-                for gate_plugin_id in gate_restore:
-                    # Restore only entries that are truly absent from disk. _install_via_staging_sync uses
-                    # rmtree(ignore_errors=True) during cleanup, and contention/permissions/disk errors may leave an
-                    # executable artifact behind; unconditional approval rollback would let it run on the next startup
-                    # (codex). Same criterion as overwrite rollback: inspect disk, not intent.
-                    if gate_root is None or await asyncio.to_thread(
-                        _plugin_directory_exists, gate_root, gate_plugin_id
-                    ):
-                        logger.error(
-                            "install rollback could not clear plugin_id={} of "
-                            "leftovers; keeping it gated so leftover code cannot "
-                            "autostart",
-                            gate_plugin_id,
-                        )
-                        continue
-                    if not await asyncio.to_thread(
-                        clear_autostart_pending, gate_plugin_id
-                    ):
-                        # Same decision as overwrite rollback: another exception is already being handled here, and raising would replace
-                        # the actual failure reason. Record a warning; impact is bounded — a pending-approval entry remains for this ID,
-                        # so a future plugin using it must be explicitly approved for autostart.
-                        logger.error(
-                            "install rollback could not restore the autostart "
-                            "approval for plugin_id={}; whatever later takes that "
-                            "id must have auto-start explicitly approved",
-                            gate_plugin_id,
-                        )
-                for pref_plugin_id, previous, written in autostart_pref_restore:
-                    # 残骸还在就保持自动启动为关。目录已经清掉才把原来的偏好还回去。
-                    if gate_root is None or await asyncio.to_thread(
-                        _plugin_directory_exists, gate_root, pref_plugin_id
-                    ):
-                        continue
-                    if not await asyncio.to_thread(
-                        _restore_first_install_autostart,
-                        pref_plugin_id,
-                        previous,
-                        written,
-                    ):
-                        logger.error(
-                            "install rollback could not restore the auto-start "
-                            "preference for plugin_id={}",
-                            pref_plugin_id,
-                        )
-                raise
-            # Attach to install()'s success exit, not to one particular source-registration path.
-            # Upload installation (upload_and_install) registers the source itself and does not use
-            # _record_requested_install_source; placing the hook there would make uploaded plugins
-            # The plugin would never take effect — exactly the path where this gate is most needed (greptile).
-            #
-            # Register again using the manifest ID from the installation result. The ID above comes from the plan, but
-            # directory name and [plugin].id may differ; both registrations are idempotent. This one is already on disk,
-            # so failure cannot reject it; emit a warning instead of raising.
-            unrecorded = []
-            if not preserve_autostart:
-                unrecorded = await asyncio.to_thread(
-                    _mark_new_install_awaiting_autostart, result
-                )
-            if unrecorded:
-                result["autostart_gate_warning"] = (
-                    "could not record as awaiting approval: "
-                    + ", ".join(sorted(unrecorded))
-                )
-            result = await self._record_requested_install_source(
-                install_result=result,
-                package=package,
-                source=install_source,
+            plugin_id = str(plan_dict.get("plugin_id") or "").strip()
+            expected_package_id = str(plan_dict.get("package_id") or "").strip()
+            eligible_for_tx = (
+                package_type == "plugin"
+                and len(bundle_ids) <= 1
+                and bool(plugin_id)
+                and use_staging
+                and on_conflict == "fail"
+                and resolved_target_root == policy.user_plugins_root
+                and _register_generation_in_host_state
             )
-            if _register_generation_in_host_state:
+
+            source_warning: str | None = None
+            source_detail: dict[str, Any] | None = None
+            if install_source == "imported" and (
+                eligible_for_tx
+                or (
+                    _register_generation_in_host_state
+                    and resolved_target_root == policy.user_plugins_root
+                )
+            ):
+                try:
+                    resolved_pkg = self._resolve_package_path(package)
+                    package_sha256 = await asyncio.to_thread(self._sha256_file, resolved_pkg)
+                    source_detail = {
+                        "package_filename": resolved_pkg.name,
+                        "package_sha256": package_sha256,
+                    }
+                except Exception as exc:
+                    logger.warning(
+                        "prepare install source failed: err_type={}, err={}",
+                        type(exc).__name__,
+                        str(exc),
+                    )
+                    source_warning = f"install_source_prepare_failed: {exc}"
+
+            if eligible_for_tx:
+                try:
+                    package_path = self._resolve_package_path(package)
+                except Exception as exc:
+                    raise self._domain_error_from_exception(exc, action="install") from exc
+                await asyncio.to_thread(policy.ensure_writable_layout)
+                catalog = self._code_catalog(user_exec_root=resolved_target_root)
+                host_store = self._host_state_store() or get_host_state_store()
+                tx_request = InstallTransactionRequest(
+                    plugin_id=plugin_id,
+                    channel="imported",
+                    reason="user_requested",
+                    source_detail=source_detail,
+                    package_id=expected_package_id,
+                    profile_installed=False,
+                    autostart_approved=None if preserve_autostart else False,
+                    disable_autostart_on_install=not preserve_autostart,
+                    reset_permissions_on_channel_change=False,
+                    migrate_profiles=False,
+                )
+                try:
+                    tx_result = await self._run_generation_transaction(
+                        catalog=catalog,
+                        host_store=host_store,
+                        tx_request=tx_request,
+                        package_path=package_path,
+                        target_root=resolved_target_root,
+                        expected_plugin_id=plugin_id,
+                        expected_package_id=expected_package_id or None,
+                        forced_directory_name=forced_directory_name,
+                        install_source_manager=install_source_manager,
+                        unwrap_transaction_cause=True,
+                    )
+                except Exception as exc:
+                    if isinstance(exc, ServerDomainError):
+                        raise
+                    raise self._domain_error_from_exception(exc, action="install") from exc
+                result = dict(tx_result.payload_result)
+                if source_warning is not None:
+                    result["install_source_warning"] = source_warning
+                if _analyze_after_commit:
+                    await notify_install_committed_async(result)
+                return result
+
+            if (
+                _register_generation_in_host_state
+                and resolved_target_root == policy.user_plugins_root
+            ):
+                host_store = self._host_state_store() or get_host_state_store()
+                await asyncio.to_thread(host_store.refresh_if_changed)
+                if host_store.corrupt_locked:
+                    await asyncio.to_thread(host_store.snapshot)
+
+            result = await asyncio.to_thread(
+                self._install_sync,
+                package=package,
+                plugins_root=plugins_root,
+                profiles_root=profiles_root,
+                on_conflict=on_conflict,
+                use_staging=use_staging,
+                forced_directory_name=forced_directory_name,
+                _allow_external_profiles_root=_allow_external_profiles_root,
+            )
+            if resolved_target_root != policy.user_plugins_root:
+                if not preserve_autostart:
+                    unrecorded = await asyncio.to_thread(
+                        _mark_new_install_awaiting_autostart, result
+                    )
+                    if unrecorded:
+                        result["autostart_gate_warning"] = (
+                            "could not record as awaiting approval: "
+                            + ", ".join(sorted(unrecorded))
+                        )
+                result = await self._record_requested_install_source(
+                    install_result=result,
+                    package=package,
+                    source=install_source,
+                )
+            elif _register_generation_in_host_state:
                 await asyncio.to_thread(
                     self._register_installed_generations_sync,
                     install_result=result,
                     plugins_root=plugins_root,
-                    recorded_source=(
-                        install_source is not None
-                        and result.get("install_source_warning") is None
-                    ),
+                    recorded_source=False,
+                    source_detail=source_detail,
+                    preserve_autostart_plugin_id=_preserve_autostart_plugin_id,
                 )
+                if source_warning is not None:
+                    result["install_source_warning"] = source_warning
             if _analyze_after_commit:
                 await notify_install_committed_async(result)
             return result
@@ -762,55 +718,6 @@ class PluginCliService:
         else:
             await asyncio.to_thread(bind_current_permission_source, plan.plugin_id)
 
-        # If the target directory contains only config/data/cache and no plugin.toml, install_plan
-        # chooses reinstall — but by definition that replacement path does not register pending approval. Yet no plugin code was previously installed there:
-        # this attempt places executable code for the **first time**, and default enabled/auto_start
-        # would make it run on next startup before the user has ever launched it (codex). Treat it as a fresh install
-        # and put the gate before elevation.
-        manifestless_gate_restore = False
-        manifestless_autostart_pref: tuple[object, object] | None = None
-        if plan.manifestless_state:
-            manifestless_gate_restore = await asyncio.to_thread(
-                is_autostart_approved, plan.plugin_id
-            )
-            if not await asyncio.to_thread(mark_autostart_pending, plan.plugin_id):
-                raise ServerDomainError(
-                    code="PLUGIN_AUTOSTART_GATE_UNAVAILABLE",
-                    message=(
-                        "cannot record the plugin as awaiting approval; refusing "
-                        "to install code that would autostart unapproved"
-                    ),
-                    status_code=500,
-                    details={"plugin_id": plan.plugin_id},
-                )
-            try:
-                manifestless_autostart_pref = await asyncio.to_thread(
-                    _persist_first_install_autostart_off, plan.plugin_id
-                )
-            except RuntimeOverridePersistenceError as exc:
-                # 文件还没动，所以这里直接还原批准位。回滚路径仍要先看盘。
-                approval_plugin_id = plan.plugin_id
-                if manifestless_gate_restore and not await asyncio.to_thread(
-                    clear_autostart_pending, approval_plugin_id
-                ):
-                    logger.error(
-                        "could not restore the autostart approval for "
-                        "plugin_id={} while refusing the install",
-                        approval_plugin_id,
-                    )
-                raise ServerDomainError(
-                    code="PLUGIN_RUNTIME_PREFERENCE_PERSIST_FAILED",
-                    message=(
-                        "cannot record auto-start as off; refusing to install "
-                        "code that would default to auto-start"
-                    ),
-                    status_code=500,
-                    details={
-                        "plugin_id": plan.plugin_id,
-                        "error_type": type(exc).__name__,
-                    },
-                ) from exc
-
         manual_manager: InstallSourceManager | None = None
         manual_entry: LockEntry | None = None
         expected_manual_snapshot = ""
@@ -843,7 +750,6 @@ class PluginCliService:
                     status_code=409,
                     details=asdict(plan),
                 )
-        requested_source_warning: str | None = None
         try:
             catalog = self._code_catalog(user_exec_root=target_root)
             host_store = self._host_state_store() or get_host_state_store()
@@ -863,33 +769,6 @@ class PluginCliService:
                 host_store=host_store,
             )
         except InstallTransactionError as exc:
-            manifest_gone = plan.manifestless_state and not await asyncio.to_thread(
-                _plugin_manifest_exists,
-                target_root,
-                plan.plugin_id,
-            )
-            if manifestless_gate_restore and manifest_gone:
-                # Same criterion as elsewhere: inspect disk, not intent. If the manifest remains, code remains on disk,
-                # so keep blocking; restore approval only after rollback actually cleans it up.
-                if not await asyncio.to_thread(
-                    clear_autostart_pending, plan.plugin_id
-                ):
-                    logger.error(
-                        "manifestless replacement rollback could not restore the "
-                        "autostart approval for plugin_id={}; it needs explicit "
-                        "auto-start approval",
-                        plan.plugin_id,
-                    )
-            if manifest_gone and manifestless_autostart_pref is not None and not await asyncio.to_thread(
-                _restore_first_install_autostart,
-                plan.plugin_id,
-                *manifestless_autostart_pref,
-            ):
-                logger.error(
-                    "manifestless replacement rollback could not restore the "
-                    "auto-start preference for plugin_id={}",
-                    plan.plugin_id,
-                )
             details = _replacement_error_details(exc)
             raise ServerDomainError(
                 code="PLUGIN_UPGRADE_ROLLED_BACK",
@@ -910,8 +789,6 @@ class PluginCliService:
         }
         if result.rel_code_path:
             response["rel_code_path"] = result.rel_code_path
-        if requested_source_warning is not None:
-            response = {**response, "install_source_warning": requested_source_warning}
         if _analyze_after_commit:
             await notify_install_committed_async(response)
         return response
@@ -1027,6 +904,7 @@ class PluginCliService:
             package_id=plan.package_id,
             profile_installed=False,
             autostart_approved=autostart_approved_for_tx,
+            disable_autostart_on_install=plan.manifestless_state,
             reset_permissions_on_channel_change=True,
             migrate_profiles=not plan.manifestless_state,
             displaced_rel_code_path=old_rel_code_path,
@@ -1146,6 +1024,10 @@ class PluginCliService:
         host_store = self._host_state_store() or get_host_state_store()
         mgr = self._require_install_source_manager()
 
+        preserve_autostart = bool(
+            preserve_autostart_plugin_id
+            and preserve_autostart_plugin_id == package_plugin_id
+        )
         tx_request = InstallTransactionRequest(
             plugin_id=package_plugin_id,
             channel="market",
@@ -1153,14 +1035,8 @@ class PluginCliService:
             source_detail=source_detail_for_tx,
             package_id=expected_package_id,
             profile_installed=False,
-            autostart_approved=bool(
-                preserve_autostart_plugin_id
-                and preserve_autostart_plugin_id == package_plugin_id
-            ),
-            disable_autostart_on_install=not bool(
-                preserve_autostart_plugin_id
-                and preserve_autostart_plugin_id == package_plugin_id
-            ),
+            autostart_approved=None if preserve_autostart else False,
+            disable_autostart_on_install=not preserve_autostart,
             reset_permissions_on_channel_change=False,
             migrate_profiles=True,
         )
@@ -1324,6 +1200,7 @@ class PluginCliService:
             return await asyncio.to_thread(_promote_staged)
 
         async def validate_promoted_source(new_plugin_dir: Path) -> None:
+            from plugin.server.application.plugins import source_switch
             from plugin.server.application.plugins.lifecycle_service import plugin_registry_service
 
             effective_path = await asyncio.to_thread(
@@ -1348,23 +1225,6 @@ class PluginCliService:
                 config_path=new_plugin_dir / "plugin.toml",
             )
 
-        override_was_approved = await asyncio.to_thread(
-            is_autostart_approved, plan.plugin_id
-        )
-        if not await asyncio.to_thread(mark_autostart_pending, plan.plugin_id):
-            await asyncio.to_thread(
-                self._cleanup_builtin_override_staging_sync, staged
-            )
-            raise ServerDomainError(
-                code="PLUGIN_AUTOSTART_GATE_UNAVAILABLE",
-                message=(
-                    "cannot record the override as awaiting approval; refusing to "
-                    "promote third-party code that would autostart unapproved"
-                ),
-                status_code=500,
-                details={"plugin_id": plan.plugin_id},
-            )
-
         tx_request = InstallTransactionRequest(
             plugin_id=plan.plugin_id,
             channel="market",
@@ -1379,9 +1239,6 @@ class PluginCliService:
         tx = PluginInstallationTransaction(
             catalog=catalog,
             host_state_store=host_store,
-            is_running=source_switch.plugin_is_running_for_source_switch,
-            stop_plugin=source_switch.stop_plugin_for_source_switch,
-            start_plugin=source_switch.start_plugin_for_source_switch,
             refresh_registry=refresh_registry,
         )
         try:
@@ -1396,25 +1253,6 @@ class PluginCliService:
             )
         except BaseException:
             await asyncio.to_thread(self._sync_install_source_manager_sync, manager)
-            active_dir = await asyncio.to_thread(
-                catalog.resolve_active_dir,
-                plan.plugin_id,
-                include_projects=False,
-            )
-            override_removed = active_dir is None or await asyncio.to_thread(
-                catalog.classify_path,
-                active_dir,
-            ) == "builtin"
-            if override_was_approved and override_removed:
-                if not await asyncio.to_thread(
-                    clear_autostart_pending, plan.plugin_id
-                ):
-                    logger.error(
-                        "override rollback could not restore the autostart "
-                        "approval for plugin_id={}; the restored builtin will not "
-                        "autostart until its auto-start switch is enabled",
-                        plan.plugin_id,
-                    )
             raise
         finally:
             await asyncio.to_thread(self._cleanup_builtin_override_staging_sync, staged)
@@ -1735,34 +1573,105 @@ class PluginCliService:
                 )
                 actual_sha256 = hashlib.sha256(content or b"").hexdigest().lower()
             try:
-                install_result = await self.install(
+                install_plan = await self.plan_install(
                     package=str(saved["path"]),
                     profiles_root=profiles_root,
-                    on_conflict=on_conflict,
-                    use_staging=True,
                     _allow_external_profiles_root=_allow_external_profiles_root,
-                    _analyze_after_commit=False,
-                    _register_generation_in_host_state=False,
                 )
-                unpacked_target_dirs = self._extract_unpack_target_dirs(install_result)
-                warning = await self._record_install_source_best_effort(
-                    install_result=install_result,
-                    package_filename=str(saved["name"]),
-                    package_sha256=actual_sha256,
-                    override=None,
-                )
-                await asyncio.to_thread(
-                    self._register_installed_generations_sync,
-                    install_result=install_result,
-                    plugins_root=None,
-                    recorded_source=warning is None,
-                )
-                payload: dict[str, object] = {
+                bundle_ids = [
+                    str(item or "").strip()
+                    for item in (install_plan.get("bundle_plugin_ids") or ())
+                    if str(item or "").strip()
+                ]
+                plan_plugin_id = str(install_plan.get("plugin_id") or "").strip()
+                if (
+                    install_plan.get("action") == "install"
+                    and install_plan.get("package_type") == "plugin"
+                    and len(bundle_ids) <= 1
+                    and bool(plan_plugin_id)
+                    and on_conflict == "fail"
+                ):
+                    policy = self._path_policy()
+                    await asyncio.to_thread(policy.ensure_writable_layout)
+                    catalog = self._code_catalog(user_exec_root=policy.user_plugins_root)
+                    host_store = self._host_state_store() or get_host_state_store()
+                    mgr = get_install_source_manager()
+                    tx_request = InstallTransactionRequest(
+                        plugin_id=plan_plugin_id,
+                        channel="imported",
+                        reason="user_requested",
+                        source_detail={
+                            "package_filename": str(saved["name"]),
+                            "package_sha256": actual_sha256,
+                        },
+                        package_id=str(install_plan.get("package_id") or "").strip(),
+                        profile_installed=False,
+                        autostart_approved=False,
+                        disable_autostart_on_install=True,
+                        reset_permissions_on_channel_change=False,
+                        migrate_profiles=False,
+                    )
+                    try:
+                        tx_result = await self._run_generation_transaction(
+                            catalog=catalog,
+                            host_store=host_store,
+                            tx_request=tx_request,
+                            package_path=Path(str(saved["path"])),
+                            target_root=policy.user_plugins_root,
+                            expected_plugin_id=plan_plugin_id,
+                            expected_package_id=str(install_plan.get("package_id") or "").strip() or None,
+                            forced_directory_name=None,
+                            install_source_manager=mgr,
+                            unwrap_transaction_cause=True,
+                        )
+                    except Exception as exc:
+                        if isinstance(exc, ServerDomainError):
+                            raise
+                        raise self._domain_error_from_exception(exc, action="install") from exc
+                    payload: dict[str, object] = {
+                        "upload": saved,
+                        "install": dict(tx_result.payload_result),
+                    }
+                    if _analyze_after_commit:
+                        await notify_install_committed_async(payload)
+                    return payload
+
+                if install_plan.get("action") == "install":
+                    install_result = await self.install(
+                        package=str(saved["path"]),
+                        profiles_root=profiles_root,
+                        on_conflict=on_conflict,
+                        use_staging=True,
+                        _allow_external_profiles_root=_allow_external_profiles_root,
+                        _analyze_after_commit=False,
+                        _register_generation_in_host_state=False,
+                    )
+                    unpacked_target_dirs = self._extract_unpack_target_dirs(install_result)
+                    await asyncio.to_thread(
+                        self._register_installed_generations_sync,
+                        install_result=install_result,
+                        plugins_root=None,
+                        recorded_source=False,
+                        source_detail={
+                            "package_filename": str(saved["name"]),
+                            "package_sha256": actual_sha256,
+                        },
+                    )
+                else:
+                    install_result = await self.install(
+                        package=str(saved["path"]),
+                        profiles_root=profiles_root,
+                        on_conflict=on_conflict,
+                        use_staging=True,
+                        install_source="imported",
+                        _allow_external_profiles_root=_allow_external_profiles_root,
+                        _analyze_after_commit=False,
+                        _register_generation_in_host_state=True,
+                    )
+                payload = {
                     "upload": saved,
                     "install": install_result,
                 }
-                if warning is not None:
-                    payload["install_source_warning"] = warning
                 if _analyze_after_commit:
                     await notify_install_committed_async(payload)
                 return payload
@@ -1863,6 +1772,7 @@ class PluginCliService:
             required_keys = ("plugin_market_id", "version", "package_url")
             missing = [k for k in required_keys if not market_detail.get(k)]
             bundle_ids = install_plan.get("bundle_plugin_ids") or []
+            plan_plugin_id = str(install_plan.get("plugin_id") or "").strip()
             if (
                 install_mode == "install"
                 and install_plan.get("action") == "install"
@@ -1887,6 +1797,82 @@ class PluginCliService:
                     analyze_after_commit=_analyze_after_commit,
                     warnings=warnings,
                 )
+                return result
+            if (
+                install_plan.get("action") == "install"
+                and install_plan.get("package_type") == "plugin"
+                and missing
+                and len(bundle_ids) <= 1
+                and bool(plan_plugin_id)
+                and use_staging
+                and on_conflict == "fail"
+                and profiles_root is None
+            ):
+                warnings.append(
+                    f"market_detail missing required fields ({', '.join(missing)}); "
+                    "falling back to imported channel"
+                )
+                policy = self._path_policy()
+                await asyncio.to_thread(policy.ensure_writable_layout)
+                catalog = self._code_catalog(user_exec_root=policy.user_plugins_root)
+                host_store = self._host_state_store() or get_host_state_store()
+                mgr = self._require_install_source_manager()
+                preserve_autostart = bool(
+                    _preserve_autostart_plugin_id
+                    and _preserve_autostart_plugin_id == plan_plugin_id
+                )
+                tx_request = InstallTransactionRequest(
+                    plugin_id=plan_plugin_id,
+                    channel="imported",
+                    reason="user_requested",
+                    source_detail={
+                        "package_filename": str(saved["name"]),
+                        "package_sha256": actual_sha256,
+                    },
+                    package_id=str(install_plan.get("package_id") or "").strip(),
+                    profile_installed=False,
+                    autostart_approved=None if preserve_autostart else False,
+                    disable_autostart_on_install=not preserve_autostart,
+                    reset_permissions_on_channel_change=False,
+                    migrate_profiles=False,
+                )
+                tx_result = await self._run_generation_transaction(
+                    catalog=catalog,
+                    host_store=host_store,
+                    tx_request=tx_request,
+                    package_path=Path(saved_path),
+                    target_root=policy.user_plugins_root,
+                    expected_plugin_id=plan_plugin_id,
+                    expected_package_id=str(install_plan.get("package_id") or "").strip() or None,
+                    forced_directory_name=(
+                        forced_directory_name
+                        if isinstance(forced_directory_name, str)
+                        else None
+                    ),
+                    install_source_manager=mgr,
+                    unwrap_transaction_cause=True,
+                )
+                if install_mode == "install":
+                    refresh_warning = await _refresh_committed_market_install(
+                        plan_plugin_id
+                    )
+                    if refresh_warning is not None:
+                        warnings.append(refresh_warning)
+                install_dict: dict[str, Any] = {
+                    "channel": "imported",
+                    "directory_name": tx_result.rel_code_path,
+                    "plugin_id": plan_plugin_id,
+                    "package_filename": str(saved["name"]),
+                    "package_sha256": actual_sha256,
+                }
+                result = self._compose_install_result(
+                    saved=saved,
+                    unpack_result=dict(tx_result.payload_result),
+                    install_dict=install_dict,
+                    warnings=warnings,
+                )
+                if _analyze_after_commit:
+                    await notify_install_committed_async(result)
                 return result
 
             if (
@@ -1948,6 +1934,14 @@ class PluginCliService:
                     actual_sha256=actual_sha256,
                     package_id=str(unpack_result.get("package_id") or ""),
                     profile_dir=str(unpack_result.get("profile_dir") or ""),
+                )
+                await asyncio.to_thread(
+                    self._register_installed_generations_sync,
+                    install_result=unpack_result,
+                    plugins_root=None,
+                    recorded_source=True,
+                    preserve_autostart_plugin_id=_preserve_autostart_plugin_id,
+                    preserve_all_autostart=is_replacement,
                 )
                 if install_mode == "install":
                     refresh_warning = await _refresh_committed_market_install(
@@ -2060,10 +2054,12 @@ class PluginCliService:
                 )
             warnings.extend(ism_warnings)
             await asyncio.to_thread(
-                self._bind_reusable_vendor_key_sync,
-                plugin_id=package_plugin_id,
-                plugin_dir=target_dir,
-                user_exec_root=mgr.user_root,
+                self._register_installed_generations_sync,
+                install_result=unpack_result,
+                plugins_root=None,
+                recorded_source=True,
+                preserve_autostart_plugin_id=_preserve_autostart_plugin_id,
+                preserve_all_autostart=is_replacement,
             )
             if install_mode == "install":
                 refresh_warning = await _refresh_committed_market_install(
@@ -2382,69 +2378,17 @@ class PluginCliService:
             with suppress(Exception):
                 loader()
 
-    def _bind_reusable_vendor_key_sync(
-        self,
-        *,
-        plugin_id: str,
-        plugin_dir: Path,
-        user_exec_root: Path,
-    ) -> str | None:
-        """Bind an already-installed shared ``.v/<vendor_key>/`` if it satisfies ``plugin_dir``."""
-        store = self._host_state_store() or get_host_state_store()
-        try:
-            store.refresh_if_changed()
-            if store.corrupt_locked:
-                return None
-        except Exception:
-            return None
-        vendor_key = resolve_reusable_vendor_key(
-            plugin_dir,
-            store=store,
-            user_exec_root=user_exec_root,
-        )
-        if not vendor_key:
-            return None
-
-        rel_code_path: str | None = None
-        try:
-            catalog = PluginCodeCatalog(
-                user_exec_root=user_exec_root,
-                host_state_store=store,
-            )
-            _root_id, rel_code_path = catalog.rel_code_path_for(plugin_dir)
-        except ValueError:
-            rel_code_path = None
-
-        def _bind(draft: dict[str, Any]) -> None:
-            installs = draft.get("installs")
-            if not isinstance(installs, dict):
-                return
-            if rel_code_path is not None:
-                inst = installs.get(make_install_key("user", rel_code_path))
-                if isinstance(inst, dict) and not bool(inst.get("removed", False)):
-                    inst["vendor_key"] = vendor_key
-                    return
-            for inst in installs.values():
-                if (
-                    isinstance(inst, dict)
-                    and not bool(inst.get("removed", False))
-                    and inst.get("root_id") == "user"
-                    and inst.get("plugin_id") == plugin_id
-                ):
-                    inst["vendor_key"] = vendor_key
-
-        with suppress(Exception):
-            store.mutate(_bind, skip_if_unchanged=True)
-        return vendor_key
-
     def _register_installed_generations_sync(
         self,
         *,
         install_result: dict[str, object],
         plugins_root: str | None,
         recorded_source: bool,
+        source_detail: dict[str, Any] | None = None,
+        preserve_autostart_plugin_id: str | None = None,
+        preserve_all_autostart: bool = False,
     ) -> None:
-        """Ensure newly installed ``.g/<8hex>/<id>`` entries are tracked in ``HostStateStore``."""
+        """Atomically register promoted ``.g/<8hex>/<id>`` (and user) entries in ``HostStateStore``."""
         policy = self._path_policy()
         resolved_root = (
             Path(plugins_root).expanduser().resolve()
@@ -2453,24 +2397,18 @@ class PluginCliService:
         )
         if resolved_root != policy.user_plugins_root:
             return
-        store = self._host_state_store() or get_host_state_store()
-        try:
-            store.refresh_if_changed()
-            if store.corrupt_locked:
-                return
-        except Exception:
+        installed_plugins = install_result.get("installed_plugins")
+        if not isinstance(installed_plugins, list):
             return
+
+        store = self._host_state_store() or get_host_state_store()
         catalog = PluginCodeCatalog(
             user_exec_root=resolved_root,
             builtin_root=policy.builtin_plugins_root,
             host_state_store=store,
         )
-        installed_plugins = install_result.get("installed_plugins")
-        if not isinstance(installed_plugins, list):
-            return
-        package_id = str(install_result.get("package_id") or "")
-        now_iso = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-
+        promoted_dirs: list[Path] = []
+        registrations: list[tuple[str, str, str | None]] = []
         for item in installed_plugins:
             if not isinstance(item, dict):
                 continue
@@ -2478,61 +2416,81 @@ class PluginCliService:
             if not isinstance(target_dir_raw, str) or not target_dir_raw:
                 continue
             target_dir = Path(target_dir_raw)
-            if not target_dir.is_dir() or not catalog.is_user_managed_code_path(target_dir):
-                continue
-            plugin_id = _installed_manifest_plugin_id(target_dir) or str(
-                item.get("target_plugin_id") or target_dir.name
-            ).strip()
-            if not plugin_id:
-                continue
-            try:
+            if target_dir.is_dir():
+                promoted_dirs.append(target_dir)
+
+        try:
+            store.refresh_if_changed()
+            if store.corrupt_locked:
+                store.snapshot()
+
+            for target_dir in promoted_dirs:
+                if not catalog.is_user_managed_code_path(target_dir):
+                    continue
+                plugin_id = _installed_manifest_plugin_id(target_dir) or target_dir.name
+                if not plugin_id:
+                    continue
                 _root_id, rel_code_path = catalog.rel_code_path_for(target_dir)
-            except ValueError:
-                continue
-            vendor_key = resolve_reusable_vendor_key(
-                target_dir,
-                store=store,
-                user_exec_root=resolved_root,
-            )
+                vendor_key = resolve_reusable_vendor_key(
+                    target_dir,
+                    store=store,
+                    user_exec_root=resolved_root,
+                )
+                registrations.append((plugin_id, rel_code_path, vendor_key))
 
-            def _ensure_entry(
-                draft: dict[str, Any],
-                *,
-                _pid: str = plugin_id,
-                _rel: str = rel_code_path,
-                _vendor: str | None = vendor_key,
-            ) -> None:
+            if not registrations:
+                return
+
+            package_id = str(install_result.get("package_id") or "")
+            now_iso = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+            def _register_all(draft: dict[str, Any]) -> None:
                 installs = draft.setdefault("installs", {})
-                install_key = make_install_key("user", _rel)
-                inst = installs.get(install_key)
-                if isinstance(inst, dict) and not bool(inst.get("removed", False)):
-                    if not recorded_source or not inst.get("rel_code_path"):
-                        inst["rel_code_path"] = _rel
-                    if not inst.get("plugin_id"):
-                        inst["plugin_id"] = _pid
-                    if _vendor and not inst.get("vendor_key"):
-                        inst["vendor_key"] = _vendor
-                    return
-                if not recorded_source:
-                    new_inst: dict[str, Any] = {
-                        "root_id": "user",
-                        "rel_code_path": _rel,
-                        "channel": "imported",
-                        "reason": "user_requested",
-                        "source_detail": None,
-                        "vendor_key": _vendor,
-                        "installed_at": now_iso,
-                        "updated_at": now_iso,
-                        "last_seen_at": now_iso,
-                        "plugin_id": _pid,
-                        "removed": False,
-                    }
-                    if package_id:
-                        new_inst["package_id"] = package_id
-                    installs[install_key] = new_inst
+                plugins = draft.setdefault("plugins", {})
+                for plugin_id, rel_code_path, vendor_key in registrations:
+                    install_key = make_install_key("user", rel_code_path)
+                    inst = installs.get(install_key)
+                    if isinstance(inst, dict) and not bool(inst.get("removed", False)):
+                        if not recorded_source or not inst.get("rel_code_path"):
+                            inst["rel_code_path"] = rel_code_path
+                        if not inst.get("plugin_id"):
+                            inst["plugin_id"] = plugin_id
+                        if vendor_key and not inst.get("vendor_key"):
+                            inst["vendor_key"] = vendor_key
+                        if not recorded_source and source_detail is not None:
+                            inst["source_detail"] = copy.deepcopy(source_detail)
+                    elif not recorded_source:
+                        new_inst: dict[str, Any] = {
+                            "root_id": "user",
+                            "rel_code_path": rel_code_path,
+                            "channel": "imported",
+                            "reason": "user_requested",
+                            "source_detail": copy.deepcopy(source_detail),
+                            "vendor_key": vendor_key,
+                            "installed_at": now_iso,
+                            "updated_at": now_iso,
+                            "last_seen_at": now_iso,
+                            "plugin_id": plugin_id,
+                            "removed": False,
+                        }
+                        if package_id:
+                            new_inst["package_id"] = package_id
+                        installs[install_key] = new_inst
 
-            with suppress(Exception):
-                store.mutate(_ensure_entry, skip_if_unchanged=True)
+                    if not preserve_all_autostart and preserve_autostart_plugin_id != plugin_id:
+                        entry = plugins.setdefault(
+                            plugin_id, make_default_plugin_entry()
+                        )
+                        entry["runtime"]["autostart_gate"] = "pending"
+                        entry["runtime"]["auto_start"] = False
+
+                    remove_pending_gc_in_draft(draft, rel_code_path)
+
+            store.mutate(_register_all, skip_if_unchanged=True)
+        except Exception:
+            for promoted_dir in promoted_dirs:
+                self._cleanup_failed_unpack(promoted_dir)
+            raise
 
         self._sync_install_source_manager_sync(get_install_source_manager())
 
@@ -3621,21 +3579,6 @@ def _plugin_directory_exists(plugins_root: Path, plugin_id: str) -> bool:
     return False
 
 
-def _plugin_manifest_exists(plugins_root: Path, plugin_id: str) -> bool:
-    """Return True when a ``plugin.toml`` manifest exists for ``plugin_id`` under ``plugins_root``."""
-    wanted = plugin_id.strip()
-    if not wanted or not plugins_root.is_dir():
-        return False
-    catalog = PluginCodeCatalog(
-        user_exec_root=plugins_root,
-        host_state_store=PluginCliService._host_state_store(),
-    )
-    return any(
-        candidate.plugin_id == wanted
-        for candidate in catalog.list_user_candidates(include_projects=False)
-    )
-
-
 def _installed_manifest_plugin_id(target_dir: object) -> str:
     """Read ``[plugin].id`` out of an installed plugin's manifest.
 
@@ -3645,9 +3588,6 @@ def _installed_manifest_plugin_id(target_dir: object) -> str:
     """
     if not target_dir:
         return ""
-    # Use the module-level tomllib import. This code previously had a try/except fallback to tomli, but this module
-    # imports tomllib unconditionally at top level, so that fallback was unreachable and implied unsupported
-    # Python 3.10 compatibility (github-code-quality).
     config_path = Path(str(target_dir)) / "plugin.toml"
     try:
         with open(config_path, "rb") as handle:
@@ -3671,19 +3611,6 @@ def _persist_first_install_autostart_off(plugin_id: str) -> tuple[object, object
     previous = get_runtime_override_entry(plugin_id)
     set_runtime_auto_start_override(plugin_id, False)
     return previous, get_runtime_override_entry(plugin_id)
-
-
-def _restore_first_install_autostart(
-    plugin_id: str, previous: object, written: object
-) -> bool:
-    try:
-        return restore_runtime_override(
-            plugin_id, previous, expected_current=written
-        )
-    except RuntimeOverridePersistenceError:
-        # Keep the original install error and let callers restore the remaining
-        # bundle entries. Each caller already reports an unsuccessful restore.
-        return False
 
 
 def _mark_new_install_awaiting_autostart(install_result: dict) -> list[str]:

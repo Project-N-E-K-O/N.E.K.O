@@ -16,7 +16,7 @@ from plugin.server.application.install_source import (
     PluginDirectoryScanner,
     set_global_manager,
 )
-from plugin.server.application.plugins import source_switch
+from plugin.server.application.plugins.installation_transactions import transaction as replacement_transaction
 from plugin.server.application.plugins.source_switch import SourceSwitchError
 from plugin.server.domain.errors import ServerDomainError
 from plugin.core.state import state
@@ -398,11 +398,11 @@ async def test_disabled_builtin_override_with_invalid_entry_rolls_back(
         _ = strict
 
     monkeypatch.setattr(lifecycle_service.plugin_registry_service, "refresh_registry", refresh_registry)
-    monkeypatch.setattr(source_switch, "plugin_is_running_for_source_switch", is_running)
-    monkeypatch.setattr(source_switch, "stop_plugin_for_source_switch", no_op)
+    monkeypatch.setattr(replacement_transaction, "plugin_is_running", is_running)
+    monkeypatch.setattr(replacement_transaction, "stop_plugin", no_op)
     monkeypatch.setattr(
-        source_switch,
-        "start_plugin_for_source_switch",
+        replacement_transaction,
+        "start_plugin",
         no_op,
     )
 
@@ -532,9 +532,9 @@ async def test_market_builtin_override_switches_or_restores_without_touching_sta
             raise RuntimeError("market start failed")
 
     monkeypatch.setattr(lifecycle_service.plugin_registry_service, "refresh_registry", refresh_registry)
-    monkeypatch.setattr(source_switch, "plugin_is_running_for_source_switch", is_running)
-    monkeypatch.setattr(source_switch, "stop_plugin_for_source_switch", stop)
-    monkeypatch.setattr(source_switch, "start_plugin_for_source_switch", start)
+    monkeypatch.setattr(replacement_transaction, "plugin_is_running", is_running)
+    monkeypatch.setattr(replacement_transaction, "stop_plugin", stop)
+    monkeypatch.setattr(replacement_transaction, "start_plugin", start)
 
     try:
         service = PluginCliService()
@@ -778,8 +778,8 @@ async def test_market_builtin_override_rejects_read_only_lock_before_staging_or_
     async def stop(_plugin_id: str) -> None:
         runtime_calls.append("stop")
 
-    monkeypatch.setattr(source_switch, "plugin_is_running_for_source_switch", is_running)
-    monkeypatch.setattr(source_switch, "stop_plugin_for_source_switch", stop)
+    monkeypatch.setattr(replacement_transaction, "plugin_is_running", is_running)
+    monkeypatch.setattr(replacement_transaction, "stop_plugin", stop)
     service = PluginCliService()
 
     def stage_override(**_kwargs: object) -> None:
@@ -1203,9 +1203,9 @@ async def test_market_builtin_override_with_locked_dependencies_stays_installed_
         start_calls.append(_plugin_id)
 
     monkeypatch.setattr(lifecycle_service.plugin_registry_service, "refresh_registry", refresh_registry)
-    monkeypatch.setattr(source_switch, "plugin_is_running_for_source_switch", is_running)
-    monkeypatch.setattr(source_switch, "stop_plugin_for_source_switch", stop)
-    monkeypatch.setattr(source_switch, "start_plugin_for_source_switch", start)
+    monkeypatch.setattr(replacement_transaction, "plugin_is_running", is_running)
+    monkeypatch.setattr(replacement_transaction, "stop_plugin", stop)
+    monkeypatch.setattr(replacement_transaction, "start_plugin", start)
     try:
         result = await PluginCliService().install_builtin_override(
             package=str(package),

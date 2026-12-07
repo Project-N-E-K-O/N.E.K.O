@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from plugin.core.state import state
@@ -330,3 +332,118 @@ async def test_sync_mode_without_handler_keeps_pending_state_and_requires_reload
     assert host._live_config is None
     assert host.applied_config_fingerprint == initial_fp
     assert host.applied_config_loaded_at is None
+
+
+@pytest.mark.plugin_unit
+def test_host_config_state_helpers_dispatch_to_plugin_host_and_support_partial_fakes(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from types import SimpleNamespace
+
+    from plugin.core import host as host_module
+
+    # 1. Partial duck-typed fake without optional fields works with all HostConfigState helpers.
+    partial_fake = SimpleNamespace(_config_rev=0)
+    rev, live = host_module.read_host_live_config_locked(partial_fake)
+    assert rev == 1
+    assert live is None
+    assert partial_fake._config_rev == 1
+
+    next_rev, prev_live = host_module.apply_host_live_config_state(
+        partial_fake,
+        mode="temporary",
+        full_snapshot={"feature": {"x": 1}},
+    )
+    assert next_rev == 2
+    assert prev_live is None
+    assert partial_fake._live_config == {"feature": {"x": 1}}
+
+    _, live_copy = host_module.read_host_live_config_locked(partial_fake)
+    assert live_copy == {"feature": {"x": 1}}
+    assert live_copy is not None
+    live_copy["feature"]["x"] = 999
+    assert partial_fake._live_config == {"feature": {"x": 1}}
+
+    host_module.restore_host_live_config_sync(
+        plugin_id="demo_partial",
+        host=partial_fake,
+        expected_rev=2,
+        prev_live_config=None,
+    )
+    assert partial_fake._live_config is None
+
+    committed_rev = host_module.commit_host_persisted_config_revision_locked(
+        partial_fake,
+        "sha256:persisted",
+    )
+    assert committed_rev == 3
+    assert partial_fake._config_rev == 3
+    assert partial_fake.applied_config_fingerprint == "sha256:persisted"
+    assert isinstance(partial_fake.applied_config_loaded_at, str)
+
+    # 2. Real PluginHost dispatches through its first-class typed methods.
+    class _FakeTransport:
+        downlink_endpoint = "ipc://down"
+        uplink_endpoint = "ipc://up"
+        message_uplink_endpoint = "ipc://msg"
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(host_module, "HostTransport", _FakeTransport)
+    monkeypatch.setattr(
+        host_module,
+        "PluginCommunicationResourceManager",
+        lambda **_kwargs: SimpleNamespace(),
+    )
+    monkeypatch.setattr(
+        host_module.multiprocessing,
+        "Event",
+        lambda: SimpleNamespace(set=lambda: None),
+    )
+    monkeypatch.setattr(
+        host_module.multiprocessing,
+        "Process",
+        lambda **_kwargs: SimpleNamespace(pid=None, is_alive=lambda: False),
+    )
+
+    manifest_path = tmp_path / "plugin.toml"
+    manifest_path.write_text("[plugin]\nid='demo_real'\n", encoding="utf-8")
+    real_host = host_module.PluginHost(
+        plugin_id="demo_real",
+        entry_point="demo:Plugin",
+        config_path=manifest_path,
+        source_only=True,
+    )
+    try:
+        r_rev, r_live = host_module.read_host_live_config_locked(real_host)
+        assert (r_rev, r_live) == (1, None)
+
+        r_next, r_prev = host_module.apply_host_live_config_state(
+            real_host,
+            mode="temporary",
+            full_snapshot={"feature": {"y": 2}},
+        )
+        assert (r_next, r_prev) == (2, None)
+        assert real_host._live_config == {"feature": {"y": 2}}
+
+        host_module.commit_host_applied_config_sync(
+            plugin_id="demo_real",
+            host=real_host,
+            snapshot_fingerprint="sha256:applied-2",
+            effective_rev=2,
+        )
+        assert real_host.applied_config_fingerprint == "sha256:applied-2"
+        assert real_host.applied_config_loaded_at is not None
+
+        final_rev = host_module.commit_host_persisted_config_revision_locked(
+            real_host,
+            "sha256:persisted-3",
+        )
+        assert final_rev == 3
+        assert real_host._config_rev == 3
+        assert real_host._live_config is None
+        assert real_host.applied_config_fingerprint == "sha256:persisted-3"
+    finally:
+        host_module._PLUGIN_HOSTS.discard(real_host)

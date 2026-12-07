@@ -1093,7 +1093,7 @@ async def test_plugin_host_start_precomputes_startup_config_snapshot_and_cleans_
             )
             super().start()
 
-    from plugin.server.infrastructure import config_locking as config_locking_module
+    from plugin.core import config_locking as config_locking_module
     from plugin.server.infrastructure import config_resolver as config_resolver_module
 
     expected_cfg = {"plugin": {"id": "demo", "entry": "demo:Plugin"}, "feature": {"enabled": True}}
@@ -1667,12 +1667,15 @@ async def test_plugin_config_rpc_handlers_bump_rev_fingerprint_and_serve_tempora
     assert got["config_fingerprint"] == fingerprint_config(fake_host._live_config)
 
     # 2. handle_plugin_config_update commits -> bumps _config_rev, clears _live_config, updates fingerprint, returns rev+full_config.
+    from plugin.server.application.config import command_service as command_service_mod
+
     updated_cfg = {"plugin": {"id": "demo"}, "feature": {"temp": False, "saved": 42}}
 
-    async def _fake_update_plugin_config(*, plugin_id: str, updates: dict[str, object], commit_guard: object) -> dict[str, object]:
+    def _fake_update_plugin_config(plugin_id: str, updates: dict[str, object], *, commit_guard: object = None) -> dict[str, object]:
+        del updates, commit_guard
         return {"success": True, "plugin_id": plugin_id, "config": host_module.copy.deepcopy(updated_cfg)}
 
-    monkeypatch.setattr(rpc_handlers.config_command_service, "update_plugin_config", _fake_update_plugin_config)
+    monkeypatch.setattr(command_service_mod, "infrastructure_update_plugin_config", _fake_update_plugin_config)
     monkeypatch.setattr(
         rpc_handlers,
         "resolve_plugin_config",

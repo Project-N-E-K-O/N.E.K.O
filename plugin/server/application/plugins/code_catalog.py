@@ -88,6 +88,16 @@ class PluginCodeCandidate:
     is_active: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class ActiveUserPluginDir:
+    """One active user plugin directory (tracked install or unmanaged drop-in)."""
+
+    plugin_id: str
+    rel_code_path: str
+    path: Path
+    channel: str | None = None
+
+
 def is_symlink_or_reparse_point(path: Path) -> bool:
     """Return True if ``path`` is a symlink or Windows directory junction."""
     return is_symlink_or_junction(path)
@@ -726,16 +736,21 @@ class PluginCodeCatalog:
             )
         return candidates
 
-    def _collect_candidates(
+    def _collect_user_candidates(
         self,
         *,
-        include_builtins: bool,
-        include_projects: bool,
+        snap: Mapping[str, Any] | None = None,
     ) -> list[PluginCodeCandidate]:
-        """Collect valid candidates across selected roots in priority order."""
-        snap = self.healthy_snapshot()
-        pending_gc_keys = self.pending_gc_rel_keys(snap) if snap is not None else set()
-        user_records = self.active_user_install_records(snap) if snap is not None else []
+        """Collect active tracked user installs plus unmanaged manual drop-ins from one snapshot."""
+        effective_snap = snap if snap is not None else self.healthy_snapshot()
+        pending_gc_keys = (
+            self.pending_gc_rel_keys(effective_snap) if effective_snap is not None else set()
+        )
+        user_records = (
+            self.active_user_install_records(effective_snap)
+            if effective_snap is not None
+            else []
+        )
 
         ordered: list[PluginCodeCandidate] = []
         seen_paths: set[str] = set()
@@ -760,7 +775,7 @@ class PluginCodeCatalog:
             )
 
         # 2. Unmanaged manual drop-ins in user_exec_root
-        dropin_snap: Mapping[str, Any] = snap if snap is not None else {}
+        dropin_snap: Mapping[str, Any] = effective_snap if effective_snap is not None else {}
         for dropin_dir in self.scan_unmanaged_manual_dropins(snap=dropin_snap):
             plugin_id = _read_manifest_plugin_id(dropin_dir) or dropin_dir.name
             _append(
@@ -774,6 +789,43 @@ class PluginCodeCatalog:
                     channel="manual",
                 )
             )
+
+        return ordered
+
+    def list_active_user_plugin_dirs(
+        self,
+        *,
+        snap: Mapping[str, Any] | None = None,
+    ) -> list[ActiveUserPluginDir]:
+        """Enumerate active user install records and unmanaged manual drop-ins from one snapshot."""
+        return [
+            ActiveUserPluginDir(
+                plugin_id=candidate.plugin_id,
+                rel_code_path=candidate.rel_code_path or candidate.plugin_dir.name,
+                path=candidate.plugin_dir,
+                channel=candidate.channel,
+            )
+            for candidate in self._collect_user_candidates(snap=snap)
+        ]
+
+    def _collect_candidates(
+        self,
+        *,
+        include_builtins: bool,
+        include_projects: bool,
+    ) -> list[PluginCodeCandidate]:
+        """Collect valid candidates across selected roots in priority order."""
+        ordered = self._collect_user_candidates()
+        seen_paths = {_norm_compare(candidate.plugin_dir) for candidate in ordered}
+
+        def _append(candidate: PluginCodeCandidate | None) -> None:
+            if candidate is None:
+                return
+            key = _norm_compare(candidate.plugin_dir)
+            if key in seen_paths:
+                return
+            seen_paths.add(key)
+            ordered.append(candidate)
 
         # 3. Built-in plugins
         if include_builtins:
@@ -899,6 +951,7 @@ def get_plugin_code_catalog() -> PluginCodeCatalog:
 
 
 __all__ = [
+    "ActiveUserPluginDir",
     "CandidateRootId",
     "GENERATIONS_DIR_NAME",
     "GENERATION_ID_RE",

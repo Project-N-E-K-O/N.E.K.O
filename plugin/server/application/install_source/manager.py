@@ -12,12 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Stateless install-source facade backed by :class:`HostStateStore`.
+"""Thin install-source facade backed by :class:`HostStateStore`.
 
-Every read projects ``LockEntry`` / ``LockFile`` views directly from
-``HostStateStore["installs"]`` (auto-refreshing via ``refresh_if_changed()``),
-and every write mutates the target install key inside ``HostStateStore.mutate(...)``
-preserving host-owned fields such as ``vendor_key``.
+Persisted install records live in ``HostStateStore["installs"]``: every read
+projects ``LockEntry`` / ``LockFile`` views from the store (auto-refreshing
+via ``refresh_if_changed()``), and every write mutates the target install key
+inside ``HostStateStore.mutate(...)`` while preserving host-owned fields such as
+``vendor_key``. :class:`InstallSourceManager` itself retains only in-memory
+degradation status and ephemeral session ``_profile_dirs`` metadata.
 
 Legacy ``plugins.lock.json`` parsing lives exclusively in
 :mod:`plugin.server.infrastructure._legacy_lock_parser`.
@@ -464,7 +466,11 @@ class _PreparedEntryUpdate:
 
 
 class InstallSourceManager:
-    """Stateless install-source facade over :class:`HostStateStore`."""
+    """Thin install-source facade over :class:`HostStateStore`.
+
+    Delegates install persistence to :class:`HostStateStore` while retaining
+    in-memory degradation status and ephemeral session ``_profile_dirs`` metadata.
+    """
 
     def __init__(
         self,

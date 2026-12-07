@@ -21,7 +21,7 @@ import weakref
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, Iterable, Iterator, Optional
+from typing import TYPE_CHECKING, Any, Dict, Iterable, Iterator, Optional, Protocol
 from urllib.parse import quote
 
 from config import (
@@ -1589,7 +1589,7 @@ def _plugin_process_runner(
                 ctx._effective_config = copy.deepcopy(effective_cfg)
                 ctx._config_rev = rev
             if startup_config_fingerprint is None:
-                from plugin.server.infrastructure.config_fingerprint import (
+                from plugin.core.config_fingerprint import (
                     fingerprint_config,
                 )
 
@@ -1865,7 +1865,7 @@ def _plugin_process_runner(
                     if isinstance(eff, Mapping):
                         current_cfg = copy.deepcopy(dict(eff))
             if current_cfg is not None:
-                from plugin.server.infrastructure.config_fingerprint import (
+                from plugin.core.config_fingerprint import (
                     fingerprint_config,
                 )
 
@@ -2474,8 +2474,11 @@ def merge_live_config_overlay(
     updates: Mapping[str, Any],
 ) -> dict[str, Any]:
     """Merge ``updates`` onto ``base_snapshot`` while preserving manifest ``[plugin]``."""
-    from plugin.server.infrastructure.config_merge import deep_merge, strip_reserved_sections
-    from plugin.server.infrastructure.config_protected import strip_manifest_only_sections
+    from plugin.core.config_merge import (
+        deep_merge,
+        strip_manifest_only_sections,
+        strip_reserved_sections,
+    )
 
     base_copy = copy.deepcopy(dict(base_snapshot))
     manifest_plugin = (
@@ -2490,58 +2493,64 @@ def merge_live_config_overlay(
     return full_snapshot
 
 
-def apply_host_live_config_state(
-    host: object,
+class HostConfigState(Protocol):
+    """Structural contract for host config revision, live overlay, and applied fingerprint state."""
+
+    _config_rev: int
+    _live_config: dict[str, Any] | None
+    applied_config_fingerprint: str | None
+    applied_config_loaded_at: str | None
+
+
+def _apply_live_config_state_on_target(
+    target: HostConfigState,
     *,
     mode: str,
     full_snapshot: Mapping[str, Any],
     config_rev: int | None = None,
 ) -> tuple[int, dict[str, Any] | None]:
-    """Update ``host._live_config`` and ``host._config_rev``; return ``(rev, prev_live)``."""
-    prev_live_obj = getattr(host, "_live_config", None)
+    prev_live_obj = getattr(target, "_live_config", None)
     prev_live = copy.deepcopy(prev_live_obj) if isinstance(prev_live_obj, dict) else None
     if mode == "temporary":
-        host._live_config = copy.deepcopy(dict(full_snapshot))  # type: ignore[attr-defined]
+        target._live_config = copy.deepcopy(dict(full_snapshot))
     else:
-        host._live_config = None  # type: ignore[attr-defined]
-    current_rev = int(getattr(host, "_config_rev", 0) or 0)
+        target._live_config = None
+    current_rev = int(getattr(target, "_config_rev", 0) or 0)
     if isinstance(config_rev, int) and not isinstance(config_rev, bool):
         next_rev = config_rev
         if next_rev > current_rev:
-            host._config_rev = next_rev  # type: ignore[attr-defined]
+            target._config_rev = next_rev
     else:
         next_rev = current_rev + 1
-        host._config_rev = next_rev  # type: ignore[attr-defined]
+        target._config_rev = next_rev
     return next_rev, prev_live
 
 
-def restore_host_live_config_sync(
+def _restore_live_config_on_target_sync(
     *,
     plugin_id: str,
-    host: object,
+    target: HostConfigState,
     expected_rev: int,
     prev_live_config: dict[str, Any] | None,
 ) -> None:
-    """Restore ``host._live_config`` under plugin lock if ``_config_rev`` still matches."""
-    from plugin.server.infrastructure.config_locking import get_plugin_update_lock
+    from plugin.core.config_locking import get_plugin_update_lock
 
     with get_plugin_update_lock(plugin_id):
-        if getattr(host, "_config_rev", None) == expected_rev:
-            host._live_config = prev_live_config  # type: ignore[attr-defined]
+        if getattr(target, "_config_rev", None) == expected_rev:
+            target._live_config = prev_live_config
 
 
-def commit_host_applied_config_sync(
+def _commit_applied_config_on_target_sync(
     *,
     plugin_id: str,
-    host: object,
+    target: HostConfigState,
     effective_config: Mapping[str, Any] | None = None,
     snapshot_fingerprint: str | None = None,
     effective_rev: int | None = None,
     expected_start_rev: int | None = None,
 ) -> None:
-    """Record applied config fingerprint/timestamp under lock if revision matches."""
-    from plugin.server.infrastructure.config_fingerprint import fingerprint_config
-    from plugin.server.infrastructure.config_locking import get_plugin_update_lock
+    from plugin.core.config_fingerprint import fingerprint_config
+    from plugin.core.config_locking import get_plugin_update_lock
 
     resolved_fp = (
         snapshot_fingerprint
@@ -2549,16 +2558,130 @@ def commit_host_applied_config_sync(
         else fingerprint_config(dict(effective_config or {}))
     )
     with get_plugin_update_lock(plugin_id):
-        current_rev = int(getattr(host, "_config_rev", 0) or 0)
+        current_rev = int(getattr(target, "_config_rev", 0) or 0)
         if effective_rev is not None:
             if current_rev <= effective_rev:
-                host._config_rev = effective_rev  # type: ignore[attr-defined]
-                host.applied_config_fingerprint = resolved_fp  # type: ignore[attr-defined]
-                host.applied_config_loaded_at = datetime.now(timezone.utc).isoformat()  # type: ignore[attr-defined]
+                target._config_rev = effective_rev
+                target.applied_config_fingerprint = resolved_fp
+                target.applied_config_loaded_at = datetime.now(timezone.utc).isoformat()
         elif expected_start_rev is not None and current_rev == expected_start_rev:
-            host._config_rev = current_rev + 1  # type: ignore[attr-defined]
-            host.applied_config_fingerprint = resolved_fp  # type: ignore[attr-defined]
-            host.applied_config_loaded_at = datetime.now(timezone.utc).isoformat()  # type: ignore[attr-defined]
+            target._config_rev = current_rev + 1
+            target.applied_config_fingerprint = resolved_fp
+            target.applied_config_loaded_at = datetime.now(timezone.utc).isoformat()
+
+
+def _commit_persisted_config_revision_on_target_locked(
+    target: HostConfigState,
+    fingerprint: str,
+) -> int:
+    target._live_config = None
+    next_rev = int(getattr(target, "_config_rev", 0) or 0) + 1
+    target._config_rev = next_rev
+    target.applied_config_fingerprint = fingerprint
+    target.applied_config_loaded_at = datetime.now(timezone.utc).isoformat()
+    return next_rev
+
+
+def _read_live_config_on_target_locked(
+    target: HostConfigState,
+) -> tuple[int, dict[str, Any] | None]:
+    rev = int(getattr(target, "_config_rev", 0) or 0)
+    if rev <= 0:
+        rev = 1
+        target._config_rev = rev
+    live = getattr(target, "_live_config", None)
+    return rev, (copy.deepcopy(live) if isinstance(live, dict) else None)
+
+
+def apply_host_live_config_state(
+    host: HostConfigState,
+    *,
+    mode: str,
+    full_snapshot: Mapping[str, Any],
+    config_rev: int | None = None,
+) -> tuple[int, dict[str, Any] | None]:
+    """Update ``host._live_config`` and ``host._config_rev``; return ``(rev, prev_live)``."""
+    if isinstance(host, PluginHost):
+        return host.apply_live_config_state(
+            mode=mode,
+            full_snapshot=full_snapshot,
+            config_rev=config_rev,
+        )
+    return _apply_live_config_state_on_target(
+        host,
+        mode=mode,
+        full_snapshot=full_snapshot,
+        config_rev=config_rev,
+    )
+
+
+def restore_host_live_config_sync(
+    *,
+    plugin_id: str,
+    host: HostConfigState,
+    expected_rev: int,
+    prev_live_config: dict[str, Any] | None,
+) -> None:
+    """Restore ``host._live_config`` under plugin lock if ``_config_rev`` still matches."""
+    if isinstance(host, PluginHost):
+        host.restore_live_config_sync(
+            expected_rev=expected_rev,
+            prev_live_config=prev_live_config,
+        )
+        return
+    _restore_live_config_on_target_sync(
+        plugin_id=plugin_id,
+        target=host,
+        expected_rev=expected_rev,
+        prev_live_config=prev_live_config,
+    )
+
+
+def commit_host_applied_config_sync(
+    *,
+    plugin_id: str,
+    host: HostConfigState,
+    effective_config: Mapping[str, Any] | None = None,
+    snapshot_fingerprint: str | None = None,
+    effective_rev: int | None = None,
+    expected_start_rev: int | None = None,
+) -> None:
+    """Record applied config fingerprint/timestamp under lock if revision matches."""
+    if isinstance(host, PluginHost):
+        host.commit_applied_config_sync(
+            effective_config=effective_config,
+            snapshot_fingerprint=snapshot_fingerprint,
+            effective_rev=effective_rev,
+            expected_start_rev=expected_start_rev,
+        )
+        return
+    _commit_applied_config_on_target_sync(
+        plugin_id=plugin_id,
+        target=host,
+        effective_config=effective_config,
+        snapshot_fingerprint=snapshot_fingerprint,
+        effective_rev=effective_rev,
+        expected_start_rev=expected_start_rev,
+    )
+
+
+def commit_host_persisted_config_revision_locked(
+    host: HostConfigState,
+    fingerprint: str,
+) -> int:
+    """Clear live overlay, bump ``_config_rev``, and record ``fingerprint`` under caller lock."""
+    if isinstance(host, PluginHost):
+        return host.commit_persisted_config_revision_locked(fingerprint)
+    return _commit_persisted_config_revision_on_target_locked(host, fingerprint)
+
+
+def read_host_live_config_locked(
+    host: HostConfigState,
+) -> tuple[int, dict[str, Any] | None]:
+    """Return ``(host._config_rev, host._live_config copy)`` under caller lock."""
+    if isinstance(host, PluginHost):
+        return host.read_live_config_locked()
+    return _read_live_config_on_target_locked(host)
 
 
 class PluginHost:
@@ -2665,7 +2788,7 @@ class PluginHost:
 
     def _prepare_startup_config_snapshot(self) -> tuple[dict[str, Any], int, str | None] | None:
         """Resolve the initial effective config under the per-plugin lock before spawn."""
-        from plugin.server.infrastructure.config_locking import get_plugin_update_lock
+        from plugin.core.config_locking import get_plugin_update_lock
         from plugin.server.infrastructure.config_resolver import resolve_plugin_config_from_path
 
         try:
@@ -2885,7 +3008,7 @@ class PluginHost:
                 ):
                     fingerprint = startup_result.get("config_fingerprint")
                     if isinstance(fingerprint, str) and fingerprint:
-                        from plugin.server.infrastructure.config_locking import (
+                        from plugin.core.config_locking import (
                             get_plugin_update_lock,
                         )
 
@@ -3118,6 +3241,61 @@ class PluginHost:
         """Send a newer permission snapshot to the running child."""
         await self.comm_manager.push_permissions(snapshot)
 
+    def apply_live_config_state(
+        self,
+        *,
+        mode: str,
+        full_snapshot: Mapping[str, Any],
+        config_rev: int | None = None,
+    ) -> tuple[int, dict[str, Any] | None]:
+        """Update ``self._live_config`` and ``self._config_rev``; return ``(rev, prev_live)``."""
+        return _apply_live_config_state_on_target(
+            self,
+            mode=mode,
+            full_snapshot=full_snapshot,
+            config_rev=config_rev,
+        )
+
+    def restore_live_config_sync(
+        self,
+        *,
+        expected_rev: int,
+        prev_live_config: dict[str, Any] | None,
+    ) -> None:
+        """Restore ``self._live_config`` under plugin lock if ``_config_rev`` still matches."""
+        _restore_live_config_on_target_sync(
+            plugin_id=self.plugin_id,
+            target=self,
+            expected_rev=expected_rev,
+            prev_live_config=prev_live_config,
+        )
+
+    def commit_applied_config_sync(
+        self,
+        *,
+        effective_config: Mapping[str, Any] | None = None,
+        snapshot_fingerprint: str | None = None,
+        effective_rev: int | None = None,
+        expected_start_rev: int | None = None,
+    ) -> None:
+        """Record applied config fingerprint/timestamp under lock if revision matches."""
+        _commit_applied_config_on_target_sync(
+            plugin_id=self.plugin_id,
+            target=self,
+            effective_config=effective_config,
+            snapshot_fingerprint=snapshot_fingerprint,
+            effective_rev=effective_rev,
+            expected_start_rev=expected_start_rev,
+        )
+
+    def commit_persisted_config_revision_locked(self, fingerprint: str) -> int:
+        """Clear live overlay, bump ``_config_rev``, and record ``fingerprint`` under caller lock."""
+        return _commit_persisted_config_revision_on_target_locked(self, fingerprint)
+
+    def read_live_config_locked(self) -> tuple[int, dict[str, Any] | None]:
+        """Return ``(_config_rev, _live_config copy)`` under caller lock, normalizing rev >= 1."""
+        return _read_live_config_on_target_locked(self)
+
     def _prepare_direct_config_update_sync(
         self,
         updates: Mapping[str, Any],
@@ -3126,7 +3304,7 @@ class PluginHost:
         config_rev: int | None,
     ) -> tuple[dict[str, Any], int, dict[str, Any] | None]:
         """Merge a partial direct update onto the host's effective config under lock."""
-        from plugin.server.infrastructure.config_locking import get_plugin_update_lock
+        from plugin.core.config_locking import get_plugin_update_lock
         from plugin.server.infrastructure.config_resolver import resolve_plugin_config_from_path
 
         with get_plugin_update_lock(self.plugin_id):
@@ -3152,8 +3330,7 @@ class PluginHost:
                         str(exc),
                     )
             full_snapshot = merge_live_config_overlay(base_snapshot, updates)
-            next_rev, prev_live = apply_host_live_config_state(
-                self,
+            next_rev, prev_live = self.apply_live_config_state(
                 mode=mode,
                 full_snapshot=full_snapshot,
                 config_rev=config_rev,
@@ -3161,7 +3338,7 @@ class PluginHost:
             return full_snapshot, next_rev, prev_live
 
     def _read_config_rev_sync(self) -> int:
-        from plugin.server.infrastructure.config_locking import get_plugin_update_lock
+        from plugin.core.config_locking import get_plugin_update_lock
 
         with get_plugin_update_lock(self.plugin_id):
             return int(getattr(self, "_config_rev", 0) or 0)
@@ -3243,9 +3420,7 @@ class PluginHost:
         except Exception:
             if merged_temporarily and effective_rev is not None:
                 await asyncio.to_thread(
-                    restore_host_live_config_sync,
-                    plugin_id=self.plugin_id,
-                    host=self,
+                    self.restore_live_config_sync,
                     expected_rev=effective_rev,
                     prev_live_config=prev_live,
                 )
@@ -3257,9 +3432,7 @@ class PluginHost:
             and result.get("success") is False
         ):
             await asyncio.to_thread(
-                restore_host_live_config_sync,
-                plugin_id=self.plugin_id,
-                host=self,
+                self.restore_live_config_sync,
                 expected_rev=effective_rev,
                 prev_live_config=prev_live,
             )
@@ -3285,9 +3458,7 @@ class PluginHost:
         sync_without_handler = mode == "sync" and not handler_called
         if not is_failed and not is_stale and not config_not_applied and not sync_without_handler:
             await asyncio.to_thread(
-                commit_host_applied_config_sync,
-                plugin_id=self.plugin_id,
-                host=self,
+                self.commit_applied_config_sync,
                 effective_config=effective_config,
                 effective_rev=effective_rev,
                 expected_start_rev=start_rev,

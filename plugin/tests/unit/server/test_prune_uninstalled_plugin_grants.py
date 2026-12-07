@@ -525,21 +525,21 @@ def test_dangling_manifest_link_in_unreadable_entry_skips_the_pass(
 def test_forget_many_does_not_write_when_nothing_drops(monkeypatch):
     store = permission_service.permission_store
     _grant("kept")
-    rev_before = store._resolve_store()[0].state_rev
+    rev_before = store._resolve_store().state_rev
     saves = []
     monkeypatch.setattr(store, "_mutate_store", lambda *args, **kwargs: saves.append(1))
 
     assert store.forget_many(["absent"]) == []
     assert store.forget_many(["kept"], should_forget=lambda *_: False) == []
     assert saves == []
-    assert store._resolve_store()[0].state_rev == rev_before
+    assert store._resolve_store().state_rev == rev_before
 
 
 def test_forget_many_drop_saves_the_whole_document_once(tmp_path, monkeypatch):
     store = permission_service.permission_store
     _grant("kept")
     _grant("gone")
-    rev_before = store._resolve_store()[0].state_rev
+    rev_before = store._resolve_store().state_rev
     saved = []
     original = store._mutate_store
     monkeypatch.setattr(
@@ -550,7 +550,7 @@ def test_forget_many_drop_saves_the_whole_document_once(tmp_path, monkeypatch):
 
     assert store.forget_many(["gone"]) == ["gone"]
     assert len(saved) == 1
-    assert store._resolve_store()[0].state_rev == rev_before + 1
+    assert store._resolve_store().state_rev == rev_before + 1
     assert _grants_on_disk(tmp_path) == {"kept"}
 
 
@@ -694,6 +694,7 @@ def test_grant_pruning_and_source_binding_work_for_compact_generations(
     monkeypatch: pytest.MonkeyPatch,
     removed_after_grants: datetime,
 ) -> None:
+    from plugin.server.application.install_source.manager import InstallSourceManager
     from plugin.server.infrastructure.host_state_store import (
         HostStateStore,
         make_install_key,
@@ -724,19 +725,13 @@ def test_grant_pruning_and_source_binding_work_for_compact_generations(
     store.mutate(_seed_active)
     _grant("compact_demo")
 
-    class _CompactLock(_Lock):
-        def __init__(self, *entries: LockEntry) -> None:
-            super().__init__(*entries, root=plugin_roots)
-            self.host_state_store = store
-
-    # While active in HostStateStore under .g/1234abcd/compact_demo, source resolves and grants stay protected.
-    active_lock = _CompactLock(
-        _entry(
-            "compact_demo",
-            directory_name=".g/1234abcd/compact_demo",
-            removed_at=removed_after_grants,
-        )
+    active_lock = InstallSourceManager(
+        lock_path=tmp_path / "compact_plugins.lock.json",
+        builtin_root=plugin_roots / "builtin",
+        user_root=user_root,
+        host_state_store=store,
     )
+    active_lock.load()
     monkeypatch.setattr(
         "plugin.server.application.install_source.get_install_source_manager",
         lambda: active_lock,

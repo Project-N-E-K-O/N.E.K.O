@@ -18,6 +18,10 @@ from plugin.server.application.plugins import (
 )
 from plugin.server.application.plugins import consent_service as service
 from plugin.server.domain.errors import ServerDomainError
+from plugin.server.infrastructure.host_state_store import (
+    HOST_STATE_FILENAME,
+    HostStateStore,
+)
 from plugin.server.infrastructure.plugin_consent import PluginConsentStore
 from plugin.server.infrastructure.capability_reports import CapabilityReportStore
 
@@ -42,8 +46,18 @@ def _isolate_operation_file_lock(monkeypatch, tmp_path):
 
 
 @pytest.fixture
-def store(tmp_path):
-    return PluginConsentStore(ConfigManager(tmp_path))
+def manager(tmp_path):
+    return ConfigManager(tmp_path)
+
+
+@pytest.fixture
+def store(manager):
+    return PluginConsentStore(
+        HostStateStore(
+            path=manager.get_runtime_config_path(HOST_STATE_FILENAME),
+            config_manager=manager,
+        )
+    )
 
 
 class Decisions:
@@ -72,7 +86,7 @@ def decisions():
 
 
 def seed_legacy(store, plugins):
-    path = store._manager_override.get_runtime_config_path("plugin_consents.json")
+    path = store._resolve_store().path.parent / "plugin_consents.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"schema_version": 2, "plugins": plugins}), encoding="utf-8")
     return path
@@ -354,7 +368,7 @@ def test_source_revision_bounds_the_files_it_stats(tmp_path, monkeypatch):
     assert analysis.source_revision(tmp_path, "1") != initial
 
 
-def test_legacy_store_only_deletes_entries(store):
+def test_legacy_store_only_deletes_entries(store, manager):
     seed_legacy(
         store,
         {
@@ -364,24 +378,29 @@ def test_legacy_store_only_deletes_entries(store):
     )
     assert not hasattr(store, "decide") and not hasattr(store, "update")
     store.delete("demo")
-    reread = PluginConsentStore(store._manager_override)
+    reread = PluginConsentStore(
+        HostStateStore(
+            path=manager.get_runtime_config_path(HOST_STATE_FILENAME),
+            config_manager=manager,
+        )
+    )
     assert reread.read("demo") == {}
     assert reread.read("other")["decision"] == "denied"
     store.delete("demo")
 
 
-def test_failed_save_does_not_overwrite_invalid_store(store):
+def test_failed_save_does_not_overwrite_invalid_store(store, manager):
     seed_legacy(store, {"demo": {"decision": "approved", "approved_capabilities": []}})
     assert store.read("demo")["decision"] == "approved"
-    store._manager_override.fail = True
+    manager.fail = True
     with pytest.raises(ServerDomainError) as error:
         store.delete("demo")
     assert error.value.code == "PLUGIN_CONSENT_WRITE_FAILED"
     assert store.read("demo")["decision"] == "approved"
-    store._manager_override.fail = False
-    path = store._manager_override.get_runtime_config_path("plugin_host_state.json")
+    manager.fail = False
+    path = manager.get_runtime_config_path(HOST_STATE_FILENAME)
     path.write_text("not json")
-    restored = PluginConsentStore(store._manager_override)
+    restored = PluginConsentStore(HostStateStore(path=path, config_manager=manager))
     with pytest.raises(ServerDomainError) as error:
         restored.delete("demo")
     assert error.value.code == "PLUGIN_CONSENT_READ_FAILED"
@@ -1390,8 +1409,8 @@ async def test_market_replacement_notifies_only_after_real_transaction_commit(
         assert notifications == [result.plugin_dir]
 
 
-def test_v1_consent_document_is_rejected(store):
-    path = store._manager_override.get_runtime_config_path("plugin_consents.json")
+def test_v1_consent_document_is_rejected(store, manager):
+    path = manager.get_runtime_config_path("plugin_consents.json")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         json.dumps(
@@ -1409,7 +1428,12 @@ def test_v1_consent_document_is_rejected(store):
         ),
         encoding="utf-8",
     )
-    restored = PluginConsentStore(store._manager_override)
+    restored = PluginConsentStore(
+        HostStateStore(
+            path=manager.get_runtime_config_path(HOST_STATE_FILENAME),
+            config_manager=manager,
+        )
+    )
     assert restored.read("demo") == {}
 
 
@@ -1642,7 +1666,12 @@ def test_consent_store_delete_notifies_permissions_changed_and_handles_maintenan
             cloudsave_runtime.assert_cloudsave_writable(self, operation="save", target=name)
 
     mgr = FencedConfigManager(tmp_path)
-    store = PluginConsentStore(mgr)
+    store = PluginConsentStore(
+        HostStateStore(
+            path=mgr.get_runtime_config_path(HOST_STATE_FILENAME),
+            config_manager=mgr,
+        )
+    )
     seed_legacy(
         store,
         {

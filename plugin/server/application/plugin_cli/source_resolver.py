@@ -110,27 +110,13 @@ class PluginSourceResolver:
         dirs: list[Path] = []
         seen: set[str] = set()
 
-        def _append(path: Path) -> None:
-            resolved = path.resolve(strict=False)
+        for item in catalog.list_active_user_plugin_dirs():
+            resolved = item.path.resolve(strict=False)
             key = _compare_key(resolved)
             if key in seen:
-                return
+                continue
             seen.add(key)
             dirs.append(resolved)
-
-        snap = catalog.healthy_snapshot()
-        pending_gc_keys = catalog.pending_gc_rel_keys(snap)
-        for pid, inst in catalog.active_user_install_records(snap):
-            candidate = catalog.candidate_from_user_install(
-                pid,
-                inst,
-                pending_gc_keys=pending_gc_keys,
-            )
-            if candidate is not None:
-                _append(candidate.plugin_dir)
-
-        for dropin_dir in catalog.scan_unmanaged_manual_dropins():
-            _append(dropin_dir)
 
         return dirs
 

@@ -4,19 +4,22 @@ import asyncio
 import copy
 import inspect
 from collections.abc import Mapping
-from typing import Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from plugin._types.exceptions import PluginError
+from plugin.core.config_fingerprint import fingerprint_config
+from plugin.core.config_locking import get_plugin_update_lock
+from plugin.core.config_merge import strip_reserved_sections
 from plugin.logging_config import get_logger
 from plugin.server.domain import IO_RUNTIME_ERRORS
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure.config_access import get_config_access
-from plugin.server.infrastructure.config_fingerprint import fingerprint_config
-from plugin.server.infrastructure.config_locking import get_plugin_update_lock
-from plugin.server.infrastructure.config_merge import strip_reserved_sections
 from plugin.server.infrastructure.config_profiles_write import update_profile_config
 from plugin.server.infrastructure.config_resolver import resolve_plugin_config
 from plugin.server.infrastructure.config_updates import update_plugin_config
+
+if TYPE_CHECKING:
+    from plugin.core.host import HostConfigState
 
 logger = get_logger("server.application.config.hot_update")
 _QUARANTINED_HOST_ATTR = "_neko_startup_quarantined"
@@ -96,7 +99,7 @@ def _resolve_effective_snapshot(plugin_id: str) -> tuple[dict[str, object], str]
 def _prepare_hot_update_snapshot_sync(
     *,
     plugin_id: str,
-    host: object,
+    host: HostConfigState,
     mode: str,
     profile_name: str | None,
     normalized_updates: dict[str, object],
@@ -269,10 +272,11 @@ async def hot_update_plugin_config(
             details={"plugin_id": plugin_id},
         )
 
+    host_state = cast("HostConfigState", host)
     prepared = await asyncio.to_thread(
         _prepare_hot_update_snapshot_sync,
         plugin_id=plugin_id,
-        host=host,
+        host=host_state,
         mode=normalized_mode,
         profile_name=profile_name,
         normalized_updates=normalized_updates,
@@ -284,6 +288,18 @@ async def hot_update_plugin_config(
     snapshot_fingerprint: str = prepared["snapshot_fingerprint"]
     config_rev: int = prepared["config_rev"]
     prev_live_config: dict[str, Any] | None = prepared["prev_live_config"]
+
+    async def _restore_temporary_live_config() -> None:
+        if normalized_mode == "temporary":
+            from plugin.core.host import restore_host_live_config_sync
+
+            await asyncio.to_thread(
+                restore_host_live_config_sync,
+                plugin_id=plugin_id,
+                host=host_state,
+                expected_rev=config_rev,
+                prev_live_config=prev_live_config,
+            )
 
     host_adapter = cast(_SupportsConfigUpdate, host)
     try:
@@ -312,16 +328,7 @@ async def hot_update_plugin_config(
             response_payload["profile"] = profile_name
         return response_payload
     except (PluginError, *IO_RUNTIME_ERRORS) as exc:
-        if normalized_mode == "temporary":
-            from plugin.core.host import restore_host_live_config_sync
-
-            await asyncio.to_thread(
-                restore_host_live_config_sync,
-                plugin_id=plugin_id,
-                host=host,
-                expected_rev=config_rev,
-                prev_live_config=prev_live_config,
-            )
+        await _restore_temporary_live_config()
         logger.warning(
             "CONFIG_UPDATE command failed for plugin {}: err_type={}, err={}",
             plugin_id,
@@ -336,16 +343,7 @@ async def hot_update_plugin_config(
         ) from exc
 
     if isinstance(result_obj, Mapping) and result_obj.get("success") is False:
-        if normalized_mode == "temporary":
-            from plugin.core.host import restore_host_live_config_sync
-
-            await asyncio.to_thread(
-                restore_host_live_config_sync,
-                plugin_id=plugin_id,
-                host=host,
-                expected_rev=config_rev,
-                prev_live_config=prev_live_config,
-            )
+        await _restore_temporary_live_config()
         error_msg = result_obj.get("error")
         raise ServerDomainError(
             code="PLUGIN_CONFIG_HOT_UPDATE_FAILED",
@@ -411,7 +409,7 @@ async def hot_update_plugin_config(
     await asyncio.to_thread(
         commit_host_applied_config_sync,
         plugin_id=plugin_id,
-        host=host,
+        host=host_state,
         snapshot_fingerprint=snapshot_fingerprint,
         effective_rev=config_rev,
     )

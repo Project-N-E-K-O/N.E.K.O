@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import copy
 import threading
-from pathlib import Path
+from collections.abc import Mapping
 from typing import Any
 
 from plugin.sdk.shared.permissions.catalog import PERMISSIONS
@@ -30,7 +30,15 @@ LEGACY_FILENAME = "plugin_consents.json"
 SCHEMA_VERSION = 2
 
 
-def _permissions_to_consent_view(perms: dict[str, Any]) -> dict[str, Any]:
+def permissions_to_consent_view(
+    perms: Mapping[str, Any] | None,
+    *,
+    plugin_id: str | None = None,
+) -> dict[str, Any]:
+    """Project a plugin's permission record into the consent dialog view."""
+    del plugin_id
+    if not perms:
+        return {}
     grants = perms.get("permissions") or {}
     granted = sorted(
         {
@@ -74,37 +82,20 @@ def _consent_error(code: str, message: str, *, corrupt_locked: bool = False) -> 
 
 
 class PluginConsentStore:
-    def __init__(self, manager=None, *, host_state_store: HostStateStore | None = None):
-        if host_state_store is None and isinstance(manager, HostStateStore):
-            host_state_store, manager = manager, None
-        self._manager_override = manager
+    def __init__(self, host_state_store: HostStateStore | None = None) -> None:
         self._host_state_store_override = host_state_store
         self._lock = threading.RLock()
-        self._owned_store: HostStateStore | None = None
-        self._owned_store_path: Path | None = None
 
-    def _resolve_store(self) -> tuple[HostStateStore, Path | None]:
+    def _resolve_store(self) -> HostStateStore:
         if self._host_state_store_override is not None:
-            return self._host_state_store_override, None
-        if self._manager_override is not None:
-            try:
-                path = Path(self._manager_override.get_runtime_config_path(HOST_STATE_FILENAME))
-            except (OSError, ValueError) as exc:
-                raise _consent_error("PLUGIN_CONSENT_READ_FAILED", "Plugin consent storage is unavailable") from exc
-            config_dir = path.parent
-            if self._owned_store is None or self._owned_store_path != path:
-                cm = self._manager_override if hasattr(self._manager_override, "assert_json_config_writable") else None
-                self._owned_store = HostStateStore(path=path, config_manager=cm)
-                self._owned_store_path = path
-            return self._owned_store, config_dir
-        return get_host_state_store(), None
+            return self._host_state_store_override
+        return get_host_state_store()
 
     def _ensure_ready(self) -> HostStateStore:
-        store, config_dir = self._resolve_store()
+        store = self._resolve_store()
         try:
             if not store.path.exists():
-                kwargs: dict[str, Any] = {"data_root": config_dir, "config_dir": config_dir} if config_dir else {}
-                ensure_imported_or_load(store, **kwargs)
+                ensure_imported_or_load(store)
             else:
                 store.refresh_if_changed()
         except ServerDomainError as exc:
@@ -124,7 +115,7 @@ class PluginConsentStore:
                 perms = store.get_permissions_record(plugin_id)
             except ServerDomainError as exc:
                 raise _consent_error("PLUGIN_CONSENT_READ_FAILED", "Plugin consent records could not be read", corrupt_locked=store.corrupt_locked) from exc
-            return _permissions_to_consent_view(perms)
+            return permissions_to_consent_view(perms, plugin_id=plugin_id)
 
     def delete(self, plugin_id: str) -> None:
         with self._lock:

@@ -24,6 +24,10 @@ from plugin.server.application.plugins import (
 )
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure import plugin_permissions
+from plugin.server.infrastructure.host_state_store import (
+    HOST_STATE_FILENAME,
+    HostStateStore,
+)
 from plugin.server.infrastructure.plugin_permissions import (
     LEGACY_APPROVED,
     LEGACY_DENIED,
@@ -74,7 +78,11 @@ def env(monkeypatch, tmp_path):
 
     sources: dict[str, PluginSource] = {}
     manager = Manager(tmp_path / "config")
-    store = PluginPermissionStore(manager, source_resolver=sources.get)
+    host_store = HostStateStore(
+        path=manager.get_runtime_config_path(HOST_STATE_FILENAME),
+        config_manager=manager,
+    )
+    store = PluginPermissionStore(host_store, source_resolver=sources.get)
     monkeypatch.setattr(permission_service, "permission_store", store)
     monkeypatch.setattr(permission_service, "current_source", sources.get)
     monkeypatch.setattr(permission_service, "_last_records", {})

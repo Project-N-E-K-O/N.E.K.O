@@ -587,18 +587,8 @@ def _installed_plugins(
             builtin_root=plugins_root,
             host_state_store=store,
         )
-        snap = catalog.healthy_snapshot()
-        pending_gc_keys = catalog.pending_gc_rel_keys(snap)
-        for pid, inst in catalog.active_user_install_records(snap):
-            candidate = catalog.candidate_from_user_install(
-                pid,
-                inst,
-                pending_gc_keys=pending_gc_keys,
-            )
-            if candidate is not None:
-                _record(candidate.plugin_dir)
-        for dropin_dir in catalog.scan_unmanaged_manual_dropins():
-            _record(dropin_dir)
+        for item in catalog.list_active_user_plugin_dirs():
+            _record(item.path)
         return installed
 
     for manifest_path in plugins_root.glob("*/plugin.toml"):

@@ -17,6 +17,10 @@ from plugin.server.application.install_source.models import (
 )
 from plugin.server.application.plugins import permission_service
 from plugin.server.domain.errors import ServerDomainError
+from plugin.server.infrastructure.host_state_store import (
+    HOST_STATE_FILENAME,
+    HostStateStore,
+)
 from plugin.server.infrastructure.plugin_permissions import (
     LEGACY_APPROVED,
     LEGACY_DENIAL_SUPERSEDED,
@@ -51,6 +55,13 @@ class ConfigManager:
         if self.fail_name is not None and self.fail_name == name:
             raise OSError("disk full")
         self.saves += 1
+
+
+def _host_store(manager: ConfigManager) -> HostStateStore:
+    return HostStateStore(
+        path=manager.get_runtime_config_path(HOST_STATE_FILENAME),
+        config_manager=manager,
+    )
 
 
 @pytest.fixture
@@ -121,7 +132,7 @@ def test_legacy_approval_imports_as_anytime_legacy_any_with_new_ids(manager):
             }
         ),
     )
-    store = PluginPermissionStore(manager, source_resolver=lambda _pid: MARKET)
+    store = PluginPermissionStore(_host_store(manager), source_resolver=lambda _pid: MARKET)
 
     record = store.read("reader")
 
@@ -157,7 +168,7 @@ def test_legacy_file_is_archived_byte_for_byte_unchanged(manager):
     )
     legacy_path = _write_legacy(manager, original)
     before = legacy_path.read_bytes()
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
 
     store.read("a")
     archived = _archived_legacy(manager)
@@ -181,7 +192,7 @@ def test_empty_plugin_id_aborts_import_fail_closed(manager):
             }
         ),
     )
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
 
     assert store.read("") == {}
     assert set(store.read("ok")["permissions"]) == {MEMORY_READ}
@@ -194,7 +205,7 @@ def test_legacy_denial_marks_the_whole_plugin_denied(manager):
         manager,
         _legacy({"blocked": {"decision": "denied", "approved_capabilities": []}}),
     )
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
 
     record = store.read("blocked")
 
@@ -214,7 +225,7 @@ def test_unknown_names_are_skipped_and_malformed_records_abort_import(manager):
             }
         ),
     )
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
 
     assert set(store.read("mixed")["permissions"]) == {MEMORY_READ}
     summary = store.legacy_import()
@@ -227,24 +238,24 @@ def test_unknown_names_are_skipped_and_malformed_records_abort_import(manager):
     ):
         bad_mgr = ConfigManager(manager.root / f"bad_{next(iter(bad_record))}")
         _write_legacy(bad_mgr, _legacy(bad_record))
-        bad_store = PluginPermissionStore(bad_mgr)
+        bad_store = PluginPermissionStore(_host_store(bad_mgr))
         assert bad_store.read("x") == {}
         assert bad_store.legacy_import()["plugins"] == 0
 
 
 def test_import_happens_once_even_if_legacy_file_changes_later(manager):
     legacy_path = _write_legacy(manager, _legacy({}))
-    PluginPermissionStore(manager).read("x")
+    PluginPermissionStore(_host_store(manager)).read("x")
     legacy_path.write_text(
         json.dumps(_legacy({"x": {"decision": "approved", "approved_capabilities": ["memory.read"]}})),
         encoding="utf-8",
     )
 
-    assert PluginPermissionStore(manager).read("x") == {}
+    assert PluginPermissionStore(_host_store(manager)).read("x") == {}
 
 
 def test_missing_legacy_file_records_absent(manager):
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
 
     assert store.read("x") == {}
     assert store.legacy_import()["status"] == "absent"
@@ -257,7 +268,7 @@ def test_missing_legacy_file_records_absent(manager):
 )
 def test_unreadable_legacy_content_aborts_fail_closed_and_is_left_alone(manager, content):
     _write_legacy(manager, content)
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
 
     assert store.read("x") == {}
     assert store.legacy_import()["plugins"] == 0
@@ -267,7 +278,7 @@ def test_legacy_io_error_fails_loudly_and_retries_next_time(manager):
     manager.root.mkdir(parents=True)
     # A directory where the file should be: reading it raises an OSError.
     (manager.root / "plugin_consents.json").mkdir()
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
 
     with pytest.raises(ServerDomainError) as captured:
         store.read("x")
@@ -289,7 +300,7 @@ def test_import_fails_loudly_when_first_save_fails_and_retries_next_time(manager
         _legacy({"x": {"decision": "approved", "approved_capabilities": ["memory.read"]}}),
     )
     manager.fail = OSError("disk full")
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
 
     with pytest.raises(ServerDomainError) as captured:
         store.read("x")
@@ -313,7 +324,7 @@ def test_source_resolver_failure_imports_without_source(manager):
     def boom(_plugin_id):
         raise RuntimeError("lock unavailable")
 
-    record = PluginPermissionStore(manager, source_resolver=boom).read("x")
+    record = PluginPermissionStore(_host_store(manager), source_resolver=boom).read("x")
 
     assert record["source"] is None
     assert set(record["permissions"]) == {MEMORY_READ}
@@ -359,7 +370,7 @@ def test_source_resolver_failure_imports_without_source(manager):
 def test_unreadable_store_raises_and_is_never_overwritten(manager, content, code):
     manager.root.mkdir(parents=True)
     _new_file(manager).write_text(content, encoding="utf-8")
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
 
     for call in (lambda: store.read("x"), lambda: store.decide("x", MEMORY_READ, "granted")):
         with pytest.raises(ServerDomainError) as captured:
@@ -380,7 +391,7 @@ def test_newer_store_version_reports_found_and_supported_versions(manager):
     )
 
     with pytest.raises(ServerDomainError) as captured:
-        PluginPermissionStore(manager).read("x")
+        PluginPermissionStore(_host_store(manager)).read("x")
 
     assert captured.value.details["schema_version"] == 7
     assert captured.value.details["supported_schema_version"] == 1
@@ -391,7 +402,7 @@ def test_store_io_error_is_a_retryable_read_failure(manager):
     _new_file(manager).mkdir()  # reading a directory raises an OSError
 
     with pytest.raises(ServerDomainError) as captured:
-        PluginPermissionStore(manager).read("x")
+        PluginPermissionStore(_host_store(manager)).read("x")
 
     assert captured.value.code == "PLUGIN_PERMISSIONS_READ_FAILED"
     assert captured.value.status_code == 503
@@ -418,7 +429,7 @@ async def _get(path: str):
 
 @pytest.fixture
 def api_store(monkeypatch, manager):
-    store = PluginPermissionStore(manager, source_resolver=lambda _pid: None)
+    store = PluginPermissionStore(_host_store(manager), source_resolver=lambda _pid: None)
     monkeypatch.setattr(permission_service, "permission_store", store)
     monkeypatch.setattr(permission_service, "current_source", lambda _pid: None)
     return store
@@ -475,7 +486,7 @@ async def test_read_api_reports_io_failure_as_retryable(api_store, manager):
 
 
 def test_write_failure_raises_and_keeps_previous_state(manager):
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
     store.decide("x", MEMORY_READ, "granted")
     manager.fail = PermissionError("locked")
 
@@ -487,7 +498,7 @@ def test_write_failure_raises_and_keeps_previous_state(manager):
 
 
 def test_non_os_write_errors_are_reported_too(manager):
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
     store.read("x")
     manager.fail = RuntimeError("maintenance mode")
 
@@ -507,7 +518,7 @@ def test_user_decision_replaces_legacy_any_grant(manager):
         manager,
         _legacy({"x": {"decision": "approved", "approved_capabilities": ["memory.read"]}}),
     )
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
 
     record = store.decide("x", "memory.read", "granted", condition="anytime")
 
@@ -518,7 +529,7 @@ def test_user_decision_replaces_legacy_any_grant(manager):
 
 
 def test_decide_validates_input(manager):
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
     with pytest.raises(ValueError):
         store.decide("x", MEMORY_READ, "once")
     with pytest.raises(ValueError):
@@ -528,7 +539,7 @@ def test_decide_validates_input(manager):
 
 
 def test_clear_returns_a_permission_to_undecided(manager):
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
     store.decide("x", MEMORY_READ, "granted")
 
     entry = store.clear("x", MEMORY_READ)["permissions"][MEMORY_READ]
@@ -536,7 +547,7 @@ def test_clear_returns_a_permission_to_undecided(manager):
 
 
 def test_decide_and_clear_reject_ids_outside_the_vocabulary(manager):
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
 
     for permission_id in ("system.unknown:read", "", None):
         with pytest.raises(ValueError):
@@ -551,7 +562,7 @@ def test_decide_and_clear_reject_ids_outside_the_vocabulary(manager):
 
 
 def test_legacy_names_resolve_to_permission_ids_in_decide_and_clear(manager):
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
 
     record = store.decide("x", "memory.read", "granted")
     assert list(record["permissions"]) == [MEMORY_READ]
@@ -560,7 +571,7 @@ def test_legacy_names_resolve_to_permission_ids_in_decide_and_clear(manager):
 
 
 def test_clear_removes_a_stored_id_the_vocabulary_no_longer_has(manager):
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
     store.decide("x", MEMORY_READ, "granted")
     document = json.loads(_new_file(manager).read_text(encoding="utf-8"))
     document["plugins"]["x"]["permissions"]["permissions"]["system.retired:read"] = {
@@ -570,7 +581,7 @@ def test_clear_removes_a_stored_id_the_vocabulary_no_longer_has(manager):
         "decided_at": "2026-01-01T00:00:00Z",
     }
     _new_file(manager).write_text(json.dumps(document), encoding="utf-8")
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
 
     record = store.clear("x", "system.retired:read")
 
@@ -580,7 +591,7 @@ def test_clear_removes_a_stored_id_the_vocabulary_no_longer_has(manager):
 
 
 def test_clearing_a_dropped_id_while_the_source_changes_commits_the_change(manager):
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
     store.decide("x", MEMORY_READ, "granted", source=MARKET)
     document = json.loads(_new_file(manager).read_text(encoding="utf-8"))
     document["plugins"]["x"]["permissions"]["permissions"]["system.retired:read"] = {
@@ -590,7 +601,7 @@ def test_clearing_a_dropped_id_while_the_source_changes_commits_the_change(manag
         "decided_at": "2026-01-01T00:00:00Z",
     }
     _new_file(manager).write_text(json.dumps(document), encoding="utf-8")
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
 
     record = store.clear("x", "system.retired:read", source=MANUAL)
 
@@ -607,13 +618,13 @@ def test_a_new_id_stored_here_reads_like_a_dropped_id_without_it_in_the_vocabula
     from plugin.sdk.shared.permissions import catalog
 
     listen = "system.network:listen"
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
     store.decide("x", MEMORY_READ, "granted")
     assert list(store.decide("x", listen, "granted")["permissions"]) == [MEMORY_READ, listen]
 
     older = MappingProxyType({key: spec for key, spec in catalog.PERMISSIONS.items() if key != listen})
     monkeypatch.setattr(catalog, "PERMISSIONS", older)
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
 
     # Kept and readable, other grants untouched; no new decision for it.
     assert set(store.read("x")["permissions"]) == {MEMORY_READ, listen}
@@ -629,7 +640,7 @@ def test_a_new_id_stored_here_reads_like_a_dropped_id_without_it_in_the_vocabula
 
 
 def test_unknown_source_keeps_last_known_source_and_grants(manager):
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
     store.decide("x", MEMORY_READ, "granted", source=MARKET)
 
     record = store.sync_source("x", None)
@@ -639,7 +650,7 @@ def test_unknown_source_keeps_last_known_source_and_grants(manager):
 
 
 def test_first_known_source_binds_without_invalidating(manager):
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
     store.decide("x", MEMORY_READ, "granted", source=None)
 
     record = store.sync_source("x", MARKET)
@@ -654,7 +665,7 @@ def test_changed_source_discards_grants_and_never_restores_them(manager):
         manager,
         _legacy({"x": {"decision": "denied", "approved_capabilities": []}}),
     )
-    store = PluginPermissionStore(manager, source_resolver=lambda _pid: MARKET)
+    store = PluginPermissionStore(_host_store(manager), source_resolver=lambda _pid: MARKET)
     store.decide("x", MEMORY_READ, "granted", source=MARKET)
 
     switched = store.sync_source("x", MANUAL)
@@ -670,7 +681,7 @@ def test_changed_source_discards_grants_and_never_restores_them(manager):
 
 
 def test_fingerprint_change_alone_is_a_source_change(manager):
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
     store.decide("x", MEMORY_READ, "granted", source=MARKET)
 
     record = store.sync_source("x", PluginSource("market", "m-2"))
@@ -679,7 +690,7 @@ def test_fingerprint_change_alone_is_a_source_change(manager):
 
 
 def test_decide_under_a_new_source_starts_from_scratch(manager):
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
     store.decide("x", MEMORY_READ, "granted", source=MARKET)
 
     record = store.decide("x", CONVERSATIONS_READ, "denied", source=MANUAL)
@@ -688,7 +699,7 @@ def test_decide_under_a_new_source_starts_from_scratch(manager):
 
 
 def test_sync_source_does_not_create_records(manager):
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
     assert store.sync_source("x", MARKET) == {}
     assert store.read("x") == {}
 
@@ -699,7 +710,7 @@ def test_sync_source_does_not_create_records(manager):
 
 
 def test_forget_removes_all_grants_and_restore_puts_them_back(manager):
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
     store.decide("x", MEMORY_READ, "granted", source=MARKET)
     store.decide("y", MEMORY_READ, "granted")
 
@@ -827,7 +838,7 @@ def test_current_source_scan_skips_removed_and_requires_a_unique_match(install_s
 def test_permission_record_falls_back_to_last_known_source(
     install_sources, monkeypatch, manager
 ):
-    store = PluginPermissionStore(manager, source_resolver=permission_service.current_source)
+    store = PluginPermissionStore(_host_store(manager), source_resolver=permission_service.current_source)
     monkeypatch.setattr(permission_service, "permission_store", store)
     install_sources["manager"] = FakeInstallSources([_lock_entry(channel="manual")])
     permission_service.decide_permission("demo", MEMORY_READ, "granted")
@@ -862,7 +873,7 @@ def test_legacy_import_takes_source_from_install_record(install_sources, manager
         manager,
         _legacy({"demo": {"decision": "approved", "approved_capabilities": ["messages.push"]}}),
     )
-    store = PluginPermissionStore(manager, source_resolver=permission_service.current_source)
+    store = PluginPermissionStore(_host_store(manager), source_resolver=permission_service.current_source)
 
     assert store.read("demo")["source"] == MANUAL.to_dict()
 
@@ -905,7 +916,7 @@ def test_registry_lock_timeout_is_an_unknown_source(monkeypatch):
 
 
 def test_first_binding_write_failure_still_returns_the_view(manager):
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
     store.decide("x", MEMORY_READ, "granted", source=None)
     manager.fail = OSError("disk full")
 
@@ -920,7 +931,7 @@ def test_first_binding_write_failure_still_returns_the_view(manager):
 
 
 def test_source_change_write_failure_is_reported(manager):
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
     store.decide("x", MEMORY_READ, "granted", source=MARKET)
     manager.fail = OSError("disk full")
 
@@ -930,7 +941,7 @@ def test_source_change_write_failure_is_reported(manager):
 
 
 def test_unchanged_source_does_not_write(manager):
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
     store.decide("x", MEMORY_READ, "granted", source=MARKET)
     saves = manager.saves
 
@@ -944,7 +955,7 @@ def test_clear_on_legacy_denied_record_stores_an_undecided_exception(manager):
         manager,
         _legacy({"x": {"decision": "denied", "approved_capabilities": []}}),
     )
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
     store.decide("x", MEMORY_READ, "granted")
 
     record = store.clear("x", MEMORY_READ)
@@ -959,7 +970,7 @@ def test_clear_on_legacy_denied_record_stores_an_undecided_exception(manager):
 
 
 def test_clear_on_ordinary_record_keeps_a_timed_undecided_entry(manager):
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
     store.decide("x", MEMORY_READ, "granted")
     saves = manager.saves
 
@@ -970,7 +981,7 @@ def test_clear_on_ordinary_record_keeps_a_timed_undecided_entry(manager):
 
 
 def test_permission_record_never_saves(install_sources, monkeypatch, manager):
-    store = PluginPermissionStore(manager, source_resolver=permission_service.current_source)
+    store = PluginPermissionStore(_host_store(manager), source_resolver=permission_service.current_source)
     monkeypatch.setattr(permission_service, "permission_store", store)
     store.decide("demo", MEMORY_READ, "granted", source=MARKET)
     store.decide("unbound", MEMORY_READ, "granted", source=None)
@@ -1010,7 +1021,7 @@ def test_stored_undecided_entries_load_and_repeat_clears_do_not_write(manager):
         ),
         encoding="utf-8",
     )
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
 
     record = store.clear("x", MEMORY_READ)
     assert record["permissions"][MEMORY_READ]["state"] == "undecided"
@@ -1020,7 +1031,7 @@ def test_stored_undecided_entries_load_and_repeat_clears_do_not_write(manager):
 
 
 def test_view_reports_source_mismatch(install_sources, monkeypatch, manager):
-    store = PluginPermissionStore(manager, source_resolver=permission_service.current_source)
+    store = PluginPermissionStore(_host_store(manager), source_resolver=permission_service.current_source)
     monkeypatch.setattr(permission_service, "permission_store", store)
     store.decide("demo", MEMORY_READ, "granted", source=MARKET)
 
@@ -1038,7 +1049,7 @@ def test_view_reports_source_mismatch(install_sources, monkeypatch, manager):
 
 
 def _with_service_store(monkeypatch, manager):
-    store = PluginPermissionStore(manager, source_resolver=permission_service.current_source)
+    store = PluginPermissionStore(_host_store(manager), source_resolver=permission_service.current_source)
     monkeypatch.setattr(permission_service, "permission_store", store)
     return store
 
@@ -1117,8 +1128,9 @@ def consent_flow(monkeypatch, tmp_path):
     from plugin.server.infrastructure.plugin_consent import PluginConsentStore
 
     shared = SelectiveConfigManager(tmp_path / "shared")
-    consents = PluginConsentStore(shared)
-    permissions = PluginPermissionStore(shared, source_resolver=lambda _pid: None)
+    shared_host_store = _host_store(shared)
+    consents = PluginConsentStore(shared_host_store)
+    permissions = PluginPermissionStore(shared_host_store, source_resolver=lambda _pid: None)
     report = {"status": "completed", "capabilities": [], "evidence": [], "warnings": []}
     monkeypatch.setattr(consent_service, "consent_store", consents)
     monkeypatch.setattr(consent_service, "plugin_source", lambda _pid: (tmp_path, "1"))
@@ -1232,7 +1244,7 @@ async def test_mirror_write_failure_fails_the_operation_and_a_retry_converges(co
 
 
 def test_apply_legacy_decision_is_idempotent(manager):
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
     store.apply_legacy_decision("x", "approved", ["memory.read"])
     saves = manager.saves
 
@@ -1269,7 +1281,7 @@ async def test_deny_mirror_failure_leaves_both_stores_unchanged(consent_flow):
 
 
 def test_mirror_applies_source_rules(manager):
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
     store.decide("x", CONVERSATIONS_READ, "granted", source=MARKET)
 
     record = store.apply_legacy_decision("x", "approved", ["memory.read"], source=MANUAL)
@@ -1350,7 +1362,7 @@ def test_writes_fail_until_initial_import_commits_then_succeed(manager):
         _legacy({"other": {"decision": "approved", "approved_capabilities": ["memory.read"]}}),
     )
     manager.fail = OSError("disk full")
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
 
     with pytest.raises(ServerDomainError) as captured:
         store.forget("demo")
@@ -1365,7 +1377,7 @@ def test_writes_fail_until_initial_import_commits_then_succeed(manager):
 
 def test_consent_approval_replaces_an_explicit_undecided_entry(manager):
     _write_legacy(manager, _legacy({"x": {"decision": "denied"}}))
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
     store.clear("x", MEMORY_READ)  # legacy_denied record: explicit undecided
     store.decide("x", CONVERSATIONS_READ, "denied")
 
@@ -1385,7 +1397,7 @@ def test_sync_source_after_import_only_fails_a_needed_write(manager):
         manager,
         _legacy({"x": {"decision": "approved", "approved_capabilities": ["memory.read"]}}),
     )
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
     assert MEMORY_READ in store.read("x")["permissions"]
 
     manager.fail = OSError("disk full")
@@ -1411,7 +1423,7 @@ def test_sync_source_after_import_only_fails_a_needed_write(manager):
     ],
 )
 def test_permission_snapshot_statuses(monkeypatch, manager, content, status, restored):
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
     monkeypatch.setattr(permission_service, "permission_store", store)
     if content == "dir":
         manager.root.mkdir(parents=True)
@@ -1435,7 +1447,7 @@ def test_restore_of_an_unchanged_record_does_not_write(manager):
         manager,
         _legacy({"x": {"decision": "approved", "approved_capabilities": ["memory.read"]}}),
     )
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
     record = store.read("x")
     manager.fail = OSError("disk full")
 
@@ -1454,7 +1466,7 @@ def test_unavailable_snapshot_only_matters_when_the_store_may_have_changed():
 
 
 def test_bind_unbound_source_binds_only_records_without_a_source(manager):
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
     store.decide("unbound", MEMORY_READ, "granted", source=None)
     store.decide("bound", MEMORY_READ, "granted", source=MARKET)
 
@@ -1462,7 +1474,7 @@ def test_bind_unbound_source_binds_only_records_without_a_source(manager):
     assert store.bind_unbound_source("bound", PluginSource("builtin")) is False
     assert store.bind_unbound_source("absent", PluginSource("builtin")) is False
 
-    reloaded = PluginPermissionStore(manager)
+    reloaded = PluginPermissionStore(_host_store(manager))
     assert reloaded.read("unbound")["source"] == {"channel": "builtin", "fingerprint": None}
     assert MEMORY_READ in reloaded.read("unbound")["permissions"]
     assert reloaded.read("bound")["source"] == MARKET.to_dict()
@@ -1472,7 +1484,7 @@ def test_bind_unbound_source_binds_only_records_without_a_source(manager):
 
 
 def test_bind_unbound_source_raises_when_it_cannot_save(manager):
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
     store.decide("x", MEMORY_READ, "granted", source=None)
     manager.fail = OSError("disk full")
 
@@ -1491,11 +1503,11 @@ def test_bind_unbound_source_binds_a_legacy_record_imported_without_a_source(man
             "plugins": {"x": {"decision": "approved", "approved_capabilities": ["memory.read"]}},
         },
     )
-    store = PluginPermissionStore(manager, source_resolver=lambda _plugin_id: None)
+    store = PluginPermissionStore(_host_store(manager), source_resolver=lambda _plugin_id: None)
 
     assert store.bind_unbound_source("x", PluginSource("builtin")) is True
 
-    record = PluginPermissionStore(manager).read("x")
+    record = PluginPermissionStore(_host_store(manager)).read("x")
     assert record["source"] == {"channel": "builtin", "fingerprint": None}
     assert record["permissions"][MEMORY_READ]["legacy_any"] is True
 
@@ -1511,7 +1523,7 @@ def test_bind_unbound_source_retries_after_failed_import_save(manager):
         },
     )
     manager.fail = OSError("disk full")
-    store = PluginPermissionStore(manager, source_resolver=lambda _plugin_id: PluginSource("builtin"))
+    store = PluginPermissionStore(_host_store(manager), source_resolver=lambda _plugin_id: PluginSource("builtin"))
 
     with pytest.raises(ServerDomainError) as exc_info:
         store.bind_unbound_source("x", PluginSource("builtin"))
@@ -1524,7 +1536,7 @@ def test_bind_unbound_source_retries_after_failed_import_save(manager):
 
 
 def test_holds_unbound_grant_counts_only_grants_of_a_source_less_record(manager):
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
     store.decide("granted", MEMORY_READ, "granted", source=None)
     store.decide("denied", MEMORY_READ, "denied", source=None)
     store.decide("cleared", MEMORY_READ, "granted", source=None)
@@ -1549,7 +1561,7 @@ def test_holds_unbound_grant_counts_legacy_grants_and_not_legacy_denials(manager
             },
         },
     )
-    store = PluginPermissionStore(manager, source_resolver=lambda _plugin_id: None)
+    store = PluginPermissionStore(_host_store(manager), source_resolver=lambda _plugin_id: None)
 
     assert store.holds_unbound_grant("approved") is True
     assert store.holds_unbound_grant("denied") is False
@@ -1565,7 +1577,7 @@ def test_holds_unbound_grant_fails_until_import_commits_then_succeeds(manager):
         },
     )
     manager.fail = OSError("disk full")
-    store = PluginPermissionStore(manager, source_resolver=lambda _plugin_id: PluginSource("builtin"))
+    store = PluginPermissionStore(_host_store(manager), source_resolver=lambda _plugin_id: PluginSource("builtin"))
 
     with pytest.raises(ServerDomainError) as exc_info:
         store.holds_unbound_grant("x")
@@ -1588,7 +1600,7 @@ def test_holds_unbound_grant_fails_closed_when_initial_import_cannot_commit(mana
         },
     )
     manager.fail = OSError("disk full")
-    store = PluginPermissionStore(manager, source_resolver=lambda _plugin_id: None)
+    store = PluginPermissionStore(_host_store(manager), source_resolver=lambda _plugin_id: None)
 
     with pytest.raises(ServerDomainError):
         store.holds_unbound_grant("other")
@@ -1598,7 +1610,7 @@ def test_holds_unbound_grant_fails_closed_when_initial_import_cannot_commit(mana
 
 
 def test_forget_plugin_grants_drops_only_the_given_plugins(monkeypatch, manager):
-    store = PluginPermissionStore(manager, source_resolver=lambda _plugin_id: None)
+    store = PluginPermissionStore(_host_store(manager), source_resolver=lambda _plugin_id: None)
     monkeypatch.setattr(permission_service, "permission_store", store)
     for plugin_id in ("demo", "other"):
         store.decide(plugin_id, MEMORY_READ, "granted", source=None)
@@ -1877,7 +1889,7 @@ def _denied_store(manager, **kwargs):
         manager,
         _legacy({"x": {"decision": "denied", "approved_capabilities": []}}),
     )
-    store = PluginPermissionStore(manager, **kwargs)
+    store = PluginPermissionStore(_host_store(manager), **kwargs)
     assert permission_service.consent_decision(store.read("x"))["decision"] == "denied"
     return store
 
@@ -1893,7 +1905,7 @@ def test_a_grant_supersedes_the_whole_plugin_denial(manager):
     assert CONVERSATIONS_READ not in record["permissions"]
     assert permission_service.consent_decision(record).get("decision") != "denied"
     # Saved, and the legacy file is not imported again by a fresh store.
-    assert PluginPermissionStore(manager).read("x") == record
+    assert PluginPermissionStore(_host_store(manager)).read("x") == record
 
 
 @pytest.mark.parametrize(
@@ -1942,7 +1954,7 @@ def test_consent_flow_decision_after_superseding_resets_the_markers(manager, dec
 
 
 def test_decisions_on_a_record_without_a_denial_add_no_marker(manager):
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
     record = store.decide("x", MEMORY_READ, "granted")
     assert not record.get(LEGACY_DENIAL_SUPERSEDED)
     record = store.clear("x", MEMORY_READ)
@@ -2003,7 +2015,7 @@ def test_lifted_denial_does_not_come_back_on_a_fresh_import(decision_flow, monke
     # Legacy plugin_consents.json was archived on import; even if plugin_host_state.json
     # is deleted, a fresh store will not resurrect the archived legacy denial.
     manager.get_runtime_config_path(HOST_STATE_FILENAME).unlink()
-    fresh = PluginPermissionStore(manager, source_resolver=lambda _pid: None)
+    fresh = PluginPermissionStore(_host_store(manager), source_resolver=lambda _pid: None)
     monkeypatch.setattr(permission_service, "permission_store", fresh)
 
     assert fresh.legacy_import()["status"] == "absent"
@@ -2190,7 +2202,7 @@ def test_b17_mutators_refresh_before_no_op_check_and_export_draft_helpers(manage
     from plugin.server.infrastructure import host_state_store as hss
     from plugin.server.infrastructure import plugin_permissions as pp
 
-    store = PluginPermissionStore(manager)
+    store = PluginPermissionStore(_host_store(manager))
     # Initial load sees empty state (initialized_path cached).
     assert store.read("x") == {}
 
