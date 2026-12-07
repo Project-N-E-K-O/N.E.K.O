@@ -100,6 +100,65 @@ def test_semantic_evidence_and_runner_up_are_scoped_to_distinct_topics():
     assert pick([0.6, 0.75, 0.60], lexical=[0]) == [(1, 2)]
 
 
+def test_independently_supported_second_topic_can_accompany_an_explicit_choice():
+    entries = {
+        i: StoredEntry(i, "library", title, {}, [f"translation:{topic}:{lang}"], "", "", False)
+        for i, (title, topic, lang) in enumerate([
+            ("Renew", "renew", "en"), ("Delivery", "delivery", "en"), ("Livraison", "delivery", "fr"),
+        ])
+    }
+    matches = [SemanticMatch(i, score, 0) for i, score in [(0, 0.77), (2, 0.73), (1, 0.61)]]
+
+    def pick(lexical):
+        hits = select_hits(
+            "my library account", entries=entries, usable=set(entries), exact_ids=[], lexical_ids=lexical,
+            packs={"library": PackEvidence(PackThresholds(dual=0.7, semantic=0.85, lead=0.05, passage=0.5),
+                                           lexical=lexical, leaders=matches)},
+            scores={m.entry_id: m for m in matches}, explicit_ids=[0], language="en-US",
+        )
+        return [hit.entry_id for hit in hits]
+
+    assert pick([0, 1]) == [0]
+    assert pick([0, 2]) == [0, 2]
+
+
+@pytest.mark.parametrize("query,expected", [
+    ("add a calendar rule", []),
+    ("add an annotation to my calendar", [2]),
+])
+def test_shared_words_must_distinguish_the_topic_to_back_a_translation(query, expected):
+    entries = {
+        i: StoredEntry(i, "manual", title, {"recognition": [phrase]}, [f"translation:{topic}:{lang}"], "", "", False)
+        for i, (title, phrase, topic, lang) in enumerate([
+            ("Fields", "How do I add a field?", "fields", "en"),
+            ("Notes", "How do I add a new annotation?", "notes", "en"),
+            ("Notizen", "Wie füge ich eine Anmerkung hinzu?", "notes", "de"),
+        ])
+    }
+    leaders = [SemanticMatch(i, score, 0) for i, score in [(2, 0.77), (1, 0.62), (0, 0.51)]]
+    evidence = PackEvidence(PackThresholds(dual=0.7, semantic=0.85, lead=0.05, passage=0.5),
+                            lexical=[0, 1], leaders=leaders)
+    topics = TopicGroups(entries)
+    hits = select_hits(query, entries=entries, usable=set(entries), exact_ids=[], lexical_ids=evidence.lexical,
+                       packs={"manual": evidence}, scores={m.entry_id: m for m in leaders}, topics=topics)
+    assert [hit.entry_id for hit in hits] == expected
+    confirmation = recognition_candidate(query, entries, set(entries), leaders, evidence.lexical, topics, "en", 0.5, 0.05)
+    assert confirmation == ((leaders[1], "How do I add a new annotation?") if expected else None)
+
+
+def test_subject_alone_cannot_confirm_an_authored_question():
+    entry = StoredEntry(1, "library", "Bicycle rental", {"recognition": ["How do I rent a bicycle?"]},
+                        [], "", "", False)
+    entries = {1: entry}
+    match = SemanticMatch(1, 0.8, 0)
+
+    def candidate(text):
+        return recognition_candidate(text, entries, {1}, [match], [1], TopicGroups(entries), "en", 0.5, 0.02)
+
+    assert candidate("Bicycle tire pressure") is None
+    assert candidate("Can we rent a bicycle today?") == (match, "How do I rent a bicycle?")
+
+
 def test_rare_passages_use_the_pack_threshold_before_choosing_a_translation():
     entries = {
         i: StoredEntry(i, pack, str(i), {}, [f"translation:desk:{lang}"], "", "", False)
