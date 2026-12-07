@@ -2624,7 +2624,6 @@ async def _apply_setting_mutation(
                         else copy.deepcopy(prev_prompt_version_raw)
                     )
                     prompt_version_modified = False
-                    expected_prompt_version_after: Any = _MISSING
 
                     has_recorded_prev_override = (
                         isinstance(rb_meta, dict) and "previous_persona_override" in rb_meta
@@ -2653,11 +2652,6 @@ async def _apply_setting_mutation(
                             else:
                                 set_reserved(char_payload, "persona_prompt_version", recorded_prev_ver)
                             prompt_version_modified = True
-                            expected_prompt_version_after = get_reserved(
-                                char_payload,
-                                "persona_prompt_version",
-                                default=_MISSING,
-                            )
                     elif target_value is None:
                         from config.prompts.prompts_persona_v2 import PROMPT_VERSION_V1, PROMPT_VERSION_V2
                         from utils.config_manager.persona_payload import (
@@ -2674,14 +2668,11 @@ async def _apply_setting_mutation(
                             elif get_reserved(char_payload, "persona_prompt_version", default=None) == PROMPT_VERSION_V1:
                                 set_reserved(char_payload, "persona_prompt_version", PROMPT_VERSION_V2)
                                 prompt_version_modified = True
-                            if prompt_version_modified:
-                                expected_prompt_version_after = get_reserved(
-                                    char_payload,
-                                    "persona_prompt_version",
-                                    default=_MISSING,
-                                )
                     else:
-                        from utils.config_manager.persona_payload import _resolve_character_prompt_version
+                        from utils.config_manager.persona_payload import (
+                            _has_custom_system_prompt,
+                            _resolve_character_prompt_version,
+                        )
 
                         selected_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
                         current_prompt_version = _resolve_character_prompt_version(char_payload)
@@ -2694,6 +2685,15 @@ async def _apply_setting_mutation(
                         )
                         if override_payload is None:
                             return {"success": False, "error": "invalid_persona_preset"}
+                        resolved_override_version = str(
+                            override_payload.get("prompt_version") or ""
+                        ).strip().lower()
+                        if (
+                            resolved_override_version
+                            and resolved_override_version != current_prompt_version
+                            and _has_custom_system_prompt(char_payload)
+                        ):
+                            return {"success": False, "error": "custom_system_prompt_unsupported"}
                         set_reserved(char_payload, "persona_override", override_payload)
 
                     stored_prompt = prev_system_prompt_raw if prev_system_prompt_raw is not _MISSING else None
@@ -2717,6 +2717,11 @@ async def _apply_setting_mutation(
                         else None
                     )
                     expected_override_hash = _json_hash(written_override)
+                    expected_prompt_version_after = get_reserved(
+                        char_payload,
+                        "persona_prompt_version",
+                        default=_MISSING,
+                    )
                     recent_path = Path(cm.memory_dir) / lanlan_name / "recent.json"
                     admission_generation = capture_recent_generation(recent_path)
                     initial_recent_sha = await asyncio.to_thread(
@@ -2886,6 +2891,13 @@ async def _apply_setting_mutation(
                             current_override = get_reserved(latest_char, "persona_override", default=None)
                             if _json_hash(current_override) != expected_override_hash:
                                 return False
+                            current_prompt_ver = get_reserved(
+                                latest_char,
+                                "persona_prompt_version",
+                                default=_MISSING,
+                            )
+                            if current_prompt_ver != expected_prompt_version_after:
+                                return False
                             if prev_override_snapshot is _MISSING:
                                 delete_reserved(latest_char, "persona_override")
                             else:
@@ -2910,20 +2922,14 @@ async def _apply_setting_mutation(
                                             copy.deepcopy(prev_system_prompt_snapshot),
                                         )
                             if prompt_version_modified:
-                                current_prompt_ver = get_reserved(
-                                    latest_char,
-                                    "persona_prompt_version",
-                                    default=_MISSING,
-                                )
-                                if current_prompt_ver == expected_prompt_version_after:
-                                    if prev_prompt_version_snapshot is _MISSING:
-                                        delete_reserved(latest_char, "persona_prompt_version")
-                                    else:
-                                        set_reserved(
-                                            latest_char,
-                                            "persona_prompt_version",
-                                            copy.deepcopy(prev_prompt_version_snapshot),
-                                        )
+                                if prev_prompt_version_snapshot is _MISSING:
+                                    delete_reserved(latest_char, "persona_prompt_version")
+                                else:
+                                    set_reserved(
+                                        latest_char,
+                                        "persona_prompt_version",
+                                        copy.deepcopy(prev_prompt_version_snapshot),
+                                    )
                             await cm.asave_characters(latest_chars)
                             _PERSONA_PRESET_OWNERSHIP_SEQ[lanlan_name] = (
                                 _PERSONA_PRESET_OWNERSHIP_SEQ.get(lanlan_name, 0) + 1

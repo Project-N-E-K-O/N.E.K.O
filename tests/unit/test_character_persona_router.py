@@ -2761,3 +2761,66 @@ async def test_persona_prompt_version_toggle_supports_presets_default_base_guard
             )
             assert reject_unknown.status_code == 400
             assert _parse_json_response(reject_unknown)["error_code"] == "preset_prompt_version_unsupported"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_persona_prompt_version_toggle_rolls_back_on_refresh_error():
+    """When PUT /persona-prompt-version fails during live refresh, version, prompt text, and recent history roll back cleanly."""
+    with TemporaryDirectory() as td:
+        config_manager = _make_config_manager(Path(td))
+        bootstrap_local_cloudsave_environment(config_manager)
+        init_calls: list[str] = []
+        fail_next = {"flag": True}
+
+        async def _flaky_init(char_name, is_new=False):
+            init_calls.append(char_name)
+            if fail_next["flag"]:
+                fail_next["flag"] = False
+                raise RuntimeError("refresh boom")
+
+        with patch("utils.config_manager._config_manager", config_manager):
+            init_shared_state(
+                role_state={},
+                steamworks=None,
+                templates=None,
+                config_manager=config_manager,
+                initialize_character_data=_flaky_init,
+                switch_current_catgirl_fast=_flaky_init,
+                init_one_catgirl=_flaky_init,
+                remove_one_catgirl=_flaky_init,
+            )
+            _, _, _, router_module = _reload_persona_modules()
+            name = config_manager.load_characters()["当前猫娘"]
+            recent_path = Path(config_manager.memory_dir) / name / "recent.json"
+            recent_path.parent.mkdir(parents=True, exist_ok=True)
+            original_recent = [{"role": "user", "content": "remember this turn"}]
+            recent_path.write_text(json.dumps(original_recent, ensure_ascii=False), encoding="utf-8")
+
+            before_sel = _parse_json_response(await router_module.get_character_persona_prompt_version(name))["selection"]
+            before_prompt = config_manager.load_characters()["猫娘"][name].get("_reserved", {}).get("system_prompt")
+            assert before_sel["prompt_version"] == "v2"
+
+            with pytest.raises(RuntimeError, match="refresh boom"):
+                await router_module.update_character_persona_prompt_version(
+                    name,
+                    _DummyRequest({"prompt_version": "v1", "i18n_language": "zh-CN"}),
+                )
+
+            # First init failed and rollback init succeeded (2 calls); version, prompt, and recent history all restored.
+            assert len(init_calls) == 2
+            after_fail_sel = _parse_json_response(
+                await router_module.get_character_persona_prompt_version(name)
+            )["selection"]
+            assert after_fail_sel["prompt_version"] == "v2"
+            assert config_manager.load_characters()["猫娘"][name].get("_reserved", {}).get("system_prompt") == before_prompt
+            assert json.loads(recent_path.read_text(encoding="utf-8")) == original_recent
+
+            # Subsequent retry succeeds cleanly.
+            retry_res = await router_module.update_character_persona_prompt_version(
+                name,
+                _DummyRequest({"prompt_version": "v1", "i18n_language": "zh-CN"}),
+            )
+            assert retry_res["success"] is True
+            assert retry_res["selection"]["prompt_version"] == "v1"
+            assert json.loads(recent_path.read_text(encoding="utf-8")) == []
