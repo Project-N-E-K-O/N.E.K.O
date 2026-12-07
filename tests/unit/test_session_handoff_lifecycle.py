@@ -155,7 +155,8 @@ async def test_repeated_end_reuses_retirement_and_preserves_single_memory_bounda
         await asyncio.wait_for(asyncio.gather(first, second), 2.0)
         assert old.close_count == 1
         boundaries = list(manager.sync_message_queue.queue)
-        assert boundaries == [{"type": "system", "data": "session end"}]
+        # One boundary; a session end also carries the user turn serial.
+        assert [(b.get("type"), b.get("data")) for b in boundaries] == [("system", "session end")]
     finally:
         await finish_end(first, old)
         await finish_end(second, old)

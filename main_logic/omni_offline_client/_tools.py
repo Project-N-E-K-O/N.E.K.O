@@ -446,6 +446,9 @@ class _ToolingMixin(_TurnContextMixin):
         if not generation_is_active():
             return
         received_any = False
+        # PROMPT-INTEGRATION: core.generation -- share request execution with
+        # platform dialogue, not its history, identity, tools or reply delivery.
+        # Keep desktop first-chunk receipt semantics in this caller.
         try:
             async with GenerationStream(self.llm, messages, overrides=overrides) as generation:
                 async for chunk in generation:

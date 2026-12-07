@@ -1329,6 +1329,11 @@ class ProactiveMixin:
                 language or self.user_language,
                 format='full',
             ) or 'en'
+            # Another proactive turn speaks now: a builtin follow-up's grant
+            # bound to an earlier inject ends here (main_logic.toolkit.turn_check).
+            from main_logic.toolkit.turn_check import end_inject_grant
+
+            end_inject_grant(self)
             delivered = await session.prompt_ephemeral(
                 language=_lang,
                 user_turn_active=self._independent_asr_user_turn_active,
@@ -2077,6 +2082,13 @@ class ProactiveMixin:
                 continue
             if callback_is_expired(callback):
                 callback[DELIVERY_RETRACTED_KEY] = True
+            elif callback.get("context_type") == "toolkit":
+                # A builtin follow-up notice is stale once the user spoke
+                # again (main_logic.toolkit.turn_check).
+                from main_logic.toolkit.turn_check import notice_is_current
+
+                if not notice_is_current(self, callback):
+                    callback[DELIVERY_RETRACTED_KEY] = True
             if callback.get(DELIVERY_RETRACTED_KEY):
                 dropped.append(callback)
             else:
@@ -2926,6 +2938,10 @@ class ProactiveMixin:
                 _voice_outcome_gen = inject_gen
                 for cb in voice_snapshot:
                     self._track_task_outcome_callback(cb)
+                # A builtin follow-up in this inject may use the toolkit (main_logic.toolkit.turn_check).
+                from main_logic.toolkit.turn_check import REALTIME_INJECT, bind_grant
+
+                bind_grant(self, voice_snapshot, REALTIME_INJECT, instruction=instruction)
 
                 def _resolve_voice_ack_after_rejection_window(
                     _snapshot=tuple(voice_snapshot),
@@ -3364,6 +3380,13 @@ class ProactiveMixin:
                 # already isolates per-handler failures (logger.exception);
                 # this guard only covers an emit() that itself somehow raises.
                 logger.debug("[%s] lifecycle_bus emit(text_start) failed", self.lanlan_name)
+            # A builtin follow-up in the batch actually handed to the model
+            # (after the filters and the image-budget split) may use the
+            # toolkit in this turn only (main_logic.toolkit.turn_check). A
+            # retry of a failed attempt binds it to the retry's turn.
+            from main_logic.toolkit.turn_check import bind_grant
+
+            bind_grant(self, active_callbacks, proactive_sid, instruction=instruction)
             try:
                 try:
                     delivered = await self.session.prompt_ephemeral(
@@ -5251,6 +5274,11 @@ class ProactiveMixin:
                 }
                 if callback.get("channel") == "task_agent":
                     extra_entry["channel"] = "task_agent"
+                if callback.get("context_type") == "toolkit":
+                    # filter_deliverable_callbacks checks a builtin follow-up
+                    # notice by these, also on its voice mirror.
+                    extra_entry["context_type"] = "toolkit"
+                    extra_entry["metadata"] = dict(callback.get("metadata") or {})
                 spoken_brief = str(callback.get("spoken_brief") or "").strip()
                 if spoken_brief:
                     extra_entry["spoken_brief"] = spoken_brief

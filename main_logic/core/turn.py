@@ -771,6 +771,26 @@ class TurnMixin:
             dispatcher.set_language(language)
 
     def _note_user_turn(self, *, text: str | None = None, now: float | None = None) -> None:
+        self._user_turn_serial = getattr(self, "_user_turn_serial", 0) + 1
+        # The reply to these words speaks under the current speech id: its
+        # turn end carries this serial, also when a newer user turn came
+        # before it ended (an overtaken reply ending late). Text input and
+        # server-VAD voice rotate the id before this point; Gemini voice
+        # delivers the transcript just before it rotates, so there the new
+        # reply has no entry and falls back to the latest serial, as before.
+        sid = str(getattr(self, "current_speech_id", "") or "")
+        if sid:
+            table = getattr(self, "_user_turn_serial_by_speech_id", None)
+            if not isinstance(table, dict):
+                table = {}
+                self._user_turn_serial_by_speech_id = table
+            # An id already noted is a reply that answers an earlier turn
+            # (Gemini voice: the previous reply's id, rotated only after this
+            # transcript); it keeps that turn's serial.
+            if sid not in table:
+                table[sid] = self._user_turn_serial
+            while len(table) > 32:
+                table.pop(next(iter(table)))
         # Master emotion profile: asynchronously analyze this user turn; tracker owns throttles/switches.
         # Shared voice-transcription/text-input choke point. Fire-and-forget, best-effort,
         # never blocking turn records or propagating analysis failures.
@@ -1363,6 +1383,7 @@ class TurnMixin:
         proof = getattr(self, '_chat_original_turns', {}).get(str(speech_id or ''))
         if proof:
             turn_end_msg['chat_original_id'] = proof['recordId']
+        self._note_turn_toolkit_state(turn_end_msg, speech_id=speech_id)
         if self._close_turn_tool_state():
             # She called a tool that acts in this turn; its result was the
             # one judgement of the turn, so nothing checks her words afterwards.
@@ -1385,6 +1406,52 @@ class TurnMixin:
         self._turn_acted_through_tools = False
         # Provisional marks of calls still waiting (ToolCallingMixin._on_tool_call).
         self._turn_provisional_acts = set()
+        # What the turn's toolkit calls did stays readable for its post-turn check,
+        # under the serial its turn end carried.
+        closing_turn = getattr(self, "_closing_user_turn_serial", None)
+        self._closing_user_turn_serial = None
+        if isinstance(closing_turn, tuple) and len(closing_turn) == 2 and isinstance(closing_turn[0], int):
+            serial, noted = closing_turn
+        else:
+            # No turn end named it (a session end, a turn closed without one).
+            serial, noted = getattr(self, "_user_turn_serial", 0), False
+        from main_logic.toolkit.turn_check import call_serial, counted_calls
+
+        # Only this user turn's calls close with it: an overtaken reply ending
+        # late leaves the calls of the newer reply for that reply's turn end.
+        # The others stay, bounded, for the turn end they belong to. A close
+        # that does not know its user turn takes every call, as before.
+        record = getattr(self, "_turn_toolkit_outcomes", None) or []
+        if noted:
+            closing = [entry for entry in record if call_serial(entry) in (None, serial)]
+        else:
+            closing = list(record)
+        outcomes = tuple(counted_calls(closing))
+        previous = getattr(self, "_last_closed_turn_toolkit", None)
+        same_user_turn = isinstance(previous, tuple) and previous[0] == serial
+        newer_closed = isinstance(previous, tuple) and isinstance(previous[0], int) and previous[0] > serial
+        # A turn she starts without calling the toolkit (a report, a greeting)
+        # does not wipe out the record of the user turn before it, and the
+        # responses of one user turn (a realtime reply, then its continuation
+        # after a tool call) add up. An older turn closing late does not
+        # replace the record of a newer one.
+        if same_user_turn and outcomes:
+            self._last_closed_turn_toolkit = (serial, tuple(previous[1]) + outcomes)
+        elif not same_user_turn and not newer_closed:
+            self._last_closed_turn_toolkit = (serial, outcomes)
+        self._turn_toolkit_outcomes = [
+            entry for entry in record if noted and call_serial(entry) not in (None, serial)
+        ][-32:]
+        # A builtin follow-up's toolkit grant ends with the turn it was bound to.
+        from main_logic.toolkit.turn_check import release_grant_after_turn
+
+        release_grant_after_turn(
+            self,
+            (
+                str(getattr(self, "current_speech_id", "") or ""),
+                str(getattr(self, "_assistant_turn_speech_id", "") or ""),
+            ),
+        )
         self._turn_has_spoken = False
         # The user's words belong to the turn they started. A later turn she
         # starts herself (a report, a greeting) must not hand them on with a
@@ -1392,6 +1459,29 @@ class TurnMixin:
         self._latest_user_utterance = ''
         self._drop_tool_wait_bubble()
         return acted
+
+    def _note_turn_toolkit_state(self, message: dict, *, speech_id: str | None = None) -> None:
+        """Tell the post-turn check which user turn this is and whether she called the toolkit in it.
+
+        ``speech_id`` is the reply ending; its own user turn's serial is used
+        when known (``_note_user_turn``), the latest one otherwise.
+        """
+        from main_logic.toolkit.turn_check import counted_calls, user_turn_serial_is_noted, user_turn_serial_of
+
+        serial = user_turn_serial_of(self, speech_id)
+        message['user_turn_serial'] = serial
+        # A turn end whose user turn is only the latest by default (no id, or
+        # an id never noted) counts and closes every call recorded, as before.
+        noted = user_turn_serial_is_noted(self, speech_id)
+        self._closing_user_turn_serial = (serial, noted)
+
+        # Any response of the same user turn counts (a realtime reply that
+        # only read the music state, closed before its continuation ends).
+        previous = getattr(self, "_last_closed_turn_toolkit", None)
+        earlier = previous[1] if isinstance(previous, tuple) and previous[0] == serial else ()
+        own = counted_calls(getattr(self, "_turn_toolkit_outcomes", None), serial if noted else None)
+        if own or counted_calls(earlier):
+            message['toolkit_called'] = True
 
     def _drop_tool_wait_bubble(self) -> None:
         """Drop the "…" bubble a tool call lit, if it is still up."""
@@ -1411,6 +1501,7 @@ class TurnMixin:
         is not dispatched a second time.
         """
         message: dict = {'type': 'system', 'data': 'session end'}
+        self._note_turn_toolkit_state(message)
         if self._close_turn_tool_state():
             message['acted_through_tools'] = True
         return message
@@ -1644,7 +1735,7 @@ class TurnMixin:
         if self._open_reply_turn is reply_turn:
             self._open_reply_turn = None
 
-    def _carry_reply_turn(self, previous_speech_id: str | None) -> None:
+    def _carry_reply_turn(self, previous_speech_id: str | None, *, reply_in_progress: bool = False) -> None:
         """Move the open reply onto the speech id that just replaced ``previous_speech_id``.
 
         Only for the two rotations that start no turn. After the hot-swap
@@ -1654,16 +1745,30 @@ class TurnMixin:
         remaining steps must keep treating that reply as the owner.
         """
         reply_turn = getattr(self, "_open_reply_turn", None)
-        if reply_turn is not None and reply_turn.speech_id == previous_speech_id:
+        moved_open_reply = reply_turn is not None and reply_turn.speech_id == previous_speech_id
+        if moved_open_reply:
             reply_turn.speech_id = self.current_speech_id
         # A turn she started herself stays hers under the new id.
-        if previous_speech_id and getattr(self, "_assistant_turn_speech_id", None) == previous_speech_id:
+        hers = bool(previous_speech_id) and getattr(self, "_assistant_turn_speech_id", None) == previous_speech_id
+        if hers:
             self._assistant_turn_speech_id = self.current_speech_id
         # The same turn for the toolkit too: a play still looking up its song
         # under the old id is not stale (ToolCallingMixin._toolkit_turn_lineage).
         remember = getattr(self, "_remember_bounded", None)
         if previous_speech_id and self.current_speech_id and callable(remember):
             remember("_tool_continued_from", str(self.current_speech_id), str(previous_speech_id))
+        # And the same user turn: its turn end carries that turn's serial
+        # under the new id (_note_turn_toolkit_state).
+        from main_logic.toolkit.turn_check import carry_user_turn_serial
+
+        # An old id never noted is pinned only for a reply still under way
+        # (``reply_in_progress``: a truncation recovery re-speaking it; or the
+        # open reply moved here). An idle hot swap leaves the new id unnoted,
+        # for the user's next words (_note_user_turn).
+        carry_user_turn_serial(
+            self, previous_speech_id, self.current_speech_id,
+            pin_unknown=not hers and (moved_open_reply or reply_in_progress),
+        )
 
     def _reply_turn_is_current(self, reply_turn: _ReplyTurn) -> bool:
         """Does this reply still own the host's turn?
@@ -2139,7 +2244,7 @@ class TurnMixin:
                         self._tts_done_queued_for_turn = False
                         self._tts_done_pending_until_ready = False
                         # Only speech id changed within the same turn; this reply retains ownership.
-                        self._carry_reply_turn(replaced_speech_id)
+                        self._carry_reply_turn(replaced_speech_id, reply_in_progress=True)
                 else:
                     recovery_turn_id = self.current_speech_id
 
@@ -3712,8 +3817,10 @@ class TurnMixin:
         # Whether she acted through a tool travels on this turn end as on
         # the others, or the turn would be checked and its task dispatched
         # a second time.
-        elif self._close_turn_tool_state():
-            turn_end_msg["acted_through_tools"] = True
+        else:
+            self._note_turn_toolkit_state(turn_end_msg)
+            if self._close_turn_tool_state():
+                turn_end_msg["acted_through_tools"] = True
         self.sync_message_queue.put(turn_end_msg)
         try:
             if (

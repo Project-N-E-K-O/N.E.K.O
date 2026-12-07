@@ -647,8 +647,10 @@ def test_the_turn_end_says_whether_she_acted_through_a_tool():
     acted = manager._queue_turn_end("req-1")
     quiet = manager._queue_turn_end("req-2")
 
-    assert acted == {"type": "system", "data": "turn end", "request_id": "req-1", "acted_through_tools": True}
-    assert quiet == {"type": "system", "data": "turn end", "request_id": "req-2"}
+    assert acted == {
+        "type": "system", "data": "turn end", "request_id": "req-1", "acted_through_tools": True, "user_turn_serial": 0,
+    }
+    assert quiet == {"type": "system", "data": "turn end", "request_id": "req-2", "user_turn_serial": 0}
     assert manager.sync_message_queue.get_nowait() is acted
 
 
@@ -744,6 +746,7 @@ def test_a_cooldown_turn_end_says_whether_she_acted_through_a_tool():
         "type": "system",
         "data": "turn end",
         "acted_through_tools": True,
+        "user_turn_serial": 0,
     }
 
 
@@ -917,8 +920,8 @@ def test_a_session_end_says_whether_she_acted_in_the_turn_it_cut_off():
     cut_off = manager._session_end_message()
     between_turns = manager._session_end_message()
 
-    assert cut_off == {"type": "system", "data": "session end", "acted_through_tools": True}
-    assert between_turns == {"type": "system", "data": "session end"}
+    assert cut_off == {"type": "system", "data": "session end", "acted_through_tools": True, "user_turn_serial": 0}
+    assert between_turns == {"type": "system", "data": "session end", "user_turn_serial": 0}
     assert manager._turn_acted_through_tools is False
 
 
@@ -939,6 +942,7 @@ async def test_the_barrier_kind_of_session_end_carries_it_too():
         "type": "system",
         "data": "session end",
         "acted_through_tools": True,
+        "user_turn_serial": 0,
         "_after_memory_settlement": callback,
         "_memory_settlement_done": completion,
     }
@@ -976,6 +980,7 @@ def connector(monkeypatch):
             conversation_id=None,
             language=None,
             settings_write_generation=None,
+            user_turn_serial=None,
         ):
             triggers.append(trigger)
             return True
@@ -1420,6 +1425,7 @@ async def test_sync_connector_nekopower_off_mutual_exclusion_and_single_inflight
         conversation_id=None,
         language=None,
         settings_write_generation=None,
+        user_turn_serial=None,
     ):
         on_calls.append(trigger)
         return True
@@ -1433,6 +1439,7 @@ async def test_sync_connector_nekopower_off_mutual_exclusion_and_single_inflight
         language=None,
         source_message_ref=None,
         initial_write_generation=None,
+        builtin_turn_serial=None,
     ):
         started = asyncio.Event()
         cancelled = asyncio.Event()
@@ -1536,6 +1543,111 @@ async def test_sync_connector_nekopower_off_mutual_exclusion_and_single_inflight
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("agent_on", [False, True], ids=["nekopower-off", "nekopower-on"])
+async def test_sync_connector_builtin_gate_needs_a_turn_without_a_toolkit_call(monkeypatch, agent_on):
+    async def memory(endpoint, name, payload, *, timeout_s, language=None, render_language=None):
+        return True, "", {}
+
+    on_calls: list[dict] = []
+    off_calls: list[dict] = []
+    off_started: list[asyncio.Event] = []
+    off_cancelled: list[asyncio.Event] = []
+    allow_finish = asyncio.Event()
+
+    async def fake_on(lanlan_name, trigger, messages, *, conversation_id=None, language=None,
+                      settings_write_generation=None, user_turn_serial=None):
+        on_calls.append({"trigger": trigger, "user_turn_serial": user_turn_serial})
+        return True
+
+    async def fake_off(lanlan_name, *, user_text, reply_text, conversation_id=None, language=None,
+                       source_message_ref=None, initial_write_generation=None, builtin_turn_serial=None,
+                       settings_gate=True):
+        started, cancelled = asyncio.Event(), asyncio.Event()
+        off_started.append(started)
+        off_cancelled.append(cancelled)
+        off_calls.append({"user_text": user_text, "builtin_turn_serial": builtin_turn_serial, "settings_gate": settings_gate})
+        started.set()
+        try:
+            await allow_finish.wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    monkeypatch.setattr(cross_server, "_post_memory_server", memory)
+    monkeypatch.setattr(cross_server, "_publish_turn_check_with_fallback", fake_on)
+    monkeypatch.setattr(cross_server, "_run_local_self_settings_turn_check", fake_off)
+    queue: asyncio.Queue = asyncio.Queue()
+    task = asyncio.create_task(
+        cross_server.run_sync_connector(
+            queue, "Lan", config={"monitor": False, "bullet": False},
+            agent_enabled_provider=lambda: agent_on,
+            conversation_id_provider=lambda: "conv-b",
+        )
+    )
+
+    def turn_end(serial, called=False):
+        msg = {"type": "system", "data": "turn end", "user_turn_serial": serial}
+        if called:
+            msg["toolkit_called"] = True
+        return msg
+
+    try:
+        # She called the toolkit (it found nothing): no builtin follow-up for this turn.
+        for item in (_said("放一首晴天"), _replied("没找到这首歌"), turn_end(1, called=True)):
+            queue.put_nowait(item)
+        await _drained(queue)
+        # She did not: the turn is checked with its serial.
+        for item in (_said("放一首晴天"), _replied("我放不了歌"), turn_end(2)):
+            queue.put_nowait(item)
+        await _drained(queue)
+        if agent_on:
+            assert on_calls == [
+                {"trigger": "turn_end", "user_turn_serial": None},
+                {"trigger": "turn_end", "user_turn_serial": 2},
+            ]
+            assert off_calls == []
+            return
+        assert on_calls == []
+        assert [c["builtin_turn_serial"] for c in off_calls] == [2]
+        # Only the builtin gate let it in: a settings verdict will be left alone.
+        assert [c["settings_gate"] for c in off_calls] == [False]
+        allow_finish.set()
+        await asyncio.sleep(0.02)
+        allow_finish.clear()
+
+        # A settings check in flight is not cut short by a turn that only looks musical.
+        for item in (_said("帮我打开悬浮字幕"), _replied("好，这就开"), turn_end(3)):
+            queue.put_nowait(item)
+        await _drained(queue)
+        assert len(off_started) == 2
+        await asyncio.wait_for(off_started[1].wait(), timeout=2.0)
+        for item in (_said("放一首晴天"), _replied("我放不了歌"), turn_end(4)):
+            queue.put_nowait(item)
+        await _drained(queue)
+        await asyncio.sleep(0.02)
+        assert not off_cancelled[1].is_set()
+        assert len(off_calls) == 2
+        allow_finish.set()
+        await asyncio.sleep(0.02)
+        allow_finish.clear()
+
+        # An earlier builtin-only check is superseded by the next one.
+        for item in (_said("放一首晴天"), _replied("我放不了歌"), turn_end(5)):
+            queue.put_nowait(item)
+        await _drained(queue)
+        await asyncio.wait_for(off_started[2].wait(), timeout=2.0)
+        for item in (_said("那放首稻香"), _replied("好的"), turn_end(6)):
+            queue.put_nowait(item)
+        await _drained(queue)
+        await asyncio.wait_for(off_cancelled[2].wait(), timeout=2.0)
+        assert [c["builtin_turn_serial"] for c in off_calls][-2:] == [5, 6]
+    finally:
+        allow_finish.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_r2_4_snapshot_settings_write_generation_before_original_output_finish(monkeypatch):
     from main_logic.self_settings import service as ss_service, turn_check as ss_turn_check
 
@@ -1556,6 +1668,7 @@ async def test_r2_4_snapshot_settings_write_generation_before_original_output_fi
         conversation_id=None,
         language=None,
         settings_write_generation=None,
+        user_turn_serial=None,
     ):
         on_captured.append(
             {
@@ -1576,6 +1689,7 @@ async def test_r2_4_snapshot_settings_write_generation_before_original_output_fi
         language=None,
         source_message_ref=None,
         initial_write_generation=None,
+        builtin_turn_serial=None,
     ):
         off_captured.append(
             {

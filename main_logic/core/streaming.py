@@ -102,6 +102,7 @@ class StreamingMixin:
                 "details": {"wait_time": time_left}
             })))
             turn_end_msg = {'type': 'system', 'data': 'turn end'}
+            self._note_turn_toolkit_state(turn_end_msg)
             if self._close_turn_tool_state():
                 turn_end_msg['acted_through_tools'] = True
             self.sync_message_queue.put(turn_end_msg)

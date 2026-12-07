@@ -1477,6 +1477,61 @@ async def test_a_builtin_verdict_is_left_alone_with_nekopower_off(env) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("settings_gate", [True, False])
+async def test_a_gated_builtin_verdict_wakes_her_with_nekopower_off(env, settings_gate) -> None:
+    # The builtin keyword gate let the turn in (cross_server passes its user
+    # turn serial); with the settings gate or without it (only the builtin
+    # gate let it in), a builtin verdict is followed up.
+    env.mgr._user_turn_serial = 4
+    env.mgr._last_closed_turn_toolkit = (4, ())
+    env.mgr._toolkit_followup_grant = None
+    llm = FakeDecisionLLM(turn=[{"verdict": "unable", "scope": "builtin", "task": "放一首晴天"}])
+    out = await ss_turn_check.run_local_self_settings_turn_check(
+        lanlan_name="Lan",
+        user_text="放一首晴天",
+        reply_text="我放不了歌呢",
+        lang="zh",
+        conversation_id="conv-live-1",
+        llm=llm,
+        session_manager_getter=lambda name: env.managers.get(name),
+        ledger=env.ledger,
+        config_manager=env.cm,
+        builtin_turn_serial=4,
+        **({} if settings_gate else {"settings_gate": False}),
+    )
+    assert out.reason == "builtin_can_do"
+    ((callback, kwargs),) = env.mgr.proactive_callbacks
+    assert callback["channel"] == "toolkit" and callback["delivery_mode"] == "proactive"
+    assert "放一首晴天" not in callback["summary"]
+    assert env.mgr._toolkit_followup_grant[0] == 4
+    # No settings were touched.
+    assert env.mgr.passive_callbacks == []
+
+
+@pytest.mark.asyncio
+async def test_a_settings_verdict_on_a_turn_only_the_builtin_gate_let_in_is_left_alone(env) -> None:
+    # Only the music keywords let this turn in: a settings verdict is not acted on,
+    # as before the builtin gate existed.
+    env.mgr._user_turn_serial = 4
+    llm = FakeDecisionLLM(turn=[{"verdict": "promised", "scope": "settings", "task": "打开悬浮字幕"}])
+    out = await ss_turn_check.run_local_self_settings_turn_check(
+        lanlan_name="Lan",
+        user_text="放首歌然后开字幕",
+        reply_text="好的",
+        lang="zh",
+        conversation_id="conv-live-1",
+        llm=llm,
+        session_manager_getter=lambda name: env.managers.get(name),
+        ledger=env.ledger,
+        config_manager=env.cm,
+        builtin_turn_serial=4,
+        settings_gate=False,
+    )
+    assert out.reason == "settings_not_gated"
+    assert env.mgr.passive_callbacks == [] and env.mgr.proactive_callbacks == []
+
+
+@pytest.mark.asyncio
 async def test_r2_3_claimed_done_120s_window_rollback_drift_and_target_value_checks(env, monkeypatch) -> None:
     now = time.time()
 
