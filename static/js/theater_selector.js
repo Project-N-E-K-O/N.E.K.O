@@ -166,7 +166,7 @@
         continueButton.classList.toggle('nk-btn--secondary', !continueIsPrimary);
         // Keep the active primary CTA leftmost in both DOM/Tab order and visual layout.
         var actionsBar = startButton.parentElement;
-        if (actionsBar && deleteButton && deleteButton.parentElement === actionsBar) {
+        if (actionsBar && typeof actionsBar.insertBefore === 'function' && deleteButton && deleteButton.parentElement === actionsBar) {
             var desired = continueIsPrimary
                 ? (kind === 'active' ? [continueButton, endButton, startButton] : [continueButton, startButton, endButton])
                 : [startButton, continueButton, endButton];
@@ -221,8 +221,8 @@
                 var isSelected = sid === state.storyId;
                 var wasSelected = button.getAttribute('aria-selected') === 'true';
                 button.setAttribute('aria-selected', String(isSelected));
-                var title = button.querySelector('strong');
-                var meta = button.querySelector('span');
+                var title = typeof button.querySelector === 'function' ? button.querySelector('strong') : (button.children && button.children[0]);
+                var meta = typeof button.querySelector === 'function' ? button.querySelector('span') : (button.children && button.children[1]);
                 if (title) title.textContent = String(story.title || story.story_id || '');
                 if (meta) meta.textContent = story.memory_only ? t('theater.deletedStoryMemory', '已删除 · 记忆管理') : [story.author, story.language].filter(Boolean).join(' · ');
                 if (isSelected && !wasSelected && flashStoryId && sid === flashStoryId && window.NekoUI && typeof window.NekoUI.flash === 'function') {
