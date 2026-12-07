@@ -224,6 +224,7 @@ async def _run_local_self_settings_turn_check(
     source_message_ref: str | None = None,
     initial_write_generation: int | None = None,
     builtin_turn_serial: int | None = None,
+    settings_gate: bool = True,
 ):
     """Run the NekoPower-OFF in-process turn check (self settings, and builtin when gated in)."""
     from main_logic.self_settings.turn_check import run_local_self_settings_turn_check
@@ -237,6 +238,8 @@ async def _run_local_self_settings_turn_check(
         source_message_ref=source_message_ref,
         initial_write_generation=initial_write_generation,
         **({"builtin_turn_serial": builtin_turn_serial} if _is_plain_int(builtin_turn_serial) else {}),
+        # Only when the builtin gate alone let the turn in.
+        **({} if settings_gate else {"settings_gate": False}),
     )
 
 
@@ -1279,6 +1282,8 @@ async def run_sync_connector(
                     source_message_ref=source_ref,
                     initial_write_generation=resolved_write_gen,
                     builtin_turn_serial=builtin_serial,
+                    # Only when the builtin gate alone let the turn in.
+                    **({} if settings_candidate else {"settings_gate": False}),
                 )
             except asyncio.CancelledError:
                 raise

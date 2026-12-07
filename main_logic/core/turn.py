@@ -767,6 +767,22 @@ class TurnMixin:
 
     def _note_user_turn(self, *, text: str | None = None, now: float | None = None) -> None:
         self._user_turn_serial = getattr(self, "_user_turn_serial", 0) + 1
+        # The reply to these words speaks under the current speech id: its
+        # turn end carries this serial, also when a newer user turn came
+        # before it ended (an overtaken reply ending late). Text input and
+        # server-VAD voice rotate the id before this point; Gemini voice
+        # delivers the transcript just before it rotates, so there a reply
+        # without an entry falls back to the latest serial, as before.
+        sid = str(getattr(self, "current_speech_id", "") or "")
+        if sid:
+            table = getattr(self, "_user_turn_serial_by_speech_id", None)
+            if not isinstance(table, dict):
+                table = {}
+                self._user_turn_serial_by_speech_id = table
+            table.pop(sid, None)
+            table[sid] = self._user_turn_serial
+            while len(table) > 32:
+                table.pop(next(iter(table)))
         # Master emotion profile: asynchronously analyze this user turn; tracker owns throttles/switches.
         # Shared voice-transcription/text-input choke point. Fire-and-forget, best-effort,
         # never blocking turn records or propagating analysis failures.
@@ -1359,7 +1375,7 @@ class TurnMixin:
         proof = getattr(self, '_chat_original_turns', {}).get(str(speech_id or ''))
         if proof:
             turn_end_msg['chat_original_id'] = proof['recordId']
-        self._note_turn_toolkit_state(turn_end_msg)
+        self._note_turn_toolkit_state(turn_end_msg, speech_id=speech_id)
         if self._close_turn_tool_state():
             # She called a tool that acts in this turn; its result was the
             # one judgement of the turn, so nothing checks her words afterwards.
@@ -1382,9 +1398,15 @@ class TurnMixin:
         self._turn_acted_through_tools = False
         # Provisional marks of calls still waiting (ToolCallingMixin._on_tool_call).
         self._turn_provisional_acts = set()
-        # What the turn's toolkit calls did stays readable for its post-turn check.
-        serial = getattr(self, "_user_turn_serial", 0)
-        outcomes = tuple(getattr(self, "_turn_toolkit_outcomes", None) or ())
+        # What the turn's toolkit calls did stays readable for its post-turn check,
+        # under the serial its turn end carried.
+        serial = getattr(self, "_closing_user_turn_serial", None)
+        self._closing_user_turn_serial = None
+        if not isinstance(serial, int):
+            serial = getattr(self, "_user_turn_serial", 0)
+        from main_logic.toolkit.turn_check import counted_calls
+
+        outcomes = tuple(counted_calls(getattr(self, "_turn_toolkit_outcomes", None)))
         previous = getattr(self, "_last_closed_turn_toolkit", None)
         # A turn she starts without calling the toolkit (a report, a greeting)
         # does not wipe out the record of the user turn before it.
@@ -1409,10 +1431,20 @@ class TurnMixin:
         self._drop_tool_wait_bubble()
         return acted
 
-    def _note_turn_toolkit_state(self, message: dict) -> None:
-        """Tell the post-turn check which user turn this is and whether she called the toolkit in it."""
-        message['user_turn_serial'] = getattr(self, "_user_turn_serial", 0)
-        if getattr(self, "_turn_toolkit_outcomes", None):
+    def _note_turn_toolkit_state(self, message: dict, *, speech_id: str | None = None) -> None:
+        """Tell the post-turn check which user turn this is and whether she called the toolkit in it.
+
+        ``speech_id`` is the reply ending; its own user turn's serial is used
+        when known (``_note_user_turn``), the latest one otherwise.
+        """
+        serial = getattr(self, "_user_turn_serial", 0)
+        if speech_id:
+            serial = (getattr(self, "_user_turn_serial_by_speech_id", None) or {}).get(str(speech_id), serial)
+        message['user_turn_serial'] = serial
+        self._closing_user_turn_serial = serial
+        from main_logic.toolkit.turn_check import counted_calls
+
+        if counted_calls(getattr(self, "_turn_toolkit_outcomes", None)):
             message['toolkit_called'] = True
 
     def _drop_tool_wait_bubble(self) -> None:

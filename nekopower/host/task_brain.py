@@ -2666,6 +2666,14 @@ class TaskBrain:
                     created_at=check_started_at,
                 )
                 result.action = "handoff_builtin"
+        elif (
+            effective_scope in ("settings", "both")
+            and not settings_candidate
+            and not external_gate_passed
+        ):
+            # Only the builtin gate let this turn in: a settings verdict is
+            # skipped as it was before that gate existed.
+            result.skipped = "no_capability" if not has_external_cap else "gate"
         elif effective_scope == "external":
             if not has_external_cap:
                 result.skipped = "no_capability"

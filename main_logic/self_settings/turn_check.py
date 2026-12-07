@@ -1309,6 +1309,7 @@ async def run_local_self_settings_turn_check(
     clock: Callable[[], float] = time.time,
     initial_write_generation: int | None = None,
     builtin_turn_serial: int | None = None,
+    settings_gate: bool = True,
 ) -> SelfSettingsTurnCheckOutcome:
     """In-process NekoPower-OFF turn check reusing ``utils.turn_check.judge_turn_with_llm``.
 
@@ -1316,7 +1317,9 @@ async def run_local_self_settings_turn_check(
     ``builtin_turn_serial`` is the user turn being checked when the builtin
     keyword gate let it in (she called no toolkit in it); a ``builtin``
     verdict is then followed up by ``main_logic.toolkit.turn_check``, and is
-    left alone otherwise.
+    left alone otherwise. ``settings_gate`` is False when only that builtin
+    gate let the turn in: a settings verdict is then left alone, as before
+    the builtin gate existed.
     """
     from config.nekopower_settings import (
         TURN_CHECK_ENABLED,
@@ -1410,10 +1413,16 @@ async def run_local_self_settings_turn_check(
         )
         return outcome
 
-    if effective_scope not in ("settings", "both"):
+    if effective_scope not in ("settings", "both") or not settings_gate:
+        if not settings_gate and effective_scope in ("settings", "both"):
+            reason = "settings_not_gated"
+        elif effective_scope == "builtin":
+            reason = "builtin_ignored_off"
+        else:
+            reason = "external_ignored_off"
         outcome = SelfSettingsTurnCheckOutcome(
             verdict=verdict.kind,
-            reason="builtin_ignored_off" if effective_scope == "builtin" else "external_ignored_off",
+            reason=reason,
             model_calls=verdict.model_calls,
         )
         _log_route(

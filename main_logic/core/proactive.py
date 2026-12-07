@@ -2077,6 +2077,13 @@ class ProactiveMixin:
                 continue
             if callback_is_expired(callback):
                 callback[DELIVERY_RETRACTED_KEY] = True
+            elif callback.get("context_type") == "toolkit":
+                # A builtin follow-up notice is stale once the user spoke
+                # again (main_logic.toolkit.turn_check).
+                from main_logic.toolkit.turn_check import notice_is_current
+
+                if not notice_is_current(self, callback):
+                    callback[DELIVERY_RETRACTED_KEY] = True
             if callback.get(DELIVERY_RETRACTED_KEY):
                 dropped.append(callback)
             else:
@@ -3134,11 +3141,6 @@ class ProactiveMixin:
                 self._tts_done_queued_for_turn = False
                 self._tts_done_pending_until_ready = False
                 proactive_sid = self.current_speech_id
-                # A builtin follow-up in this batch may use the toolkit in
-                # this turn only (main_logic.toolkit.turn_check).
-                from main_logic.toolkit.turn_check import bind_grant
-
-                bind_grant(self, active_callbacks, proactive_sid)
             # SM fires CLAIM, exposing proactive_sid to diagnostics/subscribers,
             # then PHASE2 immediately because prompt_ephemeral has no separable phase1/phase2 boundary.
             await self.state.fire(SessionEvent.PROACTIVE_CLAIM, sid=proactive_sid)
@@ -3373,6 +3375,13 @@ class ProactiveMixin:
                 # already isolates per-handler failures (logger.exception);
                 # this guard only covers an emit() that itself somehow raises.
                 logger.debug("[%s] lifecycle_bus emit(text_start) failed", self.lanlan_name)
+            # A builtin follow-up in the batch actually handed to the model
+            # (after the filters and the image-budget split) may use the
+            # toolkit in this turn only (main_logic.toolkit.turn_check). A
+            # retry of a failed attempt binds it to the retry's turn.
+            from main_logic.toolkit.turn_check import bind_grant
+
+            bind_grant(self, active_callbacks, proactive_sid)
             try:
                 try:
                     delivered = await self.session.prompt_ephemeral(

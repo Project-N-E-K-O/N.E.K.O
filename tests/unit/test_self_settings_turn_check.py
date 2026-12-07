@@ -1505,6 +1505,29 @@ async def test_a_gated_builtin_verdict_wakes_her_with_nekopower_off(env) -> None
 
 
 @pytest.mark.asyncio
+async def test_a_settings_verdict_on_a_turn_only_the_builtin_gate_let_in_is_left_alone(env) -> None:
+    # Only the music keywords let this turn in: a settings verdict is not acted on,
+    # as before the builtin gate existed.
+    env.mgr._user_turn_serial = 4
+    llm = FakeDecisionLLM(turn=[{"verdict": "promised", "scope": "settings", "task": "打开悬浮字幕"}])
+    out = await ss_turn_check.run_local_self_settings_turn_check(
+        lanlan_name="Lan",
+        user_text="放首歌然后开字幕",
+        reply_text="好的",
+        lang="zh",
+        conversation_id="conv-live-1",
+        llm=llm,
+        session_manager_getter=lambda name: env.managers.get(name),
+        ledger=env.ledger,
+        config_manager=env.cm,
+        builtin_turn_serial=4,
+        settings_gate=False,
+    )
+    assert out.reason == "settings_not_gated"
+    assert env.mgr.passive_callbacks == [] and env.mgr.proactive_callbacks == []
+
+
+@pytest.mark.asyncio
 async def test_r2_3_claimed_done_120s_window_rollback_drift_and_target_value_checks(env, monkeypatch) -> None:
     now = time.time()
 

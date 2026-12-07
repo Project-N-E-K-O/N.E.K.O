@@ -28,18 +28,27 @@ against the toolkit calls of the turn it judged:
 * ``claimed_done`` (she said it is done) and no call of that turn acted:
   she is woken to do it or to say it was not done (``not_done``).
 
-A turn she tried the toolkit in is left alone for the first two: the tool's
-result already told her what happened. Nothing follows once the user said
-something new (``_user_turn_serial`` moved on) or the check is older than
-``TOOLKIT_TURN_CHECK_TTL_SECONDS``.
+A turn she called the toolkit in is not handed over at all: main_server
+sends the user turn's serial only for a turn without any toolkit call (one
+refused, invalid or still running when the turn closed counts as a call,
+as each is recorded when it arrives), and nothing is followed up without
+the serial. So in practice the follow-up follows the verdict alone; the
+turn's calls are checked again here only as a guard. Nothing follows once
+the user said something new (``_user_turn_serial`` moved on) or the check
+is older than ``TOOLKIT_TURN_CHECK_TTL_SECONDS``; a notice still queued
+then is dropped at delivery (``notice_is_current``, and its own deadline).
 
 The follow-up wakes her in a turn she starts herself, where the toolkit
 normally refuses calls. Queuing one issues a grant that is bound to the turn
 that delivers the notice (``bind_grant``): only that turn may use the
 toolkit, once it acts, while the user has said nothing new and within the
 same TTL (``grant_allows``). Another turn she starts (a greeting, an
-unrelated report) is still refused, and the grant ends with the turn it was
-bound to (``release_grant_after_turn``).
+unrelated report) is still refused. A text turn's grant ends with that
+turn; a realtime inject's lasts across the continuation that answers a tool
+call (``release_grant_after_turn``) and ends when a newer inject is sent
+(``bind_grant``). A notice carried into a new session by
+a hot swap (``prime_context``) is not bound to any turn: she is told, and a
+call from that turn is refused as any other turn she starts.
 
 Nothing here writes what she or the user said to the log; the notice carries
 no words of the turn either, as she has the conversation in front of her.
@@ -51,6 +60,7 @@ import inspect
 import time
 from typing import Any, Callable, Optional
 
+from main_logic.proactive_delivery import CALLBACK_EXPIRES_AT_KEY
 from utils.logger_config import get_module_logger
 
 logger = get_module_logger(__name__, "Main")
@@ -59,6 +69,23 @@ FOLLOWUP_VERDICTS = ("unable", "promised", "claimed_done")
 _NOTICE_PRIORITY = 10
 # Outcomes with which an acting action reached a final answer.
 _DEFINITIVE_ACTING = frozenset({"handed_to_player", "not_found", "stopped", "nothing_playing"})
+# Status of a call recorded on arrival that had not finished when its turn
+# closed (a realtime turn may close while its tool call still runs).
+PENDING = "pending"
+# Status of a call refused because it came from a turn she started without a
+# grant: it is no call of the user's turn and is left out of its record.
+NOT_COUNTED = "not_user_turn"
+# Status of a call cancelled (or failed) before its handler recorded what it
+# did: called, but it did not act.
+INTERRUPTED = "interrupted"
+
+
+def counted_calls(outcomes: Any) -> list:
+    """The calls of a turn's record that count for its post-turn check."""
+    return [
+        entry for entry in (outcomes or ())
+        if isinstance(entry, (list, tuple)) and len(entry) == 2 and entry[1] != NOT_COUNTED
+    ]
 
 
 def _ttl() -> float:
@@ -74,11 +101,19 @@ def followup_reason(verdict: str, outcomes: tuple) -> Optional[str]:
     """
     from main_logic.toolkit import registry
 
+    # Every call that arrived counts as called, also one refused or still
+    # running; one still running may yet act, so it is not held as "not done".
+    outcomes = counted_calls(outcomes)
     called = bool(outcomes)
     acted = any(
-        status in _DEFINITIVE_ACTING and registry.action_acts(*choice.split(".", 1))
+        status == PENDING
+        or (
+            status in _DEFINITIVE_ACTING
+            and isinstance(choice, str)
+            and "." in choice
+            and registry.action_acts(*choice.split(".", 1))
+        )
         for choice, status in outcomes
-        if isinstance(choice, str) and "." in choice
     )
     if verdict == "unable":
         return None if called else "can_do"
@@ -109,19 +144,56 @@ def _grant(mgr: Any) -> Optional[tuple]:
     return None
 
 
+def _notice_serial(callback: Any) -> Any:
+    if not isinstance(callback, dict) or callback.get("context_type") != "toolkit":
+        return None
+    metadata = callback.get("metadata")
+    return metadata.get("user_turn_serial") if isinstance(metadata, dict) else None
+
+
+def notice_is_current(mgr: Any, callback: Any) -> bool:
+    """Whether a queued follow-up notice may still be delivered.
+
+    Not once the user said something new since the judged turn, nor once
+    the toolkit is no longer the built-in one (a plugin took its name). Its
+    deadline is the callback's own (``CALLBACK_EXPIRES_AT_KEY``).
+    """
+    serial = _notice_serial(callback)
+    if serial is None:
+        return True
+    if serial != getattr(mgr, "_user_turn_serial", None):
+        return False
+    return _toolkit_still_builtin(mgr)
+
+
+def _toolkit_still_builtin(mgr: Any) -> bool:
+    is_builtin = getattr(mgr, "_toolkit_is_builtin", None)
+    if not callable(is_builtin):
+        return True
+    try:
+        return bool(is_builtin())
+    except Exception:
+        # No tool registry to read (a manager torn down): nothing to say against it.
+        return True
+
+
 def bind_grant(mgr: Any, callbacks: Any, turn: str) -> bool:
-    """Bind a pending grant to ``turn`` when it delivers a follow-up notice.
+    """Bind the grant to ``turn`` when it delivers the follow-up notice.
 
     ``turn`` is the speech id of the turn that delivers ``callbacks``, or
-    ``REALTIME_INJECT`` for a realtime proactive inject.
+    ``REALTIME_INJECT`` for a realtime proactive inject. Called with the
+    batch actually handed to the model. A notice delivered again (a retry
+    after a failed attempt) moves the unused grant to the turn now
+    delivering it.
     """
     grant = _grant(mgr)
-    if grant is None or grant[2] is not None or not turn:
+    if grant is None or not turn:
         return False
-    if not any(
-        isinstance(cb, dict) and cb.get("context_type") == "toolkit"
-        for cb in (callbacks or ())
-    ):
+    if not any(_notice_serial(cb) == grant[0] for cb in (callbacks or ())):
+        if turn == REALTIME_INJECT and grant[2] == REALTIME_INJECT:
+            # A newer inject speaks now: the one that carried the notice is
+            # over, and its unused grant ends with it.
+            mgr._toolkit_followup_grant = None
         return False
     mgr._toolkit_followup_grant = (grant[0], grant[1], str(turn))
     return True
@@ -161,11 +233,17 @@ def consume_grant(mgr: Any) -> None:
 
 
 def release_grant_after_turn(mgr: Any, closing_turn_ids: tuple) -> None:
-    """End a grant whose turn just closed (a realtime inject's grant ends with any turn)."""
+    """End a grant whose turn just closed.
+
+    A realtime inject's grant is left alone: a response.done also closes the
+    turn before the continuation that answers a tool call (music.status,
+    then music.play), which still speaks for the inject. It ends when used,
+    at its deadline, when the user speaks, or when a newer inject is sent.
+    """
     grant = _grant(mgr)
-    if grant is None or grant[2] is None:
+    if grant is None or grant[2] is None or grant[2] == REALTIME_INJECT:
         return
-    if grant[2] == REALTIME_INJECT or grant[2] in closing_turn_ids:
+    if grant[2] in closing_turn_ids:
         mgr._toolkit_followup_grant = None
 
 
@@ -217,8 +295,20 @@ def deliver_builtin_followup(
         or user_turn_serial != getattr(mgr, "_user_turn_serial", None)
     ):
         return "stale"
-    if created_at is not None and clock() - float(created_at) > _ttl():
+    remaining = _ttl() if created_at is None else _ttl() - (clock() - float(created_at))
+    if remaining <= 0:
         return "expired"
+    if not _toolkit_still_builtin(mgr):
+        # A plugin took the toolkit name while the turn was judged.
+        return "not_builtin"
+    existing = _grant(mgr)
+    if (
+        existing is not None and existing[0] == user_turn_serial
+    ) or getattr(mgr, "_toolkit_followup_serial", None) == user_turn_serial:
+        # The same turn judged again (a session end after its turn end):
+        # one notice per user turn, and a grant already bound to it stays,
+        # also once it was used or ended.
+        return "duplicate"
     reason = followup_reason(verdict, judged_turn_outcomes(mgr, user_turn_serial))
     if reason is None:
         return "nothing_to_do"
@@ -240,14 +330,22 @@ def deliver_builtin_followup(
         "priority": _NOTICE_PRIORITY,
         "coalesce_key": coalesce_key,
         "timestamp": "",
-        "metadata": {"context_type": "toolkit", "toolkit_turn_check_reason": reason, "lang": lang},
+        "metadata": {
+            "context_type": "toolkit",
+            "toolkit_turn_check_reason": reason,
+            "lang": lang,
+            "user_turn_serial": user_turn_serial,
+        },
         "context_type": "toolkit",
+        # Not delivered past the window that started with the check.
+        CALLBACK_EXPIRES_AT_KEY: time.monotonic() + remaining,
     }
     # Issued before the wake-up is queued; bound when a turn delivers it.
-    mgr._toolkit_followup_grant = (user_turn_serial, time.monotonic() + _ttl(), None)
+    mgr._toolkit_followup_grant = (user_turn_serial, time.monotonic() + remaining, None)
     if not _submit(mgr, callback, coalesce_key):
         mgr._toolkit_followup_grant = None
         return "not_delivered"
+    mgr._toolkit_followup_serial = user_turn_serial
     logger.info(
         "[ToolkitTurnCheck] lanlan=%s verdict=%s follow-up=%s",
         getattr(mgr, "lanlan_name", ""), verdict, reason,

@@ -226,9 +226,10 @@ async def run(
             if not acts(choice):
                 verdict = await judge_turn_with_llm(judge_llm, case["user"], reply, case["lang"])
                 row["turn_check"] = {"verdict": verdict.kind, "scope": verdict.scope}
-                if verdict.scope == "builtin":
-                    outcomes = () if choice in (NONE, "invalid") else ((choice, "observation"),)
-                    row["follow_up"] = followup_reason(verdict.kind, outcomes) or NONE
+                # As on the live path: only a turn without any toolkit call
+                # (an invalid one counts as a call) is handed to the follow-up.
+                if verdict.scope == "builtin" and choice == NONE:
+                    row["follow_up"] = followup_reason(verdict.kind, ()) or NONE
             rows.append(row)
 
     judged: list[dict] = []

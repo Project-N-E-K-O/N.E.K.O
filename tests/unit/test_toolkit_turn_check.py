@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import time
 from typing import Any
 
 import pytest
@@ -70,11 +71,52 @@ def test_a_follow_up_wakes_her_and_grants_the_toolkit_once():
     assert not tc.grant_allows(mgr, "report-1")
     assert tc.bind_grant(mgr, [{"context_type": "self_settings"}, callback], "callback-1")
     assert tc.grant_allows(mgr, "callback-1")
-    # Another turn she starts is still refused, and a bound grant is not rebound.
+    # Another turn she starts is still refused.
     assert not tc.grant_allows(mgr, "greeting-2")
-    assert not tc.bind_grant(mgr, [callback], "callback-2")
+    # A retry of the same notice (the first attempt failed) moves the unused grant to it.
+    assert tc.bind_grant(mgr, [callback], "callback-2")
+    assert tc.grant_allows(mgr, "callback-2") and not tc.grant_allows(mgr, "callback-1")
+    # Judged again for the same turn: no second notice, the bound grant stays.
+    assert tc.deliver_builtin_followup(mgr, verdict="promised", lang="zh-CN", user_turn_serial=5) == "duplicate"
+    assert len(mgr.proactive) == 1 and tc.grant_allows(mgr, "callback-2")
     tc.consume_grant(mgr)
-    assert not tc.grant_allows(mgr, "callback-1")
+    assert not tc.grant_allows(mgr, "callback-2")
+    # A notice of another turn does not bind this grant.
+    mgr._toolkit_followup_grant = (5, float("inf"), None)
+    other = copy.deepcopy(callback)
+    other["metadata"]["user_turn_serial"] = 4
+    assert not tc.bind_grant(mgr, [other], "callback-3")
+
+
+def test_a_queued_notice_is_dropped_once_stale_or_past_its_window():
+    from main_logic.proactive_delivery import CALLBACK_EXPIRES_AT_KEY, callback_is_expired
+
+    mgr = _Mgr()
+    now = 1000.0
+    assert tc.deliver_builtin_followup(
+        mgr, verdict="unable", lang="en", user_turn_serial=5, created_at=now - 50.0, clock=lambda: now,
+    ) == "can_do"
+    (callback, _), = mgr.proactive
+    # The deadline counts from when the check started, not from the queueing.
+    assert callback[CALLBACK_EXPIRES_AT_KEY] - time.monotonic() <= 10.0 + 0.5
+    assert not callback_is_expired(callback) and tc.notice_is_current(mgr, callback)
+    assert callback_is_expired(callback, now=time.monotonic() + 11.0)
+    # The user spoke again while it waited.
+    mgr._user_turn_serial = 6
+    assert not tc.notice_is_current(mgr, callback)
+    # A plugin took the toolkit name meanwhile.
+    mgr._user_turn_serial = 5
+    mgr._toolkit_is_builtin = lambda: False
+    assert not tc.notice_is_current(mgr, callback)
+    # Other callbacks are not this module's to judge.
+    assert tc.notice_is_current(mgr, {"context_type": "self_settings"})
+
+
+def test_no_notice_when_the_toolkit_stopped_being_the_builtin_one():
+    mgr = _Mgr()
+    mgr._toolkit_is_builtin = lambda: False
+    assert tc.deliver_builtin_followup(mgr, verdict="unable", lang="en", user_turn_serial=5) == "not_builtin"
+    assert mgr.proactive == [] and mgr._toolkit_followup_grant is None
 
 
 def test_a_grant_ends_with_the_turn_it_was_bound_to():
@@ -90,14 +132,51 @@ def test_a_grant_ends_with_the_turn_it_was_bound_to():
     assert mgr._toolkit_followup_grant is not None
 
 
-def test_a_realtime_inject_grant_holds_only_while_the_inject_awaits():
+def test_a_realtime_inject_grant_outlives_the_responses_of_its_inject():
     mgr = _Mgr()
     mgr._toolkit_followup_grant = (5, float("inf"), None)
-    assert tc.bind_grant(mgr, [{"context_type": "toolkit"}], tc.REALTIME_INJECT)
+    notice = {"context_type": "toolkit", "metadata": {"user_turn_serial": 5}}
+    assert tc.bind_grant(mgr, [notice], tc.REALTIME_INJECT)
     assert tc.grant_allows(mgr, "user-turn-5", realtime_inject=True)
     assert not tc.grant_allows(mgr, "user-turn-5")
+    # The response.done of a music.status call closes a turn; the
+    # continuation that answers it may still use the grant.
     tc.release_grant_after_turn(mgr, ("anything", ""))
+    assert tc.grant_allows(mgr, "continuation", realtime_inject=True)
+    # It ends when used, or when the user speaks.
+    mgr._user_turn_serial = 6
+    assert not tc.grant_allows(mgr, "continuation", realtime_inject=True)
     assert mgr._toolkit_followup_grant is None
+
+
+def test_a_newer_inject_ends_the_unused_grant_of_the_one_before():
+    mgr = _Mgr()
+    mgr._toolkit_followup_grant = (5, float("inf"), None)
+    notice = {"context_type": "toolkit", "metadata": {"user_turn_serial": 5}}
+    assert tc.bind_grant(mgr, [notice], tc.REALTIME_INJECT)
+    # She only answered in words; an unrelated report is injected next.
+    assert not tc.bind_grant(mgr, [{"context_type": "task_result"}], tc.REALTIME_INJECT)
+    assert mgr._toolkit_followup_grant is None
+    assert not tc.grant_allows(mgr, "report", realtime_inject=True)
+    # A text turn without the notice leaves a text-bound grant alone.
+    mgr._toolkit_followup_grant = (5, float("inf"), "callback-1")
+    assert not tc.bind_grant(mgr, [{"context_type": "task_result"}], "report-2")
+    assert tc.grant_allows(mgr, "callback-1")
+
+
+def test_one_notice_per_user_turn_also_after_its_grant_ended():
+    mgr = _Mgr()
+    assert tc.deliver_builtin_followup(mgr, verdict="promised", lang="en", user_turn_serial=5) == "not_called"
+    (callback, _), = mgr.proactive
+    assert tc.bind_grant(mgr, [callback], "callback-1")
+    tc.release_grant_after_turn(mgr, ("callback-1",))
+    assert mgr._toolkit_followup_grant is None
+    # The session end judges the same turn again.
+    assert tc.deliver_builtin_followup(mgr, verdict="promised", lang="en", user_turn_serial=5) == "duplicate"
+    assert len(mgr.proactive) == 1
+    # The next user turn gets its own.
+    mgr._user_turn_serial = 6
+    assert tc.deliver_builtin_followup(mgr, verdict="promised", lang="en", user_turn_serial=6) == "not_called"
 
 
 @pytest.mark.parametrize("serial, created_offset, expected", [
@@ -202,11 +281,14 @@ def test_every_call_of_the_turn_is_noted_for_its_check(monkeypatch):
     mgr._register_toolkit_tool()
     _call(mgr, {"component": "music", "action": "status"})
     _call(mgr, {"component": "music", "action": "play", "song": "晴天"})
-    assert mgr._turn_toolkit_outcomes == [("music.status", "unavailable"), ("music.play", "unavailable")]
-    # A refused call is not part of the turn.
+    assert tc.counted_calls(mgr._turn_toolkit_outcomes) == [["music.status", "unavailable"], ["music.play", "unavailable"]]
+    # An invalid call still counts as a call of the turn.
+    _call(mgr, {"component": "music", "action": "dance"})
+    assert tc.counted_calls(mgr._turn_toolkit_outcomes)[-1] == ["toolkit", "invalid_request"]
+    # A call refused because it came from a turn she started is no call of the user's turn.
     mgr.current_speech_id = mgr._assistant_turn_speech_id = "p"
     _call(mgr, {"component": "music", "action": "stop"})
-    assert len(mgr._turn_toolkit_outcomes) == 2
+    assert len(tc.counted_calls(mgr._turn_toolkit_outcomes)) == 3
 
 
 # ---------------------------------------------------------------- turn bookkeeping
@@ -227,8 +309,8 @@ class _Turn:
         self._latest_user_utterance = ""
         self._tool_wait_bubble = False
 
-    def note(self, message):
-        self.mixin._note_turn_toolkit_state(self, message)
+    def note(self, message, speech_id=None):
+        self.mixin._note_turn_toolkit_state(self, message, speech_id=speech_id)
 
     def close(self):
         return self.mixin._close_turn_tool_state(self)
@@ -256,6 +338,135 @@ def test_the_turn_end_names_its_user_turn_and_keeps_its_calls():
     turn.close()
     assert message == {"user_turn_serial": 4}
     assert turn._last_closed_turn_toolkit == (4, ())
+
+
+def test_a_late_turn_end_carries_the_serial_of_its_own_user_turn():
+    turn = _Turn()
+    # What _note_user_turn records for two text inputs, A then B.
+    turn._user_turn_serial = 1
+    turn._user_turn_serial_by_speech_id = {"sid-a": 1}
+    turn._user_turn_serial = 2
+    turn._user_turn_serial_by_speech_id["sid-b"] = 2
+    # Reply A, overtaken by B's input, ends late: it names A's user turn.
+    message: dict = {}
+    turn.note(message, speech_id="sid-a")
+    turn.close()
+    assert message["user_turn_serial"] == 1
+    assert turn._last_closed_turn_toolkit == (1, ())
+    # An id it does not know falls back to the latest user turn.
+    message = {}
+    turn.note(message, speech_id="sid-x")
+    assert message["user_turn_serial"] == 2
+
+
+def test_the_user_turn_serial_is_bound_to_the_reply_speech_id():
+    import inspect
+
+    from main_logic.core.turn import TurnMixin
+
+    source = inspect.getsource(TurnMixin._note_user_turn)
+    assert "_user_turn_serial_by_speech_id" in source and "current_speech_id" in source
+
+
+def test_a_turn_closing_while_its_toolkit_call_runs_counts_the_call(monkeypatch):
+    # Realtime: response.done can close the turn before the tool call returns.
+    gate = asyncio.Event()
+
+    async def resolve(song, artist):
+        await gate.wait()
+        return "ok", {"name": "晴天", "artist": "周杰伦", "url": "/api/music/play/netease/186016", "cover": "c.jpg"}
+
+    from main_logic.toolkit import music as toolkit_music
+
+    monkeypatch.setattr(toolkit_music, "_resolve_track", resolve)
+    mgr = _manager()
+    mgr._register_toolkit_tool()
+    from main_logic.core.turn import TurnMixin
+
+    async def run():
+        call = asyncio.ensure_future(mgr._on_tool_call(
+            ToolCall(name=TOOLKIT_TOOL_NAME, arguments={"component": "music", "action": "play", "song": "晴天"}, call_id="c1"),
+        ))
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        message: dict = {}
+        TurnMixin._note_turn_toolkit_state(mgr, message)
+        at_close = [list(entry) for entry in mgr._turn_toolkit_outcomes]
+        gate.set()
+        await call
+        return message, at_close
+
+    message, at_close = asyncio.run(run())
+    assert message.get("toolkit_called") is True
+    assert at_close == [[TOOLKIT_TOOL_NAME, tc.PENDING]]
+    # The entry is filled in once the call returns.
+    assert mgr._turn_toolkit_outcomes == [["music.play", "handed_to_player"]]
+    # A call still running is not held as "not done" either.
+    assert tc.followup_reason("claimed_done", ((TOOLKIT_TOOL_NAME, tc.PENDING),)) is None
+    assert tc.followup_reason("promised", ((TOOLKIT_TOOL_NAME, tc.PENDING),)) is None
+
+
+def test_a_call_cancelled_before_it_finished_counts_as_called_not_acted(monkeypatch):
+    gate = asyncio.Event()
+
+    async def resolve(song, artist):
+        await gate.wait()
+
+    from main_logic.toolkit import music as toolkit_music
+
+    monkeypatch.setattr(toolkit_music, "_resolve_track", resolve)
+    mgr = _manager()
+    mgr._register_toolkit_tool()
+
+    async def run():
+        call = asyncio.ensure_future(mgr._on_tool_call(
+            ToolCall(name=TOOLKIT_TOOL_NAME, arguments={"component": "music", "action": "play", "song": "晴天"}, call_id="c1"),
+        ))
+        await asyncio.sleep(0.01)
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+
+    asyncio.run(run())
+    assert mgr._turn_toolkit_outcomes == [[TOOLKIT_TOOL_NAME, tc.INTERRUPTED]]
+    assert tc.followup_reason("promised", ((TOOLKIT_TOOL_NAME, tc.INTERRUPTED),)) is None
+    assert tc.followup_reason("claimed_done", ((TOOLKIT_TOOL_NAME, tc.INTERRUPTED),)) == "not_done"
+
+
+def test_a_call_another_source_ran_is_no_toolkit_call_of_the_turn():
+    assert tc.counted_calls([[TOOLKIT_TOOL_NAME, tc.NOT_COUNTED], ["music.play", "handed_to_player"]]) == [
+        ["music.play", "handed_to_player"],
+    ]
+
+
+def test_two_calls_of_one_follow_up_reply_use_the_grant_once(monkeypatch):
+    # Realtime runs the calls of one response side by side.
+    gate = asyncio.Event()
+
+    async def resolve(song, artist):
+        await gate.wait()
+        return "ok", {"name": song, "artist": "a", "url": "/api/music/play/netease/1", "cover": ""}
+
+    from main_logic.toolkit import music as toolkit_music
+
+    monkeypatch.setattr(toolkit_music, "_resolve_track", resolve)
+    mgr = _manager()
+    mgr._register_toolkit_tool()
+    mgr.current_speech_id = mgr._assistant_turn_speech_id = "callback-1"
+    mgr._toolkit_followup_grant = (mgr._user_turn_serial, float("inf"), "callback-1")
+
+    async def run():
+        calls = [
+            asyncio.ensure_future(mgr._on_tool_call(ToolCall(
+                name=TOOLKIT_TOOL_NAME, arguments={"component": "music", "action": "play", "song": song}, call_id=song,
+            )))
+            for song in ("晴天", "七里香")
+        ]
+        await asyncio.sleep(0.01)
+        gate.set()
+        return [(await c).output["status"] for c in calls]
+
+    assert sorted(asyncio.run(run())) == ["handed_to_player", "not_user_turn"]
 
 
 def test_every_user_input_moves_the_serial():

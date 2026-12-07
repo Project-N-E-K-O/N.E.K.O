@@ -1705,6 +1705,18 @@ async def test_a_music_request_does_not_open_the_gate_when_her_toolkit_is_not_th
     assert await outbox(host, "builtin_turn_check") == []
 
 
+async def test_a_settings_verdict_on_a_turn_only_the_builtin_gate_let_in_is_skipped(server, hosts, tmp_path):
+    # No external capability, no settings cue: only the music keywords let the turn in.
+    llm = FakeDecisionLLM(turn=[{"verdict": "promised", "scope": "settings", "task": "打开悬浮字幕"}])
+    host = _host(hosts, tmp_path, server, llm)
+
+    result = await _check(host, "放一首晴天", "好的", external_intent=0.0, event_id="ev-b6", user_turn_serial=3)
+
+    assert (result.verdict, result.scope, result.skipped) == ("promised", "settings", "no_capability")
+    assert await outbox(host, "self_settings_turn_check") == []
+    assert await outbox(host, "builtin_turn_check") == []
+
+
 async def test_a_music_request_she_called_the_toolkit_in_does_not_open_the_gate(server, hosts, tmp_path):
     # main_server leaves the serial out when she called the toolkit in the
     # turn: with no external capability that turn is not judged at all.

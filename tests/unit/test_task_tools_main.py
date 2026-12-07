@@ -1560,11 +1560,12 @@ async def test_sync_connector_builtin_gate_needs_a_turn_without_a_toolkit_call(m
         return True
 
     async def fake_off(lanlan_name, *, user_text, reply_text, conversation_id=None, language=None,
-                       source_message_ref=None, initial_write_generation=None, builtin_turn_serial=None):
+                       source_message_ref=None, initial_write_generation=None, builtin_turn_serial=None,
+                       settings_gate=True):
         started, cancelled = asyncio.Event(), asyncio.Event()
         off_started.append(started)
         off_cancelled.append(cancelled)
-        off_calls.append({"user_text": user_text, "builtin_turn_serial": builtin_turn_serial})
+        off_calls.append({"user_text": user_text, "builtin_turn_serial": builtin_turn_serial, "settings_gate": settings_gate})
         started.set()
         try:
             await allow_finish.wait()
@@ -1608,6 +1609,8 @@ async def test_sync_connector_builtin_gate_needs_a_turn_without_a_toolkit_call(m
             return
         assert on_calls == []
         assert [c["builtin_turn_serial"] for c in off_calls] == [2]
+        # Only the builtin gate let it in: a settings verdict will be left alone.
+        assert [c["settings_gate"] for c in off_calls] == [False]
         allow_finish.set()
         await asyncio.sleep(0.02)
         allow_finish.clear()

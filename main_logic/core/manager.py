@@ -359,6 +359,9 @@ class LLMSessionManager(
         # (user turn serial, monotonic expiry) while a builtin follow-up may
         # use the toolkit in a turn she starts (main_logic.toolkit.turn_check).
         self._toolkit_followup_grant = None
+        # The user turn serial the latest builtin follow-up notice was queued
+        # for: one notice per user turn (main_logic.toolkit.turn_check).
+        self._toolkit_followup_serial = None
         # The user's own words of the current turn (text input or transcript).
         self._latest_user_utterance = ''
         

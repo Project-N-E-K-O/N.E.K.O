@@ -3327,7 +3327,8 @@ async def test_mini_game_magic_command_launches_before_session_lifecycle(session
         # cross_server leaves the interrupted assistant turn before the
         # command's mirrored user line arrives, and the wrap-up the skipped
         # completion owned runs here: no new reply follows a command.
-        assert sync_messages.pop(0) == {"type": "system", "data": "turn end", "user_turn_serial": 0}
+        first_message = sync_messages.pop(0)
+        assert first_message == {"type": "system", "data": "turn end", "user_turn_serial": 0}
         mgr._finalize_turn_after_emit.assert_awaited_once_with()
         # Only after the command's own turn end and launch were sent, so
         # delivered callbacks cannot race the command's cleanup.
