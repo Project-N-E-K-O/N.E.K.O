@@ -15,9 +15,6 @@ _SEED_CLOSE_RE = re.compile(r"<\s*/\s*seed\s*:\s*tool_call\s*>", re.IGNORECASE)
 _TOOL_CODE_PATTERN = "tool_code_block"
 _TOOL_CODE_OPEN_RE = re.compile(r"\[\s*tool_code\s*\]", re.IGNORECASE)
 _TOOL_CODE_CLOSE_RE = re.compile(r"\[\s*/\s*tool_code\s*\]", re.IGNORECASE)
-# Maximum buffered characters while waiting for ``[/tool_code]``; if exceeded
-# without a close tag, treat the lone opener as ordinary text and re-scan.
-_TOOL_CODE_MAX_BUFFERED = 4096
 _PARAMETER_RE = re.compile(r"<\s*parameter\b[^>]*\bname\s*=", re.IGNORECASE)
 _PARAMETER_CLOSE_RE = re.compile(r"<\s*/\s*parameter\s*>", re.IGNORECASE)
 _PARAMETER_BOUNDARY_RE = re.compile(
@@ -162,14 +159,8 @@ class ToolLeakFilter:
                     tail = ""
                 if consumed:
                     self._tool_code_buffer.append(consumed)
-                    self._tool_code_buffered_len += len(consumed)
                     self._suppressed_chars += len(consumed)
                 self._pending = tail
-                if self._tool_code_buffered_len + len(self._pending) > _TOOL_CODE_MAX_BUFFERED:
-                    rest = self._release_unclosed_tool_code(output)
-                    text = rest
-                    continue
-                text = ""
                 break
 
             if self._suppressing:
@@ -206,7 +197,6 @@ class ToolLeakFilter:
             if pattern == _TOOL_CODE_PATTERN:
                 self._tool_code_in_fence = self._in_code_fence
                 self._tool_code_buffer = []
-                self._tool_code_buffered_len = 0
             elif self._in_code_fence:
                 self._append_visible(output, "[tool-call markup omitted]")
             self._suppressing = True
@@ -270,7 +260,6 @@ class ToolLeakFilter:
 
     def _reset_tool_code_state(self) -> None:
         self._tool_code_buffer: list[str] = []
-        self._tool_code_buffered_len = 0
         self._tool_code_in_fence = False
 
     def _release_unclosed_tool_code(self, output: list[str]) -> str:
@@ -1085,23 +1074,85 @@ def strip_tool_call_leaks_from_parts(
     were.
     """
     names = set(tool_names or ())
-    if not _may_hold_tool_call("".join(texts), names):
+    if not texts or not _may_hold_tool_call("".join(texts), names):
         return list(texts)
-    leak_filter = ToolLeakFilter(tool_names=names)
-    cleaned: list[str] = []
-    for text in texts:
-        held = leak_filter._pending
-        shown = _feed_in_pieces(leak_filter, text)
-        if cleaned and held:
-            # What the previous part held back comes out first, as far as it
-            # was not the start of a call.
-            given_back = len(os.path.commonprefix([held, shown]))
-            cleaned[-1] += shown[:given_back]
-            shown = shown[given_back:]
-        cleaned.append(shown)
-    tail, _event = leak_filter.finalize()
-    if cleaned:
-        cleaned[-1] += tail
+    cleaned = [""] * len(texts)
+    rem_texts = list(texts)
+    start_idx = 0
+    last_visible_char = ""
+    while start_idx < len(texts):
+        leak_filter = ToolLeakFilter(tool_names=names)
+        leak_filter._last_visible_char = last_visible_char
+        part_out = [""] * (len(texts) - start_idx)
+        tc_open_rel_idx: int | None = None
+        tc_open_held = ""
+        for rel_idx, text in enumerate(rem_texts[start_idx:]):
+            was_tc = leak_filter._suppressing and leak_filter._suppression_pattern == _TOOL_CODE_PATTERN
+            held = leak_filter._pending
+            shown = _feed_in_pieces(leak_filter, text)
+            if rel_idx > 0 and held:
+                # What the previous part held back comes out first, as far as it
+                # was not the start of a call.
+                given_back = len(os.path.commonprefix([held, shown]))
+                part_out[rel_idx - 1] += shown[:given_back]
+                shown = shown[given_back:]
+            part_out[rel_idx] = shown
+            now_tc = leak_filter._suppressing and leak_filter._suppression_pattern == _TOOL_CODE_PATTERN
+            if now_tc and not was_tc:
+                tc_open_rel_idx = rel_idx
+                tc_open_held = held
+            elif not now_tc:
+                tc_open_rel_idx = None
+                tc_open_held = ""
+
+        if (
+            leak_filter._suppressing
+            and leak_filter._suppression_pattern == _TOOL_CODE_PATTERN
+            and tc_open_rel_idx is not None
+        ):
+            buffered = "".join(leak_filter._tool_code_buffer) + leak_filter._pending
+            open_match = _TOOL_CODE_OPEN_RE.match(buffered)
+            if open_match is not None:
+                for i in range(tc_open_rel_idx + 1):
+                    cleaned[start_idx + i] += part_out[i]
+                open_tag = buffered[: open_match.end()]
+                open_abs_idx = start_idx + tc_open_rel_idx
+                prefix_len = 0
+                if tc_open_held and open_abs_idx > 0 and open_tag.startswith(tc_open_held):
+                    prefix_len = len(tc_open_held)
+                    # Distribute any cross-part held opener prefix back to its owning part(s).
+                    rem_prefix = open_tag[:prefix_len]
+                    j = open_abs_idx - 1
+                    while rem_prefix and j >= start_idx:
+                        cap = len(rem_texts[j])
+                        take = min(len(rem_prefix), cap)
+                        if take > 0:
+                            cleaned[j] += rem_prefix[-take:]
+                            rem_prefix = rem_prefix[:-take]
+                        j -= 1
+                    if rem_prefix:
+                        cleaned[start_idx] += rem_prefix
+                tag_in_open_part = open_tag[prefix_len:]
+                cleaned[open_abs_idx] += tag_in_open_part
+                later_len = sum(len(rem_texts[k]) for k in range(open_abs_idx + 1, len(texts)))
+                buffered_from_open_part = len(buffered) - prefix_len - later_len
+                rest_of_open_part_len = max(0, buffered_from_open_part - len(tag_in_open_part))
+                last_visible_char = open_tag[-1] if open_tag else last_visible_char
+                if rest_of_open_part_len > 0:
+                    rem_texts[open_abs_idx] = rem_texts[open_abs_idx][-rest_of_open_part_len:]
+                    start_idx = open_abs_idx
+                else:
+                    rem_texts[open_abs_idx] = ""
+                    start_idx = open_abs_idx + 1
+                continue
+
+        tail, _event = leak_filter.finalize()
+        if part_out:
+            part_out[-1] += tail
+        for i, piece in enumerate(part_out):
+            cleaned[start_idx + i] += piece
+        break
+
     if "".join(cleaned) == "".join(texts):
         return list(texts)
     return cleaned

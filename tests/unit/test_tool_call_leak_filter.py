@@ -946,13 +946,28 @@ def test_unclosed_tool_code_tag_is_released_literally_without_swallowing_reply()
         visible, _events = _drain(ToolLeakFilter(tool_names=_PVZ_TOOLS), chunks)
         assert visible == "About [tool_code] here, then  done.", chunks
 
-    # Exceeding the buffer cap releases the unclosed tag during streaming rather than holding to finalize.
-    long_tail = "普通正文。" * 1000
-    leak_filter = ToolLeakFilter(tool_names=_PVZ_TOOLS)
-    streamed, _event = leak_filter.feed("注意 [tool_code] " + long_tail)
-    tail, _event2 = leak_filter.finalize()
-    assert streamed.startswith("注意 [tool_code] ")
-    assert streamed + tail == "注意 [tool_code] " + long_tail
+    # Long closed [tool_code] blocks (>4096 chars) stay suppressed identically across chunk sizes.
+    long_closed = "前 [tool_code]" + ("x" * 5000) + "[/tool_code] 后"
+    assert strip_tool_call_leaks(long_closed, tool_names=_PVZ_TOOLS) == "前  后"
+    visible_long, events_long = _drain(
+        ToolLeakFilter(tool_names=_PVZ_TOOLS),
+        ["前 [tool_code]" + ("x" * 5000), "[/tool_code] 后"],
+    )
+    assert visible_long == "前  后"
+    assert len(events_long) == 1 and events_long[0].pattern == "tool_code_block" and not events_long[0].finalized
+
+    # Multi-part strip_tool_call_leaks_from_parts preserves original part ownership when an
+    # unclosed [tool_code] appears alongside a real leak in another part.
+    from utils.llm_tool_leak_filter import strip_tool_call_leaks_from_parts
+
+    assert strip_tool_call_leaks_from_parts(
+        ["A [tool_code] note", "B default_api:x(a=1) C"],
+        tool_names=_PVZ_TOOLS,
+    ) == ["A [tool_code] note", "B  C"]
+    assert strip_tool_call_leaks_from_parts(
+        ["A [tool_", "code] note", "B default_api:x(a=1) C"],
+        tool_names=_PVZ_TOOLS,
+    ) == ["A [tool_", "code] note", "B  C"]
 
     # Closed [tool_code] inside a code fence is still replaced with the placeholder.
     fenced = "```text\n[tool_code]secret[/tool_code]\n```"

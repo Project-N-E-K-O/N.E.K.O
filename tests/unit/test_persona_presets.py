@@ -323,6 +323,10 @@ def test_v2_persona_prompts_and_default_base_across_all_locales(lang):
         assert "<WARNING>" in prompt
         assert "<IMPORTANT>" in prompt
         assert "{_" not in prompt
+        # Option A: never hard-lock out user-requested language switches.
+        assert "Reply exclusively in" not in prompt
+        assert "Never output Chinese or English sentences" not in prompt
+        assert "请全程使用自然口语化的简体中文回复" not in prompt
         for term in forbidden_overfit:
             assert term not in prompt
         if lang == "zh-TW":

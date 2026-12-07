@@ -1019,6 +1019,9 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
         } catch (e) {
             console.error('切换人设版本失败:', e);
             if (form._personalitySyncSequence !== syncSequence) {
+                if (isPersonalityPanelAlive() && form.isConnected) {
+                    refreshPersonalityDisplay();
+                }
                 return;
             }
             promptVersionToggle.checked = previousChecked;
@@ -1353,7 +1356,10 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             if (saveButton) saveButton.style.display = '';
             if (cancelButton) cancelButton.style.display = '';
         }
-        form.querySelectorAll('input:not(.persona-prompt-version-toggle), textarea, select:not(.conversation-language-select)').forEach(input => {
+        form.querySelectorAll('input, textarea, select:not(.conversation-language-select)').forEach(input => {
+            if (input.classList && input.classList.contains('persona-prompt-version-toggle')) {
+                return;
+            }
             input.addEventListener('change', showCatgirlActionButtons);
             if (input.type === 'text' || input.tagName === 'TEXTAREA') {
                 input.addEventListener('input', showCatgirlActionButtons);

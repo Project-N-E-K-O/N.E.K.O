@@ -234,7 +234,7 @@ test('character card manager renders v2/v1 switch wired to persona-prompt-versio
     assert.ok(src.includes('character-persona-prompt-version-toggle'));
     assert.ok(src.includes('/persona-prompt-version`'));
     assert.ok(!src.includes('/persona-prompt-version/'));
-    assert.ok(src.includes("input:not(.persona-prompt-version-toggle)"));
+    assert.ok(src.includes("input.classList.contains('persona-prompt-version-toggle')"));
     assert.ok(src.includes('natural_chat: true'));
     assert.ok(src.includes('caring_assistant: true'));
     assert.ok(src.includes('currentPersonality.hasVersionMeta'));

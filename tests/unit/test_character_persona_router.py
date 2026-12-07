@@ -2692,6 +2692,12 @@ async def test_persona_prompt_version_toggle_supports_presets_default_base_guard
             )
             assert reject_custom.status_code == 400
             assert _parse_json_response(reject_custom)["error_code"] == "custom_system_prompt_unsupported"
+            reject_custom_sel = await router_module.update_character_persona_selection(
+                name,
+                _DummyRequest({"preset_id": "classic_genki", "source": "settings", "prompt_version": "v1"}),
+            )
+            assert reject_custom_sel.status_code == 400
+            assert _parse_json_response(reject_custom_sel)["error_code"] == "custom_system_prompt_unsupported"
             _, _, _, _, _, custom_map, _, _, _ = config_manager.get_character_data()
             assert "antique bookshop owner" in custom_map[name]
 

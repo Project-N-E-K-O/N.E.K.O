@@ -48,7 +48,6 @@ from utils.config_manager import (
 )
 from config.prompts.prompts_chara import get_lanlan_prompt, is_default_prompt
 from config.prompts.prompts_persona_v2 import (
-    DEFAULT_PROMPT_VERSION,
     PROMPT_VERSION_V1,
     PROMPT_VERSION_V2,
     SUPPORTED_PROMPT_VERSIONS,
@@ -848,9 +847,24 @@ async def _update_character_persona_selection_serialized(name: str, request: Req
     if not isinstance(character_payload, dict):
         return JSONResponse({'success': False, 'error': '角色不存在'}, status_code=404)
 
+    current_version = _resolve_character_prompt_version(character_payload)
+    if (
+        requested_version is not None
+        and requested_version != current_version
+        and _has_custom_system_prompt(character_payload)
+    ):
+        return JSONResponse(
+            {
+                "success": False,
+                "error_code": "custom_system_prompt_unsupported",
+                "error": "Custom system prompt cards do not support v1/v2 switching",
+            },
+            status_code=400,
+        )
+
     selected_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     request_language = _get_persona_payload_request_language(payload, request)
-    effective_version = requested_version or _resolve_character_prompt_version(character_payload)
+    effective_version = requested_version or current_version
     override_payload = build_persona_override_payload(
         preset_id,
         source=source,
