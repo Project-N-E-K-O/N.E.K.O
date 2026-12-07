@@ -555,6 +555,223 @@ def _applied_cids(entry_obj: object) -> list[str]:
 
 
 _MAX_APPLIED_CORRECTION_IDS = 32
+_SECTION_HANDLED_CORRECTION_IDS_KEY = '_handled_correction_ids'
+_LEGACY_PRIVATE_HANDLED_SCOPE_KEY = '__legacy__'
+_MAX_SECTION_HANDLED_CORRECTION_IDS = 64
+
+
+def _resolve_correction_item_scope(item: object) -> tuple[str, object | None] | None:
+    """Resolve ``(entity, item_subject)`` for a queued correction row, or None when invalid."""
+    if not isinstance(item, dict):
+        return None
+    from memory.scopes import (
+        SCOPED_PERSONA_PREFIX,
+        MemoryScopeError,
+        MemorySubject,
+        subject_from_entry,
+    )
+
+    entity_raw = item.get('entity')
+    entity = entity_raw.strip() if isinstance(entity_raw, str) else ''
+    if not entity:
+        return None
+    item_subject = None
+    if entity.startswith(SCOPED_PERSONA_PREFIX):
+        item_subject = subject_from_entry(item)
+        if item_subject is None:
+            section_key_body = entity[len(SCOPED_PERSONA_PREFIX):]
+            kind, _, subject_id = section_key_body.partition(':')
+            try:
+                item_subject = MemorySubject.create(
+                    kind,
+                    subject_id,
+                    scope=item.get('scope') or section_key_body,
+                )
+            except MemoryScopeError:
+                return None
+    return entity, item_subject
+
+
+def _entry_matches_correction_scope(entry: object, item_subject) -> bool:
+    """Return True when a persona entry belongs to the correction item's scope."""
+    from memory.scopes import entry_matches_subject, is_legacy_private_entry
+
+    if item_subject is None:
+        if isinstance(entry, dict):
+            return is_legacy_private_entry(entry)
+        return isinstance(entry, str)
+    return isinstance(entry, dict) and entry_matches_subject(entry, item_subject)
+
+
+def _handled_scope_bucket_key(item_subject) -> str:
+    """Return the per-scope bucket key used under ``section['_handled_correction_ids']``."""
+    if item_subject is not None:
+        return item_subject.scope
+    return _LEGACY_PRIVATE_HANDLED_SCOPE_KEY
+
+
+def _has_section_handled_cid(section: object, item_subject, target_cid: str) -> bool:
+    """Return True when ``target_cid`` was recorded as a section-level no-landing marker."""
+    if not target_cid or not isinstance(section, dict):
+        return False
+    handled_map = section.get(_SECTION_HANDLED_CORRECTION_IDS_KEY)
+    if not isinstance(handled_map, dict):
+        return False
+    bucket = handled_map.get(_handled_scope_bucket_key(item_subject))
+    return isinstance(bucket, list) and target_cid in bucket
+
+
+def _record_section_handled_cid(
+    persona: dict,
+    entity: str,
+    item_subject,
+    target_cid: str,
+    *,
+    protected_cids: set[str] | frozenset[str] = frozenset(),
+) -> None:
+    """Persist a bounded, scope-isolated handled marker on ``persona[entity]`` for no-landing actions."""
+    if not target_cid or not isinstance(persona, dict) or not entity:
+        return
+    section = persona.setdefault(entity, {})
+    if not isinstance(section, dict):
+        return
+    section.setdefault('facts', [])
+    handled_map = section.get(_SECTION_HANDLED_CORRECTION_IDS_KEY)
+    if not isinstance(handled_map, dict):
+        handled_map = {}
+        section[_SECTION_HANDLED_CORRECTION_IDS_KEY] = handled_map
+    bucket_key = _handled_scope_bucket_key(item_subject)
+    raw_existing = handled_map.get(bucket_key)
+    existing = [
+        str(x) for x in raw_existing
+        if isinstance(x, str) and x
+    ] if isinstance(raw_existing, list) else []
+
+    combined: list[str] = []
+    for cid in (*existing, target_cid):
+        if cid in combined:
+            combined.remove(cid)
+        combined.append(cid)
+
+    protected = set(protected_cids)
+    protected.add(target_cid)
+    history_ids = [c for c in combined if c not in protected]
+    protected_order = [c for c in combined if c in protected]
+    history_budget = max(0, _MAX_SECTION_HANDLED_CORRECTION_IDS - len(protected_order))
+    combined = (
+        history_ids[-history_budget:] if history_budget else []
+    ) + protected_order
+    handled_map[bucket_key] = combined
+
+
+def _is_correction_already_applied(
+    persona: object,
+    entity: str,
+    item_subject,
+    target_cid: str,
+) -> bool:
+    """Read-only check whether ``target_cid`` is already stamped in ``persona`` for this scope."""
+    if not target_cid or not isinstance(persona, dict) or not entity:
+        return False
+    section = persona.get(entity)
+    if not isinstance(section, dict):
+        return False
+    if _has_section_handled_cid(section, item_subject, target_cid):
+        return True
+    facts = section.get('facts')
+    if not isinstance(facts, list):
+        return False
+    return any(
+        _entry_matches_correction_scope(entry, item_subject)
+        and _has_applied_cid(entry, target_cid)
+        for entry in facts
+    )
+
+
+def _find_ambiguous_correction_identities(
+    corrections: list[dict],
+) -> set[tuple[str, ...]]:
+    """Return all queue identities that occur more than once in ``corrections``."""
+    seen: set[tuple[str, ...]] = set()
+    ambiguous: set[tuple[str, ...]] = set()
+    for item in corrections:
+        identity = _correction_queue_identity(item)
+        if identity is None:
+            continue
+        if identity in seen:
+            ambiguous.add(identity)
+        else:
+            seen.add(identity)
+    return ambiguous
+
+
+def _backfill_ambiguous_correction_ids(
+    corrections: list[dict],
+    target_indices: set[int],
+) -> bool:
+    """Assign unique ``correction_id`` values to ambiguous rows affecting ``target_indices``.
+
+    Unambiguous legacy rows (identity count == 1) are left untouched so they
+    continue using their deterministic ``legacy_cid_*`` replay token without
+    extra queue writes. Duplicate legacy rows (and accidentally duplicated
+    explicit IDs) get durable unique IDs before LLM invocation so every row
+    can be unambiguously matched, stamped, and replayed without extra LLM calls.
+    """
+    if not corrections or not target_indices:
+        return False
+    ambiguous_all = _find_ambiguous_correction_identities(corrections)
+    if not ambiguous_all:
+        return False
+    target_ambiguous = {
+        identity
+        for idx in target_indices
+        if 0 <= idx < len(corrections)
+        and (identity := _correction_queue_identity(corrections[idx])) is not None
+        and identity in ambiguous_all
+    }
+    if not target_ambiguous:
+        return False
+
+    used_cids = {
+        str(row.get('correction_id') or '').strip()
+        for row in corrections
+        if isinstance(row, dict) and str(row.get('correction_id') or '').strip()
+    }
+    kept_first_explicit: set[str] = set()
+    changed = False
+
+    def _mint_unique_cid(preferred: str = '') -> str:
+        candidate = preferred.strip()
+        if candidate and candidate not in used_cids:
+            used_cids.add(candidate)
+            return candidate
+        while True:
+            fresh = uuid.uuid4().hex
+            if fresh not in used_cids:
+                used_cids.add(fresh)
+                return fresh
+
+    for row in corrections:
+        if not isinstance(row, dict):
+            continue
+        identity = _correction_queue_identity(row)
+        if identity not in target_ambiguous:
+            continue
+        if identity[0] == 'legacy':
+            preferred = (
+                str(row.get('id') or '').strip()
+                if is_clarification_pending(row) else ''
+            )
+            row['correction_id'] = _mint_unique_cid(preferred)
+            changed = True
+        else:
+            existing_cid = identity[1]
+            if existing_cid not in kept_first_explicit:
+                kept_first_explicit.add(existing_cid)
+            else:
+                row['correction_id'] = _mint_unique_cid()
+                changed = True
+    return changed
 
 
 def _record_applied_cid(
@@ -1440,18 +1657,6 @@ class CorrectionsMixin:
 
         # ── Serialized resolution (independent lock; does not contend with the data lock) ──
         async with self._get_resolve_alock(name):
-            # ── Short critical section 1: fetch the corrections list ──
-            async with self._get_alock(name):
-                corrections = await self.aload_pending_corrections(name)
-            if not corrections:
-                return 0
-            if any(is_pending_settle_sync(c) for c in corrections):
-                await self.aprune_settled_clarifications(name)
-                async with self._get_alock(name):
-                    corrections = await self.aload_pending_corrections(name)
-                if not corrections:
-                    return 0
-
             # Merge all contradictions into one prompt. PERSONA_CORRECTION_BATCH_LIMIT
             # limits the batch: the corrections queue may build up, so process only the first N entries per call
             # and handle the remainder on the next trigger.
@@ -1466,52 +1671,121 @@ class CorrectionsMixin:
             )
             from memory.scopes import SCOPED_PERSONA_PREFIX
 
-            # Keep each batch within one isolation domain: all legacy private chats count as one domain (byte-for-byte compatible with
-            # pre-upgrade behavior); each @subject / scoped section is a separate domain.
-            # Without domain separation, memory text from different groups/private chats would appear together in one correction
-            # prompt, and irreversible keep/merge decisions could be influenced by neighboring domains'
-            # context (rewriting merged text could even mix up their wording). Entries outside this domain stay in
-            # the queue; the next resolve trigger processes whichever domain reaches the FIFO head.
-            pairs = []
+            # ── Short critical section 1: fetch queue, disambiguate duplicate legacy rows, pre-check replay tokens ──
+            corrections: list[dict] = []
+            pairs: list[tuple[int, dict]] = []
             batch_domain = None
-            for i, item in enumerate(corrections):
-                if is_clarification_pending(item) or is_pending_settle_sync(item):
-                    continue
-                if safe_int_field(item, 'resolve_attempts') >= MEMORY_LIVENESS_MAX_ATTEMPTS:
-                    continue
-                old_text = item.get('old_text', '')
-                new_text = item.get('new_text', '')
-                if old_text and new_text:
-                    entity_raw = item.get('entity')
-                    entity = (
-                        entity_raw.strip()
-                        if isinstance(entity_raw, str) else ''
-                    )
-                    if not entity:
-                        # A malformed correction with missing/empty/non-string entity is neither legacy
-                        # nor scoped: skip it for this batch and leave it queued (fail-closed,
-                        # matching how scopes.py read paths handle corrupt descriptors).
-                        continue
-                    if entity.startswith(SCOPED_PERSONA_PREFIX):
-                        # Domain = (section key, scope): custom
-                        # scopes for the same kind/id are separate isolation domains and must not share a batch. Old queue entries without a
-                        # scope field belong to the default scope (=key).
-                        domain = (
-                            entity,
-                            item.get('scope')
-                            or entity[len(SCOPED_PERSONA_PREFIX):],
-                        )
+            pre_applied_pairs: list[tuple[int, dict]] = []
+            llm_pairs: list[tuple[int, dict]] = []
+
+            for _attempt in range(2):
+                needs_settle_prune = False
+                async with self._get_alock(name):
+                    corrections = await self.aload_pending_corrections(name)
+                    if not corrections:
+                        return 0
+                    if _attempt == 0 and any(is_pending_settle_sync(c) for c in corrections):
+                        needs_settle_prune = True
                     else:
-                        domain = '__legacy__'
-                    if batch_domain is None:
-                        batch_domain = domain
-                    elif domain != batch_domain:
-                        continue
-                    pairs.append((i, item))
-                if len(pairs) >= PERSONA_CORRECTION_BATCH_LIMIT:
-                    break
-            if not pairs:
-                return 0
+                        # Keep each batch within one isolation domain: all legacy private chats count as one domain (byte-for-byte compatible with
+                        # pre-upgrade behavior); each @subject / scoped section is a separate domain.
+                        # Without domain separation, memory text from different groups/private chats would appear together in one correction
+                        # prompt, and irreversible keep/merge decisions could be influenced by neighboring domains'
+                        # context (rewriting merged text could even mix up their wording). Entries outside this domain stay in
+                        # the queue; the next resolve trigger processes whichever domain reaches the FIFO head.
+                        pairs = []
+                        batch_domain = None
+                        for i, item in enumerate(corrections):
+                            if is_clarification_pending(item) or is_pending_settle_sync(item):
+                                continue
+                            if safe_int_field(item, 'resolve_attempts') >= MEMORY_LIVENESS_MAX_ATTEMPTS:
+                                continue
+                            old_text = item.get('old_text', '')
+                            new_text = item.get('new_text', '')
+                            if old_text and new_text:
+                                entity_raw = item.get('entity')
+                                entity = (
+                                    entity_raw.strip()
+                                    if isinstance(entity_raw, str) else ''
+                                )
+                                if not entity:
+                                    # A malformed correction with missing/empty/non-string entity is neither legacy
+                                    # nor scoped: skip it for this batch and leave it queued (fail-closed,
+                                    # matching how scopes.py read paths handle corrupt descriptors).
+                                    continue
+                                if entity.startswith(SCOPED_PERSONA_PREFIX):
+                                    # Domain = (section key, scope): custom
+                                    # scopes for the same kind/id are separate isolation domains and must not share a batch. Old queue entries without a
+                                    # scope field belong to the default scope (=key).
+                                    domain = (
+                                        entity,
+                                        item.get('scope')
+                                        or entity[len(SCOPED_PERSONA_PREFIX):],
+                                    )
+                                else:
+                                    domain = '__legacy__'
+                                if batch_domain is None:
+                                    batch_domain = domain
+                                elif domain != batch_domain:
+                                    continue
+                                pairs.append((i, item))
+                            if len(pairs) >= PERSONA_CORRECTION_BATCH_LIMIT:
+                                break
+                        if not pairs:
+                            return 0
+                        # Assign durable correction_id values to ambiguous duplicate
+                        # legacy rows before calling the LLM so every row in the
+                        # batch carries a non-empty, unambiguous replay token.
+                        if _backfill_ambiguous_correction_ids(
+                            corrections, {i for i, _ in pairs},
+                        ):
+                            assert_cloudsave_writable(
+                                self._config_manager,
+                                operation="save",
+                                target=f"memory/{name}/persona_corrections.json",
+                            )
+                            await atomic_write_json_async(
+                                self._corrections_path(name),
+                                corrections,
+                                indent=2,
+                                ensure_ascii=False,
+                            )
+                        # Pre-check replay tokens against persona before invoking
+                        # the LLM so rows already committed prior to a queue-write
+                        # crash are drained without a redundant model call.
+                        persona_view = await self._apeek_persona_locked(name)
+                        ambiguous_precheck = _find_ambiguous_correction_identities(corrections)
+                        pre_applied_pairs = []
+                        llm_pairs = []
+                        for idx, item in pairs:
+                            replay_cid = _correction_replay_token(item, ambiguous_precheck)
+                            scope_info = _resolve_correction_item_scope(item) if replay_cid else None
+                            if (
+                                replay_cid
+                                and scope_info is not None
+                                and _is_correction_already_applied(
+                                    persona_view, scope_info[0], scope_info[1], replay_cid,
+                                )
+                            ):
+                                pre_applied_pairs.append((idx, item))
+                            else:
+                                llm_pairs.append((idx, item))
+                if needs_settle_prune:
+                    await self.aprune_settled_clarifications(name)
+                    continue
+                break
+
+            pre_applied_indices = {i for i, _ in pre_applied_pairs}
+            if not llm_pairs:
+                return await self._apply_correction_results(
+                    name,
+                    corrections,
+                    set(),
+                    [],
+                    refresh_pending=True,
+                    pre_applied_indices=pre_applied_indices,
+                )
+
             prompt_ui_language = None
             if prompt_locale_resolver is not None and batch_domain != '__legacy__':
                 from memory.scopes import MemoryScopeError, MemorySubject
@@ -1553,26 +1827,26 @@ class CorrectionsMixin:
             )
 
             prompt_language = _detect_correction_prompt_language(
-                pairs,
+                llm_pairs,
                 ui_language=prompt_ui_language,
             )
             old_label, new_label = get_persona_correction_pair_labels(
                 prompt_language
             )
-            pairs, kept_lines, truncated_indices = await asyncio.to_thread(
+            llm_pairs, kept_lines, truncated_indices = await asyncio.to_thread(
                 _pack_correction_pair_lines,
-                pairs,
+                llm_pairs,
                 old_label=old_label,
                 new_label=new_label,
                 max_tokens=PERSONA_MERGE_POOL_MAX_TOKENS,
             )
-            allowed_indices = {i for i, _ in pairs}
+            allowed_indices = {i for i, _ in llm_pairs}
             from utils.prompt_fence import fence_safe
 
             batch_text = fence_safe("\n".join(kept_lines))
             prompt = get_persona_correction_prompt(prompt_language).format(
                 pairs=batch_text,
-                count=len(pairs),
+                count=len(llm_pairs),
             )
 
             # ── LLM (unlocked) ──
@@ -1609,25 +1883,43 @@ class CorrectionsMixin:
                 # (e.g. safety filter, oversized prompt token limit, or payload that can never be parsed,
                 # etc.).
                 await self._abump_correction_attempts_and_dead_letter(
-                    name, [item for _, item in pairs],
+                    name, [item for _, item in llm_pairs],
                 )
+                if pre_applied_indices:
+                    try:
+                        return await self._apply_correction_results(
+                            name,
+                            corrections,
+                            set(),
+                            [],
+                            refresh_pending=True,
+                            pre_applied_indices=pre_applied_indices,
+                        )
+                    except (MaintenanceModeError, OSError) as drain_exc:
+                        logger.debug(
+                            "[Persona] %s: pre-applied correction drain skipped after LLM error: %s",
+                            name, type(drain_exc).__name__,
+                        )
                 return 0
 
             # ── Short critical section 2: load fresh persona + apply + save ──
             stale_prompt_indices: set[int] = set()
+            llm_resolved_indices: set[int] = set()
             resolved = await self._apply_correction_results(
                 name, corrections, allowed_indices, results,
                 refresh_pending=True,
                 stale_prompt_indices=stale_prompt_indices,
                 truncated_indices=truncated_indices,
+                pre_applied_indices=pre_applied_indices,
+                llm_resolved_indices=llm_resolved_indices,
             )
             # Symmetric with fact_dedup: the LLM returned a list, but ``_apply_correction_results_locked``
-            # consumed no corrections (all invalid indexes / all unknown actions),
-            # leaving the correction queue unchanged → the same N queue-head entries feed the same prompt next tick
+            # consumed no LLM-reviewed corrections (all invalid indexes / all unknown actions),
+            # leaving them unchanged → the same N queue-head entries feed the same prompt next tick
             # → still 0 resolved → permanent deadlock. Count one attempt.
-            if resolved == 0:
+            if not llm_resolved_indices:
                 attempted_items = [
-                    item for idx, item in pairs
+                    item for idx, item in llm_pairs
                     if idx not in stale_prompt_indices
                 ]
                 if not attempted_items:
@@ -1635,7 +1927,7 @@ class CorrectionsMixin:
                         f"[Persona] {name}: correction provenance changed "
                         f"while the model was running; left batch queued"
                     )
-                    return 0
+                    return resolved
                 logger.warning(
                     f"[Persona] {name}: summary model 输出 {len(results)} "
                     f"条 action 全部无效（invalid index / unknown action），"
@@ -1656,6 +1948,8 @@ class CorrectionsMixin:
         refresh_pending: bool = False,
         stale_prompt_indices: set[int] | None = None,
         truncated_indices: set[int] | None = None,
+        pre_applied_indices: set[int] | None = None,
+        llm_resolved_indices: set[int] | None = None,
     ) -> int:
         """The post-LLM apply phase of resolve_corrections. Runs inside the data lock."""
         async with self._get_alock(name):
@@ -1669,6 +1963,8 @@ class CorrectionsMixin:
                 fresh_corrections=fresh_corrections,
                 stale_prompt_indices=stale_prompt_indices,
                 truncated_indices=truncated_indices,
+                pre_applied_indices=pre_applied_indices,
+                llm_resolved_indices=llm_resolved_indices,
             )
 
     async def _apply_correction_results_locked(
@@ -1682,6 +1978,8 @@ class CorrectionsMixin:
         fresh_corrections: list[dict] | None = None,
         stale_prompt_indices: set[int] | None = None,
         truncated_indices: set[int] | None = None,
+        pre_applied_indices: set[int] | None = None,
+        llm_resolved_indices: set[int] | None = None,
     ) -> int:
         """Apply implementation for when the data lock is already held."""
         resolved = 0
@@ -1689,6 +1987,7 @@ class CorrectionsMixin:
         clarification_indices: set[int] = set()
         concurrently_reopened_indices: set[int] = set()
         prompt_evidence_rev_by_idx: dict[int, int] = {}
+        persona_mutated = False
         replaced_old_entries: dict[
             tuple[str, tuple[str, str, str] | None, str], dict
         ] = {}
@@ -1728,16 +2027,9 @@ class CorrectionsMixin:
                     ambiguous_fresh_identities.add(identity)
                     continue
                 fresh_by_identity[identity] = fresh_item
-        seen_batch_identities: set[tuple[str, ...]] = set()
-        ambiguous_batch_identities: set[tuple[str, ...]] = set()
-        for batch_item in corrections:
-            batch_identity = _correction_queue_identity(batch_item)
-            if batch_identity is None:
-                continue
-            if batch_identity in seen_batch_identities:
-                ambiguous_batch_identities.add(batch_identity)
-            else:
-                seen_batch_identities.add(batch_identity)
+        ambiguous_batch_identities = _find_ambiguous_correction_identities(
+            corrections,
+        )
         ambiguous_replay_identities = (
             ambiguous_fresh_identities | ambiguous_batch_identities
         )
@@ -1757,6 +2049,34 @@ class CorrectionsMixin:
                 )
                 if fresh_cid:
                     batch_recorded_cids.add(fresh_cid)
+        for idx in sorted(pre_applied_indices or ()):
+            if idx < 0 or idx >= len(corrections) or idx in resolved_indices:
+                continue
+            item = corrections[idx]
+            if fresh_by_identity is not None:
+                identity = _correction_queue_identity(item)
+                if identity in ambiguous_fresh_identities:
+                    continue
+                fresh_item = fresh_by_identity.get(identity)
+                if fresh_item is None:
+                    continue
+                item = fresh_item
+            if is_clarification_pending(item) or is_pending_settle_sync(item):
+                continue
+            scope_info = _resolve_correction_item_scope(item)
+            if scope_info is None:
+                continue
+            entity, item_subject = scope_info
+            item_cid = _correction_replay_token(
+                item, ambiguous_replay_identities,
+            )
+            if not _is_correction_already_applied(
+                persona, entity, item_subject, item_cid,
+            ):
+                continue
+            batch_recorded_cids.add(item_cid)
+            resolved += 1
+            resolved_indices.add(idx)
         for result in results:
             if not isinstance(result, dict):
                 continue
@@ -1815,13 +2135,13 @@ class CorrectionsMixin:
             if action not in _VALID_CORRECTION_ACTIONS:
                 continue
             merged_text = result.get('text', item.get('new_text', ''))
-            entity_raw = item.get('entity')
-            entity = entity_raw.strip() if isinstance(entity_raw, str) else ''
-            if not entity:
-                # Malformed-entity guard, symmetric with batch construction: never default-write into the master section —
-                # otherwise a scoped correction with a missing entity would leak into the legacy
-                # private-chat persona. Skip it and leave it queued; do not count it as resolved.
+            scope_info = _resolve_correction_item_scope(item)
+            if scope_info is None:
+                # Malformed-entity or unbuildable-subject guard, symmetric with
+                # batch construction: never default-write into master or create
+                # an empty scoped section. Skip and leave queued.
                 continue
+            entity, item_subject = scope_info
             old_text = item.get('old_text', '')
             new_text = item.get('new_text', '')
             from memory.speaker_trust import (
@@ -1868,41 +2188,14 @@ class CorrectionsMixin:
 
             # All matching/removal/creation for a scoped correction is limited to the item's own
             # subject domain: section keys omit scope, so entries with the same kind/id in different scopes
-            # coexist in one section; editing by bare text across scopes would leak data. An item without a stamp
-            # (queued before upgrade) is rebuilt using the default scope (=key); fail-closed if rebuilding fails.
-            from memory.scopes import (
-                SCOPED_PERSONA_PREFIX,
-                MemoryScopeError,
-                MemorySubject,
-                entry_matches_subject,
-                is_legacy_private_entry,
-                subject_from_entry,
-            )
-
-            item_subject = None
-            if entity.startswith(SCOPED_PERSONA_PREFIX):
-                item_subject = subject_from_entry(item)
-                if item_subject is None:
-                    section_key_body = entity[len(SCOPED_PERSONA_PREFIX):]
-                    kind, _, subject_id = section_key_body.partition(':')
-                    try:
-                        item_subject = MemorySubject.create(
-                            kind, subject_id,
-                            scope=item.get('scope') or section_key_body,
-                        )
-                    except MemoryScopeError:
-                        continue
+            # coexist in one section; editing by bare text across scopes would leak data.
             item_scope_key = (
                 (item_subject.kind, item_subject.subject_id, item_subject.scope)
                 if item_subject is not None else None
             )
 
             def _entry_in_scope(entry, _subj=item_subject) -> bool:
-                if _subj is None:
-                    if isinstance(entry, dict):
-                        return is_legacy_private_entry(entry)
-                    return isinstance(entry, str)
-                return isinstance(entry, dict) and entry_matches_subject(entry, _subj)
+                return _entry_matches_correction_scope(entry, _subj)
 
             if preference is not None:
                 old_stripped = str(old_text or '').strip()
@@ -2127,12 +2420,8 @@ class CorrectionsMixin:
             item_cid = _correction_replay_token(
                 item, ambiguous_replay_identities,
             )
-            already_applied = bool(
-                item_cid
-                and any(
-                    _entry_in_scope(e) and _has_applied_cid(e, item_cid)
-                    for e in section_facts
-                )
+            already_applied = _is_correction_already_applied(
+                persona, entity, item_subject, item_cid,
             )
             if not already_applied and action == 'needs_confirm':
                 live_old = _find_live_entry(old_text)
@@ -2594,8 +2883,24 @@ class CorrectionsMixin:
                     if isinstance(live_entry, dict):
                         _stamp_applied_cid(live_entry, item_cid)
 
+            if not already_applied and action != 'needs_confirm':
+                persona_mutated = True
+                if item_cid and not _is_correction_already_applied(
+                    persona, entity, item_subject, item_cid,
+                ):
+                    _record_section_handled_cid(
+                        persona,
+                        entity,
+                        item_subject,
+                        item_cid,
+                        protected_cids=batch_recorded_cids,
+                    )
+                    batch_recorded_cids.add(item_cid)
+
             resolved += 1
             resolved_indices.add(idx)
+            if llm_resolved_indices is not None:
+                llm_resolved_indices.add(idx)
 
         if resolved:
             consumed_indices = resolved_indices - clarification_indices
@@ -2605,7 +2910,7 @@ class CorrectionsMixin:
                     operation="save",
                     target=f"memory/{name}/persona_corrections.json",
                 )
-                if consumed_indices:
+                if consumed_indices and persona_mutated:
                     await self.asave_persona(name, persona)
             except Exception:
                 self._personas.pop(name, None)
@@ -3043,12 +3348,8 @@ class CorrectionsMixin:
                             raw[entry_key] = deepcopy(item[queued_key])
                     return self._normalize_entry(raw)
 
-                already_applied = bool(
-                    item_cid
-                    and any(
-                        _has_applied_cid(e, item_cid) and _matches_scope(e)
-                        for e in section_facts
-                    )
+                already_applied = _is_correction_already_applied(
+                    persona, entity, item_subject, item_cid,
                 )
 
                 # Unlike automated batch resolution, manual UI resolution
