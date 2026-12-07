@@ -336,6 +336,9 @@ def test_every_call_of_the_turn_is_noted_for_its_check(monkeypatch):
     mgr.current_speech_id = mgr._assistant_turn_speech_id = "p"
     _call(mgr, {"component": "music", "action": "stop"})
     assert len(tc.counted_calls(mgr._turn_toolkit_outcomes)) == 3
+    # Nor is an invalid one from such a turn.
+    _call(mgr, {"component": "music", "action": "dance"})
+    assert len(tc.counted_calls(mgr._turn_toolkit_outcomes)) == 3
 
 
 # ---------------------------------------------------------------- turn bookkeeping
@@ -451,12 +454,130 @@ def test_a_late_turn_end_carries_the_serial_of_its_own_user_turn():
 
 
 def test_the_user_turn_serial_is_bound_to_the_reply_speech_id():
-    import inspect
-
     from main_logic.core.turn import TurnMixin
 
-    source = inspect.getsource(TurnMixin._note_user_turn)
-    assert "_user_turn_serial_by_speech_id" in source and "current_speech_id" in source
+    turn = _Turn()
+    turn._master_emotion = None
+    turn._turn_dispatcher = type("_Dispatcher", (), {"note_user_message": lambda self, **kw: None})()
+    turn.current_speech_id = "sid-a"
+    TurnMixin._note_user_turn(turn, text="")
+    assert turn._user_turn_serial_by_speech_id == {"sid-a": 1}
+    # Gemini voice: the transcript of the next words arrives before the id
+    # rotates. The previous reply keeps its own turn's serial; the new reply
+    # (no entry yet) falls back to the latest one.
+    TurnMixin._note_user_turn(turn, text="")
+    assert turn._user_turn_serial == 2
+    assert turn._user_turn_serial_by_speech_id == {"sid-a": 1}
+    message: dict = {}
+    turn.note(message, speech_id="sid-b")
+    assert message["user_turn_serial"] == 2
+
+
+def test_an_overtaken_reply_closing_late_leaves_the_newer_turns_calls():
+    # Reply A (turn 1) is still open when the user starts turn 2, whose reply
+    # B calls the toolkit; A ends first.
+    turn = _Turn()
+    turn._user_turn_serial = 2
+    turn._user_turn_serial_by_speech_id = {"sid-a": 1, "sid-b": 2}
+    turn._turn_toolkit_outcomes = [tc.ToolkitCall("music.play", "handed_to_player", 2)]
+    late: dict = {}
+    turn.note(late, speech_id="sid-a")
+    turn.close()
+    assert late == {"user_turn_serial": 1}
+    assert turn._turn_toolkit_outcomes == [["music.play", "handed_to_player"]]
+    assert [tc.call_serial(entry) for entry in turn._turn_toolkit_outcomes] == [2]
+    # B's turn end still sees its own call.
+    message: dict = {}
+    turn.note(message, speech_id="sid-b")
+    turn.close()
+    assert message == {"user_turn_serial": 2, "toolkit_called": True}
+    assert turn._last_closed_turn_toolkit == (2, (["music.play", "handed_to_player"],))
+    assert turn._turn_toolkit_outcomes == []
+
+
+def test_an_older_turn_closing_after_a_newer_one_keeps_both_records_apart():
+    turn = _Turn()
+    turn._user_turn_serial = 2
+    turn._user_turn_serial_by_speech_id = {"sid-a": 1, "sid-b": 2}
+    turn._turn_toolkit_outcomes = [
+        tc.ToolkitCall("music.status", "observation", 1),
+        tc.ToolkitCall("music.play", "handed_to_player", 2),
+    ]
+    newer: dict = {}
+    turn.note(newer, speech_id="sid-b")
+    turn.close()
+    assert newer == {"user_turn_serial": 2, "toolkit_called": True}
+    # A's call waits for A's own turn end.
+    assert turn._turn_toolkit_outcomes == [["music.status", "observation"]]
+    assert [tc.call_serial(entry) for entry in turn._turn_toolkit_outcomes] == [1]
+    older: dict = {}
+    turn.note(older, speech_id="sid-a")
+    turn.close()
+    assert older == {"user_turn_serial": 1, "toolkit_called": True}
+    # The newer turn's record is not replaced by the older one's.
+    assert turn._last_closed_turn_toolkit == (2, (["music.play", "handed_to_player"],))
+    assert turn._turn_toolkit_outcomes == []
+
+
+def test_a_turn_end_that_does_not_know_its_user_turn_counts_and_closes_every_call():
+    # Turn ends sent without the reply's id (or with one never noted) name the
+    # latest user turn by default; they see and close every call, as before.
+    turn = _Turn()
+    turn._user_turn_serial = 2
+    turn._turn_toolkit_outcomes = [tc.ToolkitCall("music.play", "handed_to_player", 1)]
+    message: dict = {}
+    turn.note(message)
+    turn.close()
+    assert message == {"user_turn_serial": 2, "toolkit_called": True}
+    assert turn._last_closed_turn_toolkit == (2, (["music.play", "handed_to_player"],))
+    assert turn._turn_toolkit_outcomes == []
+    # A close no turn end named (a session end) clears the record too.
+    turn._turn_toolkit_outcomes = [tc.ToolkitCall("music.stop", "stopped", 1)]
+    turn.close()
+    assert turn._turn_toolkit_outcomes == []
+
+
+def test_a_gemini_reply_calling_before_the_next_words_keeps_its_call(monkeypatch):
+    # Gemini voice: reply B runs under an id never noted (it rotated after
+    # the transcript of turn 1). B calls the toolkit; the user speaks again
+    # (turn 2) before B ends, noted under B's id as the id rotates only later.
+    from main_logic.core.turn import TurnMixin
+
+    _resolved(monkeypatch)
+    mgr = _manager()
+    mgr._register_toolkit_tool()
+    mgr._user_turn_serial = 1
+    mgr._user_turn_serial_by_speech_id = {}
+    mgr.current_speech_id = "sid-b"
+    _call(mgr, {"component": "music", "action": "stop"})
+    mgr._master_emotion = None
+    mgr._turn_dispatcher = type("_Dispatcher", (), {"note_user_message": lambda self, **kw: None})()
+    TurnMixin._note_user_turn(mgr, text="")
+    assert mgr._user_turn_serial == 2
+    message: dict = {}
+    TurnMixin._note_turn_toolkit_state(mgr, message, speech_id="sid-b")
+    assert message == {"user_turn_serial": 1, "toolkit_called": True}
+
+
+def test_a_continuation_after_a_tool_call_keeps_its_user_turn_serial():
+    # Realtime without server VAD rotates the id at the response.done of a
+    # response that called a tool; its continuation answers the same turn.
+    mgr = _manager()
+    mgr._tool_call_turn_ids = {"r1": "user"}
+    mgr._user_turn_serial_by_speech_id = {"r1": 1}
+    mgr._link_tool_continuation("r1", "r2")
+    mgr._user_turn_serial = 2
+    assert tc.user_turn_serial_of(mgr, "r2") == 1
+
+
+def test_a_toolkit_call_notes_its_user_turn_on_arrival(monkeypatch):
+    _resolved(monkeypatch)
+    mgr = _manager()
+    mgr._register_toolkit_tool()
+    mgr._user_turn_serial = 2
+    mgr._user_turn_serial_by_speech_id = {"user-1": 2}
+    _call(mgr, {"component": "music", "action": "stop"})
+    assert [tc.call_serial(entry) for entry in mgr._turn_toolkit_outcomes] == [2]
 
 
 def test_a_turn_closing_while_its_toolkit_call_runs_counts_the_call(monkeypatch):

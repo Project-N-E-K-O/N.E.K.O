@@ -36,7 +36,14 @@ from main_logic.core._shared import (
     _toolkit_call_outcome_entry,
 )
 from main_logic.tool_calling import ToolCall, ToolDefinition, ToolOwnerCheck, ToolResult
-from main_logic.toolkit.turn_check import INTERRUPTED, NOT_COUNTED, PENDING
+from main_logic.toolkit.turn_check import (
+    INTERRUPTED,
+    NOT_COUNTED,
+    PENDING,
+    ToolkitCall,
+    carry_user_turn_serial,
+    user_turn_serial_of,
+)
 from config.prompts.prompts_sys import _loc
 from config.turn_context_settings import (
     RECALL_MEMORY_TOOL_BUDGET_MS,
@@ -286,7 +293,16 @@ class ToolCallingMixin:
         # The handler fills in the outcome (main_logic.toolkit.turn_check).
         toolkit_entry = None
         if call.name == TOOLKIT_TOOL_NAME and self._toolkit_is_builtin():
-            toolkit_entry = [TOOLKIT_TOOL_NAME, PENDING]
+            # Under the user turn the reply answers, read now: a newer turn
+            # may start (and an older reply close) while it runs.
+            if call.reply_owner is not None:
+                arrival_turn = str(getattr(call.reply_owner, "speech_id", "") or "") or fallback_turn_id
+            else:
+                arrival_turn = fallback_turn_id
+            toolkit_entry = ToolkitCall(
+                TOOLKIT_TOOL_NAME, PENDING,
+                user_turn_serial_of(self, arrival_turn, pin=arrival_owner == "user"),
+            )
             outcomes = getattr(self, "_turn_toolkit_outcomes", None)
             if not isinstance(outcomes, list):
                 outcomes = []
@@ -304,9 +320,10 @@ class ToolCallingMixin:
                 if toolkit_entry is not None and toolkit_entry[1] == PENDING:
                     # Called, but it never ran: nor did it act.
                     toolkit_entry[1] = INTERRUPTED
-                    provisional = getattr(self, "_turn_provisional_acts", None)
-                    if provisional_entry is not None and isinstance(provisional, set):
-                        provisional.discard(provisional_entry)
+                # Nor did a call some other source would have run.
+                provisional = getattr(self, "_turn_provisional_acts", None)
+                if provisional_entry is not None and isinstance(provisional, set):
+                    provisional.discard(provisional_entry)
                 raise
             except Exception:
                 logger.debug("[%s] lighting the tool-wait bubble failed", self.lanlan_name, exc_info=True)
@@ -672,6 +689,8 @@ class ToolCallingMixin:
         previous = str(previous_turn_id or "")
         if previous and previous in (getattr(self, "_tool_call_turn_ids", None) or {}):
             self._remember_bounded("_tool_continued_from", str(new_turn_id or ""), previous)
+            # The continuation answers the same user turn (as _carry_reply_turn).
+            carry_user_turn_serial(self, previous, new_turn_id)
 
     def _toolkit_turn_lineage(self, turn_id: str) -> list[str]:
         """``turn_id`` and the turns it continues after tool calls, newest first."""
@@ -817,7 +836,7 @@ class ToolCallingMixin:
             elif not _is_stale():
                 outcomes = getattr(self, "_turn_toolkit_outcomes", None)
                 if isinstance(outcomes, list):
-                    outcomes.append([choice, status])
+                    outcomes.append(ToolkitCall(choice, status, user_turn_serial_of(self, origin_turn_id)))
 
         args = toolkit_registry.clean_arguments(arguments)
         component, action, params = toolkit_registry.resolve_call(args, self)
@@ -826,8 +845,12 @@ class ToolCallingMixin:
         def _is_stale() -> bool:
             return self._toolkit_call_is_stale(origin_turn_id)
 
+        owner = _toolkit_call_arrival_owner.get()
         if action is None:
-            _record(TOOLKIT_TOOL_NAME, "invalid_request")
+            # Malformed, but a call of the user's turn only if its turn could
+            # use the toolkit at all (as a refused call, _run_toolkit_action).
+            counts = self._toolkit_call_is_user_turn(origin_turn_id, owner=owner)
+            _record(TOOLKIT_TOOL_NAME, "invalid_request" if counts else NOT_COUNTED)
             return {
                 "status": "invalid_request",
                 "note": toolkit_result_note(
@@ -836,7 +859,6 @@ class ToolCallingMixin:
                 ),
             }
         choice = f"{component.name}.{action.name}"
-        owner = _toolkit_call_arrival_owner.get()
         if (owner or self._toolkit_turn_owner(origin_turn_id)) == "user":
             outcome = await self._run_toolkit_action(action, params, origin_turn_id, _is_stale, _record, choice)
         else:

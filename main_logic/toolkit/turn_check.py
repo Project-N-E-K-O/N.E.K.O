@@ -82,12 +82,82 @@ NOT_COUNTED = "not_user_turn"
 INTERRUPTED = "interrupted"
 
 
-def counted_calls(outcomes: Any) -> list:
-    """The calls of a turn's record that count for its post-turn check."""
+class ToolkitCall(list):
+    """``[choice, status]`` of one toolkit call, with the user turn it belongs to.
+
+    Replies of different user turns share one record while they overlap (an
+    overtaken reply ending after the newer one started calling), so each
+    call keeps the serial of its own user turn from its arrival on.
+    """
+
+    __slots__ = ("user_turn_serial",)
+
+    def __init__(self, choice: str, status: str, user_turn_serial: Any = None):
+        super().__init__((choice, status))
+        self.user_turn_serial = user_turn_serial
+
+
+def call_serial(entry: Any) -> Any:
+    """The user turn serial a recorded call belongs to (None when it was not noted)."""
+    return getattr(entry, "user_turn_serial", None)
+
+
+def counted_calls(outcomes: Any, user_turn_serial: Any = None) -> list:
+    """The calls of a turn's record that count for its post-turn check.
+
+    With ``user_turn_serial``, only the calls of that user turn (and calls
+    recorded without a serial).
+    """
     return [
         entry for entry in (outcomes or ())
         if isinstance(entry, (list, tuple)) and len(entry) == 2 and entry[1] != NOT_COUNTED
+        and (user_turn_serial is None or call_serial(entry) in (None, user_turn_serial))
     ]
+
+
+def user_turn_serial_of(mgr: Any, speech_id: Any, *, pin: bool = False) -> Any:
+    """The serial of the user turn the reply under ``speech_id`` answers.
+
+    Noted when the user spoke (``_note_user_turn``) and carried across id
+    swaps of the same reply; the latest serial when not known. With ``pin``
+    an unknown id is noted with that serial, so the reply's turn end names
+    the same turn even if the user speaks again before it ends (Gemini voice
+    notes the next words before it rotates the id).
+    """
+    serial = getattr(mgr, "_user_turn_serial", 0)
+    if not speech_id:
+        return serial
+    table = getattr(mgr, "_user_turn_serial_by_speech_id", None)
+    if isinstance(table, dict) and str(speech_id) in table:
+        return table[str(speech_id)]
+    if pin:
+        if not isinstance(table, dict):
+            table = {}
+            mgr._user_turn_serial_by_speech_id = table
+        table[str(speech_id)] = serial
+        while len(table) > 32:
+            table.pop(next(iter(table)))
+    return serial
+
+
+def user_turn_serial_is_noted(mgr: Any, speech_id: Any) -> bool:
+    """Whether the user turn of the reply under ``speech_id`` is known, not the latest by default."""
+    table = getattr(mgr, "_user_turn_serial_by_speech_id", None)
+    return bool(speech_id) and isinstance(table, dict) and str(speech_id) in table
+
+
+def carry_user_turn_serial(mgr: Any, previous_speech_id: Any, speech_id: Any) -> None:
+    """The reply now under ``speech_id`` answers the same user turn as under ``previous_speech_id``."""
+    table = getattr(mgr, "_user_turn_serial_by_speech_id", None)
+    if not (previous_speech_id and speech_id and isinstance(table, dict)):
+        return
+    serial = table.get(str(previous_speech_id))
+    if serial is None:
+        return
+    table.pop(str(speech_id), None)
+    table[str(speech_id)] = serial
+    while len(table) > 32:
+        table.pop(next(iter(table)))
 
 
 def _ttl() -> float:
