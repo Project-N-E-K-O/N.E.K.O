@@ -3226,9 +3226,10 @@ async def test_finalize_pays_the_owed_wrap_up_even_while_a_swap_is_imminent():
     assert mgr._turn_wrap_up_owed is False
 
 
-def test_the_frontend_turn_abandoned_branch_only_clears_pending_state():
+def test_the_frontend_turn_abandoned_branch_only_releases_its_request():
     """'turn abandoned' must not seal a bubble or emit turn-end lifecycle
-    events: the interrupting turn owns the current bubble."""
+    events: the interrupting turn owns the current bubble, and every release
+    in this branch must remain scoped to ``response.request_id``."""
     import re
     from pathlib import Path
 
@@ -3244,7 +3245,7 @@ def test_the_frontend_turn_abandoned_branch_only_clears_pending_state():
     ]
     assert statements == [
         "clearPendingRollbackForRequest(response.request_id);",
-        "clearPendingPartialPolicyStatus();",
+        "clearPendingPartialPolicyStatusForRequest(response.request_id);",
     ]
 
 
