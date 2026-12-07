@@ -1781,3 +1781,29 @@ async def test_default_base_prompt_version_survives_profile_sync_apply_and_impor
     raw_d = config.data["猫娘"]["ImportedPresetV1"]
     assert raw_d["_reserved"]["persona_override"]["prompt_version"] == "v1"
     assert _resolve_character_prompt_version(raw_d) == "v1"
+
+    # 5) An existing locally selected preset without prompt_version (auto-upgraded to v2 locally)
+    # exports v2 guidance in its saved locale, while an explicitly synced chat_sync v1 card stays verbatim.
+    legacy_local_preset = copy.deepcopy(config.data["猫娘"]["Synthetic"])
+    legacy_local_preset["_reserved"]["persona_override"] = {
+        "preset_id": "classic_genki",
+        "prompt_guidance": get_persona_prompt_guidance("classic_genki", "ja", "v1"),
+        "profile": {"性格": "元気"},
+        "source": "settings",
+    }
+    exported_upgraded = export_profile("Synthetic", legacy_local_preset)
+    assert exported_upgraded["persona"]["promptGuidance"] == get_persona_prompt_guidance("classic_genki", "ja", "v2")
+    assert "its potential dangers or " not in exported_upgraded["persona"]["promptGuidance"]
+
+    synced_v1_profile = copy.deepcopy(exported_upgraded)
+    synced_v1_profile["name"] = "ImportedUpgradedPreset"
+    up_name, up_existed = await adapter.import_new("e" * 32, synced_v1_profile, commit)
+    assert up_name == "ImportedUpgradedPreset" and not up_existed
+    raw_e = config.data["猫娘"]["ImportedUpgradedPreset"]
+    assert raw_e["_reserved"]["persona_override"]["prompt_version"] == "v2"
+    assert _resolve_character_prompt_version(raw_e) == "v2"
+    assert encode_character_profile(await adapter.read("e" * 32)) == encode_character_profile(synced_v1_profile)
+
+    # Explicitly synced chat_sync v1 guidance must remain verbatim on re-export.
+    reexported_synced_v1 = export_profile("ImportedPresetV1", raw_d)
+    assert "its potential dangers or " in reexported_synced_v1["persona"]["promptGuidance"]

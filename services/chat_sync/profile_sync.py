@@ -67,6 +67,36 @@ def _infer_synced_persona_prompt_version(preset_id: str, prompt_guidance: str) -
     return PROMPT_VERSION_V2
 
 
+def _project_local_preset_guidance(override: dict, raw: dict) -> str:
+    """Project local preset guidance to match the active prompt version while keeping synced guidance verbatim."""
+    stored_guidance = override.get("prompt_guidance", "")
+    if override.get("source") == "chat_sync" or not isinstance(stored_guidance, str):
+        return stored_guidance
+
+    preset_id = str(override.get("preset_id") or "").strip()
+    if not preset_id:
+        return stored_guidance
+
+    from config.prompts.prompts_chara import detect_prompt_language
+    from config.prompts.prompts_persona_v2 import PROMPT_VERSION_V1, PROMPT_VERSION_V2
+    from utils.config_manager.persona_payload import _resolve_character_prompt_version
+    from utils.persona_presets import get_persona_preset, get_persona_prompt_guidance
+
+    if get_persona_preset(preset_id) is None:
+        return stored_guidance
+
+    effective_version = _resolve_character_prompt_version(raw)
+    is_v1_guidance = "its potential dangers or " in stored_guidance
+    needs_upgrade_to_v2 = effective_version == PROMPT_VERSION_V2 and (not stored_guidance or is_v1_guidance)
+    needs_downgrade_to_v1 = effective_version == PROMPT_VERSION_V1 and (not stored_guidance or not is_v1_guidance)
+    if not (needs_upgrade_to_v2 or needs_downgrade_to_v1):
+        return stored_guidance
+
+    lang = detect_prompt_language(stored_guidance)
+    projected = get_persona_prompt_guidance(preset_id, lang=lang, version=effective_version)
+    return projected or stored_guidance
+
+
 def export_profile(name: str, raw: dict) -> dict:
     """Project only portable raw fields; never infer aliases or copy reserved state."""
     from utils.config_manager import get_reserved
@@ -88,8 +118,11 @@ def export_profile(name: str, raw: dict) -> dict:
     override = get_reserved(raw, "persona_override", default=None)
     persona = None
     if isinstance(override, dict):
-        persona = {"presetId": override.get("preset_id", ""), "promptGuidance": override.get("prompt_guidance", ""),
-                   "fields": fields(override.get("profile", {}))}
+        persona = {
+            "presetId": override.get("preset_id", ""),
+            "promptGuidance": _project_local_preset_guidance(override, raw),
+            "fields": fields(override.get("profile", {})),
+        }
     raw_system_prompt = get_reserved(raw, "system_prompt", default="", legacy_keys=("system_prompt",))
     exported_system_prompt = raw_system_prompt
     if not isinstance(override, dict) and isinstance(raw_system_prompt, str):

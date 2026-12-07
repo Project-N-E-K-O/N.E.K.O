@@ -26,6 +26,7 @@ Supported languages: zh / zh-TW / en / ja / ko / ru / es / pt
 from config.prompts._locale import normalize_prompt_locale
 from config.prompts.prompts_persona_v2 import (
     DEFAULT_PROMPT_VERSION,
+    OUTPUT_LANGUAGE_LOCK,
     PROMPT_VERSION_V1,
     build_default_base_prompt_v2,
     normalize_prompt_version,
@@ -327,6 +328,24 @@ def detect_default_prompt_version(prompt_text: str | None) -> str | None:
     """Return ``'v2'`` or ``'v1'`` when ``prompt_text`` matches a built-in default prompt."""
     info = detect_default_prompt_info(prompt_text)
     return info[0] if info is not None else None
+
+
+def detect_prompt_language(prompt_text: str | None) -> str | None:
+    """Detect the locale key (``zh``/``zh-TW``/``en``/...) of a built-in base or preset prompt."""
+    if not prompt_text or not isinstance(prompt_text, str):
+        return None
+    info = detect_default_prompt_info(prompt_text)
+    if info is not None:
+        return info[1]
+    for lang, lock_line in OUTPUT_LANGUAGE_LOCK.items():
+        if lock_line in prompt_text:
+            return lang
+    for lang, parts in _L10N.items():
+        if f'has any "{parts["char_setting"]}"' in prompt_text:
+            return lang
+    if 'has any "character setting"' in prompt_text:
+        return 'en'
+    return None
 
 
 def is_default_prompt(prompt_text: str | None) -> bool:
