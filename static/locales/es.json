@@ -4549,7 +4549,7 @@
             "proactiveTheaterInviteChatTooltip": "Invitarte a interpretar una historia juntos cuando sea buen momento",
             "agentMaster": "NekoPower",
             "showTaskHud": "Mostrar ventana flotante",
-            "taskHudHiddenByPowerSave": "En el modo de ahorro de recursos no se muestra la ventana flotante",
+            "taskHudHiddenByPowerSave": "La ventana flotante permanece oculta mientras el recorte de ahorro está activo",
             "keyboardControl": "Control de teclado/ratón",
             "userPlugin": "Complemento de usuario",
             "pluginConfigPage": "configuración",

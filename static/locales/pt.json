@@ -4549,7 +4549,7 @@
             "proactiveTheaterInviteChatTooltip": "Convidar você para encenar uma história juntos quando for uma boa hora",
             "agentMaster": "NekoPower",
             "showTaskHud": "Mostrar janela flutuante",
-            "taskHudHiddenByPowerSave": "No modo de economia de recursos a janela flutuante não é exibida",
+            "taskHudHiddenByPowerSave": "A janela flutuante fica oculta enquanto o recorte econômico da janela está ativo",
             "keyboardControl": "Controle de teclado/mouse",
             "userPlugin": "Plug-in do usuário",
             "pluginConfigPage": "Configuração",

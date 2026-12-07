@@ -1115,7 +1115,7 @@ window.AgentHUD._createAgentPopupContent = function (popup) {
             cropNote.setAttribute('data-i18n', 'settings.toggles.taskHudHiddenByPowerSave');
             cropNote.textContent = window.t
                 ? window.t('settings.toggles.taskHudHiddenByPowerSave')
-                : '节能模式下不显示悬浮窗';
+                : '节能裁剪期间不显示悬浮窗';
             Object.assign(cropNote.style, {
                 fontSize: '11px',
                 lineHeight: '1.4',

@@ -4549,7 +4549,7 @@
             "proactiveTheaterInviteChatTooltip": "符合条件时邀请你一起演绎剧本",
             "agentMaster": "喵能力",
             "showTaskHud": "显示悬浮窗",
-            "taskHudHiddenByPowerSave": "节能模式下不显示悬浮窗",
+            "taskHudHiddenByPowerSave": "节能裁剪期间不显示悬浮窗",
             "keyboardControl": "键鼠控制",
             "userPlugin": "用户插件",
             "pluginConfigPage": "配置页",

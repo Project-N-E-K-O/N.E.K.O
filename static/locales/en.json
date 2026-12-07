@@ -4549,7 +4549,7 @@
             "proactiveTheaterInviteChatTooltip": "Invite you to act out a story together when conditions are right",
             "agentMaster": "NekoPower",
             "showTaskHud": "Show floating window",
-            "taskHudHiddenByPowerSave": "The floating window is hidden in Power Saving Mode",
+            "taskHudHiddenByPowerSave": "The floating window is hidden while power-saving window crop is active",
             "keyboardControl": "Keyboard/Mouse Control",
             "userPlugin": "User Plugin",
             "pluginConfigPage": "Config",
