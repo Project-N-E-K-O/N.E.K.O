@@ -1090,3 +1090,45 @@ async def test_tools_refusal_with_images_judges_the_request_after_the_consent_ch
     ):
         pass
     assert seen == [(True, False)]
+
+
+@pytest.mark.parametrize("provider", ["openai", "gemini"])
+async def test_shared_tab_switch_notice_releases_this_replys_screen_evidence(provider, monkeypatch):
+    """The frontend reports an in-place tab switch with
+    proactive_vision_invalidate: the reply's capture of the former tab is no
+    longer sent, nor its snapshot reusable, from the next request on."""
+    from main_logic.core.proactive import ProactiveMixin
+    from main_logic.tool_calling import ToolDefinition
+    from tests.unit.test_tool_calling import _GenaiChunk, _GenaiPart
+    from tests.unit.test_offline_turn_cancellation_e2e import _text
+
+    manager, client, captures, requests = _screen_routing_client(provider, monkeypatch)
+
+    async def look_up(arguments):
+        # The user switches the shared tab while another tool runs.
+        ProactiveMixin.invalidate_proactive_vision_rounds(manager)
+        return {"ok": True}
+
+    tool = ToolDefinition(
+        name="look_up", description="synthetic lookup",
+        parameters={"type": "object", "properties": {}},
+        handler=look_up, metadata={"source": "builtin"},
+    )
+    manager.tool_registry.register(tool)
+    client._tool_definitions.append(tool)
+    client.prepare_for_tool_images = AsyncMock(return_value=True)
+    client.max_tool_iterations = 3
+    final = ([_GenaiChunk([_GenaiPart(text="Done.")])] if provider == "gemini"
+             else [_text("Done."), _text("", "stop")])
+    client.script = [
+        _scripted_tool_round(provider, "read_current_screen", "c0"),
+        _scripted_tool_round(provider, "look_up", "c1"),
+        final,
+    ]
+    await asyncio.wait_for(client.stream_text("Check the screen and my notes"), 5)
+    assert len(captures) == 1 and len(requests) == 3
+    assert len(_screen_routing_request(requests[1], provider)[0]) == 1
+    assert "snapshot_id" in str(requests[1])
+    assert len(_screen_routing_request(requests[2], provider)[0]) == 0
+    assert "snapshot_id" not in str(requests[2])
+    assert manager._screen_inspection_state["images"] == {}

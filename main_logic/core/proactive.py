@@ -1167,6 +1167,9 @@ class ProactiveMixin:
         compares this epoch on every visual step and drops its screen once it
         moved. Unlike a consent revocation, consent stays granted and no frame
         cache is cleared: the switches do not govern manual screen sharing.
+        Screen inspection sends it too when a shared tab is switched in place
+        ("Share this tab instead"): evidence of the former tab, held by the
+        reply that read it, must not be sent on.
         """
         self._proactive_vision_revocation_epoch = (
             getattr(self, "_proactive_vision_revocation_epoch", 0) + 1

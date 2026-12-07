@@ -295,7 +295,12 @@ for (const signal of ['capturehandlechange','deviceId']) {
     await run({operation:'validate',request_id:'before'},f.state,f.socket);
     await run({operation:'validate',request_id:'same',scope:f.sent[0].scope},f.state,f.socket);
     assert.equal(f.sent[1].success,true);
-    if(signal==='capturehandlechange')listeners.capturehandlechange();else device='tab-b';
+    if(signal==='capturehandlechange'){
+        // The backend is told at once: it may hold the former tab's evidence.
+        listeners.capturehandlechange();
+        assert.deepEqual(f.sent[2],{action:'proactive_vision_invalidate'});
+        f.sent.splice(2,1);
+    }else device='tab-b';
     await run({operation:'validate',request_id:'after',scope:f.sent[0].scope},f.state,f.socket);
     assert.equal(f.sent[2].error,'scope_changed');
 }

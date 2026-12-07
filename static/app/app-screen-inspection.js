@@ -5,7 +5,7 @@ let nextStreamId = 0;
 // switch (or a new deviceId in its settings) gives the stream a new key, so snapshots of the former tab fail
 // validation (scope_changed) instead of being cropped and sent.
 const sourceSwitches = new WeakMap();
-function streamKey(stream) {
+function streamKey(stream, state) {
     if (!streamIds.has(stream)) streamIds.set(stream, ++nextStreamId);
     const track = stream.getVideoTracks()[0];
     if (track && !sourceSwitches.has(track)) {
@@ -13,6 +13,15 @@ function streamKey(stream) {
         if (typeof track.addEventListener === 'function') {
             track.addEventListener('capturehandlechange', () => {
                 sourceSwitches.set(track, sourceSwitches.get(track) + 1);
+                // The backend holds this reply's evidence of the former tab
+                // (frames, snapshot ids) and may send it on before it asks
+                // here again: the same message that ends in-flight screen
+                // use when a switch goes off moves its revocation epoch, so
+                // that evidence is released and the snapshot cache emptied.
+                const socket = state && state.socket;
+                if (socket && socket.readyState === WebSocket.OPEN) {
+                    try { socket.send(JSON.stringify({action: 'proactive_vision_invalidate'})); } catch (_) {}
+                }
             });
         }
     }
@@ -182,7 +191,7 @@ export async function handleScreenInspection(request, state, socket) {
         if (stream && !bound && displaySurface === 'monitor') {
             // A getDisplayMedia picker stream is the user's actual current choice.
             // Do not reuse a stale native monitor ID when the picker chose another monitor.
-            return {key: streamKey(stream), restricted: false, id: '', stream};
+            return {key: streamKey(stream, state), restricted: false, id: '', stream};
         }
         if (id.startsWith('window:')) {
             // A picker fallback can leave the former native ID selected.
@@ -190,9 +199,9 @@ export async function handleScreenInspection(request, state, socket) {
             return {key: selectedKey, restricted: true, id, stream: bound ? stream : null};
         }
         if (displaySurface === 'window' || displaySurface === 'browser') {
-            return {key: streamKey(stream), restricted: true, id: '', stream};
+            return {key: streamKey(stream, state), restricted: true, id: '', stream};
         }
-        return {key: selectedKey || (stream ? streamKey(stream) : 'desktop'), restricted: false, id, stream};
+        return {key: selectedKey || (stream ? streamKey(stream, state) : 'desktop'), restricted: false, id, stream};
     };
     try {
         if (blocked()) throw new Error('disabled');
