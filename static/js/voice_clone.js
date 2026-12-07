@@ -1102,6 +1102,26 @@ function sanitizeMiniMaxPrefix(prefix) {
         .slice(0, MINIMAX_PREFIX_MAX_LENGTH);
 }
 
+function isVoiceDesignPrefixInvalid(provider, trimmedValue) {
+    if (!trimmedValue) return false;
+    const designConstraints = getVoiceDesignMetadata(provider);
+    const prefixMax = Number(designConstraints.prefix_max);
+    const prefixPattern = String(designConstraints.prefix_pattern || '');
+    if (prefixMax > 0 && trimmedValue.length > prefixMax) {
+        return true;
+    }
+    if (prefixPattern) {
+        try {
+            if (!new RegExp(prefixPattern).test(trimmedValue)) {
+                return true;
+            }
+        } catch (error) {
+            console.warn('Invalid Voice Design prefix pattern in provider metadata:', error);
+        }
+    }
+    return false;
+}
+
 function normalizePrefixInputForProvider(options = {}) {
     const prefixInput = document.getElementById('prefix');
     const provider = (document.getElementById('voiceProvider') || {}).value || 'cosyvoice';
@@ -1113,31 +1133,49 @@ function normalizePrefixInputForProvider(options = {}) {
     const rawValue = prefixInput.value;
     const trimmedValue = rawValue.trim();
 
-    if (isDoubaoTtsProvider(provider)) {
-        const invalid = trimmedValue.length > 0 && !/^S_[A-Za-z0-9_-]+$/.test(trimmedValue);
+    if (isMiniMaxProvider(provider)) {
+        prefixInput.maxLength = MINIMAX_PREFIX_MAX_LENGTH;
+        const sanitized = sanitizeMiniMaxPrefix(trimmedValue);
+        const hadInvalidChars = rawValue.length > 0 && rawValue !== sanitized;
+        if (trimmedValue !== sanitized || prefixInput.value !== sanitized) {
+            prefixInput.value = sanitized;
+        }
+        if (hadInvalidChars && options.fromInput) {
+            setPrefixFieldErrorState(prefixInput, true, { flash: true, temporaryMs: 1800 });
+        } else {
+            setPrefixFieldErrorState(prefixInput, false);
+        }
+        return sanitized;
+    }
+
+    prefixInput.removeAttribute('maxlength');
+
+    if (currentVoiceSource === 'design') {
+        const invalid = isVoiceDesignPrefixInvalid(provider, trimmedValue);
         setPrefixFieldErrorState(prefixInput, invalid, { flash: options.fromInput && invalid });
         return trimmedValue;
     }
 
-    if (!isMiniMaxProvider(provider)) {
-        prefixInput.removeAttribute('maxlength');
+    if (isDoubaoTtsProvider(provider)) {
+        const invalid = trimmedValue.length > 0 && !isDoubaoSpeakerId(trimmedValue);
+        setPrefixFieldErrorState(prefixInput, invalid, { flash: options.fromInput && invalid });
+        return trimmedValue;
+    }
+
+    if (provider === 'glm_tts') {
+        const invalid = trimmedValue.length > 0 && !/^[0-9a-zA-Z]{1,24}$/.test(trimmedValue);
+        setPrefixFieldErrorState(prefixInput, invalid, { flash: options.fromInput && invalid });
+        return trimmedValue;
+    }
+
+    if (provider === 'cosyvoice' || provider === 'cosyvoice_intl') {
         const invalid = trimmedValue.length > 0 && !/^[0-9a-zA-Z]{1,10}$/.test(trimmedValue);
         setPrefixFieldErrorState(prefixInput, invalid, { flash: options.fromInput && invalid });
         return trimmedValue;
     }
 
-    prefixInput.maxLength = MINIMAX_PREFIX_MAX_LENGTH;
-    const sanitized = sanitizeMiniMaxPrefix(trimmedValue);
-    const hadInvalidChars = rawValue.length > 0 && rawValue !== sanitized;
-    if (trimmedValue !== sanitized || prefixInput.value !== sanitized) {
-        prefixInput.value = sanitized;
-    }
-    if (hadInvalidChars && options.fromInput) {
-        setPrefixFieldErrorState(prefixInput, true, { flash: true, temporaryMs: 1800 });
-    } else if (!hadInvalidChars) {
-        setPrefixFieldErrorState(prefixInput, false);
-    }
-    return sanitized;
+    setPrefixFieldErrorState(prefixInput, false);
+    return trimmedValue;
 }
 
 function setI18nText(element, key, fallback) {
@@ -1165,6 +1203,9 @@ function updatePrefixFieldForProvider(provider) {
         prefixHint.id = 'prefixHint';
         prefixHint.className = 'hint';
         row.insertBefore(prefixHint, prefixInput);
+    }
+    if (prefixHint) {
+        prefixInput.setAttribute('aria-describedby', 'prefixHint');
     }
 
     if (isDoubaoTtsProvider(provider)) {
@@ -1682,6 +1723,7 @@ function switchVoiceSource(source) {
     updateRegisterButtonForVoiceSource();
     updateRefLanguageForVoiceSource(provider);
     updateVoiceDesignHint(provider);
+    normalizePrefixInputForProvider();
 }
 
 function updateVoiceSourceForProvider(provider) {
@@ -2672,7 +2714,7 @@ async function loadVoices() {
                 const voiceActions = document.createElement('div');
                 voiceActions.className = 'voice-actions';
                 const previewBtn = document.createElement('button');
-                previewBtn.className = 'voice-preview-btn';
+                previewBtn.className = 'voice-preview-btn nk-btn nk-btn--tonal nk-btn--sm';
                 const previewText = window.t ? window.t('voice.preview') : '预览';
                 const previewImg = document.createElement('img');
                 previewImg.src = '/static/icons/sound.png';
@@ -2750,7 +2792,7 @@ async function loadVoices() {
             voiceActions.className = 'voice-actions';
 
             const previewBtn = document.createElement('button');
-            previewBtn.className = 'voice-preview-btn';
+            previewBtn.className = 'voice-preview-btn nk-btn nk-btn--tonal nk-btn--sm';
             const previewText = window.t ? window.t('voice.preview') : '预览';
             const previewImg = document.createElement('img');
             previewImg.src = '/static/icons/sound.png';
@@ -2769,7 +2811,7 @@ async function loadVoices() {
             };
 
             const deleteBtn = document.createElement('button');
-            deleteBtn.className = 'voice-delete-btn';
+            deleteBtn.className = 'voice-delete-btn nk-btn nk-btn--danger nk-btn--sm';
             const deleteText = window.t ? window.t('voice.delete') : '删除';
             const deleteImg = document.createElement('img');
             deleteImg.src = '/static/icons/delete.png';
@@ -2793,7 +2835,7 @@ async function loadVoices() {
             if (can_overwrite === true && availability === 'available' && !updatePending && window.RemoteVoiceManager) {
                 const overwriteBtn = document.createElement('button');
                 overwriteBtn.type = 'button';
-                overwriteBtn.className = 'voice-preview-btn';
+                overwriteBtn.className = 'voice-preview-btn nk-btn nk-btn--secondary nk-btn--sm';
                 overwriteBtn.textContent = window.t ? window.t('voice.remote.overwrite') : 'Overwrite voice';
                 overwriteBtn.onclick = event => {
                     event.stopPropagation();
@@ -2803,7 +2845,7 @@ async function loadVoices() {
             }
             if (updatePending && availability === 'available' && window.RemoteVoiceManager) {
                 const statusBtn = document.createElement('button');
-                statusBtn.type = 'button'; statusBtn.className = 'voice-preview-btn';
+                statusBtn.type = 'button'; statusBtn.className = 'voice-preview-btn nk-btn nk-btn--secondary nk-btn--sm';
                 statusBtn.textContent = window.t ? window.t('voice.remote.refreshStatus') : 'Refresh update status';
                 statusBtn.onclick = event => {
                     event.stopPropagation();
@@ -2897,7 +2939,7 @@ async function loadVoices() {
                 voiceActions.className = 'voice-actions';
 
                 const previewBtn = document.createElement('button');
-                previewBtn.className = 'voice-preview-btn';
+                previewBtn.className = 'voice-preview-btn nk-btn nk-btn--tonal nk-btn--sm';
                 const previewText = window.t ? window.t('voice.preview') : '预览';
                 const previewImg = document.createElement('img');
                 previewImg.src = '/static/icons/sound.png';
@@ -2980,7 +3022,7 @@ async function loadVoices() {
                     voiceActions.className = 'voice-actions';
 
                     const previewBtn = document.createElement('button');
-                    previewBtn.className = 'voice-preview-btn';
+                    previewBtn.className = 'voice-preview-btn nk-btn nk-btn--tonal nk-btn--sm';
                     const previewText = window.t ? window.t('voice.preview') : '预览';
                     const previewImg = document.createElement('img');
                     previewImg.src = '/static/icons/sound.png';

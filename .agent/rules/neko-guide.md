@@ -74,6 +74,17 @@ CI 守门：
 
 旧的 `#chat-container`（纯 DOM 聊天）已弃用，CSS 强制隐藏。`app-chat-adapter.js` 拦截所有遗留的 `appendMessage()` 调用并统一路由到 React 侧。修改聊天 UI/逻辑时去 `/frontend/react-neko-chat/` 改，不要碰 `#chat-container` 的旧代码。
 
+## 前端 UI 改造：真机实测体验循环迭代 + 复用现成设计语言组件
+
+改动或新建前端页面、独立窗口、弹窗时，必须严格遵守两条硬性实践（详细规范见 `.agent/skills/ui-system-refactor/SKILL.md` 与 `docs/design/ui-overhaul/00-design-language.md`）：
+
+1. **钉死「实测体验循环迭代」，严禁只做静态代码观察或只拍首屏静图**：
+   - 改完任何 UI 后，必须对着真实运行的页面用浏览器逐个走一遍用户路径：**悬停每一类大小按钮、点击彩色主按钮与分段切换、展开/收起下拉框与折叠区、打开并关闭弹窗（抓 100ms–150ms 关闭中途帧验证无布局塌陷）、切换列表选项、覆盖未初始化/故障待修复/已启用/窄屏/日夜双主题**。
+   - 只要在真实交互中发现瞬切、错位、重复提示、按钮无动效或视觉别扭，**原地修改 → 再实测一轮**，循环收敛到自己亲手点着顺手再交给用户验收；绝不允许「看代码觉得没问题 / 拍一张静止首屏图就交差」。
+2. **必须直接复用 `static/css/neko-ui.css` 与 `static/neko-ui.js` 现成组件，禁止各页手写孤立样式**：
+   - 凡引入晴窗与星辉的页面都必须加载 `static/neko-ui.js`，所有按钮直接挂 `.nk-btn` + 变体类（`--primary` / `--secondary` / `--tonal` / `--danger` / `--danger-quiet` / `--sm`），分段切换挂 `.nk-seg`，分组与详情行复用 `.nk-groupcard` + 细线行 + `.nk-kv`（禁止列表项与键值字段层层套圆角盒子），状态指示点用 `.nk-status-dot`。缺通用能力时补进 `neko-ui.css` / `neko-ui.js`，不要在页面私有 CSS 里复制粘贴一套没有动效的按钮。
+   - `<dialog>` 做 `transition: display ... allow-discrete` 关闭过渡时，`flex-direction: column` 等内部布局属性必须写在基础选择器而非 `[open]` 里，否则关闭瞬间 `[open]` 移除而 `display: flex` 仍在过渡期，会导致弹窗退回横向 `row`、内部按钮被拉伸爆版。
+
 ## 架构：跨模块 prompt 不能写死特定游戏 / 功能
 
 系统级 / 跨模块的 LLM prompt（archive label、history review、postgame realtime context、memory highlight selector、context organizer 等）只能用通用层概念，**不能**出现"足球""比分""射门""乌龙""抢断""进球""防守"等特定游戏术语。具体游戏术语只能出现在 module-bound 的 helper 内（函数名带 module 名的，如 `_format_soccer_pregame_context_for_prompt`、`_build_soccer_balance_hint`），或者 `config/prompts/prompts_soccer.py` 里 `SOCCER_*_PROMPT` 这种 specific-by-design 的常量里。

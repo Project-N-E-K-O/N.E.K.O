@@ -12,6 +12,7 @@
     <link rel="stylesheet" href="/static/css/neko-page.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/cloudsave_manager.css?v={{ static_asset_version }}">
     <script src="/static/theme-manager.js?v={{ static_asset_version }}"></script>
+    <script src="/static/neko-ui.js?v={{ static_asset_version }}" defer></script>
     <script src="/static/js/window_controls.js?v={{ static_asset_version }}" defer></script>
     {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
 </head>
@@ -42,11 +43,11 @@
             <input type="hidden" id="lanlan_name" value="{{ lanlan_name | e }}">
 
             <div class="cloudsave-overview">
-                <details class="cloudsave-status-card">
+                <details class="cloudsave-status-card nk-card">
                     <summary class="cloudsave-status-summary">
-                        <span class="cloudsave-status-indicator" aria-hidden="true"></span>
+                        <span class="cloudsave-status-indicator nk-status-dot nk-status-dot--primary" aria-hidden="true"></span>
                         <div class="page-meta-row">
-                            <div id="cloudsave-current-character"></div>
+                            <div id="cloudsave-current-character" class="nk-chip nk-chip--blue"></div>
                         </div>
                         <div id="cloudsave-provider-status" data-i18n="cloudsave.loadingSummary">云存档摘要加载中...</div>
                     </summary>

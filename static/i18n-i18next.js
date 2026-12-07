@@ -1281,6 +1281,11 @@
                 element.setAttribute('aria-label', text);
             }
         });
+
+        // 译文替换会通过 textContent 清除既有 .nk-action-ref 子节点，更新完立即补回操作名高亮
+        if (window.NekoUI && typeof window.NekoUI.highlightActionRefs === 'function') {
+            window.NekoUI.highlightActionRefs(document);
+        }
     }
 
     /**

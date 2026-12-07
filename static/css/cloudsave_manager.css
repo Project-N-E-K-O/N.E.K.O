@@ -1,11 +1,13 @@
 /* =====================================================================
    云存档管理页（/cloudsave_manager）：晴窗与星辉设计语言
    ---------------------------------------------------------------------
-   依赖 static/css/neko-ui.css、window_controls.css 与 neko-page.css。
-   - 无导航独立整页：整窗冰晶 / 暗玻璃（透出 body.nk-standalone-page），页头晴空 / 夜空；
-   - 状态摘要、重名提醒、角色分组均为标准卡片层级；
-   - 列表中每张角色卡的操作采用「浅底（tonal）+ 危险」组合，不滥用一屏一颗的主按钮；
-   - 零硬编码色值，零 [data-theme="dark"] 组件覆写，三套配色自动生效。
+   直接复用 static/css/neko-ui.css（.nk-groupcard / .nk-card / .nk-btn /
+   .nk-chip / .nk-kv / .nk-note / .nk-status-dot）与 neko-page.css：
+   - 无导航独立整页：整窗冰晶 / 暗玻璃，页头晴空 / 夜空；
+   - 角色分组直接采用 .nk-groupcard + 细线分隔可展开行（对齐设置窗 .nk-disclosure），
+     彻底告别四层圆角碎盒套娃；
+   - 详情区采用全局 .nk-kv 细线键值双栏表；
+   - 所有按钮由 neko-ui.css .nk-btn 与 neko-ui.js 统一驱动悬停/按下/点击动效。
    ===================================================================== */
 
 .container {
@@ -31,7 +33,7 @@
 }
 
 .container-content > * {
-  max-width: 860px;
+  max-width: 820px;
   margin-left: auto;
   margin-right: auto;
 }
@@ -57,91 +59,11 @@
   margin-top: 0;
 }
 
-/* ---------- 按钮（严格对齐 neko-ui .nk-btn--tonal / --secondary / --danger 视觉与日间悬停动效） ---------- */
-.cloudsave-page .btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  height: 36px;
-  padding: 0 18px;
-  border-radius: var(--nk-r-pill);
-  border: var(--nk-stroke) solid transparent;
-  background: var(--nk-primary-soft);
-  color: var(--nk-primary-ink-base);
-  font: 500 var(--nk-fs-sm)/1 var(--nk-font);
-  letter-spacing: calc(var(--nk-ls, 1) * .12em);
-  text-indent: calc(var(--nk-ls, 1) * .06em);
-  white-space: nowrap;
-  cursor: pointer;
-  transition: transform var(--nk-t-fast) var(--nk-ease), filter var(--nk-t-base) var(--nk-ease),
-    background-color var(--nk-t-base) ease, border-color var(--nk-t-base) ease,
-    color var(--nk-t-base) ease, box-shadow var(--nk-t-base) ease;
-}
-
-.cloudsave-page .btn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--nk-primary) 28%, transparent);
-  filter: var(--nk-hover);
-  box-shadow: var(--nk-hover-ring), var(--nk-hover-wash);
-}
-
-.cloudsave-page .btn:active:not(:disabled) {
-  transform: scale(var(--nk-press));
-}
-
-.cloudsave-page .btn.sm:active:not(:disabled) {
-  transform: scale(var(--nk-press-sm));
-}
-
-.cloudsave-page .btn.secondary {
-  background: var(--nk-surface-2);
-  color: var(--nk-primary-ink-base);
-  border-color: var(--nk-edge);
-}
-
-.cloudsave-page .btn.secondary:hover:not(:disabled) {
-  border-color: var(--nk-primary);
-  background: color-mix(in srgb, var(--nk-primary-soft) 55%, var(--nk-surface-2));
-  box-shadow: var(--nk-hover-ring), var(--nk-hover-wash);
-}
-
-.cloudsave-page .btn.danger {
-  background: var(--nk-danger-soft);
-  color: var(--nk-danger);
-  border-color: color-mix(in srgb, var(--nk-danger) 24%, transparent);
-}
-
-.cloudsave-page .btn.danger:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--nk-danger) 46%, transparent);
-  background: color-mix(in srgb, var(--nk-danger) 20%, transparent);
-  box-shadow: var(--nk-hover-ring), 0 0 0 3px var(--nk-danger-soft);
-}
-
-.cloudsave-page .btn:disabled {
-  opacity: .45;
-  cursor: not-allowed;
-  filter: none;
-  box-shadow: none;
-}
-
-.cloudsave-page .btn.sm {
-  height: 32px;
-  padding: 0 14px;
-}
-
-/* ---------- 摘要卡、重名提醒、分组卡、空态 ---------- */
-.cloudsave-status-card,
-.cloudsave-group,
-.cloudsave-empty {
-  border-radius: var(--nk-r-card);
-  background: var(--nk-card);
-  box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
-}
-
-/* 顶部状态摘要条：默认折叠为单行，与下方重名提醒条共用相同 14px 圆角、内边距与圆点对齐基线 */
+/* ---------- 顶部状态摘要条与条件重名提醒（共用 14px 圆角、44px 行高与圆点对齐基线） ---------- */
 .cloudsave-status-card {
   padding: 0;
   margin: 0;
+  border: 0;
   border-radius: var(--nk-r-ctl);
   overflow: hidden;
   animation: nk-rise var(--nk-t-base) var(--nk-ease) backwards;
@@ -176,7 +98,11 @@
   background: var(--nk-ink-3);
   -webkit-mask: var(--nk-caret-mask) center / contain no-repeat;
           mask: var(--nk-caret-mask) center / contain no-repeat;
-  transition: transform var(--nk-t-base) var(--nk-ease);
+  transition: transform var(--nk-t-base) var(--nk-ease), background-color var(--nk-t-base) ease;
+}
+
+.cloudsave-status-summary:hover::after {
+  background: var(--nk-primary-ink-base);
 }
 
 .cloudsave-status-card[open] > .cloudsave-status-summary::after {
@@ -189,11 +115,8 @@ body.nk-standalone-page .cloudsave-status-summary:focus-visible {
 }
 
 .cloudsave-status-indicator {
-  flex: none;
   width: 8px;
   height: 8px;
-  border-radius: 50%;
-  background: var(--nk-primary);
 }
 
 #cloudsave-provider-status {
@@ -230,23 +153,15 @@ body.nk-standalone-page .cloudsave-status-summary:focus-visible {
 }
 
 #cloudsave-current-character {
-  display: inline-flex;
-  align-items: center;
   max-width: 100%;
-  min-height: 26px;
-  padding: 0 12px;
-  border-radius: var(--nk-r-pill);
-  background: var(--nk-primary-soft);
-  color: var(--nk-ink);
-  font: var(--nk-type-label);
-  font-weight: 500;
-  letter-spacing: var(--nk-type-label-track);
-  white-space: nowrap;
+  height: 24px;
+  padding: 0 10px;
+  color: var(--nk-primary-ink-base);
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-/* 重名提醒：默认折叠为单行暖黄提示条，展开看完整说明 */
+/* 条件重名提醒：仅检测到冲突风险时显示 */
 .cloudsave-name-note {
   margin: 0;
   padding: 0;
@@ -266,6 +181,7 @@ body.nk-standalone-page .cloudsave-status-summary:focus-visible {
   padding: 10px 16px;
   cursor: pointer;
   user-select: none;
+  transition: background-color var(--nk-t-fast) ease;
 }
 
 .cloudsave-name-note-summary::-webkit-details-marker {
@@ -345,6 +261,7 @@ body.nk-standalone-page .cloudsave-name-note-summary:focus-visible {
   margin-top: 6px;
 }
 
+/* ---------- 分组卡（复用 .nk-groupcard，卡内仅用细线分隔各角色行，不再套盒） ---------- */
 .cloudsave-list {
   display: grid;
   gap: var(--nk-s-4);
@@ -352,14 +269,16 @@ body.nk-standalone-page .cloudsave-name-note-summary:focus-visible {
 
 .cloudsave-group {
   display: grid;
-  gap: var(--nk-s-4);
-  padding: var(--nk-s-5) var(--nk-s-6) var(--nk-s-6);
+  gap: 0;
+  padding: var(--nk-s-5) var(--nk-s-6) var(--nk-s-3);
   animation: nk-rise var(--nk-t-base) var(--nk-ease) 80ms backwards;
 }
 
 .cloudsave-group-header {
   display: grid;
   gap: 6px;
+  padding-bottom: var(--nk-s-4);
+  border-bottom: 1px solid var(--nk-line);
 }
 
 .cloudsave-group-title-row {
@@ -372,21 +291,10 @@ body.nk-standalone-page .cloudsave-name-note-summary:focus-visible {
 
 .cloudsave-group-title {
   margin: 0;
-  color: var(--nk-ink);
-  font: var(--nk-type-card);
-  letter-spacing: var(--nk-type-card-track);
 }
 
 .cloudsave-group-count {
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 8px;
-  border-radius: var(--nk-r-pill);
-  border: 1px solid var(--nk-line);
-  background: var(--nk-surface-2);
-  color: var(--nk-ink-2);
-  font: 500 var(--nk-fs-xs)/1 var(--nk-font-num);
+  font-family: var(--nk-font-num);
   font-variant-numeric: tabular-nums;
 }
 
@@ -399,56 +307,112 @@ body.nk-standalone-page .cloudsave-name-note-summary:focus-visible {
 
 .cloudsave-group-list {
   display: grid;
-  gap: var(--nk-s-3);
+  gap: 0;
 }
 
-/* ---------- 角色折叠卡 ---------- */
+/* ---------- 角色折叠行（对齐设置窗 .nk-disclosure，行头整体居中对齐且整行可点） ---------- */
 .cloudsave-item {
-  padding: var(--nk-s-4) var(--nk-s-5);
-  border-radius: var(--nk-r-ctl);
-  background: var(--nk-surface-2);
-  border: 1px solid var(--nk-line);
-  transition: border-color var(--nk-t-base) ease, box-shadow var(--nk-t-base) ease;
+  border-top: 1px solid var(--nk-line);
+  transition: background-color var(--nk-t-base) ease, border-color var(--nk-t-base) ease;
+}
+
+.cloudsave-item:first-child {
+  border-top: 0;
 }
 
 .cloudsave-item.is-open {
-  border-color: var(--nk-line-strong);
-  box-shadow: var(--nk-shadow-1);
+  margin: 4px -10px;
+  padding: 2px 10px 14px;
+  border-top: 0;
+  border-radius: var(--nk-r-ctl);
+  background: color-mix(in srgb, var(--nk-primary-soft) 22%, var(--nk-surface-2));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--nk-line-strong) 55%, transparent);
+}
+
+.cloudsave-item.is-open + .cloudsave-item {
+  border-top-color: transparent;
 }
 
 .cloudsave-item-header {
   display: flex;
+  align-items: center;
   justify-content: space-between;
-  align-items: flex-start;
   gap: var(--nk-s-3);
+  min-height: 62px;
+  padding: 10px 8px;
+  margin: 0 -8px;
+  border-radius: var(--nk-r-row);
+  cursor: pointer;
+  transition: background-color var(--nk-t-fast) ease;
+}
+
+.cloudsave-item:not(.is-open) > .cloudsave-item-header:hover {
+  background: var(--nk-primary-soft);
+}
+
+.cloudsave-item-header:hover .cloudsave-item-title {
+  color: var(--nk-primary-ink-base);
+}
+
+.cloudsave-item-header:hover .cloudsave-item-expand {
+  color: var(--nk-primary-ink-base);
+  background: color-mix(in srgb, var(--nk-primary-soft) 65%, transparent);
 }
 
 .cloudsave-item-main {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: var(--nk-s-3);
   min-width: 0;
-  flex: 1;
+  flex: 1 1 auto;
 }
 
-/* 展开箭钮：以 CSS mask 矢量箭头替代固定浅色 PNG，三套主题自适应 */
+.cloudsave-item-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.cloudsave-item-title {
+  margin: 0;
+  color: var(--nk-ink);
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-type-row-track);
+  transition: color var(--nk-t-base) ease;
+  overflow-wrap: anywhere;
+}
+
+.cloudsave-item-subtitle {
+  margin: 0;
+  color: var(--nk-ink-3);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+}
+
+.cloudsave-item-right {
+  display: flex;
+  align-items: center;
+  gap: var(--nk-s-3);
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+/* 展开箭钮：对齐 .nk-disclosure__arrow / .nk-winbtn，无粗硬圆框、与文字严格中线对齐 */
 .cloudsave-item-expand {
   position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
   padding: 0;
-  border: var(--nk-stroke) solid var(--nk-edge);
-  border-radius: var(--nk-r-pill);
-  background: var(--nk-surface-solid);
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
   color: var(--nk-ink-2);
   cursor: pointer;
   flex-shrink: 0;
-  transition: background-color var(--nk-t-base) ease, border-color var(--nk-t-base) ease,
-    color var(--nk-t-base) ease, transform var(--nk-t-fast) var(--nk-ease),
-    box-shadow var(--nk-t-base) ease;
+  transition: background-color var(--nk-t-fast) ease, color var(--nk-t-base) ease,
+    transform var(--nk-t-fast) var(--nk-ease);
 }
 
 .cloudsave-item-expand::before {
@@ -458,19 +422,12 @@ body.nk-standalone-page .cloudsave-name-note-summary:focus-visible {
   background: currentColor;
   -webkit-mask: var(--nk-caret-mask) center / contain no-repeat;
           mask: var(--nk-caret-mask) center / contain no-repeat;
-  transform: rotate(-90deg);
+  transform: rotate(0deg);
   transition: transform var(--nk-t-base) var(--nk-ease);
 }
 
 .cloudsave-item-expand.open::before {
-  transform: rotate(0deg);
-}
-
-.cloudsave-item-expand:hover {
-  border-color: var(--nk-primary);
-  color: var(--nk-primary-ink-base);
-  background: var(--nk-primary-soft);
-  box-shadow: var(--nk-hover-ring);
+  transform: rotate(180deg);
 }
 
 .cloudsave-item-expand:active {
@@ -481,39 +438,33 @@ body.nk-standalone-page .cloudsave-name-note-summary:focus-visible {
   display: none;
 }
 
-.cloudsave-item-title {
-  margin: 0;
-  color: var(--nk-ink);
-  font: var(--nk-type-row);
-  letter-spacing: var(--nk-type-row-track);
-}
-
-.cloudsave-item-subtitle {
-  margin: 2px 0 0;
-  color: var(--nk-ink-3);
-  font: var(--nk-type-hint);
-  letter-spacing: var(--nk-type-hint-track);
-}
-
 .cloudsave-badges,
 .cloudsave-item-actions,
 .cloudsave-warning-list,
-.cloudsave-meta-grid,
 .cloudsave-guidance-list {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--nk-s-2);
+  align-items: center;
+  gap: 6px;
+}
+
+.cloudsave-badges {
+  justify-content: flex-end;
+}
+
+.cloudsave-badge {
+  color: var(--nk-ink-2);
 }
 
 .cloudsave-item-actions {
   justify-content: flex-end;
+  gap: var(--nk-s-2);
   padding-top: var(--nk-s-3);
   border-top: 1px solid var(--nk-line);
 }
 
 .cloudsave-item-details {
-  margin-top: var(--nk-s-4);
-  padding-top: var(--nk-s-4);
+  padding-top: var(--nk-s-3);
   border-top: 1px solid var(--nk-line);
 }
 
@@ -521,74 +472,35 @@ body.nk-standalone-page .cloudsave-name-note-summary:focus-visible {
   animation: nk-dropdown-in var(--nk-t-base) var(--nk-ease) backwards;
 }
 
-.cloudsave-badge {
-  display: inline-flex;
-  align-items: center;
-  min-height: 24px;
-  padding: 2px 10px;
-  border-radius: var(--nk-r-pill);
-  font: 500 var(--nk-fs-xs)/1.2 var(--nk-font);
-  letter-spacing: calc(var(--nk-ls, 1) * .06em);
-  background: var(--nk-surface-sunken);
-  color: var(--nk-ink-2);
-}
-
-/* ---------- 双栏本地 / 云端元数据 ---------- */
+/* ---------- 展开详情双栏本地 / 云端状态：单一整合面板 + .nk-kv 细线键值行 ---------- */
 .cloudsave-meta-sections {
-  margin: 0 0 var(--nk-s-4);
+  margin: 0 0 var(--nk-s-3);
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: var(--nk-s-3);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-radius: var(--nk-r-ctl);
+  border: 1px solid var(--nk-line);
+  background: var(--nk-surface-solid);
+  overflow: hidden;
 }
 
 .cloudsave-meta-section {
-  padding: var(--nk-s-4);
-  border-radius: var(--nk-r-ctl);
-  border: 1px solid var(--nk-line);
+  padding: 14px 18px;
+  min-width: 0;
 }
 
-.cloudsave-meta-section.local {
-  background: var(--nk-surface-1);
+.cloudsave-meta-section + .cloudsave-meta-section {
+  border-inline-start: 1px solid var(--nk-line);
 }
 
 .cloudsave-meta-section.cloud {
-  background: color-mix(in srgb, var(--nk-primary-soft) 55%, var(--nk-surface-1));
-  border-color: color-mix(in srgb, var(--nk-primary) 28%, var(--nk-line));
+  background: color-mix(in srgb, var(--nk-primary-soft) 26%, var(--nk-surface-solid));
 }
 
 .cloudsave-meta-section-title {
-  margin-bottom: var(--nk-s-3);
+  margin-bottom: 8px;
   color: var(--nk-primary-ink-base);
   font: var(--nk-type-group);
   letter-spacing: var(--nk-type-group-track);
-}
-
-.cloudsave-meta-grid {
-  margin: 0;
-  display: grid;
-  gap: var(--nk-s-2);
-}
-
-.cloudsave-meta {
-  padding: 10px 12px;
-  border-radius: var(--nk-r-row);
-  background: var(--nk-surface-solid);
-  border: 1px solid var(--nk-card-edge);
-}
-
-.cloudsave-meta-label {
-  display: block;
-  margin-bottom: 3px;
-  color: var(--nk-ink-3);
-  font: var(--nk-type-note);
-  letter-spacing: var(--nk-type-note-track);
-}
-
-.cloudsave-meta-value {
-  color: var(--nk-ink);
-  font: var(--nk-type-hint);
-  letter-spacing: var(--nk-type-hint-track);
-  overflow-wrap: break-word;
 }
 
 /* ---------- 告警与恢复建议 ---------- */
@@ -600,8 +512,7 @@ body.nk-standalone-page .cloudsave-name-note-summary:focus-visible {
   width: 100%;
   padding: 10px 14px;
   border-radius: var(--nk-r-ctl);
-  background: var(--nk-warn-soft);
-  border: 1px solid color-mix(in srgb, var(--nk-warn) 28%, transparent);
+  border: 1px solid color-mix(in srgb, var(--nk-warn) 26%, transparent);
   color: var(--nk-warn);
   font: var(--nk-type-hint);
   letter-spacing: var(--nk-type-hint-track);
@@ -615,7 +526,8 @@ body.nk-standalone-page .cloudsave-name-note-summary:focus-visible {
 }
 
 .cloudsave-guidance-list {
-  margin-bottom: var(--nk-s-4);
+  margin-bottom: var(--nk-s-3);
+  align-items: stretch;
 }
 
 .cloudsave-guidance {
@@ -667,6 +579,9 @@ body.nk-standalone-page .cloudsave-name-note-summary:focus-visible {
 
 .cloudsave-empty {
   padding: var(--nk-s-8) var(--nk-s-6);
+  border-radius: var(--nk-r-card);
+  background: var(--nk-card);
+  box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
   text-align: center;
   color: var(--nk-ink-2);
   font: var(--nk-type-hint);
@@ -698,20 +613,25 @@ body.nk-standalone-page .cloudsave-name-note-summary:focus-visible {
   }
 
   .cloudsave-item-header {
-    flex-direction: column;
+    flex-wrap: wrap;
   }
 
-  .cloudsave-item-main,
-  .cloudsave-item-actions {
+  .cloudsave-item-right {
     width: 100%;
+    justify-content: space-between;
   }
 
-  .cloudsave-group-title-row {
-    align-items: flex-start;
+  .cloudsave-badges {
+    justify-content: flex-start;
   }
 
   .cloudsave-meta-sections {
     grid-template-columns: 1fr;
+  }
+
+  .cloudsave-meta-section + .cloudsave-meta-section {
+    border-inline-start: 0;
+    border-top: 1px solid var(--nk-line);
   }
 }
 
@@ -722,8 +642,8 @@ body.nk-standalone-page .cloudsave-name-note-summary:focus-visible {
     align-items: stretch;
   }
 
-  .header-actions .btn,
-  .cloudsave-item-actions .btn {
+  .header-actions .nk-btn,
+  .cloudsave-item-actions .nk-btn {
     width: 100%;
   }
 

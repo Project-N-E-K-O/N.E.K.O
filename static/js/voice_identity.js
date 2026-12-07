@@ -593,10 +593,22 @@
         elements.profileControls.hidden = enrollmentBusy
             || (!state.profileAvailable && !state.requestedEnabled);
         elements.profileActions.hidden = !state.profileAvailable || enrollmentBusy;
-        elements.statusDot.className = 'status-dot';
-        if (state.effectiveEnabled) elements.statusDot.classList.add('ready');
-        else if (state.profileAvailable) elements.statusDot.classList.add('warning');
-        elements.profileStatus.textContent = reasonMessage();
+        elements.statusDot.className = 'status-dot nk-status-dot';
+        if (state.effectiveEnabled) {
+            elements.statusDot.classList.add('ready', 'nk-status-dot--ok');
+        } else if (state.profileAvailable) {
+            elements.statusDot.classList.add('warning', 'nk-status-dot--warn');
+        }
+        const nextProfileStatusText = reasonMessage();
+        if (elements.profileStatus.textContent !== nextProfileStatusText) {
+            const shouldAnimateStatus = state.initialized && Boolean(elements.profileStatus.textContent);
+            elements.profileStatus.textContent = nextProfileStatusText;
+            if (shouldAnimateStatus && elements.profileStatus.classList) {
+                elements.profileStatus.classList.remove('is-swapping');
+                void elements.profileStatus.offsetWidth;
+                elements.profileStatus.classList.add('is-swapping');
+            }
+        }
 
         const pending = !state.initialized || state.busy
             || state.cancelPending || state.filterPending || Boolean(readiness && readiness.isPending());
@@ -615,6 +627,10 @@
             && !state.segmentIndex;
         elements.cancel.disabled = state.cancelPending;
         elements.reenroll.disabled = pending || enrollmentUnavailable || Boolean(readiness && !readiness.canStart());
+        const resourceSummaryEl = document.getElementById('voice-identity-resource-summary');
+        const visibleResourceSummaryText = (resourceSummaryEl && !resourceSummaryEl.hidden)
+            ? String(resourceSummaryEl.textContent || '').trim()
+            : '';
         for (const [id, hidden, disabled] of [
             ['voice-identity-start-hint', elements.start.hidden, elements.start.disabled],
             ['voice-identity-reenroll-hint', elements.profileActions.hidden, elements.reenroll.disabled]
@@ -641,6 +657,14 @@
                 }
             }
             hint.classList.toggle('is-ready', !disabled);
+            // 若正下方资源卡已展示完全相同的资源提示语，视觉上隐藏此处重复行，但保留 textContent 供 aria-describedby 与读屏读取。
+            const isDuplicateOfResourceSummary = Boolean(
+                !hidden
+                && text
+                && visibleResourceSummaryText
+                && text.trim() === visibleResourceSummaryText
+            );
+            hint.classList.toggle('is-duplicate-hint', isDuplicateOfResourceSummary);
         }
         const resourceCard = document.getElementById('voice-identity-resource-card');
         const readinessGuiding = Boolean(
@@ -661,8 +685,11 @@
             elements.retry.hidden = !state.initializationError || state.busy;
             elements.retry.disabled = state.busy;
             if (elements.retry.classList) {
-                elements.retry.classList.toggle('is-guided-action', !elements.retry.hidden && !elements.retry.disabled);
-                elements.retry.classList.toggle('nk-nudge', !elements.retry.hidden && !elements.retry.disabled);
+                const guideRetry = !elements.retry.hidden && !elements.retry.disabled;
+                elements.retry.classList.toggle('is-guided-action', guideRetry);
+                elements.retry.classList.toggle('nk-btn--primary', guideRetry);
+                elements.retry.classList.toggle('nk-btn--secondary', !guideRetry);
+                elements.retry.classList.toggle('nk-nudge', guideRetry);
             }
         }
     }
@@ -1817,7 +1844,13 @@
             cancelEnrollment().catch(function () {});
         });
         elements.delete.addEventListener('click', deleteProfile);
-        elements.filter.addEventListener('change', updateFilter);
+        elements.filter.addEventListener('change', function () {
+            if (elements.filter.checked && window.NekoUI && typeof window.NekoUI.flash === 'function') {
+                const track = elements.filter.nextElementSibling;
+                if (track) window.NekoUI.flash(track);
+            }
+            updateFilter();
+        });
         if (elements.retry) elements.retry.addEventListener('click', retryConnection);
         window.addEventListener('localechange', render);
         const refreshVisibleStatus = function () {

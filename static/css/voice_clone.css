@@ -47,37 +47,10 @@ body {
   overflow: hidden;
 }
 
-/* 顶栏「前往 API 设置」次要胶囊按钮（晴空上字用 --nk-primary-ink-base 保证 ≥4.5 对比度） */
-.goto-api-settings-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 32px;
-  padding: 0 14px;
-  border-radius: var(--nk-r-pill);
-  border: var(--nk-stroke) solid var(--nk-edge);
-  background: var(--nk-surface-2);
-  color: var(--nk-primary-ink-base);
-  font: 500 var(--nk-fs-sm)/1 var(--nk-font);
-  letter-spacing: calc(var(--nk-ls, 1) * .1em);
-  text-decoration: none;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background-color var(--nk-t-base) ease, border-color var(--nk-t-base) ease,
-    filter var(--nk-t-base) var(--nk-ease), box-shadow var(--nk-t-base) ease,
-    transform var(--nk-t-fast) var(--nk-ease);
-}
-
+/* 顶栏「前往 API 设置」直接由 .nk-btn.nk-btn--secondary.nk-btn--sm 托管，这里只去掉 <a> 默认下划线 */
+.goto-api-settings-btn,
 .goto-api-settings-btn:hover {
-  border-color: var(--nk-primary);
-  background: color-mix(in srgb, var(--nk-primary-soft) 55%, var(--nk-surface-2));
-  filter: var(--nk-hover);
-  box-shadow: var(--nk-hover-ring), var(--nk-hover-wash);
   text-decoration: none;
-}
-
-.goto-api-settings-btn:active {
-  transform: scale(var(--nk-press-sm));
 }
 
 .container-content {
@@ -213,10 +186,16 @@ body {
   box-shadow: 0 0 0 4px var(--nk-primary-soft);
 }
 
-.field-row input.is-error,
+.field-row input.is-error {
+  border-color: var(--nk-danger);
+  box-shadow: 0 0 0 4px var(--nk-danger-soft);
+}
+
 .field-row input.is-error:focus {
   border-color: var(--nk-danger);
   box-shadow: 0 0 0 4px var(--nk-danger-soft);
+  outline: 2px solid var(--nk-danger);
+  outline-offset: 2px;
 }
 
 .field-row input.input-error-flash {
@@ -515,60 +494,24 @@ button.api-provider-dropdown-option:disabled {
   margin-top: 10px;
 }
 
-/* ---------- 分段切换（声音来源 / 克隆方式）：对齐 .nk-seg ---------- */
+/* ---------- 分段切换（声音来源 / 克隆方式）：直接复用 neko-ui.css .nk-seg 与 NekoUI.flash 点亮动效 ---------- */
 .clone-method-toggle {
-  display: inline-flex;
   flex-wrap: wrap;
-  gap: 3px;
-  padding: 3px;
-  border-radius: var(--nk-r-pill);
-  background: var(--nk-surface-sunken);
-  border: var(--nk-stroke) solid var(--nk-line);
 }
 
 .clone-method-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
   min-width: 108px;
   height: 34px;
   padding: 0 18px;
   margin: 0;
-  border: 0;
-  border-radius: var(--nk-r-pill);
-  background: transparent;
-  color: var(--nk-ink-2);
-  font: 500 var(--nk-fs-sm)/1 var(--nk-font);
-  letter-spacing: calc(var(--nk-ls, 1) * .12em);
   cursor: pointer;
-  transition: background var(--nk-t-base) ease, color var(--nk-t-base) ease,
-    filter var(--nk-t-base) ease, transform var(--nk-t-fast) var(--nk-ease),
-    box-shadow var(--nk-t-base) ease;
-}
-
-.clone-method-btn:hover:not(:disabled):not(.disabled):not(.active) {
-  color: var(--nk-ink);
-  background: var(--nk-primary-soft);
-}
-
-.clone-method-btn:active:not(:disabled):not(.disabled) {
-  transform: scale(var(--nk-press));
-}
-
-.clone-method-btn.active {
-  color: var(--nk-on-lit);
-  background: var(--nk-lit);
-  box-shadow: var(--nk-lit-glow);
-}
-
-.clone-method-btn.active:hover:not(:disabled) {
-  filter: var(--nk-hover);
 }
 
 .clone-method-btn.disabled,
 .clone-method-btn:disabled {
   opacity: .42;
   cursor: not-allowed;
+  pointer-events: none;
 }
 
 /* ---------- 克隆输入区（紧凑工作区，去掉空旷大白框） ---------- */
@@ -635,22 +578,9 @@ button.api-provider-dropdown-option:disabled {
 }
 
 .file-input-label {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
   height: 36px;
   padding: 0 18px;
-  border-radius: var(--nk-r-pill);
-  border: var(--nk-stroke) solid var(--nk-edge);
-  background: var(--nk-surface-2);
-  color: var(--nk-primary-ink-base);
-  font: 500 var(--nk-fs-sm)/1 var(--nk-font);
-  letter-spacing: calc(var(--nk-ls, 1) * .12em);
   cursor: pointer;
-  transition: background-color var(--nk-t-base) ease, filter var(--nk-t-base) ease,
-    border-color var(--nk-t-base) ease, box-shadow var(--nk-t-base) ease,
-    transform var(--nk-t-fast) var(--nk-ease);
 }
 
 .file-input-label::before {
@@ -663,17 +593,6 @@ button.api-provider-dropdown-option:disabled {
           mask: var(--vc-ico-folder) center / contain no-repeat;
 }
 
-.file-input-label:hover {
-  border-color: var(--nk-primary);
-  background: color-mix(in srgb, var(--nk-primary-soft) 55%, var(--nk-surface-2));
-  filter: var(--nk-hover);
-  box-shadow: var(--nk-hover-ring), var(--nk-hover-wash);
-}
-
-.file-input-label:active {
-  transform: scale(var(--nk-press));
-}
-
 .file-input-label .file-icon,
 .register-voice-btn .register-icon {
   display: none;
@@ -681,6 +600,9 @@ button.api-provider-dropdown-option:disabled {
 
 .file-input-label .file-text,
 .register-voice-btn .register-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   color: inherit;
   font: inherit;
   letter-spacing: inherit;
@@ -700,31 +622,17 @@ button.api-provider-dropdown-option:disabled {
   color: var(--nk-ok) !important;
 }
 
-/* 唯一主按钮：点亮 + --nk-on-lit + 右上角四芒星 */
+/* 唯一主按钮：直接由 neko-ui.css .nk-btn--primary 提供点亮底、星角与 is-just-lit 光效；
+   图标改挂在内部 .register-text::before，把宿主 ::before 留给星辉 nk-sparks 散星点。 */
 .register-voice-btn {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
   min-width: 184px;
   height: 44px;
   margin-top: 4px;
   padding: 0 26px;
-  border-radius: var(--nk-r-pill);
-  border-top-right-radius: 0;
-  border: var(--nk-stroke) solid transparent;
-  background: var(--nk-lit) border-box;
-  color: var(--nk-on-lit);
-  box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
-  font: 500 var(--nk-fs-md)/1 var(--nk-font);
-  letter-spacing: calc(var(--nk-ls, 1) * .14em);
   cursor: pointer;
-  transition: filter var(--nk-t-base) var(--nk-ease), box-shadow var(--nk-t-base) ease,
-    transform var(--nk-t-fast) var(--nk-ease);
 }
 
-.register-voice-btn::before {
+.register-voice-btn .register-text::before {
   content: "";
   flex: none;
   width: 18px;
@@ -732,85 +640,6 @@ button.api-provider-dropdown-option:disabled {
   background: currentColor;
   -webkit-mask: var(--vc-ico-wave) center / contain no-repeat;
           mask: var(--vc-ico-wave) center / contain no-repeat;
-}
-
-.register-voice-btn::after {
-  content: "";
-  position: absolute;
-  z-index: 1;
-  pointer-events: none;
-  top: calc(-9px - var(--nk-stroke));
-  right: calc(-9px - var(--nk-stroke));
-  width: 18px;
-  height: 18px;
-  background: var(--nk-star-corner);
-  scale: var(--nk-star-scale);
-  -webkit-mask: var(--nk-star-mask) center / contain no-repeat;
-          mask: var(--nk-star-mask) center / contain no-repeat;
-}
-
-.register-voice-btn:hover:not(:disabled) {
-  filter: var(--nk-hover);
-  box-shadow: var(--nk-hover-ring), var(--nk-lit-shadow), var(--nk-lit-glow);
-}
-
-.register-voice-btn:active:not(:disabled) {
-  transform: scale(var(--nk-press));
-  box-shadow: var(--nk-press-glow), var(--nk-lit-shadow), var(--nk-lit-glow);
-}
-
-.register-voice-btn:disabled {
-  opacity: .45;
-  cursor: not-allowed;
-  filter: none;
-}
-
-/* 通用次要/小号按钮（对齐 .nk-btn--secondary / .nk-btn--sm 动效与悬停柔晕） */
-.voice-clone-page .btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  height: 36px;
-  padding: 0 18px;
-  border-radius: var(--nk-r-pill);
-  border: var(--nk-stroke) solid var(--nk-edge);
-  background: var(--nk-surface-2);
-  color: var(--nk-primary-ink-base);
-  font: 500 var(--nk-fs-sm)/1 var(--nk-font);
-  letter-spacing: calc(var(--nk-ls, 1) * .12em);
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background-color var(--nk-t-base) ease, filter var(--nk-t-base) var(--nk-ease),
-    box-shadow var(--nk-t-base) ease, transform var(--nk-t-fast) var(--nk-ease),
-    border-color var(--nk-t-base) ease;
-}
-
-.voice-clone-page .btn:hover:not(:disabled) {
-  border-color: var(--nk-primary);
-  background: color-mix(in srgb, var(--nk-primary-soft) 55%, var(--nk-surface-2));
-  filter: var(--nk-hover);
-  box-shadow: var(--nk-hover-ring), var(--nk-hover-wash);
-}
-
-.voice-clone-page .btn:active:not(:disabled) {
-  transform: scale(var(--nk-press));
-}
-
-.voice-clone-page .btn.sm:active:not(:disabled) {
-  transform: scale(var(--nk-press-sm));
-}
-
-.voice-clone-page .btn:disabled {
-  opacity: .45;
-  cursor: not-allowed;
-  filter: none;
-  box-shadow: none;
-}
-
-.voice-clone-page .btn.sm {
-  height: 32px;
-  padding: 0 14px;
 }
 
 /* ---------- 提交结果反馈 ---------- */
@@ -1016,34 +845,9 @@ button.api-provider-dropdown-option:disabled {
 
 .voice-preview-btn,
 .voice-delete-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
   min-width: 88px;
-  height: 32px;
-  padding: 0 14px;
   margin: 0;
-  border: var(--nk-stroke) solid transparent;
-  border-radius: var(--nk-r-pill);
-  font: 500 var(--nk-fs-sm)/1 var(--nk-font);
-  letter-spacing: calc(var(--nk-ls, 1) * .08em);
-  white-space: nowrap;
   cursor: pointer;
-  transition: filter var(--nk-t-base) ease, box-shadow var(--nk-t-base) ease,
-    border-color var(--nk-t-base) ease, transform var(--nk-t-fast) var(--nk-ease),
-    background-color var(--nk-t-base) ease;
-}
-
-.voice-preview-btn {
-  background: var(--nk-primary-soft);
-  color: var(--nk-primary-ink-base);
-}
-
-.voice-preview-btn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--nk-primary) 28%, transparent);
-  filter: var(--nk-hover);
-  box-shadow: var(--nk-hover-ring), var(--nk-hover-wash);
 }
 
 .voice-preview-btn[data-preview-state="playing"],
@@ -1054,32 +858,7 @@ button.api-provider-dropdown-option:disabled {
   box-shadow: var(--nk-lit-glow);
   opacity: 1;
   cursor: progress;
-}
-
-.voice-delete-btn {
-  background: var(--nk-danger-soft);
-  border-color: color-mix(in srgb, var(--nk-danger) 24%, transparent);
-  color: var(--nk-danger);
-}
-
-.voice-delete-btn:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--nk-danger) 46%, transparent);
-  background: color-mix(in srgb, var(--nk-danger) 20%, transparent);
-  filter: var(--nk-hover);
-  box-shadow: var(--nk-hover-ring), 0 0 0 3px var(--nk-danger-soft);
-}
-
-.voice-preview-btn:active:not(:disabled),
-.voice-delete-btn:active:not(:disabled) {
-  transform: scale(var(--nk-press-sm));
-}
-
-.voice-preview-btn:disabled,
-.voice-delete-btn:disabled {
-  opacity: .45;
-  cursor: not-allowed;
-  filter: none;
-  box-shadow: none;
+  pointer-events: auto;
 }
 
 /* 以线性矢量图标替代白/亮蓝老 PNG，仅在包含原 <img> 时展示 */
@@ -1186,62 +965,13 @@ button.api-provider-dropdown-option:disabled {
 }
 
 .no-api-modal-btn {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
   height: 42px;
   padding: 0 26px;
-  border: 0;
-  border-radius: var(--nk-r-pill);
-  border-top-right-radius: 0;
-  background: var(--nk-lit) border-box;
-  color: var(--nk-on-lit);
-  box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
-  font: 500 var(--nk-fs-md)/1 var(--nk-font);
-  letter-spacing: calc(var(--nk-ls, 1) * .12em);
-  cursor: pointer;
-  transition: filter var(--nk-t-base) ease, transform var(--nk-t-fast) var(--nk-ease);
-}
-
-.no-api-modal-btn::after {
-  content: "";
-  position: absolute;
-  top: -9px;
-  right: -9px;
-  width: 18px;
-  height: 18px;
-  pointer-events: none;
-  background: var(--nk-star-corner);
-  scale: var(--nk-star-scale);
-  -webkit-mask: var(--nk-star-mask) center / contain no-repeat;
-          mask: var(--nk-star-mask) center / contain no-repeat;
-}
-
-.no-api-modal-btn:hover {
-  filter: var(--nk-hover);
-}
-
-.no-api-modal-btn:active {
-  transform: scale(var(--nk-press));
 }
 
 .no-api-modal-dismiss {
-  display: block;
-  margin: 14px auto 0;
-  padding: 6px 14px;
-  background: transparent;
-  border: 0;
-  border-radius: var(--nk-r-pill);
-  color: var(--nk-ink-3);
-  font: var(--nk-type-hint);
-  cursor: pointer;
-  transition: color var(--nk-t-base) ease, background-color var(--nk-t-base) ease;
-}
-
-.no-api-modal-dismiss:hover {
-  color: var(--nk-ink);
-  background: var(--nk-primary-soft);
+  display: inline-flex;
+  margin: 12px auto 0;
 }
 
 /* ---------- 弹窗 2：智能静音移除弹窗 (#silenceModal) ---------- */
@@ -1402,20 +1132,6 @@ button.api-provider-dropdown-option:disabled {
   word-break: break-all;
 }
 
-.silence-download-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 36px;
-  padding: 0 20px;
-  border: 0;
-  border-radius: var(--nk-r-pill);
-  background: var(--nk-ok-soft);
-  color: var(--nk-ok);
-  font: 500 var(--nk-fs-sm)/1 var(--nk-font);
-  cursor: pointer;
-}
-
 .silence-modal-footer {
   display: flex;
   gap: var(--nk-s-3);
@@ -1424,47 +1140,6 @@ button.api-provider-dropdown-option:disabled {
   border-top: 1px solid var(--nk-line);
   justify-content: center;
   flex-wrap: wrap;
-}
-
-.silence-btn-trim,
-.silence-btn-original,
-.silence-btn-cancel {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 38px;
-  padding: 0 20px;
-  border-radius: var(--nk-r-pill);
-  border: var(--nk-stroke) solid transparent;
-  font: 500 var(--nk-fs-sm)/1 var(--nk-font);
-  letter-spacing: calc(var(--nk-ls, 1) * .1em);
-  cursor: pointer;
-  transition: filter var(--nk-t-base) ease, transform var(--nk-t-fast) var(--nk-ease),
-    box-shadow var(--nk-t-base) ease;
-}
-
-.silence-btn-trim {
-  background: var(--nk-lit) border-box;
-  color: var(--nk-on-lit);
-  box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
-}
-
-.silence-btn-original {
-  background: var(--nk-surface-solid);
-  color: var(--nk-primary-ink-base);
-  border-color: var(--nk-edge);
-}
-
-.silence-btn-cancel {
-  background: var(--nk-danger-soft);
-  color: var(--nk-danger);
-}
-
-.silence-btn-trim:hover,
-.silence-btn-original:hover,
-.silence-btn-cancel:hover {
-  filter: var(--nk-hover);
-  box-shadow: var(--nk-hover-ring);
 }
 
 /* ---------- 弹窗 3：声音预览失败提示 (.voice-preview-notice-*) ---------- */

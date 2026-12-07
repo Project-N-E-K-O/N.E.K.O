@@ -156,9 +156,14 @@
         endButton.disabled = state.busy || kind !== 'active';
         var deleteButton = $('theater-delete-btn');
         deleteButton.disabled = memoryOnly || state.busy || !state.storyId;
+        var startIsPrimary = kind === 'new' || kind === 'ended';
         var continueIsPrimary = kind === 'active' || kind === 'paused';
-        startButton.classList.toggle('is-current-primary', kind === 'new' || kind === 'ended');
+        startButton.classList.toggle('is-current-primary', startIsPrimary);
+        startButton.classList.toggle('nk-btn--primary', startIsPrimary);
+        startButton.classList.toggle('nk-btn--secondary', !startIsPrimary);
         continueButton.classList.toggle('is-current-primary', continueIsPrimary);
+        continueButton.classList.toggle('nk-btn--primary', continueIsPrimary);
+        continueButton.classList.toggle('nk-btn--secondary', !continueIsPrimary);
         // Keep the active primary CTA leftmost in both DOM/Tab order and visual layout.
         var actionsBar = startButton.parentElement;
         if (actionsBar && deleteButton && deleteButton.parentElement === actionsBar) {
@@ -170,7 +175,14 @@
             });
             var orderChanged = desired.some(function (el, idx) { return currentLead[idx] !== el; });
             if (orderChanged) {
+                var activeEl = document.activeElement;
+                var restoreFocus = (activeEl === startButton || activeEl === continueButton || activeEl === endButton)
+                    ? activeEl
+                    : null;
                 desired.forEach(function (el) { actionsBar.insertBefore(el, deleteButton); });
+                if (restoreFocus && !restoreFocus.disabled && !restoreFocus.hidden && typeof restoreFocus.focus === 'function') {
+                    restoreFocus.focus();
+                }
             }
         }
         $('theater-session-hint').textContent = memoryOnly
@@ -311,7 +323,7 @@
             copy.append(title, meta);
             var pin = document.createElement('button');
             pin.type = 'button';
-            pin.className = 'theater-memory-pin';
+            pin.className = 'theater-memory-pin nk-btn nk-btn--tonal nk-btn--sm';
             pin.dataset.theaterPinSession = String(archive.session_id || '');
             pin.textContent = archive.pinned
                 ? t('theater.unpinPerformance', '取消收藏')
@@ -320,7 +332,7 @@
             pin.addEventListener('click', function () { toggleArchivePin(archive); });
             var view = document.createElement('button');
             view.type = 'button';
-            view.className = 'theater-memory-view';
+            view.className = 'theater-memory-view nk-btn nk-btn--secondary nk-btn--sm';
             view.dataset.theaterViewSession = String(archive.session_id || '');
             view.textContent = t('theater.viewPerformance', '查看');
             view.disabled = state.busy;
@@ -501,7 +513,10 @@
         cancel.hidden = options.singleAction === true;
         cancel.textContent = options.cancelLabel;
         confirm.textContent = options.confirmLabel;
-        confirm.classList.toggle('theater-danger', options.danger === true);
+        var isDangerConfirm = options.danger === true;
+        confirm.classList.toggle('theater-danger', isDangerConfirm);
+        confirm.classList.toggle('nk-btn--danger', isDangerConfirm);
+        confirm.classList.toggle('nk-btn--primary', !isDangerConfirm);
         modalPersistent = options.persistent === true;
         modalResolve = resolve;
         modal.hidden = false;

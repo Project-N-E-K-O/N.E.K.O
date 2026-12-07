@@ -755,7 +755,7 @@
 }
 :root .nk-btn--ghost { color: var(--nk-ink-2); }
 :root .nk-btn--ghost:hover { background: var(--nk-primary-soft); color: var(--nk-ink); filter: none; box-shadow: none; }
-:root .nk-btn--danger { color: var(--nk-danger); background: var(--nk-danger-soft); border-color: transparent; }
+:root .nk-btn--danger { color: var(--nk-danger); background: var(--nk-danger-soft); border-color: transparent; --nk-btn-ripple: var(--nk-danger); }
 :root .nk-btn--danger:hover:not(:disabled) {
   border-color: color-mix(in srgb, var(--nk-danger) 42%, transparent);
   background: color-mix(in srgb, var(--nk-danger) 20%, transparent);
@@ -766,11 +766,20 @@
   color: var(--nk-danger);
   background: transparent;
   border-color: color-mix(in srgb, var(--nk-danger) 30%, transparent);
+  --nk-btn-ripple: var(--nk-danger);
 }
 :root .nk-btn--danger-quiet:hover:not(:disabled) {
   background: var(--nk-danger-soft);
   border-color: color-mix(in srgb, var(--nk-danger) 48%, transparent);
   box-shadow: var(--nk-hover-ring), 0 0 0 3px var(--nk-danger-soft);
+}
+@keyframes nk-btn-ripple {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--nk-btn-ripple, var(--nk-primary)) 44%, transparent); }
+  55% { box-shadow: 0 0 0 7px color-mix(in srgb, var(--nk-btn-ripple, var(--nk-primary)) 16%, transparent); }
+  100% { box-shadow: 0 0 0 11px color-mix(in srgb, var(--nk-btn-ripple, var(--nk-primary)) 0%, transparent); }
+}
+:root .nk-btn:not(.nk-btn--primary).is-just-clicked {
+  animation: nk-btn-ripple var(--nk-t-base) var(--nk-ease) both;
 }
 
 /* 圆形图标按钮 */
@@ -877,8 +886,8 @@
 }
 :root .nk-seg > button:hover { color: var(--nk-ink); background: var(--nk-primary-soft); }
 :root .nk-seg > button:active { transform: scale(var(--nk-press)); }
-:root .nk-seg > button[aria-pressed="true"]:hover { filter: var(--nk-hover); }
-:root .nk-seg > button[aria-pressed="true"] {
+:root .nk-seg > button:is([aria-pressed="true"], [aria-selected="true"], .active):hover { filter: var(--nk-hover); }
+:root .nk-seg > button:is([aria-pressed="true"], [aria-selected="true"], .active) {
   color: var(--nk-on-lit);
   background: var(--nk-lit);
   box-shadow: var(--nk-lit-glow);
@@ -1405,6 +1414,35 @@
 .nk-status--ok { color: var(--nk-ok); }       .nk-status--ok::before { background: var(--nk-ok); box-shadow: 0 0 0 3px var(--nk-ok-soft); }
 .nk-status--warn { color: var(--nk-warn); }   .nk-status--warn::before { background: var(--nk-warn); box-shadow: 0 0 0 3px var(--nk-warn-soft); }
 .nk-status--danger { color: var(--nk-danger); } .nk-status--danger::before { background: var(--nk-danger); box-shadow: 0 0 0 3px var(--nk-danger-soft); }
+/* 独立状态圆点：运行中 / 已激活态柔和呼吸，避免像贴死在卡片上的静态圆点 */
+@keyframes nk-status-pulse {
+  0%, 100% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--nk-status-dot-color, var(--nk-dot-ok)) 24%, transparent); }
+  50% { box-shadow: 0 0 0 9px color-mix(in srgb, var(--nk-status-dot-color, var(--nk-dot-ok)) 6%, transparent); }
+}
+.nk-status-dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--nk-dot-off);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--nk-dot-off) 20%, transparent);
+  transition: background-color var(--nk-t-base) ease, box-shadow var(--nk-t-base) ease;
+}
+.nk-status-dot--ok {
+  --nk-status-dot-color: var(--nk-dot-ok);
+  background: var(--nk-dot-ok);
+  animation: nk-status-pulse 3.4s ease-in-out infinite;
+}
+.nk-status-dot--warn {
+  --nk-status-dot-color: var(--nk-dot-warn);
+  background: var(--nk-dot-warn);
+  box-shadow: 0 0 0 5px color-mix(in srgb, var(--nk-dot-warn) 22%, transparent);
+}
+.nk-status-dot--primary {
+  --nk-status-dot-color: var(--nk-primary);
+  background: var(--nk-primary);
+  box-shadow: 0 0 0 4px var(--nk-primary-soft);
+}
 
 /* 小胶囊标签 */
 .nk-chip {
@@ -1703,7 +1741,7 @@
   30% { transform: scale(1.22) rotate(16deg); }
   58% { transform: scale(1) rotate(0deg); }
 }
-.nk-nudge:not(:disabled):not([aria-busy="true"]):not(.is-loading) {
+:root:not(:has(dialog[open], .modal-overlay.show, .modal-backdrop:not([hidden]))) .nk-nudge:not(:disabled):not([aria-busy="true"]):not(.is-loading):not(.is-just-lit):not(:hover):not(:focus-visible) {
   background-image:
     linear-gradient(
       110deg,
@@ -1721,18 +1759,20 @@
   animation-timing-function: var(--nk-ease);
   animation-iteration-count: infinite;
 }
-.nk-nudge:not(:disabled):not([aria-busy="true"]):not(.is-loading)::after {
+:root:not(:has(dialog[open], .modal-overlay.show, .modal-backdrop:not([hidden]))) .nk-nudge:not(:disabled):not([aria-busy="true"]):not(.is-loading):not(.is-just-lit):not(:hover):not(:focus-visible)::after {
   animation: nk-nudge-star var(--nk-t-nudge, 2.4s) var(--nk-ease) infinite;
 }
 .nk-nudge:hover,
-.nk-nudge:focus-visible {
+.nk-nudge:focus-visible,
+:root:has(dialog[open], .modal-overlay.show, .modal-backdrop:not([hidden])) .nk-nudge {
   animation-name: none;
   background-image: var(--nk-lit);
   background-size: 100% 100%;
   background-position: 0 0;
 }
 .nk-nudge:hover::after,
-.nk-nudge:focus-visible::after {
+.nk-nudge:focus-visible::after,
+:root:has(dialog[open], .modal-overlay.show, .modal-backdrop:not([hidden])) .nk-nudge::after {
   animation: none;
 }
 /* 旧名字，别处还在引用：原来是「弹一下」，现在不回弹，只是轻轻落定 */
@@ -1847,8 +1887,8 @@
 
 @media (prefers-reduced-motion: reduce) {
   .nk-surface-enter, .nk-surface-leave { animation-duration: 0.01ms !important; }
-  .is-just-lit, .is-just-lit::before, .is-just-lit::after, .is-just-unlit, .is-just-unlit::before, .is-just-unlit::after, .nk-glass--breathe::before,
-  .nk-shell-enter::after, .nk-streak-enter::after, .nk-titlebar__title .nk-star, .nk-star--idle, .nk-nudge, .nk-nudge::after { animation: none !important; }
+  .is-just-lit, .is-just-lit::before, .is-just-lit::after, .is-just-unlit, .is-just-unlit::before, .is-just-unlit::after, .is-just-clicked, .nk-glass--breathe::before,
+  .nk-shell-enter::after, .nk-streak-enter::after, .nk-titlebar__title .nk-star, .nk-star--idle, .nk-nudge, .nk-nudge::after, .nk-status-dot--ok { animation: none !important; }
   .nk details::details-content { transition-duration: 0.01ms !important; }
   .nk *, .nk *::before, .nk *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
   .nk-switch, .nk-switch::before, .nk-switch::after, .nk-slider, .nk-mutebtn, .nk-volume__value, .nk-btn, .nk-btn::after, .nk-starcorner::after, .nk-tile, .nk-seg > button, .nk-track::after, .nk-track > button, .nk-track > button::before, .nk-track > button::after, .nk-pawmark, .nk-pawmark::after, .nk-check, .nk-scrollhint__fade, .nk-scrollhint__arrow, .nk-scrollhint__more {
@@ -1873,6 +1913,15 @@
 .nk-groupcard + .nk-groupcard { margin-top: 14px; }
 .nk-groupcard__head { display: flex; align-items: center; gap: 14px; min-height: 52px; }
 .nk-groupcard__title { margin: 0; font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); color: var(--nk-ink); }
+/* 细线键值列表（.nk-kv）：展开详情区内的字段行，行间仅用细线分隔，不再给每个键值单独套一层圆角碎盒 */
+.nk-kv { display: grid; margin: 0; }
+.nk-kv__row {
+  display: flex; align-items: baseline; justify-content: space-between; gap: var(--nk-s-3);
+  padding: 8px 2px; border-top: 1px solid var(--nk-line);
+}
+.nk-kv__row:first-child { border-top: 0; padding-top: 2px; }
+.nk-kv__label { flex: 0 0 auto; color: var(--nk-ink-3); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
+.nk-kv__value { min-width: 0; text-align: right; color: var(--nk-ink); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); overflow-wrap: anywhere; }
 .nk-pillrow > .nk-icon { width: 24px; height: 24px; color: var(--nk-ink-2); }
 .nk-pillrow__label { text-box: trim-both cap alphabetic; font-size: var(--nk-fs-lg); font-weight: var(--nk-fw-text); letter-spacing: calc(var(--nk-ls, 1) * .22em); white-space: nowrap; }
 .nk-pillrow__ctl { margin-left: auto; display: flex; align-items: center; gap: 10px; min-width: 0; }

@@ -1001,12 +1001,12 @@
     function appendMetaCards(container, entries) {
         entries.forEach(([label, value]) => {
             const card = document.createElement('div');
-            card.className = 'cloudsave-meta';
+            card.className = 'cloudsave-meta nk-kv__row';
             const labelEl = document.createElement('span');
-            labelEl.className = 'cloudsave-meta-label';
+            labelEl.className = 'cloudsave-meta-label nk-kv__label';
             labelEl.textContent = label;
             const valueEl = document.createElement('span');
-            valueEl.className = 'cloudsave-meta-value';
+            valueEl.className = 'cloudsave-meta-value nk-kv__value';
             valueEl.textContent = value;
             card.appendChild(labelEl);
             card.appendChild(valueEl);
@@ -1024,7 +1024,7 @@
         section.appendChild(title);
 
         const grid = document.createElement('div');
-        grid.className = 'cloudsave-meta-grid';
+        grid.className = 'cloudsave-meta-grid nk-kv';
         appendMetaCards(grid, entries);
         section.appendChild(grid);
 
@@ -1116,7 +1116,7 @@
 
     function createGroupSection(options) {
         const section = document.createElement('section');
-        section.className = `cloudsave-group ${options.kind || ''}`.trim();
+        section.className = `cloudsave-group nk-groupcard ${options.kind || ''}`.trim();
 
         const header = document.createElement('div');
         header.className = 'cloudsave-group-header';
@@ -1125,11 +1125,11 @@
         titleRow.className = 'cloudsave-group-title-row';
 
         const title = document.createElement('h2');
-        title.className = 'cloudsave-group-title';
+        title.className = 'cloudsave-group-title nk-groupcard__title nk-capbox';
         title.textContent = options.title;
 
         const count = document.createElement('span');
-        count.className = 'cloudsave-group-count';
+        count.className = 'cloudsave-group-count nk-chip';
         count.textContent = translate(
             'cloudsave.group.count',
             '{{count}} items',
@@ -1483,28 +1483,38 @@
         expandButton.appendChild(expandIcon);
 
         const titleGroup = document.createElement('div');
+        titleGroup.className = 'cloudsave-item-copy';
+        const displayName = item.display_name || item.character_name;
         const title = document.createElement('h2');
         title.className = 'cloudsave-item-title';
-        title.textContent = item.display_name || item.character_name;
+        title.textContent = displayName;
         const subtitle = document.createElement('p');
         subtitle.className = 'cloudsave-item-subtitle';
-        subtitle.textContent = `${item.character_name} - ${summarizeRelationState(item.relation_state)}`;
+        const relationText = summarizeRelationState(item.relation_state);
+        subtitle.textContent = displayName !== item.character_name
+            ? `${item.character_name} - ${relationText}`
+            : relationText;
         titleGroup.appendChild(title);
         titleGroup.appendChild(subtitle);
-        headerMain.appendChild(expandButton);
         headerMain.appendChild(titleGroup);
+
+        const headerRight = document.createElement('div');
+        headerRight.className = 'cloudsave-item-right';
 
         const badges = document.createElement('div');
         badges.className = 'cloudsave-badges';
         buildBadgeItems(item).forEach(({ text }) => {
             const badge = document.createElement('span');
-            badge.className = 'cloudsave-badge';
+            badge.className = 'cloudsave-badge nk-chip';
             badge.textContent = text;
             badges.appendChild(badge);
         });
 
+        headerRight.appendChild(badges);
+        headerRight.appendChild(expandButton);
+
         header.appendChild(headerMain);
-        header.appendChild(badges);
+        header.appendChild(headerRight);
         wrapper.appendChild(header);
 
         const details = document.createElement('div');
@@ -1571,7 +1581,7 @@
             warnings.className = 'cloudsave-warning-list';
             item.warnings.forEach(code => {
                 const warning = document.createElement('div');
-                warning.className = 'cloudsave-warning';
+                warning.className = 'cloudsave-warning nk-note nk-note--warn';
                 warning.textContent = summarizeWarning(code);
                 warnings.appendChild(warning);
             });
@@ -1614,7 +1624,7 @@
 
         const uploadButton = document.createElement('button');
         uploadButton.type = 'button';
-        uploadButton.className = 'btn';
+        uploadButton.className = 'btn nk-btn nk-btn--tonal nk-btn--sm';
         uploadButton.textContent = !providerAvailable
             ? translate('cloudsave.action.uploadDisabledByProvider', 'Prepare snapshot unavailable')
             : (canUpload
@@ -1626,7 +1636,7 @@
 
         const downloadButton = document.createElement('button');
         downloadButton.type = 'button';
-        downloadButton.className = 'btn danger';
+        downloadButton.className = 'btn danger nk-btn nk-btn--danger-quiet nk-btn--sm';
         downloadButton.textContent = !providerAvailable
             ? translate('cloudsave.action.downloadDisabledByProvider', 'Apply snapshot unavailable')
             : (canDownload
@@ -1643,12 +1653,23 @@
         wrapper.classList.toggle('is-open', shouldBeOpen);
         updateExpandButtonState(expandButton, shouldBeOpen);
 
-        expandButton.addEventListener('click', () => {
+        const toggleDetails = () => {
             const nextExpanded = details.hidden;
             details.hidden = !nextExpanded;
             wrapper.classList.toggle('is-open', nextExpanded);
             setCharacterExpanded(item.character_name, nextExpanded);
             updateExpandButtonState(expandButton, nextExpanded);
+        };
+
+        expandButton.addEventListener('click', (event) => {
+            event.stopPropagation();
+            toggleDetails();
+        });
+        header.addEventListener('click', (event) => {
+            if (event.target && event.target.closest('button, a')) {
+                return;
+            }
+            toggleDetails();
         });
 
         wrapper.appendChild(details);
@@ -1675,8 +1696,6 @@
             if (
                 item.local_exists
                 && item.cloud_exists
-                && item.local_origin_source
-                && item.cloud_origin_source
                 && isWorkshopSource(item.local_origin_source) !== isWorkshopSource(item.cloud_origin_source)
             ) {
                 return true;
@@ -1708,7 +1727,7 @@
                 setTranslatedText(
                     providerStatus,
                     'cloudsave.providerSteamAutoCloudSourceLaunch',
-                    'Running in developer mode. You can still sync cloud saves manually while Steam is signed in; launch from Steam for automatic sync.',
+                    'Developer mode: actions here only update local snapshots and do not sync directly to Steam Cloud (the desktop helper may upload staged snapshots on exit if Steam is signed in; launch and exit via Steam for automatic cloud sync).',
                 );
             } else if (isSteamAutoCloudBackend(summary) && isSteamAutoCloudSessionReady(summary)) {
                 setTranslatedText(

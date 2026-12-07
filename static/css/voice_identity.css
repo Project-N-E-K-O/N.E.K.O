@@ -139,7 +139,8 @@ select {
   position: relative;
   min-width: 0;
   margin: 0;
-  overflow: hidden;
+  overflow-x: clip;
+  overflow-y: visible;
   color: var(--nk-ink);
   font: var(--nk-type-title);
   letter-spacing: calc(var(--nk-ls, 1) * .04em);
@@ -214,13 +215,31 @@ select {
 }
 
 .status-dot.ready {
+  --nk-status-dot-color: var(--nk-dot-ok);
   background: var(--nk-dot-ok);
-  box-shadow: 0 0 0 6px color-mix(in srgb, var(--nk-dot-ok) 22%, transparent);
+  animation: nk-status-pulse 3.4s ease-in-out infinite;
 }
 
 .status-dot.warning {
+  --nk-status-dot-color: var(--nk-dot-warn);
   background: var(--nk-dot-warn);
   box-shadow: 0 0 0 6px color-mix(in srgb, var(--nk-dot-warn) 22%, transparent);
+}
+
+.status-card p.is-swapping {
+  animation: nk-content-swap var(--nk-t-fast) var(--nk-ease) backwards;
+}
+
+/* 重复提示（已由下方资源卡显示同句文案时）视觉隐藏，但保留 DOM 文本供 aria-describedby 与读屏读取 */
+.start-hint.is-duplicate-hint {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .status-card-label,
@@ -241,34 +260,10 @@ select {
   letter-spacing: var(--nk-type-hint-track);
 }
 
+/* 使用说明按钮采用标准 .nk-btn.nk-btn--tonal.nk-btn--sm，这里仅定位置 */
 .voice-identity-guide-trigger {
   flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 32px;
   margin-inline-start: auto;
-  padding: 0 14px;
-  border: var(--nk-stroke) solid transparent;
-  border-radius: var(--nk-r-pill);
-  background: var(--nk-primary-soft);
-  color: var(--nk-primary-ink-base);
-  font: 500 var(--nk-fs-sm)/1 var(--nk-font);
-  letter-spacing: calc(var(--nk-ls, 1) * .1em);
-  cursor: pointer;
-  transition: background-color var(--nk-t-base) ease, border-color var(--nk-t-base) ease,
-    filter var(--nk-t-base) var(--nk-ease), box-shadow var(--nk-t-base) ease,
-    transform var(--nk-t-fast) var(--nk-ease);
-}
-
-.voice-identity-guide-trigger:hover {
-  background: color-mix(in srgb, var(--nk-primary) 28%, transparent);
-  filter: var(--nk-hover);
-  box-shadow: var(--nk-hover-ring), var(--nk-hover-wash);
-}
-
-.voice-identity-guide-trigger:active {
-  transform: scale(var(--nk-press-sm));
 }
 
 /* ---------- 区块 B：资源与麦克风准备卡 ---------- */
@@ -1343,6 +1338,7 @@ select {
   border: var(--nk-stroke) solid var(--nk-edge);
   --nk-wash: 0;
   background:
+    linear-gradient(90deg, transparent, color-mix(in srgb, #fff calc(min(1, var(--nk-wash) * 6, (1 - var(--nk-wash)) * 4) * var(--nk-wash-front-a, 0) * 100%), transparent), transparent) calc(var(--nk-wash) * 100% + (var(--nk-wash) - .5) * var(--nk-wash-front-w, 40px)) 0 / var(--nk-wash-front-w, 40px) 100% no-repeat border-box,
     var(--nk-lit) 0 0 / calc(var(--nk-wash) * 100%) 100% no-repeat border-box,
     var(--nk-groove);
   cursor: pointer;
@@ -1360,7 +1356,8 @@ select {
   border-radius: 10px;
   background: var(--nk-knob);
   box-shadow: var(--nk-shadow-1);
-  transition: transform var(--nk-t-knob) var(--nk-ease-lit), background-color var(--nk-t-base) ease;
+  transition: transform var(--nk-t-knob) var(--nk-ease-lit), width var(--nk-t-base) var(--nk-ease),
+    left var(--nk-t-base) var(--nk-ease), background-color var(--nk-t-base) ease;
 }
 
 .switch-track::before {
@@ -1376,7 +1373,25 @@ select {
   opacity: 0;
   -webkit-mask: var(--nk-paw-mask) center / 13px 13px no-repeat;
           mask: var(--nk-paw-mask) center / 13px 13px no-repeat;
-  transition: transform var(--nk-t-knob) var(--nk-ease-lit), opacity var(--nk-t-lit) ease;
+  transition: transform var(--nk-t-knob) var(--nk-ease-lit), width var(--nk-t-base) var(--nk-ease),
+    left var(--nk-t-base) var(--nk-ease), opacity var(--nk-t-lit) ease;
+}
+
+.switch input:active:not(:disabled) + .switch-track::after,
+.switch input:active:not(:disabled) + .switch-track::before {
+  width: 31px;
+}
+
+.switch input:checked:active:not(:disabled) + .switch-track::after,
+.switch input:checked:active:not(:disabled) + .switch-track::before {
+  left: -3px;
+}
+
+.switch-track.is-just-lit {
+  animation: var(--nk-lit-fx, nk-wash) var(--nk-t-fx) var(--nk-ease-fx) both;
+  transition: --nk-wash var(--nk-t-lit) var(--nk-ease-lit), border-color var(--nk-t-base);
+  filter: brightness(calc(1 + var(--nk-flare) * var(--nk-flare-gain))) !important;
+  box-shadow: 0 0 0 calc((1 - var(--nk-flare)) * var(--nk-flare-ring)) color-mix(in srgb, var(--nk-lit-a) calc(var(--nk-flare) * var(--nk-flare-ring-a) * 100%), transparent), var(--nk-lit-glow) !important;
 }
 
 .switch input:checked + .switch-track {
@@ -1411,89 +1426,11 @@ select {
   opacity: .5;
 }
 
-/* ---------- 按钮层级：主（点亮+星角）/ 次 / 危险 ---------- */
-.primary-button,
-.secondary-button,
-.danger-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  min-height: 40px;
-  padding: 0 22px;
-  border-radius: var(--nk-r-pill);
-  border: var(--nk-stroke) solid transparent;
-  font: 500 var(--nk-fs-md)/1.2 var(--nk-font);
-  letter-spacing: calc(var(--nk-ls, 1) * .12em);
-  cursor: pointer;
-  transition: transform var(--nk-t-fast) var(--nk-ease), filter var(--nk-t-base) var(--nk-ease),
-    background-color var(--nk-t-base) ease, border-color var(--nk-t-base) ease,
-    box-shadow var(--nk-t-base) ease;
-}
-
+/* ---------- 按钮层级：全部直接基于 neko-ui.css .nk-btn 家族，本页只留尺寸微调与静态契约兜底 ---------- */
 .primary-button {
-  position: relative;
   min-width: 176px;
-  border-top-right-radius: 0;
   color: var(--nk-on-lit);
   background: var(--nk-lit) border-box;
-  box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
-}
-
-.primary-button::after {
-  content: "";
-  position: absolute;
-  z-index: 1;
-  pointer-events: none;
-  top: calc(-9px - var(--nk-stroke));
-  right: calc(-9px - var(--nk-stroke));
-  width: 18px;
-  height: 18px;
-  background: var(--nk-star-corner);
-  scale: var(--nk-star-scale);
-  -webkit-mask: var(--nk-star-mask) center / contain no-repeat;
-          mask: var(--nk-star-mask) center / contain no-repeat;
-}
-
-.primary-button:hover:not(:disabled) {
-  filter: var(--nk-hover);
-  box-shadow: var(--nk-hover-ring), var(--nk-lit-shadow), var(--nk-lit-glow);
-}
-
-.primary-button:active:not(:disabled) {
-  transform: scale(var(--nk-press));
-  box-shadow: var(--nk-press-glow), var(--nk-lit-shadow), var(--nk-lit-glow);
-}
-
-.secondary-button {
-  color: var(--nk-primary-ink-base);
-  background: var(--nk-surface-2);
-  border-color: var(--nk-edge);
-}
-
-.secondary-button:hover:not(:disabled) {
-  border-color: var(--nk-primary);
-  background: color-mix(in srgb, var(--nk-primary-soft) 55%, var(--nk-surface-2));
-  filter: var(--nk-hover);
-  box-shadow: var(--nk-hover-ring), var(--nk-hover-wash);
-}
-
-.danger-button:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--nk-danger) 42%, transparent);
-  background: color-mix(in srgb, var(--nk-danger) 20%, transparent);
-  filter: var(--nk-hover);
-  box-shadow: var(--nk-hover-ring), 0 0 0 3px var(--nk-danger-soft);
-}
-
-.secondary-button:active:not(:disabled),
-.danger-button:active:not(:disabled) {
-  transform: scale(var(--nk-press));
-}
-
-.danger-button {
-  color: var(--nk-danger);
-  background: var(--nk-danger-soft);
-  border-color: transparent;
 }
 
 .voice-identity-page button:disabled {
@@ -1503,61 +1440,14 @@ select {
   box-shadow: none;
 }
 
-/* 状态驱动的待办主动作：凡此刻需要用户点击的操作（准备资源 / 修复资源 / 重试连接）均升格为点亮星角钮，
-   并由 .nk-nudge 给出清晰且克制的流光呼吸提醒；完成后退回安静次按钮，绝不因已有声纹而隐藏损坏修复引导。 */
+/* 状态驱动的待办主动作：配合 .nk-btn--primary + .nk-nudge 提升层级，不压盖四芒星与点亮动画 */
 .voice-identity-page .is-guided-action {
-  position: relative;
   z-index: 2;
-  border-top-right-radius: 0;
-  border-color: transparent;
-  color: var(--nk-on-lit);
-  background: var(--nk-lit) border-box;
-  box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
 }
 
-.voice-identity-page .is-guided-action::after {
-  content: "";
-  position: absolute;
-  z-index: 1;
-  pointer-events: none;
-  top: calc(-9px - var(--nk-stroke));
-  right: calc(-9px - var(--nk-stroke));
-  width: 18px;
-  height: 18px;
-  background: var(--nk-star-corner);
-  scale: var(--nk-star-scale);
-  -webkit-mask: var(--nk-star-mask) center / contain no-repeat;
-          mask: var(--nk-star-mask) center / contain no-repeat;
-}
-
-.voice-identity-page .is-guided-action:hover:not(:disabled) {
-  border-color: transparent;
-  background: var(--nk-lit) border-box;
-  filter: var(--nk-hover);
-  box-shadow: var(--nk-hover-ring), var(--nk-lit-shadow), var(--nk-lit-glow);
-}
-
-.voice-identity-page .is-guided-action:active:not(:disabled) {
-  transform: scale(var(--nk-press));
-  box-shadow: var(--nk-press-glow), var(--nk-lit-shadow), var(--nk-lit-glow);
-}
-
-.enrollment-actions button:not([hidden]),
-.resource-actions button:not([hidden]) {
+.enrollment-actions button:not([hidden]):not(.nk-nudge),
+.resource-actions button:not([hidden]):not(.nk-nudge) {
   animation: nk-panel-reveal var(--nk-t-fast) var(--nk-ease) backwards;
-}
-
-/* 正在进行呼吸引导的按钮不被入场动画覆盖其无限循环 .nk-nudge 动效 */
-.voice-identity-page button.nk-nudge:not(:disabled):not([aria-busy="true"]):not(.is-loading) {
-  animation-name: var(--nk-nudge-fx, nk-nudge-day);
-  animation-duration: var(--nk-t-nudge, 2.4s);
-  animation-timing-function: var(--nk-ease);
-  animation-iteration-count: infinite;
-}
-
-.voice-identity-page button.nk-nudge:hover,
-.voice-identity-page button.nk-nudge:focus-visible {
-  animation-name: none;
 }
 
 #voice-identity-prepare.is-loading:disabled,
@@ -1642,6 +1532,7 @@ select {
 }
 
 .voice-identity-guide-dialog {
+  flex-direction: column;
   width: min(488px, calc(100% - 28px));
   max-height: calc(100% - 36px);
   padding: var(--nk-s-6);
@@ -1650,7 +1541,6 @@ select {
 
 .voice-identity-guide-dialog[open] {
   display: flex;
-  flex-direction: column;
 }
 
 .voice-identity-guide-header {
@@ -1974,7 +1864,7 @@ body.nk-standalone-page .voice-identity-guide-notes > summary:focus-visible {
 
 @media (max-width: 680px) {
   .voice-identity-content {
-    width: min(100% - 20px, 760px);
+    width: min(100% - 20px, 680px);
     padding-top: 16px;
   }
 
@@ -2078,6 +1968,8 @@ body.nk-standalone-page .voice-identity-guide-notes > summary:focus-visible {
   .profile-card:not([hidden]),
   .verification-result:not([hidden]),
   .voice-prompt:not([hidden]),
+  .status-dot.ready,
+  .status-card p.is-swapping,
   .voice-prompt.is-swapping,
   .capture-status:not([hidden]),
   #voice-identity-input-summary:not([hidden]),
@@ -2103,6 +1995,8 @@ body.nk-standalone-page .voice-identity-guide-notes > summary:focus-visible {
   .switch-track,
   .switch-track::before,
   .switch-track::after,
+  .readiness-card input[type="range"]::-webkit-slider-thumb,
+  .readiness-card input[type="range"]::-moz-range-thumb,
   #voice-identity-resource-progress::-webkit-progress-value {
     transition: none !important;
   }

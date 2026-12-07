@@ -335,6 +335,10 @@ body.nk-standalone-page .modal-btn-primary:hover {
   box-shadow: var(--nk-hover-ring), var(--nk-lit-shadow), var(--nk-lit-glow);
 }
 
+body.nk-standalone-page .modal-btn-primary.is-just-lit::after {
+  animation: var(--nk-star-fx, nk-twinkle) var(--nk-t-glow) var(--nk-ease) both;
+}
+
 body.nk-standalone-page .modal-btn-secondary {
   background: var(--nk-surface-2);
   color: var(--nk-primary-ink-base);
@@ -342,9 +346,10 @@ body.nk-standalone-page .modal-btn-secondary {
 }
 
 body.nk-standalone-page .modal-btn-secondary:hover {
-  background: var(--nk-surface-2);
+  border-color: var(--nk-primary);
+  background: color-mix(in srgb, var(--nk-primary-soft) 55%, var(--nk-surface-2));
   filter: var(--nk-hover);
-  box-shadow: var(--nk-hover-ring);
+  box-shadow: var(--nk-hover-ring), var(--nk-hover-wash);
 }
 
 body.nk-standalone-page .modal-btn-danger {
@@ -354,9 +359,10 @@ body.nk-standalone-page .modal-btn-danger {
 }
 
 body.nk-standalone-page .modal-btn-danger:hover {
-  background: var(--nk-danger-soft);
+  border-color: color-mix(in srgb, var(--nk-danger) 50%, transparent);
+  background: color-mix(in srgb, var(--nk-danger) 20%, transparent);
   filter: var(--nk-hover);
-  box-shadow: var(--nk-hover-ring);
+  box-shadow: var(--nk-hover-ring), 0 0 0 3px var(--nk-danger-soft);
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -315,8 +315,12 @@
                 el['resource-card'].setAttribute('data-next-action', nextAction);
             }
             el.prepare.classList.toggle('is-guided-action', needsPrepareAction);
+            el.prepare.classList.toggle('nk-btn--primary', needsPrepareAction);
+            el.prepare.classList.toggle('nk-btn--secondary', !needsPrepareAction);
             el.prepare.classList.toggle('nk-nudge', needsPrepareAction);
             el.repair.classList.toggle('is-guided-action', needsRepairAction);
+            el.repair.classList.toggle('nk-btn--primary', needsRepairAction);
+            el.repair.classList.toggle('nk-btn--secondary', !needsRepairAction);
             el.repair.classList.toggle('nk-nudge', needsRepairAction);
             if (el.test && el.test.classList) {
                 el.test.classList.toggle('nk-nudge', needsInputTestAction);

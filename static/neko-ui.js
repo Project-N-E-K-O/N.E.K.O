@@ -61,10 +61,12 @@
     // 元素自己的底得是点亮的（background: var(--nk-lit)）。「减少动效」下什么都不做。
     const FLASH_CLASS = 'is-just-lit';
     const UNFLASH_CLASS = 'is-just-unlit';   // 刚刚被用户取消：现在只有勾选格用它（肉垫抬起来）
+    const CLICK_CLASS = 'is-just-clicked';   // 非主按钮被用户点击时的一下柔晕反馈
     const FLASH_TIMEOUT = 2400;   // 兜底：比两个主题里最长的那一下（星的 --nk-t-glow，900ms）长得多；体验页会把时长调大
     function flash(element) { playMoment(element, FLASH_CLASS); }
     // 用户刚取消的那一刻（勾选格：肉垫抬起来）。规矩和 flash 一样：只在用户操作时调
     function flashOff(element) { playMoment(element, UNFLASH_CLASS); }
+    function clickFeedback(element) { playMoment(element, CLICK_CLASS); }
     function playMoment(element, className) {
         if (!element || !element.classList || !element.isConnected) return;
         if (typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
@@ -111,10 +113,37 @@
     const legacyMark = (host) => host.querySelector('.nk-switch-shim') || (host.matches('.nk-topic, .nk-check[role="switch"]') ? host.querySelector('.nk-pawmark') : null);
     const legacyIsOn = (host, mark) => mark.getAttribute('aria-checked') === 'true' || host.getAttribute('aria-checked') === 'true'
         || (host.matches('.nk-topic') && !!host.querySelector('input:checked'));
+    const segButtonIsActive = (btn) => btn.getAttribute('aria-pressed') === 'true'
+        || btn.getAttribute('aria-selected') === 'true'
+        || btn.classList.contains('active');
     if (typeof document !== 'undefined' && document.addEventListener) {
         document.addEventListener('click', (event) => {
             const target = event.target && typeof event.target.closest === 'function' ? event.target : null;
-            const host = target ? target.closest(LEGACY_HOSTS) : null;
+            if (!target) return;
+
+            // 全局按钮与分段切换动效：凡遵守设计语言使用 .nk-btn / .nk-starcorner / .nk-seg 的交互控件，
+            // 点击时自动获得对应主题的点亮光效（晴窗 nk-wash+转星 / 星辉 nk-flare+迸星芒+星点）或柔和点击涟漪。
+            const segBtn = target.closest('.nk-seg > button');
+            if (segBtn && !segBtn.disabled && !segBtn.classList.contains('disabled')) {
+                const wasActive = segButtonIsActive(segBtn);
+                const verifySeg = () => {
+                    if (!segBtn.isConnected) return;
+                    if (!wasActive && segButtonIsActive(segBtn)) flash(segBtn);
+                };
+                if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(() => window.requestAnimationFrame(verifySeg));
+                else setTimeout(verifySeg, 40);
+            } else {
+                const btn = target.closest('.nk-btn, .nk-starcorner, .modal-btn-primary');
+                if (btn && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true') {
+                    if (btn.classList.contains('nk-btn--primary') || btn.classList.contains('nk-starcorner') || btn.classList.contains('modal-btn-primary')) {
+                        flash(btn);
+                    } else if (btn.classList.contains('nk-btn')) {
+                        clickFeedback(btn);
+                    }
+                }
+            }
+
+            const host = target.closest(LEGACY_HOSTS);
             const mark = host ? legacyMark(host) : null;
             if (!mark) return;
             const wasOn = legacyIsOn(host, mark);

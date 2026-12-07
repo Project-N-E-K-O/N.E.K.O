@@ -157,110 +157,15 @@ min-height:0}
   outline-offset: 2px;
 }
 
-/* ---------- 按钮基础与层级（严格遵循：一屏仅一颗点亮主按钮） ---------- */
+/* ---------- 按钮层级：全部复用 neko-ui.css .nk-btn 家族与 neko-ui.js 统一点击光效，本页仅定位置与尺寸 ---------- */
 .theater-selector-shell :where(button:not(.neko-window-control-btn):not(.theater-story-card)),
 .theater-modal :where(button) {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: var(--nk-s-2);
-  min-height: 40px;
-  padding: 0 18px;
-  border-radius: var(--nk-r-pill);
-  border: var(--nk-stroke) solid var(--nk-edge);
-  color: var(--nk-primary-ink-base);
-  background: var(--nk-surface-2);
-  font: 500 var(--nk-fs-sm)/1.2 var(--nk-font);
-  letter-spacing: calc(var(--nk-ls, 1) * .12em);
   cursor: pointer;
-  transition: transform var(--nk-t-fast) var(--nk-ease), filter var(--nk-t-base) var(--nk-ease),
-    background-color var(--nk-t-base) ease, border-color var(--nk-t-base) ease,
-    color var(--nk-t-base) ease, box-shadow var(--nk-t-base) ease;
-}
-
-.theater-selector-shell :where(button:not(.neko-window-control-btn):not(.theater-story-card)):hover:not(:disabled),
-.theater-modal :where(button):hover:not(:disabled) {
-  border-color: var(--nk-primary);
-  background: color-mix(in srgb, var(--nk-primary-soft) 55%, var(--nk-surface-2));
-  filter: var(--nk-hover);
-  box-shadow: var(--nk-hover-ring), var(--nk-hover-wash);
-}
-
-.theater-selector-shell :where(button:not(.neko-window-control-btn):not(.theater-story-card)):active:not(:disabled),
-.theater-modal :where(button):active:not(:disabled) {
-  transform: scale(var(--nk-press));
 }
 
 .theater-selector-shell :where(button:not(.neko-window-control-btn):not(.theater-story-card)):disabled,
 .theater-modal :where(button):disabled {
   cursor: not-allowed;
-  opacity: .45;
-  filter: none;
-  box-shadow: none;
-}
-
-/* 主按钮：点亮渐变 + --nk-on-lit 字色 + 右上角四芒星 */
-.theater-primary {
-  position: relative;
-  border-color: transparent !important;
-  border-top-right-radius: 0 !important;
-  color: var(--nk-on-lit) !important;
-  background: var(--nk-lit) border-box !important;
-  box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
-}
-
-.theater-primary::after {
-  content: "";
-  position: absolute;
-  z-index: 1;
-  pointer-events: none;
-  top: calc(-9px - var(--nk-stroke));
-  right: calc(-9px - var(--nk-stroke));
-  width: 18px;
-  height: 18px;
-  background: var(--nk-star-corner);
-  scale: var(--nk-star-scale);
-  -webkit-mask: var(--nk-star-mask) center / contain no-repeat;
-          mask: var(--nk-star-mask) center / contain no-repeat;
-}
-
-.theater-primary:hover:not(:disabled) {
-  box-shadow: var(--nk-hover-ring), var(--nk-lit-shadow), var(--nk-lit-glow) !important;
-}
-
-.theater-primary:active:not(:disabled) {
-  box-shadow: var(--nk-press-glow), var(--nk-lit-shadow), var(--nk-lit-glow) !important;
-}
-
-/* 操作区里「不是当前主动作」的 .theater-primary 退回次要按钮，确保一屏只有一颗点亮主按钮 */
-.theater-detail-actions .theater-primary:not(.is-current-primary) {
-  border-color: var(--nk-edge) !important;
-  border-top-right-radius: var(--nk-r-pill) !important;
-  color: var(--nk-primary-ink-base) !important;
-  background: var(--nk-surface-2) !important;
-  box-shadow: none;
-}
-
-.theater-detail-actions .theater-primary:not(.is-current-primary)::after {
-  display: none;
-}
-
-.theater-detail-actions .theater-primary:not(.is-current-primary):hover:not(:disabled) {
-  border-color: var(--nk-primary) !important;
-  background: color-mix(in srgb, var(--nk-primary-soft) 55%, var(--nk-surface-2)) !important;
-  box-shadow: var(--nk-hover-ring), var(--nk-hover-wash) !important;
-}
-
-.theater-secondary {
-  color: var(--nk-primary-ink-base);
-  background: var(--nk-surface-2);
-  border-color: var(--nk-edge);
-}
-
-.theater-secondary.theater-danger {
-  color: var(--nk-danger);
-  background: var(--nk-danger-soft);
-  border-color: transparent;
 }
 
 /* ---------- 市场连接态（?market=*） ---------- */
@@ -308,30 +213,11 @@ min-height:0}
 }
 
 .theater-market-actions a {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 40px;
-  padding: 0 18px;
-  border: var(--nk-stroke) solid var(--nk-edge);
-  border-radius: var(--nk-r-pill);
-  color: var(--nk-primary-ink-base);
-  background: var(--nk-surface-2);
-  font: 500 var(--nk-fs-sm)/1 var(--nk-font);
-  letter-spacing: calc(var(--nk-ls, 1) * .12em);
   text-decoration: none;
-  transition: filter var(--nk-t-base) var(--nk-ease), box-shadow var(--nk-t-base) ease,
-    transform var(--nk-t-fast) var(--nk-ease);
 }
 
 .theater-market-actions a:hover {
-  filter: var(--nk-hover);
-  box-shadow: var(--nk-hover-ring);
   text-decoration: none;
-}
-
-.theater-market-actions a:active {
-  transform: scale(var(--nk-press));
 }
 
 /* ---------- 选剧主双栏：左栏晴空玻璃 + 右栏冰晶玻璃 ---------- */
@@ -623,6 +509,7 @@ min-height:0}
 
 .theater-detail-heading {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--nk-s-2);
   margin-bottom: var(--nk-s-4);
 }
@@ -649,11 +536,13 @@ min-height:0}
 
 /* 内容区大标题：本屏唯一 30px 细宋体大字（同设置窗口 .nk-set__title） */
 .theater-detail-heading h1 {
+  min-width: 0;
   margin: 0;
   color: var(--nk-ink);
   font: var(--nk-fw-thin) var(--nk-fs-2xl)/1.25 var(--nk-font-display);
   letter-spacing: calc(var(--nk-ls, 1) * .06em);
   hanging-punctuation: first;
+  overflow-wrap: anywhere;
 }
 
 .theater-session-badge {
@@ -690,7 +579,7 @@ min-height:0}
 .theater-detail-actions .theater-primary,
 .theater-detail-actions #theater-end-btn {
   min-width: 112px;
-  min-height: 40px;
+  height: 40px;
   padding: 0 22px;
 }
 
@@ -699,38 +588,8 @@ min-height:0}
   padding: 0 26px;
 }
 
-/* 「结束演绎」归入次按钮描边家族（与「重新开始」同形同高），仅以克制危险色区分，不再是一坨实心粉块 */
-.theater-detail-actions #theater-end-btn {
-  background: var(--nk-surface-solid);
-  border: var(--nk-stroke) solid color-mix(in srgb, var(--nk-danger) 42%, var(--nk-edge));
-  color: var(--nk-danger);
-}
-
-.theater-detail-actions #theater-end-btn:hover:not(:disabled) {
-  background: var(--nk-danger-soft);
-  border-color: var(--nk-danger);
-  box-shadow: var(--nk-hover-ring), 0 0 0 3px var(--nk-danger-soft);
-}
-
 .theater-detail-actions #theater-delete-btn {
   margin-inline-start: auto;
-  min-height: 32px;
-  padding: 0 14px;
-  background: transparent;
-  border-color: color-mix(in srgb, var(--nk-danger) 30%, transparent);
-  color: var(--nk-danger);
-  font: 500 var(--nk-fs-sm)/1 var(--nk-font);
-  letter-spacing: calc(var(--nk-ls, 1) * .08em);
-}
-
-.theater-detail-actions #theater-delete-btn:hover:not(:disabled) {
-  background: var(--nk-danger-soft);
-  border-color: color-mix(in srgb, var(--nk-danger) 48%, transparent);
-  box-shadow: var(--nk-hover-ring), 0 0 0 3px var(--nk-danger-soft);
-}
-
-.theater-detail-actions #theater-delete-btn:active:not(:disabled) {
-  transform: scale(var(--nk-press-sm));
 }
 
 .theater-inline-feedback {
@@ -847,19 +706,6 @@ min-height:0}
 
 .theater-memory-heading .theater-secondary.theater-danger {
   flex: 0 0 auto;
-  min-height: 32px;
-  padding: 0 14px;
-  background: transparent;
-  border-color: color-mix(in srgb, var(--nk-danger) 28%, transparent);
-  color: var(--nk-danger);
-  font: 500 var(--nk-fs-xs)/1 var(--nk-font);
-  letter-spacing: calc(var(--nk-ls, 1) * .08em);
-}
-
-.theater-memory-heading .theater-secondary.theater-danger:hover:not(:disabled) {
-  background: var(--nk-danger-soft);
-  border-color: color-mix(in srgb, var(--nk-danger) 48%, transparent);
-  box-shadow: var(--nk-hover-ring), 0 0 0 3px var(--nk-danger-soft);
 }
 
 .theater-memory-list {

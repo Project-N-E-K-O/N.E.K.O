@@ -242,6 +242,9 @@ def _mount_page(
     ready_selector: str | None = None,
     settle_ms: int = 180,
     voice_resources: dict | None = None,
+    cloudsave_summary: dict | None = None,
+    api_providers: dict | None = None,
+    keep_voice_guide_open: bool = False,
 ) -> None:
     spec = PAGE_SPECS[page_key]
     html = TEMPLATES.get_template(spec["template"]).render(**spec["context"])
@@ -276,7 +279,7 @@ def _mount_page(
         elif path == "/api/theater-numeric/memory/archives":
             payload = THEATER_MEMORIES
         elif path == "/api/cloudsave/summary":
-            payload = CLOUDSAVE_SUMMARY
+            payload = cloudsave_summary if cloudsave_summary is not None else CLOUDSAVE_SUMMARY
         elif path == "/api/voice-identity/csrf":
             payload = {"csrf_token": "stellar-csrf-token"}
         elif path == "/api/voice-identity/status":
@@ -308,7 +311,7 @@ def _mount_page(
                 "is_mainland_china": True,
             }
         elif path == "/api/config/api_providers":
-            payload = VOICE_CLONE_API_PROVIDERS
+            payload = api_providers if api_providers is not None else VOICE_CLONE_API_PROVIDERS
         elif path == "/api/config/core_api":
             payload = {
                 "success": True,
@@ -361,7 +364,7 @@ def _mount_page(
     page.goto(f"http://neko.test{spec['path']}", wait_until="domcontentloaded")
     page.wait_for_function("() => !window.i18next || window.i18next.isInitialized", timeout=10000)
     page.wait_for_selector(ready_selector or spec["ready_selector"], timeout=10000)
-    if page_key == "voice_identity":
+    if page_key == "voice_identity" and not keep_voice_guide_open:
         page.evaluate(
             """() => {
                 const guide = document.getElementById('voice-identity-guide');
@@ -875,6 +878,7 @@ def test_voice_identity_state_driven_nudge_guides_prepare_repair_and_clears_when
                 repGuided: rep.classList.contains('is-guided-action') || rep.classList.contains('nk-nudge'),
                 noRemoteJargon: !guideNotes.includes('远程部署') && !guideNotes.includes('后端的主机'),
                 mentionsPrinciple: guideNotes.includes('识别原理'),
+                mentionsProcessingHost: guideNotes.includes('运行 N.E.K.O. 的电脑'),
             };
         }"""
     )
@@ -885,6 +889,7 @@ def test_voice_identity_state_driven_nudge_guides_prepare_repair_and_clears_when
         "repGuided": False,
         "noRemoteJargon": True,
         "mentionsPrinciple": True,
+        "mentionsProcessingHost": True,
     }
 
     # 2. Required resources missing/corrupted (even when enrolled): repair button takes over guidance.
@@ -1028,4 +1033,285 @@ def test_theater_story_switch_reuses_dom_and_plays_transition(page: Page) -> Non
         "detailSwitching": True,
         "heroAnim": "nk-content-swap",
     }
+
+
+@pytest.mark.frontend
+def test_voice_identity_dialog_close_no_explosion_dedup_hint_and_nudge_pauses(page: Page) -> None:
+    _mount_page(
+        page,
+        "voice_identity",
+        theme="light",
+        viewport=(1180, 820),
+        keep_voice_guide_open=True,
+        voice_resources={
+            "can_enroll": False,
+            "wake_enabled": False,
+            "resources": {
+                "campp": {"required": True, "state": "missing"},
+                "silero": {"required": True, "state": "ready"},
+            },
+        },
+    )
+    open_state = page.evaluate(
+        """() => {
+            const dlg = document.getElementById('voice-identity-guide');
+            const confirmBtn = document.getElementById('voice-identity-guide-confirm');
+            const repairBtn = document.getElementById('voice-identity-repair');
+            const reenrollHint = document.getElementById('voice-identity-reenroll-hint');
+            const dot = document.getElementById('voice-identity-status-dot');
+            const nonNkBtns = Array.from(
+                document.querySelectorAll('.voice-identity-content button, #voice-identity-guide button')
+            ).filter((b) => !b.classList.contains('nk-btn') && b.id !== 'voice-identity-guide-close');
+            return {
+                guideOpen: Boolean(dlg && dlg.open),
+                openBtnH: Math.round(confirmBtn.getBoundingClientRect().height),
+                openDlgW: Math.round(dlg.getBoundingClientRect().width),
+                nudgeWhileModalOpen: getComputedStyle(repairBtn).animationName,
+                reenrollHintDeduped: reenrollHint.classList.contains('is-duplicate-hint'),
+                reenrollHintTextPreserved: reenrollHint.textContent.trim().length > 0,
+                statusDotAnim: getComputedStyle(dot).animationName,
+                nonNkBtnCount: nonNkBtns.length,
+            };
+        }"""
+    )
+    assert open_state["guideOpen"] is True
+    assert open_state["nudgeWhileModalOpen"] == "none"
+    assert open_state["reenrollHintDeduped"] is True
+    assert open_state["reenrollHintTextPreserved"] is True
+    assert open_state["statusDotAnim"] == "nk-status-pulse"
+    assert open_state["nonNkBtnCount"] == 0
+
+    # Click confirm and verify 120ms mid-close frame keeps exact column layout (no vertical explosion).
+    page.locator("#voice-identity-guide-confirm").click()
+    page.wait_for_timeout(120)
+    mid_close = page.evaluate(
+        """() => {
+            const dlg = document.getElementById('voice-identity-guide');
+            const confirmBtn = document.getElementById('voice-identity-guide-confirm');
+            return {
+                closingBtnH: Math.round(confirmBtn.getBoundingClientRect().height),
+                closingDlgW: Math.round(dlg.getBoundingClientRect().width),
+                btnFlashed: confirmBtn.classList.contains('is-just-lit'),
+            };
+        }"""
+    )
+    assert mid_close["closingBtnH"] == open_state["openBtnH"]
+    assert mid_close["closingDlgW"] == open_state["openDlgW"]
+    assert mid_close["btnFlashed"] is True
+
+    # After dialog closes, nudge resumes on repair button and pauses cleanly on hover.
+    page.wait_for_timeout(420)
+    assert page.evaluate("() => getComputedStyle(document.getElementById('voice-identity-repair')).animationName") == "nk-nudge-day"
+    page.locator("#voice-identity-repair").hover()
+    page.wait_for_timeout(80)
+    assert page.evaluate("() => getComputedStyle(document.getElementById('voice-identity-repair')).animationName") == "none"
+
+
+@pytest.mark.frontend
+def test_voice_clone_provider_prefix_validation_and_nk_button_motion(page: Page) -> None:
+    providers_with_doubao_glm = {
+        **VOICE_CLONE_API_PROVIDERS,
+        "api_key_registry": {
+            **VOICE_CLONE_API_PROVIDERS["api_key_registry"],
+            "doubao": {"config_field": "assistApiKeyDoubao", "restricted": False},
+            "glm": {"config_field": "assistApiKeyGlm", "restricted": False},
+        },
+        "tts_providers": [
+            *VOICE_CLONE_API_PROVIDERS["tts_providers"],
+            {"key": "doubao_tts", "aliases": [], "capabilities": ["clone"], "voice_design": {}},
+            {"key": "glm_tts", "aliases": [], "capabilities": ["clone"], "voice_design": {}},
+        ],
+    }
+    _mount_page(
+        page,
+        "voice_clone",
+        theme="light",
+        viewport=(1180, 780),
+        api_providers=providers_with_doubao_glm,
+    )
+    validation = page.evaluate(
+        """() => {
+            const select = document.getElementById('voiceProvider');
+            const input = document.getElementById('prefix');
+            const describedBy = input.getAttribute('aria-describedby');
+            const hasHintId = Boolean(document.getElementById('prefixHint'));
+
+            // Doubao rejects hyphenated S_a-b live and accepts S_abc123.
+            select.value = 'doubao_tts';
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+            input.value = 'S_a-b';
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            const doubaoHyphenInvalid = input.classList.contains('is-error') && input.getAttribute('aria-invalid') === 'true';
+            input.value = 'S_abc123';
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            const doubaoValid = !input.classList.contains('is-error') && input.getAttribute('aria-invalid') === 'false';
+
+            // GLM allows up to 24 alphanumerics (e.g. samplevoice1).
+            select.value = 'glm_tts';
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+            input.value = 'samplevoice1';
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            const glm12Valid = !input.classList.contains('is-error') && input.getAttribute('aria-invalid') === 'false';
+
+            // Invalid CosyVoice prefix ab-c clears stale error when switching to MiniMax (sanitized to abc).
+            select.value = 'cosyvoice';
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+            input.value = 'ab-c';
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            const cosyInvalid = input.classList.contains('is-error');
+            select.value = 'minimax';
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+            const minimaxCleared = input.value === 'abc'
+                && !input.classList.contains('is-error')
+                && input.getAttribute('aria-invalid') === 'false';
+
+            return { describedBy, hasHintId, doubaoHyphenInvalid, doubaoValid, glm12Valid, cosyInvalid, minimaxCleared };
+        }"""
+    )
+    assert validation == {
+        "describedBy": "prefixHint",
+        "hasHintId": True,
+        "doubaoHyphenInvalid": True,
+        "doubaoValid": True,
+        "glm12Valid": True,
+        "cosyInvalid": True,
+        "minimaxCleared": True,
+    }
+
+    # Verify design-language click motion on segmented toggle, primary button, and secondary button.
+    page.locator("#btnVoiceSourceDesign").click()
+    page.wait_for_timeout(60)
+    seg_anim = page.evaluate(
+        "() => ({ lit: document.getElementById('btnVoiceSourceDesign').classList.contains('is-just-lit'), anim: getComputedStyle(document.getElementById('btnVoiceSourceDesign')).animationName })"
+    )
+    assert seg_anim == {"lit": True, "anim": "nk-wash"}
+
+    page.locator(".register-voice-btn").click()
+    page.wait_for_timeout(60)
+    reg_anim = page.evaluate(
+        """() => {
+            const b = document.querySelector('.register-voice-btn');
+            return {
+                isNkPrimary: b.classList.contains('nk-btn--primary'),
+                lit: b.classList.contains('is-just-lit'),
+                anim: getComputedStyle(b).animationName,
+                starAnim: getComputedStyle(b, '::after').animationName,
+            };
+        }"""
+    )
+    assert reg_anim == {"isNkPrimary": True, "lit": True, "anim": "nk-wash", "starAnim": "nk-twinkle"}
+
+    page.locator("#refresh-voices-btn").click()
+    page.wait_for_timeout(50)
+    ref_anim = page.evaluate(
+        "() => ({ clicked: document.getElementById('refresh-voices-btn').classList.contains('is-just-clicked'), anim: getComputedStyle(document.getElementById('refresh-voices-btn')).animationName })"
+    )
+    assert ref_anim == {"clicked": True, "anim": "nk-btn-ripple"}
+
+
+@pytest.mark.frontend
+def test_cloudsave_groupcard_alignment_and_empty_local_vs_workshop_conflict(page: Page) -> None:
+    conflict_summary = {
+        **CLOUDSAVE_SUMMARY,
+        "items": [
+            {
+                "character_name": "小葵",
+                "display_name": "小葵",
+                "sync_status": "local_only",
+                "available_actions": ["upload"],
+                "has_local": True,
+                "has_cloud": True,
+                "local_exists": True,
+                "cloud_exists": True,
+                "local_origin_source": "",
+                "cloud_origin_source": "steam_workshop",
+                "local_updated_at": "2026-12-07T11:50:00Z",
+                "cloud_updated_at": "2026-12-07T12:00:00Z",
+                "local_summary": {"memory_count": 10, "model_source": "builtin"},
+                "cloud_summary": {"memory_count": 12, "model_source": "steam_workshop"},
+                "warnings": [],
+                "resource_sources": [],
+            }
+        ],
+    }
+    _mount_page(
+        page,
+        "cloudsave_manager",
+        theme="light",
+        viewport=(1180, 780),
+        cloudsave_summary=conflict_summary,
+    )
+    page.locator(".cloudsave-item-header").first.click()
+    page.wait_for_selector(".cloudsave-item.is-open .nk-kv__row")
+    metrics = page.evaluate(
+        """() => {
+            const item = document.querySelector('.cloudsave-item');
+            const copy = item.querySelector('.cloudsave-item-copy').getBoundingClientRect();
+            const btn = item.querySelector('.cloudsave-item-expand').getBoundingClientRect();
+            const mid = (r) => r.top + r.height / 2;
+            const note = document.getElementById('cloudsave-name-note');
+            const sub = item.querySelector('.cloudsave-item-subtitle').textContent.trim();
+            const actionBtns = Array.from(item.querySelectorAll('.cloudsave-item-actions button'));
+            return {
+                usesGroupcard: Boolean(document.querySelector('.cloudsave-group.nk-groupcard')),
+                alignDiffPx: Math.abs(mid(btn) - mid(copy)),
+                conflictNoteVisible: Boolean(note && !note.hidden),
+                subtitleDeduped: !sub.startsWith('小葵 -'),
+                kvRowCount: item.querySelectorAll('.nk-kv__row').length,
+                allActionsUseNkBtn: actionBtns.length > 0 && actionBtns.every((b) => b.classList.contains('nk-btn')),
+            };
+        }"""
+    )
+    assert metrics["usesGroupcard"] is True
+    assert metrics["alignDiffPx"] <= 2.0
+    assert metrics["conflictNoteVisible"] is True
+    assert metrics["subtitleDeduped"] is True
+    assert metrics["kvRowCount"] >= 6
+    assert metrics["allActionsUseNkBtn"] is True
+
+
+@pytest.mark.frontend
+def test_theater_detail_meta_no_clip_and_nk_button_motion_and_focus(page: Page) -> None:
+    _mount_page(page, "theater", theme="light", viewport=(1180, 780))
+    check = page.evaluate(
+        """() => {
+            const content = document.querySelector('.theater-detail-content');
+            const meta = document.getElementById('theater-detail-meta');
+            const title = document.getElementById('theater-detail-title');
+            meta.textContent = 'NEKO_NUMERIC_DRAMA · ZH-CN · REV.DRAFT_1-MOUNTAIN9-QUALITY20261027-ENDING-WORKSHOP20261105-BOUNDARIES-HANDOFF';
+            title.textContent = 'SuperLongUnspacedTheaterDetailHeadingTitleWithoutAnySpaces';
+            const cr = content.getBoundingClientRect();
+            const mr = meta.getBoundingClientRect();
+            const startBtn = document.getElementById('theater-start-btn');
+            const contBtn = document.getElementById('theater-continue-btn');
+            const delBtn = document.getElementById('theater-delete-btn');
+            const confirmBtn = document.getElementById('theater-modal-confirm');
+            return {
+                metaNoRightOverflow: mr.right <= cr.right + 1,
+                titleNoHorizontalOverflow: title.scrollWidth - title.clientWidth <= 1,
+                allNkBtns: [startBtn, contBtn, delBtn, confirmBtn].every((b) => b.classList.contains('nk-btn')),
+                startIsPrimary: startBtn.classList.contains('nk-btn--primary'),
+            };
+        }"""
+    )
+    assert check == {
+        "metaNoRightOverflow": True,
+        "titleNoHorizontalOverflow": True,
+        "allNkBtns": True,
+        "startIsPrimary": True,
+    }
+
+    # Clicking delete plays button ripple and opens modal with nk-btn--danger confirm button.
+    page.locator("#theater-delete-btn").click()
+    page.wait_for_selector("#theater-modal:not([hidden])")
+    modal_check = page.evaluate(
+        """() => ({
+            deleteClicked: document.getElementById('theater-delete-btn').classList.contains('is-just-clicked'),
+            confirmDanger: document.getElementById('theater-modal-confirm').classList.contains('nk-btn--danger'),
+        })"""
+    )
+    assert modal_check == {"deleteClicked": True, "confirmDanger": True}
+    page.locator("#theater-modal-cancel").click()
+    page.wait_for_selector("#theater-modal[hidden]", state="attached")
+
 

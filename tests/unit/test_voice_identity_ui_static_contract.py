@@ -130,7 +130,8 @@ def test_voice_identity_header_keeps_title_bounded() -> None:
     title = re.search(r"\.voice-identity-header h2\s*\{([^}]*)\}", stylesheet)
     assert title is not None
     assert "min-width: 0" in title.group(1)
-    assert "overflow: hidden" in title.group(1)
+    assert "overflow-x: clip" in title.group(1)
+    assert "overflow-y: visible" in title.group(1)
     assert "text-overflow: ellipsis" in title.group(1)
     assert "white-space: nowrap" in title.group(1)
 
@@ -200,8 +201,13 @@ def test_voice_identity_template_is_a_four_segment_enrollment_flow() -> None:
 
     assert "/static/css/neko-ui.css" in template
     assert "/static/css/neko-page.css" in template
-    assert ".switch input:focus-visible + .switch-track" in stylesheet
-    assert "outline: 2px solid var(--nk-primary-ink-base)" in stylesheet
+    switch_focus_match = re.search(
+        r"\.switch\s+input:focus-visible\s*\+\s*\.switch-track\s*\{([^}]*)\}",
+        stylesheet,
+        re.DOTALL,
+    )
+    assert switch_focus_match is not None
+    assert "outline: 2px solid var(--nk-primary-ink-base)" in switch_focus_match.group(1)
     for theme in (light_theme, dark_theme):
         assert _contrast_ratio(
             css_color(theme, "nk-ink"),
