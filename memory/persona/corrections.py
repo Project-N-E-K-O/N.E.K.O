@@ -700,13 +700,15 @@ def _is_correction_already_applied(
 def _find_ambiguous_correction_identities(
     corrections: list[dict],
 ) -> set[tuple[str, ...]]:
-    """Return all queue identities that occur more than once in ``corrections``."""
+    """Return all queue identities that occur more than once or carry an unresolved ambiguity flag."""
     seen: set[tuple[str, ...]] = set()
     ambiguous: set[tuple[str, ...]] = set()
     for item in corrections:
         identity = _correction_queue_identity(item)
         if identity is None:
             continue
+        if isinstance(item, dict) and item.get('ambiguous_replay_id') is True:
+            ambiguous.add(identity)
         if identity in seen:
             ambiguous.add(identity)
         else:
@@ -806,10 +808,30 @@ def _backfill_ambiguous_correction_ids(
         return False
 
     used_cids = {
-        str(row.get('correction_id') or '').strip()
+        tok
         for row in corrections
-        if isinstance(row, dict) and str(row.get('correction_id') or '').strip()
+        if isinstance(row, dict)
+        for tok in (
+            str(row.get('correction_id') or '').strip(),
+            str(row.get('id') or '').strip(),
+            str(row.get('clarification_receipt_id') or '').strip(),
+        )
+        if tok
     }
+    clarification_token_counts: dict[str, int] = {}
+    for row in corrections:
+        if not _may_have_in_flight_clarification_receipt(row):
+            continue
+        row_tokens = {
+            tok
+            for tok in (
+                _clarification_id(row),
+                str(row.get('clarification_receipt_id') or '').strip(),
+            )
+            if tok
+        }
+        for tok in row_tokens:
+            clarification_token_counts[tok] = clarification_token_counts.get(tok, 0) + 1
     explicit_keeper_idx: dict[str, int] = {}
     unresolved_explicit_identities: set[tuple[str, ...]] = set()
     for ident in target_ambiguous:
@@ -820,6 +842,9 @@ def _backfill_ambiguous_correction_ids(
             idx for idx, row in enumerate(corrections)
             if isinstance(row, dict) and _correction_queue_identity(row) == ident
         ]
+        if any(bool(corrections[idx].get('ambiguous_replay_id')) for idx in matching_indices):
+            unresolved_explicit_identities.add(ident)
+            continue
         applied_entries: list[tuple[int, str, object | None]] = []
         if isinstance(persona, dict):
             for idx in matching_indices:
@@ -878,10 +903,16 @@ def _backfill_ambiguous_correction_ids(
                 explicit_keeper_idx[cid] = matched_by_entry[0]
             else:
                 unresolved_explicit_identities.add(ident)
+        elif clarification_token_counts.get(cid, 0) > 1:
+            # Multiple clarification/reopened rows share this token (live ID or
+            # receipt alias): rotate every colliding row to a fresh unique ID
+            # while keeping the shared old ID only in clarification_receipt_id
+            # so future get_due_clarification issuances match a single row.
+            pass
         elif clarification_candidates:
-            # Prefer keeping the original ID on the earliest needs_confirm row
-            # (matching get_due_clarification's selection order) so an in-flight
-            # amark_clarification_surfaced receipt still maps to the asked row.
+            # Exactly one needs_confirm row claims this token across the whole
+            # queue: keep the original ID on it so both in-flight and future
+            # receipts map uniquely.
             clarification_candidates.sort()
             explicit_keeper_idx[cid] = clarification_candidates[0][1]
         elif matching_indices:
@@ -910,7 +941,12 @@ def _backfill_ambiguous_correction_ids(
                 str(row.get('id') or '').strip()
                 if _may_have_in_flight_clarification_receipt(row) else ''
             )
-            minted_cid = _mint_unique_cid(receipt_candidate)
+            preferred_legacy = (
+                receipt_candidate
+                if receipt_candidate and clarification_token_counts.get(receipt_candidate, 0) <= 1
+                else ''
+            )
+            minted_cid = _mint_unique_cid(preferred_legacy)
             if (
                 receipt_candidate
                 and minted_cid != receipt_candidate
@@ -4677,6 +4713,28 @@ class CorrectionsMixin:
             ambiguous_wanted_ids = {
                 tok for tok, count in receipt_candidate_counts.items() if count > 1
             }
+            used_clarification_cids: set[str] = set()
+            if ambiguous_wanted_ids:
+                used_clarification_cids = {
+                    tok
+                    for row in raw
+                    if isinstance(row, dict)
+                    for tok in (
+                        str(row.get('correction_id') or '').strip(),
+                        str(row.get('id') or '').strip(),
+                        str(row.get('clarification_receipt_id') or '').strip(),
+                    )
+                    if tok
+                }
+
+            def _mint_fresh_clarification_cid() -> str:
+                while True:
+                    fresh = uuid.uuid4().hex
+                    if fresh not in used_clarification_cids:
+                        used_clarification_cids.add(fresh)
+                        return fresh
+
+            ambiguous_reassigned = False
             persona = await asyncio.to_thread(self._read_persona_readonly, name)
             for item in raw:
                 cid = _clarification_id(item)
@@ -4696,9 +4754,19 @@ class CorrectionsMixin:
                 if matched_cid and matched_cid in ambiguous_wanted_ids:
                     # Multiple clarification rows share this receipt token;
                     # avoid bumping per-item ask counts on an arbitrary or
-                    # duplicate row, and persist character-wide cooldown only.
+                    # duplicate row, rotate any colliding live ID to a fresh
+                    # unique ID so future issuances match uniquely, and keep
+                    # the old token only in clarification_receipt_id.
                     ambiguous_receipt_ids.append(matched_cid)
-                    updated.append(item)
+                    if cid == matched_cid:
+                        rotated = dict(item)
+                        if not str(rotated.get('clarification_receipt_id') or '').strip():
+                            rotated['clarification_receipt_id'] = matched_cid
+                        rotated['correction_id'] = _mint_fresh_clarification_cid()
+                        ambiguous_reassigned = True
+                        updated.append(rotated)
+                    else:
+                        updated.append(item)
                     continue
                 ask_count = safe_int_field(item, 'clarification_ask_count')
                 surfaced_ts = _parse_clarification_ts(
@@ -4792,7 +4860,7 @@ class CorrectionsMixin:
                     name, ambiguous_receipt_ids,
                 )
 
-            if not matched_ids:
+            if not matched_ids and not ambiguous_reassigned:
                 if reopened_race_ids or ambiguous_receipt_ids:
                     await self._awrite_clarification_cooldown_at(
                         name, ts, field=cooldown_field, now=ts,
@@ -4822,6 +4890,11 @@ class CorrectionsMixin:
                     "[Persona] %s: clarification surfaced write failed: %s",
                     name, type(exc).__name__,
                 )
+                if not matched_ids and (reopened_race_ids or ambiguous_receipt_ids):
+                    await self._awrite_clarification_cooldown_at(
+                        name, ts, field=cooldown_field, now=ts,
+                    )
+                    return already_recorded_ids + reopened_race_ids + ambiguous_receipt_ids
                 return already_recorded_ids
             await self._awrite_clarification_cooldown_at(
                 name, ts, field=cooldown_field, now=ts,
@@ -4919,6 +4992,32 @@ class CorrectionsMixin:
                     remove_positions.update(idx for idx, _ in pruned_entries)
             if not remove_positions:
                 return 0
+            pending_remove_indices = {
+                idx for idx, _ in pending_sync_entries if idx in remove_positions
+            }
+            if pending_remove_indices and _has_target_ambiguous_identities(
+                raw, pending_remove_indices,
+            ):
+                # Disambiguate any duplicate explicit IDs shared with a pruned
+                # pending_settle_sync row BEFORE dropping that row so its
+                # already-committed persona marker cannot later match an
+                # unapplied sibling.
+                _backfill_ambiguous_correction_ids(
+                    raw, pending_remove_indices, persona=persona,
+                )
+                remaining_ambiguous = _find_ambiguous_correction_identities(raw)
+                unresolved_pruned_identities = {
+                    ident
+                    for idx in pending_remove_indices
+                    if (ident := _correction_queue_identity(raw[idx])) is not None
+                    and ident in remaining_ambiguous
+                }
+                if unresolved_pruned_identities:
+                    for idx, item in enumerate(raw):
+                        if idx in remove_positions or not isinstance(item, dict):
+                            continue
+                        if _correction_queue_identity(item) in unresolved_pruned_identities:
+                            item['ambiguous_replay_id'] = True
             kept = [item for idx, item in enumerate(raw) if idx not in remove_positions]
             removed = len(remove_positions)
             try:

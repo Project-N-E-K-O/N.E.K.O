@@ -1585,3 +1585,235 @@ async def test_duplicate_explicit_id_with_two_needs_confirm_rows_does_not_double
     assert pm._read_clarification_last_surfaced_at("Xiaotian", now=receipt_ts) == receipt_ts
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("marker_kind", ["distinguishable_entry", "indistinguishable_section"])
+async def test_pruning_pending_settle_sync_disambiguates_shared_id_before_removing_row(
+    tmp_path, marker_kind,
+):
+    """When aprune_settled_clarifications prunes a pending_settle_sync row whose explicit
+    correction_id is shared with an unapplied normal sibling, it must preserve attribution
+    BEFORE dropping the pending_settle_sync row so the normal sibling is never deleted as
+    already_applied by the pruned row's persona stamp."""
+    from memory.persona import corrections as corrections_mod
+    from memory.persona.corrections import _record_section_handled_cid
+
+    pm, _ = _install(str(tmp_path))
+    if marker_kind == "distinguishable_entry":
+        await _seed_master_fact(
+            pm, "Xiaotian", "Settled kept fact",
+            applied_correction_id="prune_shared_x",
+            applied_correction_ids=["prune_shared_x"],
+        )
+    else:
+        persona = await pm.aensure_persona("Xiaotian")
+        _record_section_handled_cid(persona, "master", None, "prune_shared_x")
+        await pm.asave_persona("Xiaotian", persona)
+    await _seed_master_fact(pm, "Xiaotian", "Unapplied sibling old")
+    await _seed_master_fact(pm, "Xiaotian", "Trailing normal old")
+
+    await corrections_mod.atomic_write_json_async(
+        pm._corrections_path("Xiaotian"),
+        [
+            {
+                "correction_id": "prune_shared_x",
+                "entity": "master",
+                "old_text": "Settled kept fact",
+                "new_text": "Settled rejected fact",
+                "status": "pending_settle_sync",
+                "clarification_reopened": True,
+                "seen_evidence_tokens": ["ev_prune_1"],
+                "created_at": "2026-01-01T00:00:00",
+            },
+            {
+                "correction_id": "prune_shared_x",
+                "entity": "master",
+                "old_text": "Unapplied sibling old",
+                "new_text": "Unapplied sibling new",
+                "created_at": "2026-01-02T00:00:00",
+            },
+            {
+                "correction_id": "trailing_ok_cid",
+                "entity": "master",
+                "old_text": "Trailing normal old",
+                "new_text": "Trailing normal new",
+                "created_at": "2026-01-03T00:00:00",
+            },
+        ],
+        indent=2,
+        ensure_ascii=False,
+    )
+
+    if marker_kind == "distinguishable_entry":
+        # After Row 0 is pruned, Row 1 (index 0) and Row 2 (index 1) both reach the LLM.
+        llm, calls = _make_counting_llm([
+            {"index": 0, "action": "keep_new"},
+            {"index": 1, "action": "keep_new"},
+        ])
+        with patch("utils.llm_client.create_chat_llm", return_value=llm):
+            resolved = await pm.resolve_corrections("Xiaotian")
+
+        assert resolved == 2
+        assert len(calls) == 1
+        assert "Unapplied sibling old" in calls[0]
+        assert "Trailing normal old" in calls[0]
+        assert await pm.aload_pending_corrections("Xiaotian") == []
+        texts = [e["text"] for e in pm._get_section_facts(await pm.aensure_persona("Xiaotian"), "master")]
+        assert "Unapplied sibling new" in texts
+        assert "Trailing normal new" in texts
+    else:
+        # Row 0 is pruned, Row 1 (index 0) is marked ambiguous_replay_id=True and skipped,
+        # while Row 2 (index 1) proceeds to the LLM without being starved.
+        llm, calls = _make_counting_llm([{"index": 1, "action": "keep_new"}])
+        with patch("utils.llm_client.create_chat_llm", return_value=llm):
+            resolved = await pm.resolve_corrections("Xiaotian")
+
+        assert resolved == 1
+        assert len(calls) == 1
+        assert "Trailing normal old" in calls[0]
+        assert "Unapplied sibling old" not in calls[0]
+        remaining = await pm.aload_pending_corrections("Xiaotian")
+        assert len(remaining) == 1
+        assert remaining[0]["old_text"] == "Unapplied sibling old"
+        assert remaining[0].get("ambiguous_replay_id") is True
+        with pytest.raises(LookupError):
+            await pm.aresolve_correction_manual(
+                "Xiaotian", 0, "keep_new", correction_id="prune_shared_x",
+            )
+
+
+@pytest.mark.asyncio
+async def test_duplicate_needs_confirm_rows_rotate_to_unique_ids_so_ask_cap_still_enforces(
+    tmp_path,
+):
+    """When multiple active needs_confirm rows share an explicit ID, both backfill and
+    amark_clarification_surfaced must rotate colliding live IDs to fresh unique IDs
+    (keeping the shared old ID only in clarification_receipt_id) so future issuances
+    from read-only get_due_clarification match a single row and increment ask_count."""
+    from config import PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS
+    from memory.persona import corrections as corrections_mod
+
+    pm, _ = _install(str(tmp_path))
+    await _seed_master_fact(pm, "Xiaotian", "Normal fact")
+    await _seed_master_fact(pm, "Xiaotian", "Dup clarify A")
+    await _seed_master_fact(pm, "Xiaotian", "Dup clarify B")
+
+    # Part 1: Backfill path (uncommitted normal row + 2 needs_confirm rows sharing "dup_cap_x").
+    t0 = 1_700_000_000.0
+    await corrections_mod.atomic_write_json_async(
+        pm._corrections_path("Xiaotian"),
+        [
+            {
+                "correction_id": "dup_cap_x",
+                "entity": "master",
+                "old_text": "Normal fact",
+                "new_text": "Normal fact new",
+                "created_at": "2026-01-01T00:00:00",
+            },
+            {
+                "correction_id": "dup_cap_x",
+                "entity": "master",
+                "old_text": "Dup clarify A",
+                "new_text": "Dup clarify A new",
+                "status": "needs_confirm",
+                "clarification_marked_at": t0,
+                "clarification_ask_count": 0,
+                "clarification_last_surfaced_at": None,
+                "created_at": "2026-01-02T00:00:00",
+            },
+            {
+                "correction_id": "dup_cap_x",
+                "entity": "master",
+                "old_text": "Dup clarify B",
+                "new_text": "Dup clarify B new",
+                "status": "needs_confirm",
+                "clarification_marked_at": t0 + 10.0,
+                "clarification_ask_count": 0,
+                "clarification_last_surfaced_at": None,
+                "created_at": "2026-01-03T00:00:00",
+            },
+        ],
+        indent=2,
+        ensure_ascii=False,
+    )
+
+    llm, _ = _make_counting_llm([{"index": 0, "action": "keep_old"}])
+    with patch("utils.llm_client.create_chat_llm", return_value=llm):
+        assert await pm.resolve_corrections("Xiaotian") == 1
+
+    remaining = await pm.aload_pending_corrections("Xiaotian")
+    assert len(remaining) == 2
+    assert len({r["correction_id"] for r in remaining}) == 2
+    assert all(r["correction_id"] != "dup_cap_x" for r in remaining)
+    assert all(r.get("clarification_receipt_id") == "dup_cap_x" for r in remaining)
+
+    due = pm.get_due_clarification("Xiaotian", now=t0 + 60.0)
+    assert due is not None
+    assert due["id"] == remaining[0]["correction_id"]
+    assert due["id"] != "dup_cap_x"
+    recorded = await pm.amark_clarification_surfaced(
+        "Xiaotian", [due["id"]], count_ask=True, now=t0 + 65.0,
+    )
+    assert recorded == [due["id"]]
+    after = await pm.aload_pending_corrections("Xiaotian")
+    assert [r["clarification_ask_count"] for r in after] == [1, 0]
+
+    # Part 2: Pure needs_confirm queue (no normal rows -> resolve_corrections does not run backfill).
+    t1 = t0 + (PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS + 2) * 3600.0
+    await corrections_mod.atomic_write_json_async(
+        pm._corrections_path("Xiaotian"),
+        [
+            {
+                "correction_id": "dup_only_y",
+                "entity": "master",
+                "old_text": "Dup clarify A",
+                "new_text": "Dup clarify A new",
+                "status": "needs_confirm",
+                "clarification_marked_at": t1,
+                "clarification_ask_count": 0,
+                "clarification_last_surfaced_at": None,
+                "created_at": "2026-01-02T00:00:00",
+            },
+            {
+                "correction_id": "dup_only_y",
+                "entity": "master",
+                "old_text": "Dup clarify B",
+                "new_text": "Dup clarify B new",
+                "status": "needs_confirm",
+                "clarification_marked_at": t1 + 10.0,
+                "clarification_ask_count": 0,
+                "clarification_last_surfaced_at": None,
+                "created_at": "2026-01-03T00:00:00",
+            },
+        ],
+        indent=2,
+        ensure_ascii=False,
+    )
+
+    due_first = pm.get_due_clarification("Xiaotian", now=t1 + 60.0)
+    assert due_first is not None and due_first["id"] == "dup_only_y"
+    # First surfaced receipt sees colliding live IDs: records char cooldown without double-counting
+    # AND rotates both rows' live correction_ids on disk.
+    rec1 = await pm.amark_clarification_surfaced(
+        "Xiaotian", ["dup_only_y"], count_ask=True, now=t1 + 65.0,
+    )
+    assert rec1 == ["dup_only_y"]
+    rotated_rows = await pm.aload_pending_corrections("Xiaotian")
+    assert [r["clarification_ask_count"] for r in rotated_rows] == [0, 0]
+    assert len({r["correction_id"] for r in rotated_rows}) == 2
+    assert all(r["correction_id"] != "dup_only_y" for r in rotated_rows)
+    assert all(r.get("clarification_receipt_id") == "dup_only_y" for r in rotated_rows)
+
+    # After character cooldown elapses, next issuance uses the fresh unique ID and increments ask_count.
+    t2 = t1 + 65.0 + (PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS + 1) * 3600.0
+    due_next = pm.get_due_clarification("Xiaotian", now=t2)
+    assert due_next is not None
+    assert due_next["id"] == rotated_rows[0]["correction_id"]
+    rec2 = await pm.amark_clarification_surfaced(
+        "Xiaotian", [due_next["id"]], count_ask=True, now=t2 + 5.0,
+    )
+    assert rec2 == [due_next["id"]]
+    final_rows = await pm.aload_pending_corrections("Xiaotian")
+    assert [r["clarification_ask_count"] for r in final_rows] == [1, 0]
+
+
+
