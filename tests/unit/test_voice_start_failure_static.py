@@ -419,7 +419,7 @@ def test_floating_mic_popup_exposes_screen_share_start_and_stop_action():
     assert screen_row in render and mic_row in render and speaker_row in render
     assert render.index(screen_row) < render.index(mic_row)
     assert render.index(mic_row) < render.index(speaker_row)
-    # The voice recognition row left the panel (owner, 2026-12-07); it lives in the settings window.
+    # The voice recognition row left the panel; it lives in the settings window.
     assert "asrActionRow" not in render
     assert "createScreenShareToggleButton({ check: true })" in render
     assert "var screenActionRow = createMainActionRow(" in render

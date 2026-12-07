@@ -20,7 +20,7 @@ pytestmark = pytest.mark.integration_serial
 def _asr_toggle_write():
     """The independent-ASR toggle's write path.
 
-    The voice panel's toggle was removed (owner, 2026-12-07); the settings
+    The voice panel's toggle was removed; the settings
     window writes through the read/write layer, whose independentAsrEnabled
     entry sets the state and persists via window.persistVoiceSettingChange().
     """

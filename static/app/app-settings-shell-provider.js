@@ -1,12 +1,12 @@
 /**
- * 设置读写层的一种来源：通过桌面壳的接口读写（壳设置统一第二期）。
+ * 设置读写层的一种来源：通过桌面壳的接口读写。
  *
  * 桌面端的设置窗加载后端的设置页（/settings_window）时，壳的预加载脚本给页面一个 window.nekoDesktopSettings
  * （getSnapshot / applyPatch / invoke / onChanged / onNotice / ready / importStartupMedia）。这个文件把它包成
  * NekoSettingsStore.use() 认的来源：界面还是那一套，只是值从壳那里来、写回壳那里去。
  *
- * 来源自己不认识任何桌面的键，按这个顺序找（约定见 D:/nekowt/settings-unify-notes/bridge-contract.md 第四节）：
- *   1. window.NekoSettingsDesktopKeys.keys[key]：第三期写的表（read / write / set / available）。表可能不存在
+ * 来源自己不认识任何桌面的键，按这个顺序找：
+ *   1. window.NekoSettingsDesktopKeys.keys[key]：app-settings-desktop-keys.js 里的表（read / write / set / available）。表可能不存在
  *   2. snapshot.petPrefs[key]：她页面里的键（壳往她页面里执行脚本读到的那一批；写的时候发 applyPatch('petPreference', { key, value })）
  *   3. 都没有：has 为假、isAvailable 为假、get 是 undefined
  * 她的页面够不着时（petPrefs.available 不是 true，比如服务器模式下），第 2 步那一批一律 isAvailable 为假。
@@ -106,7 +106,7 @@
         }
 
         // 壳推来的一次性消息（保存端口后探测自定义地址不通、重启失败）：原样转给读写层，由界面决定怎么提示。
-        // 读写层的 notifyNotice 是第三期加的，没有就不转
+        // 读写层没有 notifyNotice 时不转
         function onNotice(notice) {
             if (!notice || typeof notice !== 'object') return;
             const store = window.NekoSettingsStore;

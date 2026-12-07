@@ -67,7 +67,7 @@
     const mix = (a, b) => a.map((part, i) => (part + b[i]) / 2);
 
     // ── 变量：读、调、按主题各记各的 ─────────────────────────
-    // 有哪几套配色从登记表读（window.nekoTheme.palettes，含做好了还没放出的），不在这里写死。
+    // 有哪几套配色从登记表读（window.nekoTheme.palettes，含未启用的），不在这里写死。
     // 下面说的「皮」就是一套配色，用它的 id 认：qingchuang = 晴窗，xinghui = 星辉，blackgold = 黑金……
     const SKIN_LIST = theme.skins();
     const SKIN_TITLES = Object.fromEntries(SKIN_LIST.map((entry) => [entry.id, entry.label]));
@@ -96,7 +96,7 @@
             const code = h('code');
             line.appendChild(code);
             list.appendChild(line);
-            readouts.push(() => { code.textContent = `${name}: ${cssVar(name) || '（样式库里还没有）'}`; });
+            readouts.push(() => { code.textContent = `${name}: ${cssVar(name) || '（样式库里没有定义）'}`; });
         });
         return list;
     }
@@ -346,7 +346,7 @@
         get: (key) => {
             if (key === 'theme') return theme.name();
             if (key === 'palette') return theme.skin();
-            // 设置里只列放出的配色，和产品一样（顶栏那一排才列全部）
+            // 设置里只列已启用的配色，和产品一样（顶栏那一排才列全部）
             if (key === 'paletteOptions') return theme.skins().filter((entry) => entry.released);
             return memoryValues[key];
         },
@@ -999,10 +999,10 @@
 
     function buildTop() {
         const picker = document.getElementById('pg-theme');
-        // 顶栏这一排列的是登记表里的每一套，做好了还没放出的也在（标「未放出」）；设置窗口里只列放出的
+        // 顶栏这一排列的是登记表里的每一套，未启用的也在（标「未启用」）；设置窗口里只列已启用的
         picker.replaceChildren();
         SKIN_LIST.forEach((entry) => {
-            const tail = (entry.base === 'dark' ? '夜间' : '日间') + (entry.released ? '' : '，未放出');
+            const tail = (entry.base === 'dark' ? '夜间' : '日间') + (entry.released ? '' : '，未启用');
             const button = h('button', '', `${entry.label}（${tail}）`);
             button.type = 'button';
             button.setAttribute('data-theme-pick', entry.id);
@@ -1168,7 +1168,7 @@
         ['更软：起得慢、收得慢', [0.4, 0.1, 0.3, 1]],
         ['先快后慢，收得很长', [0.1, 0.9, 0.2, 1]],
         ['匀速', [0, 0, 1, 1]],
-        ['带一点回弹（旧的）', [0.3, 1.45, 0.5, 1]]
+        ['带一点回弹（对照用）', [0.3, 1.45, 0.5, 1]]
     ];
 
     // 「点亮上的字」的三种做法（只对晴窗；星辉的深字在金底上本来就有 9 以上）
@@ -1187,7 +1187,7 @@
         const tellWhich = () => { which.textContent = `正在调：${SKIN_TITLES[themeNow()]}（每一套各记各的）`; };
         afterTheme.push(tellWhich);
         tellWhich();
-        host.appendChild(h('p', 'pg-note', '改的是页面上的变量，立刻生效，不存盘；刷新就回到样式库里的值。调顺眼了点最下面的「把现在的数值抄给我」。'));
+        host.appendChild(h('p', 'pg-note', '改的是页面上的变量，立刻生效，不存盘；刷新就回到样式库里的值。调好以后用最下面的「导出调过的数值」把结果列出来。'));
 
         // 点亮上的字
         const onLit = group(host, '点亮上的字', '美术稿是白字。白字在蓝到粉的渐变上对比度只有 2 左右（文字的及格线是 4.5，大字和图标是 3）。三种做法切着看：');
@@ -1265,8 +1265,8 @@
             alsoNames: ['--nk-paw-knob'],
             presets: [
                 { label: '美术的原色', value: () => '#efa5ca' },
-                // 黑金里肉垫试过两种：粉（现在用的）和浅金。浅金留在这里一键切过去看
-                { label: '浅金（黑金里的另一种）', value: () => '#ffe9b5', when: () => themeNow() === 'blackgold' },
+                // 黑金里肉垫的另一种颜色：浅金，一键切过去和粉对照
+                { label: '浅金（对照）', value: () => '#ffe9b5', when: () => themeNow() === 'blackgold' },
                 { label: '样式库现在的', value: () => null }
             ]
         });
@@ -1482,9 +1482,9 @@
         });
 
         // 抄数值
-        const copy = group(host, '把现在的数值抄给我', '只列调过的变量，晴窗、星辉、黑金分开。整段贴给我们就行。');
+        const copy = group(host, '导出调过的数值', '只列调过的变量，按配色分开，可以整段贴进样式库对应的那一组。');
         const buttons = h('div', 'pg-inline');
-        const make = h('button', 'pg-btn', '把现在的数值抄给我');
+        const make = h('button', 'pg-btn', '导出调过的数值');
         make.type = 'button';
         const wipe = h('button', 'pg-btn', '全部还原（每一套）');
         wipe.type = 'button';

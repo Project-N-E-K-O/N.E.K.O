@@ -1,12 +1,12 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <!--
-  设置页的独立窗口：桌面壳的设置窗加载这一页（壳设置统一第二期）。
+  设置页的独立窗口：桌面壳的设置窗加载这一页。
   界面和她身边的内置设置页是同一套（static/avatar/avatar-ui-menu.js），值通过壳的接口读写
   （static/app/app-settings-shell-provider.js），启动见 static/app/app-settings-window.js。
   浏览器里直接打开这个地址（没有壳）会回到主页。
-  下面有四个文件是第三期才加的（neko-avatar-menu-app.css、app-settings-desktop-keys.js、
-  avatar-ui-menu-app.js、avatar-ui-menu-hotkeys.js），还没有的时候加载不到，不影响别的。
+  neko-avatar-menu-app.css、app-settings-desktop-keys.js、avatar-ui-menu-app.js、avatar-ui-menu-hotkeys.js
+  提供桌面端才有的分区和键；其中哪个加载不到都不影响别的。
 -->
 <head>
     <meta charset="UTF-8">

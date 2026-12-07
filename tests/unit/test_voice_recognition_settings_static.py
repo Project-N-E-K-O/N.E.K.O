@@ -86,8 +86,8 @@ def test_resource_optimization_uses_only_the_canonical_shared_setting_key() -> N
 
 
 def test_voice_recognition_lives_only_in_the_settings_window() -> None:
-    """The voice panel no longer carries the row or its sub-window (owner, 2026-12-07:
-    keep it in the full settings only). The settings card takes over, and what a change
+    """The voice panel no longer carries the row or its sub-window (it lives
+    in the full settings only). The settings card takes over, and what a change
     to these settings must do stays in the capture module, shared with that card."""
     source = APP_AUDIO_CAPTURE.read_text(encoding="utf-8")
     card = _settings_asr_card()
@@ -240,7 +240,7 @@ def test_voice_recognition_popover_keys_match_across_all_locales() -> None:
 
 
 def test_native_core_hint_describes_the_free_api_in_all_locales() -> None:
-    # One short line under the card head, no technical terms (owner's copy rules, 2026-12-07).
+    # One short line under the card head, no technical terms (design spec copy rules).
     expected = {
         "en": "Not used on the free line",
         "es": "No se usa en la línea gratuita",

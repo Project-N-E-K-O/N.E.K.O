@@ -56,7 +56,7 @@
      - 保持（--nk-orb-held-*）：长期停在那里的状态用，不抢眼：底上染一点主色、主色的细边、主色的图标。给「锁上了」。
        整颗点亮留给正在发生的事；小控件的长期状态要是也点亮，会成为画面里最抢眼的东西。
      亮起时角上有一颗星，和当前导航项角上那颗是同一个东西（--nk-star-corner）：晴窗是粉的，星辉是金的。
-     （美术稿里没有这颗星；负责人 2026-12-07 定：保留，日间从金改成粉。日间不出现金色。） */
+     （美术稿里没有这颗星；保留它作为点亮的东西的通用记号，日间不出现金色，所以晴窗里是粉的。） */
   --nk-orb-ink: var(--nk-icon, var(--nk-primary-ink));
   --nk-orb-glass: linear-gradient(180deg,
     color-mix(in srgb, var(--nk-sky-a, var(--nk-surface-solid)) var(--nk-menu-alpha), transparent) 30%,
@@ -69,7 +69,7 @@
   /* 角上那颗星自己的一点影子：粉星落在浅色的桌面上也看得出形状（星辉里是它自己的光） */
   --nk-orb-star-shadow: drop-shadow(0 1px 1.5px var(--nk-orb-active-ink-shadow));
   /* 亮着的那一颗外面的柔光，画在单独的一层上，好让它自己呼吸（样式库的 nk-breathe，动的是透明度）。
-     晴窗平时没有柔光、不呼吸；星辉是她发出的光，四秒一个来回（总纲 4.1 节「平时」那一行）。
+     晴窗平时没有柔光、不呼吸；星辉是她发出的光，四秒一个来回（总纲 3.1 节「平时」那一行）。
      正在进行（通话中、正在给她看屏幕）日夜都呼吸：这是在告诉人「这件事还在进行」 */
   --nk-orb-glow: 0 0 0 0 transparent;
   --nk-orb-breathe: none;
@@ -390,13 +390,13 @@
 :is(.mic-option, .speaker-option).selected { color: var(--nk-primary-ink) !important; }
 /* 行里的副标题（当前的设备名、屏幕来源、识别状态）长短不定：只占一行，放不下用省略号截断，
    鼠标移到这一行上时滚动着露出后半截（样式库的 .nk-marquee，脚本里用 NekoUI.attachMarquee 挂上）。
-   第九轮曾经让它折成两行，设备名一长就把下面几行都顶下去，负责人 2026-12-07：「不要自由换行，太影响排版美观」。 */
+   不折成两行：设备名一长会把下面几行都顶下去。 */
 /* 语音面板里音量的数值：和下面「麦克风增益」的数值同一种字、同一种颜色（主色）；增强区、静音时的颜色照样库里的来 */
 .speaker-volume-container .nk-volume__value { letter-spacing: 0; }
 .speaker-volume-container .nk-volume__value:not([data-tone]) { color: var(--nk-primary-ink); }
 .nk-orbs-host .neko-mic-action-sub-label { line-height: 1.35; }
 
-/* 语音面板最上面那一行「屏幕共享」前面的勾选框（负责人 2026-12-07：换成猫爪，和下面的「空间音频」对仗；
+/* 语音面板最上面那一行「屏幕共享」前面的勾选框（猫爪勾选框，和下面的「空间音频」对仗；
    开关挪到行首以后，行尾就能放箭头，表示这一行有子窗）。
    它还是原来那个开关按钮（开始、停止、忙、抖动提示的逻辑都在 app-audio-capture.js），这里只换样子：
    原来的波面、文字、星光、滑钮都不显示，只留一个样式库的勾选框 .nk-pawmark。
@@ -747,7 +747,7 @@
 .nk-set .nk-titlebar__title .nk-star { width: 20px; height: 20px; }
 .nk-set__nav {
   /* 列宽跟着内容走：最长的那个导航名加上留白，最宽 210px（俄语「Дополнительно」正好放下）。
-     原来不管什么语言都是 210px：中文两三个字只占选中框的四成，框里一大半是空的，星角离文字一百多像素（负责人 12-07 问「会不会太宽」）。
+     不按最宽的语言定死：固定 210px 时，中文两三个字只占选中框的四成，星角离文字一百多像素。
      每一项仍然和列一样宽（选中的底通栏）：点击目标一样大，右边对齐成一列，这是导航列的常规做法。
      上边和右边留出星角伸出去的那 11px，这一列会裁切 */
   grid-column: 1; grid-row: 2;
@@ -980,7 +980,7 @@
 .nk-topic > label { text-box: trim-both cap alphabetic; padding-block: calc((26px - 1cap) / 2); }
 .nk-topic .chat-mode-checkmark { display: none !important; }
 /* 话题后面带的小动作（「连接账号」「进入」）：紧跟在名字后面的一个小圆图标，鼠标移上去有说明。
-   原来是一行 12px 的小字：和 15px 的名字并排，怎么摆都对不齐（负责人 12-07）。
+   不用一行 12px 的小字：和 15px 的名字并排，怎么摆都对不齐。
    「进入」是别的模块建的按钮，文字由多语言模块管：字藏起来（font-size: 0），只留箭头 */
 .nk-topic > .nk-topic__link, .nk-check > .nk-topic__link {
   position: relative; flex: none; display: block; box-sizing: border-box; width: 22px; height: 22px; min-height: 0; margin: 0; padding: 0; gap: 0;
@@ -989,7 +989,7 @@
   transition: transform var(--nk-t-base) var(--nk-ease), background-color var(--nk-t-base) ease;
 }
 /* 图标绝对定位在圆的正中间。「进入」那颗是别的模块建的按钮，里面还有字（字号压成 0）和它自己的间距：
-   第一版让图标跟着排版走，结果被那个看不见的字挤到下面 2px（负责人 12-07 指出） */
+   图标要是跟着排版走，会被那个看不见的字挤到下面 2px */
 .nk-topic > .nk-topic__link::after, .nk-check > .nk-topic__link::after {
   content: ""; position: absolute; left: 50%; top: 50%; width: 12px; height: 12px; margin: -6px 0 0 -6px; border: 0; transform: none; background: currentColor;
   -webkit-mask: var(--nk-ico-chev) center / contain no-repeat; mask: var(--nk-ico-chev) center / contain no-repeat;
@@ -1024,7 +1024,7 @@
 /* 只显示一个值的行（串门的「画质」）：值和别的行的控件右边对齐 */
 .nk-groupcard > .nk-setrow > .nk-setrow__ctl > .nk-setrow__value:only-child { min-width: 0; font: var(--nk-type-value); color: var(--nk-ink-2); }
 
-/* 语音面板和它的子窗：加宽（原来 220px，名字和说明挤成两三行，负责人说局促） */
+/* 语音面板和它的子窗：加宽（220px 时名字和说明会挤成两三行） */
 .nk-orbs-host [id$="-popup-mic"] { width: 288px !important; min-width: 288px !important; max-width: 288px !important; }
 
 @media (max-width: 720px) {

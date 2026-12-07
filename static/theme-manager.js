@@ -124,7 +124,7 @@
   //   [data-theme="dark"][data-nk-palette="blackgold"] { … }            建在夜间上的
   //   :root:not([data-theme="dark"])[data-nk-palette="<id>"] { … }       建在日间上的
   // 所以这个属性缺了、写了不认识的名字、和 data-theme 对不上，看到的都是那种底的默认配色。
-  // released: false 的是做好了但还没放出来的：设置里不列，palettes.set() 照样能切（体验页、调试用）。
+  // released: false 的是未启用的：设置里不列，palettes.set() 照样能切（体验页、调试用）。
   // 怎么加一套：docs/design/ui-overhaul/00-design-language.md 的「怎么加一套配色」。
   const PALETTE_ATTRIBUTE = 'data-nk-palette';
   const PALETTE_EVENT = 'neko-palette-changed';
@@ -242,7 +242,7 @@
 
   registerPalette({ id: 'qingchuang', base: 'light', labelKey: 'avatarMenu.settings.appearance.palette.qingchuang', label: '晴窗', released: true });
   registerPalette({ id: 'xinghui', base: 'dark', labelKey: 'avatarMenu.settings.appearance.palette.xinghui', label: '星辉', released: true });
-  // 黑金做好了，还没放出：变量在样式库里，把 released 改成 true 设置里就多出一项
+  // 黑金：未启用的样例配色。变量在样式库里，把 released 改成 true 设置里就多出一项
   registerPalette({ id: 'blackgold', base: 'dark', labelKey: 'avatarMenu.settings.appearance.palette.blackgold', label: '黑金', released: false });
 
   // 页面一加载就把配色写上，免得等脚本跑完闪一下

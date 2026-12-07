@@ -1,5 +1,5 @@
 /**
- * 设置页的独立窗口（/settings_window）的启动脚本。壳设置统一第二期。
+ * 设置页的独立窗口（/settings_window）的启动脚本。
  *
  * 桌面端：壳的设置窗加载这一页，预加载脚本给了 window.nekoDesktopSettings。这里
  *   拿到第一份快照 → NekoSettingsStore.use(壳的来源) → NekoAvatarMenu.openSettings(null, 前缀, 分区) → ready()
@@ -7,7 +7,7 @@
  *   - 主题跟着快照的 darkMode 走（壳推来新快照时跟着换）
  *   - 要停的分区：地址里的 #分区 优先，没有就用快照的 section；壳要换分区时 sectionRequest 会加一，这时才切过去
  *     （平时推快照不会把用户拽回去）
- *   - 界面切了分区（第三期发 neko-settings-section-changed）告诉壳 window.setSection
+ *   - 界面切了分区（发 neko-settings-section-changed）告诉壳 window.setSection
  *   - 用户按了关闭钮或者 Esc，界面会自己收起并发 neko-settings-window-closed：请壳关掉这个窗口
  *   - 界面语言跟壳：壳加载这一页时地址里带 ui_lang，换语言时壳带着新语言重新加载这一页
  *
@@ -104,7 +104,7 @@
             state.closing = true;
             invoke('window.close');
         });
-        // 界面换了分区（第三期发这个事件）：告诉壳，下次打开回到这里。
+        // 界面换了分区（neko-settings-section-changed）：告诉壳，下次打开回到这里。
         // 刚打开窗口时停在哪一项也会发一次（previous 为空），那一项本来就是壳给的或地址里带的，不用再告诉壳
         window.addEventListener('neko-settings-section-changed', (event) => {
             const detail = (event && event.detail) || {};

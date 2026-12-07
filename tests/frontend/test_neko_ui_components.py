@@ -1053,8 +1053,8 @@ def test_ears_are_decoration_only(page: Page) -> None:
 # --- No scrollbar may flash while a surface is opening ---------------------------------------
 # A child that enters with a transform (nk-rise comes up from 8px below) counts toward its scroll
 # container's content height while it is displaced, so a container whose content fits exactly
-# overflows for the length of the entrance and its scrollbar flashes. The owner called this a
-# cardinal sin (2026-12-07). Rule: such a container holds overflow: hidden until the entrance is over.
+# overflows for the length of the entrance and its scrollbar flashes. A visible flash like this
+# is a defect. Rule: such a container holds overflow: hidden until the entrance is over.
 
 AVATAR_MENU_CSS = ROOT / "static" / "css" / "neko-avatar-menu.css"
 
@@ -2517,7 +2517,7 @@ MOMENT_READ = """() => {
 
 @pytest.mark.frontend
 def test_the_two_themes_light_up_with_different_kinds_of_motion(page: Page) -> None:
-    # The owner could not tell the two themes' motion apart when they were one motion with two sets of numbers.
+    # One motion with two sets of numbers is too hard to tell apart.
     # They are different animations now: by day light spreads in, by night it is struck and left to fade.
     seen = {}
     for dark in (False, True):

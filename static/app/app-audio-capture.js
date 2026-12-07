@@ -3694,7 +3694,7 @@
 
     // ======================== 语音识别偏好：改了以后要做的两件事 ========================
     // 独立语音识别、智能资源优化、本地语音识别的界面在设置窗口的「语音」分区（static/avatar/avatar-ui-menu.js）。
-    // 语音面板里原来也有一份（一行加一个子窗），负责人 2026-12-07 让拿掉了。改这几项时要做的两件事留在这里，界面调它们：
+    // 语音面板里不放这几项。改这几项时要做的几件事留在这里，界面调它们：
     //   persistVoiceSettingChange()   先存本地，再把「同步到服务器」那一步的 Promise 挂出来，开语音会话前会等它
     //   markVoiceSettingsPending()    记下「要到下一次语音会话才生效」；通话进行中改的，顺带记下这通电话实际走的是哪条识别
     //   settleVoiceSettingsPending()  下一次语音会话开始了：之前记的「待生效」到此为止
@@ -3877,7 +3877,7 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
             Object.assign(speakerSlider.style, { position: 'relative', zIndex: '2' });
 
             // 喇叭紧跟在名字后面（它是「她的音量」的开关），数值照旧靠右，和下面「麦克风增益」的数值对齐。
-            // 喇叭悬在名字和数值中间、两头都不靠的摆法被否了（负责人 2026-12-07：「不偏不倚的，怪怪的」）。
+            // 喇叭不悬在名字和数值中间：两头都不靠，看着不属于任何一边。
             speakerVolumeControl.button.style.marginLeft = '-3px';
             speakerVolumeControl.value.style.marginLeft = 'auto';
             speakerHeader.appendChild(speakerLabel);
@@ -3906,7 +3906,7 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
             }
             speakerContainer.appendChild(speakerSliderWrap);
 
-            // 名字已经说清了这条滑块是什么，下面不放说明（负责人 2026-12-07：「不需要说明文字了，看着很冗杂」）
+            // 名字已经说清了这条滑块是什么，下面不放说明
             leftColumn.appendChild(speakerContainer);
 
             // ===== 左栏 1.2. 空间音频开关（多屏立体声 + 距离衰减）=====
@@ -5248,8 +5248,8 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
             }
             var currentSpeakerLabel = getCurrentSpeakerLabel();
 
-            // 「屏幕共享」那一行下面的小字。原来不管什么情况都只写来源的名字，没选来源时就是孤零零的「屏幕」两个字，
-            // 看不出是状态还是说明（负责人 2026-12-07：「摸不着头脑」）。现在分三种：
+            // 「屏幕共享」那一行下面的小字。只写来源的名字时，没选来源就是孤零零的「屏幕」两个字，看不出是状态还是说明，
+            // 所以分三种：
             //   正在共享          当前共享：<来源名>（浏览器自己弹框选的没有名字，写「屏幕」）
             //   没在共享、选好了   已选：<来源名>
             //   没在共享、没选     选择屏幕或窗口
@@ -5280,7 +5280,7 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                     return !provider || typeof provider.getSources === 'function';
                 } }
             );
-            // 开关画成勾选框、放在行首，和下面的「空间音频」对齐；行尾留着箭头，表示这一行有子窗（负责人 2026-12-07）
+            // 开关画成勾选框、放在行首，和下面的「空间音频」对齐；行尾留着箭头，表示这一行有子窗
             var shareToggleButton = createScreenShareToggleButton({ check: true });
             var screenActionRow = createMainActionRow(
                 screenActionButton,
@@ -5354,10 +5354,9 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                 speakerSummary.title = nextLabel;
             });
 
-            // 面板里各块从上到下的顺序（负责人 2026-12-07 定，原来是按建的先后排的，开关、入口、滑块交错在一起）：
+            // 面板里各块从上到下的顺序（不按建的先后排，免得开关、入口、滑块交错在一起）：
             //   屏幕共享（勾选框）→ 空间音频（小开关）→ 两个设备（麦克风、播放）→ 音量（她的音量、麦克风增益、实时音量）。
-            // 「独立语音识别」原来排在最后，负责人同一天让从这里拿掉了（「从最外面拿掉，只留在完整设置里就够了」），
-            // 它和降噪、智能资源优化、本地语音识别现在只在设置窗口的「语音」分区里。
+            // 「独立语音识别」和降噪、智能资源优化、本地语音识别不在这里，只在设置窗口的「语音」分区里。
             // 各块是在上面分几处建的，这里统一排一次；分隔线放在设备和音量之间
             [
                 screenActionRow, spatialContainer,

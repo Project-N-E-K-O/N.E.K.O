@@ -1,12 +1,12 @@
-// 配色检查：登记表里的每一套配色（含做好了还没放出的），必备的变量有没有值、字和记号看不看得清。
+// 配色检查：登记表里的每一套配色（含未启用的），必备的变量有没有值、字和记号看不看得清。
 //
 // 配色的登记表在 static/theme-manager.js（window.nekoTheme.palettes），变量在 static/css/neko-ui.css。
 // 这个工具开一张只有样式库的空白页，逐套把 <html> 上的 data-theme、data-nk-palette 设好，
 // 在真的玻璃和卡片里读出每个变量算出来的颜色，按下面的及格线量对比度：
 //   正文、说明文字、主色的字，对各自的底       不低于 4.5
 //   图标、勾选格里的记号、控件的边             不低于 3
-//   点亮上的字                                 不低于 4.5；晴窗是定稿时的已知例外（美术稿的白字），只打印不算错
-// 另外检查：总纲 2.3 节列的变量都有值、颜色变量确实是颜色；不是默认配色的那几套，确实盖了变量
+//   点亮上的字                                 不低于 4.5；晴窗是已知例外（规范 5.2），只打印不算错
+// 另外检查：规范 2.3 节列的变量都有值、颜色变量确实是颜色；不是默认配色的那几套，确实盖了变量
 //（一个变量都没盖，多半是登记了却忘了写样式，或者选择器写错了）。
 //
 // 用法（在仓库根目录）：
@@ -22,7 +22,7 @@ const STYLE = path.join(ROOT, 'static/css/neko-ui.css');
 const THEME = path.join(ROOT, 'static/theme-manager.js');
 const VERBOSE = process.argv.includes('-v') || process.argv.includes('--verbose');
 
-// 总纲 2.3 节的变量。color: true 的必须能当颜色用
+// 规范 2.3 节的变量。color: true 的必须能当颜色用
 const REQUIRED = [
   ['--nk-lit-a', true], ['--nk-lit-b', true], ['--nk-lit', false], ['--nk-on-lit', true], ['--nk-on-lit-mark', true], ['--nk-on-lit-mark-shadow', false], ['--nk-paw-shadow-mask', false],
   ['--nk-lit-shadow', false], ['--nk-lit-glow', false],
@@ -192,7 +192,7 @@ function measure({ required }) {
   }
   await browser.close();
 
-  // 每种底的默认配色：第一套放出的
+  // 每种底的默认配色：第一套已启用的
   const defaultOf = {};
   palettes.forEach((palette) => { if (palette.released && !defaultOf[palette.base]) defaultOf[palette.base] = palette.id; });
   const signatureOf = Object.fromEntries(results.map(({ palette, measured }) => [palette.id, measured.signature]));
@@ -213,8 +213,8 @@ function measure({ required }) {
     measured.rows.forEach((row) => {
       const text = `${row.label}（${row.name}）：` + row.numbers.map(([spot, value]) => `${spot} ${number(value)}`).join('，') + `；要 ${row.min}`;
       const low = row.numbers.some(([, value]) => value === null || value < row.min);
-      // 晴窗的两处已知例外：点亮上的白字（美术稿的颜色，负责人看过三档对比后定稿）；
-      // 勾选格里的白肉垫（负责人 2026-12-07 看过样张后定：白、不描边、底下垫一点柔和的投影。这里量的是白对渐变本身，1.8 到 2.0；
+      // 晴窗的两处已知例外（规范 5.2）：点亮上的白字（美术稿的颜色）；
+      // 勾选格里的白肉垫（白、不描边、底下垫一点柔和的投影。这里量的是白对渐变本身，1.8 到 2.0；
       // 投影把肉垫边上托到 2.4 左右，仍然不到 3）。别的配色不享受
       if (low && (row.kind === 'onlit' || row.kind === 'onlit-mark') && palette.id === 'qingchuang') {
         lines.push('  ○ 已知的例外，不算错：' + text);
@@ -224,7 +224,7 @@ function measure({ required }) {
         lines.push('  ✓ ' + text);
       }
     });
-    console.log(`【${palette.label} ${palette.id}｜建在${baseName}上｜${palette.released ? '已放出' : '没放出'}】`);
+    console.log(`【${palette.label} ${palette.id}｜建在${baseName}上｜${palette.released ? '已启用' : '未启用'}】`);
     if (lines.length) console.log(lines.join('\n'));
     else console.log('  都及格。');
   });

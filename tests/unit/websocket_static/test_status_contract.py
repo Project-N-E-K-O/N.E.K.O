@@ -113,7 +113,7 @@ def test_independent_asr_provider_copy_resolves_via_provider_names():
     assert "window.t('microphone.independentAsrProviderUnavailable', { providerKey: asrProvider || 'unknown' })" in source
 
     # The voice panel's recognition row (and its provider summary) was removed;
-    # the toggle lives in the settings window now (owner, 2026-12-07). Nothing in
+    # the toggle lives in the settings window now. Nothing in
     # the capture module may still render the raw registry key as a provider name.
     assert "updateVoiceRecognitionUi" not in capture_source
     assert "provider: S.independentAsrProvider" not in capture_source

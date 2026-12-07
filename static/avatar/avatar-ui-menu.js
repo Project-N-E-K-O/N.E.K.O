@@ -116,7 +116,7 @@
     // manager._createSettingsToggleItem 建出来的结构：[隐藏的 checkbox][label][滑块]。
     // 状态读写、保存、副作用（重排搭话计时、申请屏幕流……）都在它自己的点击处理里，这里只加样式钩子。
 
-    // 三种样子（负责人 2026-12-07：少量的功能总开关用胶囊，数量多的小开关用猫爪勾选格）：
+    // 三种样子（少量的功能总开关用胶囊，数量多的小开关用猫爪勾选格）：
     //   variant: 'pill'    快捷面板里的一行，右边是胶囊开关
     //   variant: 'master'  设置窗口里的功能总开关，一整行，右边是胶囊开关
     //   不写               小开关：一个勾选格（样式库的 .nk-check），放进 checkGrid() 建的容器里
@@ -211,7 +211,7 @@
 
     // ── 「设置」窗口里的行 ──────────────────────────────────
 
-    // 说明最多一行（规范 7.3）；说不完的细节用 tipKey 放进鼠标移上去的提示
+    // 说明最多一行（设计规范 2.9）；说不完的细节用 tipKey 放进鼠标移上去的提示
     function applyTip(node, opts) {
         if (!opts || !opts.tipKey) return;
         const text = tr(opts.tipKey, opts.tip || '');
@@ -837,7 +837,7 @@
 
         const reply = groupCard('avatarMenu.settings.chat.replyGroup', '回复');
         pane.appendChild(reply);
-        // 「回复长度」其实是文字回复的护栏上限，在「进阶」里（负责人 12-07）；这里只留两个日常会动的小开关
+        // 「回复长度」其实是文字回复的护栏上限，在「进阶」里；这里只留两个日常会动的小开关
         const replyChecks = checkGrid(reply);
         put(replyChecks, legacyToggle(manager, prefix, {
             id: 'focus-mode',
@@ -1190,7 +1190,7 @@
         buildVoiceCallCard(pane);
 
         // 独立语音识别：总开关是卡头；下面两项只在它开着、而且这条线路用得上时才能点。
-        // 这几项只在这里有（语音面板里原来的那一行和子窗，负责人 2026-12-07 让拿掉了）。原来子窗管的事都搬到这张卡上：
+        // 这几项只在这里有，语音面板里不放。这张卡管的事：
         //   - 免费线路自带识别，用不上：三项都点不了，卡头下面写明原因（值保持原样，换回别的线路时还是用户原来选的）
         //   - AI 服务里单独指定了语音识别：总开关和本地识别不起作用（点不了），智能资源优化照常能调
         //   - 通话进行中改的，要到下一次通话才生效：卡头下面写一句
@@ -1442,7 +1442,7 @@
         }
     }
 
-    // 贴边探身：平时贴在屏幕边缘，互动时再探出身子。原来只能在桌面端的设置页里开关（负责人 12-07：放到形象下）。
+    // 贴边探身：平时贴在屏幕边缘，互动时再探出身子。放在「形象」分区。
     // 总开关是卡头；下面的小开关只在它开着时能用。状态存在后端，和桌面端设置页改的是同一份：
     // 她所在的页面里，读写层读的是 app-widget-mode.js 缓存的值，点了以后等它发「状态变了」的事件再对齐（别处改了也会发）；
     // 桌面端独立的设置窗口里，这几项直接问壳，壳推来新的值时各行自己跟着重画
@@ -1830,7 +1830,7 @@
                 hintKey: 'avatarMenu.settings.social.hideEntryHint', hint: '只收起她身边那颗圆钮'
             }));
         }
-        // 掉券是喵宇宙的东西，原来放在「进阶 · 形象」里（负责人 12-07：应该进喵宇宙）
+        // 掉券是喵宇宙的东西，放在喵宇宙分区
         entryChecks.appendChild(checkCell({
             key: 'forgeDropEffectsEnabled',
             titleKey: 'settings.toggles.forgeDropEffects', title: '掉券动画与音效',
@@ -1924,7 +1924,7 @@
             key: 'activityContextPromptEnabled'
         }));
         // 凝神模式、自动想起记忆、自然表达：默认都开着，一般不用动。留在这里，是给以前关过的人一个找得到的地方
-        //（负责人 2026-12-07 定：放进「进阶」）。完整的说明放在鼠标移上去的提示里
+        // 完整的说明放在鼠标移上去的提示里
         chatChecks.appendChild(checkCell({
             key: 'focusCognitionEnabled',
             titleKey: 'settings.toggles.focusCognition', title: '凝神模式',
@@ -1998,7 +1998,7 @@
         { value: 'violet', labelKey: 'subtitle.settings.colorSchemeViolet', label: '紫' }
     ];
 
-    // 字幕：把她说的话翻译成字幕。原来只能在字幕条自己的小面板和桌面端的设置页里调（负责人 2026-12-07 定：进阶里加）。
+    // 字幕：把她说的话翻译成字幕。字幕条自己的小面板里也能调，这里在「进阶」里再放一份。
     // 总开关是卡头；下面几项只在它开着时起作用，关着时变淡（仍然能调，方便先配好再开）
     function buildSubtitleCard(pane) {
         const card = groupCard();
