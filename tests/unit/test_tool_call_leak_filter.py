@@ -982,6 +982,16 @@ def test_unclosed_tool_code_tag_is_released_literally_without_swallowing_reply()
         ["[tool_code]secret[", "/tool_code][ok]"],
         tool_names=_PVZ_TOOLS,
     ) == ["", "[ok]"]
+    # Held '[' consumed into a cross-part [tool_code] block never mis-attributes a later '[' back to part 0.
+    assert strip_tool_call_leaks_from_parts(
+        ["A [", "tool_code]secret[/tool_code][ok]"],
+        tool_names=_PVZ_TOOLS,
+    ) == ["A ", "[ok]"]
+    # Pending prefix spanning multiple parts restores each slice to its exact original part.
+    assert strip_tool_call_leaks_from_parts(
+        ["A [", "tool_", "x default_api:x(a=1) C"],
+        tool_names=_PVZ_TOOLS,
+    ) == ["A [", "tool_", "x  C"]
     # Held '[' already emitted back to part 0 is never double-credited onto a later opener.
     assert strip_tool_call_leaks_from_parts(
         ["A [", "x [tool_code] note default_api:x(a=1) C"],
@@ -1022,6 +1032,13 @@ def test_gemini_call_prefix_inline_tool_calls_are_stripped_at_every_split():
         ('Ok call:default_api:dispatch_task(instruction="click") done', "Ok  done"),
         ("Check call:get_status() ok", "Check  ok"),
     ]
+    # Prose mentioning a registered tool name after "call: " with spaces is preserved.
+    prose_mention = "See call: recall_memory (the memory search tool)."
+    assert strip_tool_call_leaks(prose_mention, tool_names=tools) == prose_mention
+    for chunks in _split_everywhere(prose_mention):
+        visible, events = _drain(ToolLeakFilter(tool_names=tools), chunks)
+        assert visible == prose_mention, chunks
+        assert events == [], chunks
     # Unambiguous call:default_api: and default recall_memory work even without extra tool_names.
     assert strip_tool_call_leaks('Let me check call:recall_memory(query="last week") now.') == "Let me check  now."
     assert strip_tool_call_leaks('Ok call:default_api:any_tool(instruction="click") done') == "Ok  done"
