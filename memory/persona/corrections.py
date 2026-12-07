@@ -1084,6 +1084,24 @@ def _backfill_ambiguous_correction_ids(
                     )
                 row['correction_id'] = _mint_unique_cid()
                 changed = True
+    # Also persist ambiguity onto any sibling clarification row that already
+    # holds a colliding token as a receipt alias (even if its live ID is unique),
+    # so pruning the live-ID holder later cannot turn the alias into a unique match.
+    for row in corrections:
+        if not _may_have_in_flight_clarification_receipt(row):
+            continue
+        existing_ambig = set(_row_ambiguous_clarification_receipt_ids(row))
+        for alias in _row_clarification_receipt_ids(row):
+            if (
+                (
+                    clarification_token_counts.get(alias, 0) > 1
+                    or alias in known_ambiguous_receipt_tokens
+                )
+                and alias not in existing_ambig
+            ):
+                _add_clarification_receipt_id(row, alias, ambiguous=True)
+                existing_ambig.add(alias)
+                changed = True
     return changed
 
 
@@ -4886,17 +4904,27 @@ class CorrectionsMixin:
                 if row_ambiguous_tokens:
                     # Multiple clarification rows share these receipt tokens (or
                     # did before a sibling was pruned): never increment per-item
-                    # ask counts for them, rotate any colliding live ID to a
-                    # fresh unique ID, and record the shared token in
-                    # ambiguous_clarification_receipt_ids so late receipts stay
-                    # cooldown-only even after sibling rows are removed.
+                    # ask counts for them, persist every ambiguous matched token
+                    # on every matching row (whether matched via live ID or alias)
+                    # so pruning a sibling cannot later re-enable per-item counting,
+                    # and rotate any colliding live ID to a fresh unique ID.
                     ambiguous_receipt_ids.extend(row_ambiguous_tokens)
-                    if cid and cid in row_ambiguous_tokens:
+                    existing_ambig_aliases = set(
+                        _row_ambiguous_clarification_receipt_ids(working_item)
+                    )
+                    missing_ambig_tokens = [
+                        tok for tok in row_ambiguous_tokens
+                        if tok not in existing_ambig_aliases
+                    ]
+                    needs_live_rotation = bool(cid and cid in row_ambiguous_tokens)
+                    if missing_ambig_tokens or needs_live_rotation:
                         working_item = dict(working_item)
-                        _add_clarification_receipt_id(
-                            working_item, cid, ambiguous=True,
-                        )
-                        working_item['correction_id'] = _mint_fresh_clarification_cid()
+                        for tok in missing_ambig_tokens:
+                            _add_clarification_receipt_id(
+                                working_item, tok, ambiguous=True,
+                            )
+                        if needs_live_rotation:
+                            working_item['correction_id'] = _mint_fresh_clarification_cid()
                         ambiguous_reassigned = True
                     if not row_unique_tokens:
                         updated.append(working_item)

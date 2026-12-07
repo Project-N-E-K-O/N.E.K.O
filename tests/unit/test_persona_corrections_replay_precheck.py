@@ -2287,6 +2287,82 @@ async def test_amark_clarification_surfaced_acknowledges_all_matching_tokens_for
     assert rows_retry[0]["clarification_ask_count"] == 1
 
 
+@pytest.mark.asyncio
+async def test_amark_clarification_surfaced_persists_ambiguity_on_alias_matching_row_too(
+    tmp_path,
+):
+    """When receipt token 'x' matches row A's live ID and row B's clarification_receipt_id
+    (row B has a distinct live ID 'y'), processing 'x' must persist 'x' into
+    ambiguous_clarification_receipt_ids on BOTH A and B so pruning A later does not turn a
+    late receipt for 'x' into a unique match that increments B's clarification_ask_count."""
+    from config import PERSONA_CLARIFICATION_PASS_COOLDOWN_HOURS
+    from memory.persona import corrections as corrections_mod
+
+    pm, _ = _install(str(tmp_path))
+    await _seed_master_fact(pm, "Xiaotian", "Alias collide A old")
+    await _seed_master_fact(pm, "Xiaotian", "Alias collide B old")
+    t0 = 1_700_000_000.0
+    await corrections_mod.atomic_write_json_async(
+        pm._corrections_path("Xiaotian"),
+        [
+            {
+                "correction_id": "cross_alias_x",
+                "entity": "master",
+                "old_text": "Alias collide A old",
+                "new_text": "Alias collide A new",
+                "status": "needs_confirm",
+                "clarification_marked_at": t0,
+                "clarification_ask_count": 0,
+                "clarification_last_surfaced_at": None,
+                "created_at": "2026-01-01T00:00:00",
+            },
+            {
+                "correction_id": "distinct_live_y",
+                "clarification_receipt_id": "cross_alias_x",
+                "entity": "master",
+                "old_text": "Alias collide B old",
+                "new_text": "Alias collide B new",
+                "status": "needs_confirm",
+                "clarification_marked_at": t0 + 10.0,
+                "clarification_ask_count": 0,
+                "clarification_last_surfaced_at": None,
+                "created_at": "2026-01-02T00:00:00",
+            },
+        ],
+        indent=2,
+        ensure_ascii=False,
+    )
+
+    assert await pm.amark_clarification_surfaced(
+        "Xiaotian", ["cross_alias_x"], count_ask=False, now=t0 + 60.0,
+    ) == ["cross_alias_x"]
+    after_first = await pm.aload_pending_corrections("Xiaotian")
+    assert after_first[0]["correction_id"] != "cross_alias_x"
+    assert "cross_alias_x" in (after_first[0].get("ambiguous_clarification_receipt_ids") or [])
+    assert after_first[1]["correction_id"] == "distinct_live_y"
+    assert "cross_alias_x" in (after_first[1].get("ambiguous_clarification_receipt_ids") or [])
+
+    # Prune row A after its underlying fact is removed from persona.
+    persona = await pm.aensure_persona("Xiaotian")
+    facts = pm._get_section_facts(persona, "master")
+    facts[:] = [e for e in facts if e.get("text") != "Alias collide A old"]
+    await pm.asave_persona("Xiaotian", persona)
+    t_prune = t0 + 60.0 + (PERSONA_CLARIFICATION_PASS_COOLDOWN_HOURS + 1) * 3600.0
+    assert await pm.aprune_settled_clarifications("Xiaotian", now=t_prune) == 1
+
+    # Late delivery receipt for 'cross_alias_x' must NOT increment surviving row B.
+    t_late = t_prune + 10.0
+    assert await pm.amark_clarification_surfaced(
+        "Xiaotian", ["cross_alias_x"], count_ask=True, now=t_late,
+    ) == ["cross_alias_x"]
+    survivors = await pm.aload_pending_corrections("Xiaotian")
+    assert len(survivors) == 1
+    assert survivors[0]["old_text"] == "Alias collide B old"
+    assert survivors[0]["clarification_ask_count"] == 0
+    assert pm._read_clarification_last_surfaced_at("Xiaotian", now=t_late) == t_late
+
+
+
 
 
 
