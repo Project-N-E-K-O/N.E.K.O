@@ -100,6 +100,11 @@ class _KnowledgeVectorsMixin:
             self._vectors_dirty = False
             self._vector_generation += 1
 
+    def _invalidate_archive_seeds(self, *archive_sha256s: str) -> None:
+        """Forget successful seeds for rewritten index rows under the write lock."""
+        if any(archive_sha256s):
+            self._seeded_artifacts = {key for key in self._seeded_artifacts if key[0] not in archive_sha256s}
+
     def _start_vector_refresh(
         self, key: tuple[int, str], rebuild: Callable[[], Coroutine[Any, Any, bool]],
         completed: Callable[[asyncio.Task[bool]], None],
@@ -248,12 +253,17 @@ class _KnowledgeVectorsMixin:
         return record.pack_sha256, self._store._spec_hash(specification), others
 
     def _reconcile_chunk_counts_blocking(self) -> None:
-        """Repair a failed replan flush under the existing mutation lock."""
+        """Repair index rows and counts after a failed mutation, under the write lock."""
         from . import service as _svc
         if not self._pending_chunk_reconcile:
             return
-        counts = self._store.chunk_stats(None)
         registry = self._registry
+        # A failed first import can leave committed index rows without a
+        # registry entry if its rollback also failed. Retry that removal before
+        # allowing the next import to rely on the registered footprint.
+        for pack_id in self._store.pack_versions().keys() - registry.packs.keys():
+            self._store.delete_pack(pack_id)
+        counts = self._store.chunk_stats(None)
         for pack_id, record in registry.packs.items():
             chunks = counts.get(pack_id, {}).get("total", 0)
             if pack_id in self._broken_packs:

@@ -432,6 +432,51 @@ async def test_requeueing_and_answering_closed_clean_up_on_cancellation_and_rele
     assert comm.id in mgr._answering_closed
     mgr._answering_closed.discard(comm.id)
 
+    # 5. _answering_closed overlapping handoff: if an earlier _answer_closed still holds
+    # _answering_closed while a freshly opened session accepts held_answer and closes,
+    # _release_and_handoff_closed_answer must STILL hand off the accepted answer and keep
+    # _answering_closed active after the earlier claim releases.
+    earlier_release = mgr._claim_answering_closed(comm.id)
+    assert comm.id in mgr._answering_closed and mgr._answering_closed_refs.get(comm.id) == 1
+
+    handoff_started = asyncio.Event()
+    handoff_gate = asyncio.Event()
+    handed_texts: list[str] = []
+
+    async def fake_overlapping_answer_closed(
+        cid: str,
+        text: str,
+        *,
+        claimed: bool = False,
+        release_claim: Any = None,
+        **_kw: Any,
+    ) -> bool:
+        assert claimed and release_claim is not None
+        handed_texts.append(text)
+        handoff_started.set()
+        try:
+            await handoff_gate.wait()
+        finally:
+            release_claim()
+        return True
+
+    monkeypatch.setattr(mgr, "_answer_closed", fake_overlapping_answer_closed)
+    assert await mgr._release_and_handoff_closed_answer(comm.id, kept="accepted second answer") is True
+    await asyncio.wait_for(handoff_started.wait(), timeout=5.0)
+    assert handed_texts == ["accepted second answer"]
+    assert mgr._answering_closed_refs.get(comm.id) == 2
+
+    # Earlier _answer_closed unwinds: fence MUST stay active for the overlapping handoff.
+    earlier_release()
+    assert comm.id in mgr._answering_closed
+    assert mgr._answering_closed_refs.get(comm.id) == 1
+
+    # Overlapping handoff finishes: both _answering_closed and _answering_closed_refs clear cleanly.
+    handoff_gate.set()
+    await let_go(host)
+    assert comm.id not in mgr._answering_closed
+    assert comm.id not in mgr._answering_closed_refs
+
 
 async def test_memory_tables_prune_on_terminal_settle_and_keep_owed_usage_locks(hosts, tmp_path, monkeypatch):
     """Terminal commissions prune _session_of and idle per-session tables while preserving owed-usage locks."""

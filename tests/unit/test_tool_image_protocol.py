@@ -359,6 +359,7 @@ def _offline_session(
     vision_base_url="https://vision.test/v1",
     use_genai=False,
     switch_error=None,
+    vision_api_protocol="",
 ):
     """A real ``OmniOfflineClient`` wearing only the fields the route reads.
 
@@ -370,6 +371,7 @@ def _offline_session(
     session.model = model
     session.vision_model = vision_model
     session.vision_base_url = vision_base_url
+    session.vision_api_protocol = vision_api_protocol
     session._use_genai_sdk = use_genai
     session._genai_tools_unsupported = False
     session.switched = []
@@ -573,7 +575,8 @@ async def test_a_vision_model_on_the_same_transport_is_switched_into(monkeypatch
     session = _offline_session(
         model="gemini-2.0-flash",
         vision_model="gemini-2.0-pro",
-        vision_base_url="",
+        vision_base_url="https://generativelanguage.googleapis.com/v1beta",
+        vision_api_protocol="gemini",
         use_genai=True,
     )
 

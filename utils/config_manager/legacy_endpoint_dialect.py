@@ -286,3 +286,60 @@ def legacy_provider_hint(base_url: str | None) -> str:
     if host == LEGACY_OPENAI_PROBE_HOST:
         return "openai"
     return ""
+
+
+# ── Free service and model-name rules (reference for the before/after tests) ──
+#
+# Whether a slot was the free service, and which free route it took, used to be
+# read from the address (``lanlan.tech`` / ``lanlan.app`` substrings) and the
+# model name. Production now takes "free" from the explicit type and the route
+# from utils.free_route; these reproduce the old checks verbatim so the tests
+# can compare both on every address the product produces.
+
+LEGACY_FREE_TIER_HOSTS: frozenset[str] = frozenset({
+    "www.lanlan.tech", "lanlan.tech", "www.lanlan.app", "lanlan.app",
+})
+LEGACY_FREE_TIER_LOGPROB_ENDPOINTS: dict[str, frozenset[str]] = {
+    "www.lanlan.tech": frozenset({"/text/v1"}),
+    "lanlan.tech": frozenset({"/text/v1"}),
+}
+
+
+def legacy_free_mainland_voice_route(core_api_type: str | None, url: str | None) -> bool:
+    """Free preset voices offered / delivered: core type free and ``lanlan.tech`` in the URL."""
+    return core_api_type == "free" and "lanlan.tech" in (url or "")
+
+
+def legacy_is_lanlan_app_url(url: str | None) -> bool:
+    """StepFun-protocol TTS (worker and voice preview): ``lanlan.app`` in the URL it built."""
+    return "lanlan.app" in (url or "")
+
+
+def legacy_free_domain_route(core_api_type: str | None, url: str | None, domain: str) -> bool:
+    """The native voice registry's free route test: type free and the host on ``domain``."""
+    raw_url = str(url or "").strip()
+    hostname = (urlparse(raw_url if "://" in raw_url else f"//{raw_url}").hostname or "").lower()
+    return str(core_api_type or "").lower() == "free" and (hostname == domain or hostname.endswith(f".{domain}"))
+
+
+def legacy_free_tier_host(url: str | None) -> bool:
+    """Decision routing: the endpoint's host is one of the free tier's hosts."""
+    return (urlsplit(str(url or "").strip()).hostname or "").lower() in LEGACY_FREE_TIER_HOSTS
+
+
+def legacy_free_tier_logprob_endpoint(url: str | None) -> bool:
+    """Decision routing: the chat endpoint is the mainland free text endpoint."""
+    parts = urlsplit(str(url or "").strip())
+    host = (parts.hostname or "").lower()
+    path = (parts.path or "").rstrip("/").lower()
+    return path in LEGACY_FREE_TIER_LOGPROB_ENDPOINTS.get(host, ())
+
+
+def legacy_is_native_genai_model_route(model: str | None, base_url: str | None) -> bool:
+    """The model-name half of the old native-Gemini route test: no URL and a Gemini model."""
+    return not (base_url or "").lower() and "gemini" in (model or "").lower()
+
+
+def legacy_is_free_silence_timeout(api_type: str | None, model: str | None) -> bool:
+    """Silence-timeout reason: api type free, or ``free`` anywhere in the model name."""
+    return str(api_type or "").lower() == "free" or "free" in str(model or "").lower()

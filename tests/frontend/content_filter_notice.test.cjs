@@ -1,0 +1,385 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+
+const root = path.resolve(__dirname, '../..');
+const i18nSource = fs.readFileSync(path.join(root, 'static/i18n-i18next.js'), 'utf8');
+const wsSource = fs.readFileSync(path.join(root, 'static/app/app-websocket.js'), 'utf8');
+const LOCALES = ['en', 'es', 'ja', 'ko', 'pt', 'ru', 'zh-CN', 'zh-TW'];
+
+function loadTranslateStatusMessage(locale) {
+    const errors = require(path.join(root, 'static/locales', `${locale}.json`)).errors;
+    const start = i18nSource.indexOf('    function looksLikeApiKeyRejected(');
+    const end = i18nSource.indexOf('\n})();', start);
+    assert.ok(start >= 0 && end > start, 'Failed to extract translateStatusMessage');
+    const ctx = {
+        window: {},
+        i18next: {
+            t(key) {
+                if (key.startsWith('errors.')) {
+                    const sub = key.slice('errors.'.length);
+                    return errors[sub] || key;
+                }
+                return key;
+            },
+        },
+    };
+    vm.runInNewContext(`${i18nSource.slice(start, end)}\nglobalThis.__tx = translateStatusMessage;`, ctx);
+    return ctx.__tx;
+}
+
+function buildWebsocketStatusHarness(locale) {
+    const translateStatusMessage = loadTranslateStatusMessage(locale);
+    const localeJson = require(path.join(root, 'static/locales', `${locale}.json`));
+
+    const helperStart = wsSource.indexOf('    function flushRealisticBufferOnTurnEnd() {');
+    const helperEnd = wsSource.indexOf('    function clearPendingUserActivityCancel()', helperStart);
+    assert.ok(helperStart >= 0 && helperEnd > helperStart, 'Failed to slice partial policy defer helpers');
+
+    const statusStart = wsSource.indexOf("                    var criticalErrorCodes = ['SESSION_START_CRITICAL'");
+    const statusEnd = wsSource.indexOf("                    if (statusCode === 'CHARACTER_DISCONNECTED')", statusStart);
+    assert.ok(statusStart >= 0 && statusEnd > statusStart, 'Failed to slice status handler');
+
+    const discardStart = wsSource.indexOf('                    var _isResponseTooLong = false;');
+    const discardEnd = wsSource.indexOf('                // -------- user_transcript_preview', discardStart);
+    assert.ok(discardStart >= 0 && discardEnd > discardStart, 'Failed to slice response_discarded tail');
+
+    const turnAbandonedStart = wsSource.indexOf("                } else if (response.type === 'system' && response.data === 'turn abandoned') {");
+    const turnAbandonedEnd = wsSource.indexOf('                // -------- system turn end (agent_callback', turnAbandonedStart);
+    assert.ok(turnAbandonedStart >= 0 && turnAbandonedEnd > turnAbandonedStart, 'Failed to slice turn abandoned handler');
+
+    const toasts = [];
+    const appendedStatus = [];
+    const outputTimeline = [];
+    const clearedRollbacks = [];
+    let hidePreparingCount = 0;
+    const S = {
+        pendingTextTurnSubmitAt: 123456,
+        _lastAutoCloseMicToastAt: 0,
+    };
+    const listeners = {};
+    const window = {
+        _realisticGeminiVersion: 1,
+        _realisticGeminiQueue: [],
+        _realisticGeminiBuffer: '',
+        _isProcessingRealisticQueue: false,
+        addEventListener(name, fn) {
+            listeners[name] = listeners[name] || [];
+            listeners[name].push(fn);
+        },
+        dispatchEvent(evt) {
+            const list = listeners[evt.type] || [];
+            for (const fn of list) fn(evt);
+        },
+        t(key) {
+            const parts = key.split('.');
+            let cur = localeJson;
+            for (const p of parts) cur = cur && cur[p];
+            return typeof cur === 'string' ? cur : key;
+        },
+        translateStatusMessage,
+        hideVoicePreparingToast() {
+            hidePreparingCount += 1;
+        },
+        showStatusToast(message, duration, options) {
+            toasts.push({ message, duration, options });
+        },
+        reactChatWindowHost: {
+            rollbackLastDraft() {},
+            clearPendingRollbackDraft(id) {
+                clearedRollbacks.push(id || null);
+            },
+        },
+        _lastSubmittedRequestId: 'req-1',
+        _lastSubmittedText: 'sensitive text',
+    };
+
+    const scheduledTimers = [];
+    const clearedTimerIds = [];
+    let nextTimerId = 1;
+    function fakeSetTimeout(fn, ms) {
+        const id = nextTimerId++;
+        scheduledTimers.push({ id, fn, ms, cleared: false });
+        return id;
+    }
+    function fakeClearTimeout(id) {
+        clearedTimerIds.push(id);
+        const entry = scheduledTimers.find(t => t.id === id);
+        if (entry) entry.cleared = true;
+    }
+
+    const helperScope = {
+        window,
+        S,
+        appendAssistantStatusMessage: text => {
+            appendedStatus.push(text);
+            outputTimeline.push(text);
+        },
+        resolveAssistantLifecycleTurnId: () => 'turn-1',
+        emitAssistantLifecycleEvent: () => {},
+        setTimeout: fakeSetTimeout,
+        clearTimeout: fakeClearTimeout,
+        console: { log() {}, warn() {}, error() {} },
+        document: { getElementById() { return null; } },
+    };
+    window.processRealisticQueue = function () {
+        while (Array.isArray(window._realisticGeminiQueue) && window._realisticGeminiQueue.length > 0) {
+            const item = window._realisticGeminiQueue.shift();
+            if (item && item.text) outputTimeline.push(item.text);
+        }
+        window._isProcessingRealisticQueue = false;
+        window.dispatchEvent({ type: 'neko-realistic-queue-idle' });
+    };
+    const helperFns = vm.runInNewContext(
+        `${wsSource.slice(helperStart, helperEnd)}
+        window.addEventListener('neko-realistic-queue-idle', function () { flushPendingPartialPolicyStatus(false); });
+        ({ flushRealisticBufferOnTurnEnd, hasPendingRealisticOutputBacklog, clearPendingPartialPolicyStatus, flushPendingPartialPolicyStatus, schedulePartialPolicyStatusMessage });`,
+        helperScope,
+    );
+
+    const statusRunner = vm.runInNewContext(
+        `(function(response, statusCode, statusPayload, statusDetails, S, appendAssistantStatusMessage, clearPendingRollbackForRequest, chatContainer, schedulePartialPolicyStatusMessage, clearPendingPartialPolicyStatus) {
+            ${wsSource.slice(statusStart, statusEnd)}
+        })`,
+        {
+            window,
+            console: { log() {}, warn() {}, error() {} },
+            document: { getElementById() { return null; } },
+        },
+    );
+
+    const discardRunner = vm.runInNewContext(
+        `(function(response, S, appendAssistantStatusMessage, chatContainer, clearPendingPartialPolicyStatus) {
+            ${wsSource.slice(discardStart, discardEnd)}
+        })`,
+        {
+            window,
+            console: { log() {}, warn() {}, error() {} },
+            document: { getElementById() { return null; } },
+        },
+    );
+
+    const turnAbandonedRunner = vm.runInNewContext(
+        `(function(response, clearPendingRollbackForRequest, clearPendingPartialPolicyStatus) {
+            if (false) {
+            ${wsSource.slice(turnAbandonedStart, turnAbandonedEnd)}
+            }
+        })`,
+        {
+            window,
+            console: { log() {}, warn() {}, error() {} },
+        },
+    );
+
+    return {
+        S,
+        window,
+        toasts,
+        appendedStatus,
+        outputTimeline,
+        clearedRollbacks,
+        scheduledTimers,
+        clearedTimerIds,
+        flushRealisticBufferOnTurnEnd: helperFns.flushRealisticBufferOnTurnEnd,
+        flushPendingPartialPolicyStatus: helperFns.flushPendingPartialPolicyStatus,
+        getHidePreparingCount: () => hidePreparingCount,
+        runStatus(payload, requestId = 'req-1') {
+            const raw = JSON.stringify(payload);
+            statusRunner(
+                { type: 'status', message: raw, request_id: requestId },
+                payload.code,
+                payload,
+                payload.details || null,
+                S,
+                text => {
+                    appendedStatus.push(text);
+                    outputTimeline.push(text);
+                },
+                id => window.reactChatWindowHost.clearPendingRollbackDraft(id),
+                () => null,
+                helperFns.schedulePartialPolicyStatusMessage,
+                helperFns.clearPendingPartialPolicyStatus,
+            );
+        },
+        runDiscard(payload, requestId = 'req-1') {
+            discardRunner(
+                {
+                    type: 'response_discarded',
+                    will_retry: false,
+                    request_id: requestId,
+                    message: JSON.stringify(payload),
+                },
+                S,
+                text => appendedStatus.push(text),
+                () => null,
+                helperFns.clearPendingPartialPolicyStatus,
+            );
+        },
+        runTurnAbandoned(requestId = 'req-1') {
+            turnAbandonedRunner(
+                {
+                    type: 'system',
+                    data: 'turn abandoned',
+                    request_id: requestId,
+                },
+                id => window.reactChatWindowHost.clearPendingRollbackDraft(id),
+                helperFns.clearPendingPartialPolicyStatus,
+            );
+        },
+    };
+}
+
+for (const locale of LOCALES) {
+    test(`${locale}: translateStatusMessage formats policy violation cleanly without English prose`, () => {
+        const tx = loadTranslateStatusMessage(locale);
+        const msg = tx(JSON.stringify({
+            code: 'API_POLICY_VIOLATION',
+            details: {
+                msg: 'LLM completion was blocked by upstream safety policy.',
+                finish_reason: 'content_filter',
+                block_reason: 'FinishReason.STOP',
+            },
+        }));
+        assert.ok(!msg.includes('{{msg}}'), 'raw {{msg}} leaked');
+        assert.ok(!msg.includes('LLM completion was blocked'), 'backend English prose leaked');
+        assert.ok(msg.includes('[content_filter]'), `expected [content_filter] in ${msg}`);
+        assert.ok(!msg.includes('STOP'), 'STOP must be suppressed');
+        assert.ok(msg.includes('N.E.K.O.'), `expected N.E.K.O. disclaimer in ${msg}`);
+
+        const partial = tx({
+            code: 'API_POLICY_VIOLATION_PARTIAL',
+            details: { finish_reason: 'SAFETY', block_reason: 'BlockedReason.SAFETY' },
+        });
+        assert.ok(partial.includes('[SAFETY]'), `expected deduplicated [SAFETY] in ${partial}`);
+        assert.ok(!partial.includes('SAFETY / SAFETY'), 'duplicate reason token not deduplicated');
+    });
+
+    test(`${locale}: websocket status and response_discarded surface important toast + chat bubble`, () => {
+        const h = buildWebsocketStatusHarness(locale);
+        h.runStatus({ code: 'API_POLICY_VIOLATION', details: { finish_reason: 'content_filter' } }, 'req-1');
+
+        assert.equal(h.getHidePreparingCount(), 1);
+        assert.equal(h.S.pendingTextTurnSubmitAt, 0);
+        assert.deepEqual(h.clearedRollbacks, ['req-1']);
+        assert.equal(h.toasts.length, 1);
+        assert.equal(h.toasts[0].duration, 8000);
+        assert.equal(h.toasts[0].options.important, true);
+        assert.ok(h.toasts[0].message.includes('[content_filter]'));
+        assert.equal(h.appendedStatus.length, 1);
+        assert.equal(h.appendedStatus[0], h.toasts[0].message);
+
+        h.runDiscard({ code: 'API_POLICY_VIOLATION', details: { finish_reason: 'content_filtering' } }, 'req-2');
+        assert.equal(h.toasts.length, 2);
+        assert.equal(h.toasts[1].duration, 8000);
+        assert.equal(h.toasts[1].options.important, true);
+        assert.ok(h.toasts[1].message.includes('[content_filtering]'));
+        assert.equal(h.appendedStatus.length, 2);
+        assert.equal(h.appendedStatus[1], h.toasts[1].message);
+    });
+}
+
+test('API_POLICY_VIOLATION_PARTIAL defers bubble until realistic queue finishes draining', () => {
+    const h = buildWebsocketStatusHarness('zh-CN');
+    h.window._isProcessingRealisticQueue = true;
+    h.window._realisticGeminiQueue = [{ text: '后半句' }];
+
+    h.runStatus({ code: 'API_POLICY_VIOLATION_PARTIAL', details: { finish_reason: 'content_filter' } }, 'req-partial');
+
+    assert.equal(h.toasts.length, 1);
+    assert.equal(h.toasts[0].duration, 8000);
+    assert.equal(h.toasts[0].options.important, true);
+    assert.equal(h.appendedStatus.length, 0, 'must wait for realistic queue to drain before appending bubble');
+
+    h.window._isProcessingRealisticQueue = false;
+    h.window._realisticGeminiQueue = [];
+    h.window.dispatchEvent({ type: 'neko-realistic-queue-idle' });
+
+    assert.equal(h.appendedStatus.length, 1);
+    assert.equal(h.appendedStatus[0], h.toasts[0].message);
+});
+
+test('API_POLICY_VIOLATION_PARTIAL timer skips stale version and waits for long queues past 30s', () => {
+    // 1) Long queue (>30s): 30s timer sees active processing + matching version -> defers instead of premature append.
+    const h = buildWebsocketStatusHarness('en');
+    h.window._isProcessingRealisticQueue = true;
+    h.window._realisticGeminiQueue = [{ text: 'still playing after 30s' }];
+
+    h.runStatus({ code: 'API_POLICY_VIOLATION_PARTIAL', details: { finish_reason: 'content_filter' } }, 'req-long');
+    assert.equal(h.scheduledTimers.length, 1);
+    assert.equal(h.appendedStatus.length, 0);
+
+    // Fire 30s timer while queue is still draining: must re-arm 5s timer and still not append mid-queue.
+    h.scheduledTimers[0].fn();
+    assert.equal(h.appendedStatus.length, 0);
+    assert.equal(h.scheduledTimers.length, 2);
+    assert.equal(h.scheduledTimers[1].ms, 5000);
+
+    // Once queue finishes draining, neko-realistic-queue-idle appends after final sentence.
+    h.window._isProcessingRealisticQueue = false;
+    h.window._realisticGeminiQueue = [];
+    h.window.dispatchEvent({ type: 'neko-realistic-queue-idle' });
+    assert.equal(h.appendedStatus.length, 1);
+
+    // 2) Stale version: if _realisticGeminiVersion advanced while timer was pending, timer drops notice cleanly.
+    const h2 = buildWebsocketStatusHarness('en');
+    h2.window._isProcessingRealisticQueue = true;
+    h2.window._realisticGeminiQueue = [{ text: 'old session line' }];
+    h2.runStatus({ code: 'API_POLICY_VIOLATION_PARTIAL', details: { finish_reason: 'content_filter' } }, 'req-old');
+    h2.window._realisticGeminiVersion += 1;
+    h2.window._isProcessingRealisticQueue = false;
+    h2.window._realisticGeminiQueue = [];
+    h2.scheduledTimers[0].fn();
+    assert.equal(h2.appendedStatus.length, 0);
+    assert.equal(h2.S._pendingPartialPolicyNotice, null);
+});
+
+test('turn abandoned clears pending partial policy notice even when buffer has leftover text', () => {
+    const h = buildWebsocketStatusHarness('zh-CN');
+    h.window._realisticGeminiBuffer = '半句残留';
+    h.window._isProcessingRealisticQueue = false;
+
+    h.runStatus({ code: 'API_POLICY_VIOLATION_PARTIAL', details: { finish_reason: 'content_filter' } }, 'req-abandoned');
+    assert.ok(h.S._pendingPartialPolicyNotice);
+    assert.equal(h.scheduledTimers.length, 1);
+
+    h.runTurnAbandoned('req-abandoned');
+    assert.equal(h.S._pendingPartialPolicyNotice, null);
+    assert.equal(h.scheduledTimers[0].cleared, true);
+    assert.equal(h.appendedStatus.length, 0);
+
+    // Firing the old timer (if somehow invoked) must stay a no-op.
+    h.scheduledTimers[0].fn();
+    assert.equal(h.appendedStatus.length, 0);
+});
+
+test('API_POLICY_VIOLATION_PARTIAL 30s timer waits while buffer holds un-flushed fragment and appends only after turn-end flush', () => {
+    const h = buildWebsocketStatusHarness('en');
+    h.window._realisticGeminiBuffer = 'trailing fragment without punctuation';
+    h.window._isProcessingRealisticQueue = false;
+
+    h.runStatus({ code: 'API_POLICY_VIOLATION_PARTIAL', details: { finish_reason: 'content_filter' } }, 'req-frag');
+    assert.equal(h.toasts.length, 1);
+    assert.equal(h.toasts[0].options.important, true);
+    assert.ok(h.S._pendingPartialPolicyNotice);
+    assert.equal(h.scheduledTimers.length, 1);
+    assert.deepEqual(h.outputTimeline, []);
+
+    // Even after 30s with idle queue, do not inject notice before buffered fragment flushes.
+    h.scheduledTimers[0].fn();
+    assert.deepEqual(h.outputTimeline, []);
+    assert.equal(h.appendedStatus.length, 0);
+    assert.equal(h.scheduledTimers.length, 2);
+    assert.equal(h.scheduledTimers[1].ms, 5000);
+    assert.ok(h.S._pendingPartialPolicyNotice);
+
+    // Delayed turn-end flush emits the buffered fragment first, then appends the policy notice strictly after it.
+    h.flushRealisticBufferOnTurnEnd();
+    assert.equal(h.S._pendingPartialPolicyNotice, null);
+    assert.equal(h.scheduledTimers[1].cleared, true);
+    assert.deepEqual(h.outputTimeline, [
+        'trailing fragment without punctuation',
+        h.toasts[0].message,
+    ]);
+});

@@ -394,6 +394,7 @@ async def _build_and_register_game_session(
             char_info.get('base_url', ''),
             char_info.get('model', ''),
             char_info.get('api_type', ''),
+            char_info.get('api_protocol', ''),
         ),
         'last_activity': time.time(),
         'lock': asyncio.Lock(),
