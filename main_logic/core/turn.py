@@ -1720,7 +1720,7 @@ class TurnMixin:
         if self._open_reply_turn is reply_turn:
             self._open_reply_turn = None
 
-    def _carry_reply_turn(self, previous_speech_id: str | None) -> None:
+    def _carry_reply_turn(self, previous_speech_id: str | None, *, reply_in_progress: bool = False) -> None:
         """Move the open reply onto the speech id that just replaced ``previous_speech_id``.
 
         Only for the two rotations that start no turn. After the hot-swap
@@ -1730,7 +1730,8 @@ class TurnMixin:
         remaining steps must keep treating that reply as the owner.
         """
         reply_turn = getattr(self, "_open_reply_turn", None)
-        if reply_turn is not None and reply_turn.speech_id == previous_speech_id:
+        moved_open_reply = reply_turn is not None and reply_turn.speech_id == previous_speech_id
+        if moved_open_reply:
             reply_turn.speech_id = self.current_speech_id
         # A turn she started herself stays hers under the new id.
         hers = bool(previous_speech_id) and getattr(self, "_assistant_turn_speech_id", None) == previous_speech_id
@@ -1745,7 +1746,14 @@ class TurnMixin:
         # under the new id (_note_turn_toolkit_state).
         from main_logic.toolkit.turn_check import carry_user_turn_serial
 
-        carry_user_turn_serial(self, previous_speech_id, self.current_speech_id, pin_unknown=not hers)
+        # An old id never noted is pinned only for a reply still under way
+        # (``reply_in_progress``: a truncation recovery re-speaking it; or the
+        # open reply moved here). An idle hot swap leaves the new id unnoted,
+        # for the user's next words (_note_user_turn).
+        carry_user_turn_serial(
+            self, previous_speech_id, self.current_speech_id,
+            pin_unknown=not hers and (moved_open_reply or reply_in_progress),
+        )
 
     def _reply_turn_is_current(self, reply_turn: _ReplyTurn) -> bool:
         """Does this reply still own the host's turn?
@@ -2214,7 +2222,7 @@ class TurnMixin:
                         self._tts_done_queued_for_turn = False
                         self._tts_done_pending_until_ready = False
                         # Only speech id changed within the same turn; this reply retains ownership.
-                        self._carry_reply_turn(replaced_speech_id)
+                        self._carry_reply_turn(replaced_speech_id, reply_in_progress=True)
                 else:
                     recovery_turn_id = self.current_speech_id
 

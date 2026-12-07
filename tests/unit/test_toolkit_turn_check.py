@@ -594,6 +594,34 @@ def test_a_continuation_of_an_unnoted_reply_keeps_its_user_turn(monkeypatch):
 
 
 def test_a_carried_unnoted_reply_keeps_its_user_turn():
+    from main_logic.core.turn import TurnMixin, _ReplyTurn
+
+    turn = _Turn()
+    turn._user_turn_serial = 1
+    turn._user_turn_serial_by_speech_id = {}
+    turn._assistant_turn_speech_id = None
+    # A truncation recovery re-speaks the reply under a new id.
+    turn._open_reply_turn = None
+    turn.current_speech_id = "a2"
+    TurnMixin._carry_reply_turn(turn, "a", reply_in_progress=True)
+    # A hot swap moves the open reply.
+    turn._open_reply_turn = _ReplyTurn(speech_id="b")
+    turn.current_speech_id = "b2"
+    TurnMixin._carry_reply_turn(turn, "b")
+    turn._user_turn_serial = 2
+    assert tc.user_turn_serial_of(turn, "a2") == 1
+    assert tc.user_turn_serial_of(turn, "b2") == 1
+    # A turn she started is not pinned.
+    turn._open_reply_turn = None
+    turn._assistant_turn_speech_id = "h"
+    turn.current_speech_id = "h2"
+    TurnMixin._carry_reply_turn(turn, "h", reply_in_progress=True)
+    assert not tc.user_turn_serial_is_noted(turn, "h2")
+
+
+def test_an_idle_hot_swap_leaves_the_next_user_turn_its_own_serial():
+    # Native transcription without server VAD: the id current after a
+    # response.done was never noted; an idle hot swap rotates it.
     from main_logic.core.turn import TurnMixin
 
     turn = _Turn()
@@ -601,15 +629,15 @@ def test_a_carried_unnoted_reply_keeps_its_user_turn():
     turn._user_turn_serial_by_speech_id = {}
     turn._open_reply_turn = None
     turn._assistant_turn_speech_id = None
-    turn.current_speech_id = "a2"
-    TurnMixin._carry_reply_turn(turn, "a")
-    turn._user_turn_serial = 2
-    assert tc.user_turn_serial_of(turn, "a2") == 1
-    # A turn she started is not pinned.
-    turn._assistant_turn_speech_id = "h"
-    turn.current_speech_id = "h2"
-    TurnMixin._carry_reply_turn(turn, "h")
-    assert not tc.user_turn_serial_is_noted(turn, "h2")
+    turn.current_speech_id = "idle-2"
+    TurnMixin._carry_reply_turn(turn, "idle-1")
+    assert not tc.user_turn_serial_is_noted(turn, "idle-2")
+    turn._master_emotion = None
+    turn._turn_dispatcher = type("_Dispatcher", (), {"note_user_message": lambda self, **kw: None})()
+    TurnMixin._note_user_turn(turn, text="")
+    message: dict = {}
+    turn.note(message, speech_id="idle-2")
+    assert message["user_turn_serial"] == 2
 
 
 def test_a_toolkit_call_notes_its_user_turn_on_arrival(monkeypatch):
@@ -814,3 +842,23 @@ def test_a_bound_grant_covers_the_turns_tool_continuation(monkeypatch):
     mgr.current_speech_id = "callback-1-cont"
     assert tc.grant_allows(mgr, mgr._toolkit_turn_lineage("callback-1-cont"))
     assert _call(mgr, {"component": "music", "action": "play", "song": "晴天"}).output["status"] == "handed_to_player"
+
+
+def test_only_a_reply_under_way_pins_an_unnoted_id_when_carried():
+    # The truncation recovery re-speaks a reply under way; the hot swap may
+    # be idle and relies on the open reply it moves.
+    import inspect
+
+    from main_logic.core.lifecycle import LifecycleMixin
+    from main_logic.core.turn import TurnMixin
+
+    calls = [
+        line.strip() for line in inspect.getsource(TurnMixin).splitlines()
+        if "self._carry_reply_turn(" in line
+    ]
+    assert calls == ["self._carry_reply_turn(replaced_speech_id, reply_in_progress=True)"]
+    calls = [
+        line.strip() for line in inspect.getsource(LifecycleMixin).splitlines()
+        if "self._carry_reply_turn(" in line
+    ]
+    assert calls == ["self._carry_reply_turn(replaced_speech_id)"]
