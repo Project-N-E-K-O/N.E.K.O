@@ -45,6 +45,8 @@ from __future__ import annotations
 import urllib.parse
 from typing import Any, Mapping
 
+from utils.free_route import free_route_region, is_free_mainland_route
+
 from .schema import infer_decision_protocol, is_native_decision_protocol
 
 ROUTE_NATIVE = "native"
@@ -70,22 +72,15 @@ SITE_TURN_CHECK = "turn_check"
 # chat caps top_logprobs at 5 and has a native decision model anyway.
 LOGPROB_CHAT_DIALECTS = frozenset({"doubao", "deepseek", "kimi", "step"})
 
-# The built-in free tier. Its gateways take a request only by fixed opening
-# words of the prompt, so a question written for this rework is turned away
-# ("you are not using Lanlan") until the gateway registers it. Until then the
-# free tier keeps every site's own chat request unchanged (owner, 2026-11-28);
-# the domestic gateway, which is Doubao behind it, joins the rehost route when
+# The built-in free tier (request dialect ``free``, the provider the user
+# chose). Its gateways take a request only by fixed opening words of the
+# prompt, so a question written for this rework is turned away ("you are not
+# using Lanlan") until the gateway registers it. Until then the free tier keeps
+# every site's own chat request unchanged (owner, 2026-11-28); the mainland
+# route's text endpoint, which is Doubao behind it, joins the rehost route when
 # FREE_TIER_NEW_PROMPTS_ENABLED is switched on.
-FREE_TIER_HOSTS = frozenset({
-    "www.lanlan.tech",
-    "lanlan.tech",
-    "www.lanlan.app",
-    "lanlan.app",
-})
-FREE_TIER_LOGPROB_ENDPOINTS: dict[str, frozenset[str]] = {
-    "www.lanlan.tech": frozenset({"/text/v1"}),
-    "lanlan.tech": frozenset({"/text/v1"}),
-}
+FREE_TIER_DIALECT = "free"
+FREE_TIER_LOGPROB_PATH = "/text/v1"
 FREE_TIER_NEW_PROMPTS_ENABLED = False
 
 # Native decision endpoints that only some sites use, by the decision slot's
@@ -98,8 +93,8 @@ NATIVE_DECISION_SITES_BY_DIALECT: dict[str, frozenset[str]] = {
 }
 
 
-def _host(url: Any) -> str:
-    return (urllib.parse.urlsplit(str(url or "").strip()).hostname or "").lower()
+def _is_free_tier(config: Mapping[str, Any]) -> bool:
+    return str(config.get("api_protocol") or "").strip().lower() == FREE_TIER_DIALECT
 
 
 def _base_path(url: Any) -> str:
@@ -122,8 +117,7 @@ def native_decision_usable(decision_config: Mapping[str, Any] | None, site: str)
         )
     if not is_native_decision_protocol(protocol):
         return False
-    host = _host(endpoint)
-    if host in FREE_TIER_HOSTS and not FREE_TIER_NEW_PROMPTS_ENABLED:
+    if free_route_region(_is_free_tier(decision_config), endpoint) and not FREE_TIER_NEW_PROMPTS_ENABLED:
         return False
     dialect = str(decision_config.get("api_protocol") or "").strip().lower()
     only_for = NATIVE_DECISION_SITES_BY_DIALECT.get(dialect)
@@ -140,8 +134,7 @@ def chat_logprobs_usable(chat_config: Mapping[str, Any] | None) -> bool:
     if str(chat_config.get("api_protocol") or "").strip().lower() in LOGPROB_CHAT_DIALECTS:
         return True
     url = chat_config.get("base_url")
-    host, path = _host(url), _base_path(url)
-    if path in FREE_TIER_LOGPROB_ENDPOINTS.get(host, ()):
+    if is_free_mainland_route(_is_free_tier(chat_config), url) and _base_path(url) == FREE_TIER_LOGPROB_PATH:
         return FREE_TIER_NEW_PROMPTS_ENABLED
     return False
 

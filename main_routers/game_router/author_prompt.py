@@ -150,6 +150,7 @@ async def _run_author_managed_game_chat(
                 character_info.get("base_url", ""),
                 character_info.get("model", ""),
                 character_info.get("api_type", ""),
+                character_info.get("api_protocol", ""),
             ),
             "prompt_mode": _AUTHOR_PROMPT_MODE,
         },

@@ -77,6 +77,7 @@ from .json_update import update_json_config
 from .retired_models import migrate_retired_decision_model, migrate_retired_subscription_models
 from .tier_renames import canonical_model_type, migrate_renamed_tier_fields
 from .api_protocol_migration import migrate_custom_slot_protocols
+from .gptsovits_migration import migrate_legacy_gptsovits_provider
 
 # Slots that are another tier unless set up in full on their own. Following it,
 # or a custom / named setting missing its URL or model, hands the whole slot to
@@ -177,7 +178,8 @@ def _migrate_core_config_fields(core_cfg: dict) -> bool:
     """Every startup field migration of core_config.json, in order; True when anything changed."""
     renamed = migrate_renamed_tier_fields(core_cfg)
     protocols = migrate_custom_slot_protocols(core_cfg)
-    return renamed or protocols
+    gptsovits = migrate_legacy_gptsovits_provider(core_cfg)
+    return renamed or protocols or gptsovits
 
 
 class CoreConfigMixin:
@@ -377,8 +379,9 @@ class CoreConfigMixin:
     def migrate_renamed_tiers(self) -> bool:
         """Persist the emotion -> recognition / summary -> memory field rename, once, at startup.
 
-        The custom-slot protocol choice (api_protocol_migration) is persisted in the
-        same write.
+        The custom-slot protocol choice (api_protocol_migration) and the explicit
+        provider of old address-only GPT-SoVITS setups (gptsovits_migration) are
+        persisted in the same write.
 
         Same shape as migrate_openclaw_url_port: one locked read-modify-write through
         update_json_config, a short retry for Windows sharing locks, and the file left
@@ -1371,6 +1374,8 @@ class CoreConfigMixin:
                 migrate_renamed_tier_fields(file_data)
                 # Old custom slots get the provider / protocol their address implied (once).
                 migrate_custom_slot_protocols(file_data)
+                # Old address-only GPT-SoVITS setups get the gptsovits provider (once).
+                migrate_legacy_gptsovits_provider(file_data)
                 core_cfg.update(file_data)
                 # Template default assistApi='qwen' fills a value never saved in the file,
                 # hiding absence from the following default-assist-to-free-when-core-is-free logic.
@@ -2576,10 +2581,15 @@ class CoreConfigMixin:
                 core_profile = get_assist_api_profiles().get(core_key)
                 if not isinstance(core_profile, dict):
                     return API_PROTOCOL_DEFAULT
-                return _on_endpoint(
-                    core_key,
-                    self._provider_url_candidates(core_profile, 'OPENROUTER_URL', 'OPENROUTER_URLS'),
-                )
+                candidates = self._provider_url_candidates(core_profile, 'OPENROUTER_URL', 'OPENROUTER_URLS')
+                # The free profile's lanlan.tech address reaches the slot rewritten for the
+                # user's route (lanlan.app overseas, the livestream prefix): those are still
+                # the core provider's own endpoint. Other hosts are left as they are.
+                routed = [
+                    self._adjust_free_api_url(str(c or ''), True, non_mainland=overseas)
+                    for c in candidates for overseas in (False, True)
+                ]
+                return _on_endpoint(core_key, [*candidates, *routed])
 
             def _from_fallback() -> str:
                 fallback_type = model_type_mapping.get(target_model_type, {}).get('fallback_type')
