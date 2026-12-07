@@ -475,6 +475,83 @@ async def test_openai_400_cache_control_auto_fallback_across_ainvoke_invoke_and_
         llm_stream.close()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client_kind", ["openai", "anthropic"])
+@pytest.mark.parametrize("allowed", [False, True])
+async def test_astream_cache_downgrade_resend_can_be_vetoed(client_kind, allowed) -> None:
+    """``before_cache_retry`` runs before the stripped resend; False keeps the original error."""
+    calls: list[dict] = []
+    asked: list[bool] = []
+
+    async def before_cache_retry():
+        asked.append(True)
+        return allowed
+
+    rejection = _FakeAPIError("unknown field cache_control", status_code=400)
+    if client_kind == "openai":
+        llm = create_chat_llm("qwen3.8-flash", DASHSCOPE_URL, "k", explicit_cache=True)
+
+        class _EmptyStream:
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                raise StopAsyncIteration
+
+            async def aclose(self):
+                return None
+
+        async def _create(**kwargs):
+            calls.append(kwargs)
+            if len(calls) == 1:
+                raise rejection
+            return _EmptyStream()
+
+        llm._aclient.chat.completions.create = _create
+    else:
+        llm = create_chat_llm(
+            "claude-sonnet-4-6", ANTHROPIC_URL, "k", provider_type="anthropic", explicit_cache=True
+        )
+
+        class _Stream:
+            def __init__(self, fail):
+                self._fail = fail
+
+            async def __aenter__(self):
+                if self._fail:
+                    raise rejection
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                raise StopAsyncIteration
+
+        def _stream(**kwargs):
+            calls.append(kwargs)
+            return _Stream(fail=len(calls) == 1)
+
+        llm._aclient.messages.stream = _stream
+    try:
+        messages = [SystemMessage(content="sys"), HumanMessage(content="hi")]
+        if allowed:
+            [c async for c in llm.astream(messages, before_cache_retry=before_cache_retry)]
+            assert len(calls) == 2
+        else:
+            with pytest.raises(_FakeAPIError):
+                [c async for c in llm.astream(messages, before_cache_retry=before_cache_retry)]
+            assert len(calls) == 1
+            assert llm._cache_control_rejected is False
+        assert asked == [True]
+        assert all("before_cache_retry" not in call for call in calls)
+    finally:
+        llm.close()
+
+
 def test_openai_per_call_explicit_cache_respects_provider_support() -> None:
     """Per-call explicit_cache=True works on DashScope warm clients but stays off on unsupported hosts."""
     dash_client = create_chat_llm("qwen3.8-flash", DASHSCOPE_URL, "k")

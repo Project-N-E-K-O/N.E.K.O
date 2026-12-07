@@ -22,7 +22,7 @@ import os
 import threading
 import weakref
 from collections import OrderedDict
-from typing import TYPE_CHECKING, Any, AsyncIterator
+from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable
 from urllib.parse import urlparse
 
 if TYPE_CHECKING:
@@ -1625,7 +1625,15 @@ class ChatAnthropic:
             },
         )
 
-    async def astream(self, messages: Any, **overrides: Any) -> AsyncIterator[LLMStreamChunk]:
+    async def astream(
+        self,
+        messages: Any,
+        *,
+        before_cache_retry: Callable[[], Awaitable[bool]] | None = None,
+        **overrides: Any,
+    ) -> AsyncIterator[LLMStreamChunk]:
+        """``before_cache_retry`` may veto the cache-downgrade resend of the
+        already built payload (see ``ChatOpenAI.astream``); the error stands."""
         self._ensure_not_closed()
         payload = self._build_payload_for_call(messages, overrides)
         replay_context_key = _replay_context_key(payload, payload.get("messages"))
@@ -1752,7 +1760,9 @@ class ChatAnthropic:
                     break
                 except Exception as exc:
                     fallback = self._cache_fallback_retry(payload, exc) if not yielded_any else None
-                    if fallback is not None:
+                    if fallback is not None and (
+                        before_cache_retry is None or await before_cache_retry()
+                    ):
                         payload, downgrade_mode = fallback
                         usage_dict.clear()
                         replay_blocks.clear()

@@ -115,7 +115,19 @@ def failure(manager, code):
 
 def _owner(manager):
     return (manager.session, manager.current_speech_id, id(manager.websocket), manager.websocket,
-            getattr(manager, "_proactive_vision_revocation_epoch", 0))
+            getattr(manager, "_proactive_vision_revocation_epoch", 0),
+            getattr(manager, "_screen_inspection_scope_epoch", 0))
+
+
+def _void_captures(manager):
+    """The frontend reported consent or the shared source gone: earlier pixels are void.
+
+    Empties the snapshot cache and moves the owner, so evidence already handed
+    on (frames in the reply's next request, a plugin copy not yet published)
+    fails its next owner check too, like a revocation.
+    """
+    _state(manager)["images"].clear()
+    manager._screen_inspection_scope_epoch = getattr(manager, "_screen_inspection_scope_epoch", 0) + 1
 
 
 async def _screen_gates_closed(manager) -> bool:
@@ -219,12 +231,12 @@ async def _request(manager, operation, **kwargs):
             # Consent or source scope changed: earlier pixels are void. A
             # closed window or a timeout leaves the retained overview usable.
             if code in ("disabled", "scope_changed"):
-                _state(manager)["images"].clear()
+                _void_captures(manager)
             raise InspectionError(code)
         if not isinstance(reply.get("scope"), str) or (
             "scope" in kwargs and reply["scope"] != kwargs["scope"]
         ):
-            _state(manager)["images"].clear()
+            _void_captures(manager)
             raise InspectionError("scope_changed")
         if operation == "window" and reply.get("source_id") != kwargs["window_id"]:
             raise InspectionError("window_unavailable")

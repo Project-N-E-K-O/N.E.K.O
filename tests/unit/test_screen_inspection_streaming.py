@@ -707,11 +707,13 @@ def test_released_screen_image_drops_cache_marker_but_keeps_screen_marker():
 
 
 @pytest.mark.parametrize("provider", ["openai", "gemini"])
-@pytest.mark.parametrize("revoke", ["never", "before_first_chunk", "before_bus_copy"])
+@pytest.mark.parametrize("revoke", ["never", "before_first_chunk", "before_bus_copy", "scope_void_before_bus_copy"])
 async def test_revocation_before_first_chunk_keeps_screen_frame_off_plugin_bus(revoke, provider, monkeypatch):
     """The request already carried the image, but plugins have not seen it
     yet: neither a revocation before the first chunk nor one after the drain,
-    before the background copy runs, lets it reach the bus."""
+    before the background copy runs, lets it reach the bus. Neither does a
+    shared source the frontend reports gone in between."""
+    from main_logic import screen_inspection
     from main_logic.core.proactive import ProactiveMixin
 
     manager, client, captures, requests = _screen_routing_client(provider, monkeypatch)
@@ -727,6 +729,9 @@ async def test_revocation_before_first_chunk_keeps_screen_frame_off_plugin_bus(r
         task = drain(pending, **kwargs)
         if revoke == "before_bus_copy" and carried:
             ProactiveMixin.update_proactive_vision_consent(manager, False)
+        if revoke == "scope_void_before_bus_copy" and carried:
+            # The frontend answers a later read with scope_changed.
+            screen_inspection._void_captures(manager)
         return task
 
     client._publish_pending_tool_frames = drain_then_revoke
@@ -1000,13 +1005,16 @@ async def test_failed_check_at_first_chunk_releases_screen_evidence_at_once(fail
     assert published == []
 
 
-async def test_openai_fallback_continues_the_failed_gemini_attempts_round_count(monkeypatch):
+@pytest.mark.parametrize("gemini_calls", ["named", "nameless"])
+async def test_openai_fallback_continues_the_failed_gemini_attempts_round_count(gemini_calls, monkeypatch):
     """Gemini ran the reply's tool rounds, then its forced answer failed with
     no text shown: the OpenAI-compatible fallback answers without tools
-    instead of starting a fresh tool budget."""
+    instead of starting a fresh tool budget. Rounds whose calls all came back
+    nameless (nothing executed, nothing recorded) count too."""
     import main_logic.omni_offline_client._genai_support as genai
     from main_logic.tool_calling import ToolResult
     from tests.unit.test_offline_turn_cancellation_e2e import _client, _text, _gemini_calls
+    from tests.unit.test_tool_calling import _GenaiChunk, _GenaiPart, _GenaiFunctionCall
 
     monkeypatch.setattr(genai, "_GENAI_AVAILABLE", True)
     monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", lambda: None)
@@ -1024,7 +1032,10 @@ async def test_openai_fallback_continues_the_failed_gemini_attempts_round_count(
             raise RuntimeError("synthetic transient failure")
 
         async def chunks():
-            yield _gemini_calls(f"g{len(gemini_requests)}")
+            if gemini_calls == "nameless":
+                yield _GenaiChunk([_GenaiPart(function_call=_GenaiFunctionCall("", id_="g"))])
+            else:
+                yield _gemini_calls(f"g{len(gemini_requests)}")
         return chunks()
 
     client._genai_client.aio.models.generate_content_stream = generate
@@ -1133,3 +1144,71 @@ async def test_shared_tab_switch_notice_releases_this_replys_screen_evidence(pro
     assert len(_screen_routing_request(requests[2], provider)[0]) == 0
     assert "snapshot_id" not in str(requests[2])
     assert manager._screen_inspection_state["images"] == {}
+
+
+@pytest.mark.parametrize("reenable", [False, True])
+@pytest.mark.parametrize("call", ["tool_round", "forced_final", "after_tools_refusal"])
+async def test_cache_downgrade_resend_rechecks_screen_consent(call, reenable, monkeypatch):
+    """The client's resend after a cache_control rejection must not carry a capture revoked meanwhile."""
+    from main_logic.core.proactive import ProactiveMixin
+
+    manager, client, captures, requests = _screen_routing_client("openai", monkeypatch)
+    client.max_tool_iterations = 1 if call == "forced_final" else 3
+    client.prepare_for_tool_images = AsyncMock(return_value=True)
+    client.switch_model = AsyncMock(return_value=None)
+    recording = client.llm.astream
+    snapshot = {}
+    guards = []
+
+    refused = []
+
+    def astream(messages, before_cache_retry=None, **kwargs):
+        if call == "after_tools_refusal" and len(requests) == 1 and not refused:
+            # The endpoint first refuses tools next to images; the retry
+            # without tools then meets the cache_control rejection.
+            refused.append(copy.deepcopy(messages))
+
+            async def refuse():
+                raise RuntimeError("400: tool use is not supported with images")
+                yield  # pragma: no cover
+
+            return refuse()
+        if len(requests) != 1:
+            return recording(messages, **kwargs)
+        # The first request after the screen read: the endpoint rejects its
+        # cache_control markers, and the client resends what it already built.
+        requests.append(copy.deepcopy(messages))
+
+        async def rejected_then_resent():
+            snapshot["id"] = next(iter(manager._screen_inspection_state["images"]))
+            ProactiveMixin.update_proactive_vision_consent(manager, False)
+            if reenable:
+                ProactiveMixin.update_proactive_vision_consent(manager, True)
+            guards.append(before_cache_retry)
+            if before_cache_retry is not None and not await before_cache_retry():
+                raise RuntimeError("400: unknown field cache_control")
+            async for chunk in recording(messages, **kwargs):
+                yield chunk
+
+        return rejected_then_resent()
+
+    client.llm.astream = astream
+    task = asyncio.create_task(client.stream_text("Read the current screen"))
+    try:
+        await asyncio.wait_for(task, 5)
+        assert len(captures) == 1
+        assert guards and guards[0] is not None
+        assert len(requests) == 3
+        assert len(refused) == (call == "after_tools_refusal")
+        rejected_images, _, rejected_text = _screen_routing_request(requests[1], "openai")
+        assert rejected_images and "Test APP" in rejected_text
+        images, outputs, text = _screen_routing_request(requests[2], "openai")
+        assert images == []
+        assert "Test APP" not in text and snapshot["id"] not in text
+        assert len(outputs) == 1 and outputs[0]["status"] == "released"
+        assert manager._screen_inspection_state["images"] == {}
+        assert not client._publish_provider_frames.call_args_list
+    finally:
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)

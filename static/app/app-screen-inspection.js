@@ -147,6 +147,10 @@ async function fitDataUrl(dataUrl) {
 // Source selection is read-only: inspecting a window never changes screen sharing.
 export async function handleScreenInspection(request, state, socket) {
     const reply = {action: 'screen_inspection_response', request_id: request.request_id};
+    // The reply could only go out on this connection (checked again before
+    // sending): a request from a replaced or closing one is not captured.
+    const replyable = () => !!socket && socket === state.socket && socket.readyState === WebSocket.OPEN;
+    if (!replyable()) return;
     const provider = typeof window.getDesktopCaptureProvider === 'function'
         ? window.getDesktopCaptureProvider() : window.tauriDesktopCapturer || window.electronDesktopCapturer;
     const mayPrompt = provider && (typeof window.desktopSourceEnumerationMayPrompt === 'function'
@@ -306,6 +310,13 @@ export async function handleScreenInspection(request, state, socket) {
                 title = 'Screen';
                 maskCtx = {captureType, sourceId: null, via: 'backend', stream: null, jpegQuality: 0.8};
             } else throw new Error('unsupported_capture');
+            // Only a whole-screen frame places the avatar. A 'viewport' type
+            // is for the mask; the shared tab may be any page, where this
+            // page's avatar position would point at the wrong pixels. Read
+            // as the frame is taken, as proactive chat does: the avatar may
+            // move while the mask and resizing below are awaited.
+            const avatar = captureType === 'screen' && typeof window.getAvatarScreenPosition === 'function'
+                ? window.getAvatarScreenPosition('screen') : null;
             check();
             if (maskCtx) {
                 dataUrl = await bounded(() => applyMask(dataUrl, maskCtx, maskSession));
@@ -317,11 +328,6 @@ export async function handleScreenInspection(request, state, socket) {
             if (typeof dataUrl !== 'string' || dataUrl.length > MAX_DATA_URL_LENGTH) {
                 throw new Error('invalid_image');
             }
-            // Only a whole-screen frame places the avatar. A 'viewport' type
-            // is for the mask; the shared tab may be any page, where this
-            // page's avatar position would point at the wrong pixels.
-            const avatar = captureType === 'screen' && typeof window.getAvatarScreenPosition === 'function'
-                ? window.getAvatarScreenPosition('screen') : null;
             Object.assign(reply, {success: true, data_url: dataUrl, scope: scope.key,
                 source_id: sourceId || null, title, windows, avatar_position: avatar});
         }
@@ -329,5 +335,5 @@ export async function handleScreenInspection(request, state, socket) {
         Object.assign(reply, {success: false, error: String(error.message || 'capture_failed').slice(0, 160)});
     }
     // Never deliver an old request through a replacement connection.
-    if (socket && socket === state.socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(reply));
+    if (replyable()) socket.send(JSON.stringify(reply));
 }

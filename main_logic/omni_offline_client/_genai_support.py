@@ -553,6 +553,11 @@ class _GenaiMixin:
         tool_bus_frames = overrides.pop("_tool_bus_frames", None)
         tool_frames_turn_id = overrides.pop("_tool_frames_turn_id", None)
         tool_rounds, _instruction, request_view = self._turn_request_view(overrides)
+        # Loop rounds this attempt completed, read by an OpenAI fallback: it
+        # counts rounds that executed nothing (nameless fragments) too.
+        rounds_used = overrides.pop("_tool_rounds_used", None)
+        if rounds_used is None:
+            rounds_used = {}
         response_generation = overrides.pop("_response_generation", None)
         has_extra_body_override = "extra_body" in overrides
         override_extra_body = overrides.pop("extra_body", None)
@@ -597,6 +602,7 @@ class _GenaiMixin:
         # break, taken then (a later look at the request may see a released image).
         round_cap = getattr(self, "screen_tool_iterations", self.max_tool_iterations)
         for tool_iter in range(round_cap):
+            rounds_used["count"] = tool_iter
             if not generation_is_active():
                 return
             await self._revalidate_screen_capture_slots(tool_image_slots, tool_bus_frames)
@@ -1011,6 +1017,9 @@ class _GenaiMixin:
                 # model a chance to follow up after seeing tool results.
                 continue
             return
+        # Every loop round ran: the cap, or the round that broke off after
+        # streaming text (the spent-budget break set round_cap to its count).
+        rounds_used["count"] = tool_iter + 1 if zero_exec_break else round_cap
         if not generation_is_active():
             return
         if executed_tool_calls == 0:

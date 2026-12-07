@@ -710,4 +710,21 @@ for (const renamed of [false, true]) {
         }
     });
 }
+// The avatar position is the one when the frame was taken, not after the mask.
+{
+    const f=fixture(); let where={centerX:.9,centerY:.8,width:.1,height:.2};
+    window.getAvatarScreenPosition=()=>where;
+    window.appCaptureMask={beginMaskSession:()=>({}),maskFrameForModel:async url=>{
+        where={centerX:.1,centerY:.1,width:.1,height:.2}; return url;}};
+    try { await run({operation:'overview',request_id:'avatar-moves'},f.state,f.socket); }
+    finally { delete window.appCaptureMask; }
+    assert.equal(f.sent[0].success,true); assert.equal(f.sent[0].avatar_position.centerX,.9);
+}
+// A request from a replaced or closing connection is not captured at all.
+for (const stale of ['replaced','closing']) {
+    const f=fixture();
+    if (stale==='replaced') f.state.socket={readyState:1,send:()=>{}}; else f.socket.readyState=2;
+    await run({operation:'overview',request_id:stale},f.state,f.socket);
+    assert.deepEqual(f.captures,[]); assert.deepEqual(f.sent,[]);
+}
 completed = true;

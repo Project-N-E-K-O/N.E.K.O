@@ -372,6 +372,13 @@ class ToolCallingMixin:
         # Preparing the vision route can yield after capture's final check.
         if capture_owner is not None:
             reason = capture_rejection()
+            # The handler's own report that consent or the shared source is
+            # gone moved the owner itself (earlier evidence is void); it
+            # reaches the model as is, with its own guidance.
+            if reason and result.is_error and isinstance(result.output, dict) and (
+                result.output.get("reason") in ("disabled", "scope_changed")
+            ):
+                reason = None
             if reason:
                 rejected = failure(self, reason)
                 return ToolResult(call_id=call.call_id, name=call.name,

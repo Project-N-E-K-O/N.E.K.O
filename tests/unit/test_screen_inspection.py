@@ -991,11 +991,49 @@ async def test_only_consent_or_scope_failures_drop_retained_snapshots(error, voi
         })
 
     manager.websocket.send_json = fail
+    owner = m._owner(manager)
     result = await m.read_screen(manager, {"snapshot_id": sid, "window_id": "window:9"})
     assert result["is_error"] and result["output"]["reason"] == error
+    # Evidence of the void scope already handed on (next request, plugin copy)
+    # fails its owner check from now on.
+    assert (m._owner(manager) != owner) is voids
     manager.websocket.send_json = capture
     crop = await m.read_screen(manager, {"snapshot_id": sid, "region": [0.5, 0, 1, 1]})
     if voids:
         assert crop["output"]["reason"] == "stale_snapshot"
     else:
         assert not crop.get("is_error") and crop["output"]["kind"] == "region"
+
+
+@pytest.mark.parametrize("error", ["scope_changed", "disabled"])
+async def test_a_void_scope_report_reaches_the_model_with_its_own_reason(error):
+    """The report moves the capture owner (earlier evidence is void), but the
+    call that received it is not superseded: the model is told to read again."""
+    from unittest.mock import AsyncMock
+
+    from main_logic.core.tool_calling import ToolCallingMixin
+    from main_logic.tool_calling import ToolCall, ToolRegistry
+
+    manager, calls = fixture()
+    manager.tool_registry = ToolRegistry()
+    manager.tool_registry.register(m.build_tools(manager)[0])
+    manager._only_looks_up = lambda name: True
+    manager._route_tool_images = ToolCallingMixin._route_tool_images.__get__(manager)
+    session = manager.session
+    owner = session._active_reply_owner = object()
+    session.prepare_for_tool_images = AsyncMock(return_value=True)
+
+    async def fail(message):
+        calls.append(message)
+        m.resolve_response(manager, manager.websocket, {
+            "request_id": message["request_id"], "success": False, "error": error,
+        })
+
+    manager.websocket.send_json = fail
+    before = m._owner(manager)
+    result = await ToolCallingMixin._on_tool_call(manager, ToolCall(
+        call_id="void", name="read_current_screen", arguments={}, reply_owner=owner,
+    ), invoking_session=session)
+    assert m._owner(manager) != before
+    assert result.is_error and result.output["reason"] == error
+    assert result.output["message"] == m.text(error, None)

@@ -520,6 +520,7 @@ class _ToolingMixin(_TurnContextMixin):
         response_generation: Optional[int] = None,
         *,
         before_retry=None,
+        before_cache_retry=None,
     ):
         """``self.llm.astream`` that survives an endpoint rejecting ``tools``.
 
@@ -535,6 +536,12 @@ class _ToolingMixin(_TurnContextMixin):
         ``build_messages`` builds the request view; it is called again for the
         retry, after ``before_retry`` (screen consent revalidation) ran, so a
         capture released while the refused request was pending is not resent.
+
+        ``before_cache_retry`` (the same revalidation, given while the request
+        carries screen captures) guards the client's own resend of the built
+        request after a ``cache_control`` rejection. If it releases the
+        captures, that resend is vetoed and the request is rebuilt (receipts
+        in place of the captures) and sent again here instead.
         """
         generation_is_active = _generation_check(self, response_generation)
 
@@ -542,14 +549,40 @@ class _ToolingMixin(_TurnContextMixin):
             return
         messages = build_messages()
         received_any = False
+        cache_retry_vetoed = False
+        cache_retry = {}
+        if before_cache_retry is not None:
+            async def guarded_cache_retry():
+                nonlocal cache_retry_vetoed
+                if await before_cache_retry():
+                    return True
+                cache_retry_vetoed = True
+                return False
+
+            cache_retry = {"before_cache_retry": guarded_cache_retry}
         try:
-            async for chunk in self.llm.astream(messages, **overrides):  # noqa: LLM_INPUT_BUDGET  # dialog messages bounded by SESSION_ARCHIVE_TRIGGER_TOKENS + RECENT_PER_MESSAGE_MAX_TOKENS truncation; output budget set per-call via overrides.
+            async for chunk in self.llm.astream(messages, **cache_retry, **overrides):  # noqa: LLM_INPUT_BUDGET  # dialog messages bounded by SESSION_ARCHIVE_TRIGGER_TOKENS + RECENT_PER_MESSAGE_MAX_TOKENS truncation; output budget set per-call via overrides.
                 received_any = True
                 # No cancellation check here: the caller publishes what this
                 # request delivered on its first chunk, then checks.
                 yield chunk
             return
         except Exception as exc:
+            if cache_retry_vetoed and not received_any:
+                # The captures are receipts now; the rebuilt request carries
+                # none, so this second pass has nothing left to veto.
+                logger.info(
+                    "OmniOfflineClient: screen consent ended while a request "
+                    "was pending; resending it without the screen captures"
+                )
+                async for chunk in self._astream_declining_tools(
+                    build_messages,
+                    overrides,
+                    response_generation,
+                    before_retry=before_retry,
+                ):
+                    yield chunk
+                return
             refusal = None
             if not received_any and "tools" in overrides:
                 refusal = self._classify_openai_tools_refusal(exc)
@@ -575,7 +608,14 @@ class _ToolingMixin(_TurnContextMixin):
             await before_retry()
             if not generation_is_active():
                 return
-        async for chunk in self.llm.astream(build_messages(), **overrides):  # noqa: LLM_INPUT_BUDGET  # dialog messages bounded by SESSION_ARCHIVE_TRIGGER_TOKENS + RECENT_PER_MESSAGE_MAX_TOKENS truncation; output budget set per-call via overrides.
+        # The request rebuilt without tools; "tools" is gone from overrides,
+        # so this pass only keeps the cache-retry guard (veto and rebuild).
+        async for chunk in self._astream_declining_tools(
+            build_messages,
+            overrides,
+            response_generation,
+            before_cache_retry=before_cache_retry,
+        ):
             # Same rule as the first attempt: the caller publishes what this
             # request delivered on its first chunk, then checks.
             yield chunk
@@ -774,6 +814,16 @@ class _ToolingMixin(_TurnContextMixin):
         self._publish_pending_tool_frames(
             tool_bus_frames, turn_id=turn_id, screen_still_valid=screen_still_valid,
         )
+
+    def _screen_cache_retry_guard(self, tool_image_slots, tool_bus_frames):
+        """The consent recheck for a client's cache-downgrade resend, or None.
+
+        Given only while the request carries a screen capture (a slot with an
+        owner), so requests without one call ``astream`` as before.
+        """
+        if not any(len(slot) >= 5 and slot[4] is not None for slot in tool_image_slots or ()):
+            return None
+        return lambda: self._revalidate_screen_capture_slots(tool_image_slots, tool_bus_frames)
 
     async def _revalidate_screen_capture_slots(self, tool_image_slots, tool_bus_frames=None) -> bool:
         """Recheck screen consent at every provider-request boundary.
@@ -1477,6 +1527,9 @@ class _ToolingMixin(_TurnContextMixin):
         if tool_rounds is None:
             tool_rounds = []
         rounds_at_start = len(tool_rounds)
+        # Loop rounds the Gemini attempt completed, those whose tool calls
+        # all came back nameless (no recorded round) included.
+        genai_rounds_used = {}
         if self._use_genai_sdk and not self._genai_tools_unsupported:
             # Track whether Gemini yielded text upstream this turn. After text appears,
             # falling back to OpenAI compatibility would show users concatenated partial Gemini
@@ -1493,6 +1546,7 @@ class _ToolingMixin(_TurnContextMixin):
                     _tool_bus_frames=tool_bus_frames,
                     _tool_frames_turn_id=tool_frames_turn_id,
                     _tool_rounds=tool_rounds,
+                    _tool_rounds_used=genai_rounds_used,
                     _response_generation=response_generation,
                     _instruction=instruction,
                     **overrides,
@@ -1553,7 +1607,9 @@ class _ToolingMixin(_TurnContextMixin):
             _tool_bus_frames=tool_bus_frames,
             _tool_frames_turn_id=tool_frames_turn_id,
             _tool_rounds=tool_rounds,
-            _tool_rounds_before=len(tool_rounds) - rounds_at_start,
+            _tool_rounds_before=max(
+                len(tool_rounds) - rounds_at_start, genai_rounds_used.get("count", 0)
+            ),
             _response_generation=response_generation,
             _instruction=instruction,
             **overrides,
@@ -1740,6 +1796,9 @@ class _ToolingMixin(_TurnContextMixin):
                 overrides,
                 response_generation=response_generation,
                 before_retry=lambda: self._revalidate_screen_capture_slots(
+                    tool_image_slots, tool_bus_frames
+                ),
+                before_cache_retry=self._screen_cache_retry_guard(
                     tool_image_slots, tool_bus_frames
                 ),
             ):
@@ -1972,7 +2031,15 @@ class _ToolingMixin(_TurnContextMixin):
         await self._revalidate_screen_capture_slots(tool_image_slots, tool_bus_frames)
         if not generation_is_active():
             return
-        async for chunk in self.llm.astream(request_view(messages), **final_overrides):  # noqa: LLM_INPUT_BUDGET  # dialog messages bounded by SESSION_ARCHIVE_TRIGGER_TOKENS + RECENT_PER_MESSAGE_MAX_TOKENS truncation; output budget set per-call via overrides.
+        # No tools here, so only the cache-retry guard of this helper applies.
+        async for chunk in self._astream_declining_tools(
+            lambda: request_view(messages),
+            final_overrides,
+            response_generation=response_generation,
+            before_cache_retry=self._screen_cache_retry_guard(
+                tool_image_slots, tool_bus_frames
+            ),
+        ):
             if not tool_frames_published:
                 tool_frames_published = True
                 await self._publish_answered_tool_frames(
