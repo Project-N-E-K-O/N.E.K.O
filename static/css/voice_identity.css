@@ -154,7 +154,8 @@ select {
   scrollbar-gutter: stable;
 }
 
-/* 收敛单栏舞台宽度至 680px，并按「未录入引导流 / 已录入管理流」双态排序，避免通栏荒原 */
+/* 收敛单栏舞台宽度至 680px；DOM 顺序为 status → profile(已录入可见) → resource → enrollment(未录入可见)，
+   天然同时保证视觉主次与键盘 Tab 焦点顺序一致 */
 .voice-identity-content {
   display: flex;
   flex-direction: column;
@@ -162,31 +163,6 @@ select {
   margin: 0 auto;
   padding: var(--nk-s-5) 0 var(--nk-s-8);
   gap: var(--nk-s-4);
-}
-
-.status-card {
-  order: 1;
-}
-
-.resource-card {
-  order: 2;
-}
-
-.enrollment-card {
-  order: 3;
-}
-
-.profile-card {
-  order: 2;
-}
-
-/* 已录入声纹时，将日常主控卡置前，资源与唤醒维护卡退后并降低按钮强调 */
-.voice-identity-content:has(#voice-identity-profile-controls:not([hidden])) .profile-card {
-  order: 2;
-}
-
-.voice-identity-content:has(#voice-identity-profile-controls:not([hidden])) .resource-card {
-  order: 3;
 }
 
 /* ---------- 四张主卡：标准 .nk-card 六成白 / 暗玻璃微提亮 ---------- */
@@ -200,16 +176,6 @@ select {
   background: var(--nk-card);
   box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
   color: var(--nk-ink);
-}
-
-.status-card,
-.resource-card,
-.profile-card {
-  grid-column: 1 / -1;
-}
-
-.enrollment-card[hidden] + .profile-card {
-  grid-column: 1 / -1;
 }
 
 /* ---------- 区块 A：顶部轻盈状态条 ---------- */
@@ -803,7 +769,10 @@ select {
     border: 1px solid ButtonText;
   }
 
-  .readiness-card input[type="range"]:disabled::-webkit-slider-runnable-track,
+  .readiness-card input[type="range"]:disabled::-webkit-slider-runnable-track {
+    border-color: GrayText;
+  }
+
   .readiness-card input[type="range"]:disabled::-moz-range-track {
     border-color: GrayText;
   }
@@ -820,21 +789,36 @@ select {
     box-shadow: none;
   }
 
-  .readiness-card input[type="range"]:hover:not(:disabled)::-webkit-slider-thumb,
+  .readiness-card input[type="range"]:hover:not(:disabled)::-webkit-slider-thumb {
+    background: Highlight;
+    border: 2px solid ButtonText;
+    box-shadow: none;
+  }
+
   .readiness-card input[type="range"]:hover:not(:disabled)::-moz-range-thumb {
     background: Highlight;
     border: 2px solid ButtonText;
     box-shadow: none;
   }
 
-  .readiness-card input[type="range"]:active:not(:disabled)::-webkit-slider-thumb,
+  .readiness-card input[type="range"]:active:not(:disabled)::-webkit-slider-thumb {
+    background: ButtonText;
+    border: 2px solid Highlight;
+    box-shadow: none;
+  }
+
   .readiness-card input[type="range"]:active:not(:disabled)::-moz-range-thumb {
     background: ButtonText;
     border: 2px solid Highlight;
     box-shadow: none;
   }
 
-  .readiness-card input[type="range"]:disabled::-webkit-slider-thumb,
+  .readiness-card input[type="range"]:disabled::-webkit-slider-thumb {
+    background: GrayText;
+    border: 2px solid Canvas;
+    box-shadow: none;
+  }
+
   .readiness-card input[type="range"]:disabled::-moz-range-thumb {
     background: GrayText;
     border: 2px solid Canvas;
@@ -1675,6 +1659,11 @@ select {
 .voice-identity-guide-notes > summary:hover {
   color: var(--nk-ink);
   background: var(--nk-primary-soft);
+}
+
+body.nk-standalone-page .voice-identity-guide-notes > summary:focus-visible {
+  outline-offset: -2px;
+  border-radius: var(--nk-r-ctl);
 }
 
 .voice-identity-guide-notes > summary::after {

@@ -165,6 +165,11 @@
   transform: rotate(180deg);
 }
 
+body.nk-standalone-page .cloudsave-status-summary:focus-visible {
+  outline-offset: -2px;
+  border-radius: var(--nk-r-card);
+}
+
 .cloudsave-status-indicator {
   flex: none;
   width: 8px;
@@ -274,11 +279,37 @@
   transform: rotate(180deg);
 }
 
+body.nk-standalone-page .cloudsave-name-note-summary:focus-visible {
+  outline-offset: -2px;
+  border-radius: var(--nk-r-ctl);
+}
+
 .cloudsave-name-note-title {
+  flex: none;
   margin: 0;
   color: var(--nk-warn);
   font: 500 var(--nk-fs-sm)/1.4 var(--nk-font);
   letter-spacing: calc(var(--nk-ls, 1) * .04em);
+  white-space: nowrap;
+}
+
+.cloudsave-name-note-preview {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.cloudsave-name-note[open] .cloudsave-name-note-preview {
+  display: block;
+  -webkit-line-clamp: unset;
+  overflow: visible;
+  color: var(--nk-ink);
 }
 
 .cloudsave-name-note-content {

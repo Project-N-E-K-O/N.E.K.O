@@ -383,13 +383,14 @@ app.whenReady().then(async () => {
     await waitFor("document.getElementById('voice-identity-enrollment').hidden && !document.getElementById('voice-identity-profile-controls').hidden && !document.getElementById('voice-identity-test').disabled");
     const profileLayout = await win.webContents.executeJavaScript("({ inputHidden: document.getElementById('voice-identity-input-setup').hidden, profile: document.querySelector('.profile-card').getBoundingClientRect().toJSON(), resources: document.querySelector('.resource-card').getBoundingClientRect().toJSON(), hint: document.getElementById('voice-identity-reenroll-hint').textContent })");
     assert.equal(profileLayout.inputHidden, true);
-    // Resources come first: loading them later would discard a passed input test.
-    assert.ok(profileLayout.resources.bottom <= profileLayout.profile.top);
+    // Enrolled state promotes the daily profile switch card above maintenance/resource controls
+    // in both DOM/Tab order and visual layout.
+    assert.ok(profileLayout.profile.bottom <= profileLayout.resources.top);
     assert.match(profileLayout.hint, /请先完成试录/);
     await resizeViewport(390, 844);
     const mobileProfile = await win.webContents.executeJavaScript("({ profile: document.querySelector('.profile-card').getBoundingClientRect().toJSON(), resources: document.querySelector('.resource-card').getBoundingClientRect().toJSON(), width: document.documentElement.scrollWidth, viewport: innerWidth })");
     assert.equal(mobileProfile.viewport, 390);
-    assert.ok(mobileProfile.profile.top >= mobileProfile.resources.bottom);
+    assert.ok(mobileProfile.resources.top >= mobileProfile.profile.bottom);
     assert.equal(mobileProfile.width, mobileProfile.viewport);
     await resizeViewport(960, 900);
     const deletesBefore = requests.filter(r => r.path === '/api/voice-identity/profile' && r.method === 'DELETE').length;
@@ -401,7 +402,7 @@ app.whenReady().then(async () => {
     await waitFor("!document.getElementById('voice-identity-delete').disabled && !document.getElementById('voice-identity-profile-controls').hidden");
     assert.equal(hasProfile, true);
     assert.equal(requests.filter(r => r.path === '/api/voice-identity/profile' && r.method === 'DELETE').length, deletesBefore);
-    assert.equal(await win.webContents.executeJavaScript("document.querySelector('.profile-card').getBoundingClientRect().top >= document.querySelector('.resource-card').getBoundingClientRect().bottom"), true);
+    assert.equal(await win.webContents.executeJavaScript("document.querySelector('.resource-card').getBoundingClientRect().top >= document.querySelector('.profile-card').getBoundingClientRect().bottom"), true);
     await win.webContents.executeJavaScript("window.showConfirm=async()=>true;document.getElementById('voice-identity-delete').click();true;");
     await waitFor("!document.getElementById('voice-identity-enrollment').hidden && document.getElementById('voice-identity-profile-controls').hidden && !document.getElementById('voice-identity-test').disabled");
     assert.equal(hasProfile, false);

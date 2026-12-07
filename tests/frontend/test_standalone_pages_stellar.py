@@ -240,6 +240,7 @@ def _mount_page(
     viewport: tuple[int, int] = (1180, 780),
     include_csrf: bool = True,
     ready_selector: str | None = None,
+    settle_ms: int = 180,
 ) -> None:
     spec = PAGE_SPECS[page_key]
     html = TEMPLATES.get_template(spec["template"]).render(**spec["context"])
@@ -362,7 +363,8 @@ def _mount_page(
         page.evaluate("() => document.documentElement.setAttribute('data-theme', 'dark')")
     else:
         page.evaluate("() => document.documentElement.removeAttribute('data-theme')")
-    page.wait_for_timeout(180)
+    if settle_ms > 0:
+        page.wait_for_timeout(settle_ms)
 
 
 def _audit_typography_and_theme(page: Page, *, theme: str, title_selector: str) -> dict:
@@ -543,12 +545,21 @@ def test_cloudsave_expand_uses_vector_caret_and_styled_common_dialog(page: Page)
             const btn = document.querySelector('.cloudsave-item-expand');
             const cs = getComputedStyle(btn);
             const before = getComputedStyle(btn, '::before');
+            const statusCard = document.querySelector('details.cloudsave-status-card');
+            const nameNote = document.querySelector('details.cloudsave-name-note');
+            const namePreview = document.querySelector('.cloudsave-name-note-preview');
             const overviewRect = document.querySelector('.cloudsave-overview').getBoundingClientRect();
             const listRect = document.querySelector('.cloudsave-list').getBoundingClientRect();
             return {
                 hasRasterBg: cs.backgroundImage.includes('.png'),
                 hasMask: (before.maskImage && before.maskImage !== 'none')
                     || (before.webkitMaskImage && before.webkitMaskImage !== 'none'),
+                statusCollapsed: Boolean(statusCard && !statusCard.open),
+                nameNoteCollapsed: Boolean(nameNote && !nameNote.open),
+                nameNotePreviewVisible: Boolean(
+                    namePreview && namePreview.textContent.trim().length > 0
+                    && namePreview.getBoundingClientRect().height > 0
+                ),
                 overviewCompact: overviewRect.height <= 160,
                 listAboveFold: listRect.top < 260,
             };
@@ -557,6 +568,9 @@ def test_cloudsave_expand_uses_vector_caret_and_styled_common_dialog(page: Page)
     assert expand_state == {
         "hasRasterBg": False,
         "hasMask": True,
+        "statusCollapsed": True,
+        "nameNoteCollapsed": True,
+        "nameNotePreviewVisible": True,
         "overviewCompact": True,
         "listAboveFold": True,
     }
@@ -674,14 +688,33 @@ def test_voice_identity_anti_flat_layout_and_collapsed_guide_notes(page: Page) -
         """() => {
             const content = document.querySelector('.voice-identity-content').getBoundingClientRect();
             const titleStyle = getComputedStyle(document.querySelector('.voice-identity-header h2'));
-            const profileRect = document.getElementById('voice-identity-profile-controls').getBoundingClientRect();
-            const resourceRect = document.getElementById('voice-identity-resource-card').getBoundingClientRect();
+            const profileEl = document.getElementById('voice-identity-profile-controls');
+            const resourceEl = document.getElementById('voice-identity-resource-card');
+            const profileRect = profileEl.getBoundingClientRect();
+            const resourceRect = resourceEl.getBoundingClientRect();
             const guideNotes = document.querySelector('details.voice-identity-guide-notes');
+            const forcedColorWebkitSelectors = [];
+            for (const sheet of Array.from(document.styleSheets)) {
+                if (!sheet.href || !sheet.href.includes('voice_identity.css')) continue;
+                for (const rule of Array.from(sheet.cssRules || [])) {
+                    if (rule.conditionText && rule.conditionText.includes('forced-colors')) {
+                        for (const inner of Array.from(rule.cssRules || [])) {
+                            if (inner.selectorText && inner.selectorText.includes('webkit-slider')) {
+                                forcedColorWebkitSelectors.push(inner.selectorText);
+                            }
+                        }
+                    }
+                }
+            }
             return {
                 stageBounded: content.width <= 720,
                 titleTrackingTight: parseFloat(titleStyle.letterSpacing) <= 2.2,
                 enrolledProfileBeforeResource: profileRect.top < resourceRect.top,
+                enrolledDomOrderMatchesVisual: Boolean(
+                    profileEl.compareDocumentPosition(resourceEl) & Node.DOCUMENT_POSITION_FOLLOWING
+                ),
                 guideNotesCollapsedByDefault: Boolean(guideNotes && !guideNotes.open),
+                forcedColorsWebkitStatesParsed: forcedColorWebkitSelectors.length >= 6,
             };
         }"""
     )
@@ -689,7 +722,9 @@ def test_voice_identity_anti_flat_layout_and_collapsed_guide_notes(page: Page) -
         "stageBounded": True,
         "titleTrackingTight": True,
         "enrolledProfileBeforeResource": True,
+        "enrolledDomOrderMatchesVisual": True,
         "guideNotesCollapsedByDefault": True,
+        "forcedColorsWebkitStatesParsed": True,
     }
 
 
@@ -729,8 +764,12 @@ def test_voice_identity_uninitialized_error_state_follows_stellar_tokens(page: P
         "voice_identity",
         theme=theme,
         include_csrf=False,
-        ready_selector="#voice-identity-profile-status",
+        ready_selector="#voice-identity-message.error",
+        settle_ms=0,
     )
+    page.wait_for_selector("#voice-identity-retry:not([hidden])", timeout=5000)
+    error_text = page.locator("#voice-identity-message.error").inner_text().strip()
+    assert error_text != ""
     result = _audit_typography_and_theme(
         page,
         theme=theme,
@@ -750,14 +789,18 @@ def test_theater_story_card_wraps_unspaced_long_titles_without_horizontal_clip(p
         """() => {
             const title = document.querySelector('.theater-story-card strong');
             title.textContent = 'SupercalifragilisticexpialidociousVeryLongUnspacedStoryTitleWithoutSpaces';
+            const intro = document.querySelector('.theater-intro-background p');
+            intro.textContent = 'LongUnspacedPremiseTokenWithoutSpacesToVerifyDossierCardWrapsCleanlyWithoutClip';
             const startRect = document.getElementById('theater-start-btn').getBoundingClientRect();
             const deleteRect = document.getElementById('theater-delete-btn').getBoundingClientRect();
             return {
                 titleOverflow: title.scrollWidth - title.clientWidth,
+                introOverflow: intro.scrollWidth - intro.clientWidth,
                 deletePushedRight: deleteRect.left > startRect.right + 40,
             };
         }"""
     )
     assert metrics["titleOverflow"] <= 1
+    assert metrics["introOverflow"] <= 1
     assert metrics["deletePushedRight"] is True
 

@@ -14,7 +14,7 @@
 |---|---|---|
 | 页面顶部连铺「副标题 + 3 行环境说明 + 3 段重名警告」，占去 400px+ 高度 | 翻半屏文字才见到正事，视觉疲劳 | 顶部概览折叠为默认关闭的原生 `<details>`：1 行状态条 + 1 行提醒条，把主列表抬进首屏上半区 |
 | 单流程页面直接铺满 `1080px` 宽容器 | 文字细长散漫，按钮飘在最右边，眼神要横跨整屏 | 单流程舞台收窄到 `640px–760px`（`min(680px, calc(100% - 32px))`），双栏右侧阅读正文 `<= 740px` |
-| 状态不变叙事：已启用后仍把「首次资源准备」放最上面并亮起主按钮 | 搞不清此刻该点哪，主开关反被压在下面 | 用纯 CSS `:has()` 识别状态：已启用时把核心控制卡提到前面，把准备按钮降成浅底次动作 |
+| 状态不变叙事：已启用后仍把「首次资源准备」放最上面并亮起主按钮 | 搞不清此刻该点哪，主开关反被压在下面 | 把主控卡在 DOM 中放在资源卡之前（未启用时 `hidden`），再用 `:has()` 把准备按钮降成浅底次动作，视觉与 Tab 顺序一致 |
 | 动作栏用固定 4 列 `grid` + 等重粉色删除按钮 | 隐藏 1～2 个按钮后出现刺眼空槽；删除钮比主按钮还显眼 | 动作栏改 `flex` 自然排布；只亮 1 颗 `--nk-lit` 主按钮，破坏性动作改透明底细红边并 `margin-inline-start: auto` 退至行尾 |
 | 表单 7 个字段逐行全宽堆叠 + 巨大空旷文件上传框 + 必须最大化才进双栏 | 上半区又长又平，填完还得滚动找按钮和列表 | `>= 960px` 默认双栏工作台；同一步选项两列并排（如来源 + 方式、语种 + 前缀）；上传区收紧到紧凑水平条 |
 | 卡片里再套一层带圆角和阴影的小卡片（碎盒套娃） | 画面切得稀碎，线条过多 | 同属一个对象的相邻信息合进同一张 `.nk-card`，内部只用 `1px solid var(--nk-line)` 和 `var(--nk-surface-2)` 区分 |
@@ -49,23 +49,27 @@
 - 若展开态里需要重复读完摘要全文，在 `details[open]` 下解除摘要截断（`-webkit-line-clamp: unset`），避免信息丢失。
 - **注意检查既有测试**：如果老测试会在折叠块内查元素滚动或可见性（如 `voice_identity_electron.cjs` 测 `#voice-identity-rule-note` 滚动），需同步在测试里先验证默认折叠，再点击展开测内部滚动。
 
-### 2. 纯 CSS `:has()` 驱动双状态叙事主次
+### 2. DOM 顺序配 `[hidden]` + `:has()` 驱动双状态叙事主次（保证 Tab 焦点与视觉一致）
+
+```html
+<!-- DOM 顺序：status → profile(已录入时显示，未录入时 hidden) → resource → enrollment(未录入时显示) -->
+<section class="status-card">...</section>
+<section class="profile-card" id="profile-controls" hidden>...</section>
+<section class="resource-card">...</section>
+<section class="enrollment-card">...</section>
+```
 
 ```css
-/* 已保存声纹时（#profile-controls 显示），将核心开关卡提到资源卡之前 */
-.stage:has(#profile-controls:not([hidden])) .profile-card {
-  order: 2;
-}
-.stage:has(#profile-controls:not([hidden])) .resource-card {
-  order: 3;
-}
-/* 同时把前置准备主按钮降级为安静的浅底次按钮，把唯一视觉焦点让给主开关 */
+/* 已保存声纹时（#profile-controls 显示），把前置准备主按钮降级为安静的浅底次按钮，把唯一视觉焦点让给主开关 */
 .stage:has(#profile-controls:not([hidden])) #prepare-btn {
   background: var(--nk-primary-soft);
   color: var(--nk-primary-ink-base);
   box-shadow: none;
 }
 ```
+
+> **注意**：不要只靠 CSS `order` 把排在 DOM 后面的卡片挪到上面，否则键盘用户按 Tab 时焦点会先跳到下方卡片再折返上方；用 `[hidden]` 配合正确 DOM 顺序，未启用与已启用两种状态下 Tab 顺序和视觉顺序都完全一致。
+> **折叠卡片焦点环提示**：如果 `<details>` 卡片带 `overflow: hidden` 做圆角裁剪，给内部 `summary:focus-visible` 设置 `outline-offset: -2px`（并补齐与卡片匹配的圆角），防止外侧焦点环被裁掉。
 
 ### 3. 破坏性按钮静默退边
 

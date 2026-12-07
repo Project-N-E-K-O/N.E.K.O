@@ -717,6 +717,7 @@ min-height:0}
   font: var(--nk-fw-text) var(--nk-fs-md)/1.8 var(--nk-font);
   letter-spacing: var(--nk-track);
   white-space: pre-line;
+  overflow-wrap: anywhere;
 }
 
 .theater-intro-background {

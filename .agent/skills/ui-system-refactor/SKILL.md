@@ -17,7 +17,7 @@ Project N.E.K.O. 的权威界面规范是仓库文档 [`docs/design/ui-overhaul/
 
 1. **首屏先见主角**：打开页面半屏以内必须露出核心内容（列表、主开关、核心表单或主动作）。副标题、环境说明、重名提醒、原理与时长细节只要超过 2 句，一律收进默认关闭的折叠块（设置窗口用 `NekoUI.createDisclosure`，独立页优先用零 JS 改动的原生 `<details>`），首屏只留 1 行状态摘要。
 2. **按状态立叙事，主按钮唯一，破坏性操作退边**：
-   - 有多阶段状态的页面（如未录入 vs 已录入），按当前阶段动态调整阅读主次（纯 CSS `:has()` 即可重排并降级已完成步骤，不必重写 JS 逻辑）。
+   - 有多阶段状态的页面（如未录入 vs 已录入），按当前阶段动态调整阅读主次：优先用 DOM 顺序配 `[hidden]`（保证视觉与键盘 Tab 焦点顺序一致，不用 CSS `order` 制造焦点跳跃），再用纯 CSS `:has()` 降级已完成步骤的按钮视觉权重。
    - 同一动作栏最多一颗点亮主按钮（`background: var(--nk-lit); color: var(--nk-on-lit)`）；删除 / 忘记 / 清空等破坏性操作用透明底 + 细红边退到行尾（`margin-inline-start: auto`）。
    - 动作栏用弹性行按可见按钮自然排布，**禁止**写死 4 列等宽网格留下大片空槽。
 3. **单栏收宽、工作台双栏、同组控件并排**：
@@ -44,7 +44,7 @@ Project N.E.K.O. 的权威界面规范是仓库文档 [`docs/design/ui-overhaul/
 1. **静态色板与文案守门**：
    `node docs/design/ui-overhaul/tools/design-lint.cjs`（新改的独立页 CSS 要加入该脚本的 `PAGE_CSS` 名单）
 2. **配色与对比度守门**：
-   `node docs/design/ui-overhaul/tools/palette-check.cjs`
+   `node docs/design/ui-overhaul/tools/palette-check.cjs`（首次在新检出或 worktree 中需先进入 `frontend/plugin-manager` 执行 `npm ci`，并确保本机已安装系统 Chrome）
 3. **独立页结构与主题合同测试**：
    `uv run pytest tests/frontend/test_standalone_pages_stellar.py`（新增独立页时同步补充首屏主角、折叠状态、宽度/字距、窄屏与层叠断言）
 4. **真视口截图自查（交给用户前必做）**：
