@@ -100,6 +100,121 @@ async function draft(page: Page) {
   await page.getByTestId('bubble-reply').fill('Unsubmitted reply')
 }
 
+async function delayQuestionChunk(page: Page) {
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await page.route('**/assets/AskBubble-*.js', async (route) => {
+    await gate
+    await route.continue()
+  })
+  return { release }
+}
+
+async function holdFamiliar(page: Page) {
+  const box = (await page.locator('[data-cat="one"]').boundingBox())!
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width / 2 + 20, box.y + box.height / 2, { steps: 3 })
+}
+
+async function readyWhileHeld(page: Page) {
+  await expect(page.getByTestId('bubble-close')).toHaveCount(1)
+  await expect(page.locator('[data-ask-of="one"] [data-ask-bubble]')).toBeHidden()
+  await page.evaluate(
+    () =>
+      new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())))
+  )
+}
+
+for (const duringDrag of [true, false]) {
+  test(`first question loading ${duringDrag ? 'during' : 'after'} dragging completes the initial focus once`, async ({
+    page,
+  }) => {
+    await setup(page)
+    const loading = await delayQuestionChunk(page)
+    await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+    await expect(page.locator('[data-cat="one"] .figure.sprite')).toBeVisible()
+    await expect(page.locator('[data-cat="one"]')).toHaveAttribute('style', /top: 80%/)
+    const request = page.waitForRequest((request) =>
+      /\/assets\/AskBubble-.*\.js/.test(request.url())
+    )
+    await page.locator('[data-ask-label="one"]').click()
+    await request
+    await holdFamiliar(page)
+    if (duringDrag) {
+      loading.release()
+      await readyWhileHeld(page)
+    }
+    await page.mouse.up()
+    if (!duringDrag) loading.release()
+    await expect(page.locator('[data-ask-label="one"]')).toHaveAttribute('aria-expanded', 'true')
+    await expect(page.getByTestId('bubble-close')).toBeFocused()
+    await page.getByTestId('bubble-say').click()
+    await page.getByTestId('bubble-reply').fill('Keep the initialized draft')
+    await holdFamiliar(page)
+    await page.mouse.up()
+    await expect(page.getByTestId('bubble-reply')).toHaveValue('Keep the initialized draft')
+    await waitForPlacementSample(page)
+    await expect(page.getByTestId('bubble-close')).not.toBeFocused()
+  })
+}
+
+for (const cancellation of ['close', 'switch', 'replace']) {
+  test(`${cancellation} cancels the old question's pending initial focus`, async ({ page }) => {
+    let member = asking()
+    await setup(page, {
+      members: () => [member, asking('two'), card('a')],
+      positions: {
+        one: { x: 50, y: 80 },
+        two: { x: 50, y: 20 },
+        a: { x: 20, y: 20 },
+      },
+    })
+    const loading = await delayQuestionChunk(page)
+    await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+    await expect(page.locator('[data-cat="one"] .figure.sprite')).toBeVisible()
+    await expect(page.locator('[data-cat="one"]')).toHaveAttribute('style', /top: 80%/)
+    const request = page.waitForRequest((request) =>
+      /\/assets\/AskBubble-.*\.js/.test(request.url())
+    )
+    await page.locator('[data-ask-label="one"]').click()
+    await request
+    if (cancellation === 'close') {
+      await page.keyboard.press('Escape')
+      await expect(page.locator('[data-ask-label="one"]')).toBeFocused()
+      loading.release()
+      await waitForPlacementSample(page)
+      await expect(page.locator('[data-ask-bubble]')).toHaveCount(0)
+      await expect(page.locator('[data-ask-label="one"]')).toBeFocused()
+    } else {
+      await holdFamiliar(page)
+      loading.release()
+      await readyWhileHeld(page)
+      if (cancellation === 'switch') {
+        await page.locator('[data-ask-label="two"]').focus()
+        await page.keyboard.press('Enter')
+        await expect(page.locator('[data-ask-of="two"] [data-testid="bubble-close"]')).toBeFocused()
+      } else {
+        await page.getByTestId('colony-tidy').focus()
+        member = asking('one', 'replacement')
+        await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+        await expect(page.locator('[data-ask-bubble]')).toHaveCount(0)
+      }
+      await page.mouse.up()
+      await waitForPlacementSample(page)
+      await expect(page.locator('[data-ask-of="one"] [data-ask-bubble]')).toHaveCount(0)
+      if (cancellation === 'switch')
+        await expect(page.locator('[data-ask-of="two"] [data-testid="bubble-close"]')).toBeFocused()
+      else {
+        await expect(page.getByTestId('colony-tidy')).toBeFocused()
+        await open(page)
+      }
+    }
+  })
+}
+
 test('an open reply survives pressing and dragging its own familiar', async ({ page }) => {
   await setup(page)
   await page.goto(`${PREVIEW_ORIGIN}/ui/`)
@@ -114,6 +229,8 @@ test('an open reply survives pressing and dragging its own familiar', async ({ p
   await page.mouse.up()
   await expect(page.locator('[data-ask-bubble]')).toBeVisible()
   await expect(page.getByTestId('bubble-reply')).toHaveValue('Unsubmitted reply')
+  await waitForPlacementSample(page)
+  await expect(page.getByTestId('bubble-close')).not.toBeFocused()
   await expect(page.getByRole('dialog')).toHaveCount(0)
 })
 
