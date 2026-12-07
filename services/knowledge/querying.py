@@ -28,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import sqlite3
 import time
 import unicodedata
 from dataclasses import dataclass
@@ -75,6 +76,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger("N.E.K.O.Knowledge")
 
 DEFAULT_QUERY_BUDGET_MS = 1_500
+MIN_QUERY_BUDGET_MS = 50
 MAX_QUERY_BUDGET_MS = 5_000
 QUERY_RENDER_RESERVE_SECONDS = 0.15
 MAX_QUERY_EMBEDDINGS = 2
@@ -82,6 +84,10 @@ MAX_RECOGNITION_VECTORS = 256
 MAX_QUERY_CHARS = 2_000
 MAX_QUERY_LIMIT = 10
 PASSIVE_DIAGNOSTIC_RESULTS = frozenset({"matched", "timeout", "busy", "error"})
+
+
+def query_budget_ms(budget_ms: int) -> int:
+    return min(max(int(budget_ms or DEFAULT_QUERY_BUDGET_MS), MIN_QUERY_BUDGET_MS), MAX_QUERY_BUDGET_MS)
 
 
 def _disabled_in(entry: StoredEntry, registry: Registry) -> bool:
@@ -145,7 +151,7 @@ class QueryEngine:
         mode = mode if mode in ("lookup", "sample") else "lookup"
         query = str(query or "").strip()[:MAX_QUERY_CHARS]
         limit = min(max(int(limit or 1), 1), MAX_QUERY_LIMIT)
-        budget = min(max(int(budget_ms or DEFAULT_QUERY_BUDGET_MS), 50), MAX_QUERY_BUDGET_MS) / 1000
+        budget = query_budget_ms(budget_ms) / 1000
 
         def finish(result: str, **extra: Any) -> dict[str, Any]:
             elapsed = int((time.monotonic() - started) * 1000)
@@ -236,7 +242,7 @@ class QueryEngine:
         """
         started = time.monotonic()
         text = str(text or "").strip()[:TURN_CONTEXT_QUERY_MAX_CHARS]
-        budget = min(max(int(budget_ms or DEFAULT_QUERY_BUDGET_MS), 50), MAX_QUERY_BUDGET_MS) / 1000
+        budget = query_budget_ms(budget_ms) / 1000
         excluded = {str(card_id) for card_id in exclude_card_ids or ()}
 
         def finish(result: str, **extra: Any) -> dict[str, Any]:
@@ -780,6 +786,8 @@ class QueryEngine:
                         ranked = expanded
             except TimeoutError:
                 pass
+            except sqlite3.OperationalError as exc:
+                logger.debug("[Knowledge] optional query refill failed: %s", type(exc).__name__)
 
             # A cached page may outlive a pack or card opt-out during refill.
             # Keep the query's original labels, but recheck changed packs in

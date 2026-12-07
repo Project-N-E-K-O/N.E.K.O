@@ -1,6 +1,7 @@
 """Topic tags work for ordinary imported packs across both retrieval paths."""
 
 import asyncio
+import sqlite3
 import threading
 
 import pytest
@@ -144,7 +145,7 @@ async def test_slow_optional_refill_preserves_rendered_hits(tmp_path, monkeypatc
 
 @pytest.mark.parametrize(("disable", "exhaust_budget"), [
     ("pack", False), ("pack", True), ("entry", False), ("reenable_pending", False), ("library", True),
-    ("disable_pending", False), ("disable_pending", True),
+    ("disable_pending", False), ("disable_pending", True), ("refill_read_error", False),
 ])
 async def test_refill_does_not_return_a_card_disabled_while_waiting(tmp_path, monkeypatch, disable, exhaust_budget):
     service = await _started(tmp_path)
@@ -165,6 +166,8 @@ async def test_refill_does_not_return_a_card_disabled_while_waiting(tmp_path, mo
         def delayed(*args):
             entered.set()
             resume.wait(3)
+            if disable == "refill_read_error":
+                raise sqlite3.OperationalError("database is locked")
             return refill(*args)
 
         monkeypatch.setattr(service._queries, "_fill_translation_slots", delayed)
@@ -583,6 +586,25 @@ def test_locale_prefers_the_closest_explicitly_selected_translation():
         explicit_ids=[0, 1], language="fr-CA",
     )
     assert [(hit.entry_id, hit.strength) for hit in hits] == [(1, 4)]
+
+
+async def test_unmarked_translation_alone_nominates_its_choice_group(tmp_path):
+    service = await _started(tmp_path)
+    try:
+        await _import(service, _pack("mail", entries=[
+            {"title": "Subscribe", "content": "Begin", "tags": [
+                "translation:on:en", "match:choice:mail:enable", "match:action:paper notices"]},
+            {"title": "Unsubscribe", "content": "End", "tags": [
+                "translation:off:en", "match:choice:mail:stop", "match:action:paper notices"]},
+            {"title": "Abonnement", "content": "Début", "terms": {"alias": ["Stop paper notices", "Inscription"]},
+             "tags": ["translation:on:fr"]},
+        ]))
+        await service.set_pack_auto_context("mail", True)
+        for question, title in [("Stop paper notices", "unsubscribe"), ("Inscription", "abonnement")]:
+            result = await service.turn_context(text=question, language="fr")
+            assert result["knowledge"]["card_ids"] == [f"mail/{title}"]
+    finally:
+        await service.stop()
 
 
 async def test_korean_lexical_coverage_requires_a_whole_word(tmp_path):

@@ -264,6 +264,13 @@ def _passage_view_of(entry: StoredEntry) -> str:
     return passage_view(" ".join(parts))
 
 
+@dataclass
+class _ChoiceIndex:
+    generation: int
+    families: dict[tuple[str, str], dict[int, tuple[str, ...]]]
+    groups_by_topic: dict[tuple[str, str], set[tuple[str, str]]]
+
+
 class KnowledgeStore:
     def __init__(self, database_path: Path) -> None:
         self.database_path = Path(database_path)
@@ -273,7 +280,7 @@ class KnowledgeStore:
         self._visibility_commit = threading.Lock()
         self._visibility_revision = 0
         self._name_lengths_cache: tuple[int, tuple[int, int]] | None = None
-        self._choice_cache: tuple[int, dict[tuple[str, str], dict[int, tuple[str, ...]]]] | None = None
+        self._choice_cache: _ChoiceIndex | None = None
         # The connection the reads of one thread share inside ``reading()``.
         self._shared = threading.local()
 
@@ -802,38 +809,51 @@ class KnowledgeStore:
             )
         ]
 
+    def _choice_index(self) -> _ChoiceIndex:
+        generation = self._names_generation
+        cached = self._choice_cache
+        if cached is not None and cached.generation == generation:
+            return cached
+        index = _ChoiceIndex(generation, {}, {})
+        with self._read() as conn:
+            for row in conn.execute(
+                """SELECT id, pack_id, tags_json FROM entries
+                   WHERE instr(tag_keys_json, '"match:choice:') > 0 OR instr(tag_keys_json, '"match:choice-stem:') > 0"""
+            ):
+                tags = tuple(json.loads(row["tags_json"]))
+                if group := choice_group(tags):
+                    key = (row["pack_id"], group)
+                    index.families.setdefault(key, {})[row["id"]] = tags
+                    if edition := translation(tags):
+                        index.groups_by_topic.setdefault((row["pack_id"], edition[0]), set()).add(key)
+        if generation == self._names_generation:
+            self._choice_cache = index
+        return index
+
     def passive_entries(
         self, ids: Sequence[int], text: str,
     ) -> tuple[dict[int, StoredEntry], set[int], set[int]]:
         """Read candidates and adjudicate only their pack-local choice groups."""
         entries = self.fetch_entries(ids)
         groups = {(e.pack_id, group) for e in entries.values() if (group := choice_group(tuple(e.tags)))}
+        directions = {i: (e.pack_id, ed[0]) for i, e in entries.items() if (ed := translation(e.tags))}
+        if not groups and not directions:
+            return entries, set(), set()
+        index = self._choice_index()
+        translated_candidates: dict[tuple[str, str], set[int]] = {}
+        for i, topic in directions.items():
+            for group in index.groups_by_topic.get(topic, ()):
+                groups.add(group)
+                if i not in index.families[group]:
+                    translated_candidates.setdefault(group, set()).add(i)
         if not groups:
             return entries, set(), set()
-        generation = self._names_generation
-        cached = self._choice_cache
-        if cached is not None and cached[0] == generation:
-            families = cached[1]
-        else:
-            families = {}
-            with self._read() as conn:
-                for row in conn.execute(
-                    """SELECT id, pack_id, tags_json FROM entries
-                       WHERE instr(tag_keys_json, '"match:choice:') > 0 OR instr(tag_keys_json, '"match:choice-stem:') > 0"""
-                ):
-                    tags = tuple(json.loads(row["tags_json"]))
-                    group = choice_group(tags)
-                    if group:
-                        families.setdefault((row["pack_id"], group), {})[row["id"]] = tags
-            if generation == self._names_generation:
-                self._choice_cache = (generation, families)
         selected, rejected = set(), set()
-        directions = {}
         query = strict_surface(text)
         forms = (text, *korean_topic_question_bases(query))
         with self._read() as conn:
             for group in groups:
-                members = families.get(group, {})
+                members = index.families.get(group, {})
                 for form in forms:
                     exact = self._exact_ids(conn, form, pack_ids=[group[0]], include_disabled=True, member_ids=members.keys())
                     if exact:
@@ -844,6 +864,16 @@ class KnowledgeStore:
                         if eligible.issuperset(named):
                             exact.extend(named)
                 yes, no = resolve_choices(query, members, set(exact))
+                # A translation's own name can select it when no authored
+                # direction matched, but cannot override an opposing instruction.
+                if not yes and not exact and group in translated_candidates:
+                    for form in forms:
+                        named = self._exact_ids(conn, form, pack_ids=[group[0]], include_disabled=True,
+                                                member_ids=translated_candidates[group])
+                        if named:
+                            if len({directions[i] for i in named}) == 1:
+                                yes.update(named)
+                            break
                 selected.update(yes)
                 rejected.update(no)
                 for i, tags in members.items():
@@ -852,10 +882,7 @@ class KnowledgeStore:
         blocked_topics = {directions[i] for i in rejected if i in directions}
         blocked_topics.difference_update(directions[i] for i in selected if i in directions)
         if blocked_topics:
-            rejected.update(
-                i for i, entry in entries.items()
-                if (edition := translation(entry.tags)) and (entry.pack_id, edition[0]) in blocked_topics
-            )
+            rejected.update(i for i in entries if directions.get(i) in blocked_topics)
         missing = selected - entries.keys()
         if missing:
             entries.update(self.fetch_entries(sorted(missing)))

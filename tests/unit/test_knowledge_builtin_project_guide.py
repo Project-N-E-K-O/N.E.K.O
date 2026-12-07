@@ -335,6 +335,20 @@ async def test_first_turn_can_wait_for_startup_within_its_budget(tmp_path, monke
                 http.post(url, json={"text": "主动搭话怎么开", "budget_ms": 800}), timeout=0.7,
             )
             assert short.status_code == 503
+            with monkeypatch.context() as patch:
+                patch.setattr(asyncio, "wait", lambda *a, **kw: pytest.fail("no budget left for startup"))
+                minimum = await http.post(url, json={"text": "主动搭话怎么开", "budget_ms": 50})
+                assert minimum.status_code == 503
+            wait = asyncio.wait
+
+            async def check_default(tasks, *, timeout):
+                assert timeout == pytest.approx(0.75)
+                return await wait(tasks, timeout=0)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(asyncio, "wait", check_default)
+                pending = await http.post(url, json={"text": "主动搭话怎么开", "budget_ms": 0})
+                assert pending.status_code == 503
             allow_start.set()
             response = await http.post(url, json={"text": "主动搭话怎么开", "budget_ms": 2000})
             assert response.json()["knowledge"]["card_ids"] == [f"{PACK_ID}/开启主动搭话"]

@@ -1003,7 +1003,7 @@
         "English",
         "translation:guide-046:en"
       ],
-      "summary": "Turn on Save Screenshots Locally in Settings. Manual screen captures also go to your device's Pictures folder.",
+      "summary": "Turn on Save Screenshots Locally in Settings. Manual captures go in the Pictures folder inside your active N.E.K.O data folder. If that location is unavailable, N.E.K.O uses N.E.K.O/Pictures in your home folder when available.",
       "content": "While running, the app cleans these copies after seven days. This controls local copies. Separate vision settings govern automatic screen viewing."
     },
     {

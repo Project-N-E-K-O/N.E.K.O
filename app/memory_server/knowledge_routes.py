@@ -59,7 +59,7 @@ from starlette.requests import ClientDisconnect
 from starlette.formparsers import MultiPartParser, MultiPartException
 
 from memory._embeddings.schema import EmbeddingPurpose, apply_purpose_prefix
-from services.knowledge.querying import MAX_QUERY_BUDGET_MS
+from services.knowledge.querying import MIN_QUERY_BUDGET_MS, query_budget_ms
 from services.knowledge.service import MAX_PENDING_IMPORTS, KnowledgeService, KnowledgeUnavailable
 from services.knowledge.models import KnowledgePackError
 from services.knowledge.subscriptions import (
@@ -403,11 +403,15 @@ async def knowledge_turn_context(request: Request):
     # the deadline, reserving at least half for retrieval, and leave startup running.
     startup = _start_task
     if startup is not None and not startup.done():
+        budget_ms = query_budget_ms(budget_ms)
+        if budget_ms == MIN_QUERY_BUDGET_MS:
+            return _failure("knowledge_starting", 503)
         clock = asyncio.get_running_loop().time
-        deadline = clock() + min(max(budget_ms, 50), MAX_QUERY_BUDGET_MS) / 1000
-        await asyncio.wait({startup}, timeout=max(0, deadline - clock()) / 2)
+        deadline = clock() + budget_ms / 1000
+        startup_ms = min(budget_ms / 2, budget_ms - MIN_QUERY_BUDGET_MS)
+        await asyncio.wait({startup}, timeout=startup_ms / 1000)
         budget_ms = int((deadline - clock()) * 1000)
-        if not startup.done() or budget_ms < 50:
+        if not startup.done() or budget_ms < MIN_QUERY_BUDGET_MS:
             return _failure("knowledge_starting", 503)
     excluded = payload.get("exclude_card_ids")
     exclude_card_ids = (
