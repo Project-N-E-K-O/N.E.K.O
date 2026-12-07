@@ -1,9 +1,9 @@
 // 日间中文：团队提的另一种字体组合 对 现在的方案；外加「她的话」手写体和圆体的特写、手写体在各语言里的样子
 const fs = require('fs'); const path = require('path');
-const { chromium } = require('C:/Users/wehos/Project/lanlan_release/Xiao8/frontend/plugin-manager/node_modules/playwright');
+const { chromium } = require(require("path").join(__dirname, "..", "..", "..", "..", "frontend", "plugin-manager", "node_modules", "playwright"));
 const OUT = __dirname;
-const M = 'file:///C:/Users/wehos/Project/lanlan_release/Xiao8/docs/design/ui-overhaul/mockups/';
-const YOZAI = 'file:///C:/Users/wehos/Project/lanlan_release/Xiao8/frontend/react-neko-chat/public/assets/Yozai-Medium.ttf';
+const M = require("url").pathToFileURL(require("path").join(__dirname, "..", "mockups")).href + "/";
+const YOZAI = require("url").pathToFileURL(require("path").join(__dirname, "..", "..", "..", "..", "frontend", "react-neko-chat", "public", "assets", "Yozai-Medium.ttf")).href;
 const slash = (p) => p.split(path.sep).join('/');
 const INK = '#243056', INK2 = '#5a6690', BG = 'linear-gradient(165deg,#c9defc 0%,#d9e3ff 50%,#ebe4fb 100%)';
 const head = (t, s) => `<div style="padding:34px 44px 10px;font-size:34px;font-weight:300;letter-spacing:.2em;color:${INK}">${t}</div><div style="padding:0 44px 18px;font-size:18px;font-weight:300;letter-spacing:.1em;color:${INK2}">${s}</div>`;

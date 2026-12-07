@@ -4,12 +4,12 @@
 // 和 probe.cjs 一样不建聊天连接、不改真实设置。
 // 用法：node motion-audit.cjs [light|dark] [surfaces|press|all]
 const fs = require('fs');
-const { chromium } = require('C:/Users/wehos/Project/lanlan_release/Xiao8/frontend/plugin-manager/node_modules/playwright');
+const { chromium } = require(require("path").join(__dirname, "..", "..", "..", "..", "frontend", "plugin-manager", "node_modules", "playwright"));
 
 const BASE = 'http://127.0.0.1:48911';
 const theme = process.argv[2] || 'light';
 const mode = process.argv[3] || 'all';
-const seedAll = JSON.parse(fs.readFileSync('C:/Users/wehos/Project/lanlan_release/Xiao8/docs/design/ui-overhaul/tools/ls-seed.json', 'utf8'));
+const seedAll = JSON.parse(fs.readFileSync(require("path").join(__dirname, "ls-seed.json"), 'utf8'));
 const P = 'live2d';
 // 真后端给不出来的状态（喵宇宙登录后有好友）用固定画面那份计划里的假数据
 const MOCK = (() => { try { return JSON.parse(fs.readFileSync(require('path').join(__dirname, 'plan-selfcheck.json'), 'utf8')).find((item) => item.mock).mock; } catch (_) { return {}; } })();

@@ -8773,7 +8773,7 @@
                 "toggleAllUI": "UI をすべて隠す/復元",
                 "toggleAllUIHint": "すべての NEKO ウィンドウを一気に隠す/復元",
                 "guidedMovement": "VRM の移動先選択",
-                "guidedMovementHint": "彼女のウィンドウでこのキーを押しながらクリックして場所を選択",
+                "guidedMovementHint": "彼女のウィンドウで押しながらクリックして場所を選ぶ",
                 "guidedMovementTip": "空にすると無効になります。グローバルキーではないので、上の「グローバルホットキー」スイッチの影響を受けません。",
                 "reset": "デフォルトに戻す",
                 "resetHint": "上のキーをすべて初期状態に戻します",

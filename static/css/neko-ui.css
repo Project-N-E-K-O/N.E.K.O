@@ -868,6 +868,15 @@
   transition: color var(--nk-t-base);
 }
 .nk-track > button > span { align-self: end; }   /* 名字折成两行时往上长，底边和别的档对齐 */
+/* 两头那两档的名字不对着圆点居中，贴着控件的边：最左一档左缘对齐控件左缘，最右一档右缘对齐控件右缘，免得长名字伸出控件。
+   圆点和线的位置不变（它们画在按钮的 ::after 和整条的伪元素上，不跟着名字走）。负的 8px 收回按钮自己的左右内边距。
+   --nk-track-end-inset：整条线被外面挪过位置时，最右一档的名字再往回收多少（见下一条）。它是在名字上算的，百分比按这一档按钮的内容宽度算 */
+.nk-track > button:first-of-type > span { justify-self: start; text-align: start; margin-left: -8px; }
+.nk-track > button:last-of-type > span { justify-self: end; text-align: end; margin-right: calc(var(--nk-track-end-inset, 0px) - 8px); }
+/* 设置窗口的档位行（neko-avatar-menu.css 的 .nk-setrow--track）把整条线往右挪了 min(每档宽的一半 - 12px, 20px)，好让最后一档对着上下几行开关的滑钮。
+   挪的是整条，最右一档的名字要原样收回来，右缘才落在控件原来的右缘上。每档宽 = 内容宽 + 16px，所以「每档宽的一半 - 12px」= 内容宽的 50% - 4px。
+   那边的挪法改了，这里要跟着改 */
+.nk-setrow--track .nk-track { --nk-track-end-inset: min(calc(50% - 4px), 20px); }
 /* 档位上的小点 */
 .nk-track > button::after {
   content: ""; position: relative; z-index: 1; box-sizing: border-box; width: 8px; height: 8px; margin: 5px 0; border-radius: 50%;

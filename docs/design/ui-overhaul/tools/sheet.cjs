@@ -1,7 +1,7 @@
 // Build contact sheets from screenshots. Usage: node sheet.cjs <shotDir> <outDir> <suffixRegex e.g. "--light\\.png$"> <sheetPrefix> [cols] [perSheet]
 const path = require('path');
 const fs = require('fs');
-const { chromium } = require('C:/Users/wehos/Project/lanlan_release/Xiao8/frontend/plugin-manager/node_modules/playwright');
+const { chromium } = require(require("path").join(__dirname, "..", "..", "..", "..", "frontend", "plugin-manager", "node_modules", "playwright"));
 
 const [shotDir, outDir, suffix, prefix, colsArg, perArg] = process.argv.slice(2);
 const cols = Number(colsArg || 2);

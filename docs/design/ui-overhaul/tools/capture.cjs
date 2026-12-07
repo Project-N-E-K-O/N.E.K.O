@@ -2,7 +2,7 @@
 //   node capture.cjs <outDir> <theme: light|dark|both> [nameFilterRegex]
 const path = require('path');
 const fs = require('fs');
-const { chromium } = require('C:/Users/wehos/Project/lanlan_release/Xiao8/frontend/plugin-manager/node_modules/playwright');
+const { chromium } = require(require("path").join(__dirname, "..", "..", "..", "..", "frontend", "plugin-manager", "node_modules", "playwright"));
 
 const BASE = 'http://127.0.0.1:48911';
 const outDir = process.argv[2];

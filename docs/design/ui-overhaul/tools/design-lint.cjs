@@ -16,7 +16,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const ROOT = 'C:/Users/wehos/Project/lanlan_release/Xiao8';
+const ROOT = require("path").resolve(__dirname, "..", "..", "..", "..");
 const BASE_CSS = path.join(ROOT, 'static/css/neko-ui.css');
 const PAGE_CSS = ['static/css/neko-avatar-menu.css', 'static/css/neko-avatar-menu-app.css', 'static/css/social-hub.css'].map((f) => path.join(ROOT, f));
 // 设置窗口的分区分在三个文件里：她的设置在 avatar-ui-menu.js，「桌面」「关于」在 -app.js，「快捷键」在 -hotkeys.js

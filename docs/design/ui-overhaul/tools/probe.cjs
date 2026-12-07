@@ -9,12 +9,12 @@
 // 一步里写 "printLimit": 数字，可以放宽这一步打印结果的长度（默认 4000 个字符，行很多的面板会被截断）。
 const path = require('path');
 const fs = require('fs');
-const { chromium } = require('C:/Users/wehos/Project/lanlan_release/Xiao8/frontend/plugin-manager/node_modules/playwright');
+const { chromium } = require(require("path").join(__dirname, "..", "..", "..", "..", "frontend", "plugin-manager", "node_modules", "playwright"));
 
 const BASE = 'http://127.0.0.1:48911';
 const outDir = process.argv[2];
 const plan = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
-const seedAll = JSON.parse(fs.readFileSync('C:/Users/wehos/Project/lanlan_release/Xiao8/docs/design/ui-overhaul/tools/ls-seed.json', 'utf8'));
+const seedAll = JSON.parse(fs.readFileSync(require("path").join(__dirname, "ls-seed.json"), 'utf8'));
 const FAKE_SHELL = path.resolve(__dirname, '../../../../tests/frontend/settings_fake_shell.js');
 
 // 注入假的桌面壳，按计划改它的快照。它自己会换进读写层；没换进去（页面上没有读写层）要说出来，不然后面量到的还是没有壳的样子

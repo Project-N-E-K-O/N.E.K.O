@@ -1,9 +1,9 @@
 // 细黑体看不清怎么办：同一个页面套几种补救办法，按 1:1 截同一块区域拼成长图，并量「实际渲染出来的对比度」。
 // 实际对比度 = 截图里文字最深（夜间是最亮）的那批像素 和 背景像素 的亮度比。细笔画不到一个像素时，它会明显低于按色值算的名义对比度。
 const fs = require('fs'); const path = require('path');
-const { chromium } = require('C:/Users/wehos/Project/lanlan_release/Xiao8/frontend/plugin-manager/node_modules/playwright');
+const { chromium } = require(require("path").join(__dirname, "..", "..", "..", "..", "frontend", "plugin-manager", "node_modules", "playwright"));
 const OUT = __dirname;
-const PAGE = 'file:///C:/Users/wehos/Project/lanlan_release/Xiao8/docs/design/ui-overhaul/mockups/api-settings.html';
+const PAGE = require("url").pathToFileURL(require("path").join(__dirname, "..", "mockups", "api-settings.html")).href;
 const slash = (p) => p.split(path.sep).join('/');
 const COLOR = {   // 次要文字提一档：三级色用原来的二级色，二级色取二级和一级的中间值
   light: { '--nk-ink-2': '#374a71', '--nk-ink-3': '#4c6189' },

@@ -8776,7 +8776,7 @@
                 "guidedMovementHint": "Mantén esta tecla en su ventana y haz clic para elegir el punto",
                 "guidedMovementTip": "Déjalo vacío para desactivarlo. No es una tecla global: el interruptor «Atajos globales» de arriba no le afecta.",
                 "reset": "Restablecer predeterminados",
-                "resetHint": "Devuelve todas las teclas de arriba a como venían de fábrica",
+                "resetHint": "Devuelve todas las teclas a las de fábrica",
                 "resetButton": "Restablecer predeterminados",
                 "conflict": "«{{name}}» ya usa {{key}}",
                 "saveFailed": "No se pudo guardar; inténtalo de nuevo"

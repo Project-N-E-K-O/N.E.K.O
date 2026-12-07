@@ -1,6 +1,6 @@
 # 截图脚本
 
-重拍现有界面或设计稿时用。依赖主仓库里现成的 Playwright（`frontend/plugin-manager/node_modules/playwright`）和本机 Chrome，不用另外安装。脚本里的 Playwright 路径是写死的绝对路径，换机器要改。
+重拍现有界面或设计稿时用。依赖主仓库里现成的 Playwright（`frontend/plugin-manager/node_modules/playwright`）和本机 Chrome，不用另外安装。脚本里的路径（Playwright、仓库根目录、设计稿）都是按脚本自己的位置算的，仓库放在哪都能跑。
 
 | 脚本 | 用途 | 例子 |
 |---|---|---|
@@ -9,8 +9,8 @@
 | `probe.cjs` | 在真实首页上看新界面，不建聊天连接、不改真实设置：WebSocket 全部拦住，非 GET 的接口在本地应答。计划文件的写法和 `states.cjs` 一样，另外支持 `locale`、`localStorage`、`theme`。`/test` 是测试角色；`/` 是真实角色，截图会带角色名 | `node probe.cjs <输出目录> plan-avatar-menu.json` |
 | `mockshot.cjs` | 给本地的设计稿网页截图 | `node mockshot.cjs <输出目录> <html 路径> 1600x900 "名字=查询串"` |
 | `multilang.cjs` | 八种语言各拍一张 AI 服务页，拼成两张对比图，并打印每种语言实际命中的字体和溢出情况（要联网，字体在线加载） | `node multilang.cjs` |
-| `font-cost-convert.py`、`font-cost.cjs` | 量一款字体的硬盘大小（TTF、WOFF2、常用字子集），以及浏览器里用它渲染一屏中文时渲染进程多占的内存、CPU 和加载耗时。路径是写死的，换字体或换机器要改 | `uv run --no-sync python -I font-cost-convert.py <ttf> <输出目录> round`，再 `node font-cost.cjs 3` |
-| `thin-text-contrast.cjs` | 量文字「实际渲染出来的对比度」（截图里笔画中心和背景的亮度比），并把同一页套几种字重、颜色做法拼成 1:1 对比图。当初用它定下「小字不用细体」。路径是写死的 | `node thin-text-contrast.cjs` |
+| `font-cost-convert.py`、`font-cost.cjs` | 量一款字体的硬盘大小（TTF、WOFF2、常用字子集），以及浏览器里用它渲染一屏中文时渲染进程多占的内存、CPU 和加载耗时。量哪款字体写在脚本里，换字体要改 | `uv run --no-sync python -I font-cost-convert.py <ttf> <输出目录> round`，再 `node font-cost.cjs 3` |
+| `thin-text-contrast.cjs` | 量文字「实际渲染出来的对比度」（截图里笔画中心和背景的亮度比），并把同一页套几种字重、颜色做法拼成 1:1 对比图。当初用它定下「小字不用细体」。量的是哪一页写在脚本里 | `node thin-text-contrast.cjs` |
 | `sheet.cjs` | 把多张截图拼成总览图 | `node sheet.cjs <截图目录> <输出目录> "--light\.png$" light 2 6` |
 | `cutout.cjs` | 抠出角色的透明底图片 | `node cutout.cjs <输出目录>` |
 

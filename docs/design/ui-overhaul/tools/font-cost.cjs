@@ -1,8 +1,8 @@
 // 实测：同一个页面、同一个渲染进程里，先用系统字体画好一屏中文，再把字体切成网页字体，量切换前后的差。
 // 每个场景开全新的浏览器跑 RUNS 次，取中位数。control 场景不切字体，只等同样久，用来看本底波动。
 const fs = require('fs'); const path = require('path'); const { execSync } = require('child_process');
-const { chromium } = require('C:/Users/wehos/Project/lanlan_release/Xiao8/frontend/plugin-manager/node_modules/playwright');
-const S = __dirname; const REPO = 'C:/Users/wehos/Project/lanlan_release/Xiao8';
+const { chromium } = require(require("path").join(__dirname, "..", "..", "..", "..", "frontend", "plugin-manager", "node_modules", "playwright"));
+const S = __dirname; const REPO = require("path").resolve(__dirname, "..", "..", "..", "..").replace(/\\/g, "/");
 const slash = (p) => p.split(path.sep).join('/');
 const F = {
   roundTtf: 'file:///' + REPO + '/docs/design/ui-overhaul/kit/fonts/chillround-src/ChillRoundF-v3.0.ttf',

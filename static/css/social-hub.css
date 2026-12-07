@@ -23,11 +23,38 @@ body.neko-social-hub-standalone {
   box-sizing: border-box;
 }
 
-/* 颜色和字体全部取自「星辉」的设计变量（static/css/neko-ui.css），所以用到这个面板的页面都要加载那份样式表。
-   日间是品牌蓝加白，夜间是黑金：这里不单独写夜间的颜色，变量在夜间主题下自己换值。
-   --hub-* 只是给这个文件里用的短名字。 */
+/* 颜色、字体、动效全部取自设计变量（static/css/neko-ui.css 和 static/css/neko-avatar-menu.css 开头那一组小面板的变量），
+   所以用到这个面板的页面都要加载那两份样式表。
+   材质（总纲 docs/design/ui-overhaul/00-design-language.md 规矩 5）：喵宇宙是贴着她的小面板，整块是晴空玻璃，夜间是夜空；
+   做法照快捷面板、语音面板（neko-avatar-menu.css「弹出面板的外壳」）：一道上蓝下粉的渐变加两成折光图，字换成晴空上的那一组。
+   这个面板是脚本建的、挂在页面最外层，不在圆钮栏里面，所以在这里把那一组变量再接一遍。
+   这里只有下面这几个新量，日夜各给值；别的都跟着样式库的主题变量自己换。 */
+:root, [data-theme] {
+  /* 头像角上状态点、头像外面那一圈「挖空」的颜色：晴空上端的颜色，看起来像从面板上挖出来的 */
+  --nk-hub-ring: var(--nk-sky-a, var(--nk-surface-solid));
+  /* 没有头像图时，按每个人的色相（脚本写的 --neko-avatar-hue）画一个色块，上面是名字的第一个字 */
+  --nk-hub-avatar-s: 72%;
+  --nk-hub-avatar-l: 62%;
+  --nk-hub-avatar-ink: #ffffff;
+  --nk-hub-avatar-ink-shadow: rgb(32 63 88 / .22);
+}
+[data-theme="dark"] {
+  /* 夜里色块压暗一点，不在夜空上发亮（发光只给点亮的东西，规矩 7） */
+  --nk-hub-avatar-s: 46%;
+  --nk-hub-avatar-l: 50%;
+  --nk-hub-avatar-ink: #ffffff;
+  --nk-hub-avatar-ink-shadow: rgb(4 6 28 / .35);
+}
+/* --hub-* 只是给这个文件里用的短名字 */
 .neko-social-hub-panel,
 .neko-social-hub-presence-menu {
+  /* 晴空玻璃上的字和图标（和样式库 .nk-glass--sky、快捷面板的做法一样） */
+  --nk-ink: var(--nk-ink-sky);
+  --nk-ink-2: var(--nk-ink-sky-2);
+  --nk-ink-3: var(--nk-ink-sky-2);
+  --nk-primary-ink: var(--nk-icon);
+  --nk-surface-1: var(--nk-glass-raise);
+  --nk-scrollhint-bg: var(--nk-sky-b, var(--nk-surface-solid));
   --hub-accent: var(--nk-primary);
   --hub-accent-strong: var(--nk-primary-ink);
   --hub-accent-soft: var(--nk-primary-soft);
@@ -36,8 +63,9 @@ body.neko-social-hub-standalone {
   --hub-muted: var(--nk-ink-3);
   --hub-line: var(--nk-line);
   --hub-line-strong: var(--nk-line-strong);
-  --hub-surface: var(--nk-menu-surface, var(--nk-surface-solid));
-  --hub-card: var(--nk-surface-2);
+  --hub-icon: var(--nk-menu-icon, var(--nk-icon));
+  /* 面板里托着一块内容的地方（邀请卡、空状态、额度）：晴空上抬起来的那一层，不是冰晶上的六成白卡片 */
+  --hub-card: var(--nk-glass-raise);
   color: var(--hub-text);
   font-family: var(--nk-font);
   font-size: var(--nk-fs-sm);
@@ -56,13 +84,22 @@ body.neko-social-hub-standalone {
   border: 1.5px solid var(--hub-line-strong);
   border-radius: var(--nk-r-popup, 28px);
   box-sizing: border-box;
-  background: var(--hub-surface);
-  box-shadow: var(--nk-shadow-2), inset 0 1px 0 var(--nk-highlight);
+  /* 晴空玻璃：三层（减淡层、折光图、渐变），透明度跟着「菜单不透明度」走。画出来的玻璃，不用 backdrop-filter */
+  background: var(--nk-menu-glass-layers);
+  background-blend-mode: normal, multiply, normal;
+  box-shadow: var(--nk-shadow-2);
   pointer-events: auto;
-  backdrop-filter: blur(22px) saturate(1.16);
-  -webkit-backdrop-filter: blur(22px) saturate(1.16);
-  transform-origin: left center;
-  animation: nekoSocialHubIn 180ms cubic-bezier(.2, .82, .25, 1);
+  /* 面板出现：晴窗从下面浮上来加淡入，星辉不位移、只淡入（样式库的 nk-rise，位移量跟着主题走）。
+     只放在面板这一层：里面的内容每次刷新都会整份重建，放在内容上会每刷新一次就重播一次 */
+  animation: nk-rise var(--nk-t-slow) var(--nk-ease) both;
+}
+/* 外壳那一下（总纲 3.1「面板出现」）：晴窗一道很宽很淡的斜光横穿整块玻璃，星辉描边那一圈金线亮起来。
+   和样式库的 .nk-shell-enter 是同一层；面板是脚本建的、类加不上，照它写在自己的 ::after 上。面板每次从隐藏变成显示都重播 */
+.neko-social-hub-panel::after {
+  content: ""; position: absolute; inset: 0; z-index: 5; border-radius: inherit; pointer-events: none;
+  background: linear-gradient(115deg, transparent 0%, rgb(255 255 255 / var(--nk-sheen-a, 0)) 50%, transparent 100%)
+    calc((var(--nk-sheen) * (1 + var(--nk-sheen-w, .6)) - var(--nk-sheen-w, .6)) / (1 - var(--nk-sheen-w, .6)) * 100%) 0 / calc(var(--nk-sheen-w, .6) * 100%) 100% no-repeat;
+  animation: var(--nk-shell-fx, nk-sheen) var(--nk-t-shell, 1300ms) cubic-bezier(.45, 0, .35, 1) both;
 }
 
 .neko-social-hub-standalone .neko-social-hub-panel {
@@ -72,11 +109,6 @@ body.neko-social-hub-standalone {
   height: 100%;
   max-height: none;
   box-sizing: border-box;
-}
-
-@keyframes nekoSocialHubIn {
-  from { opacity: 0; transform: translateY(4px) scale(.98); }
-  to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
 .neko-social-hub-friend-scroller {
@@ -137,7 +169,7 @@ body.neko-social-hub-standalone {
   box-sizing: border-box;
   padding-left: 26px;
   overflow: hidden;
-  background: var(--nk-menu-icon, var(--hub-accent-strong));
+  background: var(--hub-icon);
   -webkit-mask: var(--hub-ico-planet) center / contain no-repeat;
   mask: var(--hub-ico-planet) center / contain no-repeat;
 }
@@ -171,17 +203,19 @@ body.neko-social-hub-standalone {
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
-  transition: background 160ms ease, border-color 160ms ease, transform 160ms var(--nk-ease-bounce);
+  transition: background-color var(--nk-t-base) var(--nk-ease), border-color var(--nk-t-base) var(--nk-ease),
+    filter var(--nk-t-base) var(--nk-ease), box-shadow var(--nk-t-base) var(--nk-ease), transform var(--nk-t-fast) var(--nk-ease);
 }
 
+/* 悬停：变亮一点、垫一层主色浅底，不位移（星辉多一圈金线）；按下缩到 --nk-press（总纲 3.1） */
 .neko-social-hub-community-link:hover,
 .neko-social-hub-community-link:focus-visible {
   border-color: var(--hub-accent);
   background: var(--hub-accent-soft);
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring);
 }
-.neko-social-hub-community-link:hover .neko-social-hub-community-arrow { transform: translate(2px, -2px); }
-.neko-social-hub-community-link:active { transform: scale(.96); }
-.neko-social-hub-community-arrow { transition: transform 240ms var(--nk-ease-bounce); }
+.neko-social-hub-community-link:active { transform: scale(var(--nk-press)); }
 
 .neko-social-hub-community-arrow {
   width: 14px;
@@ -209,7 +243,7 @@ body.neko-social-hub-standalone {
   display: block;
   width: 52px;
   height: 52px;
-  border: 2px solid var(--nk-surface-solid);
+  border: 2px solid var(--nk-hub-ring);
   border-radius: 50%;
   object-fit: cover;
   box-shadow: var(--nk-shadow-1);
@@ -221,13 +255,13 @@ body.neko-social-hub-standalone {
   justify-content: center;
   box-sizing: border-box;
   overflow: hidden;
-  background: hsl(var(--neko-avatar-hue, 205) 72% 62%);
-  color: #fff;
+  background: hsl(var(--neko-avatar-hue, 205) var(--nk-hub-avatar-s) var(--nk-hub-avatar-l));
+  color: var(--nk-hub-avatar-ink);
   font-size: 20px;
   font-weight: 500;
   line-height: 1;
   letter-spacing: 0;
-  text-shadow: 0 1px 2px rgba(32, 63, 88, 0.22);
+  text-shadow: 0 1px 2px var(--nk-hub-avatar-ink-shadow);
   user-select: none;
 }
 
@@ -241,7 +275,7 @@ body.neko-social-hub-standalone {
   bottom: 2px;
   width: 12px;
   height: 12px;
-  border: 2px solid var(--nk-surface-solid);
+  border: 2px solid var(--nk-hub-ring);
   border-radius: 50%;
   background: var(--nk-dot-ok);
   box-sizing: content-box;
@@ -326,7 +360,10 @@ body.neko-social-hub-standalone {
   cursor: pointer;
   /* 以用户名实际字形（不是 line box）为基准做光学居中。 */
   transform: translateY(-4px);
+  transition: color var(--nk-t-base) var(--nk-ease);
 }
+.neko-social-hub-presence-toggle:hover:not(:disabled),
+.neko-social-hub-presence-toggle[aria-expanded="true"] { color: var(--hub-accent-strong); }
 
 .neko-social-hub-presence-toggle:disabled { cursor: wait; opacity: .68; }
 .neko-social-hub-presence-label {
@@ -363,10 +400,10 @@ body.neko-social-hub-standalone {
   border: 1.5px solid var(--hub-line-strong);
   border-radius: 18px;
   box-sizing: border-box;
-  background: var(--nk-surface-solid);
+  /* 小弹窗也整块是晴空（规矩 5），和面板同一块玻璃。它压在面板的内容上，底下再垫一层不透明的晴空，免得透出下面的字 */
+  background: var(--nk-menu-glass-layers), var(--nk-glass-sky);
+  background-blend-mode: normal, multiply, normal, normal;
   box-shadow: var(--nk-shadow-2);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
 }
 
 .neko-social-hub-presence-option {
@@ -382,17 +419,20 @@ body.neko-social-hub-standalone {
   font: inherit;
   text-align: left;
   cursor: pointer;
-  transition: background 160ms ease, transform 140ms var(--nk-ease-bounce);
+  transition: background-color var(--nk-t-base) var(--nk-ease), filter var(--nk-t-base) var(--nk-ease), transform var(--nk-t-fast) var(--nk-ease);
 }
 
-.neko-social-hub-presence-option:hover,
-.neko-social-hub-presence-option.is-selected { background: var(--hub-accent-soft); }
-.neko-social-hub-presence-option:active { transform: scale(.98); }
+/* 悬停垫一层主色浅底；现在选着的那一项是点亮的，上面的字只用 --nk-on-lit（规矩 1、2） */
+.neko-social-hub-presence-option:hover { background: var(--hub-accent-soft); }
+.neko-social-hub-presence-option.is-selected { background: var(--nk-lit); color: var(--nk-on-lit); box-shadow: var(--nk-lit-glow); }
+.neko-social-hub-presence-option.is-selected:hover { filter: var(--nk-hover); }
+.neko-social-hub-presence-option.is-selected .neko-social-hub-presence-option-copy small { color: var(--nk-on-lit); }
+.neko-social-hub-presence-option:active { transform: scale(var(--nk-press)); }
 .neko-social-hub-presence-dot {
   width: 11px;
   height: 11px;
   flex: 0 0 auto;
-  border: 2px solid var(--nk-surface-solid);
+  border: 2px solid var(--nk-hub-ring);
   border-radius: 50%;
   box-shadow: 0 0 0 1px var(--hub-line);
 }
@@ -456,7 +496,7 @@ body.neko-social-hub-standalone {
   margin-bottom: 6px;
   border-radius: 50%;
   background: var(--hub-accent-soft);
-  color: var(--nk-menu-icon, var(--hub-accent-strong));
+  color: var(--hub-icon);
 }
 
 .neko-social-hub-empty.is-offline .neko-social-hub-empty-badge {
@@ -564,14 +604,14 @@ body.neko-social-hub-standalone {
   line-height: 1;
   letter-spacing: 0;
   cursor: pointer;
-  transition: background 160ms ease, color 160ms ease, transform 140ms var(--nk-ease-bounce);
+  transition: background-color var(--nk-t-base) var(--nk-ease), color var(--nk-t-base) var(--nk-ease), transform var(--nk-t-fast) var(--nk-ease);
 }
 
 .neko-social-hub-recommendation-dismiss:hover:not(:disabled) {
   background: var(--hub-accent-soft);
   color: var(--hub-text);
 }
-.neko-social-hub-recommendation-dismiss:active:not(:disabled) { transform: scale(.86); }
+.neko-social-hub-recommendation-dismiss:active:not(:disabled) { transform: scale(var(--nk-press-sm)); }
 
 .neko-social-hub-recommendation-dismiss:disabled { cursor: wait; opacity: .48; }
 
@@ -617,14 +657,7 @@ body.neko-social-hub-standalone {
   outline-offset: 2px;
 }
 
-/* 夜间不再单独配色：上面用的都是设计变量，夜间主题下它们自己换成黑金那一套。
-   这里只留一处夜间才需要的差别：面板底下的投影在深色背景上要更重一点才看得出层次。 */
-[data-theme="dark"] .neko-social-hub-panel,
-html.dark .neko-social-hub-panel,
-[data-theme="dark"] .neko-social-hub-presence-menu,
-html.dark .neko-social-hub-presence-menu {
-  box-shadow: var(--nk-shadow-2), inset 0 1px 0 var(--nk-highlight);
-}
+/* 夜间不单独写颜色：上面用的都是设计变量，夜间主题（星辉、黑金）下它们自己换成夜空那一套；夜里不同的只有开头那几个 --nk-hub-* */
 
 @media (max-width: 520px) {
   .neko-social-hub-panel { max-height: calc(100vh - 16px); padding: 14px 12px 12px; border-radius: 20px; }
@@ -635,11 +668,11 @@ html.dark .neko-social-hub-presence-menu {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .neko-social-hub-panel { animation: none; }
+  .neko-social-hub-panel, .neko-social-hub-panel::after { animation: none; }
   .neko-social-hub-spinner { animation-duration: 2s; }
   .neko-social-hub-button,
   .neko-social-hub-community-link,
-  .neko-social-hub-community-arrow,
+  .neko-social-hub-presence-toggle,
   .neko-social-hub-presence-option,
   .neko-social-hub-recommendation-dismiss,
   .neko-social-hub-presence-arrow { transition: none; }
