@@ -295,3 +295,79 @@ test('the jukebox auto-advance gives up when a stop moved the cancel epoch meanw
     const guard = source.slice(check, source.indexOf('}', check) + 1);
     assert.match(guard, /restoreRandomQueue\(\);\s*Jukebox\.settleIdleRestore\(\);\s*return;/);
 });
+
+test('a stop cancelled on arrival restores the idle pose once, after the queued stop', () => {
+    const source = fs.readFileSync(path.join(__dirname, '..', '..', 'static', 'jukebox', 'jukebox', 'transport.js'), 'utf8');
+    function cut(startMarker, endMarker) {
+        const start = source.indexOf(startMarker);
+        const end = source.indexOf(endMarker, start);
+        assert.ok(start > 0 && end > start, 'markers found: ' + startMarker);
+        return source.slice(start, end);
+    }
+    const body = cut('  settleIdleRestore: function() {', '  isPlayCancelEpochCurrent: function(cancelEpoch) {')
+        + cut('  stopPlayback: function(options = {}) {', '  _resetToNoneMode: function() {');
+    const restores = [];
+    const State = {
+        isPlaying: true, isPaused: false, isVMDPlaying: true, idleRestorePending: false,
+        playCancelEpoch: 0, playRequestId: 3, currentSong: { name: 's' }, audioElement: null,
+    };
+    const Jukebox = {
+        State,
+        getPlayer: () => null,
+        getModelType: () => 'live2d',
+        clearRandomQueue: () => {},
+        updateStoppedStatus: () => {},
+        // The real restore takes playRequestId when it starts and gives up once it moves.
+        restoreIdleAnimation: () => { State.idleRestorePending = false; restores.push(State.playRequestId); },
+    };
+    Object.assign(Jukebox, vm.runInContext(`({ ${body} })`, vm.createContext({ Jukebox, window: {} })));
+
+    // Arrival: the sound and the dance stop now, the restore is left owed.
+    Jukebox.cancelActivePlayback({ silenceAudio: true, deferIdleRestore: true });
+    assert.equal(State.isVMDPlaying, false);
+    assert.equal(State.idleRestorePending, true);
+    assert.deepEqual(restores, []);
+    // The queued stop (executeControl) moves playRequestId, then settles the restore.
+    State.playRequestId += 1;
+    Jukebox.stopPlayback();
+    assert.deepEqual(restores, [State.playRequestId]);
+
+    // Without a queued stop behind it (next / previous / play), the cancel restores at once as before.
+    State.isVMDPlaying = true;
+    Jukebox.cancelActivePlayback({ silenceAudio: true });
+    assert.equal(restores.length, 2);
+});
+
+test('a stop that went to the owner window settles an idle restore left owed locally', async () => {
+    const source = slice('    function handleJukeboxControlResponse(response) {', '    function readNewUserIcebreakerStore(');
+    let settled = 0;
+    const cancels = [];
+    const win = {
+        Jukebox: {
+            cancelActivePlayback: (options) => cancels.push(options),
+            settleIdleRestore: () => { settled += 1; },
+        },
+    };
+    const ctx = vm.createContext({ window: win, console, Promise });
+    const handle = vm.runInContext(`(function(){
+        var _jukeboxSupersedeGeneration = 0;
+        var _jukeboxControlQueue = Promise.resolve();
+        function isSecondaryJukeboxControlSurface() { return false; }
+        function dispatchJukeboxControl(payload) {
+            return payload.query === 'fail' ? Promise.reject(new Error('owner gone')) : Promise.resolve({ ok: true, forwarded: true });
+        }
+        ${source}
+        return function (msg) { handleJukeboxControlResponse(msg); return _jukeboxControlQueue; };
+    })()`, ctx);
+    await handle({ type: 'jukebox_control', command: { action: 'stop' } });
+    assert.equal(cancels.length, 1);
+    assert.equal(cancels[0].deferIdleRestore, true);
+    assert.equal(settled, 1);
+    // A stop whose dispatch failed settles it as well.
+    await handle({ type: 'jukebox_control', command: { action: 'stop', query: 'fail' } });
+    assert.equal(settled, 2);
+    // Other actions keep restoring on cancel and do not settle afterwards.
+    await handle({ type: 'jukebox_control', command: { action: 'play', query: 'x' } });
+    assert.equal(cancels[2].deferIdleRestore, false);
+    assert.equal(settled, 2);
+});
