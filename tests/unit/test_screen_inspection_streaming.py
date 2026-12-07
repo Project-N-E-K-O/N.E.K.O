@@ -958,17 +958,20 @@ async def test_a_refused_screen_read_reaches_the_model_as_is(gate, provider, mon
     assert "released" not in sent
 
 
-async def test_failed_check_at_first_chunk_releases_screen_evidence_at_once(monkeypatch):
-    """A check that fails when the answered frames publish (e.g. an unreadable
-    setting) turns the evidence into receipts then; a later check that passes
-    again must not send it on."""
+@pytest.mark.parametrize("failing_check", ["first_chunk", "bus_copy"])
+async def test_failed_check_at_first_chunk_releases_screen_evidence_at_once(failing_check, monkeypatch):
+    """A check that fails when the answered frames publish, or in the
+    background bus copy after that (e.g. an unreadable setting), turns the
+    evidence into receipts then; a later check that passes again must not
+    send it on. A slot added after the drain is not the copy's to release."""
     from tests.unit.test_offline_turn_cancellation_e2e import _client
 
     monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", lambda: None)
     client = _client("openai", cap=2)
     client._publish_provider_frames = AsyncMock()
-    client._fire_bus_task = lambda coro: coro.close()
-    checks = iter([False, True])
+    copies = []
+    client._fire_bus_task = copies.append
+    checks = iter([False, True] if failing_check == "first_chunk" else [True, False, True])
 
     async def still_valid(owner):
         return next(checks)
@@ -983,8 +986,17 @@ async def test_failed_check_at_first_chunk_releases_screen_evidence_at_once(monk
              (messages, 1, image_turn, "receipt", "owner")]
     frames = [("synthetic-b64", "image/png", "read_current_screen")]
     await client._publish_answered_tool_frames(slots, frames)
-    assert slots == [] and frames == []
+    later = {"role": "tool", "tool_call_id": "d", "name": "read_current_screen", "content": "{}"}
+    if failing_check == "bus_copy":
+        assert len(slots) == 2 and frames == []
+        messages.append(later)
+        slots.append((messages, 2, later, "receipt", "owner"))
+    for copy in copies:
+        await copy
+    assert [slot[2] for slot in slots] == ([later] if failing_check == "bus_copy" else [])
     assert "synthetic" not in str(messages[0]) and messages[1]["content"] == "receipt"
+    published = [call for call in client._publish_provider_frames.await_args_list if call.args[0]]
+    assert published == []
 
 
 async def test_openai_fallback_continues_the_failed_gemini_attempts_round_count(monkeypatch):

@@ -729,7 +729,8 @@ class _ToolingMixin(_TurnContextMixin):
         The provider request has already gone out, but plugins have not seen
         the pixels yet: a revocation between send and first chunk still keeps
         screen frames off the plugin bus, and the publish task checks again
-        before they reach it. Other tools' frames publish as before.
+        before they reach it. Either failed check releases the reply's screen
+        evidence. Other tools' frames publish as before.
         """
         if tool_image_slots is None or not tool_bus_frames or not any(
             frame[2] == "read_current_screen" for frame in tool_bus_frames
@@ -743,10 +744,31 @@ class _ToolingMixin(_TurnContextMixin):
         if not await self._revalidate_screen_capture_slots(tool_image_slots, tool_bus_frames):
             self._publish_pending_tool_frames(tool_bus_frames, turn_id=turn_id)
             return
-        owners = tuple(tool_image_slots)
+        drained_slots = tuple(tool_image_slots)
+
+        async def screen_still_valid():
+            if await self._screen_capture_owners_valid(drained_slots):
+                return True
+            # Same as a failed check here: the reply's screen evidence held at
+            # the drain becomes receipts before its next request. Slots added
+            # since (a later capture with its own check) are left alone, and
+            # slots the reply already released are gone from the list.
+            revoked = [
+                slot for slot in tool_image_slots
+                if any(slot is held for held in drained_slots) and (
+                    _is_screen_image_message(slot[2]) or (
+                        isinstance(slot[2], dict) and slot[2].get("name") == "read_current_screen"
+                    )
+                )
+            ]
+            tool_image_slots[:] = [
+                slot for slot in tool_image_slots if not any(slot is gone for gone in revoked)
+            ]
+            self._release_tool_image_slots(revoked)
+            return False
+
         self._publish_pending_tool_frames(
-            tool_bus_frames, turn_id=turn_id,
-            screen_still_valid=lambda: self._screen_capture_owners_valid(owners),
+            tool_bus_frames, turn_id=turn_id, screen_still_valid=screen_still_valid,
         )
 
     async def _revalidate_screen_capture_slots(self, tool_image_slots, tool_bus_frames=None) -> bool:
