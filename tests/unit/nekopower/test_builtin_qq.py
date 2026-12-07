@@ -722,3 +722,33 @@ async def test_pending_master_restore_cannot_override_explicit_stop(tmp_path, mo
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
         await service.close()
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed", [False, True])
+async def test_shutdown_then_configure_retires_only_different_bot(tmp_path, changed):
+    service = await configured(tmp_path)
+    await service.start()
+    await until(lambda: service.state == "connected")
+    await service.close()
+    service.bridge.bind_plugin_platform.reset_mock()
+    await service.configure(app_id="999999" if changed else "123456", client_secret="new-secret",
+                            sandbox=True, revision=(await service.store.get())["revision"])
+    if changed:
+        service.bridge.bind_plugin_platform.assert_awaited_once_with(PLUGIN_ID, PLATFORM, enabled=False)
+    else:
+        service.bridge.bind_plugin_platform.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_qr_switch_retires_old_bot_before_persisting_credentials(tmp_path):
+    service = await configured(tmp_path)
+    seen = []
+    async def retire(*args, **kwargs):
+        seen.append((kwargs, (await service.store.get())["app_id"]))
+    service.bridge.bind_plugin_platform.side_effect = retire
+    service.qr_login.poll = AsyncMock(return_value=({}, {"revision": 1, "app_id": "999999",
+        "client_secret": "new-secret", "sandbox": False, "user_openid": "owner"}))
+    service._start_locked = AsyncMock(return_value={})
+    await service.qr_poll(session_id="qr")
+    assert seen == [({"enabled": False}, "123456")]
+    assert (await service.store.get())["app_id"] == "999999"

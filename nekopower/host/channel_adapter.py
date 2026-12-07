@@ -3787,7 +3787,7 @@ class ExternalChannelAdapter:
 
                 def _check_consent(conn: sqlite3.Connection) -> tuple[bool, str]:
                     row = conn.execute(
-                        "SELECT direction, sender_id, text, created_at FROM channel_messages "
+                        "SELECT direction, sender_id, text, content_json, created_at FROM channel_messages "
                         "WHERE id = ? AND channel_slug = ?",
                         (consent_id, channel_slug),
                     ).fetchone()
@@ -3800,7 +3800,8 @@ class ExternalChannelAdapter:
                     age = now_ts - float(row["created_at"] or 0.0)
                     if age < 0.0 or age > ttl:
                         return False, "consent_message_expired"
-                    text = str(row["text"] or "").strip()
+                    content = restore_content(row["content_json"])
+                    text = str(content.get("text", row["text"]) or "").strip()
                     if not text or contains_negation(text):
                         return False, "consent_negated_or_empty"
                     if not contains_dm_consent(text):
@@ -3955,6 +3956,40 @@ class ExternalChannelAdapter:
             tools["probe_artifact"] = (_PROBE_ARTIFACT_TOOL_DEF, _wrap_governed_tool("probe_artifact", _probe_artifact))
 
         return tools
+
+    async def authorize_owner_core(self, *, character, platform, sender_id, chat_id):
+        """Check native binding, owner DM policy and character immediately before Core."""
+        if self._closed:
+            return False
+        owner, loaded = await self._live_owner_status(platform, sender_id)
+        if not loaded:
+            return None
+        if not owner:
+            return False
+        default = ""
+        if self._default_lanlan_provider is not None:
+            default = self._default_lanlan_provider()
+            if inspect.isawaitable(default):
+                default = await default
+            default = str(default or "").strip()
+
+        def work(conn):
+            # One SQL snapshot after trust/default-character awaits. A disabled
+            # channel or reassigned character must not reach the old Core.
+            row = conn.execute(
+                "SELECT p.chat_type, p.authorized, p.lanlan_name "
+                "FROM plugin_platform_bindings b LEFT JOIN channel_policies p "
+                "ON p.platform = b.platform AND p.external_chat_id = ? "
+                "WHERE b.plugin_id = ? AND b.platform = ? AND b.enabled = 1",
+                (chat_id, f"@host:{platform}", platform),
+            ).fetchone()
+            if self._closed or row is None:
+                return False
+            if row["chat_type"] is not None and (row["chat_type"] != "dm" or not row["authorized"]):
+                return False
+            return (str(row["lanlan_name"] or "") or default) == character
+
+        return await self._ledger.run(work)
 
     async def _channel_is_currently_authorized(
         self,
@@ -4835,7 +4870,7 @@ class ExternalChannelAdapter:
             enriched = [dict(item) for item in canonical_items]
             for index, resolved in enumerate(items):
                 content = enriched[index].get("content") or {}
-                if resolved.get("text") != enriched[index].get("text") and content:
+                if "media_text" in resolved and content:
                     # Replace stale attachment-status scaffolding, not the user's
                     # own words or the quoted-message provenance.
                     enriched[index]["text"] = render_content(
@@ -4852,12 +4887,14 @@ class ExternalChannelAdapter:
                     for it in enriched
                 )
 
+            remaining = sum(bool(item.get("media_text")) for item in items)
             for index, resolved in enumerate(items):
                 original = str(enriched[index].get("text") or "")
-                extra = str(resolved.get("text") or "")
-                if extra == original:
+                extra = str(resolved.get("media_text") or "")
+                if not extra:
                     continue
-                available = budget - count_tokens(raw_text()) - 32
+                available = (budget - count_tokens(raw_text()) - 32 * remaining) // remaining
+                remaining -= 1
                 if available <= 0:
                     continue
                 enriched[index]["text"] = original + "\n[Untrusted resolved media]\n" + truncate_to_tokens(extra, available)

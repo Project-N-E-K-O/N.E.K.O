@@ -1854,6 +1854,10 @@ def hud_status(status: str) -> str:
     return _HUD_STATUS.get(status, status)
 
 
+from .api_platform_adapters import build_platform_internal_router
+
+app.include_router(build_platform_internal_router(ready_host))
+
 app.include_router(build_console_router(
     ready_host, _console_token, character=_console_character,
     switches=_console_switches, read_browser=_console_read_browser, write_browser=_console_write_browser,

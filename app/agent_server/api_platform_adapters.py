@@ -1,8 +1,11 @@
 """Platform-neutral, authenticated console discovery and lifecycle endpoints."""
 from __future__ import annotations
 
+import asyncio
 from typing import Any
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field
+from utils.instance_access import instance_key, _internal_service_identity
 
 
 def register_platform_adapter_routes(router: APIRouter, get_host: Any) -> None:
@@ -38,3 +41,30 @@ def register_platform_adapter_routes(router: APIRouter, get_host: Any) -> None:
     @router.post("/platform-adapters/{adapter_id}/stop")
     async def stop(adapter_id: str) -> dict:
         return await control(adapter_id, "stop")
+
+
+class PlatformAdmissionBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    character: str = Field(min_length=1, max_length=128)
+    platform: str = Field(min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9_]*$")
+    sender_id: str = Field(min_length=1, max_length=256)
+    chat_id: str = Field(min_length=1, max_length=256)
+
+
+def build_platform_internal_router(get_host: Any) -> APIRouter:
+    """Service-proof-only live admission, separate from browser console auth."""
+    router = APIRouter(prefix="/internal/platform")
+
+    @router.post("/authorize")
+    async def authorize(request: Request, body: PlatformAdmissionBody):
+        key = await asyncio.to_thread(instance_key)
+        if _internal_service_identity(request, key) != "internal":
+            raise HTTPException(403, "internal_service_required")
+        try:
+            host = await get_host()
+            allowed = await host.channel_adapter.authorize_owner_core(**body.model_dump())
+        except Exception:
+            allowed = None
+        return {"authorized": allowed}
+
+    return router

@@ -93,13 +93,14 @@ async def resolve_batch_media(*, character, batch, allow_images=True):
         )
         response.raise_for_status()
         result = response.json()
-        texts, images = result["texts"], result["images"]
+        texts, images = result["media_texts"], result["images"]
         if len(texts) != len(batch) or not all(isinstance(t, str) for t in texts):
             raise ValueError("invalid_media_result")
         guidance = str(result.get("guidance") or "")
         for index, (item, text) in enumerate(zip(batch, texts)):
-            # Ephemeral turn text only; do not overwrite canonical owner utterances.
-            item["text"] = (guidance + "\n" if index == 0 else "") + text
+            # Explicit deltas, not a second copy of the accepted body. The
+            # adapter budgets each message fairly without parsing rendered JSON.
+            item["media_text"] = (guidance + "\n" if index == 0 else "") + text
         return images
     except Exception:
         # Existing metadata-only text explicitly says bodies have not been read.

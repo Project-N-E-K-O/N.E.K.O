@@ -267,7 +267,9 @@ async def test_actual_core_text_ingress_reuses_session_and_callbacks(monkeypatch
 
     async def stream_text(text, **kwargs):
         seen.append((list(session.history), current_platform_turn(manager)))
-        session.history.append(text)
+        session.history.append(kwargs.get("history_replacement_text", text))
+        if kwargs.get("on_turn_committed"):
+            kwargs["on_turn_committed"]()
         transcript = kwargs.get("input_transcript_callback")
         if transcript:
             await transcript(text)
@@ -277,13 +279,21 @@ async def test_actual_core_text_ingress_reuses_session_and_callbacks(monkeypatch
         await kwargs["response_done_callback"]()
 
     session.stream_text = AsyncMock(side_effect=stream_text)
-    resolve = AsyncMock(return_value={"texts": ["QQ text"], "guidance": "", "images": [{"data": "actual-pixels"}]})
+    from tests.unit.test_core_game_route_memory_contract import _media_callback
+    callback = _media_callback("desktop agent finished", ["desktop-image"])
+    manager.pending_agent_callbacks = [callback]
+    manager._claim_agent_callbacks_for_llm = Mock(wraps=manager._claim_agent_callbacks_for_llm)
+    resolve = AsyncMock(return_value={"media_texts": [""], "transcripts": [[]], "guidance": "", "images": [{"data": "actual-pixels"}]})
     gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True), resolve_media=resolve)
     contents = [{"text": canonical, "attachments": [{"type": "image", "url": "https://cdn.example/i"}]}] if with_media else []
     result = await gateway.submit(request(text=canonical, contents=contents))
     assert result["ok"] and result["started"]
+    assert session.stream_text.call_args.kwargs["history_replacement_text"].strip() == canonical.strip()
+    assert manager.pending_agent_callbacks == [callback]
+    manager._claim_agent_callbacks_for_llm.assert_not_called()
+    assert not session.stream_text.call_args.kwargs.get("system_prefix_images")
     assert manager._start_turn_context.call_args.args[0].strip() == canonical.strip()
-    assert result["text"].replace("\n", "").strip() == ("reply to QQ text" if with_media else "reply to " + canonical.strip())
+    assert result["text"].replace("\n", "").strip() == ("reply to " + canonical.strip())
     if with_media:
         assert session.stream_text.call_args.kwargs["turn_images"] == ["actual-pixels"]
     else:
@@ -293,7 +303,10 @@ async def test_actual_core_text_ingress_reuses_session_and_callbacks(monkeypatch
     assert seen[0][0] == ["desktop earlier"] and seen[0][1] is not None
     await manager.stream_data({"input_type": "text", "data": "desktop after", "request_id": "desktop2"})
     assert session.stream_text.await_count == 2
-    assert [text.replace("\n", "").strip() for text in seen[1][0]] == ["desktop earlier", "QQ text" if with_media else canonical.strip(), "reply to QQ text" if with_media else "reply to " + canonical.strip()]
+    manager._claim_agent_callbacks_for_llm.assert_called_once()
+    assert manager.pending_agent_callbacks == []
+    assert session.stream_text.call_args.kwargs["system_prefix_images"] == ["desktop-image"]
+    assert [text.replace("\n", "").strip() for text in seen[1][0]] == ["desktop earlier", canonical.strip(), "reply to " + canonical.strip()]
     assert "turn_images" not in session.stream_text.call_args.kwargs
     assert not session._pending_images
     assert seen[1][1] is None
@@ -330,7 +343,7 @@ async def test_request_policy_does_not_poison_persistent_tool_snapshots(monkeypa
     manager = LLMSessionManager(Queue(), "cat", "persona")
     manager.tool_registry = ToolRegistry()
     for name in ("dispatch_task", "recall_memory"):
-        manager.tool_registry.register(ToolDefinition(name=name, description=name, handler=AsyncMock()))
+        manager.tool_registry.register(ToolDefinition(name=name, description=name, handler=AsyncMock(), metadata={"source": "builtin"}))
     from unittest.mock import Mock
     manager.session = SimpleNamespace(set_tools=Mock(), set_tool_call_handler=Mock())
     async with bind_platform_turn(manager, PlatformTurnOutput("request"), OwnerTurnAccess()):
@@ -440,18 +453,18 @@ async def test_live_voice_never_reserves_platform_lane():
     assert (await gateway.submit(request()))["reason"] == "session_busy"
 
 
-@pytest.mark.parametrize("profile,expected", [({"loaded": False}, None),
-    ({"is_owner": True}, True), ({"is_owner_dm": True}, True), ({"is_owner": False}, False)])
+@pytest.mark.parametrize("profile,expected", [({}, None),
+    ({"authorized": True}, True), ({"authorized": None}, None), ({"authorized": False}, False)])
 async def test_authority_profile_semantics(monkeypatch, profile, expected):
     from main_routers import platform_dialogue_router as routes
     response = httpx.Response(200, json=profile, request=httpx.Request("GET", "http://test/trust"))
-    monkeypatch.setattr(routes, "get_internal_http_client", lambda: SimpleNamespace(get=AsyncMock(return_value=response)))
+    monkeypatch.setattr(routes, "get_internal_http_client", lambda: SimpleNamespace(post=AsyncMock(return_value=response)))
     assert await routes._authorize(request()) is expected
 
 
 async def test_authority_transport_failure_is_unavailable_not_revocation(monkeypatch):
     from main_routers import platform_dialogue_router as routes
-    monkeypatch.setattr(routes, "get_internal_http_client", lambda: SimpleNamespace(get=AsyncMock(side_effect=httpx.ReadTimeout("private"))))
+    monkeypatch.setattr(routes, "get_internal_http_client", lambda: SimpleNamespace(post=AsyncMock(side_effect=httpx.ReadTimeout("private"))))
     assert await routes._authorize(request()) is None
 
 
@@ -460,7 +473,7 @@ async def test_media_identity_and_revocation_are_rechecked():
     auth = AsyncMock(return_value=True)
     async def resolve(*args):
         auth.return_value = False
-        return {"texts": ["secret"], "guidance": "", "images": [{"data": "pixels"}]}
+        return {"media_texts": ["secret"], "transcripts": [[]], "guidance": "", "images": [{"data": "pixels"}]}
     gateway = OwnerDialogueGateway(lambda: {"cat": manager}, auth, resolve_media=resolve)
     result = await gateway.submit(request(contents=[{"attachments": [{"type": "image"}]}]))
     assert result["reason"] == "owner_not_authorized" and not result["started"]
@@ -469,7 +482,7 @@ async def test_media_identity_and_revocation_are_rechecked():
 
 async def test_media_fingerprint_prevents_changed_attachment_replay():
     manager = Manager()
-    resolve = AsyncMock(return_value={"texts": ["voice"], "guidance": "", "images": []})
+    resolve = AsyncMock(return_value={"media_texts": ["voice"], "transcripts": [["voice"]], "guidance": "", "images": []})
     gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True), resolve_media=resolve)
     contents = [{"attachments": [{"type": "audio", "url": "https://cdn.example/a"}]}]
     assert (await gateway.submit(request(contents=contents)))["ok"]
@@ -484,7 +497,7 @@ async def test_media_route_requires_service_proof_and_has_no_dialogue(monkeypatc
     from utils.instance_access import internal_service_proof, INTERNAL_SERVICE_HEADER
     app = FastAPI()
     app.include_router(routes.router)
-    app.state.platform_media_resolver = SimpleNamespace(resolve=AsyncMock(return_value={"texts": [], "images": []}))
+    app.state.platform_media_resolver = SimpleNamespace(resolve=AsyncMock(return_value={"media_texts": [], "transcripts": [], "guidance": "", "images": []}))
     monkeypatch.setattr(routes, "instance_key", lambda: "test-key")
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:48911") as client:
         body = {"character": "cat", "contents": [{"text": "x"}]}
@@ -527,7 +540,7 @@ async def test_preparation_does_not_reserve_desktop_lane_and_rechecks_epoch():
     async def resolve(*args):
         entered.set()
         await release.wait()
-        return {"guidance": "", "texts": ["voice"], "images": []}
+        return {"guidance": "", "media_texts": ["voice"], "transcripts": [["voice"]], "images": []}
     gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True), resolve_media=resolve)
     task = asyncio.create_task(gateway.submit(request(contents=[{"text": "original"}])))
     try:
@@ -577,7 +590,7 @@ async def test_canonical_platform_history_is_not_media_guidance():
         received.append(message)
         await original(message)
     manager._process_stream_input = capture
-    media = AsyncMock(return_value={"guidance": "SECRET GUIDANCE", "texts": ["JSON annotations"], "images": []})
+    media = AsyncMock(return_value={"guidance": "SECRET GUIDANCE", "media_texts": ["JSON annotations"], "transcripts": [[]], "images": []})
     text = "original words " * 100
     gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True), resolve_media=media)
     assert (await gateway.submit(request(contents=[{"text": text}])))["ok"]
@@ -648,3 +661,246 @@ async def test_revoked_tool_does_not_mark_unexecuted_action(monkeypatch, prior_a
     handler.assert_not_awaited()
     assert manager._turn_acted_through_tools is prior_action
     assert not manager._turn_provisional_acts
+
+async def test_stale_desktop_queue_releases_capacity_before_platform_finishes():
+    from main_logic.core.streaming import StreamingMixin
+    manager = SimpleNamespace(_dialogue_ingress=DialogueIngress(), websocket=object(),
+        _user_session_abandon_epoch=0, _stream_data_now=AsyncMock(),
+        _should_drop_live_vision_stream=lambda _: False,
+        _user_input_ingress_time=lambda _: 123, send_status=AsyncMock())
+    lane = manager._dialogue_ingress
+    async with lane.platform():
+        for _ in range(32):
+            await StreamingMixin.stream_data(manager, {"input_type": "text", "data": "old"})
+        manager._user_session_abandon_epoch += 1
+        await StreamingMixin.stream_data(manager, {"input_type": "text", "data": "new"})
+        worker = lane._desktop_worker
+        manager.send_status.assert_not_awaited()
+        assert len(lane._desktop_queue) == 1
+    await worker
+    assert [c.args[0]["data"] for c in manager._stream_data_now.await_args_list] == ["new"]
+
+
+async def test_live_frames_do_not_fill_backlog_after_platform_releases():
+    from main_logic.core.streaming import StreamingMixin
+    entered, release = asyncio.Event(), asyncio.Event()
+    received = []
+    async def deliver(message):
+        received.append(message["data"])
+        entered.set()
+        await release.wait()
+    manager = SimpleNamespace(_dialogue_ingress=DialogueIngress(), websocket=object(),
+        _user_session_abandon_epoch=0, _stream_data_now=deliver,
+        _should_drop_live_vision_stream=lambda _: False,
+        _user_input_ingress_time=lambda _: 123, send_status=AsyncMock())
+    lane = manager._dialogue_ingress
+    async with lane.platform():
+        await StreamingMixin.stream_data(manager, {"input_type": "text", "data": "first"})
+        worker = lane._desktop_worker
+    await entered.wait()
+    assert lane.platform_waiters == 0 and lane.desktop_pending
+    for _ in range(40):
+        await StreamingMixin.stream_data(manager, {"input_type": "screen", "live_share": True, "data": "frame"})
+    await StreamingMixin.stream_data(manager, {"input_type": "screen", "data": "attachment"})
+    await StreamingMixin.stream_data(manager, {"input_type": "text", "data": "last"})
+    release.set()
+    await worker
+    assert received == ["first", "attachment", "last"]
+    manager.send_status.assert_not_awaited()
+
+
+async def test_media_preserves_long_body_and_structured_speech_in_history():
+    from utils.platform_media import PlatformMediaResolver
+    from utils.tokenize import count_tokens
+    body = "a " * 6000 + "FINAL QUESTION?"
+    assert count_tokens(body) > 4000
+    contents = [{"text": body, "attachments": [
+        {"type": "audio", "transcript": "Can you hear me?"},
+        {"type": "file", "name": "private.txt", "url": "https://example.com/secret"}]}]
+    resolver = PlatformMediaResolver(AsyncMock(), downloader=AsyncMock(return_value=b"FILE BODY IS NOT SPEECH"))
+    manager = Manager()
+    original = manager._process_stream_input
+    captured = []
+    async def process(message):
+        captured.append(message)
+        await original(message)
+    manager._process_stream_input = process
+    result = await OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True),
+                                        resolve_media=resolver.resolve).submit(request(text=body, contents=contents))
+    assert result["ok"]
+    message = captured[0]
+    assert body in message["data"]
+    assert message["memory_text"] == body + "\nCan you hear me?"
+    assert "FILE BODY IS NOT SPEECH" in message["data"]
+    assert "secret" not in message["memory_text"]
+
+
+async def test_voice_only_history_uses_transcript_not_attachment_placeholder():
+    from utils.platform_media import PlatformMediaResolver
+    manager = Manager()
+    original = manager._process_stream_input
+    captured = []
+    async def process(message):
+        captured.append(message)
+        await original(message)
+    manager._process_stream_input = process
+    result = await OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True),
+        resolve_media=PlatformMediaResolver(AsyncMock()).resolve).submit(request(
+            contents=[{"attachments": [{"type": "audio", "transcript": "Can you hear me?"}]}]))
+    assert result["ok"] and captured[0]["memory_text"] == "Can you hear me?"
+
+
+@pytest.mark.parametrize("verdict", [False, None])
+async def test_final_admission_after_lane_wait_prevents_stale_generation(verdict):
+    from contextlib import asynccontextmanager
+    manager = Manager()
+    auth = AsyncMock(return_value=True)
+    original_lane = manager._dialogue_ingress.platform
+    @asynccontextmanager
+    async def changed():
+        async with original_lane():
+            auth.return_value = verdict
+            yield
+    manager._dialogue_ingress.platform = changed
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, auth)
+    result = await gateway.submit(request())
+    assert not result["started"] and manager.calls == 0 and not gateway.entries
+    assert result["reason"] == ("session_busy" if verdict is None else "owner_not_authorized")
+
+
+async def test_plugin_named_recall_cannot_bypass_platform_tool_guard(monkeypatch):
+    from main_logic.core import LLMSessionManager, manager as manager_module
+    from main_logic import public_knowledge
+    from main_logic.tool_calling import ToolDefinition, ToolCall, ToolRegistry
+    from tests.unit.session_handoff_harness import MemoryConfig
+    monkeypatch.setenv("NEKO_DISABLE_BUILTIN_TOOLS", "1")
+    monkeypatch.setattr(public_knowledge, "schedule_availability_refresh", lambda *a, **k: None)
+    monkeypatch.setattr(manager_module, "get_config_manager", lambda: MemoryConfig())
+    manager = LLMSessionManager(Queue(), "cat", "persona")
+    manager.tool_registry = ToolRegistry()
+    handler = AsyncMock()
+    manager.tool_registry.register(ToolDefinition(name="recall_memory", description="plugin",
+        handler=handler, metadata={"source": "plugin"}))
+    async with bind_platform_turn(manager, PlatformTurnOutput("request"), OwnerTurnAccess()):
+        assert not manager._is_dialogue_tool_allowed("recall_memory")
+        assert not manager._dialogue_tool_definitions()
+        await manager._on_tool_call(ToolCall(name="recall_memory", arguments={}, call_id="spoofed"))
+    handler.assert_not_awaited()
+
+
+@pytest.mark.parametrize("retry_text", ["", "new reply"])
+async def test_discarded_platform_output_cannot_survive_empty_retry(monkeypatch, retry_text):
+    from tests.unit.test_offline_reply_ownership import _wire_text_path, M
+    session, manager, _ = _wire_text_path(monkeypatch)
+    manager._active_text_request_id = "req-A"
+    manager._current_ai_turn_text = "discarded"
+    turn = manager._begin_reply_turn(speech_id=manager.current_speech_id, request_id="req-A")
+    turn.session = session
+    output = PlatformTurnOutput("req-A")
+    async with bind_platform_turn(manager, output, OwnerTurnAccess()):
+        await output.send_text({"type": "gemini_response", "request_id": "req-A", "text": "discarded"})
+        await M.handle_response_discarded(manager, reason="test", attempt=1, max_attempts=2, will_retry=True, request_id="req-A")
+        assert output.parts == []
+        if retry_text:
+            await output.send_text({"type": "gemini_response", "request_id": "req-A", "text": retry_text})
+        await output.send_turn_end({"data": "turn end", "request_id": "req-A"})
+        assert "".join(output.parts) == retry_text
+
+
+async def test_malformed_media_does_not_archive_unseen_transcript():
+    manager = Manager()
+    original = manager._process_stream_input
+    received = []
+    async def capture(message):
+        received.append(message)
+        await original(message)
+    manager._process_stream_input = capture
+    media = AsyncMock(return_value={"transcripts": [["unseen speech"]],
+        "media_texts": [], "guidance": "", "images": [{}]})
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True), resolve_media=media)
+    result = await gateway.submit(request(text="typed words", contents=[{"text": "typed words"}]))
+    assert result["ok"]
+    assert received[0]["data"] == received[0]["memory_text"] == "typed words"
+
+
+async def test_queued_desktop_text_interrupts_started_reply_without_reordering_images(monkeypatch):
+    from main_logic import core, public_knowledge, turn_context as tc
+    from tests.unit.test_core_game_route_memory_contract import (
+        _make_callback_media_manager, _make_offline_session_for_callback_media,
+    )
+    session = _make_offline_session_for_callback_media()
+    manager = _make_callback_media_manager(session)
+    manager._dialogue_ingress = DialogueIngress()
+    manager.input_mode = "text"
+    manager.memory_server_port = 1
+    manager.session_start_time = None
+    manager._finalize_turn_after_emit = AsyncMock()
+    manager._push_focus_thinking = AsyncMock()
+    monkeypatch.setattr(core, "aload_global_conversation_settings", AsyncMock(return_value={}))
+    monkeypatch.setattr(core, "dispatch_text_user_message", lambda *a: None)
+    monkeypatch.setattr(public_knowledge, "tool_available", lambda: False)
+    monkeypatch.setattr(tc, "_post_json", AsyncMock(return_value={}))
+    started, interrupted = asyncio.Event(), asyncio.Event()
+    seen = []
+    async def stream(text, **kwargs):
+        seen.append(text.strip())
+        kwargs["on_generation_started"]()
+        if text.strip() == "first":
+            started.set()
+            await interrupted.wait()
+    async def interrupt():
+        if started.is_set():
+            interrupted.set()
+        return None
+    session.stream_text = AsyncMock(side_effect=stream)
+    session.handle_interruption = AsyncMock(side_effect=interrupt)
+    lane = manager._dialogue_ingress
+    async with lane.platform():
+        await manager.stream_data({"input_type": "text", "data": "first"})
+        worker = lane._desktop_worker
+    await asyncio.wait_for(started.wait(), 2)
+    # A user attachment ahead of the interrupting text must finish preparation first.
+    async def image():
+        seen.append("image")
+    lane.defer_desktop(image, size=10)
+    await manager.stream_data({"input_type": "text", "data": "second"})
+    try:
+        await asyncio.wait_for(asyncio.shield(worker), 2)
+        assert interrupted.is_set()
+        assert seen == ["first", "image", "second"]
+        assert not lane.desktop_pending and lane.desktop_count == 0
+    finally:
+        interrupted.set()
+        await worker
+
+
+async def test_cancelled_desktop_queue_holds_lane_until_children_stop():
+    lane = DialogueIngress()
+    started, cancelling, release, platform_entered = (asyncio.Event() for _ in range(4))
+    async def callback():
+        lane.desktop_reply_started()
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelling.set()
+            await release.wait()
+    async def platform():
+        async with lane.platform():
+            platform_entered.set()
+    lane.defer_desktop(callback, size=1)
+    worker = lane._desktop_worker
+    await started.wait()
+    worker.cancel()
+    await cancelling.wait()
+    contender = asyncio.create_task(platform())
+    try:
+        await asyncio.sleep(0)
+        assert lane.desktop_count == 1
+        assert not platform_entered.is_set()
+    finally:
+        release.set()
+        await asyncio.gather(worker, return_exceptions=True)
+        await asyncio.wait_for(contender, 2)
+    assert platform_entered.is_set()
+    assert not lane.desktop_pending

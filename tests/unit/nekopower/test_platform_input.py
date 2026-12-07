@@ -270,7 +270,7 @@ async def test_group_media_reaches_scoped_reply_not_owner_core(ingress, monkeypa
     ).fetchone()))
     bridge._owner_core_turn = AsyncMock(side_effect=AssertionError("group entered private Core"))
     post = AsyncMock(return_value=httpx.Response(200, json={
-        "texts": ["resolved document excerpt; image_attached"],
+        "media_texts": ["resolved document excerpt; image_attached"],
         "images": [{"data": "aW1hZ2U=", "mime_type": "image/jpeg"}], "guidance": "untrusted",
     }, request=httpx.Request("POST", "http://test/internal/platform/media")))
     monkeypatch.setattr(platform_core_client, "get_internal_http_client", lambda: SimpleNamespace(post=post))
@@ -350,7 +350,7 @@ async def test_media_wait_rechecks_admission_before_generation(ingress, monkeypa
     await send(text="question", attachments=[{"type": "file", "name": "report.txt"}])
 
     async def resolve(**kwargs):
-        kwargs["batch"][0]["text"] = "resolved excerpt"
+        kwargs["batch"][0]["media_text"] = "resolved excerpt"
         if change == "channel":
             await host.ledger.run(lambda c: c.execute("UPDATE channel_policies SET authorized=0"))
         elif change == "binding":
@@ -375,7 +375,7 @@ async def test_long_media_excerpt_preserves_later_claimed_utterance(ingress, mon
     await send(text="FIRST_QUESTION", attachments=[{"type": "file", "name": "report.txt"}])
     await send(text="LAST_QUESTION_MUST_REACH_MODEL", external_message_id="m2")
     async def resolve(**kwargs):
-        kwargs["batch"][0]["text"] = "long file excerpt " * 10000
+        kwargs["batch"][0]["media_text"] = "long file excerpt " * 10000
         return []
     monkeypatch.setattr(platform_core_client, "resolve_batch_media", resolve)
     await _dispatch_stored(bridge, monkeypatch)
@@ -384,3 +384,25 @@ async def test_long_media_excerpt_preserves_later_claimed_utterance(ingress, mon
     assert "FIRST_QUESTION" in prompt and "LAST_QUESTION_MUST_REACH_MODEL" in prompt
     assert "long file excerpt" in prompt
     assert (await state_by_external(host.ledger, "m2"))["outcome"] == "replied"
+
+async def test_media_deltas_do_not_duplicate_long_body_or_starve_later_voice(ingress, monkeypatch):
+    from utils.platform_media import PlatformMediaResolver
+    from nekopower.host import platform_core_client
+    import httpx
+    host, bridge, source, scheduled, send = ingress
+    body = "UNIQUE_BEGIN " + "body word " * 200 + " UNIQUE_END"
+    accepted = await send(text=body, attachments=[{"type": "file", "name": "report.txt", "url": "https://cdn.example/f"}])
+    assert accepted["accepted"], accepted
+    await send(external_message_id="m2", attachments=[{"type": "audio", "transcript": "LATER_VOICE_QUESTION"}])
+    resolver = PlatformMediaResolver(AsyncMock(), downloader=AsyncMock(return_value=b"long file evidence " * 1000))
+    async def media_post(url, **kwargs):
+        result = await resolver.resolve(kwargs["json"]["character"], kwargs["json"]["contents"])
+        return httpx.Response(200, json=result, request=httpx.Request("POST", url))
+    from types import SimpleNamespace
+    monkeypatch.setattr(platform_core_client, "get_internal_http_client", lambda: SimpleNamespace(post=media_post))
+    await _dispatch_stored(bridge, monkeypatch)
+    assert len(bridge._channels.calls) == 1
+    prompt = bridge._channels.calls[0]["prompt_text"]
+    assert prompt.count("UNIQUE_BEGIN") == 1 and prompt.count("UNIQUE_END") == 1
+    assert "LATER_VOICE_QUESTION" in prompt
+    assert "long file evidence" in prompt

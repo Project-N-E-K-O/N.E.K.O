@@ -490,12 +490,13 @@ class ChannelConsolidator:
         dm_peer_id = (peer_sender_id or external_chat_id) if chat_type == "dm" else ""
 
         # Reserved source IDs are assigned by the host, never by model output.
-        # Split source boundaries before packing so native rows never suppress legacy writeback.
-        first_source = str(raw_rows[0].get("plugin_id") or "")
+        # Split writeback policies, not legacy plugin IDs: pending memo retries
+        # must keep their original endpoint/key/body across legacy source changes.
+        native_platform = str(raw_rows[0].get("plugin_id") or "") == f"@host:{platform}"
         boundary = next((i for i, row in enumerate(raw_rows)
-                         if str(row.get("plugin_id") or "") != first_source), len(raw_rows))
+                         if (str(row.get("plugin_id") or "") == f"@host:{platform}")
+                         != native_platform), len(raw_rows))
         raw_rows = raw_rows[:boundary]
-        native_platform = first_source == f"@host:{platform}"
 
         async def live_owner_status() -> bool | None:
             if chat_type != "dm":

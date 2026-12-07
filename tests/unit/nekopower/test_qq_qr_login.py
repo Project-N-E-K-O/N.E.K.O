@@ -215,7 +215,10 @@ async def test_qr_auto_connect_failure_keeps_credentials_and_allows_retry(tmp_pa
     if failure == "nekopower_disabled":
         service.enabled = lambda: False
     elif failure == "platform_already_bound":
-        service.bridge.bind_plugin_platform.side_effect = ValueError(failure)
+        def reject_start(*args, **kwargs):
+            if kwargs.get("enabled") is not False:
+                raise ValueError(failure)
+        service.bridge.bind_plugin_platform.side_effect = reject_start
     else:
         def broken(**kwargs):
             raise RuntimeError("private-secret-must-not-leak")
@@ -467,3 +470,18 @@ async def test_qr_attestation_endpoint_requires_service_signature(tmp_path, monk
             assert response.json()["is_owner_dm"] is True
     finally:
         trust_store.reset_for_tests()
+
+
+async def test_qr_account_retirement_failure_does_not_save_new_credentials(tmp_path):
+    service = await configured(tmp_path)
+    mock_qr(service)
+    before = await service.store.get()
+    qr = await service.qr_start(revision=1)
+    service.bridge.bind_plugin_platform.side_effect = RuntimeError("retirement failed")
+    try:
+        with pytest.raises(RuntimeError, match="retirement failed"):
+            await service.qr_poll(session_id=qr["session_id"])
+        assert await service.store.get() == before
+        assert service.task is None
+    finally:
+        await service.close()

@@ -5,7 +5,7 @@ import json
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from config import MEMORY_SERVER_PORT
+from config import TOOL_SERVER_PORT
 from config import nekopower_settings as settings
 from main_logic.platform_gateway import OwnerDialogueGateway, OwnerDialogueRequest
 from main_routers.shared_state import get_session_manager
@@ -50,16 +50,20 @@ class OwnerTextBody(PlatformContentBody):
 
 async def _authorize(body):
     try:
-        response = await get_internal_http_client().get(
-            f"http://127.0.0.1:{MEMORY_SERVER_PORT}/internal/trust/profile",
-            params={"account_id": f"{body.platform}:{body.sender_id}"}, timeout=5.0,
+        from utils.instance_access import internal_service_proof, INTERNAL_SERVICE_HEADER
+        key = await asyncio.to_thread(instance_key)
+        path = "/internal/platform/authorize"
+        proof = internal_service_proof(key, "POST", path, port=TOOL_SERVER_PORT)
+        response = await get_internal_http_client().post(
+            f"http://127.0.0.1:{TOOL_SERVER_PORT}{path}",
+            json={"character": body.character, "platform": body.platform,
+                  "sender_id": body.sender_id, "chat_id": body.chat_id},
+            headers={INTERNAL_SERVICE_HEADER: proof}, timeout=5.0,
         )
         response.raise_for_status()
-        profile = response.json()
-        if isinstance(profile, dict) and profile.get("loaded", True) is False:
-            return None
-        return (isinstance(profile, dict) and (profile.get("is_owner") is True
-                     or (body.platform == "qq_official" and profile.get("is_owner_dm") is True)))
+        result = response.json()
+        allowed = result.get("authorized") if isinstance(result, dict) else None
+        return allowed if isinstance(allowed, bool) else None
     except Exception:
         # Unavailable is not revoked; the caller may safely retry before ingress.
         return None

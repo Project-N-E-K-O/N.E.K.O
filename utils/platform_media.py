@@ -256,10 +256,13 @@ class PlatformMediaResolver:
 
     async def _extract(self, character, contents, *, allow_images):
         deadline = time.monotonic() + settings.PLATFORM_MEDIA_RESOLVE_SECONDS
-        images, messages = [], []
+        images, messages, media_texts, transcripts = [], [], [], []
         byte_count = 0
         text_left = settings.PLATFORM_MEDIA_TEXT_CHARS
         attachment_count = 0
+        attachments = [a for c in contents for a in c.get("attachments", [])]
+        text_slots = sum(a.get("type", "file") not in {"image", "video"}
+                         for a in attachments[:settings.PLATFORM_INPUT_MAX_ATTACHMENTS])
         for content in contents:
             evidence = []
             for attachment in content.get("attachments", []):
@@ -267,6 +270,10 @@ class PlatformMediaResolver:
                 item = {"type": attachment.get("type", "file"),
                         "name": str(attachment.get("name", ""))[:256],
                         "body_status": "unavailable"}
+                text_allowance = text_left
+                if item["type"] not in {"image", "video"} and text_slots:
+                    text_allowance = text_left // text_slots
+                    text_slots -= 1
                 try:
                     async with asyncio.timeout(max(0, deadline - time.monotonic())):
                         if attachment_count > settings.PLATFORM_INPUT_MAX_ATTACHMENTS:
@@ -278,15 +285,15 @@ class PlatformMediaResolver:
                             raise MediaError("vision_unavailable")
                         if kind == "video":
                             raise MediaError("video_unsupported")
-                        if kind != "image" and text_left <= 0:
+                        if kind != "image" and text_allowance <= 0:
                             raise MediaError("media_text_budget_exhausted")
                         if kind == "image" and len(images) >= settings.PLATFORM_MEDIA_MAX_IMAGES:
                             raise MediaError("image_count_limit")
                         transcript = attachment.get("transcript")
                         if kind == "audio" and isinstance(transcript, str) and transcript.strip():
                             transcript = transcript.strip()
-                            item.update(body_status="platform_transcript", text=transcript[:text_left])
-                            item["truncated"] = len(transcript) > text_left
+                            item.update(body_status="platform_transcript", text=transcript[:text_allowance])
+                            item["truncated"] = len(transcript) > text_allowance
                             text_left -= len(item["text"])
                         else:
                             if byte_count >= settings.PLATFORM_MEDIA_BATCH_BYTES:
@@ -312,14 +319,14 @@ class PlatformMediaResolver:
                                 transcript = transcript.strip()
                                 if not transcript:
                                     raise MediaError("audio_transcript_empty")
-                                item.update(body_status="transcribed", text=transcript[:text_left],
-                                            truncated=len(transcript) > text_left)
+                                item.update(body_status="transcribed", text=transcript[:text_allowance],
+                                            truncated=len(transcript) > text_allowance)
                                 text_left -= len(item["text"])
                             else:
                                 document = await self._run_cpu(read_document, item["name"],
                                                                   attachment.get("content_type", ""), data)
-                                item.update(body_status="extracted", text=document["content"][:text_left],
-                                            truncated=bool(document.get("truncated")) or len(document["content"]) > text_left)
+                                item.update(body_status="extracted", text=document["content"][:text_allowance],
+                                            truncated=bool(document.get("truncated")) or len(document["content"]) > text_allowance)
                                 text_left -= len(item["text"])
                 except Exception as exc:
                     # Never echo a URL, provider exception, path, key or raw content.
@@ -329,8 +336,15 @@ class PlatformMediaResolver:
             metadata = {"attachments": evidence}
             if content.get("reference"):
                 metadata["reference"] = content["reference"]
+            media_text = (PLATFORM_MEDIA_NOTE.format(metadata=json.dumps(metadata, ensure_ascii=False))
+                          if evidence or content.get("reference") else "")
+            media_texts.append(media_text)
+            # Only successful speech recognition is user speech. Never derive
+            # history from rendered instructions, URLs, reference text or files.
+            transcripts.append([item["text"] for item in evidence
+                                if item["type"] == "audio" and item.get("text")
+                                and item["body_status"] in {"transcribed", "platform_transcript"}])
             text = str(content.get("text") or "")
-            if evidence or content.get("reference"):
-                text += "\n" + PLATFORM_MEDIA_NOTE.format(metadata=json.dumps(metadata, ensure_ascii=False))
-            messages.append(text)
-        return {"texts": messages, "images": images, "guidance": PLATFORM_MEDIA_GUIDANCE}
+            messages.append(text + ("\n" + media_text if media_text else ""))
+        return {"texts": messages, "media_texts": media_texts, "transcripts": transcripts,
+                "images": images, "guidance": PLATFORM_MEDIA_GUIDANCE}

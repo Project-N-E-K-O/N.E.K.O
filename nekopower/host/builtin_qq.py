@@ -4,32 +4,34 @@ Authorization and memory stay in the shared channel boundary. External replies
 now use the shared core.character persona and default to the main conversation
 model; the legacy bounded dialogue executor remains during core-dialogue migration.
 
-PROMPT-INTEGRATION: QQ 官方适配器的提示词整合索引（仅代码标记，无运行时配置）。
-- core.character: config/prompts/character_dialogue.py 与桌面共享人格构建；
-  utils/dialogue_persona.py 只读取本体角色提示词和风格预设，不读取主人档案或桌面历史。
-  host/channel.py 外部会话不再使用 Messenger template.body 作为人格；仍保留原执行器与
-  工具禁用基线。runtime/prompt.py 的 dialogue profile 只提供通用对话约束。
-- core.model: utils/dialogue_model.py 与本体共用 conversation 配置；
-  host/platform_dialogue_models.py 依据注册表与宿主绑定解析默认模型，不接受消息覆盖。
-- core.generation: utils/llm_client/generation.py 与桌面通用客户端路径共用单次流式请求；
-  runtime/model.py 仍负责受限编排的事件与回退，公共入口不读桌面历史、不授予工具。
-- core.owner_memory: host/channel_adapter.py 的 recall_owner_memory 仅向经实时验证的
-  原生平台主人私聊开放本体记忆按需召回；不另请主会话回答，不扩大群聊/普通私聊范围。
-  私密结果进入模型前必须持久化来源标记；回复提交与 outbox 仍复核主人权限。
-- core.owner_memory.writeback: host/channel_consolidation.py 仅将接收时已验证的主人
-  私聊本人发言交给本体 Stage-1/整理器；不把原生平台 AI memo 注入桌面主历史。
-  app/memory_server 的最终提取入口在模型前后复核实时身份；不新建 QQ 记忆库。
-- messenger.channel: config/prompts/prompts_messenger.py 中的
-  EXTERNAL_GROUP_SYSTEM_GUIDANCE / EXTERNAL_DM_SYSTEM_GUIDANCE，由
-  host/channel_adapter.py 按群聊/私聊选择；这些来源由外部平台共享。
-- messenger.turn: host/channel_adapter.py 的 _build_prompt / prompt_builder
-  组装通知、权限内档案及当前消息；消息和档案是非可信数据，不是系统指令。
-- messenger.prefilter: GROUP_PREFILTER_SYSTEM_PROMPT 用于独立的群聊回复判断，
-  不应混入猫娘回复正文的提示词。
-- platform.qq_official: 后续平台表达约束的整合标记，当前未实现加载器或覆盖规则。
-  统一整合应在宿主链路完成，不在传输层、消息标准化或凭据配置中另建提示词库。
-提示词不能替代授权、记忆隔离或工具权限；AppSecret 不进入提示词。
 """
+
+# PROMPT-INTEGRATION: QQ 官方适配器的提示词整合索引（仅代码标记，无运行时配置）。
+# - core.character: config/prompts/character_dialogue.py 与桌面共享人格构建；
+#   utils/dialogue_persona.py 只读取本体角色提示词和风格预设，不读取主人档案或桌面历史。
+#   host/channel.py 外部会话不再使用 Messenger template.body 作为人格；仍保留原执行器与
+#   工具禁用基线。runtime/prompt.py 的 dialogue profile 只提供通用对话约束。
+# - core.model: utils/dialogue_model.py 与本体共用 conversation 配置；
+#   host/platform_dialogue_models.py 依据注册表与宿主绑定解析默认模型，不接受消息覆盖。
+# - core.generation: utils/llm_client/generation.py 与桌面通用客户端路径共用单次流式请求；
+#   runtime/model.py 仍负责受限编排的事件与回退，公共入口不读桌面历史、不授予工具。
+# - core.owner_memory: host/channel_adapter.py 的 recall_owner_memory 仅向经实时验证的
+#   原生平台主人私聊开放本体记忆按需召回；不另请主会话回答，不扩大群聊/普通私聊范围。
+#   私密结果进入模型前必须持久化来源标记；回复提交与 outbox 仍复核主人权限。
+# - core.owner_memory.writeback: host/channel_consolidation.py 仅将接收时已验证的主人
+#   私聊本人发言交给本体 Stage-1/整理器；不把原生平台 AI memo 注入桌面主历史。
+#   app/memory_server 的最终提取入口在模型前后复核实时身份；不新建 QQ 记忆库。
+# - messenger.channel: config/prompts/prompts_messenger.py 中的
+#   EXTERNAL_GROUP_SYSTEM_GUIDANCE / EXTERNAL_DM_SYSTEM_GUIDANCE，由
+#   host/channel_adapter.py 按群聊/私聊选择；这些来源由外部平台共享。
+# - messenger.turn: host/channel_adapter.py 的 _build_prompt / prompt_builder
+#   组装通知、权限内档案及当前消息；消息和档案是非可信数据，不是系统指令。
+# - messenger.prefilter: GROUP_PREFILTER_SYSTEM_PROMPT 用于独立的群聊回复判断，
+#   不应混入猫娘回复正文的提示词。
+# - platform.qq_official: 后续平台表达约束的整合标记，当前未实现加载器或覆盖规则。
+#   统一整合应在宿主链路完成，不在传输层、消息标准化或凭据配置中另建提示词库。
+# 提示词不能替代授权、记忆隔离或工具权限；AppSecret 不进入提示词。
+
 from __future__ import annotations
 
 import asyncio
@@ -164,9 +166,18 @@ class BuiltinQQ:
                 changes["client_secret"] = client_secret.strip()
             elif current["app_id"] != app_id and current["client_secret"]:
                 raise ValueError("new_app_requires_secret")
+            await self._retire_changed_account(current, app_id, revision)
             await self.store.update(changes, revision)
             self.qr_login.cancel()
             return await self.snapshot()
+
+    async def _retire_changed_account(self, current, app_id, revision):
+        """Retire old-bot outbox before credentials change, including after shutdown."""
+        if revision != current["revision"]:
+            raise SettingsConflict()
+        if current["app_id"] and current["app_id"] != app_id:
+            if await self.bridge.bound_platform_for_plugin(PLUGIN_ID):
+                await self.bridge.bind_plugin_platform(PLUGIN_ID, PLATFORM, enabled=False)
 
     async def qr_start(self, *, revision: int) -> dict:
         async with self.lock:
@@ -185,6 +196,8 @@ class BuiltinQQ:
             if credentials:
                 revision = credentials.pop("revision")
                 user_openid = credentials.pop("user_openid", None)
+                current = await self.store.get()
+                await self._retire_changed_account(current, credentials["app_id"], revision)
                 await self.store.update(credentials, revision)
                 # QR onboarding binds only the identity returned by this task.
                 # Bind before starting receive workers so the first DM sees it.

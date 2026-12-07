@@ -329,8 +329,9 @@ class StreamingMixin:
         if self._should_drop_live_vision_stream(input_type):
             return
         ingress = getattr(self, "_dialogue_ingress", None)
-        if ingress is not None and ingress.platform_waiters and (
-            input_type == "audio" or _is_live_share_frame(message)
+        if ingress is not None and (
+            (ingress.platform_waiters and input_type == "audio")
+            or ((ingress.platform_waiters or ingress.desktop_pending) and _is_live_share_frame(message))
         ):
             return
         if input_type == "audio":
@@ -342,12 +343,15 @@ class StreamingMixin:
             captured.setdefault("_user_input_ingress_time", self._user_input_ingress_time(message))
             epoch = getattr(self, "_user_session_abandon_epoch", 0)
             socket = getattr(self, "websocket", None)
+            def still_current():
+                return (getattr(self, "_user_session_abandon_epoch", 0) == epoch
+                        and getattr(self, "websocket", None) is socket)
             async def deliver():
-                if (getattr(self, "_user_session_abandon_epoch", 0) == epoch
-                        and getattr(self, "websocket", None) is socket):
+                if still_current():
                     await self._stream_data_now(captured)
             try:
-                ingress.defer_desktop(deliver, size=len(json.dumps(captured, default=str).encode("utf-8")))
+                ingress.defer_desktop(deliver, size=len(json.dumps(captured, default=str).encode("utf-8")),
+                                      valid=still_current)
             except OverflowError:
                 await self.send_status(json.dumps({"code": "API_UNKNOWN_ERROR", "details": {
                     "msg": "desktop_input_queue_full"}}))
@@ -921,7 +925,8 @@ class StreamingMixin:
                     # drain, including awaits preceding the assignment below. Defining inside try
                     # leaves the name unbound in finally on early cancellation, silently breaking rollback.
                     _cb_turn_committed = False
-                    if self.pending_agent_callbacks:
+                    # Desktop callbacks retain their original delivery lane.
+                    if self.pending_agent_callbacks and current_platform_turn(self) is None:
                         callbacks_snapshot = self._claim_agent_callbacks_for_llm()
                         try:
                             _passive_media_outcome = await self._stage_passive_callback_media(
@@ -1097,10 +1102,14 @@ class StreamingMixin:
                             "response_done_callback": response_done_callback,
                             "reply_owner": reply_turn,
                         }
-                        if defer_pending_flush:
-                            stream_text_kwargs["on_generation_started"] = (
-                                lambda: _release_deferred_pending_flush(schedule_async=True)
-                            )
+                        ingress = getattr(self, "_dialogue_ingress", None)
+                        def _on_generation_started():
+                            if defer_pending_flush:
+                                _release_deferred_pending_flush(schedule_async=True)
+                            if ingress is not None:
+                                ingress.desktop_reply_started()
+                        if defer_pending_flush or ingress is not None:
+                            stream_text_kwargs["on_generation_started"] = _on_generation_started
                         def _mark_cb_turn_committed() -> None:
                             nonlocal _cb_turn_committed
                             _cb_turn_committed = True

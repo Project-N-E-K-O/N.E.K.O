@@ -16,7 +16,7 @@
       :aria-label="t('search')"
       clearable
     />
-    <el-alert v-if="catalogError" :title="t('statusError')" type="warning" :closable="false" />
+    <el-alert v-if="catalogError || pluginError" :title="t('statusError')" type="warning" :closable="false" />
     <section class="platform-catalog" :aria-label="t('title')">
       <article
         v-for="platform in platforms"
@@ -65,7 +65,7 @@
         </footer>
       </article>
     </section>
-    <div v-if="!loading && !catalogError && !platforms.length && !pluginAdapters.length" class="search-empty" role="status">
+    <div v-if="!loading && !catalogError && !pluginError && !platforms.length && !pluginAdapters.length" class="search-empty" role="status">
       <p>{{ t('noResults') }}</p>
       <el-button @click="query = ''">{{ t('clear') }}</el-button>
     </div>
@@ -86,7 +86,9 @@ const { t, te } = useI18n({
   fallbackLocale: 'en-US',
 })
 const query = ref('')
-const loading = ref(false)
+const catalogLoading = ref(false)
+const pluginLoading = ref(false)
+const loading = computed(() => catalogLoading.value || pluginLoading.value)
 const pluginStore = usePluginStore()
 const pluginAdapters = computed(() => pluginStore.pluginSummariesWithStatus.filter(adapter =>
   adapter.type === 'adapter' && adapter.id !== 'mcp_adapter' &&
@@ -94,6 +96,7 @@ const pluginAdapters = computed(() => pluginStore.pluginSummariesWithStatus.filt
 ))
 const catalog = ref<PlatformAdapterStatus[]>([])
 const catalogError = ref(false)
+const pluginError = ref(false)
 const platformName = (platform: PlatformAdapterStatus) => {
   const presentation = platformPresentation(platform.id)
   return presentation ? t(presentation.nameKey) : platform.name
@@ -116,9 +119,24 @@ function stateLabel(platform: PlatformAdapterStatus) {
   if (!platform.configured) return t('pending')
   return t(platform.state === 'error' ? 'failed' : platform.state)
 }
+async function refreshPlugins() {
+  if (pluginLoading.value || disposed) return
+  pluginLoading.value = true
+  try {
+    await pluginStore.fetchPluginSummaries()
+    if (!disposed) pluginError.value = false
+  } catch {
+    if (!disposed) pluginError.value = true
+  } finally {
+    if (!disposed) pluginLoading.value = false
+  }
+}
 async function refresh() {
-  if (loading.value || disposed) return
-  loading.value = true
+  await Promise.all([refreshCatalog(), refreshPlugins()])
+}
+async function refreshCatalog() {
+  if (catalogLoading.value || disposed) return
+  catalogLoading.value = true
   try {
     const result = await getPlatformAdapters()
     if (!disposed) {
@@ -131,15 +149,15 @@ async function refresh() {
       catalog.value = catalog.value.map((platform) => ({ ...platform, state: 'unknown', status_error: true }))
     }
   } finally {
-    if (!disposed) loading.value = false
+    if (!disposed) catalogLoading.value = false
   }
 }
 async function poll() {
-  if (document.visibilityState !== 'hidden') await refresh()
+  if (document.visibilityState !== 'hidden') await refreshCatalog()
   if (!disposed) timer = setTimeout(poll, 5000)
 }
 onMounted(() => {
-  void pluginStore.fetchPluginSummaries().catch(() => { catalogError.value = true })
+  void refreshPlugins()
   void poll()
 })
 onUnmounted(() => {

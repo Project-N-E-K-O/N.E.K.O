@@ -486,3 +486,34 @@ test('平台目录请求失败不会把旧连接状态当成当前状态', async
   await page.getByRole('button', { name: '刷新状态', exact: true }).click()
   await expect(page.getByTestId('qq-platform-card').getByRole('status')).toHaveText('已连接')
 })
+
+test('plugin summary failure survives platform polling and refresh retries both catalogs', async ({ page }) => {
+  await fixture(page)
+  let pluginFailed = true
+  let pluginReads = 0
+  let platformReads = 0
+  await page.route('**/plugins?*', route => {
+    pluginReads++
+    return pluginFailed
+      ? route.fulfill({ status: 503, json: { detail: 'unavailable' } })
+      : route.fulfill({ json: { plugins: [adapter], message: '' } })
+  })
+  await page.route('**/console/platform-adapters', route => {
+    platformReads++
+    return route.fulfill({ json: { adapters: [qqCatalog()] } })
+  })
+  await page.goto(`${PREVIEW_ORIGIN}/ui/adapters`)
+  await page.getByPlaceholder('搜索平台').fill(adapter.name)
+  const warning = page.locator('.platform-page .el-alert')
+  await expect(warning).toBeVisible()
+  const initialReads = platformReads
+  await expect.poll(() => platformReads, { timeout: 10000 }).toBeGreaterThan(initialReads)
+  await expect(warning).toBeVisible()
+  await expect(page.getByText('没有匹配的适配器')).toHaveCount(0)
+  const failedReads = pluginReads
+  pluginFailed = false
+  await page.getByRole('button', { name: '刷新状态', exact: true }).click()
+  await expect.poll(() => pluginReads).toBeGreaterThan(failedReads)
+  await expect(page.locator('.platform-card').getByRole('heading', { name: adapter.name })).toBeVisible()
+  await expect(warning).toHaveCount(0)
+})

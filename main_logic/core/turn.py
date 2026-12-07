@@ -2140,6 +2140,10 @@ class TurnMixin:
                 # taken over now, the close must still send one.
                 self._discarded_turn_open = True
             self._reset_ai_turn_buffer()
+            from main_logic.platform_turn import current_platform_turn
+            platform_turn = current_platform_turn(self)
+            if platform_turn is not None:
+                platform_turn.output.discard(active_request_id)
             if self.sync_message_queue:
                 self.sync_message_queue.put({
                     'type': 'system',

@@ -105,16 +105,29 @@ class OwnerDialogueGateway:
                 # PROMPT-INTEGRATION: transport media guidance is transient input;
                 # persona, memory and response orchestration belong to the shared Core.
                 turn_text, turn_images = request.text, []
+                memory_text = request.text
+                if request.contents:
+                    memory_text = "\n".join(str(c.get("text") or "") for c in request.contents).strip()
+                if len(memory_text) > settings.PLATFORM_CORE_MAX_TEXT_CHARS:
+                    return outcome("invalid_core_input")
                 if request.contents:
                     if self.resolve_media is None:
                         return outcome("media_unavailable")
                     try:
                         media = await self.resolve_media(request.character, request.contents)
                         from utils.tokenize import truncate_to_tokens
-                        turn_text = media["guidance"] + "\n" + truncate_to_tokens(
-                            "\n".join(media["texts"]), settings.PLATFORM_MEDIA_PROMPT_MAX_TOKENS,
-                        )
-                        turn_images = [image["data"] for image in media["images"]]
+                        speech = [text for group in media["transcripts"] for text in group if text]
+                        resolved_memory_text = "\n".join(filter(None, [memory_text, *speech]))
+                        if len(resolved_memory_text) > settings.PLATFORM_CORE_MAX_TEXT_CHARS:
+                            return outcome("invalid_core_input")
+                        # Accepted words are never charged to the supplemental
+                        # evidence budget. Each media item gets a fair share.
+                        extras = [text for text in media["media_texts"] if text]
+                        share = settings.PLATFORM_MEDIA_PROMPT_MAX_TOKENS // max(1, len(extras))
+                        evidence = "\n".join(truncate_to_tokens(text, share) for text in extras)
+                        resolved_turn_text = "\n".join(filter(None, [resolved_memory_text, media["guidance"], evidence]))
+                        resolved_images = [image["data"] for image in media["images"]]
+                        memory_text, turn_text, turn_images = resolved_memory_text, resolved_turn_text, resolved_images
                     except Exception:
                         # Metadata fallback is honest; never start another reply model.
                         turn_text = request.text
@@ -126,6 +139,11 @@ class OwnerDialogueGateway:
                 if ingress.platform_waiters or ingress.desktop_count or ingress.desktop_pending:
                     return outcome("session_busy")
                 async with ingress.platform():
+                    # The lane acquisition can suspend. Recheck host binding,
+                    # channel policy, character and owner AFTER that final wait.
+                    authorized = await self.authorize(request)
+                    if authorized is not True:
+                        return outcome("session_busy" if authorized is None else "owner_not_authorized")
                     if (self.managers().get(request.character) is not manager
                             or manager.session is not admitted_session
                             or getattr(manager, "_user_session_abandon_epoch", 0) != admitted_epoch
@@ -137,12 +155,9 @@ class OwnerDialogueGateway:
                     ], ensure_ascii=False).encode()).hexdigest()
                     output = PlatformTurnOutput(wire_id)
                     access = OwnerTurnAccess()
-                    # History contains canonical user words, not media prompts/JSON.
-                    memory_text = request.text
-                    if request.contents:
-                        memory_text = "\n".join(str(c.get("text") or "") for c in request.contents).strip()
-                        if not memory_text:
-                            memory_text = "[attachment]"
+                    # History contains typed words and speech, never media prompts/JSON.
+                    if not memory_text:
+                        memory_text = "[attachment]"
                     try:
                         async with bind_platform_turn(manager, output, access):
                             started = True

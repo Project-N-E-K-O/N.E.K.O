@@ -42,6 +42,10 @@ class PlatformTurnOutput:
             self.parts.append(str(message.get("text") or ""))
         return True
 
+    def discard(self, request_id):
+        if not self.closed and request_id == self.request_id:
+            self.parts.clear()
+
     async def send_turn_end(self, message):
         if self.closed or message.get("request_id") != self.request_id:
             return False
@@ -97,32 +101,75 @@ class DialogueIngress:
         self._desktop_queue = deque()
         self._desktop_bytes = 0
         self._desktop_worker = None
+        self._desktop_dispatches = {}
+        self._desktop_wakeup = asyncio.Event()
 
     @property
     def desktop_pending(self):
         return self._desktop_worker is not None
 
-    def defer_desktop(self, callback, *, size):
-        """Bounded FIFO; never await a platform reply in the websocket reader."""
-        if len(self._desktop_queue) >= 32 or self._desktop_bytes + size > 8 * 1024 * 1024:
+    def defer_desktop(self, callback, *, size, valid=None):
+        """Bounded FIFO; stale sessions cannot consume a successor's capacity."""
+        self._desktop_queue = deque(
+            entry for entry in self._desktop_queue if entry[2] is None or entry[2]()
+        )
+        self._desktop_bytes = sum(entry[1] for entry in self._desktop_queue)
+        if len(self._desktop_queue) + len(self._desktop_dispatches) >= 32 or self._desktop_bytes + size > 8 * 1024 * 1024:
             raise OverflowError("desktop_input_queue_full")
-        self._desktop_queue.append((callback, size))
+        self._desktop_queue.append((callback, size, valid))
         self._desktop_bytes += size
+        self._desktop_wakeup.set()
         if self._desktop_worker is None:
             self._desktop_worker = asyncio.create_task(self._drain_desktop())
 
+    def desktop_reply_started(self):
+        """Release input ordering only after the offline producer is interruptible."""
+        ready = self._desktop_dispatches.get(asyncio.current_task())
+        if ready is not None:
+            ready.set()
+            self._desktop_wakeup.set()
+
     async def _drain_desktop(self):
+        preparing = None
         try:
             async with self.desktop():
-                while self._desktop_queue:
-                    callback, size = self._desktop_queue.popleft()
-                    self._desktop_bytes -= size
-                    try:
-                        await callback()
-                    except Exception as exc:
-                        logging.getLogger(__name__).warning(
-                            "Deferred desktop input failed (%s)", type(exc).__name__)
+                try:
+                    while self._desktop_queue or self._desktop_dispatches:
+                        self._desktop_wakeup.clear()
+                        for task in list(self._desktop_dispatches):
+                            if task.done():
+                                self._desktop_dispatches.pop(task)
+                                try:
+                                    task.result()
+                                except asyncio.CancelledError:
+                                    pass
+                                except Exception as exc:
+                                    logging.getLogger(__name__).warning(
+                                        "Deferred desktop input failed (%s)", type(exc).__name__)
+                        if preparing is not None and (
+                            preparing not in self._desktop_dispatches
+                            or self._desktop_dispatches[preparing].is_set()
+                        ):
+                            preparing = None
+                        if preparing is None and self._desktop_queue:
+                            callback, size, valid = self._desktop_queue.popleft()
+                            self._desktop_bytes -= size
+                            if valid is None or valid():
+                                preparing = asyncio.create_task(callback())
+                                self._desktop_dispatches[preparing] = asyncio.Event()
+                                preparing.add_done_callback(lambda _: self._desktop_wakeup.set())
+                            continue
+                        if self._desktop_queue or self._desktop_dispatches:
+                            await self._desktop_wakeup.wait()
+                finally:
+                    # Hold the desktop lane until every in-flight callback has
+                    # stopped, including cancellation cleanup that may await.
+                    for task in self._desktop_dispatches:
+                        task.cancel()
+                    if self._desktop_dispatches:
+                        await asyncio.gather(*self._desktop_dispatches, return_exceptions=True)
         finally:
+            self._desktop_dispatches.clear()
             self._desktop_queue.clear()
             self._desktop_bytes = 0
             self._desktop_worker = None

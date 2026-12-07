@@ -365,3 +365,22 @@ async def test_revoked_during_persist_does_not_pin_or_lose_committed_result(extr
     assert await SignalsMixin.extract_facts(store, [], "Neko", authorization_check=authorize) == extracted
     store._apersist_new_facts.assert_awaited_once()
     store._aadmit_pinned_candidates.assert_not_awaited()
+
+async def test_legacy_pending_memo_replays_across_plugin_switch_without_new_body(tmp_path):
+    async with setup(tmp_path, platform="second_platform") as s:
+        await s.seed("from legacy A", plugin="legacy-A")
+        end = await s.seed("from legacy B", plugin="legacy-A")
+        s.memory.memo_ok = False
+        assert (await s.run())["status"] == "memo_write_failed"
+        original = dict(s.memory.memo_calls[0])
+        # Simulate a pending window created before source-boundary splitting.
+        await s.ledger.run(lambda conn: conn.execute(
+            "UPDATE channel_messages SET plugin_id='legacy-B' WHERE id=?", (end,)))
+        later = await s.seed("new later fact", plugin="legacy-B")
+        s.memory.memo_ok = True
+        assert (await s.run())["status"] == "consolidated"
+        assert s.memory.memo_calls[1] == original
+        assert (await s.cursor())["last_message_id"] == end
+        assert (await s.run())["status"] == "consolidated"
+        assert (await s.cursor())["last_message_id"] == later
+        assert s.memory.memo_calls[-1]["idempotency_key"] != original["idempotency_key"]

@@ -115,7 +115,14 @@ class ToolCallingMixin:
             return False
         # Existing recall reads desktop memory. Its name alone cannot grant
         # access. Future platform recall needs an explicit scoped handler.
-        return name != "recall_memory" or self._allows_dialogue_access("desktop_context")
+        if name != "recall_memory":
+            return True
+        from main_logic.platform_turn import current_platform_turn
+        if current_platform_turn(self) is not None:
+            held = self.tool_registry.get(name)
+            if held is None or (held.metadata or {}).get("source") != "builtin":
+                return False
+        return self._allows_dialogue_access("desktop_context")
 
     def _dialogue_tool_definitions(self, *, session_snapshot=False):
         if session_snapshot:

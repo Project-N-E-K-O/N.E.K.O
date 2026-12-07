@@ -117,3 +117,51 @@ async def test_unknown_ingress_verdict_is_sealed_on_first_definitive_dispatch(tm
         assert row["is_owner"] == int(initial_owner)
         assert row["trust_tier"] == ("T1" if initial_owner else "T2")
         assert not json.loads(row["content_json"]).get("owner_verification_pending")
+
+@pytest.mark.parametrize("change", ["channel", "character", "binding", "owner", "unavailable", "default"])
+async def test_owner_core_admission_checks_live_host_policy(tmp_path, change):
+    async with setup(tmp_path) as (host, memory, source):
+        adapter = host.channel_adapter
+        args = dict(character="Neko", platform=source.platform, sender_id="owner", chat_id="owner")
+        assert await adapter.authorize_owner_core(**args) is True
+        if change in {"channel", "character", "default"}:
+            await adapter.set_channel_policy(platform=source.platform, external_chat_id="owner", chat_type="dm",
+                authorized=change != "channel", lanlan_name="Other" if change == "character" else "Neko")
+            if change == "default":
+                await host.ledger.run(lambda conn: conn.execute("DELETE FROM channel_policies"))
+                adapter._default_lanlan_provider = lambda: "Other"
+        elif change == "binding":
+            await adapter.bind_plugin_platform(source.binding_id, source.platform, enabled=False)
+        elif change == "owner":
+            memory.owner = False
+        else:
+            memory.loaded = False
+        assert await adapter.authorize_owner_core(**args) is (None if change == "unavailable" else False)
+
+
+async def test_signed_admission_round_trip_rejects_console_and_wrong_path(tmp_path, monkeypatch):
+    import httpx
+    from fastapi import FastAPI
+    from app.agent_server import api_platform_adapters as routes
+    from main_routers import platform_dialogue_router as main_routes
+    from main_logic.platform_gateway import OwnerDialogueRequest
+    from config import TOOL_SERVER_PORT
+    from utils.instance_access import INTERNAL_SERVICE_HEADER, internal_service_proof
+    async with setup(tmp_path) as (host, memory, source):
+        monkeypatch.setattr(routes, "instance_key", lambda: "test-key")
+        monkeypatch.setattr(main_routes, "instance_key", lambda: "test-key")
+        app = FastAPI()
+        app.include_router(routes.build_platform_internal_router(AsyncMock(return_value=host)))
+        body = dict(character="Neko", platform=source.platform, sender_id="owner", chat_id="owner")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                    base_url=f"http://127.0.0.1:{TOOL_SERVER_PORT}") as client:
+            monkeypatch.setattr(main_routes, "get_internal_http_client", lambda: client)
+            assert (await client.post("/internal/platform/authorize", json=body)).status_code == 403
+            wrong = internal_service_proof("test-key", "POST", "/other", port=TOOL_SERVER_PORT)
+            assert (await client.post("/internal/platform/authorize", json=body,
+                                     headers={INTERNAL_SERVICE_HEADER: wrong})).status_code == 403
+            request = OwnerDialogueRequest(**body, request_id="request", text="hello")
+            assert await main_routes._authorize(request) is True
+            await host.channel_adapter.set_channel_policy(platform=source.platform, external_chat_id="owner",
+                chat_type="dm", authorized=True, lanlan_name="Other")
+            assert await main_routes._authorize(request) is False
