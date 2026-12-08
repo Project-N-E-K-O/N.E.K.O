@@ -34,8 +34,7 @@
 
     function isCurrent(current, type, model) {
         return current.type === type && current.model === model &&
-            current.epoch === window.appState.incomingAudioEpoch &&
-            (type !== 'pngtuber' || model._loadGeneration === current.pngLoadGeneration);
+            current.epoch === window.appState.incomingAudioEpoch;
     }
 
     function stop(audioTookOver = false) {
@@ -45,7 +44,7 @@
         cancelFrame?.();
         cancelFrame = null;
 
-        const { type, model, owner, pngLoadGeneration } = previous;
+        const { type, model, owner } = previous;
         if (type === 'live2d') {
             window.LanLan1.endLipSync(owner);
             return;
@@ -53,7 +52,7 @@
         if (getModel(type) !== model || audioTookOver) return;
         if (type === 'vrm') window.vrmManager.animation?.resetMouthExpressions();
         if (type === 'mmd') window.mmdManager.expression?.resetAllLipMorphs();
-        if (type === 'pngtuber' && model._loadGeneration === pngLoadGeneration) model.setSpeaking(false);
+        if (type === 'pngtuber') model.setSpeaking(false);
     }
 
     function tick() {
@@ -100,8 +99,7 @@
 
             session = {
                 type, model, owner, turnId, startedAt: now, endAt: now, mouthOpen: 0,
-                epoch: window.appState.incomingAudioEpoch,
-                pngLoadGeneration: type === 'pngtuber' ? model._loadGeneration : undefined
+                epoch: window.appState.incomingAudioEpoch
             };
         }
 
@@ -127,6 +125,9 @@
 
     window.appMutedLipSync = {
         appendText,
+        stopForPNGTuber(model) {
+            if (session?.type === 'pngtuber' && session.model === model) stop(realSpeechActive());
+        },
         mouthOpenFor(type, model) {
             return session?.type === type && session.model === model ? session.mouthOpen : null;
         }
