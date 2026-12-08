@@ -133,6 +133,15 @@ class KnowledgeStoreError(Exception):
 
 
 @dataclass(frozen=True, slots=True)
+class TaggedEntry:
+    """Only the metadata needed to choose a sample, without loading card bodies."""
+    entry_id: int
+    pack_id: str
+    title: str
+    tags: list[str]
+
+
+@dataclass(frozen=True, slots=True)
 class StoredEntry:
     entry_id: int
     pack_id: str
@@ -823,7 +832,7 @@ class KnowledgeStore:
         with self._read() as conn:
             for row in conn.execute(
                 """SELECT id, pack_id, tags_json FROM entries
-                   WHERE instr(tag_keys_json, '"match:choice:') > 0 OR instr(tag_keys_json, '"match:choice-stem:') > 0"""
+                   WHERE instr(tag_keys_json, '"match:choice') > 0"""
             ):
                 tags = tuple(json.loads(row["tags_json"]))
                 if group := choice_group(tags):
@@ -1115,8 +1124,8 @@ class KnowledgeStore:
                 )
         return counts
 
-    def entries_with_tag(self, tag: str, pack_ids: Sequence[str]) -> list[tuple[int, str, str]]:
-        """Enabled entries carrying ``tag``: (id, pack_id, title)."""
+    def entries_with_tag(self, tag: str, pack_ids: Sequence[str]) -> list[TaggedEntry]:
+        """Metadata of enabled entries carrying the exact requested tag."""
         if not pack_ids:
             return []
         placeholders = ",".join("?" for _ in pack_ids)
@@ -1125,9 +1134,9 @@ class KnowledgeStore:
         # tags through a quote.
         with self._read() as conn:
             return [
-                (int(row[0]), str(row[1]), str(row[2]))
+                TaggedEntry(row["id"], row["pack_id"], row["title"], json.loads(row["tags_json"]))
                 for row in conn.execute(
-                    f"SELECT id, pack_id, title FROM entries WHERE disabled=0 AND pack_id IN ({placeholders})"
+                    f"SELECT id, pack_id, title, tags_json FROM entries WHERE disabled=0 AND pack_id IN ({placeholders})"
                     " AND EXISTS (SELECT 1 FROM json_each(tag_keys_json) WHERE value = ?)",
                     (*pack_ids, tag_key(tag)),
                 )

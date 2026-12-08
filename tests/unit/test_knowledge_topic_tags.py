@@ -414,7 +414,7 @@ async def test_imported_delivery_choices_use_a_whole_action_and_preserve_other_m
     try:
         common = {"content": "Manage paper notices for library loans."}
         await _import(service, _pack("library", entries=[
-            {**common, "title": "Subscribe", "tags": ["match:choice:delivery:send me", "match:action:paper notices"]},
+            {**common, "title": "Subscribe", "tags": ["match:choices:delivery:send me|deliver", "match:action:paper notices"]},
             {**common, "title": "Unsubscribe", "terms": {"recognition": ["Send me paper notices? No, stop delivery."]},
              "tags": ["match:choice:delivery:do not send me", "match:action:paper notices"]},
             {"title": "Loan desk hours", "content": "The loan desk opens at nine."},
@@ -422,6 +422,8 @@ async def test_imported_delivery_choices_use_a_whole_action_and_preserve_other_m
         await service.set_pack_auto_context("library", True)
         for query, expected in [
             ("Please send me paper notices each month.", ["subscribe"]),
+            ("Please deliver paper notices.", ["subscribe"]),
+            ("Delivered paper notices.", []),
             ("Please do not send me paper notices each month.", ["unsubscribe"]),
             ("Please do not send me digital copies of those paper notices.", []),
             ("Please do not send me. Paper notices are expensive.", []),

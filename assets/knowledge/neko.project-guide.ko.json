@@ -896,7 +896,7 @@
         "match:choice:screen-view:보게 하고 싶지 않은데요",
         "match:choice:screen-view:보게 하고 싶지 않는데",
         "match:choice:screen-view:보게 하고 싶지 않는데요",
-        "match:choice-stem:screen-view:보게 하고 싶지 않아서",
+        "match:choices:screen-view:보게 하고 싶지 않아서|보게 하고 싶지 않아서요",
         "match:choice-stem:screen-view:보게 하고 싶지 않을 때",
         "match:choice:screen-view:보게 하고 싶지 않다면"
       ],

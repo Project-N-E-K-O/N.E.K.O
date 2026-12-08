@@ -24,7 +24,7 @@ from config.prompts._locale import normalize_prompt_locale
 from .text import is_spaceless_char, strict_surface
 
 if TYPE_CHECKING:
-    from .store import StoredEntry
+    from .store import StoredEntry, TaggedEntry
 
 
 _WHOLE_NAME = "match:whole-name"
@@ -34,7 +34,7 @@ _SENTENCE_PREFIXES = "match:sentence-prefixes:"
 _LEAD_INS = "match:lead-ins:"
 _LOCALE = r"[a-z]{2,3}(?:-[a-z0-9]{1,8})*"
 _TRANSLATION = re.compile(rf"translation:([a-z0-9][a-z0-9._-]*):({_LOCALE})", re.ASCII)
-_CHOICE = re.compile(r"match:choice(?:-stem)?:([a-z0-9][a-z0-9._-]*):(.+)", re.ASCII)
+_CHOICE = re.compile(r"match:choice(?:s|-stem)?:([a-z0-9][a-z0-9._-]*):(.+)", re.ASCII)
 _ACTION = "match:action:"
 _UNLESS_FOLLOWED = "match:unless-followed-by:"
 _UNLESS_PRECEDED = "match:unless-preceded-by:"
@@ -119,7 +119,11 @@ def _choice_phrases(tags: tuple[str, ...]) -> tuple[tuple[re.Pattern, ...], re.P
         return forms
 
     stems = {m[2].strip() for m in cues if m[0].startswith("match:choice-stem:")}
-    cue_forms = literals_with_boundaries((m[2].strip() for m in cues), korean_stems=stems)
+    literals = []
+    for cue in cues:
+        forms = cue[2].split("|") if cue[0].startswith("match:choices:") else [cue[2]]
+        literals.extend(word.strip() for word in forms)
+    cue_forms = literals_with_boundaries(literals, korean_stems=stems)
     action_forms = literals_with_boundaries(actions)
     if not cue_forms or not action_forms:
         return None
@@ -191,7 +195,7 @@ def resolve_choices(
 class TopicGroups:
     """Unannotated cards are independent. Topic identifiers are local to a pack."""
 
-    def __init__(self, entries: Mapping[int, StoredEntry]):
+    def __init__(self, entries: Mapping[int, StoredEntry | TaggedEntry]):
         self._keys: dict[int, tuple[str, str]] = {}
         self._locales: dict[int, str] = {}
         for i, entry in entries.items():

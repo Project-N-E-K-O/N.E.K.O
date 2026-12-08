@@ -123,6 +123,8 @@ def test_korean_proactive_chat_instructions_use_the_popup_label():
 
 
 @pytest.mark.parametrize(("language", "question", "expected"), [
+    ("ko", "자동 화면 인식에 대해, 자동으로 내 화면을 보게 하고 싶지 않아서가 아니라 설정을 몰라서 그래요.", None),
+    ("ko", "자동으로 내 화면을 보게 하고 싶지 않아서", "프라이버시 모드의 효과"),
     ("ko", "자동으로 내 화면을 보게 하고 싶지 않아서요", "프라이버시 모드의 효과"),
     ("ko", "자동으로 내 화면을 보게 하고 싶지 않을 때는?", "프라이버시 모드의 효과"),
     ("ko", "자동으로 내 화면을 보게 하고 싶지 않다면", "프라이버시 모드의 효과"),

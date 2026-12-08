@@ -411,6 +411,35 @@ async def test_sampling_matches_whole_tags_ignoring_case(tmp_path):
     try:
         await _import(service, _pack(entries=entries))
         rows = await asyncio.to_thread(service._store.entries_with_tag, "SNACK", ["demo-memes"])
-        assert [title for _id, _pack_id, title in rows] == ["Exact tag"]
+        assert [row.title for row in rows] == ["Exact tag"]
+    finally:
+        await service.stop()
+
+
+async def test_sampling_selects_one_eligible_edition_per_pack_topic(tmp_path, monkeypatch):
+    def card(title, *tags):
+        return {"title": title, "content": title, "tags": list(tags)}
+
+    service = await _started(tmp_path)
+    try:
+        await _import(service, _pack("first-pack", entries=[
+            card("Français", "shelf", "translation:loan:fr"),
+            card("Québécois", "shelf", "translation:loan:fr-ca"),
+            card("日本語", "shelf", "translation:loan:ja"),
+            card("English", "other", "translation:loan:en"),
+            card("No translation", "shelf"),
+        ]))
+        await _import(service, _pack("second-pack", entries=[card("Same topic ID", "shelf", "translation:loan:en")]))
+        for language, reverse, preferred in [
+            ("fr-CA", False, "Québécois"), ("ja-JP", False, "日本語"),
+            ("en", False, "Français"), ("en", True, "日本語"),
+        ]:
+            # With no tagged English edition, either end of the eligible
+            # translations can win the tie, independent of insertion order.
+            monkeypatch.setattr(query_module.random, "shuffle", lambda ids: ids.sort(reverse=reverse))
+            result = await service.query(query="shelf", mode="sample", language=language, limit=10)
+            titles = {hit["title"] for hit in result["hits"]}
+            assert len(result["hits"]) == 3
+            assert titles == {"No translation", "Same topic ID", preferred}
     finally:
         await service.stop()

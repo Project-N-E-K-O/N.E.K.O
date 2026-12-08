@@ -204,7 +204,7 @@ class QueryEngine:
                     if not allowed:
                         return finish("miss")
                     if mode == "sample":
-                        ranked = await self._sample(query, allowed, limit, registry)
+                        ranked = await self._runtime._query_thread(self._sample, query, allowed, limit, registry, language)
                         retrieval_mode = "sample"
                         if not ranked:
                             return finish("miss", retrieval_mode=retrieval_mode)
@@ -647,25 +647,21 @@ class QueryEngine:
             sections[material_type] = {"context": context, "card_ids": card_ids, "tokens": tokens}
         return sections
 
-    async def _sample(
-        self, tag: str, allowed: list[str], limit: int, registry: Registry
+    def _sample(
+        self, tag: str, allowed: list[str], limit: int, registry: Registry, language: str | None,
     ) -> list[RankedHit]:
-        rows = await self._runtime._query_thread(self._runtime._store.entries_with_tag, tag, allowed)
+        rows = self._runtime._store.entries_with_tag(tag, allowed)
         # Read the versions after the rows: a pack replaced since the query's
-        # version check has its new rows here, which would take picks and then
-        # be dropped at rendering. Choose among unchanged packs only.
-        current = await self._runtime._query_thread(self._runtime._current_packs, allowed, registry)
-        # Drop entries the query's registry snapshot disables before choosing,
-        # or one of them could take a slot and then be rejected at rendering.
-        ids = [
-            entry_id
-            for entry_id, pack_id, title in rows
-            if pack_id in current
-            and (
-                (record := registry.packs.get(pack_id)) is None
-                or title_key(title) not in record.disabled_titles
-            )
-        ]
+        # version check must not displace a valid pick.
+        current = self._runtime._current_packs(allowed, registry)
+        eligible = {
+            row.entry_id: row for row in rows
+            if row.pack_id in current and title_key(row.title) not in registry.packs[row.pack_id].disabled_titles
+        }
+        # Randomize equally preferred editions, then draw uniformly among topics.
+        candidates = list(eligible)
+        random.shuffle(candidates)
+        ids = TopicGroups(eligible).representatives(candidates, language)
         return [
             RankedHit(entry_id=i, score=0.0, exact=False, lexical_rank=None, semantic_score=None)
             for i in random.sample(ids, min(limit, len(ids)))
