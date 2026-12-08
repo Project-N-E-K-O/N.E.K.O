@@ -469,8 +469,9 @@ class SdkContext:
         ``False``→silent). When both are provided ``delivery`` wins.
 
         ``data['summary']`` and ``data['detail']`` may contain
-        ``{MASTER_NAME}`` and ``{LANLAN_NAME}``. The host expands them when
-        rendering facts for the model. Task HUD summaries and card highlights
+        ``{MASTER_NAME}`` and ``{LANLAN_NAME}``. When rendering facts for the
+        model, the host expands each token whose corresponding name is set.
+        Other tokens remain literal. Task HUD summaries and card highlights
         can show the literal tokens. In model facts, prefer
         the placeholders over hardcoded ``\"用户\"`` / ``\"master\"`` /
         ``\"主人\"``. See docs/plugins/push-message.md (\"Role-aware

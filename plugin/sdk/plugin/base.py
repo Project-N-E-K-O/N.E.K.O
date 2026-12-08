@@ -416,8 +416,9 @@ class NekoPluginBase(_SharedNekoPluginBase):
         """Mark the current task done and hand a summary back to the host.
 
         ``summary`` and ``detail`` may contain ``{MASTER_NAME}`` and
-        ``{LANLAN_NAME}``. The host expands them when rendering facts for the
-        model. Task HUD summaries and card highlights can show the literal tokens.
+        ``{LANLAN_NAME}``. When rendering facts for the model, the host expands
+        each token whose corresponding name is set. Other tokens remain literal.
+        Task HUD summaries and card highlights can show the literal tokens.
 
         Use this for character-aware text like
         ``\"{MASTER_NAME}'s screen recording ended and saved two clips.\"`` instead of hardcoded
