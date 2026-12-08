@@ -1848,8 +1848,12 @@ body.nk-standalone-page .modal-btn-primary.is-just-lit {
 
 /* 一行放不下的文字（NekoUI.attachMarquee）：设备名、窗口标题这类长短不定的字只占一行，放不下用省略号截断；
    鼠标移到它所在的那一行上时滚动着把后半截露出来，移开回到开头。不许自由折行：一行变两行会把整个面板的排版顶乱。
-   滚动靠 text-indent，文字外面不用另套一层。 */
-.nk-marquee { display: block; min-width: 0; max-width: 100%; overflow-x: clip; overflow-y: visible; white-space: nowrap; text-overflow: ellipsis; }   /* 只横着裁：盒子裁矮了的字（.nk-capbox）竖着不能切 */
+   滚动靠 text-indent，文字外面不用另套一层。
+   它不能是滚动容器，所以裁切那两条带 !important，压过调用方写在元素上的 overflow: hidden（旧的语音面板就这么写）：
+   滚动容器里的字只改 text-indent 时，Chrome 在「可滚动的范围」变之前不重画，画面上的字停在原处、
+   跟着别的重画偶尔跳一两像素，等 text-indent 超过溢出的那截才一下跳到位，看起来就是开始滚之前原地抽搐。
+   overflow: clip 不是滚动容器，没有这个问题。 */
+.nk-marquee { display: block; min-width: 0; max-width: 100%; overflow-x: clip !important; overflow-y: visible !important; white-space: nowrap; text-overflow: ellipsis; }   /* 只横着裁：盒子裁矮了的字（.nk-capbox）竖着不能切 */
 .nk-marquee[data-nk-marquee="true"] { text-overflow: clip !important; animation: nk-marquee var(--nk-marquee-duration, 4800ms) linear forwards; }
 @keyframes nk-marquee { from { text-indent: 0; } to { text-indent: calc(-1 * var(--nk-marquee-distance, 0px)); } }
 
