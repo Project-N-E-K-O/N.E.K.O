@@ -773,6 +773,7 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
     remote_url = "https://github.com/example/demo.git"
     _git(local, "remote", "rename", "origin", "upstream")
     _git(local, "remote", "set-url", "upstream", remote_url)
+    _git(local, "config", "http.extraHeader", "X-Project-Only: present")
     worker_started = asyncio.Event()
 
     async def started() -> None:
@@ -804,10 +805,17 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
 
     async def local_transport(root: Path, *args: str, **kwargs: Any) -> Any:
         if args[0] in ("fetch", "ls-remote", "push"):
-            assert remote_url in args
+            target = args.index("--") + 1
+            remote = args[target]
+            assert root != local and root.name.startswith("nekopower-git-transport-")
+            assert kwargs["env"]["GIT_ALLOW_PROTOCOL"] == "https:ssh"
+            assert _git(root, "remote", "get-url", remote).strip() == remote_url
+            assert not _git(root, "config", "--local", "--get", "http.extraHeader", check=False)
             if args[0] == "push":
                 pushes.append(args)
-            args = tuple(str(bare) if arg == remote_url else arg for arg in args)
+                assert _git(root, "remote", "get-url", "--push", remote).strip() == remote_url
+            args = (*args[:target], str(bare), *args[target + 1:])
+            kwargs["env"] = {**kwargs["env"], "GIT_ALLOW_PROTOCOL": "file"}  # Only the local fixture transport.
         return await original_git(root, *args, **kwargs)
 
     async def find_pr(_gh: str, _request: PRRequest, *, repo_selector: str | None = None) -> PRInfo | None:
