@@ -483,7 +483,7 @@ nekoTheme.palettes.register({ id, base, labelKey, label, released })
 - `nk-dropdown-in` / `nk-panel-reveal` / `nk-content-swap`：分别用于向下展开的下拉菜单与折叠面板、动态 `[hidden]` 子区块显隐、主从列表详情切换；全站 `.nk details` 原生折叠已内置 `::details-content` 平滑过渡。
 - 点亮态 `.nk-btn--primary` / `.nk-seg` 全局点击动效委托：`static/neko-ui.js` 自动为所有 `.nk-btn--primary` / `.nk-starcorner` / `.nk-seg > button` 触发原版 `NekoUI.flash`（晴窗 `nk-wash`+转星，星辉 `nk-flare`+迸星芒+星点）；非主按钮保持原版纯缩放按压，不额外叠加外扩波纹。独立页直接挂类复用，禁止手写孤立按钮或私造新按钮变体。
 - `.nk-groupcard` + `.nk-kv` + `.nk-status-dot`：分组卡内用细线分隔可展开行（不再每行套圆角盒）、展开详情区用 `.nk-kv` 细线键值双栏行、运行中状态点用 `.nk-status-dot--ok` 轻呼吸。
-- `playLeave(元素, 播完做什么)` / `leaveGhost(元素)` / `waitFlash(元素, 选项)` / `waitTransition(元素, 选项)` / `cancelFlash(元素)` / `beginSwapLeave(目标)` / `smoothSwap(容器, 更新函数, 选项)` / `revealSwap(目标)`：收起、替身淡出、等点亮动效播完、取消残留点亮与异步列表/容器平滑换内容（先退后进 + 高度平滑补间 + 双主题渐入，见 3.6）。
+- `playLeave(元素, 播完做什么)` / `leaveGhost(元素)` / `waitFlash(元素, 选项)` / `waitTransition(元素, 选项)` / `cancelFlash(元素)` / `beginSwapLeave(目标)` / `smoothSwap(容器, 更新函数, 选项)` / `smoothInlineSize(按钮, 更新函数)` / `revealSwap(目标)`：收起、替身淡出、等点亮动效播完、取消残留点亮、异步列表/容器平滑换内容与状态按钮宽度平滑过渡（先退后进 + 高度/宽度补间 + 双主题渐入，见 3.6）。
 
 记号的含义：**星是「唯一的那一个」**（几档里选中的那一档、当前的导航项、主按钮角上）；**猫爪是「开着」**（开关的滑钮上、多选的格子里）。两个主题一样。
 

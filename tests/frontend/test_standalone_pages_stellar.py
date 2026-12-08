@@ -2273,5 +2273,75 @@ def test_async_list_refresh_uses_smooth_swap_in_both_themes(page: Page, theme: s
     )
 
 
+@pytest.mark.frontend
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_voice_preview_button_no_morph_in_zh_and_smooth_inline_size_for_long_locales(
+    page: Page,
+    theme: str,
+) -> None:
+    """Preview button must stay rock-steady (0px width jump) in zh-CN across idle/loading/playing/idle,
+    and smoothly animate inline-size via WAAPI without stretching sibling buttons in long locales."""
+    _mount_page(page, "voice_clone", theme=theme, viewport=(1180, 820))
+    zh_check = page.evaluate(
+        """() => {
+            document.documentElement.lang = 'zh-CN';
+            const origT = window.t;
+            window.t = (k) => ({
+                'voice.loading': '加载中...',
+                'voice.previewing': '正在预览',
+            }[k] || (origT ? origT(k) : k));
+            const btn = document.querySelector('.voice-preview-btn');
+            const del = btn.parentElement.querySelector('.voice-delete-btn');
+            const w = (el) => Math.round(el.getBoundingClientRect().width);
+            const idleW = w(btn);
+            const delIdleW = del ? w(del) : 0;
+            setVoicePreviewButtonState(btn, 'loading');
+            const loadingW = w(btn);
+            setVoicePreviewButtonState(btn, 'playing');
+            const playingW = w(btn);
+            const delPlayingW = del ? w(del) : 0;
+            setVoicePreviewButtonState(btn, 'idle');
+            const backW = w(btn);
+            window.t = origT;
+            return { idleW, loadingW, playingW, backW, delIdleW, delPlayingW };
+        }"""
+    )
+    assert zh_check["idleW"] == zh_check["loadingW"] == zh_check["playingW"] == zh_check["backW"]
+    assert zh_check["delIdleW"] == zh_check["delPlayingW"]
+
+    long_locale_check = page.evaluate(
+        """() => {
+            document.documentElement.lang = 'es';
+            const origT = window.t;
+            window.t = (k) => ({
+                'voice.loading': 'Cargando...',
+                'voice.previewing': 'Reproduciendo vista previa',
+            }[k] || (origT ? origT(k) : k));
+            const btn = document.querySelector('.voice-preview-btn');
+            const del = btn.parentElement.querySelector('.voice-delete-btn');
+            const delBefore = del ? Math.round(del.getBoundingClientRect().width) : 0;
+            setVoicePreviewButtonState(btn, 'playing');
+            const expandAnims = btn.getAnimations().filter(a => a.effect && a.effect.getKeyframes().some(kf => 'width' in kf));
+            const delDuring = del ? Math.round(del.getBoundingClientRect().width) : 0;
+            if (typeof btn._nekoInlineSizeDone === 'function') btn._nekoInlineSizeDone();
+            setVoicePreviewButtonState(btn, 'idle');
+            const retractAnims = btn.getAnimations().filter(a => a.effect && a.effect.getKeyframes().some(kf => 'width' in kf));
+            if (typeof btn._nekoInlineSizeDone === 'function') btn._nekoInlineSizeDone();
+            window.t = origT;
+            return {
+                expandHasWidthAnim: expandAnims.length > 0,
+                retractHasWidthAnim: retractAnims.length > 0,
+                delStayedConstant: delBefore === delDuring,
+            };
+        }"""
+    )
+    assert long_locale_check == {
+        "expandHasWidthAnim": True,
+        "retractHasWidthAnim": True,
+        "delStayedConstant": True,
+    }
+
+
+
 
 

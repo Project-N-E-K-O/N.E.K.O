@@ -23,6 +23,7 @@
  *   NekoUI.leaveGhost(element)                            元素马上要被旧代码摘掉：原地留一个替身淡出
  *   NekoUI.beginSwapLeave(target)                         异步刷新/切换前淡出旧内容并锁住交互，返回 { done, cancel }
  *   NekoUI.smoothSwap(container, mutate, options)         同步改 DOM + 自动高度平滑过渡 + 换内容双主题渐入（防瞬切）
+ *   NekoUI.smoothInlineSize(element, mutate)              状态按钮改文案时若宽度变化，用 WAAPI 平滑展开/缩回（不与 is-just-lit 冲突）
  *   NekoUI.revealSwap(target)                             重播单个或一批节点的 .nk-swap-enter 渐入动效
  *   NekoUI.highlightActionRefs(root)                      给说明文案里引用的按钮名（「…」/“…”/«…»/"…"）套 .nk-action-ref
  *   NekoUI.icon(name)                                     线性图标（static/avatar/avatar-ui-icons.js）
@@ -1427,6 +1428,65 @@
         }
     }
 
+    // 状态按钮文案变更时（如多语言下「预览」<->「Reproduciendo vista previa」），若宽度确实变化，
+    // 通过 WAAPI 从旧实测宽度平滑过渡到新自然宽度，不占用 style.transition，绝不与 .is-just-lit 冲突。
+    function smoothInlineSize(element, mutate) {
+        const runMutate = typeof mutate === 'function' ? mutate : null;
+        if (
+            !element
+            || !element.isConnected
+            || typeof element.getBoundingClientRect !== 'function'
+            || typeof element.animate !== 'function'
+            || prefersReducedMotion()
+        ) {
+            if (element && typeof element._nekoInlineSizeDone === 'function') element._nekoInlineSizeDone();
+            if (runMutate) runMutate();
+            return;
+        }
+        const fromWidth = element.getBoundingClientRect().width;
+        if (typeof element._nekoInlineSizeDone === 'function') element._nekoInlineSizeDone();
+        if (runMutate) runMutate();
+        if (!element.isConnected) return;
+        const toWidth = element.getBoundingClientRect().width;
+        if (Math.abs(toWidth - fromWidth) <= 1 || (fromWidth <= 0 && toWidth <= 0)) return;
+        let durationMs = 360;
+        let easing = 'cubic-bezier(.45, .05, .25, 1)';
+        try {
+            const style = window.getComputedStyle(element);
+            durationMs = parseCssMs(style.getPropertyValue('--nk-t-base'), 360);
+            const rawEase = String(style.getPropertyValue('--nk-ease') || '').trim();
+            if (rawEase) easing = rawEase;
+        } catch (_) {}
+        const prevOverflow = element.style.overflow;
+        const prevBoxSizing = element.style.boxSizing;
+        element.style.boxSizing = 'border-box';
+        element.style.overflow = 'hidden';
+        let anim = null;
+        let finished = false;
+        const cleanup = () => {
+            if (finished) return;
+            finished = true;
+            if (anim) {
+                try { anim.cancel(); } catch (_) {}
+                anim = null;
+            }
+            element.style.overflow = prevOverflow;
+            element.style.boxSizing = prevBoxSizing;
+            if (element._nekoInlineSizeDone === cleanup) element._nekoInlineSizeDone = null;
+        };
+        element._nekoInlineSizeDone = cleanup;
+        try {
+            anim = element.animate(
+                [{ width: `${fromWidth}px` }, { width: `${toWidth}px` }],
+                { duration: durationMs, easing }
+            );
+            anim.onfinish = cleanup;
+            anim.oncancel = cleanup;
+        } catch (_) {
+            cleanup();
+        }
+    }
+
     // ── 输入框 ──────────────────────────────────────────────
     // 设置行里要用户敲一个值的地方（域名、端口、宽高）。外面是一层带框的 <label>，里面一个真的 <input>：点框上哪里光标都进得去。
     // type：'text'（默认）/ 'number'（只收整数，别的字符敲不进去；getValue 给出数字，空着时是 null）。
@@ -1859,6 +1919,7 @@
         leaveGhost,
         beginSwapLeave,
         revealSwap,
-        smoothSwap
+        smoothSwap,
+        smoothInlineSize
     };
 })();

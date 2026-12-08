@@ -2440,6 +2440,13 @@ const voicePreviewOriginalButtonContents = new WeakMap();
 function setVoicePreviewButtonState(btn, state) {
     if (!btn) return;
     const prevState = btn.dataset.previewState || 'idle';
+    const applyState = (mutate) => {
+        if (window.NekoUI && typeof window.NekoUI.smoothInlineSize === 'function') {
+            window.NekoUI.smoothInlineSize(btn, mutate);
+        } else {
+            mutate();
+        }
+    };
 
     if (state === 'idle') {
         if (window.NekoUI && typeof window.NekoUI.cancelFlash === 'function') {
@@ -2447,24 +2454,28 @@ function setVoicePreviewButtonState(btn, state) {
         } else if (btn.classList && typeof btn.classList.remove === 'function') {
             btn.classList.remove('is-just-lit', 'is-just-unlit');
         }
-        const originalContent = voicePreviewOriginalButtonContents.get(btn);
-        if (originalContent !== undefined) {
-            btn.innerHTML = originalContent;
-            voicePreviewOriginalButtonContents.delete(btn);
-        }
-        btn.disabled = false;
-        delete btn.dataset.previewState;
+        applyState(() => {
+            const originalContent = voicePreviewOriginalButtonContents.get(btn);
+            if (originalContent !== undefined) {
+                btn.innerHTML = originalContent;
+                voicePreviewOriginalButtonContents.delete(btn);
+            }
+            btn.disabled = false;
+            delete btn.dataset.previewState;
+        });
         return;
     }
 
-    if (!voicePreviewOriginalButtonContents.has(btn)) {
-        voicePreviewOriginalButtonContents.set(btn, btn.innerHTML);
-    }
-    btn.textContent = state === 'playing'
-        ? (window.t ? window.t('voice.previewing') : '正在预览')
-        : (window.t ? window.t('voice.loading') : '...');
-    btn.disabled = true;
-    btn.dataset.previewState = state;
+    applyState(() => {
+        if (!voicePreviewOriginalButtonContents.has(btn)) {
+            voicePreviewOriginalButtonContents.set(btn, btn.innerHTML);
+        }
+        btn.textContent = state === 'playing'
+            ? (window.t ? window.t('voice.previewing') : '正在预览')
+            : (window.t ? window.t('voice.loading') : '...');
+        btn.disabled = true;
+        btn.dataset.previewState = state;
+    });
     if (state === 'playing' && prevState !== 'playing' && window.NekoUI && typeof window.NekoUI.flash === 'function') {
         window.NekoUI.flash(btn);
     }
