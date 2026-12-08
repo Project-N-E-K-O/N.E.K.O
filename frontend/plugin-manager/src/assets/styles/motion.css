@@ -5,11 +5,12 @@
   --motion-ease-standard: var(--nk-ease);
   --motion-ease-exit: var(--nk-ease);
   --motion-ease-spring: var(--nk-ease);
-  --motion-ease-layout: var(--nk-ease);
-  --motion-duration-fast: var(--nk-t-fast);
+  /* Layout reflow choreography (drawers + grid reflow) mirrors motionPolicy.reflow*. */
+  --motion-ease-layout: cubic-bezier(0.32, 0.72, 0, 1);
+  --motion-duration-fast: 140ms;
   --motion-duration-normal: var(--nk-t-base);
   --motion-duration-emphasis: var(--nk-t-slow);
-  --motion-duration-layout: var(--nk-t-slow);
+  --motion-duration-layout: 480ms;
   --motion-stagger-max: 240ms;
 }
 

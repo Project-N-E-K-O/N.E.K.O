@@ -170,18 +170,11 @@ let pinDisposed = false
 const pinLabel = computed(() => isPinned.value ? t('common.unpinWindow') : t('common.pinWindow'))
 const maximizeLabel = computed(() => isMaximized.value ? t('common.restore') : t('common.maximize'))
 
-function getWindowControlApi() {
-  return window.nekoWindowControl
-}
-
 async function refreshMaximizeState() {
-  const api = getWindowControlApi()
-  if (!api || typeof api.isMaximized !== 'function') return
   try {
-    isMaximized.value = !!(await api.isMaximized())
-  } catch {
-    // 非桌面窗口环境下忽略状态查询失败
-  }
+    const res = await window.nekoWindowControl?.isMaximized?.()
+    if (typeof res === 'boolean') isMaximized.value = res
+  } catch {}
 }
 
 function applyPinState(state: NekoWindowControlResult | null | undefined) {
@@ -224,8 +217,8 @@ async function refreshPinState(retryContext?: { generation: number; retryIndex: 
   if (!isRetry) clearPinStateRetry()
   const generation = isRetry ? retryContext.generation : ++pinRequestGeneration
   const retryIndex = isRetry ? retryContext.retryIndex : 0
-  const api = getWindowControlApi()
-  if (!api || typeof api.getPinState !== 'function') {
+  const api = window.nekoWindowControl
+  if (!api?.getPinState) {
     if (generation === pinRequestGeneration) applyPinState(null)
     schedulePinStateRetry(generation, retryIndex)
     return
@@ -243,9 +236,8 @@ async function refreshPinState(retryContext?: { generation: number; retryIndex: 
 }
 
 async function togglePin() {
-  const api = getWindowControlApi()
-  if (!api || typeof api.togglePin !== 'function') return
-  if (pinPending.value) return
+  const api = window.nekoWindowControl
+  if (!api?.togglePin || pinPending.value) return
   clearPinStateRetry()
   pinPending.value = true
   const generation = ++pinRequestGeneration
@@ -262,28 +254,22 @@ async function togglePin() {
 }
 
 async function minimizeWindow() {
-  const api = getWindowControlApi()
-  if (!api || typeof api.minimize !== 'function') return
   try {
-    await api.minimize()
-  } catch {
-    // 非桌面窗口环境下忽略最小化失败
-  }
+    await window.nekoWindowControl?.minimize?.()
+  } catch {}
 }
 
 async function toggleMaximize() {
-  const api = getWindowControlApi()
-  if (!api || typeof api.maximize !== 'function') return
+  const api = window.nekoWindowControl
+  if (!api?.maximize) return
   try {
     const result = await api.maximize()
-    if (result && result.ok && typeof result.isMaximized === 'boolean') {
+    if (result?.ok && typeof result.isMaximized === 'boolean') {
       isMaximized.value = result.isMaximized
       return
     }
     await refreshMaximizeState()
-  } catch {
-    // 非桌面窗口环境下忽略最大化失败
-  }
+  } catch {}
 }
 
 function handleWindowResize() {

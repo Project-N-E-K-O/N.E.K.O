@@ -7,7 +7,7 @@ export const motionPolicy = {
   easing: 'cubic-bezier(0.45, 0.05, 0.25, 1)',
   darkEasing: 'cubic-bezier(0.1, 0.8, 0.2, 1)',
   exitEasing: 'cubic-bezier(0.45, 0.05, 0.25, 1)',
-  quickDuration: 200,
+  quickDuration: 140,
   darkQuickDuration: 90,
   staggerStep: 24,
   /** Grid/list item stagger cap (upstream: 7 × 18ms). Not the CSS
@@ -17,7 +17,7 @@ export const motionPolicy = {
   /** Shared layout motion when a grid's column count changes or its width
    * steps; mirrors `--motion-duration-layout` / `--motion-ease-layout`. */
   reflowDuration: 480,
-  reflowEasing: 'cubic-bezier(0.45, 0.05, 0.25, 1)',
+  reflowEasing: 'cubic-bezier(0.32, 0.72, 0, 1)',
   /** Per-item delay in reading order, so the grid moves as a wave. */
   reflowStagger: 16,
   reflowMaxDelay: 96,
