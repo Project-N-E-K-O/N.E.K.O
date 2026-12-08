@@ -518,23 +518,19 @@ test('long JSON has compact metadata, searchable folded branches, exact copy and
       (token) => `.json-line${row} .json-${token}`
     )
   )
-  for (const [dark, palette] of [
-    [false, 'qingchuang'],
-    [true, 'xinghui'],
-    [true, 'blackgold'],
+  for (const [dark, palette, expectedLitA] of [
+    [false, 'qingchuang', '#40c5f1'],
+    [true, 'xinghui', '#ffd074'],
+    [true, 'blackgold', '#ffe3a0'],
   ] as const) {
     await page.evaluate(
       ({ dark, palette }) => {
-        const html = document.documentElement
-        html.classList.toggle('dark', dark)
-        if (dark) {
-          html.setAttribute('data-theme', 'dark')
-          localStorage.setItem('neko-palette-dark', palette)
-        } else {
-          html.removeAttribute('data-theme')
-          localStorage.setItem('neko-palette-light', palette)
-        }
-        html.setAttribute('data-nk-palette', palette)
+        localStorage.setItem(dark ? 'neko-palette-dark' : 'neko-palette-light', palette)
+        window.dispatchEvent(
+          new CustomEvent('neko-theme-changed', {
+            detail: { darkMode: dark, origin: 'e2e' },
+          }),
+        )
         window.dispatchEvent(
           new CustomEvent('neko-palette-changed', {
             detail: { palette, base: dark ? 'dark' : 'light', origin: 'e2e' },
@@ -543,16 +539,31 @@ test('long JSON has compact metadata, searchable folded branches, exact copy and
       },
       { dark, palette }
     )
+    // Wait until the palette's real computed stylesheet (including lazy virtual:neko-ui-blackgold.css)
+    // has actually taken effect on the document before checking token contrast.
+    await expect
+      .poll(
+        () =>
+          page.evaluate(() =>
+            getComputedStyle(document.documentElement)
+              .getPropertyValue('--nk-lit-a')
+              .trim()
+              .toLowerCase()
+          ),
+        { message: `${dark ? 'dark' : 'light'}/${palette} stylesheet activation` }
+      )
+      .toBe(expectedLitA)
     await expect
       .poll(() => contrastFailures(page, highlightedTokens), { message: `${dark ? 'dark' : 'light'}/${palette}` })
       .toEqual([])
   }
   await page.evaluate(() => {
-    const html = document.documentElement
-    html.classList.remove('dark')
-    html.removeAttribute('data-theme')
-    html.setAttribute('data-nk-palette', 'qingchuang')
     localStorage.setItem('neko-palette-dark', 'xinghui')
+    window.dispatchEvent(
+      new CustomEvent('neko-theme-changed', {
+        detail: { darkMode: false, origin: 'e2e' },
+      }),
+    )
   })
   await page.getByRole('button', { name: 'Collapse all', exact: true }).click()
   await expect(page.locator('.json-line')).toHaveCount(1)

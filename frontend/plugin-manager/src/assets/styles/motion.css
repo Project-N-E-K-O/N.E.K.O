@@ -22,4 +22,6 @@
     --motion-duration-layout: 1ms;
     --motion-stagger-max: 0ms;
   }
+  .nk-winbtn { transition: none !important; }
+  .nk-winbtn:active { transform: none !important; }
 }

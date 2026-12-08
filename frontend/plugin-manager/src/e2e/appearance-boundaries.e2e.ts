@@ -581,18 +581,41 @@ appearanceTest('contrast checks use the card surface below transparent content',
   })
   expect(await contrastFailures(page, [selector])).toHaveLength(1)
 
-  // Transparent gradient stops must still composite over the underlying surface (never allOpaque).
+  // Transparent gradient stops must still composite over the underlying surface (never allOpaque):
+  // if `transparent` were ignored, white text on black would falsely score 21:1; composited over
+  // the white surface beneath it yields 1:1.
   await card.evaluate(element => {
     const surface = element.querySelector<HTMLElement>('.plugin-card__surface')!
     const text = element.querySelector<HTMLElement>('.plugin-description')!
-    surface.style.backgroundColor = 'black'
+    surface.style.backgroundColor = 'white'
     text.style.opacity = '1'
-    text.style.color = 'black'
-    text.style.backgroundImage = 'linear-gradient(white, transparent)'
+    text.style.color = 'white'
+    text.style.backgroundImage = 'linear-gradient(black, transparent)'
   })
   const transparentGradient = await contrastFailures(page, [selector])
   expect(transparentGradient).toHaveLength(1)
   expect(transparentGradient[0]!.ratio).toBeCloseTo(1, 2)
+
+  // Ancestor group opacity (< 1) flattens BOTH the container's fill and its child text over the
+  // outer backdrop: white text inside an opacity: 0.5 black box on a white card yields ~3.95:1.
+  await card.evaluate(element => {
+    const host = element as HTMLElement
+    const surface = element.querySelector<HTMLElement>('.plugin-card__surface')!
+    const content = element.querySelector<HTMLElement>('.plugin-card__content')!
+    const text = element.querySelector<HTMLElement>('.plugin-description')!
+    host.style.backgroundColor = 'white'
+    surface.style.backgroundColor = 'transparent'
+    content.style.backgroundColor = 'black'
+    content.style.opacity = '0.5'
+    text.style.backgroundColor = 'transparent'
+    text.style.backgroundImage = 'none'
+    text.style.color = 'white'
+    text.style.opacity = '1'
+  })
+  const groupOpacity = await contrastFailures(page, [selector])
+  expect(groupOpacity).toHaveLength(1)
+  expect(groupOpacity[0]!.ratio).toBeGreaterThan(3.5)
+  expect(groupOpacity[0]!.ratio).toBeLessThan(4.3)
 })
 
 appearanceTest('dark surfaces and accent controls remain legible and restore the light palette', async ({ page }) => {
@@ -626,15 +649,21 @@ appearanceTest('dark surfaces and accent controls remain legible and restore the
   const header = page.locator('.window-titlebar')
   await chooseTheme(page, 'dark')
 
-  const readable = async (selectors: string[]) => {
+  const readable = async (
+    selectors: string[],
+    options?: Parameters<typeof contrastFailures>[3],
+  ) => {
     // Element Plus tags interpolate their foreground/background on a theme
     // change; assert the settled palette rather than sampling the first frame.
-    await expect.poll(() => contrastFailures(page, selectors)).toEqual([])
+    await expect.poll(() => contrastFailures(page, selectors, 4.5, options)).toEqual([])
   }
+  const dayLitSegmentSelectors = [
+    '.el-checkbox-button.is-checked .el-checkbox-button__inner',
+    '.wb-layout-switcher .el-radio-button.is-active .el-radio-button__inner',
+  ]
   const cardSelectors = [
     '.plugin-description', '.plugin-start-mode', '.plugin-version-tag', '.status-tag',
-    '.plugin-ui-action', '.el-checkbox-button.is-checked .el-checkbox-button__inner',
-    '.wb-layout-switcher .el-radio-button.is-active .el-radio-button__inner',
+    '.plugin-ui-action', ...dayLitSegmentSelectors,
   ]
   await readable(cardSelectors)
   const darkPalette = await palette()
@@ -666,7 +695,7 @@ appearanceTest('dark surfaces and accent controls remain legible and restore the
   await chooseTheme(page, 'light')
   await page.mouse.move(0, 0)
   await expect.poll(surfaces).toEqual(backgrounds(lightPalette))
-  await readable(cardSelectors)
+  await readable(cardSelectors, { allowDayLitWhiteSelectors: dayLitSegmentSelectors })
 })
 
 appearanceTest('segmented controls frame only the selection and keep a keyboard focus ring', async ({ page }) => {
@@ -964,14 +993,22 @@ appearanceTest(
         weightViolations: [],
       })
       // Window controls must stay borderless and transparent at rest (no UA white button chrome).
+      // Locate structurally (not by `.nk-winbtn`) so removing `.nk-winbtn` cannot vacuously pass.
+      const windowControls = page.locator('.window-titlebar .titlebar-controls button')
+      await expect(windowControls).toHaveCount(3)
       expect(
-        await page.locator('.window-titlebar .nk-winbtn').evaluateAll((buttons) =>
-          buttons.every((button) => {
-            const s = getComputedStyle(button)
-            return s.borderTopWidth === '0px' && s.backgroundColor === 'rgba(0, 0, 0, 0)'
-          })
+        await windowControls.evaluateAll((buttons) =>
+          buttons.map((button) => ({
+            label: button.getAttribute('aria-label'),
+            borderTopWidth: getComputedStyle(button).borderTopWidth,
+            backgroundColor: getComputedStyle(button).backgroundColor,
+          }))
         )
-      ).toBe(true)
+      ).toEqual([
+        { label: 'Minimize', borderTopWidth: '0px', backgroundColor: 'rgba(0, 0, 0, 0)' },
+        { label: 'Maximize', borderTopWidth: '0px', backgroundColor: 'rgba(0, 0, 0, 0)' },
+        { label: 'Close', borderTopWidth: '0px', backgroundColor: 'rgba(0, 0, 0, 0)' },
+      ])
       // First and last segmented controls must preserve full pill radius (never square EP corners).
       expect(
         await page.locator('.wb-segmented :is(.el-radio-button, .el-checkbox-button):is(:first-child, :last-child) :is(.el-radio-button__inner, .el-checkbox-button__inner)').evaluateAll((items) =>
@@ -1124,12 +1161,36 @@ for (const locale of ['ru', 'ja'] as const) {
             }))
           ).toEqual({ docOverflow: 0, rowOverflow: false })
 
-          // Plugin detail entry table must not cause document horizontal overflow.
+          // Plugin detail entry table must keep both the table scroll container and row actions
+          // unclipped without causing document horizontal overflow.
           await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/layout_0?tab=entries`)
           await expect(page.locator('.plugin-detail')).toBeVisible()
-          expect(
-            await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)
-          ).toBe(true)
+          const entryRow = page.locator('.entry-list .el-table__row', {
+            hasText: 'Run primary demonstration action',
+          })
+          await expect(entryRow).toBeVisible()
+          await expect
+            .poll(() =>
+              entryRow.evaluate((row) => {
+                const actionBtn = row.querySelector('button')
+                const scrollWrap = row.closest('.el-scrollbar__wrap, .el-table__body-wrapper')
+                if (!actionBtn || !scrollWrap) return null
+                const btnRect = actionBtn.getBoundingClientRect()
+                const wrapRect = scrollWrap.getBoundingClientRect()
+                return {
+                  docOverflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+                  tableOverflow: scrollWrap.scrollWidth > scrollWrap.clientWidth + 1,
+                  btnClippedByWrap: btnRect.right > wrapRect.right + 1,
+                  btnClippedByViewport: btnRect.right > window.innerWidth + 1,
+                }
+              })
+            )
+            .toEqual({
+              docOverflow: false,
+              tableOverflow: false,
+              btnClippedByWrap: false,
+              btnClippedByViewport: false,
+            })
         }
       }
     )

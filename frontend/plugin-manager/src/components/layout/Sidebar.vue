@@ -33,7 +33,7 @@
           :title="collapsed ? item.label : undefined"
           :aria-current="isExactActive || isRouteActive(item.path) ? 'page' : undefined"
           :data-yui-guide-id="item.guideId || null"
-          @click="handleNavClick($event, isExactActive || isRouteActive(item.path), navigate)"
+          @click="handleNavClick($event, item.path, isExactActive || isRouteActive(item.path), navigate)"
         >
           <el-icon class="nav-item__icon"><component :is="item.icon" /></el-icon>
           <span class="nav-item__label">{{ item.label }}</span>
@@ -74,7 +74,7 @@
                 :aria-label="adapter.name"
                 :title="collapsed ? adapter.name : undefined"
                 :aria-current="isActive ? 'page' : undefined"
-                @click="handleNavClick($event, isActive, navigate)"
+                @click="handleNavClick($event, `/adapter/${encodeURIComponent(adapter.id)}/ui`, isActive, navigate)"
               >
                 <el-icon class="nav-item__icon"><Link /></el-icon>
                 <span class="nav-item__label">{{ adapter.name }}</span>
@@ -90,7 +90,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import type { Component } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, type NavigationFailure } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { usePluginStore } from '@/stores/plugin'
 import MotionTransition from '@/motion/MotionTransition.vue'
@@ -152,11 +152,30 @@ function isRouteActive(path: string): boolean {
   return route.path === path || route.path.startsWith(`${path}/`)
 }
 
-function handleNavClick(event: MouseEvent, alreadyActive: boolean, navigate: (e?: MouseEvent) => void) {
+let navClickSeq = 0
+async function handleNavClick(
+  event: MouseEvent,
+  path: string,
+  alreadyActive: boolean,
+  navigate: (e?: MouseEvent) => Promise<void | NavigationFailure>,
+) {
   const target = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
-  navigate(event)
-  // 总纲 3.4 / 3.5：仅在用户点击切换至新导航项时触发点亮与星角动效。
-  if (!alreadyActive && target) {
+  const seq = ++navClickSeq
+  let failure: void | NavigationFailure
+  try {
+    failure = await navigate(event)
+  } catch {
+    return
+  }
+  // 总纲 3.4 / 3.5：仅在路由确实切换至当前点击目标且未被更新点击抢占时触发点亮与星角动效。
+  if (
+    !alreadyActive &&
+    target &&
+    target.isConnected &&
+    seq === navClickSeq &&
+    !failure &&
+    isRouteActive(path)
+  ) {
     nkFlash(target)
   }
 }
@@ -193,7 +212,7 @@ onMounted(() => {
 .nav-item--sub.nav-item--active { color: var(--nk-on-lit); }
 
 .nav-item__icon { font-size: 17px; flex-shrink: 0; width: 20px; height: 20px; display: flex; align-items: center; justify-content: center; color: var(--nk-icon); transition: color var(--nk-t-base); }
-.nav-item:hover .nav-item__icon { color: var(--nk-ink); }
+.nav-item:not(.nav-item--active):hover .nav-item__icon { color: var(--nk-ink); }
 .nav-item--active .nav-item__icon { color: var(--nk-on-lit); }
 .nav-item__label { min-width: 0; line-height: 1.4; white-space: nowrap; overflow-x: clip; overflow-y: visible; text-overflow: ellipsis; text-box: trim-both cap alphabetic; }
 

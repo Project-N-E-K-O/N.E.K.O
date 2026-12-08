@@ -405,6 +405,7 @@ const hasUpdate = computed<boolean>(() => {
 @media (prefers-reduced-motion: reduce) {
   .plugin-card,
   .plugin-card__surface,
+  .plugin-card__content,
   .plugin-ui-action {
     transition: none;
   }

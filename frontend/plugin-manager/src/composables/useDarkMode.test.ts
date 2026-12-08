@@ -1,7 +1,12 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp } from 'vue'
-import { initDarkMode, useDarkMode } from './useDarkMode'
+import {
+  getPendingPaletteStylesPromise,
+  initDarkMode,
+  setBlackgoldStyleLoaderForTesting,
+  useDarkMode,
+} from './useDarkMode'
 
 const DARK_MODE_KEY = 'neko-dark-mode'
 const LIGHT_PALETTE_KEY = 'neko-palette-light'
@@ -32,6 +37,8 @@ beforeEach(() => {
 afterEach(() => {
   while (unmounts.length) unmounts.pop()?.()
   delete (window as { nekoDarkMode?: unknown }).nekoDarkMode
+  setBlackgoldStyleLoaderForTesting(null)
+  vi.restoreAllMocks()
 })
 
 describe('晴窗与星辉 theme & palette framework', () => {
@@ -131,6 +138,77 @@ describe('晴窗与星辉 theme & palette framework', () => {
     expect(events.at(-1)).toMatchObject({ palette: 'blackgold', base: 'dark' })
 
     window.removeEventListener('neko-palette-changed', onPalette)
+  })
+
+  it('retains unpersisted session palette override when localStorage.setItem throws', () => {
+    localStorage.setItem(DARK_MODE_KEY, 'true')
+    localStorage.setItem(DARK_PALETTE_KEY, 'blackgold')
+    initDarkMode()
+    const { palette, setPalette } = mountDarkMode()
+    expect(palette.value).toBe('blackgold')
+
+    const setItemSpy = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
+      throw new DOMException('QuotaExceededError')
+    })
+    try {
+      expect(setPalette('xinghui')).toBe(true)
+      expect(palette.value).toBe('xinghui')
+      expect(html.getAttribute('data-nk-palette')).toBe('xinghui')
+      expect(localStorage.getItem(DARK_PALETTE_KEY)).toBe('blackgold')
+
+      // A later storage event from another tab clears the session override and restores storage authority.
+      window.dispatchEvent(
+        new StorageEvent('storage', { key: DARK_PALETTE_KEY, newValue: 'blackgold' }),
+      )
+      expect(palette.value).toBe('blackgold')
+      expect(html.getAttribute('data-nk-palette')).toBe('blackgold')
+    } finally {
+      setItemSpy.mockRestore()
+    }
+  })
+
+  it('reverts active blackgold DOM/ref state on stylesheet load failure without wiping localStorage', async () => {
+    let rejectLoad!: (err: Error) => void
+    setBlackgoldStyleLoaderForTesting(
+      () => new Promise<void>((_, reject) => (rejectLoad = reject)),
+    )
+    localStorage.setItem(DARK_MODE_KEY, 'true')
+    localStorage.setItem(DARK_PALETTE_KEY, 'blackgold')
+    initDarkMode()
+    const { palette } = mountDarkMode()
+
+    const pending = getPendingPaletteStylesPromise()
+    expect(pending).not.toBeNull()
+    expect(palette.value).toBe('blackgold')
+    expect(html.getAttribute('data-nk-palette')).toBe('blackgold')
+
+    rejectLoad(new Error('network failure'))
+    await pending
+
+    expect(getPendingPaletteStylesPromise()).toBeNull()
+    expect(palette.value).toBe('xinghui')
+    expect(html.getAttribute('data-nk-palette')).toBe('xinghui')
+    // Saved preference remains intact in localStorage so a later retry can reload blackgold.
+    expect(localStorage.getItem(DARK_PALETTE_KEY)).toBe('blackgold')
+  })
+
+  it('exposes getPendingPaletteStylesPromise only while blackgold stylesheet is loading', async () => {
+    localStorage.setItem(DARK_MODE_KEY, 'true')
+    initDarkMode()
+    expect(getPendingPaletteStylesPromise()).toBeNull()
+
+    let resolveLoad!: () => void
+    setBlackgoldStyleLoaderForTesting(
+      () => new Promise<void>((resolve) => (resolveLoad = resolve)),
+    )
+    const { setPalette } = mountDarkMode()
+    setPalette('blackgold')
+
+    const pending = getPendingPaletteStylesPromise()
+    expect(pending).not.toBeNull()
+    resolveLoad()
+    await pending
+    expect(getPendingPaletteStylesPromise()).toBeNull()
   })
 })
 

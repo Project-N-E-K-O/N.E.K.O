@@ -106,6 +106,7 @@ import Header from './Header.vue'
 import { usePluginDisplayDialog } from '@/composables/usePluginDisplayDialog'
 import { useI18n } from 'vue-i18n'
 import { useConnectionStore } from '@/stores/connection'
+import { getPendingPaletteStylesPromise } from '@/composables/useDarkMode'
 import { useWorkspaceFocus } from '@/composables/useWorkspaceFocus'
 import { retryableModule } from '@/utils/retryableModule'
 import { ElMessage } from 'element-plus'
@@ -167,6 +168,7 @@ const pinPending = ref(false)
 let pinRequestGeneration = 0
 let pinRetryTimer: number | null = null
 let pinDisposed = false
+let bootShellDisposed = false
 const pinLabel = computed(() => isPinned.value ? t('common.unpinWindow') : t('common.pinWindow'))
 const maximizeLabel = computed(() => isMaximized.value ? t('common.restore') : t('common.maximize'))
 
@@ -284,8 +286,11 @@ function closeWindow() {
   window.close()
 }
 
+const removeBootShell = () => document.getElementById(PLUGIN_MANAGER_BOOT_SHELL_ID)?.remove()
 onMounted(() => {
-  document.getElementById(PLUGIN_MANAGER_BOOT_SHELL_ID)?.remove()
+  const pendingPalette = getPendingPaletteStylesPromise()
+  if (pendingPalette) void pendingPalette.finally(() => { if (!bootShellDisposed) removeBootShell() })
+  else removeBootShell()
   void refreshPinState()
   void refreshMaximizeState()
   window.addEventListener('resize', handleWindowResize)
@@ -301,6 +306,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  bootShellDisposed = true
+  removeBootShell()
   pinDisposed = true
   pinRequestGeneration += 1
   clearPinStateRetry()

@@ -634,6 +634,11 @@ function close(startNow: boolean) {
   transform: scale(0);
   transition: transform var(--nk-t-fast) var(--nk-ease);
 }
+@media (forced-colors: active) {
+  .perm-dialog__radio::after {
+    background: CanvasText;
+  }
+}
 .perm-dialog__radio:checked {
   background: var(--nk-lit) border-box;
   border-color: transparent;

@@ -527,7 +527,7 @@ onBeforeUnmount(() => {
 
   .context-menu-pop-enter-from,
   .context-menu-pop-leave-to,
-  .context-menu__item:active {
+  .context-menu__item:active:not(:disabled) {
     transform: none;
   }
 }

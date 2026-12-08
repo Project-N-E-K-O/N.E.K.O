@@ -208,17 +208,29 @@ export async function stubCorePluginManagerApis(page: Page) {
   )
 }
 
+export type ContrastCheckOptions = {
+  /**
+   * Selectors explicitly permitted to use the documented 晴窗 (light) white-on-`--nk-lit`
+   * exception (00-design-language §5.2, threshold 1.8 instead of `minimum`).
+   * Defaults to empty so non-lit controls always enforce `minimum`.
+   */
+  allowDayLitWhiteSelectors?: readonly string[]
+}
+
 // Resolves the rendered text and background colours (including color-mix,
-// linear-gradient stops, and translucent ancestors) in the browser, so default
-// Element Plus styles cannot silently override intended contrast. For linear
+// linear-gradient stops, translucent ancestors, and CSS group opacity) in the browser,
+// so default Element Plus styles cannot silently override intended contrast. For linear
 // gradients we sample start, midpoint, and end stops and take the worst-case
-// ratio (strictly anti-false-green). The single documented design exception is
-// 晴窗 (light) white ink on the `--nk-lit` sky-to-pink gradient (00-design-language
-// §5.2); 星辉 `--nk-on-lit` (#1c1a3d on gold-pink) and every body/secondary/
-// warning/tag/syntax token in both themes strictly require >= `minimum`.
-export function contrastFailures(page: Page, selectors: string[], minimum = 4.5) {
+// ratio (strictly anti-false-green).
+export function contrastFailures(
+  page: Page,
+  selectors: string[],
+  minimum = 4.5,
+  options: ContrastCheckOptions = {},
+) {
+  const allowDayLitWhiteSelectors = [...(options.allowDayLitWhiteSelectors ?? [])]
   return page.evaluate(
-    ({ selectors, minimum }) => {
+    ({ selectors, minimum, allowDayLitWhiteSelectors }) => {
       const context = document.createElement('canvas').getContext('2d', {
         willReadFrequently: true,
       })!
@@ -231,16 +243,6 @@ export function contrastFailures(page: Page, selectors: string[], minimum = 4.5)
         context.restore()
         return Array.from(context.getImageData(0, 0, 1, 1).data)
       }
-      const effectiveOpacity = (el: Element): number => {
-        let opacity = 1
-        let cur: Element | null = el
-        while (cur) {
-          const parsed = Number.parseFloat(getComputedStyle(cur).opacity)
-          if (Number.isFinite(parsed)) opacity *= Math.max(0, Math.min(1, parsed))
-          cur = cur.parentElement
-        }
-        return opacity
-      }
       const luminance = (rgb: number[]) =>
         rgb
           .slice(0, 3)
@@ -249,12 +251,18 @@ export function contrastFailures(page: Page, selectors: string[], minimum = 4.5)
             return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4
           })
           .reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index]!, 0)
-      const composite = (fg: number[], bg: number[]) => {
-        const alpha = fg[3]! / 255
-        if (alpha === 1) return fg.slice(0, 3)
-        return fg
-          .slice(0, 3)
-          .map((value, index) => value * alpha + bg[index]! * (1 - alpha))
+      // Unpremultiplied Porter-Duff source-over where alpha is in [0, 1].
+      const overRgba = (top: number[], bottom: number[]): number[] => {
+        const ta = top[3]!
+        const ba = bottom[3]!
+        const outA = ta + ba * (1 - ta)
+        if (outA <= 0) return [0, 0, 0, 0]
+        return [
+          (top[0]! * ta + bottom[0]! * ba * (1 - ta)) / outA,
+          (top[1]! * ta + bottom[1]! * ba * (1 - ta)) / outA,
+          (top[2]! * ta + bottom[2]! * ba * (1 - ta)) / outA,
+          outA,
+        ]
       }
       const extractLinearGradientBody = (bgImage: string): string | null => {
         const start = bgImage.indexOf('linear-gradient(')
@@ -302,78 +310,122 @@ export function contrastFailures(page: Page, selectors: string[], minimum = 4.5)
         const hasSakuraPink = stops.some((c) => nearColor(c, [217, 182, 216]))
         return hasSkyBlue && hasSakuraPink
       }
-      const backgrounds = (element: Element | null): { samples: number[][]; onDayLit: boolean } => {
-        if (!element) return { samples: [[0, 0, 0]], onDayLit: false }
-        const cs = getComputedStyle(element)
-        const stops = extractGradientStops(cs.backgroundImage)
-        const color = rgba(cs.backgroundColor)
-        const alpha = color[3]! / 255
-        const surface = element.classList.contains('plugin-card__content')
-          ? element.parentElement!.querySelector(':scope > .plugin-card__surface')
-          : null
-
-        if (stops.length > 0) {
-          const dayLit = isDayLitGradient(cs.backgroundImage)
-          const allOpaque = stops.every((stop) => stop[3]! === 255)
-          if (allOpaque) {
-            return { samples: stops.map((s) => s.slice(0, 3)), onDayLit: dayLit }
+      const collectChain = (element: Element): Element[] => {
+        const chain: Element[] = []
+        let cur: Element | null = element
+        while (cur) {
+          chain.push(cur)
+          if (cur.classList.contains('plugin-card__content')) {
+            const surface = cur.parentElement?.querySelector(':scope > .plugin-card__surface')
+            if (surface) chain.push(surface)
           }
-          const base =
-            alpha === 1
-              ? { samples: [color.slice(0, 3)], onDayLit: false }
-              : (() => {
-                  const parent = backgrounds(surface ?? element.parentElement)
-                  return {
-                    samples: parent.samples.map((p) => composite(color, p)),
-                    onDayLit: parent.onDayLit,
-                  }
-                })()
-          const combined: number[][] = []
-          for (const stop of stops) {
-            for (const b of base.samples) combined.push(composite(stop, b))
+          cur = cur.parentElement
+        }
+        return chain
+      }
+      const dedupePairs = (
+        pairs: Array<{ fg: number[]; bg: number[]; onDayLit: boolean }>,
+      ) => {
+        const seen = new Set<string>()
+        const out: Array<{ fg: number[]; bg: number[]; onDayLit: boolean }> = []
+        for (const p of pairs) {
+          const key = `${p.onDayLit ? 1 : 0}|${p.fg.map((v, i) => (i === 3 ? Math.round(v * 1000) : Math.round(v))).join(',')}|${p.bg.map((v, i) => (i === 3 ? Math.round(v * 1000) : Math.round(v))).join(',')}`
+          if (!seen.has(key)) {
+            seen.add(key)
+            out.push(p)
           }
-          return { samples: combined, onDayLit: dayLit || base.onDayLit }
         }
-
-        if (alpha === 1) return { samples: [color.slice(0, 3)], onDayLit: false }
-        const parent = backgrounds(surface ?? element.parentElement)
-        return {
-          samples: parent.samples.map((p) => composite(color, p)),
-          onDayLit: parent.onDayLit,
-        }
+        return out
       }
 
       const isLightTheme = document.documentElement.getAttribute('data-theme') !== 'dark'
+      const allowDayLitSet = new Set(allowDayLitWhiteSelectors)
       return selectors.flatMap((selector) => {
         const element = document.querySelector(selector)
         if (!element) return [{ selector, foreground: '', background: [], ratio: 0 }]
         const foreground = getComputedStyle(element).color
         const fgRgba = rgba(foreground)
-        const effAlpha = (fgRgba[3]! / 255) * effectiveOpacity(element)
-        const fgWithOpacity = [fgRgba[0]!, fgRgba[1]!, fgRgba[2]!, Math.round(effAlpha * 255)]
-        const { samples, onDayLit } = backgrounds(element)
+        const chain = collectChain(element)
+
+        // Composite text and background pixels bottom-up through each CSS stacking group
+        // so container opacity (< 1) flattens BOTH the container's own background and its
+        // child text onto the backdrop outside the container (physically exact Porter-Duff).
+        let effOpacity = 1
+        let pairs: Array<{ fg: number[]; bg: number[]; onDayLit: boolean }> = [
+          {
+            fg: [fgRgba[0]!, fgRgba[1]!, fgRgba[2]!, fgRgba[3]! / 255],
+            bg: [0, 0, 0, 0],
+            onDayLit: false,
+          },
+        ]
+
+        for (const node of chain) {
+          const cs = getComputedStyle(node)
+          const rawOp = Number.parseFloat(cs.opacity)
+          const nodeOp = Number.isFinite(rawOp) ? Math.max(0, Math.min(1, rawOp)) : 1
+          effOpacity *= nodeOp
+
+          const c = rgba(cs.backgroundColor)
+          const bgColor = [c[0]!, c[1]!, c[2]!, c[3]! / 255]
+          const stops = extractGradientStops(cs.backgroundImage)
+          const nodeDayLit = stops.length > 0 && isDayLitGradient(cs.backgroundImage)
+          const layers =
+            stops.length > 0
+              ? stops.map((s) => overRgba([s[0]!, s[1]!, s[2]!, s[3]! / 255], bgColor))
+              : [bgColor]
+
+          const nextPairs: Array<{ fg: number[]; bg: number[]; onDayLit: boolean }> = []
+          for (const pair of pairs) {
+            if (pair.fg[3]! >= 0.9999 && pair.bg[3]! >= 0.9999 && nodeOp >= 0.9999) {
+              nextPairs.push(pair)
+              continue
+            }
+            const activeLayers =
+              pair.fg[3]! >= 0.9999 && pair.bg[3]! >= 0.9999 ? [[0, 0, 0, 0]] : layers
+            for (const layer of activeLayers) {
+              const fgOver = overRgba(pair.fg, layer)
+              const bgOver = overRgba(pair.bg, layer)
+              fgOver[3] = fgOver[3]! * nodeOp
+              bgOver[3] = bgOver[3]! * nodeOp
+              nextPairs.push({
+                fg: fgOver,
+                bg: bgOver,
+                onDayLit: pair.onDayLit || (pair.bg[3]! < 0.9999 && nodeDayLit),
+              })
+            }
+          }
+          pairs = nextPairs.length > 12 ? dedupePairs(nextPairs) : nextPairs
+        }
+
+        const rootBackdrop = [0, 0, 0, 1]
         let worstRatio = Infinity
-        let worstBg = samples[0] ?? [0, 0, 0]
-        for (const bg of samples) {
-          const effectiveFg = effAlpha >= 1 ? fgRgba.slice(0, 3) : composite(fgWithOpacity, bg)
-          const fgLum = luminance(effectiveFg)
-          const bl = luminance(bg)
+        let worstBg: number[] = [0, 0, 0]
+        let worstOnDayLit = false
+        for (const pair of pairs) {
+          const renderedFg = overRgba(pair.fg, rootBackdrop).slice(0, 3)
+          const renderedBg = overRgba(pair.bg, rootBackdrop).slice(0, 3)
+          const fgLum = luminance(renderedFg)
+          const bl = luminance(renderedBg)
           const ratio = (Math.max(fgLum, bl) + 0.05) / (Math.min(fgLum, bl) + 0.05)
           if (ratio < worstRatio) {
             worstRatio = ratio
-            worstBg = bg
+            worstBg = renderedBg
+            worstOnDayLit = pair.onDayLit
           }
         }
-        // 00-design-language §5.2: 晴窗 `--nk-lit` sky-pink gradient carries white `--nk-on-lit` ink
-        // (sky-blue/pink pastel stops yield ~2.0:1 vs white). Require >= 1.8 so white-on-white fails.
+        const fgTotalAlpha = (fgRgba[3]! / 255) * effOpacity
         const isDocumentedDayLitWhite =
-          isLightTheme && onDayLit && effAlpha >= 0.98 && nearColor(fgRgba, [255, 255, 255], 4)
+          allowDayLitSet.has(selector) &&
+          isLightTheme &&
+          worstOnDayLit &&
+          fgTotalAlpha >= 0.98 &&
+          nearColor(fgRgba, [255, 255, 255], 4)
         const threshold = isDocumentedDayLitWhite ? Math.min(minimum, 1.8) : minimum
         return worstRatio < threshold
           ? [{ selector, foreground, background: worstBg, ratio: worstRatio }]
           : []
       })
     },
-    { selectors, minimum }
+    { selectors, minimum, allowDayLitWhiteSelectors }
   )
 }
