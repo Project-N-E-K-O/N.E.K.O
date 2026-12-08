@@ -33,8 +33,17 @@ from main_logic.core._shared import (
     _reply_observation_owner,
     _tool_call_fallback_turn_id,
     _toolkit_call_arrival_owner,
+    _toolkit_call_outcome_entry,
 )
 from main_logic.tool_calling import ToolCall, ToolDefinition, ToolOwnerCheck, ToolResult
+from main_logic.toolkit.turn_check import (
+    INTERRUPTED,
+    NOT_COUNTED,
+    PENDING,
+    ToolkitCall,
+    carry_user_turn_serial,
+    user_turn_serial_of,
+)
 from config.prompts.prompts_sys import _loc
 from config.turn_context_settings import (
     RECALL_MEMORY_TOOL_BUDGET_MS,
@@ -251,13 +260,13 @@ class ToolCallingMixin:
             # A realtime response that called a tool is continued after its
             # response.done (see _link_tool_continuation); the continuation
             # belongs to whoever made this call.
-            arrival_owner = "user" if self._toolkit_call_is_user_turn(fallback_turn_id) else "her"
+            arrival_owner = self._toolkit_turn_owner(fallback_turn_id)
             self._remember_bounded("_tool_call_turn_ids", fallback_turn_id, arrival_owner)
         elif call.name == TOOLKIT_TOOL_NAME:
             # A call with a reply owner keeps the ownership of its turn as it
             # is now, whatever a session swap opens while it waits.
             arrival_turn = str(getattr(call.reply_owner, "speech_id", "") or "") or fallback_turn_id
-            arrival_owner = "user" if self._toolkit_call_is_user_turn(arrival_turn) else "her"
+            arrival_owner = self._toolkit_turn_owner(arrival_turn)
         # Marked before any await, so the turn end of this reply carries it
         # and a turn started meanwhile does not. For self_settings / toolkit
         # held by another source the mark is this call's own provisional
@@ -278,6 +287,27 @@ class ToolCallingMixin:
                 provisional.add(provisional_entry)
             else:
                 self._turn_acted_through_tools = True
+        # The built-in toolkit's calls go in their turn's record on arrival,
+        # before any await: a realtime turn can close while the call still
+        # runs, and the post-turn check must still see that she called it.
+        # The handler fills in the outcome (main_logic.toolkit.turn_check).
+        toolkit_entry = None
+        if call.name == TOOLKIT_TOOL_NAME and self._toolkit_is_builtin():
+            # Under the user turn the reply answers, read now: a newer turn
+            # may start (and an older reply close) while it runs.
+            if call.reply_owner is not None:
+                arrival_turn = str(getattr(call.reply_owner, "speech_id", "") or "") or fallback_turn_id
+            else:
+                arrival_turn = fallback_turn_id
+            toolkit_entry = ToolkitCall(
+                TOOLKIT_TOOL_NAME, PENDING,
+                user_turn_serial_of(self, arrival_turn, pin=arrival_owner == "user"),
+            )
+            outcomes = getattr(self, "_turn_toolkit_outcomes", None)
+            if not isinstance(outcomes, list):
+                outcomes = []
+                self._turn_toolkit_outcomes = outcomes
+            outcomes.append(toolkit_entry)
         light_bubble = getattr(self, "_push_focus_thinking", None)
         if light_bubble is not None and not getattr(self, "_turn_has_spoken", False):
             # She called a tool before saying anything this turn: the chat
@@ -286,6 +316,15 @@ class ToolCallingMixin:
             self._tool_wait_bubble = True
             try:
                 await light_bubble(True)
+            except asyncio.CancelledError:
+                if toolkit_entry is not None and toolkit_entry[1] == PENDING:
+                    # Called, but it never ran: nor did it act.
+                    toolkit_entry[1] = INTERRUPTED
+                # Nor did a call some other source would have run.
+                provisional = getattr(self, "_turn_provisional_acts", None)
+                if provisional_entry is not None and isinstance(provisional, set):
+                    provisional.discard(provisional_entry)
+                raise
             except Exception:
                 logger.debug("[%s] lighting the tool-wait bubble failed", self.lanlan_name, exc_info=True)
         if call.reply_owner is not None:
@@ -325,9 +364,19 @@ class ToolCallingMixin:
             # The handler keeps the ownership decided on arrival: an inject's
             # call that waited out its outcome window above is still hers.
             owner_at_arrival_token = _toolkit_call_arrival_owner.set(arrival_owner)
+            entry_token = _toolkit_call_outcome_entry.set(toolkit_entry)
             try:
                 result = await self.tool_registry.execute(call)
             finally:
+                if toolkit_entry is not None and toolkit_entry[1] == PENDING:
+                    if not builtin_toolkit:
+                        # Another source ran the call after all: not a toolkit call of the turn.
+                        toolkit_entry[1] = NOT_COUNTED
+                    else:
+                        # Cancelled (or failed) before the handler filled it in:
+                        # called, but it did not act.
+                        toolkit_entry[1] = INTERRUPTED
+                _toolkit_call_outcome_entry.reset(entry_token)
                 _toolkit_call_arrival_owner.reset(owner_at_arrival_token)
                 _tool_call_fallback_turn_id.reset(turn_token)
                 _reply_observation_owner.reset(owner_token)
@@ -638,8 +687,13 @@ class ToolCallingMixin:
         response. Called under ``self.lock``; must not await.
         """
         previous = str(previous_turn_id or "")
-        if previous and previous in (getattr(self, "_tool_call_turn_ids", None) or {}):
+        call_owners = getattr(self, "_tool_call_turn_ids", None) or {}
+        if previous and previous in call_owners:
             self._remember_bounded("_tool_continued_from", str(new_turn_id or ""), previous)
+            # The continuation answers the same user turn (as _carry_reply_turn).
+            carry_user_turn_serial(
+                self, previous, new_turn_id, pin_unknown=call_owners.get(previous) == "user",
+            )
 
     def _toolkit_turn_lineage(self, turn_id: str) -> list[str]:
         """``turn_id`` and the turns it continues after tool calls, newest first."""
@@ -652,11 +706,29 @@ class ToolCallingMixin:
         return lineage
 
     def _toolkit_call_is_user_turn(self, origin_turn_id: str, *, owner: str = "") -> bool:
-        """Whether a call of turn ``origin_turn_id`` comes from a turn the user started.
+        """Whether a call of turn ``origin_turn_id`` may use the toolkit.
 
+        The user's turns may; a turn she started may only while a builtin
+        post-turn follow-up grants it (main_logic.toolkit.turn_check).
         ``owner`` is the ownership decided when the call arrived ("user" /
         "her"); when given it stands, as an inject window opened or closed
         while the call waited does not change whose call it is.
+        """
+        if not origin_turn_id:
+            return False
+        if (owner or self._toolkit_turn_owner(origin_turn_id)) == "user":
+            return True
+        session = getattr(self, "session", None)
+        realtime_inject = isinstance(session, OmniRealtimeClient) and (
+            getattr(session, "_proactive_inject_awaiting_outcome", False)
+            or str(getattr(session, "_proactive_inject_turn_id", "") or "") in self._toolkit_turn_lineage(origin_turn_id)
+        )
+        return self._toolkit_followup_granted(
+            self._toolkit_turn_lineage(origin_turn_id), realtime_inject=bool(realtime_inject),
+        )
+
+    def _toolkit_turn_owner(self, origin_turn_id: str) -> str:
+        """Who a call of turn ``origin_turn_id`` comes from: "user" or "her".
 
         Turns she starts herself rotate to an id recorded in
         ``_assistant_turn_speech_id``. A realtime proactive inject refuses
@@ -669,32 +741,36 @@ class ToolCallingMixin:
         another id than the one read when it was queued.
         """
         if not origin_turn_id:
-            return False
-        if owner in ("user", "her"):
-            return owner == "user"
+            return "her"
         session = getattr(self, "session", None)
         realtime = isinstance(session, OmniRealtimeClient)
         if realtime and getattr(session, "_proactive_inject_awaiting_outcome", False):
             # An inject awaiting its outcome speaks now, even under an id a
             # user's call is being continued under (a nudge without server
             # VAD does not rotate it): checked before any inherited owner.
-            return False
+            return "her"
         links = getattr(self, "_tool_continued_from", None) or {}
         parent = links.get(origin_turn_id)
         if parent:
             owner = (getattr(self, "_tool_call_turn_ids", None) or {}).get(parent)
             if owner in ("user", "her"):
-                return owner == "user"
+                return owner
         if origin_turn_id == str(getattr(self, "_assistant_turn_speech_id", "") or ""):
-            return False
+            return "her"
         if realtime:
             vad = getattr(session, "_has_server_vad", True)
             if vad and origin_turn_id == str(getattr(session, "_proactive_inject_turn_id", "") or ""):
                 # Without server VAD the inject speaks under the id kept for
                 # the user's next words, so past the outcome window that id
                 # may be the user's turn.
-                return False
-        return True
+                return "her"
+        return "user"
+
+    def _toolkit_followup_granted(self, lineage: list[str], *, realtime_inject: bool = False) -> bool:
+        """Whether this turn she started delivers a builtin post-turn follow-up (main_logic.toolkit.turn_check)."""
+        from main_logic.toolkit.turn_check import grant_allows
+
+        return grant_allows(self, lineage, realtime_inject=realtime_inject)
 
     def _toolkit_call_is_stale(self, origin_turn_id: str) -> bool:
         """Whether the turn moved on since a call of ``origin_turn_id`` started.
@@ -713,6 +789,31 @@ class ToolCallingMixin:
         )
         return bool(action is not None and action.expires_with_reply)
 
+    async def _run_toolkit_action(self, action, params, origin_turn_id, is_stale, record, choice):
+        """Check that the call may run, run it, and mark its turn. None when refused."""
+        from main_logic.toolkit import registry as toolkit_registry
+
+        allowed = self._toolkit_call_is_user_turn(origin_turn_id, owner=_toolkit_call_arrival_owner.get())
+        if not allowed or is_stale():
+            logger.info("[%s] toolkit %s refused: not the user's current turn", self.lanlan_name, choice)
+            # A call from a turn she started without a grant is no call of
+            # the user's turn; one the user's newer words overtook is.
+            record(choice, "stale" if allowed else NOT_COUNTED)
+            return None
+        try:
+            outcome = await action.handler(self, params, is_stale)
+        except Exception as e:
+            logger.warning("[%s] toolkit %s failed: %s", self.lanlan_name, choice, type(e).__name__)
+            outcome = toolkit_registry.ActionOutcome("unavailable")
+        # Read by the builtin post-turn check of the call's own turn.
+        record(choice, outcome.status)
+        if not is_stale() and action.acts and outcome.definitive:
+            self._turn_acted_through_tools = True
+            from main_logic.toolkit.turn_check import consume_grant
+
+            consume_grant(self)
+        return outcome
+
     async def _handle_toolkit_call(self, arguments: dict) -> object:
         """Run one ``toolkit`` call and mark the turn acted on a definitive action.
 
@@ -720,16 +821,39 @@ class ToolCallingMixin:
         owner's speech id, or the id current when a realtime call arrived)
         must be the user's latest turn and still current. A call from an
         older turn, a proactive or avatar turn, or one overtaken while it ran
-        does nothing. Lookups and non-definitive outcomes never mark the turn,
+        does nothing; a turn she starts may use it only while a builtin
+        post-turn follow-up grants it. Lookups and non-definitive outcomes never mark the turn,
         so the post-turn check still audits what she said.
         """
         from config.prompts.prompts_toolkit import toolkit_result_note
         from main_logic.toolkit import registry as toolkit_registry
 
         language = self.user_language
+        # The entry this call put in its turn's record on arrival; filled in
+        # on every way out, so a refused or invalid call still counts as called.
+        entry = _toolkit_call_outcome_entry.get()
+
+        def _record(choice: str, status: str) -> None:
+            if entry is not None:
+                entry[:] = [choice, status]
+            elif not _is_stale():
+                outcomes = getattr(self, "_turn_toolkit_outcomes", None)
+                if isinstance(outcomes, list):
+                    outcomes.append(ToolkitCall(choice, status, user_turn_serial_of(self, origin_turn_id)))
+
         args = toolkit_registry.clean_arguments(arguments)
         component, action, params = toolkit_registry.resolve_call(args, self)
+        origin_turn_id = self._toolkit_call_turn_id()
+
+        def _is_stale() -> bool:
+            return self._toolkit_call_is_stale(origin_turn_id)
+
+        owner = _toolkit_call_arrival_owner.get()
         if action is None:
+            # Malformed, but a call of the user's turn only if its turn could
+            # use the toolkit at all (as a refused call, _run_toolkit_action).
+            counts = self._toolkit_call_is_user_turn(origin_turn_id, owner=owner)
+            _record(TOOLKIT_TOOL_NAME, "invalid_request" if counts else NOT_COUNTED)
             return {
                 "status": "invalid_request",
                 "note": toolkit_result_note(
@@ -737,29 +861,21 @@ class ToolCallingMixin:
                     actions=toolkit_registry.valid_combinations(self),
                 ),
             }
-        origin_turn_id = self._toolkit_call_turn_id()
-
-        def _is_stale() -> bool:
-            return self._toolkit_call_is_stale(origin_turn_id)
-
-        if (
-            not self._toolkit_call_is_user_turn(origin_turn_id, owner=_toolkit_call_arrival_owner.get())
-            or _is_stale()
-        ):
-            logger.info(
-                "[%s] toolkit %s.%s refused: not the user's current turn",
-                self.lanlan_name, component.name, action.name,
-            )
+        choice = f"{component.name}.{action.name}"
+        if (owner or self._toolkit_turn_owner(origin_turn_id)) == "user":
+            outcome = await self._run_toolkit_action(action, params, origin_turn_id, _is_stale, _record, choice)
+        else:
+            # A turn she started runs on a follow-up's one-use grant: the
+            # check, the action and using up the grant go one call at a
+            # time, or two calls of one reply could both pass the check.
+            lock = getattr(self, "_toolkit_grant_lock", None)
+            if lock is None:
+                lock = asyncio.Lock()
+                self._toolkit_grant_lock = lock
+            async with lock:
+                outcome = await self._run_toolkit_action(action, params, origin_turn_id, _is_stale, _record, choice)
+        if outcome is None:
             return {"status": "not_user_turn", "note": toolkit_result_note("not_user_turn", language)}
-        try:
-            outcome = await action.handler(self, params, _is_stale)
-        except Exception as e:
-            logger.warning(
-                "[%s] toolkit %s.%s failed: %s", self.lanlan_name, component.name, action.name, type(e).__name__,
-            )
-            outcome = toolkit_registry.ActionOutcome("unavailable")
-        if action.acts and outcome.definitive and not _is_stale():
-            self._turn_acted_through_tools = True
         logger.info(
             "[%s] toolkit %s.%s -> %s",
             self.lanlan_name, component.name, action.name, outcome.status,

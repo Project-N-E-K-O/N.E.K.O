@@ -1049,7 +1049,7 @@
         const state = local ? computeCurrentBarState() : mirrorBarLastState;
         if (!state) {
             return { track: null, playbackId: '', paused: true, ended: false,
-                buffering: false, audible: false, source: 'none' };
+                buffering: false, audible: false, volume: null, muted: false, source: 'none' };
         }
         const track = state.track ? {
             name: String(state.track.name || ''),
@@ -1063,8 +1063,13 @@
             && (remoteMusicSenders.get(mirrorBarLeaderSender) || 0) > Date.now());
         const audible = !!track && ownerAlive && !state.initial && !paused && !ended
             && !state.loadError && !buffering;
+        // 音量单独给出：audible 只表示「在播放」，音量拉到 0 时也为真；
+        // 需要「真能听见」的读者（如听歌律动）自己再看 muted。
+        const volume = typeof state.volume === 'number' && isFinite(state.volume)
+            ? Math.max(0, Math.min(1, state.volume)) : null;
+        const muted = volume !== null && volume <= 0;
         return { track, playbackId: String(state.playbackId || ''), paused, ended,
-            buffering, audible, source: local ? 'local' : 'mirror' };
+            buffering, audible, volume, muted, source: local ? 'local' : 'mirror' };
     }
 
     // Fires only when something a reader cares about changes, not on every progress tick.
@@ -1080,8 +1085,9 @@
             mirrorOwnerExpiryTimer = setTimeout(notifyMusicPlaybackChange,
                 Math.max(0, expiresAt - Date.now()) + 1);
         }
+        // 音量只在「静音 / 不静音」翻转时算变化，拖音量条不会连发事件。
         const signature = JSON.stringify([snapshot.source, snapshot.playbackId, snapshot.track,
-            snapshot.paused, snapshot.ended, snapshot.buffering, snapshot.audible]);
+            snapshot.paused, snapshot.ended, snapshot.buffering, snapshot.audible, snapshot.muted]);
         if (signature === lastMusicPlaybackSignature) return;
         lastMusicPlaybackSignature = signature;
         window.dispatchEvent(new CustomEvent('neko-music-playback-change'));

@@ -708,7 +708,45 @@ function finalizePopupClosedState(popup) {
 /**
  * 创建设置弹窗内容（通用）
  */
+// 设置弹窗用哪一套：'quick' 新的快捷面板，'legacy' 原来的多级菜单。
+// 新手教程（第三、四天那几幕）还在找、还在操作原来的侧面板（character-settings、animation-settings、
+// 间隔那几个），教程进行中照旧用原来那一套，等教程改到新界面再拿掉这条路
+function settingsPopupLayout() {
+    if (window.isInTutorial === true) return 'legacy';
+    return window.NekoAvatarMenu && typeof window.NekoAvatarMenu.buildQuickPanel === 'function' ? 'quick' : 'legacy';
+}
+
+// 弹窗是页面加载时建好的，教程可能晚于那时才开始（结束也一样）：每次打开前看一眼，套数不对就整个重建。
+// 原来那一套的侧面板挂在 body 上，按归属一并拆掉
+function isSettingsPopupLayoutStale(popup) {
+    return !!popup && !!popup.dataset.nekoSettingsLayout
+        && popup.dataset.nekoSettingsLayout !== settingsPopupLayout();
+}
+
+function syncSettingsPopupLayout(manager, prefix, popup) {
+    if (!isSettingsPopupLayoutStale(popup)) return;
+    if (popup.id) {
+        document.querySelectorAll(`[data-neko-sidepanel-owner="${popup.id}"]`).forEach((panel) => {
+            if (window.AvatarPopupUI && typeof window.AvatarPopupUI.unregisterSidePanel === 'function') {
+                window.AvatarPopupUI.unregisterSidePanel(panel);
+            }
+            panel.remove();
+        });
+    }
+    while (popup.firstChild) popup.removeChild(popup.firstChild);
+    createSettingsPopupContent(manager, prefix, popup);
+}
+
 function createSettingsPopupContent(manager, prefix, popup) {
+    // 首页用新的快捷面板（static/avatar/avatar-ui-menu.js）：三行常用设置加一组磁贴，其余设置在「设置」窗口里。
+    // 没加载那个模块的页面、以及新手教程进行中，仍走下面原来的多级菜单（见 settingsPopupLayout）。
+    const layout = settingsPopupLayout();
+    popup.dataset.nekoSettingsLayout = layout;
+    if (layout === 'quick') {
+        window.NekoAvatarMenu.buildQuickPanel(manager, prefix, popup);
+        return;
+    }
+
     // 1. 对话设置按钮
     const chatSettingsBtn = manager._createSettingsMenuButton({
         label: window.t ? window.t('settings.toggles.chatSettings') : '对话设置',
@@ -3210,6 +3248,8 @@ function createSettingsToggleItem(manager, prefix, toggle) {
     });
     checkbox.setAttribute('aria-hidden', 'true');
     checkbox.setAttribute('tabindex', '-1');
+    // 这个开关是不是反着显示的（checked = 底层值取反）。弹窗打开时的同步逻辑按它对齐，不再写死在同步代码里。
+    checkbox.dataset.nekoInverted = toggle.inverted ? 'true' : 'false';
 
     if (toggle.id === 'merge-messages') {
         if (typeof window.mergeMessagesEnabled !== 'undefined') {
@@ -3814,6 +3854,10 @@ const AvatarPopupMixin = {
             return false;
         }
 
+        ManagerProto.isSettingsPopupLayoutStale = function (popup) {
+            return isSettingsPopupLayoutStale(popup);
+        };
+
         // 新增的核心方法
         ManagerProto.showPopup = function (buttonId, popup) {
             const isVisible = popup.style.display === 'flex' && !popup._hideTimeoutId;
@@ -3824,7 +3868,9 @@ const AvatarPopupMixin = {
                 window.dispatchEvent(new CustomEvent('neko-popup-opening'));
             }
 
-            if (isVisible) {
+            // 面板开着、但套数不对（开着的时候教程开始或结束了）：不关，按打开走一遍，重建内容并重新定位
+            const relayout = isVisible && buttonId === 'settings' && isSettingsPopupLayoutStale(popup);
+            if (isVisible && !relayout) {
                 if (isTutorialGuardedSettingsClose(buttonId)) return;
 
                 // 关闭弹窗
@@ -3870,6 +3916,7 @@ const AvatarPopupMixin = {
                 }
 
                 this.closeAllPopupsExcept(buttonId);
+                if (buttonId === 'settings') syncSettingsPopupLayout(this, prefix, popup);
                 // goodbye 隐藏路径（app-ui）会给弹窗 inline pointer-events:none!important，
                 // 返回路径负责成对清除；此处自愈兜底，与 display/opacity/visibility 的覆盖行为对齐
                 popup.style.removeProperty('pointer-events');
@@ -3904,8 +3951,10 @@ const AvatarPopupMixin = {
                                 topMargin: 8,
                                 gap: 8,
                                 // 移动端不为侧面板预留宽度：侧面板此时向下展开（goDown），
-                                // 右侧预留 320px 会让 opensLeft 误判把弹窗推出屏幕左缘
-                                sidePanelWidth: (buttonId === 'settings' || buttonId === 'agent')
+                                // 右侧预留 320px 会让 opensLeft 误判把弹窗推出屏幕左缘。
+                                // 快捷面板（data-nk-quick）没有侧面板，也不预留，否则她在屏幕中间时面板会被挤到她身上。
+                                sidePanelWidth: (buttonId === 'agent'
+                                    || (buttonId === 'settings' && !popup.querySelector('[data-nk-quick]')))
                                     && !(typeof window.isMobileWidth === 'function' && window.isMobileWidth()) ? 320 : 0
                             });
                             popup.dataset.opensLeft = String(!!(pos && pos.opensLeft));
@@ -4301,3 +4350,16 @@ const AvatarPopupMixin = {
 };
 
 window.AvatarPopupMixin = AvatarPopupMixin;
+
+// 给「设置」窗口（avatar-ui-menu.js）用的两个零件：这两处的显示条件由后端状态决定，逻辑只留在本文件一份。
+window.NekoAvatarPopupParts = {
+    // 「保存截图到本地」：只在本机直连时显示，开关状态跟后端同步
+    attachScreenshotLocalSaveEntry(toggleItem) {
+        if (!toggleItem) return;
+        toggleItem.setAttribute(SCREENSHOT_LOCAL_SAVE_ENTRY_ATTR, '');
+        syncScreenshotLocalSaveEntry(toggleItem);
+        void refreshScreenshotLocalSaveToggles();
+    },
+    // 「声纹身份」：功能关闭且没有录过声纹时隐藏入口
+    hideVoiceIdentityEntryWhenDisabled: hideAvatarVoiceIdentityEntryWhenDisabled
+};

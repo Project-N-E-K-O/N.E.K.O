@@ -8,6 +8,8 @@ from playwright.sync_api import Page
 ROOT = Path(__file__).resolve().parents[2]
 APP_SCREEN = ROOT / "static" / "app" / "app-screen.js"
 DESKTOP_CAPTURE_PROVIDER = ROOT / "static" / "app" / "desktop-capture-provider.js"
+# The screen-source list builds its buttons through window.NekoUI (shared components).
+NEKO_UI = ROOT / "static" / "neko-ui.js"
 
 
 def _install_screen_source_harness(
@@ -108,6 +110,7 @@ def _install_screen_source_harness(
             "mobile": mobile,
         },
     )
+    page.add_script_tag(path=str(NEKO_UI))
     page.add_script_tag(path=str(DESKTOP_CAPTURE_PROVIDER))
     page.add_script_tag(path=str(APP_SCREEN))
 
@@ -3537,7 +3540,7 @@ def test_deferred_panel_shows_the_current_source_above_the_button(page: Page) ->
     )
 
     load_button = {
-        "cls": "screen-source-deferred-load",
+        "cls": "nk-btn nk-btn--secondary nk-btn--block screen-source-deferred-load",
         "text": "app.screenSource.clickToChoose",
         "title": "",
         "hidden": False,

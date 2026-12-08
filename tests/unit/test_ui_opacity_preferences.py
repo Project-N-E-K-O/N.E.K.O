@@ -13,6 +13,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 PREFERENCES_PATH = PROJECT_ROOT / "static" / "theme-manager.js"
 POPUP_PATH = PROJECT_ROOT / "static" / "avatar" / "avatar-ui-popup.js"
 DARK_MODE_CSS_PATH = PROJECT_ROOT / "static" / "css" / "dark-mode.css"
+AVATAR_MENU_CSS_PATH = PROJECT_ROOT / "static" / "css" / "neko-avatar-menu.css"
 CHAT_STYLES_PATH = PROJECT_ROOT / "frontend" / "react-neko-chat" / "src" / "styles.css"
 INDEX_TEMPLATE_PATH = PROJECT_ROOT / "templates" / "index.html"
 CHAT_TEMPLATE_PATH = PROJECT_ROOT / "templates" / "chat.html"
@@ -275,3 +276,32 @@ def test_ui_opacity_has_all_surface_adapters_and_no_model_popup_controls() -> No
         assert "opacitySettings" not in toggles
         assert "chatOpacity" not in toggles
         assert "floatingMenuOpacity" not in toggles
+
+
+def test_avatar_menu_default_alpha_is_opaque_and_follows_opacity_factor() -> None:
+    avatar_menu_css = AVATAR_MENU_CSS_PATH.read_text(encoding="utf-8")
+    root_rule = _css_rule_body(avatar_menu_css, ":root, [data-theme]")
+
+    alpha_match = re.search(
+        r"^\s*--nk-menu-alpha\s*:\s*(?P<value>[^;]+);",
+        root_rule,
+        flags=re.MULTILINE,
+    )
+    assert alpha_match is not None, "missing --nk-menu-alpha declaration"
+    alpha_value = re.sub(r"\s+", " ", alpha_match.group("value")).strip()
+    assert FLOATING_MENU_OPACITY_FACTOR in alpha_value
+    assert alpha_value.startswith("min(100%,")
+    # Default factor=1 must yield 100% opacity so themes without a daytime refract
+    # overlay (e.g. xinghui / blackgold) render opaque by default, while lowering
+    # menuOpacity below 50% (factor < 1) still scales smoothly below 100%.
+    assert re.search(
+        r"calc\(\s*var\(--neko-floating-menu-opacity-factor,\s*1\)\s*\*\s*100%\s*\)",
+        alpha_value,
+    ), f"--nk-menu-alpha must scale default factor=1 to 100%, got: {alpha_value}"
+
+    _assert_css_properties_use_opacity(
+        avatar_menu_css,
+        ":root, [data-theme]",
+        ("--nk-menu-alpha", "--nk-menu-refract-on"),
+        FLOATING_MENU_OPACITY_FACTOR,
+    )

@@ -435,6 +435,35 @@ async def api_key_settings(request: Request):
     })
 
 
+# Marker header the desktop shell checks before loading the settings page
+# (lanlan_frd src/main/settings-web-bridge.js, SETTINGS_WEB_PAGE_HEADER/MARKER).
+SETTINGS_WINDOW_PAGE_HEADER = "X-Neko-Page"
+SETTINGS_WINDOW_PAGE_MARKER = "settings-window"
+
+
+@router.get("/settings_window", response_class=HTMLResponse)
+async def settings_window_page(request: Request):
+    """Standalone settings window.
+
+    The desktop shell's settings window loads this page and hands it a bridge
+    (window.nekoDesktopSettings) through an isolated preload; the shell checks
+    that every request comes from this exact path on the backend origin it
+    opened. In a plain browser there is no bridge and the page returns to "/".
+
+    The response carries ``X-Neko-Page: settings-window``. Before loading, the
+    shell sends one GET and loads the page only on a 200 with that header:
+    a backend without this route answers the same path through the
+    ``/{lanlan_name}`` fallback with a 200 main page, so the status code alone
+    cannot tell them apart. This route must stay registered before that
+    fallback.
+    """
+    templates = get_templates()
+    return templates.TemplateResponse(request, "templates/settings_window.html", {
+        "request": request,
+        **_static_assets_ctx(),
+    }, headers={SETTINGS_WINDOW_PAGE_HEADER: SETTINGS_WINDOW_PAGE_MARKER})
+
+
 @router.get("/voice_identity", response_class=HTMLResponse)
 async def voice_identity_settings(request: Request):
     """Owner voice identity enrollment page."""
