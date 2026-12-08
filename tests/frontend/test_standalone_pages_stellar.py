@@ -1210,9 +1210,10 @@ def test_theater_story_switch_reuses_dom_and_plays_transition(page: Page) -> Non
     # jitter between two Playwright round-trips cannot let the 200ms leave transition finish early.
     leave_phase = page.evaluate(
         """() => {
-            const cards = document.querySelectorAll('.theater-story-card');
+            const beforeCards = document.querySelectorAll('.theater-story-card');
             const detail = document.getElementById('theater-detail-content');
-            cards[1].click();
+            beforeCards[1].click();
+            const cards = document.querySelectorAll('.theater-story-card');
             return {
                 sameNode0: cards[0].__nodeIdentity === 'card-0',
                 sameNode1: cards[1].__nodeIdentity === 'card-1',
