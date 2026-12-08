@@ -1821,6 +1821,53 @@ async def test_follow_up_does_not_create_a_new_task_during_pr_review(
     assert not await host.ledger.has_event(commission.id, "told")
 
 
+@pytest.mark.parametrize("reason", ["disabled", "stopped"])
+async def test_failed_follow_up_does_not_file_a_task_when_pr_lookup_overlaps_a_stop(
+    server, hosts, tmp_path, monkeypatch, reason,
+):
+    from nekopower.host.decision import DecisionRequest, Triage
+    from tests.unit.nekopower.test_host_decision import commission
+
+    enabled = True
+    delivery_attempted = False
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM(), enabled=lambda: enabled)
+    target = commission("c1", "sort the photos", route="task_agent", status="blocked", session_id="s1")
+    text = "also sort them by month"
+
+    async def request(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+        return DecisionRequest(dispatch_text=text, active=[target], task_agent_available=True)
+
+    async def triage(_request: DecisionRequest) -> Triage:
+        return Triage(kind="tell", targets=[target.id])
+
+    async def decline(*_args: Any, **_kwargs: Any) -> bool:
+        nonlocal delivery_attempted
+        delivery_attempted = True
+        return False
+
+    async def check_pr(commission_id: str) -> bool:
+        nonlocal enabled
+        assert commission_id == target.id
+        await asyncio.sleep(0)
+        if delivery_attempted:
+            if reason == "disabled":
+                enabled = False
+            else:
+                host.brain._dispatch_generation += 1
+        return False
+
+    monkeypatch.setattr(host.brain, "_request", request)
+    monkeypatch.setattr(host.brain._decision, "triage", triage)
+    monkeypatch.setattr(host.brain, "tell", decline)
+    monkeypatch.setattr(host.ledger, "awaits_project_pr", check_pr)
+
+    receipt = await _dispatch(host, text)
+
+    assert delivery_attempted
+    assert (receipt.kind, receipt.reason) == ("no_capability", reason)
+    assert not await host.ledger.select()
+
+
 async def test_what_adds_to_work_is_not_passed_on_once_everything_was_stopped_meanwhile(server, hosts, tmp_path, monkeypatch):
     from nekopower.host.decision import DecisionRequest, LexicalDecisionModel
     from tests.unit.nekopower.test_host_decision import commission

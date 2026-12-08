@@ -1062,15 +1062,15 @@ class TaskBrain:
             return Receipt(
                 kind="no_capability", reason=await self._no_capability_reason(), model_calls=calls, unread=triage.unread
             )
+        # Delivery may have been refused because a PR started waiting during the attempt.
+        refusal = await pr_review_refusal()
+
         # Read again after the waits above: NekoPower may have been switched
         # off, or everything stopped, while this round was looking.
         if not self._is_enabled():
             return Receipt(kind="no_capability", reason="disabled", model_calls=calls, unread=triage.unread)
         if generation != self._dispatch_generation:
             return Receipt(kind="no_capability", reason="stopped", model_calls=calls, unread=triage.unread)
-
-        # Delivery may have been refused because a PR started waiting during the attempt.
-        refusal = await pr_review_refusal()
         if refusal is not None:
             return refusal
 
