@@ -57,6 +57,11 @@
             completeNoticeTimer = null;
             if (completeDialog && completeDialog.open) completeDialog.close();
         }
+        function isEnrollmentAllowed() {
+            return typeof hooks.enrollmentAllowed === 'function'
+                ? Boolean(hooks.enrollmentAllowed())
+                : true;
+        }
         function showResourceNotice(at, needsAttention = false) {
             if (at !== epoch || pageHidden || !completeDialog || typeof completeDialog.showModal !== 'function') return;
             closeResourceNotice();
@@ -67,9 +72,12 @@
             title.textContent = t(titleKey, needsAttention ? 'Check finished: action needed' : 'Check complete');
             const help = document.getElementById('voice-identity-resource-complete-help');
             const resourcesKey = resourcesHintKey();
+            const enrollmentAllowed = isEnrollmentAllowed();
             const helpKey = needsAttention
                 ? resourcesKey === 'voiceIdentity.resourcesReady' ? 'voiceIdentity.resourceRepair' : resourcesKey
-                : 'voiceIdentity.resourcesReadyForInput';
+                : enrollmentAllowed
+                    ? 'voiceIdentity.resourcesReadyForInput'
+                    : resourcesKey;
             help.setAttribute('data-i18n', helpKey);
             help.textContent = t(helpKey, RESOURCE_HINT_FALLBACKS[helpKey] || (needsAttention ? 'Check the resource status and repair the unavailable components.' : 'Resources are ready. Select your microphone and complete the input test below.'));
             const unresolved = needsAttention && repairDetails();
@@ -286,11 +294,13 @@
             el['gain-value'].textContent = gainDb + ' dB';
             const resourcesKey = resourcesHintKey();
             updateSetupFeedback(inputReady, inputSetupVisible, resourcesKey);
+            const enrollmentAllowed = isEnrollmentAllowed();
             const summary = document.getElementById('voice-identity-resource-summary');
             if (summary) {
+                const guideInputNext = enrollmentAllowed && inputSetupStarted && !inputReady && resourcesKey === 'voiceIdentity.resourcesReady';
                 const text = resourceBusy
                     ? t(repairing ? 'voiceIdentity.resourceRepairing' : preparing ? 'voiceIdentity.resourcePreparing' : 'voiceIdentity.resourceOperation_running', 'Preparing resources…')
-                    : inputSetupStarted && !inputReady && resourcesKey === 'voiceIdentity.resourcesReady'
+                    : guideInputNext
                         ? t('voiceIdentity.resourcesReadyForInput', 'Resources are ready. Select your microphone and complete the input test below.')
                         : t(resourcesKey, RESOURCE_HINT_FALLBACKS[resourcesKey]);
                 if (summary.textContent !== text) {
@@ -298,13 +308,10 @@
                     if (root.NekoUI && typeof root.NekoUI.highlightActionRefs === 'function') root.NekoUI.highlightActionRefs(summary);
                 }
                 summary.classList.toggle('is-ready', !resourceBusy && resourcesKey === 'voiceIdentity.resourcesReady');
-                summary.classList.toggle('is-next', !resourceBusy && inputSetupStarted && !inputReady && resourcesKey === 'voiceIdentity.resourcesReady');
+                summary.classList.toggle('is-next', !resourceBusy && guideInputNext);
             }
             const initFailed = typeof hooks.initializationError === 'function' && Boolean(hooks.initializationError());
             const hasProfile = typeof hooks.hasProfile === 'function' && Boolean(hooks.hasProfile());
-            const enrollmentAllowed = typeof hooks.enrollmentAllowed === 'function'
-                ? Boolean(hooks.enrollmentAllowed())
-                : true;
             const actionAllowed = !initFailed && !resourceBusy && !pending && !operation && !hooks.enrolling();
             const needsRepairAction = actionAllowed
                 && (resourcesKey === 'voiceIdentity.resourcesNeedRepair' || resourcesKey === 'voiceIdentity.resourcesReadyWakeRepair');

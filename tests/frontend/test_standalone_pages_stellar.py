@@ -2550,20 +2550,49 @@ def test_cloudsave_non_animated_refresh_clears_pending_user_refresh_leave(page: 
     updated_summary["items"][0]["character_name"] = "小葵·已同步"
     retried_summary = json.loads(json.dumps(CLOUDSAVE_SUMMARY))
     retried_summary["items"][0]["character_name"] = "小葵·重试后最新"
+    double_silent_summary = json.loads(json.dumps(CLOUDSAVE_SUMMARY))
+    double_silent_summary["items"][0]["character_name"] = "小葵·双静默失败后重试"
 
     page.evaluate(
-        """([manualSummary, updatedSummary, retriedSummary]) => {
+        """([manualSummary, updatedSummary, retriedSummary, doubleSilentSummary]) => {
             const origFetch = window.fetch.bind(window);
             const origShowAlert = window.showAlert;
+            const origBeginSwapLeave = window.NekoUI.beginSwapLeave;
+            const defer = () => {
+                let resolve;
+                const promise = new Promise((r) => { resolve = r; });
+                return { promise, resolve };
+            };
+            const firstLeaveGate = defer();
+            let holdFirstLeave = true;
             window.__race = {
                 detailGates: [],
                 summaryGates: [],
                 summaryListStates: [],
                 alertMessages: [],
                 summaryErrorAlerts: [],
+                firstLeaveCancelled: false,
+                firstLeaveDoneReleased: false,
+                releaseFirstLeave: () => {
+                    window.__race.firstLeaveDoneReleased = true;
+                    firstLeaveGate.resolve();
+                },
                 manualSummary,
                 updatedSummary,
                 retriedSummary,
+                doubleSilentSummary,
+            };
+            window.NekoUI.beginSwapLeave = (target) => {
+                const real = origBeginSwapLeave(target);
+                if (!real || !holdFirstLeave) return real;
+                holdFirstLeave = false;
+                return {
+                    done: firstLeaveGate.promise,
+                    cancel: () => {
+                        window.__race.firstLeaveCancelled = true;
+                        real.cancel();
+                    },
+                };
             };
             window.showAlert = async (...args) => {
                 const msg = String(args[0] || '');
@@ -2571,17 +2600,15 @@ def test_cloudsave_non_animated_refresh_clears_pending_user_refresh_leave(page: 
                 if (
                     msg.includes('stale_boom')
                     || msg.includes('silent_boom')
+                    || msg.includes('silent_b_boom')
+                    || msg.includes('silent_c_boom')
+                    || msg.includes('stale_a_boom')
                     || msg.includes('加载云存档')
                     || msg.includes('Failed to load the cloud save summary')
                 ) {
                     window.__race.summaryErrorAlerts.push(msg);
                 }
                 return origShowAlert.apply(window, args);
-            };
-            const defer = () => {
-                let resolve;
-                const promise = new Promise((r) => { resolve = r; });
-                return { promise, resolve };
             };
             window.fetch = async (url, opts) => {
                 const s = String(url);
@@ -2603,14 +2630,13 @@ def test_cloudsave_non_animated_refresh_clears_pending_user_refresh_leave(page: 
                 return origFetch(url, opts);
             };
         }""",
-        [manual_summary, updated_summary, retried_summary],
+        [manual_summary, updated_summary, retried_summary, double_silent_summary],
     )
 
-    # Case A: While summary #1 is in flight, existing list stays visible & interactive (not hidden).
-    # Once summary #1 resolves and enters beginSwapLeave, observe leaving+inert inside the browser
-    # and immediately release detail #1 so silent refresh #2 supersedes it with zero RPC race,
-    # clearing nk-swap-leaving + inert, committing summary #1 immediately while #2 is still pending,
-    # and finally rendering #2's newer data.
+    # Case A: Hold the first beginSwapLeave().done suspended until AFTER silent refresh #2 starts
+    # and records summaryListStates[1], proving silent supersede itself clears nk-swap-leaving + inert
+    # rather than relying on manual leave completing first. Then release the gated leave and verify
+    # manual summary #1 commits immediately while silent #2 is still pending.
     during_fetch = page.evaluate(
         """() => {
             const actionBtn = document.querySelector('#cloudsave-list .nk-btn--tonal, #cloudsave-list .nk-btn--secondary');
@@ -2665,26 +2691,34 @@ def test_cloudsave_non_animated_refresh_clears_pending_user_refresh_leave(page: 
     assert observed_leaving == {"leaving": True, "inert": True, "summaryCountBeforeDetailResolve": 1}
     page.wait_for_function("() => window.__race.summaryGates.length === 2", timeout=3000)
 
-    # At silent request creation time the active leave was already cleared, and the fresher manual
-    # summary is immediately visible instead of staying stuck on old data while silent #2 is pending.
-    page.wait_for_function(
-        "() => document.getElementById('cloudsave-list').textContent.includes('小葵·手动更新')"
-        " && !document.getElementById('cloudsave-list').classList.contains('nk-swap-leaving')"
-        " && !document.getElementById('cloudsave-list').inert",
-        timeout=3000,
-    )
+    # Silent #2 has started while firstLeaveGate is STILL suspended; verify silent supersede cancelled
+    # the active leave and recorded leaving=false, inert=false before we release firstLeaveGate.
     silent_creation_state = page.evaluate(
         """() => ({
             atSilentFetchCreate: window.__race.summaryListStates[1],
+            firstLeaveCancelled: window.__race.firstLeaveCancelled,
+            firstLeaveDoneReleased: window.__race.firstLeaveDoneReleased,
             leaving: document.getElementById('cloudsave-list').classList.contains('nk-swap-leaving'),
             inert: Boolean(document.getElementById('cloudsave-list').inert),
         })"""
     )
     assert silent_creation_state == {
         "atSilentFetchCreate": {"leaving": False, "inert": False},
+        "firstLeaveCancelled": True,
+        "firstLeaveDoneReleased": False,
         "leaving": False,
         "inert": False,
     }
+
+    # Now release the gated leave promise -> manual #1 resumes and immediately commits its fresher
+    # summary instead of leaving old data on screen while silent #2 is still pending.
+    page.evaluate("() => window.__race.releaseFirstLeave()")
+    page.wait_for_function(
+        "() => document.getElementById('cloudsave-list').textContent.includes('小葵·手动更新')"
+        " && !document.getElementById('cloudsave-list').classList.contains('nk-swap-leaving')"
+        " && !document.getElementById('cloudsave-list').inert",
+        timeout=3000,
+    )
 
     page.evaluate(
         """() => {
@@ -2765,6 +2799,104 @@ def test_cloudsave_non_animated_refresh_clears_pending_user_refresh_leave(page: 
     )
     assert case_b_alerts["summaryErrors"] == []
     assert len(case_b_alerts["all"]) == 1
+
+    # Dismiss Case B modal before Case C.
+    page.evaluate(
+        """() => {
+            const okBtn = document.querySelector('.modal-overlay .modal-btn-primary, #cloudsave-modal-confirm-btn, dialog[open] button');
+            if (okBtn) okBtn.click();
+        }"""
+    )
+    page.wait_for_function("() => !document.querySelector('.modal-overlay')", timeout=3000)
+
+    # Case C: Visible refresh A -> silent B fails -> ANOTHER silent C starts before B's retry microtask
+    # runs (skipping B's retry) and C + A also fail -> pendingVisibleRefreshGeneration must remain armed
+    # so C's failure still triggers visible retry D and delivers fresh data.
+    page.evaluate(
+        """() => {
+            window.__race.alertMessages.length = 0;
+            window.__race.summaryErrorAlerts.length = 0;
+            const rows = Array.from(document.querySelectorAll('#cloudsave-list .cloudsave-item'));
+            const btn1 = rows[0].querySelector('.nk-btn--tonal, .nk-btn--secondary');
+            const btn2 = rows[1].querySelector('.nk-btn--tonal, .nk-btn--secondary');
+            btn1.click();
+            btn2.click();
+            document.getElementById('refresh-cloudsave-btn').click();
+        }"""
+    )
+    page.wait_for_function(
+        "() => window.__race.detailGates.length === 4 && window.__race.summaryGates.length === 6",
+        timeout=3000,
+    )
+    page.evaluate(
+        """() => {
+            window.__race.detailGates[2].resolve(new Response(JSON.stringify({
+                provider_available: false,
+                item: { character_name: '小葵·重试后最新', available_actions: ['upload'] },
+            }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+        }"""
+    )
+    page.wait_for_function("() => window.__race.summaryGates.length === 7", timeout=3000)
+    # Park detailGates[3] at response.json(), then resolve summaryGates[6] (silent B, 500) so its
+    # json() immediately releases detailGates[3]'s json() in the same microtask wave, starting silent C
+    # BEFORE B's scheduled retry microtask executes.
+    page.evaluate(
+        """() => {
+            let releaseDetail3Json;
+            const detail3JsonPromise = new Promise((r) => { releaseDetail3Json = r; });
+            window.__race.detailGates[3].resolve({
+                ok: true,
+                status: 200,
+                json: () => detail3JsonPromise,
+            });
+            window.__race.summaryGates[6].resolve({
+                ok: false,
+                status: 500,
+                json: () => {
+                    releaseDetail3Json({
+                        provider_available: false,
+                        item: { character_name: '星野', available_actions: ['upload'] },
+                    });
+                    return Promise.resolve({ error: 'silent_b_boom' });
+                },
+            });
+        }"""
+    )
+    page.wait_for_function("() => window.__race.summaryGates.length === 8", timeout=3000)
+    # Verify B's retry microtask was skipped because silent C superseded it (still 8, not 9).
+    after_c_started = page.evaluate(
+        "() => new Promise((r) => setTimeout(() => r(window.__race.summaryGates.length), 30))"
+    )
+    assert after_c_started == 8
+
+    # Now fail silent C (index 7) and visible A (index 5) -> visible retry D (index 8) must still fire.
+    page.evaluate(
+        """() => {
+            window.__race.summaryGates[7].resolve(new Response(JSON.stringify({ error: 'silent_c_boom' }), {
+                status: 500, headers: { 'Content-Type': 'application/json' },
+            }));
+            window.__race.summaryGates[5].resolve(new Response(JSON.stringify({ error: 'stale_a_boom' }), {
+                status: 500, headers: { 'Content-Type': 'application/json' },
+            }));
+        }"""
+    )
+    page.wait_for_function("() => window.__race.summaryGates.length === 9", timeout=3000)
+    page.evaluate(
+        """() => {
+            window.__race.summaryGates[8].resolve(new Response(JSON.stringify(window.__race.doubleSilentSummary), {
+                status: 200, headers: { 'Content-Type': 'application/json' },
+            }));
+        }"""
+    )
+    page.wait_for_function(
+        "() => document.getElementById('cloudsave-list').textContent.includes('小葵·双静默失败后重试')"
+        " && !document.getElementById('cloudsave-list').classList.contains('nk-swap-leaving')"
+        " && !document.getElementById('cloudsave-list').classList.contains('nk-swap-enter')"
+        " && !document.getElementById('cloudsave-list').inert"
+        " && parseFloat(getComputedStyle(document.getElementById('cloudsave-list')).opacity) >= 0.99",
+        timeout=4000,
+    )
+    assert page.evaluate("() => window.__race.summaryErrorAlerts.slice()") == []
 
 
 @pytest.mark.frontend
@@ -2898,6 +3030,59 @@ def test_voice_identity_runtime_off_does_not_guide_trial_setup(page: Page) -> No
         "prepareDisabled": False,
         "startDisabled": True,
     }
+
+    # Run standalone resource diagnostics ("prepare") while runtime_mode is off:
+    # completion notice and summary must report resource readiness only, never trial-recording prompts.
+    page.route(
+        "**/api/voice-identity/resources/operations",
+        lambda r: r.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps({"operation_id": "op-diag-off-1"}),
+        ),
+    )
+    page.route(
+        "**/api/voice-identity/resources/operations/op-diag-off-1/start",
+        lambda r: r.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps({"ok": True}),
+        ),
+    )
+    page.route(
+        "**/api/voice-identity/resources/operations/op-diag-off-1",
+        lambda r: r.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps({"state": "succeeded", "progress": 1}),
+        ),
+    )
+    page.locator("#voice-identity-prepare").click()
+    page.wait_for_function(
+        "() => Boolean(document.getElementById('voice-identity-resource-complete')?.open)",
+        timeout=4000,
+    )
+    after_diag = page.evaluate(
+        """() => {
+            const summary = document.getElementById('voice-identity-resource-summary');
+            const help = document.getElementById('voice-identity-resource-complete-help');
+            const card = document.getElementById('voice-identity-resource-card');
+            return {
+                helpKey: help.getAttribute('data-i18n'),
+                helpText: help.textContent.trim(),
+                summaryReady: summary.classList.contains('is-ready'),
+                summaryNext: summary.classList.contains('is-next'),
+                summaryText: summary.textContent.trim(),
+                nextAction: card.getAttribute('data-next-action'),
+            };
+        }"""
+    )
+    assert after_diag["helpKey"] == "voiceIdentity.resourcesReady"
+    assert after_diag["summaryReady"] is True
+    assert after_diag["summaryNext"] is False
+    assert after_diag["nextAction"] == "none"
+    assert "试录" not in after_diag["helpText"] and "input test" not in after_diag["helpText"].lower()
+    assert "试录" not in after_diag["summaryText"] and "input test" not in after_diag["summaryText"].lower()
 
 
 @pytest.mark.frontend

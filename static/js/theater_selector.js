@@ -481,6 +481,7 @@
             }
         } finally { setBusy(false); }
     }
+    var memoryArchivesRequestEpoch = 0;
     async function loadMemoryArchives(storyId, expectedCharacterEpoch, expectedSelectionEpoch) {
         var loadCharacterEpoch = expectedCharacterEpoch === undefined
             ? characterEpoch
@@ -488,14 +489,38 @@
         var loadSelectionEpoch = expectedSelectionEpoch === undefined
             ? storySelectionEpoch
             : expectedSelectionEpoch;
-        var result = await requestJson(api.memoryArchives + '?story_id=' + encodeURIComponent(storyId));
-        if (state.storyId !== storyId || loadCharacterEpoch !== characterEpoch || loadSelectionEpoch !== storySelectionEpoch) return;
+        var archiveRequestEpoch = ++memoryArchivesRequestEpoch;
+        var result;
+        try {
+            result = await requestJson(api.memoryArchives + '?story_id=' + encodeURIComponent(storyId));
+        } catch (error) {
+            if (
+                archiveRequestEpoch !== memoryArchivesRequestEpoch
+                || state.storyId !== storyId
+                || loadCharacterEpoch !== characterEpoch
+                || loadSelectionEpoch !== storySelectionEpoch
+            ) return;
+            throw error;
+        }
+        if (
+            archiveRequestEpoch !== memoryArchivesRequestEpoch
+            || state.storyId !== storyId
+            || loadCharacterEpoch !== characterEpoch
+            || loadSelectionEpoch !== storySelectionEpoch
+        ) return;
         // 后端读取失败不能伪装成空归档；交给 selectStory 的错误链路显示可重试反馈。
         if (!result.ok || !Array.isArray(result.archives)) throw new Error('archive_list_load_failed');
         state.archives = result.archives;
         var detailEl = $('theater-detail-content');
         if (!detailEl || !detailEl.classList || !detailEl.classList.contains('is-leaving')) {
             renderMemoryArchives();
+        }
+    }
+    function syncStoryUrl(storyId) {
+        var url = new URL(window.location.href);
+        if (url.searchParams.get('story_id') !== storyId) {
+            url.searchParams.set('story_id', storyId);
+            window.history.replaceState(null, '', url.toString());
         }
     }
     var storySelectionEpoch = 0;
@@ -550,6 +575,7 @@
                 pendingLocaleDetailRender = false;
                 setDetailLeaving(detailEl, false);
                 state.session = null;
+                memoryArchivesRequestEpoch += 1;
                 state.archives = [];
                 renderDetail(false);
                 detailRendered = true;
@@ -560,6 +586,7 @@
                     await leaveDone;
                     if (state.storyId !== storyId || selectionCharacterEpoch !== characterEpoch || selectionEpoch !== storySelectionEpoch) return false;
                     state.session = null;
+                    memoryArchivesRequestEpoch += 1;
                     state.archives = [];
                     setDetailLeaving(detailEl, false);
                     finishDetailTransition(selectionEpoch, true);
@@ -567,9 +594,7 @@
                     detailRendered = true;
                     setStatus('theater.ready', '就绪');
                     if (selectedStory().forget_pending) setFeedback(t('theater.storyMemoryForgetFailed', '剧本记忆删除失败，请重试。'), true);
-                    var memoryUrl = new URL(window.location.href);
-                    memoryUrl.searchParams.set('story_id', storyId);
-                    window.history.replaceState(null, '', memoryUrl.toString());
+                    syncStoryUrl(storyId);
                     return true;
                 }
                 var result;
@@ -581,6 +606,7 @@
                     await leaveDone;
                     if (state.storyId !== storyId || selectionCharacterEpoch !== characterEpoch || selectionEpoch !== storySelectionEpoch) return false;
                     state.session = null;
+                    memoryArchivesRequestEpoch += 1;
                     state.archives = [];
                     setDetailLeaving(detailEl, false);
                     finishDetailTransition(selectionEpoch, true);
@@ -613,16 +639,18 @@
                     }
                 }
                 else if (result._status !== 404) loadWarning = true;
-                // Session 就绪且旧详情淡出完成后立即展示新剧简介与按钮条，不让可能较慢的归档请求把详情区长时间卡在透明不可交互态。
+                // Session 就绪且旧详情淡出完成后立即展示新剧简介、按钮条并同步地址栏，不让慢归档请求阻塞提前交互或导致地址停在旧剧本。
                 await leaveDone;
                 if (state.storyId !== storyId || selectionCharacterEpoch !== characterEpoch || selectionEpoch !== storySelectionEpoch) return false;
                 state.session = nextSession;
                 if (state.pendingEnd === prevPendingEnd) state.pendingEnd = nextPendingEnd;
+                memoryArchivesRequestEpoch += 1;
                 state.archives = [];
                 setDetailLeaving(detailEl, false);
                 finishDetailTransition(selectionEpoch, true);
                 renderDetail(shouldTransition);
                 detailRendered = true;
+                syncStoryUrl(storyId);
                 try {
                     await loadMemoryArchives(storyId, selectionCharacterEpoch, selectionEpoch);
                 } catch (_) {
@@ -639,8 +667,10 @@
                 setStatus('theater.ready', '就绪');
                 if (loadWarning) setFeedback(t('theater.sessionLoadFailed', '演绎进度读取失败，请重试。'), true);
                 var url = new URL(window.location.href);
-                url.searchParams.set('story_id', storyId);
-                window.history.replaceState(null, '', url.toString());
+                if (url.searchParams.get('story_id') !== storyId) {
+                    url.searchParams.set('story_id', storyId);
+                    window.history.replaceState(null, '', url.toString());
+                }
                 if (state.pendingEnd && state.pendingEnd.story_id === storyId) maybePromptMemory().catch(function () {
                     setFeedback(t('theater.sessionLoadFailed', '演绎进度读取失败，请重试。'), true);
                 });

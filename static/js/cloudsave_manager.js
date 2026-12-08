@@ -1871,6 +1871,10 @@
         renderSummary(state.summary);
     }
 
+    function canCommitSupersededSummary(gen) {
+        return gen > committedSummaryGeneration && !activeSummaryLeave;
+    }
+
     function clearCloudsaveListLeave(list, options) {
         const flushLocale = !options || options.flushLocale !== false;
         if (activeSummaryLeave) {
@@ -1938,7 +1942,7 @@
             if (generation !== summaryLoadGeneration) {
                 // Do not drop a fresher summary while a newer superseding request is still in flight
                 // (unless that newer request is already running its own swap leave).
-                if (generation > committedSummaryGeneration && !activeSummaryLeave) {
+                if (canCommitSupersededSummary(generation)) {
                     commitSummary(summary, false);
                     swapped = true;
                 }
@@ -1952,7 +1956,7 @@
                     activeSummaryLeave = leave;
                     await leave.done;
                     if (generation !== summaryLoadGeneration) {
-                        if (generation > committedSummaryGeneration && !activeSummaryLeave) {
+                        if (canCommitSupersededSummary(generation)) {
                             commitSummary(summary, false);
                             swapped = true;
                         }
@@ -1974,14 +1978,12 @@
             if (silent) {
                 if (pendingVisibleRefreshGeneration > 0) {
                     const retryFromGeneration = generation;
-                    const retryAnimate = pendingVisibleRefreshAnimate;
-                    pendingVisibleRefreshGeneration = 0;
-                    pendingVisibleRefreshAnimate = false;
-                    // A silent background refresh superseded an undelivered visible refresh and failed:
-                    // retry visibly instead of silently dropping the update.
+                    // Keep pendingVisibleRefreshGeneration intact until a summary commits or a visible
+                    // failure alerts, so another silent refresh starting before this microtask still
+                    // retries visibly if it also fails.
                     Promise.resolve().then(() => {
-                        if (summaryLoadGeneration === retryFromGeneration) {
-                            loadSummary({ userRefresh: retryAnimate });
+                        if (summaryLoadGeneration === retryFromGeneration && pendingVisibleRefreshGeneration > 0) {
+                            loadSummary({ userRefresh: pendingVisibleRefreshAnimate });
                         }
                     });
                 }
