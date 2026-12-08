@@ -1856,6 +1856,25 @@
     }
 
     let summaryLoadGeneration = 0;
+    let activeSummaryLeave = null;
+
+    function clearCloudsaveListLeave(list) {
+        if (activeSummaryLeave) {
+            const pending = activeSummaryLeave;
+            activeSummaryLeave = null;
+            pending.cancel();
+        }
+        if (!list) return;
+        if (window.NekoUI && typeof window.NekoUI.clearSwapLeave === 'function') {
+            window.NekoUI.clearSwapLeave(list);
+            return;
+        }
+        if (list.classList && typeof list.classList.contains === 'function'
+            && list.classList.contains('nk-swap-leaving')) {
+            list.classList.remove('nk-swap-leaving');
+            list.inert = false;
+        }
+    }
 
     async function loadSummary(options = {}) {
         const opts = options && typeof options === 'object' && !(options instanceof Event) ? options : {};
@@ -1868,6 +1887,22 @@
             && window.NekoUI && typeof window.NekoUI.beginSwapLeave === 'function'
             ? window.NekoUI.beginSwapLeave(list)
             : null;
+        if (leave) {
+            activeSummaryLeave = leave;
+        } else {
+            // Release any pending leave state from a superseded userRefresh so
+            // silent/non-animated refreshes never leave #cloudsave-list invisible or inert.
+            clearCloudsaveListLeave(list);
+        }
+        const releaseOwnedLeave = () => {
+            if (generation !== summaryLoadGeneration) return;
+            if (leave) {
+                if (activeSummaryLeave === leave) activeSummaryLeave = null;
+                leave.cancel();
+            } else {
+                clearCloudsaveListLeave(list);
+            }
+        };
         let swapped = false;
         try {
             const summary = await requestJson('/api/cloudsave/summary');
@@ -1879,14 +1914,16 @@
             state.summary = summary;
             const shouldAnimate = !silent && (userRefresh || !hadSummary);
             if (shouldAnimate && list && window.NekoUI && typeof window.NekoUI.smoothSwap === 'function') {
+                if (activeSummaryLeave === leave) activeSummaryLeave = null;
                 window.NekoUI.smoothSwap(list, () => renderSummary(summary), { content: list });
             } else {
+                clearCloudsaveListLeave(list);
                 renderSummary(summary);
             }
             swapped = true;
             return summary;
         } catch (error) {
-            if (leave && generation === summaryLoadGeneration) leave.cancel();
+            releaseOwnedLeave();
             if (silent) {
                 throw error;
             }
@@ -1904,7 +1941,7 @@
             );
             return null;
         } finally {
-            if (leave && !swapped && generation === summaryLoadGeneration) leave.cancel();
+            if (!swapped) releaseOwnedLeave();
         }
     }
 

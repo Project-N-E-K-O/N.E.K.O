@@ -571,6 +571,23 @@ test('already imported rows cannot be selected and pagination deduplicates resul
     assert.equal(h.button('loadMore').hidden, true);
 });
 
+test('loadMore preserves an existing page-1 selection and keeps import enabled', async () => {
+    const h = harness(); h.window.RemoteVoiceManager.openImport(); h.resolve(0, h.ctx); await tick();
+    h.resolve(1, { success: true, voices: [{ voice_id: 'first', name: 'First' }], next_cursor: 'page2' }); await tick();
+    const firstRadio = h.panel().querySelectorAll('input').find(input => input.type === 'radio');
+    firstRadio.checked = true; firstRadio.dispatch('change');
+    assert.equal(h.button('importSelected').disabled, false);
+    h.button('loadMore').dispatch('click');
+    assert.equal(h.button('importSelected').disabled, true);
+    h.resolve(2, { success: true, voices: [{ voice_id: 'second', name: 'Second' }] }); await tick();
+    assert.equal(firstRadio.checked, true);
+    assert.equal(h.button('importSelected').disabled, false);
+    h.button('importSelected').dispatch('click');
+    assert.equal(JSON.parse(h.requests[3].options.body).remote_voice_id, 'first');
+    h.resolve(3, { success: true, verification: 'verified' }); await tick();
+    h.window.RemoteVoiceManager.close();
+});
+
 test('provider switch retires old dialog and international CosyVoice keeps the entry', async () => {
     const h = harness(); h.window.RemoteVoiceManager.openImport();
     h.provider.value = 'cosyvoice_intl'; h.provider.dispatch('change'); await tick();

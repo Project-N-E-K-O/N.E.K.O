@@ -311,10 +311,24 @@
         return appended;
     }
 
+    function clearRowsLeave(state) {
+        if (!state || !state.rows) return;
+        if (root.NekoUI && typeof root.NekoUI.clearSwapLeave === 'function') {
+            root.NekoUI.clearSwapLeave(state.rows);
+            return;
+        }
+        if (state.rows.classList && typeof state.rows.classList.contains === 'function'
+            && state.rows.classList.contains('nk-swap-leaving')) {
+            state.rows.classList.remove('nk-swap-leaving');
+            state.rows.inert = false;
+        }
+    }
+
     function swapListRows(state, mutate, contentTarget) {
         if (state.scroller && root.NekoUI && typeof root.NekoUI.smoothSwap === 'function') {
             root.NekoUI.smoothSwap(state.scroller, mutate, { content: contentTarget });
         } else {
+            clearRowsLeave(state);
             mutate();
         }
     }
@@ -367,16 +381,20 @@
         const operation = operations.begin(state.provider);
         const query = state.search.value.trim();
         const searchDeadline = query ? setTimeout(() => operation.controller.abort(), operations.timeout) : null;
-        state.selection = null; state.status.textContent = t('loading'); state.status.classList.remove('remote-voice-error');
+        state.status.textContent = t('loading'); state.status.classList.remove('remote-voice-error');
         let leave = null;
         if (!append) {
+            state.selection = null;
             if (state.rows.children.length > 0 && root.NekoUI && typeof root.NekoUI.beginSwapLeave === 'function') {
                 state.rows.querySelectorAll('input[type="radio"]:checked').forEach(radio => { radio.checked = false; });
                 leave = root.NekoUI.beginSwapLeave(state.rows);
             }
             if (!leave) {
+                clearRowsLeave(state);
                 state.voices = []; state.nextCursor = null; renderRows(state);
             }
+        } else {
+            clearRowsLeave(state);
         }
         busy(state, true);
         let swapped = false;
@@ -445,7 +463,10 @@
             }
         } finally {
             clearTimeout(searchDeadline);
-            if (leave && !swapped && active === state && operations.current === operation) leave.cancel();
+            if (!swapped && active === state && operations.current === operation) {
+                if (leave) leave.cancel();
+                else clearRowsLeave(state);
+            }
             if (active === state && operations.current === operation) busy(state, false);
         }
     }

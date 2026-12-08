@@ -22,6 +22,7 @@
  *   NekoUI.playLeave(element, done)                       收起动效播完再做 done（比如摘掉元素）
  *   NekoUI.leaveGhost(element)                            元素马上要被旧代码摘掉：原地留一个替身淡出
  *   NekoUI.beginSwapLeave(target)                         异步刷新/切换前淡出旧内容并锁住交互，返回 { done, cancel }
+ *   NekoUI.clearSwapLeave(target)                         主动清理节点或节点列表上挂起的退场态（nk-swap-leaving / inert）
  *   NekoUI.smoothSwap(container, mutate, options)         同步改 DOM + 自动高度平滑过渡 + 换内容双主题渐入（防瞬切）
  *   NekoUI.smoothInlineSize(element, mutate)              状态按钮改文案时若宽度变化，用 WAAPI 平滑展开/缩回（不与 is-just-lit 冲突）
  *   NekoUI.revealSwap(target)                             重播单个或一批节点的 .nk-swap-enter 渐入动效
@@ -1222,6 +1223,10 @@
     // 3. smoothSwap(container, mutate, options)：同步量高 -> 同步执行 mutate() -> 平滑容器高度 -> 播新内容渐入。
     function clearSwapLeave(node) {
         if (!node) return;
+        if (typeof node.length === 'number' && !node.nodeType) {
+            Array.from(node).forEach(clearSwapLeave);
+            return;
+        }
         if (typeof node._nekoSwapLeaveCancel === 'function') {
             node._nekoSwapLeaveCancel();
         } else {
@@ -1230,6 +1235,14 @@
                 node.inert = node._nekoSwapLeaveWasInert;
                 delete node._nekoSwapLeaveWasInert;
             }
+        }
+    }
+
+    function clearSwapLeaveTree(root) {
+        if (!root) return;
+        clearSwapLeave(root);
+        if (typeof root.querySelectorAll === 'function') {
+            root.querySelectorAll('.nk-swap-leaving').forEach(clearSwapLeave);
         }
     }
 
@@ -1243,12 +1256,13 @@
         target.inert = true;
         target.classList.add('nk-swap-leaving');
         const cancel = () => {
+            if (target._nekoSwapLeaveCancel !== cancel) return;
+            target._nekoSwapLeaveCancel = null;
             target.classList.remove('nk-swap-leaving');
             if (target._nekoSwapLeaveWasInert !== undefined) {
                 target.inert = target._nekoSwapLeaveWasInert;
                 delete target._nekoSwapLeaveWasInert;
             }
-            if (target._nekoSwapLeaveCancel === cancel) target._nekoSwapLeaveCancel = null;
         };
         target._nekoSwapLeaveCancel = cancel;
         let alreadyFaded = false;
@@ -1372,7 +1386,7 @@
                 : (opts.content !== undefined ? opts.content : container)
         );
         if (!container || !container.isConnected || typeof container.getBoundingClientRect !== 'function' || prefersReducedMotion()) {
-            clearSwapLeave(container);
+            clearSwapLeaveTree(container);
             if (runMutate) runMutate();
             if (opts.content !== null) {
                 const rawTarget = resolveContent();
@@ -1401,7 +1415,7 @@
             }
         }
 
-        clearSwapLeave(container);
+        clearSwapLeaveTree(container);
         if (runMutate) runMutate();
 
         if (animateHeight && container.isConnected) {
@@ -1917,6 +1931,7 @@
         playLeave,
         leaveGhost,
         beginSwapLeave,
+        clearSwapLeave,
         revealSwap,
         smoothSwap,
         smoothInlineSize

@@ -2723,6 +2723,9 @@ async function loadVoices() {
         : null;
 
     if (!leave) {
+        if (window.NekoUI && typeof window.NekoUI.clearSwapLeave === 'function') {
+            window.NekoUI.clearSwapLeave(container);
+        }
         // 首次空载或无动效环境：显示加载状态
         const loadingText = window.t ? window.t('voice.loading') : '加载中...';
         container.textContent = '';
@@ -3206,7 +3209,12 @@ async function loadVoices() {
         });
         swapped = true;
     } finally {
-        if (leave && !swapped && generation === voiceListLoadGeneration) leave.cancel();
+        if (!swapped && generation === voiceListLoadGeneration) {
+            if (leave) leave.cancel();
+            else if (window.NekoUI && typeof window.NekoUI.clearSwapLeave === 'function') {
+                window.NekoUI.clearSwapLeave(container);
+            }
+        }
         if (refreshBtn && generation === voiceListLoadGeneration) refreshBtn.disabled = false;
     }
 }
@@ -3228,6 +3236,10 @@ async function deleteVoice(voiceId, voiceName) {
 
     // 禁用刷新按钮
     if (refreshBtn) refreshBtn.disabled = true;
+
+    if (window.NekoUI && typeof window.NekoUI.clearSwapLeave === 'function') {
+        window.NekoUI.clearSwapLeave(container);
+    }
 
     // 显示删除中状态
     container.textContent = '';
