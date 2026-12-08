@@ -735,6 +735,17 @@
 :root .nk-btn--ghost { color: var(--nk-ink-2); }
 :root .nk-btn--ghost:hover { background: var(--nk-primary-soft); filter: none; box-shadow: none; }
 :root .nk-btn--danger { color: var(--nk-danger); background: var(--nk-danger-soft); border-color: transparent; }
+/* 禁用的主按钮不点亮：点亮是「开着、可用、本屏最重要的那一个」，点不了的东西不该亮着。和禁用的次要按钮一个样子
+   （抬起一层的底、细边、主色的字、整颗 .45），角上没有星，右上角恢复圆角。正在执行中的（刚被点亮、aria-busy、is-loading）不算，保持点亮。
+   选择器带 :root：要压过上面右上角直角的 !important，夜间还要压过 dark-mode.css 里给所有按钮的规则 */
+:root .nk-btn--primary[disabled]:not(.is-just-lit):not([aria-busy="true"]):not(.is-loading) {
+  background: var(--nk-surface-2);
+  color: var(--nk-primary-ink-base);
+  border-color: var(--nk-edge);
+  box-shadow: none;
+  border-top-right-radius: var(--nk-btn-r) !important;
+}
+:root .nk-btn--primary[disabled]:not(.is-just-lit):not([aria-busy="true"]):not(.is-loading)::after { display: none; }
 
 /* 圆形图标按钮 */
 :root .nk-iconbtn {
