@@ -708,9 +708,13 @@ select {
   padding: 3px 10px;
   border-radius: var(--nk-r-pill);
   background: var(--nk-primary-soft);
-  color: var(--nk-primary-ink-base);
+  color: var(--nk-ink);
   font: var(--nk-type-value);
   font-variant-numeric: tabular-nums;
+}
+
+[data-theme="dark"] .resource-progress-step {
+  color: var(--nk-primary-ink-base);
 }
 
 .resource-progress-targets {

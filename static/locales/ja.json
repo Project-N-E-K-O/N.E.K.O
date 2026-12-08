@@ -3765,7 +3765,7 @@
         "providerUnavailable": "クラウドセーブは現在利用できません。このページではローカル概要のみ表示します。",
         "providerSteamAutoCloudReady": "Steam Cloud は接続済みです。アップロードすると今すぐローカルクラウドスナップショットへ書き込み、Steam 経由でゲーム終了後に Steam が自動でクラウドへアップロードします。",
         "providerSteamAutoCloudOffline": "ローカルクラウドスナップショットは利用できますが、Steam Cloud は現在接続されていません。Steam にログインした状態で Steam からゲームを起動すると、Steam がスナップショットを自動でアップロードまたはダウンロードできます。",
-        "providerSteamAutoCloudSourceLaunch": "開発モードで起動中です。この画面の操作はローカルのスナップショットのみを更新し、Steam Cloud へ直接同期しません（Steam ログイン時は終了時に補助ツールが同期する場合があります）。自動同期を使うには Steam から起動して正常終了してください。",
+        "providerSteamAutoCloudSourceLaunch": "開発モードで起動中です。「スナップショットを作成」はローカルの一時保存のみを更新し、「スナップショットを適用」はその一時保存からローカルのキャラクターデータを上書きします。いずれも Steam Cloud へ直接同期しません（Steam ログイン時は終了時に補助ツールが同期する場合があります）。自動同期を使うには Steam から起動して正常終了してください。",
         "providerSnapshotScope": "ここではキャラクターごとのローカルおよびクラウド保存スナップショットを管理できます。",
         "providerSnapshotSequence": "スナップショット番号: {{sequence}}。",
         "providerSnapshotExportedAt": "エクスポート時刻: {{time}}。",

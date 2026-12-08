@@ -1360,7 +1360,6 @@
             finished = true;
             clearTimeout(timer);
             node.removeEventListener('transitionend', onEnd);
-            node.removeEventListener('transitioncancel', onEnd);
             node.style.height = prevHeight;
             node.style.boxSizing = prevBoxSizing;
             node.style.overflow = prevOverflow;
@@ -1372,7 +1371,6 @@
             cleanup();
         };
         node.addEventListener('transitionend', onEnd);
-        node.addEventListener('transitioncancel', onEnd);
         timer = setTimeout(cleanup, durationMs + 80);
         node._nekoHeightDone = cleanup;
     }

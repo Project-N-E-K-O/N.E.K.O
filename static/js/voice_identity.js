@@ -1823,6 +1823,10 @@
             const reconciled = await reconcileStatus();
             if (!reconciled || state.requestedEnabled !== desired) {
                 elements.filter.checked = state.requestedEnabled;
+                if (!state.requestedEnabled && elements.filter.nextElementSibling
+                    && window.NekoUI && typeof window.NekoUI.cancelFlash === 'function') {
+                    window.NekoUI.cancelFlash(elements.filter.nextElementSibling);
+                }
                 setMessage(
                     translate('voiceIdentity.requestFailed', '操作失败，请稍后重试。'),
                     true
@@ -2046,6 +2050,7 @@
             error: enrollmentErrorMessage,
             stream: () => state.mediaStream,
             enrolling: () => state.busy || state.enrollmentId || state.cancelPending,
+            hasProfile: () => Boolean(state.profileAvailable || state.profileId),
             initializationError: () => state.initializationError,
             microphone: ensureMicrophone, capture: capturePcm16,
             pause: pauseMicrophone, stop: stopMicrophone,

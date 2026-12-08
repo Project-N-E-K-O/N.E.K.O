@@ -3765,7 +3765,7 @@
         "providerUnavailable": "Cloud save is currently unavailable. This page only shows local summaries.",
         "providerSteamAutoCloudReady": "Steam Cloud is connected. Upload writes the local cloud snapshot now, and Steam will upload it automatically after you exit the game through Steam.",
         "providerSteamAutoCloudOffline": "Local cloud snapshots are available, but Steam Cloud is not currently connected. Start the game from Steam while logged in if you want Steam to upload or download snapshots automatically.",
-        "providerSteamAutoCloudSourceLaunch": "Running in developer mode: actions on this page only update local snapshots and do not sync directly to Steam Cloud (a desktop helper may assist on exit when Steam is signed in). Launch and exit via Steam for automatic cloud sync.",
+        "providerSteamAutoCloudSourceLaunch": "Running in developer mode: Prepare snapshot only writes to local staging, and Apply snapshot overwrites local character data from that staged snapshot; neither syncs directly to Steam Cloud (a desktop helper may assist on exit when Steam is signed in). Launch and exit via Steam for automatic cloud sync.",
         "providerSnapshotScope": "Manage local and cloud save snapshots for each character here.",
         "providerSnapshotSequence": "Sequence {{sequence}}.",
         "providerSnapshotExportedAt": "Exported {{time}}.",

@@ -107,8 +107,10 @@ function notifyApiSettingsKeyBookFocus(win) {
 }
 
 // 打开API设置页（带弹窗拦截回退）
+let noApiModalHideEpoch = 0;
 function openApiSettings(options = {}) {
     const focusKeyBook = !!(options && options.focusKeyBook);
+    const triggerButton = options && options.triggerButton ? options.triggerButton : null;
     const url = focusKeyBook ? '/api_key?focus=key_book' : '/api_key';
     const windowName = 'neko_api_key';
     const features = typeof window.buildApiKeySettingsWindowFeatures === 'function'
@@ -119,7 +121,21 @@ function openApiSettings(options = {}) {
         : window.open(url, windowName, features);
     if (win) {
         const modal = document.getElementById('noApiModal');
-        if (modal) modal.style.display = 'none';
+        if (modal && modal.style.display !== 'none') {
+            const hideEpoch = ++noApiModalHideEpoch;
+            const modalPrimaryBtn = triggerButton && modal.contains(triggerButton)
+                ? triggerButton
+                : modal.querySelector('.no-api-modal-btn.is-just-lit');
+            const hideModalNow = () => {
+                if (hideEpoch !== noApiModalHideEpoch) return;
+                modal.style.display = 'none';
+            };
+            if (modalPrimaryBtn && window.NekoUI && typeof window.NekoUI.waitFlash === 'function') {
+                window.NekoUI.waitFlash(modalPrimaryBtn).then(hideModalNow, hideModalNow);
+            } else {
+                hideModalNow();
+            }
+        }
         if (typeof win.focus === 'function') {
             try {
                 win.focus();
@@ -1504,7 +1520,10 @@ if (window.i18n && window.i18n.isInitialized) {
         }
         if (!hasCloneApi) {
             const modal = document.getElementById('noApiModal');
-            if (modal) modal.style.display = 'flex';
+            if (modal) {
+                noApiModalHideEpoch += 1;
+                modal.style.display = 'flex';
+            }
         }
         await refreshVoiceCloneProviderNotice(
             document.getElementById('voiceProvider'),
@@ -1726,12 +1745,12 @@ function switchVoiceSource(source) {
 
     if (currentVoiceSource === 'design') {
         if (cloneMethodRow) cloneMethodRow.style.display = 'none';
-        if (fileCloneSection) fileCloneSection.style.display = 'none';
-        if (directLinkCloneSection) directLinkCloneSection.style.display = 'none';
-        if (voiceDesignSection) voiceDesignSection.style.display = 'block';
+        if (fileCloneSection) { fileCloneSection.style.display = 'none'; fileCloneSection.inert = true; }
+        if (directLinkCloneSection) { directLinkCloneSection.style.display = 'none'; directLinkCloneSection.inert = true; }
+        if (voiceDesignSection) { voiceDesignSection.style.display = 'block'; voiceDesignSection.inert = false; }
     } else {
         if (cloneMethodRow) cloneMethodRow.style.display = '';
-        if (voiceDesignSection) voiceDesignSection.style.display = 'none';
+        if (voiceDesignSection) { voiceDesignSection.style.display = 'none'; voiceDesignSection.inert = true; }
         switchCloneMethod(currentCloneMethod);
     }
     normalizePrefixInputForProvider();
@@ -1787,7 +1806,9 @@ function switchCloneMethod(method) {
 
     if (currentVoiceSource === 'design') {
         fileCloneSection.style.display = 'none';
+        fileCloneSection.inert = true;
         directLinkCloneSection.style.display = 'none';
+        directLinkCloneSection.inert = true;
         return;
     }
 
@@ -1799,7 +1820,9 @@ function switchCloneMethod(method) {
         btnDirectLinkClone.setAttribute('aria-selected', 'false');
         btnDirectLinkClone.setAttribute('tabindex', '-1');
         fileCloneSection.style.display = 'block';
+        fileCloneSection.inert = false;
         directLinkCloneSection.style.display = 'none';
+        directLinkCloneSection.inert = true;
     } else {
         btnFileClone.classList.remove('active');
         btnFileClone.setAttribute('aria-selected', 'false');
@@ -1808,7 +1831,9 @@ function switchCloneMethod(method) {
         btnDirectLinkClone.setAttribute('aria-selected', 'true');
         btnDirectLinkClone.setAttribute('tabindex', '0');
         fileCloneSection.style.display = 'none';
+        fileCloneSection.inert = true;
         directLinkCloneSection.style.display = 'block';
+        directLinkCloneSection.inert = false;
     }
 }
 
@@ -2287,7 +2312,10 @@ window.addEventListener('message', function (event) {
     }
 });
 
-function showVoicePreviewErrorNotice(message) {
+function showVoicePreviewErrorNotice(message, options = {}) {
+    const returnButton = options && options.triggerButton ? options.triggerButton
+        : (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    const returnVoiceId = options && options.voiceId ? String(options.voiceId) : '';
     if (activeVoicePreviewNotice) {
         activeVoicePreviewNotice.dispose();
     }
@@ -2342,7 +2370,43 @@ function showVoicePreviewErrorNotice(message) {
     let closed = false;
     let cleaned = false;
 
-    function cleanup() {
+    function restorePreviewNoticeFocus() {
+        const canFocus = (el) => Boolean(
+            el && el.isConnected && !el.disabled && !el.hidden
+            && typeof el.focus === 'function'
+            && (!el.closest || !el.closest('[inert]'))
+        );
+        if (canFocus(returnButton)) {
+            returnButton.focus();
+            return;
+        }
+        if (returnVoiceId) {
+            const list = document.getElementById('voice-list-container');
+            if (list && typeof list.querySelectorAll === 'function') {
+                const items = Array.from(list.querySelectorAll('.voice-list-item'));
+                const matched = items.find(node => node.dataset && node.dataset.voiceId === returnVoiceId);
+                if (matched) {
+                    const replacementBtn = matched.querySelector('.voice-preview-btn');
+                    if (canFocus(replacementBtn)) {
+                        replacementBtn.focus();
+                        return;
+                    }
+                    if (canFocus(matched)) {
+                        matched.focus();
+                        return;
+                    }
+                }
+            }
+        }
+        const fallback = document.querySelector('#voice-list-container .voice-preview-btn:not(:disabled)')
+            || document.querySelector('#voice-list-container .voice-list-item')
+            || document.getElementById('refresh-voices-btn');
+        if (canFocus(fallback)) {
+            fallback.focus();
+        }
+    }
+
+    function cleanup(shouldRestoreFocus = true) {
         if (cleaned) return;
         cleaned = true;
         document.removeEventListener('keydown', onKeydown, true);
@@ -2351,6 +2415,9 @@ function showVoicePreviewErrorNotice(message) {
         }
         if (activeVoicePreviewNotice && activeVoicePreviewNotice.backdrop === backdrop) {
             activeVoicePreviewNotice = null;
+        }
+        if (shouldRestoreFocus) {
+            restorePreviewNoticeFocus();
         }
     }
 
@@ -2407,7 +2474,7 @@ function showVoicePreviewErrorNotice(message) {
 
     function dispose() {
         closed = true;
-        cleanup();
+        cleanup(false);
     }
 
     function onKeydown(event) {
@@ -2677,7 +2744,8 @@ async function playPreview(voiceId, btn, options = {}) {
                 console.error('Audio play error:', e);
                 const errorMsg = e?.message || e?.toString();
                 showVoicePreviewErrorNotice(
-                    window.t ? window.t('voice.playFailed', { error: errorMsg }) : '播放失败: ' + errorMsg
+                    window.t ? window.t('voice.playFailed', { error: errorMsg }) : '播放失败: ' + errorMsg,
+                    { triggerButton: btn, voiceId: voiceIdKey }
                 );
                 return;
             }
@@ -2691,7 +2759,8 @@ async function playPreview(voiceId, btn, options = {}) {
         console.error('Preview error:', error);
         const errorMsg = error?.message || error?.toString();
         showVoicePreviewErrorNotice(
-            window.t ? window.t('voice.previewFailed', { error: errorMsg }) : '预览失败: ' + errorMsg
+            window.t ? window.t('voice.previewFailed', { error: errorMsg }) : '预览失败: ' + errorMsg,
+            { triggerButton: btn, voiceId: voiceIdKey }
         );
         finishVoicePreviewSession(session);
     }
@@ -2703,8 +2772,20 @@ async function loadVoices() {
     const generation = ++voiceListLoadGeneration;
     const container = document.getElementById('voice-list-container');
     const refreshBtn = document.getElementById('refresh-voices-btn');
+    const externalRefreshStatus = document.getElementById('voice-list-refresh-status');
 
     if (!container) return;
+
+    const setExternalRefreshStatus = (visible) => {
+        if (!externalRefreshStatus) return;
+        if (visible) {
+            const label = externalRefreshStatus.querySelector('span') || externalRefreshStatus;
+            label.textContent = window.t ? window.t('voice.loading') : '加载中...';
+            externalRefreshStatus.hidden = false;
+        } else {
+            externalRefreshStatus.hidden = true;
+        }
+    };
 
     const applyVoiceListSwap = (mutate) => {
         if (window.NekoUI && typeof window.NekoUI.smoothSwap === 'function') {
@@ -2722,7 +2803,11 @@ async function loadVoices() {
         ? window.NekoUI.beginSwapLeave(container)
         : null;
 
-    if (!leave) {
+    if (leave) {
+        // 旧列表淡出并锁交互期间，在离场容器之外展示轻柔的加载提示，避免慢接口下长时间面对空白区。
+        setExternalRefreshStatus(true);
+    } else {
+        setExternalRefreshStatus(false);
         if (window.NekoUI && typeof window.NekoUI.clearSwapLeave === 'function') {
             window.NekoUI.clearSwapLeave(container);
         }
@@ -3209,6 +3294,9 @@ async function loadVoices() {
         });
         swapped = true;
     } finally {
+        if (generation === voiceListLoadGeneration) {
+            setExternalRefreshStatus(false);
+        }
         if (!swapped && generation === voiceListLoadGeneration) {
             if (leave) leave.cancel();
             else if (window.NekoUI && typeof window.NekoUI.clearSwapLeave === 'function') {

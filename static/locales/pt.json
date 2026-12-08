@@ -3765,7 +3765,7 @@
         "providerUnavailable": "O salvamento na nuvem não está disponível no momento. Esta página mostra apenas resumos locais.",
         "providerSteamAutoCloudReady": "Steam Cloud está conectado. Upload grava o instantâneo da nuvem local agora, e o Steam irá carregá-lo automaticamente depois que você sair do jogo através do Steam.",
         "providerSteamAutoCloudOffline": "Instantâneos de nuvem local estão disponíveis, mas o Steam Cloud não está conectado no momento. Inicie o jogo no Steam enquanto estiver conectado se quiser que o Steam carregue ou baixe instantâneos automaticamente.",
-        "providerSteamAutoCloudSourceLaunch": "Modo de desenvolvimento: as ações desta página atualizam apenas snapshots locais e não sincronizam diretamente com o Steam Cloud (se o Steam estiver conectado, um assistente pode ajudar ao sair). Para sincronização automática, abra e feche o app pelo Steam.",
+        "providerSteamAutoCloudSourceLaunch": "Modo de desenvolvimento: \"Preparar snapshot\" grava apenas no armazenamento local temporário e \"Aplicar snapshot\" sobrescreve os dados locais do personagem a partir desse snapshot; nenhuma ação sincroniza diretamente com o Steam Cloud (se o Steam estiver conectado, um assistente pode ajudar ao sair). Para sincronização automática, abra e feche o app pelo Steam.",
         "providerSnapshotScope": "Gerencie aqui os snapshots locais e na nuvem de cada personagem.",
         "providerSnapshotSequence": "Sequência {{sequence}}.",
         "providerSnapshotExportedAt": "Exportado {{time}}.",

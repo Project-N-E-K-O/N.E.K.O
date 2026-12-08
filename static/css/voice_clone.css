@@ -836,6 +836,34 @@ button.api-provider-dropdown-option:disabled {
   letter-spacing: var(--nk-type-card-track);
 }
 
+.voice-list-refresh-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 10px;
+  margin-bottom: var(--nk-s-2);
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  opacity: 1;
+  transition: opacity var(--nk-t-fast) var(--nk-ease);
+}
+
+@starting-style {
+  .voice-list-refresh-status:not([hidden]) {
+    opacity: 0;
+  }
+}
+
+.voice-list-refresh-status[hidden] {
+  display: none;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity var(--nk-t-fast) var(--nk-ease),
+    display var(--nk-t-fast) allow-discrete;
+}
+
 .voice-list-bg {
   max-height: 440px;
   overflow-y: auto;
@@ -1014,6 +1042,13 @@ button.api-provider-dropdown-option:disabled {
   opacity: 1;
   cursor: progress;
   pointer-events: auto;
+}
+
+/* 试听进入播放态本身已是 --nk-lit 满底 + 白字；点亮动效只让上层柔光漫过，避免晴窗下底层渐变从 0 铺开导致白字短暂悬空 */
+:root .voice-preview-btn[data-preview-state="playing"].is-just-lit {
+  background-size: calc(var(--nk-wash-front-w) * 1.6) 100%, 100% 100% !important;
+  background-position: calc(var(--nk-wash) * 100% + (var(--nk-wash) - .5) * var(--nk-wash-front-w) * 1.6) 0, 0 0 !important;
+  transition: opacity var(--nk-t-base) var(--nk-ease), transform var(--nk-t-fast) var(--nk-ease) !important;
 }
 
 .voice-preview-btn[data-preview-state="playing"]::before {
@@ -1886,7 +1921,11 @@ button.api-provider-dropdown-option:disabled {
   .no-api-modal,
   .silence-modal-overlay,
   .silence-modal-overlay[style*="display: none"],
-  .silence-modal {
+  .silence-modal,
+  .api-provider-dropdown-menu,
+  .api-provider-dropdown-arrow,
+  .voice-list-refresh-status,
+  .voice-list-refresh-status[hidden] {
     transition: none !important;
   }
 }

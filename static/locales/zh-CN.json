@@ -3765,7 +3765,7 @@
         "providerUnavailable": "云存档当前不可用，页面只展示本地摘要。",
         "providerSteamAutoCloudReady": "Steam Cloud 已连接。上传会立即写入本地云快照，等你通过 Steam 退出游戏后，Steam 会自动把该快照上传到云端。",
         "providerSteamAutoCloudOffline": "本地云快照当前可用，但 Steam Cloud 还没有连接。若希望 Steam 自动上传或下载快照，请确保从 Steam 启动游戏并保持已登录状态。",
-        "providerSteamAutoCloudSourceLaunch": "当前为开发模式：本页操作仅更新本机快照，不会直接同步到 Steam Cloud（退出时若 Steam 已登录可能由辅助工具同步）；完整自动同步请通过 Steam 启动并正常退出。",
+        "providerSteamAutoCloudSourceLaunch": "当前为开发模式：「生成快照」仅写入本机暂存区，「应用快照」会用暂存快照覆盖本机角色数据；两者都不会直接同步到 Steam Cloud（退出时若 Steam 已登录可能由辅助工具同步）。完整自动同步请通过 Steam 启动并正常退出。",
         "providerSnapshotScope": "本页用于管理各角色的本地与云端存档快照。",
         "providerSnapshotSequence": "快照序号：{{sequence}}。",
         "providerSnapshotExportedAt": "导出时间：{{time}}。",

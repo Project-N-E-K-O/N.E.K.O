@@ -3765,7 +3765,7 @@
         "providerUnavailable": "El guardado en la nube no está disponible actualmente. Esta página solo muestra resúmenes locales.",
         "providerSteamAutoCloudReady": "Steam Cloud está conectado. Cargar escribe la instantánea de la nube local ahora y Steam la cargará automáticamente después de que salgas del juego a través de Steam.",
         "providerSteamAutoCloudOffline": "Hay instantáneas de la nube local disponibles, pero Steam Cloud no está conectado actualmente. Inicie el juego desde Steam mientras está conectado si desea que Steam cargue o descargue instantáneas automáticamente.",
-        "providerSteamAutoCloudSourceLaunch": "Modo de desarrollo: las acciones de esta página solo actualizan instantáneas locales y no sincronizan directamente con Steam Cloud (si Steam está abierto, un asistente puede ayudar al salir). Para la sincronización automática, inicia y cierra la app desde Steam.",
+        "providerSteamAutoCloudSourceLaunch": "Modo de desarrollo: «Preparar instantánea» solo guarda en el almacenamiento temporal local y «Aplicar instantánea» sobrescribe los datos locales del personaje desde esa instantánea; ninguna acción sincroniza directamente con Steam Cloud (si Steam está abierto, un asistente puede ayudar al salir). Para la sincronización automática, inicia y cierra la app desde Steam.",
         "providerSnapshotScope": "Aquí puedes gestionar las instantáneas locales y en la nube de cada personaje.",
         "providerSnapshotSequence": "Secuencia {{sequence}}.",
         "providerSnapshotExportedAt": "Exportado {{time}}.",

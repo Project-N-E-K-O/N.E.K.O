@@ -3765,7 +3765,7 @@
         "providerUnavailable": "클라우드 저장을 현재 사용할 수 없습니다. 이 페이지에는 로컬 요약만 표시됩니다.",
         "providerSteamAutoCloudReady": "Steam Cloud가 연결되었습니다. 업로드하면 지금 로컬 클라우드 스냅샷에 기록되며, Steam을 통해 게임을 종료한 뒤 Steam이 자동으로 클라우드에 업로드합니다.",
         "providerSteamAutoCloudOffline": "로컬 클라우드 스냅샷은 사용할 수 있지만 Steam Cloud는 현재 연결되어 있지 않습니다. Steam에 로그인한 상태로 Steam에서 게임을 실행하면 Steam이 스냅샷을 자동으로 업로드하거나 다운로드할 수 있습니다.",
-        "providerSteamAutoCloudSourceLaunch": "개발 모드로 실행 중입니다. 이 페이지의 작업은 로컬 스냅샷만 갱신하며 Steam Cloud로 직접 동기화되지 않습니다(Steam에 로그인된 경우 종료 시 보조 도구가 동기화할 수 있습니다). 자동 동기화는 Steam에서 실행 후 정상 종료해 주세요.",
+        "providerSteamAutoCloudSourceLaunch": "개발 모드로 실행 중입니다. '스냅샷 준비'는 로컬 임시 영역만 갱신하고 '스냅샷 적용'은 임시 스냅샷으로 로컬 캐릭터 데이터를 덮어씁니다. 두 작업 모두 Steam Cloud로 직접 동기화되지 않습니다(Steam에 로그인된 경우 종료 시 보조 도구가 동기화할 수 있습니다). 자동 동기화는 Steam에서 실행 후 정상 종료해 주세요.",
         "providerSnapshotScope": "이 페이지에서 캐릭터별 로컬 및 클라우드 저장 스냅샷을 관리합니다.",
         "providerSnapshotSequence": "스냅샷 번호: {{sequence}}.",
         "providerSnapshotExportedAt": "내보낸 시각: {{time}}.",

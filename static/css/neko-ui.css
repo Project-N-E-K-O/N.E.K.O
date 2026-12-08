@@ -747,6 +747,8 @@
 }
 :root .nk-btn--tonal:hover { background: color-mix(in srgb, var(--nk-primary) 28%, transparent); filter: none; }
 :root .nk-btn--tonal:active { background: color-mix(in srgb, var(--nk-primary) 34%, transparent); filter: none; }
+:root:not([data-theme="dark"]) .nk-btn--tonal:hover,
+:root:not([data-theme="dark"]) .nk-btn--tonal:active { color: var(--nk-ink); }
 :root .nk-btn--ghost { color: var(--nk-ink-2); }
 :root .nk-btn--ghost:hover { background: var(--nk-primary-soft); filter: none; box-shadow: none; }
 :root .nk-btn--danger { color: var(--nk-danger); background: var(--nk-danger-soft); border-color: transparent; }

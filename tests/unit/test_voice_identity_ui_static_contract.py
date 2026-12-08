@@ -208,7 +208,19 @@ def test_voice_identity_template_is_a_four_segment_enrollment_flow() -> None:
     )
     assert switch_focus_match is not None
     assert "outline: 2px solid var(--nk-primary-ink-base)" in switch_focus_match.group(1)
-    for theme in (light_theme, dark_theme):
+    def composite_rgba_on_hex(rgba_match: re.Match[str], base_hex: str) -> str:
+        r, g, b = (int(rgba_match.group(i)) for i in (1, 2, 3))
+        alpha = float(rgba_match.group(4))
+        br, bg, bb = (int(base_hex[i : i + 2], 16) for i in (1, 3, 5))
+        cr = round(r * alpha + br * (1.0 - alpha))
+        cg = round(g * alpha + bg * (1.0 - alpha))
+        cb = round(b * alpha + bb * (1.0 - alpha))
+        return f"#{cr:02x}{cg:02x}{cb:02x}"
+
+    for theme, step_token in (
+        (light_theme, "nk-ink"),
+        (dark_theme, "nk-primary-ink-base"),
+    ):
         assert _contrast_ratio(
             css_color(theme, "nk-ink"),
             css_color(theme, "nk-surface-solid"),
@@ -225,6 +237,23 @@ def test_voice_identity_template_is_a_four_segment_enrollment_flow() -> None:
             css_color(theme, "nk-ok"),
             css_color(theme, "nk-surface-solid"),
         ) >= 4.5
+        soft_match = re.search(
+            r"--nk-primary-soft:\s*rgb\(\s*(\d+)\s+(\d+)\s+(\d+)\s*/\s*([0-9.]+)\s*\)",
+            theme.group("body"),
+        )
+        assert soft_match is not None
+        step_bg = composite_rgba_on_hex(soft_match, css_color(theme, "nk-surface-solid"))
+        assert _contrast_ratio(css_color(theme, step_token), step_bg) >= 4.5
+    assert re.search(
+        r"\.resource-progress-step\s*\{[^}]*background:\s*var\(--nk-primary-soft\)[^}]*color:\s*var\(--nk-ink\)",
+        stylesheet,
+        re.DOTALL,
+    )
+    assert re.search(
+        r'\[data-theme="dark"\]\s+\.resource-progress-step\s*\{[^}]*color:\s*var\(--nk-primary-ink-base\)',
+        stylesheet,
+        re.DOTALL,
+    )
     assert re.search(
         r"\.primary-button\s*\{[^}]*color:\s*var\(--nk-on-lit\)[^}]*background:\s*var\(--nk-lit\)",
         stylesheet,

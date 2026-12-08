@@ -817,6 +817,7 @@ min-height:0}
 
 .theater-memory-row > div {
   display: grid;
+  flex: 1 1 auto;
   gap: 3px;
   min-width: 0;
 }
@@ -825,6 +826,7 @@ min-height:0}
   color: var(--nk-ink);
   font: var(--nk-type-row);
   letter-spacing: var(--nk-type-row-track);
+  overflow-wrap: anywhere;
 }
 
 .theater-memory-row span,

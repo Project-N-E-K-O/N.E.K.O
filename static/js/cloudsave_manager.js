@@ -1704,6 +1704,10 @@
                 if (localWs && cloudWs && localId && cloudId && localId !== cloudId) {
                     return true;
                 }
+                if (item.relation_state === 'diverged'
+                    && !(localWs && cloudWs && localId && cloudId && localId === cloudId)) {
+                    return true;
+                }
             }
         }
         return false;
@@ -1729,7 +1733,7 @@
                 setTranslatedText(
                     providerStatus,
                     'cloudsave.providerSteamAutoCloudSourceLaunch',
-                    'Developer mode: actions here only update local snapshots and do not sync directly to Steam Cloud (the desktop helper may upload staged snapshots on exit if Steam is signed in; launch and exit via Steam for automatic cloud sync).',
+                    'Developer mode: Prepare snapshot only writes to local staging and Apply snapshot overwrites local character data from that staged snapshot; neither syncs directly to Steam Cloud (the desktop helper may assist on exit if Steam is signed in). Launch and exit via Steam for automatic cloud sync.',
                 );
             } else if (isSteamAutoCloudBackend(summary) && isSteamAutoCloudSessionReady(summary)) {
                 setTranslatedText(
@@ -1857,6 +1861,7 @@
 
     let summaryLoadGeneration = 0;
     let activeSummaryLeave = null;
+    let pendingManualRefresh = false;
 
     function clearCloudsaveListLeave(list) {
         if (activeSummaryLeave) {
@@ -1883,17 +1888,12 @@
         const generation = ++summaryLoadGeneration;
         const list = document.getElementById('cloudsave-list');
         const hadSummary = Boolean(state.summary);
-        const leave = userRefresh && list && list.children.length > 0
-            && window.NekoUI && typeof window.NekoUI.beginSwapLeave === 'function'
-            ? window.NekoUI.beginSwapLeave(list)
-            : null;
-        if (leave) {
-            activeSummaryLeave = leave;
-        } else {
-            // Release any pending leave state from a superseded userRefresh so
-            // silent/non-animated refreshes never leave #cloudsave-list invisible or inert.
-            clearCloudsaveListLeave(list);
+        if (userRefresh) {
+            pendingManualRefresh = true;
         }
+        // Release any pending leave state from an earlier refresh immediately when a newer request takes over.
+        clearCloudsaveListLeave(list);
+        let leave = null;
         const releaseOwnedLeave = () => {
             if (generation !== summaryLoadGeneration) return;
             if (leave) {
@@ -1907,12 +1907,18 @@
         try {
             const summary = await requestJson('/api/cloudsave/summary');
             if (generation !== summaryLoadGeneration) return summary;
-            if (leave) {
-                await leave.done;
-                if (generation !== summaryLoadGeneration) return summary;
+            const shouldAnimate = !silent && (userRefresh || !hadSummary || pendingManualRefresh);
+            if (shouldAnimate && hadSummary && list && list.children.length > 0
+                && window.NekoUI && typeof window.NekoUI.beginSwapLeave === 'function') {
+                leave = window.NekoUI.beginSwapLeave(list);
+                if (leave) {
+                    activeSummaryLeave = leave;
+                    await leave.done;
+                    if (generation !== summaryLoadGeneration) return summary;
+                }
             }
             state.summary = summary;
-            const shouldAnimate = !silent && (userRefresh || !hadSummary);
+            pendingManualRefresh = false;
             if (shouldAnimate && list && window.NekoUI && typeof window.NekoUI.smoothSwap === 'function') {
                 if (activeSummaryLeave === leave) activeSummaryLeave = null;
                 window.NekoUI.smoothSwap(list, () => renderSummary(summary), { content: list });
@@ -1924,9 +1930,22 @@
             return summary;
         } catch (error) {
             releaseOwnedLeave();
+            if (generation !== summaryLoadGeneration) {
+                if (silent) {
+                    throw error;
+                }
+                return null;
+            }
             if (silent) {
+                if (pendingManualRefresh) {
+                    pendingManualRefresh = false;
+                    // A silent background refresh superseded an unresolved manual refresh and failed:
+                    // retry with a visible manual refresh instead of silently dropping the user's request.
+                    Promise.resolve().then(() => loadSummary({ userRefresh: true }));
+                }
                 throw error;
             }
+            pendingManualRefresh = false;
             const payload = error.payload || {};
             const message = translateErrorPayload(payload, payload.message || payload.error || error.message)
                 || payload.message

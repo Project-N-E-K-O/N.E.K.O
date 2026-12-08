@@ -301,11 +301,16 @@
                 summary.classList.toggle('is-next', !resourceBusy && inputSetupStarted && !inputReady && resourcesKey === 'voiceIdentity.resourcesReady');
             }
             const initFailed = typeof hooks.initializationError === 'function' && Boolean(hooks.initializationError());
+            const hasProfile = typeof hooks.hasProfile === 'function' && Boolean(hooks.hasProfile());
             const actionAllowed = !initFailed && !resourceBusy && !pending && !operation && !hooks.enrolling();
             const needsRepairAction = actionAllowed
                 && (resourcesKey === 'voiceIdentity.resourcesNeedRepair' || resourcesKey === 'voiceIdentity.resourcesReadyWakeRepair');
+            const needsInitialInputPanel = !hasProfile && !inputSetupStarted && !inputSetupVisible && !inputReady
+                && resourcesKey === 'voiceIdentity.resourcesReady';
             const needsPrepareAction = actionAllowed && !needsRepairAction
-                && (resourcesKey === 'voiceIdentity.resourcesChecking' || resourcesKey === 'voiceIdentity.resourcesNeeded');
+                && (resourcesKey === 'voiceIdentity.resourcesChecking'
+                    || resourcesKey === 'voiceIdentity.resourcesNeeded'
+                    || needsInitialInputPanel);
             const needsInputTestAction = actionAllowed && !needsRepairAction && !needsPrepareAction
                 && inputSetupVisible && !inputReady;
             const nextAction = needsRepairAction ? 'repair'
@@ -632,7 +637,11 @@
                 ? t('voiceIdentity.resourceRepairingHelp', 'Downloading and verifying missing voice models, then checking whether they can load. Verified downloads are kept if cancelled.')
                 : t('voiceIdentity.resourcePreparingHelp', 'Preparing voice resources. Test your microphone below when loading finishes. The first load may take a little time.');
             requestAbort = new AbortController(); render();
-            if (kind === 'prepare') document.getElementById('voice-input-title')?.focus?.({ preventScroll: true });
+            if (kind === 'prepare') {
+                const inputTitle = document.getElementById('voice-input-title');
+                inputTitle?.focus?.({ preventScroll: true });
+                revealFocusedControlAfterExpand(inputTitle);
+            }
             let ownedOperation = null;
             let completionResult = null;
             try {
@@ -757,6 +766,22 @@
             }
             return true;
         }
+        function revealFocusedControlAfterExpand(control) {
+            if (!control) return;
+            const revealIfNeeded = () => {
+                if (el['input-setup'].hidden) return;
+                if (document.activeElement !== control) return;
+                if (!isElementVisibleInViewport(control) && typeof control.scrollIntoView === 'function') {
+                    const reduced = typeof root.matchMedia === 'function' && root.matchMedia('(prefers-reduced-motion: reduce)').matches;
+                    control.scrollIntoView({ block: 'nearest', behavior: reduced ? 'auto' : 'smooth' });
+                }
+            };
+            if (root.NekoUI && typeof root.NekoUI.waitTransition === 'function') {
+                root.NekoUI.waitTransition(el['input-setup'], { property: 'block-size' }).then(revealIfNeeded);
+            } else {
+                revealIfNeeded();
+            }
+        }
         el.test.addEventListener('click', testInput);
         el['input-settings'].addEventListener('click', () => {
             if (pending || operation || hooks.enrolling()) return;
@@ -765,19 +790,7 @@
             inputSetupRequested = true;
             render();
             el.microphone.focus({ preventScroll: true });
-            const revealIfNeeded = () => {
-                if (el['input-setup'].hidden) return;
-                if (document.activeElement !== el.microphone) return;
-                if (!isElementVisibleInViewport(el.microphone) && typeof el.microphone.scrollIntoView === 'function') {
-                    const reduced = typeof root.matchMedia === 'function' && root.matchMedia('(prefers-reduced-motion: reduce)').matches;
-                    el.microphone.scrollIntoView({ block: 'nearest', behavior: reduced ? 'auto' : 'smooth' });
-                }
-            };
-            if (root.NekoUI && typeof root.NekoUI.waitTransition === 'function') {
-                root.NekoUI.waitTransition(el['input-setup'], { property: 'block-size' }).then(revealIfNeeded);
-            } else {
-                revealIfNeeded();
-            }
+            revealFocusedControlAfterExpand(el.microphone);
         });
         el['input-close'].addEventListener('click', () => {
             if (pending || operation || trialActive || hooks.enrolling()) return;

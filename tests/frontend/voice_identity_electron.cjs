@@ -220,12 +220,22 @@ app.whenReady().then(async () => {
     let guideLayout;
     try {
         await resizeViewport(320, 360);
+        const notesBeforeExpand = await win.webContents.executeJavaScript(`(() => {
+            const dialog = document.getElementById('voice-identity-guide');
+            const notesDetails = dialog.querySelector('details.voice-identity-guide-notes');
+            const summary = notesDetails ? notesDetails.querySelector('summary') : null;
+            return {
+                exists: Boolean(notesDetails && summary),
+                collapsedByDefault: Boolean(notesDetails && !notesDetails.open),
+            };
+        })()`);
+        assert.equal(notesBeforeExpand.exists, true, '320x360 usage guide: notes details and summary must exist');
+        assert.equal(notesBeforeExpand.collapsedByDefault, true, '320x360 usage guide: notes details must be collapsed by default');
+        await win.webContents.executeJavaScript("document.querySelector('#voice-identity-guide details.voice-identity-guide-notes > summary').click(); true;");
+        await waitFor("Boolean(document.querySelector('#voice-identity-guide details.voice-identity-guide-notes')?.open)");
         guideLayout = await win.webContents.executeJavaScript(`(() => {
             const dialog = document.getElementById('voice-identity-guide');
             const body = dialog.querySelector('.voice-identity-guide-body');
-            const notesDetails = dialog.querySelector('details.voice-identity-guide-notes');
-            const notesCollapsedByDefault = Boolean(notesDetails && !notesDetails.open);
-            if (notesDetails) notesDetails.open = true;
             const confirm = document.getElementById('voice-identity-guide-confirm');
             body.scrollTop = 0;
             const initialRule = document.getElementById('voice-identity-rule-note').getBoundingClientRect().toJSON();
@@ -234,7 +244,7 @@ app.whenReady().then(async () => {
             const x = Math.floor(confirmRect.left + confirmRect.width / 2);
             const y = Math.floor(confirmRect.top + confirmRect.height / 2);
             return {
-                notesCollapsedByDefault,
+                notesCollapsedByDefault: true,
                 viewport: { width: innerWidth, height: innerHeight },
                 dialog: dialog.getBoundingClientRect().toJSON(),
                 body: body.getBoundingClientRect().toJSON(),

@@ -20,6 +20,12 @@
   position: relative;
 }
 
+/* 长角色列表滚动时固定顶栏，确保刷新与窗口控制始终可见 */
+body.nk-standalone-page .nk-page-header {
+  position: sticky;
+  top: 0;
+}
+
 .header-actions {
   display: flex;
   align-items: center;
@@ -53,7 +59,9 @@
 
 .page-meta-row {
   display: flex;
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
   align-items: center;
   gap: var(--nk-s-2);
   margin-top: 0;
