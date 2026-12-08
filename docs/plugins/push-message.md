@@ -53,7 +53,7 @@ Results never expose internal transport names and never echo the message body or
 
 | Value | Meaning |
 |---|---|
-| `"chat"` | Parts render **verbatim** in the chat window as a chat bubble |
+| `"chat"` | The chat window shows the plugin's parts in a source-labeled bubble |
 | `"hud"`  | Parts show in the agent UI / HUD notification panel |
 | `[]` (default) | The user does **not** see the parts directly; with `ai_behavior="respond"` they see the AI's reply |
 
@@ -303,11 +303,11 @@ Resolution order is runtime `meta.agent` > static entry `metadata` > default `ta
 
 ## Character replies and plugin display
 
-Give the character facts to work from through `finish(data={"summary": ..., "detail": ...})` or `push_message(ai_behavior="respond", ...)`. The character composes any reply in its own voice. Use source-labeled plugin output in chat, HUD notifications, or a card for text that must keep its exact wording, such as paths, numbers, and button labels.
+Give the character facts to work from through `finish(data={"summary": ..., "detail": ...})` or `push_message(ai_behavior="respond", ...)`. The character composes any reply in its own voice. Use a plugin chat message, HUD notification, or card to display details for the user, such as paths, numbers, and button labels.
 
 When the user needs more detail than the character, send it with `visibility=["chat", "hud"]` and `ai_behavior="blind"`. If a character reply is needed, send a separate short factual update with `visibility=[]` and `ai_behavior="respond"`.
 
-With any `ai_behavior`, chat and HUD text expand `{MASTER_NAME}` and `{LANLAN_NAME}` when the corresponding names are set. The SDK provides no escape for displaying those tokens literally. For exact wording, use a chat message or card and avoid those placeholders. The HUD uses the combined, normalized text.
+With any `ai_behavior`, chat and HUD text expand `{MASTER_NAME}` and `{LANLAN_NAME}` when the corresponding names are set. The SDK provides no escape for displaying those tokens literally. Chat messages can interpret Markdown and collapse whitespace. The HUD uses combined, normalized text. If whitespace matters, use an HTML card with preformatted markup and escape the text before inserting it, such as escaped text inside a `<pre>` element.
 
 ## Role-aware text: `{MASTER_NAME}` / `{LANLAN_NAME}`
 

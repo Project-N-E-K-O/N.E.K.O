@@ -53,7 +53,7 @@ if not result["submitted"]:
 
 | 值 | 含义 |
 |---|---|
-| `"chat"` | parts 在 chat 框里**原文**渲染（plugin 的话直接当 chat 气泡） |
+| `"chat"` | 在聊天窗口用带插件来源的气泡展示 parts |
 | `"hud"`  | parts 在 agent UI / HUD 通知面板显示 |
 | `[]`（默认） | 用户**不直接**看到 parts；如果 `ai_behavior="respond"`，用户看到的是 AI 的回复 |
 
@@ -303,11 +303,11 @@ return await self.finish(
 
 ## 角色回复与插件展示
 
-用 `finish(data={"summary": ..., "detail": ...})` 或 `push_message(ai_behavior="respond", ...)` 提供事实，让角色用自己的口吻回应。路径、数字、按钮名称等需要精确保留的内容，请放在带插件来源的聊天消息、HUD 通知或卡片里。
+用 `finish(data={"summary": ..., "detail": ...})` 或 `push_message(ai_behavior="respond", ...)` 提供事实，让角色用自己的口吻回应。路径、数字和按钮名称等需要展示给用户的细节，可以放在插件聊天消息、HUD 通知或卡片里。
 
 当用户需要看到比角色更多的细节时，可用 `visibility=["chat", "hud"]` 和 `ai_behavior="blind"` 展示详情。有必要让角色回应时，再用 `visibility=[]` 和 `ai_behavior="respond"` 单独发送简短的事实摘要。
 
-无论 `ai_behavior` 如何设置，聊天和 HUD 都会在对应名称已设置时展开 `{MASTER_NAME}` 和 `{LANLAN_NAME}`。SDK 没有保留这些占位符字面量的转义方式。需要保留准确措辞时，请使用聊天消息或卡片，并避开这两个占位符。HUD 使用合并、归一化后的文本。
+无论 `ai_behavior` 如何设置，聊天和 HUD 都会在对应名称已设置时展开 `{MASTER_NAME}` 和 `{LANLAN_NAME}`。SDK 没有保留这些占位符字面量的转义方式。聊天消息可能解析 Markdown 并折叠空白，HUD 使用合并、归一化后的文本。需要保留空白时，可在 HTML 卡片中使用预格式化标记。例如，先做 HTML 转义，再将文本放入 `<pre>` 元素。
 
 ## 角色感知文本：`{MASTER_NAME}` / `{LANLAN_NAME}`
 
