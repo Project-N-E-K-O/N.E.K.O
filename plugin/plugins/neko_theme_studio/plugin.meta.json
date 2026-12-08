@@ -195,7 +195,7 @@
       "auto_start": false,
       "description": {
         "$i18n": "entries.detach_theme.description",
-        "default": "拔掉已装进 N.E.K.O 的 loader 两件套与模板标记，并写下停止标记；重开应用后主题不再出现。已保存的主题数据与背景图不会删除，随时可以再点「重新接入」。"
+        "default": "检查当前应用侧主题环境并返回手动移除指引；不负责卸载或停用原生主题。"
       },
       "event_key": "neko_theme_studio.detach_theme",
       "event_type": "plugin_entry",
@@ -210,7 +210,7 @@
       "model_validate": true,
       "name": {
         "$i18n": "entries.detach_theme.name",
-        "default": "卸载应用侧主题"
+        "default": "检查旧主题接入状态"
       },
       "return_message": "",
       "timeout": null
@@ -243,7 +243,7 @@
       "auto_start": false,
       "description": {
         "$i18n": "entries.export_theme_archive.description",
-        "default": "把仓库条目打成 zip 分享包（theme.json + images/），返回 base64 供面板下载。"
+        "default": "把仓库条目导出为原生 v2 主题包并返回 base64，供面板下载。"
       },
       "event_key": "neko_theme_studio.export_theme_archive",
       "event_type": "plugin_entry",
@@ -354,7 +354,7 @@
       "auto_start": false,
       "description": {
         "$i18n": "entries.get_schedule.description",
-        "default": "返回「按时段自动换主题」的设置：是否启用、四个时段各用哪套主题，以及时段边界。"
+        "default": "返回按时段自动换主题的启用状态、各时段主题与时段边界；排程只更新工坊草稿，不切换宿主当前主题。"
       },
       "event_key": "neko_theme_studio.get_schedule",
       "event_type": "plugin_entry",
@@ -402,7 +402,7 @@
       "auto_start": false,
       "description": {
         "$i18n": "entries.import_background.description",
-        "default": "保存背景图到插件数据目录，返回可写进 --nts-chat-bg-image 的图片地址。"
+        "default": "保存背景图到插件数据目录，返回可直接写进主题变量的裸 data:image URL。"
       },
       "event_key": "neko_theme_studio.import_background",
       "event_type": "plugin_entry",
@@ -736,7 +736,7 @@
       "auto_start": false,
       "description": {
         "$i18n": "entries.restore_theme_patch.description",
-        "default": "删掉停止标记，并把 loader 两件套与模板标记重新装回 N.E.K.O（等价于修复应用侧集成）。"
+        "default": "检查当前应用侧主题环境并返回重新导入原生主题包的指引；不负责重新安装或激活原生主题。"
       },
       "event_key": "neko_theme_studio.restore_theme_patch",
       "event_type": "plugin_entry",
@@ -751,7 +751,7 @@
       "model_validate": true,
       "name": {
         "$i18n": "entries.restore_theme_patch.name",
-        "default": "重新接入应用侧主题"
+        "default": "检查原生主题重新导入指引"
       },
       "return_message": "",
       "timeout": null
@@ -796,7 +796,7 @@
       "auto_start": false,
       "description": {
         "$i18n": "entries.save_schedule.description",
-        "default": "保存「按时段自动换主题」的设置。zones 里的主题 id 必须来自内置主题或主题仓库。"
+        "default": "保存按时段自动换主题排程；只更新插件内主题草稿，不切换宿主当前主题。启用且当前时段有有效主题时，保存后会立即把该主题写入工坊当前调色板。"
       },
       "event_key": "neko_theme_studio.save_schedule",
       "event_type": "plugin_entry",
@@ -1213,7 +1213,7 @@
       "auto_start": false,
       "description": {
         "$i18n": "entries.detach_theme.description",
-        "default": "拔掉已装进 N.E.K.O 的 loader 两件套与模板标记，并写下停止标记；重开应用后主题不再出现。已保存的主题数据与背景图不会删除，随时可以再点「重新接入」。"
+        "default": "检查当前应用侧主题环境并返回手动移除指引；不负责卸载或停用原生主题。"
       },
       "dynamic": false,
       "enabled": true,
@@ -1231,7 +1231,7 @@
       "model_validate": true,
       "name": {
         "$i18n": "entries.detach_theme.name",
-        "default": "卸载应用侧主题"
+        "default": "检查旧主题接入状态"
       },
       "persist": null,
       "quick_action": false,
@@ -1277,7 +1277,7 @@
       "auto_start": false,
       "description": {
         "$i18n": "entries.export_theme_archive.description",
-        "default": "把仓库条目打成 zip 分享包（theme.json + images/），返回 base64 供面板下载。"
+        "default": "把仓库条目导出为原生 v2 主题包并返回 base64，供面板下载。"
       },
       "dynamic": false,
       "enabled": true,
@@ -1412,7 +1412,7 @@
       "auto_start": false,
       "description": {
         "$i18n": "entries.get_schedule.description",
-        "default": "返回「按时段自动换主题」的设置：是否启用、四个时段各用哪套主题，以及时段边界。"
+        "default": "返回按时段自动换主题的启用状态、各时段主题与时段边界；排程只更新工坊草稿，不切换宿主当前主题。"
       },
       "dynamic": false,
       "enabled": true,
@@ -1476,7 +1476,7 @@
       "auto_start": false,
       "description": {
         "$i18n": "entries.import_background.description",
-        "default": "保存背景图到插件数据目录，返回可写进 --nts-chat-bg-image 的图片地址。"
+        "default": "保存背景图到插件数据目录，返回可直接写进主题变量的裸 data:image URL。"
       },
       "dynamic": false,
       "enabled": true,
@@ -1898,7 +1898,7 @@
       "auto_start": false,
       "description": {
         "$i18n": "entries.restore_theme_patch.description",
-        "default": "删掉停止标记，并把 loader 两件套与模板标记重新装回 N.E.K.O（等价于修复应用侧集成）。"
+        "default": "检查当前应用侧主题环境并返回重新导入原生主题包的指引；不负责重新安装或激活原生主题。"
       },
       "dynamic": false,
       "enabled": true,
@@ -1916,7 +1916,7 @@
       "model_validate": true,
       "name": {
         "$i18n": "entries.restore_theme_patch.name",
-        "default": "重新接入应用侧主题"
+        "default": "检查原生主题重新导入指引"
       },
       "persist": null,
       "quick_action": false,
@@ -1974,7 +1974,7 @@
       "auto_start": false,
       "description": {
         "$i18n": "entries.save_schedule.description",
-        "default": "保存「按时段自动换主题」的设置。zones 里的主题 id 必须来自内置主题或主题仓库。"
+        "default": "保存按时段自动换主题排程；只更新插件内主题草稿，不切换宿主当前主题。启用且当前时段有有效主题时，保存后会立即把该主题写入工坊当前调色板。"
       },
       "dynamic": false,
       "enabled": true,
@@ -2441,7 +2441,7 @@
       "auto_start": false,
       "description": {
         "$i18n": "entries.detach_theme.description",
-        "default": "拔掉已装进 N.E.K.O 的 loader 两件套与模板标记，并写下停止标记；重开应用后主题不再出现。已保存的主题数据与背景图不会删除，随时可以再点「重新接入」。"
+        "default": "检查当前应用侧主题环境并返回手动移除指引；不负责卸载或停用原生主题。"
       },
       "dynamic": false,
       "enabled": true,
@@ -2459,7 +2459,7 @@
       "model_validate": true,
       "name": {
         "$i18n": "entries.detach_theme.name",
-        "default": "卸载应用侧主题"
+        "default": "检查旧主题接入状态"
       },
       "persist": null,
       "quick_action": false,
@@ -2505,7 +2505,7 @@
       "auto_start": false,
       "description": {
         "$i18n": "entries.export_theme_archive.description",
-        "default": "把仓库条目打成 zip 分享包（theme.json + images/），返回 base64 供面板下载。"
+        "default": "把仓库条目导出为原生 v2 主题包并返回 base64，供面板下载。"
       },
       "dynamic": false,
       "enabled": true,
@@ -2640,7 +2640,7 @@
       "auto_start": false,
       "description": {
         "$i18n": "entries.get_schedule.description",
-        "default": "返回「按时段自动换主题」的设置：是否启用、四个时段各用哪套主题，以及时段边界。"
+        "default": "返回按时段自动换主题的启用状态、各时段主题与时段边界；排程只更新工坊草稿，不切换宿主当前主题。"
       },
       "dynamic": false,
       "enabled": true,
@@ -2704,7 +2704,7 @@
       "auto_start": false,
       "description": {
         "$i18n": "entries.import_background.description",
-        "default": "保存背景图到插件数据目录，返回可写进 --nts-chat-bg-image 的图片地址。"
+        "default": "保存背景图到插件数据目录，返回可直接写进主题变量的裸 data:image URL。"
       },
       "dynamic": false,
       "enabled": true,
@@ -3126,7 +3126,7 @@
       "auto_start": false,
       "description": {
         "$i18n": "entries.restore_theme_patch.description",
-        "default": "删掉停止标记，并把 loader 两件套与模板标记重新装回 N.E.K.O（等价于修复应用侧集成）。"
+        "default": "检查当前应用侧主题环境并返回重新导入原生主题包的指引；不负责重新安装或激活原生主题。"
       },
       "dynamic": false,
       "enabled": true,
@@ -3144,7 +3144,7 @@
       "model_validate": true,
       "name": {
         "$i18n": "entries.restore_theme_patch.name",
-        "default": "重新接入应用侧主题"
+        "default": "检查原生主题重新导入指引"
       },
       "persist": null,
       "quick_action": false,
@@ -3202,7 +3202,7 @@
       "auto_start": false,
       "description": {
         "$i18n": "entries.save_schedule.description",
-        "default": "保存「按时段自动换主题」的设置。zones 里的主题 id 必须来自内置主题或主题仓库。"
+        "default": "保存按时段自动换主题排程；只更新插件内主题草稿，不切换宿主当前主题。启用且当前时段有有效主题时，保存后会立即把该主题写入工坊当前调色板。"
       },
       "dynamic": false,
       "enabled": true,
@@ -3390,7 +3390,7 @@
   },
   "schema_version": 5,
   "sdk_version": "0.1.0",
-  "source_bytes": 4162955,
+  "source_bytes": 4163587,
   "source_files": [
     ".gitignore",
     "DESIGN.md",
@@ -3524,5 +3524,5 @@
     "tests/test_native_package.py",
     "tests/test_smoke.py"
   ],
-  "source_sha256": "3ecee7d131c55ef81c2f21e745c3a623d14db46f3b286976131634749680cb34"
+  "source_sha256": "5404b67569b953b246f67abfce7bab37ca6eb4805659fd2402fe961758cb88c2"
 }

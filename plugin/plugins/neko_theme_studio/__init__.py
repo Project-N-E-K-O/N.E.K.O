@@ -1943,11 +1943,10 @@ class NekoThemeStudioPlugin(NekoPluginBase):
     @ui.action(id="detach_theme")
     @plugin_entry(
         id="detach_theme",
-        name=tr("entries.detach_theme.name", default="卸载应用侧主题"),
+        name=tr("entries.detach_theme.name", default="检查旧主题接入状态"),
         description=tr(
             "entries.detach_theme.description",
-            default="拔掉已装进 N.E.K.O 的 loader 两件套与模板标记，并写下停止标记；"
-            "重开应用后主题不再出现。已保存的主题数据与背景图不会删除，随时可以再点「重新接入」。",
+            default="检查当前应用侧主题环境并返回手动移除指引；不负责卸载或停用原生主题。",
         ),
         input_schema={"type": "object", "properties": {}},
     )
@@ -1963,10 +1962,10 @@ class NekoThemeStudioPlugin(NekoPluginBase):
     @ui.action(id="restore_theme_patch")
     @plugin_entry(
         id="restore_theme_patch",
-        name=tr("entries.restore_theme_patch.name", default="重新接入应用侧主题"),
+        name=tr("entries.restore_theme_patch.name", default="检查原生主题重新导入指引"),
         description=tr(
             "entries.restore_theme_patch.description",
-            default="删掉停止标记，并把 loader 两件套与模板标记重新装回 N.E.K.O（等价于修复应用侧集成）。",
+            default="检查当前应用侧主题环境并返回重新导入原生主题包的指引；不负责重新安装或激活原生主题。",
         ),
         input_schema={"type": "object", "properties": {}},
     )
@@ -4059,7 +4058,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
         name=tr("entries.get_schedule.name", default="读取自动换主题排程"),
         description=tr(
             "entries.get_schedule.description",
-            default="返回「按时段自动换主题」的设置：是否启用、四个时段各用哪套主题，以及时段边界。",
+            default="返回按时段自动换主题的启用状态、各时段主题与时段边界；排程只更新工坊草稿，不切换宿主当前主题。",
         ),
         input_schema={"type": "object", "properties": {}},
     )
@@ -4109,7 +4108,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
         name=tr("entries.save_schedule.name", default="保存自动换主题排程"),
         description=tr(
             "entries.save_schedule.description",
-            default="保存「按时段自动换主题」的设置。zones 里的主题 id 必须来自内置主题或主题仓库。",
+            default="保存按时段自动换主题排程；只更新插件内主题草稿，不切换宿主当前主题。启用且当前时段有有效主题时，保存后会立即把该主题写入工坊当前调色板。",
         ),
         input_schema={
             "type": "object",
@@ -4654,7 +4653,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
         name=tr("entries.export_theme_archive.name", default="导出主题分享包"),
         description=tr(
             "entries.export_theme_archive.description",
-            default="把仓库条目打成 zip 分享包（theme.json + images/），返回 base64 供面板下载。",
+            default="把仓库条目导出为原生 v2 主题包并返回 base64，供面板下载。",
         ),
         input_schema={
             "type": "object",
@@ -4945,7 +4944,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
         name=tr("entries.import_background.name", default="上传聊天背景图"),
         description=tr(
             "entries.import_background.description",
-            default="保存背景图到插件数据目录，返回可写进 --nts-chat-bg-image 的图片地址。",
+            default="保存背景图到插件数据目录，返回可直接写进主题变量的裸 data:image URL。",
         ),
         input_schema={
             "type": "object",
