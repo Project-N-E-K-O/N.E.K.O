@@ -82,6 +82,7 @@ from nekopower.host.inbound_state import (
     INBOUND_STATE_INDEXES,
     backfill_inbound_state_conn,
 )
+from nekopower.host.paths import same_directory
 from nekopower.host.timeline import parse_cursor, question_text, read_before, read_timeline, read_waits
 
 logger = logging.getLogger(__name__)
@@ -1708,7 +1709,7 @@ TREE_STATES_LEFT: frozenset[str] = frozenset({"held", "unlanded", "kept"})
 # (``blocked``): taken up again, it is queued or at work while its worktree
 # stays on record as it was left until it is at work in it. Not one the user
 # sees to personally (``kept``): its commission may be at work in another.
-TREE_STATES_WAITING: frozenset[str] = frozenset({"held", "unlanded", TREE_WAITING_FOR_PR})
+TREE_STATES_WAITING: frozenset[str] = frozenset({"held", "unlanded"})
 # Why a move is refused for that.
 WAITS_IN_TREE_REFUSAL = "its changes wait in a worktree for the user"
 
@@ -3003,16 +3004,23 @@ class Ledger:
         return await self.run(lambda conn: self._select(conn, **criteria))
 
     @staticmethod
-    def _awaits_project_pr(conn: sqlite3.Connection, commission_id: str) -> bool:
-        return conn.execute(
-            "SELECT 1 FROM worktrees WHERE commission_id = ? AND pr_repository <> '' "
-            "AND state IN (?, ?) LIMIT 1",
+    def _awaits_project_pr(conn: sqlite3.Connection, commission_id: str, workdir: str | None) -> bool:
+        if not workdir:
+            return False
+        trees = conn.execute(
+            "SELECT workdir FROM worktrees WHERE commission_id = ? AND pr_repository <> '' "
+            "AND state IN (?, ?)",
             (commission_id, "landing", TREE_WAITING_FOR_PR),
-        ).fetchone() is not None
+        )
+        return any(same_directory(workdir, tree["workdir"]) for tree in trees)
 
     async def awaits_project_pr(self, commission_id: str) -> bool:
-        """Return whether a project PR is being opened or remains in review."""
-        return await self.run(lambda conn: self._awaits_project_pr(conn, commission_id))
+        """Return whether the current worktree is awaiting its project's PR."""
+        def read(conn: sqlite3.Connection) -> bool:
+            current = conn.execute("SELECT workdir FROM commissions WHERE id = ?", (commission_id,)).fetchone()
+            return current is not None and self._awaits_project_pr(conn, commission_id, current["workdir"])
+
+        return await self.run(read)
 
     def _transition(
         self,
@@ -3040,7 +3048,7 @@ class Ledger:
             return Transition(False, current, current.status, f"{current.status}, not {sorted(only_from)}")
         if (
             status in ("queued", "working") and current.status in ("blocked", "failed")
-            and self._awaits_project_pr(conn, commission_id)
+            and self._awaits_project_pr(conn, commission_id, current.workdir)
         ):
             return Transition(False, current, current.status, "its project pull request is still under review")
         if unless_waiting_in_tree and current.status == "blocked":
@@ -3049,7 +3057,7 @@ class Ledger:
                 f"SELECT 1 FROM worktrees WHERE commission_id = ? AND state IN ({marks}) LIMIT 1",
                 (commission_id, *sorted(TREE_STATES_WAITING)),
             ).fetchone()
-            if waiting is not None:
+            if waiting is not None or self._awaits_project_pr(conn, commission_id, current.workdir):
                 return Transition(False, current, current.status, WAITS_IN_TREE_REFUSAL)
         closes_pr = False
         if reviewed_pr_tree is not None:
@@ -3057,7 +3065,7 @@ class Ledger:
             closes_pr = (
                 current.status == "blocked" and status in ("done", "cancelled")
                 and tree is not None and tree.state == TREE_WAITING_FOR_PR and bool(tree.pr_url)
-                and tree.commission_id == commission_id
+                and tree.commission_id == commission_id and same_directory(current.workdir, tree.workdir)
             )
             if not closes_pr:
                 return Transition(False, current, current.status, "commission no longer waits for this pull request")

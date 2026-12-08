@@ -2355,7 +2355,7 @@ async def test_a_worktree_is_not_the_users_to_decide_on_before_its_commission_is
     await wait_status(host, two.commission_id, "done")
 
 
-@pytest.mark.parametrize("decision", ["landed", "clashes", "clashes where it was merely left", "discarded"])
+@pytest.mark.parametrize("decision", ["landed", "clashes", "clashes where it was merely left", "discarded", "reviewing"])
 async def test_what_is_decided_on_a_worktree_the_user_kept_does_not_settle_a_commission_stuck_over_another(
     hosts, tmp_path, decision
 ):
@@ -2377,6 +2377,7 @@ async def test_what_is_decided_on_a_worktree_the_user_kept_does_not_settle_a_com
     second = await second_held()
 
     # The commission is stuck over the second one: what becomes of the first settles the first alone.
+    requests = 7
     if decision == "landed":
         assert (await host.land_worktree(first.id))["status"] == "landed" and (workdir / "links.txt").exists()
         assert await host.ledger.get_tree(first.id) is None
@@ -2396,10 +2397,24 @@ async def test_what_is_decided_on_a_worktree_the_user_kept_does_not_settle_a_com
         assert (answer["status"], answer["resolving"]) == ("conflict", False)
         left = await host.ledger.get_tree(first.id)
         assert (left.state, left.reason) == ("unlanded", "conflict")
+    elif decision == "reviewing":
+        old_pr = await host.ledger.update_tree(
+            first.id, state="pr_open", pr_repository="github.com/example/demo",
+            pr_url="https://github.com/example/demo/pull/10",
+        )
+        assert not await host.ledger.awaits_project_pr(two.commission_id)
+        members["broken links"].turns.extend([_write("third.txt", "in the second worktree"), _report("updated again")])
+        assert await host.tell(two.commission_id, "one more page")
+        await wait_until(lambda: (Path(second.workdir) / "third.txt").is_file(), what="work resuming in the second tree")
+        await wait_status(host, two.commission_id, "blocked")
+        assert await host.ledger.get_tree(first.id) == old_pr
+        assert (await host.ledger.get(two.commission_id)).workdir == second.workdir
+        second = await second_held()
+        requests = 9
     else:
         assert await host.discard_worktree(first.id) == {"removed": True}
     assert (await host.ledger.get(two.commission_id)).status == "blocked"
-    assert await host.ledger.get_tree(second.id) == second and len(members["broken links"].requests) == 7
+    assert await host.ledger.get_tree(second.id) == second and len(members["broken links"].requests) == requests
 
     # Landed, the second one does: the commission is done.
     assert (await host.land_worktree(second.id))["status"] == "landed"

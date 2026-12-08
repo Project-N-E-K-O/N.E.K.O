@@ -1709,7 +1709,7 @@ class NekoPowerHost:
                     waiting_trees = [
                         item for item in session_trees if item.commission_id in (None, "", commission_id)
                     ]
-                if waiting_trees:
+                if waiting_trees or await self.ledger.awaits_project_pr(commission_id):
                     reason = "pending_landing"
                 elif await self._commission_landed_files(commission_id):
                     reason = "snapshot_missing"

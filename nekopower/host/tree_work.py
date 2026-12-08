@@ -69,7 +69,7 @@ from nekopower.host.ledger import (
     Session,
     Tree,
 )
-from nekopower.host.paths import is_stray_scope
+from nekopower.host.paths import is_stray_scope, same_directory
 from nekopower.host.permissions import OPEN_SESSION
 
 if TYPE_CHECKING:
@@ -291,12 +291,6 @@ def _remove_entry(entry: Path) -> None:
             entry.unlink()
     except OSError:
         pass
-
-
-def _same_dir(first: str | None, second: str | None) -> bool:
-    if not first or not second:
-        return False
-    return os.path.normcase(os.path.normpath(first)) == os.path.normcase(os.path.normpath(second))
 
 
 def files_of(changed: Any, most: int) -> tuple[list[dict[str, Any]], int]:
@@ -587,7 +581,7 @@ class TreeWork:
         handle = await self._handle_of(row)
         if handle is not None:
             return handle
-        if not row.repo_root or _same_dir(row.repo_root, row.project_dir):
+        if not row.repo_root or same_directory(row.repo_root, row.project_dir):
             return None
         try:
             handle = await self.worktrees.open(row.repo_root, row.path)
@@ -807,7 +801,7 @@ class TreeWork:
         base, path = self._paths.worktrees_dir(), Path(row.path)
 
         def remove() -> bool | str:
-            if not _same_dir(str(path.parent), str(base)):
+            if not same_directory(str(path.parent), str(base)):
                 return False
             if _is_link(path):
                 # The worktree was moved elsewhere and a link to it left here: what the link leads
@@ -824,7 +818,7 @@ class TreeWork:
                     return "incomplete"
                 if meta is None:
                     return "incomplete"
-                if meta.get("id") != row.id or not _same_dir(str(meta.get("project_dir") or ""), row.project_dir):
+                if meta.get("id") != row.id or not same_directory(str(meta.get("project_dir") or ""), row.project_dir):
                     return False
                 from nekopower.host.worktrees import (
                     _directory_identity,
@@ -905,7 +899,7 @@ class TreeWork:
     async def _still_at_it_in(self, row: Tree) -> bool:
         """Whether a run of a worktree's commission, or of a task agent it started, is under way in that worktree this moment."""
         commission = await self._ledger.get(row.commission_id) if row.commission_id else None
-        if commission is None or not _same_dir(commission.workdir, row.workdir):
+        if commission is None or not same_directory(commission.workdir, row.workdir):
             # (At work in another worktree of its own, or nowhere.)
             return False
         theirs = [commission.id, *(child.id for child in await self._ledger.select(parent_id=commission.id))]
@@ -1161,7 +1155,9 @@ class TreeWork:
                 # Gone since, the user's to see to personally (and left alone, then), or discarded.
                 continue
             if row.state == TREE_WAITING_FOR_PR:
-                raise PullRequestUnderReview
+                if self._stuck_over(row, commission):
+                    raise PullRequestUnderReview
+                continue
             # Its own from here on, with nothing awaited since the look above: nothing else takes it in hand.
             # (And no longer one that does without: at no moment both.)
             self._tree_of[commission.id] = row.id
@@ -1332,7 +1328,7 @@ class TreeWork:
             # Where its session works was read a moment ago, and the project may have been
             # given another directory since: from here on the row keeps it where it is.
             again = await self._ledger.get_session(kept.id)
-            if again is not None and again.workdir and kept.workdir and not _same_dir(again.workdir, kept.workdir):
+            if again is not None and again.workdir and kept.workdir and not same_directory(again.workdir, kept.workdir):
                 await self._ledger.drop_tree(row.id)
                 self._trees_mine.discard(row.id)
                 return None, "moved", "the project was given another directory meanwhile"
@@ -3061,7 +3057,7 @@ class TreeWork:
         if project is None:
             # Put away (or gone).
             return True
-        if project.workdir and not _same_dir(project.workdir, row.project_dir):
+        if project.workdir and not same_directory(project.workdir, row.project_dir):
             return True
         # A change of where it works writes its sessions first and its record second: one that is
         # under way this moment shows in where its leader works already.
@@ -3073,7 +3069,7 @@ class TreeWork:
             logger.debug("where the leader of project %s works could not be read", row.project, exc_info=True)
             return None
         return any(
-            item.session.workdir and not _same_dir(item.session.workdir, row.project_dir) for item in leaders
+            item.session.workdir and not same_directory(item.session.workdir, row.project_dir) for item in leaders
         )
 
     @staticmethod
@@ -3085,7 +3081,7 @@ class TreeWork:
         decides on the first settles that worktree alone. Told by where
         the commission was last worked on.
         """
-        return commission is not None and _same_dir(commission.workdir, row.workdir)
+        return commission is not None and same_directory(commission.workdir, row.workdir)
 
     async def _settle_after_decision(self, commission: Commission) -> None:
         """Write where the session of a commission stands that the user's decision on its worktree ended.
@@ -3574,7 +3570,7 @@ class TreeWork:
         target = self._paths.worktree_dir(name)
 
         def _same_fs_entry(left: Path, right: Path) -> bool:
-            if _same_dir(str(left), str(right)):
+            if same_directory(str(left), str(right)):
                 return True
             try:
                 return os.path.samefile(left, right)
