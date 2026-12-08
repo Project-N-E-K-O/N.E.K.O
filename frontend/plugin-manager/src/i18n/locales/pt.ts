@@ -599,7 +599,7 @@ export default {
     serviceOnline: 'Serviço ativo',
     serviceOffline: 'Serviço desconectado',
     topConsumers: 'Maior uso de recursos',
-    noActiveMetrics: 'Nenhum plugin em execução',
+    noActiveMetrics: 'Sem dados de desempenho disponíveis',
     attentionTitle: 'Status e ações rápidas',
     allRunningWell: 'Todos os plugins ativos funcionam bem',
     crashedAlert: '{count} plugin(s) com falha, clique para ver',

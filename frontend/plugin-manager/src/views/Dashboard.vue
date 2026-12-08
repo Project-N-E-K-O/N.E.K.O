@@ -199,15 +199,39 @@
         </header>
 
         <div class="attention-status">
-          <template v-if="crashedPlugins.length">
-            <div class="crashed-banner" role="alert">
+          <div
+            v-if="pluginDataLoading && !pluginDataLoaded && !faultyPlugins.length"
+            class="health-line health-line--loading"
+            role="status"
+          >
+            <span class="status-dot status-dot--off" aria-hidden="true" />
+            <span class="health-line__text nk-capbox">{{ t('common.loading') }}</span>
+          </div>
+
+          <div
+            v-else-if="pluginDataError && !faultyPlugins.length"
+            class="health-line health-line--error"
+            role="status"
+          >
+            <span class="status-dot status-dot--warn" aria-hidden="true" />
+            <span class="health-line__text nk-capbox">{{ t('messages.fetchFailed') }}</span>
+          </div>
+
+          <template v-else-if="faultyPlugins.length">
+            <div v-if="crashedPlugins.length" class="crashed-banner" role="alert">
               <span class="status-dot status-dot--danger" aria-hidden="true" />
               <span class="crashed-banner__text nk-capbox">
                 {{ t('dashboard.crashedAlert', { count: crashedPlugins.length }) }}
               </span>
             </div>
+            <div v-else class="crashed-banner" role="alert">
+              <span class="status-dot status-dot--danger" aria-hidden="true" />
+              <span class="crashed-banner__text nk-capbox">
+                {{ t(faultyPlugins[0]?.status === 'source_missing' ? 'status.sourceMissing' : 'status.loadFailed') }}
+              </span>
+            </div>
             <ul class="row-list row-list--crashed">
-              <li v-for="plugin in crashedPlugins" :key="plugin.id" class="row-list__item">
+              <li v-for="plugin in faultyPlugins" :key="plugin.id" class="row-list__item">
                 <button
                   type="button"
                   class="crashed-row"
@@ -215,6 +239,9 @@
                 >
                   <span class="status-dot status-dot--danger" aria-hidden="true" />
                   <span class="crashed-row__name nk-capbox" :title="plugin.name">{{ plugin.name }}</span>
+                  <span v-if="plugin.status !== PluginStatus.CRASHED" class="crashed-row__status nk-capbox">
+                    {{ t(plugin.status === 'source_missing' ? 'status.sourceMissing' : 'status.loadFailed') }}
+                  </span>
                   <span class="row-chevron" aria-hidden="true">›</span>
                 </button>
               </li>
@@ -266,11 +293,17 @@ const metricsStore = useMetricsStore()
 const serverInfo = ref<ServerInfo | null>(null)
 const serverInfoLoading = ref(false)
 const serverInfoError = ref(false)
+const pluginDataLoading = ref(true)
+const pluginDataLoaded = ref(false)
+const pluginDataError = ref(false)
 const metricsLoading = ref(false)
 const refreshing = ref(false)
 const globalMetrics = ref<GlobalMetrics | null>(null)
 let metricsTimer: number | null = null
 let dashboardDisposed = false
+let serverInfoSeq = 0
+let metricsSeq = 0
+let pluginLoadSeq = 0
 const GOODBYE_RESOURCE_SUSPEND_STORAGE_KEY = 'neko-goodbye-resource-suspended'
 
 function isGoodbyeResourceSuspendingOrSuspended() {
@@ -293,6 +326,7 @@ const totalPlugins = computed(() => pluginStore.pluginSummaries.length)
 const statusSummary = computed(() => {
   const counts = { running: 0, stopped: 0, crashed: 0 }
   const crashed: Array<{ id: string; name: string }> = []
+  const faulty: Array<{ id: string; name: string; status: string }> = []
   for (const plugin of pluginStore.pluginSummariesWithStatus) {
     if (plugin.status === PluginStatus.RUNNING) {
       counts.running += 1
@@ -300,16 +334,21 @@ const statusSummary = computed(() => {
       counts.stopped += 1
     } else if (plugin.status === PluginStatus.CRASHED) {
       counts.crashed += 1
-      crashed.push({ id: plugin.id, name: plugin.name || plugin.id })
+      const entry = { id: plugin.id, name: plugin.name || plugin.id }
+      crashed.push(entry)
+      faulty.push({ ...entry, status: plugin.status })
+    } else if (plugin.status === PluginStatus.LOAD_FAILED || plugin.status === 'source_missing') {
+      faulty.push({ id: plugin.id, name: plugin.name || plugin.id, status: plugin.status })
     }
   }
-  return { counts, crashed }
+  return { counts, crashed, faulty }
 })
 
 const runningCount = computed(() => statusSummary.value.counts.running)
 const stoppedCount = computed(() => statusSummary.value.counts.stopped)
 const crashedCount = computed(() => statusSummary.value.counts.crashed)
 const crashedPlugins = computed(() => statusSummary.value.crashed)
+const faultyPlugins = computed(() => statusSummary.value.faulty)
 
 const statItems = computed(() => [
   {
@@ -442,12 +481,42 @@ function navigateToPlugin(pluginId: string) {
 
 // ── Data fetching ─────────────────────────────────────────────────────
 
+async function fetchPluginData(force = false) {
+  const seq = ++pluginLoadSeq
+  pluginDataLoading.value = true
+  const [summaryResult, statusResult] = await Promise.allSettled([
+    force ? pluginStore.fetchPluginSummaries(true) : pluginStore.fetchPluginSummaries(),
+    force ? pluginStore.fetchPluginStatus(undefined, true) : pluginStore.fetchPluginStatus(),
+  ])
+  if (dashboardDisposed || seq !== pluginLoadSeq) return
+  let summariesOk = true
+  if (summaryResult.status === 'rejected') {
+    summariesOk = false
+    console.warn('Dashboard plugin list refresh failed:', summaryResult.reason)
+  }
+  let statusOk = true
+  if (statusResult.status === 'rejected') {
+    statusOk = false
+    console.warn('Dashboard plugin status refresh failed:', statusResult.reason)
+  } else if (statusResult.value === 'failed') {
+    statusOk = false
+  }
+  pluginDataLoading.value = false
+  if (summariesOk && statusOk) {
+    pluginDataLoaded.value = true
+    pluginDataError.value = false
+  } else {
+    pluginDataError.value = true
+  }
+}
+
 async function fetchServerInfo() {
+  const seq = ++serverInfoSeq
   serverInfoLoading.value = true
   serverInfoError.value = false
   try {
     const info = await getServerInfo()
-    if (dashboardDisposed) return
+    if (dashboardDisposed || seq !== serverInfoSeq) return
     if (info && typeof info === 'object') {
       serverInfo.value = {
         sdk_version: info.sdk_version || 'Unknown',
@@ -458,24 +527,25 @@ async function fetchServerInfo() {
       throw new Error('Invalid response')
     }
   } catch {
-    if (!dashboardDisposed) serverInfoError.value = true
+    if (!dashboardDisposed && seq === serverInfoSeq) serverInfoError.value = true
   } finally {
-    if (!dashboardDisposed) serverInfoLoading.value = false
+    if (!dashboardDisposed && seq === serverInfoSeq) serverInfoLoading.value = false
   }
 }
 
 async function fetchGlobalMetrics() {
+  const seq = ++metricsSeq
   metricsLoading.value = true
   try {
     const response = await metricsStore.fetchAllMetrics()
-    if (dashboardDisposed) return
+    if (dashboardDisposed || seq !== metricsSeq) return
     if (response?.global) {
       globalMetrics.value = response.global
     }
   } catch {
     // silent
   } finally {
-    if (!dashboardDisposed) metricsLoading.value = false
+    if (!dashboardDisposed && seq === metricsSeq) metricsLoading.value = false
   }
 }
 
@@ -484,12 +554,7 @@ async function handleRefreshAll() {
   refreshing.value = true
   try {
     await Promise.all([
-      pluginStore
-        .fetchPluginSummaries(true)
-        .catch((error) => console.warn('Dashboard plugin list refresh failed:', error)),
-      pluginStore
-        .fetchPluginStatus(undefined, true)
-        .catch((error) => console.warn('Dashboard plugin status refresh failed:', error)),
+      fetchPluginData(true),
       fetchServerInfo(),
       fetchGlobalMetrics(),
     ])
@@ -705,12 +770,7 @@ function handleVisibilityChange() {
 onMounted(async () => {
   dashboardDisposed = false
   await Promise.all([
-    pluginStore
-      .fetchPluginSummaries()
-      .catch((error) => console.warn('Dashboard plugin list refresh failed:', error)),
-    pluginStore
-      .fetchPluginStatus()
-      .catch((error) => console.warn('Dashboard plugin status refresh failed:', error)),
+    fetchPluginData(false),
     fetchServerInfo(),
     fetchGlobalMetrics(),
   ])
@@ -1185,6 +1245,13 @@ onUnmounted(() => {
   min-width: 58px;
   text-align: right;
   color: var(--nk-ink-2);
+}
+
+.crashed-row__status {
+  flex-shrink: 0;
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  color: var(--nk-danger);
 }
 
 .row-chevron {

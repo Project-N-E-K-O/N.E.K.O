@@ -599,7 +599,7 @@ export default {
     serviceOnline: '服務運作正常',
     serviceOffline: '服務未連線',
     topConsumers: '資源佔用排行',
-    noActiveMetrics: '目前沒有執行中的外掛',
+    noActiveMetrics: '暫無執行指標資料',
     attentionTitle: '運作狀態與快捷入口',
     allRunningWell: '全部已啟用外掛運作平穩',
     crashedAlert: '{count} 個外掛異常停止，點擊前往查看',

@@ -599,7 +599,7 @@ export default {
     serviceOnline: 'Служба работает',
     serviceOffline: 'Служба отключена',
     topConsumers: 'Наибольшая нагрузка',
-    noActiveMetrics: 'Сейчас нет запущенных плагинов',
+    noActiveMetrics: 'Нет данных о производительности',
     attentionTitle: 'Состояние и быстрые действия',
     allRunningWell: 'Все активные плагины работают стабильно',
     crashedAlert: 'Сбой в {count} плагин(ах), нажмите для проверки',

@@ -1566,6 +1566,7 @@ test.describe('round-2 polish anti-mutation contracts (zh-CN)', () => {
       // #7 (4A): 新版仪表盘简报无重复统计、无旧灰底小方盒、四列一体带 + 双水平进度轨 + 3 条快捷导航。
       await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/_overview`)
       await expect(page.locator('.dashboard')).toBeVisible()
+      await expect(page.locator('.dashboard .meter-bar[role="progressbar"]')).toHaveCount(2)
       const dashAudit = await page.locator('.dashboard').evaluate((root) => ({
         legacyBoxCount: root.querySelectorAll('.gauge-card, .metric-mini').length,
         statCells: root.querySelectorAll('.stats-strip .stat-cell').length,

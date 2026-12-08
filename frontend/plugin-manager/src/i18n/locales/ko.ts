@@ -599,7 +599,7 @@ export default {
     serviceOnline: '서비스 정상 작동',
     serviceOffline: '서비스 연결 끊김',
     topConsumers: '리소스 사용량 순위',
-    noActiveMetrics: '현재 실행 중인 플러그인이 없습니다',
+    noActiveMetrics: '성능 데이터가 없습니다',
     attentionTitle: '실행 상태 및 빠른 작업',
     allRunningWell: '활성 플러그인이 모두 안정적으로 실행 중',
     crashedAlert: '{count}개 플러그인이 비정상 종료됨, 클릭하여 확인',

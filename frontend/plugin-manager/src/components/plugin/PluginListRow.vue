@@ -298,9 +298,7 @@ const typeLabel = computed(() => {
   font-size: var(--nk-fs-xs);
   letter-spacing: 0;
   color: var(--nk-ink-2);
-}
-
-.plugin-list-row-card__id {
+  min-width: 0;
   overflow-wrap: anywhere;
 }
 

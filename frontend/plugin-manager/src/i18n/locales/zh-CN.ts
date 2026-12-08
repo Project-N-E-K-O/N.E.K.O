@@ -599,7 +599,7 @@ export default {
     serviceOnline: '服务运行正常',
     serviceOffline: '服务未连接',
     topConsumers: '资源占用排行',
-    noActiveMetrics: '当前没有运行中的插件',
+    noActiveMetrics: '暂无运行指标数据',
     attentionTitle: '运行状态与快捷入口',
     allRunningWell: '全部已启插件运行平稳',
     crashedAlert: '{count} 个插件异常停止，点击前往查看',

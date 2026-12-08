@@ -599,7 +599,7 @@ export default {
     serviceOnline: 'サービス稼働中',
     serviceOffline: 'サービス未接続',
     topConsumers: 'リソース使用量上位',
-    noActiveMetrics: '実行中のプラグインはありません',
+    noActiveMetrics: 'パフォーマンスデータがありません',
     attentionTitle: '稼働状況とクイック操作',
     allRunningWell: '有効なプラグインはすべて正常に稼働中',
     crashedAlert: '{count} 件のプラグインが異常停止しました、クリックで確認',

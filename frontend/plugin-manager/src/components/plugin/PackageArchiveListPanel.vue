@@ -11,17 +11,16 @@
       <div class="archive-header__actions">
         <div
           class="archive-filter-tabs"
-          role="tablist"
+          role="group"
           :aria-label="t('packageManager.filterPackages')"
         >
           <button
             v-for="tab in filterTabs"
             :key="tab.value"
             type="button"
-            role="tab"
             class="archive-filter-tab"
             :class="{ 'is-active': packageFilterType === tab.value }"
-            :aria-selected="packageFilterType === tab.value"
+            :aria-pressed="packageFilterType === tab.value"
             @click="$emit('update:packageFilterType', tab.value)"
           >
             {{ tab.label }}

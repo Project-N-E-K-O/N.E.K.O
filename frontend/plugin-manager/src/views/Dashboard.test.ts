@@ -287,4 +287,69 @@ describe('Dashboard.vue (4A briefing layout)', () => {
     expect(apiPlugins.getServerInfo).toHaveBeenCalledTimes(1)
     expect(metricsStoreState.fetchAllMetrics).toHaveBeenCalledTimes(1)
   })
+
+  it('does not show allRunningWell while loading, when fetch fails, or when a plugin has load_failed/source_missing', async () => {
+    // 1. Pending initial load: shows loading state instead of green healthy hint
+    let resolveSummaries!: () => void
+    pluginStoreState.fetchPluginSummaries.mockImplementationOnce(
+      () => new Promise<void>((resolve) => { resolveSummaries = resolve }),
+    )
+    setPlugins([])
+    const pendingRoot = await mountDashboard()
+    expect(pendingRoot.querySelector('.health-line--loading')?.textContent).toContain('common.loading')
+    expect(pendingRoot.textContent).not.toContain('dashboard.allRunningWell')
+    resolveSummaries()
+    await flush()
+    expect(pendingRoot.querySelector('.health-line__text')?.textContent?.trim()).toBe(
+      'dashboard.allRunningWell',
+    )
+
+    // 2. Failed plugin status load: shows error state instead of green healthy hint
+    pluginStoreState.fetchPluginStatus.mockResolvedValueOnce('failed')
+    const failedRoot = await mountDashboard()
+    expect(failedRoot.querySelector('.health-line--error')?.textContent).toContain('messages.fetchFailed')
+    expect(failedRoot.textContent).not.toContain('dashboard.allRunningWell')
+
+    // 3. load_failed / source_missing fault: surfaces alert list instead of allRunningWell
+    setPlugins([
+      { id: 'ok', name: 'Healthy', status: 'running' },
+      { id: 'broken-load', name: 'Broken Loader', status: 'load_failed' },
+      { id: 'missing-src', name: 'Missing Source', status: 'source_missing' },
+    ])
+    const faultyRoot = await mountDashboard()
+    expect(faultyRoot.textContent).not.toContain('dashboard.allRunningWell')
+    const faultRows = Array.from(faultyRoot.querySelectorAll('.crashed-row'))
+    expect(faultRows).toHaveLength(2)
+    expect(faultRows[0]?.textContent).toContain('Broken Loader')
+    expect(faultRows[0]?.textContent).toContain('status.loadFailed')
+    expect(faultRows[1]?.textContent).toContain('Missing Source')
+    expect(faultRows[1]?.textContent).toContain('status.sourceMissing')
+  })
+
+  it('ignores stale initial fetchServerInfo failure after a newer manual refresh succeeds', async () => {
+    let rejectInitial!: (err: Error) => void
+    apiPlugins.getServerInfo
+      .mockImplementationOnce(() => new Promise<ServerInfo>((_, reject) => { rejectInitial = reject }))
+      .mockResolvedValueOnce({
+        sdk_version: '0.3.9',
+        plugins_count: 3,
+        time: '2026-12-08T15:00:00.000Z',
+      })
+
+    const root = await mountDashboard()
+    const refreshBtn = root.querySelector('.dashboard-hero__refresh') as HTMLButtonElement
+    refreshBtn.click()
+    await flush()
+
+    expect(root.querySelector('.server-meta__status')?.textContent?.trim()).toBe('dashboard.serviceOnline')
+    expect(root.querySelector('.server-meta__sdk')?.textContent?.trim()).toBe('SDK v0.3.9')
+
+    // Now the stale initial request rejects; it must NOT flip online state back to offline
+    rejectInitial(new Error('stale timeout'))
+    await flush()
+
+    expect(root.querySelector('.server-alert')).toBeNull()
+    expect(root.querySelector('.server-meta__status')?.textContent?.trim()).toBe('dashboard.serviceOnline')
+    expect(root.querySelector('.server-meta__sdk')?.textContent?.trim()).toBe('SDK v0.3.9')
+  })
 })
