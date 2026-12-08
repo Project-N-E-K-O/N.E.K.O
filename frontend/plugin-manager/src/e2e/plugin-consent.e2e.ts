@@ -6,7 +6,7 @@ type Options = {
   analysisStatus?: string
   running?: boolean
   locale?: 'en-US' | 'zh-CN'
-  darkPalette?: 'neko' | 'graphite'
+  themeMode?: 'qingchuang' | 'xinghui'
   permissions?: Record<
     string,
     { declared: string | null; findings: Array<{ file: string; line: number }>; tier?: string }
@@ -60,12 +60,14 @@ async function fixture(page: Page, options: Options = {}) {
   })
   await page.routeWebSocket('**/*', () => {})
   await page.addInitScript(
-    ({ locale, darkPalette }) => {
+    ({ locale, themeMode }) => {
       localStorage.setItem('locale', locale ?? 'en-US')
-      localStorage.setItem('neko-dark-mode', String(Boolean(darkPalette)))
-      if (darkPalette) localStorage.setItem('neko-plugin-manager-dark-palette', darkPalette)
+      const dark = themeMode === 'xinghui'
+      localStorage.setItem('neko-dark-mode', String(dark))
+      if (dark) localStorage.setItem('neko-palette-dark', 'xinghui')
+      else localStorage.setItem('neko-palette-light', 'qingchuang')
     },
-    { locale: options.locale, darkPalette: options.darkPalette },
+    { locale: options.locale, themeMode: options.themeMode },
   )
   await stubCorePluginManagerApis(page)
   const plugin = () => ({
@@ -359,11 +361,11 @@ test('a plugin that declares nothing, with only medium and low items found, star
   await expect(page.locator('[data-test="permission-dialog"]')).toHaveCount(0)
 })
 
-for (const darkPalette of ['neko', 'graphite'] as const) {
-  test(`inferred permissions are readable in the ${darkPalette} dark palette`, async ({ page }, testInfo) => {
+for (const themeMode of ['qingchuang', 'xinghui'] as const) {
+  test(`inferred permissions are readable in the ${themeMode} theme`, async ({ page }, testInfo) => {
     await fixture(page, {
       locale: 'zh-CN',
-      darkPalette,
+      themeMode,
       permissions: {
         [SPAWN]: { declared: null, findings: [{ file: 'main.py', line: 8 }] },
         [FS_WRITE]: { declared: null, findings: [{ file: 'main.py', line: 14 }] },
@@ -372,8 +374,14 @@ for (const darkPalette of ['neko', 'graphite'] as const) {
     })
     await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/consent_demo`)
     const html = page.locator('html')
-    await expect(html).toHaveClass(/\bdark\b/)
-    if (darkPalette === 'graphite') await expect(html).toHaveAttribute('data-dark-palette', 'graphite')
+    await expect(html).toHaveAttribute('data-nk-palette', themeMode)
+    if (themeMode === 'xinghui') {
+      await expect(html).toHaveClass(/\bdark\b/)
+      await expect(html).toHaveAttribute('data-theme', 'dark')
+    } else {
+      await expect(html).not.toHaveClass(/\bdark\b/)
+      await expect(html).not.toHaveAttribute('data-theme', 'dark')
+    }
     await page
       .locator('[data-yui-guide-id="plugin-detail-actions"]')
       .getByRole('button', { name: '启动', exact: true })
@@ -383,7 +391,7 @@ for (const darkPalette of ['neko', 'graphite'] as const) {
     const dialog = page.getByRole('dialog').filter({ has: page.locator(content) })
     await expect(dialog).toContainText('这个插件没有可用的权限声明。')
     await expect(page.locator('.el-overlay').last()).toHaveCSS('opacity', '1')
-    await dialog.screenshot({ path: testInfo.outputPath('permission-dialog.png'), animations: 'disabled' })
+    await dialog.screenshot({ path: testInfo.outputPath(`permission-dialog-${themeMode}.png`), animations: 'disabled' })
     const selectors = [SPAWN, FS_WRITE].flatMap((permission) => {
       const row = `${content} [data-test="dialog-item-${permission}"]`
       return [
@@ -395,9 +403,9 @@ for (const darkPalette of ['neko', 'graphite'] as const) {
     expect(await contrastFailures(page, selectors)).toEqual([])
   })
 
-  test(`all declared risk tiers are readable in the ${darkPalette} dark palette`, async ({ page }) => {
+  test(`all declared risk tiers are readable in the ${themeMode} theme`, async ({ page }) => {
     await fixture(page, {
-      darkPalette,
+      themeMode,
       permissions: {
         [NET]: { declared: 'require', findings: [{ file: 'main.py', line: 8 }] },
         [FS_READ]: { declared: 'require', findings: [{ file: 'main.py', line: 14 }], tier: 'medium' },
@@ -421,8 +429,8 @@ for (const darkPalette of ['neko', 'graphite'] as const) {
     expect(await contrastFailures(page, selectors)).toEqual([])
   })
 
-  test(`permission pages show readable warning text in the ${darkPalette} dark palette`, async ({ page }) => {
-    await fixture(page, { darkPalette, permissions: WAITING, waiting: 'to_confirm' })
+  test(`permission pages show readable warning text in the ${themeMode} theme`, async ({ page }) => {
+    await fixture(page, { themeMode, permissions: WAITING, waiting: 'to_confirm' })
     await page.route('**/plugin-permissions/privacy', (route) => route.fulfill({ json: overview() }))
     await page.route('**/plugin-permissions/privacy/memory', (route) =>
       route.fulfill({ json: detail({ plugins: [plugin({ items: [item({ unused_30d: true })] })] }) }),

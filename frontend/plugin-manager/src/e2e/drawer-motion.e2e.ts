@@ -364,7 +364,11 @@ async function openPluginWorkbench(page: Page, width = 1600, updateCheckReady?: 
     ))
   } else {
     await expect(checking).not.toHaveClass(/is-loading/)
-    await page.waitForFunction(() => document.getAnimations().length === 0)
+    // Ambient infinite animations (e.g. breathing main glass / idle star) stay running;
+    // wait for all finite entrance animations to settle before recording drawer geometry.
+    await page.waitForFunction(() => document.getAnimations().every(animation =>
+      animation.playState !== 'running' || animation.effect?.getComputedTiming().iterations === Infinity,
+    ))
   }
 }
 
@@ -681,7 +685,9 @@ appearanceTest.describe('filter bar layout and interaction', () => {
     const bar = page.locator('.plugin-workbench__main .wb-filter-bar')
     const input = bar.getByRole('textbox')
     await input.fill('猫娘小游戏')
-    await page.waitForFunction(() => document.getAnimations().length === 0)
+    await page.waitForFunction(() => document.getAnimations().every(animation =>
+      animation.playState !== 'running' || animation.effect?.getComputedTiming().iterations === Infinity,
+    ))
     for (const direction of ['open', 'close']) {
       await input.focus()
       await input.evaluate(element => (element as HTMLInputElement).setSelectionRange(1, 3))

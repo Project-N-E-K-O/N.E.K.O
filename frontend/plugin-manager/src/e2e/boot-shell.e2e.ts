@@ -63,7 +63,8 @@ test('shows a theme-matched shell until the plugin manager layout is ready', asy
   const shell = page.locator(`#${BOOT_SHELL_ID}`)
   await expect(shell).toBeVisible()
   await expect(shell).toContainText('N.E.K.O')
-  await expect(shell).toHaveCSS('background-color', 'rgb(24, 24, 24)')
+  await expect(shell).toHaveCSS('background-color', 'rgb(23, 22, 59)')
+  await expect(page.locator('html')).toHaveAttribute('data-nk-palette', 'xinghui')
 
   releaseMainModule()
 
@@ -87,8 +88,9 @@ test('uses the system dark theme when no stored theme exists', async ({ page }) 
 
   const shell = page.locator(`#${BOOT_SHELL_ID}`)
   await expect(shell).toBeVisible()
-  await expect(shell).toHaveCSS('background-color', 'rgb(24, 24, 24)')
+  await expect(shell).toHaveCSS('background-color', 'rgb(23, 22, 59)')
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+  await expect(page.locator('html')).toHaveAttribute('data-nk-palette', 'xinghui')
 
   releaseMainModule()
   await expect(page.locator('.app-root')).toBeVisible()
@@ -108,6 +110,7 @@ test('uses the stored light theme instead of the system dark theme', async ({ pa
   await expect(shell).toHaveCSS('background-color', 'rgb(255, 255, 255)')
   await expect(page.locator('html')).not.toHaveClass(/dark/)
   await expect(page.locator('html')).not.toHaveAttribute('data-theme', 'dark')
+  await expect(page.locator('html')).toHaveAttribute('data-nk-palette', 'qingchuang')
 
   releaseMainModule()
   await expect(page.locator('.app-root')).toBeVisible()
