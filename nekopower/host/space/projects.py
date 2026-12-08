@@ -163,11 +163,11 @@ class ProjectsMixin:
         try:
             data = json.loads(source)
         except (ValueError, RecursionError):
-            # Legacy records without a delivery setting can still start local worktrees.
-            # An escaped key may spell pr_delivery, so treat it as ambiguous in invalid JSON.
-            return None, False, '"pr_delivery"' not in source and r"\u" not in source
+            data = None
         if not isinstance(data, dict):
-            return None, False, True
+            # Legacy records without a delivery setting can still start local worktrees.
+            # An escaped key may spell pr_delivery in a record we cannot interpret.
+            return None, False, '"pr_delivery"' not in source and r"\u" not in source
         return data, True, True
 
     def _put_project(self, directory: Path, project: Project) -> None:

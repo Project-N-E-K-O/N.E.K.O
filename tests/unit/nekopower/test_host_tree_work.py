@@ -1185,7 +1185,11 @@ async def test_a_worktree_left_half_made_is_made_anew_when_its_commission_starts
     project_file = host.space._paths().project_file("Shop site")
     saved_settings = project_file.read_text(encoding="utf-8")
     created = trees.creates
-    for invalid_settings in ('{"pr_delivery":', json.dumps({**json.loads(saved_settings), "pr_delivery": {"remote": "--invalid"}})):
+    for invalid_settings in (
+        '{"pr_delivery":',
+        '[{"pr_delivery":{"remote":"origin"}}]',
+        json.dumps({**json.loads(saved_settings), "pr_delivery": {"remote": "--invalid"}}),
+    ):
         project_file.write_text(invalid_settings, encoding="utf-8")
         with pytest.raises(RuntimeError, match="delivery settings cannot be read"):
             await host.task_agents._tree_to_work_in(commission, kept, str(workdir), True)
