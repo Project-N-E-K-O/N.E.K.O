@@ -1154,6 +1154,7 @@ const messages: PowerMessages = {
     states: {
       making: '사본 만드는 중', active: '자기 사본에서 작업 중', landing: '끝남, 병합 중', resolving: '충돌, 직접 해결 중',
       held: '끝남, 병합 대기', unlanded: '병합 안 됨, 결정 대기', kept: '직접 처리',
+      pr_open: 'PR 병합 또는 닫기 대기 중',
     },
     reasons: {
       pr_approval: '작업 완료, 초안 PR 생성 확인 대기 중',
@@ -1173,6 +1174,7 @@ const messages: PowerMessages = {
     retry: '다시 시도',
     discard: '버리기',
     open: '폴더 열기',
+    stopPrWaiting: '대기를 중지하고 작업 트리 유지',
     keep: '직접 처리',
     discardTitle: '이 사본의 변경을 버릴까요?',
     discardText: '사본 {path}가 변경과 함께 지워지고 되돌릴 수 없어요. 프로젝트 폴더에는 영향이 없어요.',

@@ -1154,6 +1154,7 @@ const messages: PowerMessages = {
     states: {
       making: 'Creando su copia', active: 'Trabajando en una copia propia', landing: 'Terminado, integrando', resolving: 'Chocó, lo está resolviendo',
       held: 'Terminado, esperando que integres', unlanded: 'Sin integrar, esperándote', kept: 'Te encargas tú',
+      pr_open: 'Esperando a que se fusione o cierre el PR',
     },
     reasons: {
       pr_approval: 'Listo, a la espera de tu confirmación para crear un PR en borrador',
@@ -1173,6 +1174,7 @@ const messages: PowerMessages = {
     retry: 'Intentar de nuevo',
     discard: 'Descartar',
     open: 'Abrir carpeta',
+    stopPrWaiting: 'Dejar de esperar y conservar el árbol de trabajo',
     keep: 'Me encargo yo',
     discardTitle: '¿Descartar los cambios de esta copia?',
     discardText: 'La copia {path} se borra con sus cambios y no se pueden recuperar. La carpeta del proyecto no se toca.',

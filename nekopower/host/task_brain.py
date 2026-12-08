@@ -1000,6 +1000,19 @@ class TaskBrain:
                 also_receipt=also_receipt,
                 also_new_not_dispatched=also_new_failed,
             )
+        follow_up = targets[0] if targets and triage.kind in ("tell", "continue") else None
+
+        async def pr_review_refusal() -> Receipt | None:
+            if (
+                follow_up is not None and follow_up.status not in ("done", "cancelled")
+                and await self._ledger.awaits_project_pr(follow_up.id)
+            ):
+                return Receipt(kind="no_capability", commissions=[follow_up], reason="pr_under_review", model_calls=calls)
+            return None
+
+        refusal = await pr_review_refusal()
+        if refusal is not None:
+            return refusal
         if triage.kind == "tell" and targets:
             # Not when NekoPower was switched off, or everything stopped, while
             # this round was looking (the reading waits for a model): a stop
@@ -1049,12 +1062,17 @@ class TaskBrain:
             return Receipt(
                 kind="no_capability", reason=await self._no_capability_reason(), model_calls=calls, unread=triage.unread
             )
+        # Delivery may have been refused because a PR started waiting during the attempt.
+        refusal = await pr_review_refusal()
+
         # Read again after the waits above: NekoPower may have been switched
         # off, or everything stopped, while this round was looking.
         if not self._is_enabled():
             return Receipt(kind="no_capability", reason="disabled", model_calls=calls, unread=triage.unread)
         if generation != self._dispatch_generation:
             return Receipt(kind="no_capability", reason="stopped", model_calls=calls, unread=triage.unread)
+        if refusal is not None:
+            return refusal
 
         follows: dict[str, Any] = {}
         if earlier is not None:

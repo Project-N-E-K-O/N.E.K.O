@@ -44,6 +44,7 @@ thread.
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import time
 import unicodedata
@@ -87,6 +88,13 @@ _RESERVED_NAMES = frozenset(
     {"CON", "PRN", "AUX", "NUL"}
     | {f"{prefix}{digit}" for prefix in ("COM", "LPT") for digit in "123456789¹²³"}
 )
+
+
+def same_directory(first: str | None, second: str | None) -> bool:
+    """Compare recorded directories using the host's path and case rules."""
+    if not first or not second:
+        return False
+    return os.path.normcase(os.path.normpath(first)) == os.path.normcase(os.path.normpath(second))
 
 
 def _reserved(value: str) -> bool:

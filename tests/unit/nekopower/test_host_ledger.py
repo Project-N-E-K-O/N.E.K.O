@@ -841,6 +841,28 @@ async def test_listener_is_told_of_filings_and_status_changes_after_they_are_sto
     ]
 
 
+@pytest.mark.parametrize("state", ["queued", "failed"])
+async def test_listener_is_told_once_when_a_project_pr_is_recovered(ledger, tmp_path, state):
+    workdir = str(tmp_path / "worktree")
+    commission = await _file(ledger, workdir=workdir)
+    await _walk(ledger, commission.id, state)
+    tree = await ledger.add_tree(
+        id="review-worktree", project_dir=str(tmp_path), path=workdir, workdir=workdir,
+        state="unlanded", commission_id=commission.id, pr_repository="github.com/acme/demo",
+    )
+    seen: list[tuple[str, str, str | None]] = []
+    ledger.subscribe(lambda changed, previous: seen.append((changed.id, changed.status, previous)))
+    pr_url = "https://github.com/acme/demo/pull/27"
+
+    await ledger.record_project_pr(tree, pr_url)
+    reviewing = await ledger.get_tree(tree.id)
+    assert (reviewing.state, reviewing.pr_url) == ("pr_open", pr_url)
+    assert (await ledger.get(commission.id)).status == "blocked"
+
+    await ledger.record_project_pr(reviewing, pr_url)
+    assert seen == [(commission.id, "blocked", state)]
+
+
 async def test_listener_is_not_told_of_a_refused_move_or_of_a_filing_that_did_not_happen(ledger):
     commission = await _file(ledger)
     await _walk(ledger, commission.id, "cancelled")

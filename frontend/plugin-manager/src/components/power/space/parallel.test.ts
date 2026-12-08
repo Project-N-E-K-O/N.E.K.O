@@ -133,6 +133,24 @@ describe('what a familiar changed in a worktree of its own', () => {
     expect(byTest('tree-keep')).toBeNull()
   })
 
+  it('lets the user stop waiting for a PR and offer the kept worktree for delivery again', async () => {
+    const prTarget = { remote: 'origin', base_branch: 'main', repository: 'github.com/example/demo' }
+    const kept = tree({ state: 'kept', reason: '', conflicts: [], pr_target: prTarget })
+    api.keepWorktree.mockResolvedValue({ worktree: kept })
+    const { state, events } = await mount(TreeActions, {
+      tree: tree({ state: 'pr_open', reason: '', conflicts: [], pr_target: prTarget }),
+    })
+    expect(byTest('tree-land-pr')).toBeNull()
+    expect(byTest('tree-discard')).toBeNull()
+    await click(byTest('tree-stop-pr-waiting'))
+    expect(api.keepWorktree).toHaveBeenCalledWith(kept.id)
+    expect(events).toContainEqual(['onChanged', [kept.id, words.trees.keptNote]])
+    state.props = { tree: kept }
+    await flush()
+    expect(byTest('tree-stop-pr-waiting')).toBeNull()
+    expect(byTest('tree-land-pr')).toBeTruthy()
+  })
+
   it('of which files were not carried over offers no merging again, and warns that discarding takes them too', async () => {
     api.discardWorktree.mockResolvedValue({ removed: true })
     await mount(TreeActions, { tree: tree({ reason: 'skipped', conflicts: ['big.bin'] }) })
@@ -306,6 +324,23 @@ describe('the worktrees of a project that wait for the user', () => {
     state.props = { project: 'App', refresh: 'r2' }
     await flush()
     expect(api.listWorktrees).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the PR link and stop action available outside the familiar board', async () => {
+    const prUrl = 'https://github.com/example/app/pull/9'
+    const reviewing = tree({ state: 'pr_open', reason: '', conflicts: [], pr_url: prUrl })
+    const kept = tree({ state: 'kept', reason: '', conflicts: [] })
+    api.listWorktrees.mockResolvedValueOnce({ worktrees: [reviewing] }).mockResolvedValue({ worktrees: [kept] })
+    api.keepWorktree.mockResolvedValue({ worktree: kept })
+
+    await mount(ProjectTrees, { project: 'App' })
+
+    expect(byTest('tree-pr-link')?.getAttribute('href')).toBe(prUrl)
+    await click(byTest('tree-stop-pr-waiting'))
+    expect(api.keepWorktree).toHaveBeenCalledWith(reviewing.id)
+    expect(byTest('tree-stop-pr-waiting')).toBeNull()
+    expect(byTest('trees-said')).toBeNull()
+    expect(byTest('tree-note')?.textContent).toBe(words.trees.keptNote)
   })
 
   it('say what came of the last one dealt with, also once it is not listed any more', async () => {

@@ -62,12 +62,14 @@ from nekopower.host.ledger import (
     ENDED_STATUSES,
     TREE_STATES,
     TREE_STATES_LEFT,
+    TREE_WAITING_FOR_PR,
+    UNDER_WAY_STATUSES,
     Commission,
     SeatChanged,
     Session,
     Tree,
 )
-from nekopower.host.paths import is_stray_scope
+from nekopower.host.paths import is_stray_scope, same_directory
 from nekopower.host.permissions import OPEN_SESSION
 
 if TYPE_CHECKING:
@@ -105,6 +107,7 @@ _AT_WORK: frozenset[str] = frozenset({"making", "active", "landing", "resolving"
 _SHOWN_STATES: tuple[str, ...] = tuple(state for state in TREE_STATES if state != "discarding")
 # How often what a landing waits for is looked at again, where nothing tells of it.
 _POLL_SECONDS = 0.2
+_PR_STATUS_POLL_SECONDS = 60.0
 # How long the runs that work in a worktree are waited for to be over before it is looked at
 # for the last time; past that it is kept as it is.
 _GONE_SECONDS = 15.0
@@ -290,12 +293,6 @@ def _remove_entry(entry: Path) -> None:
         pass
 
 
-def _same_dir(first: str | None, second: str | None) -> bool:
-    if not first or not second:
-        return False
-    return os.path.normcase(os.path.normpath(first)) == os.path.normcase(os.path.normpath(second))
-
-
 def files_of(changed: Any, most: int) -> tuple[list[dict[str, Any]], int]:
     """Return the files a landing changed as they go on record, ``most`` of them, and how many more there are."""
     listed = [
@@ -348,6 +345,10 @@ def names_text(names: Any, most: int, max_tokens: int) -> str:
     if len(listed) > most:
         said += texts.TREE_FILES_MORE.format(more=len(listed) - most)
     return truncate_to_tokens(said, max_tokens)
+
+
+class PullRequestUnderReview(Exception):
+    """A PR worktree under review is unavailable for another run."""
 
 
 class TreeWork:
@@ -580,7 +581,7 @@ class TreeWork:
         handle = await self._handle_of(row)
         if handle is not None:
             return handle
-        if not row.repo_root or _same_dir(row.repo_root, row.project_dir):
+        if not row.repo_root or same_directory(row.repo_root, row.project_dir):
             return None
         try:
             handle = await self.worktrees.open(row.repo_root, row.path)
@@ -800,7 +801,7 @@ class TreeWork:
         base, path = self._paths.worktrees_dir(), Path(row.path)
 
         def remove() -> bool | str:
-            if not _same_dir(str(path.parent), str(base)):
+            if not same_directory(str(path.parent), str(base)):
                 return False
             if _is_link(path):
                 # The worktree was moved elsewhere and a link to it left here: what the link leads
@@ -817,7 +818,7 @@ class TreeWork:
                     return "incomplete"
                 if meta is None:
                     return "incomplete"
-                if meta.get("id") != row.id or not _same_dir(str(meta.get("project_dir") or ""), row.project_dir):
+                if meta.get("id") != row.id or not same_directory(str(meta.get("project_dir") or ""), row.project_dir):
                     return False
                 from nekopower.host.worktrees import (
                     _directory_identity,
@@ -898,7 +899,7 @@ class TreeWork:
     async def _still_at_it_in(self, row: Tree) -> bool:
         """Whether a run of a worktree's commission, or of a task agent it started, is under way in that worktree this moment."""
         commission = await self._ledger.get(row.commission_id) if row.commission_id else None
-        if commission is None or not _same_dir(commission.workdir, row.workdir):
+        if commission is None or not same_directory(commission.workdir, row.workdir):
             # (At work in another worktree of its own, or nowhere.)
             return False
         theirs = [commission.id, *(child.id for child in await self._ledger.select(parent_id=commission.id))]
@@ -1153,6 +1154,10 @@ class TreeWork:
             if row is None or row.state in ("kept", "discarding"):
                 # Gone since, the user's to see to personally (and left alone, then), or discarded.
                 continue
+            if row.state == TREE_WAITING_FOR_PR:
+                if self._stuck_over(row, commission):
+                    raise PullRequestUnderReview
+                continue
             # Its own from here on, with nothing awaited since the look above: nothing else takes it in hand.
             # (And no longer one that does without: at no moment both.)
             self._tree_of[commission.id] = row.id
@@ -1323,7 +1328,7 @@ class TreeWork:
             # Where its session works was read a moment ago, and the project may have been
             # given another directory since: from here on the row keeps it where it is.
             again = await self._ledger.get_session(kept.id)
-            if again is not None and again.workdir and kept.workdir and not _same_dir(again.workdir, kept.workdir):
+            if again is not None and again.workdir and kept.workdir and not same_directory(again.workdir, kept.workdir):
                 await self._ledger.drop_tree(row.id)
                 self._trees_mine.discard(row.id)
                 return None, "moved", "the project was given another directory meanwhile"
@@ -2777,6 +2782,13 @@ class TreeWork:
             was = row
             row = await self._ledger.update_tree(row.id, state="landing") or row
             try:
+                if row.pr_repository and row.commission_id:
+                    commission = await self._ledger.get(row.commission_id)
+                    if (
+                        commission is not None and commission.status in UNDER_WAY_STATUSES
+                        and self._stuck_over(row, commission)
+                    ):
+                        raise ValueError("at_work")
                 if was.state == "kept":
                     # One the user sees to personally does not keep its project where it is. Looked
                     # at now that it is on record as being landed, which does keep it there.
@@ -2848,6 +2860,9 @@ class TreeWork:
                     row.commission_id, "landed", {**self._landed_payload(row, result, outside), "by": "user"}
                 )
                 await self._capture_landed_diff(row, handle, commission, result)
+            if row.pr_repository and result.pr_url:
+                await self._ledger.record_project_pr(row, result.pr_url)
+                return answer
             pending_detail = await self._pending_delivery_detail(row, handle)
             if pending_detail is not None:
                 answer["pending_delivery"] = True
@@ -3040,7 +3055,7 @@ class TreeWork:
         if project is None:
             # Put away (or gone).
             return True
-        if project.workdir and not _same_dir(project.workdir, row.project_dir):
+        if project.workdir and not same_directory(project.workdir, row.project_dir):
             return True
         # A change of where it works writes its sessions first and its record second: one that is
         # under way this moment shows in where its leader works already.
@@ -3052,7 +3067,7 @@ class TreeWork:
             logger.debug("where the leader of project %s works could not be read", row.project, exc_info=True)
             return None
         return any(
-            item.session.workdir and not _same_dir(item.session.workdir, row.project_dir) for item in leaders
+            item.session.workdir and not same_directory(item.session.workdir, row.project_dir) for item in leaders
         )
 
     @staticmethod
@@ -3064,7 +3079,7 @@ class TreeWork:
         decides on the first settles that worktree alone. Told by where
         the commission was last worked on.
         """
-        return commission is not None and _same_dir(commission.workdir, row.workdir)
+        return commission is not None and same_directory(commission.workdir, row.workdir)
 
     async def _settle_after_decision(self, commission: Commission) -> None:
         """Write where the session of a commission stands that the user's decision on its worktree ended.
@@ -3183,10 +3198,20 @@ class TreeWork:
 
         It stays where it is, nothing reminds of it any more, and it no
         longer keeps the project from being given another directory.
-        It can still be landed or discarded. Raises as ``land_tree``.
+        It can still be landed or discarded. Taking over a worktree awaiting
+        review stops local tracking of its PR. Raises as ``land_tree``.
         """
-        async with self._tree_in_hand(tree_id, ("held", "unlanded")) as row:
-            kept = await self._ledger.update_tree(row.id, state="kept") or row
+        async with self._tree_in_hand(tree_id, ("held", "unlanded", TREE_WAITING_FOR_PR)) as row:
+            if row.state == TREE_WAITING_FOR_PR:
+                if not await self._settle_pr_commission(row, outcome="stopped"):
+                    raise ValueError("at_work")
+                kept = await self._ledger.update_tree(
+                    row.id, was=(TREE_WAITING_FOR_PR,), state="kept", reason="", conflicts=(),
+                ) or await self._ledger.get_tree(row.id)
+            else:
+                kept = await self._ledger.update_tree(row.id, state="kept") or row
+            if kept is None:
+                raise LookupError(tree_id)
             await self._note_tree_event(row.commission_id, "tree_kept", {"tree": row.id, "path": row.workdir})
             return kept.to_json()
 
@@ -3553,7 +3578,7 @@ class TreeWork:
         target = self._paths.worktree_dir(name)
 
         def _same_fs_entry(left: Path, right: Path) -> bool:
-            if _same_dir(str(left), str(right)):
+            if same_directory(str(left), str(right)):
                 return True
             try:
                 return os.path.samefile(left, right)
@@ -3682,6 +3707,126 @@ class TreeWork:
                     release_workdir_fn(workdir_hold)
         finally:
             self._trees_in_hand.discard(name)
+
+    async def watch_pr_worktrees(self) -> None:
+        """Check open PRs for final states while the host is running."""
+        while not self._closed:
+            await asyncio.sleep(_PR_STATUS_POLL_SECONDS)
+            try:
+                await self.refresh_pr_worktrees()
+            except Exception:  # noqa: BLE001 - retry a failed read on the next pass
+                logger.warning("checking worktree pull requests failed", exc_info=True)
+
+    async def refresh_pr_worktrees(self) -> None:
+        """Settle only PRs that GitHub reports as merged or closed."""
+        for row in await self._ledger.trees(states=(TREE_WAITING_FOR_PR,)):
+            try:
+                status = await self.worktrees.pull_request_status(row.pr_url)
+                if status is None or status["state"] not in ("merged", "closed"):
+                    continue
+                async with self._tree_in_hand(row.id, (TREE_WAITING_FOR_PR,)) as current:
+                    if current.pr_url == row.pr_url and current.updated_at == row.updated_at:
+                        await self._finish_reviewed_pr(current, merged=status["state"] == "merged")
+            except (LookupError, ValueError):
+                continue  # A decision about this worktree is already in progress.
+            except Exception:  # noqa: BLE001 - preserve the row and retry if Git or the ledger is unavailable
+                logger.warning("settling a reviewed pull request failed for worktree %s", row.id, exc_info=True)
+
+    async def _finish_reviewed_pr(self, row: Tree, *, merged: bool) -> None:
+        """Finish its commission and remove a clean worktree after review."""
+        if await self._settle_pr_commission(row, outcome="merged" if merged else "closed"):
+            await self._clean_reviewed_pr_worktree(row)
+
+    async def _settle_pr_commission(self, row: Tree, *, outcome: Literal["merged", "closed", "stopped"]) -> bool:
+        commission = await self._ledger.get(row.commission_id) if row.commission_id else None
+        if commission is None or not self._stuck_over(row, commission):
+            return True
+        if commission.status in UNDER_WAY_STATUSES:
+            return False
+        if commission.status in ("blocked", "failed"):
+            text = await self._pr_outcome_text(row, outcome)
+            stopped = outcome == "stopped"
+            reason = "the user stopped tracking its pull request" if stopped else f"its pull request was {outcome}"
+            settled = await self._end(
+                commission.id, "done" if outcome == "merged" else "cancelled",
+                reason=reason, text=text, quiet=True, report_cancelled=outcome == "closed",
+                result_summary=self._summary(text), only_from=("blocked", "failed"),
+                reviewed_pr_tree=row.id, keep_reviewed_pr=stopped,
+            )
+            if not settled:
+                return False
+        await self._settle_after_decision(commission)
+        return True
+
+    async def _pr_outcome_text(self, row: Tree, outcome: Literal["merged", "closed", "stopped"]) -> str:
+        from config import nekopower_settings as settings
+        from config.prompts import prompts_nekopower_brain as texts
+
+        if outcome == "closed":
+            return texts.TREE_PR_CLOSED.format(pr_url=row.pr_url)
+        if outcome == "stopped":
+            return texts.TREE_PR_STOPPED_WAITING.format(pr_url=row.pr_url)
+        delivery = await self._tree_pr_delivery(row, row.pr_url)
+        branch = delivery.get("branch") or f"nekopower/{row.id}"
+        files = delivery.get("files") or []
+        if files:
+            result = texts.TREE_LANDED_PR.format(
+                branch=branch, pr_url=row.pr_url,
+                files=files_text(files, delivery.get("more", 0), settings.LANDED_NOTE_MAX_TOKENS),
+            )
+        else:
+            result = texts.TREE_LANDED_PR_NO_FILES.format(branch=branch, pr_url=row.pr_url)
+        return texts.TREE_PR_MERGED.format(delivery=result)
+
+    async def _clean_reviewed_pr_worktree(self, row: Tree) -> None:
+        from nekopower.host.storage import _classify_path_safety
+
+        hold = self.hold_workdir(row.path)
+        if hold is None:
+            return
+        try:
+            safety = await asyncio.to_thread(_classify_path_safety, Path(row.path), self._paths.worktrees_dir())
+            if safety not in ("ok", "missing") or await self._workdir_referenced_actively(
+                row.path, exclude_tree_id=row.id, synchronize_projects=True,
+            ):
+                return
+            handle = await self._handle_of(row)
+            if handle is None:
+                if not await self._tree_is_gone(row):
+                    return
+                await self._forget_gone_metadata(row)
+            else:
+                outcome = await self.worktrees.remove_reviewed_pr_worktree(handle, row.pr_url)
+                if outcome == "kept":
+                    await self._ledger.update_tree(row.id, state="kept", reason="", conflicts=())
+                    return
+                if outcome not in ("removed", "record_only"):
+                    return
+            self._forget_tree(row)
+            self._tree_handles.pop(row.id, None)
+            self._trees_mine.discard(row.id)
+            await self._ledger.drop_tree(row.id)
+        finally:
+            self.release_workdir(hold)
+
+    async def _restore_reviewing_tree(self, row: Tree, handle: Any) -> bool:
+        """Recover the PR's URL if Git recorded delivery before the host could record it."""
+        pr_url = await self.worktrees.delivered_pr_url(handle)
+        if not pr_url or (pr_url == row.pr_url and row.state != "landing"):
+            return False
+        if not await self._tree_pr_delivery(row, pr_url):
+            await self._note_tree_event(
+                row.commission_id, "landed", {"tree": row.id, "pr_url": pr_url, "by": "user"},
+            )
+        await self._ledger.record_project_pr(row, pr_url)
+        return True
+
+    async def _tree_pr_delivery(self, row: Tree, pr_url: str) -> dict[str, Any]:
+        if row.session_id is None:
+            return {}
+        return await self._ledger.last_event_in(
+            row.session_id, "landed", matching={"tree": row.id, "pr_url": pr_url},
+        ) or {}
 
     async def reconcile_trees(self) -> dict[str, list[str]]:
         """Go through the worktrees an earlier process left, as the host starts; returns what was removed and what is kept.
@@ -3849,6 +3994,9 @@ class TreeWork:
                 row = live_row
                 if row.id in self._trees_mine or row.id in self._tree_of.values():
                     continue
+                if row.state == TREE_WAITING_FOR_PR:
+                    kept.append(row.id)
+                    continue
                 if row.state == "discarding":
                     if row.reason == "expired":
                         try:
@@ -3904,6 +4052,15 @@ class TreeWork:
                     await self._ledger.drop_tree(row.id)
                     removed.append(row.id)
                     continue
+                if row.pr_repository and row.state in ("landing", "unlanded", "kept"):
+                    try:
+                        reviewing = await self._restore_reviewing_tree(row, handle)
+                    except Exception:  # noqa: BLE001 - keep potential PR deliveries for recovery
+                        logger.warning("recovering the pull request for worktree %s failed", row.id, exc_info=True)
+                        reviewing = True
+                    if reviewing or (row.state == "kept" and row.pr_url):
+                        kept.append(row.id)
+                        continue
                 try:
                     changed = await self.worktrees.has_changes(handle)
                 except asyncio.CancelledError:
