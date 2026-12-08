@@ -258,6 +258,7 @@ class Project:
     # promoted into this project (never moved on disk to avoid open-handle issues).
     prior_workdirs: tuple[str, ...] = ()
     pr_delivery: ProjectPRDelivery | None = None
+    invalid_pr_delivery: Any = None
 
     def kept_summary(self) -> tuple[str, str] | None:
         """Return the summary and the one line kept from a try to archive it that failed, while they hold.
@@ -275,6 +276,7 @@ class Project:
 
     def to_json(self) -> dict[str, Any]:
         data = asdict(self)
+        data.pop("invalid_pr_delivery")
         data["prior_workdirs"] = list(self.prior_workdirs)
         if self.pr_delivery is None:
             data.pop("pr_delivery")

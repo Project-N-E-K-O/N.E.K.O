@@ -67,6 +67,7 @@ from nekopower.host.ledger import (
     Session,
     Tree,
 )
+from nekopower.host.paths import is_stray_scope
 from nekopower.host.permissions import OPEN_SESSION
 
 if TYPE_CHECKING:
@@ -1185,14 +1186,13 @@ class TreeWork:
         if kept.seat != "tree" or not changes or kept.kind not in ("line", "child"):
             return None
         project = kept.project or commission.project
-        record = None
-        if self._space is not None and project:
-            record, readable = await self._space.read_project(project)
+        delivery = None
+        if kept.kind == "line" and self._space is not None and project and not is_stray_scope(project):
+            delivery, readable = await self._space.read_project_pr_delivery(project)
             if not readable:
                 detail = "the project's delivery settings cannot be read"
                 await self._note_tree_event(commission.id, "tree_not_made", {"reason": "project_unreadable", "detail": detail})
                 raise RuntimeError(detail)
-        delivery = record.pr_delivery if record is not None else None
         if delivery is None:
             row, why, detail = await self._make_tree(commission, kept, home)
         else:

@@ -39,6 +39,7 @@ from fastapi import FastAPI
 import config.nekopower_settings as settings
 from app.agent_server.api_console import TOKEN_HEADER, build_console_router
 from nekopower.host import _copy_trees, worktrees
+from nekopower.host.space import ProjectPRDelivery
 from nekopower.host.worktrees import (
     DIRECTORY_TOO_LARGE,
     NOT_A_REPOSITORY,
@@ -727,6 +728,7 @@ async def test_host_non_git_project_runs_team_in_parallel_with_linked_deps(
     )
     try:
         await host.space.touch_project("PlainProject", workdir=str(project_dir))
+        await host.space.set_project_pr_delivery("PlainProject", ProjectPRDelivery("origin", None))
         await host.derive_leader("PlainProject", "Lan")
         await host.permission_store.set_mode("open_session", "allow")
         receipt = await host.dispatch(
@@ -773,28 +775,24 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
     remote_url = "https://github.com/example/demo.git"
     _git(local, "remote", "rename", "origin", "upstream")
     _git(local, "remote", "set-url", "upstream", remote_url)
+    tracking_tip = _git(local, "rev-parse", "refs/remotes/upstream/develop").strip()
+    packet_trace = tmp_path / "fetch-packets"
+    pack_dir = local / ".git" / "objects" / "pack"
+    existing_packs = set(pack_dir.glob("*.idx"))
     _git(local, "config", "http.extraHeader", "X-Project-Only: present")
     worker_started = asyncio.Event()
 
     async def started() -> None:
         worker_started.set()
 
-    leader = Parent([
-        [
-            call("start_team", {"parts": [
-                {"name": "feature", "preset": "worker", "description": "write feature", "brief": "create feature.txt"},
-            ]}),
-            finish("tool_calls"),
-        ],
-        [call("report", {"status": "ready", "summary": "team finished"}), finish("tool_calls")],
-    ], back=1)
+    leader = ScriptedLLM([])
     worker = ScriptedLLM([
         [started, call("write", {"file_path": "feature.txt", "content": "task work\n"}), finish("tool_calls")],
         [call("report", {"status": "ready", "summary": "feature finished"}), finish("tool_calls")],
     ])
     host = make_host(
         tmp_path / "data", None,
-        runtime_factory=scripted_runtime(lambda spec: leader if "start_team" not in spec.disabled_tools else worker),
+        runtime_factory=scripted_runtime(lambda spec: leader if "hand_over" not in spec.disabled_tools else worker),
         task_agent_model=fake_model, decision_llm=FakeDecisionLLM(),
     )
     manager = host.task_agents.worktrees
@@ -816,6 +814,9 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
                 assert _git(root, "remote", "get-url", "--push", remote).strip() == remote_url
             args = (*args[:target], str(bare), *args[target + 1:])
             kwargs["env"] = {**kwargs["env"], "GIT_ALLOW_PROTOCOL": "file"}  # Only the local fixture transport.
+            if args[0] == "fetch":
+                _git(root, "config", "--local", "fetch.unpackLimit", "1")
+                kwargs["env"]["GIT_TRACE_PACKET"] = str(packet_trace)
         return await original_git(root, *args, **kwargs)
 
     async def find_pr(_gh: str, _request: PRRequest, *, repo_selector: str | None = None) -> PRInfo | None:
@@ -836,6 +837,14 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
     try:
         await host.space.touch_project("Demo", workdir=str(local))
         await host.derive_leader("Demo", "Lan")
+        await host.open_member("Lan", "Demo", preset="worker")
+        member = await host.open_member("Lan", "Demo", preset="worker")
+        assert member["seat"] == "tree"
+        leader.turns.extend([
+            [call("hand_over", {"to": member["session_id"], "description": "write feature", "brief": "create feature.txt"}),
+             finish("tool_calls")],
+            [finish("stop")],
+        ])
         await host.permission_store.set_mode("open_session", "allow")
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://agent.test") as client:
             setting_url = "/console/space/projects/pr-delivery"
@@ -855,6 +864,11 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
             assert notice["parts"][0]["key"] == "agent.hudNotice.treeNotLanded.inspection"
             assert notice["parts"][-1]["key"] == "agent.hudNotice.treeNotLanded.choices_pr_approval"
             assert _git(Path(held.path), "rev-parse", "HEAD").strip() == base
+            assert f"have {tracking_tip}" in packet_trace.read_text(encoding="utf-8")
+            (received_pack,) = set(pack_dir.glob("*.idx")) - existing_packs
+            received = _git(local, "verify-pack", "-v", str(received_pack)).splitlines()
+            assert [line.split()[1] for line in received if len(line.split()[0]) == len(base)] == ["commit", "tree", "blob"]
+            assert _git(local, "rev-parse", "refs/remotes/upstream/develop").strip() == tracking_tip
             assert not pushes and not created
 
             cleared = await client.post(setting_url, headers=headers, json={"project": "Demo", "delivery": None})

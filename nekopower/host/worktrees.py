@@ -1705,7 +1705,11 @@ class WorktreeManager:
         fetch_args = ("fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", "--quiet", "--")
         refspec = f"+refs/heads/{resolved_branch}:{tmp_ref}"
         if fetch_url is not None:
+            tracking_tip = await self._try_resolve(repo_root, f"refs/remotes/{label}^{{commit}}")
             async with self._project_pr_transport(repo_root, fetch_url, with_objects=True) as (isolated, target, env):
+                if tracking_tip is not None:
+                    # Seed negotiation with the tracked upstream tip without sharing repository configuration or refs.
+                    await self._git(isolated, "update-ref", "refs/nekopower/upstream", tracking_tip, env=env, check=False)
                 await self._git(
                     isolated, *fetch_args, target, refspec, env=env, timeout=settings.WORKTREE_PR_TIMEOUT_SECONDS,
                 )
