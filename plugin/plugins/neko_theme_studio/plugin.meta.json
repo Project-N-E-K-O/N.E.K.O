@@ -3390,7 +3390,7 @@
   },
   "schema_version": 5,
   "sdk_version": "0.1.0",
-  "source_bytes": 4155050,
+  "source_bytes": 4162955,
   "source_files": [
     ".gitignore",
     "DESIGN.md",
@@ -3400,6 +3400,7 @@
     "config.schema.json",
     "locales/en.json",
     "locales/zh-CN.json",
+    "locales/zh-TW.json",
     "materials.py",
     "native_package.py",
     "plugin.toml",
@@ -3523,5 +3524,5 @@
     "tests/test_native_package.py",
     "tests/test_smoke.py"
   ],
-  "source_sha256": "1feba27ffc0306ef07bda724988fcda5a80e69d524aa437ac7f11f9b260a7c1f"
+  "source_sha256": "3ecee7d131c55ef81c2f21e745c3a623d14db46f3b286976131634749680cb34"
 }
