@@ -115,6 +115,10 @@ CHECK_REPLY_TIMEOUT_S = 5.0
 HANDOVER_CAP_S = 120.0
 IDLE_POLL_S = 1.0
 RESERVATION_S = 10.0
+# How many more periods a lapsed reservation waits while only pages about to
+# reload are here. A page that never reloads (a throttled background tab) must
+# not keep the timer going: after these, anyone may ask for control again.
+RESERVATION_EXTENSIONS_MAX = 3
 VOICE_REPLY_WAIT_S = 10.0
 END_SESSION_WAIT_S = 5.0
 START_WAIT_S = 10.0
@@ -183,6 +187,12 @@ class Terminal:
     queue: asyncio.Queue | None = None
     pump: asyncio.Task | None = None
     kicked_logged: bool = False
+    # A read-only socket replaced by its own page's reconnect: it still leaves
+    # as a reader (no disconnect time recorded for it).
+    replaced_reader: bool = False
+    # Closed here because its frames could not get through (queue full, send
+    # timeout); the page reconnects as itself.
+    closing: bool = False
 
     @property
     def alive(self) -> bool:
@@ -198,6 +208,7 @@ class _Reservation:
     # every terminal reconnect: the reserved terminal must win even if another
     # one happens to reconnect first.
     strict: bool
+    extensions: int = 0
 
     def matches(self, terminal: Terminal) -> bool:
         if not self.value:
@@ -325,6 +336,7 @@ def _enqueue(terminal: Terminal, text: str) -> None:
             # would leave the page out of step with the roster: close it, as
             # for a send timeout, and it comes back as the same page.
             logger.warning("[%s] controller terminal disconnected (queue full)", terminal.lanlan_name)
+            terminal.closing = True
             _stop_pump(terminal)
             _spawn(_close_quietly(terminal.websocket))
 
@@ -351,6 +363,7 @@ async def _pump(terminal: Terminal) -> None:
                 # getting through: close it. Its page reconnects as the same
                 # page and takes its role back in step with the roster.
                 logger.warning("[%s] controller terminal disconnected (send timeout)", terminal.lanlan_name)
+                terminal.closing = True
                 _drop_queue(terminal, queue)
                 _spawn(_close_quietly(terminal.websocket))
             return
@@ -639,9 +652,11 @@ async def _reservation_lapsed(roster: _Roster, reservation: _Reservation) -> Non
         # Only pages about to reload are here: keep the reservation for one
         # more period, or every page would come back read-only with no one
         # holding control (the reserved page may be slow to reload).
-        roster.reservation = _Reservation(reservation.kind, reservation.value,
-                                          time.monotonic() + RESERVATION_S, reservation.strict)
-        _ensure_reservation_timer(roster)
+        if reservation.extensions < RESERVATION_EXTENSIONS_MAX:
+            roster.reservation = _Reservation(reservation.kind, reservation.value,
+                                              time.monotonic() + RESERVATION_S, reservation.strict,
+                                              reservation.extensions + 1)
+            _ensure_reservation_timer(roster)
         return
     # The reserved terminal if it is here and read-only (a queued terminal
     # whose handover did not finish), otherwise the one waiting longest.
@@ -735,6 +750,7 @@ def admit(
 
     if replaced_reader is not None:
         replaced_reader.role = ROLE_SUPERSEDED
+        replaced_reader.replaced_reader = True
         _stop_pump(replaced_reader)
         if replaced_reader in roster.terminals:
             roster.terminals.remove(replaced_reader)
@@ -816,7 +832,8 @@ def depart(terminal: Terminal | None) -> Departure | None:
     was_role = terminal.role
     if roster is None:
         terminal.role = ROLE_GONE
-        return Departure(terminal, was_readonly=was_role in (ROLE_READONLY, ROLE_CLOSING, ROLE_GONE))
+        return Departure(terminal, was_readonly=(was_role in (ROLE_READONLY, ROLE_CLOSING, ROLE_GONE)
+                                                 or terminal.replaced_reader))
     if was_role in (ROLE_READONLY, ROLE_CLOSING):
         _remove_reader(roster, terminal)
         _maybe_forget(roster)
@@ -828,7 +845,7 @@ def depart(terminal: Terminal | None) -> Departure | None:
     for pid, displacer in list(roster.displaced.items()):
         if displacer is terminal:
             del roster.displaced[pid]
-    departure = Departure(terminal, was_readonly=False)
+    departure = Departure(terminal, was_readonly=terminal.replaced_reader)
     if was_role == ROLE_CONTROLLER and roster.holder is terminal:
         roster.holder = None
         _stop_cycle_timers(roster)
@@ -959,7 +976,8 @@ def _is_live_share_frame(message: dict) -> bool:
         from main_logic.core._shared import _is_live_share_frame as is_live_share_frame
         return is_live_share_frame(message)
     except Exception:
-        return message.get("live_share") is True
+        # Same rule as the host's: only a tagged screen or camera frame.
+        return message.get("input_type") in ("screen", "camera") and message.get("live_share") is True
 
 
 def _clear_opening(roster: _Roster) -> None:
@@ -1120,6 +1138,10 @@ def _cancel_proactive_preparation(roster: _Roster) -> None:
     a user's input cancels it at its next checkpoint, so a handover does too
     instead of waiting for it to speak. Once it speaks (PHASE2 on) the
     handover waits as before. Uses the state machine's own flag, as input does.
+
+    The round stays cancelled if the request is later withdrawn or the final
+    check refuses: like a typed message, it is not started again, and the
+    next proactive round comes on the usual schedule.
     """
     manager = roster.manager()
     try:
@@ -1365,6 +1387,9 @@ async def _end_old_voice_session(roster: _Roster, manager: Any, *, wait_for_repl
         return "starting"
     if not _voice_session_active(manager):
         return "ok"
+    # Only this session is ended: one that replaced it during the wait below
+    # (an agent callback starting a text session, say) belongs to no handover.
+    voice_session = getattr(manager, "session", None)
     if wait_for_reply:
         # Ending a voice session cuts the reply it is generating, so let the
         # text finish first (playback is not waited for).
@@ -1377,9 +1402,11 @@ async def _end_old_voice_session(roster: _Roster, manager: Any, *, wait_for_repl
             pass
     if roster.handover_gen != gen:
         return "abandoned"  # cancelled while the reply finished: keep the session
+    if getattr(manager, "session", None) is not voice_session:
+        return "ok"
     try:
         manager.active_session_is_idle = False
-        task = manager.request_end_session()
+        task = manager.request_end_session(expected_session=voice_session)
         if isinstance(task, asyncio.Future):
             await asyncio.wait_for(asyncio.shield(task), END_SESSION_WAIT_S)
     except Exception as exc:
@@ -1488,7 +1515,9 @@ async def _switch(roster: _Roster, new: Terminal, *, old: Terminal | None) -> bo
                 await previous.on_demoted()
             except Exception as exc:
                 logger.debug("[%s] demoted terminal cleanup failed: %s", roster.lanlan_name, exc)
-        if new.on_promoted is not None:
+        # Nothing to catch up on a socket already being closed (its backlog
+        # overflowed with the role frame): the page reconnects and gets it then.
+        if new.on_promoted is not None and not new.closing:
             try:
                 await new.on_promoted()
             except Exception as exc:

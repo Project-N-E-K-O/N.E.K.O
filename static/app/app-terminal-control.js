@@ -29,6 +29,8 @@
     var SEND_SELECTOR = '#textSendButton, .send-button-circle';
     var MIC_SELECTOR = '#micButton, [id$="-btn-mic"]';
     var COMPOSER_SELECTOR = '#textInputBox, .composer-input';
+    // Goodbye mode's "come back" buttons: a click starts a text session.
+    var RETURN_SELECTOR = '#returnSessionButton, .neko-idle-return-btn';
     var MEMORY_DIALOG_ID = 'memory-unsaved-switch-dialog';
     // The model manager's save button (templates/model_manager.html).
     var MODEL_SAVE_BUTTON_ID = 'save-position-btn';
@@ -222,8 +224,10 @@
             return;
         }
         if (event.type === 'click') {
+            // The backend drops a new session start until the handover is
+            // done: say why here instead of letting it time out.
             var button = closest(event.target, INPUT_SELECTOR);
-            if (!button || !startsNewTurn(button)) return;
+            if (button ? !startsNewTurn(button) : !closest(event.target, RETURN_SELECTOR)) return;
         } else if (event.type === 'keydown') {
             if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
             if (!closest(event.target, COMPOSER_SELECTOR)) return;
@@ -434,7 +438,11 @@
         return true;
     }
 
-    function showQueueCard(state) {
+    var queueToastAt = 0;
+
+    // ``repeat``: shown again for a click, not for news from the backend.
+    function showQueueCard(state, repeat) {
+        var unchanged = queueState === state;
         queueState = state;
         clearTimeout(requestResetTimer);
         // While the controller is asked about unsaved changes, taking control at
@@ -443,7 +451,11 @@
             ? tr('confirming', '等待对方确认（对方有未保存的修改，需要对方处理后才能交接）')
             : tr('queued', '排队中，对方说完这一轮就交给你');
         if (!fillCard('queue', text, state === 'confirming' ? '' : tr('takeNow', '立即获取'))) {
-            // The desktop pet window: at least say where the request stands.
+            // The desktop pet window: at least say where the request stands,
+            // but not again for every click while the last toast is up.
+            var now = Date.now();
+            if (repeat && unchanged && now - queueToastAt < QUEUE_TOAST_MS) return;
+            queueToastAt = now;
             toastText(text, QUEUE_TOAST_MS);
         }
     }
@@ -454,9 +466,11 @@
     function showLockedPrompt(eventType) {
         if (role !== 'readonly') return;
         if (queueState === 'queued' || queueState === 'confirming') {
-            showQueueCard(queueState);
+            showQueueCard(queueState, true);
             return;
         }
+        // The answer (queued, or control itself) comes within moments and
+        // says more than a hint would now.
         if (queueState === 'requesting') return;
         if (!cardShownHere()) return confirmInPetWindow(eventType);
         fillCard('locked', tr('becameReadonly', '焦点在其他终端，此终端只读'), tr('requestControl', '获取焦点'));
@@ -502,7 +516,7 @@
     function requestControl(takeNow) {
         if (role !== 'readonly') return;
         if (!takeNow && (queueState === 'queued' || queueState === 'confirming')) {
-            showQueueCard(queueState);
+            showQueueCard(queueState, true);
             return;
         }
         if (!takeNow && queueState === 'requesting') return;
@@ -907,9 +921,9 @@
         var screen = document.getElementById('screenButton');
         if (screen) screen.classList.remove('active');
         if (!goodbye) {
-            // Disabled as on a freshly loaded page; the session buttons
-            // (goodbye / return) are left alone.
-            ['muteButton', 'screenButton', 'stopButton'].forEach(function (id) {
+            // Disabled as session_ended_by_server leaves them, the session
+            // buttons (goodbye / return) included: there is no session now.
+            ['muteButton', 'screenButton', 'stopButton', 'resetSessionButton', 'returnSessionButton'].forEach(function (id) {
                 var button = document.getElementById(id);
                 if (button) button.disabled = true;
             });
@@ -1047,7 +1061,9 @@
                 onCheckCancel(message);
                 break;
             case 'handover_pending':
-                if (role !== 'controller') break;
+                // Already known: the copy sent to a chat window opened later
+                // reaches its pet window too, on the same connection.
+                if (role !== 'controller' || handoverPending) break;
                 setHandoverPending(true);
                 announceHandoverPending();
                 break;
@@ -1060,6 +1076,8 @@
                 }
                 break;
             case 'denied':
+                // An answer already on its way to a request withdrawn here.
+                if (requestCancelled) break;
                 onDenied(message.reason);
                 break;
             default:

@@ -30,9 +30,11 @@
     var ALLOW_SELECTOR = '[' + ALLOW_ATTR + '], #micButton, #textSendButton, [id$="-btn-mic"], '
         + '.send-button-circle, [data-compact-hit-region-id="input:tool-toggle"], '
         // Startup notices (changelog, notices, survey) cover the page until
-        // closed. Closing one is local; what it sends the server is still
-        // blocked below, so it comes back on the controller.
-        + '#prominent-notice-overlay, #survey-modal-overlay';
+        // closed, so closing one is allowed. What that sends the server is
+        // still blocked below; a notice remembered as seen in this browser's
+        // storage stays closed on the other pages too. The survey allows only
+        // its skip button: answers would be lost to the blocked submit.
+        + '#prominent-notice-overlay, #survey-modal-overlay button[type="button"]';
     // A confirm / alert dialog already open when the page locks covers it the
     // same way; answering it is local too. Only those are allowed (marked in
     // lock()), and alerts opened later (see the dialog guard below); any other

@@ -2324,3 +2324,69 @@ async def test_reload_reservation_outlasts_a_slow_reload_of_the_controller(monke
     await _until(lambda: manager.websocket is a2)
     assert terminal_control._rosters["Lan"].holder.websocket is a2
     await _close((a2, a2_task), (b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_readonly_page_replaced_by_its_own_reconnect_still_leaves_as_readonly(monkeypatch) -> None:
+    # The page reconnected before its old socket closed: the old socket is
+    # replaced, and its close must not record a disconnect time either (the
+    # next new page would be taken for a refresh and not greeted).
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+    await _settle()
+    before = websocket_router._ws_disconnect_time.get("Lan")
+    again = _LiveSocket("tid-b", "pid-b")
+    again_task = _connect(again)
+    await _until(lambda: again.control("role"))
+    assert again.control("role")[-1]["role"] == "readonly"
+
+    await _close((b, b_task))
+    assert websocket_router._ws_disconnect_time.get("Lan") == before
+    assert manager.websocket is a
+    await _close((again, again_task), (a, a_task))
+
+
+@pytest.mark.asyncio
+async def test_reload_reservation_stops_waiting_for_a_page_that_never_reloads(monkeypatch) -> None:
+    # Only a page about to reload is left and it never does (a throttled
+    # background tab): the reservation is kept a few periods, then dropped,
+    # so its timer does not run forever. Anyone may ask for control then.
+    monkeypatch.setattr(terminal_control, "RESERVATION_S", 0.05)
+    monkeypatch.setattr(terminal_control, "RESERVATION_EXTENSIONS_MAX", 2)
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+
+    await manager.websocket.send_json({"type": "reload_page"})
+    manager._reload_pending = True
+    await _until(lambda: [m for m in b.frames() if m.get("type") == "reload_page"])
+    await _close((a, a_task))
+    manager.websocket = None
+    roster = terminal_control._rosters["Lan"]
+    await _until(lambda: roster.reservation is not None and roster.reservation.extensions == 2)
+    await _until(lambda: roster.reservation is None)
+    await asyncio.sleep(0.15)
+
+    assert roster.reservation is None
+    assert roster.reservation_timer is None
+    assert roster.holder is None
+    await _close((b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_ending_the_old_voice_session_leaves_a_session_that_replaced_it() -> None:
+    # While the voice reply finished, an agent callback started a text session
+    # in its place: that session is not the handover's to end.
+    manager = _Manager()
+    manager.input_mode = "audio"
+    manager.session = SimpleNamespace(_is_responding=True)
+    roster = terminal_control._roster("Lan")
+
+    async def replace() -> None:
+        await asyncio.sleep(0.05)
+        manager.session = SimpleNamespace(_is_responding=False)
+
+    replacing = asyncio.create_task(replace())
+    result = await terminal_control._end_old_voice_session(
+        roster, manager, wait_for_reply=True, gen=roster.handover_gen)
+    await replacing
+
+    assert result == "ok"
+    assert ("end_session", None) not in manager.calls

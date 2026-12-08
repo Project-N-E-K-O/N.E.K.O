@@ -367,6 +367,21 @@ def test_floating_mic_button_id_still_matches_the_input_selector() -> None:
     assert selector in _read("static/app/app-terminal-control.js")
 
 
+def test_goodbye_return_and_survey_skip_buttons_still_match() -> None:
+    # While a handover is pending, goodbye mode's "come back" buttons are
+    # blocked with a hint (their session start would be dropped). On a
+    # read-only page the survey lets only its skip button through. A renamed
+    # button would fall out of these selectors without any error.
+    control = _read("static/app/app-terminal-control.js")
+    assert "'#returnSessionButton, .neko-idle-return-btn'" in control
+    assert 'id="returnSessionButton"' in _read("templates/index.html")
+    assert "neko-idle-return-btn`;" in _read("static/avatar/avatar-ui-buttons/methods-return.js")
+    assert '#survey-modal-overlay button[type="button"]' in _read("static/app/app-readonly-lock.js")
+    survey = _read("static/app/app-ui/bootstrap-goodbye-and-toasts.js")
+    assert "skipBtn.type = 'button';" in survey
+    assert "submitBtn.type = 'submit';" in survey, "only the skip button may be type=button"
+
+
 # ---- The desktop app is one terminal ------------------------------------------
 
 # Each chat socket (/ws/<character>) is a terminal. In the desktop app the chat

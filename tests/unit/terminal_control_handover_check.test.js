@@ -410,6 +410,10 @@ function promotionHandshake(pendingClear) {
   const S = {
     socket: { readyState: 1 },
     _conversationLanguageClearPending: pendingClear,
+    // onopen marked a greeting check while read-only; the model was not ready.
+    _greetingCheckPending: true,
+    _greetingCheckIsSwitch: true,
+    _greetingCheckReason: 'ws-open',
   };
   const win = {};
   wsFunction(
@@ -432,6 +436,7 @@ function promotionHandshake(pendingClear) {
       syncGameWindowStateOnWsConnect: () => calls.push('game'),
       announceCaptureBridgeStatus: () => true,
       reannounceCaptureBridgeWhenReady: () => {},
+      _resetGreetingCheckRetry: (clearTimer) => calls.push(`greeting retry reset ${clearTimer}`),
     },
     true,
   );
@@ -443,6 +448,16 @@ test('gaining control sends the page language the backend should render in', () 
   const { sent, calls } = promotionHandshake(null);
   assert.deepEqual(sent, [{ render_language: 'en' }]);
   assert.ok(calls.includes('game'));
+});
+
+test('gaining control drops a greeting check marked while read-only', () => {
+  // Sent later (once the model is ready) it would greet in the middle of the
+  // conversation this page joins.
+  const { S, calls } = promotionHandshake(null);
+  assert.equal(S._greetingCheckPending, false);
+  assert.equal(S._greetingCheckIsSwitch, false);
+  assert.equal(S._greetingCheckReason, '');
+  assert.ok(calls.includes('greeting retry reset true'));
 });
 
 test('gaining control still sends a language clear this page has pending', () => {
@@ -750,10 +765,13 @@ test('a queued request in the desktop pet window is told where it stands in a to
   toasts.length = 0;
   control.receive({ event: 'queue', state: 'queued' });
   assert.deepEqual(toasts, ['排队中，对方说完这一轮就交给你']);
-  assert.notEqual(control.showLockedPrompt(), false);
-  assert.equal(toasts.length, 2);
+  // Clicks while that toast is up add none (the lock's own hint stays out too).
+  assert.notEqual(control.showLockedPrompt('click'), false);
+  assert.notEqual(control.showLockedPrompt('click'), false);
+  assert.equal(toasts.length, 1);
+  // News from the backend is always said.
   control.receive({ event: 'queue', state: 'confirming' });
-  assert.equal(toasts[2], '等待对方确认（对方有未保存的修改，需要对方处理后才能交接）');
+  assert.equal(toasts[1], '等待对方确认（对方有未保存的修改，需要对方处理后才能交接）');
   assert.equal(byId.get('neko-terminal-queue-card'), undefined);
   stop();
 });
@@ -772,6 +790,51 @@ test('a recording desktop pet window keeps saying a handover is coming until it 
   timers.runDue();
   assert.equal(toasts.length, 3);
   assert.equal(byId.get('neko-terminal-queue-card'), undefined);
+  stop();
+});
+
+test('a repeated handover notice does not announce the handover again', () => {
+  // A chat window opened later gets one; its pet window, on the same
+  // connection, gets it too.
+  const { control, stop, toasts, timers } = petWindow();
+  control.receive({ event: 'handover_pending' });
+  timers.runDue();
+  assert.deepEqual(toasts, ['有其他终端在等待，这一轮说完后将交出焦点']);
+  control.receive({ event: 'handover_pending' });
+  assert.equal(timers.count(), 0);
+  assert.equal(toasts.length, 1);
+  stop();
+});
+
+test('the goodbye come-back button says a handover is coming instead of timing out', () => {
+  // Its click starts a text session, which the backend drops until the
+  // handover is done.
+  const listeners = [];
+  const toasts = [];
+  const { control, stop } = loadModule([], {
+    window: {
+      addEventListener: (type, fn) => listeners.push([type, fn]),
+      showStatusToast: (text) => toasts.push(text),
+    },
+  });
+  const ball = {
+    nodeType: 1,
+    closest: (selector) => (selector.split(',').map((s) => s.trim()).includes('.neko-idle-return-btn') ? {} : null),
+  };
+  const click = () => {
+    const event = {
+      type: 'click', cancelable: true, target: ball, prevented: false,
+      preventDefault() { this.prevented = true; }, stopImmediatePropagation() {},
+    };
+    listeners.filter(([type]) => type === 'click').forEach(([, fn]) => fn(event));
+    return event.prevented;
+  };
+  assert.equal(click(), false);
+  control.receive({ event: 'handover_pending' });
+  assert.equal(click(), true);
+  assert.equal(toasts[toasts.length - 1], '即将交给其他终端');
+  control.receive({ event: 'handover_cleared' });
+  assert.equal(click(), false);
   stop();
 });
 
@@ -809,8 +872,11 @@ test('a read-only page can still close a startup notice that covers it', () => {
     return event.prevented;
   };
   assert.equal(click(inside('#prominent-notice-overlay')), false);
-  assert.equal(click(inside('#survey-modal-overlay')), false);
+  // The survey can be skipped, not filled in: its submit would be blocked
+  // and the answers lost.
+  assert.equal(click(inside('#survey-modal-overlay button[type="button"]')), false);
   assert.deepEqual(toasts, []);
+  assert.equal(click(inside('#survey-modal-overlay')), true);
   assert.equal(click({ nodeType: 1, closest: () => null }), true); // the model stays locked
   assert.equal(toasts.length, 1);
   stop();
@@ -912,8 +978,12 @@ for (const [lost, electron] of [[true, false], [false, false], [true, true], [fa
 function queuedPage() {
   const { byId, doc } = cardDocument();
   const listeners = {};
+  const toasts = [];
   const env = loadModule([], {
-    window: { addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); } },
+    window: {
+      addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
+      showStatusToast: (text) => toasts.push(text),
+    },
     globals: { document: doc },
   });
   env.control.receive({ event: 'role', role: 'readonly' });
@@ -924,8 +994,20 @@ function queuedPage() {
   const requests = () => env.sent.filter((message) => message.op === 'request').length;
   assert.equal(requests(), 1);
   const fire = (type) => (listeners[type] || []).forEach((fn) => fn({}));
-  return { ...env, card, requests, fire };
+  return { ...env, card, requests, fire, toasts };
 }
+
+test('a refusal already on its way to a withdrawn request says nothing', () => {
+  const { control, stop, card, toasts } = queuedPage();
+  card.querySelector('.neko-tq-cancel').click();
+  toasts.length = 0;
+  control.receive({ event: 'denied', reason: 'busy' });
+  assert.deepEqual(toasts, []);
+  control.requestControl(); // a new request is answered as before
+  control.receive({ event: 'denied', reason: 'busy' });
+  assert.deepEqual(toasts, ['对方终端正在进行任务，暂时不能切换']);
+  stop();
+});
 
 test('a queue state the server sent before a cancel does not bring the card back', () => {
   const { control, sent, stop, card, requests } = queuedPage();

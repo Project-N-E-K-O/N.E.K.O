@@ -7670,8 +7670,16 @@
 
     // Called by app-terminal-control.js when this terminal gains control after
     // being read-only: the backend ignored the handshake onopen sent then.
-    // Reuses onopen's calls (onopen itself is unchanged); no greeting.
+    // Sends what onopen sends, through the same helpers, except where noted
+    // below (render language, goodbye state); no greeting.
     window.nekoResendConnectHandshake = function nekoResendConnectHandshake() {
+        // A greeting check marked while read-only and not sent yet (model not
+        // ready, retry pending) would greet in the middle of the conversation
+        // this page now joins: drop it, as goodbye mode does on open.
+        S._greetingCheckPending = false;
+        S._greetingCheckIsSwitch = false;
+        S._greetingCheckReason = '';
+        _resetGreetingCheckRetry(true);
         var socket = S.socket;
         if (!socket || socket.readyState !== WebSocket.OPEN) return;
         // Same order as onopen. The proactive vision consent matters most: the
