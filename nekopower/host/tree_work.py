@@ -1185,7 +1185,13 @@ class TreeWork:
         if kept.seat != "tree" or not changes or kept.kind not in ("line", "child"):
             return None
         project = kept.project or commission.project
-        record = await self._space.get_project(project) if self._space is not None and project else None
+        record = None
+        if self._space is not None and project:
+            record, readable = await self._space.read_project(project)
+            if not readable:
+                detail = "the project's delivery settings cannot be read"
+                await self._note_tree_event(commission.id, "tree_not_made", {"reason": "project_unreadable", "detail": detail})
+                raise RuntimeError(detail)
         delivery = record.pr_delivery if record is not None else None
         if delivery is None:
             row, why, detail = await self._make_tree(commission, kept, home)
@@ -2455,7 +2461,7 @@ class TreeWork:
                 }
             )
         choices_key = "choices"
-        if reason == REASON_PR_APPROVAL:
+        if row.pr_repository:
             choices_key = "choices_pr_approval"
         elif reason == REASON_ASK:
             choices_key = "choices_ask"

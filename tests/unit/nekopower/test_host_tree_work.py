@@ -1182,6 +1182,16 @@ async def test_a_worktree_left_half_made_is_made_anew_when_its_commission_starts
     first = await host.ledger.get_session((await host.ledger.get(one.commission_id)).session_id)
     assert await host.task_agents._tree_to_work_in(commission, first, str(workdir), True) is None
 
+    project_file = host.space._paths().project_file("Shop site")
+    saved_settings = project_file.read_text(encoding="utf-8")
+    created = trees.creates
+    for invalid_settings in ("{", json.dumps({**json.loads(saved_settings), "pr_delivery": {"remote": "--invalid"}})):
+        project_file.write_text(invalid_settings, encoding="utf-8")
+        with pytest.raises(RuntimeError, match="delivery settings cannot be read"):
+            await host.task_agents._tree_to_work_in(commission, kept, str(workdir), True)
+        assert trees.creates == created and not await host.ledger.trees()
+    project_file.write_text(saved_settings, encoding="utf-8")
+
     # One left half made under another session's name (the commission went on to this one since),
     # where no other can be made: this session has none, and is not taken for one that works in one.
     await host.ledger.add_tree(

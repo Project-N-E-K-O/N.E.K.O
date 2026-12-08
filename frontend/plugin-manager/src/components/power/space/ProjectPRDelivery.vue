@@ -2,7 +2,7 @@
   <div class="project-delivery">
     <dt>{{ t('power.space.prDelivery.label') }}</dt>
     <dd>{{ t(project.pr_delivery ? 'power.space.prDelivery.pr' : 'power.space.prDelivery.files') }}</dd>
-    <el-button size="small" data-testid="project-delivery-edit" @click="open">
+    <el-button size="small" :disabled="saving" data-testid="project-delivery-edit" @click="open">
       {{ t('power.space.prDelivery.change') }}
     </el-button>
   </div>
@@ -35,15 +35,16 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { setProjectPRDelivery } from '@/api/console'
-import type { SpaceProject } from '@/api/console'
+import type { ProjectPRDelivery, SpaceProject } from '@/api/console'
 import { describeConsoleError } from '../powerFormat'
 
-const props = defineProps<{ project: SpaceProject }>()
-const emit = defineEmits<{ saved: [project: SpaceProject] }>()
+const props = defineProps<{
+  project: SpaceProject
+  saving: boolean
+  saveDelivery: (name: string, delivery: ProjectPRDelivery | null) => Promise<void>
+}>()
 const { t, te } = useI18n()
 const editing = ref(false)
-const saving = ref(false)
 const mode = ref<'files' | 'pr'>('files')
 const remote = ref('origin')
 const base = ref('')
@@ -59,18 +60,14 @@ function open() {
 }
 
 async function save() {
-  if (saving.value) return
-  saving.value = true
+  if (props.saving) return
   error.value = ''
   try {
     const delivery = mode.value === 'pr' ? { remote: remote.value.trim(), base_branch: base.value.trim() || null } : null
-    const result = await setProjectPRDelivery(props.project.name, delivery)
-    emit('saved', result.project)
+    await props.saveDelivery(props.project.name, delivery)
     editing.value = false
   } catch (failure) {
     error.value = describeConsoleError(failure, t, te)
-  } finally {
-    saving.value = false
   }
 }
 </script>

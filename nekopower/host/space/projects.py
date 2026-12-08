@@ -122,10 +122,7 @@ class ProjectsMixin:
             if isinstance(raw_prior, list)
             else ()
         )
-        try:
-            pr_delivery = ProjectPRDelivery.parse(data.get("pr_delivery"))
-        except ValueError:
-            pr_delivery = None
+        pr_delivery = ProjectPRDelivery.parse(data.get("pr_delivery"))
         return Project(
             # A project in use is called what its directory is called, which
             # is how it is made and how it is found: a name changed by hand
@@ -162,11 +159,14 @@ class ProjectsMixin:
             # With or without the mark some editors put at the beginning of a
             # file they save: the user may have changed the description there.
             data = json.loads((directory / SpacePaths.PROJECT_FILE).read_text(encoding="utf-8-sig"))
+            if not isinstance(data, dict):
+                return None, False
+            ProjectPRDelivery.parse(data.get("pr_delivery"))
         except FileNotFoundError:
             return None, True
         except (OSError, ValueError, RecursionError):
             return None, False
-        return (data, True) if isinstance(data, dict) else (None, False)
+        return data, True
 
     def _put_project(self, directory: Path, project: Project) -> None:
         """Write a project's file. The project was read with ``_project_to_change``, or is new."""

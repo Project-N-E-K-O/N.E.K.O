@@ -851,6 +851,9 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
             assert (held.state, held.reason) == ("held", "pr_approval")
             target = {"remote": "upstream", "base_branch": "develop", "repository": "github.com/example/demo"}
             assert held.to_json()["pr_target"] == target
+            _, _, notice = host.task_agents._not_landed_texts(held, "en", "inspection", rounds=3)
+            assert notice["parts"][0]["key"] == "agent.hudNotice.treeNotLanded.inspection"
+            assert notice["parts"][-1]["key"] == "agent.hudNotice.treeNotLanded.choices_pr_approval"
             assert _git(Path(held.path), "rev-parse", "HEAD").strip() == base
             assert not pushes and not created
 

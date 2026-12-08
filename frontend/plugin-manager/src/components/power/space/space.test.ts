@@ -347,7 +347,9 @@ describe('the familiar space page', () => {
 
   it('saves and clears GitHub PR delivery for the selected project', async () => {
     const delivery = { remote: 'upstream', base_branch: 'release' }
-    api.setProjectPRDelivery.mockResolvedValueOnce({ project: project({ pr_delivery: delivery }) })
+    api.listProjects.mockResolvedValueOnce({ projects: [project(), project({ name: 'Second project' })] })
+    let finishSave!: (value: { project: SpaceProject }) => void
+    api.setProjectPRDelivery.mockReturnValueOnce(new Promise<{ project: SpaceProject }>(resolve => { finishSave = resolve }))
       .mockResolvedValueOnce({ project: project() })
     route.query = { project: 'Ledger tool' }
     await mount(FamiliarSpace)
@@ -359,6 +361,15 @@ describe('the familiar space page', () => {
     await type('project-delivery-base', 'release')
     await click(byTest('project-delivery-save'))
     expect(api.setProjectPRDelivery).toHaveBeenLastCalledWith('Ledger tool', delivery)
+    // The dialog is unmounted before the response when the browser navigates to another project.
+    route.query = { project: 'Second project' }
+    await flush()
+    expect(byTest('space-project')?.querySelector('h2')?.textContent).toBe('Second project')
+    finishSave({ project: project({ pr_delivery: delivery }) })
+    await flush()
+    expect(byTest('space-project')?.textContent).toContain(words.space.prDelivery.files)
+    route.query = { project: 'Ledger tool' }
+    await flush()
     expect(byTest('space-project')?.textContent).toContain(words.space.prDelivery.pr)
 
     await click(byTest('project-delivery-edit'))
