@@ -543,6 +543,8 @@ async function fetchPluginData(force = false) {
     console.warn('Dashboard plugin status refresh failed:', statusResult.reason)
   } else if (statusResult.value === 'failed') {
     statusOk = false
+  } else if (statusResult.value === 'superseded' && !pluginStore.pluginStatusSnapshotLoaded) {
+    statusOk = false
   }
   pluginDataLoading.value = false
   if (summariesOk && statusOk) {

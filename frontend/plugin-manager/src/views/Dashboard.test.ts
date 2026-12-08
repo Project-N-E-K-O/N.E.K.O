@@ -321,6 +321,25 @@ describe('Dashboard.vue (4A briefing layout)', () => {
     expect(failedRoot.querySelector('.health-line--error')?.textContent).toContain('messages.fetchFailed')
     expect(failedRoot.textContent).not.toContain('dashboard.allRunningWell')
 
+    // 2b. Superseded full status load without an applied full snapshot: does not claim healthy
+    reactivePluginStore.pluginStatusSnapshotLoaded = false
+    pluginStoreState.fetchPluginStatus.mockResolvedValueOnce('superseded')
+    const supersededUnloadedRoot = await mountDashboard()
+    expect(supersededUnloadedRoot.querySelector('.health-line--error')?.textContent).toContain(
+      'messages.fetchFailed',
+    )
+    expect(supersededUnloadedRoot.textContent).not.toContain('dashboard.allRunningWell')
+
+    // 2c. Superseded full status load WITH an applied full snapshot: succeeds cleanly
+    reactivePluginStore.pluginStatusSnapshotLoaded = true
+    pluginStoreState.fetchPluginStatus.mockResolvedValueOnce('superseded')
+    const supersededLoadedRoot = await mountDashboard()
+    expect(supersededLoadedRoot.querySelector('.health-line--error')).toBeNull()
+    expect(supersededLoadedRoot.querySelector('.health-line__text')?.textContent?.trim()).toBe(
+      'dashboard.allRunningWell',
+    )
+    reactivePluginStore.pluginStatusSnapshotLoaded = false
+
     // 3. load_failed / source_missing fault: surfaces combined banner + rows, plus fetch error when refresh fails
     setPlugins([
       { id: 'ok', name: 'Healthy', status: 'running' },
