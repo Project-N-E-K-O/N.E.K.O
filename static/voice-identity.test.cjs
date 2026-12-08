@@ -182,6 +182,7 @@ function createHarness({
         'voice-identity-finish',
         'voice-identity-cancel',
         'voice-identity-profile-controls',
+        'voice-identity-profile-manage',
         'voice-identity-profile-actions',
         'voice-identity-reenroll',
         'voice-identity-delete',
@@ -193,6 +194,9 @@ function createHarness({
         'voice-identity-result-title',
         'voice-identity-match-percent',
         'voice-identity-result-status',
+        'voice-identity-result-next',
+        'voice-identity-result-close',
+        'voice-identity-result-done',
     ];
     const elements = new Map(elementIds.map(id => [id, createElement()]));
     const progressSteps = Array.from({ length: 4 }, () => createElement());
@@ -3022,4 +3026,29 @@ test('usage guide note bold leads survive en -> zh-CN -> ja locale switches with
     assert.equal(ruleP.childNodes[0].nodeType, 3);
     assert.equal(ruleP.textContent, locales.plain['voiceIdentity.recordingRule']);
     assert.equal(ruleP.textContent.includes('録音のヒント：'), false);
+});
+
+test('completion result shows next-step guidance and lets user dismiss to settings or close window', async () => {
+    const harness = createHarness();
+    await harness.initialize();
+    await harness.emit('voice-identity-start');
+
+    const result = harness.elements.get('voice-identity-result');
+    const resultNext = harness.elements.get('voice-identity-result-next');
+    const resultClose = harness.elements.get('voice-identity-result-close');
+    const resultDone = harness.elements.get('voice-identity-result-done');
+    const profileManage = harness.elements.get('voice-identity-profile-manage');
+
+    assert.equal(result.hidden, false);
+    assert.ok(resultNext.textContent.trim().length > 0);
+    assert.equal(resultClose.classList.contains('nk-btn--primary'), true);
+    assert.equal(resultDone.classList.contains('nk-btn--secondary'), true);
+    assert.equal(profileManage.open, false);
+
+    // Dismissing completion card collapses enrollment panel cleanly and reveals enrolled management view.
+    await harness.emit('voice-identity-result-done');
+    assert.equal(result.hidden, true);
+    assert.equal(harness.elements.get('voice-identity-enrollment').hidden, true);
+    assert.equal(harness.elements.get('voice-identity-profile-controls').hidden, false);
+    assert.equal(harness.elements.get('voice-identity-message').textContent, '');
 });

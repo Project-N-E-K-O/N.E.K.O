@@ -123,6 +123,8 @@
         // response. Keep the result in page state so the subsequent status
         // refresh and the finally block cannot discard it.
         completionResult: null,
+        resultWasVisible: false,
+        profileManageAutoOpenedForIssue: false,
         routeRecoveryTask: null,
         initializationError: false,
         statusRefreshFallback: null,
@@ -160,6 +162,9 @@
         elements.resultTitle = document.getElementById('voice-identity-result-title');
         elements.matchPercent = document.getElementById('voice-identity-match-percent');
         elements.resultStatus = document.getElementById('voice-identity-result-status');
+        elements.resultNext = document.getElementById('voice-identity-result-next');
+        elements.resultClose = document.getElementById('voice-identity-result-close');
+        elements.resultDone = document.getElementById('voice-identity-result-done');
         elements.prompt = document.getElementById('voice-identity-prompt');
         elements.progress = typeof document.querySelectorAll === 'function' ? Array.from(document.querySelectorAll('#voice-identity-progress span')) : [];
         elements.next = document.getElementById('voice-identity-next');
@@ -172,6 +177,7 @@
         elements.finish = document.getElementById('voice-identity-finish');
         elements.cancel = document.getElementById('voice-identity-cancel');
         elements.profileControls = document.getElementById('voice-identity-profile-controls');
+        elements.profileManage = document.getElementById('voice-identity-profile-manage');
         elements.profileActions = document.getElementById('voice-identity-profile-actions');
         elements.reenroll = document.getElementById('voice-identity-reenroll');
         elements.delete = document.getElementById('voice-identity-delete');
@@ -628,6 +634,25 @@
         return reasonMessage();
     }
 
+    function enrollmentNextStepMessage() {
+        if (state.effectiveEnabled) {
+            return translate(
+                'voiceIdentity.verificationNextStepEnabled',
+                '全部设置已完成，现在可以关闭此窗口直接说话；也可以查看并调整声纹设置。'
+            );
+        }
+        if (!state.requestedEnabled) {
+            return translate(
+                'voiceIdentity.verificationNextStepDisabled',
+                '新声纹已保存。声纹激活目前处于关闭状态，可点击「查看声纹设置」开启，或直接关闭此窗口。'
+            );
+        }
+        return translate(
+            'voiceIdentity.verificationNextStepPending',
+            '新声纹已保存，处理完上方提示后即可生效；你也可以先查看设置或关闭此窗口。'
+        );
+    }
+
     function renderProfile() {
         const hasMessage = Boolean(
             elements.message
@@ -643,6 +668,9 @@
             || Boolean(state.enrollmentId) || state.segmentIndex > 0;
         elements.profileControls.hidden = enrollmentBusy
             || (!state.profileAvailable && !state.requestedEnabled);
+        if (elements.profileManage) {
+            elements.profileManage.hidden = !state.profileAvailable || enrollmentBusy;
+        }
         elements.profileActions.hidden = !state.profileAvailable || enrollmentBusy;
         elements.statusDot.className = 'status-dot';
         if (state.effectiveEnabled) {
@@ -677,14 +705,18 @@
             && !state.startSettled
             && !state.segmentIndex;
         elements.cancel.disabled = state.cancelPending;
-        elements.reenroll.disabled = pending || enrollmentUnavailable || Boolean(readiness && !readiness.canStart());
+        const canOpenInputForReenroll = Boolean(
+            readiness && typeof readiness.canOpenInputSetup === 'function' && readiness.canOpenInputSetup()
+        );
+        const reenrollCanStartNow = Boolean(!readiness || readiness.canStart());
+        elements.reenroll.disabled = pending || enrollmentUnavailable || (!reenrollCanStartNow && !canOpenInputForReenroll);
         const resourceSummaryEl = document.getElementById('voice-identity-resource-summary');
         const visibleResourceSummaryText = (resourceSummaryEl && !resourceSummaryEl.hidden)
             ? String(resourceSummaryEl.textContent || '').trim()
             : '';
-        for (const [id, hidden, disabled] of [
+        for (const [id, hidden, blocked] of [
             ['voice-identity-start-hint', elements.start.hidden, elements.start.disabled],
-            ['voice-identity-reenroll-hint', elements.profileActions.hidden, elements.reenroll.disabled]
+            ['voice-identity-reenroll-hint', elements.profileActions.hidden, elements.reenroll.disabled || !reenrollCanStartNow]
         ]) {
             const hint = document.getElementById(id);
             if (!hint) continue;
@@ -694,7 +726,7 @@
             else if (enrollmentUnavailable) text = state.runtimeDisabled
                 ? reasonMessage() : enrollmentErrorMessage(new Error(state.effectiveReason));
             else if (pending) text = translate('voiceIdentity.setupBusy', '正在准备或检查，请稍候。');
-            else if (state.enrollmentId) text = disabled
+            else if (state.enrollmentId) text = blocked
                 ? translate('voiceIdentity.inputChanged', '输入设置已更改；如正在录入，请取消后重新试录。')
                 : '';
             else if (readiness && readiness.startHintKey) {
@@ -707,7 +739,7 @@
                     window.NekoUI.highlightActionRefs(hint);
                 }
             }
-            hint.classList.toggle('is-ready', !disabled);
+            hint.classList.toggle('is-ready', !blocked);
             // 若正下方资源卡已展示完全相同的资源提示语，视觉上隐藏此处重复行，但保留 textContent 供 aria-describedby 与读屏读取。
             const isDuplicateOfResourceSummary = Boolean(
                 !hidden
@@ -728,6 +760,26 @@
         if (elements.start.classList) {
             elements.start.classList.toggle('nk-nudge', guideStart);
         }
+        const guideReenroll = !readinessGuiding && !elements.profileActions.hidden && !elements.reenroll.disabled
+            && Boolean(readiness && typeof readiness.isReenrollReady === 'function' && readiness.isReenrollReady());
+        if (elements.profileManage) {
+            const profileNeedsReenrollIssue = state.profileAvailable && !enrollmentBusy
+                && ['profile_incompatible', 'audio_contract_mismatch'].includes(state.effectiveReason);
+            if (guideReenroll) {
+                elements.profileManage.open = true;
+            } else if (profileNeedsReenrollIssue && !state.profileManageAutoOpenedForIssue) {
+                elements.profileManage.open = true;
+                state.profileManageAutoOpenedForIssue = true;
+            } else if (!profileNeedsReenrollIssue) {
+                state.profileManageAutoOpenedForIssue = false;
+            }
+        }
+        if (elements.reenroll.classList) {
+            elements.reenroll.classList.toggle('nk-btn--primary', guideReenroll);
+            elements.reenroll.classList.toggle('nk-btn--secondary', !guideReenroll);
+            elements.reenroll.classList.toggle('is-guided-action', guideReenroll);
+            elements.reenroll.classList.toggle('nk-nudge', guideReenroll);
+        }
         elements.delete.disabled = pending;
         if (!state.filterPending) elements.filter.checked = state.requestedEnabled;
         elements.filter.disabled = pending
@@ -742,7 +794,7 @@
                 elements.retry.classList.toggle('nk-btn--secondary', !guideRetry);
                 elements.retry.classList.toggle('nk-nudge', guideRetry);
                 if (guideRetry) {
-                    for (const otherId of ['voice-identity-prepare', 'voice-identity-repair', 'voice-identity-test']) {
+                    for (const otherId of ['voice-identity-prepare', 'voice-identity-repair', 'voice-identity-input-settings', 'voice-identity-test', 'voice-identity-download']) {
                         const otherBtn = document.getElementById(otherId);
                         if (!otherBtn || !otherBtn.classList) continue;
                         otherBtn.classList.toggle('nk-nudge', false);
@@ -795,6 +847,47 @@
         if (elements.resultStatus && resultVisible) {
             elements.resultStatus.textContent = enrollmentCompleteMessage();
         }
+        if (elements.resultNext && resultVisible) {
+            const nextStepText = enrollmentNextStepMessage();
+            if (elements.resultNext.textContent !== nextStepText) {
+                elements.resultNext.textContent = nextStepText;
+                if (window.NekoUI && typeof window.NekoUI.highlightActionRefs === 'function') {
+                    window.NekoUI.highlightActionRefs(elements.resultNext);
+                }
+            }
+        }
+        const closeIsPrimary = Boolean(state.effectiveEnabled);
+        if (elements.resultClose && elements.resultClose.classList) {
+            elements.resultClose.classList.toggle('nk-btn--primary', closeIsPrimary);
+            elements.resultClose.classList.toggle('nk-btn--secondary', !closeIsPrimary);
+        }
+        if (elements.resultDone && elements.resultDone.classList) {
+            elements.resultDone.classList.toggle('nk-btn--primary', !closeIsPrimary);
+            elements.resultDone.classList.toggle('nk-btn--secondary', closeIsPrimary);
+        }
+        if (resultVisible && !state.resultWasVisible) {
+            if (elements.profileManage) {
+                elements.profileManage.open = false;
+            }
+            const scroller = typeof document.querySelector === 'function'
+                ? document.querySelector('.voice-identity-shell > .container-content')
+                : null;
+            const reduced = typeof window.matchMedia === 'function'
+                && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+            if (scroller && typeof scroller.scrollTo === 'function') {
+                scroller.scrollTo({ top: 0, behavior: reduced ? 'auto' : 'smooth' });
+            }
+            const focusTarget = closeIsPrimary ? elements.resultClose : elements.resultDone;
+            if (focusTarget && typeof focusTarget.focus === 'function') {
+                const activeEl = document.activeElement;
+                const focusSafe = !activeEl || activeEl === document.body
+                    || (elements.enrollment && typeof elements.enrollment.contains === 'function' && elements.enrollment.contains(activeEl));
+                if (focusSafe) {
+                    focusTarget.focus({ preventScroll: true });
+                }
+            }
+        }
+        state.resultWasVisible = resultVisible;
         elements.captureStatus.hidden = !captureVisible;
         elements.captureStatus.classList.toggle('preparing', state.uiPhase === 'preparing');
         elements.captureStatus.classList.toggle('saving', state.saving);
@@ -1411,6 +1504,9 @@
         const profileRevisionBefore = state.profileRevision;
         // A new enrollment invalidates any result from the previous page
         // lifetime. The score is intentionally not read from /status.
+        if (readiness && typeof readiness.clearReenrollIntent === 'function') {
+            readiness.clearReenrollIntent();
+        }
         state.completionResult = null;
         state.busy = true;
         state.segmentIndex = state.nextSegmentIndex;
@@ -1897,7 +1993,14 @@
 
     function bindEvents() {
         elements.start.addEventListener('click', startEnrollment);
-        elements.reenroll.addEventListener('click', startEnrollment);
+        elements.reenroll.addEventListener('click', function () {
+            if (readiness && !state.enrollmentId && !readiness.canStart()) {
+                if (typeof readiness.openInputSetup === 'function' && readiness.openInputSetup({ forReenroll: true })) {
+                    return;
+                }
+            }
+            return startEnrollment();
+        });
         if (elements.next) elements.next.addEventListener('click', function () {
             if ((state.segmentPhase === 'ready' || state.segmentPhase === 'retry') && state.segmentAdvance) state.segmentAdvance(true);
         });
@@ -1918,6 +2021,36 @@
         });
         elements.delete.addEventListener('click', deleteProfile);
         elements.filter.addEventListener('change', updateFilter);
+        if (elements.resultDone) {
+            elements.resultDone.addEventListener('click', function () {
+                state.completionResult = null;
+                setMessage('');
+                render();
+                const scroller = typeof document.querySelector === 'function'
+                    ? document.querySelector('.voice-identity-shell > .container-content')
+                    : null;
+                const reduced = typeof window.matchMedia === 'function'
+                    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+                if (scroller && typeof scroller.scrollTo === 'function') {
+                    scroller.scrollTo({ top: 0, behavior: reduced ? 'auto' : 'smooth' });
+                }
+                if (elements.filter && !elements.filter.disabled && typeof elements.filter.focus === 'function') {
+                    elements.filter.focus({ preventScroll: true });
+                }
+            });
+        }
+        if (elements.resultClose) {
+            elements.resultClose.addEventListener('click', function () {
+                const headerClose = typeof document.querySelector === 'function'
+                    ? document.querySelector('[data-neko-window-control="close"]')
+                    : null;
+                if (headerClose && typeof headerClose.click === 'function') {
+                    headerClose.click();
+                } else if (typeof window.close === 'function') {
+                    window.close();
+                }
+            });
+        }
         if (elements.retry) elements.retry.addEventListener('click', retryConnection);
         window.addEventListener('localechange', render);
         const refreshVisibleStatus = function () {

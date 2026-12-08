@@ -180,6 +180,9 @@ def test_voice_identity_template_is_a_four_segment_enrollment_flow() -> None:
     assert 'id="voice-identity-match-percent"' in template
     assert 'id="voice-identity-score-help"' not in template
     assert 'id="voice-identity-result-status"' in template
+    assert 'id="voice-identity-result-next"' in template
+    assert 'id="voice-identity-result-close"' in template
+    assert 'id="voice-identity-result-done"' in template
     assert 'id="voice-identity-eyebrow"' in template
     assert 'id="voice-identity-rule-note"' in template
     assert 'id="voice-identity-actions"' in template
@@ -189,6 +192,7 @@ def test_voice_identity_template_is_a_four_segment_enrollment_flow() -> None:
     assert 'id="voice-identity-capture-status" hidden' in template
     assert 'id="voice-identity-profile-controls"' in template
     assert 'id="voice-identity-filter-controls"' in template
+    assert 'id="voice-identity-profile-manage"' in template
     assert 'id="voice-identity-profile-actions"' in template
     assert 'aria-labelledby="voice-filter-title"' in template
     assert 'aria-describedby="voice-filter-help"' in template
@@ -530,6 +534,12 @@ def test_all_locales_define_complete_voice_identity_copy() -> None:
         "verificationResultTitle",
         "verificationScoreLabel",
         "verificationSavedStatus",
+        "profileManageToggle",
+        "verificationNextStepEnabled",
+        "verificationNextStepDisabled",
+        "verificationNextStepPending",
+        "verificationCloseWindow",
+        "verificationManageSettings",
     }
     required_segment_keys = {
         "readingPrompt1",
