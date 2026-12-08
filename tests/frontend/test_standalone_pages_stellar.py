@@ -243,6 +243,7 @@ def _mount_page(
     ready_selector: str | None = None,
     settle_ms: int = 180,
     voice_resources: dict | None = None,
+    voice_status: dict | None = None,
     voice_status_fail: bool = False,
     cloudsave_summary: dict | None = None,
     api_providers: dict | None = None,
@@ -298,7 +299,7 @@ def _mount_page(
                     body=json.dumps({"detail": "backend_unreachable"}),
                 )
                 return
-            payload = VOICE_IDENTITY_STATUS
+            payload = voice_status if voice_status is not None else VOICE_IDENTITY_STATUS
         elif path == "/api/voice-identity/resources":
             if voice_status_fail:
                 route.fulfill(
@@ -1324,15 +1325,17 @@ def test_voice_identity_dialog_close_no_explosion_dedup_hint_and_nudge_pauses(pa
     # Click confirm and deterministically capture/pause the closing animation inside the browser
     # (no fixed 120ms sleep race), verify exact column layout + is-just-lit, then resume and verify close.
     mid_close = page.evaluate(
-        """() => new Promise((resolve) => {
+        """() => new Promise((resolve, reject) => {
             const dlg = document.getElementById('voice-identity-guide');
             const confirmBtn = document.getElementById('voice-identity-guide-confirm');
             let captured = false;
+            let timeoutId = null;
             const sample = () => {
                 if (captured) return;
                 const anims = dlg.getAnimations ? dlg.getAnimations() : [];
                 if (dlg.open && !anims.length) return;
                 captured = true;
+                if (timeoutId !== null) clearTimeout(timeoutId);
                 obs.disconnect();
                 anims.forEach((a) => {
                     try {
@@ -1353,8 +1356,13 @@ def test_voice_identity_dialog_close_no_explosion_dedup_hint_and_nudge_pauses(pa
             };
             const obs = new MutationObserver(sample);
             obs.observe(dlg, { attributes: true, attributeFilter: ['open'] });
+            timeoutId = setTimeout(() => {
+                if (captured) return;
+                captured = true;
+                obs.disconnect();
+                reject(new Error('voice-identity-guide did not start closing within 1500ms'));
+            }, 1500);
             confirmBtn.click();
-            setTimeout(sample, 1500);
         })"""
     )
     assert mid_close["dialogClosedAttr"] is True
@@ -2536,19 +2544,39 @@ def test_cloudsave_non_animated_refresh_clears_pending_user_refresh_leave(page: 
         timeout=4000,
     )
 
+    manual_summary = json.loads(json.dumps(CLOUDSAVE_SUMMARY))
+    manual_summary["items"][0]["character_name"] = "小葵·手动更新"
     updated_summary = json.loads(json.dumps(CLOUDSAVE_SUMMARY))
     updated_summary["items"][0]["character_name"] = "小葵·已同步"
     retried_summary = json.loads(json.dumps(CLOUDSAVE_SUMMARY))
     retried_summary["items"][0]["character_name"] = "小葵·重试后最新"
 
     page.evaluate(
-        """([updatedSummary, retriedSummary]) => {
+        """([manualSummary, updatedSummary, retriedSummary]) => {
             const origFetch = window.fetch.bind(window);
+            const origShowAlert = window.showAlert;
             window.__race = {
                 detailGates: [],
                 summaryGates: [],
+                summaryListStates: [],
+                alertMessages: [],
+                summaryErrorAlerts: [],
+                manualSummary,
                 updatedSummary,
                 retriedSummary,
+            };
+            window.showAlert = async (...args) => {
+                const msg = String(args[0] || '');
+                window.__race.alertMessages.push(msg);
+                if (
+                    msg.includes('stale_boom')
+                    || msg.includes('silent_boom')
+                    || msg.includes('加载云存档')
+                    || msg.includes('Failed to load the cloud save summary')
+                ) {
+                    window.__race.summaryErrorAlerts.push(msg);
+                }
+                return origShowAlert.apply(window, args);
             };
             const defer = () => {
                 let resolve;
@@ -2563,6 +2591,11 @@ def test_cloudsave_non_animated_refresh_clears_pending_user_refresh_leave(page: 
                     return g.promise;
                 }
                 if (s.includes('/api/cloudsave/summary')) {
+                    const list = document.getElementById('cloudsave-list');
+                    window.__race.summaryListStates.push({
+                        leaving: Boolean(list && list.classList.contains('nk-swap-leaving')),
+                        inert: Boolean(list && list.inert),
+                    });
                     const g = defer();
                     window.__race.summaryGates.push(g);
                     return g.promise;
@@ -2570,12 +2603,14 @@ def test_cloudsave_non_animated_refresh_clears_pending_user_refresh_leave(page: 
                 return origFetch(url, opts);
             };
         }""",
-        [updated_summary, retried_summary],
+        [manual_summary, updated_summary, retried_summary],
     )
 
     # Case A: While summary #1 is in flight, existing list stays visible & interactive (not hidden).
-    # Once summary #1 resolves and enters beginSwapLeave, silent refresh #2 supersedes it and immediately
-    # clears nk-swap-leaving + inert, then renders latest data.
+    # Once summary #1 resolves and enters beginSwapLeave, observe leaving+inert inside the browser
+    # and immediately release detail #1 so silent refresh #2 supersedes it with zero RPC race,
+    # clearing nk-swap-leaving + inert, committing summary #1 immediately while #2 is still pending,
+    # and finally rendering #2's newer data.
     during_fetch = page.evaluate(
         """() => {
             const actionBtn = document.querySelector('#cloudsave-list .nk-btn--tonal, #cloudsave-list .nk-btn--secondary');
@@ -2592,40 +2627,64 @@ def test_cloudsave_non_animated_refresh_clears_pending_user_refresh_leave(page: 
     )
     assert during_fetch == {"detailCount": 1, "summaryCount": 1, "leaving": False, "inert": False}
 
-    # Resolve summary #1 so userRefresh enters beginSwapLeave, then immediately supersede with silent #2.
-    page.evaluate(
-        """(staleSummary) => {
-            window.__race.summaryGates[0].resolve(new Response(JSON.stringify(staleSummary), {
+    observed_leaving = page.evaluate(
+        """() => new Promise((resolve, reject) => {
+            const list = document.getElementById('cloudsave-list');
+            let triggered = false;
+            let timeoutId = null;
+            const onMutate = () => {
+                if (triggered) return;
+                if (!list.classList.contains('nk-swap-leaving') || list.inert !== true) return;
+                triggered = true;
+                if (timeoutId !== null) clearTimeout(timeoutId);
+                obs.disconnect();
+                const snap = {
+                    leaving: list.classList.contains('nk-swap-leaving'),
+                    inert: Boolean(list.inert),
+                    summaryCountBeforeDetailResolve: window.__race.summaryGates.length,
+                };
+                window.__race.detailGates[0].resolve(new Response(JSON.stringify({
+                    provider_available: false,
+                    item: { character_name: '小葵', available_actions: ['upload'] },
+                }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+                resolve(snap);
+            };
+            const obs = new MutationObserver(onMutate);
+            obs.observe(list, { attributes: true, attributeFilter: ['class', 'inert'] });
+            timeoutId = setTimeout(() => {
+                if (triggered) return;
+                triggered = true;
+                obs.disconnect();
+                reject(new Error('cloudsave-list did not enter nk-swap-leaving + inert within 3000ms'));
+            }, 3000);
+            window.__race.summaryGates[0].resolve(new Response(JSON.stringify(window.__race.manualSummary), {
                 status: 200, headers: { 'Content-Type': 'application/json' },
             }));
-        }""",
-        CLOUDSAVE_SUMMARY,
+        })"""
     )
-    page.wait_for_function(
-        "() => document.getElementById('cloudsave-list').classList.contains('nk-swap-leaving')"
-        " && document.getElementById('cloudsave-list').inert === true",
-        timeout=3000,
-    )
-    page.evaluate(
-        """() => {
-            window.__race.detailGates[0].resolve(new Response(JSON.stringify({
-                provider_available: false,
-                item: { character_name: '小葵', available_actions: ['upload'] },
-            }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
-        }"""
-    )
+    assert observed_leaving == {"leaving": True, "inert": True, "summaryCountBeforeDetailResolve": 1}
     page.wait_for_function("() => window.__race.summaryGates.length === 2", timeout=3000)
 
-    immediately_after_supersede = page.evaluate(
-        """() => {
-            const list = document.getElementById('cloudsave-list');
-            return {
-                leaving: list.classList.contains('nk-swap-leaving'),
-                inert: Boolean(list.inert),
-            };
-        }"""
+    # At silent request creation time the active leave was already cleared, and the fresher manual
+    # summary is immediately visible instead of staying stuck on old data while silent #2 is pending.
+    page.wait_for_function(
+        "() => document.getElementById('cloudsave-list').textContent.includes('小葵·手动更新')"
+        " && !document.getElementById('cloudsave-list').classList.contains('nk-swap-leaving')"
+        " && !document.getElementById('cloudsave-list').inert",
+        timeout=3000,
     )
-    assert immediately_after_supersede == {"leaving": False, "inert": False}
+    silent_creation_state = page.evaluate(
+        """() => ({
+            atSilentFetchCreate: window.__race.summaryListStates[1],
+            leaving: document.getElementById('cloudsave-list').classList.contains('nk-swap-leaving'),
+            inert: Boolean(document.getElementById('cloudsave-list').inert),
+        })"""
+    )
+    assert silent_creation_state == {
+        "atSilentFetchCreate": {"leaving": False, "inert": False},
+        "leaving": False,
+        "inert": False,
+    }
 
     page.evaluate(
         """() => {
@@ -2648,10 +2707,12 @@ def test_cloudsave_non_animated_refresh_clears_pending_user_refresh_leave(page: 
     page.wait_for_function("() => !document.querySelector('.modal-overlay')", timeout=3000)
 
     # Case B: Superseding silent refresh FAILS (500) while manual refresh was pending ->
-    # triggers a retry summary fetch (#5), stale manual failure/success never pops an alert or overwrites,
-    # and the final list displays retried data cleanly visible & interactive.
+    # triggers a retry summary fetch (#5), stale manual failure never pops a summary error alert
+    # (separately verified from the expected provider-unavailable alert), and final list renders cleanly.
     page.evaluate(
         """() => {
+            window.__race.alertMessages.length = 0;
+            window.__race.summaryErrorAlerts.length = 0;
             const actionBtn = document.querySelector('#cloudsave-list .nk-btn--tonal, #cloudsave-list .nk-btn--secondary');
             actionBtn.click();
             document.getElementById('refresh-cloudsave-btn').click();
@@ -2671,7 +2732,7 @@ def test_cloudsave_non_animated_refresh_clears_pending_user_refresh_leave(page: 
     )
     page.wait_for_function("() => window.__race.summaryGates.length === 4", timeout=3000)
     # Fail silent #4 (index 3) and fail stale manual #3 (index 2) -> silent failure must schedule retry #5 (index 4),
-    # and stale #3 failure must NOT pop an error alert.
+    # and stale #3 failure must NOT pop a summary load error alert.
     page.evaluate(
         """() => {
             window.__race.summaryGates[3].resolve(new Response(JSON.stringify({ error: 'silent_boom' }), {
@@ -2695,18 +2756,24 @@ def test_cloudsave_non_animated_refresh_clears_pending_user_refresh_leave(page: 
         " && !document.getElementById('cloudsave-list').classList.contains('nk-swap-leaving')"
         " && !document.getElementById('cloudsave-list').classList.contains('nk-swap-enter')"
         " && !document.getElementById('cloudsave-list').inert"
-        " && parseFloat(getComputedStyle(document.getElementById('cloudsave-list')).opacity) >= 0.99",
+        " && parseFloat(getComputedStyle(document.getElementById('cloudsave-list')).opacity) >= 0.99"
+        " && window.__race.alertMessages.length >= 1",
         timeout=4000,
     )
+    case_b_alerts = page.evaluate(
+        "() => ({ all: window.__race.alertMessages.slice(), summaryErrors: window.__race.summaryErrorAlerts.slice() })"
+    )
+    assert case_b_alerts["summaryErrors"] == []
+    assert len(case_b_alerts["all"]) == 1
 
 
 @pytest.mark.frontend
-def test_cloudsave_name_conflict_note_shown_for_custom_diverged_and_hidden_for_same_workshop(
+def test_cloudsave_name_conflict_note_shown_for_diverged_and_hidden_for_matched(
     page: Page,
 ) -> None:
-    """Two devices can each create a custom character with the same name (merged into a single
-    diverged row). The rename-before-sync note must stay visible unless both sides share a verified
-    Workshop origin ID."""
+    """Two devices can each create a custom character or distinct cards inside the same Workshop
+    item with the same name (merged into a single diverged row). Keep the rename-before-sync note
+    visible for diverged rows and hide it once synced (matched) with consistent origin."""
     _mount_page(page, "cloudsave_manager", theme="light", viewport=(1180, 820))
     page.wait_for_function("() => document.getElementById('cloudsave-list').children.length > 0", timeout=4000)
 
@@ -2747,7 +2814,7 @@ def test_cloudsave_name_conflict_note_shown_for_custom_diverged_and_hidden_for_s
 
     same_workshop_diverged = [
         {
-            "character_name": "小葵·同源工坊",
+            "character_name": "小葵·同工坊分歧",
             "relation_state": "diverged",
             "local_exists": True,
             "cloud_exists": True,
@@ -2759,7 +2826,78 @@ def test_cloudsave_name_conflict_note_shown_for_custom_diverged_and_hidden_for_s
             "warnings": [],
         }
     ]
-    assert fetch_summary_and_check(same_workshop_diverged, "小葵·同源工坊") is False
+    assert fetch_summary_and_check(same_workshop_diverged, "小葵·同工坊分歧") is True
+
+    same_workshop_matched = [
+        {
+            "character_name": "小葵·同源已同步",
+            "relation_state": "matched",
+            "local_exists": True,
+            "cloud_exists": True,
+            "local_origin_source": "steam_workshop",
+            "local_origin_source_id": "ws-1001",
+            "cloud_origin_source": "steam_workshop",
+            "cloud_origin_source_id": "ws-1001",
+            "available_actions": [],
+            "warnings": [],
+        }
+    ]
+    assert fetch_summary_and_check(same_workshop_matched, "小葵·同源已同步") is False
+
+
+@pytest.mark.frontend
+def test_voice_identity_runtime_off_does_not_guide_trial_setup(page: Page) -> None:
+    """When voiceprint runtime_mode is off and no profile exists, ready resources must not highlight
+    prepare/trial guidance while keeping standalone resource diagnostics available."""
+    _mount_page(
+        page,
+        "voice_identity",
+        theme="light",
+        viewport=(1180, 820),
+        ready_selector="#voice-identity-start",
+        voice_status={
+            **VOICE_IDENTITY_STATUS,
+            "has_profile": False,
+            "requested_enabled": False,
+            "effective_enabled": False,
+            "runtime_mode": "off",
+            "effective_reason": "disabled",
+        },
+        voice_resources={
+            "can_enroll": True,
+            "wake_enabled": False,
+            "resources": {
+                "campp": {"required": True, "state": "ready"},
+                "silero": {"required": True, "state": "ready"},
+                "noise_reduction": {"required": False, "state": "ready"},
+            },
+        },
+    )
+    page.wait_for_function(
+        "() => document.getElementById('voice-identity-resource-summary').classList.contains('is-ready')",
+        timeout=4000,
+    )
+    state = page.evaluate(
+        """() => {
+            const card = document.getElementById('voice-identity-resource-card');
+            const prepare = document.getElementById('voice-identity-prepare');
+            const start = document.getElementById('voice-identity-start');
+            return {
+                nextAction: card.getAttribute('data-next-action'),
+                preparePrimary: prepare.classList.contains('nk-btn--primary'),
+                prepareNudge: prepare.classList.contains('nk-nudge'),
+                prepareDisabled: prepare.disabled,
+                startDisabled: start.disabled,
+            };
+        }"""
+    )
+    assert state == {
+        "nextAction": "none",
+        "preparePrimary": False,
+        "prepareNudge": False,
+        "prepareDisabled": False,
+        "startDisabled": True,
+    }
 
 
 @pytest.mark.frontend

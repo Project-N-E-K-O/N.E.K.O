@@ -2051,6 +2051,7 @@
             stream: () => state.mediaStream,
             enrolling: () => state.busy || state.enrollmentId || state.cancelPending,
             hasProfile: () => Boolean(state.profileAvailable || state.profileId),
+            enrollmentAllowed: () => !state.runtimeDisabled && state.effectiveReason !== 'secure_storage_unavailable',
             initializationError: () => state.initializationError,
             microphone: ensureMicrophone, capture: capturePcm16,
             pause: pauseMicrophone, stop: stopMicrophone,

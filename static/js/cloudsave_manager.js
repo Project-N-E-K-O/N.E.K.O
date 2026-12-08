@@ -1694,6 +1694,9 @@
                 seenNames.add(normalizedName);
             }
             if (item.local_exists && item.cloud_exists) {
+                if (item.relation_state === 'diverged') {
+                    return true;
+                }
                 const localWs = isWorkshopSource(item.local_origin_source);
                 const cloudWs = isWorkshopSource(item.cloud_origin_source);
                 if (localWs !== cloudWs) {
@@ -1702,10 +1705,6 @@
                 const localId = String(item.local_origin_source_id || '').trim();
                 const cloudId = String(item.cloud_origin_source_id || '').trim();
                 if (localWs && cloudWs && localId && cloudId && localId !== cloudId) {
-                    return true;
-                }
-                if (item.relation_state === 'diverged'
-                    && !(localWs && cloudWs && localId && cloudId && localId === cloudId)) {
                     return true;
                 }
             }
@@ -1860,24 +1859,36 @@
     }
 
     let summaryLoadGeneration = 0;
+    let committedSummaryGeneration = 0;
     let activeSummaryLeave = null;
-    let pendingManualRefresh = false;
+    let pendingVisibleRefreshGeneration = 0;
+    let pendingVisibleRefreshAnimate = false;
+    let pendingLocaleRerender = false;
 
-    function clearCloudsaveListLeave(list) {
+    function flushPendingLocaleRerender() {
+        if (!pendingLocaleRerender || activeSummaryLeave || !state.summary) return;
+        pendingLocaleRerender = false;
+        renderSummary(state.summary);
+    }
+
+    function clearCloudsaveListLeave(list, options) {
+        const flushLocale = !options || options.flushLocale !== false;
         if (activeSummaryLeave) {
             const pending = activeSummaryLeave;
             activeSummaryLeave = null;
             pending.cancel();
         }
-        if (!list) return;
-        if (window.NekoUI && typeof window.NekoUI.clearSwapLeave === 'function') {
-            window.NekoUI.clearSwapLeave(list);
-            return;
+        if (list) {
+            if (window.NekoUI && typeof window.NekoUI.clearSwapLeave === 'function') {
+                window.NekoUI.clearSwapLeave(list);
+            } else if (list.classList && typeof list.classList.contains === 'function'
+                && list.classList.contains('nk-swap-leaving')) {
+                list.classList.remove('nk-swap-leaving');
+                list.inert = false;
+            }
         }
-        if (list.classList && typeof list.classList.contains === 'function'
-            && list.classList.contains('nk-swap-leaving')) {
-            list.classList.remove('nk-swap-leaving');
-            list.inert = false;
+        if (flushLocale) {
+            flushPendingLocaleRerender();
         }
     }
 
@@ -1888,8 +1899,9 @@
         const generation = ++summaryLoadGeneration;
         const list = document.getElementById('cloudsave-list');
         const hadSummary = Boolean(state.summary);
-        if (userRefresh) {
-            pendingManualRefresh = true;
+        if (!silent) {
+            pendingVisibleRefreshGeneration = generation;
+            pendingVisibleRefreshAnimate = pendingVisibleRefreshAnimate || userRefresh;
         }
         // Release any pending leave state from an earlier refresh immediately when a newer request takes over.
         clearCloudsaveListLeave(list);
@@ -1899,33 +1911,56 @@
             if (leave) {
                 if (activeSummaryLeave === leave) activeSummaryLeave = null;
                 leave.cancel();
+                flushPendingLocaleRerender();
             } else {
                 clearCloudsaveListLeave(list);
+            }
+        };
+        const commitSummary = (summary, animateSwap) => {
+            committedSummaryGeneration = generation;
+            state.summary = summary;
+            if (generation >= pendingVisibleRefreshGeneration) {
+                pendingVisibleRefreshGeneration = 0;
+                pendingVisibleRefreshAnimate = false;
+            }
+            pendingLocaleRerender = false;
+            if (animateSwap && list && window.NekoUI && typeof window.NekoUI.smoothSwap === 'function') {
+                if (activeSummaryLeave === leave) activeSummaryLeave = null;
+                window.NekoUI.smoothSwap(list, () => renderSummary(summary), { content: list });
+            } else {
+                clearCloudsaveListLeave(list, { flushLocale: false });
+                renderSummary(summary);
             }
         };
         let swapped = false;
         try {
             const summary = await requestJson('/api/cloudsave/summary');
-            if (generation !== summaryLoadGeneration) return summary;
-            const shouldAnimate = !silent && (userRefresh || !hadSummary || pendingManualRefresh);
+            if (generation !== summaryLoadGeneration) {
+                // Do not drop a fresher summary while a newer superseding request is still in flight
+                // (unless that newer request is already running its own swap leave).
+                if (generation > committedSummaryGeneration && !activeSummaryLeave) {
+                    commitSummary(summary, false);
+                    swapped = true;
+                }
+                return summary;
+            }
+            const shouldAnimate = !silent && (userRefresh || !hadSummary || pendingVisibleRefreshAnimate);
             if (shouldAnimate && hadSummary && list && list.children.length > 0
                 && window.NekoUI && typeof window.NekoUI.beginSwapLeave === 'function') {
                 leave = window.NekoUI.beginSwapLeave(list);
                 if (leave) {
                     activeSummaryLeave = leave;
                     await leave.done;
-                    if (generation !== summaryLoadGeneration) return summary;
+                    if (generation !== summaryLoadGeneration) {
+                        if (generation > committedSummaryGeneration && !activeSummaryLeave) {
+                            commitSummary(summary, false);
+                            swapped = true;
+                        }
+                        return summary;
+                    }
                 }
             }
-            state.summary = summary;
-            pendingManualRefresh = false;
-            if (shouldAnimate && list && window.NekoUI && typeof window.NekoUI.smoothSwap === 'function') {
-                if (activeSummaryLeave === leave) activeSummaryLeave = null;
-                window.NekoUI.smoothSwap(list, () => renderSummary(summary), { content: list });
-            } else {
-                clearCloudsaveListLeave(list);
-                renderSummary(summary);
-            }
+            commitSummary(summary, shouldAnimate);
             swapped = true;
             return summary;
         } catch (error) {
@@ -1937,15 +1972,25 @@
                 return null;
             }
             if (silent) {
-                if (pendingManualRefresh) {
-                    pendingManualRefresh = false;
-                    // A silent background refresh superseded an unresolved manual refresh and failed:
-                    // retry with a visible manual refresh instead of silently dropping the user's request.
-                    Promise.resolve().then(() => loadSummary({ userRefresh: true }));
+                if (pendingVisibleRefreshGeneration > 0) {
+                    const retryFromGeneration = generation;
+                    const retryAnimate = pendingVisibleRefreshAnimate;
+                    pendingVisibleRefreshGeneration = 0;
+                    pendingVisibleRefreshAnimate = false;
+                    // A silent background refresh superseded an undelivered visible refresh and failed:
+                    // retry visibly instead of silently dropping the update.
+                    Promise.resolve().then(() => {
+                        if (summaryLoadGeneration === retryFromGeneration) {
+                            loadSummary({ userRefresh: retryAnimate });
+                        }
+                    });
                 }
                 throw error;
             }
-            pendingManualRefresh = false;
+            if (generation >= pendingVisibleRefreshGeneration) {
+                pendingVisibleRefreshGeneration = 0;
+                pendingVisibleRefreshAnimate = false;
+            }
             const payload = error.payload || {};
             const message = translateErrorPayload(payload, payload.message || payload.error || error.message)
                 || payload.message
@@ -1987,9 +2032,12 @@
             window.__cloudsaveLocaleListenerBound = true;
             window.addEventListener('localechange', () => {
                 window.setTimeout(() => {
-                    if (state.summary) {
-                        renderSummary(state.summary);
+                    if (!state.summary) return;
+                    if (activeSummaryLeave) {
+                        pendingLocaleRerender = true;
+                        return;
                     }
+                    renderSummary(state.summary);
                 }, 0);
             });
         }

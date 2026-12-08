@@ -302,16 +302,19 @@
             }
             const initFailed = typeof hooks.initializationError === 'function' && Boolean(hooks.initializationError());
             const hasProfile = typeof hooks.hasProfile === 'function' && Boolean(hooks.hasProfile());
+            const enrollmentAllowed = typeof hooks.enrollmentAllowed === 'function'
+                ? Boolean(hooks.enrollmentAllowed())
+                : true;
             const actionAllowed = !initFailed && !resourceBusy && !pending && !operation && !hooks.enrolling();
             const needsRepairAction = actionAllowed
                 && (resourcesKey === 'voiceIdentity.resourcesNeedRepair' || resourcesKey === 'voiceIdentity.resourcesReadyWakeRepair');
-            const needsInitialInputPanel = !hasProfile && !inputSetupStarted && !inputSetupVisible && !inputReady
+            const needsInitialInputPanel = enrollmentAllowed && !hasProfile && !inputSetupStarted && !inputSetupVisible && !inputReady
                 && resourcesKey === 'voiceIdentity.resourcesReady';
             const needsPrepareAction = actionAllowed && !needsRepairAction
                 && (resourcesKey === 'voiceIdentity.resourcesChecking'
                     || resourcesKey === 'voiceIdentity.resourcesNeeded'
                     || needsInitialInputPanel);
-            const needsInputTestAction = actionAllowed && !needsRepairAction && !needsPrepareAction
+            const needsInputTestAction = actionAllowed && enrollmentAllowed && !needsRepairAction && !needsPrepareAction
                 && inputSetupVisible && !inputReady;
             const nextAction = needsRepairAction ? 'repair'
                 : needsPrepareAction ? 'prepare'
