@@ -30,10 +30,11 @@
         // Startup notices (changelog, notices, survey) cover the page until
         // closed. Closing one is local; what it sends the server is still
         // blocked below, so it comes back on the controller.
-        + '#prominent-notice-overlay, #survey-modal-overlay, '
-        // A confirm / alert dialog opened before the page went read-only
-        // covers it the same way; answering it is local too.
-        + '.modal-overlay';
+        + '#prominent-notice-overlay, #survey-modal-overlay';
+    // A confirm / alert dialog already open when the page locks covers it the
+    // same way; answering it is local too. Only those are allowed (marked in
+    // lock()): one opened later stays locked like everything else.
+    var DIALOG_SELECTOR = '.modal-overlay';
     // Chat history: scroll, select and copy text, but no clicks.
     var HISTORY_SELECTOR = '.message-list, .message-list-shell, #chatContainer, #chat-container';
     var BLOCKED_EVENTS = [
@@ -44,6 +45,7 @@
     var TOAST_INTERVAL_MS = 4000;
 
     var locked = false;
+    var allowedDialogs = [];
     var lastToastAt = 0;
     var styleInstalled = false;
     var originals = null;
@@ -216,6 +218,8 @@
             var active = document.activeElement;
             if (active && active !== document.body && typeof active.blur === 'function') active.blur();
         } catch (_) { /* noop */ }
+        allowOpenDialogs();
+        closeNativeDialogs();
         installWriteGuard();
     }
 
@@ -223,7 +227,33 @@
         if (!locked) return;
         locked = false;
         document.documentElement.classList.remove(LOCK_CLASS);
+        allowedDialogs.forEach(function (overlay) {
+            try { overlay.removeAttribute(ALLOW_ATTR); } catch (_) { /* noop */ }
+        });
+        allowedDialogs = [];
         removeWriteGuard();
+    }
+
+    function allowOpenDialogs() {
+        try {
+            Array.prototype.forEach.call(document.querySelectorAll(DIALOG_SELECTOR), function (overlay) {
+                if (overlay.hasAttribute(ALLOW_ATTR)) return;
+                overlay.setAttribute(ALLOW_ATTR, '');
+                allowedDialogs.push(overlay);
+            });
+        } catch (_) { /* noop */ }
+    }
+
+    // A native <dialog> opened with showModal() sits in the browser's top
+    // layer above the card and makes the rest of the page inert, so a locked
+    // page could only be reloaded. The ones on these pages (profile sync,
+    // chat sync settings) only clean up locally on close: close them.
+    function closeNativeDialogs() {
+        try {
+            Array.prototype.forEach.call(document.querySelectorAll('dialog[open]'), function (dialog) {
+                try { dialog.close(); } catch (_) { /* noop */ }
+            });
+        } catch (_) { /* noop */ }
     }
 
     window.nekoReadonlyLock = {

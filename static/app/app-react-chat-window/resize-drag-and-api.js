@@ -1087,6 +1087,8 @@
         },
         isGalgameModeEnabled: function () { return !!I.state.galgameModeEnabled; },
         getChatSurfaceMode: function () { return I.getCurrentChatSurfaceMode(); },
+        isDesktopHomeCompactSurfaceRoute: I.isDesktopHomeCompactSurfaceRoute,
+        getCompactSurfaceBaseRect: I.getCompactSurfaceBaseRect,
         republishCompactSurfaceLayoutChange: I.republishCompactSurfaceLayoutChange,
         scheduleCompactMinimizeBallTracking: I.scheduleCompactMinimizeBallTracking,
         refreshGalgameOptions: I.fetchGalgameOptionsForLatestTurn,

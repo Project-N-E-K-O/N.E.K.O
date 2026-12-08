@@ -307,3 +307,16 @@ def test_desktop_chat_window_counts_the_terminal_card_as_an_island() -> None:
     assert "var CARD_ID = 'neko-terminal-queue-card';" in control
     assert "card.setAttribute('data-compact-geometry-owner', 'surface');" in control
     assert "neko:compact-interaction-geometry-refresh" in control
+
+
+def test_card_reads_the_chat_bar_through_the_host_public_api() -> None:
+    # The card sits on the desktop compact chat bar. The chat host deletes its
+    # internal parts object once loaded, so the bar has to come from the public
+    # window.reactChatWindowHost, which must keep exporting these readers.
+    host = _read("static/app/app-react-chat-window/resize-drag-and-api.js")
+    exported = host[host.index("Object.assign(window.reactChatWindowHost, {"):]
+    for name in ("getChatSurfaceMode", "isDesktopHomeCompactSurfaceRoute", "getCompactSurfaceBaseRect"):
+        assert re.search(rf"\n        {name}: ", exported), f"reactChatWindowHost no longer exports {name}"
+    control = _read("static/app/app-terminal-control.js")
+    assert "__appReactChatWindowParts" not in control
+    assert "var host = window.reactChatWindowHost;" in control

@@ -773,7 +773,7 @@ test('losing control releases a screen stream kept for proactive vision', () => 
 
 // app-screen.js, loaded for real: the screen picker is still open when this
 // page loses control.
-function screenModule(readonly) {
+function screenModule(readonly, { electron = false } = {}) {
   const noop = () => {};
   const element = () => ({
     disabled: false, style: {}, dataset: {},
@@ -783,6 +783,12 @@ function screenModule(readonly) {
   });
   const picks = [];
   const S = { screenCaptureStream: null, selectedScreenSourceId: null };
+  const media = electron
+    ? { getUserMedia: () => new Promise((resolve) => picks.push(resolve)) }
+    : { getDisplayMedia: () => new Promise((resolve) => picks.push(resolve)) };
+  const desktop = electron
+    ? { getDesktopCaptureProvider: () => ({}), desktopSourceEnumerationMayPrompt: () => true }
+    : {};
   const window = {
     console: { log: noop, info: noop, debug: noop, warn: noop, error: noop },
     location: { pathname: '/', origin: 'http://x', search: '' },
@@ -793,10 +799,8 @@ function screenModule(readonly) {
       getElementById: () => element(), querySelector: () => null, querySelectorAll: () => [],
       createElement: () => element(),
     },
-    navigator: {
-      userAgent: 'node',
-      mediaDevices: { getDisplayMedia: () => new Promise((resolve) => picks.push(resolve)) },
-    },
+    navigator: { userAgent: 'node', mediaDevices: media },
+    ...desktop,
     WebSocket: { OPEN: 1 },
     localStorage: { getItem: () => null, setItem: noop, removeItem: noop },
     sessionStorage: { getItem: () => null, setItem: noop, removeItem: noop },
@@ -807,13 +811,17 @@ function screenModule(readonly) {
   window.window = window;
   vm.createContext(window);
   vm.runInContext(fs.readFileSync(path.join(ROOT, 'static', 'app', 'app-screen.js'), 'utf8'), window);
+  // Electron: a source picked earlier, opened with getUserMedia (no
+  // enumeration). Set after loading: the module resets it on load.
+  if (electron) S.selectedScreenSourceId = 'screen:1';
   return { window, S, picks };
 }
 
-for (const lost of [true, false]) {
-  test(`a screen picked after the page ${lost ? 'lost' : 'kept'} control is ${lost ? 'dropped' : 'kept'}`, async () => {
+for (const [lost, electron] of [[true, false], [false, false], [true, true], [false, true]]) {
+  const via = electron ? 'opened by the desktop app' : 'picked';
+  test(`a screen ${via} after the page ${lost ? 'lost' : 'kept'} control is ${lost ? 'dropped' : 'kept'}`, async () => {
     const readonly = { value: false };
-    const { window, S, picks } = screenModule(readonly);
+    const { window, S, picks } = screenModule(readonly, { electron });
     const acquiring = window.acquireOrReuseCachedStream({ allowPrompt: true });
     await until(() => picks.length === 1);
     readonly.value = lost;
@@ -874,7 +882,7 @@ test('a new read-only connection forgets the queue place of the old one', () => 
 // ---- Layers open when the page loses control --------------------------------
 
 // app-crop.js, loaded for real on a DOM where every element accepts anything.
-function cropModule() {
+function cropModule(readonly = false) {
   const fakeNode = () => {
     const store = {};
     const proxy = new Proxy(function () {}, {
@@ -897,6 +905,7 @@ function cropModule() {
     requestAnimationFrame: () => 0,
     innerWidth: 1000,
     innerHeight: 800,
+    nekoTerminalControl: { isReadonly: () => readonly },
   };
   const context = { window, document: doc, navigator: {}, Promise, setTimeout, clearTimeout, console };
   vm.createContext(context);
@@ -911,6 +920,15 @@ test('the crop overlay can be ended from outside, as a cancel', async () => {
   const result = crop.cropImage('data:image/png;base64,AAAA', {});
   crop.cancel();
   assert.equal(await result, null);
+});
+
+test('a screenshot that is ready only after the page lost control is not opened for cropping', async () => {
+  // The screenshot is still being taken (or the other windows hidden) when
+  // control goes: there is no crop overlay yet to cancel at that moment.
+  const crop = cropModule(true);
+  const opened = new Promise((resolve) => setTimeout(() => resolve('overlay opened'), 200));
+  assert.equal(await Promise.race([crop.cropImage('data:image/png;base64,AAAA', {}), opened]), null);
+  crop.cancel();
 });
 
 test('losing control cancels a screenshot being cropped', () => {
@@ -928,22 +946,38 @@ test('losing control cancels a screenshot being cropped', () => {
   }
 });
 
-test('a read-only page can still answer a dialog it opened before', () => {
-  // Confirm / alert / prompt dialogs cover the page above the card; answering
-  // is local, and what it would write to the server stays blocked.
+function lockedDialogPage() {
   const LOCK_SOURCE = fs.readFileSync(path.join(ROOT, 'static', 'app', 'app-readonly-lock.js'), 'utf8');
   const { doc } = cardDocument();
   doc.documentElement = { classList: { add() {}, remove() {} } };
+  const overlay = () => {
+    const attrs = new Set();
+    return {
+      attrs,
+      hasAttribute: (name) => attrs.has(name),
+      setAttribute: (name) => attrs.add(name),
+      removeAttribute: (name) => attrs.delete(name),
+    };
+  };
+  const nativeDialog = { closes: 0, close() { this.closes += 1; } };
+  const open = { overlays: [overlay()], dialogs: [nativeDialog] };
+  doc.querySelectorAll = (selector) => (selector === '.modal-overlay' ? open.overlays
+    : selector === 'dialog[open]' ? open.dialogs : []);
   const listeners = [];
   const { control, stop } = loadModule([], {
     preload: [[LOCK_SOURCE, 'app-readonly-lock.js']],
     window: { addEventListener: (type, fn) => listeners.push([type, fn]), dispatchEvent() {}, showStatusToast() {} },
     globals: { document: doc, navigator: {}, CustomEvent: class { constructor(type) { this.type = type; } } },
   });
-  control.receive({ event: 'role', role: 'readonly' });
-  const target = (match) => ({
+  // An event target inside `el` (null: elsewhere on the page); the real
+  // closest() matches the allow attribute only on an element that has it.
+  const inside = (el, match) => ({
     nodeType: 1,
-    closest: (selector) => (selector.split(',').map((s) => s.trim()).includes(match) ? {} : null),
+    closest: (selector) => {
+      const parts = selector.split(',').map((s) => s.trim());
+      if (match && parts.includes(match)) return {};
+      return el && [...el.attrs].some((a) => parts.includes('[' + a + ']')) ? el : null;
+    },
   });
   const blocked = (type, t) => {
     const event = {
@@ -953,11 +987,43 @@ test('a read-only page can still answer a dialog it opened before', () => {
     listeners.filter(([name]) => name === type).forEach(([, fn]) => fn(event));
     return event.prevented;
   };
-  assert.equal(blocked('click', target('.modal-overlay')), false);
-  assert.equal(blocked('keydown', target('.modal-overlay')), false);
-  assert.equal(blocked('click', target('#crop-overlay')), true); // cancelled instead
-  assert.equal(blocked('keydown', target('.chat-input')), true);
-  stop();
+  return { control, stop, open, overlay, nativeDialog, inside, blocked };
+}
+
+test('a read-only page can still answer a dialog that was open when it locked', () => {
+  // Confirm / alert / prompt dialogs cover the page above the card; answering
+  // is local, and what it would write to the server stays blocked.
+  const page = lockedDialogPage();
+  const before = page.open.overlays[0];
+  page.control.receive({ event: 'role', role: 'readonly' });
+  assert.equal(page.blocked('click', page.inside(before, '.modal-overlay')), false);
+  assert.equal(page.blocked('keydown', page.inside(before, '.modal-overlay')), false);
+  assert.equal(page.blocked('click', page.inside(null, '#crop-overlay')), true); // cancelled instead
+  assert.equal(page.blocked('keydown', page.inside(null, '.chat-input')), true);
+  page.stop();
+});
+
+test('a dialog opened after the page locked stays locked', () => {
+  // Timers and other code can still open a dialog on a read-only page; its
+  // confirm could change settings the controller shares.
+  const page = lockedDialogPage();
+  page.control.receive({ event: 'role', role: 'readonly' });
+  const later = page.overlay();
+  page.open.overlays.push(later);
+  assert.equal(page.blocked('click', page.inside(later, '.modal-overlay')), true);
+  assert.equal(page.blocked('keydown', page.inside(later, '.modal-overlay')), true);
+  // Control back: the marks added on locking are removed again.
+  page.control.receive({ event: 'role', role: 'controller' });
+  assert.equal(page.open.overlays[0].attrs.size, 0);
+  page.stop();
+});
+
+test('locking closes a native dialog, which nothing on a locked page could close', () => {
+  // showModal() puts it above the card and makes the rest of the page inert.
+  const page = lockedDialogPage();
+  page.control.receive({ event: 'role', role: 'readonly' });
+  assert.equal(page.nativeDialog.closes, 1);
+  page.stop();
 });
 
 test('the card is above every layer, so control can always be taken back', () => {
@@ -986,9 +1052,11 @@ test('in the desktop compact chat bar the card sits on the bar, wherever the win
         innerHeight: 800,
         addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
         dispatchEvent() {},
-        __appReactChatWindowParts: {
+        // The host's public API, as left once the chat host has loaded (its
+        // internal parts object is deleted by then).
+        reactChatWindowHost: {
           isDesktopHomeCompactSurfaceRoute: () => true,
-          getCurrentChatSurfaceMode: () => mode,
+          getChatSurfaceMode: () => mode,
           getCompactSurfaceBaseRect: () => bar,
         },
       },

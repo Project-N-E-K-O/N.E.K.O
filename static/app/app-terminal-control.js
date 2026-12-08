@@ -326,13 +326,15 @@
     var CARD_GAP = 12;
     function compactSurfaceRect() {
         if (!isShellChatWindow()) return null;
-        var parts = window.__appReactChatWindowParts;
+        // The chat host's public API: its internal parts object is deleted
+        // once the host has loaded.
+        var host = window.reactChatWindowHost;
         try {
-            if (!parts || typeof parts.getCompactSurfaceBaseRect !== 'function'
-                    || typeof parts.isDesktopHomeCompactSurfaceRoute !== 'function'
-                    || !parts.isDesktopHomeCompactSurfaceRoute()
-                    || parts.getCurrentChatSurfaceMode() !== 'compact') return null;
-            var rect = parts.getCompactSurfaceBaseRect();
+            if (!host || typeof host.getCompactSurfaceBaseRect !== 'function'
+                    || typeof host.isDesktopHomeCompactSurfaceRoute !== 'function'
+                    || !host.isDesktopHomeCompactSurfaceRoute()
+                    || host.getChatSurfaceMode() !== 'compact') return null;
+            var rect = host.getCompactSurfaceBaseRect();
             return rect && rect.width > 0 && rect.height > 0 ? rect : null;
         } catch (_) {
             return null;

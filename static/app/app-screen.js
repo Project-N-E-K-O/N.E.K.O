@@ -1292,6 +1292,12 @@
                             stream.getTracks().forEach(function (t) { t.stop(); });
                             return null;
                         }
+                        // 多终端：取流期间焦点交给了其他终端，本页已只读，不能再采集。
+                        if (window.nekoTerminalControl && window.nekoTerminalControl.isReadonly()) {
+                            console.warn('[acquireStream] 页面已变为只读，释放晚到的 Electron 流');
+                            stream.getTracks().forEach(function (t) { t.stop(); });
+                            return null;
+                        }
                         return stream;
                     })(),
                     new Promise(function (_, reject) {
