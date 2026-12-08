@@ -1154,6 +1154,7 @@ const messages: PowerMessages = {
     states: {
       making: '正在建副本', active: '在自己的副本裡工作', landing: '辦完了，正在合回', resolving: '撞了，牠在自己合',
       held: '辦完了，等你點合回', unlanded: '沒合回去，等你決定', kept: '你說自己處理',
+      pr_open: '等待 PR 合併或關閉',
     },
     reasons: {
       pr_approval: '已完成，等待你確認建立草稿 PR',

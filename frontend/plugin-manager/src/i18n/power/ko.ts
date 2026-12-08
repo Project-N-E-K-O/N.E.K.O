@@ -1154,6 +1154,7 @@ const messages: PowerMessages = {
     states: {
       making: '사본 만드는 중', active: '자기 사본에서 작업 중', landing: '끝남, 병합 중', resolving: '충돌, 직접 해결 중',
       held: '끝남, 병합 대기', unlanded: '병합 안 됨, 결정 대기', kept: '직접 처리',
+      pr_open: 'PR 병합 또는 닫기 대기 중',
     },
     reasons: {
       pr_approval: '작업 완료, 초안 PR 생성 확인 대기 중',

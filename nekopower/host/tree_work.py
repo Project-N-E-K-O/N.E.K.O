@@ -62,6 +62,8 @@ from nekopower.host.ledger import (
     ENDED_STATUSES,
     TREE_STATES,
     TREE_STATES_LEFT,
+    TREE_WAITING_FOR_PR,
+    UNDER_WAY_STATUSES,
     Commission,
     SeatChanged,
     Session,
@@ -105,6 +107,7 @@ _AT_WORK: frozenset[str] = frozenset({"making", "active", "landing", "resolving"
 _SHOWN_STATES: tuple[str, ...] = tuple(state for state in TREE_STATES if state != "discarding")
 # How often what a landing waits for is looked at again, where nothing tells of it.
 _POLL_SECONDS = 0.2
+_PR_STATUS_POLL_SECONDS = 60.0
 # How long the runs that work in a worktree are waited for to be over before it is looked at
 # for the last time; past that it is kept as it is.
 _GONE_SECONDS = 15.0
@@ -1153,6 +1156,8 @@ class TreeWork:
             if row is None or row.state in ("kept", "discarding"):
                 # Gone since, the user's to see to personally (and left alone, then), or discarded.
                 continue
+            if row.state == TREE_WAITING_FOR_PR:
+                raise RuntimeError("this worktree is waiting for its pull request to be merged or closed")
             # Its own from here on, with nothing awaited since the look above: nothing else takes it in hand.
             # (And no longer one that does without: at no moment both.)
             self._tree_of[commission.id] = row.id
@@ -2848,6 +2853,11 @@ class TreeWork:
                     row.commission_id, "landed", {**self._landed_payload(row, result, outside), "by": "user"}
                 )
                 await self._capture_landed_diff(row, handle, commission, result)
+                if row.pr_repository and result.pr_url:
+                    await self._ledger.update_tree(
+                        row.id, state=TREE_WAITING_FOR_PR, reason="", pr_url=result.pr_url,
+                    )
+                    return answer
             pending_detail = await self._pending_delivery_detail(row, handle)
             if pending_detail is not None:
                 answer["pending_delivery"] = True
@@ -3683,6 +3693,94 @@ class TreeWork:
         finally:
             self._trees_in_hand.discard(name)
 
+    async def watch_pr_worktrees(self) -> None:
+        """Check open PRs for final states while the host is running."""
+        while not self._closed:
+            await asyncio.sleep(_PR_STATUS_POLL_SECONDS)
+            try:
+                await self.refresh_pr_worktrees()
+            except Exception:  # noqa: BLE001 - retry a failed read on the next pass
+                logger.warning("checking worktree pull requests failed", exc_info=True)
+
+    async def refresh_pr_worktrees(self) -> None:
+        """Settle only PRs that GitHub reports as merged or closed."""
+        for row in await self._ledger.trees(states=(TREE_WAITING_FOR_PR,)):
+            try:
+                async with self._tree_in_hand(row.id, (TREE_WAITING_FOR_PR,)) as current:
+                    status = await self.worktrees.pull_request_status(current.pr_url)
+                    if status is not None and status["state"] in ("merged", "closed"):
+                        await self._finish_reviewed_pr(current, merged=status["state"] == "merged")
+            except (LookupError, ValueError):
+                continue  # A decision about this worktree is already in progress.
+            except Exception:  # noqa: BLE001 - preserve the row and retry if Git or the ledger is unavailable
+                logger.warning("settling a reviewed pull request failed for worktree %s", row.id, exc_info=True)
+
+    async def _finish_reviewed_pr(self, row: Tree, *, merged: bool) -> None:
+        """Finish its commission and remove a clean worktree after review."""
+        commission = await self._ledger.get(row.commission_id) if row.commission_id else None
+        if commission is not None and self._stuck_over(row, commission):
+            if commission.status in UNDER_WAY_STATUSES:
+                return
+            if commission.status == "blocked":
+                state = "merged" if merged else "closed"
+                settled = await self._end(
+                    commission.id, "done" if merged else "cancelled",
+                    reason=f"its pull request was {state}", text="", quiet=True,
+                    only_from=("blocked",), reviewed_pr_tree=row.id,
+                )
+                if not settled:
+                    return
+            await self._settle_after_decision(commission)
+
+        await self._clean_reviewed_pr_worktree(row)
+
+    async def _clean_reviewed_pr_worktree(self, row: Tree) -> None:
+        from nekopower.host.storage import _classify_path_safety
+
+        hold = self.hold_workdir(row.path)
+        if hold is None:
+            return
+        try:
+            safety = await asyncio.to_thread(_classify_path_safety, Path(row.path), self._paths.worktrees_dir())
+            if safety not in ("ok", "missing") or await self._workdir_referenced_actively(
+                row.path, exclude_tree_id=row.id, synchronize_projects=True,
+            ):
+                return
+            handle = await self._handle_of(row)
+            if handle is None:
+                if not await self._tree_is_gone(row):
+                    return
+                await self._forget_gone_metadata(row)
+            else:
+                outcome = await self.worktrees.remove_reviewed_pr_worktree(handle, row.pr_url)
+                if outcome == "kept":
+                    await self._ledger.update_tree(row.id, state="kept", reason=REASON_SKIPPED)
+                    return
+                if outcome not in ("removed", "record_only"):
+                    return
+            self._forget_tree(row)
+            self._tree_handles.pop(row.id, None)
+            self._trees_mine.discard(row.id)
+            await self._ledger.drop_tree(row.id)
+        finally:
+            self.release_workdir(hold)
+
+    async def _restore_reviewing_tree(self, row: Tree, handle: Any) -> bool:
+        """Recover the PR's URL if Git recorded delivery before the host could record it."""
+        pr_url = await self.worktrees.delivered_pr_url(handle)
+        if not pr_url:
+            return False
+        delivery = (
+            await self._ledger.last_event_in(row.session_id, "landed", text_field="pr_url")
+            if row.session_id else None
+        )
+        if delivery is None or delivery["pr_url"] != pr_url:
+            await self._note_tree_event(
+                row.commission_id, "landed", {"tree": row.id, "pr_url": pr_url, "by": "user"},
+            )
+        await self._ledger.update_tree(row.id, state=TREE_WAITING_FOR_PR, reason="", pr_url=pr_url)
+        return True
+
     async def reconcile_trees(self) -> dict[str, list[str]]:
         """Go through the worktrees an earlier process left, as the host starts; returns what was removed and what is kept.
 
@@ -3849,6 +3947,9 @@ class TreeWork:
                 row = live_row
                 if row.id in self._trees_mine or row.id in self._tree_of.values():
                     continue
+                if row.state == TREE_WAITING_FOR_PR:
+                    kept.append(row.id)
+                    continue
                 if row.state == "discarding":
                     if row.reason == "expired":
                         try:
@@ -3904,6 +4005,15 @@ class TreeWork:
                     await self._ledger.drop_tree(row.id)
                     removed.append(row.id)
                     continue
+                if row.pr_repository and row.state in ("landing", "unlanded"):
+                    try:
+                        reviewing = await self._restore_reviewing_tree(row, handle)
+                    except Exception:  # noqa: BLE001 - keep potential PR deliveries for recovery
+                        logger.warning("recovering the pull request for worktree %s failed", row.id, exc_info=True)
+                        reviewing = True
+                    if reviewing:
+                        kept.append(row.id)
+                        continue
                 try:
                     changed = await self.worktrees.has_changes(handle)
                 except asyncio.CancelledError:

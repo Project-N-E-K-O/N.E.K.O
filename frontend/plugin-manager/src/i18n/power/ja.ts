@@ -1154,6 +1154,7 @@ const messages: PowerMessages = {
     states: {
       making: 'コピーを作成中', active: '専用のコピーで作業中', landing: '完了、反映中', resolving: '衝突、自分で解消中',
       held: '完了、反映待ち', unlanded: '未反映、あなたの判断待ち', kept: '自分で対応する',
+      pr_open: 'PR のマージまたはクローズ待ち',
     },
     reasons: {
       pr_approval: '作業完了。ドラフト PR 作成の確認待ち',

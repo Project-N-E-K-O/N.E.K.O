@@ -58,6 +58,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
@@ -1227,11 +1228,7 @@ class WorktreeManager:
         async with await self._lock(worktree.repo_root):
             if not await asyncio.to_thread(worktree.path.is_dir):
                 return None
-            common = Path(
-                (await self._git(worktree.repo_root, "rev-parse", "--path-format=absolute", "--git-common-dir")).lines()[0]
-            )
-            delivery = await asyncio.to_thread(_noted_delivery, common, worktree.path, strict=True)
-            return _describe_pending_delivery(delivery)
+            return _describe_pending_delivery(await self._read_worktree_delivery(worktree))
 
     async def has_pending_delivery(self, worktree: Worktree) -> bool:
         """Return whether a git worktree has a pending branch/PR delivery or prepared explicit-delivery conflict.
@@ -1312,6 +1309,53 @@ class WorktreeManager:
                 token=worktree.token,
                 before_delete=is_untouched,
                 preserve_dir_times=is_untouched is not None,
+            )
+            if outcome in ("removed", "record_only"):
+                self._forget_created_prs(worktree.path)
+            return outcome
+
+    async def delivered_pr_url(self, worktree: Worktree) -> str:
+        """Recover a completed PR delivery from the repository's worktree notes."""
+        async with await self._lock(worktree.repo_root):
+            delivery = await self._read_worktree_delivery(worktree)
+            return str(delivery.get("pr_url") or "") if not delivery.get("pr_pending") else ""
+
+    async def _read_worktree_delivery(self, worktree: Worktree) -> dict[str, Any]:
+        common = Path(
+            (await self._git(worktree.repo_root, "rev-parse", "--path-format=absolute", "--git-common-dir")).lines()[0]
+        )
+        return await asyncio.to_thread(_noted_delivery, common, worktree.path, strict=True)
+
+    async def remove_reviewed_pr_worktree(self, worktree: Worktree, pr_url: str) -> str:
+        """Remove a reviewed worktree only when all its changes have been delivered."""
+        from nekopower.host.storage import newest_mtime_of
+
+        async with await self._lock(worktree.repo_root):
+            delivery = await self._read_worktree_delivery(worktree)
+            pushed_commit = delivery.get("pushed_commit")
+            if (
+                delivery.get("pr_url") != pr_url or _has_pending_delivery_state(delivery)
+                or not isinstance(pushed_commit, str) or not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", pushed_commit)
+            ):
+                return "kept"
+
+            checked_at = time.time()
+            links = await self._worktree_links(worktree.repo_root, worktree.path, worktree.linked_dependencies)
+            if await self._has_changes(worktree.repo_root, worktree.path, worktree.id, worktree.start, linked=links):
+                return "kept"
+            ancestry = await self._git(
+                worktree.path, "merge-base", "--is-ancestor", "HEAD", pushed_commit, check=False,
+            )
+            if not ancestry.ok:
+                return "kept"
+
+            def untouched(path: Path) -> bool:
+                newest, complete = newest_mtime_of(path, settings.STORAGE_AUTO_CLEAN_SCAN_SECONDS, skip_git=True)
+                return complete and (newest is None or newest <= checked_at)
+
+            outcome = await self._forget(
+                worktree.repo_root, worktree.path, worktree.id, remove_directory=False, token=worktree.token,
+                before_delete=untouched, preserve_dir_times=True,
             )
             if outcome in ("removed", "record_only"):
                 self._forget_created_prs(worktree.path)

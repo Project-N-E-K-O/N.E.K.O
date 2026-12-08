@@ -358,7 +358,7 @@ export interface BoardCard {
 }
 
 /** Where a git worktree stands: `held`, `unlanded` and `kept` are the user's to decide on. */
-export type TreeState = 'making' | 'active' | 'landing' | 'resolving' | 'held' | 'unlanded' | 'kept' | (string & {})
+export type TreeState = 'making' | 'active' | 'landing' | 'resolving' | 'held' | 'unlanded' | 'kept' | 'pr_open' | (string & {})
 
 /** A git worktree a familiar works in, as its card has it. */
 export interface BoardTree {

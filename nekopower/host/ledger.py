@@ -508,6 +508,7 @@ CREATE TABLE IF NOT EXISTS worktrees (
     pr_remote TEXT NOT NULL DEFAULT '',
     pr_base_branch TEXT NOT NULL DEFAULT '',
     pr_repository TEXT NOT NULL DEFAULT '',
+    pr_url TEXT NOT NULL DEFAULT '',
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
 );
@@ -1692,7 +1693,10 @@ def _channel_binding(row: sqlite3.Row | None) -> ChannelBinding | None:
 # they see to it themselves, and is not reminded of it again.
 # (``discarding``: the user discarded it and its directory could not be removed
 # then; nothing shows it any more, and it is removed when the host next starts.)
-TREE_STATES: tuple[str, ...] = ("making", "active", "landing", "resolving", "held", "unlanded", "kept", "discarding")
+TREE_WAITING_FOR_PR = "pr_open"
+TREE_STATES: tuple[str, ...] = (
+    "making", "active", "landing", "resolving", "held", "unlanded", "kept", TREE_WAITING_FOR_PR, "discarding",
+)
 # Those that keep a project where it is (``Ledger.move_project``): what such
 # a worktree holds is landed in the directory it was made from.
 TREE_STATES_PENDING: frozenset[str] = frozenset(TREE_STATES) - {"kept", "discarding"}
@@ -1704,7 +1708,7 @@ TREE_STATES_LEFT: frozenset[str] = frozenset({"held", "unlanded", "kept"})
 # (``blocked``): taken up again, it is queued or at work while its worktree
 # stays on record as it was left until it is at work in it. Not one the user
 # sees to personally (``kept``): its commission may be at work in another.
-TREE_STATES_WAITING: frozenset[str] = frozenset({"held", "unlanded"})
+TREE_STATES_WAITING: frozenset[str] = frozenset({"held", "unlanded", TREE_WAITING_FOR_PR})
 # Why a move is refused for that.
 WAITS_IN_TREE_REFUSAL = "its changes wait in a worktree for the user"
 
@@ -1748,6 +1752,7 @@ class Tree:
     pr_remote: str = ""
     pr_base_branch: str = ""
     pr_repository: str = ""
+    pr_url: str = ""
 
     def pr_target(self) -> dict[str, str] | None:
         """Return the destination fixed for this worktree when it was made."""
@@ -1781,7 +1786,7 @@ _TREE_COLUMNS: tuple[str, ...] = tuple(item.name for item in fields(Tree))
 _TREE_UPDATABLE: frozenset[str] = frozenset(
     {
         "session_id", "commission_id", "repo_root", "path", "workdir", "token", "state", "rounds", "checks",
-        "conflicts", "reason", "pr_remote", "pr_base_branch", "pr_repository",
+        "conflicts", "reason", "pr_remote", "pr_base_branch", "pr_repository", "pr_url",
     }
 )
 
@@ -2073,7 +2078,8 @@ class Ledger:
                              ("worktrees", (("repo_root", "TEXT NOT NULL DEFAULT ''"),
                                             ("pr_remote", "TEXT NOT NULL DEFAULT ''"),
                                             ("pr_base_branch", "TEXT NOT NULL DEFAULT ''"),
-                                            ("pr_repository", "TEXT NOT NULL DEFAULT ''"))),
+                                            ("pr_repository", "TEXT NOT NULL DEFAULT ''"),
+                                            ("pr_url", "TEXT NOT NULL DEFAULT ''"))),
                              ("cron_jobs", (("revision", "INTEGER NOT NULL DEFAULT 0"),
                                             ("schedule_revision", "INTEGER NOT NULL DEFAULT 0"),
                                             ("claim_token", "TEXT"))),
@@ -3006,6 +3012,7 @@ class Ledger:
         only_from: frozenset[str] | None = None,
         *,
         unless_waiting_in_tree: bool = False,
+        reviewed_pr_tree: str | None = None,
     ) -> Transition:
         if status not in STATUSES:
             raise ValueError(f"unknown status {status!r}")
@@ -3027,7 +3034,17 @@ class Ledger:
             ).fetchone()
             if waiting is not None:
                 return Transition(False, current, current.status, WAITS_IN_TREE_REFUSAL)
-        if status not in ALLOWED_TRANSITIONS[current.status]:
+        closes_pr = False
+        if reviewed_pr_tree is not None:
+            tree = _tree(conn.execute("SELECT * FROM worktrees WHERE id = ?", (reviewed_pr_tree,)).fetchone())
+            closes_pr = (
+                current.status == "blocked" and status in ("done", "cancelled")
+                and tree is not None and tree.state == TREE_WAITING_FOR_PR and bool(tree.pr_url)
+                and tree.commission_id == commission_id
+            )
+            if not closes_pr:
+                return Transition(False, current, current.status, "commission no longer waits for this pull request")
+        if status not in ALLOWED_TRANSITIONS[current.status] and not closes_pr:
             refusal = f"{current.status} cannot become {status}"
             self._event(conn, commission_id, "transition_refused", {"from": current.status, "to": status, "reason": reason})
             return Transition(False, current, current.status, refusal)
@@ -3181,6 +3198,7 @@ class Ledger:
         outbox: Iterable[tuple[str, dict[str, Any]]] = (),
         only_from: Iterable[str] | None = None,
         unless_waiting_in_tree: bool = False,
+        reviewed_pr_tree: str | None = None,
         leveled: LevelTold | None = None,
         archive_full_result: str | None = None,
         archive_artifacts: list[dict[str, Any]] | None = None,
@@ -3199,6 +3217,9 @@ class Ledger:
         work) keeps its worktree on record as it was left until it is at
         work in it, and does not wait for the user. Neither refusal is
         noted as an event.
+
+        With ``reviewed_pr_tree``, the move settles only a blocked commission
+        whose own worktree still awaits the pull request's outcome.
 
         This is the only way a status changes. A refused move changes nothing
         and is recorded as a ``transition_refused`` event; in particular a
@@ -3227,7 +3248,8 @@ class Ledger:
 
         def work(conn: sqlite3.Connection) -> Transition:
             moved = self._transition(
-                conn, commission_id, status, reason, values, sources, unless_waiting_in_tree=unless_waiting_in_tree
+                conn, commission_id, status, reason, values, sources,
+                unless_waiting_in_tree=unless_waiting_in_tree, reviewed_pr_tree=reviewed_pr_tree,
             )
             if not moved.applied:
                 return moved
@@ -4114,7 +4136,7 @@ class Ledger:
                 "token": "",
                 "state": "making", "rounds": 0, "checks": 0, "conflicts": (), "reason": "",
                 "created_at": now, "updated_at": now,
-                "pr_remote": "", "pr_base_branch": "", "pr_repository": "",
+                "pr_remote": "", "pr_base_branch": "", "pr_repository": "", "pr_url": "",
             }
             row.update(values)
             if row["state"] not in TREE_STATES:

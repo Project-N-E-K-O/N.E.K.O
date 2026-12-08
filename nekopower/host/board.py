@@ -94,7 +94,7 @@ from typing import Any
 
 from nekopower.host import _copy_trees
 from nekopower.host.growth import standing
-from nekopower.host.ledger import PROJECT_KINDS, BoardRows, Commission, Ledger, Session, Tree
+from nekopower.host.ledger import PROJECT_KINDS, TREE_WAITING_FOR_PR, BoardRows, Commission, Ledger, Session, Tree
 from nekopower.host.paths import DEFAULT_PROJECT, SpacePaths
 from nekopower.host.space import PROJECT_ARCHIVED, Project, TaskAgentSpace
 from nekopower.host.templates import SHADOW, Listed, TemplateStore
@@ -544,7 +544,7 @@ def tree_of(trees: list[Tree], commission: Commission | None) -> Tree | None:
         mine = [tree for tree in trees if tree.commission_id == commission.id]
         for tree in sorted(mine, key=lambda tree: tree.state == "kept"):
             return tree
-    for wanted in (_TREE_WAITS, frozenset({"kept"})):
+    for wanted in (_TREE_WAITS, frozenset({TREE_WAITING_FOR_PR}), frozenset({"kept"})):
         for tree in trees:
             if tree.state in wanted:
                 return tree

@@ -1161,6 +1161,7 @@ const messages = {
     states: {
       making: 'Making its copy', active: 'Working in a copy of its own', landing: 'Done, merging back', resolving: 'Clashed, merging it',
       held: 'Done, waiting for you to merge', unlanded: 'Not merged, waiting for you', kept: 'You handle it yourself',
+      pr_open: 'Waiting for the PR to be merged or closed',
     },
     reasons: {
       pr_approval: 'Done, waiting for your confirmation to create a draft PR',

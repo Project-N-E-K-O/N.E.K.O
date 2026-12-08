@@ -1154,6 +1154,7 @@ const messages: PowerMessages = {
     states: {
       making: 'Criando a cópia', active: 'Trabalhando numa cópia própria', landing: 'Pronto, integrando', resolving: 'Conflitou, está resolvendo',
       held: 'Pronto, esperando você integrar', unlanded: 'Não integrado, esperando você', kept: 'Você mesmo cuida',
+      pr_open: 'Aguardando a mesclagem ou o fechamento do PR',
     },
     reasons: {
       pr_approval: 'Concluído, aguardando confirmação para criar um PR como rascunho',

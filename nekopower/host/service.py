@@ -481,6 +481,7 @@ class NekoPowerHost:
         self._cron_kicked = False
         # What goes through the git worktrees an earlier run left, once it was begun (``_first_use``).
         self._trees_looked_at: asyncio.Future[None] | None = None
+        self._pr_worktree_watch: asyncio.Task[None] | None = None
         # What sweeps stale side-ask and unrecorded fork directories left by a killed host (``_first_use``).
         self._orphan_dirs_looked_at: asyncio.Future[None] | None = None
         self._shutdown_task: asyncio.Future[None] | None = None
@@ -589,6 +590,8 @@ class NekoPowerHost:
             # background (it runs git once for every repository a project is in),
             # as a task the task agents stop with the rest when the host shuts down.
             self._trees_looked_at = self.task_agents._tree_task(self._look_at_trees_left())
+        if self._pr_worktree_watch is None:
+            self._pr_worktree_watch = asyncio.create_task(self.task_agents.watch_pr_worktrees())
         if self._orphan_dirs_looked_at is None:
             # Sweep stale side-ask temp dirs and unrecorded fork directories left by an
             # earlier killed host process, in the background on first use (never at startup).
@@ -679,6 +682,12 @@ class NekoPowerHost:
             raise
         except Exception:  # noqa: BLE001 - task-agent refresh failure must not propagate to governance commit
             logger.warning("refreshing task-agent concurrency limit on governance budget change failed", exc_info=True)
+
+    async def _stop_pr_worktree_watch(self) -> None:
+        task = self._pr_worktree_watch
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     async def _look_at_trees_left(self) -> None:
         try:
@@ -3407,6 +3416,7 @@ class NekoPowerHost:
             ("cron", self.cron.close),
             ("external channels", self.channel_adapter.shutdown),
             ("governance reaper", self._stop_governance_reaper),
+            ("PR worktree watch", self._stop_pr_worktree_watch),
             ("governance hooks", self.governance.aclose),
             ("dialogue channels", self.channels.close),
             ("task brain", self.brain.close),

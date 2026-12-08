@@ -56,7 +56,7 @@ from nekopower.host.worktrees import (
     parse_git_version,
 )
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish
-from tests.unit.nekopower.host_fakes import FakeDecisionLLM, fake_model, make_host, scripted_runtime
+from tests.unit.nekopower.host_fakes import FakeDecisionLLM, fake_model, make_host, scripted_runtime, wait_until
 from tests.unit.nekopower.test_host_task_agents import Parent
 from tests.unit.nekopower.test_host_tree_work import wait_status
 
@@ -754,9 +754,11 @@ async def test_host_non_git_project_runs_team_in_parallel_with_linked_deps(
         await host.shutdown()
 
 
+@pytest.mark.parametrize("final_pr_state", ["merged", "closed"])
 async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, final_pr_state: str
 ) -> None:
+    monkeypatch.setattr("nekopower.host.tree_work._PR_STATUS_POLL_SECONDS", 0.1)
     monkeypatch.setattr(settings, "TASK_AGENT_FORK_CONTINUE_ENABLED", False)
     monkeypatch.setattr(settings, "TASK_AGENT_REVIEW_ENABLED", False)
     local, bare, other = _make_repo_with_remote(tmp_path, default_branch="develop")
@@ -826,9 +828,16 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
         created.append((repo_selector, request))
         return PRInfo(url=pr_url, number=27)
 
+    remote_pr_state = "draft"
+
+    async def read_pr_status(url: str) -> dict[str, Any]:
+        assert url == pr_url
+        return {"url": url, "number": 27, "state": remote_pr_state, "checks": None, "review": None}
+
     monkeypatch.setattr(manager, "_git", local_transport)
     monkeypatch.setattr(manager, "_find_existing_pr_with_gh", find_pr)
     monkeypatch.setattr(manager, "_create_pr_with_gh", create_pr)
+    monkeypatch.setattr(manager, "pull_request_status", read_pr_status)
     token = "test-console-token"
     headers = {TOKEN_HEADER: token}
     app = FastAPI()
@@ -897,6 +906,46 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
             assert _git(bare, "diff", "--name-only", base, request.branch).splitlines() == ["feature.txt"]
             assert _git(local, "status", "--porcelain") == local_status
             assert not (local / "feature.txt").exists()
+
+            review = await host.ledger.get_tree(tree.id)
+            assert (review.state, review.pr_url) == ("pr_open", pr_url)
+            assert Path(review.path).is_dir()
+            assert (await host.ledger.get(tree.commission_id)).status == "blocked"
+            assert (await host.latest_worktree_pull_request(member["session_id"]))["url"] == pr_url
+            assert (await host.worktrees(project="Demo"))[0]["state"] == "pr_open"
+
+            # The repository note survives an interruption before the ledger update.
+            host.task_agents._trees_mine.discard(tree.id)
+            await host.ledger.update_tree(tree.id, state="landing", pr_url="")
+            assert tree.id in (await host.task_agents.reconcile_trees())["kept"]
+            recovered = await host.ledger.get_tree(tree.id)
+            assert (recovered.state, recovered.pr_url) == ("pr_open", pr_url)
+
+            for remote_pr_state in ("draft", "open", "unavailable"):
+                await host.task_agents.refresh_pr_worktrees()
+                assert (await host.ledger.get_tree(tree.id)).state == "pr_open"
+                assert Path(review.path).is_dir()
+                assert (await host.ledger.get(tree.commission_id)).status == "blocked"
+
+            if final_pr_state == "closed":
+                _write(Path(review.path) / "local-follow-up.txt", "not pushed\n")
+
+            async def review_settled() -> bool:
+                tracked = await host.ledger.get_tree(tree.id)
+                return tracked is None or tracked.state == "kept"
+
+            remote_pr_state = final_pr_state
+            await wait_until(review_settled, what="the host finishing the reviewed pull request")
+            commission = await host.ledger.get(tree.commission_id)
+            if final_pr_state == "merged":
+                assert commission.status == "done"
+                assert await host.ledger.get_tree(tree.id) is None
+                assert not Path(review.path).exists()
+            else:
+                assert commission.status == "cancelled"
+                assert (await host.ledger.get_tree(tree.id)).state == "kept"
+                assert (Path(review.path) / "local-follow-up.txt").read_text(encoding="utf-8") == "not pushed\n"
+            assert (await host.latest_worktree_pull_request(member["session_id"]))["state"] == final_pr_state
     finally:
         await host.shutdown()
 

@@ -1581,10 +1581,13 @@ async def test_a_session_that_was_its_own_before_it_became_a_projects_stays_wher
 
         # A worktree that holds work not landed keeps the project where it is; one left to the user does not.
         tree = await ledger.add_tree(id="abc", project="Reports", project_dir="p", path="t", workdir="t", state="unlanded")
-        assert TREE_STATES == ("making", "active", "landing", "resolving", "held", "unlanded", "kept", "discarding")
+        assert TREE_STATES == ("making", "active", "landing", "resolving", "held", "unlanded", "kept", "pr_open", "discarding")
         assert await ledger.trees_pending("Reports")
         assert await ledger.move_project("Reports", str(tmp_path / "third"), moves=lambda _id, _workdir: True) is None
-        assert (await ledger.update_tree(tree.id, state="kept", was=("unlanded",))).state == "kept"
+        await ledger.update_tree(tree.id, state="pr_open", pr_url="https://github.com/org/repo/pull/42")
+        assert await ledger.trees_pending("Reports")
+        assert await ledger.move_project("Reports", str(tmp_path / "third"), moves=lambda _id, _workdir: True) is None
+        assert (await ledger.update_tree(tree.id, state="kept", was=("pr_open",))).state == "kept"
         assert await ledger.update_tree(tree.id, state="active", was=("unlanded",)) is None
         assert not await ledger.trees_pending("Reports")
         assert await ledger.move_project("Reports", str(tmp_path / "third"), moves=lambda _id, _workdir: True) is not None
