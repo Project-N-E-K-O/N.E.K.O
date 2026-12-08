@@ -45,15 +45,17 @@
             class="workbench-header"
             :class="{ 'workbench-header--compact': headerActionsCompact }"
           >
-            <!-- 左：市场相关入口；右：模式 │ 面板 │ 视图选项 │ 数据操作。窄头部只保留图标。 -->
+            <!-- 左：获取新插件作为本页唯一点亮主按钮，旁配检查更新与账号入口；右：多选、导入（次按钮）与更多菜单。 -->
             <div ref="headerMarketRef" class="workbench-header__market" data-motion-group>
-              <button
+              <el-button
                 v-if="marketUrl"
                 class="market-trigger"
                 :class="{ 'market-trigger--active': drawers.market.visible }"
-                type="button"
+                type="primary"
+                :plain="drawers.market.visible"
                 data-motion="resize"
                 data-yui-guide-id="plugin-list-market-toggle"
+                :aria-pressed="drawers.market.visible"
                 :title="drawers.market.visible ? $t('market.closeMarket') : $t('market.openMarket')"
                 :aria-label="headerActionsCompact ? (drawers.market.visible ? $t('market.closeMarket') : $t('market.openMarket')) : undefined"
                 @click="toggleDrawer('market')"
@@ -65,7 +67,7 @@
                 <el-icon class="market-trigger__arrow">
                   <component :is="drawers.market.visible ? ArrowLeft : ArrowRight" />
                 </el-icon>
-              </button>
+              </el-button>
               <el-button
                 v-if="marketUrl"
                 class="plugin-update-trigger"
@@ -163,7 +165,7 @@
               </el-button>
             </div>
 
-            <!-- 三级：导入是唯一主按钮；其余为描边次按钮，开关态用浅底；低频视图选项和全部重载收进“更多”。 -->
+            <!-- 右侧收口：多选、导入（次按钮）与更多下拉（插件打包 / 镜像源 / 视图选项 / 刷新 / 全部重载）。 -->
             <div ref="headerActionsRef" class="header-actions" data-testid="plugin-list-header-actions" data-motion-group>
               <el-button
                 data-motion="resize"
@@ -178,96 +180,102 @@
                 <el-icon><Finished /></el-icon>
                 <span class="motion-label" data-motion-label>{{ $t('plugins.multiSelect') }}</span>
               </el-button>
-              <span class="header-actions__divider" data-motion="move" aria-hidden="true" />
-              <el-button
-                class="package-trigger"
-                data-motion="resize"
-                :type="drawers.package.visible ? 'primary' : 'default'"
-                :plain="drawers.package.visible"
-                :class="{ 'package-trigger--active': drawers.package.visible }"
-                :aria-pressed="drawers.package.visible"
-                :aria-label="headerActionsCompact ? $t('plugins.openPackageManager') : undefined"
-                :title="headerActionsCompact ? $t('plugins.openPackageManager') : undefined"
-                data-yui-guide-id="plugin-list-package-panel-toggle"
-                @click="toggleDrawer('package')"
-              >
-                <el-icon><Box /></el-icon>
-                <span class="motion-label" data-motion-label>{{ $t('plugins.openPackageManager') }}</span>
-              </el-button>
               <el-button
                 data-motion="resize"
-                :type="drawers.mirror.visible ? 'primary' : 'default'"
-                :plain="drawers.mirror.visible"
-                :aria-pressed="drawers.mirror.visible"
-                :aria-label="headerActionsCompact ? $t('plugins.openMirrorSource') : undefined"
-                :title="headerActionsCompact ? $t('plugins.openMirrorSource') : undefined"
-                data-yui-guide-id="plugin-list-mirror-source-toggle"
-                @click="toggleDrawer('mirror')"
+                :disabled="importing"
+                :aria-label="headerActionsCompact ? (importing ? $t('plugins.importing') : $t('plugins.import')) : undefined"
+                :title="headerActionsCompact ? $t('plugins.import') : undefined"
+                data-yui-guide-id="plugin-list-import"
+                @click="importDialogVisible = true"
               >
-                <el-icon><Connection /></el-icon>
-                <span class="motion-label" data-motion-label>{{ $t('plugins.openMirrorSource') }}</span>
+                <el-icon><Upload /></el-icon>
+                <span class="motion-label" data-motion-label>{{ importing ? $t('plugins.importing') : $t('plugins.import') }}</span>
               </el-button>
-              <span class="header-actions__divider" data-motion="move" aria-hidden="true" />
               <el-dropdown trigger="click" :persistent="false" @command="handleMoreAction">
                 <el-button
+                  class="header-more-trigger"
+                  :class="{ 'header-more-trigger--active': anyMoreDrawerActive }"
                   data-motion="resize"
+                  :type="anyMoreDrawerActive ? 'primary' : 'default'"
+                  :plain="anyMoreDrawerActive"
                   :aria-label="$t('plugins.moreActions')"
                   :title="$t('plugins.moreActions')"
                   data-testid="plugin-list-more-actions"
                 >
                   <el-icon><MoreFilled /></el-icon>
+                  <span v-if="anyMoreDrawerActive" class="header-more-trigger__dot" aria-hidden="true" />
                 </el-button>
                 <template #dropdown>
                   <!-- 视觉上是勾选项；menuitem 不能带 aria-checked，读屏用 aria-label 读出将要执行的动作。 -->
                   <el-dropdown-menu class="header-more-menu">
                     <el-dropdown-item
+                      command="package"
+                      :aria-label="$t('plugins.openPackageManager')"
+                      data-yui-guide-id="plugin-list-package-panel-toggle"
+                    >
+                      <span class="header-more-menu__row" :class="{ 'header-more-menu__row--active': drawers.package.visible }">
+                        <el-icon class="header-more-menu__icon"><Box /></el-icon>
+                        <span>{{ $t('plugins.openPackageManager') }}</span>
+                        <el-icon class="header-more-menu__check header-more-menu__check--end" :class="{ 'is-checked': drawers.package.visible }"><Check /></el-icon>
+                      </span>
+                    </el-dropdown-item>
+                    <el-dropdown-item
+                      command="mirror"
+                      :aria-label="$t('plugins.openMirrorSource')"
+                      data-yui-guide-id="plugin-list-mirror-source-toggle"
+                    >
+                      <span class="header-more-menu__row" :class="{ 'header-more-menu__row--active': drawers.mirror.visible }">
+                        <el-icon class="header-more-menu__icon"><Connection /></el-icon>
+                        <span>{{ $t('plugins.openMirrorSource') }}</span>
+                        <el-icon class="header-more-menu__check header-more-menu__check--end" :class="{ 'is-checked': drawers.mirror.visible }"><Check /></el-icon>
+                      </span>
+                    </el-dropdown-item>
+                    <el-dropdown-item
                       command="metrics"
+                      divided
                       :aria-label="showMetrics ? $t('plugins.hideMetrics') : $t('plugins.showMetrics')"
                       data-yui-guide-id="plugin-list-metrics-toggle"
                     >
-                      <el-icon class="header-more-menu__check" :class="{ 'is-checked': showMetrics }"><Check /></el-icon>
-                      {{ $t('plugins.showMetrics') }}
+                      <span class="header-more-menu__row">
+                        <el-icon class="header-more-menu__check" :class="{ 'is-checked': showMetrics }"><Check /></el-icon>
+                        <span>{{ $t('plugins.showMetrics') }}</span>
+                      </span>
                     </el-dropdown-item>
                     <el-dropdown-item
                       command="sourceDetail"
                       :aria-label="showSourceDetail ? $t('plugins.hideSourceDetail') : $t('plugins.showSourceDetail')"
                       data-yui-guide-id="plugin-list-source-toggle"
                     >
-                      <el-icon class="header-more-menu__check" :class="{ 'is-checked': showSourceDetail }"><Check /></el-icon>
-                      {{ $t('plugins.showSourceDetail') }}
+                      <span class="header-more-menu__row">
+                        <el-icon class="header-more-menu__check" :class="{ 'is-checked': showSourceDetail }"><Check /></el-icon>
+                        <span>{{ $t('plugins.showSourceDetail') }}</span>
+                      </span>
                     </el-dropdown-item>
-                    <el-dropdown-item command="reloadAll" divided :disabled="reloadAllDisabled">
-                      <span class="header-more-menu__reload">
-                        <el-icon><RefreshRight /></el-icon>
-                        {{ $t('plugins.reloadAll') }}
+                    <el-dropdown-item
+                      command="refresh"
+                      divided
+                      :disabled="loading"
+                      :aria-label="$t('common.refresh')"
+                      data-yui-guide-id="plugin-list-refresh"
+                    >
+                      <span class="header-more-menu__row">
+                        <el-icon class="header-more-menu__icon"><Refresh /></el-icon>
+                        <span>{{ $t('common.refresh') }}</span>
+                      </span>
+                    </el-dropdown-item>
+                    <el-dropdown-item
+                      command="reloadAll"
+                      :disabled="reloadAllDisabled"
+                      :aria-label="$t('plugins.reloadAll')"
+                    >
+                      <span class="header-more-menu__row">
+                        <el-icon class="header-more-menu__icon"><RefreshRight /></el-icon>
+                        <span>{{ $t('plugins.reloadAll') }}</span>
                       </span>
                     </el-dropdown-item>
                   </el-dropdown-menu>
                 </template>
               </el-dropdown>
-              <span class="header-actions__divider" data-motion="move" aria-hidden="true" />
-              <el-button
-                data-motion="resize"
-                :disabled="loading"
-                :aria-label="headerActionsCompact ? $t('common.refresh') : undefined"
-                :title="headerActionsCompact ? $t('common.refresh') : undefined"
-                data-yui-guide-id="plugin-list-refresh"
-                @click="handleRefresh"
-              >
-                <el-icon><Refresh /></el-icon>
-                <span class="motion-label" data-motion-label>{{ $t('common.refresh') }}</span>
-              </el-button>
-              <el-button
-                data-motion="resize"
-                type="primary"
-                :disabled="importing"
-                data-yui-guide-id="plugin-list-import"
-                @click="importDialogVisible = true"
-              >
-                <el-icon><Upload /></el-icon>
-                <!-- 主操作在窄头部也保留文字，不参与收起。 -->
-                <span>{{ importing ? $t('plugins.importing') : $t('plugins.import') }}</span>
-              </el-button>
             </div>
 
             <WorkbenchFilterBar
@@ -1198,11 +1206,16 @@ const { compact: headerActionsCompact, relayout: relayoutHeaderLabels } = useCol
   ],
 )
 
-type MoreActionCommand = 'metrics' | 'sourceDetail' | 'reloadAll'
+const anyMoreDrawerActive = computed(() => drawers.package.visible || drawers.mirror.visible)
+
+type MoreActionCommand = 'package' | 'mirror' | 'metrics' | 'sourceDetail' | 'refresh' | 'reloadAll'
 
 function handleMoreAction(command: MoreActionCommand) {
-  if (command === 'metrics') void toggleMetrics()
+  if (command === 'package') void toggleDrawer('package')
+  else if (command === 'mirror') void toggleDrawer('mirror')
+  else if (command === 'metrics') void toggleMetrics()
   else if (command === 'sourceDetail') void toggleSourceDetail()
+  else if (command === 'refresh') void handleRefresh()
   else void handleReloadAll()
 }
 
@@ -1590,10 +1603,10 @@ onUnmounted(() => {
   position: relative;
 }
 
-/* 头部内边距与 el-card 默认一致；底边不用 border，改由绝对定位的 rule 画在同一位置。 */
+/* 头部底部贴合底线页签；底边由绝对定位的 rule 统一承接，避免双重分隔线。 */
 .plugin-list-shell__header {
   contain: layout;
-  padding: 18px 20px 19px;
+  padding: 16px 20px 0;
   box-sizing: border-box;
 }
 
@@ -1643,15 +1656,13 @@ onUnmounted(() => {
   margin-left: auto;
 }
 
-/* 筛选块始终独占按钮行下方的一整行。 */
+/* 筛选块始终独占按钮行下方的一整行，底线复用 .plugin-list-shell__rule 避免双重细线。 */
 .workbench-header > .wb-filter-bar {
   flex-basis: 100%;
 }
 
-.header-actions__divider {
-  width: 1px;
-  height: 18px;
-  background: var(--nk-line);
+.workbench-header > .wb-filter-bar :deep(.wb-filter-bar__footer) {
+  border-bottom: 0;
 }
 
 .workbench-header--compact .header-actions :deep(.el-button),
@@ -1659,14 +1670,8 @@ onUnmounted(() => {
   padding-inline: 9px;
 }
 
-.workbench-header--compact .market-trigger {
-  padding: 6px 10px;
-  /* 收起的文字宽为零，间距改由图标的右边距承担，收起后的宽度与原先的纯图标按钮一致。 */
-  gap: 0;
-}
-
-.workbench-header--compact .market-trigger__icon {
-  margin-right: 8px;
+.workbench-header--compact .market-trigger__arrow {
+  margin-left: 4px;
 }
 
 /* 文字参与过渡：收起时宽度与透明度归零，展开时由 transitionLayout 动画回到原宽。 */
@@ -1684,10 +1689,44 @@ onUnmounted(() => {
   margin-left: 0;
 }
 
+.header-more-trigger {
+  position: relative;
+}
+
+.header-more-trigger__dot {
+  position: absolute;
+  top: 5px;
+  right: 6px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--nk-primary);
+  pointer-events: none;
+}
+
 /* “更多”菜单被 teleport 到 body，只有本模板写进插槽的节点带 scoped 属性。 */
+.header-more-menu__row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 148px;
+  color: var(--nk-ink);
+}
+
+.header-more-menu__row--active {
+  color: var(--nk-primary-ink);
+  font-weight: 500;
+}
+
 .header-more-menu__check {
-  margin-right: 8px;
+  flex: none;
+  margin-right: 0;
   visibility: hidden;
+}
+
+.header-more-menu__check--end {
+  margin-left: auto;
 }
 
 .header-more-menu__check.is-checked {
@@ -1695,75 +1734,19 @@ onUnmounted(() => {
   color: var(--nk-primary-ink);
 }
 
-.header-more-menu__reload {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--nk-ink);
+.header-more-menu__icon {
+  flex: none;
+  margin-right: 0;
+  color: var(--nk-ink-2);
 }
 
-/* ── Market quick-access trigger (top-left) ── */
-/* 未开走 secondary，展开走 tonal，绝不与唯一 primary 争抢点亮。 */
+.header-more-menu__row--active .header-more-menu__icon {
+  color: var(--nk-primary-ink);
+}
+
+/* ── Market quick-access trigger (top-left, primary lit CTA) ── */
 .market-trigger {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  height: 32px;
-  padding: 6px 14px 6px 12px;
-  border: var(--nk-stroke) solid var(--nk-edge);
-  border-radius: var(--nk-r-pill);
-  background: var(--nk-surface-2);
-  color: var(--nk-primary-ink-base);
-  font-family: var(--nk-font);
-  font-size: var(--nk-fs-sm);
   font-weight: 500;
-  letter-spacing: calc(var(--nk-ls, 1) * .1em);
-  cursor: pointer;
-  white-space: nowrap;
-  transition:
-    filter var(--nk-t-base) var(--nk-ease),
-    box-shadow var(--nk-t-base) var(--nk-ease),
-    border-color var(--nk-t-base) var(--nk-ease),
-    background-color var(--nk-t-base) var(--nk-ease),
-    color var(--nk-t-base) var(--nk-ease);
-}
-
-.market-trigger:hover {
-  background: var(--nk-secondary-hover-bg);
-  border-color: var(--nk-edge);
-  color: var(--nk-primary-ink-base);
-  filter: var(--nk-hover);
-  box-shadow: var(--nk-hover-ring);
-}
-
-.market-trigger:active {
-  transform: scale(var(--nk-press));
-}
-
-.market-trigger:focus-visible {
-  outline: 2px solid var(--nk-primary-ink);
-  outline-offset: 2px;
-}
-
-.market-trigger--active {
-  border-color: transparent;
-  background: var(--nk-primary-soft);
-  color: var(--nk-primary-ink-base);
-  box-shadow: none;
-}
-
-.market-trigger--active:hover {
-  border-color: transparent;
-  background: var(--nk-tonal-hover-bg);
-  color: var(--nk-tonal-hover-ink, var(--nk-primary-ink-base));
-  filter: var(--nk-tonal-hover-filter);
-  box-shadow: var(--nk-hover-ring);
-}
-
-.market-trigger--active:active {
-  background: var(--nk-tonal-active-bg);
-  color: var(--nk-tonal-active-ink, var(--nk-primary-ink-base));
-  filter: var(--nk-tonal-active-filter);
 }
 
 .market-trigger__icon {
@@ -1772,7 +1755,8 @@ onUnmounted(() => {
 
 .market-trigger__arrow {
   font-size: 13px;
-  opacity: 0.78;
+  margin-left: 6px;
+  opacity: 0.85;
 }
 
 .market-trigger--active .market-trigger__arrow {
