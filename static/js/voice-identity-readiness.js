@@ -499,7 +499,7 @@
             }
             const actionAllowed = !initFailed && !resourceBusy && !pending && !operation && !enrolling;
             const needsRepairAction = actionAllowed && resourceNeedsRepair;
-            const needsPrepareAction = actionAllowed && !needsRepairAction && resourceNeedsPrepare;
+            const needsPrepareAction = actionAllowed && !needsRepairAction && (resourceNeedsPrepare || resourceFeedbackIssue);
             const needsInputSettingsAction = actionAllowed && enrollmentAllowed && !hasProfile
                 && !needsRepairAction && !needsPrepareAction
                 && resourcesReady && !inputSetupVisible && !inputReady;
@@ -556,7 +556,7 @@
                 const [key, fallback] = !resources || !resources.wake_enabled
                     ? ['voiceIdentity.wakeOptional', 'Off — conversation activates on your voice only']
                     : wakeReady
-                        ? ['voiceIdentity.wakeReady', 'Wake word is active']
+                        ? ['voiceIdentity.wakeReady', 'Wake-word components are ready; active whenever voice activation is on']
                         : wakeNeedsRepair()
                             ? ['voiceIdentity.wakeNeedsRepair', 'Not active yet — wake-word components are unavailable and will work once repaired']
                             : wakeModelDownloadable()

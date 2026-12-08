@@ -4555,6 +4555,48 @@ def test_voice_identity_flow_narrative_hairlines_and_maintenance_tucking(page: P
         "wakeDownloadVisibleWhenEnabled": True,
     }
 
+    # 4. Enrolled + voice activation OFF + wake components ready: no CSS order override and wake summary stays accurate
+    _mount_page(
+        page,
+        "voice_identity",
+        theme="light",
+        viewport=(1120, 860),
+        voice_status={
+            **VOICE_IDENTITY_STATUS,
+            "has_profile": True,
+            "requested_enabled": False,
+            "effective_enabled": False,
+            "effective_reason": "disabled",
+        },
+        voice_resources={
+            "can_enroll": True,
+            "wake_enabled": True,
+            "wake_configured": True,
+            "resources": {
+                "campp": {"required": True, "state": "ready"},
+                "silero": {"required": True, "state": "ready"},
+                "noise_reduction": {"required": True, "state": "ready"},
+                "wake_model": {"required": True, "state": "ready"},
+                "wake_runtime": {"required": True, "state": "ready"},
+            },
+        },
+    )
+    wake_ready_while_disabled = page.evaluate(
+        """() => {
+            const wakeSummary = document.getElementById('voice-identity-wake-summary').textContent;
+            const cards = Array.from(document.querySelectorAll('.voice-identity-content > section'));
+            const cssOrders = cards.map((el) => getComputedStyle(el).order);
+            return {
+                wakeSummaryQualified: wakeSummary.includes('已就绪') && wakeSummary.includes('开启声纹激活时生效'),
+                noCssOrderOverride: cssOrders.every((v) => v === '0'),
+            };
+        }"""
+    )
+    assert wake_ready_while_disabled == {
+        "wakeSummaryQualified": True,
+        "noCssOrderOverride": True,
+    }
+
 
 @pytest.mark.frontend
 def test_voice_clone_import_table_no_overflow_single_line_seg_star_radio_and_dark_placeholder(

@@ -2599,5 +2599,71 @@ test('enrolled wake-word toggle guides wake model download with sole primary nud
     assert.equal(download.classList.contains('nk-btn--primary'), false);
     assert.equal(download.classList.contains('nk-nudge'), false);
     assert.equal(h.elements.get('voice-identity-wake-download-group').hidden, true);
-    assert.match(h.elements.get('voice-identity-wake-summary').textContent, /Wake word is active/);
+    assert.match(h.elements.get('voice-identity-wake-summary').textContent, /Wake-word components are ready/);
+});
+
+test('resourceFeedbackIssue promotes Check resources to primary nudge with cached can_enroll and clears after retry', async () => {
+    let failRefresh = false;
+    const readyPayload = {
+        can_enroll: true,
+        wake_enabled: false,
+        wake_configured: false,
+        resources: {
+            campp: { state: 'ready', required: true },
+            silero: { state: 'ready', required: true },
+            noise_reduction: { state: 'ready', required: true },
+            wake_model: { state: 'missing', required: false },
+            wake_runtime: { state: 'ready', required: false }
+        }
+    };
+    const h = harness({
+        hasProfile: () => true,
+        requestRouter: async (url, config) => {
+            if (url === '/resources') {
+                if (failRefresh) throw new Error('temporary_resource_error');
+                return readyPayload;
+            }
+            if (url === '/resources/operations' && config && config.method === 'POST') {
+                return { operation_id: 'op-retry-1' };
+            }
+            if (url === '/resources/operations/op-retry-1/start') {
+                return { state: 'running' };
+            }
+            if (url === '/resources/operations/op-retry-1') {
+                return { state: 'succeeded', progress: 1 };
+            }
+            return {};
+        }
+    });
+
+    await h.controller.refreshResources();
+    const card = h.elements.get('voice-identity-resource-card');
+    const primarySlot = h.elements.get('voice-identity-resource-primary-slot');
+    const prepare = h.elements.get('voice-identity-prepare');
+    const repair = h.elements.get('voice-identity-repair');
+
+    assert.equal(card.getAttribute('data-resource-health'), 'ready');
+    assert.equal(card.getAttribute('data-next-action'), 'none');
+    assert.equal(primarySlot.hidden, true);
+    assert.equal(prepare.classList.contains('nk-btn--primary'), false);
+
+    // Subsequent resource check fails while cached resources still report can_enroll=true.
+    failRefresh = true;
+    await assert.rejects(() => h.controller.refreshResources(), /temporary_resource_error/);
+    assert.equal(card.getAttribute('data-resource-health'), 'issue');
+    assert.equal(card.getAttribute('data-next-action'), 'prepare');
+    assert.equal(primarySlot.hidden, false);
+    assert.equal(prepare.classList.contains('nk-btn--primary'), true);
+    assert.equal(prepare.classList.contains('nk-nudge'), true);
+    assert.equal(repair.classList.contains('nk-btn--secondary'), true);
+    assert.equal(repair.classList.contains('nk-nudge'), false);
+
+    // Retrying Check resources succeeds and restores steady maintenance state.
+    failRefresh = false;
+    await prepare.emit('click');
+    assert.equal(card.getAttribute('data-resource-health'), 'ready');
+    assert.equal(card.getAttribute('data-next-action'), 'none');
+    assert.equal(primarySlot.hidden, true);
+    assert.equal(prepare.classList.contains('nk-btn--primary'), false);
+    assert.equal(prepare.classList.contains('nk-nudge'), false);
 });

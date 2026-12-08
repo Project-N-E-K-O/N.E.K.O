@@ -638,7 +638,7 @@
         if (state.effectiveEnabled) {
             return translate(
                 'voiceIdentity.verificationNextStepEnabled',
-                '全部设置已完成，现在可以关闭此窗口直接说话；也可以查看并调整声纹设置。'
+                '全部设置已完成，声纹激活已开启。关闭此窗口后，在主界面重新开启麦克风即可说话；也可以查看并调整声纹设置。'
             );
         }
         if (!state.requestedEnabled) {
@@ -820,10 +820,38 @@
         return prompts;
     }
 
+    function syncEnrollmentCardPosition(resultVisible) {
+        const card = elements.enrollment;
+        const parent = card && card.parentNode;
+        if (!card || !parent) return;
+        const profileCard = elements.profileControls;
+        const activeEl = document.activeElement;
+        const restoreFocus = !resultVisible && !card.hidden && activeEl && activeEl !== document.body
+            && typeof card.contains === 'function' && card.contains(activeEl)
+            && !activeEl.hidden && !activeEl.disabled && typeof activeEl.focus === 'function'
+            ? activeEl
+            : null;
+        if (resultVisible) {
+            if (profileCard && profileCard.parentNode === parent
+                && card.nextElementSibling !== profileCard
+                && typeof parent.insertBefore === 'function') {
+                parent.insertBefore(card, profileCard);
+            }
+            return;
+        }
+        if (parent.lastElementChild !== card && typeof parent.appendChild === 'function') {
+            parent.appendChild(card);
+            if (restoreFocus) {
+                restoreFocus.focus({ preventScroll: true });
+            }
+        }
+    }
+
     function renderEnrollment() {
         const resultVisible = Boolean(
             state.completionResult && state.completionResult.passed
         );
+        syncEnrollmentCardPosition(resultVisible);
         const active = state.segmentIndex > 0 || resultVisible;
         const captureVisible = !resultVisible && active
             && ['preparing', 'recording', 'checking', 'finalizing'].includes(state.uiPhase);

@@ -3028,9 +3028,46 @@ test('usage guide note bold leads survive en -> zh-CN -> ja locale switches with
     assert.equal(ruleP.textContent.includes('録音のヒント：'), false);
 });
 
-test('completion result shows next-step guidance and lets user dismiss to settings or close window', async () => {
+test('completion result moves card in DOM order, guides mic re-enable, and restores DOM order on dismiss', async () => {
     const harness = createHarness();
+    const statusCard = createElement();
+    const profileControls = harness.elements.get('voice-identity-profile-controls');
+    const resourceCard = createElement();
+    const enrollment = harness.elements.get('voice-identity-enrollment');
+    const siblings = [statusCard, profileControls, resourceCard, enrollment];
+    const container = {
+        get lastElementChild() {
+            return siblings[siblings.length - 1] || null;
+        },
+        insertBefore(node, refNode) {
+            const existing = siblings.indexOf(node);
+            if (existing >= 0) siblings.splice(existing, 1);
+            const idx = siblings.indexOf(refNode);
+            if (idx >= 0) siblings.splice(idx, 0, node);
+            else siblings.push(node);
+            return node;
+        },
+        appendChild(node) {
+            const existing = siblings.indexOf(node);
+            if (existing >= 0) siblings.splice(existing, 1);
+            siblings.push(node);
+            return node;
+        },
+    };
+    for (const node of siblings) {
+        node.parentNode = container;
+        Object.defineProperty(node, 'nextElementSibling', {
+            configurable: true,
+            get() {
+                const idx = siblings.indexOf(node);
+                return idx >= 0 ? (siblings[idx + 1] || null) : null;
+            },
+        });
+    }
+
     await harness.initialize();
+    assert.deepEqual(siblings, [statusCard, profileControls, resourceCard, enrollment]);
+
     await harness.emit('voice-identity-start');
 
     const result = harness.elements.get('voice-identity-result');
@@ -3040,15 +3077,17 @@ test('completion result shows next-step guidance and lets user dismiss to settin
     const profileManage = harness.elements.get('voice-identity-profile-manage');
 
     assert.equal(result.hidden, false);
-    assert.ok(resultNext.textContent.trim().length > 0);
+    assert.deepEqual(siblings, [statusCard, enrollment, profileControls, resourceCard]);
+    assert.match(resultNext.textContent, /麦克风|microphone/i);
     assert.equal(resultClose.classList.contains('nk-btn--primary'), true);
     assert.equal(resultDone.classList.contains('nk-btn--secondary'), true);
     assert.equal(profileManage.open, false);
 
-    // Dismissing completion card collapses enrollment panel cleanly and reveals enrolled management view.
+    // Dismissing completion card restores trailing DOM order, collapses enrollment panel, and reveals enrolled management view.
     await harness.emit('voice-identity-result-done');
     assert.equal(result.hidden, true);
-    assert.equal(harness.elements.get('voice-identity-enrollment').hidden, true);
-    assert.equal(harness.elements.get('voice-identity-profile-controls').hidden, false);
+    assert.deepEqual(siblings, [statusCard, profileControls, resourceCard, enrollment]);
+    assert.equal(enrollment.hidden, true);
+    assert.equal(profileControls.hidden, false);
     assert.equal(harness.elements.get('voice-identity-message').textContent, '');
 });

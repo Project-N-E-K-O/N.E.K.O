@@ -142,7 +142,7 @@ select {
 }
 
 /* 收敛单栏舞台宽度至 680px；常态 DOM 与视觉顺序一致（status → profile → resource → enrollment）；
-   仅在刚完成四段录入展示结果回执时，将完成态结果卡临时置顶至状态条正下方，避免被上方新展开的卡片顶出首屏 */
+   完成四段录入展示结果回执时由 JS 调整 DOM 顺序将结果卡移至状态条正下方，保证视觉与 Tab/Shift+Tab 焦点顺序一致 */
 .voice-identity-content {
   display: flex;
   flex-direction: column;
@@ -152,13 +152,7 @@ select {
   gap: var(--nk-s-4);
 }
 
-.status-card { order: 0; }
-.profile-card { order: 2; }
-.resource-card { order: 3; }
-.enrollment-card { order: 4; }
-
 .enrollment-card:has(.verification-result:not([hidden])) {
-  order: 1;
   min-height: 0;
   padding: var(--nk-s-6);
 }
