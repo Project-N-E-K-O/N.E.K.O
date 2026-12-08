@@ -3091,3 +3091,44 @@ test('completion result moves card in DOM order, guides mic re-enable, and resto
     assert.equal(profileControls.hidden, false);
     assert.equal(harness.elements.get('voice-identity-message').textContent, '');
 });
+
+test('guideReenroll auto-opens profileManage once and respects user manual collapse on subsequent renders', async () => {
+    let reenrollReady = false;
+    const readinessController = {
+        initialize: async () => {},
+        refreshResources: async () => {},
+        isPending: () => false,
+        canStart: () => true,
+        canResume: () => true,
+        canOpenInputSetup: () => true,
+        isReenrollReady: () => reenrollReady,
+        startHintKey: () => 'voiceIdentity.enrollmentReady',
+        controls: () => {},
+        teardown: () => {},
+    };
+    const harness = createHarness({
+        initialProfile: true,
+        initialRequested: true,
+        readinessController,
+    });
+    await harness.initialize();
+    const profileManage = harness.elements.get('voice-identity-profile-manage');
+    profileManage.open = false;
+
+    // Entering guideReenroll opens profileManage once.
+    reenrollReady = true;
+    harness.dispatch('localechange');
+    assert.equal(profileManage.open, true);
+
+    // User manually collapses profileManage; subsequent renders/focus refreshes must keep it closed.
+    profileManage.open = false;
+    harness.dispatch('localechange');
+    assert.equal(profileManage.open, false);
+
+    // Leaving and re-entering guideReenroll allows one fresh auto-open.
+    reenrollReady = false;
+    harness.dispatch('localechange');
+    reenrollReady = true;
+    harness.dispatch('localechange');
+    assert.equal(profileManage.open, true);
+});

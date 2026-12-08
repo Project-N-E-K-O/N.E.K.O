@@ -136,9 +136,34 @@
         const completeDialog = document.getElementById('voice-identity-resource-complete');
         const completeClose = document.getElementById('voice-identity-resource-complete-close');
         let completeNoticeTimer = null;
+        let resourceActionReturnFocus = null;
         const resourceDetails = document.getElementById('voice-identity-resource-details');
         let resourceCollapseTimer = null;
-        let resourceOverviewHidden = false;
+        function resolveActionSlotFocusTarget(targetSlot, preferredBtn) {
+            const details = targetSlot && typeof targetSlot.closest === 'function'
+                ? targetSlot.closest('details')
+                : (targetSlot === el['resource-maintenance-slot'] ? resourceDetails : null);
+            if (details && !details.open && typeof details.querySelector === 'function') {
+                return details.querySelector('summary');
+            }
+            if (preferredBtn && !preferredBtn.hidden && !preferredBtn.disabled) {
+                return preferredBtn;
+            }
+            return null;
+        }
+        function restoreResourceActionFocusIfLost() {
+            const trigger = resourceActionReturnFocus;
+            resourceActionReturnFocus = null;
+            if (!trigger) return;
+            const active = document.activeElement;
+            const inClosedDialog = Boolean(completeDialog && typeof completeDialog.contains === 'function' && completeDialog.contains(active));
+            if (active && active !== document.body && active !== completeDialog && !inClosedDialog) return;
+            const slot = el['resource-actions'] ? el['resource-actions'].parentElement : null;
+            const target = resolveActionSlotFocusTarget(slot, trigger);
+            if (target && typeof target.focus === 'function') {
+                target.focus({ preventScroll: true });
+            }
+        }
         function cancelResourceCollapse() {
             if (resourceCollapseTimer !== null) root.clearTimeout(resourceCollapseTimer);
             resourceCollapseTimer = null;
@@ -167,7 +192,11 @@
         function closeResourceNotice() {
             if (completeNoticeTimer !== null) root.clearTimeout(completeNoticeTimer);
             completeNoticeTimer = null;
-            if (completeDialog && completeDialog.open) completeDialog.close();
+            const wasOpen = Boolean(completeDialog && completeDialog.open);
+            if (wasOpen) {
+                completeDialog.close();
+                restoreResourceActionFocusIfLost();
+            }
         }
         function isEnrollmentAllowed() {
             return typeof hooks.enrollmentAllowed === 'function'
@@ -208,6 +237,7 @@
         completeClose?.addEventListener('click', closeResourceNotice);
         completeDialog?.addEventListener('close', () => {
             if (!completeDialog.open) closeResourceNotice();
+            restoreResourceActionFocusIfLost();
         });
         completeDialog?.addEventListener('keydown', event => {
             if (event.key === 'Tab' && !event.isComposing) {
@@ -348,8 +378,7 @@
             return { phase, progress, text };
         }
         function render(updateParent = true) {
-            if (resourceOverviewHidden && !canCollapseResources()) resourceOverviewHidden = false;
-            el['resource-overview'].hidden = resourceOverviewHidden;
+            el['resource-overview'].hidden = false;
             const resourceBusy = pending && resourceFeedback && resourceFeedback.epoch === epoch;
             const preparing = resourceBusy && resourceFeedback.kind === 'prepare';
             const repairing = resourceBusy && resourceFeedback.kind === 'repair';
@@ -456,8 +485,9 @@
                         ? document.activeElement
                         : null;
                     targetSlot.appendChild(actionsEl);
-                    if (focusedBtn && !focusedBtn.hidden && !focusedBtn.disabled && typeof focusedBtn.focus === 'function') {
-                        focusedBtn.focus({ preventScroll: true });
+                    const focusTarget = focusedBtn ? resolveActionSlotFocusTarget(targetSlot, focusedBtn) : null;
+                    if (focusTarget && typeof focusTarget.focus === 'function') {
+                        focusTarget.focus({ preventScroll: true });
                     }
                 }
                 if (actionsEl.classList && typeof actionsEl.classList.toggle === 'function') {
@@ -509,9 +539,11 @@
                 && (!hasProfile || reenrollRequested);
             const wakeState = name => resources && resources.resources && resources.resources[name] && resources.resources[name].state;
             const wakeReady = wakeState('wake_model') === 'ready' && wakeState('wake_runtime') === 'ready';
-            const wakeActive = Boolean(resources && (resources.wake_enabled || resources.wake_managed));
+            const wakeEnabled = Boolean(resources && resources.wake_enabled);
+            const wakeRuntime = resources && resources.resources && resources.resources.wake_runtime;
+            const wakeRuntimeUnavailable = Boolean(wakeRuntime && ['missing', 'unavailable'].includes(wakeRuntime.state));
             const needsWakeDownloadAction = actionAllowed && enrollmentAllowed && hasProfile
-                && wakeActive && !wakeReady && wakeModelDownloadable() && !el.download.disabled
+                && wakeEnabled && !wakeReady && wakeModelDownloadable() && !el.download.disabled
                 && !needsRepairAction && !needsPrepareAction && !needsInputSettingsAction && !needsInputTestAction
                 && !reenrollRequested;
             const nextAction = needsRepairAction ? 'repair'
@@ -549,7 +581,7 @@
                 el.download.classList.toggle('nk-nudge', needsWakeDownloadAction);
             }
             if (el['wake-download-group']) {
-                el['wake-download-group'].hidden = !wakeActive || wakeReady;
+                el['wake-download-group'].hidden = !wakeEnabled || wakeReady || (!wakeModelDownloadable() && !wakeRuntimeUnavailable);
             }
             const wakeSummary = document.getElementById('voice-identity-wake-summary');
             if (wakeSummary) {
@@ -570,9 +602,9 @@
             }
             const downloadHelp = document.getElementById('voice-identity-download-help');
             if (downloadHelp) {
-                const runtime = resources && resources.resources && resources.resources.wake_runtime;
-                downloadHelp.hidden = !wakeActive || !runtime || !['missing', 'unavailable'].includes(runtime.state);
-                const text = downloadHelp.hidden ? '' : runtime.required || resources.wake_managed === true
+                const showManagedDownloadHelp = wakeEnabled || Boolean(resources && resources.wake_managed === true);
+                downloadHelp.hidden = !showManagedDownloadHelp || !wakeRuntimeUnavailable;
+                const text = downloadHelp.hidden ? '' : wakeRuntime.required || resources.wake_managed === true
                     ? t('voiceIdentity.downloadNeedsRuntime', 'Install or repair the wake word runtime before downloading the model.')
                     : t('voiceIdentity.downloadNeedsWakeOn', 'The wake-word runtime is unavailable. Turn on wake word, then repair the runtime and download the model.');
                 if (downloadHelp.textContent !== text) downloadHelp.textContent = text;
@@ -876,8 +908,10 @@
             closeResourceNotice();
             cancelResourceCollapse();
             resourceFeedbackIssue = false;
-            if (resourceOverviewHidden && resourceDetails) resourceDetails.open = true;
-            resourceOverviewHidden = false;
+            resourceActionReturnFocus = (el['resource-actions'] && typeof el['resource-actions'].contains === 'function'
+                && el['resource-actions'].contains(document.activeElement))
+                ? document.activeElement
+                : null;
             const enrollmentAllowed = isEnrollmentAllowed();
             if ((kind === 'prepare' || kind === 'repair') && enrollmentAllowed) { inputSetupDismissed = false; }
             const at = ++epoch;
@@ -982,6 +1016,9 @@
                         const needsAttention = completionResult.state !== 'succeeded' || resourceFeedbackIssue || resourcesHintKey() !== 'voiceIdentity.resourcesReady';
                         showResourceNotice(at, needsAttention);
                         if (kind === 'repair' && !needsAttention) scheduleResourceCollapse(at);
+                    }
+                    if (!completeDialog || !completeDialog.open) {
+                        restoreResourceActionFocusIfLost();
                     }
                 }
             }

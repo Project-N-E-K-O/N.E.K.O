@@ -125,6 +125,7 @@
         completionResult: null,
         resultWasVisible: false,
         profileManageAutoOpenedForIssue: false,
+        profileManageAutoOpenedForReenroll: false,
         routeRecoveryTask: null,
         initializationError: false,
         statusRefreshFallback: null,
@@ -765,9 +766,13 @@
         if (elements.profileManage) {
             const profileNeedsReenrollIssue = state.profileAvailable && !enrollmentBusy
                 && ['profile_incompatible', 'audio_contract_mismatch'].includes(state.effectiveReason);
-            if (guideReenroll) {
+            if (guideReenroll && !state.profileManageAutoOpenedForReenroll) {
                 elements.profileManage.open = true;
-            } else if (profileNeedsReenrollIssue && !state.profileManageAutoOpenedForIssue) {
+                state.profileManageAutoOpenedForReenroll = true;
+            } else if (!guideReenroll) {
+                state.profileManageAutoOpenedForReenroll = false;
+            }
+            if (profileNeedsReenrollIssue && !state.profileManageAutoOpenedForIssue) {
                 elements.profileManage.open = true;
                 state.profileManageAutoOpenedForIssue = true;
             } else if (!profileNeedsReenrollIssue) {

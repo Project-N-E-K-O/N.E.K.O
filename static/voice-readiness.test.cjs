@@ -51,7 +51,7 @@ function harness({ checkGate, captureGate, accepted = true, reason = 'no_speech_
     };
     vm.runInNewContext(readinessSource, { window: root, document, navigator: { mediaDevices: { enumerateDevices: async () => [], addEventListener(name,fn) { mediaEvents.set(name,fn); } } }, localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) }, crypto, AbortController, Uint8Array, Date: clock, Math, Promise }, { filename: path.join(__dirname, 'js/voice-identity-readiness.js') });
     controller = root.createVoiceIdentityReadiness(hooks);
-    return { controller, calls, elements, events, mediaEvents, hooks, root, storage, stopped: () => stopped };
+    return { controller, calls, document, elements, events, mediaEvents, hooks, root, storage, stopped: () => stopped };
 }
 test('shared microphone capture disables AGC for selected and fallback devices', async () => {
     const calls = [];
@@ -2666,4 +2666,98 @@ test('resourceFeedbackIssue promotes Check resources to primary nudge with cache
     assert.equal(primarySlot.hidden, true);
     assert.equal(prepare.classList.contains('nk-btn--primary'), false);
     assert.equal(prepare.classList.contains('nk-nudge'), false);
+});
+
+test('moving focused resource actions into collapsed details transfers focus to details summary', async () => {
+    let ready = false;
+    const h = harness({
+        hasProfile: () => true,
+        requestRouter: async url => {
+            if (url === '/resources') {
+                return {
+                    can_enroll: ready,
+                    wake_enabled: false,
+                    resources: {
+                        campp: { state: ready ? 'ready' : 'unchecked', required: true },
+                        silero: { state: 'ready', required: true },
+                        noise_reduction: { state: 'ready', required: true },
+                        wake_runtime: { state: 'ready', required: false }
+                    }
+                };
+            }
+            return {};
+        }
+    });
+    const details = h.elements.get('voice-identity-resource-details');
+    const summaryEl = { focused: false, focus() { this.focused = true; } };
+    details.open = false;
+    details.querySelector = sel => (sel === 'summary' ? summaryEl : null);
+    const primarySlot = h.elements.get('voice-identity-resource-primary-slot');
+    const maintenanceSlot = h.elements.get('voice-identity-resource-maintenance-slot');
+    const actions = h.elements.get('voice-identity-resource-actions');
+    const prepare = h.elements.get('voice-identity-prepare');
+    primarySlot.appendChild = child => { child.parentElement = primarySlot; };
+    maintenanceSlot.appendChild = child => { child.parentElement = maintenanceSlot; };
+    maintenanceSlot.closest = sel => (sel === 'details' ? details : null);
+    primarySlot.closest = () => null;
+    actions.contains = node => node === prepare;
+
+    await h.controller.refreshResources();
+    assert.equal(actions.parentElement, primarySlot);
+
+    ready = true;
+    h.document.activeElement = prepare;
+    prepare.focused = false;
+    summaryEl.focused = false;
+    await h.controller.refreshResources();
+    assert.equal(actions.parentElement, maintenanceSlot);
+    assert.equal(summaryEl.focused, true);
+    assert.equal(prepare.focused, false);
+});
+
+test('managed-disabled and unchecked wake states hide download group and avoid spurious nudges', async () => {
+    let payload = {
+        can_enroll: true,
+        wake_enabled: false,
+        wake_managed: true,
+        wake_configured: false,
+        resources: {
+            campp: { state: 'ready', required: true },
+            silero: { state: 'ready', required: true },
+            noise_reduction: { state: 'ready', required: true },
+            wake_model: { state: 'missing', required: false, reason: 'WAKE_WORD_MODEL_MISSING' },
+            wake_runtime: { state: 'ready', required: false }
+        }
+    };
+    const h = harness({
+        hasProfile: () => true,
+        requestRouter: async url => (url === '/resources' ? payload : {})
+    });
+    await h.controller.refreshResources();
+    const card = h.elements.get('voice-identity-resource-card');
+    const download = h.elements.get('voice-identity-download');
+    const downloadGroup = h.elements.get('voice-identity-wake-download-group');
+
+    assert.equal(downloadGroup.hidden, true);
+    assert.equal(card.getAttribute('data-next-action'), 'none');
+    assert.equal(download.classList.contains('nk-btn--primary'), false);
+    assert.equal(download.classList.contains('nk-nudge'), false);
+
+    // Enabled wake word with cached unchecked model/runtime also hides download group until checked.
+    payload = {
+        can_enroll: true,
+        wake_enabled: true,
+        wake_managed: false,
+        wake_configured: false,
+        resources: {
+            campp: { state: 'ready', required: true },
+            silero: { state: 'ready', required: true },
+            noise_reduction: { state: 'ready', required: true },
+            wake_model: { state: 'unchecked', required: true },
+            wake_runtime: { state: 'unchecked', required: true }
+        }
+    };
+    await h.controller.refreshResources();
+    assert.equal(downloadGroup.hidden, true);
+    assert.equal(card.getAttribute('data-next-action'), 'none');
 });

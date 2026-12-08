@@ -4204,7 +4204,7 @@
         "localOnly": "Todo el audio se procesa en el servicio local",
         "processingLocation": "Registro y privacidad: las 3 primeras grabaciones aprenden tu voz y la 4.ª verifica la coincidencia. El audio se procesa en el equipo donde se ejecuta N.E.K.O. y solo se guarda una huella vocal cifrada sin conservar el audio original. El perfil de voz activa la conversación cuando hablas; mientras esté activa, también pueden captarse voces cercanas según tu entorno.",
         "privacyTitle": "Graba 3 muestras de referencia y 1 de verificación",
-        "privacyBody": "Registrar tu voz permite que te reconozca para activar la conversación. El audio se procesa en el equipo donde se ejecuta N.E.K.O. y solo se guarda un perfil vocal cifrado, sin conservar el audio original.",
+        "privacyBody": "Registrar tu voz permite que te reconozca para activar la conversación. El audio se procesa en el equipo donde se ejecuta N.E.K.O. (si se ejecuta en otro equipo, el audio se enviará allí) y solo se guarda un perfil vocal cifrado, sin conservar el audio original.",
         "activeRecordingBody": "Lee la frase siguiente completa con tu volumen y ritmo habituales",
         "recordingHints": "Consejos de grabación",
         "progressLabel": "Progreso del registro de voz",

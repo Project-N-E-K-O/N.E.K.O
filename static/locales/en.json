@@ -4204,7 +4204,7 @@
         "localOnly": "All audio is processed by the local service",
         "processingLocation": "Enrollment & privacy: The first 3 samples learn your voice and the 4th verifies consistency. Audio is processed on the computer running N.E.K.O., and only an encrypted voiceprint is kept. Voice recognition currently activates conversation when you speak—nearby voices may still be picked up while active, so please judge by your real-world environment.",
         "privacyTitle": "Please record 3 reference and 1 verification clip",
-        "privacyBody": "Enrolling your voice lets her recognize you to activate conversation. Audio is processed locally on the computer running N.E.K.O., and only an encrypted voice profile is saved—raw audio is not kept.",
+        "privacyBody": "Enrolling your voice lets her recognize you to activate conversation. Audio is processed on the computer running N.E.K.O. (if it runs on another computer, audio is sent there), and only an encrypted voice profile is saved—raw audio is not kept.",
         "activeRecordingBody": "Read the complete sentence below at your normal volume and pace",
         "recordingHints": "Recording tips",
         "progressLabel": "Voice enrollment progress",

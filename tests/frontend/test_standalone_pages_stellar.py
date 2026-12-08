@@ -4597,6 +4597,96 @@ def test_voice_identity_flow_narrative_hairlines_and_maintenance_tucking(page: P
         "noCssOrderOverride": True,
     }
 
+    # 5. Keyboard focus preservation when resource check succeeds and moves actions into collapsed <details>,
+    # plus remote-host audio disclosure preserved in privacyBody.
+    resources_ready = {"value": False}
+
+    def handle_resources(route) -> None:
+        ready = resources_ready["value"]
+        route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps(
+                {
+                    "can_enroll": ready,
+                    "wake_enabled": False,
+                    "wake_configured": False,
+                    "resources": {
+                        "campp": {"required": True, "state": "ready" if ready else "unchecked"},
+                        "silero": {"required": True, "state": "ready"},
+                        "noise_reduction": {"required": True, "state": "ready"},
+                        "wake_model": {"required": False, "state": "missing"},
+                        "wake_runtime": {"required": False, "state": "ready"},
+                    },
+                }
+            ),
+        )
+
+    def handle_ops(route) -> None:
+        url = route.request.url
+        if url.endswith("/resources/operations"):
+            route.fulfill(status=200, content_type="application/json", body=json.dumps({"operation_id": "op-focus-1"}))
+            return
+        if url.endswith("/start"):
+            route.fulfill(status=200, content_type="application/json", body=json.dumps({"state": "running"}))
+            return
+        resources_ready["value"] = True
+        route.fulfill(status=200, content_type="application/json", body=json.dumps({"state": "succeeded", "progress": 1}))
+
+    _mount_page(
+        page,
+        "voice_identity",
+        theme="light",
+        viewport=(1120, 860),
+        voice_status=VOICE_IDENTITY_STATUS,
+        voice_resources={
+            "can_enroll": False,
+            "wake_enabled": False,
+            "wake_configured": False,
+            "resources": {
+                "campp": {"required": True, "state": "unchecked"},
+                "silero": {"required": True, "state": "ready"},
+                "noise_reduction": {"required": True, "state": "ready"},
+                "wake_model": {"required": False, "state": "missing"},
+                "wake_runtime": {"required": False, "state": "ready"},
+            },
+        },
+    )
+    page.route("**/api/voice-identity/resources", handle_resources)
+    page.route("**/api/voice-identity/resources/operations**", handle_ops)
+
+    page.locator("#voice-identity-prepare").focus()
+    page.keyboard.press("Enter")
+    page.wait_for_function("() => Boolean(document.getElementById('voice-identity-resource-complete')?.open)", timeout=5000)
+    page.keyboard.press("Enter")
+    page.wait_for_function("() => !document.getElementById('voice-identity-resource-complete')?.open", timeout=3000)
+
+    focus_and_privacy = page.evaluate(
+        """() => {
+            const details = document.getElementById('voice-identity-resource-details');
+            const summary = details ? details.querySelector('summary') : null;
+            const actions = document.getElementById('voice-identity-resource-actions');
+            const maintenanceSlot = document.getElementById('voice-identity-resource-maintenance-slot');
+            const guideLead = document.querySelector('.voice-identity-guide-lead').textContent;
+            return {
+                detailsCollapsed: Boolean(details && !details.open),
+                actionsInMaintenance: Boolean(actions && maintenanceSlot && actions.parentElement === maintenanceSlot),
+                focusNotBody: document.activeElement !== document.body,
+                focusOnSummary: document.activeElement === summary,
+                privacyRemoteHostKept: guideLead.includes('另一台电脑'),
+                privacyNoNearbyVoices: !guideLead.includes('附近其他声音'),
+            };
+        }"""
+    )
+    assert focus_and_privacy == {
+        "detailsCollapsed": True,
+        "actionsInMaintenance": True,
+        "focusNotBody": True,
+        "focusOnSummary": True,
+        "privacyRemoteHostKept": True,
+        "privacyNoNearbyVoices": True,
+    }
+
 
 @pytest.mark.frontend
 def test_voice_clone_import_table_no_overflow_single_line_seg_star_radio_and_dark_placeholder(
