@@ -266,7 +266,7 @@ app.whenReady().then(async () => {
     await win.loadURL(origin + '/voice_identity');
     await waitFor("!document.getElementById('voice-identity-test').disabled");
     assert.equal(await win.webContents.executeJavaScript("document.getElementById('voice-identity-start').disabled"), true);
-    await waitFor("typeof window.changeLanguage === 'function' && window.i18n?.isInitialized && window.i18n.language === 'zh-CN' && window.t('voiceIdentity.resourcesReady') !== 'voiceIdentity.resourcesReady' && document.getElementById('voice-identity-resource-summary').textContent === window.t('voiceIdentity.resourcesReady')");
+    await waitFor("typeof window.changeLanguage === 'function' && window.i18n?.isInitialized && window.i18n.language === 'zh-CN' && window.t('voiceIdentity.resourcesReadyForInput') !== 'voiceIdentity.resourcesReadyForInput' && document.getElementById('voice-identity-resource-summary').textContent === window.t('voiceIdentity.resourcesReadyForInput')");
     const usageGuide = await win.webContents.executeJavaScript(`({
         open: document.getElementById('voice-identity-guide').open,
         focused: document.activeElement.id,
@@ -402,14 +402,16 @@ app.whenReady().then(async () => {
     await win.webContents.executeJavaScript("document.getElementById('voice-identity-guide-open').click(); true;");
     await win.webContents.executeJavaScript("document.getElementById('voice-identity-guide-close').click(); true;");
     await waitFor("!document.getElementById('voice-identity-guide').open && document.activeElement.id === 'voice-identity-guide-open'");
-    const setup = await win.webContents.executeJavaScript("({ hint: document.getElementById('voice-identity-start-hint').textContent, describedBy: document.getElementById('voice-identity-start').getAttribute('aria-describedby'), detailsOpen: document.querySelector('.resource-details').open, summaryVisible: document.getElementById('voice-identity-resource-summary').getBoundingClientRect().height > 0, downloadDisabled: document.getElementById('voice-identity-download').disabled, downloadHelpVisible: !document.getElementById('voice-identity-download-help').hidden, downloadHelp: document.getElementById('voice-identity-download-help').textContent })");
+    const setup = await win.webContents.executeJavaScript("({ hint: document.getElementById('voice-identity-start-hint').textContent, describedBy: document.getElementById('voice-identity-start').getAttribute('aria-describedby'), detailsOpen: document.querySelector('.resource-details').open, summaryVisible: document.getElementById('voice-identity-resource-summary').getBoundingClientRect().height > 0, inputVisible: !document.getElementById('voice-identity-input-setup').hidden, primarySlotHidden: document.getElementById('voice-identity-resource-primary-slot').hidden, downloadDisabled: document.getElementById('voice-identity-download').disabled, downloadGroupHidden: document.getElementById('voice-identity-wake-download-group').hidden, downloadHelpHidden: document.getElementById('voice-identity-download-help').hidden })");
     assert.match(setup.hint, /请先完成试录/);
     assert.equal(setup.describedBy, 'voice-identity-start-hint');
     assert.equal(setup.detailsOpen, false);
     assert.equal(setup.summaryVisible, true);
+    assert.equal(setup.inputVisible, true);
+    assert.equal(setup.primarySlotHidden, true);
     assert.equal(setup.downloadDisabled, true);
-    assert.equal(setup.downloadHelpVisible, true);
-    assert.match(setup.downloadHelp, /运行组件/);
+    assert.equal(setup.downloadGroupHidden, true);
+    assert.equal(setup.downloadHelpHidden, true);
     // Read Chromium's accessibility tree, including names contributed by CSS
     // pseudo-elements. Locale changes must keep one translated heading name.
     await waitFor("typeof window.changeLanguage === 'function'");
@@ -436,8 +438,9 @@ app.whenReady().then(async () => {
         win.webContents.debugger.detach();
     }
     await win.webContents.executeJavaScript("window.changeLanguage('zh-CN').then(() => true)");
-    assert.equal(await win.webContents.executeJavaScript("document.getElementById('voice-identity-input-setup').hidden"), true);
-    await win.webContents.executeJavaScript("document.getElementById('voice-identity-prepare').click();true;");
+    assert.equal(await win.webContents.executeJavaScript("document.getElementById('voice-identity-input-setup').hidden"), false);
+    assert.equal(await win.webContents.executeJavaScript("document.getElementById('voice-identity-resource-primary-slot').hidden"), true);
+    await win.webContents.executeJavaScript("document.getElementById('voice-identity-resource-details').open = true; document.getElementById('voice-identity-prepare').click();true;");
     await waitFor("!document.getElementById('voice-identity-input-setup').hidden && !document.getElementById('voice-identity-prepare').disabled");
     await waitFor("document.getElementById('voice-identity-resource-complete').open");
     const completionShownAt = Date.now();
@@ -515,8 +518,10 @@ app.whenReady().then(async () => {
     hasProfile = true;
     await win.loadURL(origin + '/voice_identity');
     await waitFor("document.getElementById('voice-identity-enrollment').hidden && !document.getElementById('voice-identity-profile-controls').hidden && !document.getElementById('voice-identity-test').disabled");
-    const profileLayout = await win.webContents.executeJavaScript("({ inputHidden: document.getElementById('voice-identity-input-setup').hidden, profile: document.querySelector('.profile-card').getBoundingClientRect().toJSON(), resources: document.querySelector('.resource-card').getBoundingClientRect().toJSON(), hint: document.getElementById('voice-identity-reenroll-hint').textContent })");
+    const profileLayout = await win.webContents.executeJavaScript("({ inputHidden: document.getElementById('voice-identity-input-setup').hidden, inputSettingsHidden: document.getElementById('voice-identity-input-settings').hidden, primarySlotHidden: document.getElementById('voice-identity-resource-primary-slot').hidden, profile: document.querySelector('.profile-card').getBoundingClientRect().toJSON(), resources: document.querySelector('.resource-card').getBoundingClientRect().toJSON(), hint: document.getElementById('voice-identity-reenroll-hint').textContent })");
     assert.equal(profileLayout.inputHidden, true);
+    assert.equal(profileLayout.inputSettingsHidden, false);
+    assert.equal(profileLayout.primarySlotHidden, true);
     // Enrolled state promotes the daily profile switch card above maintenance/resource controls
     // in both DOM/Tab order and visual layout.
     assert.ok(profileLayout.profile.bottom <= profileLayout.resources.top);
@@ -563,7 +568,7 @@ app.whenReady().then(async () => {
     assert.equal(hasProfile, false);
     assert.equal(requests.filter(r => r.path === '/api/voice-identity/profile' && r.method === 'DELETE').length, deletesBefore + 1);
     const deletedLayout = await win.webContents.executeJavaScript("({ inputHidden: document.getElementById('voice-identity-input-setup').hidden, enrollment: document.getElementById('voice-identity-enrollment').getBoundingClientRect().toJSON(), resources: document.querySelector('.resource-card').getBoundingClientRect().toJSON() })");
-    assert.equal(deletedLayout.inputHidden, true);
+    assert.equal(deletedLayout.inputHidden, false);
     assert.ok(deletedLayout.resources.bottom <= deletedLayout.enrollment.top);
     missingModels = true;
     await win.loadURL(origin + '/voice_identity');
@@ -587,6 +592,7 @@ app.whenReady().then(async () => {
     assert.equal(reservations.at(-1).kind, 'repair');
     assert.equal(requests.filter(entry => entry.path.endsWith('/audio/check')).length, checksBeforeRepair);
     await win.webContents.executeJavaScript("document.getElementById('voice-identity-resource-complete-close').click();true;");
+    assert.equal(await win.webContents.executeJavaScript("document.getElementById('voice-identity-resource-primary-slot').hidden"), true);
     assert.equal(await win.webContents.executeJavaScript("document.getElementById('voice-identity-repair').hidden"), false);
     assert.equal(await win.webContents.executeJavaScript("document.getElementById('voice-identity-input-close').hidden"), false);
     await win.webContents.executeJavaScript("document.getElementById('voice-identity-input-close').click();true;");

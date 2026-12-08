@@ -17,7 +17,7 @@
             } finally { root.clearTimeout(timer); if (config.signal) config.signal.removeEventListener('abort', abort); }
         } };
         const el = {};
-        ['microphone', 'actual-device', 'input-notice', 'input-setup', 'input-settings', 'input-close', 'input-summary', 'resource-card', 'resource-overview', 'resource-progress', 'resource-progress-panel', 'resource-phase', 'resource-step', 'resource-targets', 'resource-download-info', 'gain', 'gain-value', 'meter', 'test', 'test-cancel', 'test-result', 'resources', 'prepare', 'download', 'repair', 'resource-cancel', 'resource-message', 'wake-enable'].forEach(name => { el[name] = document.getElementById('voice-identity-' + name); });
+        ['microphone', 'actual-device', 'input-notice', 'input-setup', 'input-settings', 'input-close', 'input-summary', 'resource-card', 'resource-overview', 'resource-actions', 'resource-primary-slot', 'resource-maintenance-slot', 'resource-progress', 'resource-progress-panel', 'resource-phase', 'resource-step', 'resource-targets', 'resource-download-info', 'gain', 'gain-value', 'meter', 'test', 'test-cancel', 'test-result', 'resources', 'prepare', 'download', 'repair', 'resource-cancel', 'resource-message', 'wake-enable', 'wake-download-group'].forEach(name => { el[name] = document.getElementById('voice-identity-' + name); });
         if (!el.microphone) return null;
         const t = hooks.translate;
         let wakeCheckControl = null;
@@ -136,9 +136,57 @@
         const completeDialog = document.getElementById('voice-identity-resource-complete');
         const completeClose = document.getElementById('voice-identity-resource-complete-close');
         let completeNoticeTimer = null;
+        let resourceActionReturnFocus = null;
         const resourceDetails = document.getElementById('voice-identity-resource-details');
         let resourceCollapseTimer = null;
-        let resourceOverviewHidden = false;
+        function resolveActionSlotFocusTarget(targetSlot, preferredBtn) {
+            const details = targetSlot && typeof targetSlot.closest === 'function'
+                ? targetSlot.closest('details')
+                : (targetSlot === el['resource-maintenance-slot'] ? resourceDetails : null);
+            if (details && !details.open && typeof details.querySelector === 'function') {
+                return details.querySelector('summary');
+            }
+            if (preferredBtn && !preferredBtn.hidden && !preferredBtn.disabled) {
+                return preferredBtn;
+            }
+            return null;
+        }
+        function resolveWakeDownloadFallbackFocus() {
+            if (el['resource-primary-slot'] && !el['resource-primary-slot'].hidden
+                && el.prepare && !el.prepare.hidden && !el.prepare.disabled) {
+                return el.prepare;
+            }
+            const wakeTarget = wakeCheckControl ? wakeCheckControl.element : el['wake-enable'];
+            if (wakeTarget && !wakeTarget.hidden && !wakeTarget.disabled) {
+                return wakeTarget;
+            }
+            return null;
+        }
+        function restoreResourceActionFocusIfLost() {
+            const trigger = resourceActionReturnFocus;
+            resourceActionReturnFocus = null;
+            if (!trigger) return;
+            const active = document.activeElement;
+            const inClosedDialog = Boolean(completeDialog && typeof completeDialog.contains === 'function' && completeDialog.contains(active));
+            if (active && active !== document.body && active !== completeDialog && !inClosedDialog) return;
+            const downloadGroup = el['wake-download-group'];
+            const fromDownload = trigger === el.download
+                || Boolean(downloadGroup && typeof downloadGroup.contains === 'function' && downloadGroup.contains(trigger));
+            if (fromDownload) {
+                const target = downloadGroup && !downloadGroup.hidden && !el.download.disabled
+                    ? el.download
+                    : resolveWakeDownloadFallbackFocus();
+                if (target && typeof target.focus === 'function') {
+                    target.focus({ preventScroll: true });
+                }
+                return;
+            }
+            const slot = el['resource-actions'] ? el['resource-actions'].parentElement : null;
+            const target = resolveActionSlotFocusTarget(slot, trigger);
+            if (target && typeof target.focus === 'function') {
+                target.focus({ preventScroll: true });
+            }
+        }
         function cancelResourceCollapse() {
             if (resourceCollapseTimer !== null) root.clearTimeout(resourceCollapseTimer);
             resourceCollapseTimer = null;
@@ -155,11 +203,10 @@
                 resourceCollapseTimer = null;
                 if (at !== epoch || pageHidden || pending || operation || hooks.enrolling() || !canCollapseResources()) return;
                 if (typeof resourceDetails.contains === 'function' && resourceDetails.contains(document.activeElement)) {
-                    el.repair.focus();
+                    const summaryEl = typeof resourceDetails.querySelector === 'function' ? resourceDetails.querySelector('summary') : null;
+                    if (summaryEl && typeof summaryEl.focus === 'function') summaryEl.focus({ preventScroll: true });
                 }
                 resourceDetails.open = false;
-                resourceOverviewHidden = true;
-                inputSetupRequested = false;
                 render(false);
             }, 5000);
             resourceCollapseTimer = timer;
@@ -168,7 +215,11 @@
         function closeResourceNotice() {
             if (completeNoticeTimer !== null) root.clearTimeout(completeNoticeTimer);
             completeNoticeTimer = null;
-            if (completeDialog && completeDialog.open) completeDialog.close();
+            const wasOpen = Boolean(completeDialog && completeDialog.open);
+            if (wasOpen) {
+                completeDialog.close();
+                restoreResourceActionFocusIfLost();
+            }
         }
         function isEnrollmentAllowed() {
             return typeof hooks.enrollmentAllowed === 'function'
@@ -209,6 +260,7 @@
         completeClose?.addEventListener('click', closeResourceNotice);
         completeDialog?.addEventListener('close', () => {
             if (!completeDialog.open) closeResourceNotice();
+            restoreResourceActionFocusIfLost();
         });
         completeDialog?.addEventListener('keydown', event => {
             if (event.key === 'Tab' && !event.isComposing) {
@@ -240,9 +292,9 @@
         let actualDeviceId = '';
         let fallbackShown = false;
         let currentMessage = null;
-        let inputSetupStarted = false;
         let inputSetupRequested = false;
         let inputSetupDismissed = false;
+        let reenrollRequested = false;
         const SETUP_FEEDBACK_VISIBLE_MS = 3000;
         let setupFeedbackTimer = null;
         let compactSetupProof = null;
@@ -294,7 +346,7 @@
         }
         function message(key, fallback, error) { currentMessage = { key, fallback, error }; el['test-result'].textContent = t(key, fallback); el['test-result'].classList.toggle('is-error', !!error); }
         function updateSetupFeedback(inputReady, inputSetupVisible, resourcesKey) {
-            const canCompact = inputSetupStarted && inputReady && !inputSetupVisible && !pending && !operation
+            const canCompact = inputReady && !inputSetupVisible && !pending && !operation
                 && !resourceFeedbackIssue && resourcesKey === 'voiceIdentity.resourcesReady' && !pageHidden;
             if (!canCompact) {
                 if (setupFeedbackTimer !== null) root.clearTimeout(setupFeedbackTimer);
@@ -349,8 +401,7 @@
             return { phase, progress, text };
         }
         function render(updateParent = true) {
-            if (resourceOverviewHidden && !canCollapseResources()) resourceOverviewHidden = false;
-            el['resource-overview'].hidden = resourceOverviewHidden;
+            el['resource-overview'].hidden = false;
             const resourceBusy = pending && resourceFeedback && resourceFeedback.epoch === epoch;
             const preparing = resourceBusy && resourceFeedback.kind === 'prepare';
             const repairing = resourceBusy && resourceFeedback.kind === 'repair';
@@ -391,14 +442,40 @@
             el.repair.textContent = t(repairing ? 'voiceIdentity.resourceRepairing' : 'voiceIdentity.resourceRepairButton', repairing ? 'Repairing resources…' : 'Repair resources');
             el.repair.setAttribute('data-i18n', repairing ? 'voiceIdentity.resourceRepairing' : 'voiceIdentity.resourceRepairButton');
             el.repair.classList.toggle('is-loading', !!repairing);
-            const inputReady = !!resources && resources.can_enroll === true && !!accepted && accepted.inputSnapshot === snapshot();
-            const inputSetupVisible = inputSetupStarted && (trialActive || !inputSetupDismissed && (inputSetupRequested || (!inputReady && !resourceOverviewHidden)));
+            const initFailed = typeof hooks.initializationError === 'function' && Boolean(hooks.initializationError());
+            const hasProfile = typeof hooks.hasProfile === 'function' && Boolean(hooks.hasProfile());
+            const enrollmentAllowed = isEnrollmentAllowed();
+            const enrolling = Boolean(hooks.enrolling());
+            const resourcesReady = Boolean(resources && resources.can_enroll === true);
+            const resourcesKey = resourcesHintKey();
+            const wakeState = name => resources && resources.resources && resources.resources[name] && resources.resources[name].state;
+            const wakeReady = wakeState('wake_model') === 'ready' && wakeState('wake_runtime') === 'ready';
+            const wakeEnabled = Boolean(resources && resources.wake_enabled);
+            const wakeRuntime = resources && resources.resources && resources.resources.wake_runtime;
+            const wakeRuntimeUnavailable = Boolean(wakeRuntime && ['missing', 'unavailable'].includes(wakeRuntime.state));
+            const wakeNeedsPrepare = hasProfile && wakeEnabled && !wakeReady && !wakeNeedsRepair() && !wakeModelDownloadable();
+            const resourceNeedsRepair = resourcesKey === 'voiceIdentity.resourcesNeedRepair'
+                || resourcesKey === 'voiceIdentity.resourcesReadyWakeRepair';
+            const resourceNeedsPrepare = resourcesKey === 'voiceIdentity.resourcesChecking'
+                || resourcesKey === 'voiceIdentity.resourcesNeeded'
+                || wakeNeedsPrepare;
+            const resourceNeedsAttention = !initFailed && (
+                resourceNeedsRepair || resourceNeedsPrepare || resourceFeedbackIssue || Boolean(resourceBusy) || Boolean(operation)
+            );
+            const inputReady = resourcesReady && Boolean(accepted) && accepted.inputSnapshot === snapshot();
+            const autoOpenInputSetup = resourcesReady && enrollmentAllowed && !hasProfile && !inputReady
+                && !inputSetupDismissed && !enrolling && !initFailed && !resourceBusy && !operation;
+            const inputSetupVisible = !enrolling && !initFailed && (
+                trialActive
+                || (resourcesReady && enrollmentAllowed && ((inputSetupRequested && !inputSetupDismissed) || autoOpenInputSetup))
+            );
             el['input-setup'].hidden = !inputSetupVisible;
-            el['input-settings'].hidden = !inputSetupStarted || inputSetupVisible;
-            el['input-settings'].disabled = pending || !!operation || hooks.enrolling();
+            el['input-settings'].hidden = !resourcesReady || !enrollmentAllowed || inputSetupVisible || initFailed;
+            el['input-settings'].disabled = pending || !!operation || enrolling;
             el['input-settings'].setAttribute('aria-expanded', String(inputSetupVisible));
-            el['input-close'].hidden = !inputSetupVisible || pending || !!operation || trialActive || hooks.enrolling();
-            el.prepare.setAttribute('aria-expanded', String(inputSetupVisible));
+            el['input-close'].hidden = !inputSetupVisible || pending || !!operation || trialActive || enrolling;
+            el['input-close'].disabled = pending || !!operation || trialActive || enrolling;
+            el['input-close'].setAttribute('aria-expanded', String(inputSetupVisible));
             el.prepare.classList.toggle('needs-input-setup', !inputReady);
             el['input-summary'].hidden = !inputReady || inputSetupVisible;
             const inputSummary = inputReady ? t('voiceIdentity.inputPassed', 'Input test passed.') + ' ' + actualLabel : '';
@@ -411,11 +488,11 @@
                 }
                 syncMicSelect();
             }
-            el.test.disabled = pending || hooks.enrolling();
+            el.test.disabled = pending || enrolling;
             el['test-cancel'].hidden = !trialActive;
-            el.prepare.disabled = pending || !!operation || hooks.enrolling();
-            el.download.disabled = pending || !!operation || hooks.enrolling() || !resources || !resources.resources || !resources.resources.wake_runtime || ['missing', 'unavailable'].includes(resources.resources.wake_runtime.state);
-            const wakeDisabled = pending || hooks.enrolling() || !resources || resources.wake_managed === true;
+            el.prepare.disabled = pending || !!operation || enrolling;
+            el.download.disabled = pending || !!operation || enrolling || !resources || !resources.resources || !resources.resources.wake_runtime || ['missing', 'unavailable'].includes(resources.resources.wake_runtime.state);
+            const wakeDisabled = pending || enrolling || !resources || resources.wake_managed === true;
             const wakeChecked = !!(resources && resources.wake_enabled);
             if (wakeCheckControl) {
                 wakeCheckControl.setDisabled(wakeDisabled);
@@ -424,16 +501,48 @@
                 el['wake-enable'].disabled = wakeDisabled;
                 el['wake-enable'].checked = wakeChecked;
             }
-            el.repair.hidden = false;
-            el.repair.disabled = pending || !!operation || hooks.enrolling();
+            const actionsEl = el['resource-actions'];
+            const primarySlot = el['resource-primary-slot'];
+            const maintenanceSlot = el['resource-maintenance-slot'];
+            if (actionsEl && primarySlot && maintenanceSlot
+                && typeof primarySlot.appendChild === 'function'
+                && typeof maintenanceSlot.appendChild === 'function') {
+                const targetSlot = resourceNeedsAttention ? primarySlot : maintenanceSlot;
+                if (actionsEl.parentElement !== targetSlot) {
+                    const focusedBtn = (typeof actionsEl.contains === 'function' && actionsEl.contains(document.activeElement))
+                        ? document.activeElement
+                        : null;
+                    targetSlot.appendChild(actionsEl);
+                    const focusTarget = focusedBtn ? resolveActionSlotFocusTarget(targetSlot, focusedBtn) : null;
+                    if (focusTarget && typeof focusTarget.focus === 'function') {
+                        focusTarget.focus({ preventScroll: true });
+                    }
+                }
+                if (actionsEl.classList && typeof actionsEl.classList.toggle === 'function') {
+                    actionsEl.classList.toggle('is-maintenance', !resourceNeedsAttention);
+                }
+                primarySlot.hidden = !resourceNeedsAttention;
+            }
+            const showRepairInPrimary = resourceNeedsRepair || Boolean(repairing) || resourceFeedbackIssue;
+            el.repair.hidden = resourceNeedsAttention ? !showRepairInPrimary : false;
+            el.prepare.hidden = false;
+            el.prepare.classList.toggle('nk-btn--sm', !resourceNeedsAttention);
+            el.repair.classList.toggle('nk-btn--sm', !resourceNeedsAttention);
+            el.repair.disabled = pending || !!operation || enrolling;
             el['resource-cancel'].hidden = !operation;
             if (el['gain-value']) el['gain-value'].textContent = displayedGainDb() + ' dB';
-            const resourcesKey = resourcesHintKey();
             updateSetupFeedback(inputReady, inputSetupVisible, resourcesKey);
-            const enrollmentAllowed = isEnrollmentAllowed();
+            const resourceHealth = resourceNeedsRepair ? 'repair'
+                : resourceNeedsPrepare ? 'prepare'
+                : resourceFeedbackIssue ? 'issue'
+                : resourcesReady ? 'ready'
+                : 'checking';
+            if (el['resource-card'] && typeof el['resource-card'].setAttribute === 'function') {
+                el['resource-card'].setAttribute('data-resource-health', resourceHealth);
+            }
             const summary = document.getElementById('voice-identity-resource-summary');
             if (summary) {
-                const guideInputNext = enrollmentAllowed && inputSetupVisible && !inputReady && resourcesKey === 'voiceIdentity.resourcesReady';
+                const guideInputNext = enrollmentAllowed && !hasProfile && inputSetupVisible && !inputReady && resourcesKey === 'voiceIdentity.resourcesReady';
                 const text = resourceBusy
                     ? t(repairing ? 'voiceIdentity.resourceRepairing' : preparing ? 'voiceIdentity.resourcePreparing' : 'voiceIdentity.resourceOperation_running', 'Preparing resources…')
                     : guideInputNext
@@ -446,33 +555,29 @@
                 summary.classList.toggle('is-ready', !resourceBusy && resourcesKey === 'voiceIdentity.resourcesReady');
                 summary.classList.toggle('is-next', !resourceBusy && guideInputNext);
             }
-            const initFailed = typeof hooks.initializationError === 'function' && Boolean(hooks.initializationError());
-            const hasProfile = typeof hooks.hasProfile === 'function' && Boolean(hooks.hasProfile());
-            const actionAllowed = !initFailed && !resourceBusy && !pending && !operation && !hooks.enrolling();
-            const needsRepairAction = actionAllowed
-                && (resourcesKey === 'voiceIdentity.resourcesNeedRepair' || resourcesKey === 'voiceIdentity.resourcesReadyWakeRepair');
-            const needsInitialInputPanel = enrollmentAllowed && !hasProfile && !inputSetupStarted && !inputSetupVisible && !inputReady
-                && resourcesKey === 'voiceIdentity.resourcesReady';
-            const needsPrepareAction = actionAllowed && !needsRepairAction
-                && (resourcesKey === 'voiceIdentity.resourcesChecking'
-                    || resourcesKey === 'voiceIdentity.resourcesNeeded'
-                    || needsInitialInputPanel);
-            const needsInputSettingsAction = actionAllowed && enrollmentAllowed && !needsRepairAction && !needsPrepareAction
-                && resourcesKey === 'voiceIdentity.resourcesReady'
-                && inputSetupStarted && !inputSetupVisible && !inputReady;
-            const needsInputTestAction = actionAllowed && enrollmentAllowed && !needsRepairAction && !needsPrepareAction
-                && resourcesKey === 'voiceIdentity.resourcesReady'
-                && inputSetupVisible && !inputReady;
+            const actionAllowed = !initFailed && !resourceBusy && !pending && !operation && !enrolling;
+            const needsRepairAction = actionAllowed && resourceNeedsRepair;
+            const needsPrepareAction = actionAllowed && !needsRepairAction && (resourceNeedsPrepare || resourceFeedbackIssue);
+            const needsInputSettingsAction = actionAllowed && enrollmentAllowed && !hasProfile
+                && !needsRepairAction && !needsPrepareAction
+                && resourcesReady && !inputSetupVisible && !inputReady;
+            const needsInputTestAction = actionAllowed && enrollmentAllowed
+                && !needsRepairAction && !needsPrepareAction
+                && resourcesReady && inputSetupVisible && !inputReady
+                && (!hasProfile || reenrollRequested);
+            const needsWakeDownloadAction = actionAllowed && enrollmentAllowed && hasProfile
+                && wakeEnabled && !wakeReady && wakeModelDownloadable() && !el.download.disabled
+                && !needsRepairAction && !needsPrepareAction && !needsInputSettingsAction && !needsInputTestAction
+                && !reenrollRequested;
             const nextAction = needsRepairAction ? 'repair'
                 : needsPrepareAction ? 'prepare'
                 : needsInputSettingsAction ? 'input-settings'
                 : needsInputTestAction ? 'input-test'
+                : needsWakeDownloadAction ? 'wake-download'
                 : 'none';
             if (el['resource-card'] && typeof el['resource-card'].setAttribute === 'function') {
                 el['resource-card'].setAttribute('data-next-action', nextAction);
             }
-            const resourceNeedsRepair = resourcesKey === 'voiceIdentity.resourcesNeedRepair'
-                || resourcesKey === 'voiceIdentity.resourcesReadyWakeRepair';
             const preparePrimary = needsPrepareAction || Boolean(preparing && !resourceNeedsRepair);
             const repairPrimary = needsRepairAction || Boolean(repairing) || Boolean(preparing && resourceNeedsRepair);
             el.prepare.classList.toggle('is-guided-action', needsPrepareAction);
@@ -492,19 +597,37 @@
             if (el.test && el.test.classList) {
                 el.test.classList.toggle('nk-nudge', needsInputTestAction);
             }
+            if (el.download && el.download.classList) {
+                el.download.classList.toggle('is-guided-action', needsWakeDownloadAction);
+                el.download.classList.toggle('nk-btn--primary', needsWakeDownloadAction);
+                el.download.classList.toggle('nk-btn--secondary', !needsWakeDownloadAction);
+                el.download.classList.toggle('nk-nudge', needsWakeDownloadAction);
+            }
+            if (el['wake-download-group']) {
+                const hideDownloadGroup = !wakeEnabled || wakeReady || (!wakeModelDownloadable() && !wakeRuntimeUnavailable);
+                const hadDownloadFocus = hideDownloadGroup && !el['wake-download-group'].hidden
+                    && (document.activeElement === el.download
+                        || (typeof el['wake-download-group'].contains === 'function'
+                            && el['wake-download-group'].contains(document.activeElement)));
+                el['wake-download-group'].hidden = hideDownloadGroup;
+                if (hadDownloadFocus) {
+                    const fallbackTarget = resolveWakeDownloadFallbackFocus();
+                    if (fallbackTarget && typeof fallbackTarget.focus === 'function') {
+                        fallbackTarget.focus({ preventScroll: true });
+                    }
+                }
+            }
             const wakeSummary = document.getElementById('voice-identity-wake-summary');
             if (wakeSummary) {
-                const wakeState = name => resources && resources.resources && resources.resources[name] && resources.resources[name].state;
-                const wakeReady = wakeState('wake_model') === 'ready' && wakeState('wake_runtime') === 'ready';
                 const [key, fallback] = !resources || !resources.wake_enabled
-                    ? ['voiceIdentity.wakeOptional', 'Wake word is off; this does not block voice enrollment']
+                    ? ['voiceIdentity.wakeOptional', 'Off — conversation activates on your voice only']
                     : wakeReady
-                        ? ['voiceIdentity.wakeReady', 'Wake word components are ready']
+                        ? ['voiceIdentity.wakeReady', 'Wake-word components are ready; active whenever voice activation is on']
                         : wakeNeedsRepair()
-                            ? ['voiceIdentity.wakeNeedsRepair', 'Wake-word components are missing or unavailable and will work once repaired']
+                            ? ['voiceIdentity.wakeNeedsRepair', 'Not active yet — wake-word components are unavailable and will work once repaired']
                             : wakeModelDownloadable()
-                                ? ['voiceIdentity.wakeNeedsModel', 'Wake word is on — download the wake-word model']
-                                : ['voiceIdentity.wakeNeedsResources', 'Wake word is on — click “Check resources” first'];
+                                ? ['voiceIdentity.wakeNeedsModel', 'Not active yet — download the wake-word model to enable']
+                                : ['voiceIdentity.wakeNeedsResources', 'Not active yet — click “Check resources” to finish setup'];
                 const text = !resources ? '' : t(key, fallback);
                 if (wakeSummary.textContent !== text) {
                     wakeSummary.textContent = text;
@@ -513,12 +636,9 @@
             }
             const downloadHelp = document.getElementById('voice-identity-download-help');
             if (downloadHelp) {
-                const runtime = resources && resources.resources && resources.resources.wake_runtime;
-                downloadHelp.hidden = !runtime || !['missing', 'unavailable'].includes(runtime.state);
-                // The repair button only appears once the runtime is required,
-                // that is, once wake word is on; until then, point there first.
-                // A managed preference cannot be switched on from this page.
-                const text = downloadHelp.hidden ? '' : runtime.required || resources.wake_managed === true
+                const showManagedDownloadHelp = wakeEnabled || Boolean(resources && resources.wake_managed === true);
+                downloadHelp.hidden = !showManagedDownloadHelp || !wakeRuntimeUnavailable;
+                const text = downloadHelp.hidden ? '' : wakeRuntime.required || resources.wake_managed === true
                     ? t('voiceIdentity.downloadNeedsRuntime', 'Install or repair the wake word runtime before downloading the model.')
                     : t('voiceIdentity.downloadNeedsWakeOn', 'The wake-word runtime is unavailable. Turn on wake word, then repair the runtime and download the model.');
                 if (downloadHelp.textContent !== text) downloadHelp.textContent = text;
@@ -592,17 +712,23 @@
             }
             enumerate().catch(() => {});
         }
-        function resourceText(name, value) {
+        function resourceText(name, value, { includeRepairFallback = false } = {}) {
             const label = t('voiceIdentity.resource_' + name, name);
             const status = value && value.state || 'unavailable';
             const stateText = t('voiceIdentity.resourceState_' + status, status);
             const reason = value && value.reason;
-            return label + ': ' + stateText + (reason ? ' — ' + t('voiceIdentity.resourceReason_' + reason, t('voiceIdentity.resourceRepair', 'Check or repair this resource.')) : '');
+            if (!reason) return label + ': ' + stateText;
+            const specificReason = t('voiceIdentity.resourceReason_' + reason, '');
+            if (specificReason) return label + ': ' + stateText + ' — ' + specificReason;
+            if (includeRepairFallback) {
+                return label + ': ' + stateText + ' — ' + t('voiceIdentity.resourceRepair', 'Check or repair this resource.');
+            }
+            return label + ': ' + stateText;
         }
         function repairDetails() {
             const unresolved = Object.entries(resources && resources.resources || {})
                 .filter(([name, value]) => needsRepair(name, value));
-            const details = unresolved.map(([name, value]) => resourceText(name, value));
+            const details = unresolved.map(([name, value]) => resourceText(name, value, { includeRepairFallback: true }));
             if (unresolved.some(([name, value]) => ['campp', 'silero', 'noise_reduction'].includes(name) && value.repair_action === 'app_repair')) {
                 details.push(t('voiceIdentity.resourceAppRepairHelp', 'This page cannot restore packaged CAM++, Silero, or RNNoise. Check for updates in desktop Settings → About, or reinstall N.E.K.O.; if it runs on another computer, contact the person maintaining it.'));
             }
@@ -610,12 +736,23 @@
         }
         function renderResourceList(entries) {
             el.resources.replaceChildren();
-            Object.entries(entries || {}).forEach(([name, value]) => {
-                const item = document.createElement('li');
+            const list = Object.entries(entries || {}).map(([name, value]) => {
                 const status = value && value.state || 'unavailable';
-                item.textContent = resourceText(name, value);
-                if (typeof item.setAttribute === 'function') item.setAttribute('data-state', status);
-                if (value && value.reason && item.classList && typeof item.classList.toggle === 'function') item.classList.toggle('has-reason', true);
+                const required = Boolean(value && value.required);
+                const reason = value && value.reason;
+                const specificReason = reason ? t('voiceIdentity.resourceReason_' + reason, '') : '';
+                return { name, value, status, required, specificReason };
+            });
+            // Place compact items before full-width reason items so the 2-column grid stays balanced without orphan rows.
+            list.sort((a, b) => Number(Boolean(a.specificReason)) - Number(Boolean(b.specificReason)));
+            list.forEach(({ name, value, status, required, specificReason }) => {
+                const item = document.createElement('li');
+                item.textContent = resourceText(name, value, { includeRepairFallback: false });
+                if (typeof item.setAttribute === 'function') {
+                    item.setAttribute('data-state', status);
+                    item.setAttribute('data-required', required ? 'true' : 'false');
+                }
+                if (specificReason && item.classList && typeof item.classList.toggle === 'function') item.classList.toggle('has-reason', true);
                 el.resources.appendChild(item);
             });
         }
@@ -772,10 +909,21 @@
                 try { await releaseIsolation(ownedIsolation); } catch (error) { if (at === epoch) { accepted = null; message('voiceIdentity.inputReason_capture_owner_unavailable', hooks.error(error), true); } }
                 if (at === epoch) {
                     pending = false; trialActive = false; hooks.pause(); requestAbort = null;
-                    if (accepted) inputSetupRequested = false;
+                    if (accepted) {
+                        inputSetupRequested = false;
+                        inputSetupDismissed = false;
+                    }
                     render();
                     if (accepted && returnFocus && el['input-setup'].hidden
-                        && (document.activeElement === document.body || el['input-setup'].contains(document.activeElement))) el['input-settings'].focus();
+                        && (document.activeElement === document.body || el['input-setup'].contains(document.activeElement))) {
+                        const hasProfileNow = typeof hooks.hasProfile === 'function' && Boolean(hooks.hasProfile());
+                        const reenrollBtn = document.getElementById('voice-identity-reenroll');
+                        if (hasProfileNow && reenrollRequested && reenrollBtn && !reenrollBtn.hidden && !reenrollBtn.disabled && typeof reenrollBtn.focus === 'function') {
+                            reenrollBtn.focus({ preventScroll: true });
+                        } else if (typeof el['input-settings'].focus === 'function') {
+                            el['input-settings'].focus();
+                        }
+                    }
                 }
             }
         }
@@ -794,10 +942,15 @@
             closeResourceNotice();
             cancelResourceCollapse();
             resourceFeedbackIssue = false;
-            if (resourceOverviewHidden && resourceDetails) resourceDetails.open = true;
-            resourceOverviewHidden = false;
+            const activeEl = document.activeElement;
+            const inResourceActions = Boolean(el['resource-actions'] && typeof el['resource-actions'].contains === 'function'
+                && el['resource-actions'].contains(activeEl));
+            const inDownloadGroup = activeEl === el.download
+                || Boolean(el['wake-download-group'] && typeof el['wake-download-group'].contains === 'function'
+                    && el['wake-download-group'].contains(activeEl));
+            resourceActionReturnFocus = (inResourceActions || inDownloadGroup) ? activeEl : null;
             const enrollmentAllowed = isEnrollmentAllowed();
-            if ((kind === 'prepare' || kind === 'repair') && enrollmentAllowed) { inputSetupStarted = true; inputSetupRequested = true; inputSetupDismissed = false; }
+            if ((kind === 'prepare' || kind === 'repair') && enrollmentAllowed) { inputSetupDismissed = false; }
             const at = ++epoch;
             discardTestForResources(); pending = true;
             resourceFeedback = { epoch: at, kind, phase: 'submitting', progress: null };
@@ -810,11 +963,6 @@
                 { duplicatesProgress: kind !== 'repair' && !enrollmentAllowed }
             );
             requestAbort = new AbortController(); render();
-            if (kind === 'prepare' && enrollmentAllowed) {
-                const inputTitle = document.getElementById('voice-input-title');
-                inputTitle?.focus?.({ preventScroll: true });
-                revealFocusedControlAfterExpand(inputTitle);
-            }
             let ownedOperation = null;
             let completionResult = null;
             try {
@@ -906,6 +1054,9 @@
                         showResourceNotice(at, needsAttention);
                         if (kind === 'repair' && !needsAttention) scheduleResourceCollapse(at);
                     }
+                    if (!completeDialog || !completeDialog.open) {
+                        restoreResourceActionFocusIfLost();
+                    }
                 }
             }
         }
@@ -964,23 +1115,33 @@
                 revealIfNeeded();
             }
         }
-        el.test.addEventListener('click', testInput);
-        el['input-settings'].addEventListener('click', () => {
-            if (pending || operation || hooks.enrolling()) return;
+        function openInputSetup({ forReenroll = false } = {}) {
+            if (pending || operation || hooks.enrolling() || !resources || resources.can_enroll !== true || !isEnrollmentAllowed()) {
+                return false;
+            }
             cancelResourceCollapse();
             inputSetupDismissed = false;
             inputSetupRequested = true;
+            if (forReenroll) reenrollRequested = true;
             render();
-            const micFocusTarget = micSelectControl ? micSelectControl.element : el.microphone;
-            micFocusTarget.focus({ preventScroll: true });
-            revealFocusedControlAfterExpand(micFocusTarget);
+            const focusTarget = forReenroll ? el.test : (micSelectControl ? micSelectControl.element : el.microphone);
+            if (focusTarget && typeof focusTarget.focus === 'function') {
+                focusTarget.focus({ preventScroll: true });
+            }
+            revealFocusedControlAfterExpand(focusTarget);
+            return true;
+        }
+        el.test.addEventListener('click', testInput);
+        el['input-settings'].addEventListener('click', () => {
+            openInputSetup({ forReenroll: false });
         });
         el['input-close'].addEventListener('click', () => {
             if (pending || operation || trialActive || hooks.enrolling()) return;
             inputSetupRequested = false;
             inputSetupDismissed = true;
+            reenrollRequested = false;
             render();
-            el['input-settings'].focus();
+            if (typeof el['input-settings'].focus === 'function') el['input-settings'].focus({ preventScroll: true });
         });
         el['test-cancel'].addEventListener('click', () => invalidate('voiceIdentity.inputTestRequired'));
         el.prepare.addEventListener('click', () => runResource('prepare'));
@@ -1082,6 +1243,10 @@
             refreshResources, receivedStream, close, controls: () => render(false), isPending: () => pending,
             startHintKey,
             canStart: () => startHintKey() === 'voiceIdentity.enrollmentReady',
+            canOpenInputSetup: () => Boolean(resources && resources.can_enroll === true && !pending && !operation && isEnrollmentAllowed()),
+            openInputSetup,
+            isReenrollReady: () => Boolean(reenrollRequested && startHintKey() === 'voiceIdentity.enrollmentReady'),
+            clearReenrollIntent: () => { reenrollRequested = false; },
             canResume: () => !inputChangedDuringEnrollment,
             requireTest: () => message('voiceIdentity.inputTestRequired', 'Complete the input test before enrollment.', true),
             contractChanged: () => { accepted = null; message('voiceIdentity.inputChanged', 'Input settings changed. Repeat the input test.', true); render(); },

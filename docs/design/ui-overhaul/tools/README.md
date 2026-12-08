@@ -78,6 +78,7 @@ uv run pytest tests/frontend/test_standalone_pages_stellar.py
 - **`allow-discrete` 与 `@starting-style` 双程显隐**：
   - 原生 `<dialog>` 做关闭过渡时，`flex-direction: column` 等内部布局属性必须写在基础选择器而不是 `[open]` 内，否则关闭瞬间 `[open]` 移除而 `display: flex` 仍在过渡期，会导致弹窗退回横向 `row`、内部按钮被拉伸爆版。
   - 靠 `[hidden]`、`:empty` 或内联 `style.display = 'none'` 显隐的区块，配齐 `@starting-style` + 尺寸/透明度双程过渡 + 非对称 `overflow`（收起 `0s allow-discrete`，展开 `0s var(--nk-t-base) allow-discrete`），并**仅在隐藏态挂 `display ... allow-discrete`**（不要写在展开态，以免拖慢响应式断点切换）。
+  - ⚠️ **列向 Flex / Grid 子项配 `overflow: clip` 必加 `min-block-size: 0`**：当上述可折叠区块位于 `display: flex; flex-direction: column` 或 `display: grid` 容器内时，子项默认拥有 `min-block-size: auto`；与 `overflow: hidden` 不同，`overflow: clip` 不会建立滚动容器、不会把 `min-block-size: auto` 清零，导致整个过渡期高度卡在内容固有高度，直到首/尾帧 `display: none` 切换时瞬间跳变。务必给参与 `block-size: auto ↔ 0` 折叠的 Flex/Grid 子项显式写 `min-block-size: 0`（若带顶部/底部细线也把 `border-*-width` 纳入过渡）；但**不要**给首次加载即应常驻展示的顶层主卡盲目叠加 `min-block-size: 0` + `@starting-style { block-size: 0 }`，以免首帧被压成 `0px`。
   - 展开新区块并移动无障碍焦点时必须传 `focus({ preventScroll: true })`，避免高度过渡中途把页面拽出视口。
 - **`interpolate-size: allow-keywords` 作用域**：为 `<details>` 和 `[hidden]` 区块的 `block-size: 0 <-> auto` 过渡提供支持，作用域收窄至 `body.nk-standalone-page, .nk details`（不挂在 `:root`），避免泄漏影响到未迁移的首页与聊天窗。
 - **`NekoUI.smoothInlineSize(btn, mutate)`**：按钮文案随状态切换导致宽度变化时，通过 WAAPI 做平滑宽度补间，并内置 `durationMs + 120ms` 超时兜底计时器（即使动画被取消或 `onfinish` / `oncancel` 未触发，也会保证恢复 `overflow`、`boxSizing` 与 `width`，防止永久裁掉按钮右上角的星角）。
