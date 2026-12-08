@@ -49,6 +49,14 @@ class OwnerTextBody(PlatformContentBody):
     memory_text: str | None = Field(default=None, max_length=settings.PLATFORM_CORE_MAX_TEXT_CHARS)
     recover_only: bool = False
     message_ids: list[int] = Field(default_factory=list, max_length=settings.PLATFORM_MEDIA_MAX_MESSAGES)
+    stored_transcriptions: list[dict[str, str]] = Field(default_factory=list, max_length=settings.PLATFORM_MEDIA_MAX_MESSAGES)
+
+    @field_validator("stored_transcriptions")
+    @classmethod
+    def bound_stored_transcriptions(cls, value):
+        if len(json.dumps(value, ensure_ascii=False)) > settings.PLATFORM_MEDIA_WIRE_CHARS:
+            raise ValueError("media_input_too_large")
+        return value
 
 
 async def _authorize(body, *, speech=None):

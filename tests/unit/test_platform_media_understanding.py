@@ -85,7 +85,8 @@ async def test_dns_private_resolution_never_connects(monkeypatch):
 
 
 @pytest.mark.parametrize("case", ["ok", "redirect_private", "declared_large", "stream_large", "encoded"])
-async def test_pinned_public_download_and_limits(monkeypatch, case):
+@pytest.mark.parametrize("limit", [2, 8])
+async def test_pinned_public_download_and_limits(monkeypatch, case, limit):
     import aiohttp
     loop = asyncio.get_running_loop()
     lookup = AsyncMock(return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))])
@@ -100,10 +101,10 @@ async def test_pinned_public_download_and_limits(monkeypatch, case):
         @property
         def content(self):
             return self
-        async def iter_chunked(self, n):
-            yield b"1234"
-            if case == "stream_large":
-                yield b"56789"
+        data = b"123456789" if case == "stream_large" else b"1234"
+        async def read(self, n):
+            chunk, self.data = self.data[:n], self.data[n:]
+            return chunk
         async def __aenter__(self):
             return self
         async def __aexit__(self, *args):
@@ -127,18 +128,18 @@ async def test_pinned_public_download_and_limits(monkeypatch, case):
 
     monkeypatch.setattr(aiohttp, "ClientSession", Session)
     monkeypatch.setattr(settings, "PLATFORM_MEDIA_MAX_BYTES", 8)
-    if case == "ok":
-        assert await media.download_media("https://cdn.example/image") == b"1234"
+    if case == "ok" and limit >= 4:
+        assert await media.download_media("https://cdn.example/image", max_bytes=limit) == b"1234"
     else:
         with pytest.raises(media.MediaError):
-            await media.download_media("https://cdn.example/image")
+            await media.download_media("https://cdn.example/image", max_bytes=limit)
     assert len(seen) == 1  # No private redirect request, no second DNS lookup.
     lookup.assert_awaited_once()
 
 
 async def test_end_to_end_real_image_audio_document_partial_failure():
     blobs = {"image": png(), "audio": wav(), "doc": docx()}
-    async def download(url):
+    async def download(url, **kwargs):
         if url == "broken":
             raise OSError("private signed URL must not appear")
         return blobs[url]
@@ -216,14 +217,14 @@ async def test_unsupported_vision_keeps_document_and_does_not_download_image():
     result = await resolver.resolve("cat", contents, allow_images=False)
     assert not result["images"] and "vision_unavailable" in result["texts"][0]
     assert "document text" in result["texts"][0]
-    download.assert_awaited_once_with("text")
+    download.assert_awaited_once_with("text", max_bytes=settings.PLATFORM_MEDIA_MAX_BYTES)
 
 
 async def test_asr_timeout_preserves_previous_attachment(monkeypatch):
     monkeypatch.setattr(settings, "PLATFORM_MEDIA_ASR_SECONDS", 0.02)
     async def transcribe(*args):
         await asyncio.Event().wait()
-    async def download(url):
+    async def download(url, **kwargs):
         return b"readable" if url == "doc" else wav()
     resolver = media.PlatformMediaResolver(transcribe, downloader=download)
     result = await resolver.resolve("cat", [{"attachments": [
@@ -317,7 +318,7 @@ async def test_qq_voice_label_reaches_shared_audio_understanding(event_type, pla
     else:
         assert '"body_status": "transcribed"' in result["texts"][0]
         assert "Decoded by the shared ASR" in result["texts"][0]
-        downloader.assert_awaited_once_with(attachment["url"])
+        downloader.assert_awaited_once_with(attachment["url"], max_bytes=settings.PLATFORM_MEDIA_MAX_BYTES)
         transcriber.assert_awaited_once_with("cat", bytes([1, 0]) * 16000)
     # No URL is exposed as model evidence and the raw transport input stays intact.
     assert attachment["url"] not in json.dumps(result)
@@ -374,5 +375,32 @@ async def test_supplied_and_generated_speech_keep_attachment_order_without_dedup
     ]}]
     result = await media.PlatformMediaResolver(transcriber, downloader=downloader).resolve("cat", contents)
     assert result["transcripts"] == [["Repeated speech", "Generated middle speech", "Repeated speech"]]
-    downloader.assert_awaited_once_with("voice")
+    downloader.assert_awaited_once_with("voice", max_bytes=settings.PLATFORM_MEDIA_MAX_BYTES)
     transcriber.assert_awaited_once()
+
+
+async def test_full_asr_survives_small_per_attachment_evidence_budget():
+    speech = "spoken words " * 130
+    transcribe = AsyncMock(return_value=speech)
+    download = AsyncMock(side_effect=[wav(), *([b"file"] * 7)])
+    contents = [{"text": "", "attachments": [{"type": "audio", "url": "voice"},
+                 *[{"type": "file", "name": "n.txt", "url": "file"} for _ in range(7)]]}]
+    result = await media.PlatformMediaResolver(transcribe, downloader=download).resolve("cat", contents)
+    assert result["transcripts"] == [[speech.strip()]]
+    assert result["transcriptions"] == [{"0": speech.strip()}]
+    assert speech.strip() not in result["media_texts"][0]
+
+
+@pytest.mark.parametrize("fail_first", [False, True])
+async def test_downloader_receives_remaining_batch_budget(monkeypatch, fail_first):
+    monkeypatch.setattr(settings, "PLATFORM_MEDIA_MAX_BYTES", 8)
+    monkeypatch.setattr(settings, "PLATFORM_MEDIA_BATCH_BYTES", 16)
+    limits = []
+    async def download(url, *, max_bytes):
+        limits.append(max_bytes)
+        if fail_first and len(limits) == 1:
+            raise media.MediaError("media_too_large")
+        return b"x" * min(7, max_bytes)
+    content = {"attachments": [{"type": "file", "name": "n.txt", "url": str(i)} for i in range(3)]}
+    await media.PlatformMediaResolver(AsyncMock(), downloader=download).resolve("cat", [content])
+    assert limits == ([8, 8, 1] if fail_first else [8, 8, 2])

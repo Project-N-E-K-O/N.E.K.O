@@ -19,9 +19,13 @@ class MediaError(ValueError):
     """Stable, non-sensitive failure code for an individual attachment."""
 
 
-async def download_media(url: str) -> bytes:
+async def download_media(url: str, *, max_bytes: int | None = None) -> bytes:
     """Fetch public HTTP(S) bytes with DNS pinning and no ambient credentials."""
     import aiohttp
+
+    limit = min(settings.PLATFORM_MEDIA_MAX_BYTES, max_bytes) if max_bytes is not None else settings.PLATFORM_MEDIA_MAX_BYTES
+    if limit <= 0:
+        raise MediaError("media_batch_too_large")
 
     class PublicResolver(aiohttp.abc.AbstractResolver):
         async def resolve(self, host, port=0, family=socket.AF_INET):
@@ -56,11 +60,15 @@ async def download_media(url: str) -> bytes:
                     if response.headers.get("Content-Encoding", "identity").lower() != "identity":
                         raise MediaError("media_encoded_response")
                     if (response.content_length is not None
-                            and response.content_length > settings.PLATFORM_MEDIA_MAX_BYTES):
+                            and response.content_length > limit):
                         raise MediaError("media_too_large")
                     data = bytearray()
-                    async for chunk in response.content.iter_chunked(64 * 1024):
-                        if len(data) + len(chunk) > settings.PLATFORM_MEDIA_MAX_BYTES:
+                    while True:
+                        # At most one overflow-probe byte, not another full chunk.
+                        chunk = await response.content.read(min(64 * 1024, limit - len(data) + 1))
+                        if not chunk:
+                            break
+                        if len(data) + len(chunk) > limit:
                             raise MediaError("media_too_large")
                         data.extend(chunk)
                     if not data:
@@ -309,10 +317,15 @@ class PlatformMediaResolver:
                             url = attachment.get("url") or ""
                             if not url:
                                 raise MediaError("media_url_missing")
-                            data = await self.downloader(url)
-                            byte_count += len(data)
-                            if byte_count > settings.PLATFORM_MEDIA_BATCH_BYTES:
+                            allowance = min(settings.PLATFORM_MEDIA_MAX_BYTES,
+                                            settings.PLATFORM_MEDIA_BATCH_BYTES - byte_count)
+                            # Failed/partial downloads conservatively spend their reservation.
+                            # Otherwise repeated bad streams could evade the aggregate cap.
+                            byte_count += allowance
+                            data = await self.downloader(url, max_bytes=allowance)
+                            if len(data) > allowance:
                                 raise MediaError("media_batch_too_large")
+                            byte_count -= allowance - len(data)
                             if kind == "image":
                                 image = await self._run_cpu(prepare_image, data)
                                 item.update(body_status="image_attached", image_index=len(images) + 1,
@@ -341,8 +354,8 @@ class PlatformMediaResolver:
                     item["reason"] = (str(exc) if isinstance(exc, MediaError) else
                                       "media_timeout" if isinstance(exc, TimeoutError) else "media_read_failed")
                 if not supplied and item["body_status"] == "transcribed":
-                    speech.append(item["text"])
-                    recognized[str(index)] = item["text"]
+                    speech.append(transcript)
+                    recognized[str(index)] = transcript
                 evidence.append(item)
             metadata = {"attachments": evidence}
             if content.get("reference"):

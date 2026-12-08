@@ -79,42 +79,47 @@ class PlatformDialogueModels:
             native = await self._ledger.run(owned)
         if not native:
             return None
-        try:
-            raw = await self._provider()
-            if (
-                not raw
-                or not raw.get("model")
-                or not str(raw.get("base_url") or "")
-                .lower()
-                .startswith(("http://", "https://"))
-            ):
-                return unavailable_character_model()
-            # Allowlist transport fields; never inherit plugin fallback_model or
-            # provider-defined unbounded limits into the character route.
-            config = {
-                key: raw[key]
-                for key in (
-                    "model",
-                    "base_url",
-                    "api_key",
-                    "provider_type",
-                    "api_protocol",
-                    "supports_images",
-                )
-                if key in raw
-            }
-            return Choice(
-                slot="",
-                agent=False,
-                name=str(config["model"]),
-                ident=model_ident(config["base_url"], config["model"]),
-                free=is_free_key(config.get("api_key")),
-                config=config,
-                tier=CHARACTER_MODEL_TIER,
-            )
-        except Exception as exc:  # cancellation propagates; never log credential-bearing exception text
-            logger.warning(
-                "Character model configuration unavailable (exc_type=%s)",
-                type(exc).__name__,
-            )
+        return await character_model_choice(self._provider)
+
+
+async def character_model_choice(provider) -> Choice:
+    """Resolve the bounded host character configuration for hot and cold probes."""
+    try:
+        raw = await provider()
+        if (
+            not raw
+            or not raw.get("model")
+            or not str(raw.get("base_url") or "")
+            .lower()
+            .startswith(("http://", "https://"))
+        ):
             return unavailable_character_model()
+        # Allowlist transport fields; never inherit plugin fallback_model or
+        # provider-defined unbounded limits into the character route.
+        config = {
+            key: raw[key]
+            for key in (
+                "model",
+                "base_url",
+                "api_key",
+                "provider_type",
+                "api_protocol",
+                "supports_images",
+            )
+            if key in raw
+        }
+        return Choice(
+            slot="",
+            agent=False,
+            name=str(config["model"]),
+            ident=model_ident(config["base_url"], config["model"]),
+            free=is_free_key(config.get("api_key")),
+            config=config,
+            tier=CHARACTER_MODEL_TIER,
+        )
+    except Exception as exc:  # cancellation propagates; never log credential-bearing exception text
+        logger.warning(
+            "Character model configuration unavailable (exc_type=%s)",
+            type(exc).__name__,
+        )
+        return unavailable_character_model()

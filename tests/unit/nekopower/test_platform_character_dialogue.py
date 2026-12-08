@@ -177,6 +177,22 @@ async def test_character_lookup_obeys_turn_deadline(tmp_path, monkeypatch):
     args["timeout_seconds"] = 0.1
     try:
         result = await asyncio.wait_for(host.channels.run_dialogue_turn(**args), 2)
-        assert result.reason == "timeout" and not specs
+        assert result.reason == "character_persona_unavailable" and not specs
+    finally:
+        await host.shutdown()
+
+
+async def test_persona_timeout_is_retryable_before_generation(tmp_path, monkeypatch):
+    import asyncio
+    from config import nekopower_settings as settings
+    monkeypatch.setattr(settings, "DIALOGUE_TURN_MIN_TIMEOUT_SECONDS", 0.01)
+    async def unavailable(*args, **kwargs):
+        await asyncio.Event().wait()
+    host = make_host(tmp_path, character_persona_provider=unavailable)
+    specs = wire_runtime(host, monkeypatch)
+    try:
+        result = await host.channels.run_dialogue_turn(**{**external_turn(), "timeout_seconds": 0.05})
+        assert result.reason == "character_persona_unavailable" and not result.tool_used
+        assert specs == []
     finally:
         await host.shutdown()

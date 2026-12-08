@@ -573,3 +573,77 @@ async def test_owner_asr_pending_holds_fact_cursor_before_later_messages(tmp_pat
             (json.dumps(content), mid)))
         assert (await s.run())["status"] == "consolidated"
         assert s.memory.extract_calls[0]["messages"] == ["I like tea.", "Later correction"]
+
+
+async def test_long_body_does_not_starve_voice_in_400_token_fact_entries(tmp_path):
+    from utils.tokenize import count_tokens
+    async with setup(tmp_path) as s:
+        body = "long body " * 500
+        speech = "Actually my favorite drink is coffee."
+        content = {"version": 1, "text": body, "attachments": [{"type": "audio"}], "host_audio_transcripts": {"0": speech}}
+        mid = await s.seed(body)
+        await s.ledger.run(lambda c: c.execute("UPDATE channel_messages SET content_json=? WHERE id=?", (json.dumps(content), mid)))
+        assert (await s.run())["status"] == "consolidated"
+        entries = s.memory.extract_calls[0]["messages"]
+        assert len(entries) > 1 and all(count_tokens(text) <= 400 for text in entries)
+        assert "".join(entries) == body.strip() + "\n" + speech
+        sources = [p["source_id"] for p in s.memory.extract_calls[0]["message_provenance"]]
+        assert len(sources) == len(set(sources))
+        assert sources == [f"owner_dm:{s.slug}:M{mid}:S{i}" for i in range(len(entries))]
+        assert (await s.cursor())["last_message_id"] == mid
+
+
+@pytest.mark.parametrize("failure", ["budget", "service", "partial"])
+async def test_segment_progress_does_not_advance_original_row_until_all_succeed(tmp_path, monkeypatch, failure):
+    from nekopower.host import channel_consolidation as module
+    monkeypatch.setattr(module, "_OWNER_EXTRACT_BATCH_SIZE", 2)
+    monkeypatch.setattr(settings, "MESSENGER_OWNER_DM_EXTRACTION_MAX_BATCHES", 1 if failure == "budget" else 3)
+    async with setup(tmp_path) as s:
+        text = "alpha beta gamma " * 600 + "My favorite drink is coffee."
+        mid = await s.seed(text)
+        original = s.memory.extract_owner_dm_facts
+        calls = 0
+        async def extract(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 2 and failure != "budget":
+                return {"ok": failure == "partial", "processed": 0}
+            return await original(*args, **kwargs)
+        s.memory.extract_owner_dm_facts = extract
+        result = await s.run()
+        assert result["status"] == ("owner_extract_pending" if failure == "budget" else "owner_extract_failed")
+        checkpoint = await s.cursor()
+        assert checkpoint["last_message_id"] < mid and checkpoint["extracted_message_id"] < mid
+        assert json.loads(checkpoint["owner_extract_progress"]) == {"message_id": mid, "segments": 2}
+        s.memory.extract_owner_dm_facts = original
+        for _ in range(4):
+            result = await s.run()
+            if result["status"] == "consolidated":
+                break
+        assert result["status"] == "consolidated"
+        entries = [entry for call in s.memory.extract_calls for entry in call["messages"]]
+        assert "".join(entries) == text
+        sources = [p["source_id"] for call in s.memory.extract_calls for p in call["message_provenance"]]
+        assert len(sources) == len(set(sources))
+        assert (await s.cursor())["last_message_id"] == mid
+
+
+async def test_old_ledger_migrates_execution_lane_and_fact_segment_progress(tmp_path):
+    import sqlite3
+    path = tmp_path / "old-ledger.db"
+    ledger = Ledger(path)
+    await ledger.open()
+    await ledger.close()
+    with sqlite3.connect(path) as conn:
+        conn.execute("ALTER TABLE channel_messages DROP COLUMN execution_backend")
+        conn.execute("ALTER TABLE channel_consolidation_cursors DROP COLUMN owner_extract_progress")
+    ledger = Ledger(path)
+    await ledger.open()
+    try:
+        for table, column in (("channel_messages", "execution_backend"),
+                              ("channel_consolidation_cursors", "owner_extract_progress")):
+            rows = await ledger.run(lambda c: c.execute(f"PRAGMA table_info({table})").fetchall())
+            migrated = next(row for row in rows if row[1] == column)
+            assert migrated[3] == 1 and migrated[4] == "''"
+    finally:
+        await ledger.close()

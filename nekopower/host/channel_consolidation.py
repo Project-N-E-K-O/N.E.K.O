@@ -66,7 +66,30 @@ ConsolidationLlmFn = Callable[[str, str], Awaitable[str]]
 UiNoticeFallbackFn = Callable[[str, str, str], Awaitable[None]]
 
 _OWNER_EXTRACT_BATCH_SIZE = 40
+_OWNER_EXTRACT_MESSAGE_TOKENS = 400
 _MAX_CHANNELS_PER_TICK = 8
+
+
+def _owner_fact_segments(text: str) -> list[str]:
+    """Split canonical words without truncation under the existing memory endpoint cap."""
+    from utils.tokenize import count_tokens
+
+    pieces = []
+    while text:
+        if max(count_tokens(text), count_tokens(text.strip())) <= _OWNER_EXTRACT_MESSAGE_TOKENS:
+            pieces.append(text)
+            break
+        low, high = 1, len(text)
+        while low < high:
+            middle = (low + high + 1) // 2
+            prefix = text[:middle]
+            if max(count_tokens(prefix), count_tokens(prefix.strip())) <= _OWNER_EXTRACT_MESSAGE_TOKENS:
+                low = middle
+            else:
+                high = middle - 1
+        pieces.append(text[:low])
+        text = text[low:]
+    return pieces
 
 
 def _encode_scope_component(value: str) -> str:
@@ -893,10 +916,33 @@ class ChannelConsolidator:
 
             # Stage-1 owner-only HumanMessage extraction in <=40 batches, resuming after
             # ``extracted_done_id`` so partial failures never duplicate already-extracted facts.
-            pending_owner_msgs = [
-                (mid, txt, ts) for mid, txt, ts in owner_inbound_msgs if mid > extracted_done_id
-            ]
+            progress_row = await self._ledger.run(lambda conn: conn.execute(
+                "SELECT owner_extract_progress FROM channel_consolidation_cursors WHERE channel_slug=?",
+                (channel_slug,),
+            ).fetchone())
+            progress = json.loads(progress_row[0]) if progress_row and progress_row[0] else {}
+
+            def pack_segments():
+                packed = []
+                for mid, txt, ts in owner_inbound_msgs:
+                    if mid <= extracted_done_id:
+                        continue
+                    pieces = _owner_fact_segments(txt) if native_platform else [txt]
+                    for index, piece in enumerate(pieces):
+                        if mid == progress.get("message_id") and index < progress.get("segments", 0):
+                            continue
+                        source = f"owner_dm:{channel_slug}:M{mid}"
+                        if len(pieces) > 1:
+                            source += f":S{index}"
+                        packed.append((mid, piece, ts, source, index + 1, index + 1 == len(pieces)))
+                return packed
+
+            pending_owner_msgs = await asyncio.to_thread(pack_segments)
             for idx in range(0, len(pending_owner_msgs), _OWNER_EXTRACT_BATCH_SIZE):
+                if idx >= max_owner_msgs:
+                    # Partial-row progress is durable; the original row cursor
+                    # cannot advance until every segment has been extracted.
+                    return {"channel_slug": channel_slug, "status": "owner_extract_pending"}
                 # Revalidate each chunk; completed checkpoints survive a retry.
                 is_verified_owner_dm = await live_owner_status()
                 if is_verified_owner_dm is None:
@@ -904,12 +950,14 @@ class ChannelConsolidator:
                 if not is_verified_owner_dm:
                     break
                 chunk_pairs = pending_owner_msgs[idx : idx + _OWNER_EXTRACT_BATCH_SIZE]
-                chunk_texts = [txt for _, txt, _ in chunk_pairs]
+                chunk_texts = [pair[1] for pair in chunk_pairs]
                 chunk_prov = [
-                    {"source_id": f"owner_dm:{channel_slug}:M{mid}", "created_at": int(round(ts * 1000.0))}
-                    for mid, _, ts in chunk_pairs
+                    {"source_id": source, "created_at": int(round(ts * 1000.0))}
+                    for _, _, ts, source, _, _ in chunk_pairs
                 ]
-                chunk_last_id = chunk_pairs[-1][0]
+                chunk_last_id = max((pair[0] for pair in chunk_pairs if pair[5]), default=extracted_done_id)
+                last = chunk_pairs[-1]
+                segment_progress = ("" if last[5] else json.dumps({"message_id": last[0], "segments": last[4]}))
                 ext_res = await self._memory_bridge.extract_owner_dm_facts(
                     lanlan_name,
                     platform=platform,
@@ -917,7 +965,8 @@ class ChannelConsolidator:
                     messages=chunk_texts,
                     message_provenance=chunk_prov,
                 )
-                if not isinstance(ext_res, dict) or not ext_res.get("ok"):
+                if (not isinstance(ext_res, dict) or not ext_res.get("ok")
+                        or ("processed" in ext_res and ext_res["processed"] != len(chunk_texts))):
                     logger.warning("[ChannelConsolidation] owner_dm_extract failed for %s: %r", channel_slug, ext_res)
                     await self._save_cursor(
                         channel_slug=channel_slug,
@@ -940,6 +989,7 @@ class ChannelConsolidator:
                     last_message_id=cursor_id,
                     now=now,
                     extracted_message_id=chunk_last_id,
+                    owner_extract_progress=segment_progress,
                 )
 
         # 3. Enqueue for_owner[] items (or UI notice fallback when NekoPower is disabled).
@@ -1106,6 +1156,7 @@ class ChannelConsolidator:
         now: float,
         memo_message_id: int | None = None,
         extracted_message_id: int | None = None,
+        owner_extract_progress: str | None = None,
         clear_pending_memo: bool = False,
     ) -> None:
         """Persist sub-stage progress so retries skip already-committed memo/extraction batches."""
@@ -1141,6 +1192,12 @@ class ChannelConsolidator:
                     now,
                 ),
             )
+
+            if owner_extract_progress is not None:
+                conn.execute(
+                    "UPDATE channel_consolidation_cursors SET owner_extract_progress=? WHERE channel_slug=?",
+                    (owner_extract_progress, channel_slug),
+                )
 
         await self._ledger.run(work)
 

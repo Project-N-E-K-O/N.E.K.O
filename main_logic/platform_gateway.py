@@ -23,6 +23,7 @@ class OwnerDialogueRequest:
     memory_text: str | None = None
     recover_only: bool = False
     message_ids: list[int] = field(default_factory=list)
+    stored_transcriptions: list[dict[str, str]] = field(default_factory=list)
 
 
 def outcome(reason="", *, text="", started=False):
@@ -139,8 +140,25 @@ class OwnerDialogueGateway:
                 if request.contents:
                     if self.resolve_media is None:
                         return outcome("media_unavailable")
+                    contents = request.contents
+                    if any(request.stored_transcriptions):
+                        # The Host must confirm the immutable row fingerprint, audio
+                        # indices and stored values before Main can reuse this hint.
+                        if len(request.stored_transcriptions) != len(contents) or self.persist_speech is None:
+                            return outcome("invalid_core_input")
+                        try:
+                            persisted = await self.persist_speech(request, request.stored_transcriptions)
+                        except Exception:
+                            return outcome("session_busy")
+                        if persisted is not True:
+                            return outcome("session_busy")
+                        contents = [dict(content, attachments=[dict(a) for a in content.get("attachments", [])])
+                                    for content in contents]
+                        for content, stored in zip(contents, request.stored_transcriptions):
+                            for index, speech in stored.items():
+                                content["attachments"][int(index)]["transcript"] = speech
                     try:
-                        media = await self.resolve_media(request.character, request.contents)
+                        media = await self.resolve_media(request.character, contents)
                         recognized = media.get("transcriptions", [])
                         # Write successful ASR before input rejection or Core can
                         # start. A failed write is retryable, never metadata fallback.

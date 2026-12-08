@@ -173,6 +173,30 @@ async def test_host_asr_writeback_does_not_change_core_retry_payload(monkeypatch
     first = post.call_args.kwargs["json"]
     content["host_audio_transcripts"] = {"0": "I prefer coffee."}
     assert (await bridge.run_owner_core_turn(**args)).ok
-    assert post.call_args.kwargs["json"] == first
+    second = post.call_args.kwargs["json"]
+    assert first.pop("stored_transcriptions") == [{}]
+    assert second.pop("stored_transcriptions") == [{"0": "I prefer coffee."}]
+    assert second == first
     assert first["message_ids"] == [1]
     assert "host_audio_transcripts" not in first["contents"][0]
+
+
+async def test_scoped_media_carries_canonical_speech_ahead_of_optional_evidence(monkeypatch):
+    from config import nekopower_settings as settings
+    from nekopower.host.channel_adapter import ExternalChannelAdapter
+    from utils.tokenize import count_tokens
+    speech = "spoken correction: coffee"
+    result = {"media_texts": ["x " * 10000], "images": [], "guidance": "", "transcripts": [[speech]]}
+    post = AsyncMock(return_value=httpx.Response(200, json=result, request=httpx.Request("POST", "http://test")))
+    monkeypatch.setattr(bridge, "get_internal_http_client", lambda: SimpleNamespace(post=post))
+    content = {"text": "body " * 100, "attachments": [{"type": "audio", "url": "voice"}]}
+    canonical = [{"event_id": "M1", "sender_id": "member", "text": content["text"], "content": content}]
+    batch = [dict(canonical[0])]
+    await bridge.resolve_batch_media(character="cat", batch=batch)
+    assert batch[0]["speech"] == [speech]
+    monkeypatch.setattr(settings, "DIALOGUE_PROMPT_TEXT_MAX_TOKENS", 180)
+    rendered = ExternalChannelAdapter._render_incoming_section(batch, chat_type="group", platform="qq_official", canonical_items=canonical)
+    assert speech in rendered and count_tokens(rendered) <= 180
+    batch[0]["speech"] = ["too many words " * 200]
+    with pytest.raises(ValueError, match="invalid_media_input"):
+        ExternalChannelAdapter._render_incoming_section(batch, chat_type="group", platform="qq_official", canonical_items=canonical)

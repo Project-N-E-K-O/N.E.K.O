@@ -178,7 +178,7 @@ _CLAIM_COLUMNS_SQL = (
     "m.external_message_id, m.direction, m.sender_id, m.sender_name, m.text, m.content_json, m.trust_tier, "
     "m.is_owner, m.mentioned, m.chat_type, m.lanlan_name, m.prefilter_passed, m.attempts, "
     "m.interruptions, m.turn_approved_by, m.prefilter_approved_by, m.lease_token, "
-    "m.prompt_taken_session "
+    "m.prompt_taken_session, m.execution_backend "
     "FROM channel_messages m "
 )
 # The rows a channel runner can claim now (channel, now).
@@ -389,6 +389,7 @@ CREATE TABLE IF NOT EXISTS channel_messages (
     turn_approved_by TEXT NOT NULL DEFAULT '',
     prefilter_approved_by TEXT NOT NULL DEFAULT '',
     prompt_taken_session TEXT NOT NULL DEFAULT '',
+    execution_backend TEXT NOT NULL DEFAULT '',
     UNIQUE (plugin_id, platform, external_chat_id, external_message_id)
 );
 CREATE INDEX IF NOT EXISTS channel_messages_by_slug ON channel_messages (channel_slug, created_at DESC, id DESC);
@@ -2222,6 +2223,20 @@ class ExternalChannelAdapter:
             return {"accepted": False, "reason": "unauthorized_group"}
 
         if chat_type == "dm":
+            if policy_row is None and not owner_loaded and clean_plugin == f"@host:{platform}":
+                authorized, policy_row, unavailable = await self._check_authorization_with_retry(
+                    plugin_id=clean_plugin, platform=platform, chat_type=chat_type,
+                    external_chat_id=external_chat_id, peer_sender_id=sender_id,
+                )
+                if unavailable:
+                    return {"accepted": False, "reason": "trust_store_unavailable"}
+                if not authorized:
+                    return {"accepted": False, "reason": "unauthorized_dm"}
+                # Re-read the owner verdict even if an explicit policy was added
+                # during the retry; policy authorization is not owner identity.
+                is_owner, owner_loaded = await self._live_owner_status(platform, sender_id, chat_type=chat_type)
+                if policy_row is None and not owner_loaded:
+                    return {"accepted": False, "reason": "trust_store_unavailable"}
             if policy_row is not None and not policy_row["authorized"]:
                 return {"accepted": False, "reason": "channel_disabled"}
             if policy_row is None and not is_owner:
@@ -2473,10 +2488,16 @@ class ExternalChannelAdapter:
                 bool(item.get("is_system_wake")),
                 _wake_origins(item),
                 bool(item.get("prefilter_passed")),
+                # An explicit ingress verdict never gains owner privileges later.
+                ((item.get("trust_tier"), bool(item.get("is_owner")),
+                  (item.get("content") or {}).get("owner_verification_pending") is True)
+                 if item.get("plugin_id") == f"@host:{item.get('platform')}"
+                 and item.get("chat_type") == "dm" else None),
             )
 
         sample = pending[0]
         first_boundary = _boundary(sample)
+        has_media = any((it.get("content") or {}).get("attachments") for it in pending)
         intro = CHANNEL_INCOMING_INTRO_TEMPLATE.format(
             chat_type=sample.get("chat_type", "group"),
             platform=sample.get("platform", ""),
@@ -2488,7 +2509,10 @@ class ExternalChannelAdapter:
         native_dm = (sample.get("chat_type") == "dm"
                      and sample.get("plugin_id") == f"@host:{sample.get('platform')}")
         for idx, item in enumerate(pending):
-            if chunk and _boundary(item) != first_boundary:
+            if chunk and (_boundary(item) != first_boundary or (
+                len(chunk) >= settings.PLATFORM_MEDIA_MAX_MESSAGES
+                and has_media
+            )):
                 return chunk, list(pending[idx:])
             line = f"[{item['event_id']}] {item.get('sender_name') or item['sender_id']}: {item['text']}"
             line_tokens = count_tokens(line) + 1
@@ -2707,6 +2731,7 @@ class ExternalChannelAdapter:
                     "interruptions": int(r["interruptions"] or 0),
                     "prior_lease": str(r["lease_token"] or ""),
                     "prompt_taken_session": str(r["prompt_taken_session"] or ""),
+                    "execution_backend": str(r["execution_backend"] or ""),
                 }
             )
         return items
@@ -3994,10 +4019,13 @@ class ExternalChannelAdapter:
             return False
         default = ""
         if self._default_lanlan_provider is not None:
-            default = self._default_lanlan_provider()
-            if inspect.isawaitable(default):
-                default = await default
-            default = str(default or "").strip()
+            try:
+                default = self._default_lanlan_provider()
+                if inspect.isawaitable(default):
+                    default = await default
+                default = str(default or "").strip()
+            except Exception:
+                default = ""
         epoch_key = (platform, sender_id)
         epoch = self._owner_unbind_epoch.get(epoch_key, 0)
         owner, loaded = await self._live_owner_status(platform, sender_id)
@@ -4018,11 +4046,15 @@ class ExternalChannelAdapter:
                 "WHERE b.plugin_id = ? AND b.platform = ? AND b.enabled = 1",
                 (chat_id, f"@host:{platform}", platform),
             ).fetchone()
-            if not self._owner_core_enabled() or row is None:
+            if (not self._owner_core_enabled() or row is None
+                    or self._owner_unbind_epoch.get(epoch_key, 0) != epoch):
                 return False
             if row["chat_type"] is not None and (row["chat_type"] != "dm" or not row["authorized"]):
                 return False
-            if (str(row["lanlan_name"] or "") or default) != character:
+            bound_character = str(row["lanlan_name"] or "").strip()
+            if not bound_character and not default:
+                return None  # Required default lookup failed, not a confirmed reassignment.
+            if (bound_character or default) != character:
                 return False
             if speech:
                 from nekopower.host.platform_speech import persist_owner_speech_conn
@@ -4604,9 +4636,10 @@ class ExternalChannelAdapter:
                 return "needs_approval", res, tx_now
             if start_executing:
                 conn.execute(
-                    "UPDATE channel_messages SET stage = 'executing', next_attempt_at = ? "
+                    "UPDATE channel_messages SET stage = 'executing', next_attempt_at = ?, "
+                    "execution_backend = CASE WHEN interruptions > 0 THEN execution_backend ELSE ? END "
                     "WHERE lease_token = ? AND status = 'running'",
-                    (lease_deadline, claim.lease_token),
+                    (lease_deadline, self._execution_backend(plan), claim.lease_token),
                 )
             return "allowed", res, tx_now
 
@@ -4872,12 +4905,21 @@ class ExternalChannelAdapter:
                                if (item.get("content") or {}).get("owner_verification_pending") is True]
                 if pending_ids:
                     def seal_pending(conn):
-                        for message_id in pending_ids:
-                            seal_pending_owner_verdict(
-                                conn, message_id, plugin_id=plan.plugin_id,
-                                trust_tier=plan.trust_tier, lease_token=plan.claim.lease_token,
-                            )
-                    await self._ledger.run(seal_pending)
+                        return {message_id: seal_pending_owner_verdict(
+                            conn, message_id, plugin_id=plan.plugin_id,
+                            trust_tier=plan.trust_tier, lease_token=plan.claim.lease_token,
+                        ) for message_id in pending_ids}
+                    sealed = await self._ledger.run(seal_pending)
+                    for item in plan.claim.items:
+                        if item["id"] in sealed:
+                            row = sealed[item["id"]]
+                            if row is None:
+                                raise _TrustStoreUnavailableError("owner_verdict_unavailable")
+                            item.update(content=restore_content(row["content_json"]),
+                                        trust_tier=row["trust_tier"], is_owner=bool(row["is_owner"]))
+                if not all(item.get("trust_tier") == "T1" and item.get("is_owner")
+                           for item in plan.claim.items if not item.get("is_system_wake")):
+                    plan.trust_tier = "T2"
             plan.actor_scope_global = await self._platform_has_global_actor_scope(
                 plan.platform, plan.peer_sender_id, raise_on_unavailable=True
             )
@@ -4917,9 +4959,11 @@ class ExternalChannelAdapter:
                 if "media_text" in resolved and content:
                     # Replace stale attachment-status scaffolding, not the user's
                     # own words or the quoted-message provenance.
+                    from utils.platform_content import canonical_platform_words
+                    words = ("\n".join(filter(None, [str(content.get("text") or ""), *resolved["speech"]]))
+                             if "speech" in resolved else canonical_platform_words([content]))
                     enriched[index]["text"] = render_content(
-                        str(content.get("text") or ""),
-                        {"reference": content["reference"]} if content.get("reference") else {},
+                        words, {"reference": content["reference"]} if content.get("reference") else {},
                     )
             budget = int(settings.DIALOGUE_PROMPT_TEXT_MAX_TOKENS)
             intro = CHANNEL_INCOMING_INTRO_TEMPLATE.format(chat_type=chat_type, platform=platform)
@@ -4931,6 +4975,10 @@ class ExternalChannelAdapter:
                     for it in enriched
                 )
 
+            if count_tokens(raw_text()) > budget:
+                # ASR can enlarge an admitted input. Never clip canonical speech
+                # just to admit optional evidence or start a partial-word reply.
+                raise ValueError("invalid_media_input")
             remaining = sum(bool(item.get("media_text")) for item in items)
             for index, resolved in enumerate(items):
                 original = str(enriched[index].get("text") or "")
@@ -5022,9 +5070,10 @@ class ExternalChannelAdapter:
             def start(conn: sqlite3.Connection) -> None:
                 self._require_lease_conn(conn, claim)
                 conn.execute(
-                    "UPDATE channel_messages SET stage = 'executing', next_attempt_at = ? "
+                    "UPDATE channel_messages SET stage = 'executing', next_attempt_at = ?, "
+                    "execution_backend = CASE WHEN interruptions > 0 THEN execution_backend ELSE ? END "
                     "WHERE lease_token = ? AND status = 'running'",
-                    (lease_deadline, claim.lease_token),
+                    (lease_deadline, self._execution_backend(plan), claim.lease_token),
                 )
 
             await self._ledger.run(start)
@@ -5249,6 +5298,19 @@ class ExternalChannelAdapter:
         for it in claim.items:
             it["prompt_taken_session"] = clean_session
 
+    def _execution_backend(self, plan: _TurnPlan) -> str:
+        """Choose the execution lane from sealed ingress and current policy."""
+        return "core" if (
+            self._owner_core_turn is not None
+            and plan.plugin_id == f"@host:{plan.platform}"
+            and plan.chat_type == "dm" and plan.trust_tier == "T1"
+            and bool(plan.claim.items) and all(
+                not item.get("is_system_wake") and not item.get("synthetic_sender")
+                and str(item.get("sender_id") or "") == plan.peer_sender_id
+                for item in plan.claim.items
+            )
+        ) else "scoped"
+
     async def _execute_turn(self, plan: _TurnPlan, turn: _TurnRun) -> DialogueTurnResult | None:
         """Run the dialogue turn (once more after a short pause if the session reported busy)."""
         policy = plan.policy
@@ -5272,16 +5334,15 @@ class ExternalChannelAdapter:
             "extra_tools": turn.extra_tools,
         }
         claim = plan.claim
-        use_live_core = (
-            self._owner_core_turn is not None
-            and plan.plugin_id == f"@host:{plan.platform}"
-            and plan.chat_type == "dm" and plan.trust_tier == "T1"
-            and bool(claim.items) and all(
-                not item.get("is_system_wake") and not item.get("synthetic_sender")
-                and str(item.get("sender_id") or "") == plan.peer_sender_id
-                for item in claim.items
-            )
-        )
+        backend = self._execution_backend(plan)
+        if claim.interrupted and plan.plugin_id == f"@host:{plan.platform}":
+            # A changed binding must never turn recovery into a fresh generation
+            # on a different backend. Unknown pre-migration executions fail closed.
+            recorded = {item.get("execution_backend", "") for item in claim.items}
+            if recorded != {backend}:
+                return DialogueTurnResult(ok=False, fallback=False, tool_used=True,
+                                          reason="core_delivery_unknown")
+        use_live_core = backend == "core"
         media_resolved = False
         accepts_usage_sink = False
         try:
@@ -5312,6 +5373,20 @@ class ExternalChannelAdapter:
                     # Keep admission, leases, live trust checks and durable outbox
                     # settlement on the same path as every other platform turn.
                     turn.mark_owner_private_delivered()
+                    # ASR writeback can complete before a confirmed-unstarted
+                    # busy result. Refresh hints even on this lease's short retry.
+                    def refreshed_speech(conn):
+                        self._require_lease_conn(conn, claim)
+                        return {int(row["id"]): restore_content(row["content_json"])
+                                for row in conn.execute(
+                                    "SELECT id,content_json FROM channel_messages WHERE lease_token=? AND status='running'",
+                                    (claim.lease_token,),
+                                )}
+                    latest = await self._ledger.run(refreshed_speech)
+                    for item in claim.items:
+                        stored = latest.get(item["id"], {}).get("host_audio_transcripts")
+                        if stored:
+                            item["content"] = {**(item.get("content") or {}), "host_audio_transcripts": stored}
                     result = await self._owner_core_turn(
                         character=plan.lanlan_name, platform=plan.platform,
                         sender_id=plan.peer_sender_id, chat_id=plan.external_chat_id,
@@ -5340,10 +5415,13 @@ class ExternalChannelAdapter:
                         media_images = await resolve_batch_media(
                             character=plan.lanlan_name, batch=media_batch, allow_images=allow_images,
                         )
-                        turn.incoming_section = self._render_incoming_section(
-                            media_batch, chat_type=plan.chat_type, platform=plan.platform,
-                            canonical_items=claim.items,
-                        )
+                        try:
+                            turn.incoming_section = self._render_incoming_section(
+                                media_batch, chat_type=plan.chat_type, platform=plan.platform,
+                                canonical_items=claim.items,
+                            )
+                        except ValueError:
+                            return DialogueTurnResult(ok=False, fallback=False, reason="invalid_media_input")
                         turn.incoming_tokens = count_tokens(turn.incoming_section)
                         if media_images:
                             turn_call_kwargs["images"] = media_images

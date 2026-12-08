@@ -473,3 +473,23 @@ async def test_first_native_capability_needs_real_binding_not_task_model(tmp_pat
         assert await host.ledger.get_channel_binding("Neko", "ext_qq_official_group", "room") is None
     finally:
         await host.shutdown()
+
+
+@pytest.mark.parametrize("native", [True, False])
+async def test_cold_persisted_conversation_route_does_not_use_task_model(tmp_path, monkeypatch, native):
+    from nekopower.host.channel import probe_cold_dialogue_capabilities
+    from utils import dialogue_model
+    host = make_host(tmp_path, character_model_provider=AsyncMock(return_value=MAIN))
+    try:
+        session = await bind(host, enabled=native)
+        await host.ledger.update_session(session.id, model_tier="conversation", model_slot="", model_ident="old-model")
+    finally:
+        await host.shutdown()
+    monkeypatch.setattr(dialogue_model, "configured_character_model", AsyncMock(return_value=MAIN))
+    agent = AsyncMock(side_effect=AssertionError("cold conversation must not use task model"))
+    result = await probe_cold_dialogue_capabilities(root=tmp_path / "nekopower", lanlan_name="Neko",
+        channel_kind="ext_qq_official_group", session_key="room", agent_config=agent)
+    assert result["ready"] is native
+    if not native:
+        assert result["reason"] == "character_api_not_ready"
+    agent.assert_not_awaited()

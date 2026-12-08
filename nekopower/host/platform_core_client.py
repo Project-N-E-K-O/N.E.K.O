@@ -40,6 +40,7 @@ async def run_owner_core_turn(*, character, platform, sender_id, chat_id, batch)
         logger.warning("[PlatformCore] signing failed: %s", type(exc).__name__)
         return DialogueTurnResult(ok=False, fallback=False, reason="session_busy")
     contents = [item.get("content") or {"text": str(item.get("text") or "")} for item in batch]
+    stored_transcriptions = [dict(c.get("host_audio_transcripts") or {}) for c in contents]
     # Keep the Core request fingerprint stable after durable ASR writeback.
     contents = [{k: v for k, v in content.items() if k != "host_audio_transcripts"}
                 for content in contents]
@@ -51,7 +52,8 @@ async def run_owner_core_turn(*, character, platform, sender_id, chat_id, batch)
                   and len(json.dumps(contents, ensure_ascii=False)) <= settings.PLATFORM_MEDIA_WIRE_CHARS)
     # Oversized structured batches use the honest metadata-only prompt rather
     # than a 422 which could otherwise be mistaken for uncertain delivery.
-    media_payload = {"contents": contents, "message_ids": [item["id"] for item in batch]} if has_media and media_fits else {}
+    media_payload = {"contents": contents, "message_ids": [item["id"] for item in batch],
+                     "stored_transcriptions": stored_transcriptions} if has_media and media_fits else {}
     started_at = time.monotonic()
     try:
         response = await get_internal_http_client().post(
@@ -109,11 +111,18 @@ async def resolve_batch_media(*, character, batch, allow_images=True):
         texts, images = result["media_texts"], result["images"]
         if len(texts) != len(batch) or not all(isinstance(t, str) for t in texts):
             raise ValueError("invalid_media_result")
+        speech = result.get("transcripts")
+        if speech is not None and (len(speech) != len(batch) or not all(
+            isinstance(words, list) and all(isinstance(word, str) for word in words) for words in speech
+        )):
+            raise ValueError("invalid_media_speech")
         guidance = str(result.get("guidance") or "")
         for index, (item, text) in enumerate(zip(batch, texts)):
             # Explicit deltas, not a second copy of the accepted body. The
             # adapter budgets each message fairly without parsing rendered JSON.
             item["media_text"] = (guidance + "\n" if index == 0 else "") + text
+            if speech is not None:
+                item["speech"] = speech[index]
         return images
     except Exception:
         # Existing metadata-only text explicitly says bodies have not been read.

@@ -255,7 +255,10 @@ def _read_cold_channel_binding(
     try:
         conn.row_factory = sqlite3.Row
         row = conn.execute(
-            "SELECT s.preset, s.model_set, s.model_slot, s.model_ident, s.model_tier, a.dismissed_at "
+            "SELECT s.preset, s.model_set, s.model_slot, s.model_ident, s.model_tier, a.dismissed_at, "
+            "EXISTS(SELECT 1 FROM plugin_platform_bindings p WHERE p.enabled=1 "
+            "AND p.plugin_id='@host:' || p.platform "
+            "AND cb.channel_kind IN ('ext_' || p.platform || '_dm', 'ext_' || p.platform || '_group')) AS native "
             "FROM channel_bindings cb "
             "JOIN sessions s ON s.id = cb.session_id "
             "LEFT JOIN agents a ON a.id = s.agent_id AND a.session_id = s.id "
@@ -322,7 +325,12 @@ async def probe_cold_dialogue_capabilities(
         model_slot = str(bound_row.get("model_slot") or "")
         model_tier = str(bound_row.get("model_tier") or "")
         model_set = str(bound_row.get("model_set") or "")
-        if model_ident:
+        if model_tier == "conversation" and not model_set:
+            from nekopower.host.platform_dialogue_models import character_model_choice, unavailable_character_model
+            from utils.dialogue_model import configured_character_model
+            choice = (await character_model_choice(configured_character_model)
+                      if bound_row.get("native") else unavailable_character_model())
+        elif model_ident:
             try:
                 choice = await role_models.again(model_slot, model_ident, model_tier)
             except SlotUnavailable as exc:
@@ -344,7 +352,7 @@ async def probe_cold_dialogue_capabilities(
             "supports_images": False,
             "free": False,
             "custom_slot": False,
-            "reason": "agent_api_not_ready",
+            "reason": "character_api_not_ready" if choice.tier == "conversation" else "agent_api_not_ready",
         }
     supports_images = bool(choice.config.get("supports_images", True))
     if supports_images:
@@ -987,7 +995,7 @@ class ChannelService:
                 if not isinstance(identity_instructions, str) or not identity_instructions.strip():
                     raise ValueError("empty_character_persona")
             except asyncio.TimeoutError:
-                return DialogueTurnResult(ok=False, fallback=True, session_id=session.id, reason="timeout")
+                return DialogueTurnResult(ok=False, fallback=True, session_id=session.id, reason="character_persona_unavailable")
             except Exception as exc:
                 logger.warning("[Dialogue] character projection unavailable (type=%s)", type(exc).__name__)
                 # Never silently answer as a different/default character.

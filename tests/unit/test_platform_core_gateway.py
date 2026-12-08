@@ -1200,3 +1200,33 @@ async def test_supplied_speech_survives_media_budgets_in_core_and_history(monkey
     assert captured[0]["data"].startswith(expected)
     downloader.assert_not_awaited()
     transcriber.assert_not_awaited()
+
+
+async def test_durable_host_speech_reused_after_media_cache_loss():
+    from utils.platform_media import PlatformMediaResolver
+    manager = Manager()
+    download = AsyncMock(side_effect=AssertionError("expired voice must not be downloaded"))
+    transcribe = AsyncMock(side_effect=AssertionError("ASR must not run twice"))
+    resolver = PlatformMediaResolver(transcribe, downloader=download)
+    persist = AsyncMock(return_value=True)
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True),
+        resolve_media=resolver.resolve, persist_speech=persist)
+    content = {"text": "body", "attachments": [{"type": "audio", "url": "expired"}]}
+    result = await gateway.submit(request(contents=[content], message_ids=[1], stored_transcriptions=[{"0": "original speech"}]))
+    assert result["ok"] and manager.calls == 1
+    assert "original speech" in manager.history[-1]
+    download.assert_not_awaited()
+    transcribe.assert_not_awaited()
+    persist.assert_awaited_once()
+    assert "transcript" not in content["attachments"][0]
+
+
+async def test_unverified_stored_speech_never_reaches_resolver_or_core():
+    manager = Manager()
+    resolve = AsyncMock()
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True),
+        resolve_media=resolve, persist_speech=AsyncMock(return_value=False))
+    result = await gateway.submit(request(contents=[{"attachments": [{"type": "audio"}]}],
+                                           message_ids=[1], stored_transcriptions=[{"0": "unverified"}]))
+    assert result["reason"] == "session_busy" and manager.calls == 0
+    resolve.assert_not_awaited()

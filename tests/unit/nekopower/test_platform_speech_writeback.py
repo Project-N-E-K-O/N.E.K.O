@@ -168,3 +168,16 @@ async def test_overlong_core_input_does_not_discard_successful_speech():
     assert result["reason"] == "invalid_core_input" and result["started"] is False
     persist.assert_awaited_once()
     assert manager.calls == 0
+
+
+async def test_unbind_queued_before_sql_callback_prevents_speech_write(tmp_path, monkeypatch):
+    async with setup(tmp_path) as s:
+        adapter, content, mid = await prepare(s)
+        original = s.ledger.run
+        async def queued(work, *args, **kwargs):
+            adapter._owner_unbind_epoch[("qq_official", "owner")] = 1
+            return await original(work, *args, **kwargs)
+        monkeypatch.setattr(s.ledger, "run", queued)
+        speech = [{"message_id": mid, "content_hash": platform_content_fingerprint(content), "transcripts": {"0": "secret"}}]
+        assert await adapter.authorize_owner_core(**admission(), speech=speech) is False
+        assert "host_audio_transcripts" not in await stored(s, mid)
