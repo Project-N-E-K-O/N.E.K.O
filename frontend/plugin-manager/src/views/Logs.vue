@@ -3,7 +3,9 @@
     <el-card data-yui-guide-id="logs-card">
       <template #header>
         <div class="card-header" data-yui-guide-id="logs-card-header">
-          <span data-yui-guide-id="logs-title">{{ isServerLog ? $t('logs.serverLogs') : $t('logs.pluginLogs') + ': ' + pluginId }}</span>
+          <span class="logs-title" data-yui-guide-id="logs-title">
+            <span class="nk-capbox">{{ isServerLog ? $t('logs.serverLogs') : $t('logs.pluginLogs') + ': ' + pluginId }}</span>
+          </span>
           <el-button :icon="Refresh" data-yui-guide-id="logs-refresh" @click="viewer?.refresh()" :loading="viewer?.loading">
             {{ $t('common.refresh') }}
           </el-button>
@@ -63,6 +65,17 @@ const isServerLog = computed(() => pluginId.value === '_server')
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: var(--nk-s-3);
+}
+
+.logs-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nk-s-2);
+  font: var(--nk-type-page-title);
+  letter-spacing: var(--nk-type-page-title-track);
+  color: var(--nk-ink);
+  min-width: 0;
 }
 </style>
 

@@ -120,8 +120,6 @@
               v-else-if="!isProtectedKey(k) && isOverriddenKey(k)"
               :disabled="fieldReadOnly(k)"
               size="small"
-              type="primary"
-              text
               @click="resetObjectKey(k)"
             >
               {{ t('common.reset') }}
@@ -131,7 +129,6 @@
               :disabled="fieldReadOnly(k)"
               size="small"
               type="danger"
-              text
               @click="removeObjectKey(k)"
             >
               {{ t('common.delete') }}
@@ -140,7 +137,7 @@
         </div>
 
         <div class="add">
-          <el-button size="small" :text="compact" :disabled="isReadOnly" @click="openAddKey">
+          <el-button size="small" :disabled="isReadOnly" @click="openAddKey">
             {{ t('plugins.addField') }}
           </el-button>
         </div>
@@ -167,7 +164,7 @@
           </el-form-item>
         </el-form>
         <template #footer>
-          <el-button @click="addKeyDialog = false">{{ t('common.cancel') }}</el-button>
+          <el-button text @click="addKeyDialog = false">{{ t('common.cancel') }}</el-button>
           <el-button type="primary" @click="confirmAddKey">{{ t('common.confirm') }}</el-button>
         </template>
       </el-dialog>
@@ -206,7 +203,6 @@
             <el-button
               size="small"
               type="danger"
-              text
               :disabled="isReadOnly"
               @click="removeArrayIndex(idx)"
             >
@@ -921,9 +917,9 @@ function confirmAddKey() {
 
 .obj,
 .arr {
-  border-left: 2px solid var(--el-border-color-lighter);
+  border-left: 2px solid var(--nk-line);
   padding-left: 14px;
-  margin: 6px 0 12px;
+  margin: 6px 0 var(--nk-s-3);
 }
 
 .row {
@@ -935,7 +931,7 @@ function confirmAddKey() {
 }
 
 .row + .row {
-  border-top: 1px dashed var(--el-border-color-lighter);
+  border-top: 1px dashed var(--nk-line);
 }
 
 .k {
@@ -956,11 +952,12 @@ function confirmAddKey() {
   overflow-wrap: anywhere;
 }
 .field-title {
-  font-weight: 600;
+  font-weight: 500;
+  color: var(--nk-ink);
 }
 .field-description {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-xs);
   font-weight: 400;
   white-space: pre-wrap;
 }
@@ -972,8 +969,10 @@ function confirmAddKey() {
   min-width: 0;
 }
 .field-key {
-  font-size: 11px;
-  color: var(--el-text-color-secondary);
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  letter-spacing: 0;
+  color: var(--nk-ink-2);
 }
 
 .v {
@@ -990,19 +989,19 @@ function confirmAddKey() {
 }
 
 .add {
-  margin-top: 12px;
+  margin-top: var(--nk-s-3);
 }
 
 .diff-added {
-  background: color-mix(in srgb, var(--el-color-success) 12%, transparent);
+  background: var(--nk-ok-soft);
 }
 
 .diff-modified {
-  background: color-mix(in srgb, var(--el-color-warning) 14%, transparent);
+  background: var(--nk-warn-soft);
 }
 
 .diff-deleted {
-  background: color-mix(in srgb, var(--el-color-danger) 10%, transparent);
+  background: var(--nk-danger-soft);
 }
 
 .input-wrap {
@@ -1118,12 +1117,12 @@ function confirmAddKey() {
 }
 .compact .input-wrap :deep(.el-input__wrapper) {
   min-height: 32px;
-  border-radius: 6px;
-  background: var(--el-bg-color);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-solid);
 }
 .compact .input-wrap :deep(.el-input__inner),
 .compact .input-wrap :deep(.el-textarea__inner) {
-  font-size: 14px;
+  font-size: var(--nk-fs-sm);
   text-align: left;
 }
 .compact .input-wrap :deep(.el-input-number__increase) {
@@ -1133,22 +1132,25 @@ function confirmAddKey() {
   border-radius: 0 0 7px 0;
 }
 .compact.is-root > .obj {
-  gap: 20px;
+  gap: var(--nk-s-5);
 }
 .compact.is-root > .obj > .section-row {
   grid-column: 1 / -1;
   grid-template-columns: minmax(0, 1fr) auto;
-  padding: 16px;
-  gap: 16px 12px;
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 12px;
-  background: var(--el-bg-color);
+  padding: var(--nk-s-4);
+  gap: var(--nk-s-4) var(--nk-s-3);
+  border: 1px solid var(--nk-card-edge);
+  border-radius: var(--nk-r-card);
+  background: var(--nk-card);
+  box-shadow: var(--nk-card-shadow);
 }
 .compact.is-root > .obj > .section-row > .k {
-  font-size: 16px;
+  font: var(--nk-type-card);
+  letter-spacing: var(--nk-type-card-track);
+  color: var(--nk-ink);
 }
 .compact.is-root > .obj > .section-row > .k label {
-  font-weight: 600;
+  font: inherit;
 }
 .compact.is-root > .obj > .section-row > .ops {
   grid-column: 2;
@@ -1164,13 +1166,13 @@ function confirmAddKey() {
 }
 .compact > .obj > .table-row {
   grid-template-columns: minmax(0, 1fr) auto;
-  gap: 16px;
+  gap: var(--nk-s-4);
 }
 .compact > .obj > .table-row > .v {
   grid-column: 1 / -1;
   grid-row: 2;
   padding-left: 18px;
-  border-left: 2px solid var(--el-border-color-lighter);
+  border-left: 2px solid var(--nk-line);
 }
 .compact > .obj > .table-row > .ops {
   grid-column: 2;
@@ -1179,10 +1181,10 @@ function confirmAddKey() {
 .compact > .obj > .boolean-row {
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: 8px;
-  padding: 12px 14px;
-  background: var(--el-fill-color-extra-light);
-  border-radius: 8px;
+  gap: var(--nk-s-2);
+  padding: var(--nk-s-3) 14px;
+  background: var(--nk-card);
+  border-radius: var(--nk-r-row);
   min-height: 56px;
   align-self: end;
 }
@@ -1211,10 +1213,10 @@ function confirmAddKey() {
 .compact .source-note {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 8px;
+  gap: var(--nk-s-1) var(--nk-s-2);
   margin-top: 7px;
-  color: var(--el-text-color-secondary);
-  font-size: 11px;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-xs);
 }
 .compact .source-note > span + span {
   max-width: 100%;
@@ -1226,11 +1228,11 @@ function confirmAddKey() {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--el-color-primary);
+  background: var(--nk-primary);
   flex-shrink: 0;
 }
 .compact > .obj > .unsaved-row:not(.section-row):not(.table-row) > .k {
-  color: var(--el-color-primary);
+  color: var(--nk-primary-ink);
 }
 .compact .diff-added,
 .compact .diff-modified,
@@ -1240,20 +1242,16 @@ function confirmAddKey() {
 .compact > .obj > .add,
 .compact > .arr > .add {
   grid-column: 1 / -1;
-  margin: -6px 0 0;
+  margin: 0;
   padding: 0;
-}
-.compact .add > .el-button {
-  color: var(--el-text-color-secondary);
-  margin-left: -10px;
 }
 .compact > .arr > .row {
   display: grid;
   grid-template-columns: 26px minmax(0, 1fr) auto;
-  gap: 12px;
+  gap: var(--nk-s-3);
   align-items: start;
   padding: 10px 0;
-  border-top: 1px solid var(--el-border-color-extra-light);
+  border-top: 1px solid var(--nk-line);
 }
 .compact > .obj > .row:hover > .v > .field-value-line :deep(.more-actions),
 .compact > .obj > .row:focus-within > .v > .field-value-line :deep(.more-actions),

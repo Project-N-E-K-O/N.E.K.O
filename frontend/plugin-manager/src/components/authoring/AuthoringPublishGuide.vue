@@ -64,41 +64,43 @@ function unsafeNote(id: GuideNoteId | undefined) {
 .authoring-guide {
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-xs);
+  gap: var(--nk-s-1);
 }
 .authoring-guide__summary {
   margin: 0;
-  color: var(--el-text-color-regular);
+  color: var(--nk-ink-2);
   line-height: 1.7;
 }
 .authoring-guide__details {
-  border: 1px solid var(--surface-border);
-  border-radius: var(--radius-control);
-  background: var(--surface-card);
+  border: 1px solid var(--nk-card-edge);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-card);
 }
 .authoring-guide__details > summary {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 6px var(--spacing-sm);
-  color: var(--el-color-primary);
-  font-weight: 600;
+  padding: 6px var(--nk-s-2);
+  color: var(--nk-primary-ink);
+  font-weight: 500;
   cursor: pointer;
 }
 .authoring-guide__body {
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-md);
-  padding: 0 var(--spacing-md) var(--spacing-md);
+  gap: var(--nk-s-4);
+  padding: 0 var(--nk-s-4) var(--nk-s-4);
 }
 .authoring-guide__section {
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-xs);
+  gap: var(--nk-s-1);
 }
 .authoring-guide__section h4 {
-  margin: var(--spacing-xs) 0 0;
-  font-size: 14px;
+  margin: var(--nk-s-1) 0 0;
+  font-size: var(--nk-fs-sm);
+  font-weight: 500;
+  color: var(--nk-ink);
 }
 .authoring-guide__section p,
 .authoring-guide__section ol {
@@ -111,6 +113,6 @@ function unsafeNote(id: GuideNoteId | undefined) {
 .authoring-guide__links {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--spacing-md);
+  gap: var(--nk-s-4);
 }
 </style>

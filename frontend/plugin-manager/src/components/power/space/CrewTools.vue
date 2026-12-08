@@ -21,7 +21,7 @@
       </el-form>
       <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon data-testid="crew-error" />
       <template #footer>
-        <el-button @click="adding = false">{{ t('common.cancel') }}</el-button>
+        <el-button text @click="adding = false">{{ t('common.cancel') }}</el-button>
         <el-button type="primary" :loading="busy" :disabled="!offered" data-testid="member-make" @click="add">{{ t('power.home.make') }}</el-button>
       </template>
     </el-dialog>
@@ -31,7 +31,7 @@
       <p class="muted">{{ t('power.crew.leaderHint') }}</p>
       <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon data-testid="crew-error" />
       <template #footer>
-        <el-button @click="leading = false">{{ t('common.cancel') }}</el-button>
+        <el-button text @click="leading = false">{{ t('common.cancel') }}</el-button>
         <el-button type="primary" :loading="busy" data-testid="leader-confirm" @click="lead">{{ t('power.crew.leaderMake') }}</el-button>
       </template>
     </el-dialog>

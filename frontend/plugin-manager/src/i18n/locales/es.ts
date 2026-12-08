@@ -54,11 +54,8 @@ export default {
     noData: 'Sin datos',
     unknown: 'Desconocido',
     nA: 'N/D',
-    chooseTheme: 'Elegir tema',
-    lightModeNeko: 'Modo claro (N.E.K.O)',
-    lightModePaper: 'Modo claro (papel)',
-    darkModeNeko: 'Modo oscuro (N.E.K.O)',
-    darkModeGraphite: 'Modo oscuro (grafito)',
+    switchToLight: 'Cambiar a Ventana clara',
+    switchToDark: 'Cambiar a Luz estelar',
     logoutConfirmTitle: 'Aviso',
     disconnected: 'Servidor desconectado',
     languageAuto: 'Automático'

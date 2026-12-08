@@ -97,7 +97,7 @@
     </div>
     <template #footer
       ><div class="authoring-dialog-footer">
-        <el-button :disabled="busy" @click="emit('update:visible', false)">{{
+        <el-button text :disabled="busy" @click="emit('update:visible', false)">{{
           t('common.cancel')
         }}</el-button>
         <div>

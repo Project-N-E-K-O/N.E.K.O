@@ -43,7 +43,6 @@
               >
               <el-button
                 type="danger"
-                text
                 :icon="Delete"
                 :disabled="busy"
                 @click="confirmRemove(current)"

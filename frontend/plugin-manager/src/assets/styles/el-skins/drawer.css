@@ -1,0 +1,3 @@
+/** Element Plus Drawer「晴窗与星辉」皮肤（随 el-drawer 按需共置）。 */
+:root .el-drawer { background-color: var(--nk-surface-solid); background-image: var(--nk-glass-ice); border-left: var(--nk-stroke) solid var(--nk-line-strong); box-shadow: var(--nk-shadow-2); color: var(--nk-ink); }
+:root .el-drawer__title { font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); color: var(--nk-ink); }

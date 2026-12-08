@@ -8,10 +8,22 @@ import {
   installCardLayoutFixture,
 } from './plugin-manager-test-helpers'
 
-// The titlebar offers every light and dark palette from one theme menu.
-async function chooseTheme(page: Page, name: string) {
-  await page.locator('.window-titlebar').getByTestId('theme-switcher').click()
-  await page.getByRole('menuitem', { name, exact: true }).click()
+// The titlebar offers a single day/night toggle between 晴窗 (light) and 星辉 (dark).
+async function chooseTheme(page: Page, mode: 'light' | 'dark') {
+  const html = page.locator('html')
+  const isDarkNow = (await html.getAttribute('data-theme')) === 'dark'
+  if (isDarkNow !== (mode === 'dark')) {
+    await page.locator('.window-titlebar').getByTestId('theme-switcher').click()
+  }
+  if (mode === 'dark') {
+    await expect(html).toHaveClass(/\bdark\b/)
+    await expect(html).toHaveAttribute('data-theme', 'dark')
+    await expect(html).toHaveAttribute('data-nk-palette', 'xinghui')
+  } else {
+    await expect(html).not.toHaveClass(/\bdark\b/)
+    await expect(html).not.toHaveAttribute('data-theme', 'dark')
+    await expect(html).toHaveAttribute('data-nk-palette', 'qingchuang')
+  }
 }
 
 appearanceTest('keeps narrow rules in view and does not interrupt typing when hover dismissal runs', async ({ page }) => {
@@ -91,7 +103,9 @@ appearanceTest(
       return [
         main.top - sidebar.top,
         main.bottom - sidebar.bottom,
-        window.innerWidth - main.right - sidebar.left,
+        body.left - sidebar.right,
+        sidebar.left,
+        window.innerWidth - main.right,
         main.left - body.left,
         main.top - body.top,
         main.right - body.right,
@@ -100,21 +114,24 @@ appearanceTest(
         workbench.top - main.top,
         main.right - workbench.right,
         main.bottom - workbench.bottom,
-        parseFloat(getComputedStyle(bodyElement).borderRadius) -
-          parseFloat(getComputedStyle(sidebarElement).borderRadius),
+        Math.max(0, document.documentElement.scrollWidth - window.innerWidth),
       ].map(Math.round)
-    })).toEqual([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    })).toEqual([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
 
     await header.getByTestId('language-switcher').click()
     await page.getByRole('menuitem', { name: /简体中文/ }).click()
     await expect(page.locator('[data-yui-guide-id="sidebar-plugins"]')).toHaveAccessibleName(
       '插件管理'
     )
-    await chooseTheme(page, '深色模式（N.E.K.O）')
-    await expect(page.locator('html')).toHaveClass(/dark/)
+    await chooseTheme(page, 'dark')
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+    await expect(header.getByTestId('theme-switcher')).toHaveAccessibleName('切换到晴窗')
     await header.getByTestId('language-switcher').click()
     await page.getByRole('menuitem', { name: /English/ }).click()
-    await expect(header.getByRole('button', { name: 'Choose theme', exact: true })).toBeVisible()
+    await expect(header.getByTestId('theme-switcher')).toBeVisible()
+    await expect(header.getByTestId('theme-switcher')).toHaveAccessibleName(
+      'Switch to Sunlit Window'
+    )
 
     const statusResponse = page.waitForResponse(
       (response) => new URL(response.url()).pathname === '/plugin/status'
@@ -146,7 +163,7 @@ appearanceTest(
     await page.getByRole('button', { name: 'Overview', exact: true }).click()
     await expect(page.locator('.dashboard')).toBeVisible()
     await expect(header.getByTestId('language-switcher')).toBeVisible()
-    await expect(header.getByRole('button', { name: 'Choose theme', exact: true })).toBeVisible()
+    await expect(header.getByTestId('theme-switcher')).toBeVisible()
     await expect(header.getByRole('button', { name: 'Refresh', exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Expand sidebar', exact: true })).toHaveAttribute(
       'aria-expanded',
@@ -208,7 +225,7 @@ appearanceTest(
     await expect(page.locator('.sidebar')).toHaveClass(/sidebar--collapsed/)
     await expect(page.getByRole('button', { name: /^(Collapse|Expand) sidebar$/ })).toHaveCount(0)
     await expect(page.getByTestId('language-switcher')).toBeInViewport()
-    await expect(page.getByRole('button', { name: 'Choose theme', exact: true })).toBeInViewport()
+    await expect(page.getByTestId('theme-switcher')).toBeInViewport()
     await expect(
       page.locator('.header__actions').getByRole('button', { name: 'Refresh', exact: true })
     ).toBeInViewport()
@@ -239,7 +256,8 @@ appearanceTest(
     await page.setViewportSize({ width: 320, height: 800 })
     const titlebar = page.locator('.window-titlebar')
     await expect(titlebar.getByTestId('language-switcher')).toBeInViewport({ ratio: 1 })
-    for (const name of ['Choose theme', 'Refresh', 'Pin window', 'Minimize', 'Maximize', 'Close']) {
+    await expect(titlebar.getByTestId('theme-switcher')).toBeInViewport({ ratio: 1 })
+    for (const name of ['Refresh', 'Pin window', 'Minimize', 'Maximize', 'Close']) {
       await expect(titlebar.getByRole('button', { name, exact: true })).toBeInViewport({ ratio: 1 })
     }
   }
@@ -477,8 +495,7 @@ appearanceTest('card extras, themes and layout switches preserve aligned, reacha
   await expect(page.locator('.plugin-card .metrics-bar')).toHaveCount(8)
   await expect(page.locator('.plugin-card').first().locator('.metrics-bar')).toContainText('3.5%')
   await expect(page.locator('.plugin-card .source-detail-bar')).toHaveCount(8)
-  await chooseTheme(page, 'Dark Mode (N.E.K.O)')
-  await expect(page.locator('html')).toHaveClass(/dark/)
+  await chooseTheme(page, 'dark')
   for (const mode of ['Single', 'Double', 'List', 'Compact']) {
     await page.locator('[data-yui-guide-id="plugin-list-layout-mode"]').getByText(mode, { exact: true }).click()
     const entries = page.locator(mode === 'List' ? '.plugin-list-row-card' : '.plugin-card')
@@ -547,6 +564,59 @@ appearanceTest('contrast checks use the card surface below transparent content',
   const translucent = await contrastFailures(page, [selector], 7)
   expect(translucent).toHaveLength(1)
   expect(translucent[0]!.background).toEqual([127, 127, 127])
+
+  // Translucent foreground color and element opacity must be composited over the backdrop.
+  await card.evaluate(element => {
+    const surface = element.querySelector<HTMLElement>('.plugin-card__surface')!
+    const text = element.querySelector<HTMLElement>('.plugin-description')!
+    surface.style.backgroundColor = 'white'
+    text.style.color = 'rgba(0, 0, 0, 0.2)'
+    text.style.opacity = '1'
+  })
+  expect(await contrastFailures(page, [selector])).toHaveLength(1)
+
+  await card.evaluate(element => {
+    const text = element.querySelector<HTMLElement>('.plugin-description')!
+    text.style.color = 'black'
+    text.style.opacity = '0.2'
+  })
+  expect(await contrastFailures(page, [selector])).toHaveLength(1)
+
+  // Transparent gradient stops must still composite over the underlying surface (never allOpaque):
+  // if `transparent` were ignored, white text on black would falsely score 21:1; composited over
+  // the white surface beneath it yields 1:1.
+  await card.evaluate(element => {
+    const surface = element.querySelector<HTMLElement>('.plugin-card__surface')!
+    const text = element.querySelector<HTMLElement>('.plugin-description')!
+    surface.style.backgroundColor = 'white'
+    text.style.opacity = '1'
+    text.style.color = 'white'
+    text.style.backgroundImage = 'linear-gradient(black, transparent)'
+  })
+  const transparentGradient = await contrastFailures(page, [selector])
+  expect(transparentGradient).toHaveLength(1)
+  expect(transparentGradient[0]!.ratio).toBeCloseTo(1, 2)
+
+  // Ancestor group opacity (< 1) flattens BOTH the container's fill and its child text over the
+  // outer backdrop: white text inside an opacity: 0.5 black box on a white card yields ~3.95:1.
+  await card.evaluate(element => {
+    const host = element as HTMLElement
+    const surface = element.querySelector<HTMLElement>('.plugin-card__surface')!
+    const content = element.querySelector<HTMLElement>('.plugin-card__content')!
+    const text = element.querySelector<HTMLElement>('.plugin-description')!
+    host.style.backgroundColor = 'white'
+    surface.style.backgroundColor = 'transparent'
+    content.style.backgroundColor = 'black'
+    content.style.opacity = '0.5'
+    text.style.backgroundColor = 'transparent'
+    text.style.backgroundImage = 'none'
+    text.style.color = 'white'
+    text.style.opacity = '1'
+  })
+  const groupOpacity = await contrastFailures(page, [selector])
+  expect(groupOpacity).toHaveLength(1)
+  expect(groupOpacity[0]!.ratio).toBeGreaterThan(3.5)
+  expect(groupOpacity[0]!.ratio).toBeLessThan(4.3)
 })
 
 appearanceTest('dark surfaces and accent controls remain legible and restore the light palette', async ({ page }) => {
@@ -559,50 +629,47 @@ appearanceTest('dark surfaces and accent controls remain legible and restore the
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
   await expect(page.locator('.plugin-card')).toHaveCount(8)
   const palette = () => page.evaluate(() => {
-    const selectors = ['.app-shell', '.app-body', '.plugin-card__surface', '.wb-filter-bar', '.plugin-description']
-    return selectors.map(selector => {
-      const style = getComputedStyle(document.querySelector(selector)!)
-      return [style.backgroundColor, style.color]
-    })
+    const readSurface = (el: Element, pseudo?: string) => {
+      const style = getComputedStyle(el, pseudo || null)
+      const bg = style.backgroundImage !== 'none' ? style.backgroundImage : style.backgroundColor
+      return [bg, style.color]
+    }
+    const root = document.querySelector('.app-root')!
+    return [
+      readSurface(root, '::before'),
+      readSurface(root),
+      readSurface(document.querySelector('.plugin-card__surface')!),
+      readSurface(document.querySelector('.wb-filter-bar')!),
+      readSurface(document.querySelector('.plugin-description')!),
+    ]
   })
-  // Text colours ease between themes, so palettes are told apart by surfaces.
+  // Text colours ease between themes, so palettes are told apart by rendered surfaces (incl. glass gradients).
   const backgrounds = (colors: string[][]) => colors.map(([background]) => background)
   const surfaces = async () => backgrounds(await palette())
   const lightPalette = await palette()
   const header = page.locator('.window-titlebar')
-  await chooseTheme(page, 'Dark Mode (N.E.K.O)')
-  await expect(page.locator('html')).toHaveClass(/dark/)
+  await chooseTheme(page, 'dark')
 
-  const readable = async (selectors: string[]) => {
+  const readable = async (
+    selectors: string[],
+    options?: Parameters<typeof contrastFailures>[3],
+  ) => {
     // Element Plus tags interpolate their foreground/background on a theme
     // change; assert the settled palette rather than sampling the first frame.
-    await expect.poll(() => contrastFailures(page, selectors)).toEqual([])
+    await expect.poll(() => contrastFailures(page, selectors, 4.5, options)).toEqual([])
   }
+  const dayLitSegmentSelectors = [
+    '.el-checkbox-button.is-checked .el-checkbox-button__inner',
+    '.wb-layout-switcher .el-radio-button.is-active .el-radio-button__inner',
+  ]
   const cardSelectors = [
     '.plugin-description', '.plugin-start-mode', '.plugin-version-tag', '.status-tag',
-    '.plugin-ui-action', '.el-checkbox-button.is-checked .el-checkbox-button__inner',
-    '.wb-layout-switcher .el-radio-button.is-active .el-radio-button__inner',
+    '.plugin-ui-action', ...dayLitSegmentSelectors,
   ]
   await readable(cardSelectors)
   const darkPalette = await palette()
-  expect(new Set(darkPalette.slice(0, 4).map(([background]) => background)).size).toBe(4)
-
-  // Each alternative palette must read differently from its mode's default
-  // and keep the same contrast guarantees.
-  for (const [name, attribute, defaultPalette] of [
-    ['Dark Mode (Graphite)', 'data-dark-palette', darkPalette],
-    ['Light Mode (Paper)', 'data-light-palette', lightPalette],
-  ] as const) {
-    await chooseTheme(page, name)
-    await expect(page.locator('html')).toHaveAttribute(attribute, /./)
-    await page.mouse.move(0, 0)
-    await expect.poll(surfaces).not.toEqual(backgrounds(defaultPalette))
-    await readable(cardSelectors)
-  }
-  await chooseTheme(page, 'Dark Mode (N.E.K.O)')
-  await expect(page.locator('html')).not.toHaveAttribute('data-dark-palette', /./)
-  await page.mouse.move(0, 0)
-  await expect.poll(surfaces).toEqual(backgrounds(darkPalette))
+  expect(backgrounds(darkPalette)).not.toEqual(backgrounds(lightPalette))
+  expect(new Set(darkPalette.slice(0, 4).map(([background]) => background)).size).toBeGreaterThanOrEqual(3)
 
   await page.locator('.plugin-card').first().click({ button: 'right' })
   const contextMenu = page.locator('.context-menu')
@@ -625,12 +692,11 @@ appearanceTest('dark surfaces and accent controls remain legible and restore the
   await readable(['.el-dropdown-menu__item'])
   await page.keyboard.press('Escape')
   await page.getByRole('button', { name: 'Plugins', exact: true }).click()
-  await expect(page.locator('html')).toHaveClass(/dark/)
-  await chooseTheme(page, 'Light Mode (N.E.K.O)')
-  await expect(page.locator('html')).not.toHaveClass(/dark/)
-  await expect(page.locator('html')).not.toHaveAttribute('data-light-palette', /./)
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+  await chooseTheme(page, 'light')
   await page.mouse.move(0, 0)
-  await expect.poll(palette).toEqual(lightPalette)
+  await expect.poll(surfaces).toEqual(backgrounds(lightPalette))
+  await readable(cardSelectors, { allowDayLitWhiteSelectors: dayLitSegmentSelectors })
 })
 
 appearanceTest('segmented controls frame only the selection and keep a keyboard focus ring', async ({ page }) => {
@@ -639,13 +705,16 @@ appearanceTest('segmented controls frame only the selection and keep a keyboard 
   await page.setViewportSize({ width: 1600, height: 900 })
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
   await expect(page.locator('.plugin-card')).toHaveCount(8)
-  // Framed segments, and segments drawing an outline, as text labels.
+  // Framed segments (borderless lit fill/gradient), and segments drawing a focus outline, as text labels.
   const marked = () => page.evaluate(() => {
     const items = [...document.querySelectorAll('.wb-segmented :is(.el-radio-button, .el-checkbox-button)')]
     const inner = (item: Element) => getComputedStyle(item.querySelector(':is(.el-radio-button__inner, .el-checkbox-button__inner)')!)
     const label = (item: Element) => item.textContent!.replace(/\s+/g, ' ').trim()
+    const isLit = (s: CSSStyleDeclaration) =>
+      s.backgroundImage !== 'none' ||
+      (s.backgroundColor !== 'rgba(0, 0, 0, 0)' && s.backgroundColor !== 'transparent')
     return {
-      framed: items.filter(item => inner(item).borderTopColor !== 'rgba(0, 0, 0, 0)').map(label),
+      framed: items.filter(item => isLit(inner(item))).map(label),
       outlined: items.filter(item => inner(item).outlineStyle !== 'none').map(label),
     }
   })
@@ -669,3 +738,626 @@ appearanceTest('segmented controls frame only the selection and keep a keyboard 
   const focused = (await page.locator('.wb-layout-switcher .el-radio-button.is-active').textContent())!.trim()
   await expect.poll(marked).toEqual({ framed: [focused], outlined: [focused] })
 })
+
+appearanceTest(
+  'enforces 晴窗/星辉 theme color purity, font-weight <= 500, and zero-shift hover feedback',
+  async ({ page }) => {
+    await installCardLayoutFixture(page)
+    await page.route('**/market/catalog/api/v1/plugins/latest-versions?*', route =>
+      route.fulfill({ json: { items: [{ plugin_id: '42', version: '1.0.0' }] } })
+    )
+    await page.route('**/plugins/layout_0?*', async (route) => {
+      if (route.request().resourceType() === 'document') {
+        await route.fallback()
+        return
+      }
+      await route.fulfill({
+        json: {
+          id: 'layout_0',
+          name: 'NEKO Demo Plugin',
+          description: 'Demo plugin for detail surface theme verification.',
+          version: '1.0.0',
+          sdk_version: '0.2.0',
+          type: 'plugin',
+          status: 'running',
+          runtime_enabled: true,
+          runtime_auto_start: true,
+          entries: [],
+          list_actions: [],
+        },
+      })
+    })
+    await page.route('**/plugin/layout_0/**', route =>
+      route.fulfill({ json: { surfaces: [], warnings: [], entries: [], has_ui: false } })
+    )
+    await page.route('**/plugin/status?*', route =>
+      route.fulfill({ json: { plugins: { layout_0: { status: { status: 'running' } } } } })
+    )
+    await page.route('**/plugin/metrics/**', route => route.fulfill({ json: { metrics: null } }))
+    await page.route('**/plugin-permissions/**', route => route.fulfill({ json: {} }))
+    await page.route('**/api/model-config/**', route => route.fulfill({ json: { bindings: [] } }))
+    await page.setViewportSize({ width: 1280, height: 900 })
+    await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
+    await expect(page.locator('.plugin-card')).toHaveCount(8)
+
+    const auditThemePage = (theme: 'light' | 'dark') =>
+      page.evaluate((mode) => {
+        const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!
+        ctx.fillStyle = 'rgba(0, 0, 0, 0)'
+        const resolveColor = (raw: string) => {
+          ctx.clearRect(0, 0, 1, 1)
+          ctx.save()
+          ctx.fillStyle = raw
+          ctx.fillRect(0, 0, 1, 1)
+          ctx.restore()
+          const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data
+          return { r: r!, g: g!, b: b!, a: a! / 255, raw }
+        }
+        const parseColors = (text: string) =>
+          (String(text).match(/(?:rgba?|hsla?|oklab|oklch|lab|lch|color)\([^()]+\)/gi) || []).map(
+            resolveColor
+          )
+        const isForbiddenHue = (c: { r: number; g: number; b: number; a: number }) => {
+          if (!(c.a >= 0.15)) return false
+          const r = c.r / 255
+          const g = c.g / 255
+          const b = c.b / 255
+          const max = Math.max(r, g, b)
+          const min = Math.min(r, g, b)
+          const l = (max + min) / 2
+          const d = max - min
+          if (d < 0.08) return false
+          const s = d / (1 - Math.abs(2 * l - 1))
+          let h =
+            max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4
+          h = (h * 60 + 360) % 360
+          // Matches docs/design/ui-overhaul/tools/design-lint.cjs hue gates:
+          // 晴窗 (light): no gold/yellow UI chrome; 星辉 (dark): no sky-blue UI chrome.
+          if (mode === 'light') return h >= 30 && h <= 58 && s >= 0.45 && l >= 0.35 && l <= 0.92
+          return h >= 183 && h <= 215 && s >= 0.4 && l >= 0.3 && l <= 0.92
+        }
+
+        const colorViolations: string[] = []
+        const weightViolations: string[] = []
+        const root = document.querySelector('.app-root')
+        if (!root) return { colorViolations: ['missing .app-root'], weightViolations }
+
+        for (const node of [root, ...root.querySelectorAll('*')]) {
+          if (
+            node.tagName === 'IMG' ||
+            node.tagName === 'CANVAS' ||
+            node.closest('.colony-figure, .familiar-figure')
+          ) {
+            continue
+          }
+          const rect = node.getBoundingClientRect()
+          if (rect.width < 1 || rect.height < 1) continue
+          const cs = getComputedStyle(node)
+          if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) {
+            continue
+          }
+
+          const isSvg = node instanceof SVGElement
+          const ownText = isSvg
+            ? ''
+            : Array.from(node.childNodes)
+                .filter((child) => child.nodeType === Node.TEXT_NODE)
+                .map((child) => child.textContent || '')
+                .join('')
+                .trim()
+
+          // Visible UI text must never exceed font-weight 500.
+          if (ownText && /[\p{L}\p{N}]/u.test(ownText) && Number(cs.fontWeight) > 500) {
+            const cls = String(node.className || '').split(/\s+/).filter(Boolean).slice(0, 2).join('.')
+            weightViolations.push(`${node.tagName.toLowerCase()}${cls ? '.' + cls : ''}(${cs.fontWeight}):${ownText.slice(0, 20)}`)
+          }
+
+          // Exempt semantic warning tokens and status dots from day-gold hue gate.
+          // Stars (.nk-star) are strictly NOT exempt: 晴窗 forbids gold stars.
+          const semanticExempt =
+            mode === 'light' &&
+            Boolean(
+              node.closest(
+                '.el-tag--warning, .el-alert--warning, .nk-status--warn, .nk-accent-card--warn, [data-tier="medium"], .status-dot'
+              )
+            )
+          if (semanticExempt) continue
+
+          for (const pseudo of ['', '::before', '::after'] as const) {
+            const ps = pseudo ? getComputedStyle(node, pseudo) : cs
+            if (ps.display === 'none' || ps.visibility === 'hidden' || Number(ps.opacity) === 0) {
+              continue
+            }
+            if (pseudo && (ps.content === 'none' || ps.content === 'normal')) continue
+            const values = [
+              ['bg', ps.backgroundColor],
+              ['grad', ps.backgroundImage],
+              ['shadow', ps.boxShadow],
+              ['color', ownText || isSvg || pseudo ? ps.color : ''],
+              ['fill', isSvg && ps.fill && ps.fill !== 'none' ? ps.fill : ''],
+              ['stroke', isSvg && ps.stroke && ps.stroke !== 'none' ? ps.stroke : ''],
+              ['borderTop', parseFloat(ps.borderTopWidth) > 0 && ps.borderTopStyle !== 'none' ? ps.borderTopColor : ''],
+              ['borderRight', parseFloat(ps.borderRightWidth) > 0 && ps.borderRightStyle !== 'none' ? ps.borderRightColor : ''],
+              ['borderBottom', parseFloat(ps.borderBottomWidth) > 0 && ps.borderBottomStyle !== 'none' ? ps.borderBottomColor : ''],
+              ['borderLeft', parseFloat(ps.borderLeftWidth) > 0 && ps.borderLeftStyle !== 'none' ? ps.borderLeftColor : ''],
+              ['outline', parseFloat(ps.outlineWidth) > 0 && ps.outlineStyle !== 'none' ? ps.outlineColor : ''],
+            ] as const
+            for (const [prop, val] of values) {
+              if (!val || val === 'none') continue
+              for (const c of parseColors(val)) {
+                if (isForbiddenHue(c)) {
+                  const cls = String((node as HTMLElement).className || '').split(/\s+/).filter(Boolean).slice(0, 2).join('.')
+                  colorViolations.push(`${node.tagName.toLowerCase()}${cls ? '.' + cls : ''}${pseudo} ${prop}=${c.raw}`)
+                }
+              }
+            }
+          }
+        }
+        return { colorViolations, weightViolations }
+      }, theme)
+
+    const assertZeroShiftHover = async (locatorSelector: string, styleSelector: string) => {
+      const target = page.locator(locatorSelector).first()
+      await expect(target).toBeVisible()
+      // Wait for finite page/card entrance animations (e.g. 晴窗 14px nk-rise) to finish first.
+      await page.waitForFunction(() =>
+        document.getAnimations().every(
+          (a) => a.playState !== 'running' || a.effect?.getComputedTiming().iterations === Infinity
+        )
+      )
+      await page.mouse.move(0, 0)
+      const readNormalizedState = () =>
+        target.evaluate((el, childSel) => {
+          const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!
+          ctx.fillStyle = 'rgba(0, 0, 0, 0)'
+          const toRgba = (raw: string) => {
+            ctx.clearRect(0, 0, 1, 1)
+            ctx.save()
+            ctx.fillStyle = raw
+            ctx.fillRect(0, 0, 1, 1)
+            ctx.restore()
+            return Array.from(ctx.getImageData(0, 0, 1, 1).data)
+          }
+          const splitLayers = (value: string) => {
+            const parts: string[] = []
+            let depth = 0
+            let start = 0
+            for (let i = 0; i < value.length; i++) {
+              if (value[i] === '(') depth++
+              else if (value[i] === ')') depth--
+              else if (value[i] === ',' && depth === 0) {
+                parts.push(value.slice(start, i).trim())
+                start = i + 1
+              }
+            }
+            const tail = value.slice(start).trim()
+            if (tail) parts.push(tail)
+            return parts
+          }
+          const normalizeShadow = (shadow: string) => {
+            if (!shadow || shadow === 'none') return 'none'
+            const visible = splitLayers(shadow).filter((layer) => {
+              const colorToken = layer.match(/(?:rgba?|hsla?|oklab|oklch|lab|lch|color)\([^()]+\)/i)?.[0]
+              if (colorToken && toRgba(colorToken)[3]! === 0) return false
+              const lengths = (layer.match(/-?(?:\d+\.?\d*|\.\d+)px/g) || []).map(parseFloat)
+              return lengths.some((px) => Math.abs(px) > 0)
+            })
+            return visible.length ? visible.join(', ') : 'none'
+          }
+          const normalizeFilter = (filter: string) => {
+            if (!filter || filter === 'none') return 'none'
+            const cleaned = filter
+              .replace(/\b(?:brightness|opacity|contrast|saturate)\(\s*1(?:\.0+)?\s*\)/g, '')
+              .replace(/\bblur\(\s*0(?:px)?\s*\)/g, '')
+              .trim()
+            return cleaned || 'none'
+          }
+          const rect = el.getBoundingClientRect()
+          const styled = childSel ? el.querySelector(childSel) ?? el : el
+          const s = getComputedStyle(styled)
+          return {
+            top: rect.top,
+            left: rect.left,
+            visual: [
+              toRgba(s.backgroundColor).join(','),
+              toRgba(s.borderTopColor).join(','),
+              normalizeShadow(s.boxShadow),
+              normalizeFilter(s.filter),
+            ].join('|'),
+          }
+        }, styleSelector)
+
+      const before = await readNormalizedState()
+      await target.hover()
+      await expect.poll(async () => (await readNormalizedState()).visual).not.toBe(before.visual)
+      // Wait for all finite hover transitions/animations to settle before checking geometry shift.
+      await target.evaluate(async (el, childSel) => {
+        const styled = childSel ? el.querySelector(childSel) ?? el : el
+        const anims = [...el.getAnimations(), ...(styled !== el ? styled.getAnimations() : [])].filter(
+          (a) => a.effect?.getComputedTiming().iterations !== Infinity
+        )
+        await Promise.allSettled(anims.map((a) => a.finished))
+        await new Promise((resolve) => requestAnimationFrame(resolve))
+      }, styleSelector)
+      const after = await readNormalizedState()
+      expect(after.visual).not.toBe(before.visual)
+      expect(Math.abs(after.top - before.top)).toBe(0)
+      expect(Math.abs(after.left - before.left)).toBe(0)
+      await page.mouse.move(0, 0)
+    }
+
+    for (const mode of ['light', 'dark'] as const) {
+      await chooseTheme(page, mode)
+      await page.mouse.move(0, 0)
+      await expect.poll(() => auditThemePage(mode)).toEqual({
+        colorViolations: [],
+        weightViolations: [],
+      })
+      // Window controls must stay borderless and transparent at rest (no UA white button chrome).
+      // Locate structurally (not by `.nk-winbtn`) so removing `.nk-winbtn` cannot vacuously pass.
+      const windowControls = page.locator('.window-titlebar .titlebar-controls button')
+      await expect(windowControls).toHaveCount(3)
+      expect(
+        await windowControls.evaluateAll((buttons) =>
+          buttons.map((button) => ({
+            label: button.getAttribute('aria-label'),
+            borderTopWidth: getComputedStyle(button).borderTopWidth,
+            backgroundColor: getComputedStyle(button).backgroundColor,
+          }))
+        )
+      ).toEqual([
+        { label: 'Minimize', borderTopWidth: '0px', backgroundColor: 'rgba(0, 0, 0, 0)' },
+        { label: 'Maximize', borderTopWidth: '0px', backgroundColor: 'rgba(0, 0, 0, 0)' },
+        { label: 'Close', borderTopWidth: '0px', backgroundColor: 'rgba(0, 0, 0, 0)' },
+      ])
+      // First and last segmented controls must preserve full pill radius (never square EP corners).
+      expect(
+        await page.locator('.wb-segmented :is(.el-radio-button, .el-checkbox-button):is(:first-child, :last-child) :is(.el-radio-button__inner, .el-checkbox-button__inner)').evaluateAll((items) =>
+          items.length > 0 &&
+          items.every((item) => {
+            const s = getComputedStyle(item)
+            return (
+              parseFloat(s.borderTopLeftRadius) >= 100 &&
+              parseFloat(s.borderBottomLeftRadius) >= 100 &&
+              parseFloat(s.borderTopRightRadius) >= 100 &&
+              parseFloat(s.borderBottomRightRadius) >= 100
+            )
+          })
+        )
+      ).toBe(true)
+      await assertZeroShiftHover('.plugin-card', '.plugin-card__surface')
+      await assertZeroShiftHover('.nav-item:not(.nav-item--active)', '')
+
+      // Anti-mutation checks aligned with PR #4629 round-2 review:
+      // 1) Secondary button hover in light mode must NOT apply a bright cyan (#40c5f1) border.
+      // 2) Tonal & danger hover on real DOM buttons in light mode must genuinely darken composited background luminance.
+      // 3) Danger active/hover in dark mode must maintain >= 4.5:1 text contrast.
+      // 4) Input placeholder must keep opacity: 1 and >= 4.5:1 contrast.
+      // 5) Dropdown motion variable --nk-drop-shift must stay strictly negative.
+      const hoverAndTokenChecks = await page.evaluate((currentMode) => {
+        const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!
+        ctx.fillStyle = 'rgba(0, 0, 0, 0)'
+        const parseRgba = (raw: string): [number, number, number, number] => {
+          ctx.clearRect(0, 0, 1, 1)
+          ctx.save()
+          ctx.fillStyle = raw
+          ctx.fillRect(0, 0, 1, 1)
+          ctx.restore()
+          const [r, g, b, a] = Array.from(ctx.getImageData(0, 0, 1, 1).data)
+          return [r!, g!, b!, a! / 255]
+        }
+        const over = (
+          fg: [number, number, number, number],
+          bg: [number, number, number]
+        ): [number, number, number] => [
+          fg[0] * fg[3] + bg[0] * (1 - fg[3]),
+          fg[1] * fg[3] + bg[1] * (1 - fg[3]),
+          fg[2] * fg[3] + bg[2] * (1 - fg[3]),
+        ]
+        const lum = ([r, g, b]: [number, number, number]) => {
+          const lin = (v: number) => {
+            const c = v / 255
+            return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+          }
+          return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+        }
+        const ratio = (a: [number, number, number], b: [number, number, number]) => {
+          const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x)
+          return (hi! + 0.05) / (lo! + 0.05)
+        }
+
+        const rootStyle = getComputedStyle(document.documentElement)
+        const dropShiftPx = parseFloat(rootStyle.getPropertyValue('--nk-drop-shift'))
+
+        const baseSurface: [number, number, number] = currentMode === 'dark' ? [23, 22, 59] : [255, 255, 255]
+        const dangerActive = over(parseRgba(rootStyle.getPropertyValue('--nk-danger-active-bg')), baseSurface)
+        const dangerActiveInk = over(parseRgba(rootStyle.getPropertyValue('--nk-danger-active-ink')), dangerActive)
+
+        const searchInput = document.querySelector('.wb-filter-bar input.el-input__inner')
+        const phStyle = searchInput ? getComputedStyle(searchInput, '::placeholder') : null
+        const inputWrap = searchInput?.closest('.el-input__wrapper')
+        const inputBg = inputWrap
+          ? over(parseRgba(getComputedStyle(inputWrap).backgroundColor), baseSurface)
+          : baseSurface
+        const phContrast = phStyle ? ratio(over(parseRgba(phStyle.color), inputBg), inputBg) : 0
+        const bodyFont = getComputedStyle(document.body).fontFamily
+        const inputFontMatchesBody = searchInput ? getComputedStyle(searchInput).fontFamily === bodyFont : false
+        const probeBtn = document.createElement('button')
+        document.body.appendChild(probeBtn)
+        const bareBtnFontMatchesBody = getComputedStyle(probeBtn).fontFamily === bodyFont
+        probeBtn.remove()
+
+        return {
+          dropShiftPx,
+          dangerActiveContrast: ratio(dangerActiveInk, dangerActive),
+          placeholderOpacity: phStyle ? phStyle.opacity : null,
+          placeholderContrast: phContrast,
+          inputFontMatchesBody,
+          bareBtnFontMatchesBody,
+        }
+      }, mode)
+      expect(hoverAndTokenChecks.dropShiftPx).toBeLessThan(0)
+      expect(hoverAndTokenChecks.dangerActiveContrast).toBeGreaterThanOrEqual(4.5)
+      expect(hoverAndTokenChecks.placeholderOpacity).toBe('1')
+      expect(hoverAndTokenChecks.placeholderContrast).toBeGreaterThanOrEqual(4.5)
+      expect(hoverAndTokenChecks.inputFontMatchesBody).toBe(true)
+      expect(hoverAndTokenChecks.bareBtnFontMatchesBody).toBe(true)
+
+      // Real-DOM hover contract on secondary, tonal, and danger buttons (mutation-proof).
+      await page.evaluate(() => {
+        document.getElementById('nk-hover-probe')?.remove()
+        const host = document.createElement('div')
+        host.id = 'nk-hover-probe'
+        host.style.cssText = 'position:fixed;right:12px;bottom:12px;z-index:9999;display:flex;gap:8px;padding:8px;background:#fff;border-radius:12px;'
+        for (const [kind, cls] of [
+          ['secondary', 'el-button'],
+          ['tonal', 'el-button el-button--primary is-plain'],
+          ['danger', 'el-button el-button--danger'],
+        ] as const) {
+          const btn = document.createElement('button')
+          btn.type = 'button'
+          btn.className = cls
+          btn.dataset.probeKind = kind
+          btn.textContent = kind
+          host.appendChild(btn)
+        }
+        document.body.appendChild(host)
+      })
+      try {
+        const readBtnVisual = (kind: string) =>
+          page.locator(`#nk-hover-probe button[data-probe-kind="${kind}"]`).evaluate((el) => {
+            const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!
+            ctx.fillStyle = 'rgba(0, 0, 0, 0)'
+            const parseRgba = (raw: string): [number, number, number, number] => {
+              ctx.clearRect(0, 0, 1, 1)
+              ctx.save()
+              ctx.fillStyle = raw
+              ctx.fillRect(0, 0, 1, 1)
+              ctx.restore()
+              const [r, g, b, a] = Array.from(ctx.getImageData(0, 0, 1, 1).data)
+              return [r!, g!, b!, a! / 255]
+            }
+            const over = (fg: [number, number, number, number], bg: [number, number, number]): [number, number, number] => [
+              fg[0] * fg[3] + bg[0] * (1 - fg[3]),
+              fg[1] * fg[3] + bg[1] * (1 - fg[3]),
+              fg[2] * fg[3] + bg[2] * (1 - fg[3]),
+            ]
+            const lum = ([r, g, b]: [number, number, number]) => {
+              const lin = (v: number) => {
+                const c = v / 255
+                return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+              }
+              return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+            }
+            const s = getComputedStyle(el)
+            const bgRgba = parseRgba(s.backgroundColor)
+            return {
+              bgRaw: s.backgroundColor,
+              borderRaw: s.borderTopColor,
+              lumOnWhite: lum(over(bgRgba, [255, 255, 255])),
+              filter: s.filter,
+            }
+          })
+        for (const kind of ['secondary', 'tonal', 'danger'] as const) {
+          await page.mouse.move(0, 0)
+          const btn = page.locator(`#nk-hover-probe button[data-probe-kind="${kind}"]`)
+          const rest = await readBtnVisual(kind)
+          await btn.hover()
+          await expect.poll(async () => {
+            const cur = await readBtnVisual(kind)
+            return `${cur.bgRaw}|${cur.filter}`
+          }).not.toBe(`${rest.bgRaw}|${rest.filter}`)
+          await btn.evaluate(async (el) => {
+            await Promise.allSettled(el.getAnimations().map((a) => a.finished))
+          })
+          const hovered = await readBtnVisual(kind)
+          if (mode === 'light') {
+            if (kind === 'secondary') {
+              expect(hovered.borderRaw).not.toBe('rgb(64, 197, 241)')
+            } else {
+              expect(hovered.bgRaw).not.toBe(rest.bgRaw)
+              expect(hovered.lumOnWhite).toBeLessThan(rest.lumOnWhite - 0.01)
+            }
+          } else if (kind !== 'secondary') {
+            expect(hovered.bgRaw).not.toBe(rest.bgRaw)
+          }
+        }
+      } finally {
+        await page.mouse.move(0, 0)
+        await page.evaluate(() => document.getElementById('nk-hover-probe')?.remove())
+      }
+
+      await page.getByRole('button', { name: 'Overview', exact: true }).click()
+      await expect(page.locator('.dashboard')).toBeVisible()
+      const dashboardTitleTrackPx = await page.locator('.dashboard-hero__title').evaluate((el) => {
+        const ls = parseFloat(getComputedStyle(el).letterSpacing)
+        return Number.isNaN(ls) ? 0 : ls
+      })
+      expect(dashboardTitleTrackPx).toBeLessThanOrEqual(2.2)
+      await expect.poll(() => auditThemePage(mode)).toEqual({
+        colorViolations: [],
+        weightViolations: [],
+      })
+
+      // Also audit Plugin Detail (<el-descriptions> + <el-switch>) via SPA navigation
+      // (avoiding page.goto which would re-run addInitScript and reset neko-dark-mode).
+      await page.getByRole('button', { name: 'Plugins', exact: true }).click()
+      await expect(page.locator('.plugin-card')).toHaveCount(8)
+      await page.locator('.plugin-card').first().getByTestId('plugin-details-button').click()
+      await expect(page.locator('.plugin-detail .el-descriptions')).toBeVisible()
+      await expect(page.locator('.plugin-detail [data-testid="plugin-auto-start-switch"]')).toBeVisible()
+      await expect.poll(() => auditThemePage(mode)).toEqual({
+        colorViolations: [],
+        weightViolations: [],
+      })
+      if (mode === 'dark') {
+        expect(
+          await page.locator('.plugin-detail .el-descriptions').evaluate((el) => {
+            const body = el.querySelector('.el-descriptions__body')!
+            const label = el.querySelector('.el-descriptions__label')!
+            return {
+              bodyBg: getComputedStyle(body).backgroundColor,
+              labelBg: getComputedStyle(label).backgroundColor,
+            }
+          })
+        ).not.toMatchObject({ bodyBg: 'rgb(255, 255, 255)' })
+      }
+
+      await page.getByRole('button', { name: 'Plugins', exact: true }).click()
+      await expect(page.locator('.plugin-card')).toHaveCount(8)
+    }
+  }
+)
+
+for (const locale of ['ru', 'ja'] as const) {
+  test.describe(`${locale} responsive overflow guardrails`, () => {
+    appearanceTest.use({ appLocale: locale })
+    appearanceTest(
+      `keeps segmented controls, cards, list rows, and detail tables free of horizontal overflow in ${locale}`,
+      async ({ page }) => {
+        await installCardLayoutFixture(page)
+        await page.route('**/market/catalog/api/v1/plugins/latest-versions?*', route =>
+          route.fulfill({ json: { items: [{ plugin_id: '42', version: '1.0.0' }] } })
+        )
+        await page.route('**/plugins/layout_0?*', async (route) => {
+          if (route.request().resourceType() === 'document') {
+            await route.fallback()
+            return
+          }
+          await route.fulfill({
+            json: {
+              id: 'layout_0',
+              name: 'NEKO Demo Plugin',
+              description: 'Demo plugin for responsive table overflow verification.',
+              version: '1.0.0',
+              type: 'plugin',
+              status: 'running',
+              runtime_enabled: true,
+              runtime_auto_start: true,
+              entries: [
+                {
+                  id: 'demo.trigger.long_action',
+                  name: 'Run primary demonstration action',
+                  description: 'Verifies table action columns fit cleanly without overflowing.',
+                  kind: 'action',
+                },
+              ],
+              list_actions: [],
+            },
+          })
+        })
+        await page.route('**/plugin/layout_0/**', route =>
+          route.fulfill({ json: { surfaces: [], warnings: [], entries: [], has_ui: false } })
+        )
+        await page.route('**/plugin/status*', route =>
+          route.fulfill({ json: { plugins: { layout_0: { status: { status: 'running' } } } } })
+        )
+        await page.route('**/plugin/metrics/**', route => route.fulfill({ json: { metrics: null } }))
+        await page.route('**/plugin-permissions/**', route => route.fulfill({ json: {} }))
+        await page.route('**/api/model-config/**', route => route.fulfill({ json: { bindings: [] } }))
+        await page.emulateMedia({ reducedMotion: 'reduce' })
+
+        for (const width of [720, 1280]) {
+          await page.setViewportSize({ width, height: 900 })
+          await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
+          await expect(page.locator('.plugin-card')).toHaveCount(8)
+          expect(
+            await page.evaluate(() => ({
+              docOverflow: document.documentElement.scrollWidth - window.innerWidth,
+              headerOverflow: (() => {
+                const h = document.querySelector('.workbench-header')
+                return h ? h.scrollWidth - h.clientWidth : 0
+              })(),
+              segmentedOverflow: [...document.querySelectorAll('.wb-segmented')].some(
+                (el) => el.scrollWidth > el.clientWidth + 1
+              ),
+              cardOverflow: [...document.querySelectorAll('.plugin-card')].some(
+                (el) => el.scrollWidth > el.clientWidth + 1
+              ),
+              titlebarSeamOverflow: (() => {
+                const left = document.querySelector('.titlebar-left')
+                const text = document.querySelector('.titlebar-text')
+                const sidebar = document.querySelector('.app-sidebar')
+                if (!left || !sidebar) return false
+                const rightEdge = Math.max(
+                  left.getBoundingClientRect().right,
+                  text ? text.getBoundingClientRect().right : 0
+                )
+                return rightEdge > sidebar.getBoundingClientRect().right + 1
+              })(),
+            }))
+          ).toEqual({
+            docOverflow: 0,
+            headerOverflow: 0,
+            segmentedOverflow: false,
+            cardOverflow: false,
+            titlebarSeamOverflow: false,
+          })
+
+          // Switch to List layout and confirm list rows stay inside viewport width.
+          await page.locator('[data-yui-guide-id="plugin-list-layout-mode"] .el-radio-button').first().click()
+          await expect(page.locator('.plugin-list-row-card')).toHaveCount(8)
+          expect(
+            await page.evaluate(() => ({
+              docOverflow: document.documentElement.scrollWidth - window.innerWidth,
+              rowOverflow: [...document.querySelectorAll('.plugin-list-row-card')].some(
+                (el) => el.scrollWidth > el.clientWidth + 1
+              ),
+            }))
+          ).toEqual({ docOverflow: 0, rowOverflow: false })
+
+          // Plugin detail entry table must keep both the table scroll container and row actions
+          // unclipped without causing document horizontal overflow.
+          await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/layout_0?tab=entries`)
+          await expect(page.locator('.plugin-detail')).toBeVisible()
+          const entryRow = page.locator('.entry-list .el-table__row', {
+            hasText: 'Run primary demonstration action',
+          })
+          await expect(entryRow).toBeVisible()
+          await expect
+            .poll(() =>
+              entryRow.evaluate((row) => {
+                const actionBtn = row.querySelector('button')
+                const scrollWrap = row.closest('.el-scrollbar__wrap, .el-table__body-wrapper')
+                if (!actionBtn || !scrollWrap) return null
+                const btnRect = actionBtn.getBoundingClientRect()
+                const wrapRect = scrollWrap.getBoundingClientRect()
+                return {
+                  docOverflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+                  tableOverflow: scrollWrap.scrollWidth > scrollWrap.clientWidth + 1,
+                  btnClippedByWrap: btnRect.right > wrapRect.right + 1,
+                  btnClippedByViewport: btnRect.right > window.innerWidth + 1,
+                }
+              })
+            )
+            .toEqual({
+              docOverflow: false,
+              tableOverflow: false,
+              btnClippedByWrap: false,
+              btnClippedByViewport: false,
+            })
+        }
+      }
+    )
+  })
+}

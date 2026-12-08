@@ -38,7 +38,7 @@
     <el-dialog v-model="editing" :title="t('power.space.preferences.editTitle')" width="520px">
       <el-input v-model="draft" type="textarea" :autosize="{ minRows: 3, maxRows: 8 }" :aria-label="t('power.space.preferences.text')" data-testid="preference-text" />
       <template #footer>
-        <el-button @click="editing = false">{{ t('common.cancel') }}</el-button>
+        <el-button text @click="editing = false">{{ t('common.cancel') }}</el-button>
         <el-button type="primary" :disabled="!draft.trim()" :loading="busy !== 0" data-testid="preference-save" @click="saveEdit">{{ t('power.space.preferences.save') }}</el-button>
       </template>
     </el-dialog>
@@ -47,7 +47,7 @@
       <p>{{ target?.text }}</p>
       <p class="muted">{{ t('power.space.preferences.removeText') }}</p>
       <template #footer>
-        <el-button @click="removing = false">{{ t('common.cancel') }}</el-button>
+        <el-button text @click="removing = false">{{ t('common.cancel') }}</el-button>
         <el-button type="danger" :loading="busy !== 0" data-testid="preference-remove-confirm" @click="remove">{{ t('power.space.preferences.remove') }}</el-button>
       </template>
     </el-dialog>
@@ -144,11 +144,11 @@ onMounted(() => void load())
 </script>
 
 <style scoped>
-.panel { background: var(--el-bg-color); border: 1px solid var(--surface-border, var(--el-border-color-lighter)); border-radius: var(--radius-card, 10px); padding: 18px 20px; }
-.muted { color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.6; margin: 0; }
+.panel { background: var(--nk-card); border: 1px solid var(--nk-card-edge); box-shadow: var(--nk-card-shadow); border-radius: var(--nk-r-card); padding: 18px 20px; }
+.muted { color: var(--nk-ink-2); font-size: var(--nk-fs-sm); line-height: 1.6; margin: 0; }
 .rows { width: 100%; border-collapse: collapse; margin-top: 12px; }
-.rows th, .rows td { text-align: left; padding: 10px 8px; border-top: 1px solid var(--el-border-color-lighter); vertical-align: middle; }
-.rows th { border-top: 0; font-weight: 500; font-size: 13px; color: var(--el-text-color-secondary); }
+.rows th, .rows td { text-align: left; padding: 10px 8px; border-top: 1px solid var(--nk-card-edge); vertical-align: middle; }
+.rows th { border-top: 0; font-weight: 500; font-size: var(--nk-fs-sm); color: var(--nk-ink-2); }
 .text { overflow-wrap: anywhere; }
 .act { text-align: right; white-space: nowrap; }
 .act .el-button + .el-button { margin-left: 6px; }

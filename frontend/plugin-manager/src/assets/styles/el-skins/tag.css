@@ -1,0 +1,6 @@
+/** Element Plus Tag「晴窗与星辉」胶囊标签皮肤（随 el-tag 按需共置）。 */
+:root .el-tag { border-radius: var(--nk-r-pill); border-color: transparent; background: var(--nk-primary-soft); color: var(--nk-primary-ink); font-weight: 500; letter-spacing: var(--nk-type-note-track); }
+:root .el-tag--success { background: var(--nk-ok-soft); color: var(--nk-ok); }
+:root .el-tag--warning { background: var(--nk-warn-soft); color: var(--nk-warn); }
+:root .el-tag--danger { background: var(--nk-danger-soft); color: var(--nk-danger); }
+:root .el-tag--info { background: var(--nk-surface-sunken); color: var(--nk-ink-2); }

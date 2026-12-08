@@ -54,11 +54,8 @@ export default {
     noData: 'データなし',
     unknown: '不明',
     nA: 'N/A',
-    chooseTheme: 'テーマを選択',
-    lightModeNeko: 'ライトモード（N.E.K.O）',
-    lightModePaper: 'ライトモード（和紙）',
-    darkModeNeko: 'ダークモード（N.E.K.O）',
-    darkModeGraphite: 'ダークモード（グラファイト）',
+    switchToLight: '晴れ窓に切り替え',
+    switchToDark: '星明かりに切り替え',
     logoutConfirmTitle: '確認',
     disconnected: 'サーバーとの接続が切断されました',
     languageAuto: '自動'

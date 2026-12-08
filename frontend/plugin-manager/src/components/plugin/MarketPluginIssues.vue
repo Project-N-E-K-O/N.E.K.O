@@ -31,7 +31,7 @@
     <el-button v-else-if="failed" @click="loadList()">{{ t('common.refresh') }}</el-button>
   </div>
   <div v-else>
-    <el-button text @click="goBack">{{ t('marketFeedback.backToIssues') }}</el-button>
+    <el-button size="small" @click="goBack">{{ t('marketFeedback.backToIssues') }}</el-button>
     <LoadingSpinner v-if="loadingIssue && !detail" :loading="true" />
     <el-alert
       v-if="detailFailed"
@@ -347,38 +347,48 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .issue-list {
-  margin: 8px 0 16px;
+  margin: var(--nk-s-2) 0 var(--nk-s-4);
   padding: 0;
   list-style: none;
 }
 .issue-list li {
-  border-bottom: 1px solid var(--el-border-color-lighter);
+  border-bottom: 1px solid var(--nk-line);
 }
 .issue-link {
   cursor: pointer;
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 12px;
+  gap: var(--nk-s-3);
   width: 100%;
   text-align: start;
-  padding: 12px 6px;
+  padding: var(--nk-s-3) var(--nk-s-2);
   border: 0;
+  border-radius: var(--nk-r-row);
   background: transparent;
-  color: var(--el-text-color-primary);
+  color: var(--nk-ink);
+  transition: background-color var(--nk-t-fast) var(--nk-ease);
 }
 .issue-link:hover {
-  background: var(--el-fill-color-light);
+  background: var(--nk-primary-soft);
 }
 .issue-header {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
-  margin: 10px 0 16px;
+  gap: var(--nk-s-2);
+  margin: 10px 0 var(--nk-s-4);
 }
 .issue-header h3 {
   margin: 0;
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-type-row-track);
+  color: var(--nk-ink);
   overflow-wrap: anywhere;
+}
+@media (prefers-reduced-motion: reduce) {
+  .issue-link {
+    transition: none;
+  }
 }
 </style>

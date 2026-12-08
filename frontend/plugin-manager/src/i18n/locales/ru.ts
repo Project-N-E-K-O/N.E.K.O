@@ -54,11 +54,8 @@ export default {
     noData: 'Нет данных',
     unknown: 'Неизвестно',
     nA: 'Н/Д',
-    chooseTheme: 'Выбрать тему',
-    lightModeNeko: 'Светлая тема (N.E.K.O)',
-    lightModePaper: 'Светлая тема (бумага)',
-    darkModeNeko: 'Тёмная тема (N.E.K.O)',
-    darkModeGraphite: 'Тёмная тема (графит)',
+    switchToLight: 'Переключить на «Ясное окно»',
+    switchToDark: 'Переключить на «Звёздный свет»',
     logoutConfirmTitle: 'Уведомление',
     disconnected: 'Соединение с сервером потеряно',
     languageAuto: 'Авто'

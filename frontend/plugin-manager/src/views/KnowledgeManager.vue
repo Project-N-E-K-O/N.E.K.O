@@ -2,7 +2,9 @@
   <div class="knowledge-manager">
     <header class="page-heading">
       <div>
-        <h1>{{ t('knowledge.title') }}</h1>
+        <h1>
+          <span class="nk-capbox">{{ t('knowledge.title') }}</span>
+        </h1>
         <p>{{ t('knowledge.subtitle') }}</p>
       </div>
       <el-button :loading="loading" @click="refreshAll">{{ t('common.refresh') }}</el-button>
@@ -619,16 +621,16 @@ onUnmounted(() => {
 
 <style scoped>
 .knowledge-manager {
-  --knowledge-surface: var(--surface-card);
-  --knowledge-surface-muted: var(--surface-inset);
-  --knowledge-line: var(--surface-border);
+  --knowledge-surface: var(--nk-card);
+  --knowledge-surface-muted: var(--nk-surface-sunken);
+  --knowledge-line: var(--nk-line);
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: var(--nk-s-4);
   width: 100%;
   min-width: 0;
-  padding: var(--spacing-lg) var(--spacing-lg) 72px;
+  padding: var(--nk-s-6) var(--nk-s-6) 72px;
   overflow-x: clip;
 }
 
@@ -637,33 +639,36 @@ onUnmounted(() => {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--nk-s-3);
 }
 
 .page-heading h1 {
   margin: 0 0 6px;
-  font-size: 24px;
-  line-height: 1.2;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nk-s-2);
+  font: var(--nk-type-page-title);
+  letter-spacing: var(--nk-type-page-title-track);
+  color: var(--nk-ink);
 }
 
 .page-heading p {
   margin: 0;
-  color: var(--el-text-color-secondary);
+  color: var(--nk-ink-2);
 }
 
 .knowledge-tabs {
   min-width: 0;
-  border: 1px solid var(--knowledge-line);
-  border-radius: var(--radius-card);
+  border-radius: var(--nk-r-card);
   background: var(--knowledge-surface);
-  box-shadow: var(--surface-shadow);
+  box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
 }
 
 .knowledge-tabs :deep(.el-tabs__header) {
   margin: 0;
-  padding: 8px;
+  padding: var(--nk-s-2);
   border-bottom: 1px solid var(--knowledge-line);
-  border-radius: var(--radius-card) var(--radius-card) 0 0;
+  border-radius: var(--nk-r-card) var(--nk-r-card) 0 0;
   background: var(--knowledge-surface-muted);
 }
 
@@ -684,7 +689,7 @@ onUnmounted(() => {
 .knowledge-tabs :deep(.el-tabs__nav) {
   display: flex;
   flex-wrap: nowrap;
-  gap: 8px;
+  gap: var(--nk-s-2);
   min-width: max-content;
 }
 
@@ -694,26 +699,26 @@ onUnmounted(() => {
   justify-content: center;
   min-width: 104px;
   height: 36px;
-  padding: 0 12px;
-  border-radius: var(--radius-control);
-  color: var(--el-text-color-regular);
-  font-size: 14px;
+  padding: 0 var(--nk-s-3);
+  border-radius: var(--nk-r-ctl);
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-sm);
   font-weight: 500;
   transition:
-    color 160ms ease,
-    background-color 160ms ease,
-    box-shadow 160ms ease;
+    color var(--nk-t-fast) var(--nk-ease),
+    background-color var(--nk-t-fast) var(--nk-ease),
+    box-shadow var(--nk-t-fast) var(--nk-ease);
 }
 
 .knowledge-tabs :deep(.el-tabs__item:hover) {
-  color: var(--el-color-primary);
-  background: var(--el-fill-color-light);
+  color: var(--nk-primary-ink);
+  background: var(--nk-surface-2);
 }
 
 .knowledge-tabs :deep(.el-tabs__item.is-active) {
-  color: var(--el-color-primary);
+  color: var(--nk-primary-ink);
   background: var(--knowledge-surface);
-  box-shadow: var(--surface-shadow);
+  box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
 }
 
 .knowledge-tabs :deep(.el-tabs__item.is-active::after) {
@@ -722,29 +727,35 @@ onUnmounted(() => {
   bottom: 4px;
   left: 12px;
   height: 2px;
-  border-radius: 999px;
-  background: var(--el-color-primary);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-primary);
   content: '';
 }
 
 .knowledge-tabs :deep(.el-tabs__content) {
   min-width: 0;
-  padding: 18px;
+  padding: var(--nk-s-5);
 }
 
 @media (max-width: 640px) {
   .knowledge-manager {
-      padding: var(--spacing-md) var(--spacing-md) calc(128px + env(safe-area-inset-bottom));
-    }
+    padding: var(--nk-s-4) var(--nk-s-4) calc(128px + env(safe-area-inset-bottom));
+  }
 
   .knowledge-tabs :deep(.el-tabs__item) {
-      min-width: 86px;
-      height: 34px;
-      padding: 0 8px;
-    }
+    min-width: 86px;
+    height: 34px;
+    padding: 0 var(--nk-s-2);
+  }
 
   .knowledge-tabs :deep(.el-tabs__content) {
-      padding: 14px;
-    }
+    padding: var(--nk-s-4);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .knowledge-tabs :deep(.el-tabs__item) {
+    transition: none;
+  }
 }
 </style>

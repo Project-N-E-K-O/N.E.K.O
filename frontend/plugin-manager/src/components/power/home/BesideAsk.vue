@@ -28,10 +28,10 @@ const { t } = useI18n()
 </script>
 
 <style scoped>
-.unborn { padding: 10px 12px; border: 1px dashed var(--el-color-warning); border-radius: 12px; background: var(--el-fill-color-lighter); }
-.who { display: flex; align-items: baseline; gap: 8px; font-weight: 600; }
-.face { font-size: 22px; opacity: 0.45; filter: grayscale(1); }
+.unborn { padding: 10px 12px; border: 1px dashed var(--nk-warn); border-radius: var(--nk-r-ctl); background: var(--nk-card); }
+.who { display: flex; align-items: baseline; gap: 8px; font-weight: 500; }
+.face { font-size: var(--nk-fs-xl); opacity: 0.45; filter: grayscale(1); }
 .name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.state { flex: none; font-size: 12px; font-weight: 700; color: var(--el-color-warning); }
+.state { flex: none; font-size: var(--nk-fs-xs); font-weight: 500; color: var(--nk-warn); }
 .error { margin-top: 8px; }
 </style>

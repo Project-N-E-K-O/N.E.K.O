@@ -1,7 +1,12 @@
 <template>
   <div class="model-api">
     <header class="page-heading">
-      <div><h1>{{ t('modelApi.title') }}</h1><p>{{ t('modelApi.subtitle') }}</p></div>
+      <div>
+        <h1>
+          <span class="nk-capbox">{{ t('modelApi.title') }}</span>
+        </h1>
+        <p>{{ t('modelApi.subtitle') }}</p>
+      </div>
       <el-button type="primary" data-testid="add-slot" @click="editSlot()">{{ t('modelApi.addSlot') }}</el-button>
     </header>
 
@@ -33,13 +38,13 @@
               <span v-if="!slot.bound_by.length" class="muted">{{ t('modelApi.notBound') }}</span>
               <div v-for="binding in slot.bound_by" :key="`${binding.plugin_id}:${binding.usage_id}`" class="consumer-binding">
                 <router-link :to="{ path: `/plugins/${encodeURIComponent(binding.plugin_id)}`, query: { tab: 'config' } }">{{ binding.plugin_id }} / {{ binding.usage_id }}</router-link>
-                <el-button link type="danger" size="small" :loading="unbindingId === `${binding.plugin_id}:${binding.usage_id}`" :disabled="!!unbindingId" @click="unbindSlot(binding)">{{ t('modelApi.unbind') }}</el-button>
+                <el-button size="small" :loading="unbindingId === `${binding.plugin_id}:${binding.usage_id}`" :disabled="!!unbindingId" @click="unbindSlot(binding)">{{ t('modelApi.unbind') }}</el-button>
               </div>
             </div>
             <div class="slot-actions">
               <el-button size="small" :disabled="!!testingId" @click="editSlot(slot)">{{ t('common.edit') }}</el-button>
               <el-button size="small" :loading="testingId === slot.id" :disabled="!!testingId && testingId !== slot.id" @click="testSlot(slot)">{{ t('modelApi.test') }}</el-button>
-              <el-tooltip :content="t('modelApi.deleteBlocked')" :disabled="!slotInUse(slot)"><span><el-button size="small" type="danger" plain :disabled="slotInUse(slot) || !!testingId" @click="removeSlot(slot)">{{ t('common.delete') }}</el-button></span></el-tooltip>
+              <el-tooltip :content="t('modelApi.deleteBlocked')" :disabled="!slotInUse(slot)"><span><el-button size="small" type="danger" :disabled="slotInUse(slot) || !!testingId" @click="removeSlot(slot)">{{ t('common.delete') }}</el-button></span></el-tooltip>
             </div>
             <el-alert v-if="testResults[slot.id]" class="test-result" :title="testResults[slot.id]?.message" :type="testResults[slot.id]?.ok ? 'success' : 'error'" :closable="false" show-icon />
           </el-card>
@@ -125,7 +130,7 @@
           <el-form-item :label="t('modelApi.fallback')"><el-select v-model="form.fallback_slot_id" clearable :placeholder="t('modelApi.noFallback')" :disabled="saving"><el-option v-for="slot in fallbackSlots" :key="slot.id" :value="slot.id" :label="slot.name" /></el-select><p class="field-hint">{{ t('modelApi.fallbackHint') }}</p></el-form-item>
         </div>
       </el-form>
-      <template #footer><el-button :disabled="saving" @click="editorOpen = false">{{ t('common.cancel') }}</el-button><el-button type="primary" :loading="saving" :disabled="keyUpdateRequired" data-testid="save-slot" @click="saveSlot">{{ t('common.save') }}</el-button></template>
+      <template #footer><el-button text :disabled="saving" @click="editorOpen = false">{{ t('common.cancel') }}</el-button><el-button type="primary" :loading="saving" :disabled="keyUpdateRequired" data-testid="save-slot" @click="saveSlot">{{ t('common.save') }}</el-button></template>
     </el-dialog>
   </div>
 </template>
@@ -290,49 +295,49 @@ onMounted(() => { void loadSlots(); void loadUsage() })
 </script>
 
 <style scoped>
-.model-api { max-width: 1400px; margin: 0 auto; padding: var(--spacing-lg); }
-.page-heading, .section-heading, .slot-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-.page-heading { margin-bottom: 22px; }
-h1 { margin: 0 0 8px; font-size: 26px; }
-h2 { margin: 0; font-size: 17px; overflow-wrap: anywhere; }
+.model-api { max-width: 1400px; margin: 0 auto; padding: var(--nk-s-6); }
+.page-heading, .section-heading, .slot-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--nk-s-4); }
+.page-heading { margin-bottom: var(--nk-s-6); }
+h1 { margin: 0 0 var(--nk-s-2); display: inline-flex; align-items: center; gap: var(--nk-s-2); font: var(--nk-type-page-title); letter-spacing: var(--nk-type-page-title-track); color: var(--nk-ink); }
+h2 { margin: 0; font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); color: var(--nk-ink); overflow-wrap: anywhere; }
 p { line-height: 1.6; }
-.page-heading p, .section-heading p { margin: 0; color: var(--el-text-color-secondary); }
-.section-heading { margin: 6px 0 20px; }
-.slot-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); gap: 18px; min-height: 140px; }
+.page-heading p, .section-heading p { margin: 0; color: var(--nk-ink-2); }
+.section-heading { margin: 6px 0 var(--nk-s-5); }
+.slot-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); gap: var(--nk-s-4); min-height: 140px; }
 .slot-grid > .el-empty { grid-column: 1 / -1; }
-.slot-card { border-radius: var(--radius-card); }
+.slot-card { border-radius: var(--nk-r-card); }
 .slot-heading { align-items: flex-start; }
-.slot-model { font-weight: 600; overflow-wrap: anywhere; }
-.endpoint { font-size: 12px; color: var(--el-text-color-secondary); overflow-wrap: anywhere; margin: 8px 0 14px; }
-.capabilities, .consumers, .slot-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.slot-details { margin: 20px 0; font-size: 13px; }
-.slot-details > div { display: flex; justify-content: space-between; gap: 16px; margin: 10px 0; }
-dt, .muted, .section-note, .field-hint { color: var(--el-text-color-secondary); }
+.slot-model { font-family: var(--nk-font-mono); font-weight: 500; letter-spacing: 0; overflow-wrap: anywhere; }
+.endpoint { font-family: var(--nk-font-mono); font-size: var(--nk-fs-xs); letter-spacing: 0; color: var(--nk-ink-2); overflow-wrap: anywhere; margin: var(--nk-s-2) 0 var(--nk-s-3); }
+.capabilities, .consumers, .slot-actions { display: flex; flex-wrap: wrap; gap: var(--nk-s-2); align-items: center; }
+.slot-details { margin: var(--nk-s-5) 0; font-size: var(--nk-fs-sm); }
+.slot-details > div { display: flex; justify-content: space-between; gap: var(--nk-s-4); margin: 10px 0; }
+dt, .muted, .section-note, .field-hint { color: var(--nk-ink-2); }
 dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
-.consumers { align-items: flex-start; font-size: 12px; border-top: 1px solid var(--surface-border); padding-top: 14px; }
-.consumers a { color: var(--el-color-primary); overflow-wrap: anywhere; }
-.consumer-binding { display: flex; align-items: center; gap: 8px; max-width: 100%; }
+.consumers { align-items: flex-start; font-size: var(--nk-fs-xs); border-top: 1px solid var(--nk-line); padding-top: var(--nk-s-3); }
+.consumers a { color: var(--nk-primary-ink); overflow-wrap: anywhere; }
+.consumer-binding { display: flex; align-items: center; gap: var(--nk-s-2); max-width: 100%; }
 .consumer-binding .el-button { flex-shrink: 0; }
-.slot-actions { margin-top: 18px; }
+.slot-actions { margin-top: var(--nk-s-4); }
 .slot-actions .el-button + .el-button { margin-left: 0; }
-.test-result { margin-top: 12px; }
-.section-note { font-size: 12px; margin: 18px 0; }
-.usage-filters { display: flex; gap: 12px; margin: 6px 0 20px; }
+.test-result { margin-top: var(--nk-s-3); }
+.section-note { font-size: var(--nk-fs-xs); margin: var(--nk-s-4) 0; }
+.usage-filters { display: flex; gap: var(--nk-s-3); margin: 6px 0 var(--nk-s-5); }
 .usage-filters .el-input, .usage-filters .el-select { max-width: 260px; }
-.usage-summary { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-top: 20px; }
-.usage-summary > div { display: flex; flex-direction: column; padding: 20px; border: 1px solid var(--surface-border); border-radius: var(--radius-panel); background: var(--surface-card); box-shadow: var(--surface-shadow); }
-.usage-summary strong { font-size: 25px; margin-bottom: 7px; }
-.usage-summary span { font-size: 12px; color: var(--el-text-color-secondary); }
-.attempt-details { padding: 12px 24px; }
-.request-id { margin-bottom: 12px; font-family: monospace; color: var(--el-text-color-secondary); font-size: 12px; }
-.attempt-row { display: flex; flex-wrap: wrap; gap: 10px 18px; padding: 10px 0; font-size: 13px; }
-.error-code { overflow-wrap: anywhere; font-size: 11px; margin-top: 4px; }
-.form-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 0 20px; }
+.usage-summary { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--nk-s-4); margin-top: var(--nk-s-5); }
+.usage-summary > div { display: flex; flex-direction: column; padding: var(--nk-s-5); border-radius: var(--nk-r-card); background: var(--nk-card); box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow); }
+.usage-summary strong { font-family: var(--nk-font-num); font-size: var(--nk-fs-xl); font-weight: 500; font-variant-numeric: tabular-nums; margin-bottom: var(--nk-s-2); color: var(--nk-ink); }
+.usage-summary span { font-size: var(--nk-fs-xs); color: var(--nk-ink-2); }
+.attempt-details { padding: var(--nk-s-3) var(--nk-s-6); }
+.request-id { margin-bottom: var(--nk-s-3); font-family: var(--nk-font-mono); letter-spacing: 0; color: var(--nk-ink-2); font-size: var(--nk-fs-xs); }
+.attempt-row { display: flex; flex-wrap: wrap; gap: 10px 18px; padding: 10px 0; font-size: var(--nk-fs-sm); }
+.error-code { font-family: var(--nk-font-mono); letter-spacing: 0; overflow-wrap: anywhere; font-size: var(--nk-fs-xs); margin-top: var(--nk-s-1); }
+.form-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 0 var(--nk-s-5); }
 .form-pair .el-input-number, .form-pair .el-select { width: 100%; }
-.field-hint, .field-error { font-size: 12px; margin: 6px 0 0; line-height: 1.5; width: 100%; }
-.field-error { color: var(--el-color-danger); }
+.field-hint, .field-error { font-size: var(--nk-fs-xs); margin: 6px 0 0; line-height: 1.5; width: 100%; }
+.field-error { color: var(--nk-danger); }
 @media (max-width: 700px) {
-  .model-api { padding: var(--spacing-md); }
+  .model-api { padding: var(--nk-s-4); }
   .page-heading, .section-heading { align-items: flex-start; flex-wrap: wrap; }
   .usage-summary { grid-template-columns: 1fr 1fr; }
   .usage-filters { flex-wrap: wrap; }

@@ -63,7 +63,7 @@ const taskActive = computed(
 .authoring-publish-release {
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-sm);
-  margin-top: var(--spacing-sm);
+  gap: var(--nk-s-2);
+  margin-top: var(--nk-s-2);
 }
 </style>

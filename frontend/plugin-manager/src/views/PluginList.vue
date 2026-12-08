@@ -71,7 +71,6 @@
                 class="plugin-update-trigger"
                 data-motion="resize"
                 :loading="pluginUpdatesStore.checking"
-                plain
                 data-yui-guide-id="plugin-list-update-check"
                 :title="$t('pluginUpdates.button')"
                 :aria-label="headerActionsCompact ? $t('pluginUpdates.button') : undefined"
@@ -92,7 +91,6 @@
                 aria-live="polite"
                 :aria-label="headerActionsCompact ? `${$t('market.authVerificationPendingLabel')} · ${$t('market.logout')}` : undefined"
                 :title="$t('market.logout')"
-                plain
                 @click="confirmMarketLogout"
               >
                 <el-icon><User /></el-icon>
@@ -112,8 +110,8 @@
                     data-motion="resize"
                     :loading="marketAuthBusy"
                     :title="$t('market.accountConnected', { name: marketAuthDisplayName })"
-                    plain
                   >
+                    <span class="market-auth-trigger__dot" aria-hidden="true" />
                     <el-icon><User /></el-icon>
                     <span class="motion-label" data-motion-label>{{ $t('market.accountConnected', { name: marketAuthDisplayName }) }}</span>
                   </el-button>
@@ -147,7 +145,7 @@
                       {{ $t('market.accountPublished', { count: marketAccountSummary.market.published_plugins }) }}
                     </span>
                   </div>
-                  <el-button class="market-account-card__logout" text type="danger" @click="confirmMarketLogout">
+                  <el-button class="market-account-card__logout" size="small" @click="confirmMarketLogout">
                     {{ $t('market.logout') }}
                   </el-button>
                 </div>
@@ -158,7 +156,6 @@
                 data-motion="resize"
                 :loading="marketAuthBusy"
                 :title="$t('market.login')"
-                plain
                 @click="startMarketLogin()"
               >
                 <el-icon><User /></el-icon>
@@ -185,6 +182,8 @@
               <el-button
                 class="package-trigger"
                 data-motion="resize"
+                :type="drawers.package.visible ? 'primary' : 'default'"
+                :plain="drawers.package.visible"
                 :class="{ 'package-trigger--active': drawers.package.visible }"
                 :aria-pressed="drawers.package.visible"
                 :aria-label="headerActionsCompact ? $t('plugins.openPackageManager') : undefined"
@@ -238,7 +237,7 @@
                       {{ $t('plugins.showSourceDetail') }}
                     </el-dropdown-item>
                     <el-dropdown-item command="reloadAll" divided :disabled="reloadAllDisabled">
-                      <span class="header-more-menu__danger">
+                      <span class="header-more-menu__reload">
                         <el-icon><RefreshRight /></el-icon>
                         {{ $t('plugins.reloadAll') }}
                       </span>
@@ -402,7 +401,8 @@
           <Transition name="batch-row">
             <div v-if="selectedCount > 0" class="floating-select-bar__batch">
               <button
-                class="fab-action fab-action--batch fab-action--success"
+                type="button"
+                class="fab-action fab-action--batch"
                 :disabled="batchBusy"
                 @click="handleBatchStart"
               >
@@ -410,7 +410,8 @@
                 <span>{{ $t('plugins.start') }}</span>
               </button>
               <button
-                class="fab-action fab-action--batch fab-action--warn"
+                type="button"
+                class="fab-action fab-action--batch"
                 :disabled="batchBusy"
                 @click="handleBatchStop"
               >
@@ -418,6 +419,7 @@
                 <span>{{ $t('plugins.stop') }}</span>
               </button>
               <button
+                type="button"
                 class="fab-action fab-action--batch"
                 :disabled="batchBusy"
                 @click="handleBatchReload"
@@ -427,6 +429,7 @@
               </button>
               <div class="floating-select-bar__batch-divider" />
               <button
+                type="button"
                 class="fab-action fab-action--batch fab-action--danger"
                 :disabled="batchBusy"
                 @click="handleBatchDelete"
@@ -436,7 +439,8 @@
               </button>
               <div class="floating-select-bar__batch-divider" />
               <button
-                class="fab-action fab-action--batch fab-action--export"
+                type="button"
+                class="fab-action fab-action--batch fab-action--tonal"
                 :disabled="batchBusy"
                 @click="handleBatchExport"
               >
@@ -450,21 +454,21 @@
           <div class="floating-select-bar__inner">
             <div class="floating-select-bar__count">
               <span class="floating-select-bar__count-num">{{ selectedCount }}</span>
-              <span class="floating-select-bar__count-label">{{ $t('plugins.selectedCount', { count: selectedCount }) }}</span>
+              <span class="floating-select-bar__count-label nk-capbox">{{ $t('plugins.selectedCount', { count: selectedCount }) }}</span>
             </div>
 
             <div class="floating-select-bar__divider" />
 
             <div class="floating-select-bar__actions">
-              <button class="fab-action" @click="selectAllVisible">
+              <button type="button" class="fab-action" @click="selectAllVisible">
                 <el-icon><Finished /></el-icon>
                 <span>{{ $t('plugins.selectAllVisible') }}</span>
               </button>
-              <button class="fab-action" @click="invertVisibleSelection">
+              <button type="button" class="fab-action" @click="invertVisibleSelection">
                 <el-icon><Sort /></el-icon>
                 <span>{{ $t('plugins.invertVisibleSelection') }}</span>
               </button>
-              <button class="fab-action fab-action--danger" @click="clearSelection">
+              <button type="button" class="fab-action" @click="clearSelection">
                 <el-icon><CircleClose /></el-icon>
                 <span>{{ $t('plugins.clearSelection') }}</span>
               </button>
@@ -472,7 +476,7 @@
 
             <div class="floating-select-bar__divider" />
 
-            <button class="fab-action fab-action--exit" @click="toggleMultiSelectMode">
+            <button type="button" class="fab-action fab-action--exit" @click="toggleMultiSelectMode">
               <el-icon><Close /></el-icon>
               <span>{{ $t('plugins.exitMultiSelect') }}</span>
             </button>
@@ -1436,7 +1440,7 @@ onUnmounted(() => {
 }
 
 .plugin-workbench {
-  --plugin-entry-radius: var(--radius-card);
+  --plugin-entry-radius: var(--nk-r-card);
   --drawer-width: clamp(320px, 42vw, 620px);
   display: flex;
   align-items: stretch;
@@ -1552,20 +1556,19 @@ onUnmounted(() => {
   overflow-y: auto;
 }
 
-/* 列表外壳：原先的 el-card 外观（无边框、无圆角、工作区底色），头部与主体各自分区。 */
+/* 列表外壳：静止态透明，透出主区冰晶折光图。 */
 .plugin-list-shell {
   position: relative;
   display: flex;
   flex-direction: column;
-  color: var(--el-text-color-primary);
+  color: var(--nk-ink);
 }
 
-/* 外壳的底色画在绝对定位的 skin 上：抽屉开关时 skin 从旧边缘滑到新边缘（transitionLayout 的 skin），
-   外壳本身一步到位。外壳不能裁剪，否则 skin 滑动时会被裁掉。 */
+/* 外壳的 skin 保持静止态透明，抽屉开关时仍参与 transitionLayout 几何动画。 */
 .plugin-list-shell__skin {
   position: absolute;
   inset: 0;
-  background: var(--surface-workspace);
+  background: transparent;
 }
 
 /* 过渡期间在左缘画出边界，跟着抽屉一起移动。它单独做平移，不随 skin 横向缩放，所以始终是 1px。 */
@@ -1576,7 +1579,7 @@ onUnmounted(() => {
   left: 0;
   width: 1px;
   visibility: hidden;
-  background: var(--surface-border);
+  background: var(--nk-line);
 }
 
 .plugin-workbench[data-motion-running] .plugin-list-shell__edge {
@@ -1600,7 +1603,7 @@ onUnmounted(() => {
   right: 0;
   bottom: 0;
   height: 1px;
-  background: var(--surface-border);
+  background: var(--nk-line);
 }
 
 .plugin-list-shell__body {
@@ -1631,10 +1634,9 @@ onUnmounted(() => {
 
 .workbench-header__market :deep(.el-button),
 .header-actions :deep(.el-button) {
-  --el-button-border-radius: var(--radius-control);
   margin-left: 0;
   /* 收起文字会改内边距；Element Plus 默认 transition: all，按钮组宽度会在过渡中被测到。 */
-  transition-property: color, background-color, border-color;
+  transition-property: color, background-color, border-color, filter, box-shadow;
 }
 
 .header-actions {
@@ -1649,7 +1651,7 @@ onUnmounted(() => {
 .header-actions__divider {
   width: 1px;
   height: 18px;
-  background: var(--surface-border);
+  background: var(--nk-line);
 }
 
 .workbench-header--compact .header-actions :deep(.el-button),
@@ -1658,7 +1660,7 @@ onUnmounted(() => {
 }
 
 .workbench-header--compact .market-trigger {
-  padding: 8px 10px;
+  padding: 6px 10px;
   /* 收起的文字宽为零，间距改由图标的右边距承担，收起后的宽度与原先的纯图标按钮一致。 */
   gap: 0;
 }
@@ -1690,108 +1692,95 @@ onUnmounted(() => {
 
 .header-more-menu__check.is-checked {
   visibility: visible;
-  color: var(--el-color-primary);
+  color: var(--nk-primary-ink);
 }
 
-.header-more-menu__danger {
+.header-more-menu__reload {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  color: var(--el-color-danger);
+  color: var(--nk-ink);
 }
 
 /* ── Market quick-access trigger (top-left) ── */
-/* 浅蓝渐变底配主色字；面板打开后转为实心主色。 */
+/* 未开走 secondary，展开走 tonal，绝不与唯一 primary 争抢点亮。 */
 .market-trigger {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 14px 8px 12px;
-  border: 1px solid color-mix(in srgb, var(--el-color-primary) 30%, var(--surface-card));
-  border-radius: var(--radius-control);
-  background: linear-gradient(
-    135deg,
-    color-mix(in srgb, var(--el-color-primary) 14%, var(--surface-card)) 0%,
-    color-mix(in srgb, var(--el-color-primary) 4%, var(--surface-card)) 100%
-  );
-  color: var(--el-color-primary);
-  font-size: 13px;
-  font-weight: 600;
+  height: 32px;
+  padding: 6px 14px 6px 12px;
+  border: var(--nk-stroke) solid var(--nk-edge);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-2);
+  color: var(--nk-primary-ink-base);
+  font-family: var(--nk-font);
+  font-size: var(--nk-fs-sm);
+  font-weight: 500;
+  letter-spacing: calc(var(--nk-ls, 1) * .1em);
   cursor: pointer;
   white-space: nowrap;
   transition:
-    transform 0.22s ease,
-    box-shadow 0.22s ease,
-    border-color 0.22s ease,
-    background-color 0.22s ease;
+    filter var(--nk-t-base) var(--nk-ease),
+    box-shadow var(--nk-t-base) var(--nk-ease),
+    border-color var(--nk-t-base) var(--nk-ease),
+    background-color var(--nk-t-base) var(--nk-ease),
+    color var(--nk-t-base) var(--nk-ease);
 }
 
 .market-trigger:hover {
-  transform: translateY(-1px);
-  border-color: var(--el-color-primary);
-  box-shadow: 0 6px 16px color-mix(in srgb, var(--el-color-primary) 18%, transparent);
+  background: var(--nk-secondary-hover-bg);
+  border-color: var(--nk-edge);
+  color: var(--nk-primary-ink-base);
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring);
+}
+
+.market-trigger:active {
+  transform: scale(var(--nk-press));
 }
 
 .market-trigger:focus-visible {
-  outline: 2px solid var(--el-color-primary);
+  outline: 2px solid var(--nk-primary-ink);
   outline-offset: 2px;
 }
 
 .market-trigger--active {
-  border-color: var(--el-color-primary);
-  background: var(--el-color-primary);
-  color: var(--on-primary);
-  box-shadow: 0 6px 16px color-mix(in srgb, var(--el-color-primary) 22%, transparent);
+  border-color: transparent;
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink-base);
+  box-shadow: none;
 }
 
-/* 包管理用 success 语义色：平时浅绿底绿字，面板打开时实心绿底。 */
-.header-actions :deep(.package-trigger) {
-  --el-button-text-color: var(--el-color-success);
-  --el-button-bg-color: var(--el-color-success-light-9);
-  --el-button-border-color: var(--el-color-success-light-5);
-  --el-button-hover-text-color: var(--el-color-success);
-  --el-button-hover-bg-color: var(--el-color-success-light-8);
-  --el-button-hover-border-color: var(--el-color-success-light-3);
-  --el-button-active-text-color: var(--el-color-success);
-  --el-button-active-bg-color: var(--el-color-success-light-7);
-  --el-button-active-border-color: var(--el-color-success);
-  font-weight: 600;
+.market-trigger--active:hover {
+  border-color: transparent;
+  background: var(--nk-tonal-hover-bg);
+  color: var(--nk-tonal-hover-ink, var(--nk-primary-ink-base));
+  filter: var(--nk-tonal-hover-filter);
+  box-shadow: var(--nk-hover-ring);
 }
 
-.header-actions :deep(.package-trigger--active) {
-  --el-button-text-color: var(--on-primary);
-  --el-button-bg-color: var(--el-color-success);
-  --el-button-border-color: var(--el-color-success);
-  --el-button-hover-text-color: var(--on-primary);
-  --el-button-hover-bg-color: var(--el-color-success-light-3);
-  --el-button-hover-border-color: var(--el-color-success-light-3);
-  --el-button-active-text-color: var(--on-primary);
-  --el-button-active-bg-color: var(--el-color-success-dark-2);
-  --el-button-active-border-color: var(--el-color-success-dark-2);
+.market-trigger--active:active {
+  background: var(--nk-tonal-active-bg);
+  color: var(--nk-tonal-active-ink, var(--nk-primary-ink-base));
+  filter: var(--nk-tonal-active-filter);
 }
 
 .market-trigger__icon {
-  font-size: 16px;
+  font-size: 15px;
 }
 
 .market-trigger__arrow {
-  font-size: 14px;
-  opacity: 0.75;
-  transition: transform 0.22s ease;
-}
-
-.market-trigger:hover .market-trigger__arrow {
-  transform: translateX(2px);
+  font-size: 13px;
+  opacity: 0.78;
 }
 
 .market-trigger--active .market-trigger__arrow {
   opacity: 1;
-  transform: translateX(0);
 }
 
 .plugin-update-trigger {
-  --el-button-border-radius: var(--radius-control);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 /* Count lives inside the button so the toolbar keeps a single row. */
@@ -1803,31 +1792,32 @@ onUnmounted(() => {
   height: 18px;
   margin-left: 6px;
   padding: 0 5px;
-  border-radius: 999px;
-  background: var(--el-color-danger);
-  color: var(--on-danger);
-  font-size: 11px;
-  font-weight: 700;
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-danger-soft);
+  color: var(--nk-danger);
+  font-family: var(--nk-font-num);
+  font-size: var(--nk-fs-xs);
+  font-weight: 500;
   line-height: 1;
   font-variant-numeric: tabular-nums;
 }
 
 .market-auth-trigger {
-  --el-button-border-radius: var(--radius-control);
-  font-weight: 600;
-  padding: 8px 14px;
+  font-weight: 500;
   gap: 6px;
 }
 
-.market-auth-trigger--connected {
-  --el-button-text-color: var(--el-color-success);
-  --el-button-border-color: color-mix(in srgb, var(--el-color-success) 35%, transparent);
-  --el-button-bg-color: color-mix(in srgb, var(--el-color-success) 8%, transparent);
+.market-auth-trigger__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--nk-dot-ok);
+  flex-shrink: 0;
 }
 
 .market-account-card {
   display: grid;
-  gap: 12px;
+  gap: var(--nk-s-3);
 }
 
 .market-account-card__identity {
@@ -1844,36 +1834,29 @@ onUnmounted(() => {
 
 .market-account-card__identity p,
 .market-account-card__hint {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-xs);
 }
 
 .market-account-card__stats {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 12px;
-  color: var(--el-text-color-regular);
-  font-size: 12px;
+  gap: 6px var(--nk-s-3);
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-xs);
 }
 
 .market-account-card__logout {
   justify-self: start;
-  padding-left: 0;
-}
-
-/* ── Export button in batch row ── */
-.fab-action--export:hover {
-  background: color-mix(in srgb, var(--el-color-primary) 10%, transparent);
-  color: var(--el-color-primary);
 }
 
 /* ── Floating bottom action bar ── */
 .floating-select-bar {
   position: fixed;
-  bottom: 24px;
+  bottom: var(--nk-s-6);
   left: 50%;
   transform: translateX(-50%);
-  z-index: 2000;
+  z-index: var(--nk-z-sheet);
   pointer-events: auto;
   display: flex;
   flex-direction: column;
@@ -1885,24 +1868,24 @@ onUnmounted(() => {
 .floating-select-bar__batch {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   padding: 6px 10px;
-  border-radius: var(--radius-panel);
-  background: var(--surface-card);
-  border: 1px solid var(--surface-border);
-  box-shadow: var(--surface-shadow-hover);
+  border-radius: var(--nk-r-card);
+  background: var(--nk-surface-solid);
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  box-shadow: var(--nk-shadow-2);
 }
 
 .floating-select-bar__batch-divider {
   width: 1px;
   height: 20px;
-  background: color-mix(in srgb, var(--el-border-color) 50%, transparent);
+  background: var(--nk-line);
   flex-shrink: 0;
   margin: 0 2px;
 }
 
 .fab-action--batch {
-  font-size: 12.5px;
+  font-size: var(--nk-fs-sm);
   padding: 6px 12px;
   gap: 5px;
 }
@@ -1916,48 +1899,38 @@ onUnmounted(() => {
   pointer-events: none;
 }
 
-.fab-action--success:hover {
-  background: color-mix(in srgb, var(--el-color-success) 10%, transparent);
-  color: var(--el-color-success);
-}
-
-.fab-action--warn:hover {
-  background: color-mix(in srgb, var(--el-color-warning) 10%, transparent);
-  color: var(--el-color-warning);
-}
-
 /* ── Batch row transition ── */
 .batch-row-enter-active {
   transition:
-    opacity 0.28s cubic-bezier(0.22, 1, 0.36, 1),
-    transform 0.32s cubic-bezier(0.34, 1.56, 0.64, 1),
-    max-height 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+    opacity var(--nk-t-base) var(--nk-ease),
+    transform var(--nk-t-base) var(--nk-ease),
+    max-height var(--nk-t-base) var(--nk-ease);
 }
 
 .batch-row-leave-active {
   transition:
-    opacity 0.18s ease,
-    transform 0.2s ease,
-    max-height 0.2s ease;
+    opacity var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease),
+    max-height var(--nk-t-fast) var(--nk-ease);
 }
 
 .batch-row-enter-from {
   opacity: 0;
-  transform: translateY(8px) scale(0.95);
+  transform: translateY(calc(var(--nk-rise-shift, 14px) * 0.6));
   max-height: 0;
 }
 
 .batch-row-leave-to {
   opacity: 0;
-  transform: translateY(4px) scale(0.97);
+  transform: translateY(calc(var(--nk-rise-shift, 14px) * 0.3));
   max-height: 0;
 }
 
 .batch-row-enter-to,
 .batch-row-leave-from {
   opacity: 1;
-  transform: translateY(0) scale(1);
-  max-height: 60px;
+  transform: translateY(0);
+  max-height: 64px;
 }
 
 .floating-select-bar__inner {
@@ -1965,10 +1938,10 @@ onUnmounted(() => {
   align-items: center;
   gap: 6px;
   padding: 8px 12px;
-  border-radius: var(--radius-panel);
-  background: var(--surface-card);
-  border: 1px solid color-mix(in srgb, var(--el-color-primary) 18%, var(--surface-border));
-  box-shadow: var(--surface-shadow-hover);
+  border-radius: var(--nk-r-card);
+  background: var(--nk-surface-solid);
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  box-shadow: var(--nk-shadow-2);
 }
 
 .floating-select-bar__count {
@@ -1976,7 +1949,7 @@ onUnmounted(() => {
   align-items: center;
   gap: 8px;
   padding: 0 12px;
-  min-height: 40px;
+  min-height: 36px;
 }
 
 .floating-select-bar__count-num {
@@ -1986,27 +1959,26 @@ onUnmounted(() => {
   min-width: 28px;
   height: 28px;
   padding: 0 8px;
-  border-radius: var(--radius-chip);
-  background: var(--el-color-primary);
-  color: var(--on-primary);
-  font-size: 14px;
-  font-weight: 700;
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-lit);
+  color: var(--nk-on-lit);
+  font: var(--nk-type-value);
   font-variant-numeric: tabular-nums;
   line-height: 1;
-  box-shadow: 0 4px 12px color-mix(in srgb, var(--el-color-primary) 36%, transparent);
+  box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
 }
 
 .floating-select-bar__count-label {
-  font-size: 13px;
+  font-size: var(--nk-fs-sm);
   font-weight: 500;
-  color: var(--el-text-color-regular);
+  color: var(--nk-ink-2);
   white-space: nowrap;
 }
 
 .floating-select-bar__divider {
   width: 1px;
   height: 24px;
-  background: color-mix(in srgb, var(--el-border-color) 60%, transparent);
+  background: var(--nk-line);
   flex-shrink: 0;
   margin: 0 4px;
 }
@@ -2014,84 +1986,134 @@ onUnmounted(() => {
 .floating-select-bar__actions {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
 }
 
-/* ── Floating bar action buttons ── */
+/* ── Floating bar action buttons (secondary default, tonal export, danger delete, ghost exit) ── */
 .fab-action {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 8px 14px;
-  border: none;
-  border-radius: var(--radius-control);
-  background: transparent;
-  color: var(--el-text-color-regular);
-  font-size: 13px;
+  padding: 6px 14px;
+  border: var(--nk-stroke) solid var(--nk-edge);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-2);
+  color: var(--nk-primary-ink-base);
+  font-family: var(--nk-font);
+  font-size: var(--nk-fs-sm);
   font-weight: 500;
+  letter-spacing: calc(var(--nk-ls, 1) * .08em);
   cursor: pointer;
   white-space: nowrap;
   transition:
-    background-color 0.2s ease,
-    color 0.2s ease,
-    transform 0.18s ease;
+    background-color var(--nk-t-base) var(--nk-ease),
+    border-color var(--nk-t-base) var(--nk-ease),
+    color var(--nk-t-base) var(--nk-ease),
+    filter var(--nk-t-base) var(--nk-ease),
+    box-shadow var(--nk-t-base) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
 }
 
 .fab-action .el-icon {
-  font-size: 16px;
+  font-size: 15px;
 }
 
 .fab-action:hover {
-  background: color-mix(in srgb, var(--el-color-primary) 10%, transparent);
-  color: var(--el-color-primary);
-  transform: translateY(-1px);
+  background: var(--nk-secondary-hover-bg);
+  border-color: var(--nk-edge);
+  color: var(--nk-primary-ink-base);
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring);
 }
 
 .fab-action:active {
-  transform: translateY(0) scale(0.97);
+  transform: scale(var(--nk-press));
+}
+
+.fab-action:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+}
+
+.fab-action--tonal {
+  border-color: transparent;
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink-base);
+}
+
+.fab-action--tonal:hover {
+  border-color: transparent;
+  background: var(--nk-tonal-hover-bg);
+  color: var(--nk-tonal-hover-ink, var(--nk-primary-ink-base));
+  filter: var(--nk-tonal-hover-filter);
+}
+
+.fab-action--tonal:active {
+  background: var(--nk-tonal-active-bg);
+  color: var(--nk-tonal-active-ink, var(--nk-primary-ink-base));
+  filter: var(--nk-tonal-active-filter);
+}
+
+.fab-action--danger {
+  border-color: transparent;
+  background: var(--nk-danger-soft);
+  color: var(--nk-danger);
 }
 
 .fab-action--danger:hover {
-  background: color-mix(in srgb, var(--el-color-danger) 10%, transparent);
-  color: var(--el-color-danger);
+  border-color: transparent;
+  background: var(--nk-danger-hover-bg);
+  color: var(--nk-danger-hover-ink);
+  filter: var(--nk-danger-hover-filter);
+}
+
+.fab-action--danger:active {
+  background: var(--nk-danger-active-bg);
+  color: var(--nk-danger-active-ink);
+  filter: var(--nk-danger-active-filter);
 }
 
 .fab-action--exit {
-  color: var(--el-text-color-secondary);
+  border-color: transparent;
+  background: transparent;
+  color: var(--nk-ink-2);
 }
 
 .fab-action--exit:hover {
-  background: color-mix(in srgb, var(--el-text-color-primary) 8%, transparent);
-  color: var(--el-text-color-primary);
+  border-color: transparent;
+  background: var(--nk-primary-soft);
+  color: var(--nk-ink);
+  filter: none;
+  box-shadow: none;
 }
 
 /* ── Float bar transition ── */
 .float-bar-enter-active {
   transition:
-    opacity 0.32s cubic-bezier(0.22, 1, 0.36, 1),
-    transform 0.38s cubic-bezier(0.22, 1, 0.36, 1);
+    opacity var(--nk-t-base) var(--nk-ease),
+    transform var(--nk-t-base) var(--nk-ease);
 }
 
 .float-bar-leave-active {
   transition:
-    opacity 0.22s ease,
-    transform 0.26s cubic-bezier(0.55, 0, 1, 0.45);
+    opacity var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
 }
 
 .float-bar-enter-from {
   opacity: 0;
-  transform: translateX(-50%) translateY(24px) scale(0.92);
+  transform: translateX(-50%) translateY(var(--nk-rise-shift, 14px));
 }
 
 .float-bar-leave-to {
   opacity: 0;
-  transform: translateX(-50%) translateY(16px) scale(0.95);
+  transform: translateX(-50%) translateY(calc(var(--nk-rise-shift, 14px) * 0.7));
 }
 
 .float-bar-enter-to,
 .float-bar-leave-from {
   opacity: 1;
-  transform: translateX(-50%) translateY(0) scale(1);
+  transform: translateX(-50%) translateY(0);
 }
 
 @media (max-width: 1280px) {
@@ -2120,18 +2142,18 @@ onUnmounted(() => {
 
   .float-bar-enter-from {
     opacity: 0;
-    transform: translateY(24px) scale(0.92);
+    transform: translateY(var(--nk-rise-shift, 14px));
   }
 
   .float-bar-leave-to {
     opacity: 0;
-    transform: translateY(16px) scale(0.95);
+    transform: translateY(calc(var(--nk-rise-shift, 14px) * 0.7));
   }
 
   .float-bar-enter-to,
   .float-bar-leave-from {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translateY(0);
   }
 
   .fab-action span {
@@ -2140,6 +2162,22 @@ onUnmounted(() => {
 
   .fab-action {
     padding: 8px 10px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .market-trigger,
+  .fab-action,
+  .batch-row-enter-active,
+  .batch-row-leave-active,
+  .float-bar-enter-active,
+  .float-bar-leave-active {
+    transition: none;
+  }
+
+  .market-trigger:active,
+  .fab-action:active {
+    transform: none;
   }
 }
 </style>

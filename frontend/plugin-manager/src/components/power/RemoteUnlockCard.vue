@@ -17,8 +17,6 @@
         </el-select>
         <el-button
           size="small"
-          type="danger"
-          plain
           :loading="busy === 'revoke-all'"
           :disabled="busy !== '' || unlockedCount === 0"
           data-testid="remote-unlock-revoke-all"
@@ -262,17 +260,17 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-.panel { margin-top: 16px; background: var(--el-bg-color); border: 1px solid var(--surface-border, var(--el-border-color-lighter)); border-radius: var(--radius-card, 10px); padding: 18px 20px; display: flex; flex-direction: column; gap: 10px; }
+.panel { margin-top: 16px; background: var(--nk-card); border: 1px solid var(--nk-card-edge); box-shadow: var(--nk-card-shadow); border-radius: var(--nk-r-card); padding: 18px 20px; display: flex; flex-direction: column; gap: 10px; }
 .head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
-.head h2 { margin: 0 0 4px; font-size: 17px; }
+.head h2 { margin: 0 0 4px; font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); }
 .head-actions { display: flex; align-items: center; gap: 8px; }
 .duration-select { width: 120px; }
-.muted { margin: 0; color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.5; }
-.small { font-size: 12px; }
+.muted { margin: 0; color: var(--nk-ink-2); font-size: var(--nk-fs-sm); line-height: 1.5; }
+.small { font-size: var(--nk-fs-xs); }
 .block { margin: 2px 0; }
-.status-note { font-size: 13px; }
+.status-note { font-size: var(--nk-fs-sm); }
 .unlock-list { display: flex; flex-direction: column; gap: 8px; }
-.unlock-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--el-border-color-lighter); border-radius: 8px; }
+.unlock-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--nk-card-edge); border-radius: var(--nk-r-ctl); background: var(--nk-surface-2); }
 .unlock-info { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.unlock-title-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; }
+.unlock-title-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: var(--nk-fs-sm); }
 </style>

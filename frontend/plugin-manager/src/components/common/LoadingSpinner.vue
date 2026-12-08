@@ -10,7 +10,7 @@
     <el-icon class="is-loading" aria-hidden="true">
       <Loading />
     </el-icon>
-    <span v-if="text" class="loading-text">{{ text }}</span>
+    <span v-if="text" class="loading-text nk-capbox">{{ text }}</span>
     <span v-else class="sr-only">{{ t('common.loading') }}</span>
   </div>
 </template>
@@ -33,13 +33,14 @@ const { t } = useI18n()
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  padding: 20px;
-  color: var(--el-color-primary);
+  gap: var(--nk-s-2);
+  padding: var(--nk-s-5);
+  color: var(--nk-primary-ink);
 }
 
 .loading-text {
-  font-size: 14px;
+  font-size: var(--nk-fs-sm);
+  color: var(--nk-ink-2);
 }
 
 .is-loading {

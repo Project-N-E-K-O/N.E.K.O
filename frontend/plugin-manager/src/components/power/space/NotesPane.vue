@@ -42,7 +42,7 @@
             <el-button
               v-if="!readonly && (entry.status === 'pending' || entry.status === 'expired')"
               size="small"
-              type="success"
+              type="primary"
               plain
               :loading="confirmingId === entry.id"
               :data-confirm-entry="entry.id"
@@ -78,7 +78,7 @@
       </el-form>
       <el-alert v-if="formError" :title="formError" type="error" :closable="false" show-icon />
       <template #footer>
-        <el-button @click="editing = false">{{ t('common.cancel') }}</el-button>
+        <el-button text @click="editing = false">{{ t('common.cancel') }}</el-button>
         <el-button v-if="!readonly" type="primary" :loading="saving" data-testid="note-save" @click="save">{{ t('power.space.notes.save') }}</el-button>
       </template>
     </el-dialog>
@@ -87,7 +87,7 @@
       <p>{{ target?.title }}</p>
       <p class="muted">{{ t('power.space.notes.removeText') }}</p>
       <template #footer>
-        <el-button @click="removing = false">{{ t('common.cancel') }}</el-button>
+        <el-button text @click="removing = false">{{ t('common.cancel') }}</el-button>
         <el-button type="danger" :loading="saving" data-testid="note-remove-confirm" @click="remove">{{ t('power.space.notes.remove') }}</el-button>
       </template>
     </el-dialog>
@@ -390,24 +390,24 @@ watch(() => [props.scope.project, props.scope.archive_year], () => {
 </script>
 
 <style scoped>
-.panel { background: var(--el-bg-color); border: 1px solid var(--surface-border, var(--el-border-color-lighter)); border-radius: var(--radius-card, 10px); padding: 18px 20px; }
+.panel { background: var(--nk-card); border: 1px solid var(--nk-card-edge); box-shadow: var(--nk-card-shadow); border-radius: var(--nk-r-card); padding: 18px 20px; }
 .heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .tools { display: flex; flex-wrap: wrap; gap: 8px; flex: none; }
 .tools .el-button + .el-button { margin-left: 0; }
-.muted { color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.6; margin: 0; }
-.small { font-size: 12px; }
+.muted { color: var(--nk-ink-2); font-size: var(--nk-fs-sm); line-height: 1.6; margin: 0; }
+.small { font-size: var(--nk-fs-xs); }
 .status-line { margin-top: 4px; }
-.tidy-note { margin-top: 8px; color: var(--el-color-primary); }
+.tidy-note { margin-top: 8px; color: var(--nk-primary-ink); }
 .rows { width: 100%; border-collapse: collapse; margin-top: 12px; }
-.rows th, .rows td { text-align: left; padding: 10px 8px; border-top: 1px solid var(--el-border-color-lighter); vertical-align: top; }
-.rows th { border-top: 0; font-weight: 500; font-size: 13px; color: var(--el-text-color-secondary); }
-.title { font-weight: 600; overflow-wrap: anywhere; }
+.rows th, .rows td { text-align: left; padding: 10px 8px; border-top: 1px solid var(--nk-card-edge); vertical-align: top; }
+.rows th { border-top: 0; font-weight: 500; font-size: var(--nk-fs-sm); color: var(--nk-ink-2); }
+.title { font-weight: 500; overflow-wrap: anywhere; }
 .act { text-align: right; white-space: nowrap; }
 .act .el-button + .el-button { margin-left: 6px; }
-.evidence { margin: 0; padding-left: 18px; font-size: 12px; overflow-wrap: anywhere; }
-.plain { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 1.6; max-height: 60vh; overflow: auto; }
+.evidence { margin: 0; padding-left: 18px; font-size: var(--nk-fs-xs); overflow-wrap: anywhere; }
+.plain { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--nk-fs-sm); line-height: 1.6; max-height: 60vh; overflow: auto; }
 .removed-list { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 55vh; overflow: auto; }
-.removed-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 10px; border: 1px solid var(--el-border-color-lighter); border-radius: 8px; }
-.removed-title { font-size: 13px; overflow-wrap: anywhere; }
+.removed-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 10px; border: 1px solid var(--nk-card-edge); border-radius: var(--nk-r-row); }
+.removed-title { font-size: var(--nk-fs-sm); overflow-wrap: anywhere; }
 .block { margin-bottom: 12px; }
 </style>

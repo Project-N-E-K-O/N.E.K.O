@@ -28,7 +28,6 @@
         <el-button
           v-if="hasRequirements && !needsAttention"
           size="small"
-          text
           class="model-bindings__toggle"
           :aria-expanded="!collapsed"
           aria-controls="model-bindings-content"
@@ -211,50 +210,56 @@ onBeforeUnmount(() => { generation += 1 })
 
 <style scoped>
 .model-bindings {
-  margin-bottom: 16px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--el-border-color-light);
+  margin-bottom: var(--nk-s-4);
+  padding-bottom: var(--nk-s-3);
+  border-bottom: 1px solid var(--nk-line);
 }
 .model-bindings__header, .model-bindings__heading, .model-bindings__actions, .model-bindings__usage {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--nk-s-2);
   flex-wrap: wrap;
 }
 .model-bindings__header {
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--nk-s-3);
 }
-.model-bindings__header h3 { margin: 0; }
-.model-bindings__summary { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; }
-.model-bindings__summary.is-ready { color: var(--el-color-success); }
-.model-bindings__summary.is-pending { color: var(--el-color-warning); }
-.model-bindings__info { color: var(--el-text-color-secondary); cursor: help; }
+.model-bindings__header h3 {
+  margin: 0;
+  font: var(--nk-type-card);
+  letter-spacing: var(--nk-type-card-track);
+  color: var(--nk-ink);
+}
+.model-bindings__summary { display: inline-flex; align-items: center; gap: var(--nk-s-1); font-size: var(--nk-fs-sm); }
+.model-bindings__summary.is-ready { color: var(--nk-ok); }
+.model-bindings__summary.is-pending { color: var(--nk-warn); }
+.model-bindings__info { color: var(--nk-ink-2); cursor: help; }
 .model-bindings__tooltip { max-width: 320px; margin: 0; line-height: 1.5; }
-.model-bindings__tooltip + .model-bindings__tooltip { margin-top: 4px; }
-.model-bindings__actions a { color: var(--el-color-primary); }
+.model-bindings__tooltip + .model-bindings__tooltip { margin-top: var(--nk-s-1); }
+.model-bindings__actions a { color: var(--nk-primary-ink); text-decoration: none; }
+.model-bindings__actions a:hover { text-decoration: underline; }
 .model-bindings__toggle { margin-left: 0 !important; }
-.model-bindings__chevron { margin-right: 4px; transition: transform var(--motion-duration-normal) var(--motion-ease-standard); }
+.model-bindings__chevron { margin-right: var(--nk-s-1); transition: transform var(--nk-t-base) var(--nk-ease); }
 .model-bindings__chevron:not(.is-open) { transform: rotate(-90deg); }
-.model-bindings__hint, .model-bindings__description { margin: 0; color: var(--el-text-color-secondary); line-height: 1.6; }
-.model-bindings__hint { margin-top: 8px; font-size: 13px; }
-.model-bindings__notice { margin-top: 12px; }
-.model-bindings__content { margin-top: 4px; }
+.model-bindings__hint, .model-bindings__description { margin: 0; color: var(--nk-ink-2); line-height: 1.6; }
+.model-bindings__hint { margin-top: var(--nk-s-2); font-size: var(--nk-fs-sm); }
+.model-bindings__notice { margin-top: var(--nk-s-3); }
+.model-bindings__content { margin-top: var(--nk-s-1); }
 .model-bindings__row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(240px, 40%);
   align-items: center;
-  gap: 16px;
+  gap: var(--nk-s-4);
   padding: 10px 0;
-  border-bottom: 1px solid var(--el-border-color-lighter);
+  border-bottom: 1px solid var(--nk-line);
 }
 .model-bindings__row:last-child { border-bottom: 0; padding-bottom: 0; }
-.model-bindings__label { font-weight: 600; }
-.model-bindings__usage code { color: var(--el-text-color-secondary); overflow-wrap: anywhere; }
-.model-bindings__description { width: 100%; font-size: 13px; }
+.model-bindings__label { font-weight: 500; color: var(--nk-ink); }
+.model-bindings__usage code { font-family: var(--nk-font-mono); font-size: var(--nk-fs-xs); letter-spacing: 0; color: var(--nk-ink-2); overflow-wrap: anywhere; }
+.model-bindings__description { width: 100%; font-size: var(--nk-fs-sm); }
 .model-bindings__selection { min-width: 0; }
 .model-bindings__selection .el-select { width: 100%; }
-.model-bindings__status { display: block; margin-top: 4px; color: var(--el-color-warning); font-size: 12px; }
+.model-bindings__status { display: block; margin-top: var(--nk-s-1); color: var(--nk-warn); font-size: var(--nk-fs-xs); }
 @media (max-width: 700px) {
   .model-bindings__row { grid-template-columns: minmax(0, 1fr); }
 }

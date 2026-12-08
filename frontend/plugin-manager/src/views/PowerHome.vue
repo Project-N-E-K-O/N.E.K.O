@@ -5,10 +5,10 @@
       <div class="views" role="group" :aria-label="t('power.home.view')">
         <button
           v-for="name in VIEWS" :key="name" type="button" class="view" :class="{ on: view === name }"
-          :aria-pressed="view === name" :data-view="name" @click="show(name)"
+          :aria-pressed="view === name" :data-view="name" @click="show(name, $event)"
         >{{ t(`power.home.views.${name}`) }}</button>
       </div>
-      <button type="button" class="create" data-testid="familiar-create" @click="openCreate">＋ {{ t('power.home.create') }}</button>
+      <button type="button" class="el-button el-button--primary create nk-starcorner" data-testid="familiar-create" @click="openCreate">＋ {{ t('power.home.create') }}</button>
     </div>
     <FamiliarColony v-if="view === 'colony'" ref="board" />
     <!-- The cards are loaded when they are first asked for. -->
@@ -24,6 +24,7 @@ import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import FamiliarColony from '@/components/power/colony/FamiliarColony.vue'
 import PowerBar from '@/components/power/home/PowerBar.vue'
+import { nkFlash } from '@/motion/nkFlash'
 
 const FamiliarBoard = defineAsyncComponent(() => import('@/components/power/home/FamiliarBoard.vue'))
 const NewFamiliarDialog = defineAsyncComponent(() => import('@/components/power/home/NewFamiliarDialog.vue'))
@@ -44,8 +45,10 @@ function kept(): View {
     return 'colony'
   }
 }
-function show(name: View) {
+function show(name: View, event?: MouseEvent) {
+  const changed = view.value !== name
   view.value = name
+  if (changed && event?.currentTarget instanceof Element) nkFlash(event.currentTarget)
   try {
     localStorage.setItem(VIEW_KEY, name)
   } catch {
@@ -68,12 +71,13 @@ function made(project: string, sessionId: string) {
 </script>
 
 <style scoped>
-.power-home { max-width: 1400px; margin: 0 auto; padding: var(--spacing-lg, 24px); display: flex; flex-direction: column; gap: 14px; }
-.actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.views { display: flex; border: 1px solid var(--el-border-color); border-radius: 8px; overflow: hidden; }
-.view { font: inherit; font-size: 13px; color: var(--el-text-color-regular); background: var(--el-bg-color); border: 0; padding: 5px 14px; cursor: pointer; }
-.view.on { color: #fff; background: var(--el-color-primary); }
-.create { font: inherit; font-weight: 600; color: #fff; background: var(--el-color-primary); border: 0; border-radius: 8px; padding: 8px 16px; cursor: pointer; }
-.create:hover { background: var(--el-color-primary-light-3); }
-.create:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 2px; }
+.power-home { max-width: 1400px; margin: 0 auto; padding: var(--nk-s-6); display: flex; flex-direction: column; gap: var(--nk-s-4); }
+.actions { display: flex; align-items: center; justify-content: space-between; gap: var(--nk-s-3); flex-wrap: wrap; }
+.views { display: flex; gap: 2px; padding: 2px; background: var(--nk-surface-sunken); border: var(--nk-stroke) solid var(--nk-line); border-radius: var(--nk-r-pill); }
+.view { font: 500 var(--nk-fs-sm) / 1 var(--nk-font); letter-spacing: calc(var(--nk-ls, 1) * .08em); color: var(--nk-ink-2); background: none; border: 0; border-radius: var(--nk-r-pill); padding: 6px 14px; cursor: pointer; transition: background var(--nk-t-base), color var(--nk-t-base); }
+.view:hover:not(.on) { color: var(--nk-ink); background: var(--nk-primary-soft); }
+.view.on { color: var(--nk-on-lit); background: var(--nk-lit); box-shadow: var(--nk-lit-glow); }
+.view:focus-visible { outline: 2px solid var(--nk-primary); outline-offset: 2px; }
+.create { height: auto; padding: 9px 18px; }
+@media (prefers-reduced-motion: reduce) { .view { transition: none; } }
 </style>

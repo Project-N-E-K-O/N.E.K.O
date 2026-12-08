@@ -211,15 +211,15 @@ defineExpose({ load })
 </script>
 
 <style scoped>
-.board { display: flex; flex-direction: column; gap: 14px; min-height: 240px; }
-.tally { display: flex; gap: 18px; color: var(--el-text-color-secondary); font-size: 13px; padding: 0 4px; }
-.tally .loud { color: var(--el-color-warning); font-weight: 600; }
-.notice { display: flex; flex-direction: column; align-items: center; gap: 6px; margin: 0; padding: 48px 20px; text-align: center; border: 1px dashed var(--el-border-color); border-radius: 16px; color: var(--el-text-color-regular); }
-.notice--warn { padding: 14px 20px; border-style: solid; border-color: var(--el-color-warning); color: var(--el-color-warning); }
-.hives { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 16px; align-items: start; }
-.hive { background: var(--el-bg-color); border: 1px solid var(--surface-border, var(--el-border-color-lighter)); border-radius: 16px; padding: 16px; min-width: 0; }
-.hive h2 { margin: 0 0 2px; font-size: 16px; overflow-wrap: anywhere; }
-.muted { margin: 0; color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
-.members { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.board { display: flex; flex-direction: column; gap: var(--nk-s-4); min-height: 240px; }
+.tally { display: flex; gap: 18px; color: var(--nk-ink-2); font-size: var(--nk-fs-sm); font-variant-numeric: tabular-nums; padding: 0 4px; }
+.tally .loud { color: var(--nk-warn); font-weight: 500; }
+.notice { display: flex; flex-direction: column; align-items: center; gap: 6px; margin: 0; padding: 48px 20px; text-align: center; border: 1px dashed var(--nk-line); border-radius: var(--nk-r-card); color: var(--nk-ink-2); }
+.notice--warn { padding: 14px 20px; border-style: solid; border-color: var(--nk-card-edge); border-left: 3px solid var(--nk-warn); background: var(--nk-card); color: var(--nk-warn); }
+.hives { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: var(--nk-s-4); align-items: start; }
+.hive { background: var(--nk-card); border: 1px solid var(--nk-card-edge); box-shadow: var(--nk-card-shadow); border-radius: var(--nk-r-card); padding: var(--nk-s-4); min-width: 0; }
+.hive h2 { margin: 0 0 2px; font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); overflow-wrap: anywhere; }
+.muted { margin: 0; color: var(--nk-ink-2); font-size: var(--nk-fs-xs); line-height: 1.6; overflow-wrap: anywhere; }
+.members { display: flex; flex-direction: column; gap: var(--nk-s-2); margin-top: var(--nk-s-3); }
 .members .sub { margin-left: 22px; width: calc(100% - 22px); }
 </style>

@@ -98,7 +98,7 @@
         {{ t('pythonPackages.stopBeforeInstall') }}
       </p>
       <div class="python-packages-actions">
-        <el-button :disabled="saving" @click="visible = false">{{ t('common.cancel') }}</el-button
+        <el-button text :disabled="saving" @click="visible = false">{{ t('common.cancel') }}</el-button
         ><el-button :disabled="!canSubmit || busy" @click="submit(false)">{{
           t('pythonPackages.saveOnly')
         }}</el-button
@@ -274,14 +274,14 @@ function submit(install: boolean) {
 <style scoped>
 .python-package-advanced {
   display: grid;
-  gap: 14px;
-  padding-top: 14px;
+  gap: var(--nk-s-4);
+  padding-top: var(--nk-s-4);
 }
 .python-packages-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: var(--nk-s-2);
 }
 .python-packages-actions .el-button + .el-button {
   margin-left: 0;

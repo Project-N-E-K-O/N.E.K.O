@@ -20,28 +20,30 @@
 }
 .authoring-page code,
 .authoring-dialog code {
-  font-family: 'JetBrains Mono', 'Fira Code', ui-monospace, monospace;
-  font-size: 0.8125rem;
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-sm);
+  letter-spacing: 0;
   overflow-wrap: anywhere;
 }
 .authoring-header {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: var(--nk-s-3);
 }
 .authoring-header__title {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--nk-s-3);
   flex: 1000 1 0;
   min-width: 220px;
 }
 .authoring-header__title h2 {
   margin: 0;
   min-width: 0;
-  font-size: 20px;
-  font-weight: 600;
+  font: var(--nk-type-page-title);
+  letter-spacing: var(--nk-type-page-title-track);
+  color: var(--nk-ink);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -50,17 +52,17 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: var(--nk-s-2);
   margin-left: auto;
 }
 .authoring-header__actions .el-button + .el-button {
   margin-left: 0;
 }
 .authoring-muted {
-  color: var(--el-text-color-secondary);
+  color: var(--nk-ink-2);
 }
 .authoring-small {
-  font-size: 12px;
+  font-size: var(--nk-fs-xs);
   line-height: 1.65;
 }
 
@@ -69,8 +71,8 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
-  margin-bottom: 16px;
+  gap: var(--nk-s-3);
+  margin-bottom: var(--nk-s-4);
 }
 .authoring-filters > .el-input {
   flex: 1 1 200px;
@@ -78,8 +80,8 @@
 }
 .authoring-count {
   margin-left: auto;
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-xs);
 }
 .authoring-project-grid {
   display: grid;
@@ -91,68 +93,68 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
-  background: var(--surface-card);
-  border: 1px solid var(--surface-border);
-  border-radius: var(--radius-card);
-  box-shadow: var(--surface-shadow);
+  background: var(--nk-card);
+  border: var(--nk-stroke) solid transparent;
+  border-radius: var(--nk-r-card);
+  box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
   cursor: pointer;
   transition:
-    border-color var(--motion-duration-normal) var(--motion-ease-standard),
-    box-shadow var(--motion-duration-normal) var(--motion-ease-standard),
-    transform var(--motion-duration-normal) var(--motion-ease-standard);
+    border-color var(--nk-t-base) var(--nk-ease),
+    box-shadow var(--nk-t-base) var(--nk-ease),
+    filter var(--nk-t-base) var(--nk-ease);
 }
 .authoring-project-card:hover,
 .authoring-project-card:focus-within {
-  border-color: color-mix(in srgb, var(--el-color-primary) 36%, var(--surface-border));
+  border-color: var(--nk-primary);
 }
 .authoring-project-card:hover {
-  box-shadow: var(--surface-shadow-hover);
-  transform: translateY(-2px);
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring), 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
 }
 .authoring-card__header {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 6px;
-  padding: 16px 16px 0;
+  padding: var(--nk-s-4) var(--nk-s-4) 0;
 }
 .authoring-card__name {
   margin: 0;
   max-width: 100%;
-  font-size: 1rem;
-  font-weight: 600;
-  line-height: 1.35;
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-type-row-track);
 }
 .authoring-card__name-button {
   display: block;
   max-width: 100%;
   padding: 0;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--nk-r-mark);
   background: transparent;
-  color: var(--el-text-color-primary);
+  color: var(--nk-ink);
   font: inherit;
   text-align: left;
   overflow-wrap: anywhere;
   cursor: pointer;
 }
 .authoring-card__name-button:focus-visible {
-  outline: 2px solid var(--el-color-primary);
+  outline: 2px solid var(--nk-primary-ink);
   outline-offset: 3px;
 }
 .authoring-card__id {
   max-width: 100%;
-  color: var(--el-text-color-secondary);
-  font-family: 'JetBrains Mono', 'Fira Code', monospace;
-  font-size: 0.6875rem;
+  color: var(--nk-ink-3);
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  letter-spacing: 0;
   overflow-wrap: anywhere;
 }
 .authoring-card__description {
   flex: 1;
   margin: 0;
-  padding: 12px 16px 0;
-  color: var(--el-text-color-regular);
-  font-size: 0.875rem;
+  padding: var(--nk-s-3) var(--nk-s-4) 0;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-sm);
   line-height: 1.5;
   overflow-wrap: anywhere;
   display: -webkit-box;
@@ -163,11 +165,11 @@
 .authoring-card__footer {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--nk-s-2);
   min-width: 0;
-  padding: 12px 16px 16px;
-  font-size: 0.75rem;
-  color: var(--el-text-color-secondary);
+  padding: var(--nk-s-3) var(--nk-s-4) var(--nk-s-4);
+  font-size: var(--nk-fs-xs);
+  color: var(--nk-ink-3);
 }
 .authoring-card__path {
   min-width: 0;
@@ -176,33 +178,35 @@
   text-overflow: ellipsis;
   direction: rtl;
   text-align: left;
+  font-family: var(--nk-font-mono);
+  letter-spacing: 0;
 }
 
 /* Project details */
 .authoring-details {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: var(--nk-s-4);
   max-width: 960px;
 }
 .authoring-details-panel {
-  padding: 16px;
-  background: var(--surface-card);
-  border: 1px solid var(--surface-border);
-  border-radius: var(--radius-card);
-  box-shadow: var(--surface-shadow);
+  padding: var(--nk-s-4);
+  background: var(--nk-card);
+  border-radius: var(--nk-r-card);
+  box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
 }
 .authoring-details-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 16px;
+  gap: var(--nk-s-4);
+  margin-bottom: var(--nk-s-4);
 }
 .authoring-details-header h3 {
   margin: 0;
-  font-size: 16px;
-  font-weight: 600;
+  font: var(--nk-type-card);
+  letter-spacing: var(--nk-type-card-track);
+  color: var(--nk-ink);
 }
 .authoring-details .el-descriptions__label {
   white-space: nowrap;
@@ -213,19 +217,19 @@
 .authoring-details-fields {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
+  gap: var(--nk-s-4);
 }
 .authoring-details-fields > label {
   display: flex;
   flex-direction: column;
   gap: 7px;
-  font-size: 13px;
-  color: var(--el-text-color-regular);
+  font-size: var(--nk-fs-sm);
+  color: var(--nk-ink-2);
 }
 .authoring-details-actions {
   display: flex;
   justify-content: flex-end;
-  gap: 8px;
+  gap: var(--nk-s-2);
 }
 @container authoring (max-width: 640px) {
   .authoring-details-fields {
@@ -236,20 +240,20 @@
 .authoring-precheck {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: var(--nk-s-4);
   max-width: 960px;
 }
 .authoring-precheck-actions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 12px;
+  gap: var(--nk-s-3);
 }
 .authoring-precheck-env h4 {
-  margin: 0 0 8px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--el-text-color-secondary);
+  margin: 0 0 var(--nk-s-2);
+  font: var(--nk-type-group);
+  letter-spacing: var(--nk-type-group-track);
+  color: var(--nk-ink-2);
 }
 .authoring-precheck-env ul {
   display: flex;
@@ -262,42 +266,40 @@
 .authoring-precheck-env li {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 13px;
+  gap: var(--nk-s-2);
+  font-size: var(--nk-fs-sm);
 }
 .authoring-precheck-stage {
-  padding: 12px 16px;
-  background: var(--surface-card);
-  border: 1px solid var(--surface-border);
-  border-radius: var(--radius-card);
+  padding: var(--nk-s-3) var(--nk-s-4);
+  background: var(--nk-card);
+  border-radius: var(--nk-r-card);
+  box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
 }
 .authoring-precheck-stage summary {
   display: flex;
   align-items: center;
   gap: 10px;
   cursor: pointer;
-  font-size: 14px;
-  font-weight: 600;
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-type-row-track);
+  color: var(--nk-ink);
 }
 .authoring-precheck-stage pre {
-  margin: 12px 0 0;
+  margin: var(--nk-s-3) 0 0;
   max-height: 320px;
   overflow: auto;
-  padding: 12px;
-  border-radius: var(--radius-control);
-  background: var(--surface-inset);
-  color: var(--el-text-color-regular);
-  font:
-    12px/1.7 ui-monospace,
-    SFMono-Regular,
-    Consolas,
-    monospace;
+  padding: var(--nk-s-3);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-sunken);
+  color: var(--nk-ink-2);
+  font: 400 var(--nk-fs-xs) / 1.7 var(--nk-font-mono);
+  letter-spacing: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 .authoring-diagnostic {
   margin-top: 6px;
-  font-size: 12px;
+  font-size: var(--nk-fs-xs);
 }
 .authoring-diagnostic summary {
   cursor: pointer;
@@ -311,51 +313,50 @@
 /* Create dialog */
 .authoring-dialog h2 {
   margin: 0;
-  line-height: 1.4;
-  font-weight: 600;
+  font: var(--nk-type-card);
+  letter-spacing: var(--nk-type-card-track);
+  color: var(--nk-ink);
 }
 .authoring-dialog p {
   margin: 6px 0 0;
-  font-size: 13px;
+  font-size: var(--nk-fs-sm);
   line-height: 1.7;
 }
 .authoring-panel-title {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--nk-s-2);
   margin-bottom: 14px;
-  font-weight: 600;
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-type-row-track);
 }
 .authoring-panel-title > .el-icon {
-  color: var(--el-color-primary);
+  color: var(--nk-primary-ink);
 }
 .authoring-dialog pre {
   margin: 14px 0 0;
   max-width: 100%;
   overflow: auto;
-  padding: 16px;
-  border-radius: var(--radius-control);
-  background: var(--surface-inset);
-  color: var(--el-text-color-regular);
-  font:
-    12px/1.85 ui-monospace,
-    SFMono-Regular,
-    Consolas,
-    monospace;
+  padding: var(--nk-s-4);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-sunken);
+  color: var(--nk-ink-2);
+  font: 400 var(--nk-fs-xs) / 1.85 var(--nk-font-mono);
+  letter-spacing: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 .authoring-form {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: var(--nk-s-4);
 }
 .authoring-form > label[for] {
   display: flex;
   flex-direction: column;
   gap: 7px;
-  font-size: 13px;
-  color: var(--el-text-color-regular);
+  font-size: var(--nk-fs-sm);
+  color: var(--nk-ink-2);
 }
 .authoring-form .el-checkbox {
   height: auto;
@@ -368,7 +369,7 @@
   align-self: flex-start;
 }
 .authoring-dialog {
-  color: var(--el-text-color-primary);
+  color: var(--nk-ink);
   display: flex;
   flex-direction: column;
   max-height: calc(100dvh - 32px);
@@ -382,22 +383,22 @@
   flex-shrink: 0;
 }
 .authoring-dialog-intro {
-  margin: 0 0 20px;
-  font-size: 13px;
+  margin: 0 0 var(--nk-s-5);
+  font-size: var(--nk-fs-sm);
   line-height: 1.7;
 }
 .authoring-wizard-steps {
   display: flex;
   align-items: center;
   gap: 14px;
-  margin-bottom: 24px;
+  margin-bottom: var(--nk-s-6);
 }
 .authoring-wizard-steps > span:not(.authoring-step-line) {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  color: var(--el-text-color-secondary);
+  gap: var(--nk-s-2);
+  font-size: var(--nk-fs-sm);
+  color: var(--nk-ink-3);
 }
 .authoring-wizard-steps b {
   display: grid;
@@ -405,29 +406,31 @@
   width: 24px;
   height: 24px;
   border-radius: 50%;
-  background: var(--surface-inset);
-  font-size: 12px;
+  background: var(--nk-surface-sunken);
+  font: 500 var(--nk-fs-xs) / 1 var(--nk-font-num);
 }
 .authoring-wizard-steps > span.active {
-  color: var(--el-color-primary);
+  color: var(--nk-ink);
 }
 .authoring-wizard-steps > span.active b {
-  background: var(--el-color-primary-light-9);
+  background: var(--nk-lit);
+  color: var(--nk-on-lit);
+  box-shadow: var(--nk-lit-glow);
 }
 .authoring-step-line {
   flex: 1;
   height: 1px;
-  background: var(--surface-border);
+  background: var(--nk-line);
 }
 .authoring-create-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 24px;
+  gap: var(--nk-s-6);
 }
 .authoring-directory-field {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--nk-s-2);
   min-width: 0;
 }
 .authoring-directory-field .el-input {
@@ -437,22 +440,22 @@
   flex-shrink: 0;
 }
 .authoring-create-notice {
-  margin-bottom: 16px;
+  margin-bottom: var(--nk-s-4);
 }
 .authoring-field-label {
   display: block;
   margin-bottom: 6px;
-  font-size: 13px;
+  font-size: var(--nk-fs-sm);
 }
 .authoring-source-preview {
   min-width: 0;
-  padding: 16px;
-  border: 1px solid var(--surface-border);
-  border-radius: var(--radius-panel);
-  background: var(--surface-inset);
+  padding: var(--nk-s-4);
+  border: 1px solid var(--nk-line);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-sunken);
 }
 .authoring-source-preview .authoring-panel-title {
-  font-size: 13px;
+  font-size: var(--nk-fs-sm);
 }
 .authoring-source-preview pre {
   padding: 0;
@@ -464,11 +467,11 @@
   gap: 6px;
   padding-block: 14px;
   margin-top: 14px;
-  border-top: 1px solid var(--surface-border);
-  font-size: 12px;
+  border-top: 1px solid var(--nk-line);
+  font-size: var(--nk-fs-xs);
 }
 .authoring-source-entry > span {
-  color: var(--el-text-color-secondary);
+  color: var(--nk-ink-2);
 }
 .authoring-dialog-footer {
   display: flex;
@@ -479,11 +482,11 @@
 .authoring-dialog-footer > div {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--nk-s-2);
   justify-content: flex-end;
 }
 .authoring-error-text {
-  color: var(--el-color-danger);
+  color: var(--nk-danger);
 }
 @container authoring (max-width: 520px) {
   .authoring-header__actions {
@@ -499,13 +502,10 @@
   .authoring-project-card {
     transition: none;
   }
-  .authoring-project-card:hover {
-    transform: none;
-  }
 }
 
 .authoring-development {
   display: flex;
-  gap: 8px;
+  gap: var(--nk-s-2);
   align-items: center;
 }

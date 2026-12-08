@@ -1,0 +1,3 @@
+/** Element Plus Card「晴窗与星辉」六成白卡片皮肤（随 el-card 按需共置）。 */
+:root .el-card { --el-card-border-radius: var(--nk-r-card); --el-card-bg-color: var(--nk-card); border: 0; box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow); color: var(--nk-ink); }
+:root .el-card__header { border-bottom: 1px solid var(--nk-line); }

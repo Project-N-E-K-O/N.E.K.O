@@ -26,7 +26,7 @@
       </template>
     </template>
     <template #footer>
-      <el-button :disabled="saving" @click="close">{{ t('common.cancel') }}</el-button>
+      <el-button text :disabled="saving" @click="close">{{ t('common.cancel') }}</el-button>
       <el-button v-if="!preview" type="primary" :loading="loading" :disabled="!file || targetMissing" @click="prepare">{{ t('knowledge.previewDocument') }}</el-button>
       <el-button v-else type="primary" :loading="saving" :disabled="requiresAcknowledgment && !acknowledged" @click="commit">{{ t('knowledge.sourceCommit') }}</el-button>
     </template>
@@ -177,6 +177,6 @@ async function commit() {
 
 <style scoped>
 .source-input { width: 100%; }
-.source-preview { max-height: 45vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: 14px; background: var(--el-fill-color-light); border-radius: 8px; }
-.el-checkbox { height: auto; margin-top: 14px; white-space: normal; }
+.source-preview { max-height: 45vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: var(--nk-s-4); background: var(--nk-surface-sunken); border: 1px solid var(--nk-card-edge); border-radius: var(--nk-r-ctl); font-family: var(--nk-font-mono); font-size: var(--nk-fs-xs); letter-spacing: 0; }
+.el-checkbox { height: auto; margin-top: var(--nk-s-4); white-space: normal; }
 </style>

@@ -15,7 +15,9 @@
         <div class="card-header">
           <div class="header-left">
             <el-button :icon="ArrowLeft" @click="goBack">{{ $t('common.back') }}</el-button>
-            <h2>{{ adapter.name }}</h2>
+            <h2>
+              <span class="nk-capbox">{{ adapter.name }}</span>
+            </h2>
             <el-tag type="warning" size="small">{{ $t('plugins.typeAdapter') }}</el-tag>
           </div>
           <div class="header-right">
@@ -221,13 +223,18 @@ watch(locale, () => {
 
 .header-left h2 {
   margin: 0;
-  font-size: 20px;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nk-s-2);
+  font: var(--nk-type-page-title);
+  letter-spacing: var(--nk-type-page-title-track);
+  color: var(--nk-ink);
 }
 
 .header-right {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--nk-s-3);
 }
 
 .adapter-ui-container {
@@ -243,7 +250,8 @@ watch(locale, () => {
   align-items: center;
   justify-content: center;
   min-height: 200px;
-  gap: 12px;
-  color: var(--el-text-color-secondary);
+  gap: var(--nk-s-3);
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-sm);
 }
 </style>

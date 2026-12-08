@@ -13,7 +13,7 @@ import MarketPanel from '@/components/plugin/MarketPanel.vue'
 <style scoped>
 .market-workbench {
   width: 100%;
-  padding: 16px 0;
+  padding: var(--nk-s-4) 0;
 }
 
 .market-workbench__main {

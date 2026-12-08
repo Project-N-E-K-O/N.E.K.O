@@ -8,7 +8,7 @@
       <template v-if="!failed && pullRequest?.checks"> · {{ t(`power.trees.pullRequest.${pullRequest.checks}`) }}</template>
       <template v-if="!failed && pullRequest?.review"> · {{ t(`power.trees.pullRequest.${pullRequest.review}`) }}</template>
     </span>
-    <el-button text size="small" :loading="loading" @click="emit('refresh')">{{ t(failed ? 'common.retry' : 'common.refresh') }}</el-button>
+    <el-button size="small" :loading="loading" @click="emit('refresh')">{{ t(failed ? 'common.retry' : 'common.refresh') }}</el-button>
   </div>
 </template>
 
@@ -22,7 +22,7 @@ const { t } = useI18n()
 </script>
 
 <style scoped>
-.pull-request { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
-a { margin-left: 6px; color: var(--el-color-primary); word-break: break-all; }
-span { color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.6; }
+.pull-request { display: flex; flex-wrap: wrap; align-items: center; gap: var(--nk-s-2); margin: var(--nk-s-2) 0; }
+a { margin-left: 6px; color: var(--nk-primary-ink); word-break: break-all; }
+span { color: var(--nk-ink-2); font-size: var(--nk-fs-sm); line-height: 1.6; }
 </style>

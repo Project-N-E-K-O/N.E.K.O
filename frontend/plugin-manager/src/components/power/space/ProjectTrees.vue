@@ -116,10 +116,10 @@ defineExpose({ load })
 
 <style scoped>
 .trees { margin-bottom: 14px; }
-h4 { margin: 0 0 2px; font-size: 13px; font-weight: 600; }
-.muted { margin: 0; color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.6; }
-.full { margin: 0 0 4px; font-size: 13px; color: var(--el-color-warning); }
-.said { margin: 4px 0 0; font-size: 12px; color: var(--el-color-success); }
-.pr-link { margin-left: 6px; color: var(--el-color-primary); word-break: break-all; }
-.error { margin: 6px 0 0; color: var(--el-color-danger); font-size: 12px; }
+h4 { margin: 0 0 2px; font-size: var(--nk-fs-sm); font-weight: 500; }
+.muted { margin: 0; color: var(--nk-ink-2); font-size: var(--nk-fs-xs); line-height: 1.6; }
+.full { margin: 0 0 4px; font-size: var(--nk-fs-sm); color: var(--nk-warn); }
+.said { margin: 4px 0 0; font-size: var(--nk-fs-xs); color: var(--nk-ok); }
+.pr-link { margin-left: 6px; color: var(--nk-primary-ink); word-break: break-all; }
+.error { margin: 6px 0 0; color: var(--nk-danger); font-size: var(--nk-fs-xs); }
 </style>
