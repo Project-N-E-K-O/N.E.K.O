@@ -148,13 +148,12 @@ async def test_late_unsubscribe_or_identity_change_stops_before_apply(monkeypatc
 
 @pytest.mark.asyncio
 async def test_sdk_download_rejection_returns_a_terminal_reason(monkeypatch):
-    from main_routers.workshop_router import ugc
     ticks = iter((0, 0, 16))
     monkeypatch.setattr(steam, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
     monkeypatch.setattr(steam, "_sample", lambda item: (None, 1, 1, ""))
     monkeypatch.setattr(steam, "_check_catalog_item", AsyncMock())
     monkeypatch.setattr(steam, "asyncio", SimpleNamespace(sleep=AsyncMock()))
-    monkeypatch.setattr(ugc, "_request_workshop_item_download", lambda *args, **kwargs: False)
+    monkeypatch.setattr(steam.workshop_download, "request_workshop_item_download", lambda *args, **kwargs: False)
     row = SimpleNamespace(steam_id=ITEM, check=lambda config: None, result=None)
     with pytest.raises(WorkshopError, match="steam_download_failed"):
         await steam.observe_selection(None, row)

@@ -11,6 +11,7 @@ from urllib.parse import quote
 
 import httpx
 
+from utils import workshop_download
 from utils.market_config import get_market_api_url
 from utils.workshop_model_entry import declared_entry
 from utils.steam_state import ensure_steamworks
@@ -151,7 +152,6 @@ def resolve_install(config, item, account, folder):
 
 
 def _sample(item):
-    from main_routers.workshop_router.ugc import _safe_get_workshop_install_folder
     try:
         sdk = ensure_steamworks()
         if sdk is None or str(sdk.app_id) != APP_ID or not sdk.Users.LoggedOn():
@@ -160,7 +160,7 @@ def _sample(item):
         if account <= 0:
             return None
         state = int(sdk.Workshop.GetItemState(int(item)))
-        folder = _safe_get_workshop_install_folder(sdk, int(item)) if state & EItemState.INSTALLED else ""
+        folder = workshop_download.get_workshop_install_folder(sdk, int(item)) if state & EItemState.INSTALLED else ""
         return sdk, account, state, folder
     except Exception:
         # An SDK read failure is not evidence of an unsubscribe.
@@ -168,8 +168,11 @@ def _sample(item):
 
 
 def _ready(state, folder):
-    from main_routers.workshop_router.ugc import _is_workshop_item_install_complete
-    return bool(state & EItemState.SUBSCRIBED and not state & DOWNLOADING and _is_workshop_item_install_complete(state, folder))
+    return bool(
+        state & EItemState.SUBSCRIBED
+        and not state & DOWNLOADING
+        and workshop_download.is_workshop_item_install_complete(state, folder)
+    )
 
 
 async def _check_catalog_item(item):
@@ -199,7 +202,6 @@ async def _wait_for_authorization(config, row):
 
 
 async def observe_selection(config, row):
-    from main_routers.workshop_router.ugc import _request_workshop_item_download
     item = row.steam_id
     await _check_catalog_item(item)
     owner = None
@@ -231,7 +233,9 @@ async def observe_selection(config, row):
                 if state & DOWNLOADING:
                     rejected_download = False
                 if not state & DOWNLOADING and time.monotonic() >= next_download:
-                    accepted = await _drain_sync(lambda: _request_workshop_item_download(sdk, int(item), state, folder, high_priority=True))
+                    accepted = await _drain_sync(lambda: workshop_download.request_workshop_item_download(
+                        sdk, int(item), state, folder, high_priority=True
+                    ))
                     # A single queued/SDK race can reject the request. Report failure after a second rejection.
                     if not accepted and rejected_download:
                         raise WorkshopError("model_market_steam_download_failed")
