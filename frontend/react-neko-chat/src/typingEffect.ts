@@ -3,18 +3,22 @@ import type { RefObject } from 'react';
 
 // 聊天栏「打字特效」。
 //
-// 开关和样式是本机外观偏好，由设置窗口「外观」分区（static/avatar/avatar-ui-menu.js appendTypingEffectRows）
-// 写入 localStorage，键名、事件名、样式名须与那边保持一致。React 不持有这份状态，也不因它重渲染：
-// 每次输入时读闭包里的最新值；跨窗口（桌面端独立的聊天窗）靠 storage 事件，同页靠自定义事件。
+// 开关和样式在对话设置里（chatTypingEffectEnabled / chatTypingEffectStyle），由设置窗口「外观」分区
+// （static/avatar/avatar-ui-menu.js appendTypingEffectRows）经读写层写入，和别的设置一起存到服务端。
+// 宿主页的 static/app/app-state.js 把它们挂成 window 上的同名全局；static/app/app-settings.js 在本页保存、
+// 别的窗口同步过来、服务端合并（桌面端独立的完整聊天窗在另一个存储分区里，只能靠这条）之后发
+// TYPING_EFFECT_CHANGED_EVENT。React 不持有这份状态，也不因它重渲染：每次输入时直接读全局的当前值。
 //
 // 动效按设计语言（docs/design/ui-overhaul/00-design-language.md「三、动效」）分日夜：
 // 晴窗是「漫」（铺过去、慢慢淡），星辉是「点」（一下点亮、余辉慢慢收）。两边的差别全在 styles.css 里按
 // [data-theme="dark"] 分开写；颜色只用样式库的变量（--nk-lit 等），换配色时自动跟着换。
-export const TYPING_EFFECT_STORAGE_KEY = 'neko.chatTypingEffect.enabled';
-export const TYPING_EFFECT_STYLE_STORAGE_KEY = 'neko.chatTypingEffect.style';
+export const TYPING_EFFECT_ENABLED_SETTING = 'chatTypingEffectEnabled';
+export const TYPING_EFFECT_STYLE_SETTING = 'chatTypingEffectStyle';
 export const TYPING_EFFECT_CHANGED_EVENT = 'neko-chat-typing-effect-changed';
 
-// 可选的样式。加一种：在这里登记、在 EFFECTS 里给它一个工厂，并在设置窗口的样式名单里加上同名的一项。
+// 可选的样式。加一种：在这里登记、在 EFFECTS 里给它一个工厂，再在这几处的样式名单里加上同名的一项：
+// 设置窗口（avatar-ui-menu.js 的 TYPING_EFFECT_STYLES）、读写层（app-settings-store.js）、
+// app-settings.js 的 _CHAT_TYPING_EFFECT_STYLES、后端 utils/conversation_settings_constants.py 的 CHAT_TYPING_EFFECT_STYLES。
 export const TYPING_EFFECT_STYLES = ['glow-line', 'starburst'] as const;
 export type TypingEffectStyle = typeof TYPING_EFFECT_STYLES[number];
 export const DEFAULT_TYPING_EFFECT_STYLE: TypingEffectStyle = 'glow-line';
@@ -34,22 +38,18 @@ const WORD_END_PATTERN = /[\s,.!?;:~，。！？、；：～…）)」』】]$/u
 const SENTENCE_END_PATTERN = /[.!?。！？…~～]$/u;
 const SENTENCE_BREAK_PATTERN = /[.!?。！？…~～\n]/u;
 
-function readStorage(key: string): string | null {
-  try {
-    return window.localStorage?.getItem(key) ?? null;
-  } catch {
-    return null;
-  }
+function readSetting(key: string): unknown {
+  return (window as unknown as Record<string, unknown>)[key];
 }
 
 export function readTypingEffectEnabled(): boolean {
-  // 默认关闭：只有显式存过 'true' 才开启。
-  return readStorage(TYPING_EFFECT_STORAGE_KEY) === 'true';
+  // 默认关闭：只有设置里明确是 true 才开启（宿主页还没加载设置时也算关）。
+  return readSetting(TYPING_EFFECT_ENABLED_SETTING) === true;
 }
 
 export function readTypingEffectStyle(): TypingEffectStyle {
-  const stored = readStorage(TYPING_EFFECT_STYLE_STORAGE_KEY);
-  return (TYPING_EFFECT_STYLES as readonly string[]).includes(stored ?? '')
+  const stored = readSetting(TYPING_EFFECT_STYLE_SETTING);
+  return typeof stored === 'string' && (TYPING_EFFECT_STYLES as readonly string[]).includes(stored)
     ? stored as TypingEffectStyle
     : DEFAULT_TYPING_EFFECT_STYLE;
 }
@@ -171,6 +171,10 @@ export interface TypingInsert {
 
 export interface TypingEffectInstance {
   onInsert(textarea: HTMLTextAreaElement, insert: TypingInsert): void;
+  /** 输入法开始组字：先别因为「停顿」放特效（组字中的字还没上屏）。 */
+  onCompositionStart?(): void;
+  /** 组字取消了（没有上屏任何字）：组字前攒的那一段照常按停顿收尾。 */
+  onCompositionCancel?(): void;
   /** 收掉还挂在屏幕上的常驻元素和计时器（关掉开关、换样式、卸载时）。 */
   dispose(): void;
 }
@@ -252,6 +256,11 @@ export function createStarburstEffect(): TypingEffectInstance {
     const x = caret.x + 6;
     const y = caret.top + 2;
     if (!star || !star.isConnected) {
+      // 和播完就走的元素共用同一个上限：层满了就先不挂，下一次输入再试。
+      if (layer.childElementCount >= TYPING_EFFECT_MAX_ITEMS) {
+        star = null;
+        return;
+      }
       star = createItem(doc, 'charge', x, y, {});
       layer.appendChild(star);
     } else {
@@ -334,6 +343,15 @@ export function createStarburstEffect(): TypingEffectInstance {
       }
       idleTimer = setTimeout(() => release(false), STARBURST_IDLE_MS);
     },
+    onCompositionStart: () => {
+      // 组字期间不迸开；上屏时 onInsert 会重新计时。
+      clearIdle();
+    },
+    onCompositionCancel: () => {
+      if (!star) return;
+      clearIdle();
+      idleTimer = setTimeout(() => release(false), STARBURST_IDLE_MS);
+    },
     dispose: () => {
       clearIdle();
       dropStar();
@@ -370,8 +388,21 @@ export function useTypingEffect(rootRef: RefObject<HTMLElement | null>): void {
     const targetInput = (target: EventTarget | null): HTMLTextAreaElement | null => (
       target instanceof HTMLTextAreaElement && target.matches(INPUT_SELECTOR) ? target : null
     );
-    const canPlay = () => enabled && !reducedMotion?.matches;
-    const play = (textarea: HTMLTextAreaElement, data: string, committed: boolean) => {
+    const refresh = () => {
+      enabled = readTypingEffectEnabled();
+      const nextStyle = readTypingEffectStyle();
+      if (nextStyle !== style || !enabled) {
+        effect.dispose();
+        style = nextStyle;
+        effect = createTypingEffect(style);
+      }
+    };
+    // 事件是为了关掉、换样式时及时收掉常驻的星；放特效前再对一次当前值兜底（万一哪条同步路没发事件）。
+    const canPlay = () => {
+      if (enabled !== readTypingEffectEnabled() || style !== readTypingEffectStyle()) refresh();
+      return enabled && !reducedMotion?.matches;
+    };
+    const play =(textarea: HTMLTextAreaElement, data: string, committed: boolean) => {
       effect.onInsert(textarea, {
         length: Math.max(1, data.length),
         wordEnd: committed || WORD_END_PATTERN.test(data),
@@ -389,33 +420,29 @@ export function useTypingEffect(rootRef: RefObject<HTMLElement | null>): void {
       if (!inputType.startsWith('insert') || inputType === 'insertLineBreak' || inputType === 'insertParagraph') return;
       play(textarea, inputEvent.data ?? '', false);
     };
+    const handleCompositionStart = (event: CompositionEvent) => {
+      if (!targetInput(event.target)) return;
+      effect.onCompositionStart?.();
+    };
     const handleCompositionEnd = (event: CompositionEvent) => {
-      if (!canPlay() || !event.data) return;
       const textarea = targetInput(event.target);
       if (!textarea) return;
-      play(textarea, event.data, true);
-    };
-    const refresh = () => {
-      enabled = readTypingEffectEnabled();
-      const nextStyle = readTypingEffectStyle();
-      if (nextStyle !== style || !enabled) {
-        effect.dispose();
-        style = nextStyle;
-        effect = createTypingEffect(style);
+      if (!event.data) {
+        effect.onCompositionCancel?.();
+        return;
       }
-    };
-    const handleStorage = (event: StorageEvent) => {
-      if (event.key === null || event.key === TYPING_EFFECT_STORAGE_KEY || event.key === TYPING_EFFECT_STYLE_STORAGE_KEY) refresh();
+      if (!canPlay()) return;
+      play(textarea, event.data, true);
     };
 
     root.addEventListener('input', handleInput);
+    root.addEventListener('compositionstart', handleCompositionStart);
     root.addEventListener('compositionend', handleCompositionEnd);
-    window.addEventListener('storage', handleStorage);
     window.addEventListener(TYPING_EFFECT_CHANGED_EVENT, refresh);
     return () => {
       root.removeEventListener('input', handleInput);
+      root.removeEventListener('compositionstart', handleCompositionStart);
       root.removeEventListener('compositionend', handleCompositionEnd);
-      window.removeEventListener('storage', handleStorage);
       window.removeEventListener(TYPING_EFFECT_CHANGED_EVENT, refresh);
       effect.dispose();
     };

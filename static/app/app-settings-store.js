@@ -50,6 +50,10 @@
     // 串门的发布总闸：visit-settings.js 探过后端、明确说开着才算。没加载那个模块的页面一律不可用
     const visitReleased = () => has(window.nekoVisitSettings, 'isReleased') && window.nekoVisitSettings.isReleased() === true;
 
+    // 聊天栏打字特效的样式名单，第一项是默认（与 app-settings.js 的 _CHAT_TYPING_EFFECT_STYLES 一致）
+    const CHAT_TYPING_EFFECT_STYLES = ['glow-line', 'starburst'];
+    const chatTypingEffectStyle = (value) => (CHAT_TYPING_EFFECT_STYLES.indexOf(value) !== -1 ? value : CHAT_TYPING_EFFECT_STYLES[0]);
+
     // 存盘。页面还没准备好（没有 saveNEKOSettings）时，写入只改了内存，不能报成功
     function save() {
         if (typeof window.saveNEKOSettings !== 'function') return false;
@@ -285,6 +289,15 @@
             readOnly: true,
             available: () => !!avatarKind(),
             get: () => avatarKind() || undefined
+        },
+        // 聊天栏打字特效：默认关。样式名单与 app-settings.js 的 _CHAT_TYPING_EFFECT_STYLES 一致，第一项是默认
+        chatTypingEffectEnabled: flag('chatTypingEffectEnabled', false),
+        chatTypingEffectStyle: {
+            get: () => chatTypingEffectStyle(appState().chatTypingEffectStyle),
+            set: (value) => {
+                appState().chatTypingEffectStyle = chatTypingEffectStyle(value);
+                return save();
+            }
         },
         avatarReactionBubbleEnabled: flag('avatarReactionBubbleEnabled', true, (next) => {
             emit('neko-avatar-reaction-bubble-setting-changed', { enabled: next, timestamp: Date.now() });
@@ -793,7 +806,9 @@
         ['neko-visit-availability-changed', ['visitEnabled', 'visitVoiceEnabled']],
         // 配色换了（日夜一换配色也跟着换）、登记表多了一套
         ['neko-palette-changed', ['palette', 'paletteOptions', 'theme']],
-        ['neko:conversation-settings-hydrated', [null]]
+        ['neko:conversation-settings-hydrated', [null]],
+        // 聊天栏打字特效：别的窗口同步过来时 app-settings.js 发的（跨窗口那条路不发上面的 hydrated）
+        ['neko-chat-typing-effect-changed', ['chatTypingEffectEnabled', 'chatTypingEffectStyle']]
     ].forEach(([type, keys]) => {
         window.addEventListener(type, () => {
             if (provider !== pageProvider) return;

@@ -1766,64 +1766,31 @@
         }
     }
 
-    // 聊天栏「打字特效」：开关和样式都只存在本机 localStorage，是外观偏好，不进读写层、不同步到服务端。
-    // 聊天窗（含桌面端独立的聊天窗）直接读同样的键：别的窗口靠 storage 事件，同一页靠下面的自定义事件。
-    // 键名、事件名、样式名须与 frontend/react-neko-chat/src/typingEffect.ts 保持一致。
-    const TYPING_EFFECT_STORAGE_KEY = 'neko.chatTypingEffect.enabled';
-    const TYPING_EFFECT_STYLE_STORAGE_KEY = 'neko.chatTypingEffect.style';
-    const TYPING_EFFECT_CHANGED_EVENT = 'neko-chat-typing-effect-changed';
-    // 可选的样式，与 typingEffect.ts 的 TYPING_EFFECT_STYLES 一一对应，第一项是默认。
+    // 聊天栏「打字特效」：开关和样式在对话设置里（读写层的 chatTypingEffectEnabled / chatTypingEffectStyle），
+    // 和别的设置一起存到服务端；桌面端独立的完整聊天窗在另一个存储分区里，也是靠这条拿到的。
+    // 样式名单与 frontend/react-neko-chat/src/typingEffect.ts 的 TYPING_EFFECT_STYLES 一一对应，第一项是默认。
     // 只有一种时不显示「特效样式」这一行（一档的档位线没有可选的）
     const TYPING_EFFECT_STYLES = [
         { value: 'glow-line', labelKey: 'avatarMenu.settings.appearance.typingEffectGlowLine', label: '字光' },
         { value: 'starburst', labelKey: 'avatarMenu.settings.appearance.typingEffectStarburst', label: '星芒' }
     ];
 
-    function readLocalSetting(key) {
-        try {
-            return window.localStorage.getItem(key);
-        } catch (_) {
-            return null;
-        }
-    }
-
-    function writeTypingEffectSetting(key, value) {
-        try {
-            window.localStorage.setItem(key, value);
-        } catch (_) {}
-        window.dispatchEvent(new CustomEvent(TYPING_EFFECT_CHANGED_EVENT));
-    }
-
-    // 默认关闭：只有显式存过 'true' 才算开
-    const typingEffectEnabled = () => readLocalSetting(TYPING_EFFECT_STORAGE_KEY) === 'true';
-
-    function typingEffectStyle() {
-        const stored = readLocalSetting(TYPING_EFFECT_STYLE_STORAGE_KEY);
-        return TYPING_EFFECT_STYLES.some((style) => style.value === stored) ? stored : TYPING_EFFECT_STYLES[0].value;
-    }
-
-    // 一行开关；样式不止一种时，下面再跟一行「特效样式」，开关关着时变淡、选不了
+    // 一行开关；样式不止一种时，下面再跟一行「特效样式」，开关关着时变淡、选不了。
+    // 两行都跟着读写层走：别的窗口、服务端改了，这里也重画
     function appendTypingEffectRows(card) {
-        let styleRow = null;
+        if (!savailable('chatTypingEffectEnabled')) return;
         card.appendChild(switchRow({
+            key: 'chatTypingEffectEnabled',
             titleKey: 'avatarMenu.settings.appearance.typingEffect', title: '打字特效',
-            hintKey: 'avatarMenu.settings.appearance.typingEffectHint', hint: '打字时，输入框里跟着亮起一点光',
-            get: typingEffectEnabled,
-            set: (enabled) => writeTypingEffectSetting(TYPING_EFFECT_STORAGE_KEY, enabled ? 'true' : 'false'),
-            after: () => {
-                if (styleRow) styleRow._nkSync();
-            }
+            hintKey: 'avatarMenu.settings.appearance.typingEffectHint', hint: '打字时，输入框里跟着亮起一点光'
         }));
-        if (TYPING_EFFECT_STYLES.length < 2) return;
-        styleRow = trackRow({
-            ordered: false,
+        if (TYPING_EFFECT_STYLES.length < 2 || !savailable('chatTypingEffectStyle')) return;
+        card.appendChild(trackRow({
+            key: 'chatTypingEffectStyle', watch: ['chatTypingEffectEnabled'], ordered: false,
             titleKey: 'avatarMenu.settings.appearance.typingEffectStyle', title: '特效样式',
             options: TYPING_EFFECT_STYLES,
-            get: typingEffectStyle,
-            set: (value) => writeTypingEffectSetting(TYPING_EFFECT_STYLE_STORAGE_KEY, value),
-            isDisabled: () => !typingEffectEnabled()
-        });
-        card.appendChild(styleRow);
+            isDisabled: () => sget('chatTypingEffectEnabled') !== true
+        }));
     }
 
     // 她的页面够不着时（见 herSection），「外观」里还能改的是存在壳里的这几项

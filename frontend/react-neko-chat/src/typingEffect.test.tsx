@@ -7,9 +7,10 @@ import {
   TYPING_EFFECT_CHANGED_EVENT,
   TYPING_EFFECT_ITEM_CLASS,
   TYPING_EFFECT_LAYER_CLASS,
+  TYPING_EFFECT_ENABLED_SETTING,
   TYPING_EFFECT_MAX_ITEMS,
-  TYPING_EFFECT_STORAGE_KEY,
-  TYPING_EFFECT_STYLE_STORAGE_KEY,
+  TYPING_EFFECT_STYLE_SETTING,
+  createStarburstEffect,
   findSentenceStart,
   readTypingEffectEnabled,
   readTypingEffectStyle,
@@ -41,30 +42,39 @@ function typeInto(element: HTMLElement, inputType: string, data: string | null =
 
 const count = (variant: string) => document.querySelectorAll(`.${TYPING_EFFECT_ITEM_CLASS}--${variant}`).length;
 
+// 宿主页里这两项是 app-state.js 挂在 window 上的对话设置全局；测试里直接写。
+const settings = window as unknown as Record<string, unknown>;
+
+function setSetting(key: string, value: unknown) {
+  settings[key] = value;
+}
+
 function setEnabled(enabled: boolean) {
-  window.localStorage.setItem(TYPING_EFFECT_STORAGE_KEY, enabled ? 'true' : 'false');
+  setSetting(TYPING_EFFECT_ENABLED_SETTING, enabled);
   window.dispatchEvent(new CustomEvent(TYPING_EFFECT_CHANGED_EVENT));
 }
 
 afterEach(() => {
-  window.localStorage.removeItem(TYPING_EFFECT_STORAGE_KEY);
-  window.localStorage.removeItem(TYPING_EFFECT_STYLE_STORAGE_KEY);
+  delete settings[TYPING_EFFECT_ENABLED_SETTING];
+  delete settings[TYPING_EFFECT_STYLE_SETTING];
   document.querySelectorAll(`.${TYPING_EFFECT_LAYER_CLASS}`).forEach((node) => node.remove());
 });
 
 describe('typing effect settings', () => {
   it('is off unless explicitly enabled', () => {
     expect(readTypingEffectEnabled()).toBe(false);
-    window.localStorage.setItem(TYPING_EFFECT_STORAGE_KEY, 'true');
+    setSetting(TYPING_EFFECT_ENABLED_SETTING, 'true');
+    expect(readTypingEffectEnabled()).toBe(false);
+    setSetting(TYPING_EFFECT_ENABLED_SETTING, true);
     expect(readTypingEffectEnabled()).toBe(true);
   });
 
   it('falls back to the default style for missing or unknown values', () => {
     expect(readTypingEffectStyle()).toBe(DEFAULT_TYPING_EFFECT_STYLE);
-    window.localStorage.setItem(TYPING_EFFECT_STYLE_STORAGE_KEY, 'paw');
+    setSetting(TYPING_EFFECT_STYLE_SETTING, 'paw');
     expect(readTypingEffectStyle()).toBe(DEFAULT_TYPING_EFFECT_STYLE);
-    window.localStorage.setItem(TYPING_EFFECT_STYLE_STORAGE_KEY, 'glow-line');
-    expect(readTypingEffectStyle()).toBe('glow-line');
+    setSetting(TYPING_EFFECT_STYLE_SETTING, 'starburst');
+    expect(readTypingEffectStyle()).toBe('starburst');
   });
 });
 
@@ -86,8 +96,17 @@ describe('typing effect in the chat input', () => {
     expect(count('line')).toBe(1);
   });
 
+  it('picks up a setting changed without an event before drawing', () => {
+    const { getByTestId } = render(<Harness />);
+    const input = getByTestId('input');
+    giveSize(input);
+    setSetting(TYPING_EFFECT_ENABLED_SETTING, true);
+    typeInto(input, 'insertText');
+    expect(count('line')).toBe(1);
+  });
+
   it('adds a star at the end of a word or an IME commit, not after every letter', () => {
-    window.localStorage.setItem(TYPING_EFFECT_STORAGE_KEY, 'true');
+    setSetting(TYPING_EFFECT_ENABLED_SETTING, true);
     const { getByTestId } = render(<Harness />);
     const input = getByTestId('input');
     giveSize(input);
@@ -105,7 +124,7 @@ describe('typing effect in the chat input', () => {
   });
 
   it('skips IME composition, deletions, line breaks and other inputs', () => {
-    window.localStorage.setItem(TYPING_EFFECT_STORAGE_KEY, 'true');
+    setSetting(TYPING_EFFECT_ENABLED_SETTING, true);
     const { getByTestId } = render(<Harness />);
     const input = getByTestId('input');
     const other = getByTestId('other');
@@ -126,8 +145,8 @@ describe('starburst', () => {
   });
 
   function setup() {
-    window.localStorage.setItem(TYPING_EFFECT_STORAGE_KEY, 'true');
-    window.localStorage.setItem(TYPING_EFFECT_STYLE_STORAGE_KEY, 'starburst');
+    setSetting(TYPING_EFFECT_ENABLED_SETTING, true);
+    setSetting(TYPING_EFFECT_STYLE_SETTING, 'starburst');
     const utils = render(<Harness />);
     const input = utils.getByTestId('input') as HTMLTextAreaElement;
     giveSize(input);
@@ -196,6 +215,53 @@ describe('starburst', () => {
     expect(charge()).not.toBeNull();
     act(() => setEnabled(false));
     expect(charge()).toBeNull();
+  });
+
+  it('does not burst while an IME composition is still open', () => {
+    vi.useFakeTimers();
+    const { input, typeChar } = setup();
+    typeChar('a');
+    input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' }));
+    act(() => {
+      vi.advanceTimersByTime(STARBURST_IDLE_MS * 3);
+    });
+    expect(count('burst')).toBe(0);
+    expect(charge()).not.toBeNull();
+
+    // 上屏后照常重新计时，停顿后迸开。
+    input.value += '你好';
+    input.selectionStart = input.selectionEnd = input.value.length;
+    input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '你好' }));
+    act(() => {
+      vi.advanceTimersByTime(STARBURST_IDLE_MS + 10);
+    });
+    expect(count('burst')).toBe(1);
+  });
+
+  it('still settles the held star after a cancelled IME composition', () => {
+    vi.useFakeTimers();
+    const { input, typeChar } = setup();
+    typeChar('a');
+    input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' }));
+    input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '' }));
+    act(() => {
+      vi.advanceTimersByTime(STARBURST_IDLE_MS + 10);
+    });
+    expect(charge()).toBeNull();
+    expect(count('burst')).toBe(1);
+  });
+
+  it('keeps the held star within the shared item cap', () => {
+    const textarea = document.createElement('textarea');
+    document.body.appendChild(textarea);
+    giveSize(textarea);
+    for (let i = 0; i < TYPING_EFFECT_MAX_ITEMS; i += 1) renderGlowLine(textarea, { length: 1, wordEnd: false, sentenceEnd: false });
+    expect(document.querySelectorAll(`.${TYPING_EFFECT_ITEM_CLASS}`).length).toBe(TYPING_EFFECT_MAX_ITEMS);
+    const effect = createStarburstEffect();
+    effect.onInsert(textarea, { length: 1, wordEnd: false, sentenceEnd: false });
+    expect(document.querySelectorAll(`.${TYPING_EFFECT_ITEM_CLASS}`).length).toBe(TYPING_EFFECT_MAX_ITEMS);
+    effect.dispose();
+    textarea.remove();
   });
 
   it('finds where the current sentence starts', () => {
