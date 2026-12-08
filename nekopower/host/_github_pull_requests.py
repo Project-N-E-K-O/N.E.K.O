@@ -6,8 +6,9 @@ import json
 import re
 from collections.abc import Awaitable, Callable
 from typing import Any
+from urllib.parse import urlsplit
 
-_PR_URL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/([1-9][0-9]{0,14})", re.ASCII)
+_PR_PATH = re.compile(r"/([\w.-]+/[\w.-]+)/pull/([1-9][0-9]{0,14})/?", re.ASCII)
 _STATUS_FIELDS = "state,isDraft,reviewDecision,statusCheckRollup"
 _PR_STATES = {"OPEN": "open", "CLOSED": "closed", "MERGED": "merged"}
 _REVIEW_STATES = {
@@ -42,14 +43,24 @@ def _check_status(checks: Any) -> str | None:
 async def read_status(
     url: str, run: Callable[[list[str]], Awaitable[tuple[int, bytes, bytes]]]
 ) -> dict[str, Any] | None:
-    """Read a GitHub.com PR through the supplied non-interactive gh runner."""
-    match = _PR_URL.fullmatch(url)
+    """Keep the PR link and query GitHub.com through the supplied gh runner."""
+    if not url.isprintable() or " " in url or "\\" in url:
+        return None
+    try:
+        target = urlsplit(url)
+    except ValueError:
+        return None
+    if target.scheme not in ("http", "https") or not target.hostname or target.username is not None:
+        return None
+    match = _PR_PATH.fullmatch(target.path)
     if match is None:
         return None
     repo, number = match.groups()
     if any(part in (".", "..") for part in repo.split("/")):
         return None
     result = {"url": url, "number": int(number), "state": "unavailable", "checks": None, "review": None}
+    if target.scheme != "https" or target.netloc.lower() != "github.com":
+        return result
     returncode, stdout, _ = await run([
         "pr", "view", number, "--repo", f"github.com/{repo}", "--json", _STATUS_FIELDS,
     ])

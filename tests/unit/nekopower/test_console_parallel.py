@@ -267,6 +267,30 @@ async def test_the_last_github_delivery_still_has_a_status_after_the_worktree_is
     }
 
 
+async def test_an_enterprise_pr_keeps_its_link_without_a_status_query(consoles, tmp_path, monkeypatch):
+    console = consoles(tmp_path)
+    session = await _project(console)
+    path = f"/familiars/{session}/pull-request"
+    commission, _ = await console.host.ledger.create(
+        title="Deliver a change", dispatch_text="Deliver a change",
+        source="session", lanlan_name="Lan", session_id=session, status="done",
+    )
+
+    async def no_query(*args, **kwargs):
+        pytest.fail("Only canonical GitHub.com links should trigger a status query")
+
+    monkeypatch.setattr(console.host.task_agents.worktrees, "_run_gh", no_query)
+    url = "https://github.example.org:8443/org/repo/pull/42"
+    await console.host.ledger.append_event(commission.id, "landed", {"pr_url": url})
+    assert (await console.get(path)).json()["pull_request"] == {
+        "url": url, "number": 42, "state": "unavailable", "checks": None, "review": None,
+    }
+
+    for unsafe_url in ("javascript:alert(1)", "https://user:secret@github.example.org/org/repo/pull/42"):
+        await console.host.ledger.append_event(commission.id, "landed", {"pr_url": unsafe_url})
+        assert (await console.get(path)).json()["pull_request"] is None
+
+
 async def test_the_worktrees_are_listed_of_a_project_or_of_all(consoles, tmp_path):
     console = consoles(tmp_path)
     await _project(console)
