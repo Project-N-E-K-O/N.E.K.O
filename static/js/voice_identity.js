@@ -2069,6 +2069,11 @@
                 }
                 if (elements.filter && !elements.filter.disabled && typeof elements.filter.focus === 'function') {
                     elements.filter.focus({ preventScroll: true });
+                } else if (elements.profileManage && !elements.profileManage.hidden && typeof elements.profileManage.querySelector === 'function') {
+                    const manageSummary = elements.profileManage.querySelector('summary');
+                    if (manageSummary && typeof manageSummary.focus === 'function') {
+                        manageSummary.focus({ preventScroll: true });
+                    }
                 }
             });
         }

@@ -151,6 +151,17 @@
             }
             return null;
         }
+        function resolveWakeDownloadFallbackFocus() {
+            if (el['resource-primary-slot'] && !el['resource-primary-slot'].hidden
+                && el.prepare && !el.prepare.hidden && !el.prepare.disabled) {
+                return el.prepare;
+            }
+            const wakeTarget = wakeCheckControl ? wakeCheckControl.element : el['wake-enable'];
+            if (wakeTarget && !wakeTarget.hidden && !wakeTarget.disabled) {
+                return wakeTarget;
+            }
+            return null;
+        }
         function restoreResourceActionFocusIfLost() {
             const trigger = resourceActionReturnFocus;
             resourceActionReturnFocus = null;
@@ -158,6 +169,18 @@
             const active = document.activeElement;
             const inClosedDialog = Boolean(completeDialog && typeof completeDialog.contains === 'function' && completeDialog.contains(active));
             if (active && active !== document.body && active !== completeDialog && !inClosedDialog) return;
+            const downloadGroup = el['wake-download-group'];
+            const fromDownload = trigger === el.download
+                || Boolean(downloadGroup && typeof downloadGroup.contains === 'function' && downloadGroup.contains(trigger));
+            if (fromDownload) {
+                const target = downloadGroup && !downloadGroup.hidden && !el.download.disabled
+                    ? el.download
+                    : resolveWakeDownloadFallbackFocus();
+                if (target && typeof target.focus === 'function') {
+                    target.focus({ preventScroll: true });
+                }
+                return;
+            }
             const slot = el['resource-actions'] ? el['resource-actions'].parentElement : null;
             const target = resolveActionSlotFocusTarget(slot, trigger);
             if (target && typeof target.focus === 'function') {
@@ -425,20 +448,26 @@
             const enrolling = Boolean(hooks.enrolling());
             const resourcesReady = Boolean(resources && resources.can_enroll === true);
             const resourcesKey = resourcesHintKey();
+            const wakeState = name => resources && resources.resources && resources.resources[name] && resources.resources[name].state;
+            const wakeReady = wakeState('wake_model') === 'ready' && wakeState('wake_runtime') === 'ready';
+            const wakeEnabled = Boolean(resources && resources.wake_enabled);
+            const wakeRuntime = resources && resources.resources && resources.resources.wake_runtime;
+            const wakeRuntimeUnavailable = Boolean(wakeRuntime && ['missing', 'unavailable'].includes(wakeRuntime.state));
+            const wakeNeedsPrepare = hasProfile && wakeEnabled && !wakeReady && !wakeNeedsRepair() && !wakeModelDownloadable();
             const resourceNeedsRepair = resourcesKey === 'voiceIdentity.resourcesNeedRepair'
                 || resourcesKey === 'voiceIdentity.resourcesReadyWakeRepair';
             const resourceNeedsPrepare = resourcesKey === 'voiceIdentity.resourcesChecking'
-                || resourcesKey === 'voiceIdentity.resourcesNeeded';
+                || resourcesKey === 'voiceIdentity.resourcesNeeded'
+                || wakeNeedsPrepare;
             const resourceNeedsAttention = !initFailed && (
                 resourceNeedsRepair || resourceNeedsPrepare || resourceFeedbackIssue || Boolean(resourceBusy) || Boolean(operation)
             );
             const inputReady = resourcesReady && Boolean(accepted) && accepted.inputSnapshot === snapshot();
             const autoOpenInputSetup = resourcesReady && enrollmentAllowed && !hasProfile && !inputReady
                 && !inputSetupDismissed && !enrolling && !initFailed && !resourceBusy && !operation;
-            const inputSetupVisible = resourcesReady && enrollmentAllowed && !enrolling && !initFailed && (
+            const inputSetupVisible = !enrolling && !initFailed && (
                 trialActive
-                || (inputSetupRequested && !inputSetupDismissed)
-                || autoOpenInputSetup
+                || (resourcesReady && enrollmentAllowed && ((inputSetupRequested && !inputSetupDismissed) || autoOpenInputSetup))
             );
             el['input-setup'].hidden = !inputSetupVisible;
             el['input-settings'].hidden = !resourcesReady || !enrollmentAllowed || inputSetupVisible || initFailed;
@@ -447,7 +476,6 @@
             el['input-close'].hidden = !inputSetupVisible || pending || !!operation || trialActive || enrolling;
             el['input-close'].disabled = pending || !!operation || trialActive || enrolling;
             el['input-close'].setAttribute('aria-expanded', String(inputSetupVisible));
-            el.prepare.setAttribute('aria-expanded', String(inputSetupVisible));
             el.prepare.classList.toggle('needs-input-setup', !inputReady);
             el['input-summary'].hidden = !inputReady || inputSetupVisible;
             const inputSummary = inputReady ? t('voiceIdentity.inputPassed', 'Input test passed.') + ' ' + actualLabel : '';
@@ -537,11 +565,6 @@
                 && !needsRepairAction && !needsPrepareAction
                 && resourcesReady && inputSetupVisible && !inputReady
                 && (!hasProfile || reenrollRequested);
-            const wakeState = name => resources && resources.resources && resources.resources[name] && resources.resources[name].state;
-            const wakeReady = wakeState('wake_model') === 'ready' && wakeState('wake_runtime') === 'ready';
-            const wakeEnabled = Boolean(resources && resources.wake_enabled);
-            const wakeRuntime = resources && resources.resources && resources.resources.wake_runtime;
-            const wakeRuntimeUnavailable = Boolean(wakeRuntime && ['missing', 'unavailable'].includes(wakeRuntime.state));
             const needsWakeDownloadAction = actionAllowed && enrollmentAllowed && hasProfile
                 && wakeEnabled && !wakeReady && wakeModelDownloadable() && !el.download.disabled
                 && !needsRepairAction && !needsPrepareAction && !needsInputSettingsAction && !needsInputTestAction
@@ -581,7 +604,18 @@
                 el.download.classList.toggle('nk-nudge', needsWakeDownloadAction);
             }
             if (el['wake-download-group']) {
-                el['wake-download-group'].hidden = !wakeEnabled || wakeReady || (!wakeModelDownloadable() && !wakeRuntimeUnavailable);
+                const hideDownloadGroup = !wakeEnabled || wakeReady || (!wakeModelDownloadable() && !wakeRuntimeUnavailable);
+                const hadDownloadFocus = hideDownloadGroup && !el['wake-download-group'].hidden
+                    && (document.activeElement === el.download
+                        || (typeof el['wake-download-group'].contains === 'function'
+                            && el['wake-download-group'].contains(document.activeElement)));
+                el['wake-download-group'].hidden = hideDownloadGroup;
+                if (hadDownloadFocus) {
+                    const fallbackTarget = resolveWakeDownloadFallbackFocus();
+                    if (fallbackTarget && typeof fallbackTarget.focus === 'function') {
+                        fallbackTarget.focus({ preventScroll: true });
+                    }
+                }
             }
             const wakeSummary = document.getElementById('voice-identity-wake-summary');
             if (wakeSummary) {
@@ -908,10 +942,13 @@
             closeResourceNotice();
             cancelResourceCollapse();
             resourceFeedbackIssue = false;
-            resourceActionReturnFocus = (el['resource-actions'] && typeof el['resource-actions'].contains === 'function'
-                && el['resource-actions'].contains(document.activeElement))
-                ? document.activeElement
-                : null;
+            const activeEl = document.activeElement;
+            const inResourceActions = Boolean(el['resource-actions'] && typeof el['resource-actions'].contains === 'function'
+                && el['resource-actions'].contains(activeEl));
+            const inDownloadGroup = activeEl === el.download
+                || Boolean(el['wake-download-group'] && typeof el['wake-download-group'].contains === 'function'
+                    && el['wake-download-group'].contains(activeEl));
+            resourceActionReturnFocus = (inResourceActions || inDownloadGroup) ? activeEl : null;
             const enrollmentAllowed = isEnrollmentAllowed();
             if ((kind === 'prepare' || kind === 'repair') && enrollmentAllowed) { inputSetupDismissed = false; }
             const at = ++epoch;

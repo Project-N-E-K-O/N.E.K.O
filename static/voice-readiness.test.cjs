@@ -2743,7 +2743,19 @@ test('managed-disabled and unchecked wake states hide download group and avoid s
     assert.equal(download.classList.contains('nk-btn--primary'), false);
     assert.equal(download.classList.contains('nk-nudge'), false);
 
-    // Enabled wake word with cached unchecked model/runtime also hides download group until checked.
+    // Enabled wake word with cached unchecked model/runtime hides download group, surfaces Check resources
+    // into the primary slot with sole nudge, and transfers focus from a disappearing download button.
+    const primarySlot = h.elements.get('voice-identity-resource-primary-slot');
+    const maintenanceSlot = h.elements.get('voice-identity-resource-maintenance-slot');
+    const actions = h.elements.get('voice-identity-resource-actions');
+    const prepare = h.elements.get('voice-identity-prepare');
+    primarySlot.appendChild = child => { child.parentElement = primarySlot; };
+    maintenanceSlot.appendChild = child => { child.parentElement = maintenanceSlot; };
+    actions.parentElement = maintenanceSlot;
+    downloadGroup.hidden = false;
+    h.document.activeElement = download;
+    prepare.focused = false;
+
     payload = {
         can_enroll: true,
         wake_enabled: true,
@@ -2759,5 +2771,10 @@ test('managed-disabled and unchecked wake states hide download group and avoid s
     };
     await h.controller.refreshResources();
     assert.equal(downloadGroup.hidden, true);
-    assert.equal(card.getAttribute('data-next-action'), 'none');
+    assert.equal(primarySlot.hidden, false);
+    assert.equal(actions.parentElement, primarySlot);
+    assert.equal(card.getAttribute('data-next-action'), 'prepare');
+    assert.equal(prepare.classList.contains('nk-btn--primary'), true);
+    assert.equal(prepare.classList.contains('nk-nudge'), true);
+    assert.equal(prepare.focused, true);
 });
