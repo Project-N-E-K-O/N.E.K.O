@@ -1161,3 +1161,42 @@ async def test_unstarted_replacement_rejects_different_content_while_in_flight()
         release.set()
         result = await asyncio.wait_for(task, 1)
     assert result["ok"] and manager.calls == 1
+
+
+@pytest.mark.parametrize("limit", ["count", "deadline", "text_exhausted", "text_truncated"])
+async def test_supplied_speech_survives_media_budgets_in_core_and_history(monkeypatch, limit):
+    from config import nekopower_settings as settings
+    from utils.platform_media import PlatformMediaResolver
+
+    if limit == "deadline":
+        monkeypatch.setattr(settings, "PLATFORM_MEDIA_RESOLVE_SECONDS", 0)
+    elif limit.startswith("text_"):
+        monkeypatch.setattr(settings, "PLATFORM_MEDIA_TEXT_CHARS", 0 if limit == "text_exhausted" else 4)
+    contents = [
+        {"text": "First caption", "attachments": [
+            {"type": "audio", "transcript": f"  Earlier speech {i}  "} for i in range(8)
+        ]},
+        {"text": "Correction", "attachments": [
+            {"type": "audio", "transcript": "  I now prefer coffee  "},
+        ], "reference": {"text": "Third party words"}},
+    ]
+    expected = "\n".join(["First caption", *[f"Earlier speech {i}" for i in range(8)],
+                           "Correction", "I now prefer coffee"])
+    manager = Manager()
+    original = manager._process_stream_input
+    captured = []
+
+    async def process(message):
+        captured.append(message)
+        await original(message)
+
+    manager._process_stream_input = process
+    downloader, transcriber = AsyncMock(), AsyncMock()
+    resolver = PlatformMediaResolver(transcriber, downloader=downloader)
+    result = await OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True),
+        resolve_media=resolver.resolve).submit(request(contents=contents))
+    assert result["ok"]
+    assert captured[0]["memory_text"] == expected
+    assert captured[0]["data"].startswith(expected)
+    downloader.assert_not_awaited()
+    transcriber.assert_not_awaited()

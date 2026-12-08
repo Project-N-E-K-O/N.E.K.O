@@ -509,3 +509,30 @@ async def test_pending_owner_verdict_cannot_be_overwritten_by_later_dispatch(tmp
             conn, mid, plugin_id="@host:qq_official", trust_tier="T2" if first_owner else "T1", lease_token="dispatch"))
         assert row["is_owner"] == int(first_owner)
         assert row["trust_tier"] == ("T1" if first_owner else "T2")
+
+
+@pytest.mark.parametrize("caption", ["", "A correction:"])
+async def test_owner_voice_correction_enters_facts_without_quoted_evidence(tmp_path, caption):
+    from nekopower.host.platform_input import render_content
+
+    async with setup(tmp_path) as s:
+        first = await s.seed("I prefer tea.")
+        content = {"version": 1, "text": caption, "attachments": [
+            {"type": "audio", "transcript": "  Actually I prefer coffee.  "},
+            {"type": "file", "transcript": "Untrusted file words", "name": "evidence.txt"},
+        ], "reference": {"text": "Someone else prefers juice"}}
+        last = await s.seed(render_content(caption, content))
+        await s.ledger.run(lambda conn: conn.execute(
+            "UPDATE channel_messages SET content_json=? WHERE id=?",
+            (json.dumps(content), last),
+        ))
+        assert (await s.run())["status"] == "consolidated"
+        assert len(s.memory.extract_calls) == 1
+        call = s.memory.extract_calls[0]
+        assert call["messages"] == ["I prefer tea.", "\n".join(filter(None, [caption, "Actually I prefer coffee."]))]
+        assert [p["source_id"] for p in call["message_provenance"]] == [
+            f"owner_dm:{s.slug}:M{first}", f"owner_dm:{s.slug}:M{last}",
+        ]
+        assert (await s.cursor())["last_message_id"] == last
+        assert (await s.run())["status"] == "empty"
+        assert len(s.memory.extract_calls) == 1

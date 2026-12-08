@@ -55,6 +55,7 @@ from config.prompts.prompts_messenger import (
     CHANNEL_CONSOLIDATION_SYSTEM_PROMPT,
     detect_sensitive_note_line,
 )
+from utils.platform_content import canonical_platform_words
 from nekopower.host.platform_input import restore_content
 from nekopower.host.ledger import Ledger
 from nekopower.host.memory_bridge import MemoryBridge, NullMemoryBridge
@@ -652,7 +653,7 @@ class ChannelConsolidator:
                     # Quoted third-party text and attachment annotations are reply
                     # context, NOT evidence of facts spoken by this owner.
                     content = restore_content(row.get("content_json", ""))
-                    owner_text = str(content.get("text", row_text)).strip()
+                    owner_text = (canonical_platform_words([content]) if content else row_text).strip()
                     if owner_text:
                         owner_msgs.append((int(row["id"]), owner_text, ts_val))
             last_id = int(selected_rows[-1]["id"]) if selected_rows else cursor_id

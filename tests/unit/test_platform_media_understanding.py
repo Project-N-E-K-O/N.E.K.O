@@ -361,3 +361,18 @@ async def test_recognized_voice_has_shared_utterance_guidance(provided):
     assert PLATFORM_AUDIO_GUIDANCE in result["guidance"]
     assert "same speaker identity and permissions" in result["guidance"]
     assert "do not invent voice, tone, emotion or background sounds" in result["guidance"]
+
+
+async def test_supplied_and_generated_speech_keep_attachment_order_without_deduplication():
+    downloader = AsyncMock(return_value=wav())
+    transcriber = AsyncMock(return_value="Generated middle speech")
+    contents = [{"attachments": [
+        {"type": "audio", "transcript": "  Repeated speech  "},
+        {"type": "audio", "url": "voice"},
+        {"type": "audio", "transcript": "Repeated speech"},
+        {"type": "file", "transcript": "Not sender speech"},
+    ]}]
+    result = await media.PlatformMediaResolver(transcriber, downloader=downloader).resolve("cat", contents)
+    assert result["transcripts"] == [["Repeated speech", "Generated middle speech", "Repeated speech"]]
+    downloader.assert_awaited_once_with("voice")
+    transcriber.assert_awaited_once()

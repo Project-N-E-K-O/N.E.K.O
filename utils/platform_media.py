@@ -264,12 +264,20 @@ class PlatformMediaResolver:
         text_slots = sum(a.get("type", "file") not in {"image", "video"}
                          for a in attachments[:settings.PLATFORM_INPUT_MAX_ATTACHMENTS])
         for content in contents:
-            evidence = []
+            evidence, speech = [], []
             for attachment in content.get("attachments", []):
                 attachment_count += 1
                 item = {"type": attachment.get("type", "file"),
                         "name": str(attachment.get("name", ""))[:256],
                         "body_status": "unavailable"}
+                supplied = attachment.get("transcript")
+                supplied = (supplied.strip() if item["type"] == "audio"
+                            and isinstance(supplied, str) else "")
+                # Already-supplied words belong to the sender, not to the media
+                # evidence budget. Keep them even when extraction is skipped or
+                # truncated; the Core separately validates its full input cap.
+                if supplied:
+                    speech.append(supplied)
                 text_allowance = text_left
                 if item["type"] not in {"image", "video"} and text_slots:
                     text_allowance = text_left // text_slots
@@ -332,6 +340,8 @@ class PlatformMediaResolver:
                     # Never echo a URL, provider exception, path, key or raw content.
                     item["reason"] = (str(exc) if isinstance(exc, MediaError) else
                                       "media_timeout" if isinstance(exc, TimeoutError) else "media_read_failed")
+                if not supplied and item["body_status"] == "transcribed":
+                    speech.append(item["text"])
                 evidence.append(item)
             metadata = {"attachments": evidence}
             if content.get("reference"):
@@ -339,11 +349,9 @@ class PlatformMediaResolver:
             media_text = (PLATFORM_MEDIA_NOTE.format(metadata=json.dumps(metadata, ensure_ascii=False))
                           if evidence or content.get("reference") else "")
             media_texts.append(media_text)
-            # Only successful speech recognition is user speech. Never derive
-            # history from rendered instructions, URLs, reference text or files.
-            transcripts.append([item["text"] for item in evidence
-                                if item["type"] == "audio" and item.get("text")
-                                and item["body_status"] in {"transcribed", "platform_transcript"}])
+            # Supplied speech and successful ASR retain attachment order. Never
+            # derive history from instructions, URLs, reference text or files.
+            transcripts.append(speech)
             text = str(content.get("text") or "")
             messages.append(text + ("\n" + media_text if media_text else ""))
         return {"texts": messages, "media_texts": media_texts, "transcripts": transcripts,
