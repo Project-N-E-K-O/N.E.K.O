@@ -1291,6 +1291,12 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                     # messages (end, pause, microphone) keep flowing.
                     continue
                 _terminals.note_input(_terminal, message)
+            elif action == "cat_greeting_check" and _terminals.input_blocked(_terminal):
+                # The return from cat form (goodbye_state) still goes through;
+                # its greeting would start a new turn, so it is skipped. The
+                # finished cat time is used up so no later return reuses it.
+                session_manager[lanlan_name].consume_goodbye_cycle_duration()
+                continue
 
             if action == "reviewed_input_activity":
                 await _relay_reviewed_input_activity(websocket, session_manager[lanlan_name],

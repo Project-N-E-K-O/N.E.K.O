@@ -1985,6 +1985,46 @@ async def test_avatar_interaction_is_blocked_while_handing_over(monkeypatch) -> 
     await _close((a, a_task), (b, b_task))
 
 
+class _CatReturnManager(_Manager):
+    def __init__(self) -> None:
+        super().__init__()
+        self.cycles_used = 0
+
+    def consume_goodbye_cycle_duration(self) -> float:
+        self.cycles_used += 1
+        return 60.0
+
+    async def trigger_cat_greeting(self, duration, *_args, **_kwargs) -> None:
+        self.calls.append(("cat_greeting", duration))
+
+
+@pytest.mark.asyncio
+async def test_cat_return_greeting_is_skipped_while_handing_over(monkeypatch) -> None:
+    # The return ball's goodbye_state still goes through while handing over;
+    # the greeting that follows it would start a new turn.
+    manager = _CatReturnManager()
+    manager.session = SimpleNamespace(_is_responding=True)
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch, manager)
+    check = {"action": "cat_greeting_check", "cat_duration_seconds": 60, "tier": "", "was_auto": False}
+
+    a.push(check)  # not handing over: greeted as before
+    await _until(lambda: ("cat_greeting", 60.0) in manager.calls)
+    _request(b)
+    await _until(lambda: a.control("check"))
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: a.control("handover_pending"))
+
+    a.push({"action": "goodbye_state", "active": False, "reason": "return"})
+    a.push(check)
+    a.push({"action": "end_session"})
+    await _until(lambda: ("end_session", None) in manager.calls)
+    await _settle()
+    assert ("goodbye", False) in manager.calls
+    assert [c for c in manager.calls if c[0] == "cat_greeting"] == [("cat_greeting", 60.0)]
+    assert manager.cycles_used == 2  # used up, not left for a later return
+    await _close((a, a_task), (b, b_task))
+
+
 class _PlaybackManager(_Manager):
     def __init__(self) -> None:
         super().__init__()
