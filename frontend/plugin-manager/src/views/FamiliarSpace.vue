@@ -348,9 +348,9 @@ async function saveWorkdir() {
   if (!project) return
   saving.value = true
   try {
-    const changed = (await setProjectWorkdir(project.name, workdir.value.trim())).project
-    // The one that was changed, as the service has it now; the rest of the list is as it was.
-    projects.value = projects.value.map(other => (other === project ? { ...other, ...changed } : other))
+    const { project: changed } = await setProjectWorkdir(project.name, workdir.value.trim())
+    const activeProject = projects.value.find(other => other.name === project.name && !other.archive_year)
+    if (activeProject) activeProject.workdir = changed.workdir
     workdirError.value = ''
     changing.value = false
   } catch (failure) {

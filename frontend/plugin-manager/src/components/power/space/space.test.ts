@@ -427,6 +427,46 @@ describe('the familiar space page', () => {
     expect(byTest('workdir-change')).toBeNull()
   })
 
+  it.each(['workdir', 'delivery'])('keeps both project settings when the %s response arrives last', async last => {
+    const original = project({ pr_delivery: { remote: 'origin', base_branch: 'main' } })
+    const moved = { ...original, workdir: 'D:/code/ledger-v2' }
+    const delivered = { ...original, pr_delivery: { remote: 'origin', base_branch: 'release' } }
+    api.listProjects.mockResolvedValueOnce({ projects: [original] })
+    let finishWorkdir!: (value: { project: SpaceProject }) => void
+    let finishDelivery!: (value: { project: SpaceProject }) => void
+    api.setProjectWorkdir.mockReturnValueOnce(new Promise(resolve => { finishWorkdir = resolve }))
+    api.setProjectPRDelivery.mockReturnValueOnce(new Promise(resolve => { finishDelivery = resolve }))
+    route.query = { project: 'Ledger tool' }
+    await mount(FamiliarSpace)
+
+    await click(byTest('workdir-change'))
+    await type('workdir-path', 'D:/code/ledger-v2')
+    await click(byTest('workdir-save'))
+    await click(buttonSaying(document.body, 'Cancel'))
+    await click(byTest('project-delivery-edit'))
+    await type('project-delivery-base', 'release')
+    await click(byTest('project-delivery-save'))
+
+    const finish = {
+      workdir: () => finishWorkdir({ project: moved }),
+      delivery: () => finishDelivery({ project: delivered }),
+    }
+    if (last === 'workdir') {
+      finish.delivery()
+      await flush()
+      finish.workdir()
+    } else {
+      finish.workdir()
+      await flush()
+      finish.delivery()
+    }
+    await flush()
+    expect(byTest('space-project')?.textContent).toContain('D:/code/ledger-v2')
+    await click(byTest('project-delivery-edit'))
+    const base = document.querySelector<HTMLInputElement>('[data-testid="project-delivery-base"] input, input[data-testid="project-delivery-base"]')
+    expect(base?.value).toBe('release')
+  })
+
   it('goes to the rules from the familiar an address opened on', async () => {
     route.query = { project: 'Ledger tool', familiar: 's1' }
     const { container } = await mount(FamiliarSpace)
