@@ -4,7 +4,6 @@
       <template #header>
         <div class="card-header" data-yui-guide-id="logs-card-header">
           <span class="logs-title" data-yui-guide-id="logs-title">
-            <span class="nk-star nk-star--mark nk-star--idle logs-title__star" aria-hidden="true" />
             <span class="nk-capbox">{{ isServerLog ? $t('logs.serverLogs') : $t('logs.pluginLogs') + ': ' + pluginId }}</span>
           </span>
           <el-button :icon="Refresh" data-yui-guide-id="logs-refresh" @click="viewer?.refresh()" :loading="viewer?.loading">
@@ -77,11 +76,6 @@ const isServerLog = computed(() => pluginId.value === '_server')
   letter-spacing: var(--nk-type-title-track);
   color: var(--nk-ink);
   min-width: 0;
-}
-
-.logs-title__star {
-  width: 14px;
-  height: 14px;
 }
 </style>
 

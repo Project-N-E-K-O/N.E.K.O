@@ -6,7 +6,8 @@
 .card-header { display: flex; justify-content: space-between; align-items: center; gap: var(--nk-s-3); }
 .nk-page-title { margin: 0; font: var(--nk-fw-title-strong) var(--nk-fs-xl) / 1.25 var(--nk-font-display); letter-spacing: var(--nk-type-title-track); color: var(--nk-ink); }
 .nk-card, .nk-accent-card { position: relative; border-radius: var(--nk-r-card); background: var(--nk-card); box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow); color: var(--nk-ink); }
-.nk-accent-card { border-left: 3px solid var(--nk-accent-color, var(--nk-primary)); }
+.nk-accent-card { overflow: hidden; }
+.nk-accent-card::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 3px; background: var(--nk-accent-color, var(--nk-primary)); pointer-events: none; }
 .nk-accent-card--warn { --nk-accent-color: var(--nk-warn); }
 .nk-accent-card--danger { --nk-accent-color: var(--nk-danger); }
 .nk-accent-card--ok { --nk-accent-color: var(--nk-ok); }

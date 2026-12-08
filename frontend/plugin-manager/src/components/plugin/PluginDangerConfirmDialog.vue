@@ -185,10 +185,19 @@ onBeforeUnmount(() => {
 }
 
 .danger-dialog__hero {
+  position: relative;
+  overflow: hidden;
   background: var(--nk-card);
   border: 1px solid var(--nk-card-edge);
-  border-left: 3px solid var(--nk-danger);
   box-shadow: var(--nk-card-shadow);
+}
+.danger-dialog__hero::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: var(--nk-danger);
+  pointer-events: none;
 }
 
 .danger-dialog__badge {

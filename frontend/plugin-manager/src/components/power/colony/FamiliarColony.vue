@@ -629,7 +629,7 @@ defineExpose({ load })
 .colony, .notice, .waiting { display: flex; flex-direction: column; }
 .colony { gap: 10px; min-height: 240px; }
 .notice { align-items: center; gap: 6px; margin: 0; padding: 48px 20px; text-align: center; border: 1px dashed var(--nk-line); border-radius: var(--nk-r-card); color: var(--nk-ink-2); }
-.notice--warn { padding: 14px 20px; border: 0; border-left: 3px solid var(--nk-warn); color: var(--nk-warn); }
+.notice--warn { padding: 14px 20px; border: 0; color: var(--nk-warn); }
 .muted { margin: 0; color: var(--nk-ink-2); font-size: var(--nk-fs-xs); line-height: 1.6; }
 .waiting { margin: 0; padding: 0; list-style: none; gap: 6px; }
 .waiting li { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: var(--nk-r-ctl); }
@@ -642,7 +642,10 @@ defineExpose({ load })
 .field { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 18px; padding: 18px 12px; overflow: hidden; }
 .gate { position: fixed; z-index: 5; right: 32px; bottom: 28px; padding: 6px 12px; font-size: var(--nk-fs-xs); color: var(--nk-danger); border: 1.5px dashed var(--nk-danger); border-radius: var(--nk-r-ctl); background: var(--nk-surface-solid); opacity: 0; pointer-events: none; transition: opacity var(--nk-t-fast); }
 .gate.on { opacity: 1; }
-.replay input { flex: 1; min-width: 80px; }
+.replay input { flex: 1; min-width: 80px; appearance: none; accent-color: var(--nk-primary); height: 6px; border-radius: var(--nk-r-pill); background: var(--nk-groove); cursor: pointer; }
+.replay input:disabled { opacity: .45; cursor: not-allowed; }
+.replay input::-webkit-slider-thumb { appearance: none; width: 14px; height: 14px; border-radius: 50%; background: var(--nk-knob); border: 2px solid var(--nk-primary); box-shadow: var(--nk-lit-glow); }
+.replay input:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 3px; }
 .moment { flex: none; min-width: 70px; font-family: var(--nk-font-num); font-variant-numeric: tabular-nums; }
 .feed-title { margin: 6px 0 0; font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); }
 </style>

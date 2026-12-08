@@ -116,6 +116,8 @@ const NEKO_EL_COMPONENT_SKINS: Record<string, string | string[]> = {
   ElDrawer: '@/assets/styles/el-skins/drawer.css',
   ElTag: '@/assets/styles/el-skins/tag.css',
   ElAlert: '@/assets/styles/el-skins/alert.css',
+  ElDescriptions: '@/assets/styles/el-skins/descriptions.css',
+  ElDescriptionsItem: '@/assets/styles/el-skins/descriptions.css',
 }
 
 function createNekoElementPlusResolvers() {

@@ -224,9 +224,20 @@ export function contrastFailures(page: Page, selectors: string[], minimum = 4.5)
       })!
       const rgba = (value: string) => {
         context.clearRect(0, 0, 1, 1)
+        context.fillStyle = 'rgba(0, 0, 0, 0)'
         context.fillStyle = value
         context.fillRect(0, 0, 1, 1)
         return Array.from(context.getImageData(0, 0, 1, 1).data)
+      }
+      const effectiveOpacity = (el: Element): number => {
+        let opacity = 1
+        let cur: Element | null = el
+        while (cur) {
+          const parsed = Number.parseFloat(getComputedStyle(cur).opacity)
+          if (Number.isFinite(parsed)) opacity *= Math.max(0, Math.min(1, parsed))
+          cur = cur.parentElement
+        }
+        return opacity
       }
       const luminance = (rgb: number[]) =>
         rgb
@@ -260,8 +271,12 @@ export function contrastFailures(page: Page, selectors: string[], minimum = 4.5)
         const body = extractLinearGradientBody(bgImage)
         if (!body) return []
         const rawColors =
-          body.match(/(?:rgba?|hsla?|oklab|oklch|color)\([^)]*\)|#[0-9a-fA-F]{3,8}\b/g) || []
-        const parsed = rawColors.map((raw) => rgba(raw)).filter((c) => c[3]! > 0)
+          body.match(
+            /(?:rgba?|hsla?|oklab|oklch|lab|lch|color)\([^)]*\)|#[0-9a-fA-F]{3,8}\b|\btransparent\b/gi
+          ) || []
+        // Keep transparent (alpha === 0) stops so gradients like linear-gradient(black, transparent)
+        // never falsely evaluate as allOpaque and always composite over underlying backdrops.
+        const parsed = rawColors.map((raw) => rgba(raw))
         if (!parsed.length) return []
         if (parsed.length === 1) return parsed
         // Sample start stop, midpoint(s), and end stop so worst-case contrast is checked.
@@ -332,11 +347,14 @@ export function contrastFailures(page: Page, selectors: string[], minimum = 4.5)
         if (!element) return [{ selector, foreground: '', background: [], ratio: 0 }]
         const foreground = getComputedStyle(element).color
         const fgRgba = rgba(foreground)
-        const fgLum = luminance(fgRgba)
+        const effAlpha = (fgRgba[3]! / 255) * effectiveOpacity(element)
+        const fgWithOpacity = [fgRgba[0]!, fgRgba[1]!, fgRgba[2]!, Math.round(effAlpha * 255)]
         const { samples, onDayLit } = backgrounds(element)
         let worstRatio = Infinity
         let worstBg = samples[0] ?? [0, 0, 0]
         for (const bg of samples) {
+          const effectiveFg = effAlpha >= 1 ? fgRgba.slice(0, 3) : composite(fgWithOpacity, bg)
+          const fgLum = luminance(effectiveFg)
           const bl = luminance(bg)
           const ratio = (Math.max(fgLum, bl) + 0.05) / (Math.min(fgLum, bl) + 0.05)
           if (ratio < worstRatio) {
@@ -347,7 +365,7 @@ export function contrastFailures(page: Page, selectors: string[], minimum = 4.5)
         // 00-design-language §5.2: 晴窗 `--nk-lit` sky-pink gradient carries white `--nk-on-lit` ink
         // (sky-blue/pink pastel stops yield ~2.0:1 vs white). Require >= 1.8 so white-on-white fails.
         const isDocumentedDayLitWhite =
-          isLightTheme && onDayLit && nearColor(fgRgba, [255, 255, 255], 4)
+          isLightTheme && onDayLit && effAlpha >= 0.98 && nearColor(fgRgba, [255, 255, 255], 4)
         const threshold = isDocumentedDayLitWhite ? Math.min(minimum, 1.8) : minimum
         return worstRatio < threshold
           ? [{ selector, foreground, background: worstBg, ratio: worstRatio }]

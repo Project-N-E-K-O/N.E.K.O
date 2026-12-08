@@ -3,7 +3,6 @@
     <section class="privacy-card privacy-overview" data-test="overview">
       <header class="privacy-head">
         <h1>
-          <span class="nk-star nk-star--mark nk-star--idle privacy-head__star" aria-hidden="true" />
           <span class="nk-capbox">{{ t('pluginConsent.privacy.title') }}</span>
         </h1>
       </header>
@@ -473,10 +472,6 @@ onMounted(() => {
   letter-spacing: var(--nk-type-title-track);
   color: var(--nk-ink);
 }
-.privacy-head__star {
-  width: 14px;
-  height: 14px;
-}
 .privacy-head h2 {
   margin: 0;
   font: var(--nk-type-card);
@@ -499,18 +494,28 @@ onMounted(() => {
   font-size: var(--nk-fs-sm);
 }
 .privacy-notice {
+  position: relative;
+  overflow: hidden;
   margin-top: 0;
   margin-bottom: 0;
   padding: var(--nk-s-3) var(--nk-s-4);
   border: 1px solid var(--nk-card-edge);
-  border-left: 3px solid var(--nk-warn);
   border-radius: var(--nk-r-ctl);
   background: var(--nk-card);
   color: var(--nk-ink-2);
   font-size: var(--nk-fs-sm);
+  --notice-accent: var(--nk-warn);
+}
+.privacy-notice::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: var(--notice-accent);
+  pointer-events: none;
 }
 .privacy-notice--alert {
-  border-left-color: var(--nk-danger);
+  --notice-accent: var(--nk-danger);
 }
 .privacy-pending {
   display: flex;

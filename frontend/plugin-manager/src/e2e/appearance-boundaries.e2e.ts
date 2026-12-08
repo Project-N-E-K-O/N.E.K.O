@@ -563,6 +563,36 @@ appearanceTest('contrast checks use the card surface below transparent content',
   const translucent = await contrastFailures(page, [selector], 7)
   expect(translucent).toHaveLength(1)
   expect(translucent[0]!.background).toEqual([127, 127, 127])
+
+  // Translucent foreground color and element opacity must be composited over the backdrop.
+  await card.evaluate(element => {
+    const surface = element.querySelector<HTMLElement>('.plugin-card__surface')!
+    const text = element.querySelector<HTMLElement>('.plugin-description')!
+    surface.style.backgroundColor = 'white'
+    text.style.color = 'rgba(0, 0, 0, 0.2)'
+    text.style.opacity = '1'
+  })
+  expect(await contrastFailures(page, [selector])).toHaveLength(1)
+
+  await card.evaluate(element => {
+    const text = element.querySelector<HTMLElement>('.plugin-description')!
+    text.style.color = 'black'
+    text.style.opacity = '0.2'
+  })
+  expect(await contrastFailures(page, [selector])).toHaveLength(1)
+
+  // Transparent gradient stops must still composite over the underlying surface (never allOpaque).
+  await card.evaluate(element => {
+    const surface = element.querySelector<HTMLElement>('.plugin-card__surface')!
+    const text = element.querySelector<HTMLElement>('.plugin-description')!
+    surface.style.backgroundColor = 'black'
+    text.style.opacity = '1'
+    text.style.color = 'black'
+    text.style.backgroundImage = 'linear-gradient(white, transparent)'
+  })
+  const transparentGradient = await contrastFailures(page, [selector])
+  expect(transparentGradient).toHaveLength(1)
+  expect(transparentGradient[0]!.ratio).toBeCloseTo(1, 2)
 })
 
 appearanceTest('dark surfaces and accent controls remain legible and restore the light palette', async ({ page }) => {
@@ -686,22 +716,55 @@ appearanceTest(
     await page.route('**/market/catalog/api/v1/plugins/latest-versions?*', route =>
       route.fulfill({ json: { items: [{ plugin_id: '42', version: '1.0.0' }] } })
     )
+    await page.route('**/plugins/layout_0?*', async (route) => {
+      if (route.request().resourceType() === 'document') {
+        await route.fallback()
+        return
+      }
+      await route.fulfill({
+        json: {
+          id: 'layout_0',
+          name: 'NEKO Demo Plugin',
+          description: 'Demo plugin for detail surface theme verification.',
+          version: '1.0.0',
+          sdk_version: '0.2.0',
+          type: 'plugin',
+          status: 'running',
+          runtime_enabled: true,
+          runtime_auto_start: true,
+          entries: [],
+          list_actions: [],
+        },
+      })
+    })
+    await page.route('**/plugin/layout_0/**', route =>
+      route.fulfill({ json: { surfaces: [], warnings: [], entries: [], has_ui: false } })
+    )
+    await page.route('**/plugin/status?*', route =>
+      route.fulfill({ json: { plugins: { layout_0: { status: { status: 'running' } } } } })
+    )
+    await page.route('**/plugin/metrics/**', route => route.fulfill({ json: { metrics: null } }))
+    await page.route('**/plugin-permissions/**', route => route.fulfill({ json: {} }))
+    await page.route('**/api/model-config/**', route => route.fulfill({ json: { bindings: [] } }))
     await page.setViewportSize({ width: 1280, height: 900 })
     await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
     await expect(page.locator('.plugin-card')).toHaveCount(8)
 
     const auditThemePage = (theme: 'light' | 'dark') =>
       page.evaluate((mode) => {
+        const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!
+        const resolveColor = (raw: string) => {
+          ctx.clearRect(0, 0, 1, 1)
+          ctx.fillStyle = 'rgba(0, 0, 0, 0)'
+          ctx.fillStyle = raw
+          ctx.fillRect(0, 0, 1, 1)
+          const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data
+          return { r: r!, g: g!, b: b!, a: a! / 255, raw }
+        }
         const parseColors = (text: string) =>
-          (String(text).match(/rgba?\([^)]*\)/g) || []).map((raw) => {
-            const p = raw
-              .replace(/rgba?\(|\)/g, '')
-              .replace(/\//g, ' ')
-              .split(/[\s,]+/)
-              .filter(Boolean)
-              .map(Number)
-            return { r: p[0]!, g: p[1]!, b: p[2]!, a: p.length > 3 ? p[3]! : 1, raw }
-          })
+          (String(text).match(/(?:rgba?|hsla?|oklab|oklch|lab|lch|color)\([^()]+\)/gi) || []).map(
+            resolveColor
+          )
         const isForbiddenHue = (c: { r: number; g: number; b: number; a: number }) => {
           if (!(c.a >= 0.15)) return false
           const r = c.r / 255
@@ -742,25 +805,28 @@ appearanceTest(
             continue
           }
 
+          const isSvg = node instanceof SVGElement
+          const ownText = isSvg
+            ? ''
+            : Array.from(node.childNodes)
+                .filter((child) => child.nodeType === Node.TEXT_NODE)
+                .map((child) => child.textContent || '')
+                .join('')
+                .trim()
+
           // Visible UI text must never exceed font-weight 500.
-          if (!(node instanceof SVGElement)) {
-            const ownText = Array.from(node.childNodes)
-              .filter((child) => child.nodeType === Node.TEXT_NODE)
-              .map((child) => child.textContent || '')
-              .join('')
-              .trim()
-            if (ownText && /[\p{L}\p{N}]/u.test(ownText) && Number(cs.fontWeight) > 500) {
-              const cls = String(node.className || '').split(/\s+/).filter(Boolean).slice(0, 2).join('.')
-              weightViolations.push(`${node.tagName.toLowerCase()}${cls ? '.' + cls : ''}(${cs.fontWeight}):${ownText.slice(0, 20)}`)
-            }
+          if (ownText && /[\p{L}\p{N}]/u.test(ownText) && Number(cs.fontWeight) > 500) {
+            const cls = String(node.className || '').split(/\s+/).filter(Boolean).slice(0, 2).join('.')
+            weightViolations.push(`${node.tagName.toLowerCase()}${cls ? '.' + cls : ''}(${cs.fontWeight}):${ownText.slice(0, 20)}`)
           }
 
-          // Exempt semantic warning tokens, status dots, and decorative stars from day-gold hue gate.
+          // Exempt semantic warning tokens and status dots from day-gold hue gate.
+          // Stars (.nk-star) are strictly NOT exempt: 晴窗 forbids gold stars.
           const semanticExempt =
             mode === 'light' &&
             Boolean(
               node.closest(
-                '.el-tag--warning, .el-alert--warning, .nk-status--warn, .nk-accent-card--warn, [data-tier="medium"], .status-dot, .nk-star'
+                '.el-tag--warning, .el-alert--warning, .nk-status--warn, .nk-accent-card--warn, [data-tier="medium"], .status-dot'
               )
             )
           if (semanticExempt) continue
@@ -775,8 +841,14 @@ appearanceTest(
               ['bg', ps.backgroundColor],
               ['grad', ps.backgroundImage],
               ['shadow', ps.boxShadow],
+              ['color', ownText || isSvg || pseudo ? ps.color : ''],
+              ['fill', isSvg && ps.fill && ps.fill !== 'none' ? ps.fill : ''],
+              ['stroke', isSvg && ps.stroke && ps.stroke !== 'none' ? ps.stroke : ''],
               ['borderTop', parseFloat(ps.borderTopWidth) > 0 && ps.borderTopStyle !== 'none' ? ps.borderTopColor : ''],
+              ['borderRight', parseFloat(ps.borderRightWidth) > 0 && ps.borderRightStyle !== 'none' ? ps.borderRightColor : ''],
+              ['borderBottom', parseFloat(ps.borderBottomWidth) > 0 && ps.borderBottomStyle !== 'none' ? ps.borderBottomColor : ''],
               ['borderLeft', parseFloat(ps.borderLeftWidth) > 0 && ps.borderLeftStyle !== 'none' ? ps.borderLeftColor : ''],
+              ['outline', parseFloat(ps.outlineWidth) > 0 && ps.outlineStyle !== 'none' ? ps.outlineColor : ''],
             ] as const
             for (const [prop, val] of values) {
               if (!val || val === 'none') continue
@@ -802,30 +874,79 @@ appearanceTest(
         )
       )
       await page.mouse.move(0, 0)
-      const before = await target.evaluate((el, childSel) => {
-        const rect = el.getBoundingClientRect()
-        const styled = childSel ? el.querySelector(childSel) ?? el : el
-        const s = getComputedStyle(styled)
-        return {
-          top: rect.top,
-          left: rect.left,
-          visual: `${s.backgroundColor}|${s.borderColor}|${s.boxShadow}|${s.filter}`,
-        }
-      }, styleSelector)
+      const readNormalizedState = () =>
+        target.evaluate((el, childSel) => {
+          const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!
+          const toRgba = (raw: string) => {
+            ctx.clearRect(0, 0, 1, 1)
+            ctx.fillStyle = 'rgba(0, 0, 0, 0)'
+            ctx.fillStyle = raw
+            ctx.fillRect(0, 0, 1, 1)
+            return Array.from(ctx.getImageData(0, 0, 1, 1).data)
+          }
+          const splitLayers = (value: string) => {
+            const parts: string[] = []
+            let depth = 0
+            let start = 0
+            for (let i = 0; i < value.length; i++) {
+              if (value[i] === '(') depth++
+              else if (value[i] === ')') depth--
+              else if (value[i] === ',' && depth === 0) {
+                parts.push(value.slice(start, i).trim())
+                start = i + 1
+              }
+            }
+            const tail = value.slice(start).trim()
+            if (tail) parts.push(tail)
+            return parts
+          }
+          const normalizeShadow = (shadow: string) => {
+            if (!shadow || shadow === 'none') return 'none'
+            const visible = splitLayers(shadow).filter((layer) => {
+              const colorToken = layer.match(/(?:rgba?|hsla?|oklab|oklch|lab|lch|color)\([^()]+\)/i)?.[0]
+              if (colorToken && toRgba(colorToken)[3]! === 0) return false
+              const lengths = (layer.match(/-?(?:\d+\.?\d*|\.\d+)px/g) || []).map(parseFloat)
+              return lengths.some((px) => Math.abs(px) > 0)
+            })
+            return visible.length ? visible.join(', ') : 'none'
+          }
+          const normalizeFilter = (filter: string) => {
+            if (!filter || filter === 'none') return 'none'
+            const cleaned = filter
+              .replace(/\b(?:brightness|opacity|contrast|saturate)\(\s*1(?:\.0+)?\s*\)/g, '')
+              .replace(/\bblur\(\s*0(?:px)?\s*\)/g, '')
+              .trim()
+            return cleaned || 'none'
+          }
+          const rect = el.getBoundingClientRect()
+          const styled = childSel ? el.querySelector(childSel) ?? el : el
+          const s = getComputedStyle(styled)
+          return {
+            top: rect.top,
+            left: rect.left,
+            visual: [
+              toRgba(s.backgroundColor).join(','),
+              toRgba(s.borderTopColor).join(','),
+              normalizeShadow(s.boxShadow),
+              normalizeFilter(s.filter),
+            ].join('|'),
+          }
+        }, styleSelector)
+
+      const before = await readNormalizedState()
       await target.hover()
-      await expect
-        .poll(() =>
-          target.evaluate((el, childSel) => {
-            const styled = childSel ? el.querySelector(childSel) ?? el : el
-            const s = getComputedStyle(styled)
-            return `${s.backgroundColor}|${s.borderColor}|${s.boxShadow}|${s.filter}`
-          }, styleSelector)
+      await expect.poll(async () => (await readNormalizedState()).visual).not.toBe(before.visual)
+      // Wait for all finite hover transitions/animations to settle before checking geometry shift.
+      await target.evaluate(async (el, childSel) => {
+        const styled = childSel ? el.querySelector(childSel) ?? el : el
+        const anims = [...el.getAnimations(), ...(styled !== el ? styled.getAnimations() : [])].filter(
+          (a) => a.effect?.getComputedTiming().iterations !== Infinity
         )
-        .not.toBe(before.visual)
-      const after = await target.evaluate((el) => {
-        const rect = el.getBoundingClientRect()
-        return { top: rect.top, left: rect.left }
-      })
+        await Promise.allSettled(anims.map((a) => a.finished))
+        await new Promise((resolve) => requestAnimationFrame(resolve))
+      }, styleSelector)
+      const after = await readNormalizedState()
+      expect(after.visual).not.toBe(before.visual)
       expect(Math.abs(after.top - before.top)).toBe(0)
       expect(Math.abs(after.left - before.left)).toBe(0)
       await page.mouse.move(0, 0)
@@ -838,6 +959,30 @@ appearanceTest(
         colorViolations: [],
         weightViolations: [],
       })
+      // Window controls must stay borderless and transparent at rest (no UA white button chrome).
+      expect(
+        await page.locator('.window-titlebar .nk-winbtn').evaluateAll((buttons) =>
+          buttons.every((button) => {
+            const s = getComputedStyle(button)
+            return s.borderTopWidth === '0px' && s.backgroundColor === 'rgba(0, 0, 0, 0)'
+          })
+        )
+      ).toBe(true)
+      // First and last segmented controls must preserve full pill radius (never square EP corners).
+      expect(
+        await page.locator('.wb-segmented :is(.el-radio-button, .el-checkbox-button):is(:first-child, :last-child) :is(.el-radio-button__inner, .el-checkbox-button__inner)').evaluateAll((items) =>
+          items.length > 0 &&
+          items.every((item) => {
+            const s = getComputedStyle(item)
+            return (
+              parseFloat(s.borderTopLeftRadius) >= 100 &&
+              parseFloat(s.borderBottomLeftRadius) >= 100 &&
+              parseFloat(s.borderTopRightRadius) >= 100 &&
+              parseFloat(s.borderBottomRightRadius) >= 100
+            )
+          })
+        )
+      ).toBe(true)
       await assertZeroShiftHover('.plugin-card', '.plugin-card__surface')
       await assertZeroShiftHover('.nav-item:not(.nav-item--active)', '')
 
@@ -847,6 +992,31 @@ appearanceTest(
         colorViolations: [],
         weightViolations: [],
       })
+
+      // Also audit Plugin Detail (<el-descriptions> + <el-switch>) via SPA navigation
+      // (avoiding page.goto which would re-run addInitScript and reset neko-dark-mode).
+      await page.getByRole('button', { name: 'Plugins', exact: true }).click()
+      await expect(page.locator('.plugin-card')).toHaveCount(8)
+      await page.locator('.plugin-card').first().getByTestId('plugin-details-button').click()
+      await expect(page.locator('.plugin-detail .el-descriptions')).toBeVisible()
+      await expect(page.locator('.plugin-detail [data-testid="plugin-auto-start-switch"]')).toBeVisible()
+      await expect.poll(() => auditThemePage(mode)).toEqual({
+        colorViolations: [],
+        weightViolations: [],
+      })
+      if (mode === 'dark') {
+        expect(
+          await page.locator('.plugin-detail .el-descriptions').evaluate((el) => {
+            const body = el.querySelector('.el-descriptions__body')!
+            const label = el.querySelector('.el-descriptions__label')!
+            return {
+              bodyBg: getComputedStyle(body).backgroundColor,
+              labelBg: getComputedStyle(label).backgroundColor,
+            }
+          })
+        ).not.toMatchObject({ bodyBg: 'rgb(255, 255, 255)' })
+      }
+
       await page.getByRole('button', { name: 'Plugins', exact: true }).click()
       await expect(page.locator('.plugin-card')).toHaveCount(8)
     }
@@ -918,12 +1088,19 @@ for (const locale of ['ru', 'ja'] as const) {
               cardOverflow: [...document.querySelectorAll('.plugin-card')].some(
                 (el) => el.scrollWidth > el.clientWidth + 1
               ),
+              titlebarSeamOverflow: (() => {
+                const left = document.querySelector('.titlebar-left')
+                const sidebar = document.querySelector('.app-sidebar')
+                if (!left || !sidebar) return false
+                return left.getBoundingClientRect().right > sidebar.getBoundingClientRect().right + 1
+              })(),
             }))
           ).toEqual({
             docOverflow: 0,
             headerOverflow: 0,
             segmentedOverflow: false,
             cardOverflow: false,
+            titlebarSeamOverflow: false,
           })
 
           // Switch to List layout and confirm list rows stay inside viewport width.

@@ -22,7 +22,6 @@
           <div class="header-left" data-yui-guide-id="plugin-detail-title">
             <el-button :icon="ArrowLeft" data-yui-guide-id="plugin-detail-back" @click="goBack">{{ $t('common.back') }}</el-button>
             <div class="header-title">
-              <span class="nk-star nk-star--mark nk-star--idle header-title__star" aria-hidden="true" />
               <h2 class="nk-capbox" :title="pluginDisplayText.name">{{ pluginDisplayText.name }}</h2>
             </div>
           </div>
@@ -1083,12 +1082,6 @@ watch(
   align-items: center;
   gap: var(--nk-s-2);
   min-width: 0;
-}
-
-.header-title__star {
-  width: 14px;
-  height: 14px;
-  flex-shrink: 0;
 }
 
 /* 不随标题伸缩；窄屏下最多占满一行，按钮组在这个宽度内自行换行，不伸出卡片。 */

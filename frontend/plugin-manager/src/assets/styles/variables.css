@@ -1,7 +1,7 @@
 /**
  * 晴窗与星辉变量映射层（零按主题组件分叉，晴窗 / 星辉 / 黑金全自动承接）。
  */
-:root {
+html:root {
   --nk-nav-veil: linear-gradient(180deg, color-mix(in srgb, var(--nk-sky-a) calc((1 - var(--nk-refract-opacity, 0) * .26) * 100%), transparent) 20%, color-mix(in srgb, var(--nk-sky-b) calc((1 - var(--nk-refract-opacity, 0) * .26) * 100%), transparent) 90%);
   --nk-nav-shade: color-mix(in srgb, var(--nk-ink-ice) 22%, transparent);
   --nk-nav-edge: transparent;
@@ -22,24 +22,6 @@
   --content-padding: var(--nk-s-5);
   --content-padding-compact: var(--nk-s-3);
   --card-gap: var(--nk-s-4);
-  --spacing-xs: var(--nk-s-1);
-  --spacing-sm: var(--nk-s-2);
-  --spacing-md: var(--nk-s-4);
-  --spacing-lg: var(--nk-s-6);
-  --radius-card: var(--nk-r-card);
-  --radius-panel: var(--nk-r-ctl);
-  --radius-control: var(--nk-r-ctl);
-  --radius-chip: var(--nk-r-row);
-
-  --surface-workspace: transparent;
-  --surface-card: var(--nk-card);
-  --surface-inset: var(--nk-surface-sunken);
-  --surface-border: var(--nk-card-edge);
-  --surface-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
-  --surface-shadow-hover: 0 0 0 1px var(--nk-line-strong), var(--nk-shadow-1);
-  --shadow-lg: var(--nk-shadow-2);
-  --on-primary: var(--nk-on-lit);
-  --on-danger: var(--nk-danger);
   --color-background: var(--nk-bg);
   --color-text: var(--nk-ink);
   --color-heading: var(--nk-ink);
@@ -92,7 +74,7 @@
   --el-color-info-light-9: var(--nk-surface-2);
 }
 
-[data-theme="dark"] {
+html:root[data-theme="dark"] {
   --nk-nav-shade: transparent;
   --nk-nav-edge: var(--nk-line);
   --nk-tonal-bg-hover: var(--nk-primary-soft);

@@ -3,7 +3,6 @@
     <div class="dashboard-hero nk-card" data-yui-guide-id="plugin-dashboard-hero">
       <div>
         <h1 class="dashboard-hero__title">
-          <span class="nk-star nk-star--mark nk-star--idle dashboard-hero__star" aria-hidden="true" />
           <span class="nk-capbox">{{ $t('dashboard.title') }}</span>
         </h1>
         <p class="dashboard-hero__subtitle">{{ $t('dashboard.tutorialHint') }}</p>
@@ -532,11 +531,6 @@ onUnmounted(() => {
   color: var(--nk-ink);
 }
 
-.dashboard-hero__star {
-  width: 14px;
-  height: 14px;
-}
-
 .dashboard-hero__subtitle {
   margin: 6px 0 0;
   color: var(--nk-ink-2);
@@ -556,6 +550,8 @@ onUnmounted(() => {
 }
 
 .stat-card {
+  position: relative;
+  overflow: hidden;
   contain: layout;
   display: flex;
   align-items: center;
@@ -563,8 +559,15 @@ onUnmounted(() => {
   padding: var(--nk-s-4) var(--nk-s-5);
   border-radius: var(--nk-r-card);
   background: var(--nk-card);
-  border-left: 3px solid var(--stat-accent, var(--nk-primary));
   box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
+}
+.stat-card::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: var(--stat-accent, var(--nk-primary));
+  pointer-events: none;
 }
 
 .stat-card__icon {
@@ -710,6 +713,8 @@ onUnmounted(() => {
 }
 
 .panel__error {
+  position: relative;
+  overflow: hidden;
   padding: var(--nk-s-4);
   text-align: left;
   color: var(--nk-warn);
@@ -717,7 +722,14 @@ onUnmounted(() => {
   border-radius: var(--nk-r-ctl);
   background: var(--nk-card);
   border: 1px solid var(--nk-card-edge);
-  border-left: 3px solid var(--nk-warn);
+}
+.panel__error::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: var(--nk-warn);
+  pointer-events: none;
 }
 
 /* ── Metrics grid ── */

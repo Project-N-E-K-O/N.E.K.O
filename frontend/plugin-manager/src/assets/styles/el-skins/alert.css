@@ -1,5 +1,6 @@
 /** Element Plus Alert「晴窗与星辉」左侧细线警示条皮肤（不铺大面积警告底色，随 el-alert 按需共置）。 */
-:root .el-alert { --el-alert-accent: var(--nk-primary-ink); background: var(--nk-card); border-radius: var(--nk-r-ctl); border: 0; border-left: 3px solid var(--el-alert-accent); box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow); color: var(--nk-ink-2); }
+:root .el-alert { position: relative; overflow: hidden; --el-alert-accent: var(--nk-primary-ink); background: var(--nk-card); border-radius: var(--nk-r-ctl); border: 0; box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow); color: var(--nk-ink-2); }
+:root .el-alert::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 3px; background: var(--el-alert-accent); pointer-events: none; }
 :root .el-alert--warning { --el-alert-accent: var(--nk-warn); }
 :root .el-alert--error { --el-alert-accent: var(--nk-danger); }
 :root .el-alert--success { --el-alert-accent: var(--nk-ok); }

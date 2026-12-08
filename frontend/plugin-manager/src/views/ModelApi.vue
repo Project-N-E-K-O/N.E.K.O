@@ -3,7 +3,6 @@
     <header class="page-heading">
       <div>
         <h1>
-          <span class="nk-star nk-star--mark nk-star--idle page-heading__star" aria-hidden="true" />
           <span class="nk-capbox">{{ t('modelApi.title') }}</span>
         </h1>
         <p>{{ t('modelApi.subtitle') }}</p>
@@ -300,7 +299,6 @@ onMounted(() => { void loadSlots(); void loadUsage() })
 .page-heading, .section-heading, .slot-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--nk-s-4); }
 .page-heading { margin-bottom: var(--nk-s-6); }
 h1 { margin: 0 0 var(--nk-s-2); display: inline-flex; align-items: center; gap: var(--nk-s-2); font: var(--nk-type-title); letter-spacing: var(--nk-type-title-track); color: var(--nk-ink); }
-.page-heading__star { width: 14px; height: 14px; }
 h2 { margin: 0; font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); color: var(--nk-ink); overflow-wrap: anywhere; }
 p { line-height: 1.6; }
 .page-heading p, .section-heading p { margin: 0; color: var(--nk-ink-2); }

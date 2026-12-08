@@ -400,7 +400,7 @@ for (const themeMode of ['qingchuang', 'xinghui'] as const) {
         `${row} .perm-dialog__line`,
       ]
     })
-    expect(await contrastFailures(page, selectors)).toEqual([])
+    await expect.poll(() => contrastFailures(page, selectors)).toEqual([])
   })
 
   test(`all declared risk tiers are readable in the ${themeMode} theme`, async ({ page }) => {
@@ -426,7 +426,7 @@ for (const themeMode of ['qingchuang', 'xinghui'] as const) {
         `${section} .perm-dialog__line`,
       ]
     })
-    expect(await contrastFailures(page, selectors)).toEqual([])
+    await expect.poll(() => contrastFailures(page, selectors)).toEqual([])
   })
 
   test(`permission pages show readable warning text in the ${themeMode} theme`, async ({ page }) => {

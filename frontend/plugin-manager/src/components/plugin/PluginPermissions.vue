@@ -25,6 +25,7 @@
           v-if="nextDialog"
           class="perm-summary__decide"
           type="primary"
+          plain
           data-test="decide-items"
           @click="openDialog(nextDialog)"
         >
@@ -960,6 +961,8 @@ const RowFacts = defineComponent({
   color: var(--nk-ink-2);
 }
 .perm-summary {
+  position: relative;
+  overflow: hidden;
   display: flex;
   gap: var(--nk-s-3);
   align-items: center;
@@ -968,11 +971,18 @@ const RowFacts = defineComponent({
   min-height: 58px;
   padding: var(--nk-s-3) var(--nk-s-4);
   border: 1px solid var(--nk-card-edge);
-  border-left: 3px solid var(--nk-warn);
   border-radius: var(--nk-r-ctl);
   background: var(--nk-card);
   box-shadow: var(--nk-card-shadow);
   color: var(--nk-ink);
+}
+.perm-summary::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: var(--nk-warn);
+  pointer-events: none;
 }
 .perm-summary__count {
   margin-left: var(--nk-s-1);
@@ -988,6 +998,8 @@ const RowFacts = defineComponent({
   margin-left: 0;
 }
 .perm-notice {
+  position: relative;
+  overflow: hidden;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -995,11 +1007,18 @@ const RowFacts = defineComponent({
   margin: 0;
   padding: var(--nk-s-2) var(--nk-s-4);
   border: 1px solid var(--nk-card-edge);
-  border-left: 3px solid var(--nk-warn);
   border-radius: var(--nk-r-ctl);
   background: var(--nk-card);
   color: var(--nk-ink-2);
   font-size: var(--nk-fs-sm);
+}
+.perm-notice::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: var(--nk-warn);
+  pointer-events: none;
 }
 .perm-table {
   border: 1px solid var(--nk-card-edge);

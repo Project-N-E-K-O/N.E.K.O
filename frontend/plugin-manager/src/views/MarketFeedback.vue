@@ -7,7 +7,6 @@
             {{ t('authoring.title') }}
           </el-button>
           <h2>
-            <span class="nk-star nk-star--mark nk-star--idle feedback-heading__star" aria-hidden="true" />
             <span class="nk-capbox">{{ t('marketFeedback.title') }}</span>
           </h2>
         </div>
@@ -470,11 +469,6 @@ onBeforeUnmount(() => {
   font: var(--nk-type-title);
   letter-spacing: var(--nk-type-title-track);
   color: var(--nk-ink);
-}
-
-.feedback-heading__star {
-  width: 14px;
-  height: 14px;
 }
 
 .feedback-counts strong {

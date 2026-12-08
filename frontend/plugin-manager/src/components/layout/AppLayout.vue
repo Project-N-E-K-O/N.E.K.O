@@ -10,7 +10,7 @@
     <header class="window-titlebar nk-titlebar nk-streak-enter">
       <div class="titlebar-left">
         <span class="nk-star nk-star--mark nk-star--idle titlebar-star" aria-hidden="true"></span>
-        <span class="titlebar-text nk-capbox">{{ t('app.titleSuffix') }}</span>
+        <span class="titlebar-text nk-capbox" :title="t('app.titleSuffix')">{{ t('app.titleSuffix') }}</span>
       </div>
       <div class="titlebar-actions">
         <Header />
@@ -322,10 +322,14 @@ onBeforeUnmount(() => {
 .app-root--focused::after { background: var(--nk-refract, none) center / cover no-repeat; }
 
 .window-titlebar { position: relative; grid-column: 1 / -1; grid-row: 1; height: var(--header-height); padding: 0 12px 0 18px; display: flex; justify-content: space-between; align-items: center; -webkit-app-region: drag; user-select: none; z-index: 20; }
-.titlebar-left { display: flex; align-items: center; gap: 9px; min-width: 0; margin-right: 12px; color: var(--nk-ink-sky); }
+.titlebar-left { display: flex; align-items: center; gap: 8px; min-width: 0; margin-right: 12px; color: var(--nk-ink-sky); }
+.app-root:not(.app-root--sidebar-collapsed, .app-root--focused) .titlebar-left { max-width: calc(var(--sidebar-width) - 28px); }
+.app-root--sidebar-collapsed:not(.app-root--focused) .titlebar-left { width: calc(var(--sidebar-collapsed-width) - 18px); justify-content: center; margin-right: 0; }
+.app-root--sidebar-collapsed:not(.app-root--focused) .titlebar-text { display: none; }
 .app-root--focused .titlebar-left { color: var(--nk-ink); }
+.app-root--focused .titlebar-star { color: var(--nk-icon); }
 .titlebar-star { width: 15px; height: 15px; flex-shrink: 0; }
-.titlebar-text { font: var(--nk-fw-title-strong) var(--nk-fs-lg) / 1 var(--nk-font-display); letter-spacing: calc(var(--nk-ls, 1) * .22em); color: inherit; overflow-x: clip; overflow-y: visible; text-overflow: ellipsis; white-space: nowrap; }
+.titlebar-text { font: var(--nk-fw-title-strong) var(--nk-fs-md) / 1 var(--nk-font-display); letter-spacing: calc(var(--nk-ls, 1) * .12em); color: inherit; overflow-x: clip; overflow-y: visible; text-overflow: ellipsis; white-space: nowrap; }
 .titlebar-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; -webkit-app-region: no-drag; }
 .titlebar-controls { display: flex; align-items: center; gap: 4px; padding-left: 8px; position: relative; -webkit-app-region: no-drag; }
 .titlebar-controls::before { content: ""; position: absolute; left: 0; top: 50%; width: 1px; height: 14px; transform: translateY(-50%); background: var(--nk-line); }
@@ -353,6 +357,8 @@ onBeforeUnmount(() => {
 
 @media (max-width: 640px) {
   .app-sidebar { width: var(--sidebar-collapsed-width); }
+  .app-root:not(.app-root--focused) .titlebar-left { width: calc(var(--sidebar-collapsed-width) - 18px); justify-content: center; margin-right: 0; }
+  .app-root:not(.app-root--focused) .titlebar-text { display: none; }
   .connection-banner { padding-inline: var(--nk-s-2); }
 }
 @media (prefers-reduced-motion: reduce) {

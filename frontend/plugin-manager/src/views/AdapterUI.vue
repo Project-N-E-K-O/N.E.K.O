@@ -16,7 +16,6 @@
           <div class="header-left">
             <el-button :icon="ArrowLeft" @click="goBack">{{ $t('common.back') }}</el-button>
             <h2>
-              <span class="nk-star nk-star--mark nk-star--idle adapter-title__star" aria-hidden="true" />
               <span class="nk-capbox">{{ adapter.name }}</span>
             </h2>
             <el-tag type="warning" size="small">{{ $t('plugins.typeAdapter') }}</el-tag>
@@ -230,11 +229,6 @@ watch(locale, () => {
   font: var(--nk-type-title);
   letter-spacing: var(--nk-type-title-track);
   color: var(--nk-ink);
-}
-
-.adapter-title__star {
-  width: 14px;
-  height: 14px;
 }
 
 .header-right {

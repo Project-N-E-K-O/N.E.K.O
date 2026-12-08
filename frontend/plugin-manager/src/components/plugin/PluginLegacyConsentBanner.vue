@@ -68,18 +68,27 @@ async function revoke() {
 
 <style scoped>
 .legacy-consent {
+  position: relative;
+  overflow: hidden;
   display: flex;
   gap: var(--nk-s-2);
   align-items: center;
   min-width: 0;
   padding: var(--nk-s-2) var(--nk-s-3);
   border: 1px solid var(--nk-card-edge);
-  border-left: 3px solid var(--legacy-tone, var(--nk-warn));
   border-radius: var(--nk-r-ctl);
   background: var(--nk-card);
   box-shadow: var(--nk-card-shadow);
   color: var(--nk-ink);
   font-size: var(--nk-fs-sm);
+}
+.legacy-consent::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: var(--legacy-tone, var(--nk-warn));
+  pointer-events: none;
 }
 .legacy-consent[data-tone='warning'] {
   --legacy-tone: var(--nk-warn);

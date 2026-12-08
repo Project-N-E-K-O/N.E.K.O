@@ -456,12 +456,21 @@ function close(startNow: boolean) {
   color: var(--nk-ink-2);
 }
 .perm-dialog__note {
+  position: relative;
+  overflow: hidden;
   padding: var(--nk-s-2) var(--nk-s-3);
   border: 1px solid var(--nk-card-edge);
-  border-left: 3px solid var(--nk-warn);
   border-radius: var(--nk-r-ctl);
   background: var(--nk-card);
   font-size: var(--nk-fs-sm);
+}
+.perm-dialog__note::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: var(--nk-warn);
+  pointer-events: none;
 }
 .perm-dialog__tier {
   display: flex;
@@ -482,11 +491,20 @@ function close(startNow: boolean) {
   background: var(--perm-tier-color);
 }
 .perm-dialog__item {
+  position: relative;
+  overflow: hidden;
   padding: 10px var(--nk-s-3);
   border: 1px solid var(--nk-card-edge);
-  border-left: 3px solid var(--perm-tier-color);
   border-radius: var(--nk-r-ctl);
   background: var(--nk-card);
+}
+.perm-dialog__item::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: var(--perm-tier-color);
+  pointer-events: none;
 }
 .perm-dialog__item-head {
   display: flex;
@@ -529,14 +547,23 @@ function close(startNow: boolean) {
   font-size: var(--nk-fs-sm);
 }
 .perm-dialog__cause {
+  position: relative;
+  overflow: hidden;
   margin: 0;
   padding: var(--nk-s-2) var(--nk-s-3);
   border: 1px solid var(--nk-card-edge);
-  border-left: 3px solid var(--nk-primary);
   border-radius: var(--nk-r-ctl);
   background: var(--nk-card);
   color: var(--nk-ink);
   font-size: var(--nk-fs-sm);
+}
+.perm-dialog__cause::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: var(--nk-primary);
+  pointer-events: none;
 }
 .perm-dialog__later {
   margin: 0;

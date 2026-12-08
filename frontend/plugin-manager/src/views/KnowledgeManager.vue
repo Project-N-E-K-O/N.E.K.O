@@ -3,7 +3,6 @@
     <header class="page-heading">
       <div>
         <h1>
-          <span class="nk-star nk-star--mark nk-star--idle page-heading__star" aria-hidden="true" />
           <span class="nk-capbox">{{ t('knowledge.title') }}</span>
         </h1>
         <p>{{ t('knowledge.subtitle') }}</p>
@@ -651,11 +650,6 @@ onUnmounted(() => {
   font: var(--nk-type-title);
   letter-spacing: var(--nk-type-title-track);
   color: var(--nk-ink);
-}
-
-.page-heading__star {
-  width: 14px;
-  height: 14px;
 }
 
 .page-heading p {

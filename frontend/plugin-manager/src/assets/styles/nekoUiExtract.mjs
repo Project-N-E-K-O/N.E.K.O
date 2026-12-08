@@ -23,8 +23,8 @@ export const NEKO_UI_CORE_SECTIONS = [
   },
   {
     id: 'base-helpers',
-    start: '.nk-num {',
-    end: '/* 页面底：',
+    start: ':where(.nk-btn,',
+    end: '.nk-muted {',
   },
   {
     id: 'star-and-masks',
@@ -44,7 +44,7 @@ export const NEKO_UI_CORE_SECTIONS = [
   {
     id: 'capbox-align',
     start: '/* ---------- 同一行里的对齐 ----------',
-    end: '/* 输入框 */',
+    end: '.nk-textline {',
   },
   {
     id: 'winbtn',
@@ -97,6 +97,8 @@ export const REQUIRED_CONTRACT_TOKENS = [
   '--nk-dot-ok:',
   '--nk-dot-warn:',
   '--nk-dot-off:',
+  '--nk-z-popover:',
+  '--nk-z-sheet:',
   '[data-theme="dark"]',
   '--nk-refract:',
   '--nk-star-mask:',
@@ -110,6 +112,7 @@ export const REQUIRED_CONTRACT_TOKENS = [
   '.nk-glass--breathe',
   '.nk-starcorner',
   '.nk-capbox',
+  ':where(.nk-btn,',
   '.nk-winbtn',
   '@property --nk-wash',
   '@keyframes nk-wash',
@@ -143,8 +146,8 @@ const PRUNED_MAIN_WINDOW_TOKEN_RES = [
   /^\s*--nk-font-voice-(?:hand|round):[^\n]+$/gm,
   /^\s*--nk-gold(?:-[a-z]+)?:\s*[^;\n]+;?/gm,
   /^\s*--nk-on-gold:[^\n]+$/gm,
-  /^\s*--nk-(?:orb-edge|noise|boost|badge|bg-grad|highlight|on-primary|ease-bounce|ease-glint|t-shell|shell-fx|sheen-a|sheen-w|ears-fill|scrollhint-bg|glass-raise|card-raise|surface-1):[^\n]+$/gm,
-  /^@keyframes nk-sheen\s*\{[^\n]*$/gm,
+  /--nk-(?:orb-edge|noise|boost|badge|bg-grad|highlight|on-primary|ease-bounce|ease-glint|t-shell|shell-fx|sheen-a|sheen-w|ears-fill|scrollhint-bg|glass-raise|card-raise|surface-1|fw-thin|track-wide|type-label(?:-track)?|r-panel|lit-stroke|z-dock|ink-inverse):\s*[^;\n]+;/g,
+  /^@keyframes nk-(?:sheen|bloom)\s*\{[^\n]*$/gm,
   /@keyframes nk-edge-ignite\s*\{[\s\S]*?\n\}/g,
 ]
 
@@ -219,7 +222,7 @@ export function extractNekoUiCore(sourceCss, options = {}) {
 
 export function extractNekoUiBlackgold(sourceCss) {
   const block = pruneMainWindowOnly(sliceSection(sourceCss, NEKO_UI_BLACKGOLD_SECTION))
-  const result = `${block}\n[data-theme="dark"][data-nk-palette="blackgold"] {\n  --nk-nav-edge: color-mix(in srgb, var(--nk-line-strong) 55%, transparent);\n}\n`
+  const result = `${block}\nhtml:root[data-theme="dark"][data-nk-palette="blackgold"] {\n  --nk-nav-edge: color-mix(in srgb, var(--nk-line-strong) 55%, transparent);\n}\n`
   for (const token of REQUIRED_BLACKGOLD_TOKENS) {
     if (!result.includes(token)) {
       throw new Error(
