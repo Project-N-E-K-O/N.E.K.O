@@ -61,30 +61,30 @@ const line = computed(() => props.card.doing || props.card.duty)
 </script>
 
 <style scoped>
-.familiar { width: 100%; min-width: 0; cursor: pointer; background: var(--el-fill-color-lighter); border: 1px solid var(--el-border-color-lighter); border-radius: 12px; padding: 10px 12px; }
-.familiar:hover, .familiar:focus-within { border-color: var(--el-color-primary); }
-.open { display: flex; align-items: flex-start; gap: 10px; width: 100%; min-width: 0; padding: 0; text-align: left; font: inherit; color: inherit; cursor: pointer; background: none; border: 0; border-radius: 8px; }
-.open:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 3px; }
+.familiar { width: 100%; min-width: 0; cursor: pointer; background: var(--nk-card); border: 1px solid var(--nk-card-edge); border-radius: var(--nk-r-ctl); padding: 10px 12px; transition: border-color var(--nk-t-base); }
+.familiar:hover, .familiar:focus-within { border-color: var(--nk-primary); }
+.open { display: flex; align-items: flex-start; gap: 10px; width: 100%; min-width: 0; padding: 0; text-align: left; font: inherit; color: inherit; cursor: pointer; background: none; border: 0; border-radius: var(--nk-r-row); }
+.open:focus-visible { outline: 2px solid var(--nk-primary); outline-offset: 3px; }
 .answering { cursor: default; }
-.asked { background: var(--el-bg-color); }
+.asked { background: var(--nk-surface-solid); }
 .error { margin-top: 8px; }
-.face { position: relative; flex: none; width: 40px; text-align: center; font-size: 28px; line-height: 1.2; }
-.crown { position: absolute; top: -12px; left: 50%; transform: translateX(-50%); font-size: 14px; }
+.face { position: relative; flex: none; width: 40px; text-align: center; font-size: var(--nk-fs-2xl); line-height: 1.2; }
+.crown { position: absolute; top: -12px; left: 50%; transform: translateX(-50%); font-size: var(--nk-fs-sm); }
 .words { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
-.name { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-weight: 600; }
-.state { flex: none; font-size: 12px; font-weight: 500; color: var(--el-text-color-secondary); }
+.name { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-weight: 500; }
+.state { flex: none; font-size: var(--nk-fs-xs); font-weight: 500; color: var(--nk-ink-2); }
 .sub { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.title { font-size: 12px; color: var(--el-text-color-secondary); }
-.line { font-size: 12px; line-height: 1.5; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
-.familiar--working { border-color: var(--el-color-success); }
-.familiar--working .state { color: var(--el-color-success); }
+.title { font-size: var(--nk-fs-xs); color: var(--nk-ink-2); }
+.line { font-size: var(--nk-fs-xs); line-height: 1.5; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+.familiar--working { border-color: var(--nk-ok); }
+.familiar--working .state { color: var(--nk-ok); }
 .familiar--working .cat { display: inline-block; animation: bob 1s ease-in-out infinite; }
-.familiar--waiting_user { border-color: var(--el-color-warning); background: var(--el-color-warning-light-9); }
-.familiar--waiting_user .state { color: var(--el-color-warning); font-weight: 700; }
-.familiar--compacting .state, .familiar--landing .state, .familiar--resolving .state { color: var(--el-color-primary); }
-.familiar--landing, .familiar--resolving { border-color: var(--el-color-primary-light-5); }
-.familiar--held, .familiar--unlanded { border-color: var(--el-color-warning); }
-.familiar--held .state, .familiar--unlanded .state { color: var(--el-color-warning); font-weight: 700; }
+.familiar--waiting_user { border-color: var(--nk-card-edge); border-left: 3px solid var(--nk-warn); background: var(--nk-card); }
+.familiar--waiting_user .state { color: var(--nk-warn); font-weight: 500; }
+.familiar--compacting .state, .familiar--landing .state, .familiar--resolving .state { color: var(--nk-primary-ink); }
+.familiar--landing, .familiar--resolving { border-color: var(--nk-primary); }
+.familiar--held, .familiar--unlanded { border-color: var(--nk-warn); }
+.familiar--held .state, .familiar--unlanded .state { color: var(--nk-warn); font-weight: 500; }
 .familiar--idle .face, .familiar--asleep .face, .familiar--resting .face, .familiar--queued .face { opacity: 0.55; }
 .familiar--asleep, .familiar--resting, .familiar--queued { border-style: dashed; }
 @keyframes bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-4px); } }

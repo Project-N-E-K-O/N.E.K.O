@@ -1,24 +1,24 @@
 <template>
   <section class="colony" data-testid="familiar-colony">
-    <p v-if="error" class="notice notice--warn" role="status" data-testid="board-error">{{ error }}</p>
+    <p v-if="error" class="notice notice--warn nk-accent-card nk-accent-card--warn" role="status" data-testid="board-error">{{ error }}</p>
     <div v-else-if="loaded && !lands.length" class="notice" data-testid="board-empty">
       <strong>{{ t('power.home.empty') }}</strong>
       <span class="muted">{{ t('power.home.emptyHint') }}</span>
     </div>
 
-    <p v-if="said" class="notice notice--warn" role="status" data-testid="colony-ask-notice">{{ said }}</p>
+    <p v-if="said" class="notice notice--warn nk-accent-card nk-accent-card--warn" role="status" data-testid="colony-ask-notice">{{ said }}</p>
     <!-- Whoever waits for the user is said first, and answered from here. -->
     <ul v-if="position === null && (waiting.length || besides.length)" class="waiting" data-testid="colony-waiting">
-      <li v-for="card in waiting" :key="card.id" :data-waiting="card.id">
+      <li v-for="card in waiting" :key="card.id" class="nk-accent-card nk-accent-card--warn" :data-waiting="card.id">
         <span class="who">{{ nameOfCard(card) }}</span>
         <span class="what">{{ card.commission?.ask ? askSummary(card.commission.ask, t, te) : card.commission?.title }}</span>
-        <el-button type="primary" size="small" @click="asking = card.id">{{ t('power.colony.answer') }}</el-button>
+        <el-button type="primary" plain size="small" @click="asking = card.id">{{ t('power.colony.answer') }}</el-button>
       </li>
       <!-- Whether another is to do what waits for a busy one: at no familiar yet, said by the busy one. -->
-      <li v-for="item in besides" :key="item.id" :data-beside="item.id">
+      <li v-for="item in besides" :key="item.id" class="nk-accent-card nk-accent-card--warn" :data-beside="item.id">
         <span class="who">{{ item.leader ? item.project : t('power.colony.besideWho', { name: nameOf(item.beside) }) }}</span>
         <span class="what">{{ askSummary(item.ask, t, te) }}</span>
-        <el-button type="primary" size="small" @click="asking = BESIDE_KEY + item.id">{{ t('power.colony.answer') }}</el-button>
+        <el-button type="primary" plain size="small" @click="asking = BESIDE_KEY + item.id">{{ t('power.colony.answer') }}</el-button>
       </li>
     </ul>
 
@@ -32,7 +32,7 @@
         <el-button size="small" data-testid="colony-tidy" @click="tidy += 1">{{ t('power.colony.tidy') }}</el-button>
       </div>
 
-      <div class="field" data-testid="colony-field" :style="{ paddingTop: `${askSpace.top}px`, paddingBottom: `${askSpace.bottom}px` }">
+      <div class="field nk-card" data-testid="colony-field" :style="{ paddingTop: `${askSpace.top}px`, paddingBottom: `${askSpace.bottom}px` }">
         <ColonyTerritory
           v-for="land in lands"
           :key="land.key"
@@ -626,23 +626,23 @@ defineExpose({ load })
 </script>
 
 <style scoped>
-.colony { display: flex; flex-direction: column; gap: 10px; min-height: 240px; }
-.notice { display: flex; flex-direction: column; align-items: center; gap: 6px; margin: 0; padding: 48px 20px; text-align: center; border: 1px dashed var(--el-border-color); border-radius: 16px; }
-.notice--warn { padding: 14px 20px; border-style: solid; border-color: var(--el-color-warning); color: var(--el-color-warning); }
-.muted { margin: 0; color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.6; }
-.waiting { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
-.waiting li { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border: 1px solid var(--el-color-warning); border-radius: 10px; background: var(--el-color-warning-light-9); }
-.who { flex: none; font-weight: 600; }
+.colony, .notice, .waiting { display: flex; flex-direction: column; }
+.colony { gap: 10px; min-height: 240px; }
+.notice { align-items: center; gap: 6px; margin: 0; padding: 48px 20px; text-align: center; border: 1px dashed var(--nk-line); border-radius: var(--nk-r-card); color: var(--nk-ink-2); }
+.notice--warn { padding: 14px 20px; border: 0; border-left: 3px solid var(--nk-warn); color: var(--nk-warn); }
+.muted { margin: 0; color: var(--nk-ink-2); font-size: var(--nk-fs-xs); line-height: 1.6; }
+.waiting { margin: 0; padding: 0; list-style: none; gap: 6px; }
+.waiting li { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: var(--nk-r-ctl); }
+.who { flex: none; font-weight: 500; }
 .what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tools, .replay { display: flex; align-items: center; gap: 10px; }
-.tally { display: flex; gap: 18px; color: var(--el-text-color-secondary); font-size: 13px; }
-.tally .loud { color: var(--el-color-warning); font-weight: 600; }
+.tally { display: flex; gap: 18px; color: var(--nk-ink-2); font-size: var(--nk-fs-sm); font-variant-numeric: tabular-nums; }
+.tally .loud { color: var(--nk-warn); font-weight: 500; }
 .grow { flex: 1; }
-.field { position: relative; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 18px; padding: 18px 12px; border: 1px solid var(--el-border-color-lighter); border-radius: 16px; background: var(--el-bg-color); overflow: hidden; }
-/* Fixed to the window, not to the field: the field can be taller than the window, and a familiar that is held must be able to reach it. */
-.gate { position: fixed; z-index: 5; right: 32px; bottom: 28px; padding: 6px 12px; font-size: 12px; color: var(--el-color-danger); border: 1.5px dashed var(--el-color-danger); border-radius: 10px; background: var(--el-bg-color); opacity: 0; pointer-events: none; transition: opacity 0.2s; }
+.field { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 18px; padding: 18px 12px; overflow: hidden; }
+.gate { position: fixed; z-index: 5; right: 32px; bottom: 28px; padding: 6px 12px; font-size: var(--nk-fs-xs); color: var(--nk-danger); border: 1.5px dashed var(--nk-danger); border-radius: var(--nk-r-ctl); background: var(--nk-surface-solid); opacity: 0; pointer-events: none; transition: opacity var(--nk-t-fast); }
 .gate.on { opacity: 1; }
 .replay input { flex: 1; min-width: 80px; }
-.moment { flex: none; min-width: 70px; }
-.feed-title { margin: 6px 0 0; font-size: 14px; }
+.moment { flex: none; min-width: 70px; font-family: var(--nk-font-num); font-variant-numeric: tabular-nums; }
+.feed-title { margin: 6px 0 0; font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); }
 </style>

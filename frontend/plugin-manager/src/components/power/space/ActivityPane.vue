@@ -65,8 +65,8 @@ watch(() => [props.project, entries.value.length], () => void readNames(), { imm
 </script>
 
 <style scoped>
-.panel { background: var(--el-bg-color); border: 1px solid var(--surface-border, var(--el-border-color-lighter)); border-radius: var(--radius-card, 10px); padding: 18px 20px; }
-.muted { margin: 0 0 8px; color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.6; }
+.panel { background: var(--nk-card); border: 1px solid var(--nk-card-edge); box-shadow: var(--nk-card-shadow); border-radius: var(--nk-r-card); padding: 18px 20px; }
+.muted { margin: 0 0 8px; color: var(--nk-ink-2); font-size: var(--nk-fs-sm); line-height: 1.6; }
 .block { margin-bottom: 12px; }
 .earlier { margin-top: 10px; }
 </style>

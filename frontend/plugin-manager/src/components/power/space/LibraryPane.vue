@@ -16,7 +16,7 @@
         <el-button size="small" :disabled="busy !== ''" data-testid="library-recall" @click="ask(item)">{{ t('power.space.library.recall') }}</el-button>
       </li>
     </ul>
-    <el-button v-if="shelved.length < total" text size="small" :loading="busy === 'more'" data-testid="library-more" @click="more">
+    <el-button v-if="shelved.length < total" size="small" :loading="busy === 'more'" data-testid="library-more" @click="more">
       {{ t('power.space.library.more') }}
     </el-button>
     <p v-if="said" class="muted" role="status" data-testid="library-said">{{ said }}</p>
@@ -36,7 +36,7 @@
       </el-form>
       <el-alert v-if="recallError" :title="recallError" type="error" :closable="false" show-icon data-testid="recall-error" />
       <template #footer>
-        <el-button @click="recalling = false">{{ t('common.cancel') }}</el-button>
+        <el-button text @click="recalling = false">{{ t('common.cancel') }}</el-button>
         <el-button type="primary" :loading="busy === 'recall'" data-testid="recall-confirm" @click="recall">{{ t('power.space.library.recall') }}</el-button>
       </template>
     </el-dialog>
@@ -205,17 +205,17 @@ watch(() => [props.project, props.refresh], ([project], before) => {
 </script>
 
 <style scoped>
-.library { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--el-border-color-lighter); }
-.library h4 { margin: 0 0 4px; font-size: 14px; }
-.library h4 small { margin-left: 6px; font-weight: 400; color: var(--el-text-color-secondary); }
-.muted { color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.6; margin: 0; }
+.library { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--nk-card-edge); }
+.library h4 { margin: 0 0 4px; font-size: var(--nk-fs-sm); font-weight: 500; }
+.library h4 small { margin-left: 6px; font-weight: 400; color: var(--nk-ink-2); }
+.muted { color: var(--nk-ink-2); font-size: var(--nk-fs-sm); line-height: 1.6; margin: 0; }
 .rows { list-style: none; margin: 10px 0 6px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-.rows li { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border: 1px solid var(--el-border-color-lighter); border-radius: 8px; }
-.rows li.chosen { border-color: var(--el-color-primary); }
+.rows li { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border: 1px solid var(--nk-card-edge); border-radius: var(--nk-r-row); background: var(--nk-surface-2); }
+.rows li.chosen { border-color: var(--nk-primary); }
 .who { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; font: inherit; color: inherit; text-align: left; background: none; border: 0; padding: 0; cursor: pointer; }
 .who strong, .who span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tag { padding: 0 8px; font-size: 12px; line-height: 20px; border-radius: 10px; color: var(--el-text-color-secondary); background: var(--el-fill-color); white-space: nowrap; }
-.tag.dismissed { color: var(--el-color-warning); background: var(--el-color-warning-light-9); }
+.tag { padding: 0 8px; font-size: var(--nk-fs-xs); line-height: 20px; border-radius: var(--nk-r-pill); color: var(--nk-ink-2); background: var(--nk-surface-sunken); white-space: nowrap; }
+.tag.dismissed { color: var(--nk-warn); background: var(--nk-warn-soft); }
 .fact { white-space: nowrap; }
 .block { margin: 8px 0; }
 </style>

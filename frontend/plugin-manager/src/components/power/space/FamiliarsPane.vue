@@ -157,7 +157,7 @@
             {{ t('power.space.familiars.send') }}
           </el-button>
           <el-tooltip :content="t('power.space.familiars.redirectHint')" placement="top">
-            <el-button type="warning" plain :loading="busy === 'redirect'" :disabled="!sentence.trim() || busy !== ''" data-testid="familiar-redirect" @click="redirect">
+            <el-button :loading="busy === 'redirect'" :disabled="!sentence.trim() || busy !== ''" data-testid="familiar-redirect" @click="redirect">
               {{ t('power.space.familiars.redirect') }}
             </el-button>
           </el-tooltip>
@@ -177,7 +177,7 @@
         <div class="say">
           <span v-if="note" class="muted" role="status" data-testid="familiar-note">{{ note }}</span>
           <span class="grow" />
-          <el-button type="danger" plain :disabled="busy !== ''" data-testid="familiar-stop" @click="stopping = true">
+          <el-button :disabled="busy !== ''" data-testid="familiar-stop" @click="stopping = true">
             {{ t('power.space.familiars.stop') }}
           </el-button>
         </div>
@@ -218,7 +218,7 @@
       <!-- Said here as well: the page behind the editor is covered by it. -->
       <el-alert v-if="cardError" :title="cardError" type="error" :closable="false" show-icon data-testid="card-error" />
       <template #footer>
-        <el-button @click="editing = false">{{ t('common.cancel') }}</el-button>
+        <el-button text @click="editing = false">{{ t('common.cancel') }}</el-button>
         <el-button type="primary" :loading="busy === 'card'" data-testid="card-save" @click="saveCard">{{ t('power.space.familiars.save') }}</el-button>
       </template>
     </el-dialog>
@@ -230,7 +230,7 @@
       <!-- Said here as well: the page behind the dialog is covered by it. -->
       <el-alert v-if="dismissError" :title="dismissError" type="error" :closable="false" show-icon data-testid="dismiss-error" />
       <template #footer>
-        <el-button @click="dismissing = false">{{ t('common.cancel') }}</el-button>
+        <el-button text @click="dismissing = false">{{ t('common.cancel') }}</el-button>
         <el-button type="danger" :loading="busy === 'dismiss'" data-testid="familiar-dismiss-confirm" @click="dismiss">
           {{ t('power.space.familiars.dismiss') }}
         </el-button>
@@ -248,7 +248,7 @@
       </el-form>
       <el-alert v-if="mergeError" :title="mergeError" type="error" :closable="false" show-icon data-testid="merge-error" />
       <template #footer>
-        <el-button @click="merging = false">{{ t('common.cancel') }}</el-button>
+        <el-button text @click="merging = false">{{ t('common.cancel') }}</el-button>
         <el-button type="danger" :loading="busy === 'merge'" :disabled="!mergeInto" data-testid="familiar-merge-confirm" @click="merge">
           {{ t('power.space.familiars.merge') }}
         </el-button>
@@ -259,8 +259,8 @@
       <p>{{ selected?.commission?.title }}</p>
       <p class="muted">{{ t('power.space.familiars.stopText') }}</p>
       <template #footer>
-        <el-button @click="stopping = false">{{ t('common.cancel') }}</el-button>
-        <el-button type="danger" :loading="busy === 'stop'" data-testid="familiar-stop-confirm" @click="stop">{{ t('power.space.familiars.stop') }}</el-button>
+        <el-button text @click="stopping = false">{{ t('common.cancel') }}</el-button>
+        <el-button :loading="busy === 'stop'" data-testid="familiar-stop-confirm" @click="stop">{{ t('power.space.familiars.stop') }}</el-button>
       </template>
     </el-dialog>
   </section>
@@ -843,34 +843,34 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.panel { background: var(--el-bg-color); border: 1px solid var(--surface-border, var(--el-border-color-lighter)); border-radius: var(--radius-card, 10px); padding: 18px 20px; }
+.panel { background: var(--nk-card); border: 1px solid var(--nk-card-edge); box-shadow: var(--nk-card-shadow); border-radius: var(--nk-r-card); padding: 18px 20px; }
 .members { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
-.members .chosen { border-color: var(--el-color-primary); box-shadow: 0 0 0 1px var(--el-color-primary); }
-.muted { color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.6; margin: 0; }
-.kind-hint { width: 100%; margin: 4px 0 0; font-size: 13px; line-height: 1.6; }
-.detail { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--el-border-color-lighter); }
+.members .chosen { border-color: var(--nk-primary); box-shadow: 0 0 0 1px var(--nk-primary); }
+.muted { color: var(--nk-ink-2); font-size: var(--nk-fs-sm); line-height: 1.6; margin: 0; }
+.kind-hint { width: 100%; margin: 4px 0 0; font-size: var(--nk-fs-sm); line-height: 1.6; }
+.detail { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--nk-card-edge); }
 .detail header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .tools { display: flex; gap: 8px; flex-shrink: 0; }
-.detail h3 { margin: 0 0 2px; font-size: 17px; overflow-wrap: anywhere; }
-.detail h4 { margin: 16px 0 6px; font-size: 13px; font-weight: 600; color: var(--el-text-color-secondary); }
-.facts { display: flex; flex-wrap: wrap; gap: 6px 24px; margin: 10px 0 0; font-size: 13px; }
+.detail h3 { margin: 0 0 2px; font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); overflow-wrap: anywhere; }
+.detail h4 { margin: 16px 0 6px; font-size: var(--nk-fs-sm); font-weight: 500; color: var(--nk-ink-2); }
+.facts { display: flex; flex-wrap: wrap; gap: 6px 24px; margin: 10px 0 0; font-size: var(--nk-fs-sm); }
 .facts > div { display: flex; gap: 8px; }
-.facts dt { color: var(--el-text-color-secondary); }
+.facts dt { color: var(--nk-ink-2); }
 .facts dd { margin: 0; overflow-wrap: anywhere; }
 .text { margin: 0; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
-.views { display: flex; gap: 4px; margin: 14px 0 4px; border-bottom: 1px solid var(--el-border-color-lighter); }
-.view { font: inherit; font-size: 13px; color: var(--el-text-color-secondary); background: none; border: 0; border-bottom: 2px solid transparent; padding: 6px 12px; cursor: pointer; }
-.view.on { color: var(--el-color-primary); border-bottom-color: var(--el-color-primary); font-weight: 600; }
-.set-by-user { margin-left: 6px; padding: 0 6px; font-size: 12px; border-radius: 8px; color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
-.fell-back { margin-left: 6px; padding: 0 6px; font-size: 12px; border-radius: 8px; color: var(--el-color-warning); background: var(--el-color-warning-light-9); cursor: help; }
+.views { display: flex; gap: 4px; margin: 14px 0 4px; border-bottom: 1px solid var(--nk-line); }
+.view { font: inherit; font-size: var(--nk-fs-sm); color: var(--nk-ink-2); background: none; border: 0; border-bottom: 2px solid transparent; padding: 6px 12px; cursor: pointer; }
+.view.on { color: var(--nk-primary-ink); border-bottom-color: var(--nk-primary); font-weight: 500; }
+.set-by-user { margin-left: 6px; padding: 0 6px; font-size: var(--nk-fs-xs); border-radius: var(--nk-r-pill); color: var(--nk-primary-ink); background: var(--nk-primary-soft); }
+.fell-back { margin-left: 6px; padding: 0 6px; font-size: var(--nk-fs-xs); border-radius: var(--nk-r-pill); color: var(--nk-warn); background: var(--nk-warn-soft); cursor: help; }
 .say { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
 .say .el-input { flex: 1; min-width: 180px; }
 .say .el-button + .el-button { margin-left: 0; }
-.side-answer { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--el-color-primary-light-5); border-radius: 8px; background: var(--el-color-primary-light-9); }
+.side-answer { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--nk-card-edge); border-left: 3px solid var(--nk-primary); border-radius: var(--nk-r-ctl); background: var(--nk-card); }
 .side-answer-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
-.side-close { border: 0; background: none; font-size: 16px; line-height: 1; cursor: pointer; color: var(--el-text-color-secondary); }
+.side-close { border: 0; background: none; font-size: var(--nk-fs-lg); line-height: 1; cursor: pointer; color: var(--nk-ink-2); }
 .besides { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
 .grow { flex: 1; }
 .block { margin-bottom: 12px; }
-.pr-link { margin-left: 6px; color: var(--el-color-primary); word-break: break-all; }
+.pr-link { margin-left: 6px; color: var(--nk-primary-ink); word-break: break-all; }
 </style>

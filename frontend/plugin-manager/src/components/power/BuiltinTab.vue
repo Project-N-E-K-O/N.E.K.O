@@ -124,8 +124,6 @@
             <el-button
               v-if="browser.status.open || browser.status.connected || browser.status.pending_close"
               size="small"
-              type="warning"
-              plain
               :loading="closingBrowser"
               data-testid="browser-close-btn"
               @click="closeBrowser"
@@ -357,16 +355,16 @@ defineExpose({ load })
 </script>
 
 <style scoped>
-.panel { background: var(--el-bg-color); border: 1px solid var(--surface-border, var(--el-border-color-lighter)); border-radius: var(--radius-card, 10px); padding: 18px 20px; margin-bottom: 16px; }
-.panel h2 { margin: 0 0 4px; font-size: 16px; }
-.row { display: flex; align-items: center; gap: 16px; padding: 14px 0; border-top: 1px solid var(--el-border-color-lighter); }
+.panel { background: var(--nk-card); border: 1px solid var(--nk-card-edge); box-shadow: var(--nk-card-shadow); border-radius: var(--nk-r-card); padding: 18px 20px; margin-bottom: 16px; }
+.panel h2 { margin: 0 0 4px; font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); }
+.row { display: flex; align-items: center; gap: 16px; padding: 14px 0; border-top: 1px solid var(--nk-card-edge); }
 .panel h2 + .row { border-top: 0; }
 .label { flex: 1; min-width: 0; line-height: 1.5; }
-.label small { display: block; color: var(--el-text-color-secondary); line-height: 1.6; margin-top: 2px; }
-.label small.warn { color: var(--el-color-warning); }
-.label details { margin-top: 4px; font-size: 12px; color: var(--el-text-color-secondary); }
-.label code { display: block; margin-top: 4px; overflow-wrap: anywhere; }
+.label small { display: block; color: var(--nk-ink-2); line-height: 1.6; margin-top: 2px; }
+.label small.warn { color: var(--nk-warn); }
+.label details { margin-top: 4px; font-size: var(--nk-fs-xs); color: var(--nk-ink-2); }
+.label code { display: block; margin-top: 4px; font-family: var(--nk-font-mono); letter-spacing: 0; overflow-wrap: anywhere; }
 .wide { width: 240px; max-width: 45%; flex: none; }
-.muted { color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.6; margin: 10px 0 0; }
+.muted { color: var(--nk-ink-2); font-size: var(--nk-fs-sm); line-height: 1.6; margin: 10px 0 0; }
 .block { margin-bottom: 12px; }
 </style>

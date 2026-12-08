@@ -44,8 +44,6 @@
           </div>
           <el-button
             size="small"
-            type="danger"
-            plain
             :loading="busy === `unbind-owner:${acc.account_id}`"
             :disabled="busy !== ''"
             :data-testid="`owner-unbind-${acc.account_id}`"
@@ -76,7 +74,8 @@
             <el-button
               v-if="item.status === 'claimed'"
               size="small"
-              type="success"
+              type="primary"
+              plain
               :loading="busy === `pairing:confirm:${item.code}`"
               :disabled="busy !== ''"
               :data-testid="`pairing-confirm-${item.code}`"
@@ -86,8 +85,6 @@
             </el-button>
             <el-button
               size="small"
-              type="danger"
-              plain
               :loading="busy === `pairing:reject:${item.code}`"
               :disabled="busy !== ''"
               :data-testid="`pairing-reject-${item.code}`"
@@ -120,6 +117,7 @@
         <el-button
           size="small"
           type="primary"
+          plain
           :loading="busy === 'binding:add'"
           :disabled="busy !== '' || !bindingForm.plugin_id.trim() || !bindingForm.platform.trim()"
           data-testid="binding-add-btn"
@@ -143,8 +141,6 @@
             <td class="act">
               <el-button
                 size="small"
-                type="danger"
-                plain
                 :loading="busy === `binding:del:${b.plugin_id}`"
                 :disabled="busy !== ''"
                 :data-testid="`binding-remove-${b.plugin_id}`"
@@ -194,6 +190,7 @@
         <el-button
           size="small"
           type="primary"
+          plain
           :loading="busy === 'policy:save'"
           :disabled="busy !== '' || !overview || !policyForm.platform.trim() || !policyForm.external_chat_id.trim()"
           data-testid="policy-save-btn"
@@ -260,7 +257,6 @@
               <el-button
                 size="small"
                 type="danger"
-                plain
                 :disabled="busy !== ''"
                 @click="removePolicy(ch)"
               >
@@ -328,6 +324,7 @@
         <el-button
           size="small"
           type="primary"
+          plain
           :loading="busy === 'share-no:add'"
           :disabled="busy !== '' || !shareNoForm.entity_key.trim()"
           data-testid="share-no-add-btn"
@@ -342,7 +339,6 @@
           <span v-if="entry.reason" class="muted small">{{ entry.reason }}</span>
           <el-button
             size="small"
-            plain
             :disabled="busy !== ''"
             :data-testid="`share-no-remove-${entry.entity_key}`"
             @click="removeShareNo(entry.entity_key)"
@@ -418,7 +414,8 @@
             <td class="act">
               <el-button
                 size="small"
-                type="success"
+                type="primary"
+                plain
                 :loading="busy === `approval:${req.id}:once`"
                 :disabled="busy !== ''"
                 :data-testid="`approval-approve-${req.id}`"
@@ -428,8 +425,6 @@
               </el-button>
               <el-button
                 size="small"
-                type="danger"
-                plain
                 :loading="busy === `approval:${req.id}:deny`"
                 :disabled="busy !== ''"
                 :data-testid="`approval-deny-${req.id}`"
@@ -732,32 +727,32 @@ onMounted(() => {
 <style scoped>
 .panel { display: flex; flex-direction: column; gap: 16px; }
 .head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
-.head h2 { margin: 0 0 4px; font-size: 18px; }
+.head h2 { margin: 0 0 4px; font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); }
 .head-actions { display: flex; gap: 8px; }
-.card { border: 1px solid var(--el-border-color-lighter); border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
-.card h3 { margin: 0; font-size: 15px; }
-.card h4 { margin: 8px 0 2px; font-size: 14px; }
+.card { background: var(--nk-card); border: 1px solid var(--nk-card-edge); box-shadow: var(--nk-card-shadow); border-radius: var(--nk-r-card); padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+.card h3 { margin: 0; font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); }
+.card h4 { margin: 8px 0 2px; font-size: var(--nk-fs-sm); font-weight: 500; }
 .subhead { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
-.muted { color: var(--el-text-color-secondary); margin: 0; }
-.small { font-size: 12px; }
-.mono { font-family: var(--el-font-family-monospace, ui-monospace, monospace); }
+.muted { color: var(--nk-ink-2); margin: 0; }
+.small { font-size: var(--nk-fs-xs); }
+.mono { font-family: var(--nk-font-mono); letter-spacing: 0; }
 .block { margin: 4px 0; }
-.status-note { font-size: 13px; }
+.status-note { font-size: var(--nk-fs-sm); }
 .inline-form { display: flex; align-items: center; gap: 8px; }
 .inline-form.wrap { flex-wrap: wrap; }
 .inline-form .el-input { flex: 1; min-width: 140px; }
 .narrow { width: 110px; }
 .medium { width: 150px; }
 .chip-list, .pairing-list { display: flex; flex-direction: column; gap: 8px; }
-.chip-row, .pairing-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 10px; background: var(--el-fill-color-lighter); border-radius: 8px; }
+.chip-row, .pairing-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 10px; background: var(--nk-surface-2); border-radius: var(--nk-r-row); }
 .pairing-info { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.code-badge { font-size: 15px; letter-spacing: 2px; }
-.rows { width: 100%; border-collapse: collapse; font-size: 13px; }
-.rows th, .rows td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--el-border-color-lighter); }
-.rows th { color: var(--el-text-color-secondary); font-weight: 500; }
+.code-badge { font-size: var(--nk-fs-md); letter-spacing: 0.16em; }
+.rows { width: 100%; border-collapse: collapse; font-size: var(--nk-fs-sm); }
+.rows th, .rows td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--nk-card-edge); }
+.rows th { color: var(--nk-ink-2); font-weight: 500; }
 .act { text-align: right; white-space: nowrap; display: flex; gap: 6px; justify-content: flex-end; }
 .ml { margin-left: 6px; }
-.sub-block { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--el-border-color); }
-.warn-hint { color: var(--el-color-warning); }
-.outbox-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 6px; border-top: 1px solid var(--el-border-color-lighter); }
+.sub-block { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--nk-line); }
+.warn-hint { color: var(--nk-warn); }
+.outbox-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 6px; border-top: 1px solid var(--nk-card-edge); }
 </style>

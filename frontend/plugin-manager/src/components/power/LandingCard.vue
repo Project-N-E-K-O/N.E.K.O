@@ -91,13 +91,13 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.panel { margin-top: 16px; background: var(--el-bg-color); border: 1px solid var(--surface-border, var(--el-border-color-lighter)); border-radius: var(--radius-card, 10px); padding: 18px 20px; }
-h2 { margin: 0 0 6px; font-size: 17px; }
-.muted { margin: 6px 0 0; color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.6; }
+.panel { margin-top: 16px; background: var(--nk-card); border: 1px solid var(--nk-card-edge); box-shadow: var(--nk-card-shadow); border-radius: var(--nk-r-card); padding: 18px 20px; }
+h2 { margin: 0 0 6px; font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); }
+.muted { margin: 6px 0 0; color: var(--nk-ink-2); font-size: var(--nk-fs-sm); line-height: 1.6; }
 .block { margin: 8px 0; }
 .line { display: flex; align-items: center; gap: 8px; margin-top: 14px; }
-h3 { margin: 20px 0 4px; font-size: 15px; }
+h3 { margin: 20px 0 4px; font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); }
 .choices { display: flex; flex-direction: column; align-items: stretch; gap: 6px; margin-top: 8px; }
 .choice .muted { margin: 0 0 0 24px; }
-.choice .warn { color: var(--el-color-warning); }
+.choice .warn { color: var(--nk-warn); }
 </style>

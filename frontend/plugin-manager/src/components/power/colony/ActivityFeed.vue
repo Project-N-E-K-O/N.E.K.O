@@ -3,7 +3,7 @@
     <p v-if="!rows.length" class="muted">{{ loading ? t('power.activity.loading') : t('power.activity.nothing') }}</p>
     <ol v-else ref="list" class="rows">
       <li v-if="left > 0" class="muted">
-        <el-button link type="primary" size="small" data-testid="activity-earlier" @click="showEarlier">
+        <el-button size="small" data-testid="activity-earlier" @click="showEarlier">
           {{ t('power.activity.earlierLeftOut', { count: left }) }}
         </el-button>
       </li>
@@ -98,12 +98,12 @@ watch(() => [props.entries.length, props.current] as const, async ([, current], 
 </script>
 
 <style scoped>
-.muted { margin: 0; padding: 6px 0; color: var(--el-text-color-secondary); font-size: 12px; list-style: none; }
+.muted { margin: 0; padding: 6px 0; color: var(--nk-ink-2); font-size: var(--nk-fs-xs); list-style: none; }
 .rows { margin: 0; padding: 0; max-height: 240px; overflow: auto; list-style: none; }
-.row { border-top: 1px solid var(--el-border-color-lighter); }
-.row.now { background: var(--el-color-primary-light-9); }
+.row { border-top: 1px solid var(--nk-card-edge); }
+.row.now { background: var(--nk-primary-soft); }
 .row.later { opacity: 0.4; }
-.pick { display: flex; gap: 10px; width: 100%; padding: 5px 4px; font: inherit; font-size: 13px; color: inherit; text-align: left; background: none; border: 0; cursor: pointer; }
-.pick time { flex: none; width: 44px; color: var(--el-text-color-secondary); font-variant-numeric: tabular-nums; }
+.pick { display: flex; gap: 10px; width: 100%; padding: 5px 4px; font: inherit; font-size: var(--nk-fs-sm); color: inherit; text-align: left; background: none; border: 0; cursor: pointer; }
+.pick time { flex: none; width: 44px; color: var(--nk-ink-2); font-family: var(--nk-font-num); font-variant-numeric: tabular-nums; }
 .line { min-width: 0; overflow-wrap: anywhere; }
 </style>

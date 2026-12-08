@@ -33,7 +33,7 @@
       <p>{{ target?.title || target?.commission_id }}</p>
       <p class="muted">{{ t('power.space.reviews.removeText') }}</p>
       <template #footer>
-        <el-button @click="removing = false">{{ t('common.cancel') }}</el-button>
+        <el-button text @click="removing = false">{{ t('common.cancel') }}</el-button>
         <el-button type="danger" :loading="busy" data-testid="review-remove-confirm" @click="remove">{{ t('power.space.reviews.remove') }}</el-button>
       </template>
     </el-dialog>
@@ -122,14 +122,14 @@ watch(() => [props.project, props.archiveYear], () => void load(), { immediate: 
 </script>
 
 <style scoped>
-.panel { background: var(--el-bg-color); border: 1px solid var(--surface-border, var(--el-border-color-lighter)); border-radius: var(--radius-card, 10px); padding: 18px 20px; }
-.muted { color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.6; margin: 0; }
+.panel { background: var(--nk-card); border: 1px solid var(--nk-card-edge); box-shadow: var(--nk-card-shadow); border-radius: var(--nk-r-card); padding: 18px 20px; }
+.muted { color: var(--nk-ink-2); font-size: var(--nk-fs-sm); line-height: 1.6; margin: 0; }
 .rows { width: 100%; border-collapse: collapse; margin-top: 12px; }
-.rows th, .rows td { text-align: left; padding: 10px 8px; border-top: 1px solid var(--el-border-color-lighter); vertical-align: top; }
-.rows th { border-top: 0; font-weight: 500; font-size: 13px; color: var(--el-text-color-secondary); }
-.title { font-weight: 600; overflow-wrap: anywhere; }
+.rows th, .rows td { text-align: left; padding: 10px 8px; border-top: 1px solid var(--nk-card-edge); vertical-align: top; }
+.rows th { border-top: 0; font-weight: 500; font-size: var(--nk-fs-sm); color: var(--nk-ink-2); }
+.title { font-weight: 500; overflow-wrap: anywhere; }
 .act { text-align: right; white-space: nowrap; }
 .act .el-button + .el-button { margin-left: 6px; }
-.plain { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 1.6; max-height: 60vh; overflow: auto; }
+.plain { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--nk-fs-sm); line-height: 1.6; max-height: 60vh; overflow: auto; }
 .block { margin-bottom: 12px; }
 </style>
