@@ -1,4 +1,4 @@
-"""GitHub CLI adapter for reading the status of a delivered pull request."""
+"""Host-side GitHub CLI reader for delivered pull requests."""
 
 from __future__ import annotations
 

@@ -3561,7 +3561,7 @@ class WorktreeManager:
 
     async def pull_request_status(self, url: str) -> dict[str, Any] | None:
         """Read a delivered GitHub PR even after its local worktree has been removed."""
-        from plugin.utils.github_pull_requests import read_status
+        from nekopower.host._github_pull_requests import read_status
 
         async def run(args: list[str]) -> tuple[int, bytes, bytes]:
             try:
