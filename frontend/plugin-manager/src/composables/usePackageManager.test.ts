@@ -652,4 +652,45 @@ describe('usePackageManager i18n messages', () => {
       }
     }
   })
+
+  it('defines plugin packaging UI, dashboard, and moreTools keys across all 8 locales', () => {
+    const locales = { 'en-US': en, es, ja, ko, pt, ru, 'zh-CN': zhCN, 'zh-TW': zhTW }
+    const dashboardKeys = [
+      'serviceOnline',
+      'serviceOffline',
+      'topConsumers',
+      'noActiveMetrics',
+      'attentionTitle',
+      'allRunningWell',
+      'crashedAlert',
+      'quickOpenPlugins',
+      'quickOpenPrivacy',
+      'quickOpenLogs',
+    ] as const
+    const packageManagerKeys = Object.keys(en.packageManager) as Array<keyof typeof en.packageManager>
+    expect(packageManagerKeys.length).toBeGreaterThan(30)
+
+    for (const [name, pack] of Object.entries(locales)) {
+      expect(pack.nav.packageManager, `${name} nav.packageManager`).toBe(pack.plugins.openPackageManager)
+      expect(pack.nav.packageManager, `${name} packageManager.title`).toBe(pack.packageManager.title)
+      expect(pack.nav.packageManager).not.toBe('包管理')
+      expect(pack.nav.packageManager).not.toBe('Package Manager')
+      expect(pack.plugins.moreTools.length, `${name} plugins.moreTools`).toBeGreaterThan(0)
+      expect(pack.packageManager.keepTempDir.toLowerCase()).not.toContain('staging')
+      expect(pack.packageManager.buildTargetHint, `${name} buildTargetHint placeholder`).toContain('{count}')
+      expect(pack.dashboard.crashedAlert, `${name} crashedAlert placeholder`).toContain('{count}')
+
+      for (const key of dashboardKeys) {
+        const val = pack.dashboard[key]
+        expect(typeof val, `${name} dashboard.${key}`).toBe('string')
+        expect(val.length, `${name} dashboard.${key}`).toBeGreaterThan(0)
+      }
+
+      for (const key of packageManagerKeys) {
+        const val = pack.packageManager[key]
+        expect(typeof val, `${name} packageManager.${key}`).toBe('string')
+        expect(val.length, `${name} packageManager.${key}`).toBeGreaterThan(0)
+      }
+    }
+  })
 })
