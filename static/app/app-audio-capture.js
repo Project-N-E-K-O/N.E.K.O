@@ -4434,7 +4434,7 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                     var key = button.dataset.nekoMicMainAction;
                     var expanded = key === activeMicActionKey;
                     var surface = button._nekoMicActionRow || button;
-                    surface.style.background = (expanded || key === hoveredMicActionKey)
+                    surface.style.backgroundColor = (expanded || key === hoveredMicActionKey)
                         ? 'var(--neko-popup-hover)' : 'transparent';
                     button.setAttribute('aria-expanded', expanded ? 'true' : 'false');
                 });

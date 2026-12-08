@@ -35,7 +35,7 @@ def _row_state(page: Page, key: str) -> dict:
                 open: !!t.panel(key),
                 panels: t.panels(),
                 expanded: t.action(key).getAttribute('aria-expanded'),
-                surface: t.actionRow(key).style.background,
+                surface: t.actionRow(key).style.backgroundColor,
             };
         }""",
         key,
