@@ -895,9 +895,25 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
             assert not pushes and not created
             _git(local, "remote", "set-url", "--push", "upstream", remote_url)
 
-            delivered = await client.post(land_url, headers=headers, json=approval)
-            assert delivered.status_code == 200, delivered.text
-            assert delivered.json()["pr_url"] == pr_url
+            if final_pr_state == "closed":
+                assert (await host.keep_worktree(tree.id))["state"] == "kept"
+
+                async def interrupted(*args: Any, **kwargs: Any) -> dict[str, Any]:
+                    raise asyncio.CancelledError
+
+                with monkeypatch.context() as interruption:
+                    interruption.setattr(host.task_agents, "_landed_at_the_users_word", interrupted)
+                    with pytest.raises(asyncio.CancelledError):
+                        await client.post(land_url, headers=headers, json=approval)
+                tracked = await host.ledger.get_tree(tree.id)
+                assert (tracked.state, tracked.pr_url) == ("kept", "")
+                host.task_agents._trees_mine.discard(tree.id)
+                assert tree.id in (await host.task_agents.reconcile_trees())["kept"]
+            else:
+                delivered = await client.post(land_url, headers=headers, json=approval)
+                assert delivered.status_code == 200, delivered.text
+                assert delivered.json()["pr_url"] == pr_url
+
             ((selector, request),) = created
             assert selector == target["repository"]
             assert (request.remote, request.base_branch, request.draft) == ("upstream", "develop", True)
@@ -914,12 +930,18 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
             assert (await host.latest_worktree_pull_request(member["session_id"]))["url"] == pr_url
             assert (await host.worktrees(project="Demo"))[0]["state"] == "pr_open"
 
-            # The repository note survives an interruption before the ledger update.
-            host.task_agents._trees_mine.discard(tree.id)
-            await host.ledger.update_tree(tree.id, state="landing", pr_url="")
-            assert tree.id in (await host.task_agents.reconcile_trees())["kept"]
-            recovered = await host.ledger.get_tree(tree.id)
-            assert (recovered.state, recovered.pr_url) == ("pr_open", pr_url)
+            if final_pr_state == "merged":
+                # The repository note survives a process interruption before the ledger update.
+                host.task_agents._trees_mine.discard(tree.id)
+                await host.ledger.update_tree(tree.id, state="landing", pr_url="")
+                assert tree.id in (await host.task_agents.reconcile_trees())["kept"]
+                recovered = await host.ledger.get_tree(tree.id)
+                assert (recovered.state, recovered.pr_url) == ("pr_open", pr_url)
+
+            assert not await host.tell(tree.commission_id, "change this while the PR is in review")
+            assert not (await host.ledger.transition(tree.commission_id, "queued")).applied
+            assert not await host.ledger.has_event(tree.commission_id, "told")
+            assert (await host.ledger.get(tree.commission_id)).status == "blocked"
 
             for remote_pr_state in ("draft", "open", "unavailable"):
                 await host.task_agents.refresh_pr_worktrees()
@@ -943,6 +965,8 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
                 assert not Path(review.path).exists()
             else:
                 assert commission.status == "cancelled"
+                assert (await host.ledger.get_tree(tree.id)).state == "kept"
+                assert tree.id in (await host.task_agents.reconcile_trees())["kept"]
                 assert (await host.ledger.get_tree(tree.id)).state == "kept"
                 assert (Path(review.path) / "local-follow-up.txt").read_text(encoding="utf-8") == "not pushed\n"
             assert (await host.latest_worktree_pull_request(member["session_id"]))["state"] == final_pr_state

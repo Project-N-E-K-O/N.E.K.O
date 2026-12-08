@@ -353,6 +353,10 @@ def names_text(names: Any, most: int, max_tokens: int) -> str:
     return truncate_to_tokens(said, max_tokens)
 
 
+class PullRequestUnderReview(Exception):
+    """A PR worktree under review is unavailable for another run."""
+
+
 class TreeWork:
     """What ``TaskAgentManager`` does about git worktrees and teams; see the module docstring."""
 
@@ -1157,7 +1161,7 @@ class TreeWork:
                 # Gone since, the user's to see to personally (and left alone, then), or discarded.
                 continue
             if row.state == TREE_WAITING_FOR_PR:
-                raise RuntimeError("this worktree is waiting for its pull request to be merged or closed")
+                raise PullRequestUnderReview
             # Its own from here on, with nothing awaited since the look above: nothing else takes it in hand.
             # (And no longer one that does without: at no moment both.)
             self._tree_of[commission.id] = row.id
@@ -2782,6 +2786,13 @@ class TreeWork:
             was = row
             row = await self._ledger.update_tree(row.id, state="landing") or row
             try:
+                if row.pr_repository and row.commission_id:
+                    commission = await self._ledger.get(row.commission_id)
+                    if (
+                        commission is not None and commission.status in UNDER_WAY_STATUSES
+                        and self._stuck_over(row, commission)
+                    ):
+                        raise ValueError("at_work")
                 if was.state == "kept":
                     # One the user sees to personally does not keep its project where it is. Looked
                     # at now that it is on record as being landed, which does keep it there.
@@ -3768,7 +3779,7 @@ class TreeWork:
     async def _restore_reviewing_tree(self, row: Tree, handle: Any) -> bool:
         """Recover the PR's URL if Git recorded delivery before the host could record it."""
         pr_url = await self.worktrees.delivered_pr_url(handle)
-        if not pr_url:
+        if not pr_url or pr_url == row.pr_url:
             return False
         delivery = (
             await self._ledger.last_event_in(row.session_id, "landed", text_field="pr_url")
@@ -4005,13 +4016,13 @@ class TreeWork:
                     await self._ledger.drop_tree(row.id)
                     removed.append(row.id)
                     continue
-                if row.pr_repository and row.state in ("landing", "unlanded"):
+                if row.pr_repository and row.state in ("landing", "unlanded", "kept"):
                     try:
                         reviewing = await self._restore_reviewing_tree(row, handle)
                     except Exception:  # noqa: BLE001 - keep potential PR deliveries for recovery
                         logger.warning("recovering the pull request for worktree %s failed", row.id, exc_info=True)
                         reviewing = True
-                    if reviewing:
+                    if reviewing or (row.state == "kept" and row.pr_url):
                         kept.append(row.id)
                         continue
                 try:

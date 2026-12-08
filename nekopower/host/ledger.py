@@ -3002,6 +3002,18 @@ class Ledger:
         """
         return await self.run(lambda conn: self._select(conn, **criteria))
 
+    @staticmethod
+    def _awaits_project_pr(conn: sqlite3.Connection, commission_id: str) -> bool:
+        return conn.execute(
+            "SELECT 1 FROM worktrees WHERE commission_id = ? AND pr_repository <> '' "
+            "AND state IN (?, ?) LIMIT 1",
+            (commission_id, "landing", TREE_WAITING_FOR_PR),
+        ).fetchone() is not None
+
+    async def awaits_project_pr(self, commission_id: str) -> bool:
+        """Return whether a project PR is being opened or remains in review."""
+        return await self.run(lambda conn: self._awaits_project_pr(conn, commission_id))
+
     def _transition(
         self,
         conn: sqlite3.Connection,
@@ -3026,6 +3038,11 @@ class Ledger:
             return Transition(False, current, current.status, f"already {status}")
         if only_from is not None and current.status not in only_from:
             return Transition(False, current, current.status, f"{current.status}, not {sorted(only_from)}")
+        if (
+            status in ("queued", "working") and current.status in ("blocked", "failed")
+            and self._awaits_project_pr(conn, commission_id)
+        ):
+            return Transition(False, current, current.status, "its project pull request is still under review")
         if unless_waiting_in_tree and current.status == "blocked":
             marks = ", ".join("?" for _ in TREE_STATES_WAITING)
             waiting = conn.execute(

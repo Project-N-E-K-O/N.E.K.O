@@ -53,7 +53,7 @@ from nekopower.host.plugin_runs import PluginRunner
 from nekopower.host.preferences import PreferenceStore
 from nekopower.host.reports import CHANNEL_TASK_AGENT, Reporter
 from nekopower.host.runtimes import RUNTIME_BUILTIN, RUNTIME_DSH, Runtimes
-from nekopower.host.tree_work import TreeWork
+from nekopower.host.tree_work import PullRequestUnderReview, TreeWork
 from nekopower import TASK_CONTROL_TOOLS
 from .lifecycle import (
     ActiveSetFence,
@@ -2706,7 +2706,11 @@ class TaskAgentManager(
             # (``tree_work.py``). The session keeps the directory it has on
             # record: the next commission's worktree is made from there.
             home = workdir
-            tree = await self._tree_to_work_in(commission, kept, home, bool(template.changes_files))
+            try:
+                tree = await self._tree_to_work_in(commission, kept, home, bool(template.changes_files))
+            except PullRequestUnderReview:
+                self._discard(commission_id)
+                return False
             if tree is not None:
                 workdir = tree.workdir
             self._session_workdirs[commission_id] = workdir
@@ -6831,6 +6835,8 @@ class TaskAgentManager(
             await self._ledger.append_event(commission_id, "told", _told_payload(queued=True))
             return True
         if commission.status in ("blocked", "failed"):
+            if await self._ledger.awaits_project_pr(commission_id):
+                return False
             # Take it up again where its transcript ends: unless its session
             # has ended (a session of one commission, over for long), which
             # nothing is given to any more. What was said is then work of
@@ -7066,6 +7072,8 @@ class TaskAgentManager(
             # Everything was stopped while this waited. A stop does not end
             # a commission that is over; taken up now, it would start its
             # work after the stop.
+            return False
+        if await self._ledger.awaits_project_pr(commission_id):
             return False
         # Which session it goes on in is read from the ledger when this
         # process has not had the commission in hand before.
