@@ -4,6 +4,9 @@ const messages: PowerMessages = {
   name: 'にゃんパワー',
   nav: { home: 'ホーム', space: '使い魔スペース', runtime: '使い魔ランタイム', plugins: 'プラグイン', overview: '概要', commissions: '依頼', mcp: 'MCP ツール' },
   errors: {
+    bad_pr_delivery: '有効な Git リモートとベースブランチを入力してください。',
+    pr_delivery_needs_workdir: 'PR での納品を有効にするには、先にプロジェクトフォルダーを設定してください。',
+    pr_confirmation_required: '使い魔のカードでドラフト PR の作成を確認してください。',
     generic: '問題が発生しました。もう一度お試しください。',
     forbidden: 'このページからはその操作ができません。ページを再読み込みしてからお試しください。',
     agent_unreachable: 'にゃんパワーのサービスから応答がありません。まだ起動中かもしれません。',
@@ -480,6 +483,16 @@ const messages: PowerMessages = {
     },
   },
   space: {
+    prDelivery: {
+      label: '納品方法',
+      pr: 'GitHub プルリクエスト',
+      files: 'プロジェクトのファイルに反映',
+      change: '変更',
+      hint: 'リモートのベースブランチから作業を始めます。確認後に NekoPower がプッシュしてドラフト PR を作成します。',
+      remote: 'Git リモート',
+      baseBranch: 'ベースブランチ',
+      defaultBranch: 'リモートの既定ブランチ',
+    },
     title: '使い魔スペース',
     subtitle: '使い魔が作業のときに持っていくルールと、ためてきた経験。どれもプレーンテキストのファイルで、ここで編集するのもファイルを直接編集するのも同じことです。',
     global: '全体',
@@ -1122,6 +1135,8 @@ const messages: PowerMessages = {
     },
   },
   trees: {
+    createDraftPr: 'ドラフト PR を作成',
+    prDestination: '{branch} を {repository}（{remote}）にプッシュして、{base_branch} へのドラフト PR を作成します。',
     pullRequest: {
       link: 'GitHub での最新の納品 · PR #{number}',
       draft: '下書き',
@@ -1141,6 +1156,7 @@ const messages: PowerMessages = {
       held: '完了、反映待ち', unlanded: '未反映、あなたの判断待ち', kept: '自分で対応する',
     },
     reasons: {
+      pr_approval: '作業完了。ドラフト PR 作成の確認待ち',
       conflict: '何度か衝突して反映できず', failed: 'プロジェクトフォルダに書き戻せず', inspection: '検収を通らず',
       ask: '先に確認', stopped: '終わる前に停止', restart: '再起動時に未反映',
       skipped: '持ち込めなかったファイルあり',

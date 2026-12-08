@@ -59,7 +59,7 @@ import sys
 import tempfile
 import threading
 import uuid
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
@@ -379,9 +379,17 @@ class RemoteDefaultBranch(Start):
     remote: str = "origin"
     branch: str | None = None
     fetch: bool = True
+    repository: str = ""
 
     async def commit(self, manager: WorktreeManager, repo_root: Path) -> str:
-        commit, label = await manager._resolve_remote_start(repo_root, self.remote, self.branch, fetch=self.fetch)
+        fetch_url = None
+        if self.repository:
+            repository, fetch_url = await manager._project_pr_remote(repo_root, self.remote)
+            if repository != self.repository:
+                raise WorktreeError("the GitHub remote changed before the worktree was created")
+        commit, label = await manager._resolve_remote_start(
+            repo_root, self.remote, self.branch, fetch=self.fetch, fetch_url=fetch_url,
+        )
         await manager._validate_commit_tree(repo_root, commit, label)
         return commit
 
@@ -474,6 +482,7 @@ class PullRequest(Landing):
     gh: str = "gh"
     create_pr: PRCreator | None = None
     find_pr: PRFinder | None = None
+    repository: str = ""
 
     async def land(self, manager: WorktreeManager, worktree: Worktree, result: Snapshot) -> MergeResult:
         return await manager._land_as_pr(worktree, result, self)
@@ -549,6 +558,77 @@ class WorktreeManager:
         found = await self._usable(directory, qualify=False, allow_non_git=False)
         assert found.repo_root is not None
         return await self._discover_remote_default_branch(found.repo_root, remote, fetch=fetch)
+
+    async def project_pr_start(
+        self, repo_root: Path, remote: str, base_branch: str | None
+    ) -> RemoteDefaultBranch:
+        """Resolve the GitHub repository and base branch for a project PR worktree."""
+        repository, fetch_url = await self._project_pr_remote(repo_root, remote)
+        if base_branch:
+            branch = await self._validate_branch_name(repo_root, base_branch)
+        else:
+            branch = await self._discover_remote_url_default_branch(repo_root, fetch_url, project_pr=True)
+            if not branch:
+                raise WorktreeError(f"could not determine the default branch of remote {remote!r}")
+        return RemoteDefaultBranch(remote=remote, branch=branch, repository=repository)
+
+    async def _project_pr_remote(self, root: Path, remote: str) -> tuple[str, str]:
+        await self._ensure_remote(root, remote)
+        fetch = await self._git(root, "remote", "get-url", "--", remote, timeout=settings.WORKTREE_GIT_QUERY_SECONDS)
+        fetch_url = fetch.decode().strip()
+        push_url, _ = await self._resolve_push_target(root, remote)
+        repository = self._project_pr_repository(fetch_url, remote, root)
+        if not repository or repository != self._project_pr_repository(push_url, remote, root):
+            raise WorktreeError(f"remote {remote!r} must fetch from and push to the same GitHub.com repository")
+        return repository, fetch_url
+
+    @classmethod
+    def _project_pr_repository(cls, url: str, remote: str, root: Path) -> str:
+        if url.lower().startswith("http://"):
+            return ""
+        target = cls._normalize_push_target(url, remote, root=root)
+        if target.startswith("remote-repo:github.com/"):
+            repository = (cls._github_repo_from_remote_url(url) or "").lower()
+            if re.fullmatch(r"github\.com/[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+", repository) and not repository.endswith(("/.", "/..")):
+                return repository
+        return ""
+
+    @contextlib.asynccontextmanager
+    async def _project_pr_transport(
+        self, root: Path, url: str, *, with_objects: bool,
+    ) -> AsyncIterator[tuple[Path, str, dict[str, str]]]:
+        """Open a private git directory for the validated URL, outside the project config."""
+        env = {"GIT_ALLOW_PROTOCOL": "https:ssh", "GIT_NO_REPLACE_OBJECTS": "1"}
+        with tempfile.TemporaryDirectory(prefix="nekopower-git-transport-") as directory:
+            isolated = Path(directory)
+            init = ["init", "--bare", "--quiet", "--template="]
+            if with_objects:
+                object_format = (await self._git(root, "rev-parse", "--show-object-format")).lines()[0]
+                objects = await self._git(root, "rev-parse", "--path-format=absolute", "--git-path", "objects")
+                env["GIT_OBJECT_DIRECTORY"] = objects.lines()[0]
+                init.append(f"--object-format={object_format}")
+            await self._git(isolated, *init)
+
+            # The user's global credential setup remains available. Check both effective URLs
+            # in that context before making any connection, with an explicit push URL.
+            remote = f"nekopower-{uuid.uuid4().hex}"
+            await self._git(isolated, "config", "--local", f"remote.{remote}.url", url)
+            await self._git(isolated, "config", "--local", f"remote.{remote}.pushurl", url)
+            for flags in (("--all",), ("--all", "--push")):
+                resolved = await self._git(isolated, "remote", "get-url", *flags, "--", remote)
+                if resolved.lines() != [url]:
+                    raise WorktreeError("Git configuration rewrites the approved GitHub transport")
+            yield isolated, remote, env
+
+    async def _project_pr_git(
+        self, root: Path, *args: str, check: bool = True, timeout: float | None = None,
+    ) -> _Run:
+        # These calls place the validated URL immediately after the option delimiter.
+        target = args.index("--") + 1
+        async with self._project_pr_transport(root, args[target], with_objects=args[0] == "push") as (isolated, remote, env):
+            return await self._git(
+                isolated, *args[:target], remote, *args[target + 1:], env=env, check=check, timeout=timeout,
+            )
 
     async def snapshot(self, directory: Path | str) -> Snapshot:
         """Write what the repository ``directory`` is in holds now as a commit; changes nothing the user sees."""
@@ -1538,9 +1618,12 @@ class WorktreeManager:
             raise WorktreeError(f"invalid branch name: {branch!r}")
         return cleaned
 
-    async def _discover_remote_url_default_branch(self, repo_root: Path, target: str) -> str | None:
+    async def _discover_remote_url_default_branch(
+        self, repo_root: Path, target: str, *, project_pr: bool = False,
+    ) -> str | None:
         """Query ``target`` (remote name or URL) via ``git ls-remote`` and return its default branch name if found."""
-        queried = await self._git(
+        git = self._project_pr_git if project_pr else self._git
+        queried = await git(
             repo_root,
             "ls-remote",
             "--symref",
@@ -1560,7 +1643,7 @@ class WorktreeManager:
                 if ref_name.strip() == "HEAD":
                     head_oid = oid_part.strip()
         if head_oid:
-            heads = await self._git(
+            heads = await git(
                 repo_root,
                 "ls-remote",
                 "--heads",
@@ -1607,7 +1690,7 @@ class WorktreeManager:
         raise WorktreeError(f"could not determine the default branch of remote {remote!r}")
 
     async def _resolve_remote_start(
-        self, repo_root: Path, remote: str, branch: str | None, *, fetch: bool
+        self, repo_root: Path, remote: str, branch: str | None, *, fetch: bool, fetch_url: str | None = None
     ) -> tuple[str, str]:
         await self._ensure_remote(repo_root, remote)
         if branch is not None:
@@ -1619,18 +1702,22 @@ class WorktreeManager:
             commit = await self._resolve_commit(repo_root, f"refs/remotes/{remote}/{resolved_branch}")
             return commit, label
         tmp_ref = f"{_FETCH_REF_PREFIX}{uuid.uuid4().hex}"
+        fetch_args = ("fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", "--quiet", "--")
+        refspec = f"+refs/heads/{resolved_branch}:{tmp_ref}"
+        if fetch_url is not None:
+            tracking_tip = await self._try_resolve(repo_root, f"refs/remotes/{label}^{{commit}}")
+            async with self._project_pr_transport(repo_root, fetch_url, with_objects=True) as (isolated, target, env):
+                if tracking_tip is not None:
+                    # Seed negotiation with the tracked upstream tip without sharing repository configuration or refs.
+                    await self._git(isolated, "update-ref", "refs/nekopower/upstream", tracking_tip, env=env, check=False)
+                await self._git(
+                    isolated, *fetch_args, target, refspec, env=env, timeout=settings.WORKTREE_PR_TIMEOUT_SECONDS,
+                )
+                result = await self._git(isolated, "rev-parse", "--verify", f"{tmp_ref}^{{commit}}", env=env)
+                return result.lines()[0], label
         try:
             await self._git(
-                repo_root,
-                "fetch",
-                "--no-tags",
-                "--no-write-fetch-head",
-                "--refmap=",
-                "--quiet",
-                "--",
-                remote,
-                f"+refs/heads/{resolved_branch}:{tmp_ref}",
-                timeout=settings.WORKTREE_PR_TIMEOUT_SECONDS,
+                repo_root, *fetch_args, remote, refspec, timeout=settings.WORKTREE_PR_TIMEOUT_SECONDS,
             )
             commit = await self._resolve_commit(repo_root, tmp_ref)
         finally:
@@ -2154,10 +2241,11 @@ class WorktreeManager:
         return os.path.normcase(os.path.abspath(raw))
 
     async def _remote_head_oid(
-        self, root: Path, remote_target: str, ref_name: str, *, label: str = ""
+        self, root: Path, remote_target: str, ref_name: str, *, label: str = "", project_pr: bool = False,
     ) -> str | None:
         """Return the commit OID of ``ref_name`` on ``remote_target``, or None if absent."""
-        run = await self._git(
+        git = self._project_pr_git if project_pr else self._git
+        run = await git(
             root,
             "ls-remote",
             "--heads",
@@ -2188,6 +2276,7 @@ class WorktreeManager:
         delivery_kind: Literal["branch", "pull_request"] = "branch",
         mark_pr_pending: bool = False,
         mark_pr_pending_on_push: bool = False,
+        repository: str = "",
     ) -> MergeResult:
         root = worktree.repo_root
         pending_after_push = mark_pr_pending or mark_pr_pending_on_push
@@ -2219,11 +2308,15 @@ class WorktreeManager:
                 # destination's live default branch even when pushurl differs from fetch url.
                 push_url, differs_from_fetch = await self._resolve_push_target(root, remote_name)
                 push_target = self._normalize_push_target(push_url, remote_name, root=root)
-                if differs_from_fetch and push_url:
-                    push_default = await self._discover_remote_url_default_branch(root, push_url)
+                if repository and self._project_pr_repository(push_url, remote_name, root) != repository:
+                    raise WorktreeError("the GitHub push destination changed since this worktree was created")
+                if (repository or differs_from_fetch) and push_url:
+                    push_default = await self._discover_remote_url_default_branch(
+                        root, push_url, project_pr=bool(repository),
+                    )
                     if not push_default:
                         raise WorktreeError(
-                            f"could not determine the default branch of push destination {push_url!r}"
+                            f"could not determine the default branch of push destination for {remote_name!r}"
                         )
                     protected.add(push_default)
                 else:
@@ -2377,7 +2470,14 @@ class WorktreeManager:
             elif delivery.get("remote") == remote_name and push_target:
                 pushed_targets.setdefault(push_target, str(delivery["pushed_commit"]))
         owns_remote_branch = bool(push_target and push_target in pushed_targets)
-        ls_remote_target = push_url if differs_from_fetch and push_url else remote_name
+        ls_remote_target = push_url if (repository or differs_from_fetch) and push_url else remote_name
+        push_remote = push_url if repository else remote_name
+        push_git = self._project_pr_git if repository else self._git
+
+        async def remote_head() -> str | None:
+            return await self._remote_head_oid(
+                root, ls_remote_target, ref_name, label=remote_name, project_pr=bool(repository),
+            )
 
         # Reconcile any uninstalled pending commit for this target BEFORE diverging into the
         # new-commit vs no-new-commit paths so an externally rewound or changed remote cannot be
@@ -2397,9 +2497,7 @@ class WorktreeManager:
                 prechecked_unused_pending = True
             elif remote_name and pending_push_target_saved == push_target:
                 try:
-                    prechecked_remote_oid = await self._remote_head_oid(
-                        root, ls_remote_target, ref_name, label=remote_name
-                    )
+                    prechecked_remote_oid = await remote_head()
                 except WorktreeError as exc:
                     return MergeResult(
                         "failed",
@@ -2480,7 +2578,7 @@ class WorktreeManager:
             if not owns_remote_branch or create_only:
                 if not owns_remote_branch and not checked_remote_absent:
                     try:
-                        remote_oid = await self._remote_head_oid(root, ls_remote_target, ref_name, label=remote_name)
+                        remote_oid = await remote_head()
                     except WorktreeError as exc:
                         return False, str(exc), True
                     if remote_oid is not None:
@@ -2499,7 +2597,7 @@ class WorktreeManager:
                         )
                 # Atomic create-only push: an empty lease value rejects if the ref is created concurrently,
                 # and pushing the exact commit OID prevents a concurrent local fast-forward from leaking.
-                pushed = await self._git(
+                pushed = await push_git(
                     root,
                     "push",
                     "--porcelain",
@@ -2507,7 +2605,7 @@ class WorktreeManager:
                     "--no-follow-tags",
                     f"--force-with-lease={ref_name}:",
                     "--",
-                    remote_name,
+                    push_remote,
                     f"{commit_to_push}:{ref_name}",
                     check=False,
                     timeout=settings.WORKTREE_PR_TIMEOUT_SECONDS,
@@ -2516,7 +2614,7 @@ class WorktreeManager:
                 lease_oid = expected_remote_oid
                 if not has_observed_remote:
                     try:
-                        lease_oid = await self._remote_head_oid(root, ls_remote_target, ref_name, label=remote_name)
+                        lease_oid = await remote_head()
                     except WorktreeError as exc:
                         return False, str(exc), True
                 if lease_oid is None:
@@ -2538,7 +2636,7 @@ class WorktreeManager:
                             True,
                         )
                     lease_arg = f"--force-with-lease={ref_name}:{lease_oid}"
-                pushed = await self._git(
+                pushed = await push_git(
                     root,
                     "push",
                     "--porcelain",
@@ -2546,7 +2644,7 @@ class WorktreeManager:
                     "--no-follow-tags",
                     lease_arg,
                     "--",
-                    remote_name,
+                    push_remote,
                     f"{commit_to_push}:{ref_name}",
                     check=False,
                     timeout=settings.WORKTREE_PR_TIMEOUT_SECONDS,
@@ -2585,7 +2683,7 @@ class WorktreeManager:
                 and already_pushed_here
             ):
                 try:
-                    live_remote_oid = await self._remote_head_oid(root, ls_remote_target, ref_name, label=remote_name)
+                    live_remote_oid = await remote_head()
                 except WorktreeError as exc:
                     return MergeResult(
                         "failed",
@@ -2611,7 +2709,7 @@ class WorktreeManager:
                         remote_oid = live_remote_oid
                     else:
                         try:
-                            remote_oid = await self._remote_head_oid(root, ls_remote_target, ref_name, label=remote_name)
+                            remote_oid = await remote_head()
                         except WorktreeError as exc:
                             return MergeResult(
                                 "failed",
@@ -2962,7 +3060,7 @@ class WorktreeManager:
                 remote_oid = push_observed_remote_oid
             else:
                 try:
-                    remote_oid = await self._remote_head_oid(root, ls_remote_target, ref_name, label=remote_name)
+                    remote_oid = await remote_head()
                 except WorktreeError as exc:
                     return MergeResult("failed", detail=str(exc), **counted)
                 push_observed_remote_oid = remote_oid
@@ -3137,6 +3235,8 @@ class WorktreeManager:
             await self._ensure_remote(root, remote_name)
             push_url, differs_from_fetch = await self._resolve_push_target(root, remote_name)
             push_target = self._normalize_push_target(push_url, remote_name, root=root)
+            if pr.repository and self._project_pr_repository(push_url, remote_name, root) != pr.repository:
+                raise WorktreeError("the GitHub push destination changed since this worktree was created")
         except (WorktreeError, GitError) as exc:
             return MergeResult(
                 "failed",
@@ -3165,8 +3265,10 @@ class WorktreeManager:
             # Resolve default base branch from the actual push destination (when pushurl differs
             # from fetch URL) so the PR base matches the repository _create_pr_with_gh targets.
             try:
-                if differs_from_fetch and push_url:
-                    discovered = await self._discover_remote_url_default_branch(root, push_url)
+                if (pr.repository or differs_from_fetch) and push_url:
+                    discovered = await self._discover_remote_url_default_branch(
+                        root, push_url, project_pr=bool(pr.repository),
+                    )
                     if not discovered:
                         raise WorktreeError(
                             f"could not determine the default branch of push destination {push_url!r}"
@@ -3246,7 +3348,7 @@ class WorktreeManager:
         can_verify_pr = pr.find_pr is not None or pr.create_pr is None
         gh_repo_selector: str | None = None
         if pr.create_pr is None:
-            gh_repo_selector = await self._gh_repo_selector(root, remote_name)
+            gh_repo_selector = pr.repository or await self._gh_repo_selector(root, remote_name)
             if not gh_repo_selector:
                 return MergeResult(
                     "failed",
@@ -3271,6 +3373,7 @@ class WorktreeManager:
             delivery_kind="pull_request",
             mark_pr_pending=not bool(existing_pr_url),
             mark_pr_pending_on_push=can_verify_pr,
+            repository=pr.repository,
         )
         if branch_result.status in ("conflict", "failed"):
             return branch_result

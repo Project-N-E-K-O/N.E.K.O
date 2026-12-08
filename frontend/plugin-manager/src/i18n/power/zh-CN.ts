@@ -4,6 +4,9 @@ const messages: PowerMessages = {
   name: '喵能力',
   nav: { home: '首页', space: '使魔空间', runtime: '使魔运行时', plugins: '插件', overview: '概况', commissions: '委托', mcp: 'MCP 工具' },
   errors: {
+    bad_pr_delivery: '请输入有效的 Git 远端和目标分支。',
+    pr_delivery_needs_workdir: '请先设置项目目录，再启用 PR 交付。',
+    pr_confirmation_required: '请在使魔卡片上确认创建草稿 PR。',
     generic: '出了点问题，请再试一次。',
     forbidden: '这个页面没有权限这样做。请重新载入页面再试。',
     agent_unreachable: '喵能力服务没有回应，可能还在启动。',
@@ -480,6 +483,16 @@ const messages: PowerMessages = {
     },
   },
   space: {
+    prDelivery: {
+      label: '交付方式',
+      pr: 'GitHub 拉取请求（PR）',
+      files: '合回项目文件',
+      change: '更改',
+      hint: '支线从远端目标分支开始。经你确认后，NekoPower 才会推送并创建草稿 PR。',
+      remote: 'Git 远端',
+      baseBranch: '目标分支',
+      defaultBranch: '远端默认分支',
+    },
     title: '使魔空间',
     subtitle: '使魔干活时带着的守则，和它们攒下的经验。都是明文文件，在这里改和直接改文件是一回事。',
     global: '全局',
@@ -1122,6 +1135,8 @@ const messages: PowerMessages = {
     },
   },
   trees: {
+    createDraftPr: '创建草稿 PR',
+    prDestination: '将 {branch} 推送到 {repository}（{remote}），并向 {base_branch} 创建草稿 PR。',
     pullRequest: {
       link: '最近一次 GitHub 交付 · PR #{number}',
       draft: '草稿',
@@ -1141,6 +1156,7 @@ const messages: PowerMessages = {
       held: '办完了，等你点合回', unlanded: '没合回去，等你决定', kept: '你说自己处理',
     },
     reasons: {
+      pr_approval: '已完成，等待你确认创建草稿 PR',
       conflict: '撞了几轮没合上', failed: '写不回项目目录', inspection: '没过验收', ask: '先问你',
       stopped: '没办完就停了', restart: '重启时还没合回',
       skipped: '有文件没带过去',

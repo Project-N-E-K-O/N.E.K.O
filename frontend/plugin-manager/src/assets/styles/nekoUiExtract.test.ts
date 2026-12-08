@@ -63,32 +63,17 @@ describe('extractNekoUiCore', () => {
     expect(() => extractNekoUiCore(broken)).toThrow(/missing required contract symbol/)
   })
 
-  it('stays forward-compatible with PR #4629 upstream additions and prunes standalone-only nudge/details rules', () => {
-    const withPr4629Additions = source
-      .replace(
-        '/* ---------- 8. 浮层 ---------- */',
-        '/* ---------- 8. 浮层 ---------- */\n.nk-select__menu[data-nk-placement="down"].nk-surface-enter { animation-name: nk-dropdown-in; }',
-      )
-      .replace(
-        '/* 旧名字，别处还在引用',
-        '.nk details::details-content {\n  block-size: 0;\n}\n@keyframes nk-nudge-wash {\n  0% { --nk-nudge-wash: 0; }\n}\n/* 旧名字，别处还在引用',
-      )
-    const extracted = extractNekoUiCore(withPr4629Additions)
-    expect(extracted).not.toContain('.nk-select__menu[data-nk-placement="down"].nk-surface-enter')
+  it('prunes standalone-only nudge, swap, and details-content rules from upstream neko-ui.css', () => {
+    const extracted = extractNekoUiCore(source)
     expect(extracted).not.toContain('details::details-content')
     expect(extracted).not.toContain('@keyframes nk-nudge-wash')
+    expect(extracted).not.toContain('.nk-swap-enter')
+    expect(extracted.match(/--nk-tonal-hover-bg:/g)?.length).toBe(2)
   })
 
-  it('provides blackgold hover/active variables without duplicating them when upstream defines them', () => {
-    const bgCurrent = extractNekoUiBlackgold(source)
-    expect(bgCurrent).toContain('--nk-tonal-hover-bg:')
-    expect(bgCurrent).toContain('--nk-danger-hover-bg:')
-
-    const withUpstreamBlackgoldVars = source.replace(
-      '--nk-primary-soft: rgb(240 192 98 / .16);',
-      '--nk-primary-soft: rgb(240 192 98 / .16);\n  --nk-tonal-hover-bg: rgb(240 192 98 / .22);\n  --nk-danger-hover-bg: rgb(255 154 144 / .18);',
-    )
-    const bgUpstream = extractNekoUiBlackgold(withUpstreamBlackgoldVars)
-    expect(bgUpstream.match(/--nk-tonal-hover-bg:/g)?.length).toBe(1)
+  it('extracts blackgold hover/active variables directly from upstream without duplication', () => {
+    const blackgold = extractNekoUiBlackgold(source)
+    expect(blackgold.match(/--nk-tonal-hover-bg:/g)?.length).toBe(1)
+    expect(blackgold.match(/--nk-danger-hover-bg:/g)?.length).toBe(1)
   })
 })

@@ -2261,10 +2261,10 @@
         "doubaoTtsApiRequired": "Esta función requiere una clave de API de Doubao Speech. Guarda la clave de Doubao Speech (Volcengine) en el Libro de claves de API.",
         "glmTtsApiRequired": "Esta función requiere una clave de API de Zhipu GLM. Guarda la clave GLM en la configuración de API Key.",
         "vllmOmniNotice": "Servicio local vLLM-Omni — no se necesita API Key; asegúrese de configurar la URL del servicio local",
-        "vllmRefTextLabel": "Transcripción del audio de referencia (obligatorio para clonar con vLLM-Omni; debe coincidir exactamente con el audio)",
-        "vllmRefTextHint": "Escriba exactamente lo que se dice en el audio de referencia; un texto incorrecto degradará la calidad del clon",
+        "vllmRefTextLabel": "Transcripción del audio (obligatorio)",
+        "vllmRefTextHint": "Transcribe el audio palabra por palabra para mejor calidad",
         "vllmRefTextPlaceholder": "p.ej. Espero que en el futuro puedas hacerlo aún mejor que yo",
-        "vllmRefTextRequired": "Introduzca la transcripción del audio de referencia (obligatorio para clonar con vLLM-Omni)",
+        "vllmRefTextRequired": "Introduce la transcripción del audio de referencia",
         "vllmRefTextTooLong": "La transcripción del audio de referencia es demasiado larga; manténgala dentro de 100 caracteres",
         "vllmCloneTtsDisabledWarning": "La configuración activa de TTS es \"{{provider}}\", pero TTS está desactivado globalmente. La muestra se guardó localmente; active TTS y configure vLLM-Omni antes de previsualizar o usar esta voz.",
         "vllmCloneCustomApiDisabledWarning": "La configuración activa de TTS es \"{{provider}}\", pero «Modelos por función» está desactivado. La muestra de audio se guardó localmente; active «Modelos por función» en los ajustes de API y cambie la síntesis de voz a vLLM-Omni antes de previsualizar o usar esta voz.",
@@ -2292,13 +2292,23 @@
             "wenrounansheng": "Voz masculina suave"
         },
         "selectFile": "Seleccione el archivo de audio local (se recomiendan 8 segundos, máximo 20 segundos, formato wav/mp3)",
-        "customPrefix": "Prefijo personalizado (obligatorio, utilizado para distinguir diferentes voces)",
-        "customPrefixNote": "1-10 caracteres, solo letras en inglés y números. No se permiten guiones bajos ni espacios.",
+        "customPrefix": "Prefijo personalizado (obligatorio)",
+        "customPrefixNote": "Solo letras inglesas y números, sin espacios ni símbolos",
         "prefixPlaceholder": "1-10 caracteres: solo A-Z, a-z, 0-9",
         "voiceIdPlaceholder": "1-10 caracteres: solo A-Z, a-z, 0-9",
-        "doubaoSpeakerIdLabel": "Speaker ID de Doubao (sobrescribe una voz S_ existente, obligatorio)",
-        "doubaoSpeakerIdNote": "Clone primero la voz en la consola de Doubao Speech y copie aquí su Speaker ID S_; NEKO sobrescribirá esa voz existente y no creará un nuevo ID de voz de Doubao, por ejemplo: S_xeC2CDp72",
+        "doubaoSpeakerIdLabel": "Doubao Speaker ID (obligatorio)",
+        "doubaoSpeakerIdNote": "Sobrescribe voz S_ existente",
         "doubaoSpeakerIdPlaceholder": "por ejemplo: S_xeC2CDp72",
+        "doubaoGuide": {
+            "trigger": "Ver guía",
+            "title": "Cómo obtener un Doubao Speaker ID",
+            "lead": "NEKO sobrescribe una voz S_ ya asignada en la consola y no crea un nuevo ID automáticamente.",
+            "step1": "Abre la consola de Volcengine Doubao Speech y activa «Clonación de voz».",
+            "step2": "Clona una voz en la consola y copia el Speaker ID que empieza por S_ (p. ej., S_xeC2CDp72).",
+            "step3": "Pega ese ID aquí y sube el audio de referencia para actualizar esa voz.",
+            "openConsole": "Abrir consola Doubao Speech ↗",
+            "dismiss": "Entendido"
+        },
         "register": "Registrar voz",
         "pleaseUploadFile": "Por favor seleccione un archivo de audio",
         "pleaseEnterPrefix": "Por favor ingresa un prefijo personalizado",
@@ -2327,8 +2337,9 @@
         "voiceIdSaveRequestError": "Se produjo un error al guardar voice_id",
         "chooseFile": "Elija archivo",
         "noFileSelected": "Ningún archivo seleccionado",
-        "refLanguage": "Idioma de audio de referencia (Nota: este es el idioma del audio de referencia cargado, NO el idioma de salida de destino)",
-        "refLanguageNote": "Seleccione el idioma del audio de referencia cargado.",
+        "refLanguage": "Idioma del audio de referencia",
+        "refLanguageNote": "Idioma hablado en el audio subido",
+        "refLanguageTooltip": "Nota: elige el idioma del audio de referencia subido, no el idioma de salida.",
         "lang": {
             "ch": "Chino",
             "en": "Inglés",
@@ -2389,7 +2400,7 @@
         "cloneMethodDirectLink": "Enlace directo",
         "directLinkUrl": "URL de enlace directo de audio (se recomiendan 8 segundos, máximo 20 segundos, formato wav/mp3)",
         "directLinkPlaceholder": "https://ejemplo.com/audio.wav",
-        "directLinkHint": "Ingrese un enlace directo de un archivo de audio de acceso público. El sistema omitirá el paso de carga y utilizará este enlace directamente para registrar la voz.",
+        "directLinkHint": "URL pública de audio; registra sin subir archivos.",
         "voiceSource": "Origen de la voz",
         "sourceClone": "Clonación de voz",
         "sourceDesign": "Diseño de voz",
@@ -2397,9 +2408,9 @@
         "designPromptLabel": "Describe la voz que quieres diseñar",
         "designPromptPlaceholder": "Una mujer joven y tranquila, con una voz cálida, clara y suave",
         "designHint": "Describe solo la voz, no la personalidad del personaje. La vista previa usa la misma plantilla que la clonación de voz.",
-        "designHintElevenlabs": "Describe solo la voz, no la personalidad del personaje. ElevenLabs requiere entre {{min}} y {{max}} caracteres.",
+        "designHintElevenlabs": "Describe solo la voz, no la personalidad ({{min}}-{{max}} caracteres).",
         "designLanguage": "Pista de idioma de la voz",
-        "designLanguageNote": "El diseño de voz de CosyVoice admite pistas de idioma en chino e inglés.",
+        "designLanguageNote": "Compatible con chino e inglés.",
         "designProviderUnsupported": "El diseño de voz no está disponible para el proveedor seleccionado.",
         "designPrefixInvalid": "El prefijo debe tener entre 1 y {{max}} caracteres y usar solo letras inglesas y números, sin guiones bajos ni espacios.",
         "pleaseEnterDesignPrompt": "Describe la voz que quieres diseñar.",
@@ -3760,13 +3771,13 @@
         "refresh": "Refrescar",
         "backToCharacterManager": "Atrás",
         "loadingSummary": "Cargando resumen de guardado en la nube...",
-        "emptyState": "No hay resúmenes de personajes para mostrar en este momento.",
+        "emptyState": "No hay resúmenes de personajes para mostrar",
         "providerAvailable": "El guardado en la nube está disponible. Puedes preparar o restaurar instantáneas de personajes individuales manualmente.",
         "providerUnavailable": "El guardado en la nube no está disponible actualmente. Esta página solo muestra resúmenes locales.",
         "providerSteamAutoCloudReady": "Steam Cloud está conectado. Cargar escribe la instantánea de la nube local ahora y Steam la cargará automáticamente después de que salgas del juego a través de Steam.",
         "providerSteamAutoCloudOffline": "Hay instantáneas de la nube local disponibles, pero Steam Cloud no está conectado actualmente. Inicie el juego desde Steam mientras está conectado si desea que Steam cargue o descargue instantáneas automáticamente.",
-        "providerSteamAutoCloudSourceLaunch": "Esta sesión se inició desde la fuente. Si Steam se está ejecutando y ha iniciado sesión, el asistente de RemoteStorage de escritorio puede ayudar con la descarga y carga de CloudSave, pero esto aún no es lo mismo que la ruta Steam Auto-Cloud empaquetada. Para verificar la ruta de producción, inicie una vez a través de Steam o el iniciador de escritorio.",
-        "providerSnapshotScope": "Esta página muestra la instantánea de la nube preparada ya almacenada en este dispositivo.",
+        "providerSteamAutoCloudSourceLaunch": "Modo de desarrollo: «Preparar instantánea» solo guarda en el almacenamiento temporal local y «Aplicar instantánea» sobrescribe los datos locales del personaje desde esa instantánea; ninguna acción sincroniza directamente con Steam Cloud (si Steam está abierto, un asistente puede ayudar al salir). Para la sincronización automática, inicia y cierra la app desde Steam.",
+        "providerSnapshotScope": "Aquí puedes gestionar las instantáneas locales y en la nube de cada personaje",
         "providerSnapshotSequence": "Secuencia {{sequence}}.",
         "providerSnapshotExportedAt": "Exportado {{time}}.",
         "providerSnapshotManualApply": "Ya hay una instantánea preparada más nueva en este dispositivo, pero los datos del tiempo de ejecución cambiarán solo después de hacer clic en Aplicar instantánea manualmente.",
@@ -3774,22 +3785,22 @@
         "noCurrentCharacter": "Carácter actual: no establecido",
         "nameConflictNotice": {
             "title": "Recordatorio del mismo nombre",
-            "bodyStorage": "El guardado en la nube utiliza el nombre del personaje como un espacio para un solo personaje. No divide las entradas automáticamente sólo porque un personaje vino de Steam Workshop y otro se creó localmente.",
-            "bodyImpact": "Si dos personajes diferentes comparten el mismo nombre, las cargas y descargas los tratarán como el mismo personaje en la nube y pueden sobrescribir la configuración del personaje, el directorio de memoria y el registro en la nube.",
-            "bodyAction": "Antes de sincronizar, asegúrese de que el nombre del personaje sea único. Si no son el mismo personaje, cambie el nombre de uno de ellos antes de cargarlo o descargarlo."
+            "bodyStorage": "Los personajes con el mismo nombre comparten ranura en la nube; cámbialo antes de sincronizar",
+            "bodyImpact": "Tanto los personajes de Steam Workshop como los propios se guardan por nombre; sincronizar un duplicado sobrescribirá ajustes y recuerdos.",
+            "bodyAction": "Si no son el mismo personaje, renombra uno primero en el gestor de personajes."
         },
         "group": {
             "count": "{{count}} elementos",
             "workshopTitle": "Personajes originarios de Steam Workshop",
-            "workshopDescription": "Se confirma que los personajes de esta sección se originan en Steam Workshop, ya sea en el lado local o en el lado de la nube. Cambiar solo el modelo actual a un recurso de Steam Workshop no mueve un personaje de creación propia a este grupo.",
+            "workshopDescription": "Personajes de Steam Workshop (cambiar solo el modelo no los mueve aquí)",
             "otherTitle": "mis personajes",
-            "otherDescription": "Los personajes de esta sección son de creación propia o no se sabe que se originen en Steam Workshop. La fuente de activos del modelo actual se muestra por separado en los detalles."
+            "otherDescription": "Personajes propios o ajenos a Steam Workshop; origen del modelo en detalles"
         },
         "resourceRecoveryTitle": "Notas de recuperación de recursos",
         "metaNoValue": "Ninguno",
         "warning": {
-            "local_resource_missing_on_this_device": "Ya faltan recursos locales en este dispositivo. Restáurelos utilizando la guía fuente anterior.",
-            "cloud_resource_may_be_missing_after_download": "Es posible que aún falten recursos después de la descarga. Restaure el modelo manualmente según la fuente registrada si es necesario."
+            "local_resource_missing_on_this_device": "Faltan los archivos del modelo en este dispositivo; restáuralos según las notas",
+            "cloud_resource_may_be_missing_after_download": "Tras restaurar, recupera los archivos del modelo según su origen"
         },
         "modelType": {
             "live2d": "vivir2d",
@@ -3816,7 +3827,7 @@
             "notRecorded": "No registrado",
             "ready": "Preparado para usar",
             "import_required": "Se requiere importación manual de activos",
-            "downloadable": "Faltan bienes. Verifique el estado de recuperación de Steam Workshop.",
+            "downloadable": "Faltante (restaurar en Steam Workshop)",
             "missing": "Sólo se restauraron los ajustes. Faltan bienes."
         },
         "workshopStatus": {
@@ -3837,108 +3848,108 @@
             "localReady": "Los recursos locales todavía son utilizables",
             "cloudReady": "Los recursos coincidentes de Steam Workshop ya están en este dispositivo",
             "localMissing": "Faltan recursos locales",
-            "cloudAfterDownload": "Después de la descarga en la nube"
+            "cloudAfterDownload": "Al aplicar instantánea"
         },
         "guidance": {
             "workshopReadyResubscribe": {
-                "title": "{{prefix}}, pero la suscripción actual ya no está activa",
-                "bodyLocal": "Este dispositivo aún puede usar los archivos locales actuales de Steam Workshop. Si la memoria caché local se pierde en el futuro, normalmente deberá volver a suscribirse antes de poder restaurar el modelo nuevamente.",
-                "bodyCloud": "Este dispositivo ya tiene los recursos de Steam Workshop correspondientes. Si la memoria caché local se pierde en el futuro, normalmente deberá volver a suscribirse antes de poder restaurar el modelo nuevamente."
+                "title": "{{prefix}}, pero sin suscripción",
+                "bodyLocal": "Disponible desde la caché; si se pierde, vuelve a suscribirte en Steam Workshop.",
+                "bodyCloud": "En caché en este dispositivo; si se pierde después, vuelve a suscribirte en Steam Workshop."
             },
             "workshopReadyUnavailable": {
-                "title": "{{prefix}}, pero es posible que se haya eliminado el elemento original de Steam Workshop.",
-                "body": "El recurso todavía está presente en este dispositivo, por lo que el personaje puede seguir trabajando ahora. Si el caché se pierde más adelante, la recuperación de Steam Workshop normalmente ya no será posible y necesitarás tu propia copia de seguridad o una importación manual."
+                "title": "{{prefix}}, elemento original no disponible",
+                "body": "Funciona desde caché, pero el elemento de Steam Workshop ya no existe y no podrá restaurarse solo."
             },
             "workshopInstalled": {
-                "title": "{{prefix}}: todavía hay recursos válidos de Steam Workshop en este dispositivo",
-                "bodyLocal": "El elemento Steam Workshop todavía está instalado y suscrito en este dispositivo, pero no se encontró el archivo del modelo encuadernado. Es posible que el diseño de la carpeta haya cambiado, que la actualización esté incompleta o que sea necesario volver a sincronizar el modelo.",
-                "bodyCloud": "El elemento Steam Workshop todavía está instalado y suscrito en este dispositivo. Después de descargar los datos del personaje, la ruta de recuperación existente generalmente puede restaurar el modelo. Si aún falla, es posible que sea necesario volver a sincronizar el modelo."
+                "title": "{{prefix}}: resincronización disponible",
+                "bodyLocal": "Suscrito en Steam Workshop, pero falta el archivo del modelo. Espera a la actualización o resincroniza.",
+                "bodyCloud": "Suscrito en Steam Workshop; el modelo debería restaurarse automáticamente al aplicar."
             },
             "workshopCacheOnly": {
-                "title": "{{prefix}}: solo puede quedar un caché antiguo y se cancela la suscripción del elemento",
-                "bodyLocal": "El dispositivo ya no está suscrito y falta el archivo vinculado actual. Si el caché antiguo tampoco se puede utilizar, normalmente deberá volver a suscribirse o importar el modelo manualmente.",
-                "bodyCloud": "El dispositivo ya no está suscrito. Después de descargar los datos del personaje, normalmente tendrás que volver a suscribirte al artículo de Steam Workshop o importar el modelo manualmente si el caché anterior no puede restaurarlo."
+                "title": "{{prefix}}: solo caché antigua",
+                "bodyLocal": "Sin suscripción y sin archivo. Vuelve a suscribirte en Steam Workshop o importa el modelo manualmente.",
+                "bodyCloud": "Sin suscripción. Si la caché falla tras restaurar, vuelve a suscribirte en Steam Workshop o importa manualmente."
             },
             "workshopSubscribed": {
-                "title": "{{prefix}}: este dispositivo todavía está suscrito al artículo de Steam Workshop",
-                "bodyLocal": "Este dispositivo todavía está suscrito al artículo de Steam Workshop. Una vez que Steam termina de descargarlo, el modelo normalmente puede recuperarse. Si no es así, es posible que la estructura del elemento haya cambiado o que sea necesario volver a sincronizar el modelo.",
-                "bodyCloud": "Este dispositivo todavía está suscrito al artículo de Steam Workshop. Después de descargar los datos del personaje, el modelo generalmente puede recuperarse una vez que Steam termina de descargar el recurso."
+                "title": "{{prefix}}: esperando descarga de Steam",
+                "bodyLocal": "Suscrito en Steam Workshop. Se recuperará cuando Steam termine la descarga.",
+                "bodyCloud": "Suscrito en Steam Workshop. Al aplicar, el modelo volverá cuando Steam termine de descargarlo."
             },
             "workshopResubscribe": {
-                "title": "{{prefix}}: se debe volver a suscribir el artículo de Steam Workshop",
-                "bodyLocal": "Este personaje usó originalmente los recursos de Steam Workshop, pero el dispositivo actual ya no está suscrito. Si el artículo aún está disponible, vuelva a suscribirse primero y luego intente restaurar el modelo nuevamente.",
-                "bodyCloud": "Este personaje de la nube usó originalmente los recursos de Steam Workshop, pero el dispositivo actual no está suscrito. Después de descargar los datos del personaje, vuelva a suscribirse antes de intentar restaurar el modelo."
+                "title": "{{prefix}}: requiere volver a suscribirse",
+                "bodyLocal": "No estás suscrito al elemento de Steam Workshop. Vuelve a suscribirte para restaurar el modelo.",
+                "bodyCloud": "El modelo en la nube es de Steam Workshop; vuelve a suscribirte tras aplicar para restaurarlo."
             },
             "workshopUnavailable": {
-                "title": "{{prefix}}: ya no se puede acceder al elemento de Steam Workshop",
-                "bodyLocal": "Este personaje usó originalmente recursos de Steam Workshop, pero el elemento se eliminó o ya no es accesible. La recuperación automática de Steam Workshop ya no está disponible en este dispositivo. Necesitará una copia de seguridad manual o una nueva importación.",
-                "bodyCloud": "Este personaje de la nube usó originalmente recursos de Steam Workshop, pero el elemento se eliminó o ya no es accesible. Después de la descarga, Steam Workshop normalmente ya no podrá restaurar el modelo automáticamente."
+                "title": "{{prefix}}: elemento no disponible",
+                "bodyLocal": "El elemento de Steam Workshop ya no está disponible. Restaura el modelo manualmente o desde copia.",
+                "bodyCloud": "El elemento de Steam Workshop ya no está disponible; el modelo no se restaurará automáticamente."
             },
             "workshopSteamUnavailable": {
-                "title": "{{prefix}}: La recuperación de Steam Workshop no se puede confirmar en este momento",
-                "body": "Steam no está disponible, no ha iniciado sesión o Steamworks no está inicializado. Primero restaure el acceso a Steam para que pueda confirmar si el artículo aún se puede descargar."
+                "title": "{{prefix}}: Steam no disponible",
+                "body": "Steam no está listo. Reconéctate para comprobar la disponibilidad en Steam Workshop."
             },
             "workshopUnknown": {
-                "title": "{{prefix}}: El estado de recuperación de Steam Workshop no está confirmado",
-                "body": "El estado actual aún se desconoce. Consulta la página de Steam Workshop para confirmar el estado de la suscripción y la disponibilidad del artículo."
+                "title": "{{prefix}}: estado sin confirmar",
+                "body": "No se pudo verificar el estado. Comprueba la suscripción y disponibilidad en Steam Workshop."
             },
             "localManualImport": {
-                "title": "Recursos locales: se requiere importación manual del modelo",
-                "body": "A este dispositivo le falta el modelo externo o importado localmente utilizado por este personaje. Importe o mueva los archivos del modelo manualmente."
+                "title": "Falta el modelo local",
+                "body": "Falta el modelo importado manualmente en este dispositivo. Vuelve a importarlo."
             },
             "cloudManualImport": {
-                "title": "Después de la descarga en la nube: se requiere importación manual del modelo",
-                "body": "Este carácter de nube depende de un modelo externo o importado localmente. Después de descargarlo en este dispositivo, importe o mueva los archivos del modelo coincidente manualmente."
+                "title": "Requiere importar modelo manualmente",
+                "body": "El personaje en la nube usa un modelo manual. Importa los archivos tras restaurar."
             },
             "localManualSource": {
-                "title": "Este personaje utiliza actualmente un modelo local o manual.",
-                "body": "El guardado en la nube solo sincroniza los datos del personaje. Los archivos de modelo externos o importados localmente actualmente no están incluidos y aún deben prepararse manualmente en otros dispositivos."
+                "title": "Usa un modelo manual",
+                "body": "El guardado en la nube solo sincroniza los datos del personaje, no el modelo"
             },
             "localModifiedModel": {
-                "title": "Presta atención si cambiaste este modelo de personaje manualmente.",
-                "body": "Si reemplazaste un modelo que solía ser recuperable de Steam Workshop, ahora se comporta como un modelo importado manualmente. Después de la carga, otros dispositivos aún necesitarán que los archivos del modelo se restauren manualmente."
+                "title": "Modelo reemplazado manualmente",
+                "body": "El modelo reemplazado no se sube; otros dispositivos deberán importarlo manualmente."
             },
             "cloudManualSource": {
-                "title": "Este personaje de nube actualmente registra un modelo local o manual.",
-                "body": "La descarga de este personaje en la nube restaura solo los datos del personaje. Los archivos de modelo externos o importados localmente grabados aún no están incluidos y deben prepararse manualmente en este dispositivo."
+                "title": "La nube usa un modelo manual",
+                "body": "El guardado en la nube solo sincroniza los datos del personaje, no el modelo"
             },
             "localWorkshopOrigin": {
-                "title": "Este personaje vino originalmente de Steam Workshop.",
-                "body": "Una fuente de personaje de Steam Workshop aún coincide con este personaje, pero el modelo vinculado actual se almacena como un recurso local o manual en este dispositivo en lugar de una ruta de Steam Workshop. El guardado en la nube sincroniza solo los datos del personaje y no cargará los archivos del modelo actual. Si otro dispositivo necesita el aspecto actual, importe el modelo manualmente. Si desea volver a recuperar la recuperación automática de Steam Workshop, vuelva al elemento de Steam Workshop que se muestra arriba."
+                "title": "Cambiado a modelo local",
+                "body": "Original de Steam Workshop, ahora usa modelo local. No se suben archivos de modelo."
             },
             "cloudWorkshopOrigin": {
-                "title": "Este personaje de nube vino originalmente de Steam Workshop.",
-                "body": "Este personaje en la nube se cargó desde un personaje de Steam Workshop, pero el modelo encuadernado grabado ahora es un recurso local o manual en lugar de una ruta de Steam Workshop. Al descargarlo, solo se restauran los datos del personaje. Si otro dispositivo necesita el aspecto actual, prepare los archivos del modelo manualmente y también verifique el estado de origen de Steam Workshop que se muestra arriba."
+                "title": "La nube usa ahora un modelo local",
+                "body": "Original de Steam Workshop, pero la copia en la nube usa modelo local. Prepara el archivo tras restaurar."
             },
             "sourceDiverged": {
-                "title": "La fuente del modelo local ahora es diferente del registro en la nube.",
-                "body": "El personaje local actualmente usa un modelo externo o importado manualmente, mientras que el registro en la nube aún apunta a Steam Workshop. Si vuelve a cargar, la copia en la nube también sincronizará solo los datos de los personajes y no los archivos del modelo."
+                "title": "Al preparar instantánea: sin modelo local",
+                "body": "Local usa un modelo manual; al sobrescribir la nube se perderá el enlace a Steam Workshop."
             }
         },
         "hint": {
-            "uploadResubscribe": "\nEste personaje local todavía usa los recursos de Steam Workshop, pero el dispositivo actual ya no se encuentra en un estado de suscripción activa. Después de descargarlo en otro dispositivo, es posible que tengas que volver a suscribirte antes de poder restaurar el modelo.",
-            "uploadUnavailable": "\nEste personaje local todavía usa los recursos de Steam Workshop, pero ya no se puede acceder al elemento original. Después de la descarga en otro dispositivo, la recuperación de Steam Workshop normalmente ya no será posible.",
-            "uploadUnconfirmed": "\nEste personaje local proviene de los recursos de Steam Workshop, pero actualmente no es posible confirmar si otro dispositivo aún podrá restaurar el modelo a través de Steam Workshop.",
-            "uploadOriginResubscribe": "\nEste personaje vino originalmente de Steam Workshop, pero el modelo vinculado actual ahora es local o manual. Otros dispositivos aún necesitarán los archivos del modelo actual y es posible que también sea necesario volver a suscribirse más adelante si desea restaurar la fuente original de Steam Workshop.",
-            "uploadOriginUnavailable": "\nEste personaje vino originalmente de Steam Workshop, pero ya no se puede acceder al elemento original y el modelo vinculado actual ahora es local o manual. Otros dispositivos seguirán necesitando los archivos del modelo actual y, por lo general, Steam Workshop ya no puede restaurar la fuente original automáticamente.",
-            "uploadOriginUnconfirmed": "\nEste personaje vino originalmente de Steam Workshop, pero el modelo vinculado actual ahora es local o manual. Otros dispositivos seguirán necesitando los archivos del modelo actual y actualmente no es posible confirmar si el artículo original de Steam Workshop todavía se puede restaurar.",
-            "downloadResubscribe": "\nEste personaje de la nube usó originalmente recursos de Steam Workshop, pero el dispositivo actual no está en un estado de suscripción activa. Después de la descarga, normalmente deberá volver a suscribirse antes de poder restaurar el modelo.",
-            "downloadUnavailable": "\nEste personaje de la nube usó originalmente recursos de Steam Workshop, pero ya no se puede acceder al elemento. Después de la descarga, la recuperación automática de Steam Workshop normalmente ya no será posible.",
-            "downloadUnconfirmed": "\nEste personaje de la nube usó originalmente recursos de Steam Workshop, pero actualmente no es posible confirmar si el artículo aún se puede restaurar.",
-            "downloadOriginResubscribe": "\nEste personaje de nube vino originalmente de Steam Workshop, pero el modelo encuadernado grabado ahora es local o manual. Después de la descarga, aún necesitarás los archivos del modelo actual y es posible que también sea necesario volver a suscribirte más adelante si deseas restaurar la fuente original de Steam Workshop.",
-            "downloadOriginUnavailable": "\nEste personaje de nube vino originalmente de Steam Workshop, pero ya no se puede acceder al elemento original y el modelo encuadernado grabado ahora es local o manual. Después de la descarga, aún necesitarás los archivos del modelo actual y, por lo general, Steam Workshop ya no puede restaurar la fuente original automáticamente.",
-            "downloadOriginUnconfirmed": "\nEste personaje de nube vino originalmente de Steam Workshop, pero el modelo encuadernado grabado ahora es local o manual. Después de la descarga, aún necesitarás los archivos del modelo actual y actualmente no es posible confirmar si el artículo original de Steam Workshop aún se puede restaurar."
+            "uploadResubscribe": "\nSin suscripción en Steam Workshop; otros dispositivos podrían necesitar volver a suscribirse.",
+            "uploadUnavailable": "\nEl elemento de Steam Workshop no está disponible; otros dispositivos no podrán restaurarlo solos.",
+            "uploadUnconfirmed": "\nNo se puede confirmar si otros dispositivos podrán restaurar el modelo desde Steam Workshop.",
+            "uploadOriginResubscribe": "\nUsa modelo local (no se sube). Vuelve a suscribirte en Steam Workshop si quieres recuperar el original.",
+            "uploadOriginUnavailable": "\nUsa modelo local (no se sube) y el elemento original de Steam Workshop ya no está disponible.",
+            "uploadOriginUnconfirmed": "\nUsa modelo local (no se sube); el estado original en Steam Workshop no está confirmado.",
+            "downloadResubscribe": "\nEl modelo es de Steam Workshop (sin suscripción). Vuelve a suscribirte tras aplicar para verlo.",
+            "downloadUnavailable": "\nEl elemento de Steam Workshop no está disponible; el modelo no se restaurará automáticamente.",
+            "downloadUnconfirmed": "\nNo se puede confirmar si el elemento de Steam Workshop sigue disponible.",
+            "downloadOriginResubscribe": "\nLa nube usa modelo local (prepara el archivo). Vuelve a suscribirte en Steam Workshop para el aspecto original.",
+            "downloadOriginUnavailable": "\nLa nube usa modelo local y el elemento original de Steam Workshop ya no existe; prepara el archivo manualmente.",
+            "downloadOriginUnconfirmed": "\nLa nube usa modelo local (prepara el archivo); el estado original en Steam Workshop no está confirmado."
         },
         "confirm": {
-            "uploadOverwrite": "Esto sobrescribirá la entrada de la instantánea de la nube local con el mismo nombre. No cambiará el carácter local inmediatamente y los archivos de recursos del modelo aún no están incluidos.",
-            "uploadNew": "Esto escribirá el carácter local en la caché de instantáneas de la nube local. Los archivos de activos del modelo no están incluidos.",
-            "uploadManualAsset": "\nEste carácter local utiliza un modelo externo o importado manualmente. Después de que otro dispositivo descargue este personaje, los mismos archivos de modelo aún deben importarse manualmente.",
-            "uploadFinal": "\n¿Quieres continuar preparando la instantánea de Steam Cloud?",
-            "downloadOverwrite": "Esto sobrescribirá la configuración de caracteres locales y el directorio de memoria con el mismo nombre utilizando la instantánea de la nube ya sincronizada con este dispositivo. Los activos del modelo no se descargarán automáticamente y primero se creará una copia de seguridad local.",
-            "downloadNew": "Esto restaurará la instantánea de la nube ya sincronizada con este dispositivo en el almacenamiento local. Los activos del modelo no se descargarán automáticamente y primero se creará una copia de seguridad local.",
-            "downloadManualAsset": "\nEste carácter de nube depende de un modelo externo o importado manualmente. Si este dispositivo aún no tiene esos archivos, aún deberá importarlos o moverlos manualmente después de la descarga.",
-            "downloadFinal": "\n¿Quieres continuar restaurando desde la instantánea de Steam Cloud?",
-            "forceTerminateSession": "El carácter \"{{name}}\" tiene una sesión activa.\nAl finalizar la sesión se descartará la conversación actual, pero la descarga del guardado en la nube puede continuar.\n\n¿Terminar la sesión y continuar?"
+            "uploadOverwrite": "Sobrescribirá el personaje con el mismo nombre en la instantánea local (sin cambiar datos locales).",
+            "uploadNew": "Guardará este personaje en la instantánea local en la nube.",
+            "uploadManualAsset": "\nUsa un modelo manual; otros dispositivos deberán importar los archivos manualmente.",
+            "uploadFinal": "\n¿Preparar la instantánea de Steam Cloud?",
+            "downloadOverwrite": "Sobrescribirá la configuración y memoria locales con la instantánea (con copia previa).",
+            "downloadNew": "Restaurará la instantánea en local (con copia previa).",
+            "downloadManualAsset": "\nUsa un modelo manual; prepara los archivos del modelo en este dispositivo tras aplicar.",
+            "downloadFinal": "\n¿Restaurar desde la instantánea de Steam Cloud?",
+            "forceTerminateSession": "«{{name}}» tiene una sesión activa. Al cerrarla se perderá la conversación actual. ¿Continuar?"
         },
         "dialog": {
             "providerUnavailable": "El proveedor de guardado en la nube no está disponible actualmente. Inténtelo de nuevo más tarde.",
@@ -4191,10 +4202,10 @@
         "title": "Perfil de voz del Owner",
         "profileStatus": "Estado del perfil de voz",
         "localOnly": "Todo el audio se procesa en el servicio local",
-        "processingLocation": "El servicio local es el equipo que ejecuta el backend N.E.K.O. de esta página. En un despliegue remoto, el audio se envía a ese equipo.",
-        "privacyTitle": "Tres grabaciones de referencia y una de verificación",
-        "privacyBody": "Usa el mismo micrófono y lee frases completas con tu voz natural para hacer tres grabaciones de referencia y una de verificación. Todo el audio se procesa en el servicio local. El perfil de voz solo se cifra y se guarda tras superar las comprobaciones de habla e identidad vocal del servidor.",
-        "activeRecordingBody": "Lee la frase siguiente completa con tu volumen y ritmo habituales. Puedes enviar la grabación tras capturar 1,5 segundos de audio; la aceptación depende de las comprobaciones de habla e identidad vocal del servidor.",
+        "processingLocation": "Cómo funciona: las 3 primeras grabaciones registran tu voz y la 4.ª verifica la coincidencia. El audio se procesa en el host de N.E.K.O. y solo se guarda la huella cifrada.",
+        "privacyTitle": "Graba 3 muestras de referencia y 1 de verificación",
+        "privacyBody": "Registrar tu voz permite que te reconozca para activar la conversación (durante la activación también pueden recibirse voces cercanas). El audio se procesa en el equipo donde se ejecuta N.E.K.O. (si se ejecuta en otro equipo, el audio se enviará allí) y solo se guarda un perfil vocal cifrado, sin conservar el audio original.",
+        "activeRecordingBody": "Lee la frase siguiente completa con tu volumen y ritmo habituales",
         "recordingHints": "Consejos de grabación",
         "progressLabel": "Progreso del registro de voz",
         "hintSameMicrophone": "Sigue usando el mismo micrófono",
@@ -4220,7 +4231,7 @@
         "verificationScoreLabel": "Similitud de voz mínima",
         "verificationSavedStatus": "El perfil de voz del Owner se guardó y el filtro de voz está activado.",
         "enrollAndEnable": "Registrar y activar",
-        "continueEnrollment": "Continuar registro",
+        "continueEnrollment": "Continuar",
         "segmentProgress": "Segmento {{current}} de {{total}}",
         "phaseCollectingReference": "Recopilando voz de referencia",
         "phaseCheckingConsistency": "Comprobando que las grabaciones coincidan",
@@ -4230,9 +4241,9 @@
         "preparingRecording": "Preparando la grabación…",
         "recordingStartsInSeconds": "La grabación comienza en {{seconds}} s",
         "recording": "Grabando…",
-        "finish": "Terminé, guardar",
+        "finish": "Listo",
         "finishTooSoon": "Aún no se han grabado 1,5 segundos de audio. Sigue grabando.",
-        "recordingRule": "Lee una frase completa con naturalidad. Puedes enviarla para comprobarla tras capturar 1,5 segundos de audio, pero esto no garantiza la aprobación. El sistema completa la duración de análisis hasta 3 segundos para los tres primeros segmentos y 5 para el cuarto.",
+        "recordingRule": "Consejos: usa tu micrófono habitual y lee frases completas a volumen natural (al menos 1,5 s). Si suena muy bajo, corto o con ruido, basta con regrabar ese paso.",
         "voiceWaiting": "Esperando voz",
         "voiceDetected": "Voz detectada",
         "voiceQuiet": "La voz es baja; acércate al micrófono",
@@ -4242,7 +4253,7 @@
         "delete": "Eliminar perfil de voz",
         "reenroll": "Volver a registrar",
         "filterLabel": "Activar conversaciones con tu voz",
-        "filterHelp": "La verificación de voz activa la conversación. Si las palabras de activación locales están configuradas y el detector está listo, también la activan sin verificar quién habla. Durante la activación puedes responder directamente y también se pueden recibir voces cercanas. Tras 30 segundos sin voz, vuelve a esperar la activación.",
+        "filterHelp": "Inicia la conversación con tu voz o palabra de activación y vuelve a esperar tras 30 s de silencio",
         "recordingSeconds": "{{seconds}} s",
         "saving": "Cifrando, guardando y activando…",
         "profileReady": "El perfil de voz del Owner está guardado; la activación por voz está encendida",
@@ -4255,7 +4266,7 @@
         "reasonSecureStorageUnavailable": "El almacenamiento seguro no está disponible; la activación no puede iniciarse y el audio en espera no se subirá.",
         "reasonEnrollmentActive": "Se está registrando un nuevo perfil. La activación no comenzará y el audio en espera no se subirá hasta terminar.",
         "reasonRuntimeDegraded": "La activación por voz no está disponible temporalmente; el audio en espera no se subirá.",
-        "reasonUnsupportedAsrRoute": "El perfil de voz está guardado, pero el enlace de activación de voz aún no se ha cargado. Reinicia el enlace de voz o el backend y vuelve a intentarlo; el audio en espera no se subirá hasta que esté listo.",
+        "reasonUnsupportedAsrRoute": "El perfil de voz está guardado, pero la activación por voz aún no está cargada. Reinicia N.E.K.O. o la sesión de voz y vuelve a intentarlo; el audio en espera no se enviará hasta que esté listo.",
         "featureDisabled": "La identidad de voz está desactivada, así que no se puede registrar la voz ni encender la activación por voz. El perfil de voz guardado aún se puede eliminar.",
         "sessionWaiting": "Esperando a que hables para activar el chat de voz",
         "sessionActive": "El chat de voz está activo",
@@ -4306,44 +4317,45 @@
         "inputSetupTitle": "Micrófono y prueba de audio",
         "inputSettings": "Ajustes del micrófono",
         "resourceSettingsTitle": "Recursos y palabra de activación",
+        "resourceDetailsToggle": "Detalles de componentes y activación",
         "setupGuideTitle": "Cómo usar",
-        "setupGuideVoiceNotesTitle": "Sobre el perfil de voz",
+        "setupGuideVoiceNotesTitle": "Cómo funciona y consejos de grabación",
         "setupGuideDismiss": "Entendido",
-        "setupGuideResources": "La primera vez, pulsa «Comprobar y cargar recursos» y espera a que los recursos de registro de voz estén listos.",
-        "setupGuideInput": "En los ajustes del micrófono que aparecen, elige el dispositivo de entrada y pulsa «Activar micrófono y probar». Los ajustes se contraen al superar la prueba. Pulsa «Ajustes del micrófono» para volver a modificarlos.",
-        "setupGuideEnrollment": "Pulsa «Iniciar registro» y sigue las indicaciones para grabar 3 fragmentos de referencia y 1 de verificación.",
-        "resourcesChecking": "Los recursos de registro no están confirmados. Compruébalos y cárgalos.",
+        "setupGuideResources": "Si es la primera vez, haz clic en «Comprobar recursos» para preparar los componentes locales de voz",
+        "setupGuideInput": "Elige tu micrófono y graba una breve prueba para confirmar que se escucha claro",
+        "setupGuideEnrollment": "Haz clic en «Iniciar registro» y lee 4 frases cortas con naturalidad para terminar",
+        "resourcesChecking": "Recursos sin comprobar; haz clic en «Comprobar recursos»",
         "resourcesReady": "Los recursos de registro de voz están listos",
-        "resourcesReadyWakeRepair": "Los recursos de registro de voz están listos. Los componentes de activación necesitan reparación: selecciona «Reparar recursos».",
-        "resourcesNeeded": "Los recursos no están listos. Comprueba y carga los recursos.",
-        "resourcesNeedRepair": "Faltan recursos necesarios para el registro o no están disponibles. Selecciona «Reparar recursos».",
-        "wakeOptional": "La palabra de activación está desactivada. Esto no impide registrar la voz.",
-        "wakeReady": "Los componentes de la palabra de activación están listos.",
-        "wakeNeedsResources": "La palabra de activación está activada. Comprueba y carga sus componentes.",
-        "wakeNeedsRepair": "Faltan componentes de activación o no están disponibles. Selecciona «Reparar recursos».",
-        "wakeNeedsModel": "La palabra de activación está activada. Descarga el modelo de activación.",
-        "downloadNeedsRuntime": "Pulsa “Reparar recursos” para instalar el motor y el modelo de la palabra de activación.",
-        "downloadNeedsWakeOn": "El entorno de ejecución de la palabra de activación no está disponible. Activa la palabra de activación, repara el entorno y descarga el modelo.",
-        "setupBusy": "Preparando o comprobando. Espera un momento.",
-        "setupConnectionFailed": "Error de conexión. Selecciona «Reintentar conexión».",
-        "enrollmentReady": "La prueba de audio y los recursos están listos. Puedes iniciar el registro.",
+        "resourcesReadyWakeRepair": "Los recursos de voz están listos; repara los componentes de activación con «Reparar recursos»",
+        "resourcesNeeded": "Los recursos no están listos; haz clic en «Comprobar recursos»",
+        "resourcesNeedRepair": "Faltan recursos necesarios o no están disponibles; selecciona «Reparar recursos»",
+        "wakeOptional": "La palabra de activación está desactivada; esto no impide registrar la voz",
+        "wakeReady": "Los componentes de la palabra de activación están listos",
+        "wakeNeedsResources": "La palabra de activación está activa; haz clic en «Comprobar recursos» primero",
+        "wakeNeedsRepair": "Faltan componentes de activación o no están disponibles; funcionará al repararlos",
+        "wakeNeedsModel": "La palabra de activación está activada; descarga el modelo de activación",
+        "downloadNeedsRuntime": "Repara primero el motor",
+        "downloadNeedsWakeOn": "Activa la palabra de activación y repara el motor primero",
+        "setupBusy": "Preparando o comprobando; espera un momento",
+        "setupConnectionFailed": "Error de conexión; selecciona «Reintentar conexión»",
+        "enrollmentReady": "La prueba de audio y los recursos están listos; puedes iniciar el registro",
         "inputSelect": "Micrófono",
         "inputActual": "Entrada real:",
         "inputNotOpened": "Micrófono sin abrir",
         "inputGain": "Ganancia de entrada",
         "inputVolume": "Volumen de entrada",
-        "inputTestHelp": "Graba una prueba de tres segundos. Di «hola» varias veces o una frase corta. Esto detiene el micrófono de la conversación vinculada; no se reiniciará automáticamente.",
-        "inputTest": "Activar micrófono y probar",
-        "inputTesting": "Grabando durante tres segundos. Di «hola» varias veces o una frase corta.",
+        "inputTestHelp": "La prueba apaga el micrófono del chat; vuelve a activarlo manualmente al terminar",
+        "inputTest": "Probar micrófono",
+        "inputTesting": "Grabando prueba de 3 segundos; di una frase corta con naturalidad…",
         "inputPassed": "Prueba de audio superada.",
-        "inputTestRequired": "Completa la prueba antes de registrar la voz.",
+        "inputTestRequired": "Completa la prueba antes de registrar la voz",
         "inputRetestAfterResources": "Las operaciones de recursos invalidan la prueba de entrada superada. Repite la prueba.",
         "inputChanged": "La configuración de entrada cambió. Cancela cualquier registro activo y repite la prueba de entrada.",
         "inputPreviewBusy": "Hay una prueba de entrada en curso. Finalízala o cancélala antes de encender el micrófono.",
         "inputFallback": "El micrófono elegido no está disponible. Se usa el dispositivo mostrado; repite la prueba.",
         "inputDefault": "Predeterminado del sistema",
         "inputUnnamed": "Micrófono {{index}}",
-        "resourcePrepare": "Comprobar y cargar recursos",
+        "resourcePrepare": "Comprobar recursos",
         "resourceReason_resource_model_repair_failed": "Falló la descarga o verificación de recursos. Comprueba la red y vuelve a reparar; se conservan las descargas verificadas.",
         "resourceReason_resource_repair_unavailable": "Esta instalación no permite reparar estos recursos automáticamente. Repara o actualiza la instalación del servicio N.E.K.O. y vuelve a intentarlo.",
         "resourceRepairing": "Reparando recursos…",
@@ -4363,13 +4375,13 @@
         "resourceRepairingHelp": "Descargando y verificando los recursos que faltan; después se comprobará su carga. Cancelar conserva las descargas verificadas.",
         "resourceCheckComplete": "Comprobación completada",
         "resourceCheckAttention": "Comprobación terminada: se requiere atención",
-        "resourceCompleteAutoClose": "Este aviso se cerrará automáticamente en 5 segundos.",
-        "resourcePreparing": "Comprobando y cargando…",
+        "resourceCompleteAutoClose": "Este aviso se cerrará automáticamente en 5 segundos",
+        "resourcePreparing": "Comprobando…",
         "resourcePreparingHelp": "Preparando los recursos del perfil de voz. Al terminar, prueba el micrófono abajo. La primera carga puede tardar un poco.",
-        "resourcesReadyForInput": "Los recursos están listos. Selecciona el micrófono abajo y completa la grabación de prueba.",
+        "resourcesReadyForInput": "Los recursos están listos; selecciona el micrófono abajo y completa la grabación de prueba",
         "resourceDownload": "Descargar modelo de activación",
         "resourceCancel": "Cancelar operación de recursos",
-        "resourceRepair": "Comprueba o repara este recurso.",
+        "resourceRepair": "Requiere revisión o reparación",
         "wakeEnable": "Activar palabra de activación",
         "activationTitle": "Activación por voz",
         "activationRetry": "Reintentar activación",
@@ -4414,9 +4426,9 @@
         "inputReason_preview_owner_changed": "La sesión de prueba del micrófono ya no es válida. Selecciona “Activar micrófono y probar” de nuevo.",
         "inputReason_preview_not_ready": "La sesión de prueba del micrófono ya no es válida. Selecciona “Activar micrófono y probar” de nuevo.",
         "inputReason_capture_cancelled": "La entrada ha cambiado. Repite la prueba y el registro.",
-        "resourceReason_WAKE_WORD_MODEL_MISSING": "Falta el modelo de activación. Descárgalo.",
-        "resourceReason_WAKE_WORD_RUNTIME_MISSING": "Falta el motor de la palabra de activación. Pulsa “Reparar recursos”.",
-        "resourceReason_WAKE_WORD_RUNTIME_FIX_REQUIRED": "El motor de la palabra de activación es incompatible. Pulsa “Reparar recursos”.",
+        "resourceReason_WAKE_WORD_MODEL_MISSING": "Modelo sin descargar",
+        "resourceReason_WAKE_WORD_RUNTIME_MISSING": "Motor ausente",
+        "resourceReason_WAKE_WORD_RUNTIME_FIX_REQUIRED": "Motor incompatible",
         "resourceReason_WAKE_WORD_WORKER_FAILED": "Error al preparar la activación. Comprueba el modelo y el componente.",
         "activationReason_wake_word_prepare_failed": "Error al preparar la activación. Comprueba el modelo y el componente.",
         "activationReason_activation_queue_overflow": "La cola de audio se desbordó. Reintenta la activación.",
@@ -4441,21 +4453,21 @@
         "activationReason_output_handoff_failed": "Error de salida de voz. Reintenta la activación.",
         "activationReason_output_delivery_failed": "Error de salida de voz. Reintenta la activación.",
         "resourceRepairButton": "Reparar recursos",
-        "resourceLocation": "Haz clic en «Comprobar y cargar recursos» para preparar el reconocimiento de voz. Los modelos se guardan en el equipo que ejecuta N.E.K.O; la grabación usa el micrófono del dispositivo que estás usando.",
+        "resourceLocation": "Los modelos se guardan en el equipo con N.E.K.O. y se graba con este micrófono",
         "activationRestart": "Reiniciar sesión de voz",
         "activationRestartRequired": "Cierra el micrófono y usa el botón principal del micrófono para iniciar una nueva sesión de voz. El audio anterior no se reenviará.",
         "activationReason_voice_session_restart_required": "Cierra y vuelve a abrir el micrófono para iniciar una nueva sesión. El audio anterior no se reenviará.",
         "resourceReason_WAKE_WORD_MODEL_INVALID": "Los archivos del modelo están dañados. Descarga y valida el modelo completo de nuevo.",
-        "resourceReason_WAKE_WORD_PLATFORM_UNSUPPORTED": "Esta plataforma no admite el componente de activación. Usa un servidor compatible.",
+        "resourceReason_WAKE_WORD_PLATFORM_UNSUPPORTED": "Esta plataforma no admite el componente de activación; usa una versión compatible de N.E.K.O.",
         "activationReason_WAKE_WORD_MODEL_INVALID": "Los archivos del modelo están dañados. Descarga y valida el modelo completo de nuevo.",
-        "activationReason_WAKE_WORD_PLATFORM_UNSUPPORTED": "Esta plataforma no admite el componente de activación. Usa un servidor compatible.",
+        "activationReason_WAKE_WORD_PLATFORM_UNSUPPORTED": "Esta plataforma no admite el componente de activación; usa una versión compatible de N.E.K.O.",
         "activationReason_runtime_creation_failed": "No se pudo iniciar la activación por voz. Revisa los recursos e inténtalo de nuevo.",
         "activationReason_prepare_failed": "Falló la preparación de la activación por voz. Revisa los recursos e inténtalo de nuevo.",
         "activationReason_voice_cleanup_timeout": "La sesión de voz anterior no se detuvo a tiempo. Cierra y vuelve a abrir el micrófono.",
-        "resourceAppRepairHelp": "Esta página no puede restaurar CAM++, Silero o RNNoise incluidos en la aplicación. Busca actualizaciones en Ajustes → Acerca de de la aplicación de escritorio, o reinstala la aplicación que ejecuta el backend. Para servidores remotos, contacta al administrador.",
-        "resourceReason_resource_cache_full": "La caché de recursos está llena. Detén todos los procesos del backend y pide al administrador que elimine versiones antiguas sin uso en N.E.K.O/voice-resources antes de reintentar. Conserva la versión indicada por current.json y la preferencia de activación.",
+        "resourceAppRepairHelp": "Esta página no puede restaurar CAM++, Silero o RNNoise incluidos en la aplicación. Busca actualizaciones en Ajustes → Acerca de de la aplicación de escritorio o reinstala N.E.K.O.; si se ejecuta en otro equipo, contacta a quien lo administra.",
+        "resourceReason_resource_cache_full": "La caché de recursos está llena. Cierra todos los procesos de N.E.K.O., elimina versiones antiguas sin uso en N.E.K.O/voice-resources (conservando la versión de current.json y la preferencia de activación) y vuelve a intentarlo.",
         "resourceReason_resource_prepare_timeout": "La preparación de recursos agotó el tiempo límite. Revísalos e inténtalo de nuevo.",
-        "resourceReason_resource_storage_unavailable": "El almacenamiento de modelos no está disponible. Revisa los permisos del backend y el espacio libre.",
+        "resourceReason_resource_storage_unavailable": "El almacenamiento de modelos no está disponible; revisa los permisos de carpeta y el espacio libre en el equipo con N.E.K.O.",
         "resourceReason_audio_processing_unavailable": "El procesamiento de audio no está disponible. Repara los modelos y componentes necesarios.",
         "resourceReason_model_unavailable": "El modelo necesario no está disponible. Sigue la guía de reparación."
     },
@@ -5236,7 +5248,9 @@
                 "files": " Archivos en conflicto: {{files}}",
                 "copies": " Algunos archivos de la carpeta del proyecto no se pudieron dejar como estaban; los originales están en: {{path}}",
                 "choices": " En la tarjeta del familiar puedes elegir: reintentar, descartar o encargarte tú.",
-                "choices_ask": " En la tarjeta del familiar puedes elegir: aplicar o descartar."
+                "choices_ask": " En la tarjeta del familiar puedes elegir: aplicar o descartar.",
+                "pr_approval": "El trabajo está listo y espera tu confirmación para crear un PR en borrador.",
+                "choices_pr_approval": " Abre la tarjeta del familiar para revisar el destino y confirmar la entrega."
             }
         }
     },

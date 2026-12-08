@@ -2261,10 +2261,10 @@
         "doubaoTtsApiRequired": "此功能需要豆包語音 API Key，請在 API 管理簿中填寫豆包語音(火山引擎) Key",
         "glmTtsApiRequired": "此功能需要智譜 GLM API Key，請在 API 設定中填寫智譜（GLM）Key",
         "vllmOmniNotice": "本地 vLLM-Omni 服務，無需 API Key，請確保已配置本地服務地址",
-        "vllmRefTextLabel": "參考音頻原文（vLLM-Omni 克隆必填，須與音頻內容嚴格對應）",
-        "vllmRefTextHint": "逐字輸入參考音頻裡說的話，文本與音頻不符會導致克隆音質下降",
+        "vllmRefTextLabel": "參考音訊原文（必填）",
+        "vllmRefTextHint": "逐字輸入參考音訊裡說的話，不符會影響克隆音質",
         "vllmRefTextPlaceholder": "例如：希望你以後能夠做的比我還好呦",
-        "vllmRefTextRequired": "請填寫參考音頻原文（vLLM-Omni 克隆必填）",
+        "vllmRefTextRequired": "請填寫參考音訊原文",
         "vllmRefTextTooLong": "vLLM-Omni 參考音頻原文過長，請控制在 100 字以內",
         "vllmCloneTtsDisabledWarning": "目前實際 TTS 設定為「{{provider}}」，但 TTS 已全域關閉。參考音訊已儲存至本機；請先啟用 TTS，並在 API 設置中配置 vLLM-Omni 後再試聽或使用此音色。",
         "vllmCloneCustomApiDisabledWarning": "目前實際 TTS 設定為「{{provider}}」，但「按功能單獨指定模型」已關閉。參考音訊已儲存至本機；請在 API 設定中開啟「按功能單獨指定模型」，並將語音合成切換為 vLLM-Omni 後再試聽或使用此音色。",
@@ -2292,13 +2292,23 @@
             "wenrounansheng": "溫柔男聲"
         },
         "selectFile": "選擇本地音頻文件（8秒最佳，請勿超過20秒，wav/mp3格式）",
-        "customPrefix": "自定義前綴（必填，用於區分音色）",
-        "customPrefixNote": "1-10 個字元，只能包含英文字母和數字，不能包含底線或空格",
+        "customPrefix": "自訂前綴（必填）",
+        "customPrefixNote": "只能包含英文字母和數字，不能包含空格等符號",
         "prefixPlaceholder": "1-10 個字元，僅限英文字母和數字",
         "voiceIdPlaceholder": "1-10 個字元，僅限英文字母和數字",
-        "doubaoSpeakerIdLabel": "豆包 Speaker ID（覆蓋已有 S_ 音色，必填）",
-        "doubaoSpeakerIdNote": "請先前往豆包語音控制台克隆音色並取得 S_ 開頭 Speaker ID；此處會覆蓋更新該已有音色，不會建立新的豆包音色 ID，例如 S_xeC2CDp72",
+        "doubaoSpeakerIdLabel": "豆包 Speaker ID（必填）",
+        "doubaoSpeakerIdNote": "覆蓋已有 S_ 音色",
         "doubaoSpeakerIdPlaceholder": "例如：S_xeC2CDp72",
+        "doubaoGuide": {
+            "trigger": "查看教學",
+            "title": "取得豆包 Speaker ID",
+            "lead": "NEKO 會直接覆蓋更新主控台已分配的 S_ 音色，不會自動建立新的豆包音色 ID。",
+            "step1": "開啟火山引擎豆包語音主控台，開通「聲音復刻」服務。",
+            "step2": "在主控台完成一次聲音復刻，複製分配到的 S_ 開頭 Speaker ID（如 S_xeC2CDp72）。",
+            "step3": "將該 ID 填回本頁並上傳參考音訊，提交後會覆蓋更新該音色。",
+            "openConsole": "開啟豆包語音主控台 ↗",
+            "dismiss": "知道了"
+        },
         "register": "注冊音色",
         "pleaseUploadFile": "請選擇音頻文件",
         "pleaseEnterPrefix": "請填寫自定義前綴",
@@ -2327,8 +2337,9 @@
         "voiceIdSaveRequestError": "voice_id自動保存請求出錯",
         "chooseFile": "選擇文件",
         "noFileSelected": "未選擇文件",
-        "refLanguage": "參考音頻語言（注意：不是目標音頻，是您上傳的參考音頻的語言）",
-        "refLanguageNote": "選擇您上傳的參考音頻的語言。",
+        "refLanguage": "參考音訊語言",
+        "refLanguageNote": "選擇上傳音訊的語種",
+        "refLanguageTooltip": "注意：這裡選的是上傳的參考音訊本身的語言，不是生成後的目標語言。",
         "lang": {
             "ch": "中文",
             "en": "英語",
@@ -2389,7 +2400,7 @@
         "cloneMethodDirectLink": "直連克隆",
         "directLinkUrl": "音訊直連URL（8秒最佳，請勿超過20秒，wav/mp3格式）",
         "directLinkPlaceholder": "https://example.com/audio.wav",
-        "directLinkHint": "輸入可公開存取的音訊檔案直鏈，系統將跳過上傳步驟直接使用該連結註冊音色",
+        "directLinkHint": "輸入可公開存取的音訊直鏈，跳過上傳直接註冊。",
         "voiceSource": "音色來源",
         "sourceClone": "聲音克隆",
         "sourceDesign": "聲音設計",
@@ -2397,9 +2408,9 @@
         "designPromptLabel": "描述想要設計的音色",
         "designPromptPlaceholder": "一位溫柔清澈、語氣自然的年輕女性聲音",
         "designHint": "只描述音色，不要描述角色設定。試聽使用與聲音克隆相同的模板。",
-        "designHintElevenlabs": "只描述音色，不要描述角色設定。ElevenLabs 要求描述長度為 {{min}}-{{max}} 個字元。",
+        "designHintElevenlabs": "只描述音色，不要描述角色設定（{{min}}-{{max}} 字元）。",
         "designLanguage": "音色語言傾向",
-        "designLanguageNote": "CosyVoice 聲音設計目前支援中文和英文語言傾向。",
+        "designLanguageNote": "目前支援中文和英文。",
         "designProviderUnsupported": "目前服務商暫不支援聲音設計。",
         "designPrefixInvalid": "前綴必須是 1-{{max}} 個字元，只能包含英文字母和數字，不能包含底線或空格。",
         "pleaseEnterDesignPrompt": "請描述想要設計的音色。",
@@ -3760,13 +3771,13 @@
         "refresh": "重新整理",
         "backToCharacterManager": "返回",
         "loadingSummary": "雲存檔摘要載入中...",
-        "emptyState": "目前沒有可顯示的角色摘要。",
+        "emptyState": "目前沒有可顯示的角色摘要",
         "providerAvailable": "雲存檔功能可用，可以手動產生或恢復單一角色快照。",
         "providerUnavailable": "雲存檔目前不可用，頁面只顯示本地摘要。",
         "providerSteamAutoCloudReady": "Steam Cloud 已連線。上傳會立即寫入本地雲快照，等你透過 Steam 離開遊戲後，Steam 會自動把該快照上傳到雲端。",
         "providerSteamAutoCloudOffline": "本地雲快照目前可用，但 Steam Cloud 還沒有連線。若希望 Steam 自動上傳或下載快照，請確認是從 Steam 啟動遊戲且帳號已登入。",
-        "providerSteamAutoCloudSourceLaunch": "目前這次執行是原始碼啟動，所以即使 Steam 已登入，也不能把這次運行視為 Steam Auto-Cloud 一定會執行上傳或下載。若要驗證跨裝置同步，請至少透過 Steam 或桌面啟動器啟動一次。",
-        "providerSnapshotScope": "目前頁面顯示的是這台裝置上已經落地的 cloudsave 暫存快照。",
+        "providerSteamAutoCloudSourceLaunch": "目前為開發模式：「生成快照」僅寫入本機暫存區，「套用快照」會用暫存快照覆蓋本機角色資料；兩者都不會直接同步到 Steam Cloud（退出時若 Steam 已登入可能由輔助工具同步）。完整自動同步請透過 Steam 啟動並正常退出。",
+        "providerSnapshotScope": "本頁用於管理各角色的本機與雲端存檔快照",
         "providerSnapshotSequence": "快照序號：{{sequence}}。",
         "providerSnapshotExportedAt": "匯出時間：{{time}}。",
         "providerSnapshotManualApply": "這台裝置上已經有更新的暫存快照，但執行中的資料仍要等你手動按下「套用快照」後才會變更。",
@@ -3774,22 +3785,22 @@
         "noCurrentCharacter": "目前角色：未設定",
         "nameConflictNotice": {
             "title": "重名提醒",
-            "bodyStorage": "雲存檔會以角色名稱作為單一角色槽位儲存，不會因為「來自創意工坊」或「自創角色」而自動分開。",
-            "bodyImpact": "如果兩個不同來源的角色重名，上傳或下載都會按同一個雲端角色處理，可能互相覆蓋角色設定、記憶目錄與雲端紀錄。",
-            "bodyAction": "同步前請先確認角色名稱唯一；若不是同一個角色，請先改名再上傳或下載。"
+            "bodyStorage": "同名角色會共用同一個雲存檔，同步前請先改名以免互相覆蓋",
+            "bodyImpact": "創意工坊與自創角色皆依角色名儲存；同名上傳或還原會直接覆蓋彼此的設定與記憶。",
+            "bodyAction": "若兩者並非同一角色，請先在角色管理中改名後再同步。"
         },
         "group": {
             "count": "{{count}} 項",
             "workshopTitle": "創意工坊來源角色",
-            "workshopDescription": "這裡集中顯示本地或雲端任一側已確認來源於 Steam 創意工坊的角色。僅僅把目前模型切換為創意工坊資源，不會把自建角色歸入這裡。",
+            "workshopDescription": "源自 Steam 創意工坊的角色，僅換用工坊模型的自建角色不計入",
             "otherTitle": "我的角色",
-            "otherDescription": "這裡顯示自建角色或其他非創意工坊來源的角色。目前模型資源來源會在詳情中單獨顯示。"
+            "otherDescription": "自建或其他非創意工坊來源角色，模型來源見詳情"
         },
         "resourceRecoveryTitle": "資源恢復說明",
         "metaNoValue": "無",
         "warning": {
-            "local_resource_missing_on_this_device": "本地目前就缺少資源：此裝置缺少該角色所需的模型資源，請依上方資源來源提示恢復。",
-            "cloud_resource_may_be_missing_after_download": "雲端下載後可能仍缺少資源：該角色下載到此裝置後，模型資源可能仍需依來源手動恢復。"
+            "local_resource_missing_on_this_device": "本機缺少該角色模型，請依下方說明恢復",
+            "cloud_resource_may_be_missing_after_download": "恢復後需依來源補齊模型檔案"
         },
         "modelType": {
             "live2d": "Live2D",
@@ -3816,7 +3827,7 @@
             "notRecorded": "未記錄",
             "ready": "資源可直接使用",
             "import_required": "需要手動匯入資源",
-            "downloadable": "目前缺少資源，請結合創意工坊來源狀態判斷",
+            "downloadable": "缺少資源（需工坊恢復）",
             "missing": "僅恢復設定，資源仍缺失"
         },
         "workshopStatus": {
@@ -3837,108 +3848,108 @@
             "localReady": "本地資源仍可用",
             "cloudReady": "目前裝置已有對應的創意工坊資源",
             "localMissing": "本地資源缺失",
-            "cloudAfterDownload": "雲端下載後"
+            "cloudAfterDownload": "套用快照時"
         },
         "guidance": {
             "workshopReadyResubscribe": {
-                "title": "{{prefix}}，但目前不在有效訂閱狀態",
-                "bodyLocal": "目前裝置還能直接使用這套本地 Steam 創意工坊資源；但若日後本地快取遺失，通常需要重新訂閱對應條目後，才能再次恢復。",
-                "bodyCloud": "目前裝置已有這套 Steam 創意工坊資源可直接使用；但若日後本地快取遺失，通常需要先重新訂閱對應條目，才能再次恢復。"
+                "title": "{{prefix}}，但未訂閱",
+                "bodyLocal": "本機暫可用，若快取遺失需重新訂閱原 Steam 創意工坊條目。",
+                "bodyCloud": "本機已有快取可用，若日後遺失需重新訂閱原 Steam 創意工坊條目。"
             },
             "workshopReadyUnavailable": {
-                "title": "{{prefix}}，但原 Steam 創意工坊條目可能已刪除或下架",
-                "body": "目前裝置已有資源，所以角色現在仍可正常使用；但若日後本地快取遺失，通常無法再透過創意工坊自動恢復，只能依靠你自己的備份或手動匯入。"
+                "title": "{{prefix}}，原條目已失效",
+                "body": "本機暫可用，但原 Steam 創意工坊條目已失效，快取遺失後只能手動恢復。"
             },
             "workshopInstalled": {
-                "title": "{{prefix}}：目前裝置仍有有效的創意工坊資源",
-                "bodyLocal": "目前裝置仍偵測到該 Steam 創意工坊條目已安裝且仍訂閱，但角色綁定的模型檔案未命中。可能是資源目錄變動、更新未完成，或需要重新同步模型。",
-                "bodyCloud": "目前裝置仍偵測到該 Steam 創意工坊條目已安裝且仍訂閱。下載角色資料後，通常可透過既有恢復流程補齊；若仍未恢復，可能需要重新同步模型。"
+                "title": "{{prefix}}：可重新同步模型",
+                "bodyLocal": "已訂閱該 Steam 創意工坊條目但未找到模型檔案，請等待更新或重新同步。",
+                "bodyCloud": "本機已訂閱該 Steam 創意工坊條目，恢復後可自動補齊模型。"
             },
             "workshopCacheOnly": {
-                "title": "{{prefix}}：裝置可能只剩舊快取，且已取消訂閱",
-                "bodyLocal": "目前裝置已不在訂閱狀態，且目前綁定檔案未命中。若這份舊快取也不可用，通常需要重新訂閱或手動匯入模型，不能再把它當成穩定的自動恢復來源。",
-                "bodyCloud": "目前裝置已不在訂閱狀態。下載角色資料後，若本機舊快取不足以恢復模型，通常需要重新訂閱對應的創意工坊條目，或改為手動匯入模型。"
+                "title": "{{prefix}}：僅剩舊快取",
+                "bodyLocal": "已取消訂閱且檔案缺失，請重新訂閱原 Steam 創意工坊條目或手動匯入模型。",
+                "bodyCloud": "已取消訂閱，恢復後若舊快取失效需重新訂閱 Steam 創意工坊條目或手動匯入。"
             },
             "workshopSubscribed": {
-                "title": "{{prefix}}：目前裝置仍已訂閱對應創意工坊條目",
-                "bodyLocal": "目前裝置仍訂閱該創意工坊條目，待 Steam 下載完成後通常可恢復；若長時間未恢復，可能是條目結構變更或需要重新同步模型。",
-                "bodyCloud": "目前裝置仍訂閱該創意工坊條目。下載角色資料後，待 Steam 下載完成，通常可以繼續恢復模型資源。"
+                "title": "{{prefix}}：等待 Steam 下載",
+                "bodyLocal": "已訂閱該 Steam 創意工坊條目，待 Steam 下載完成即可恢復。",
+                "bodyCloud": "已訂閱該 Steam 創意工坊條目，恢復後待 Steam 下載完成即可還原模型。"
             },
             "workshopResubscribe": {
-                "title": "{{prefix}}：需要重新訂閱原創意工坊條目",
-                "bodyLocal": "該角色原本來自 Steam 創意工坊，但目前裝置已不在訂閱狀態。若條目仍可存取，需要先重新訂閱，再嘗試恢復模型資源。",
-                "bodyCloud": "該雲端角色原本來自 Steam 創意工坊，但目前裝置未訂閱該條目。下載角色資料後，需要先重新訂閱，才能嘗試恢復模型資源。"
+                "title": "{{prefix}}：需重新訂閱",
+                "bodyLocal": "未訂閱原 Steam 創意工坊條目，重新訂閱後即可恢復模型。",
+                "bodyCloud": "雲端模型來自 Steam 創意工坊，套用後重新訂閱即可還原。"
             },
             "workshopUnavailable": {
-                "title": "{{prefix}}：該創意工坊條目目前已不可存取",
-                "bodyLocal": "該角色原本來自 Steam 創意工坊，但對應條目已刪除、下架或目前不可存取。此裝置無法再依創意工坊自動恢復，只能依靠手動備份或重新匯入模型資源。",
-                "bodyCloud": "該雲端角色原本來自 Steam 創意工坊，但對應條目已刪除、下架或目前不可存取。下載角色資料後，通常無法再依創意工坊自動恢復模型。"
+                "title": "{{prefix}}：原條目已失效",
+                "bodyLocal": "原 Steam 創意工坊條目已無法存取，僅能手動匯入或用備份恢復模型。",
+                "bodyCloud": "原 Steam 創意工坊條目已無法存取，恢復後無法自動還原模型。"
             },
             "workshopSteamUnavailable": {
-                "title": "{{prefix}}：目前無法確認創意工坊資源是否仍可恢復",
-                "body": "Steam 目前不可用、未登入，或 Steamworks 尚未初始化。待 Steam 恢復後，才能確認該條目是仍可重新下載，還是已不可用。"
+                "title": "{{prefix}}：暫時無法連線 Steam",
+                "body": "Steam 未就緒，恢復連線後才能確認該 Steam 創意工坊條目是否可下載。"
             },
             "workshopUnknown": {
-                "title": "{{prefix}}：創意工坊恢復狀態未確認",
-                "body": "目前還不能確認這個創意工坊條目是否仍可恢復，建議先到創意工坊頁面確認訂閱狀態與條目可用性。"
+                "title": "{{prefix}}：狀態未確認",
+                "body": "暫無法確認訂閱狀態，請前往 Steam 創意工坊核對。"
             },
             "localManualImport": {
-                "title": "本地資源：需要手動匯入本地模型",
-                "body": "目前裝置缺少該角色所需的本地匯入或外部模型，需要你手動匯入或移動模型檔案。"
+                "title": "缺少本地模型",
+                "body": "本機缺少該角色的手動匯入模型，請重新匯入模型檔案。"
             },
             "cloudManualImport": {
-                "title": "雲端下載後：需要手動匯入本地模型",
-                "body": "該雲端角色依賴本地匯入或外部模型。下載到目前裝置後，需要你手動匯入或移動對應模型檔案。"
+                "title": "恢復後需手動匯入模型",
+                "body": "雲端記錄使用手動模型，恢復後需在本機自行匯入模型檔案。"
             },
             "localManualSource": {
-                "title": "目前角色使用的是本地或手動模型",
-                "body": "雲存檔只會同步角色資料，不會帶上目前這套本地匯入或外部模型檔案。若其他裝置也要保留目前外觀，仍需要你自行準備並匯入模型。"
+                "title": "使用手動模型",
+                "body": "雲存檔只同步角色資料、不帶外觀模型"
             },
             "localModifiedModel": {
-                "title": "如果你替角色改過模型，需要注意",
-                "body": "如果這是你替原本可由創意工坊恢復的角色換過的模型，現在也會按「需要手動匯入本地模型」處理。上傳後，其他裝置下載這個角色時仍需要你自己補回這套模型檔案。"
+                "title": "已更換為手動模型",
+                "body": "雲存檔僅同步角色資料，上傳後其他裝置需自行匯入更換後的模型。"
             },
             "cloudManualSource": {
-                "title": "雲端角色目前記錄的是本地或手動模型",
-                "body": "下載這個雲端角色時，只會恢復角色資料，不會帶上目前記錄的本地匯入或外部模型檔案。目前裝置仍需要你自己準備並匯入對應模型。"
+                "title": "雲端使用手動模型",
+                "body": "雲存檔只同步角色資料、不帶外觀模型"
             },
             "localWorkshopOrigin": {
-                "title": "這個角色最初來自 Steam 創意工坊",
-                "body": "目前仍能對應到創意工坊角色來源，但現在綁定的模型已經是目前裝置上的本地或手動模型，而不是創意工坊路徑。雲存檔只會同步角色資料，不會上傳目前這套模型檔案。若其他裝置也要保留現在這套外觀，需要你手動匯入模型；若想回到創意工坊自動恢復鏈路，請切回上方顯示的創意工坊條目。"
+                "title": "模型已改為本地檔案",
+                "body": "角色源於 Steam 創意工坊，但目前綁定了本地模型。上傳不含模型檔案；切回原條目可恢復自動同步。"
             },
             "cloudWorkshopOrigin": {
-                "title": "這個雲端角色最初來自 Steam 創意工坊",
-                "body": "這個雲端角色是從創意工坊角色上傳而來，但目前記錄的模型已經是本地或手動模型，而不是創意工坊路徑。下載後只會恢復角色資料；若其他裝置也要保留目前這套模型，需要你手動準備模型檔案，並同時確認上方顯示的創意工坊來源狀態。"
+                "title": "雲端模型已改為本地檔案",
+                "body": "角色源於 Steam 創意工坊，但雲端綁定了本地模型。恢復後需自行準備模型檔案。"
             },
             "sourceDiverged": {
-                "title": "本地模型來源已不同於雲端",
-                "body": "本地目前用的是手動匯入或外部模型，而雲端記錄仍是 Steam 創意工坊來源。若繼續上傳，雲端也會改為只同步角色資料、不包含模型檔案。"
+                "title": "產生快照時：不含本地模型",
+                "body": "本地為手動模型，覆蓋雲端後將不再保留原 Steam 創意工坊關聯。"
             }
         },
         "hint": {
-            "uploadResubscribe": "\n目前本地角色雖然仍使用創意工坊資源，但目前裝置已不在有效訂閱狀態。其他裝置下載這個角色後，可能需要重新訂閱對應條目，才能恢復模型。",
-            "uploadUnavailable": "\n目前本地角色雖然仍能使用這套創意工坊資源，但原條目已不可存取。其他裝置下載這個角色後，通常無法再透過創意工坊自動恢復模型。",
-            "uploadUnconfirmed": "\n目前本地角色來自 Steam 創意工坊，但現在還不能確認其他裝置是否仍可透過創意工坊恢復模型。",
-            "uploadOriginResubscribe": "\n該角色原本來自 Steam 創意工坊，但目前綁定模型已經是本地或手動模型。其他裝置若要保留目前外觀，仍需要你準備這套模型檔案；若之後還想恢復原始創意工坊來源，通常也需要重新訂閱對應條目。",
-            "uploadOriginUnavailable": "\n該角色原本來自 Steam 創意工坊，但原條目已不可存取，目前綁定模型也已經是本地或手動模型。其他裝置若要保留目前外觀，仍需要你準備這套模型檔案，而且通常也無法再透過創意工坊自動恢復原始來源。",
-            "uploadOriginUnconfirmed": "\n該角色原本來自 Steam 創意工坊，但目前綁定模型已經是本地或手動模型。其他裝置若要保留目前外觀，仍需要你準備這套模型檔案，同時目前也還不能確認原始創意工坊條目是否仍可恢復。",
-            "downloadResubscribe": "\n該雲端角色原本來自 Steam 創意工坊，但目前裝置不在有效訂閱狀態。下載後通常需要先重新訂閱對應條目，才能恢復模型。",
-            "downloadUnavailable": "\n該雲端角色原本來自 Steam 創意工坊，但目前條目已不可存取。下載後通常無法再透過創意工坊自動恢復模型。",
-            "downloadUnconfirmed": "\n該雲端角色原本來自 Steam 創意工坊，但目前還不能確認該條目是否仍可恢復。",
-            "downloadOriginResubscribe": "\n該雲端角色原本來自 Steam 創意工坊，但目前記錄的綁定模型已經是本地或手動模型。下載後你仍需要自己準備目前這套模型檔案；若之後還想恢復原始創意工坊來源，通常也需要重新訂閱對應條目。",
-            "downloadOriginUnavailable": "\n該雲端角色原本來自 Steam 創意工坊，但原條目已不可存取，目前記錄的綁定模型也已經是本地或手動模型。下載後你仍需要自己準備目前這套模型檔案，而且通常也無法再透過創意工坊自動恢復原始來源。",
-            "downloadOriginUnconfirmed": "\n該雲端角色原本來自 Steam 創意工坊，但目前記錄的綁定模型已經是本地或手動模型。下載後你仍需要自己準備目前這套模型檔案，同時目前也還不能確認原始創意工坊條目是否仍可恢復。"
+            "uploadResubscribe": "\n目前未訂閱該 Steam 創意工坊條目，其他裝置恢復時需重新訂閱。",
+            "uploadUnavailable": "\n原 Steam 創意工坊條目已失效，其他裝置將無法自動還原模型。",
+            "uploadUnconfirmed": "\n暫無法確認其他裝置能否透過 Steam 創意工坊還原模型。",
+            "uploadOriginResubscribe": "\n目前綁定本地模型（不含模型檔案）；若需還原原 Steam 創意工坊模型，需重新訂閱。",
+            "uploadOriginUnavailable": "\n目前綁定本地模型（不含模型檔案），且原 Steam 創意工坊條目已失效。",
+            "uploadOriginUnconfirmed": "\n目前綁定本地模型（不含模型檔案），原 Steam 創意工坊狀態未確認。",
+            "downloadResubscribe": "\n雲端模型來自 Steam 創意工坊（目前未訂閱），恢復後需重新訂閱才能顯示。",
+            "downloadUnavailable": "\n原 Steam 創意工坊條目已失效，恢復後無法自動還原模型。",
+            "downloadUnconfirmed": "\n暫無法確認原 Steam 創意工坊條目是否仍可恢復。",
+            "downloadOriginResubscribe": "\n雲端使用本地模型，恢復後需自行準備檔案；若需還原原 Steam 創意工坊外觀，請重新訂閱。",
+            "downloadOriginUnavailable": "\n雲端使用本地模型且原 Steam 創意工坊條目已失效，恢復後需自行準備檔案。",
+            "downloadOriginUnconfirmed": "\n雲端使用本地模型，恢復後需自行準備檔案，原 Steam 創意工坊狀態未確認。"
         },
         "confirm": {
-            "uploadOverwrite": "這會覆蓋本地雲快照中同名角色的紀錄，不會立刻改動本地角色，也不會包含模型資源本體。",
-            "uploadNew": "這會把本地該角色寫入本地雲快照快取，不會包含模型資源本體。",
-            "uploadManualAsset": "\n目前本地角色使用的是手動匯入或外部模型。上傳後，其他裝置下載這個角色時仍需要你自己匯入這套模型檔案。",
-            "uploadFinal": "\n確定繼續產生 Steam Cloud 快照嗎？",
-            "downloadOverwrite": "這會使用目前裝置上已同步到本地的雲快照，覆蓋本地同名角色設定與記憶目錄，不會自動下載模型資源，並會先建立本地備份。",
-            "downloadNew": "這會把目前裝置上已同步到本地的雲快照恢復到本地，不會自動下載模型資源，並會先建立本地備份。",
-            "downloadManualAsset": "\n該雲端角色依賴手動匯入或外部模型。下載後，如目前裝置沒有這套模型檔案，仍需要你手動匯入或移動資源。",
-            "downloadFinal": "\n確定繼續從 Steam Cloud 快照恢復嗎？",
-            "forceTerminateSession": "角色「{{name}}」目前有活躍會話。\n終止會話後，目前對話內容將遺失，但雲端存檔下載可以繼續。\n\n是否終止會話並繼續下載？"
+            "uploadOverwrite": "將覆蓋本地雲快照中的同名角色（不影響本地資料）。",
+            "uploadNew": "將把該角色寫入本地雲快照。",
+            "uploadManualAsset": "\n該角色使用手動模型，其他裝置恢復後需自行匯入模型檔案。",
+            "uploadFinal": "\n確定產生 Steam Cloud 快照嗎？",
+            "downloadOverwrite": "將用雲快照覆蓋本地設定與記憶（會先自動備份）。",
+            "downloadNew": "將把雲快照恢復到本地（會先自動備份）。",
+            "downloadManualAsset": "\n該角色使用手動模型，恢復後需在本機自行準備模型檔案。",
+            "downloadFinal": "\n確定從 Steam Cloud 快照恢復嗎？",
+            "forceTerminateSession": "「{{name}}」目前有活躍會話。終止後目前對話將遺失，確定終止並繼續嗎？"
         },
         "dialog": {
             "providerUnavailable": "雲存檔提供方目前不可用，請稍後再試。",
@@ -4191,10 +4202,10 @@
         "title": "Owner 聲紋",
         "profileStatus": "聲紋狀態",
         "localOnly": "所有音訊皆在本機服務中處理",
-        "processingLocation": "本機服務指執行本頁 N.E.K.O. 後端的主機；遠端部署時，音訊會傳送至該主機。",
-        "privacyTitle": "三段參考錄音和一段驗證錄音",
-        "privacyBody": "使用同一支麥克風，以自然音量朗讀完整句子，完成三段參考錄音和一段驗證錄音。所有音訊皆在本機服務中處理，僅在後端人聲與聲紋校驗通過後加密儲存聲紋。",
-        "activeRecordingBody": "請按平時的音量和語速朗讀下面的完整句子。實際採集滿 1.5 秒後可提交，是否接受由後端人聲與聲紋校驗決定。",
+        "processingLocation": "識別原理：前 3 段提取你的聲音特徵，第 4 段覆核一致性；音訊由執行 N.E.K.O. 的電腦處理，只保留加密聲紋、不存原始錄音。",
+        "privacyTitle": "請錄製三段參考和一段驗證錄音",
+        "privacyBody": "錄下你的聲音特徵後，她能認出是你說話來啟用對話（啟用期間也可能收到附近其他聲音）。錄音在執行 N.E.K.O. 的電腦上處理（若 N.E.K.O. 執行在另一台電腦，音訊會傳送到那台電腦），校驗通過後僅加密儲存聲紋，不留原始錄音。",
+        "activeRecordingBody": "請按平時的音量和語速朗讀下面的完整句子",
         "recordingHints": "錄音提示",
         "progressLabel": "聲紋錄入進度",
         "hintSameMicrophone": "持續使用同一支麥克風",
@@ -4220,7 +4231,7 @@
         "verificationScoreLabel": "最低聲紋相似度",
         "verificationSavedStatus": "Owner 聲紋已儲存，聲紋啟用已開啟。",
         "enrollAndEnable": "錄入並啟用聲紋",
-        "continueEnrollment": "繼續目前錄入",
+        "continueEnrollment": "繼續錄入",
         "segmentProgress": "第 {{current}}/{{total}} 段",
         "phaseCollectingReference": "正在收集參考語音",
         "phaseCheckingConsistency": "正在檢查幾段聲音是否一致",
@@ -4230,9 +4241,9 @@
         "preparingRecording": "準備錄音…",
         "recordingStartsInSeconds": "{{seconds}} 秒後開始",
         "recording": "正在錄音…",
-        "finish": "說完了，儲存",
+        "finish": "說完了",
         "finishTooSoon": "錄音尚未滿 1.5 秒，請繼續錄製。",
-        "recordingRule": "自然朗讀完整句子，實際採集滿 1.5 秒後可提交校驗，並不保證通過。系統會補齊分析所需時長（前 3 段到 3 秒，第 4 段到 5 秒）。",
+        "recordingRule": "錄音貼士：用平時聊天的麥克風、自然音量讀完完整句子（每段滿 1.5 秒即可提交）；太輕、太短或環境太吵會校驗失敗，重錄目前段落即可。",
         "voiceWaiting": "等待說話",
         "voiceDetected": "偵測到聲音",
         "voiceQuiet": "聲音偏小，請靠近麥克風",
@@ -4242,7 +4253,7 @@
         "delete": "刪除聲紋",
         "reenroll": "重新錄入",
         "filterLabel": "聲紋啟用語音對話",
-        "filterHelp": "聲紋驗證通過後啟用對話；若已設定本機喚醒詞且偵測器就緒，命中也可直接啟用，無需確認說話者身分。啟用期間可以直接接話，也會接收附近其他人的聲音；連續 30 秒無人聲後重新等待啟用。",
+        "filterHelp": "辨識到你的聲音或喚醒詞後開啟對話，30 秒無人聲後重新等待",
         "recordingSeconds": "{{seconds}} 秒",
         "saving": "正在加密保存並啟用…",
         "profileReady": "Owner 聲紋已保存，聲紋啟用已開啟",
@@ -4255,7 +4266,7 @@
         "reasonSecureStorageUnavailable": "安全儲存不可用，無法啟動聲紋啟用，待機音訊不會上傳",
         "reasonEnrollmentActive": "正在錄入新聲紋；完成前不會啟動聲紋啟用，待機音訊不會上傳",
         "reasonRuntimeDegraded": "聲紋啟用執行環境暫時不可用，待機音訊不會上傳",
-        "reasonUnsupportedAsrRoute": "聲紋已保存，但語音鏈路尚未載入聲紋啟用；請重新啟動語音鏈路或後端後重試。載入完成前，待機音訊不會上傳。",
+        "reasonUnsupportedAsrRoute": "聲紋已保存，但語音服務尚未載入聲紋啟用；請重新啟動 N.E.K.O. 或語音對話後重試。載入完成前，待機音訊不會上傳。",
         "featureDisabled": "聲紋功能目前已關閉，無法錄入或開啟聲紋啟用；已儲存的聲紋仍可刪除。",
         "sessionWaiting": "等待你說話來啟用語音對話",
         "sessionActive": "語音對話已啟用",
@@ -4306,44 +4317,45 @@
         "inputSetupTitle": "麥克風與試錄",
         "inputSettings": "麥克風設定",
         "resourceSettingsTitle": "資源與喚醒設定",
+        "resourceDetailsToggle": "元件明細與喚醒詞",
         "setupGuideTitle": "使用說明",
-        "setupGuideVoiceNotesTitle": "聲紋說明",
+        "setupGuideVoiceNotesTitle": "聲紋原理與錄音貼士",
         "setupGuideDismiss": "知道了",
-        "setupGuideResources": "首次使用，請先點擊「檢查並載入資源」，等待聲紋錄入資源就緒。",
-        "setupGuideInput": "在展開的麥克風設定中選擇輸入裝置，點擊「啟用麥克風並試錄」。通過後設定會自動收起，可點擊「麥克風設定」重新調整。",
-        "setupGuideEnrollment": "點擊「開始錄入」，依提示完成 3 段參考錄音和 1 段驗證錄音。",
-        "resourcesChecking": "錄入資源尚未確認，請檢查並載入。",
+        "setupGuideResources": "首次使用請先點擊「檢查資源」，準備好本地聲紋辨識組件",
+        "setupGuideInput": "選擇常用的麥克風並試錄一句，確認收音清晰",
+        "setupGuideEnrollment": "點擊「開始錄入」，按提示自然朗讀 4 句話即可完成",
+        "resourcesChecking": "錄入資源尚未確認，請點擊「檢查資源」",
         "resourcesReady": "聲紋錄入資源已就緒",
-        "resourcesReadyWakeRepair": "聲紋錄入資源已就緒；喚醒元件需要修復，請點選「修復資源」。",
-        "resourcesNeeded": "錄入資源尚未就緒，請檢查並載入資源。",
-        "resourcesNeedRepair": "錄入所需資源缺失或無法使用，請點選「修復資源」。",
-        "wakeOptional": "喚醒詞未啟用，不影響聲紋錄入。",
-        "wakeReady": "喚醒詞元件已就緒。",
-        "wakeNeedsResources": "喚醒詞已啟用，請先檢查並載入喚醒元件。",
-        "wakeNeedsRepair": "喚醒元件缺失或無法使用，請點選「修復資源」。",
-        "wakeNeedsModel": "喚醒詞已啟用，請下載喚醒詞模型。",
-        "downloadNeedsRuntime": "點擊「修復資源」，自動補齊喚醒執行元件和模型。",
-        "downloadNeedsWakeOn": "喚醒執行元件無法使用。請先啟用喚醒詞，再修復執行元件並下載模型。",
-        "setupBusy": "正在準備或檢查，請稍候。",
-        "setupConnectionFailed": "連線失敗，請點擊「重試連線」。",
-        "enrollmentReady": "試錄與資源檢查已通過，可以開始錄入。",
+        "resourcesReadyWakeRepair": "聲紋錄入資源已就緒；喚醒元件需要修復，請點選「修復資源」",
+        "resourcesNeeded": "錄入資源未就緒，請點擊「檢查資源」",
+        "resourcesNeedRepair": "錄入所需資源缺失或無法使用，請點選「修復資源」",
+        "wakeOptional": "喚醒詞未啟用，不影響聲紋錄入",
+        "wakeReady": "喚醒詞元件已就緒",
+        "wakeNeedsResources": "喚醒詞已啟用，請先點擊「檢查資源」",
+        "wakeNeedsRepair": "喚醒元件缺失或無法使用，修復後即可生效",
+        "wakeNeedsModel": "喚醒詞已啟用，請下載喚醒詞模型",
+        "downloadNeedsRuntime": "需先修復執行元件",
+        "downloadNeedsWakeOn": "需先啟用喚醒詞並修復執行元件",
+        "setupBusy": "正在準備或檢查，請稍候",
+        "setupConnectionFailed": "連線失敗，請點擊「重試連線」",
+        "enrollmentReady": "試錄與資源檢查已通過，可以開始錄入",
         "inputSelect": "麥克風",
         "inputActual": "實際輸入：",
         "inputNotOpened": "尚未啟用麥克風",
         "inputGain": "輸入增益",
         "inputVolume": "輸入音量",
-        "inputTestHelp": "試錄三秒，期間說「喂喂喂喂」或一句短話即可。試錄會停止關聯對話的麥克風，結束後不會自動恢復。",
-        "inputTest": "啟用麥克風並試錄",
-        "inputTesting": "正在試錄三秒，請說「喂喂喂喂」或一句短話。",
+        "inputTestHelp": "試錄會關閉主對話麥克風，結束後需手動恢復",
+        "inputTest": "開始試錄",
+        "inputTesting": "正在試錄（3 秒），請自然說一句話…",
         "inputPassed": "試錄通過。",
-        "inputTestRequired": "請先完成試錄，再開始錄入。",
+        "inputTestRequired": "請先完成試錄，再開始錄入",
         "inputRetestAfterResources": "資源操作會讓已通過的試錄失效，請重新試錄。",
         "inputChanged": "輸入設定已變更；如正在錄入，請取消後重新試錄。",
         "inputPreviewBusy": "正在進行輸入試錄，請完成或取消試錄後再開啟麥克風。",
         "inputFallback": "所選麥克風無法使用，已切換至顯示的裝置；請重新試錄。",
         "inputDefault": "系統預設裝置",
         "inputUnnamed": "麥克風 {{index}}",
-        "resourcePrepare": "檢查並載入資源",
+        "resourcePrepare": "檢查資源",
         "resourceReason_resource_model_repair_failed": "資源下載或驗證失敗。請檢查網路後重試「修復資源」；已驗證的下載會保留。",
         "resourceReason_resource_repair_unavailable": "目前的安裝方式不支援自動修復這些資源。請修復或更新 N.E.K.O. 服務安裝後重試。",
         "resourceRepairing": "正在修復資源…",
@@ -4363,13 +4375,13 @@
         "resourceRepairingHelp": "正在下載並驗證缺少的資源，完成後會自動載入檢查。取消會保留已驗證的下載。",
         "resourceCheckComplete": "檢查完成",
         "resourceCheckAttention": "檢查結束，仍需處理",
-        "resourceCompleteAutoClose": "此提示將在 5 秒後自動關閉。",
-        "resourcePreparing": "正在檢查並載入…",
+        "resourceCompleteAutoClose": "此提示將在 5 秒後自動關閉",
+        "resourcePreparing": "正在檢查…",
         "resourcePreparingHelp": "正在準備聲紋資源，完成後請在下方測試麥克風。首次載入可能需要一些時間。",
-        "resourcesReadyForInput": "資源已就緒，請在下方選擇麥克風並完成試錄。",
+        "resourcesReadyForInput": "資源已就緒，請在下方選擇麥克風並完成試錄",
         "resourceDownload": "下載喚醒詞模型",
         "resourceCancel": "取消資源操作",
-        "resourceRepair": "請檢查或修復此資源。",
+        "resourceRepair": "需重新檢查或修復",
         "wakeEnable": "啟用喚醒詞",
         "activationTitle": "聲紋啟用",
         "activationRetry": "重試啟用",
@@ -4414,9 +4426,9 @@
         "inputReason_preview_owner_changed": "試錄工作階段已失效，請重新點擊「啟用麥克風並試錄」。",
         "inputReason_preview_not_ready": "試錄工作階段已失效，請重新點擊「啟用麥克風並試錄」。",
         "inputReason_capture_cancelled": "輸入已變更，請重新試錄並開始錄入。",
-        "resourceReason_WAKE_WORD_MODEL_MISSING": "喚醒詞模型缺少，請下載模型。",
-        "resourceReason_WAKE_WORD_RUNTIME_MISSING": "喚醒執行元件缺失，請點擊「修復資源」。",
-        "resourceReason_WAKE_WORD_RUNTIME_FIX_REQUIRED": "喚醒執行元件不相容，請點擊「修復資源」。",
+        "resourceReason_WAKE_WORD_MODEL_MISSING": "尚未下載模型",
+        "resourceReason_WAKE_WORD_RUNTIME_MISSING": "執行元件缺失",
+        "resourceReason_WAKE_WORD_RUNTIME_FIX_REQUIRED": "執行元件不相容",
         "resourceReason_WAKE_WORD_WORKER_FAILED": "喚醒準備失敗，請檢查模型與執行元件。",
         "activationReason_wake_word_prepare_failed": "喚醒準備失敗，請檢查模型與執行元件。",
         "activationReason_activation_queue_overflow": "音訊佇列已溢位，請重試啟用。",
@@ -4441,21 +4453,21 @@
         "activationReason_output_handoff_failed": "語音輸出失敗，請重試啟用。",
         "activationReason_output_delivery_failed": "語音輸出失敗，請重試啟用。",
         "resourceRepairButton": "修復資源",
-        "resourceLocation": "點選「檢查並載入資源」準備聲紋辨識。模型存放在執行 N.E.K.O. 的電腦上，錄音使用你目前裝置的麥克風。",
+        "resourceLocation": "模型保存在執行 N.E.K.O. 的電腦上，錄音使用目前裝置的麥克風",
         "activationRestart": "重新開啟語音對話",
         "activationRestartRequired": "請關閉麥克風，再用主麥克風按鈕重新開啟語音工作階段。舊音訊不會重送。",
         "activationReason_voice_session_restart_required": "請關閉並重新開啟麥克風，開始新的語音對話；不會重送先前的音訊。",
         "resourceReason_WAKE_WORD_MODEL_INVALID": "喚醒詞模型檔案損壞，請重新下載並驗證完整模型。",
-        "resourceReason_WAKE_WORD_PLATFORM_UNSUPPORTED": "此平台不支援喚醒執行元件，請使用受支援的後端版本。",
+        "resourceReason_WAKE_WORD_PLATFORM_UNSUPPORTED": "此平台不支援喚醒執行元件，請使用受支援的 N.E.K.O. 版本",
         "activationReason_WAKE_WORD_MODEL_INVALID": "喚醒詞模型檔案損壞，請重新下載並驗證完整模型。",
-        "activationReason_WAKE_WORD_PLATFORM_UNSUPPORTED": "此平台不支援喚醒執行元件，請使用受支援的後端版本。",
+        "activationReason_WAKE_WORD_PLATFORM_UNSUPPORTED": "此平台不支援喚醒執行元件，請使用受支援的 N.E.K.O. 版本",
         "activationReason_runtime_creation_failed": "語音啟動實例啟動失敗，請檢查資源後重試。",
         "activationReason_prepare_failed": "語音啟動準備失敗，請檢查資源後重試。",
         "activationReason_voice_cleanup_timeout": "舊語音工作階段未能及時停止，請關閉並重新開啟麥克風。",
-        "resourceAppRepairHelp": "本頁無法補齊安裝套件中的 CAM++、Silero 或 RNNoise。請在桌面端「設定 → 關於」檢查更新，或重新安裝實際執行後端的應用；遠端部署請聯絡服務維護人員。",
-        "resourceReason_resource_cache_full": "資源快取已滿。請停止所有後端程序，由維護人員清理 N.E.K.O/voice-resources 下未使用的歷史版本後重試，保留 current.json 指向的版本和啟用偏好。",
+        "resourceAppRepairHelp": "本頁無法補齊安裝套件中的 CAM++、Silero 或 RNNoise。請在桌面端「設定 → 關於」檢查更新，或重新安裝執行 N.E.K.O. 的應用；如果執行在另一台電腦上，請聯絡該裝置的維護人員。",
+        "resourceReason_resource_cache_full": "資源快取已滿。請先關閉所有 N.E.K.O. 程式，清理 N.E.K.O/voice-resources 下未使用的歷史版本後重試，並保留 current.json 指向的版本與啟用偏好。",
         "resourceReason_resource_prepare_timeout": "資源準備逾時，請檢查資源後重試。",
-        "resourceReason_resource_storage_unavailable": "模型儲存不可用，請檢查後端目錄權限和剩餘空間。",
+        "resourceReason_resource_storage_unavailable": "模型儲存不可用，請檢查執行 N.E.K.O. 電腦上的目錄權限和剩餘空間",
         "resourceReason_audio_processing_unavailable": "音訊處理不可用，請修復所需模型和執行元件。",
         "resourceReason_model_unavailable": "所需模型不可用，請依修復指南處理。"
     },
@@ -5236,7 +5248,9 @@
                 "files": "撞了的檔案：{{files}}",
                 "copies": "專案目錄裡有檔案沒能恢復原樣，原件留在：{{path}}",
                 "choices": "可以在使魔的卡片上選：再試一次、不要了、我自己處理。",
-                "choices_ask": "可以在使魔的卡片上選：合回、不要了。"
+                "choices_ask": "可以在使魔的卡片上選：合回、不要了。",
+                "pr_approval": "工作已完成，等待你確認建立草稿 PR。",
+                "choices_pr_approval": "請在使魔卡片上核對目標並確認交付。"
             }
         }
     },

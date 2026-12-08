@@ -1182,6 +1182,38 @@ async def test_a_worktree_left_half_made_is_made_anew_when_its_commission_starts
     first = await host.ledger.get_session((await host.ledger.get(one.commission_id)).session_id)
     assert await host.task_agents._tree_to_work_in(commission, first, str(workdir), True) is None
 
+    project_file = host.space._paths().project_file("Shop site")
+    saved_settings = project_file.read_text(encoding="utf-8")
+    created = trees.creates
+    for invalid_settings in (
+        '{"pr_delivery":',
+        '[{"pr_delivery":{"remote":"origin"}}]',
+        json.dumps({**json.loads(saved_settings), "pr_delivery": {"remote": "--invalid"}}),
+    ):
+        project_file.write_text(invalid_settings, encoding="utf-8")
+        with pytest.raises(RuntimeError, match="delivery settings cannot be read"):
+            await host.task_agents._tree_to_work_in(commission, kept, str(workdir), True)
+        assert trees.creates == created and not await host.ledger.trees()
+    project = await host.space.get_project("Shop site")
+    assert project.workdir == str(workdir)
+    await host.space.describe_project("Shop site", "Updated description", by="user")
+    assert json.loads(project_file.read_text(encoding="utf-8"))["pr_delivery"] == {"remote": "--invalid"}
+    repaired = await host.space.set_project_pr_delivery("Shop site", None)
+    assert repaired.description == "Updated description" and repaired.invalid_pr_delivery is None
+    assert json.loads(project_file.read_text(encoding="utf-8")).get("pr_delivery") is None
+
+    project_file.write_text('{"description": "legacy",}', encoding="utf-8")
+    local_tree = await host.task_agents._tree_to_work_in(commission, kept, str(workdir), True)
+    assert local_tree is not None and not local_tree.pr_repository
+    await host.task_agents._remove_tree(local_tree)
+    project_file.write_text(saved_settings, encoding="utf-8")
+
+    stray_commission = dataclasses.replace(commission, project="stray:notes")
+    stray_session = dataclasses.replace(kept, project="stray:notes")
+    stray_tree = await host.task_agents._tree_to_work_in(stray_commission, stray_session, str(workdir), True)
+    assert stray_tree is not None and not stray_tree.pr_repository
+    await host.task_agents._remove_tree(stray_tree)
+
     # One left half made under another session's name (the commission went on to this one since),
     # where no other can be made: this session has none, and is not taken for one that works in one.
     await host.ledger.add_tree(

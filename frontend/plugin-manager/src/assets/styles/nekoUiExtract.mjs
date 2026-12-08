@@ -118,6 +118,8 @@ export const REQUIRED_BLACKGOLD_TOKENS = [
   '[data-theme="dark"][data-nk-palette="blackgold"]',
   '--nk-lit-a: #ffe3a0',
   '--nk-primary-ink: #f5d488',
+  '--nk-tonal-hover-bg:',
+  '--nk-danger-hover-bg:',
 ]
 
 export const REQUIRED_PAW_TOKENS = [
@@ -200,72 +202,26 @@ export function extractNekoUiCore(sourceCss, options = {}) {
       ':is(.nk-starcorner, .nk-btn--primary, .el-button--primary)',
     )
 
-  const forwardCompatTokens = rewritten.includes('--nk-tonal-hover-bg:')
-    ? ''
-    : `\n:root, [data-theme="light"] {\n` +
-      `  --nk-type-page-title: var(--nk-fw-title) var(--nk-fs-xl) / 1.25 var(--nk-font-display);\n` +
-      `  --nk-type-page-title-track: calc(var(--nk-ls, 1) * .06em);\n` +
-      `  --nk-drop-shift: -8px;\n` +
-      `  --nk-tonal-hover-bg: rgb(64 197 241 / .28);\n` +
-      `  --nk-tonal-active-bg: rgb(64 197 241 / .34);\n` +
-      `  --nk-tonal-hover-ink: var(--nk-ink-ice);\n` +
-      `  --nk-tonal-active-ink: var(--nk-ink-ice);\n` +
-      `  --nk-tonal-hover-filter: none;\n` +
-      `  --nk-tonal-active-filter: none;\n` +
-      `  --nk-danger-hover-bg: rgb(214 58 87 / .18);\n` +
-      `  --nk-danger-active-bg: rgb(214 58 87 / .24);\n` +
-      `  --nk-danger-hover-ink: color-mix(in srgb, var(--nk-danger) 80%, var(--nk-ink-ice));\n` +
-      `  --nk-danger-active-ink: color-mix(in srgb, var(--nk-danger) 76%, var(--nk-ink-ice));\n` +
-      `  --nk-danger-hover-filter: none;\n` +
-      `  --nk-danger-active-filter: none;\n` +
-      `}\n[data-theme="dark"] {\n` +
-      `  --nk-drop-shift: -4px;\n` +
-      `  --nk-tonal-hover-bg: rgb(255 208 116 / .22);\n` +
-      `  --nk-tonal-active-bg: rgb(255 208 116 / .26);\n` +
-      `  --nk-tonal-hover-ink: initial;\n` +
-      `  --nk-tonal-active-ink: initial;\n` +
-      `  --nk-tonal-hover-filter: var(--nk-hover);\n` +
-      `  --nk-tonal-active-filter: var(--nk-hover);\n` +
-      `  --nk-danger-hover-bg: rgb(255 143 163 / .18);\n` +
-      `  --nk-danger-active-bg: rgb(255 143 163 / .20);\n` +
-      `  --nk-danger-hover-ink: var(--nk-danger);\n` +
-      `  --nk-danger-active-ink: var(--nk-danger);\n` +
-      `  --nk-danger-hover-filter: var(--nk-hover);\n` +
-      `  --nk-danger-active-filter: var(--nk-hover);\n` +
-      `}\n`
-
-  const finalCss = `${rewritten}${forwardCompatTokens}`
-
-  if (finalCss.includes('../assets/ui/')) {
+  if (rewritten.includes('../assets/ui/')) {
     throw new Error(
       '[neko-ui-core] Unresolved relative "../assets/ui/" URL remained after rewrite',
     )
   }
 
   for (const token of REQUIRED_CONTRACT_TOKENS) {
-    if (!finalCss.includes(token)) {
+    if (!rewritten.includes(token)) {
       throw new Error(
         `[neko-ui-core] Extracted CSS is missing required contract symbol: ${token}`,
       )
     }
   }
 
-  return finalCss
+  return rewritten
 }
 
 export function extractNekoUiBlackgold(sourceCss) {
   const block = pruneMainWindowOnly(sliceSection(sourceCss, NEKO_UI_BLACKGOLD_SECTION))
-  const fallbackHoverVars = block.includes('--nk-tonal-hover-bg')
-    ? ''
-    : [
-        '  --nk-tonal-hover-bg: rgb(240 192 98 / .22);',
-        '  --nk-tonal-active-bg: rgb(240 192 98 / .26);',
-        '  --nk-danger-hover-bg: rgb(255 154 144 / .18);',
-        '  --nk-danger-active-bg: rgb(255 154 144 / .20);',
-        '  --nk-danger-hover-ink: var(--nk-danger);',
-        '  --nk-danger-active-ink: var(--nk-danger);',
-      ].join('\n') + '\n'
-  const result = `${block}\nhtml:root[data-theme="dark"][data-nk-palette="blackgold"] {\n  --nk-nav-edge: color-mix(in srgb, var(--nk-line-strong) 55%, transparent);\n${fallbackHoverVars}}\n`
+  const result = `${block}\nhtml:root[data-theme="dark"][data-nk-palette="blackgold"] {\n  --nk-nav-edge: color-mix(in srgb, var(--nk-line-strong) 55%, transparent);\n}\n`
   for (const token of REQUIRED_BLACKGOLD_TOKENS) {
     if (!result.includes(token)) {
       throw new Error(
