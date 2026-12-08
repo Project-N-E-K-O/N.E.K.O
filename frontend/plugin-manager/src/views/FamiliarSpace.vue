@@ -357,7 +357,7 @@ onMounted(() => void load())
 <style scoped>
 .familiar-space { max-width: 1280px; margin: 0 auto; padding: var(--nk-s-6); }
 .page-heading { margin-bottom: 18px; }
-h1 { margin: 0 0 8px; font: var(--nk-type-title); letter-spacing: var(--nk-type-title-track); }
+h1 { margin: 0 0 8px; font: var(--nk-type-page-title); letter-spacing: var(--nk-type-page-title-track); }
 .page-heading p { margin: 0; color: var(--nk-ink-2); line-height: 1.6; }
 .layout { display: flex; gap: 18px; align-items: flex-start; }
 .scopes { flex: none; width: 230px; background: var(--nk-card); border: 1px solid var(--nk-card-edge); box-shadow: var(--nk-card-shadow); border-radius: var(--nk-r-card); padding: 8px; min-height: 120px; }

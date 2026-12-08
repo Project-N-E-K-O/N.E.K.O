@@ -1,35 +1,15 @@
-/** 公共样式原语（滚动条、.nk-card/.nk-accent-card/.nk-status/.nk-chip 与间距类）。 */
+/** 公共样式原语（滚动条、.nk-card/.nk-accent-card/.nk-status）。 */
 * { scrollbar-width: thin; scrollbar-color: var(--nk-line-strong) transparent; }
 ::-webkit-scrollbar { width: 6px; height: 6px; }
 ::-webkit-scrollbar-thumb { background: var(--nk-line-strong); border-radius: 3px; }
 
 .card-header { display: flex; justify-content: space-between; align-items: center; gap: var(--nk-s-3); }
-.nk-page-title { margin: 0; font: var(--nk-fw-title-strong) var(--nk-fs-xl) / 1.25 var(--nk-font-display); letter-spacing: var(--nk-type-title-track); color: var(--nk-ink); }
 .nk-card, .nk-accent-card { position: relative; border-radius: var(--nk-r-card); background: var(--nk-card); box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow); color: var(--nk-ink); }
 .nk-accent-card { overflow: hidden; }
 .nk-accent-card::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 3px; background: var(--nk-accent-color, var(--nk-primary)); pointer-events: none; }
 .nk-accent-card--warn { --nk-accent-color: var(--nk-warn); }
 .nk-accent-card--danger { --nk-accent-color: var(--nk-danger); }
-.nk-accent-card--ok { --nk-accent-color: var(--nk-ok); }
 
 .nk-status { display: inline-flex; align-items: center; gap: 8px; font: 500 var(--nk-fs-sm) / 1 var(--nk-font); color: var(--nk-status-c, var(--nk-ink-2)); }
 .nk-status::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--nk-status-c, var(--nk-ink-3)); box-shadow: 0 0 0 3px var(--nk-status-s, transparent); }
-.nk-status--ok { --nk-status-c: var(--nk-ok); --nk-status-s: var(--nk-ok-soft); }
 .nk-status--warn { --nk-status-c: var(--nk-warn); --nk-status-s: var(--nk-warn-soft); }
-.nk-status--danger { --nk-status-c: var(--nk-danger); --nk-status-s: var(--nk-danger-soft); }
-
-.nk-chip { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 9px; border-radius: var(--nk-r-pill); font: 500 var(--nk-fs-xs) / 1 var(--nk-font); letter-spacing: calc(var(--nk-ls, 1) * .08em); color: var(--nk-ink-2); background: var(--nk-surface-sunken); white-space: nowrap; }
-.nk-chip--lit { color: var(--nk-on-lit); background: var(--nk-lit); }
-.nk-chip--blue { color: var(--nk-primary-ink); background: var(--nk-primary-soft); }
-.nk-chip--ok { color: var(--nk-ok); background: var(--nk-ok-soft); }
-.nk-chip--warn { color: var(--nk-warn); background: var(--nk-warn-soft); }
-.nk-chip--danger { color: var(--nk-danger); background: var(--nk-danger-soft); }
-
-.text-center { text-align: center; }
-.text-right { text-align: right; }
-.mt-sm { margin-top: var(--nk-s-2); }
-.mt-md { margin-top: var(--nk-s-4); }
-.mt-lg { margin-top: var(--nk-s-6); }
-.mb-sm { margin-bottom: var(--nk-s-2); }
-.mb-md { margin-bottom: var(--nk-s-4); }
-.mb-lg { margin-bottom: var(--nk-s-6); }

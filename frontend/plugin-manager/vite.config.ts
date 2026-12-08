@@ -80,14 +80,15 @@ function nekoPawAutoImportPlugin(): Plugin {
         raw = code
       }
       if (/\bnk-(?:pawmark|check)\b/.test(raw)) {
+        // Append ESM imports at EOF (imports hoist) so earlier SFC lines keep 1:1 source-map line numbers.
         return {
-          code: `import '${VIRTUAL_NEKO_PAW_ID}';\nimport '@/assets/styles/el-skins/pawmark.css';\n${code}`,
+          code: `${code}\nimport '${VIRTUAL_NEKO_PAW_ID}';\nimport '@/assets/styles/el-skins/pawmark.css';\n`,
           map: null,
         }
       }
       if (/--nk-paw(?:-shadow)?-mask/.test(raw)) {
         return {
-          code: `import '${VIRTUAL_NEKO_PAW_ID}';\n${code}`,
+          code: `${code}\nimport '${VIRTUAL_NEKO_PAW_ID}';\n`,
           map: null,
         }
       }

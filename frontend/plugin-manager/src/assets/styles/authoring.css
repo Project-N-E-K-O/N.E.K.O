@@ -41,8 +41,8 @@
 .authoring-header__title h2 {
   margin: 0;
   min-width: 0;
-  font: var(--nk-type-title);
-  letter-spacing: var(--nk-type-title-track);
+  font: var(--nk-type-page-title);
+  letter-spacing: var(--nk-type-page-title-track);
   color: var(--nk-ink);
   white-space: nowrap;
   overflow: hidden;

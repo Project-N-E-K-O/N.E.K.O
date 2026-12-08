@@ -59,11 +59,15 @@ describe('晴窗与星辉 theme & palette framework', () => {
     expect(mountDarkMode().palette.value).toBe('xinghui')
   })
 
-  it('falls back to default palette for removed legacy or unknown values', () => {
+  it('falls back to default palette for removed legacy or unknown values and removes legacy storage keys', () => {
+    localStorage.setItem('neko-plugin-manager-light-palette', 'paper')
+    localStorage.setItem('neko-plugin-manager-dark-palette', 'graphite')
     localStorage.setItem(DARK_MODE_KEY, 'false')
     localStorage.setItem(LIGHT_PALETTE_KEY, 'paper')
     initDarkMode()
     expect(html.getAttribute('data-nk-palette')).toBe('qingchuang')
+    expect(localStorage.getItem('neko-plugin-manager-light-palette')).toBeNull()
+    expect(localStorage.getItem('neko-plugin-manager-dark-palette')).toBeNull()
 
     localStorage.setItem(DARK_MODE_KEY, 'true')
     localStorage.setItem(DARK_PALETTE_KEY, 'graphite')

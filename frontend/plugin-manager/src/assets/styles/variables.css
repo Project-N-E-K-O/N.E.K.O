@@ -5,10 +5,7 @@ html:root {
   --nk-nav-veil: linear-gradient(180deg, color-mix(in srgb, var(--nk-sky-a) calc((1 - var(--nk-refract-opacity, 0) * .26) * 100%), transparent) 20%, color-mix(in srgb, var(--nk-sky-b) calc((1 - var(--nk-refract-opacity, 0) * .26) * 100%), transparent) 90%);
   --nk-nav-shade: color-mix(in srgb, var(--nk-ink-ice) 22%, transparent);
   --nk-nav-edge: transparent;
-  --nk-tonal-bg-hover: color-mix(in srgb, var(--nk-primary) 26%, transparent);
-  --nk-danger-bg-hover: color-mix(in srgb, var(--nk-danger) 19%, transparent);
-  --nk-secondary-bg-hover: color-mix(in srgb, var(--nk-primary) 10%, var(--nk-surface-2));
-  --nk-soft-btn-filter-hover: none;
+  --nk-secondary-hover-bg: color-mix(in srgb, var(--nk-ink-ice) 6%, var(--nk-surface-2));
 
   --code-key: #215f97;
   --code-string: #0f7550;
@@ -77,10 +74,7 @@ html:root {
 html:root[data-theme="dark"] {
   --nk-nav-shade: transparent;
   --nk-nav-edge: var(--nk-line);
-  --nk-tonal-bg-hover: var(--nk-primary-soft);
-  --nk-danger-bg-hover: var(--nk-danger-soft);
-  --nk-secondary-bg-hover: var(--nk-surface-2);
-  --nk-soft-btn-filter-hover: var(--nk-hover);
+  --nk-secondary-hover-bg: var(--nk-surface-2);
   --code-key: #ffd88a;
   --code-string: #7ee2b4;
   --code-number: #d8c6ff;

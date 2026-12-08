@@ -224,6 +224,7 @@ describe('titlebar refresh through the real plugin store', () => {
     const themeBtn = root.querySelector('[data-testid="theme-switcher"]') as HTMLButtonElement
     expect(themeBtn).toBeTruthy()
     expect(themeBtn.getAttribute('aria-label')).toBe('common.switchToDark')
+    expect(themeBtn.hasAttribute('aria-pressed')).toBe(false)
     themeBtn.click()
     await nextTick()
     expect(themeToggleSpy).toHaveBeenCalledOnce()

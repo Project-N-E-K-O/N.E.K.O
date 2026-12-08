@@ -27,5 +27,12 @@
 .nk-pawmark.is-just-unlit::before, .nk-pawmark.is-just-unlit::after { animation: nk-paw-lift var(--nk-t-paw-lift) ease-in both; }
 
 @media (prefers-reduced-motion: reduce) {
-  :is(.nk-pawmark, .nk-pawmark::before, .nk-pawmark::after) { transition: none !important; animation: none !important; }
+  .nk-pawmark,
+  .nk-pawmark.is-just-lit,
+  .nk-pawmark::before,
+  .nk-pawmark::after,
+  .nk-pawmark.is-just-lit::before,
+  .nk-pawmark.is-just-lit::after,
+  .nk-pawmark.is-just-unlit::before,
+  .nk-pawmark.is-just-unlit::after { transition: none !important; animation: none !important; }
 }

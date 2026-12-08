@@ -298,7 +298,7 @@ onMounted(() => { void loadSlots(); void loadUsage() })
 .model-api { max-width: 1400px; margin: 0 auto; padding: var(--nk-s-6); }
 .page-heading, .section-heading, .slot-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--nk-s-4); }
 .page-heading { margin-bottom: var(--nk-s-6); }
-h1 { margin: 0 0 var(--nk-s-2); display: inline-flex; align-items: center; gap: var(--nk-s-2); font: var(--nk-type-title); letter-spacing: var(--nk-type-title-track); color: var(--nk-ink); }
+h1 { margin: 0 0 var(--nk-s-2); display: inline-flex; align-items: center; gap: var(--nk-s-2); font: var(--nk-type-page-title); letter-spacing: var(--nk-type-page-title-track); color: var(--nk-ink); }
 h2 { margin: 0; font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); color: var(--nk-ink); overflow-wrap: anywhere; }
 p { line-height: 1.6; }
 .page-heading p, .section-heading p { margin: 0; color: var(--nk-ink-2); }

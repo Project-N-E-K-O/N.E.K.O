@@ -14,6 +14,7 @@ body {
 }
 
 strong, b, th { font-weight: 500; }
+:where(button, input, select, textarea) { font-family: inherit; letter-spacing: inherit; }
 code, pre, kbd, samp, .nk-mono { font-family: var(--nk-font-mono); letter-spacing: 0; }
 :focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 2px; }
 img, svg, a[href] { -webkit-user-drag: none; }

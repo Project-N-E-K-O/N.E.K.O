@@ -80,6 +80,6 @@ const tab = computed({
 <style scoped>
 .familiar-runtime { max-width: 1100px; margin: 0 auto; padding: var(--nk-s-6); }
 .page-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
-h1 { margin: 0 0 8px; font: var(--nk-type-title); letter-spacing: var(--nk-type-title-track); }
+h1 { margin: 0 0 8px; font: var(--nk-type-page-title); letter-spacing: var(--nk-type-page-title-track); }
 .page-heading p { margin: 0; color: var(--nk-ink-2); line-height: 1.6; }
 </style>

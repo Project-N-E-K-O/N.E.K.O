@@ -175,10 +175,9 @@ const pinLabel = computed(() => isPinned.value ? t('common.unpinWindow') : t('co
 const maximizeLabel = computed(() => isMaximized.value ? t('common.restore') : t('common.maximize'))
 
 async function refreshMaximizeState() {
-  try {
-    const res = await getWindowControl()?.isMaximized?.()
-    if (typeof res === 'boolean') isMaximized.value = res
-  } catch {}
+  const api = getWindowControl()
+  if (typeof api?.isMaximized !== 'function') return
+  try { isMaximized.value = !!(await api.isMaximized()) } catch {}
 }
 
 function applyPinState(state: NekoWindowControlResult | null | undefined) {
@@ -332,7 +331,7 @@ onBeforeUnmount(() => {
 .titlebar-control { -webkit-app-region: no-drag; position: relative; }
 .titlebar-control:disabled { opacity: .45; pointer-events: none; }
 .titlebar-control--pin.is-pinned { background: var(--nk-primary-soft); color: var(--nk-primary-ink); }
-.titlebar-control--pin.is-pinned:hover { background: var(--nk-tonal-bg-hover); color: var(--nk-primary-ink); }
+.titlebar-control--pin.is-pinned:hover { background: var(--nk-tonal-hover-bg); color: var(--nk-primary-ink); }
 
 @keyframes neko-plugin-pin-lock { 0% { transform: rotate(-40deg); } 100% { transform: rotate(0deg) translateY(-1px); } }
 .titlebar-pin-icon { display: block; width: 15px; height: 15px; transform: rotate(-40deg); transform-origin: 50% 68%; transition: transform var(--nk-t-base) var(--nk-ease); }

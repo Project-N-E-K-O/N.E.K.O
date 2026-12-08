@@ -381,7 +381,8 @@ const {
 }
 
 .embedded-heading__hint {
-  font-size: var(--nk-fs-xs);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
   color: var(--nk-ink-2);
 }
 
@@ -403,7 +404,8 @@ const {
 }
 
 .embedded-selection-summary__text {
-  font-size: var(--nk-fs-xs);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
   color: var(--nk-ink-2);
 }
 
@@ -428,6 +430,12 @@ const {
   align-items: center;
   justify-content: space-between;
   gap: var(--nk-s-3);
+}
+
+.card-header > span:not(.el-tag) {
+  font: var(--nk-type-card);
+  letter-spacing: var(--nk-type-card-track);
+  color: var(--nk-ink);
 }
 
 .action-row {

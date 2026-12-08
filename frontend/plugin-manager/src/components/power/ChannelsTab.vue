@@ -746,7 +746,7 @@ onMounted(() => {
 .chip-list, .pairing-list { display: flex; flex-direction: column; gap: 8px; }
 .chip-row, .pairing-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 10px; background: var(--nk-surface-2); border-radius: var(--nk-r-row); }
 .pairing-info { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.code-badge { font-size: var(--nk-fs-md); letter-spacing: 0.16em; }
+.code-badge { font-size: var(--nk-fs-md); letter-spacing: calc(var(--nk-ls, 1) * .16em); }
 .rows { width: 100%; border-collapse: collapse; font-size: var(--nk-fs-sm); }
 .rows th, .rows td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--nk-card-edge); }
 .rows th { color: var(--nk-ink-2); font-weight: 500; }

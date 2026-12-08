@@ -874,6 +874,21 @@ watch(
   font-size: var(--nk-fs-sm);
 }
 
+.surfaces-error > span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nk-s-2);
+}
+
+.surfaces-error > span::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--nk-warn);
+}
+
 .focus-toggle {
   position: absolute;
   top: calc(var(--el-card-padding) + 6px);
@@ -884,10 +899,10 @@ watch(
   gap: 6px;
   height: 28px;
   padding: 0 10px;
-  border: 1px solid transparent;
+  border: var(--nk-stroke) solid var(--nk-edge);
   border-radius: var(--nk-r-pill);
-  background: transparent;
-  color: var(--nk-ink-2);
+  background: var(--nk-surface-2);
+  color: var(--nk-primary-ink-base);
   font: 500 var(--nk-fs-sm) / 1 var(--nk-font);
   letter-spacing: calc(var(--nk-ls, 1) * .08em);
   cursor: pointer;
@@ -895,13 +910,17 @@ watch(
     color var(--nk-t-base) var(--nk-ease),
     background-color var(--nk-t-base) var(--nk-ease),
     border-color var(--nk-t-base) var(--nk-ease),
+    filter var(--nk-t-base) var(--nk-ease),
+    box-shadow var(--nk-t-base) var(--nk-ease),
     transform var(--nk-t-fast) var(--nk-ease);
 }
 
 .focus-toggle:hover {
-  color: var(--nk-primary-ink);
-  background: var(--nk-primary-soft);
-  border-color: var(--nk-card-edge);
+  color: var(--nk-primary-ink-base);
+  background: var(--nk-secondary-hover-bg);
+  border-color: var(--nk-edge);
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring);
 }
 
 .focus-toggle:active {
@@ -1099,8 +1118,8 @@ watch(
 .header-left h2 {
   margin: 0;
   min-width: 0;
-  font: var(--nk-type-title);
-  letter-spacing: var(--nk-type-title-track);
+  font: var(--nk-type-page-title);
+  letter-spacing: var(--nk-type-page-title-track);
   color: var(--nk-ink);
   white-space: nowrap;
   overflow-x: clip;

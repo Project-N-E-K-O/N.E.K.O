@@ -140,7 +140,7 @@ onMounted(load)
 <style scoped>
 .mcp-tools { max-width: 1100px; margin: 0 auto; padding: var(--nk-s-6); }
 .page-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
-h1 { margin: 0 0 8px; font: var(--nk-type-title); letter-spacing: var(--nk-type-title-track); }
+h1 { margin: 0 0 8px; font: var(--nk-type-page-title); letter-spacing: var(--nk-type-page-title-track); }
 .page-heading p { margin: 0; color: var(--nk-ink-2); line-height: 1.6; }
 .block { margin-bottom: 12px; }
 .panel { margin-bottom: 12px; background: var(--nk-card); border: 1px solid var(--nk-card-edge); box-shadow: var(--nk-card-shadow); border-radius: var(--nk-r-card); padding: 14px 18px; }

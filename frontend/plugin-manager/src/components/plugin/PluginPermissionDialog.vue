@@ -676,9 +676,11 @@ function close(startNow: boolean) {
 @media (prefers-reduced-motion: reduce) {
   .perm-dialog__choice,
   .perm-dialog__radio,
-  .perm-dialog__radio::after {
-    transition: none;
-    animation: none;
+  .perm-dialog__radio.is-just-lit,
+  .perm-dialog__radio::after,
+  .perm-dialog__radio.is-just-lit::after {
+    transition: none !important;
+    animation: none !important;
   }
 }
 </style>

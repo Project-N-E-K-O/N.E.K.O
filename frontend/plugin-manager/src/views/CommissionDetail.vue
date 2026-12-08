@@ -1258,7 +1258,7 @@ onBeforeUnmount(() => {
 .num { white-space: nowrap; font-family: var(--nk-font-num); font-variant-numeric: tabular-nums; }
 .detail-header { margin-bottom: 16px; padding: 14px 16px; border: 1px solid var(--nk-card-edge); border-radius: var(--nk-r-card); background: var(--nk-card); box-shadow: var(--nk-card-shadow); }
 .title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 10px; }
-h1 { margin: 0; font: var(--nk-type-title); letter-spacing: var(--nk-type-title-track); overflow-wrap: anywhere; }
+h1 { margin: 0; font: var(--nk-type-page-title); letter-spacing: var(--nk-type-page-title-track); overflow-wrap: anywhere; }
 h2 { margin: 0 0 8px; font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); }
 .meta-grid { display: flex; flex-wrap: wrap; gap: 10px 24px; margin: 0; }
 .meta-grid > div { display: flex; align-items: baseline; gap: 6px; font-size: var(--nk-fs-sm); }
@@ -1288,7 +1288,7 @@ h2 { margin: 0 0 8px; font: var(--nk-type-row); letter-spacing: var(--nk-type-ro
 .section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
 .section-actions { display: flex; gap: 6px; }
 .mini-btn { font: inherit; font-size: var(--nk-fs-xs); padding: 2px 9px; border-radius: var(--nk-r-pill); border: 1px solid var(--nk-edge); background: var(--nk-surface-2); color: var(--nk-primary-ink-base); cursor: pointer; }
-.mini-btn:hover { border-color: var(--nk-primary); background: var(--nk-secondary-bg-hover); }
+.mini-btn:hover { border-color: var(--nk-edge); background: var(--nk-secondary-hover-bg); filter: var(--nk-hover); box-shadow: var(--nk-hover-ring); }
 .plain-block { margin: 0; padding: 10px 12px; border-radius: var(--nk-r-row); background: var(--nk-surface-sunken); font-family: var(--nk-font-mono); font-size: var(--nk-fs-xs); line-height: 1.55; letter-spacing: 0; white-space: pre-wrap; word-break: break-word; overflow-x: auto; }
 .markdown-body { line-height: 1.65; overflow-wrap: anywhere; }
 .markdown-body :deep(pre) { padding: 10px 12px; border-radius: var(--nk-r-row); background: var(--nk-surface-sunken); overflow-x: auto; }

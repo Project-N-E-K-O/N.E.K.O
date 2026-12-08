@@ -146,11 +146,12 @@ onBeforeUnmount(() => { if (settled) clearTimeout(settled) })
 .cwd { margin: 0; font-family: var(--nk-font-mono); letter-spacing: 0; font-size: var(--nk-fs-xs); opacity: 0.85; overflow-wrap: anywhere; }
 .picks { display: flex; flex-wrap: wrap; gap: 4px; }
 .pick { max-width: 100%; padding: 2px 6px; font: inherit; font-size: var(--nk-fs-xs); line-height: 1.47; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--nk-primary-ink-base); border: 1px solid var(--nk-edge); border-radius: var(--nk-r-pill); background: var(--nk-surface-2); }
-.pick:hover:not(:disabled) { background: var(--nk-primary-soft); border-color: var(--nk-primary); }
+.pick:hover:not(:disabled) { background: var(--nk-secondary-hover-bg); border-color: var(--nk-edge); filter: var(--nk-hover); box-shadow: var(--nk-hover-ring); }
 .pick:focus-visible { outline: 2px solid var(--nk-primary); outline-offset: 1px; }
 .pick:disabled { cursor: default; opacity: 0.55; }
 .pick.deny { color: var(--nk-danger); border-color: transparent; background: var(--nk-danger-soft); }
-.pick.deny:hover:not(:disabled) { background: var(--nk-danger-bg-hover); border-color: transparent; }
+.pick.deny:hover:not(:disabled) { background: var(--nk-danger-hover-bg); color: var(--nk-danger-hover-ink, var(--nk-danger)); filter: var(--nk-danger-hover-filter, var(--nk-hover)); border-color: transparent; }
+.pick.deny:active:not(:disabled) { background: var(--nk-danger-active-bg); color: var(--nk-danger-active-ink, var(--nk-danger)); filter: var(--nk-danger-active-filter, var(--nk-hover)); }
 .pick.plain { color: var(--nk-ink-2); border-color: var(--nk-line); }
 .say { display: flex; gap: 4px; }
 .say input { flex: 1; min-width: 0; padding: 2px 6px; font: inherit; font-size: var(--nk-fs-xs); color: inherit; border: 1px solid var(--nk-edge); border-radius: var(--nk-r-row); background: var(--nk-surface-solid); }

@@ -263,8 +263,17 @@ onBeforeUnmount(() => {
 }
 
 .danger-dialog__hold-button:hover:not(:disabled) {
-  background: var(--nk-danger-bg-hover);
-  filter: var(--nk-soft-btn-filter-hover);
+  background: var(--nk-danger-hover-bg);
+  color: var(--nk-danger-hover-ink, var(--nk-danger));
+  filter: var(--nk-danger-hover-filter, var(--nk-hover));
+  box-shadow: var(--nk-hover-ring);
+}
+
+.danger-dialog__hold-button:active:not(:disabled),
+.danger-dialog__hold-button--holding:not(:disabled) {
+  background: var(--nk-danger-active-bg);
+  color: var(--nk-danger-active-ink, var(--nk-danger));
+  filter: var(--nk-danger-active-filter, var(--nk-hover));
 }
 
 .danger-dialog__hold-button--holding {

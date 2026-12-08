@@ -186,8 +186,8 @@ function kindLabel(kind: PackageResultRecord['kind']): string {
 }
 
 .dialog-title {
-  font: var(--nk-type-title);
-  letter-spacing: var(--nk-type-title-track);
+  font: var(--nk-type-page-title);
+  letter-spacing: var(--nk-type-page-title-track);
   color: var(--nk-ink);
 }
 

@@ -6,7 +6,6 @@
       class="header-btn nk-winbtn"
       :title="themeToggleLabel"
       :aria-label="themeToggleLabel"
-      :aria-pressed="isDark"
       data-testid="theme-switcher"
       @click="toggleDarkMode"
     >

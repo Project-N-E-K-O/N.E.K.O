@@ -472,9 +472,8 @@ onBeforeUnmount(() => {
 
 .context-menu__label {
   display: block;
-  font-size: var(--nk-fs-sm);
-  font-weight: 500;
-  line-height: 1.35;
+  font: 500 var(--nk-fs-sm) / 1.35 var(--nk-font);
+  letter-spacing: var(--nk-type-hint-track);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -489,8 +488,10 @@ onBeforeUnmount(() => {
   justify-content: center;
   color: var(--nk-danger);
   background: var(--nk-danger-soft);
+  font-family: var(--nk-font-num);
   font-size: var(--nk-fs-xs);
   font-weight: 500;
+  letter-spacing: 0;
 }
 
 .context-menu-fade-enter-active,
@@ -513,7 +514,7 @@ onBeforeUnmount(() => {
 .context-menu-pop-enter-from,
 .context-menu-pop-leave-to {
   opacity: 0;
-  transform: translateY(calc(var(--nk-rise-shift, 14px) * 0.3));
+  transform: translateY(var(--nk-drop-shift, -8px));
 }
 
 @media (prefers-reduced-motion: reduce) {

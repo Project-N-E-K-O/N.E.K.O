@@ -67,9 +67,9 @@ button {
     transform var(--nk-t-fast) var(--nk-ease);
 }
 button:hover {
-  background: var(--nk-secondary-bg-hover);
-  border-color: var(--nk-primary);
-  filter: var(--nk-soft-btn-filter-hover);
+  background: var(--nk-secondary-hover-bg);
+  border-color: var(--nk-edge);
+  filter: var(--nk-hover);
   box-shadow: var(--nk-hover-ring);
 }
 button:active {

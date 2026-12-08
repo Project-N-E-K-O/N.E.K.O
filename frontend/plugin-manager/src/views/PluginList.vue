@@ -1729,10 +1729,10 @@ onUnmounted(() => {
 }
 
 .market-trigger:hover {
-  background: var(--nk-secondary-bg-hover);
-  border-color: var(--nk-primary);
+  background: var(--nk-secondary-hover-bg);
+  border-color: var(--nk-edge);
   color: var(--nk-primary-ink-base);
-  filter: var(--nk-soft-btn-filter-hover);
+  filter: var(--nk-hover);
   box-shadow: var(--nk-hover-ring);
 }
 
@@ -1748,16 +1748,22 @@ onUnmounted(() => {
 .market-trigger--active {
   border-color: transparent;
   background: var(--nk-primary-soft);
-  color: var(--nk-tonal-ink, var(--nk-primary-ink-base));
+  color: var(--nk-primary-ink-base);
   box-shadow: none;
 }
 
 .market-trigger--active:hover {
   border-color: transparent;
-  background: var(--nk-tonal-bg-hover);
-  color: var(--nk-tonal-ink, var(--nk-primary-ink-base));
-  filter: var(--nk-soft-btn-filter-hover);
+  background: var(--nk-tonal-hover-bg);
+  color: var(--nk-tonal-hover-ink, var(--nk-primary-ink-base));
+  filter: var(--nk-tonal-hover-filter);
   box-shadow: var(--nk-hover-ring);
+}
+
+.market-trigger--active:active {
+  background: var(--nk-tonal-active-bg);
+  color: var(--nk-tonal-active-ink, var(--nk-primary-ink-base));
+  filter: var(--nk-tonal-active-filter);
 }
 
 .market-trigger__icon {
@@ -2013,10 +2019,10 @@ onUnmounted(() => {
 }
 
 .fab-action:hover {
-  background: var(--nk-secondary-bg-hover);
-  border-color: var(--nk-primary);
+  background: var(--nk-secondary-hover-bg);
+  border-color: var(--nk-edge);
   color: var(--nk-primary-ink-base);
-  filter: var(--nk-soft-btn-filter-hover);
+  filter: var(--nk-hover);
   box-shadow: var(--nk-hover-ring);
 }
 
@@ -2032,13 +2038,20 @@ onUnmounted(() => {
 .fab-action--tonal {
   border-color: transparent;
   background: var(--nk-primary-soft);
-  color: var(--nk-tonal-ink, var(--nk-primary-ink-base));
+  color: var(--nk-primary-ink-base);
 }
 
 .fab-action--tonal:hover {
   border-color: transparent;
-  background: var(--nk-tonal-bg-hover);
-  color: var(--nk-tonal-ink, var(--nk-primary-ink-base));
+  background: var(--nk-tonal-hover-bg);
+  color: var(--nk-tonal-hover-ink, var(--nk-primary-ink-base));
+  filter: var(--nk-tonal-hover-filter);
+}
+
+.fab-action--tonal:active {
+  background: var(--nk-tonal-active-bg);
+  color: var(--nk-tonal-active-ink, var(--nk-primary-ink-base));
+  filter: var(--nk-tonal-active-filter);
 }
 
 .fab-action--danger {
@@ -2049,8 +2062,15 @@ onUnmounted(() => {
 
 .fab-action--danger:hover {
   border-color: transparent;
-  background: var(--nk-danger-bg-hover);
-  color: var(--nk-danger);
+  background: var(--nk-danger-hover-bg);
+  color: var(--nk-danger-hover-ink);
+  filter: var(--nk-danger-hover-filter);
+}
+
+.fab-action--danger:active {
+  background: var(--nk-danger-active-bg);
+  color: var(--nk-danger-active-ink);
+  filter: var(--nk-danger-active-filter);
 }
 
 .fab-action--exit {

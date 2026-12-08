@@ -2,9 +2,10 @@
  * Extract the shared "晴窗与星辉" (Sunlit Window & Starglow) CSS foundation
  * directly from the repository single source of truth (`static/css/neko-ui.css`).
  *
- * - `extractNekoUiCore`: 晴窗 + 星辉 design tokens, 8 typography roles, spacing/radius/z-index
- *   scales, glass surfaces, star-corner (shared with `.el-button--primary`), ink alignment
- *   helpers, `.nk-winbtn`, dual-theme motion primitives, and 8-locale `:lang()` typography.
+ * - `extractNekoUiCore`: 晴窗 + 星辉 design tokens, typography roles, spacing/radius/z-index
+ *   scales, star-corner (shared with `.el-button--primary`), ink alignment helpers, `.nk-winbtn`,
+ *   dual-theme motion primitives, and 8-locale `:lang()` typography (pruning main-window-only
+ *   and standalone-page-only rules so cold-start CSS stays tightly bounded).
  * - `extractNekoUiBlackgold`: 黑金 (`blackgold`) palette overrides from the same source,
  *   loaded lazily via `virtual:neko-ui-blackgold.css` only when the user adopts `blackgold`.
  * - `extractNekoUiPaw`: `--nk-paw-mask`, `--nk-paw-shadow-mask`, and `@keyframes nk-paw-*`
@@ -30,11 +31,6 @@ export const NEKO_UI_CORE_SECTIONS = [
     id: 'star-and-masks',
     start: '.nk-star--mark,',
     end: '/* ---------- 3. 面板 ---------- */',
-  },
-  {
-    id: 'glass-surfaces',
-    start: '/* ---------- 3.2 玻璃和卡片 ----------',
-    end: '/* 分区标签',
   },
   {
     id: 'starcorner',
@@ -65,11 +61,6 @@ export const NEKO_UI_CORE_SECTIONS = [
     id: 'motion-streak',
     start: '.nk-streak-enter::after {',
     end: '/* 一行放不下的文字',
-  },
-  {
-    id: 'surface-enter',
-    start: '.nk-surface-enter {',
-    end: '.nk-surface-leave',
   },
   {
     id: 'lang-fonts',
@@ -103,13 +94,14 @@ export const REQUIRED_CONTRACT_TOKENS = [
   '--nk-refract:',
   '--nk-star-mask:',
   '--nk-caret-mask:',
-  '--nk-type-title:',
+  '--nk-type-page-title:',
+  '--nk-type-page-title-track:',
   '--nk-type-card:',
   '--nk-type-row:',
   '--nk-type-hint:',
-  '.nk-glass--sky',
-  '.nk-glass--ice',
-  '.nk-glass--breathe',
+  '--nk-drop-shift:',
+  '--nk-tonal-hover-bg:',
+  '--nk-danger-hover-bg:',
   '.nk-starcorner',
   '.nk-capbox',
   ':where(.nk-btn,',
@@ -119,7 +111,6 @@ export const REQUIRED_CONTRACT_TOKENS = [
   '@keyframes nk-flare',
   '@keyframes nk-bloom',
   '@keyframes nk-star-blink',
-  '.nk-surface-enter',
   ':lang(en), :lang(ru), :lang(es), :lang(pt)',
 ]
 
@@ -141,15 +132,20 @@ export const REQUIRED_PAW_TOKENS = [
 const RELATIVE_UI_ASSET_RE = /url\(\s*(['"]?)\.\.\/assets\/ui\/([^)'"]+)\1\s*\)/g
 const PAW_MASK_DECL_RE = /^\s*--nk-paw(?:-shadow)?-mask:[^\n]+$/gm
 
-// Main-window-only / deprecated tokens unused by plugin-manager.
+// Main-window-only / standalone-page-only / deprecated rules unused by plugin-manager.
 const PRUNED_MAIN_WINDOW_TOKEN_RES = [
   /^\s*--nk-paw-knob:[^\n]+$/gm,
   /^\s*--nk-font-voice-(?:hand|round):[^\n]+$/gm,
   /^\s*--nk-gold(?:-[a-z]+)?:\s*[^;\n]+;?/gm,
   /^\s*--nk-on-gold:[^\n]+$/gm,
-  /--nk-(?:orb-edge|noise|boost|badge|bg-grad|highlight|on-primary|ease-bounce|ease-glint|t-shell|shell-fx|sheen-a|sheen-w|ears-fill|scrollhint-bg|glass-raise|card-raise|surface-1|fw-thin|track-wide|type-label(?:-track)?|r-panel|lit-stroke|z-dock|ink-inverse):\s*[^;\n]+;/g,
+  /--nk-(?:orb-edge|noise|boost|badge|bg-grad|highlight|on-primary|ease-bounce|ease-glint|t-shell|shell-fx|sheen-a|sheen-w|ears-fill|scrollhint-bg|glass-raise|card-raise|surface-1|fw-thin|track-wide|type-title(?:-track)?|type-label(?:-track)?|r-panel|lit-stroke|z-dock|z-toast|fs-3xl|ink-inverse|nudge-(?:fx|star-fx)|t-nudge):\s*[^;\n]+;/g,
+  /^@property --nk-nudge-wash[^\n]*$/gm,
   /^@keyframes nk-sheen\s*\{[^\n]*$/gm,
-  /@keyframes nk-edge-ignite\s*\{[\s\S]*?\n\}/g,
+  /@keyframes nk-(?:edge-ignite|nudge-[a-z]+)\s*\{[\s\S]*?\n\}/g,
+  /\.nk details(?:\[open\])?::details-content\s*\{[\s\S]*?\n\}/g,
+  /:root:not\(:has\(dialog\[open\][\s\S]*?\.nk-nudge[\s\S]*?\n\}/g,
+  /\.nk-nudge:hover[\s\S]*?\n\}/g,
+  /\.nk-swap-(?:leaving|enter)\s*\{[\s\S]*?\n\}/g,
 ]
 
 function sliceSection(source, spec) {
@@ -204,26 +200,72 @@ export function extractNekoUiCore(sourceCss, options = {}) {
       ':is(.nk-starcorner, .nk-btn--primary, .el-button--primary)',
     )
 
-  if (rewritten.includes('../assets/ui/')) {
+  const forwardCompatTokens = rewritten.includes('--nk-tonal-hover-bg:')
+    ? ''
+    : `\n:root, [data-theme="light"] {\n` +
+      `  --nk-type-page-title: var(--nk-fw-title) var(--nk-fs-xl) / 1.25 var(--nk-font-display);\n` +
+      `  --nk-type-page-title-track: calc(var(--nk-ls, 1) * .06em);\n` +
+      `  --nk-drop-shift: -8px;\n` +
+      `  --nk-tonal-hover-bg: rgb(64 197 241 / .28);\n` +
+      `  --nk-tonal-active-bg: rgb(64 197 241 / .34);\n` +
+      `  --nk-tonal-hover-ink: var(--nk-ink-ice);\n` +
+      `  --nk-tonal-active-ink: var(--nk-ink-ice);\n` +
+      `  --nk-tonal-hover-filter: none;\n` +
+      `  --nk-tonal-active-filter: none;\n` +
+      `  --nk-danger-hover-bg: rgb(214 58 87 / .18);\n` +
+      `  --nk-danger-active-bg: rgb(214 58 87 / .24);\n` +
+      `  --nk-danger-hover-ink: color-mix(in srgb, var(--nk-danger) 80%, var(--nk-ink-ice));\n` +
+      `  --nk-danger-active-ink: color-mix(in srgb, var(--nk-danger) 76%, var(--nk-ink-ice));\n` +
+      `  --nk-danger-hover-filter: none;\n` +
+      `  --nk-danger-active-filter: none;\n` +
+      `}\n[data-theme="dark"] {\n` +
+      `  --nk-drop-shift: -4px;\n` +
+      `  --nk-tonal-hover-bg: rgb(255 208 116 / .22);\n` +
+      `  --nk-tonal-active-bg: rgb(255 208 116 / .26);\n` +
+      `  --nk-tonal-hover-ink: initial;\n` +
+      `  --nk-tonal-active-ink: initial;\n` +
+      `  --nk-tonal-hover-filter: var(--nk-hover);\n` +
+      `  --nk-tonal-active-filter: var(--nk-hover);\n` +
+      `  --nk-danger-hover-bg: rgb(255 143 163 / .18);\n` +
+      `  --nk-danger-active-bg: rgb(255 143 163 / .20);\n` +
+      `  --nk-danger-hover-ink: var(--nk-danger);\n` +
+      `  --nk-danger-active-ink: var(--nk-danger);\n` +
+      `  --nk-danger-hover-filter: var(--nk-hover);\n` +
+      `  --nk-danger-active-filter: var(--nk-hover);\n` +
+      `}\n`
+
+  const finalCss = `${rewritten}${forwardCompatTokens}`
+
+  if (finalCss.includes('../assets/ui/')) {
     throw new Error(
       '[neko-ui-core] Unresolved relative "../assets/ui/" URL remained after rewrite',
     )
   }
 
   for (const token of REQUIRED_CONTRACT_TOKENS) {
-    if (!rewritten.includes(token)) {
+    if (!finalCss.includes(token)) {
       throw new Error(
         `[neko-ui-core] Extracted CSS is missing required contract symbol: ${token}`,
       )
     }
   }
 
-  return rewritten
+  return finalCss
 }
 
 export function extractNekoUiBlackgold(sourceCss) {
   const block = pruneMainWindowOnly(sliceSection(sourceCss, NEKO_UI_BLACKGOLD_SECTION))
-  const result = `${block}\nhtml:root[data-theme="dark"][data-nk-palette="blackgold"] {\n  --nk-nav-edge: color-mix(in srgb, var(--nk-line-strong) 55%, transparent);\n}\n`
+  const fallbackHoverVars = block.includes('--nk-tonal-hover-bg')
+    ? ''
+    : [
+        '  --nk-tonal-hover-bg: rgb(240 192 98 / .22);',
+        '  --nk-tonal-active-bg: rgb(240 192 98 / .26);',
+        '  --nk-danger-hover-bg: rgb(255 154 144 / .18);',
+        '  --nk-danger-active-bg: rgb(255 154 144 / .20);',
+        '  --nk-danger-hover-ink: var(--nk-danger);',
+        '  --nk-danger-active-ink: var(--nk-danger);',
+      ].join('\n') + '\n'
+  const result = `${block}\nhtml:root[data-theme="dark"][data-nk-palette="blackgold"] {\n  --nk-nav-edge: color-mix(in srgb, var(--nk-line-strong) 55%, transparent);\n${fallbackHoverVars}}\n`
   for (const token of REQUIRED_BLACKGOLD_TOKENS) {
     if (!result.includes(token)) {
       throw new Error(

@@ -276,6 +276,7 @@ watch(activeMatch, () => void focusMatch(), { immediate: true })
 }
 .reader-search input::placeholder {
   color: var(--nk-ink-3);
+  opacity: 1;
 }
 .reader-search__count {
   white-space: nowrap;

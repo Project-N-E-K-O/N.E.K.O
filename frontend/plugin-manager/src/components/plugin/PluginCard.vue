@@ -324,8 +324,8 @@ const hasUpdate = computed<boolean>(() => {
 .plugin-description {
   margin: 0;
   color: var(--nk-ink-2);
-  font-size: var(--nk-fs-sm);
-  line-height: 1.5;
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
   overflow-wrap: anywhere;
   display: -webkit-box;
   -webkit-line-clamp: 2;

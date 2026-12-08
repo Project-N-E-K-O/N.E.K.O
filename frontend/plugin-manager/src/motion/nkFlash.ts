@@ -68,10 +68,11 @@ function afterPaint(fn: () => void): void {
   else setTimeout(fn, 32)
 }
 
-const TOGGLE_RULES: ReadonlyArray<[string, string, boolean]> = [
+const TOGGLE_RULES: ReadonlyArray<[string, string, boolean, string?]> = [
   ['.el-switch:not(.is-disabled)', '.el-switch__core', false],
   ['.el-checkbox:not(.is-disabled)', '.el-checkbox__inner', true],
   ['.el-radio:not(.is-disabled)', '.el-radio__inner', false],
+  ['.wb-segmented .el-radio-button:not(.is-disabled)', '.el-radio-button__inner', false, 'is-active'],
 ]
 
 /** 为插件管理页的 Element Plus 与 `.nk-*` 控件挂载全局交互点亮委托。 */
@@ -84,18 +85,18 @@ export function initNkInteractionFlash(): void {
       const target = e.target instanceof Element ? e.target : null
       if (!target) return
       const btn = target.closest(
-        '.el-button--primary:not(.is-plain,.is-text,.is-link,.is-disabled,[disabled]),.nk-btn--primary:not([disabled])',
+        '.el-button--primary:not(.is-plain,.is-text,.is-link,.is-disabled,[disabled]),.nk-btn--primary:not([disabled]),.nk-seg > button:not([disabled])',
       )
       if (btn) return nkFlash(btn)
-      for (const [hostSel, innerSel, allowOff] of TOGGLE_RULES) {
+      for (const [hostSel, innerSel, allowOff, onCls = 'is-checked'] of TOGGLE_RULES) {
         const host = target.closest(hostSel)
         if (!host) continue
-        const wasOn = host.classList.contains('is-checked')
+        const wasOn = host.classList.contains(onCls)
         const inner = host.querySelector(innerSel)
         if (inner && (!wasOn || allowOff)) {
           afterPaint(() => {
             if (!host.isConnected) return
-            const isOn = host.classList.contains('is-checked')
+            const isOn = host.classList.contains(onCls)
             if (!wasOn && isOn) nkFlash(inner)
             else if (allowOff && wasOn && !isOn) nkFlashOff(inner)
           })

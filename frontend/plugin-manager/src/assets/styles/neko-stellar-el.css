@@ -12,42 +12,51 @@
   transition: transform var(--nk-t-fast) var(--nk-ease), filter var(--nk-t-base), background-color var(--nk-t-base), border-color var(--nk-t-base), color var(--nk-t-base), box-shadow var(--nk-t-base);
 }
 :root .el-button > span { text-box: trim-both cap alphabetic; }
-:root .el-button:not(.is-disabled, [disabled]):hover { background: var(--nk-secondary-bg-hover); border-color: var(--nk-primary); color: var(--nk-primary-ink-base); filter: var(--nk-soft-btn-filter-hover); box-shadow: var(--nk-hover-ring); }
+:root .el-button:not(.is-disabled, [disabled]):hover { background: var(--nk-secondary-hover-bg); border-color: var(--nk-edge); color: var(--nk-primary-ink-base); filter: var(--nk-hover); box-shadow: var(--nk-hover-ring); }
 :root .el-button:not(.is-disabled, [disabled]):active { transform: scale(var(--nk-press)); }
+:root .el-button--small:not(.is-disabled, [disabled]):active { transform: scale(var(--nk-press-sm)); }
 :root .el-button:is(.is-disabled, [disabled]) { opacity: .45; }
 
 /* primary 复用 neko-ui.css `.nk-starcorner` 规则（含星角 + 星辉 3 火星） */
 :root .el-button--primary { --nk-starcorner-inset: var(--nk-stroke); --nk-starcorner-size: 8px; color: var(--nk-on-lit); background: var(--nk-lit) border-box; border-color: transparent; box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow); }
 :root .el-button--primary:not(.is-disabled, [disabled]):hover { color: var(--nk-on-lit); background: var(--nk-lit) border-box; border-color: transparent; filter: var(--nk-hover); box-shadow: var(--nk-hover-ring), var(--nk-lit-shadow), var(--nk-lit-glow); }
 :root .el-button--primary:not(.is-disabled, [disabled]):active { box-shadow: var(--nk-press-glow), var(--nk-lit-shadow), var(--nk-lit-glow); }
+:root .el-button--primary.is-just-lit { background-size: calc(var(--nk-wash-front-w) * 1.6) 100%, 100% 100% !important; background-position: calc(var(--nk-wash) * 100% + (var(--nk-wash) - .5) * var(--nk-wash-front-w) * 1.6) 0, 0 0 !important; transition: opacity var(--nk-t-base) var(--nk-ease), transform var(--nk-t-fast) var(--nk-ease) !important; }
+:root .el-button--primary.is-just-lit:is(.is-disabled, [disabled]) { opacity: 1; }
 :root .el-button--primary:is(.is-disabled, [disabled]):not(.is-just-lit, [aria-busy="true"], .is-loading) { background: var(--nk-surface-2); color: var(--nk-primary-ink-base); border-color: var(--nk-edge); box-shadow: none; border-top-right-radius: var(--nk-r-pill) !important; }
 :root .el-button--primary:is(.is-disabled, [disabled]):not(.is-just-lit, [aria-busy="true"], .is-loading)::after,
 :root .el-button:is(.is-plain, .is-text, .is-link, .is-circle)::after,
 :root .el-button:is(.is-plain, .is-text, .is-link, .is-circle)::before { display: none; }
 
-:root .el-button:is(.el-button--primary.is-plain, .nk-btn-tonal, .nk-btn--tonal) { background: var(--nk-primary-soft); border-color: transparent; color: var(--nk-tonal-ink, var(--nk-primary-ink-base)); box-shadow: none; border-top-right-radius: var(--nk-r-pill) !important; }
-:root .el-button:is(.el-button--primary.is-plain, .nk-btn-tonal, .nk-btn--tonal):not(.is-disabled, [disabled]):hover { background: var(--nk-tonal-bg-hover); border-color: transparent; color: var(--nk-tonal-ink, var(--nk-primary-ink-base)); }
+:root .el-button.el-button--primary.is-plain { background: var(--nk-primary-soft); border-color: transparent; color: var(--nk-tonal-ink, var(--nk-primary-ink-base)); box-shadow: none; border-top-right-radius: var(--nk-r-pill) !important; }
+:root .el-button.el-button--primary.is-plain:not(.is-disabled, [disabled]):hover { background: var(--nk-tonal-hover-bg); border-color: transparent; color: var(--nk-tonal-hover-ink, var(--nk-primary-ink-base)); filter: var(--nk-tonal-hover-filter); }
+:root .el-button.el-button--primary.is-plain:not(.is-disabled, [disabled]):active { background: var(--nk-tonal-active-bg); border-color: transparent; color: var(--nk-tonal-active-ink, var(--nk-primary-ink-base)); filter: var(--nk-tonal-active-filter); }
 :root .el-button:is(.is-text, .is-link) { background: transparent; border-color: transparent; color: var(--nk-ink-2); box-shadow: none; border-top-right-radius: var(--nk-r-pill) !important; }
 :root .el-button:is(.is-text, .is-link):not(.is-disabled, [disabled]):hover { background: var(--nk-primary-soft); border-color: transparent; color: var(--nk-ink); filter: none; box-shadow: none; }
 :root .el-button--danger { background: var(--nk-danger-soft); border-color: transparent; color: var(--nk-danger); }
-:root .el-button--danger:not(.is-disabled, [disabled]):hover { background: var(--nk-danger-bg-hover); border-color: transparent; color: var(--nk-danger); }
+:root .el-button--danger:not(.is-disabled, [disabled]):hover { background: var(--nk-danger-hover-bg); border-color: transparent; color: var(--nk-danger-hover-ink); filter: var(--nk-danger-hover-filter); }
+:root .el-button--danger:not(.is-disabled, [disabled]):active { background: var(--nk-danger-active-bg); border-color: transparent; color: var(--nk-danger-active-ink); filter: var(--nk-danger-active-filter); }
 :root .el-button--danger:is(.is-text, .is-link) { background: transparent; }
 :root .el-button.is-circle { border-radius: 50% !important; }
 
-/* 2. 输入与编程式弹层（弹窗、下拉、提示条；晴窗浮起 14px，星辉不位移） */
+/* 2. 输入与编程式弹层（弹窗、下拉、提示条；晴窗浮起 14px，星辉不位移；向下展开垂落） */
 :root :is(.el-input__wrapper, .el-textarea__inner) { border-radius: var(--nk-r-ctl); background-color: var(--nk-surface-solid); box-shadow: 0 0 0 var(--nk-stroke) var(--nk-edge) inset; color: var(--nk-ink); transition: box-shadow var(--nk-t-base); }
 :root :is(.el-input__wrapper, .el-textarea__inner):is(:hover, :focus, .is-focus) { box-shadow: 0 0 0 var(--nk-stroke) var(--nk-primary) inset, 0 0 0 4px var(--nk-primary-soft); }
-:root :is(.el-input__inner, .el-textarea__inner)::placeholder { color: var(--nk-ink-3); }
+:root :is(.el-input__inner, .el-textarea__inner) { font-family: var(--nk-font); letter-spacing: var(--nk-type-hint-track); }
+:root :is(.el-input__inner, .el-textarea__inner)::placeholder { color: var(--nk-ink-3); opacity: 1; }
 :root .el-overlay { background-color: var(--nk-scrim); }
 :root :is(.el-dialog, .el-message-box) {
   background-color: var(--nk-surface-solid); background-image: var(--nk-glass-ice);
   border: var(--nk-stroke) solid var(--nk-line-strong); box-shadow: var(--nk-shadow-2); color: var(--nk-ink);
   --el-dialog-border-radius: var(--nk-r-popup); --el-messagebox-border-radius: var(--nk-r-popup);
   animation-name: nk-rise, var(--nk-rise-extra, none); animation-duration: var(--nk-t-base), var(--nk-t-glow);
-  animation-timing-function: var(--nk-ease), ease-out; animation-fill-mode: both;
+  animation-timing-function: var(--nk-ease), ease-out; animation-fill-mode: backwards;
 }
 :root :is(.el-dialog__title, .el-message-box__title) { font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); color: var(--nk-ink); }
+@keyframes nk-pm-dropdown-in { from { opacity: 0; translate: 0 var(--nk-drop-shift, -8px); } }
 :root .el-popper.is-light { background: var(--nk-surface-solid); border: 1px solid var(--nk-line-strong); border-radius: var(--nk-r-ctl); box-shadow: var(--nk-shadow-2); color: var(--nk-ink); }
+:root .el-popper.is-light[data-popper-placement^="bottom"] { animation: nk-pm-dropdown-in var(--nk-t-fast) var(--nk-ease) backwards; }
+:root .el-popper.is-light[data-popper-placement^="top"] { animation: nk-rise var(--nk-t-fast) var(--nk-ease) backwards; }
 :root .el-dropdown-menu { background: transparent; padding: 4px; }
 :root .el-dropdown-menu__item { border-radius: var(--nk-r-row); color: var(--nk-ink-2); font-weight: 400; }
 :root .el-dropdown-menu__item:not(.is-disabled):hover { background: var(--nk-primary-soft); color: var(--nk-ink); }
@@ -59,5 +68,11 @@
 :root .el-message--info .el-message__icon { color: var(--nk-primary-ink); }
 
 @media (prefers-reduced-motion: reduce) {
-  :root :is(.el-button, .el-button::after, .el-dialog, .el-message-box) { transition: none !important; animation: none !important; }
+  :root .el-button,
+  :root .el-button.is-just-lit,
+  :root .el-button::after,
+  :root .el-button.is-just-lit::after,
+  :root .el-dialog,
+  :root .el-message-box,
+  :root .el-popper.is-light { transition: none !important; animation: none !important; }
 }

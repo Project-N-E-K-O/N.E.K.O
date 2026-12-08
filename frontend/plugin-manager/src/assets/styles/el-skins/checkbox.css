@@ -27,5 +27,12 @@
 :root .el-checkbox__inner.is-just-unlit::before,
 :root .el-checkbox__inner.is-just-unlit::after { animation: nk-paw-lift var(--nk-t-paw-lift) ease-in both; }
 @media (prefers-reduced-motion: reduce) {
-  :root :is(.el-checkbox__inner, .el-checkbox__inner::before, .el-checkbox__inner::after) { transition: none !important; animation: none !important; }
+  :root .el-checkbox__inner,
+  :root .el-checkbox__inner.is-just-lit,
+  :root .el-checkbox__inner::before,
+  :root .el-checkbox__inner::after,
+  :root .el-checkbox__inner.is-just-lit::before,
+  :root .el-checkbox__inner.is-just-lit::after,
+  :root .el-checkbox__inner.is-just-unlit::before,
+  :root .el-checkbox__inner.is-just-unlit::after { transition: none !important; animation: none !important; }
 }

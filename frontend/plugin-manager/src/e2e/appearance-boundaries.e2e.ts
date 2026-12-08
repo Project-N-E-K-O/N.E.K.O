@@ -124,7 +124,8 @@ appearanceTest(
       '插件管理'
     )
     await chooseTheme(page, 'dark')
-    await expect(header.getByTestId('theme-switcher')).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+    await expect(header.getByTestId('theme-switcher')).toHaveAccessibleName('切换到晴窗')
     await header.getByTestId('language-switcher').click()
     await page.getByRole('menuitem', { name: /English/ }).click()
     await expect(header.getByTestId('theme-switcher')).toBeVisible()
@@ -1027,8 +1028,172 @@ appearanceTest(
       await assertZeroShiftHover('.plugin-card', '.plugin-card__surface')
       await assertZeroShiftHover('.nav-item:not(.nav-item--active)', '')
 
+      // Anti-mutation checks aligned with PR #4629 round-2 review:
+      // 1) Secondary button hover in light mode must NOT apply a bright cyan (#40c5f1) border.
+      // 2) Tonal & danger hover on real DOM buttons in light mode must genuinely darken composited background luminance.
+      // 3) Danger active/hover in dark mode must maintain >= 4.5:1 text contrast.
+      // 4) Input placeholder must keep opacity: 1 and >= 4.5:1 contrast.
+      // 5) Dropdown motion variable --nk-drop-shift must stay strictly negative.
+      const hoverAndTokenChecks = await page.evaluate((currentMode) => {
+        const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!
+        ctx.fillStyle = 'rgba(0, 0, 0, 0)'
+        const parseRgba = (raw: string): [number, number, number, number] => {
+          ctx.clearRect(0, 0, 1, 1)
+          ctx.save()
+          ctx.fillStyle = raw
+          ctx.fillRect(0, 0, 1, 1)
+          ctx.restore()
+          const [r, g, b, a] = Array.from(ctx.getImageData(0, 0, 1, 1).data)
+          return [r!, g!, b!, a! / 255]
+        }
+        const over = (
+          fg: [number, number, number, number],
+          bg: [number, number, number]
+        ): [number, number, number] => [
+          fg[0] * fg[3] + bg[0] * (1 - fg[3]),
+          fg[1] * fg[3] + bg[1] * (1 - fg[3]),
+          fg[2] * fg[3] + bg[2] * (1 - fg[3]),
+        ]
+        const lum = ([r, g, b]: [number, number, number]) => {
+          const lin = (v: number) => {
+            const c = v / 255
+            return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+          }
+          return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+        }
+        const ratio = (a: [number, number, number], b: [number, number, number]) => {
+          const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x)
+          return (hi! + 0.05) / (lo! + 0.05)
+        }
+
+        const rootStyle = getComputedStyle(document.documentElement)
+        const dropShiftPx = parseFloat(rootStyle.getPropertyValue('--nk-drop-shift'))
+
+        const baseSurface: [number, number, number] = currentMode === 'dark' ? [23, 22, 59] : [255, 255, 255]
+        const dangerActive = over(parseRgba(rootStyle.getPropertyValue('--nk-danger-active-bg')), baseSurface)
+        const dangerActiveInk = over(parseRgba(rootStyle.getPropertyValue('--nk-danger-active-ink')), dangerActive)
+
+        const searchInput = document.querySelector('.wb-filter-bar input.el-input__inner')
+        const phStyle = searchInput ? getComputedStyle(searchInput, '::placeholder') : null
+        const inputWrap = searchInput?.closest('.el-input__wrapper')
+        const inputBg = inputWrap
+          ? over(parseRgba(getComputedStyle(inputWrap).backgroundColor), baseSurface)
+          : baseSurface
+        const phContrast = phStyle ? ratio(over(parseRgba(phStyle.color), inputBg), inputBg) : 0
+        const bodyFont = getComputedStyle(document.body).fontFamily
+        const inputFontMatchesBody = searchInput ? getComputedStyle(searchInput).fontFamily === bodyFont : false
+        const probeBtn = document.createElement('button')
+        document.body.appendChild(probeBtn)
+        const bareBtnFontMatchesBody = getComputedStyle(probeBtn).fontFamily === bodyFont
+        probeBtn.remove()
+
+        return {
+          dropShiftPx,
+          dangerActiveContrast: ratio(dangerActiveInk, dangerActive),
+          placeholderOpacity: phStyle ? phStyle.opacity : null,
+          placeholderContrast: phContrast,
+          inputFontMatchesBody,
+          bareBtnFontMatchesBody,
+        }
+      }, mode)
+      expect(hoverAndTokenChecks.dropShiftPx).toBeLessThan(0)
+      expect(hoverAndTokenChecks.dangerActiveContrast).toBeGreaterThanOrEqual(4.5)
+      expect(hoverAndTokenChecks.placeholderOpacity).toBe('1')
+      expect(hoverAndTokenChecks.placeholderContrast).toBeGreaterThanOrEqual(4.5)
+      expect(hoverAndTokenChecks.inputFontMatchesBody).toBe(true)
+      expect(hoverAndTokenChecks.bareBtnFontMatchesBody).toBe(true)
+
+      // Real-DOM hover contract on secondary, tonal, and danger buttons (mutation-proof).
+      await page.evaluate(() => {
+        document.getElementById('nk-hover-probe')?.remove()
+        const host = document.createElement('div')
+        host.id = 'nk-hover-probe'
+        host.style.cssText = 'position:fixed;right:12px;bottom:12px;z-index:9999;display:flex;gap:8px;padding:8px;background:#fff;border-radius:12px;'
+        for (const [kind, cls] of [
+          ['secondary', 'el-button'],
+          ['tonal', 'el-button el-button--primary is-plain'],
+          ['danger', 'el-button el-button--danger'],
+        ] as const) {
+          const btn = document.createElement('button')
+          btn.type = 'button'
+          btn.className = cls
+          btn.dataset.probeKind = kind
+          btn.textContent = kind
+          host.appendChild(btn)
+        }
+        document.body.appendChild(host)
+      })
+      try {
+        const readBtnVisual = (kind: string) =>
+          page.locator(`#nk-hover-probe button[data-probe-kind="${kind}"]`).evaluate((el) => {
+            const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!
+            ctx.fillStyle = 'rgba(0, 0, 0, 0)'
+            const parseRgba = (raw: string): [number, number, number, number] => {
+              ctx.clearRect(0, 0, 1, 1)
+              ctx.save()
+              ctx.fillStyle = raw
+              ctx.fillRect(0, 0, 1, 1)
+              ctx.restore()
+              const [r, g, b, a] = Array.from(ctx.getImageData(0, 0, 1, 1).data)
+              return [r!, g!, b!, a! / 255]
+            }
+            const over = (fg: [number, number, number, number], bg: [number, number, number]): [number, number, number] => [
+              fg[0] * fg[3] + bg[0] * (1 - fg[3]),
+              fg[1] * fg[3] + bg[1] * (1 - fg[3]),
+              fg[2] * fg[3] + bg[2] * (1 - fg[3]),
+            ]
+            const lum = ([r, g, b]: [number, number, number]) => {
+              const lin = (v: number) => {
+                const c = v / 255
+                return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+              }
+              return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+            }
+            const s = getComputedStyle(el)
+            const bgRgba = parseRgba(s.backgroundColor)
+            return {
+              bgRaw: s.backgroundColor,
+              borderRaw: s.borderTopColor,
+              lumOnWhite: lum(over(bgRgba, [255, 255, 255])),
+              filter: s.filter,
+            }
+          })
+        for (const kind of ['secondary', 'tonal', 'danger'] as const) {
+          await page.mouse.move(0, 0)
+          const btn = page.locator(`#nk-hover-probe button[data-probe-kind="${kind}"]`)
+          const rest = await readBtnVisual(kind)
+          await btn.hover()
+          await expect.poll(async () => {
+            const cur = await readBtnVisual(kind)
+            return `${cur.bgRaw}|${cur.filter}`
+          }).not.toBe(`${rest.bgRaw}|${rest.filter}`)
+          await btn.evaluate(async (el) => {
+            await Promise.allSettled(el.getAnimations().map((a) => a.finished))
+          })
+          const hovered = await readBtnVisual(kind)
+          if (mode === 'light') {
+            if (kind === 'secondary') {
+              expect(hovered.borderRaw).not.toBe('rgb(64, 197, 241)')
+            } else {
+              expect(hovered.bgRaw).not.toBe(rest.bgRaw)
+              expect(hovered.lumOnWhite).toBeLessThan(rest.lumOnWhite - 0.01)
+            }
+          } else if (kind !== 'secondary') {
+            expect(hovered.bgRaw).not.toBe(rest.bgRaw)
+          }
+        }
+      } finally {
+        await page.mouse.move(0, 0)
+        await page.evaluate(() => document.getElementById('nk-hover-probe')?.remove())
+      }
+
       await page.getByRole('button', { name: 'Overview', exact: true }).click()
       await expect(page.locator('.dashboard')).toBeVisible()
+      const dashboardTitleTrackPx = await page.locator('.dashboard-hero__title').evaluate((el) => {
+        const ls = parseFloat(getComputedStyle(el).letterSpacing)
+        return Number.isNaN(ls) ? 0 : ls
+      })
+      expect(dashboardTitleTrackPx).toBeLessThanOrEqual(2.2)
       await expect.poll(() => auditThemePage(mode)).toEqual({
         colorViolations: [],
         weightViolations: [],

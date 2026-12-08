@@ -32,5 +32,8 @@
   animation: var(--nk-lit-fx, nk-wash) var(--nk-t-fx) var(--nk-ease-fx) both !important;
 }
 @media (prefers-reduced-motion: reduce) {
-  :root :is(.el-switch__core, .el-switch__action, .el-switch__action::after) { transition: none !important; animation: none !important; }
+  :root .el-switch__core,
+  :root .el-switch__core.is-just-lit,
+  :root .el-switch__action,
+  :root .el-switch__action::after { transition: none !important; animation: none !important; }
 }

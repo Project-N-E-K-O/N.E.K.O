@@ -468,8 +468,8 @@ onMounted(() => {
   display: inline-flex;
   align-items: center;
   gap: var(--nk-s-2);
-  font: var(--nk-type-title);
-  letter-spacing: var(--nk-type-title-track);
+  font: var(--nk-type-page-title);
+  letter-spacing: var(--nk-type-page-title-track);
   color: var(--nk-ink);
 }
 .privacy-head h2 {
@@ -496,6 +496,9 @@ onMounted(() => {
 .privacy-notice {
   position: relative;
   overflow: hidden;
+  display: flex;
+  align-items: baseline;
+  gap: var(--nk-s-2);
   margin-top: 0;
   margin-bottom: 0;
   padding: var(--nk-s-3) var(--nk-s-4);
@@ -513,6 +516,16 @@ onMounted(() => {
   width: 3px;
   background: var(--notice-accent);
   pointer-events: none;
+}
+.privacy-notice::after {
+  content: "";
+  order: -1;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--notice-accent);
+  align-self: center;
 }
 .privacy-notice--alert {
   --notice-accent: var(--nk-danger);

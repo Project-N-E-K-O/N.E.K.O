@@ -526,8 +526,8 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: var(--nk-s-2);
-  font: var(--nk-type-title);
-  letter-spacing: var(--nk-type-title-track);
+  font: var(--nk-type-page-title);
+  letter-spacing: var(--nk-type-page-title-track);
   color: var(--nk-ink);
 }
 
@@ -679,10 +679,10 @@ onUnmounted(() => {
 }
 
 .panel__action:not(:disabled):hover {
-  background: var(--nk-secondary-bg-hover);
-  border-color: var(--nk-primary);
+  background: var(--nk-secondary-hover-bg);
+  border-color: var(--nk-edge);
   color: var(--nk-primary-ink-base);
-  filter: var(--nk-soft-btn-filter-hover);
+  filter: var(--nk-hover);
   box-shadow: var(--nk-hover-ring);
 }
 
@@ -715,6 +715,9 @@ onUnmounted(() => {
 .panel__error {
   position: relative;
   overflow: hidden;
+  display: flex;
+  align-items: center;
+  gap: var(--nk-s-2);
   padding: var(--nk-s-4);
   text-align: left;
   color: var(--nk-warn);
@@ -730,6 +733,15 @@ onUnmounted(() => {
   width: 3px;
   background: var(--nk-warn);
   pointer-events: none;
+}
+.panel__error::after {
+  content: "";
+  order: -1;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--nk-warn);
 }
 
 /* ── Metrics grid ── */

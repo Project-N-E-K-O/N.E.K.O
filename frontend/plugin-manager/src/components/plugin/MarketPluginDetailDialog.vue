@@ -381,7 +381,7 @@ function rewriteReadmeUrls(html: string): string {
 .market-plugin-detail__hero { display: flex; align-items: flex-start; gap: var(--nk-s-4); }
 .market-plugin-detail__title { min-width: 0; flex: 1; }
 .market-plugin-detail__name-row, .market-plugin-detail__meta, .market-plugin-detail__tags { display: flex; align-items: center; flex-wrap: wrap; gap: var(--nk-s-2); }
-.market-plugin-detail__name-row h2 { margin: 0; font: var(--nk-type-title); letter-spacing: var(--nk-type-title-track); color: var(--nk-ink); word-break: break-word; }
+.market-plugin-detail__name-row h2 { margin: 0; font: var(--nk-type-page-title); letter-spacing: var(--nk-type-page-title-track); color: var(--nk-ink); word-break: break-word; }
 .market-plugin-detail__title > p { margin: 7px 0; color: var(--nk-ink-2); font-size: var(--nk-fs-sm); line-height: 1.55; }
 .market-plugin-detail__meta { font-size: var(--nk-fs-sm); color: var(--nk-ink-2); gap: var(--nk-s-3); }
 .market-plugin-detail__meta span { display: inline-flex; align-items: center; gap: var(--nk-s-1); }

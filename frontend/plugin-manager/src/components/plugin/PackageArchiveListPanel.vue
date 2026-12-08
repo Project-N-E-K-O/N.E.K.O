@@ -135,6 +135,12 @@ function formatTime(raw: string): string {
   gap: var(--nk-s-3);
 }
 
+.card-header > span:not(.el-tag) {
+  font: var(--nk-type-card);
+  letter-spacing: var(--nk-type-card-track);
+  color: var(--nk-ink);
+}
+
 .package-header-actions {
   display: flex;
   align-items: center;
@@ -147,7 +153,8 @@ function formatTime(raw: string): string {
   display: flex;
   gap: var(--nk-s-2);
   margin-bottom: var(--nk-s-3);
-  font-size: var(--nk-fs-xs);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
   color: var(--nk-ink-2);
   word-break: break-all;
 }

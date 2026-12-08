@@ -387,7 +387,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .commissions { max-width: 1200px; margin: 0 auto; padding: var(--nk-s-6); }
 .page-heading { margin-bottom: 14px; }
-h1 { margin: 0 0 8px; font: var(--nk-type-title); letter-spacing: var(--nk-type-title-track); }
+h1 { margin: 0 0 8px; font: var(--nk-type-page-title); letter-spacing: var(--nk-type-page-title-track); }
 .page-heading p { margin: 0; color: var(--nk-ink-2); line-height: 1.6; }
 .filters { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
 .choice { appearance: none; font: 400 var(--nk-fs-sm) / 1.3 var(--nk-font); height: 32px; padding: 0 28px 0 12px; color: var(--nk-ink); background-color: var(--nk-surface-solid); background-image: linear-gradient(45deg, transparent 50%, var(--nk-ink-2) 50%), linear-gradient(135deg, var(--nk-ink-2) 50%, transparent 50%); background-position: right 13px center, right 8px center; background-size: 5px 5px, 5px 5px; background-repeat: no-repeat; border: var(--nk-stroke) solid var(--nk-edge); border-radius: var(--nk-r-ctl); cursor: pointer; transition: border-color var(--nk-t-base), box-shadow var(--nk-t-base); }

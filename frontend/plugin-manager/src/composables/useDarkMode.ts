@@ -206,6 +206,10 @@ function setupThemeSyncListeners() {
 
 export function initDarkMode() {
   setupThemeSyncListeners()
+  try {
+    localStorage.removeItem('neko-plugin-manager-light-palette')
+    localStorage.removeItem('neko-plugin-manager-dark-palette')
+  } catch {}
   sessionPalette.light = sessionPalette.dark = shownPaletteId = null
   blackgoldDeferred = false
   releaseBootPaletteWait = null
