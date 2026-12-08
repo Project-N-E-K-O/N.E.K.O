@@ -2424,3 +2424,134 @@ test('NekoUI.createSelect upgrades microphone selector while syncing options, ch
     elements.get('voice-identity-input-settings').emit('click');
     assert.equal(selectTrigger.focused, true, 'reopening microphone settings focuses the visible nk-select trigger');
 });
+
+test('syncMicSelect restores focus to trigger only when devicechange rebuilds an open focused menu', async () => {
+    const elements = new Map();
+    const events = new Map();
+    const mediaEvents = new Map();
+    const storage = new Map();
+    let devices = [
+        { kind: 'audioinput', deviceId: 'mic-a', label: 'Mic A' }
+    ];
+    const nativeMic = element();
+    nativeMic.id = 'voice-identity-microphone';
+    const fieldParent = {
+        children: [nativeMic],
+        insertBefore(node, ref) {
+            const idx = this.children.indexOf(ref);
+            if (idx >= 0) this.children.splice(idx, 0, node);
+            else this.children.push(node);
+            node.parentNode = this;
+        }
+    };
+    nativeMic.parentNode = fieldParent;
+    elements.set('voice-identity-microphone', nativeMic);
+
+    const selectTrigger = element();
+    selectTrigger.isConnected = true;
+    const menuOption = {
+        closest: selector => (selector === '.nk-select__menu' ? {} : null)
+    };
+    const otherButton = element();
+    otherButton.closest = () => null;
+    const document = {
+        documentElement: { lang: 'en' },
+        activeElement: null,
+        getElementById(id) {
+            if (!elements.has(id)) elements.set(id, element());
+            return elements.get(id);
+        },
+        createElement: element
+    };
+    selectTrigger.focus = () => {
+        selectTrigger.focused = true;
+        document.activeElement = selectTrigger;
+    };
+    const root = {
+        crypto,
+        location: { origin: 'http://localhost:48911' },
+        opener: null,
+        nekoMicrophoneInput: input,
+        NekoUI: {
+            createSelect(opts) {
+                selectTrigger.setAttribute('aria-expanded', 'false');
+                return {
+                    element: selectTrigger,
+                    getValue: () => '',
+                    setValue() {},
+                    setOptions() {
+                        // Mirror NekoUI.createSelect setOptions -> close(false) dropping active menu focus.
+                        selectTrigger.setAttribute('aria-expanded', 'false');
+                        if (document.activeElement === menuOption) document.activeElement = null;
+                    },
+                    setDisabled(disabled) { selectTrigger.disabled = Boolean(disabled); }
+                };
+            }
+        },
+        addEventListener(name, fn) { events.set(name, fn); },
+        removeEventListener(name, fn) { if (events.get(name) === fn) events.delete(name); },
+        setTimeout,
+        clearTimeout
+    };
+    const hooks = {
+        translate: (_, fallback) => fallback,
+        render() {},
+        error: error => error.message,
+        enrolling: () => false,
+        stream: () => null,
+        async microphone() {},
+        async capture() { return new ArrayBuffer(288000); },
+        pause() {},
+        stop() {},
+        cancel() {},
+        status: async () => {},
+        async request(url) {
+            if (url === '/resources') return { can_enroll: true, wake_enabled: false, resources: { campp: { state: 'ready', required: true } } };
+            if (url === '/resources/operations') return { operation_id: 'focus-op' };
+            if (url.endsWith('/focus-op')) return { state: 'succeeded', progress: 1 };
+            return {};
+        }
+    };
+    vm.runInNewContext(readinessSource, {
+        window: root,
+        document,
+        navigator: {
+            mediaDevices: {
+                enumerateDevices: async () => devices,
+                addEventListener(name, fn) { mediaEvents.set(name, fn); }
+            }
+        },
+        localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
+        crypto, AbortController, Uint8Array, Date, Math, Promise
+    }, { filename: path.join(__dirname, 'js/voice-identity-readiness.js') });
+
+    const controller = root.createVoiceIdentityReadiness(hooks);
+    await controller.refreshResources();
+    await elements.get('voice-identity-prepare').emit('click');
+    assert.equal(elements.get('voice-identity-input-setup').hidden, false);
+
+    // (a) Focus inside open mic dropdown menu -> devicechange rebuild restores focus to trigger.
+    selectTrigger.focused = false;
+    selectTrigger.setAttribute('aria-expanded', 'true');
+    document.activeElement = menuOption;
+    devices = [
+        { kind: 'audioinput', deviceId: 'mic-a', label: 'Mic A' },
+        { kind: 'audioinput', deviceId: 'mic-b', label: 'Mic B' }
+    ];
+    await mediaEvents.get('devicechange')();
+    await new Promise(setImmediate);
+    assert.equal(selectTrigger.focused, true);
+    assert.equal(document.activeElement, selectTrigger);
+
+    // (b) Focus on another control -> devicechange rebuild must NOT steal focus.
+    selectTrigger.focused = false;
+    selectTrigger.setAttribute('aria-expanded', 'false');
+    document.activeElement = otherButton;
+    devices = [
+        { kind: 'audioinput', deviceId: 'mic-a', label: 'Mic A' }
+    ];
+    await mediaEvents.get('devicechange')();
+    await new Promise(setImmediate);
+    assert.equal(selectTrigger.focused, false);
+    assert.equal(document.activeElement, otherButton);
+});

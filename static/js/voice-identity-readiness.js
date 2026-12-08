@@ -53,11 +53,25 @@
             }
             return [{ value: '', label: t('voiceIdentity.inputDefault', 'System default') }];
         }
+        function isFocusInsideMicMenu() {
+            if (!micSelectControl || !micSelectControl.element) return false;
+            const expanded = typeof micSelectControl.element.getAttribute === 'function'
+                && micSelectControl.element.getAttribute('aria-expanded') === 'true';
+            if (!expanded) return false;
+            const active = document.activeElement;
+            if (!active) return false;
+            if (micSelectControl.menu && typeof micSelectControl.menu.contains === 'function') {
+                return micSelectControl.menu.contains(active);
+            }
+            return typeof active.closest === 'function' && Boolean(active.closest('.nk-select__menu'));
+        }
         function syncMicSelect({ forceOptions = false } = {}) {
             if (!micSelectControl) return;
             const options = readMicSelectOptions();
             const key = JSON.stringify(options);
-            if (forceOptions || key !== micSelectOptionsKey) {
+            const needsOptionRebuild = forceOptions || key !== micSelectOptionsKey;
+            const restoreTriggerFocus = needsOptionRebuild && isFocusInsideMicMenu();
+            if (needsOptionRebuild) {
                 micSelectOptionsKey = key;
                 micSelectControl.setOptions(options);
             }
@@ -67,6 +81,13 @@
             micSelectControl.setDisabled(Boolean(el.microphone.disabled));
             if (typeof micSelectControl.element.setAttribute === 'function') {
                 micSelectControl.element.setAttribute('aria-label', t('voiceIdentity.inputSelect', '麦克风'));
+            }
+            if (restoreTriggerFocus
+                && !el.microphone.disabled
+                && (!el['input-setup'] || !el['input-setup'].hidden)
+                && micSelectControl.element.isConnected !== false
+                && typeof micSelectControl.element.focus === 'function') {
+                micSelectControl.element.focus({ preventScroll: true });
             }
         }
         if (el.microphone && root.NekoUI && typeof root.NekoUI.createSelect === 'function'

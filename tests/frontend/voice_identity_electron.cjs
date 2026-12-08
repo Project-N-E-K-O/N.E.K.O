@@ -96,16 +96,18 @@ async function verifyInputLayout(noticeVisible) {
             document.documentElement.setAttribute('data-theme', ${JSON.stringify(theme)});
         })`);
         await resizeViewport(width, 900);
-        // Wait for finite animations/transitions on #voice-identity-input-notice (and .readiness-card)
-        // plus 2 consecutive frames of stable bounding rect before measuring notice geometry.
+        // Wait for finite animations/transitions on #voice-identity-input-notice itself (not the entire
+        // .readiness-card subtree, whose theme transitions run on every iteration) plus 2 consecutive
+        // stable samples (using setTimeout rather than requestAnimationFrame, which hidden BrowserWindows
+        // throttle even with backgroundThrottling: false).
         const layout = await win.webContents.executeJavaScript(`new Promise((resolve, reject) => {
             const card = document.querySelector('.readiness-card');
             const notice = document.getElementById('voice-identity-input-notice');
             const expectNotice = ${JSON.stringify(Boolean(noticeVisible))};
             const rectOf = selector => document.querySelector(selector).getBoundingClientRect().toJSON();
-            const activeFiniteAnims = (el) => {
-                if (!el || typeof el.getAnimations !== 'function') return [];
-                return el.getAnimations({ subtree: true }).filter((a) => {
+            const activeFiniteNoticeAnims = () => {
+                if (!notice || typeof notice.getAnimations !== 'function') return [];
+                return notice.getAnimations({ subtree: true }).filter((a) => {
                     if (a.playState !== 'running' && a.playState !== 'pending') return false;
                     const timing = a.effect && typeof a.effect.getComputedTiming === 'function'
                         ? a.effect.getComputedTiming()
@@ -113,36 +115,45 @@ async function verifyInputLayout(noticeVisible) {
                     return Boolean(timing && Number.isFinite(timing.endTime));
                 });
             };
-            let rafId = 0;
+            let pollTimer = 0;
             let settled = false;
             const timer = setTimeout(() => {
                 if (settled) return;
                 settled = true;
-                cancelAnimationFrame(rafId);
+                clearTimeout(pollTimer);
                 reject(new Error('verifyInputLayout timed out waiting for #voice-identity-input-notice to settle: ' + JSON.stringify({
                     expectNotice,
                     noticeText: notice ? notice.textContent : '',
                     noticeRect: notice ? notice.getBoundingClientRect().toJSON() : null,
-                    activeAnims: activeFiniteAnims(notice).length,
+                    activeAnims: activeFiniteNoticeAnims().length,
                 })));
             }, 12000);
             let prev = null;
-            let stableFrames = 0;
+            let stableSamples = 0;
             const sample = () => {
                 if (settled) return;
-                const anims = activeFiniteAnims(notice).concat(activeFiniteAnims(card));
+                const anims = activeFiniteNoticeAnims();
+                if (anims.length > 0) {
+                    prev = null;
+                    stableSamples = 0;
+                    Promise.allSettled(anims.map((a) => a.finished)).then(() => {
+                        if (!settled) pollTimer = setTimeout(sample, 20);
+                    });
+                    return;
+                }
                 const nr = notice ? notice.getBoundingClientRect() : { top: 0, bottom: 0, height: 0, width: 0 };
                 const noticeReady = expectNotice ? nr.height > 0 : nr.height === 0;
-                if (anims.length === 0 && noticeReady) {
+                if (noticeReady) {
                     const same = prev
                         && Math.abs(nr.height - prev.height) < 0.5
                         && Math.abs(nr.top - prev.top) < 0.5
                         && Math.abs(nr.bottom - prev.bottom) < 0.5;
-                    stableFrames = same ? stableFrames + 1 : 1;
+                    stableSamples = same ? stableSamples + 1 : 1;
                     prev = { height: nr.height, top: nr.top, bottom: nr.bottom };
-                    if (stableFrames >= 2) {
+                    if (stableSamples >= 2) {
                         settled = true;
                         clearTimeout(timer);
+                        clearTimeout(pollTimer);
                         resolve({
                             device: rectOf('.input-device-field'),
                             level: rectOf('.input-level-panel'),
@@ -158,11 +169,11 @@ async function verifyInputLayout(noticeVisible) {
                     }
                 } else {
                     prev = null;
-                    stableFrames = 0;
+                    stableSamples = 0;
                 }
-                rafId = requestAnimationFrame(sample);
+                pollTimer = setTimeout(sample, 20);
             };
-            rafId = requestAnimationFrame(sample);
+            sample();
         })`);
         const label = `${width}px ${theme} ${language}, notice=${noticeVisible}: ${JSON.stringify(layout)}`;
         assert.equal(layout.viewport, width, label);
@@ -299,17 +310,25 @@ app.whenReady().then(async () => {
             const notes = dialog.querySelector('details.voice-identity-guide-notes');
             const body = dialog.querySelector('.voice-identity-guide-body');
             const rule = document.getElementById('voice-identity-rule-note');
-            const timer = setTimeout(() => reject(new Error('320x360 usage guide details expand transition timed out')), 12000);
-            let startedFrames = 0;
-            let stableFrames = 0;
+            let pollTimer = 0;
+            let settled = false;
+            const timer = setTimeout(() => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(pollTimer);
+                reject(new Error('320x360 usage guide details expand transition timed out'));
+            }, 12000);
+            let startedSamples = 0;
+            let stableSamples = 0;
             let prevKey = '';
             const isFiniteRunning = (animation) => {
-                if (animation.playState !== 'running') return false;
+                if (animation.playState !== 'running' && animation.playState !== 'pending') return false;
                 const timing = animation.effect && animation.effect.getComputedTiming ? animation.effect.getComputedTiming() : null;
-                return !timing || timing.iterations !== Infinity;
+                return !timing || Number.isFinite(timing.endTime);
             };
             const check = () => {
-                startedFrames += 1;
+                if (settled) return;
+                startedSamples += 1;
                 const running = dialog.getAnimations ? dialog.getAnimations({ subtree: true }).filter(isFiniteRunning) : [];
                 const detailsOverflow = getComputedStyle(notes, '::details-content').overflow;
                 const key = [
@@ -317,24 +336,26 @@ app.whenReady().then(async () => {
                     Math.round(notes.getBoundingClientRect().height),
                     Math.round(rule.getBoundingClientRect().bottom),
                 ].join(':');
-                if (startedFrames >= 2 && running.length === 0 && detailsOverflow !== 'clip') {
+                if (startedSamples >= 2 && running.length === 0 && detailsOverflow !== 'clip') {
                     if (key === prevKey) {
-                        stableFrames += 1;
-                        if (stableFrames >= 2) {
+                        stableSamples += 1;
+                        if (stableSamples >= 2) {
+                            settled = true;
                             clearTimeout(timer);
+                            clearTimeout(pollTimer);
                             resolve(true);
                             return;
                         }
                     } else {
-                        stableFrames = 0;
+                        stableSamples = 0;
                     }
                 } else {
-                    stableFrames = 0;
+                    stableSamples = 0;
                 }
                 prevKey = key;
-                requestAnimationFrame(check);
+                pollTimer = setTimeout(check, 25);
             };
-            requestAnimationFrame(check);
+            pollTimer = setTimeout(check, 25);
         })`);
         guideLayout = await win.webContents.executeJavaScript(`(() => {
             const dialog = document.getElementById('voice-identity-guide');

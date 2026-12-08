@@ -2865,3 +2865,161 @@ test('filter switch upgrades via NekoUI.createSwitch while preserving ARIA attri
     assert.match(template, /nk-btn--secondary nk-btn--sm" id="voice-identity-input-settings"/);
     assert.equal(stylesheet.includes('nk-status-pulse'), false);
 });
+
+test('usage guide note bold leads survive en -> zh-CN -> ja locale switches without leaking stale prefixes', async () => {
+    const locales = {
+        en: {
+            'voiceIdentity.recordingRule': 'Recording tips: Use your everyday mic at a natural volume.',
+            'voiceIdentity.processingLocation': 'How it works: The first 3 samples learn your voice.',
+        },
+        'zh-CN': {
+            'voiceIdentity.recordingRule': '录音贴士：用平时聊天的麦克风自然朗读。',
+            'voiceIdentity.processingLocation': '识别原理：前 3 段提取你的声音特征。',
+        },
+        ja: {
+            'voiceIdentity.recordingRule': '録音のヒント：普段のマイクで自然に読み上げてください。',
+            'voiceIdentity.processingLocation': '仕組み：最初の 3 回で声の特徴を学習します。',
+        },
+        plain: {
+            'voiceIdentity.recordingRule': 'Speak naturally without any lead colon',
+            'voiceIdentity.processingLocation': 'Processed locally on this computer',
+        },
+    };
+    let activeLocale = 'en';
+
+    function createGuideParagraph(key, initialText) {
+        let children = [{ nodeType: 3, nodeValue: initialText }];
+        return {
+            getAttribute(name) {
+                return name === 'data-i18n' ? key : null;
+            },
+            replaceChildren(...nodes) {
+                children = nodes;
+            },
+            get childNodes() {
+                return children;
+            },
+            get textContent() {
+                return children.map(node => (node.nodeType === 3 ? node.nodeValue : node.textContent)).join('');
+            },
+            set textContent(value) {
+                children = [{ nodeType: 3, nodeValue: String(value) }];
+            },
+            // Simulate i18n-i18next.js setI18nPlainText preserving <strong> while replacing the trailing text node.
+            simulateSetI18nPlainText(text) {
+                const textNode = children.find(node => node.nodeType === 3 && String(node.nodeValue || '').trim().length > 0);
+                if (children.some(node => node.nodeType === 1) && textNode) {
+                    textNode.nodeValue = text;
+                } else {
+                    children = [{ nodeType: 3, nodeValue: text }];
+                }
+            },
+        };
+    }
+
+    const ruleP = createGuideParagraph('voiceIdentity.recordingRule', locales.en['voiceIdentity.recordingRule']);
+    const procP = createGuideParagraph('voiceIdentity.processingLocation', locales.en['voiceIdentity.processingLocation']);
+    const guideDialog = createElement();
+    guideDialog.open = false;
+    guideDialog.showModal = () => { guideDialog.open = true; };
+    guideDialog.close = () => { guideDialog.open = false; };
+    const guideOpen = createElement();
+    const guideClose = createElement();
+    const guideConfirm = createElement();
+
+    const elements = new Map([
+        ['voice-identity-guide', guideDialog],
+        ['voice-identity-guide-open', guideOpen],
+        ['voice-identity-guide-close', guideClose],
+        ['voice-identity-guide-confirm', guideConfirm],
+    ]);
+    const windowListeners = new Map();
+    const docListeners = new Map();
+    const windowObj = {
+        t(key) {
+            return locales[activeLocale][key] || key;
+        },
+        addEventListener(type, fn) {
+            const list = windowListeners.get(type) || [];
+            list.push(fn);
+            windowListeners.set(type, list);
+        },
+        dispatchEvent(event) {
+            (windowListeners.get(event.type) || []).forEach(fn => fn(event));
+        },
+        setInterval() { return 1; },
+        clearInterval() {},
+        setTimeout() { return 1; },
+        clearTimeout() {},
+        requestAnimationFrame(cb) { cb(); },
+    };
+    const documentObj = {
+        getElementById(id) {
+            if (!elements.has(id)) elements.set(id, createElement());
+            return elements.get(id);
+        },
+        querySelectorAll(selector) {
+            if (selector === '.voice-identity-guide-notes-body p') return [ruleP, procP];
+            return [];
+        },
+        createElement(tag) {
+            return { nodeType: 1, tagName: String(tag).toUpperCase(), className: '', textContent: '' };
+        },
+        createTextNode(value) {
+            return { nodeType: 3, nodeValue: String(value) };
+        },
+        addEventListener(type, fn) {
+            docListeners.set(type, fn);
+        },
+    };
+    vm.runInNewContext(source, {
+        window: windowObj,
+        document: documentObj,
+        navigator: {},
+        fetch: async () => jsonResponse({ has_profile: false, runtime_mode: 'enforce', autostart_csrf_token: 'tok' }),
+        Headers: MockHeaders,
+        performance: { now: () => 0 },
+        console: { log() {}, warn() {}, error() {} },
+        Uint8Array, Int16Array, ArrayBuffer, AbortController, Promise, Error, JSON, Math,
+    }, { filename: path.join(__dirname, 'js/voice_identity.js') });
+
+    docListeners.get('DOMContentLoaded')();
+    await new Promise(setImmediate);
+
+    assert.equal(ruleP.childNodes[0].tagName, 'STRONG');
+    assert.equal(ruleP.childNodes[0].textContent, 'Recording tips:');
+    assert.equal(ruleP.textContent, locales.en['voiceIdentity.recordingRule']);
+    assert.equal(procP.childNodes[0].textContent, 'How it works:');
+
+    function switchLocale(nextLocale) {
+        activeLocale = nextLocale;
+        for (const [p, key] of [[ruleP, 'voiceIdentity.recordingRule'], [procP, 'voiceIdentity.processingLocation']]) {
+            p.simulateSetI18nPlainText(locales[nextLocale][key]);
+            assert.equal(typeof p._updateLabelText, 'function');
+            p._updateLabelText();
+        }
+        windowObj.dispatchEvent({ type: 'localechange' });
+    }
+
+    switchLocale('zh-CN');
+    assert.equal(ruleP.childNodes[0].textContent, '录音贴士：');
+    assert.equal(ruleP.textContent, locales['zh-CN']['voiceIdentity.recordingRule']);
+    assert.equal(ruleP.textContent.includes('Recording tips:'), false);
+    assert.equal(procP.childNodes[0].textContent, '识别原理：');
+    assert.equal(procP.textContent, locales['zh-CN']['voiceIdentity.processingLocation']);
+    assert.equal(procP.textContent.includes('How it works:'), false);
+
+    switchLocale('ja');
+    assert.equal(ruleP.childNodes[0].textContent, '録音のヒント：');
+    assert.equal(ruleP.textContent, locales.ja['voiceIdentity.recordingRule']);
+    assert.equal(ruleP.textContent.includes('录音贴士：'), false);
+    assert.equal(procP.childNodes[0].textContent, '仕組み：');
+    assert.equal(procP.textContent, locales.ja['voiceIdentity.processingLocation']);
+    assert.equal(procP.textContent.includes('识别原理：'), false);
+
+    switchLocale('plain');
+    assert.equal(ruleP.childNodes.length, 1);
+    assert.equal(ruleP.childNodes[0].nodeType, 3);
+    assert.equal(ruleP.textContent, locales.plain['voiceIdentity.recordingRule']);
+    assert.equal(ruleP.textContent.includes('録音のヒント：'), false);
+});

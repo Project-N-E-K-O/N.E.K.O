@@ -2062,21 +2062,36 @@
         }
     }
 
-    function boldGuideNoteLeadTerms() {
-        if (typeof document.querySelectorAll !== 'function' || typeof document.createElement !== 'function') return;
-        document.querySelectorAll('.voice-identity-guide-notes-body p').forEach(function (paragraph) {
-            if (!paragraph || typeof paragraph.replaceChildren !== 'function') return;
-            const rawText = paragraph.textContent || '';
-            const match = rawText.match(/^([^：:]{1,24}[：:])([\s\S]*)$/);
-            if (!match) return;
+    function formatGuideNoteParagraph(paragraph) {
+        if (!paragraph || typeof paragraph.replaceChildren !== 'function'
+            || typeof document.createElement !== 'function'
+            || typeof document.createTextNode !== 'function') return;
+        if (typeof paragraph._guideNoteFallback !== 'string') {
+            paragraph._guideNoteFallback = String(paragraph.textContent || '').trim();
+        }
+        const key = typeof paragraph.getAttribute === 'function' ? paragraph.getAttribute('data-i18n') : '';
+        const rawText = key
+            ? translate(key, paragraph._guideNoteFallback)
+            : paragraph._guideNoteFallback;
+        const match = rawText.match(/^([^：:]{1,24}[：:])([\s\S]*)$/);
+        if (!match) {
+            paragraph.replaceChildren(document.createTextNode(rawText));
+        } else {
             const lead = document.createElement('strong');
             lead.className = 'voice-identity-guide-note-lead';
             lead.textContent = match[1];
             paragraph.replaceChildren(lead, document.createTextNode(match[2]));
-            if (!paragraph._updateLabelText) {
-                paragraph._updateLabelText = boldGuideNoteLeadTerms;
-            }
-        });
+        }
+        if (!paragraph._updateLabelText) {
+            paragraph._updateLabelText = function () {
+                formatGuideNoteParagraph(paragraph);
+            };
+        }
+    }
+
+    function boldGuideNoteLeadTerms() {
+        if (typeof document.querySelectorAll !== 'function') return;
+        document.querySelectorAll('.voice-identity-guide-notes-body p').forEach(formatGuideNoteParagraph);
     }
 
     function initializeUsageGuide() {
