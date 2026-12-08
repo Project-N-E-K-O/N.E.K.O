@@ -1122,6 +1122,20 @@ const messages: PowerMessages = {
     },
   },
   trees: {
+    pullRequest: {
+      link: 'Última entrega en GitHub · PR #{number}',
+      draft: 'Borrador',
+      open: 'Abierta',
+      closed: 'Cerrada',
+      merged: 'Fusionada',
+      unavailable: 'Estado no disponible',
+      checksPassed: 'CI correcta',
+      checksFailed: 'CI fallida',
+      checksPending: 'CI pendiente',
+      approved: 'Aprobada',
+      changesRequested: 'Cambios solicitados',
+      reviewRequired: 'Revisión requerida',
+    },
     states: {
       making: 'Creando su copia', active: 'Trabajando en una copia propia', landing: 'Terminado, integrando', resolving: 'Chocó, lo está resolviendo',
       held: 'Terminado, esperando que integres', unlanded: 'Sin integrar, esperándote', kept: 'Te encargas tú',

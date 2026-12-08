@@ -1877,6 +1877,12 @@ def build_console_router(
             raise _refuse(404, "no_familiar")
         return {"success": True, **found}
 
+    @router.get("/familiars/{session_id}/pull-request")
+    async def get_familiar_pull_request(session_id: str) -> dict[str, Any]:
+        """Read the status of the last GitHub pull request delivered by this familiar."""
+        host = await get_host()
+        return {"success": True, "pull_request": await host.latest_worktree_pull_request(session_id)}
+
     @router.get("/familiars/{session_id}/usage")
     async def get_session_usage(session_id: str) -> dict[str, Any]:
         """Return what a task agent used over all it did, and what the commission it has in hand may."""

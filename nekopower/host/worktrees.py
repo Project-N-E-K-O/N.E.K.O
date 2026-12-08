@@ -3524,7 +3524,8 @@ class WorktreeManager:
         return self._github_repo_from_remote_url(remote_url_run.decode()) if remote_url_run.ok else None
 
     async def _run_gh(
-        self, gh_program: str, cwd: Path, args: list[str], *, stdin_bytes: bytes | None = None, action: str
+        self, gh_program: str, cwd: Path, args: list[str], *, stdin_bytes: bytes | None = None, action: str,
+        timeout: float | None = None,
     ) -> tuple[int, bytes, bytes]:
         command = [gh_program, *args]
         extra: dict[str, object] = (
@@ -3544,18 +3545,31 @@ class WorktreeManager:
             )
         except OSError as error:
             raise WorktreeError(f"{gh_program!r} could not be started: {error}") from error
+        deadline = timeout if timeout is not None else settings.WORKTREE_PR_TIMEOUT_SECONDS
         try:
-            async with asyncio.timeout(settings.WORKTREE_PR_TIMEOUT_SECONDS):
+            async with asyncio.timeout(deadline):
                 stdout, stderr = await process.communicate(stdin_bytes)
         except TimeoutError:
             await _stop(process)
             raise WorktreeError(
-                f"{gh_program} {action} timed out after {settings.WORKTREE_PR_TIMEOUT_SECONDS}s"
+                f"{gh_program} {action} timed out after {deadline}s"
             ) from None
         except BaseException:
             await _stop(process)
             raise
         return int(process.returncode or 0), stdout, stderr
+
+    async def pull_request_status(self, url: str) -> dict[str, Any] | None:
+        """Read a delivered GitHub PR even after its local worktree has been removed."""
+        from plugin.utils.github_pull_requests import read_status
+
+        async def run(args: list[str]) -> tuple[int, bytes, bytes]:
+            try:
+                return await self._run_gh("gh", Path(tempfile.gettempdir()), args, action="pr view", timeout=8.0)
+            except WorktreeError:
+                return 1, b"", b""
+
+        return await read_status(url, run)
 
     async def _find_existing_pr_with_gh(
         self, gh_program: str, request: PRRequest, *, repo_selector: str | None = None

@@ -1122,6 +1122,20 @@ const messages: PowerMessages = {
     },
   },
   trees: {
+    pullRequest: {
+      link: 'Последняя отправка на GitHub · PR №{number}',
+      draft: 'Черновик',
+      open: 'Открыт',
+      closed: 'Закрыт',
+      merged: 'Слит',
+      unavailable: 'Статус недоступен',
+      checksPassed: 'CI пройдена',
+      checksFailed: 'CI не пройдена',
+      checksPending: 'CI ожидается',
+      approved: 'Одобрено',
+      changesRequested: 'Запрошены изменения',
+      reviewRequired: 'Требуется проверка',
+    },
     states: {
       making: 'Создаётся копия', active: 'Работает в своей копии', landing: 'Готово, сливается', resolving: 'Конфликт, разбирается сам',
       held: 'Готово, ждёт слияния', unlanded: 'Не слито, ждёт вашего решения', kept: 'Вы займётесь сами',

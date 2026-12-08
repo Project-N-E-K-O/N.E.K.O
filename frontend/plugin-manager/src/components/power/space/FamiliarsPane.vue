@@ -104,7 +104,20 @@
 
       <!-- It works in a git worktree of its own, or left what it changed there for the user. -->
       <TreeActions v-if="selected.tree" :key="selected.tree.id" :tree="selected.tree" :title="selected.commission?.title" @changed="treeChanged" />
-      <p v-if="treeSaid.said && selected.tree?.id !== treeSaid.tree" class="muted" role="status" data-testid="tree-said">{{ treeSaid.said }}<a v-if="treeSaid.prUrl" :href="treeSaid.prUrl" target="_blank" rel="noopener noreferrer" class="pr-link" data-testid="tree-said-pr-link">{{ treeSaid.prUrl }}</a></p>
+      <p v-if="treeSaid.said && selected.tree?.id !== treeSaid.tree" class="muted" role="status" data-testid="tree-said">
+        {{ treeSaid.said }}<a v-if="treeSaid.prUrl && treeSaid.prUrl !== pullRequest?.url" :href="treeSaid.prUrl" target="_blank" rel="noopener noreferrer" class="pr-link" data-testid="tree-said-pr-link">{{ treeSaid.prUrl }}</a>
+      </p>
+      <div v-if="pullRequest" class="pull-request" data-testid="familiar-pull-request">
+        <a :href="pullRequest.url" target="_blank" rel="noopener noreferrer" class="pr-link">
+          {{ t('power.trees.pullRequest.link', { number: pullRequest.number }) }}
+        </a>
+        <span class="muted" role="status">
+          {{ t(`power.trees.pullRequest.${pullRequest.state}`) }}
+          <template v-if="pullRequest.checks"> · {{ t(`power.trees.pullRequest.${pullRequest.checks}`) }}</template>
+          <template v-if="pullRequest.review"> · {{ t(`power.trees.pullRequest.${pullRequest.review}`) }}</template>
+        </span>
+        <el-button text size="small" :loading="readingPullRequest" @click="loadPullRequest">{{ t('common.refresh') }}</el-button>
+      </div>
 
       <!-- Whether another is to do what waits for it, busy with something else: drawn under it, not there yet. -->
       <div v-if="besides.length" class="besides">
@@ -270,10 +283,10 @@
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
-  askEphemeralCommission, changeDuty, consoleErrorCode, dismissFamiliar, getProjectBoard, getRoleModels, getTemplates,
+  askEphemeralCommission, changeDuty, consoleErrorCode, dismissFamiliar, getFamiliarPullRequest, getProjectBoard, getRoleModels, getTemplates,
   mergeFamiliar, redirectCommission, renameFamiliar, setFamiliarModel, stopCommission, tellCommission, writeCard,
 } from '@/api/console'
-import type { Board, BoardCard, FamiliarTemplate, RoleModelSlot } from '@/api/console'
+import type { Board, BoardCard, FamiliarTemplate, RoleModelSlot, WorktreePullRequest } from '@/api/console'
 import AskBox from '../AskBox.vue'
 import { answeringAs, describeAnswerError, rememberAsks, saysSomething } from '../ask'
 import type { GivenAnswer } from '../ask'
@@ -318,6 +331,9 @@ rememberAsks()
 const answered = ref<{ id: string; said: string } | null>(null)
 // What came of the last thing done to its worktree: said after the worktree is gone from its card as well.
 const treeSaid = ref({ tree: '', said: '', prUrl: '' })
+const pullRequest = ref<WorktreePullRequest | null>(null)
+const readingPullRequest = ref(false)
+let pullRequestRead = 0
 const busy = ref('')
 const sentence = ref('')
 const sideAnswer = ref<{ commissionId: string; text: string } | null>(null)
@@ -795,7 +811,27 @@ async function saveCard() {
 
 function treeChanged(tree: string, said: string, prUrl = '') {
   treeSaid.value = { tree, said, prUrl }
+  if (prUrl) void loadPullRequest()
   void load()
+}
+
+async function loadPullRequest() {
+  const id = selected.value?.id
+  const read = ++pullRequestRead
+  readingPullRequest.value = Boolean(id)
+  if (!id) return
+  try {
+    const result = await getFamiliarPullRequest(id)
+    if (alive && read === pullRequestRead && selected.value?.id === id) {
+      pullRequest.value = result.pull_request
+    }
+  } catch {
+    if (alive && read === pullRequestRead && selected.value?.id === id && pullRequest.value) {
+      pullRequest.value = { ...pullRequest.value, state: 'unavailable', checks: null, review: null }
+    }
+  } finally {
+    if (alive && read === pullRequestRead) readingPullRequest.value = false
+  }
 }
 
 /** One more familiar, or a leader, was made: shown at once, and up close. */
@@ -834,6 +870,10 @@ watch(() => props.selectedId, () => {
   view.value = startingView()
   pastView.value = 'talk'
 })
+watch(() => selected.value?.id, () => {
+  pullRequest.value = null
+  void loadPullRequest()
+})
 document.addEventListener('visibilitychange', onVisibility)
 onBeforeUnmount(() => {
   alive = false
@@ -847,6 +887,7 @@ onBeforeUnmount(() => {
 .members { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
 .members .chosen { border-color: var(--el-color-primary); box-shadow: 0 0 0 1px var(--el-color-primary); }
 .muted { color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.6; margin: 0; }
+.pull-request { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
 .kind-hint { width: 100%; margin: 4px 0 0; font-size: 13px; line-height: 1.6; }
 .detail { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--el-border-color-lighter); }
 .detail header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }

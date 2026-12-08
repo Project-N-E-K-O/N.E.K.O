@@ -2853,6 +2853,14 @@ class NekoPowerHost:
             return await self.task_agents.land_tree(tree_id)
         return await self.task_agents.land_tree(tree_id, landing=landing)
 
+    async def latest_worktree_pull_request(self, session_id: str) -> dict[str, Any] | None:
+        """Read the latest PR delivered by a familiar, using its persisted landing event."""
+        self._first_use()
+        delivery = await self.ledger.last_event_in(session_id, "landed", text_field="pr_url")
+        if delivery is None:
+            return None
+        return await self.task_agents.worktrees.pull_request_status(delivery["pr_url"])
+
     async def resolve_worktree_conflict(
         self, tree_id: str, path: str, *, choose: Literal["worktree", "project"] = "worktree"
     ) -> dict[str, Any]:
