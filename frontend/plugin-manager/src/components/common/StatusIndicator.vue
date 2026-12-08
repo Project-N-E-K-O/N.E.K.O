@@ -7,8 +7,8 @@
       :class="['status-tag', `status-${status}`]"
       :style="{ '--status-color': statusColor }"
     >
-      <span class="status-dot" :style="{ backgroundColor: statusColor }"></span>
-      {{ statusText }}
+      <span class="status-dot" aria-hidden="true"></span>
+      <span class="nk-capbox">{{ statusText }}</span>
     </el-tag>
   </div>
 </template>
@@ -68,18 +68,41 @@ const tagType = computed(() => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-}
-
-.status-tag.el-tag--light {
-  background: color-mix(in srgb, var(--status-color) 6%, var(--surface-card));
   border-color: transparent;
 }
 
+.status-tag :deep(.el-tag__content) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .status-dot {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   display: inline-block;
   flex-shrink: 0;
+  background: var(--nk-dot-off);
+}
+
+.status-running .status-dot {
+  background: var(--nk-dot-ok);
+}
+
+.status-loading .status-dot,
+.status-pending .status-dot,
+.status-dependencies_pending .status-dot {
+  background: var(--nk-dot-warn);
+}
+
+.status-crashed .status-dot,
+.status-load_failed .status-dot {
+  background: var(--nk-danger);
+}
+
+.status-stopped .status-dot,
+.status-disabled .status-dot {
+  background: var(--nk-dot-off);
 }
 </style>

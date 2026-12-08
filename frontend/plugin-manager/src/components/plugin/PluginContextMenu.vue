@@ -316,53 +316,48 @@ onBeforeUnmount(() => {
 .context-menu-overlay {
   position: fixed;
   inset: 0;
-  z-index: 3000;
+  z-index: var(--nk-z-dialog);
 }
 
 .context-menu {
   position: fixed;
   width: min(244px, calc(100vw - 24px));
-  padding: 8px;
-  border: 1px solid color-mix(in srgb, var(--el-border-color) 86%, transparent);
-  border-radius: 18px;
-  background:
-    radial-gradient(circle at top left, color-mix(in srgb, var(--el-color-primary) 8%, transparent), transparent 38%),
-    linear-gradient(180deg, color-mix(in srgb, var(--el-bg-color) 92%, white) 0%, color-mix(in srgb, var(--el-bg-color) 96%, white) 100%);
-  box-shadow:
-    inset 0 1px 0 color-mix(in srgb, white 34%, transparent),
-    0 0 0 1px color-mix(in srgb, white 18%, transparent),
-    0 18px 44px color-mix(in srgb, var(--el-text-color-primary) 16%, transparent),
-    0 5px 14px color-mix(in srgb, var(--el-text-color-primary) 10%, transparent);
-  -webkit-backdrop-filter: blur(18px) saturate(1.2);
-  backdrop-filter: blur(18px) saturate(1.2);
+  padding: var(--nk-s-2);
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  border-radius: var(--nk-r-card);
+  background: var(--nk-surface-solid);
+  background-image: none;
+  box-shadow: var(--nk-shadow-2);
+  backdrop-filter: none;
+  color: var(--nk-ink);
   transform-origin: top left;
   outline: none;
 }
 
 .context-menu__section {
-  padding: 4px 3px;
+  padding: var(--nk-s-1) 3px;
 }
 
 .context-menu__section + .context-menu__section {
   margin-top: 5px;
   padding-top: 7px;
-  border-top: 1px solid color-mix(in srgb, var(--el-border-color) 58%, transparent);
+  border-top: 1px solid var(--nk-line);
 }
 
 .context-menu__section-dot {
   width: 6px;
   height: 6px;
-  border-radius: 999px;
-  background: var(--el-color-primary);
-  opacity: 0.72;
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-primary);
+  opacity: 0.78;
 }
 
 .context-menu__section--mint .context-menu__section-dot {
-  background: var(--el-color-success);
+  background: var(--nk-dot-ok);
 }
 
 .context-menu__section--sky .context-menu__section-dot {
-  background: var(--el-color-info);
+  background: var(--nk-ink-3);
 }
 
 .context-menu__section-label {
@@ -370,72 +365,70 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 7px;
   padding: 2px 7px 6px;
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  color: var(--el-text-color-secondary);
+  font-size: var(--nk-fs-xs);
+  font-weight: 500;
+  letter-spacing: calc(var(--nk-ls, 1) * .08em);
+  color: var(--nk-ink-2);
   text-transform: uppercase;
 }
 
 .context-menu__item {
   width: 100%;
-  border: 1px solid color-mix(in srgb, var(--el-border-color-light) 58%, transparent);
-  border-radius: 12px;
+  border: 1px solid transparent;
+  border-radius: var(--nk-r-row);
   padding: 6px 7px;
-  background:
-    linear-gradient(180deg, color-mix(in srgb, var(--el-bg-color) 90%, white) 0%, color-mix(in srgb, var(--el-fill-color-light) 54%, transparent) 100%);
-  color: var(--el-text-color-primary);
+  background: transparent;
+  color: var(--nk-ink);
   text-align: left;
   cursor: pointer;
   display: grid;
   grid-template-columns: 28px minmax(0, 1fr);
   align-items: center;
-  gap: 8px;
+  gap: var(--nk-s-2);
   transition:
-    transform 0.16s ease,
-    background-color 0.14s ease,
-    color 0.14s ease,
-    box-shadow 0.14s ease;
+    background-color var(--nk-t-fast) var(--nk-ease),
+    border-color var(--nk-t-fast) var(--nk-ease),
+    color var(--nk-t-fast) var(--nk-ease),
+    box-shadow var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
 }
 
 .context-menu__item + .context-menu__item {
-  margin-top: 5px;
+  margin-top: var(--nk-s-1);
 }
 
 .context-menu__item:hover,
 .context-menu__item:focus-visible,
 .context-menu__item--active {
-  border-color: color-mix(in srgb, var(--el-color-primary) 42%, var(--el-border-color));
-  background: color-mix(in srgb, var(--el-color-primary) 8%, var(--el-bg-color));
-  transform: translateY(-1px);
-  box-shadow:
-    inset 0 1px 0 color-mix(in srgb, white 28%, transparent),
-    0 6px 14px color-mix(in srgb, var(--el-color-primary) 12%, transparent);
+  border-color: transparent;
+  background: var(--nk-primary-soft);
+  box-shadow: var(--nk-hover-ring);
   outline: none;
+}
+
+.context-menu__item:active:not(:disabled) {
+  transform: scale(var(--nk-press));
 }
 
 .context-menu__icon {
   width: 28px;
   height: 28px;
-  border-radius: 10px;
+  border-radius: var(--nk-r-row);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--el-color-primary);
-  background: color-mix(in srgb, var(--el-color-primary) 10%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--el-color-primary) 16%, transparent);
+  color: var(--nk-primary-ink);
+  background: var(--nk-primary-soft);
 }
 
 .context-menu__icon--mint {
-  color: var(--el-color-success);
-  background: color-mix(in srgb, var(--el-color-success) 10%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--el-color-success) 16%, transparent);
+  color: var(--nk-ok);
+  background: var(--nk-ok-soft);
 }
 
 .context-menu__icon--sky {
-  color: var(--el-color-info);
-  background: color-mix(in srgb, var(--el-color-info) 10%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--el-color-info) 16%, transparent);
+  color: var(--nk-ink-2);
+  background: var(--nk-surface-sunken);
 }
 
 .context-menu__content {
@@ -443,27 +436,24 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--nk-s-2);
 }
 
 .context-menu__item--danger {
-  color: var(--el-color-danger);
+  color: var(--nk-danger);
 }
 
 .context-menu__item--danger .context-menu__icon {
-  color: var(--el-color-danger);
-  background: color-mix(in srgb, var(--el-color-danger) 10%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--el-color-danger) 16%, transparent);
+  color: var(--nk-danger);
+  background: var(--nk-danger-soft);
 }
 
 .context-menu__item--danger:hover,
 .context-menu__item--danger:focus-visible,
 .context-menu__item--danger.context-menu__item--active {
-  border-color: color-mix(in srgb, var(--el-color-danger) 48%, var(--el-border-color));
-  background: color-mix(in srgb, var(--el-color-danger) 9%, var(--el-bg-color));
-  box-shadow:
-    inset 0 1px 0 color-mix(in srgb, white 28%, transparent),
-    0 6px 14px color-mix(in srgb, var(--el-color-danger) 12%, transparent);
+  border-color: transparent;
+  background: var(--nk-danger-soft);
+  box-shadow: none;
 }
 
 .context-menu__item--disabled,
@@ -474,17 +464,16 @@ onBeforeUnmount(() => {
 
 .context-menu__item--disabled:hover,
 .context-menu__item:disabled:hover {
-  border-color: color-mix(in srgb, var(--el-border-color-light) 58%, transparent);
-  background:
-    linear-gradient(180deg, color-mix(in srgb, var(--el-bg-color) 90%, white) 0%, color-mix(in srgb, var(--el-fill-color-light) 54%, transparent) 100%);
+  border-color: transparent;
+  background: transparent;
   transform: none;
   box-shadow: none;
 }
 
 .context-menu__label {
   display: block;
-  font-size: 13px;
-  font-weight: 620;
+  font-size: var(--nk-fs-sm);
+  font-weight: 500;
   line-height: 1.35;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -494,38 +483,19 @@ onBeforeUnmount(() => {
 .context-menu__hint {
   min-width: 18px;
   height: 18px;
-  border-radius: 999px;
+  border-radius: var(--nk-r-pill);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--el-color-danger);
-  background: color-mix(in srgb, var(--el-color-danger) 10%, transparent);
-  font-size: 11px;
-  font-weight: 800;
-}
-
-/* Dark overlays use the same neutral elevation as native poppers. The light
- * theme's white sheen would otherwise turn into grey glare on this surface. */
-:global(html.dark .context-menu) {
-  background: var(--el-bg-color-overlay);
-  border-color: var(--el-border-color);
-  box-shadow: var(--shadow-lg);
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-}
-
-:global(html.dark .context-menu__item) {
-  background: transparent;
-}
-
-:global(html.dark .context-menu__item:is(:hover, :focus-visible, .context-menu__item--active)) {
-  background: var(--el-color-primary-light-9);
-  box-shadow: none;
+  color: var(--nk-danger);
+  background: var(--nk-danger-soft);
+  font-size: var(--nk-fs-xs);
+  font-weight: 500;
 }
 
 .context-menu-fade-enter-active,
 .context-menu-fade-leave-active {
-  transition: opacity var(--motion-duration-fast) var(--motion-ease-standard);
+  transition: opacity var(--nk-t-fast) var(--nk-ease);
 }
 
 .context-menu-fade-enter-from,
@@ -536,14 +506,14 @@ onBeforeUnmount(() => {
 .context-menu-pop-enter-active,
 .context-menu-pop-leave-active {
   transition:
-    opacity var(--motion-duration-fast) var(--motion-ease-standard),
-    transform var(--motion-duration-fast) var(--motion-ease-standard);
+    opacity var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
 }
 
 .context-menu-pop-enter-from,
 .context-menu-pop-leave-to {
   opacity: 0;
-  transform: translateY(4px) scale(0.96);
+  transform: translateY(calc(var(--nk-rise-shift, 14px) * 0.3));
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -556,7 +526,8 @@ onBeforeUnmount(() => {
   }
 
   .context-menu-pop-enter-from,
-  .context-menu-pop-leave-to {
+  .context-menu-pop-leave-to,
+  .context-menu__item:active {
     transform: none;
   }
 }

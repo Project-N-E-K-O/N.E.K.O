@@ -85,8 +85,16 @@ const allSelected = computed(() =>
   min-width: 0;
 }
 
+.wb-group-filter :deep(.el-checkbox-button__inner),
+.wb-group-filter :deep(.el-radio-button__inner) {
+  padding: 4px 10px;
+}
+
 .wb-group-filter__count {
-  color: var(--el-text-color-secondary);
+  color: inherit;
+  opacity: 0.78;
+  font-family: var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
   font-weight: 400;
 }
 </style>

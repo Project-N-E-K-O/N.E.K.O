@@ -7,6 +7,7 @@
           <el-radio-group
             :model-value="packageFilterType"
             size="small"
+            class="wb-segmented"
             @update:model-value="$emit('update:packageFilterType', $event)"
           >
             <el-radio-button label="all">全部</el-radio-button>
@@ -14,7 +15,7 @@
             <el-radio-button label="bundle">整合包</el-radio-button>
           </el-radio-group>
           <el-tag size="small" type="info">{{ totalCount }}</el-tag>
-          <el-button text :loading="loading" @click="$emit('refresh')">刷新</el-button>
+          <el-button size="small" :loading="loading" @click="$emit('refresh')">刷新</el-button>
         </div>
       </div>
     </template>
@@ -54,9 +55,9 @@
         </div>
 
         <div class="package-list-item__actions">
-          <el-button text @click.stop="$emit('inspect', pkg)">检查</el-button>
-          <el-button text @click.stop="$emit('verify', pkg)">校验</el-button>
-          <el-button text @click.stop="$emit('prepareInstall', pkg)">安装</el-button>
+          <el-button size="small" @click.stop="$emit('inspect', pkg)">检查</el-button>
+          <el-button size="small" @click.stop="$emit('verify', pkg)">校验</el-button>
+          <el-button size="small" type="primary" plain @click.stop="$emit('prepareInstall', pkg)">安装</el-button>
         </div>
       </div>
       </TransitionGroup>
@@ -120,33 +121,44 @@ function formatTime(raw: string): string {
 
 <style scoped>
 .result-card {
-  border-radius: 18px;
+  border-radius: var(--nk-r-card);
+  background: var(--nk-card);
+  border-color: var(--nk-card-edge);
+  box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
 }
 
 .card-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: var(--nk-s-3);
 }
 
 .package-header-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: var(--nk-s-2);
+  max-width: 100%;
 }
 
 .package-list-meta {
   display: flex;
-  gap: 8px;
-  margin-bottom: 12px;
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
+  gap: var(--nk-s-2);
+  margin-bottom: var(--nk-s-3);
+  font-size: var(--nk-fs-xs);
+  color: var(--nk-ink-2);
   word-break: break-all;
 }
 
 .package-list-meta__label {
   flex-shrink: 0;
+}
+
+.package-list-meta__value {
+  font-family: var(--nk-font-mono);
+  letter-spacing: 0;
 }
 
 .package-list {
@@ -164,40 +176,41 @@ function formatTime(raw: string): string {
 
 .package-list-item {
   width: 100%;
-  border: 1px solid var(--el-border-color-light);
-  background: var(--el-bg-color);
-  border-radius: 12px;
-  padding: 12px 14px;
+  border: 1px solid var(--nk-card-edge);
+  background: var(--nk-card);
+  border-radius: var(--nk-r-ctl);
+  padding: var(--nk-s-3) 14px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--nk-s-3);
   text-align: left;
   cursor: pointer;
   transition:
-    transform 0.24s ease,
-    box-shadow 0.24s ease,
-    border-color 0.24s ease,
-    background-color 0.24s ease,
-    opacity 0.24s ease;
+    box-shadow var(--nk-t-base) var(--nk-ease),
+    border-color var(--nk-t-base) var(--nk-ease),
+    background-color var(--nk-t-base) var(--nk-ease),
+    filter var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-base) var(--nk-ease);
 }
 
 .package-list-item:hover {
-  transform: translateY(-2px);
-  box-shadow: var(--el-box-shadow-light);
+  border-color: var(--nk-primary);
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring), var(--nk-card-shadow);
 }
 
 .package-list-item--active {
-  border-color: var(--el-color-primary);
-  background: color-mix(in srgb, var(--el-color-primary) 6%, var(--el-bg-color));
+  border-color: var(--nk-primary);
+  background: var(--nk-primary-soft);
 }
 
 /* ── Package list item transitions ── */
 .pkg-item-enter-active,
 .pkg-item-leave-active {
   transition:
-    transform var(--motion-duration-emphasis) var(--motion-ease-standard),
-    opacity var(--motion-duration-normal) var(--motion-ease-standard);
+    transform var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-base) var(--nk-ease);
 }
 
 .pkg-item-enter-active {
@@ -206,18 +219,18 @@ function formatTime(raw: string): string {
 
 .pkg-item-enter-from {
   opacity: 0;
-  transform: scale(0.95) translateY(12px);
+  transform: translateY(calc(var(--nk-rise-shift, 14px) * 0.6));
 }
 
 .pkg-item-leave-to {
   opacity: 0;
-  transform: scale(0.94) translateY(-12px);
+  transform: translateY(calc(var(--nk-rise-shift, 14px) * -0.6));
 }
 
 .pkg-item-enter-to,
 .pkg-item-leave-from {
   opacity: 1;
-  transform: scale(1) translateY(0);
+  transform: translateY(0);
 }
 
 .pkg-item-leave-active {
@@ -227,7 +240,7 @@ function formatTime(raw: string): string {
 }
 
 .pkg-item-move {
-  transition: transform var(--motion-duration-emphasis) var(--motion-ease-standard);
+  transition: transform var(--nk-t-base) var(--nk-ease);
 }
 
 .package-list-item__main {
@@ -240,14 +253,16 @@ function formatTime(raw: string): string {
 .package-list-item__title {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--nk-s-2);
   flex-wrap: wrap;
 }
 
 .package-list-item__name {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--el-text-color-primary);
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-sm);
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--nk-ink);
   word-break: break-all;
 }
 
@@ -255,14 +270,17 @@ function formatTime(raw: string): string {
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
+  font-family: var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--nk-fs-xs);
+  color: var(--nk-ink-2);
 }
 
 .package-list-item__actions {
   display: flex;
   align-items: center;
-  gap: 4px;
+  flex-wrap: wrap;
+  gap: 6px;
   flex-shrink: 0;
 }
 
@@ -276,6 +294,20 @@ function formatTime(raw: string): string {
     width: 100%;
     justify-content: flex-start;
     flex-wrap: wrap;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .package-list-item,
+  .pkg-item-enter-active,
+  .pkg-item-leave-active,
+  .pkg-item-move {
+    transition: none;
+  }
+
+  .pkg-item-enter-from,
+  .pkg-item-leave-to {
+    transform: none;
   }
 }
 </style>

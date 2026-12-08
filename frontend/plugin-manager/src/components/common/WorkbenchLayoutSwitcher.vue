@@ -37,6 +37,16 @@ defineEmits<{
 .wb-layout-switcher {
   display: flex;
   align-items: center;
-  flex-shrink: 0;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.wb-layout-switcher :deep(.wb-segmented) {
+  max-width: 100%;
+}
+
+.wb-layout-switcher :deep(.el-radio-button__inner) {
+  padding: 4px 10px;
 }
 </style>

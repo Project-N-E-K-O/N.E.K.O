@@ -158,14 +158,13 @@ const hasUpdate = computed<boolean>(() => {
  * or scaling the text (see motion/grid.ts). */
 .plugin-card {
   --plugin-card-control-height: 22px;
-  --plugin-card-radius: var(--plugin-entry-radius, var(--radius-card));
+  --plugin-card-radius: var(--plugin-entry-radius, var(--nk-r-card));
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto 1fr auto;
   gap: 0;
   min-width: 0;
   cursor: pointer;
-  transition: transform var(--motion-duration-normal) var(--motion-ease-standard);
 }
 
 .plugin-card__surface,
@@ -174,18 +173,19 @@ const hasUpdate = computed<boolean>(() => {
   min-width: 0;
   border: 1px solid transparent;
   border-radius: var(--plugin-card-radius);
-  background: var(--surface-card) padding-box;
-  transition: background-color var(--motion-duration-normal) var(--motion-ease-standard);
+  background: var(--nk-card) padding-box;
+  transition: background-color var(--nk-t-base) var(--nk-ease);
 }
 
 .plugin-card__surface {
-  border-color: var(--surface-border);
-  box-shadow: var(--surface-shadow);
+  border-color: var(--nk-card-edge);
+  box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
   transform-origin: 0 0;
   transition:
-    background-color var(--motion-duration-normal) var(--motion-ease-standard),
-    box-shadow var(--motion-duration-normal) var(--motion-ease-standard),
-    border-color var(--motion-duration-normal) var(--motion-ease-standard);
+    background-color var(--nk-t-base) var(--nk-ease),
+    box-shadow var(--nk-t-base) var(--nk-ease),
+    border-color var(--nk-t-base) var(--nk-ease),
+    filter var(--nk-t-base) var(--nk-ease);
 }
 
 /* Positioned so it stays above the surface while the surface is transformed. */
@@ -209,19 +209,16 @@ const hasUpdate = computed<boolean>(() => {
   }
 }
 
-.plugin-card:hover {
-  transform: translateY(-2px);
-}
-
 .plugin-card:hover .plugin-card__surface {
-  border-color: color-mix(in srgb, var(--el-color-primary) 36%, var(--surface-border));
-  box-shadow: var(--surface-shadow-hover);
+  border-color: var(--nk-primary);
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring), 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
 }
 
 .plugin-card--selected .plugin-card__surface,
 .plugin-card--selected:hover .plugin-card__surface {
-  border-color: var(--el-color-primary);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--el-color-primary) 14%, transparent);
+  border-color: var(--nk-primary);
+  box-shadow: 0 0 0 4px var(--nk-primary-soft), var(--nk-lit-glow);
 }
 
 .plugin-card-header {
@@ -229,23 +226,22 @@ const hasUpdate = computed<boolean>(() => {
   flex-direction: column;
   gap: 8px;
   min-width: 0;
-  padding: 16px 16px 0;
+  padding: var(--nk-s-4) var(--nk-s-4) 0;
 }
 
 .plugin-heading {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 4px;
+  gap: var(--nk-s-1);
   min-width: 0;
 }
 
 .plugin-name {
   margin: 0;
-  font-size: 1rem;
-  font-weight: 600;
-  color: var(--el-text-color-primary);
-  line-height: 1.35;
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-type-row-track);
+  color: var(--nk-ink);
   overflow-wrap: anywhere;
 }
 
@@ -254,10 +250,11 @@ const hasUpdate = computed<boolean>(() => {
   max-width: 100%;
   padding: 0;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--nk-r-mark);
   background: transparent;
   color: inherit;
   font: inherit;
+  letter-spacing: inherit;
   line-height: inherit;
   text-align: left;
   overflow-wrap: inherit;
@@ -266,12 +263,12 @@ const hasUpdate = computed<boolean>(() => {
 
 .plugin-name__button:focus-visible,
 .plugin-ui-action:focus-visible {
-  outline: 2px solid var(--el-color-primary);
+  outline: 2px solid var(--nk-primary-ink);
   outline-offset: 3px;
 }
 
 .plugin-card:focus-within .plugin-card__surface {
-  border-color: color-mix(in srgb, var(--el-color-primary) 36%, var(--surface-border));
+  border-color: var(--nk-primary);
 }
 
 .plugin-statuses {
@@ -290,23 +287,20 @@ const hasUpdate = computed<boolean>(() => {
 }
 
 .plugin-identity {
-  color: var(--el-text-color-secondary);
-  font-size: 0.75rem;
+  max-width: 100%;
+  color: var(--nk-ink-2);
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  letter-spacing: 0;
   line-height: 1.4;
   overflow-wrap: anywhere;
-}
-
-.plugin-identity {
-  max-width: 100%;
-  font-family: 'JetBrains Mono', 'Fira Code', monospace;
-  font-size: 0.6875rem;
 }
 
 .plugin-card-body {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  padding: 12px 16px 0;
+  padding: var(--nk-s-3) var(--nk-s-4) 0;
 }
 
 .plugin-card-body :deep(.metrics-cell),
@@ -329,8 +323,8 @@ const hasUpdate = computed<boolean>(() => {
 
 .plugin-description {
   margin: 0;
-  color: var(--el-text-color-regular);
-  font-size: 0.875rem;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-sm);
   line-height: 1.5;
   overflow-wrap: anywhere;
   display: -webkit-box;
@@ -347,11 +341,11 @@ const hasUpdate = computed<boolean>(() => {
   flex-wrap: wrap;
   align-items: center;
   align-self: end;
-  gap: 8px;
-  padding: 12px 16px 16px;
+  gap: var(--nk-s-2);
+  padding: var(--nk-s-3) var(--nk-s-4) var(--nk-s-4);
   min-width: 0;
-  font-size: 0.75rem;
-  color: var(--el-text-color-secondary);
+  font-size: var(--nk-fs-xs);
+  color: var(--nk-ink-2);
 }
 
 .plugin-card-footer__main {
@@ -369,14 +363,15 @@ const hasUpdate = computed<boolean>(() => {
   height: auto;
   min-height: var(--plugin-card-control-height);
   padding: 2px 10px;
-  font-size: 0.75rem;
+  font-size: var(--nk-fs-xs);
   line-height: 1.4;
   white-space: normal;
   overflow-wrap: anywhere;
   transition:
-    color var(--motion-duration-normal) var(--motion-ease-standard),
-    background-color var(--motion-duration-normal) var(--motion-ease-standard),
-    border-color var(--motion-duration-normal) var(--motion-ease-standard);
+    color var(--nk-t-base) var(--nk-ease),
+    background-color var(--nk-t-base) var(--nk-ease),
+    border-color var(--nk-t-base) var(--nk-ease),
+    filter var(--nk-t-base) var(--nk-ease);
 }
 
 .plugin-ui-action :deep(> span) {
@@ -390,9 +385,14 @@ const hasUpdate = computed<boolean>(() => {
   height: auto;
   min-height: var(--plugin-card-control-height);
   padding-block: 1px;
-  font-size: 0.75rem;
+  font-size: var(--nk-fs-xs);
   line-height: 1.4;
   white-space: normal;
+}
+
+.plugin-version-tag {
+  font-family: var(--nk-font-mono);
+  letter-spacing: 0;
 }
 
 .plugin-version-tag,
@@ -407,10 +407,6 @@ const hasUpdate = computed<boolean>(() => {
   .plugin-card__surface,
   .plugin-ui-action {
     transition: none;
-  }
-
-  .plugin-card:hover {
-    transform: none;
   }
 }
 </style>

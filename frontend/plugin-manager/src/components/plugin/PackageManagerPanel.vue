@@ -7,7 +7,7 @@
           <span class="embedded-heading__hint">复用左侧插件列表的筛选、多选和分类结果</span>
         </div>
         <div class="embedded-heading__actions">
-          <el-button class="history-button" plain @click="openResultDialog">
+          <el-button class="history-button" @click="openResultDialog">
             执行记录
             <el-badge v-if="resultHistory.length > 0" :value="resultHistory.length" class="history-badge" />
           </el-button>
@@ -17,7 +17,7 @@
         </div>
       </div>
 
-      <el-button v-else class="history-button" plain @click="openResultDialog">
+      <el-button v-else class="history-button" @click="openResultDialog">
         执行记录
         <el-badge v-if="resultHistory.length > 0" :value="resultHistory.length" class="history-badge" />
       </el-button>
@@ -67,7 +67,7 @@
             <el-tab-pane label="构建" name="build">
               <el-form label-position="top">
                 <el-form-item label="构建模式">
-                  <el-radio-group v-model="buildMode">
+                  <el-radio-group v-model="buildMode" class="wb-segmented">
                     <el-radio-button label="selected">构建选中插件</el-radio-button>
                     <el-radio-button label="single">构建单个插件</el-radio-button>
                     <el-radio-button label="bundle">构建整合包</el-radio-button>
@@ -124,7 +124,7 @@
                 </div>
 
                 <div class="action-row">
-                  <el-button type="primary" :loading="building" @click="handleBuild">
+                  <el-button type="primary" :plain="embedded" :loading="building" @click="handleBuild">
                     执行构建
                   </el-button>
                 </div>
@@ -139,7 +139,7 @@
 
                 <div class="action-row">
                   <el-button :loading="inspecting" @click="handleInspect">检查包</el-button>
-                  <el-button type="success" plain :loading="verifying" @click="handleVerify">
+                  <el-button type="primary" plain :loading="verifying" @click="handleVerify">
                     校验包
                   </el-button>
                 </div>
@@ -165,7 +165,7 @@
                 />
 
                 <div class="action-row">
-                  <el-button type="warning" :loading="installing" @click="handleInstall">
+                  <el-button type="primary" :plain="embedded" :loading="installing" @click="handleInstall">
                     执行安装
                   </el-button>
                 </div>
@@ -315,34 +315,34 @@ const {
 .package-manager {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: var(--nk-s-4);
 }
 
 .package-manager--embedded {
-  gap: 14px;
-  padding: 18px 18px 24px;
-  background: var(--surface-card);
-  border-radius: var(--radius-card);
-  border: 1px solid var(--surface-border);
-  box-shadow: var(--surface-shadow);
+  gap: var(--nk-s-3);
+  padding: 18px 18px var(--nk-s-6);
+  background: var(--nk-card);
+  border-radius: var(--nk-r-card);
+  border: 1px solid var(--nk-card-edge);
+  box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
 }
 
 .main-grid {
   display: grid;
   grid-template-columns: 440px minmax(0, 1fr);
-  gap: 20px;
+  gap: var(--nk-s-5);
   align-items: start;
 }
 
 .main-grid--embedded {
   grid-template-columns: minmax(0, 1fr);
-  gap: 16px;
+  gap: var(--nk-s-4);
 }
 
 .content-stack {
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: var(--nk-s-5);
 }
 
 .toolbar-row {
@@ -359,36 +359,36 @@ const {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--nk-s-3);
   width: 100%;
-  padding: 14px 16px;
-  border-radius: var(--radius-panel);
-  background: var(--surface-inset);
-  border: 1px solid var(--surface-border);
+  padding: 14px var(--nk-s-4);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-sunken);
+  border: 1px solid var(--nk-card-edge);
 }
 
 .embedded-heading__copy {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--nk-s-1);
   min-width: 0;
 }
 
 .embedded-heading__title {
-  font-size: 15px;
-  font-weight: 700;
-  color: var(--el-text-color-primary);
+  font: var(--nk-type-card);
+  letter-spacing: var(--nk-type-card-track);
+  color: var(--nk-ink);
 }
 
 .embedded-heading__hint {
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
+  font-size: var(--nk-fs-xs);
+  color: var(--nk-ink-2);
 }
 
 .embedded-heading__actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--nk-s-2);
 }
 
 .embedded-selection-summary {
@@ -396,20 +396,19 @@ const {
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
-  padding: 12px 14px;
-  border-radius: var(--radius-panel);
-  background: var(--surface-inset);
-  border: 1px solid var(--surface-border);
+  padding: var(--nk-s-3) 14px;
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-sunken);
+  border: 1px solid var(--nk-card-edge);
 }
 
 .embedded-selection-summary__text {
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
+  font-size: var(--nk-fs-xs);
+  color: var(--nk-ink-2);
 }
 
 .history-button {
   position: relative;
-  border-radius: var(--radius-control);
   padding-inline: 18px;
 }
 
@@ -418,22 +417,23 @@ const {
 }
 
 .operations-card {
-  border-radius: var(--radius-card);
-  background: var(--surface-card);
-  border-color: var(--surface-border);
-  box-shadow: var(--surface-shadow);
+  border-radius: var(--nk-r-card);
+  background: var(--nk-card);
+  border-color: var(--nk-card-edge);
+  box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
 }
 
 .card-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--nk-s-3);
 }
 
 .action-row {
   display: flex;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: var(--nk-s-3);
   margin-top: 6px;
 }
 
@@ -451,17 +451,17 @@ const {
 }
 
 .pkg-tabs :deep(.el-tab-pane) {
-  animation: tab-enter var(--motion-duration-emphasis) var(--motion-ease-standard) both;
+  animation: tab-enter var(--nk-t-base) var(--nk-ease) both;
 }
 
 @keyframes tab-enter {
   from {
     opacity: 0;
-    transform: scale(0.97) translateY(8px);
+    transform: translateY(calc(var(--nk-rise-shift, 14px) * 0.5));
   }
   to {
     opacity: 1;
-    transform: scale(1) translateY(0);
+    transform: translateY(0);
   }
 }
 
@@ -471,15 +471,13 @@ const {
 }
 
 .pkg-tabs :deep(.el-tabs__item) {
-  transition:
-    color 0.24s ease,
-    font-weight 0.24s ease;
+  transition: color var(--nk-t-base) var(--nk-ease);
 }
 
 .pkg-tabs :deep(.el-tabs__active-bar) {
   transition:
-    transform 0.34s cubic-bezier(0.22, 1, 0.36, 1),
-    width 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+    transform var(--nk-t-base) var(--nk-ease),
+    width var(--nk-t-base) var(--nk-ease);
 }
 
 @media (max-width: 1380px) {
@@ -502,6 +500,11 @@ const {
 @media (prefers-reduced-motion: reduce) {
   .pkg-tabs :deep(.el-tab-pane) {
     animation: none;
+  }
+
+  .pkg-tabs :deep(.el-tabs__item),
+  .pkg-tabs :deep(.el-tabs__active-bar) {
+    transition: none;
   }
 }
 </style>
