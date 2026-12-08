@@ -690,6 +690,18 @@
                 elements.retry.classList.toggle('nk-btn--primary', guideRetry);
                 elements.retry.classList.toggle('nk-btn--secondary', !guideRetry);
                 elements.retry.classList.toggle('nk-nudge', guideRetry);
+                if (guideRetry) {
+                    for (const otherId of ['voice-identity-prepare', 'voice-identity-repair', 'voice-identity-test']) {
+                        const otherBtn = document.getElementById(otherId);
+                        if (!otherBtn || !otherBtn.classList) continue;
+                        otherBtn.classList.toggle('nk-nudge', false);
+                        otherBtn.classList.toggle('is-guided-action', false);
+                        if (otherId !== 'voice-identity-test') {
+                            otherBtn.classList.toggle('nk-btn--primary', false);
+                            otherBtn.classList.toggle('nk-btn--secondary', true);
+                        }
+                    }
+                }
             }
         }
     }
@@ -1844,13 +1856,7 @@
             cancelEnrollment().catch(function () {});
         });
         elements.delete.addEventListener('click', deleteProfile);
-        elements.filter.addEventListener('change', function () {
-            if (elements.filter.checked && window.NekoUI && typeof window.NekoUI.flash === 'function') {
-                const track = elements.filter.nextElementSibling;
-                if (track) window.NekoUI.flash(track);
-            }
-            return updateFilter();
-        });
+        elements.filter.addEventListener('change', updateFilter);
         if (elements.retry) elements.retry.addEventListener('click', retryConnection);
         window.addEventListener('localechange', render);
         const refreshVisibleStatus = function () {
@@ -2040,6 +2046,7 @@
             error: enrollmentErrorMessage,
             stream: () => state.mediaStream,
             enrolling: () => state.busy || state.enrollmentId || state.cancelPending,
+            initializationError: () => state.initializationError,
             microphone: ensureMicrophone, capture: capturePcm16,
             pause: pauseMicrophone, stop: stopMicrophone,
             cancel: () => cancelEnrollment({ silent: true }).catch(function () {})

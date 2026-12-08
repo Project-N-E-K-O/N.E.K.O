@@ -1152,25 +1152,27 @@ function normalizePrefixInputForProvider(options = {}) {
 
     if (currentVoiceSource === 'design') {
         const invalid = isVoiceDesignPrefixInvalid(provider, trimmedValue);
-        setPrefixFieldErrorState(prefixInput, invalid, { flash: options.fromInput && invalid });
+        if (options.fromInput) {
+            if (!invalid) setPrefixFieldErrorState(prefixInput, false);
+        } else {
+            setPrefixFieldErrorState(prefixInput, invalid, { flash: Boolean(options.fromBlur && invalid) });
+        }
         return trimmedValue;
     }
 
     if (isDoubaoTtsProvider(provider)) {
         const invalid = trimmedValue.length > 0 && !isDoubaoSpeakerId(trimmedValue);
-        setPrefixFieldErrorState(prefixInput, invalid, { flash: options.fromInput && invalid });
-        return trimmedValue;
-    }
-
-    if (provider === 'glm_tts') {
-        const invalid = trimmedValue.length > 0 && !/^[0-9a-zA-Z]{1,24}$/.test(trimmedValue);
-        setPrefixFieldErrorState(prefixInput, invalid, { flash: options.fromInput && invalid });
+        if (options.fromInput) {
+            if (!invalid) setPrefixFieldErrorState(prefixInput, false);
+        } else {
+            setPrefixFieldErrorState(prefixInput, invalid, { flash: Boolean(options.fromBlur && invalid) });
+        }
         return trimmedValue;
     }
 
     if (provider === 'cosyvoice' || provider === 'cosyvoice_intl') {
         const invalid = trimmedValue.length > 0 && !/^[0-9a-zA-Z]{1,10}$/.test(trimmedValue);
-        setPrefixFieldErrorState(prefixInput, invalid, { flash: options.fromInput && invalid });
+        setPrefixFieldErrorState(prefixInput, invalid, { flash: Boolean((options.fromInput || options.fromBlur) && invalid) });
         return trimmedValue;
     }
 
@@ -1535,6 +1537,9 @@ document.addEventListener('DOMContentLoaded', function initProviderSwitch() {
     if (prefixInput) {
         prefixInput.addEventListener('input', () => {
             normalizePrefixInputForProvider({ fromInput: true });
+        });
+        prefixInput.addEventListener('blur', () => {
+            normalizePrefixInputForProvider({ fromBlur: true });
         });
     }
     refreshVoiceCloneProviderNotice(providerSelect, noticeDiv);

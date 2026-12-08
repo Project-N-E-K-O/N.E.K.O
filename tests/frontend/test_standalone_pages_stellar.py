@@ -242,6 +242,7 @@ def _mount_page(
     ready_selector: str | None = None,
     settle_ms: int = 180,
     voice_resources: dict | None = None,
+    voice_status_fail: bool = False,
     cloudsave_summary: dict | None = None,
     api_providers: dict | None = None,
     keep_voice_guide_open: bool = False,
@@ -283,8 +284,22 @@ def _mount_page(
         elif path == "/api/voice-identity/csrf":
             payload = {"csrf_token": "stellar-csrf-token"}
         elif path == "/api/voice-identity/status":
+            if voice_status_fail:
+                route.fulfill(
+                    status=500,
+                    content_type="application/json",
+                    body=json.dumps({"detail": "backend_unreachable"}),
+                )
+                return
             payload = VOICE_IDENTITY_STATUS
         elif path == "/api/voice-identity/resources":
+            if voice_status_fail:
+                route.fulfill(
+                    status=500,
+                    content_type="application/json",
+                    body=json.dumps({"detail": "backend_unreachable"}),
+                )
+                return
             payload = voice_resources if voice_resources is not None else {
                 "can_enroll": False,
                 "wake_enabled": False,
@@ -988,6 +1003,63 @@ def test_voice_identity_state_driven_nudge_guides_prepare_repair_and_clears_when
     )
     assert ready == {"nextAction": "none", "totalNudges": 0}
 
+    # 4. Connection failure: Retry button exclusively holds the sole .nk-nudge (no dual nudge with prepare).
+    _mount_page(
+        page,
+        "voice_identity",
+        theme="light",
+        viewport=(1180, 780),
+        voice_status_fail=True,
+        ready_selector="#voice-identity-retry:not([hidden])",
+    )
+    init_failed = page.evaluate(
+        """() => {
+            const retry = document.getElementById('voice-identity-retry');
+            const prep = document.getElementById('voice-identity-prepare');
+            const nudges = Array.from(document.querySelectorAll('.nk-nudge')).map((el) => el.id);
+            return {
+                retryVisible: Boolean(retry && !retry.hidden),
+                retryPrimary: Boolean(retry && retry.classList.contains('nk-btn--primary')),
+                prepNudged: Boolean(prep && prep.classList.contains('nk-nudge')),
+                nudges,
+            };
+        }"""
+    )
+    assert init_failed == {
+        "retryVisible": True,
+        "retryPrimary": True,
+        "prepNudged": False,
+        "nudges": ["voice-identity-retry"],
+    }
+
+    # 5. Open <details> releases ::details-content overflow after transition settles so focus rings
+    #    are not clipped, and Korean single curly quotes highlight cleanly + ko.json matches its button label.
+    page.evaluate("() => { document.getElementById('voice-identity-resource-details').open = true; }")
+    page.wait_for_timeout(420)
+    details_and_ko = page.evaluate(
+        """() => {
+            const details = document.getElementById('voice-identity-resource-details');
+            const overflowOpen = getComputedStyle(details, '::details-content').overflow;
+            const probe = document.createElement('p');
+            probe.setAttribute('data-nk-highlight-refs', '');
+            probe.textContent = '리소스가 없습니다. ‘리소스 복구’를 선택하세요.';
+            document.body.appendChild(probe);
+            window.NekoUI.highlightActionRefs(probe);
+            const koRef = probe.querySelector('.nk-action-ref');
+            const koRefText = koRef ? koRef.textContent : '';
+            const koPreserved = probe.textContent === '리소스가 없습니다. ‘리소스 복구’를 선택하세요.';
+            probe.remove();
+            return { overflowOpen, koRefText, koPreserved };
+        }"""
+    )
+    assert details_and_ko == {
+        "overflowOpen": "visible",
+        "koRefText": "‘리소스 복구’",
+        "koPreserved": True,
+    }
+    ko_locale = json.loads((ROOT / "static" / "locales" / "ko.json").read_text(encoding="utf-8"))["voiceIdentity"]
+    assert ko_locale["resourcePrepare"] in ko_locale["setupGuideResources"]
+
 
 @pytest.mark.frontend
 def test_voice_clone_provider_dropdown_unfolds_downward_not_upward(page: Page) -> None:
@@ -1226,22 +1298,30 @@ def test_voice_clone_provider_prefix_validation_and_nk_button_motion(page: Page)
             const describedBy = input.getAttribute('aria-describedby');
             const hasHintId = Boolean(document.getElementById('prefixHint'));
 
-            // Doubao rejects hyphenated S_a-b live and accepts S_abc123.
+            // Doubao typing a valid ID ('S' -> 'S_' -> 'S_xeC2') must NOT flash red mid-typing;
+            // invalid value flags on blur and clears immediately when corrected during input.
             select.value = 'doubao_tts';
             select.dispatchEvent(new Event('change', { bubbles: true }));
-            input.value = 'S_a-b';
+            input.value = 'S';
             input.dispatchEvent(new Event('input', { bubbles: true }));
-            const doubaoHyphenInvalid = input.classList.contains('is-error') && input.getAttribute('aria-invalid') === 'true';
+            const doubaoPartialSNoError = !input.classList.contains('is-error') && !input.classList.contains('input-error-flash');
+            input.value = 'S_';
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            const doubaoPartialPrefixNoError = !input.classList.contains('is-error') && !input.classList.contains('input-error-flash');
+            input.value = 'S_a-b';
+            input.dispatchEvent(new Event('blur', { bubbles: true }));
+            const doubaoHyphenInvalidOnBlur = input.classList.contains('is-error') && input.getAttribute('aria-invalid') === 'true';
             input.value = 'S_abc123';
             input.dispatchEvent(new Event('input', { bubbles: true }));
-            const doubaoValid = !input.classList.contains('is-error') && input.getAttribute('aria-invalid') === 'false';
+            const doubaoValidCleared = !input.classList.contains('is-error') && input.getAttribute('aria-invalid') === 'false';
 
-            // GLM allows up to 24 alphanumerics (e.g. samplevoice1).
+            // GLM backend sanitizes prefixes (e.g. my_voice / samplevoice1) without false red error.
             select.value = 'glm_tts';
             select.dispatchEvent(new Event('change', { bubbles: true }));
-            input.value = 'samplevoice1';
+            input.value = 'my_voice';
             input.dispatchEvent(new Event('input', { bubbles: true }));
-            const glm12Valid = !input.classList.contains('is-error') && input.getAttribute('aria-invalid') === 'false';
+            input.dispatchEvent(new Event('blur', { bubbles: true }));
+            const glmSanitizableValid = !input.classList.contains('is-error') && input.getAttribute('aria-invalid') === 'false';
 
             // Invalid CosyVoice prefix ab-c clears stale error when switching to MiniMax (sanitized to abc).
             select.value = 'cosyvoice';
@@ -1255,15 +1335,27 @@ def test_voice_clone_provider_prefix_validation_and_nk_button_motion(page: Page)
                 && !input.classList.contains('is-error')
                 && input.getAttribute('aria-invalid') === 'false';
 
-            return { describedBy, hasHintId, doubaoHyphenInvalid, doubaoValid, glm12Valid, cosyInvalid, minimaxCleared };
+            return {
+                describedBy,
+                hasHintId,
+                doubaoPartialSNoError,
+                doubaoPartialPrefixNoError,
+                doubaoHyphenInvalidOnBlur,
+                doubaoValidCleared,
+                glmSanitizableValid,
+                cosyInvalid,
+                minimaxCleared,
+            };
         }"""
     )
     assert validation == {
         "describedBy": "prefixHint",
         "hasHintId": True,
-        "doubaoHyphenInvalid": True,
-        "doubaoValid": True,
-        "glm12Valid": True,
+        "doubaoPartialSNoError": True,
+        "doubaoPartialPrefixNoError": True,
+        "doubaoHyphenInvalidOnBlur": True,
+        "doubaoValidCleared": True,
+        "glmSanitizableValid": True,
         "cosyInvalid": True,
         "minimaxCleared": True,
     }
@@ -1416,6 +1508,41 @@ def test_cloudsave_groupcard_alignment_and_empty_local_vs_workshop_conflict(page
     assert metrics["subtitleDeduped"] is True
     assert metrics["kvRowCount"] >= 6
     assert metrics["allActionsUseNkBtn"] is True
+
+    # Two distinct Steam Workshop items sharing the same character name must also show the conflict note.
+    workshop_id_conflict = {
+        **CLOUDSAVE_SUMMARY,
+        "items": [
+            {
+                "character_name": "小雪",
+                "display_name": "小雪",
+                "sync_status": "both",
+                "available_actions": ["upload", "download"],
+                "has_local": True,
+                "has_cloud": True,
+                "local_exists": True,
+                "cloud_exists": True,
+                "local_origin_source": "steam_workshop",
+                "local_origin_source_id": "111111111",
+                "cloud_origin_source": "steam_workshop",
+                "cloud_origin_source_id": "222222222",
+                "local_updated_at": "2026-12-07T11:50:00Z",
+                "cloud_updated_at": "2026-12-07T12:00:00Z",
+                "local_summary": {"memory_count": 5, "model_source": "steam_workshop"},
+                "cloud_summary": {"memory_count": 7, "model_source": "steam_workshop"},
+                "warnings": [],
+                "resource_sources": [],
+            }
+        ],
+    }
+    _mount_page(
+        page,
+        "cloudsave_manager",
+        theme="light",
+        viewport=(1180, 780),
+        cloudsave_summary=workshop_id_conflict,
+    )
+    assert page.evaluate("() => !document.getElementById('cloudsave-name-note').hidden") is True
 
 
 @pytest.mark.frontend

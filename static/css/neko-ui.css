@@ -1652,11 +1652,13 @@
   overflow: clip;
   transition: block-size var(--nk-t-base) var(--nk-ease),
     opacity var(--nk-t-fast) var(--nk-ease),
+    overflow var(--nk-t-base) allow-discrete,
     content-visibility var(--nk-t-base) allow-discrete;
 }
 .nk details[open]::details-content {
   block-size: auto;
   opacity: 1;
+  overflow: visible;
 }
 /* 单按钮待办引导（.nk-nudge）：仅用于页面当前唯一需要用户执行的主按钮（.nk-btn--primary），
    严格遵守「两个主题用不同种类的动作」：

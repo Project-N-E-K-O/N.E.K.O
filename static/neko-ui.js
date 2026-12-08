@@ -1464,7 +1464,7 @@
     // ── 行内操作名高亮 ──────────────────────────────────────
     // 把引导/说明文案里用引号括起来的按钮名称（「检查并加载资源」、"Start enrollment"、「…」、“…”、«…»）
     // 安全地包成 <span class="nk-action-ref">，保留原 textContent 不变、不用 innerHTML、切换语言自动重标。
-    const ACTION_REF_PATTERN = /(「[^」]{1,40}」|“[^”]{1,48}”|«[^»]{1,48}»|"[^"\n]{1,48}")/g;
+    const ACTION_REF_PATTERN = /(「[^」]{1,40}」|“[^”]{1,48}”|‘[^’]{1,48}’|«[^»]{1,48}»|"[^"\n]{1,48}")/g;
     function highlightElementActionRefs(el) {
         if (!el || el.nodeType !== 1) return;
         const rawText = el.textContent || '';

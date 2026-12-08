@@ -300,7 +300,8 @@
                 summary.classList.toggle('is-ready', !resourceBusy && resourcesKey === 'voiceIdentity.resourcesReady');
                 summary.classList.toggle('is-next', !resourceBusy && inputSetupStarted && !inputReady && resourcesKey === 'voiceIdentity.resourcesReady');
             }
-            const actionAllowed = !resourceBusy && !pending && !operation && !hooks.enrolling();
+            const initFailed = typeof hooks.initializationError === 'function' && Boolean(hooks.initializationError());
+            const actionAllowed = !initFailed && !resourceBusy && !pending && !operation && !hooks.enrolling();
             const needsRepairAction = actionAllowed
                 && (resourcesKey === 'voiceIdentity.resourcesNeedRepair' || resourcesKey === 'voiceIdentity.resourcesReadyWakeRepair');
             const needsPrepareAction = actionAllowed && !needsRepairAction

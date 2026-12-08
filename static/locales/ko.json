@@ -4309,7 +4309,7 @@
         "setupGuideTitle": "사용 안내",
         "setupGuideVoiceNotesTitle": "인식 원리 및 녹음 팁",
         "setupGuideDismiss": "알겠습니다",
-        "setupGuideResources": "처음 사용할 때는 먼저 \"리소스 확인 및 불러오기\"를 눌러 로컬 성문 인식 준비를 마칩니다.",
+        "setupGuideResources": "처음 사용할 때는 먼저 \"리소스 확인 및 로드\"를 눌러 로컬 성문 인식 준비를 마칩니다.",
         "setupGuideInput": "사용할 마이크를 선택하고 짧게 테스트 녹음해 소리가 선명한지 확인합니다.",
         "setupGuideEnrollment": "\"등록 시작\"을 누르고 안내에 따라 4문장을 자연스럽게 읽으면 완료됩니다.",
         "resourcesChecking": "등록 리소스가 확인되지 않았습니다. 확인하고 불러오세요.",

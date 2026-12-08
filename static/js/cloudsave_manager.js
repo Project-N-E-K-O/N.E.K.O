@@ -1693,12 +1693,17 @@
                 }
                 seenNames.add(normalizedName);
             }
-            if (
-                item.local_exists
-                && item.cloud_exists
-                && isWorkshopSource(item.local_origin_source) !== isWorkshopSource(item.cloud_origin_source)
-            ) {
-                return true;
+            if (item.local_exists && item.cloud_exists) {
+                const localWs = isWorkshopSource(item.local_origin_source);
+                const cloudWs = isWorkshopSource(item.cloud_origin_source);
+                if (localWs !== cloudWs) {
+                    return true;
+                }
+                const localId = String(item.local_origin_source_id || '').trim();
+                const cloudId = String(item.cloud_origin_source_id || '').trim();
+                if (localWs && cloudWs && localId && cloudId && localId !== cloudId) {
+                    return true;
+                }
             }
         }
         return false;
