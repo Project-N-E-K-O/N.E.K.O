@@ -32,12 +32,12 @@ QUERY_TOOL_NAME = "query_tasks"
 DISPATCH_TOOL_DESCRIPTION = {
     'zh': '派发外部工作，或查询没有现成工具可查的资料及状态。也用于补充、修改、叫停任务或转达用户答复。',
     'zh-TW': '派發外部工作，或查詢沒有現成工具可查的資料及狀態。也用於補充、修改、停止任務或轉達使用者的答覆。',
-    'en': "Delegate outside work or lookups without a matching tool. Also use this to add to, change, or stop a task, or pass along the user's answer.",
+    'en': "Delegate outside work, or lookups and status checks without a matching tool. Also use this to add to, change, or stop a task, or pass along the user's answer.",
     'ja': '外部作業や、適切なツールがない調べ物・状態確認を任せます。タスクの追加、変更、中止、ユーザーの回答の伝達にも使います。',
     'ko': '외부 작업이나 바로 조회할 도구가 없는 정보·상태 확인을 맡깁니다. 작업 보완, 변경, 중지 및 사용자의 답 전달에도 씁니다.',
-    'ru': 'Поручите внешнюю работу или проверку сведений, когда нет подходящего инструмента. Также дополняет, меняет, останавливает задачу или передаёт ответ пользователя.',
-    'es': 'Encarga trabajo externo o consultas sin una herramienta adecuada. Sirve también para añadir, cambiar o parar una tarea, o transmitir la respuesta del usuario.',
-    'pt': 'Delegue trabalho externo ou consultas sem ferramenta adequada. Use também para acrescentar, mudar ou parar uma tarefa ou repassar a resposta do usuário.',
+    'ru': 'Поручайте внешнюю работу, а также поиск сведений и проверку статуса без подходящего инструмента. Используйте для дополнения, изменения, остановки задачи или передачи ответа пользователя.',
+    'es': 'Encarga trabajo externo, o búsquedas y comprobaciones de estado sin una herramienta adecuada. Sirve también para añadir, cambiar o parar una tarea, o transmitir la respuesta del usuario.',
+    'pt': 'Delegue trabalho externo, ou buscas e verificações de status sem ferramenta adequada. Use também para acrescentar, mudar ou parar uma tarefa ou repassar a resposta do usuário.',
 }
 
 DISPATCH_TOOL_TASK_DESCRIPTION = {

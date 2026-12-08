@@ -2394,11 +2394,12 @@ async def test_query_with_nothing_on_record(server, hosts, tmp_path):
 @pytest.mark.parametrize(
     ("lang", "expected"),
     [
-        ("zh", "没有任务记录。查询只看已经交办的任务；要查资料、查状态或办事，请用派发。"),
+        ("zh", "没有任务记录。查询只看已交办任务。查资料或状态时先用专用工具，没有再派发。办事请派发。"),
         (
             "en",
-            "There is no task on record. A query only looks at tasks already handed over; "
-            "to look something up, check a status or get something done, dispatch it.",
+            "There is no task on record. A query only checks assigned tasks. "
+            "For information or status, use a dedicated tool if available. "
+            "Dispatch work or lookups without a matching tool.",
         ),
     ],
 )
