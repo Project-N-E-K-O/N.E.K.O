@@ -949,7 +949,7 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
                 assert Path(review.path).is_dir()
                 assert (await host.ledger.get(tree.commission_id)).status == "blocked"
 
-            if final_pr_state != "merged":
+            if final_pr_state == "closed":
                 _write(Path(review.path) / "local-follow-up.txt", "not pushed\n")
             await host.ledger.save_commission_full_result(tree.commission_id, "Original task result")
 
@@ -982,13 +982,30 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
                 host.task_agents._trees_mine.discard(tree.id)
                 assert tree.id in (await host.task_agents.reconcile_trees())["kept"]
                 assert (await host.ledger.get_tree(tree.id)).state == "kept"
-                assert (Path(review.path) / "local-follow-up.txt").read_text(encoding="utf-8") == "not pushed\n"
+                if final_pr_state == "closed":
+                    assert (Path(review.path) / "local-follow-up.txt").read_text(encoding="utf-8") == "not pushed\n"
+                else:
+                    assert (Path(review.path) / "feature.txt").read_text(encoding="utf-8") == "task work\n"
             assert (await host.latest_worktree_pull_request(member["session_id"]))["state"] == remote_pr_state
 
             if final_pr_state in ("merged", "closed"):
                 reports = await host.ledger.outbox_pending()
                 assert any(item.commission_id == tree.commission_id and pr_url in item.payload.get("summary", "")
                            for item in reports)
+            else:
+                remote_pr_state = "open"
+                reused = await client.post(land_url, headers=headers, json=approval)
+                assert reused.status_code == 200, reused.text
+                assert (reused.json()["status"], reused.json()["pr_url"]) == ("unchanged", pr_url)
+                tracked = await host.ledger.get_tree(tree.id)
+                assert (tracked.state, tracked.pr_url) == ("pr_open", pr_url)
+                assert Path(tracked.path).is_dir()
+                assert len(created) == len(pushes) == 1
+
+                remote_pr_state = "closed"
+                await wait_until(review_settled, what="the host finishing the reused pull request")
+                assert await host.ledger.get_tree(tree.id) is None
+                assert not Path(review.path).exists()
     finally:
         await host.shutdown()
 

@@ -2860,11 +2860,11 @@ class TreeWork:
                     row.commission_id, "landed", {**self._landed_payload(row, result, outside), "by": "user"}
                 )
                 await self._capture_landed_diff(row, handle, commission, result)
-                if row.pr_repository and result.pr_url:
-                    await self._ledger.update_tree(
-                        row.id, state=TREE_WAITING_FOR_PR, reason="", pr_url=result.pr_url,
-                    )
-                    return answer
+            if row.pr_repository and result.pr_url:
+                await self._ledger.update_tree(
+                    row.id, state=TREE_WAITING_FOR_PR, reason="", pr_url=result.pr_url,
+                )
+                return answer
             pending_detail = await self._pending_delivery_detail(row, handle)
             if pending_detail is not None:
                 answer["pending_delivery"] = True
