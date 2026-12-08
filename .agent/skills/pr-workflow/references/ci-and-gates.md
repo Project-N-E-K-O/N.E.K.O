@@ -76,6 +76,7 @@ gh api "repos/<owner>/<repo>/actions/runs?head_sha=<完整提交号>" --jq '.wor
 `.github/workflows/design-language-guard.yml` 调 `scripts/check_design_language_guard.py`：PR 改了（含删除、改名）`docs/design/ui-overhaul/00-design-language.md` 而没有 `design-language-approved` 标签时，检查「Design spec change needs owner approval label」变红，日志里列出改到的小节。
 
 - 这个标签只有项目负责人看过总纲的改动以后能打。代理不许自己建或者打它；要改总纲的，把改了哪几节、为什么写进 PR 描述，等他处理。
+- 检查只看 PR 上现在有没有这个标签。标签打上以后再改总纲，它不会重新变红；这种情况要在 PR 里说明又改了什么，请项目负责人再看。
 - 本来不打算改总纲的 PR 出现这个红，说明改动里带进了对总纲的修改，把那部分撤回即可。
 - 本地预验：
 

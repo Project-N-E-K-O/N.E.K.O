@@ -9,7 +9,7 @@ Project N.E.K.O. 的权威界面规范是仓库文档 [`docs/design/ui-overhaul/
 
 > 旧版 V1.0 的「胶囊 50px + 20 层 text-shadow 描边 + 写死品牌蓝」规范已过时，**不要再套用**。
 
-**总纲不能顺手改。** 要改 `00-design-language.md`，在 PR 描述里写明改了哪几节、为什么改，等项目负责人看过后由他给 PR 打 `design-language-approved` 标签；在那之前 CI 的「Design spec change needs owner approval label」一直是红的（这个检查只对目标分支是 `main` 的 PR 运行）。代理不许自己建或者打这个标签。流程见贡献文档「界面改动」一页（`docs/contributing/ui-changes.md`）。
+**总纲不能顺手改。** 要改 `00-design-language.md`，在 PR 描述里写明改了哪几节、为什么改，等项目负责人看过后由他给 PR 打 `design-language-approved` 标签；在那之前 CI 的「Design spec change needs owner approval label」一直是红的（这个检查只对目标分支是 `main` 的 PR 运行）。检查只看 PR 上现在有没有这个标签：标签打上以后再改总纲，它不会重新变红，要在 PR 里说明又改了什么，请项目负责人再看。代理不许自己建或者打这个标签。流程见贡献文档「界面改动」一页（`docs/contributing/ui-changes.md`）。
 
 动手前先看 [界面 PR 里踩过的坑](references/pr-pitfalls.md)：#4619、#4629 实际出过的问题，#4629 把 #4619 的坑又踩了一遍。评审别人的界面 PR 照 [界面 PR 怎么评审](references/reviewing-ui-prs.md) 做。
 

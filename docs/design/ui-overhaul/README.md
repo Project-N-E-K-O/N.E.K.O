@@ -18,7 +18,7 @@
 
 ## 改这份规范
 
-改 `00-design-language.md` 要项目负责人批准。在 PR 描述里写明改了哪几节、为什么改；目标分支是 `main` 的 PR 一碰这个文件，CI 的检查「Design spec change needs owner approval label」就变红，等项目负责人看过、打上 `design-language-approved` 标签才变绿。提交者，包括 AI 代理，不许自己建或者打这个标签。流程见贡献文档的[界面改动](/zh-CN/contributing/ui-changes)。
+改 `00-design-language.md` 要项目负责人批准。在 PR 描述里写明改了哪几节、为什么改；目标分支是 `main` 的 PR 一碰这个文件，CI 的检查「Design spec change needs owner approval label」就变红，等项目负责人看过、打上 `design-language-approved` 标签才变绿。提交者，包括 AI 代理，不许自己建或者打这个标签。流程见贡献文档的[界面改动](https://project-neko.online/zh-CN/contributing/ui-changes)（仓库里是 `docs/zh-CN/contributing/ui-changes.md`）。
 
 别的文档只链到这份规范，不抄它的条文。
 
