@@ -329,7 +329,7 @@ onBeforeUnmount(() => {
 .app-root--focused .titlebar-left { color: var(--nk-ink); }
 .app-root--focused .titlebar-star { color: var(--nk-icon); }
 .titlebar-star { width: 15px; height: 15px; flex-shrink: 0; }
-.titlebar-text { font: var(--nk-fw-title-strong) var(--nk-fs-md) / 1 var(--nk-font-display); letter-spacing: calc(var(--nk-ls, 1) * .12em); color: inherit; overflow-x: clip; overflow-y: visible; text-overflow: ellipsis; white-space: nowrap; }
+.titlebar-text { min-width: 0; font: var(--nk-fw-title-strong) var(--nk-fs-md) / 1 var(--nk-font-display); letter-spacing: calc(var(--nk-ls, 1) * .08em); color: inherit; overflow-x: clip; overflow-y: visible; text-overflow: ellipsis; white-space: nowrap; }
 .titlebar-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; -webkit-app-region: no-drag; }
 .titlebar-controls { display: flex; align-items: center; gap: 4px; padding-left: 8px; position: relative; -webkit-app-region: no-drag; }
 .titlebar-controls::before { content: ""; position: absolute; left: 0; top: 50%; width: 1px; height: 14px; transform: translateY(-50%); background: var(--nk-line); }

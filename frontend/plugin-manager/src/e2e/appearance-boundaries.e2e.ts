@@ -1090,9 +1090,14 @@ for (const locale of ['ru', 'ja'] as const) {
               ),
               titlebarSeamOverflow: (() => {
                 const left = document.querySelector('.titlebar-left')
+                const text = document.querySelector('.titlebar-text')
                 const sidebar = document.querySelector('.app-sidebar')
                 if (!left || !sidebar) return false
-                return left.getBoundingClientRect().right > sidebar.getBoundingClientRect().right + 1
+                const rightEdge = Math.max(
+                  left.getBoundingClientRect().right,
+                  text ? text.getBoundingClientRect().right : 0
+                )
+                return rightEdge > sidebar.getBoundingClientRect().right + 1
               })(),
             }))
           ).toEqual({
