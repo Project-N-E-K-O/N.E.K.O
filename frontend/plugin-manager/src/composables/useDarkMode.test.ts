@@ -6,6 +6,7 @@ import {
   initDarkMode,
   setBlackgoldStyleLoaderForTesting,
   useDarkMode,
+  waitForPendingPaletteBoot,
 } from './useDarkMode'
 
 const DARK_MODE_KEY = 'neko-dark-mode'
@@ -209,6 +210,107 @@ describe('晴窗与星辉 theme & palette framework', () => {
     resolveLoad()
     await pending
     expect(getPendingPaletteStylesPromise()).toBeNull()
+  })
+
+  it('falls back to xinghui on boot-shell timeout and restores blackgold if load later succeeds unchanged', async () => {
+    vi.useFakeTimers()
+    try {
+      let resolveLoad!: () => void
+      setBlackgoldStyleLoaderForTesting(
+        () => new Promise<void>((resolve) => (resolveLoad = resolve)),
+      )
+      localStorage.setItem(DARK_MODE_KEY, 'true')
+      localStorage.setItem(DARK_PALETTE_KEY, 'blackgold')
+      initDarkMode()
+      const { palette } = mountDarkMode()
+      const pending = getPendingPaletteStylesPromise()
+      expect(pending).not.toBeNull()
+
+      const onReady = vi.fn()
+      waitForPendingPaletteBoot(onReady, 1200)
+      expect(onReady).not.toHaveBeenCalled()
+
+      // Timeout fires: boot shell releases immediately and UI falls back to xinghui while keeping localStorage.
+      vi.advanceTimersByTime(1200)
+      expect(onReady).toHaveBeenCalledTimes(1)
+      expect(palette.value).toBe('xinghui')
+      expect(html.getAttribute('data-nk-palette')).toBe('xinghui')
+      expect(localStorage.getItem(DARK_PALETTE_KEY)).toBe('blackgold')
+
+      // Late resolution upgrades back to blackgold when user has not explicitly switched away.
+      resolveLoad()
+      await pending
+      expect(palette.value).toBe('blackgold')
+      expect(html.getAttribute('data-nk-palette')).toBe('blackgold')
+      expect(onReady).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('releases boot-shell early when another window switches palette away from blackgold', async () => {
+    vi.useFakeTimers()
+    try {
+      let resolveLoad!: () => void
+      setBlackgoldStyleLoaderForTesting(
+        () => new Promise<void>((resolve) => (resolveLoad = resolve)),
+      )
+      localStorage.setItem(DARK_MODE_KEY, 'true')
+      localStorage.setItem(DARK_PALETTE_KEY, 'blackgold')
+      initDarkMode()
+      const { palette } = mountDarkMode()
+      const pending = getPendingPaletteStylesPromise()
+      expect(pending).not.toBeNull()
+
+      const onReady = vi.fn()
+      waitForPendingPaletteBoot(onReady, 1200)
+      expect(onReady).not.toHaveBeenCalled()
+
+      // Cross-tab storage switches away from blackgold -> releases boot shell immediately without waiting for timeout.
+      localStorage.setItem(DARK_PALETTE_KEY, 'xinghui')
+      window.dispatchEvent(
+        new StorageEvent('storage', { key: DARK_PALETTE_KEY, newValue: 'xinghui' }),
+      )
+      await Promise.resolve()
+      expect(onReady).toHaveBeenCalledTimes(1)
+      expect(palette.value).toBe('xinghui')
+
+      // Deferred blackgold resolution must NOT override the explicit switch to xinghui.
+      resolveLoad()
+      await pending
+      expect(palette.value).toBe('xinghui')
+      expect(html.getAttribute('data-nk-palette')).toBe('xinghui')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('cancels boot-shell timer and skips callback when disposed before settlement', async () => {
+    vi.useFakeTimers()
+    try {
+      let resolveLoad!: () => void
+      setBlackgoldStyleLoaderForTesting(
+        () => new Promise<void>((resolve) => (resolveLoad = resolve)),
+      )
+      localStorage.setItem(DARK_MODE_KEY, 'true')
+      localStorage.setItem(DARK_PALETTE_KEY, 'blackgold')
+      initDarkMode()
+      mountDarkMode()
+      const pending = getPendingPaletteStylesPromise()
+      expect(pending).not.toBeNull()
+
+      const onReady = vi.fn()
+      const cancel = waitForPendingPaletteBoot(onReady, 1200)
+      cancel()
+      cancel()
+
+      vi.advanceTimersByTime(1200)
+      resolveLoad()
+      await pending
+      expect(onReady).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

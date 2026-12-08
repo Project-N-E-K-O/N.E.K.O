@@ -106,7 +106,7 @@ import Header from './Header.vue'
 import { usePluginDisplayDialog } from '@/composables/usePluginDisplayDialog'
 import { useI18n } from 'vue-i18n'
 import { useConnectionStore } from '@/stores/connection'
-import { getPendingPaletteStylesPromise } from '@/composables/useDarkMode'
+import { waitForPendingPaletteBoot } from '@/composables/useDarkMode'
 import { useWorkspaceFocus } from '@/composables/useWorkspaceFocus'
 import { retryableModule } from '@/utils/retryableModule'
 import { ElMessage } from 'element-plus'
@@ -143,7 +143,7 @@ const PluginUpdateFloatWindow = defineAsyncComponent(
 )
 const updateFloatWindowLoaded = ref(false)
 let stopUpdatePopupWatch: WatchStopHandle | null = null
-let updateCheckTimer: number | null = null
+let updateCheckTimer: ReturnType<typeof setTimeout> | null = null
 let updateCheckDisposed = false
 
 async function startUpdateCheck(): Promise<void> {
@@ -166,45 +166,39 @@ const pinAvailable = ref(false)
 const isPinned = ref(false)
 const pinPending = ref(false)
 let pinRequestGeneration = 0
-let pinRetryTimer: number | null = null
+let pinRetryTimer: ReturnType<typeof setTimeout> | null = null
 let pinDisposed = false
-let bootShellDisposed = false
+let stopBootPaletteWait: (() => void) | null = null
+const getWindowControl = () => window.nekoWindowControl
+const isStalePinGeneration = (generation: number) => pinDisposed || generation !== pinRequestGeneration
 const pinLabel = computed(() => isPinned.value ? t('common.unpinWindow') : t('common.pinWindow'))
 const maximizeLabel = computed(() => isMaximized.value ? t('common.restore') : t('common.maximize'))
 
 async function refreshMaximizeState() {
   try {
-    const res = await window.nekoWindowControl?.isMaximized?.()
+    const res = await getWindowControl()?.isMaximized?.()
     if (typeof res === 'boolean') isMaximized.value = res
   } catch {}
 }
 
 function applyPinState(state: NekoWindowControlResult | null | undefined) {
-  if (!state) {
-    pinAvailable.value = false
-    isPinned.value = false
-    return
-  }
+  if (!state) { pinAvailable.value = isPinned.value = false; return }
   pinAvailable.value = !!state.available
   isPinned.value = !!state.pinned
 }
 
 function clearPinStateRetry() {
   if (pinRetryTimer === null) return
-  window.clearTimeout(pinRetryTimer)
+  clearTimeout(pinRetryTimer)
   pinRetryTimer = null
 }
 
 function schedulePinStateRetry(generation: number, retryIndex: number) {
-  if (
-    pinDisposed
-    || generation !== pinRequestGeneration
-    || retryIndex >= PIN_STATE_RETRY_DELAYS_MS.length
-  ) return
+  if (isStalePinGeneration(generation) || retryIndex >= PIN_STATE_RETRY_DELAYS_MS.length) return
   clearPinStateRetry()
-  pinRetryTimer = window.setTimeout(() => {
+  pinRetryTimer = setTimeout(() => {
     pinRetryTimer = null
-    if (pinDisposed || generation !== pinRequestGeneration) return
+    if (isStalePinGeneration(generation)) return
     void refreshPinState({ generation, retryIndex: retryIndex + 1 })
   }, PIN_STATE_RETRY_DELAYS_MS[retryIndex])
 }
@@ -219,7 +213,7 @@ async function refreshPinState(retryContext?: { generation: number; retryIndex: 
   if (!isRetry) clearPinStateRetry()
   const generation = isRetry ? retryContext.generation : ++pinRequestGeneration
   const retryIndex = isRetry ? retryContext.retryIndex : 0
-  const api = window.nekoWindowControl
+  const api = getWindowControl()
   if (!api?.getPinState) {
     if (generation === pinRequestGeneration) applyPinState(null)
     schedulePinStateRetry(generation, retryIndex)
@@ -227,18 +221,18 @@ async function refreshPinState(retryContext?: { generation: number; retryIndex: 
   }
   try {
     const state = await api.getPinState()
-    if (pinDisposed || generation !== pinRequestGeneration) return
+    if (isStalePinGeneration(generation)) return
     applyPinState(state)
-    if (!state || !state.available) schedulePinStateRetry(generation, retryIndex)
+    if (!state?.available) schedulePinStateRetry(generation, retryIndex)
   } catch {
-    if (pinDisposed || generation !== pinRequestGeneration) return
+    if (isStalePinGeneration(generation)) return
     applyPinState(null)
     schedulePinStateRetry(generation, retryIndex)
   }
 }
 
 async function togglePin() {
-  const api = window.nekoWindowControl
+  const api = getWindowControl()
   if (!api?.togglePin || pinPending.value) return
   clearPinStateRetry()
   pinPending.value = true
@@ -257,12 +251,12 @@ async function togglePin() {
 
 async function minimizeWindow() {
   try {
-    await window.nekoWindowControl?.minimize?.()
+    await getWindowControl()?.minimize?.()
   } catch {}
 }
 
 async function toggleMaximize() {
-  const api = window.nekoWindowControl
+  const api = getWindowControl()
   if (!api?.maximize) return
   try {
     const result = await api.maximize()
@@ -274,30 +268,24 @@ async function toggleMaximize() {
   } catch {}
 }
 
-function handleWindowResize() {
-  void refreshMaximizeState()
-}
-
 function handleWindowFocus() {
   void refreshPinState()
 }
 
 function closeWindow() {
-  window.close()
+  close()
 }
 
 const removeBootShell = () => document.getElementById(PLUGIN_MANAGER_BOOT_SHELL_ID)?.remove()
 onMounted(() => {
-  const pendingPalette = getPendingPaletteStylesPromise()
-  if (pendingPalette) void pendingPalette.finally(() => { if (!bootShellDisposed) removeBootShell() })
-  else removeBootShell()
+  stopBootPaletteWait = waitForPendingPaletteBoot(removeBootShell)
   void refreshPinState()
   void refreshMaximizeState()
-  window.addEventListener('resize', handleWindowResize)
-  window.addEventListener('focus', handleWindowFocus)
+  addEventListener('resize', refreshMaximizeState)
+  addEventListener('focus', handleWindowFocus)
   // Once per panel window; silent on failure and hidden when nothing is
   // outdated, so it can never block the panel from being used.
-  updateCheckTimer = window.setTimeout(() => {
+  updateCheckTimer = setTimeout(() => {
     updateCheckTimer = null
     startUpdateCheck().catch((err: unknown) => {
       console.warn('[plugin-updates] boot check could not start', err)
@@ -306,16 +294,17 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
-  bootShellDisposed = true
+  stopBootPaletteWait?.()
+  stopBootPaletteWait = null
   removeBootShell()
   pinDisposed = true
   pinRequestGeneration += 1
   clearPinStateRetry()
   pinPending.value = false
-  window.removeEventListener('resize', handleWindowResize)
-  window.removeEventListener('focus', handleWindowFocus)
+  removeEventListener('resize', refreshMaximizeState)
+  removeEventListener('focus', handleWindowFocus)
   updateCheckDisposed = true
-  if (updateCheckTimer !== null) window.clearTimeout(updateCheckTimer)
+  if (updateCheckTimer !== null) clearTimeout(updateCheckTimer)
   stopUpdatePopupWatch?.()
 })
 </script>

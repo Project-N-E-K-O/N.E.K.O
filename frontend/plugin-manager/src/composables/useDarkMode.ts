@@ -33,8 +33,19 @@ const sessionPalette: Record<ThemeBase, PaletteId | null> = {
 let shownPaletteId: PaletteId | null = null
 let blackgoldStylesLoaded = false
 let blackgoldStylesPromise: Promise<void> | null = null
+let blackgoldDeferred = false
+let releaseBootPaletteWait: (() => void) | null = null
 let blackgoldStyleLoader: (() => Promise<unknown>) | null = null
 let listenersRegistered = false
+
+function revertActiveBlackgoldToCore(clearSession: boolean): boolean {
+  if (!isDark.value || palette.value !== 'blackgold') return false
+  document.documentElement.setAttribute(PALETTE_ATTRIBUTE, 'xinghui')
+  palette.value = 'xinghui'
+  shownPaletteId = 'xinghui'
+  if (clearSession && sessionPalette.dark === 'blackgold') sessionPalette.dark = null
+  return true
+}
 
 function ensureBlackgoldStylesLoaded(): Promise<void> | null {
   if (blackgoldStylesLoaded || blackgoldStylesPromise) return blackgoldStylesPromise
@@ -49,16 +60,18 @@ function ensureBlackgoldStylesLoaded(): Promise<void> | null {
     () => {
       blackgoldStylesLoaded = true
       if (blackgoldStylesPromise === task) blackgoldStylesPromise = null
+      if (blackgoldDeferred) {
+        blackgoldDeferred = false
+        if (isDark.value && palette.value === 'xinghui' && resolvePaletteFor('dark') === 'blackgold') {
+          syncPaletteForBase('dark', true)
+        }
+      }
     },
     () => {
       blackgoldStylesLoaded = false
+      blackgoldDeferred = false
       if (blackgoldStylesPromise === task) blackgoldStylesPromise = null
-      if (isDark.value && palette.value === 'blackgold') {
-        document.documentElement.setAttribute(PALETTE_ATTRIBUTE, 'xinghui')
-        palette.value = 'xinghui'
-        shownPaletteId = 'xinghui'
-        if (sessionPalette.dark === 'blackgold') sessionPalette.dark = null
-      }
+      revertActiveBlackgoldToCore(true)
     },
   )
   return (blackgoldStylesPromise = task)
@@ -66,11 +79,34 @@ function ensureBlackgoldStylesLoaded(): Promise<void> | null {
 
 export const getPendingPaletteStylesPromise = (): Promise<void> | null => blackgoldStylesPromise
 
+export function waitForPendingPaletteBoot(onReady: () => void, timeoutMs = 1200): () => void {
+  const pending = blackgoldStylesPromise
+  if (!pending || palette.value !== 'blackgold') { onReady(); return () => {} }
+  let done = false
+  const finish = (invoke: boolean) => {
+    if (done) return
+    done = true
+    clearTimeout(timer)
+    if (releaseBootPaletteWait === release) releaseBootPaletteWait = null
+    if (invoke) onReady()
+  }
+  const release = () => finish(true)
+  const timer = setTimeout(() => {
+    if (blackgoldStylesPromise && revertActiveBlackgoldToCore(false)) blackgoldDeferred = true
+    finish(true)
+  }, timeoutMs)
+  releaseBootPaletteWait = release
+  void pending.finally(release)
+  return () => finish(false)
+}
+
 export function setBlackgoldStyleLoaderForTesting(loader: (() => Promise<unknown>) | null) {
   if (!import.meta.env.VITEST) return
   blackgoldStyleLoader = loader
   blackgoldStylesLoaded = false
   blackgoldStylesPromise = null
+  blackgoldDeferred = false
+  releaseBootPaletteWait = null
 }
 let darkModeInitEpoch = 0
 // The host's mode is unknown while its bridge read is pending or after a bridge
@@ -98,6 +134,7 @@ function syncPaletteForBase(base: ThemeBase, silent = false): PaletteId {
   const html = document.documentElement
   const resolved = resolvePaletteFor(base)
   if (resolved === 'blackgold') ensureBlackgoldStylesLoaded()
+  else releaseBootPaletteWait?.()
   if (html.getAttribute(PALETTE_ATTRIBUTE) !== resolved) html.setAttribute(PALETTE_ATTRIBUTE, resolved)
   palette.value = resolved
   const changed = resolved !== shownPaletteId
@@ -125,31 +162,31 @@ function setupThemeSyncListeners() {
   }
   listenersRegistered = true
 
-  window.addEventListener('storage', (event) => {
-    if (event.key === null) {
+  addEventListener('storage', ({ key, newValue }) => {
+    if (key === null) {
       sessionPalette.light = sessionPalette.dark = null
+      blackgoldDeferred = false
       applyDarkMode(readStoredDarkMode(), false)
-      return
-    }
-    if (event.key === PALETTE_STORAGE_KEYS.light || event.key === PALETTE_STORAGE_KEYS.dark) {
-      sessionPalette[event.key === PALETTE_STORAGE_KEYS.dark ? 'dark' : 'light'] = null
+    } else if (key === PALETTE_STORAGE_KEYS.light || key === PALETTE_STORAGE_KEYS.dark) {
+      sessionPalette[key === PALETTE_STORAGE_KEYS.dark ? 'dark' : 'light'] = null
+      blackgoldDeferred = false
       syncPaletteForBase(isDark.value ? 'dark' : 'light')
-      return
+    } else if (key === DARK_MODE_KEY) {
+      applyDarkMode(newValue === null || newValue === '' ? null : newValue === 'true', false)
     }
-    if (event.key !== DARK_MODE_KEY) return
-    applyDarkMode(event.newValue === null || event.newValue === '' ? null : event.newValue === 'true', false)
   })
 
-  window.addEventListener('neko-theme-changed', (event: Event) => {
+  addEventListener('neko-theme-changed', (event: Event) => {
     const detail = (event as CustomEvent<{ darkMode?: boolean; origin?: string }>).detail
     if (detail && detail.origin !== THEME_EVENT_ORIGIN && typeof detail.darkMode === 'boolean') {
       applyDarkMode(detail.darkMode, false)
     }
   })
 
-  window.addEventListener(PALETTE_EVENT, (event: Event) => {
+  addEventListener(PALETTE_EVENT, (event: Event) => {
     const detail = (event as CustomEvent<{ palette?: string; base?: ThemeBase; origin?: string }>).detail
     if (!detail || detail.origin === THEME_EVENT_ORIGIN) return
+    blackgoldDeferred = false
     const incomingBase = baseForPalette(detail.palette)
     if (incomingBase && detail.palette) {
       sessionPalette[incomingBase] = detail.palette as PaletteId
@@ -170,6 +207,8 @@ function setupThemeSyncListeners() {
 export function initDarkMode() {
   setupThemeSyncListeners()
   sessionPalette.light = sessionPalette.dark = shownPaletteId = null
+  blackgoldDeferred = false
+  releaseBootPaletteWait = null
   const saved = readStoredDarkMode()
   applyDarkMode(saved !== null ? saved : getSystemPrefersDark(), saved !== null, true)
 
@@ -211,6 +250,7 @@ export const toggleDarkMode = () => setDarkMode(!isDark.value)
 export function setPalette(id: PaletteId): boolean {
   const targetBase = baseForPalette(id)
   if (!targetBase) return false
+  blackgoldDeferred = false
   try {
     localStorage.setItem(PALETTE_STORAGE_KEYS[targetBase], id)
     sessionPalette[targetBase] = null
