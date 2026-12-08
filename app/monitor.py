@@ -61,7 +61,7 @@ from utils.preferences import GLOBAL_CONVERSATION_KEY, aload_user_preferences
 
 # Setup logger
 from utils.logger_config import setup_logging
-from utils.static_asset_aliases import LegacyStaticAssetAliasMixin
+from utils.static_assets import STATIC_ASSET_CACHE_REVISION, BuiltinStaticFilesMixin
 logger, log_config = setup_logging(service_name="Monitor", log_level=logging.INFO)
 
 # Get the resource path (supports packaged environments)
@@ -104,7 +104,7 @@ def _viewer_static_assets_ctx():
             latest_mtime = max(latest_mtime, int(os.path.getmtime(get_resource_path(relative_path))))
         except OSError:
             continue
-    version = f"{APP_VERSION}-{latest_mtime or 0}"
+    version = f"{APP_VERSION}-{STATIC_ASSET_CACHE_REVISION}-{latest_mtime}"
     _STATIC_ASSET_VERSION_CACHE = (now, version)
     return {"static_asset_version": version}
 
@@ -147,11 +147,11 @@ LEGACY_DEFAULT_LIVE2D_MODELS = {
     model_name for model_name in ("yui_default", "yui-default") if model_name != DEFAULT_LIVE2D_MODEL
 }
 
-class _StaticRootFiles(LegacyStaticAssetAliasMixin, StaticFiles):
+class _StaticRootFiles(BuiltinStaticFilesMixin, StaticFiles):
     pass
 
 
-# Mount static files (map old asset paths to migrated files; see utils/static_asset_aliases.py)
+# Serve built-in assets, including URLs for files that have moved.
 app.mount("/static", _StaticRootFiles(directory=get_resource_path("static")), name="static")
 _config_manager = get_config_manager()
 

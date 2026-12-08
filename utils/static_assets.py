@@ -1,4 +1,4 @@
-"""Legacy URL aliases for built-in media that moved inside ``static/``.
+"""Shared handling for built-in assets served under ``/static/``.
 
 The built-in cat media used to live flat under ``static/assets/neko-idle/``.
 They now live in the ``static/assets/cat-resources/`` registry tree, and the
@@ -16,6 +16,10 @@ import mimetypes
 # StaticFiles delegates Content-Type detection to this table, so register the
 # standard type explicitly for both canonical and aliased cat asset URLs.
 mimetypes.add_type("image/webp", ".webp")
+
+# Include this revision in asset URLs when response metadata changes without a
+# file change. Revision 2 replaces cached stylesheets served with the wrong MIME type.
+STATIC_ASSET_CACHE_REVISION = 2
 
 _CAT_APPEARANCE = "assets/cat-resources/appearance/dev_neko"
 _CAT_VOICE = "assets/cat-resources/voice/dev_neko"
@@ -74,11 +78,16 @@ def resolve_legacy_static_asset_path(path: str) -> str:
     return LEGACY_STATIC_ASSET_ALIASES.get(str(path).replace("\\", "/"), path)
 
 
-class LegacyStaticAssetAliasMixin:
-    """StaticFiles mixin that serves retired asset URLs from their new files.
+class BuiltinStaticFilesMixin:
+    """Serve built-in assets with consistent MIME types and legacy URL support.
 
     Only mix this into the mount that serves the repository ``static/`` root.
     """
 
     async def get_response(self, path, scope):
-        return await super().get_response(resolve_legacy_static_asset_path(path), scope)
+        path = resolve_legacy_static_asset_path(path)
+        response = await super().get_response(path, scope)
+        # Windows may map .css to text/plain, which Chromium rejects as a stylesheet.
+        if path.lower().endswith(".css"):
+            response.headers["Content-Type"] = "text/css; charset=utf-8"
+        return response

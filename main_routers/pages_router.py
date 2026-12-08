@@ -35,6 +35,8 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
+from utils.static_assets import STATIC_ASSET_CACHE_REVISION
+
 from .local_access import is_direct_loopback_request
 from .shared_state import get_templates
 from .visit_router.local_guard import require_visit_enabled
@@ -238,7 +240,7 @@ def _static_assets_ctx() -> dict:
     cached_at, cached_version = _static_asset_version_cache
     if now - cached_at >= _STATIC_ASSET_CACHE_TTL:
         latest_mtime = _latest_asset_mtime(_YUI_GUIDE_ASSET_VERSION_PATHS)
-        cached_version = f"{APP_VERSION}-{latest_mtime or 0}"
+        cached_version = f"{APP_VERSION}-{STATIC_ASSET_CACHE_REVISION}-{latest_mtime}"
         _static_asset_version_cache = (now, cached_version)
 
     return {"static_asset_version": cached_version}
@@ -262,7 +264,8 @@ def _react_chat_assets_ctx() -> dict:
     if now - cached_at < _REACT_CHAT_ASSET_CACHE_TTL:
         return {"react_chat_asset_version": cached_version}
 
-    version = str(_latest_asset_mtime(_REACT_CHAT_ASSET_VERSION_PATHS) or 0)
+    latest_mtime = _latest_asset_mtime(_REACT_CHAT_ASSET_VERSION_PATHS)
+    version = f"{STATIC_ASSET_CACHE_REVISION}-{latest_mtime}"
     _react_chat_asset_version_cache = (now, version)
     return {"react_chat_asset_version": version}
 
@@ -275,7 +278,8 @@ def _air_basketball_assets_ctx() -> dict:
     if now - cached_at < _AIR_BASKETBALL_ASSET_CACHE_TTL:
         return {"air_basketball_asset_version": cached_version}
 
-    version = str(_latest_asset_mtime(_AIR_BASKETBALL_ASSET_VERSION_PATHS) or 0)
+    latest_mtime = _latest_asset_mtime(_AIR_BASKETBALL_ASSET_VERSION_PATHS)
+    version = f"{STATIC_ASSET_CACHE_REVISION}-{latest_mtime}"
     _air_basketball_asset_version_cache = (now, version)
     return {"air_basketball_asset_version": version}
 

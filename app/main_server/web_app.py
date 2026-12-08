@@ -35,7 +35,7 @@ from starlette.staticfiles import NotModifiedResponse
 
 from config import AUTOSTART_ALLOWED_ORIGINS, AUTOSTART_CSRF_TOKEN
 from utils.instance_access import _pinned_origin, _same_origin, is_behind_proxy
-from utils.static_asset_aliases import LegacyStaticAssetAliasMixin
+from utils.static_assets import BuiltinStaticFilesMixin
 
 from ._shared import runtime
 
@@ -176,7 +176,7 @@ class UserModelStaticFiles(WorkshopStaticMixin, CustomStaticFiles):
     pass
 
 
-class StaticRootFiles(LegacyStaticAssetAliasMixin, CustomStaticFiles):
+class StaticRootFiles(BuiltinStaticFilesMixin, CustomStaticFiles):
     """The repository ``static/`` mount; also answers retired asset URLs."""
 
     async def get_response(self, path, scope):
