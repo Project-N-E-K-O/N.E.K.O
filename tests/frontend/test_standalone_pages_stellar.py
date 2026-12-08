@@ -1719,20 +1719,44 @@ def test_theater_detail_meta_no_clip_and_nk_button_motion_and_focus(page: Page) 
         "(idleBg) => getComputedStyle(document.getElementById('theater-end-btn')).backgroundColor !== idleBg",
         arg=end_idle_bg,
     )
-    page.locator("#theater-continue-btn").click()
     continue_click = page.evaluate(
         """() => {
             const btn = document.getElementById('theater-continue-btn');
-            const cs = getComputedStyle(btn);
-            return {
-                isJustLit: btn.classList.contains('is-just-lit'),
-                disabled: btn.disabled,
-                opacity: parseFloat(cs.opacity),
-                anim: cs.animationName,
-                afterAnim: getComputedStyle(btn, '::after').animationName,
-                bgSize: cs.backgroundSize,
-                statusKey: document.getElementById('theater-selector-status').getAttribute('data-i18n'),
+            const origFetch = window.fetch;
+            let releaseFetch = null;
+            let anims = [];
+            window.fetch = function (input, init) {
+                const url = typeof input === 'string' ? input : (input && input.url) || '';
+                if (url.includes('/api/theater-numeric/session/sess-active-1')) {
+                    return new Promise((resolve) => {
+                        releaseFetch = () => resolve(origFetch.call(window, input, init));
+                    });
+                }
+                return origFetch.call(window, input, init);
             };
+            try {
+                btn.click();
+                anims = btn.getAnimations({ subtree: true });
+                anims.forEach((a) => {
+                    a.pause();
+                    const dur = Number(a.effect && a.effect.getComputedTiming().duration) || 360;
+                    if (Number.isFinite(dur) && dur > 0) a.currentTime = dur * 0.5;
+                });
+                const cs = getComputedStyle(btn);
+                return {
+                    isJustLit: btn.classList.contains('is-just-lit'),
+                    disabled: btn.disabled,
+                    opacity: parseFloat(cs.opacity),
+                    anim: cs.animationName,
+                    afterAnim: getComputedStyle(btn, '::after').animationName,
+                    bgSize: cs.backgroundSize,
+                    statusKey: document.getElementById('theater-selector-status').getAttribute('data-i18n'),
+                };
+            } finally {
+                window.fetch = origFetch;
+                anims.forEach((a) => a.play());
+                if (releaseFetch) releaseFetch();
+            }
         }"""
     )
     assert continue_click["isJustLit"] is True
