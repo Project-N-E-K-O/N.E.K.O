@@ -8453,6 +8453,7 @@
     "terminalControl": {
         "lockedHint": "Use o botão de voz ou a barra de chat para assumir o controle",
         "clickAgainToRequest": "Outro terminal tem o controle. Clique de novo para assumi-lo",
+        "childWindowRefused": "Uma janela tem alterações não salvas ou uma tarefa em andamento. Resolva isso antes de trocar",
         "requestControl": "Assumir controle",
         "queued": "Na fila: você assume quando o outro terminal terminar este turno",
         "confirming": "Aguardando a confirmação do outro terminal (há alterações não salvas que precisam ser resolvidas lá primeiro)",

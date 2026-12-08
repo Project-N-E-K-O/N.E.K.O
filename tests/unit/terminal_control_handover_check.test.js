@@ -1167,3 +1167,186 @@ test('asking for control without a connection says so instead of doing nothing',
     stop();
   }
 });
+
+// ---- Child windows that refuse to close --------------------------------------
+
+function plainWindow({ refuses = false, onClose = null } = {}) {
+  const win = {
+    closed: false,
+    focused: 0,
+    focus() { win.focused += 1; },
+    // A page whose beforeunload refuses stays open (the desktop app keeps it
+    // open without asking).
+    close() {
+      if (onClose) onClose();
+      if (!refuses) win.closed = true;
+    },
+  };
+  return win;
+}
+
+test('a child window that refuses to close keeps control here, whatever page it is', async () => {
+  // The module knows two editor pages; any other page that guards itself the
+  // standard way (beforeunload) must not be taken for closed either.
+  const editor = plainWindow({ refuses: true });
+  const plain = plainWindow();
+  const toasts = [];
+  const { control, sent, stop } = loadModule({ editor, plain }, {
+    window: { showStatusToast: (text) => toasts.push(text) },
+  });
+  try {
+    control.receive({ type: 'terminal_control', event: 'check', check_id: 9, phase: 'final' });
+    await until(() => sent.filter((m) => m.op === 'check_reply').length === 2);
+    // "confirming" first: the backend waits for the answer instead of a timeout.
+    assert.deepEqual(sent.filter((m) => m.op === 'check_reply').map((m) => [m.check_id, m.answer]),
+      [[9, 'confirming'], [9, 'declined']]);
+    assert.equal(plain.closed, true);
+    assert.equal(editor.closed, false);
+    assert.equal(editor.focused, 1);
+    assert.deepEqual(toasts, ['有窗口还有未保存的修改或正在进行的任务，处理后才能切换']);
+  } finally {
+    stop();
+  }
+});
+
+test('child windows that close hand control over as before', async () => {
+  const { control, sent, stop } = loadModule({ a: plainWindow(), b: plainWindow() });
+  try {
+    control.receive({ type: 'terminal_control', event: 'check', check_id: 10, phase: 'final' });
+    await until(() => sent.filter((m) => m.op === 'check_reply').length === 2);
+    // "confirming" goes out before closing (any window may ask); "ok" follows
+    // at once when they all close.
+    assert.deepEqual(sent.filter((m) => m.op === 'check_reply').map((m) => m.answer), ['confirming', 'ok']);
+  } finally {
+    stop();
+  }
+});
+
+test('no child windows: the final check answers ok without confirming', async () => {
+  const { control, sent, stop } = loadModule({});
+  try {
+    control.receive({ type: 'terminal_control', event: 'check', check_id: 12, phase: 'final' });
+    await until(() => sent.some((m) => m.op === 'check_reply'));
+    assert.deepEqual(sent.filter((m) => m.op === 'check_reply').map((m) => m.answer), ['ok']);
+  } finally {
+    stop();
+  }
+});
+
+test('a browser leave dialog that blocks this page for long still ends in a handover when left', async () => {
+  // A browser asks inside close() itself and blocks this page until the user
+  // answers, so "confirming" must already be out when close() is called.
+  // Leaving closes the window, so control is handed over however long that took.
+  let answersAtClose = null;
+  const editor = plainWindow({
+    refuses: true,
+    onClose: () => { answersAtClose = sent.filter((m) => m.op === 'check_reply').map((m) => m.answer); },
+  });
+  let release;
+  const answered = new Promise((resolve) => { release = resolve; });
+  let paused = false;
+  const pausingSetTimeout = (fn, ms) => {
+    if (ms === 100 && !paused) {
+      paused = true;
+      answered.then(() => setTimeout(fn, 0));
+      return 0;
+    }
+    return setTimeout(fn, ms);
+  };
+  const { control, sent, stop } = loadModule({ editor }, { globals: { setTimeout: pausingSetTimeout } });
+  try {
+    control.receive({ type: 'terminal_control', event: 'check', check_id: 11, phase: 'final' });
+    await until(() => sent.some((m) => m.op === 'check_reply'));
+    await new Promise((resolve) => setTimeout(resolve, 300)); // the dialog is still up
+    assert.deepEqual(answersAtClose, ['confirming']);
+    assert.deepEqual(sent.filter((m) => m.op === 'check_reply').map((m) => m.answer), ['confirming']);
+    editor.closed = true; // "Leave"
+    release();
+    await until(() => sent.filter((m) => m.op === 'check_reply').length === 2);
+    assert.equal(sent.filter((m) => m.op === 'check_reply')[1].answer, 'ok');
+  } finally {
+    stop();
+  }
+});
+
+// ---- Capture while read-only -------------------------------------------------
+
+function lockModule() {
+  const LOCK_SOURCE = fs.readFileSync(path.join(ROOT, 'static', 'app', 'app-readonly-lock.js'), 'utf8');
+  const proto = {
+    getUserMedia: async () => 'mic-stream',
+    getDisplayMedia: async () => 'screen-stream',
+  };
+  const mediaDevices = Object.create(proto);
+  const window = { addEventListener() {}, XMLHttpRequest: function () {}, fetch: async () => 'ok', location: { href: 'http://127.0.0.1/' } };
+  window.XMLHttpRequest.prototype = { open() {}, send() {} };
+  const context = {
+    window,
+    navigator: { mediaDevices },
+    document: {
+      documentElement: { classList: { add() {}, remove() {} } },
+      head: { appendChild() {} },
+      createElement: () => ({}),
+      querySelectorAll: () => [],
+    },
+    URL, Promise, console, setTimeout, DOMException,
+  };
+  vm.createContext(context);
+  vm.runInContext(LOCK_SOURCE, context, { filename: 'app-readonly-lock.js' });
+  return { lock: window.nekoReadonlyLock, mediaDevices, proto };
+}
+
+test('a read-only page starts no capture, from any feature, and gets the calls back after', async () => {
+  const { lock, mediaDevices, proto } = lockModule();
+  // Not locked (a single terminal): the browser's own functions, untouched.
+  assert.equal(Object.prototype.hasOwnProperty.call(mediaDevices, 'getUserMedia'), false);
+  assert.equal(await mediaDevices.getUserMedia({ audio: true }), 'mic-stream');
+
+  lock.lock();
+  for (const call of ['getUserMedia', 'getDisplayMedia']) {
+    await assert.rejects(mediaDevices[call]({ video: true }), (error) => error.name === 'NotAllowedError', call);
+  }
+
+  lock.unlock();
+  assert.equal(Object.prototype.hasOwnProperty.call(mediaDevices, 'getUserMedia'), false);
+  assert.equal(mediaDevices.getDisplayMedia, proto.getDisplayMedia);
+  assert.equal(await mediaDevices.getDisplayMedia({ video: true }), 'screen-stream');
+});
+
+// ---- The card in the browser's top layer -------------------------------------
+
+function popoverCardDocument() {
+  const { byId, doc } = cardDocument();
+  const calls = [];
+  const makeElement = doc.createElement;
+  doc.createElement = () => {
+    const el = makeElement();
+    let open = false;
+    el.showPopover = () => { calls.push('show'); open = true; };
+    el.hidePopover = () => { calls.push('hide'); open = false; };
+    el.matches = (selector) => selector === ':popover-open' && open;
+    return el;
+  };
+  return { byId, doc, calls };
+}
+
+test('the card is shown in the top layer, and goes back on top when shown again', () => {
+  // No full-page layer added later can cover it, so control can always be
+  // taken back; one shown above it meanwhile is passed again.
+  const { byId, doc, calls } = popoverCardDocument();
+  const { control, stop } = loadModule([], {
+    window: { dispatchEvent() {} },
+    globals: { document: doc, CustomEvent: class { constructor(type) { this.type = type; } } },
+  });
+  control.receive({ event: 'role', role: 'readonly' });
+  control.showLockedPrompt();
+  const card = byId.get('neko-terminal-queue-card');
+  assert.equal(card.getAttribute('popover'), 'manual');
+  assert.deepEqual(calls, ['show']);
+  control.showLockedPrompt(); // shown again
+  assert.deepEqual(calls, ['show', 'hide', 'show']);
+  card.querySelector('.neko-tq-hide').click();
+  assert.equal(card.hidden, true);
+  assert.deepEqual(calls, ['show', 'hide', 'show', 'hide']);
+  stop();
+});

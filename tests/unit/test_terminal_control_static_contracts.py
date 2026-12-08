@@ -2,9 +2,9 @@
 
 These fail when other code changes in a way the read-only / handover logic
 would silently miss, so whoever changes it decides how terminals handle it:
-a new message type the page displays, a new WS action, a new way to send
-typed text, a new page with the chat socket, a new shutdown signal, or a
-renamed hook the pre-handover check relies on.
+a new WS action, a new way to send typed text, a new page with the chat
+socket, a new shutdown signal, or a renamed hook the pre-handover check
+relies on. New display messages need nothing: copying is default allow.
 """
 
 from __future__ import annotations
@@ -31,42 +31,11 @@ def _frontend_sources() -> dict[str, str]:
     return sources
 
 
-# ---- G1: every message type the page handles is classified for copying ------
+# ---- G1: what is not copied to read-only pages still exists ---------------
 
-# Handled by the main page's socket handler but not copied to read-only pages.
-NOT_COPIED = {
-    # Already sent to every connection, read-only pages included.
-    "chat_avatar_changed": "broadcast to all connections (utils/chat_avatar_connections.py)",
-    "conversation_settings_changed": "broadcast to all connections (utils/chat_avatar_connections.py)",
-    "emotion": "copied by its own path (emotion.py calls terminal_control.mirror_emotion)",
-    "terminal_control": "the multi-terminal protocol itself, sent per terminal",
-    "status": "status codes change local state (e.g. stop recording); never copied",
-    # Only meaningful to the controller's own page.
-    "activity_context_prompt": "asks about the controller machine's activity",
-    "avatar_interaction_ack": "ack of the controller's own avatar interaction",
-    "reviewed_input_activity": "controller's own input bookkeeping",
-    "screen_share_error": "the controller's own screen share",
-    "session_started": "session control of the controller's input panel",
-    "session_preparing": "session control of the controller's input panel",
-    "session_failed": "session control of the controller's input panel",
-    "session_ended_by_server": "session control of the controller's input panel",
-    "auto_close_mic": "the controller's microphone",
-    "request_screenshot": "screenshots are taken on the controller only (privacy)",
-    "capture_bridge_request": "screen capture on the controller only (privacy)",
-    "capture_bridge_region_request": "screen capture on the controller only (privacy)",
-    "capture_bridge_computer_use_request": "screen capture on the controller only (privacy)",
-    # Drive this one device: sound, music, game windows, VMC.
-    "audio_chunk": "read-only pages play no sound",
-    "audio_done": "read-only pages play no sound",
-    "cozy_audio": "read-only pages play no sound",
-    "game_route_speech_cancel": "cancels the controller's buffered game speech audio",
-    "music_play_url": "read-only pages play no music",
-    "music_command": "the music tool sends it to the playing page and the controller itself",
-    "music_allowlist_add": "read-only pages play no music",
-    "jukebox_control": "read-only pages play no music",
-    "game_window_state_change": "game windows open on the controller only",
-    "vmc_state_changed": "VMC is driven by the controller's page",
-}
+# Copying is default allow (main_routers/terminal_control.py): a type added
+# later reaches read-only pages unlisted. Only the exclusions are listed; an
+# exact one that nothing sends or handles any more is stale.
 
 _HANDLED_TYPE_RE = re.compile(r"(?<!typeof )response\.type === '([a-z0-9_]+)'")
 
@@ -75,29 +44,38 @@ def _handled_types() -> set[str]:
     return set(_HANDLED_TYPE_RE.findall(_read("static/app/app-websocket.js")))
 
 
-def _is_copied(message_type: str) -> bool:
-    return message_type in terminal_control.MIRRORED_TYPES or message_type.startswith(
-        terminal_control.MIRRORED_TYPE_PREFIXES
-    )
+def _backend_sources() -> str:
+    parts = []
+    for folder in ("main_routers", "main_logic", "utils"):
+        for path in sorted((ROOT / folder).rglob("*.py")):
+            parts.append(path.read_text(encoding="utf-8", errors="replace"))
+    return "\n".join(parts)
 
 
-def test_every_message_type_the_page_handles_is_classified_for_copying() -> None:
-    # Read-only pages should see what the controller sees. A new type handled
-    # in static/app/app-websocket.js must either join MIRRORED_TYPES in
-    # main_routers/terminal_control.py (its read-only handling only displays)
-    # or be listed in NOT_COPIED with the reason. Only the main socket handler
-    # is scanned; a type handled elsewhere is not caught here.
+def test_excluded_types_are_still_sent_or_handled() -> None:
     handled = _handled_types()
     assert len(handled) > 40, "socket handler not found; update this scan"
-    unclassified = sorted(t for t in handled if not _is_copied(t) and t not in NOT_COPIED)
-    assert unclassified == [], f"classify these for read-only pages: {unclassified}"
+    backend = _backend_sources()
+    stale = sorted(
+        t for t in terminal_control.UNMIRRORED_TYPES
+        if t not in handled and not re.search(rf"[\"']type[\"']\s*:\s*[\"']{t}[\"']", backend)
+    )
+    assert stale == [], f"no longer sent or handled, drop from UNMIRRORED_TYPES: {stale}"
 
 
-def test_classification_lists_have_no_stale_entries() -> None:
+def test_device_and_session_frames_are_not_copied_and_display_frames_are() -> None:
+    # Spot checks of the rule on types the page handles today: an exclusion
+    # prefix must not swallow display frames.
     handled = _handled_types()
-    assert sorted(t for t in terminal_control.MIRRORED_TYPES if t not in handled) == []
-    assert sorted(t for t in NOT_COPIED if t not in handled) == []
-    assert sorted(t for t in NOT_COPIED if _is_copied(t)) == []
+    for t in ("audio_chunk", "session_started", "status", "music_play_url", "game_window_state_change",
+              "capture_bridge_request", "request_screenshot", "auto_close_mic", "terminal_control"):
+        assert t in handled, t
+        assert not terminal_control._is_mirrored_type(t), t
+    for t in ("gemini_response", "chat_blocks", "user_transcript", "plugin_view", "agent_task_update",
+              "catgirl_switched", "reload_page", "mini_game_invite_options"):
+        assert t in handled, t
+        assert terminal_control._is_mirrored_type(t), t
+    assert terminal_control._is_mirrored_type("visit_line")
 
 
 # ---- G2: typed text has one way out ------------------------------------------
@@ -290,7 +268,7 @@ def test_promotion_reconciles_the_game_route_like_onopen() -> None:
     onopen = source[source.index("S.socket.onopen = "):source.index("S.socket.onmessage = ")]
     assert "syncGameWindowStateOnWsConnect();" in onopen
     assert "syncGameWindowStateOnWsConnect();" in _promotion_handshake(source)
-    assert "game_window_state_change" in NOT_COPIED
+    assert not terminal_control._is_mirrored_type("game_window_state_change")
 
 
 # ---- The desktop chat window counts the card as a clickable island -----------

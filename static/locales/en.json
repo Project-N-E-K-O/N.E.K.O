@@ -8453,6 +8453,7 @@
     "terminalControl": {
         "lockedHint": "Use the voice button or the chat bar to take control",
         "clickAgainToRequest": "Another terminal has control. Click again to take it",
+        "childWindowRefused": "A window still has unsaved changes or a running task. Deal with it first, then switch",
         "requestControl": "Take control",
         "queued": "Queued: you get control when the other terminal finishes this turn",
         "confirming": "Waiting for the other terminal to confirm (it has unsaved changes that must be handled there first)",

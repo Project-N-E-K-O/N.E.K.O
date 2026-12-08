@@ -336,12 +336,14 @@ async def test_controller_display_frames_are_copied_by_type(monkeypatch) -> None
     await manager.websocket.send_json({"type": "status", "message": "{}"})
     await manager.websocket.send_json({"type": "audio_chunk", "data": "x"})
     await manager.websocket.send_json({"type": "session_started", "input_mode": "text"})
+    await manager.websocket.send_json({"type": "pong"})
     await manager.websocket.send_json({"type": "brand_new_type"})
-    await _until(lambda: len(b.frames()) >= 4)
+    await _until(lambda: len(b.frames()) >= 5)
     await _settle()
 
     copied = [frame for frame in b.frames() if frame.get("type") != terminal_control.CONTROL_TYPE]
-    assert [frame["type"] for frame in copied] == ["gemini_response", "plugin_view", "visit_line"]
+    # Default copy: a type added later is copied without being listed.
+    assert [frame["type"] for frame in copied] == ["gemini_response", "plugin_view", "visit_line", "brand_new_type"]
     # Byte-identical copy of what the controller received.
     assert a.sent_text[0] in b.sent_text
     await _close((a, a_task), (b, b_task))
@@ -851,6 +853,35 @@ async def test_confirming_controller_is_waited_for_without_a_time_limit(monkeypa
 
     _answer(a, "ok", a.control("check")[-1])
     await _until(lambda: a.control("handover_pending"))
+    await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_asking_again_does_not_time_out_a_controller_still_confirming(monkeypatch) -> None:
+    # A browser's leave dialog holds the controller page: it said
+    # "confirming" and cannot answer anything until its user does. The
+    # requester cancelling and asking again must not turn that silence into "ok".
+    monkeypatch.setattr(terminal_control, "CHECK_REPLY_TIMEOUT_S", 0.3)
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+
+    _request(b)
+    await _until(lambda: a.control("check"))
+    _answer(a, "confirming", a.control("check")[-1])
+    await _until(lambda: b.control("queue") and b.control("queue")[-1]["state"] == "confirming")
+    _request(b, "cancel")
+    await _until(lambda: a.control("check_cancel"))
+
+    _request(b)
+    await _until(lambda: len(a.control("check")) == 2)
+    await _until(lambda: b.control("queue") and b.control("queue")[-1]["state"] == "confirming")
+    await asyncio.sleep(0.5)  # past the reply timeout
+    assert manager.websocket is a
+    assert not a.control("handover_pending")
+
+    # The page answers again once its user has: checks are timed as before.
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: a.control("handover_pending"))
+    assert terminal_control._rosters["Lan"].confirming_holder is None
     await _close((a, a_task), (b, b_task))
 
 

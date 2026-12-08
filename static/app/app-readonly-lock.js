@@ -12,7 +12,8 @@
  * other capture listener on `window`. Until lock() is called (only after the
  * backend says "read-only") every listener returns immediately, and fetch /
  * XMLHttpRequest / sendBeacon stay the original functions: a single terminal
- * behaves exactly as before.
+ * behaves exactly as before. The same holds for the capture calls
+ * (getUserMedia / getDisplayMedia), refused only while locked.
  *
  * Exposes window.nekoReadonlyLock = { lock, unlock, isLocked }.
  */
@@ -209,6 +210,59 @@
         originals = null;
     }
 
+    // ---- Capture guard ----------------------------------------------------
+    // Microphone, camera and screen capture all start at these two calls, so
+    // while locked no feature, present or added later, starts one: the call
+    // fails as if the user had refused permission, a case callers already
+    // handle. A capture asked for before the page locked is left to the code
+    // that asked for it (the screen share checks the role when it arrives).
+
+    var CAPTURE_CALLS = ['getUserMedia', 'getDisplayMedia'];
+    var captureOriginals = null;
+
+    function refusedCapture() {
+        try {
+            return new DOMException('Read-only terminal', 'NotAllowedError');
+        } catch (_) {
+            var error = new Error('Read-only terminal');
+            error.name = 'NotAllowedError';
+            return error;
+        }
+    }
+
+    function installCaptureGuard() {
+        var devices = navigator.mediaDevices;
+        if (captureOriginals || !devices) return;
+        captureOriginals = {};
+        CAPTURE_CALLS.forEach(function (name) {
+            if (typeof devices[name] !== 'function') return;
+            captureOriginals[name] = {
+                fn: devices[name],
+                own: Object.prototype.hasOwnProperty.call(devices, name)
+            };
+            devices[name] = function () {
+                if (!loggedBlockedWrites['capture ' + name]) {
+                    loggedBlockedWrites['capture ' + name] = true;
+                    console.info('[readonly-terminal] refused capture while read-only:', name);
+                }
+                return Promise.reject(refusedCapture());
+            };
+        });
+    }
+
+    function removeCaptureGuard() {
+        if (!captureOriginals) return;
+        var devices = navigator.mediaDevices;
+        Object.keys(captureOriginals).forEach(function (name) {
+            var original = captureOriginals[name];
+            try {
+                if (original.own) devices[name] = original.fn;
+                else delete devices[name];
+            } catch (_) { /* noop */ }
+        });
+        captureOriginals = null;
+    }
+
     function lock() {
         if (locked) return;
         locked = true;
@@ -222,6 +276,7 @@
         allowOpenDialogs();
         closeNativeDialogs();
         installWriteGuard();
+        installCaptureGuard();
     }
 
     function unlock() {
@@ -233,6 +288,7 @@
         });
         allowedDialogs = [];
         removeWriteGuard();
+        removeCaptureGuard();
     }
 
     function allowOpenDialogs() {

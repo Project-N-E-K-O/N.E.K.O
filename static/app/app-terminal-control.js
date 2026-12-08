@@ -274,8 +274,11 @@
         style.textContent = [
             '#' + CARD_ID + ' {',
             '  position: fixed; left: 50%; top: calc(env(safe-area-inset-top, 0px) + 16px);',
-            // Above every other layer (dialogs the page opened before it went
-            // read-only, which the lock blocks), so control can always be taken back.
+            // Shown as a popover: the browser's top layer, above any z-index,
+            // so no full-page layer (one the lock blocks, now or added later)
+            // can cover it. The z-index is for browsers without popovers.
+            // right / bottom / margin / height / overflow undo the popover defaults.
+            '  right: auto; bottom: auto; margin: 0; height: auto; overflow: visible;',
             '  transform: translateX(-50%); z-index: 2147483647;',
             '  width: min(380px, calc(100vw - 28px)); box-sizing: border-box;',
             '  display: grid; gap: 10px; padding: 16px 16px 12px; border-radius: 20px;',
@@ -315,8 +318,20 @@
 
     function setCardHidden(card, hidden) {
         if (card.hidden === hidden) return;
+        if (hidden) setCardOnTop(card, false);
         card.hidden = hidden;
+        if (!hidden) setCardOnTop(card, true);
         refreshCompactGeometry();
+    }
+
+    // The top layer stacks in the order things enter it: showing the card
+    // again puts it above anything that entered after it.
+    function setCardOnTop(card, onTop) {
+        if (typeof card.showPopover !== 'function') return;
+        try {
+            if (card.matches(':popover-open')) card.hidePopover();
+            if (onTop) card.showPopover();
+        } catch (_) { /* stays a fixed layer with the highest z-index */ }
     }
 
     // The desktop chat window's size is its shell's and changes with its state,
@@ -371,6 +386,7 @@
         card.id = CARD_ID;
         card.className = CARD_ID;
         card.hidden = true;
+        if (typeof card.showPopover === 'function') card.setAttribute('popover', 'manual');
         card.setAttribute('role', 'status');
         card.setAttribute('data-neko-readonly-allow', '');
         card.setAttribute('data-compact-geometry-owner', 'surface');
@@ -407,8 +423,12 @@
         take.textContent = takeLabel || '';
         take.hidden = !takeLabel;
         // Already shown: its size and buttons may have changed, so the
-        // desktop chat window recounts its clickable areas all the same.
-        if (!card.hidden) refreshCompactGeometry();
+        // desktop chat window recounts its clickable areas all the same, and
+        // it goes back on top of whatever was shown above it meanwhile.
+        if (!card.hidden) {
+            setCardOnTop(card, true);
+            refreshCompactGeometry();
+        }
         setCardHidden(card, false);
         placeCard();
         return true;
@@ -697,9 +717,39 @@
         }
         if (check.phase === 'final') {
             if (collectChildWindows().some(isBusyWindow)) return 'busy';
+            // A page this module does not know can refuse to close the
+            // standard way (beforeunload, as the host's editor pages guard
+            // unsaved edits and running tasks). The desktop app then keeps it
+            // open without asking; a browser asks the user inside close()
+            // itself, and that dialog blocks this page until it is answered.
+            // So "confirming" goes out before any window is closed: the
+            // backend then waits for the answer instead of taking the silence
+            // for "ok". Windows that close at once answer "ok" right after.
+            var closing = collectChildWindows();
+            if (closing.length && !confirming) replyCheck(check, 'confirming');
             tidyChildWindows(false);
+            var refused = await windowsStillOpen(closing, check);
+            if (check.aborted) return null;
+            if (refused.length) {
+                try { refused[0].focus(); } catch (_) { /* noop */ }
+                toast('childWindowRefused', '有窗口还有未保存的修改或正在进行的任务，处理后才能切换', 4000);
+                return 'declined';
+            }
         }
         return 'ok';
+    }
+
+    // Counted in polls, not by the clock: the first wait lasts as long as the
+    // user takes to answer a browser's leave dialog.
+    var CLOSE_POLLS = 10;
+    var CLOSE_POLL_MS = 100;
+
+    async function windowsStillOpen(windows, check) {
+        for (var polls = 0; ; polls += 1) {
+            var open = windows.filter(function (win) { return !isClosed(win); });
+            if (!open.length || check.aborted || polls >= CLOSE_POLLS) return open;
+            await delay(CLOSE_POLL_MS);
+        }
     }
 
     function replyCheck(check, answer) {

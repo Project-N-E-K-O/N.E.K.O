@@ -69,41 +69,47 @@ ROLE_GONE = "gone"
 ROLE_CLOSING = "closing"
 
 
-# Display frames copied from the controller's socket to every read-only
-# terminal, unchanged. Default deny: an unknown type is not copied. Audio,
-# session control, microphone, screenshots, game windows, VMC and ``status``
-# are deliberately absent: they either drive this one device or would make a
-# read-only page act on the controller's session.
-MIRRORED_TYPES = frozenset({
-    "gemini_response",
-    "task_outcome_stage",
-    "task_outcome_commit",
-    "system",
-    "focus_state",
-    "focus_charge",
-    "focus_thinking",
-    "user_transcript",
-    "user_transcript_preview",
-    "chat_blocks",
-    "response_discarded",
-    "catgirl_switched",
-    "chat_sync_history_changed",
-    "topic_hint",
-    "cancel_topic_hint",
-    "user_activity",
-    "expression",
-    "agent_status_update",
-    "agent_notification",
-    "agent_task_update",
-    "agent_builtin_activity",
-    "plugin_view",
-    "reload_page",
-    "repetition_warning",
-    "nekopower_question",
-    "mini_game_invite_options",
-    "mini_game_invite_resolved",
+# Text frames sent to the controller's socket are copied to every read-only
+# terminal, unchanged, except the ones below. Default copy: a display frame
+# added later reaches read-only pages without being listed anywhere. What a
+# copied frame can make a read-only page do is bounded by its page lock:
+# writes to the server, socket actions and screen / microphone capture are
+# refused there. Not copied: what drives this one device or this connection
+# (sound, music, game windows, VMC, the microphone, screenshots, heartbeat),
+# session control that would make a read-only page act on the controller's
+# session, and what already reaches read-only pages another way.
+UNMIRRORED_TYPES = frozenset({
+    # Already sent to every connection, read-only pages included.
+    "chat_avatar_changed",
+    "conversation_settings_changed",
+    # Copied by its own path (emotion.py calls mirror_emotion).
+    "emotion",
+    # The multi-terminal protocol itself, sent per terminal.
+    CONTROL_TYPE,
+    # Per connection: the reply to this socket's own ping.
+    "pong",
+    # Status codes change local state (e.g. stop recording).
+    "status",
+    # The controller's own input, microphone and screenshots.
+    "activity_context_prompt",
+    "avatar_interaction_ack",
+    "reviewed_input_activity",
+    "auto_close_mic",
+    "request_screenshot",
+    "cozy_audio",
 })
-MIRRORED_TYPE_PREFIXES = ("visit_",)
+UNMIRRORED_TYPE_PREFIXES = (
+    "audio_",           # speech audio
+    "session_",         # session control of the controller's input panel
+    "capture_bridge_",  # screen capture on the controller only (privacy)
+    "screen_share_",    # the controller's own screen share
+    "music_",           # music playback (the music tool also sends it itself)
+    "jukebox_",
+    "game_",            # game windows and game speech
+    "vmc_",             # VMC is driven by the controller's page
+)
+# Visit frames are copied only to sockets that passed visit_bind.
+VISIT_TYPE_PREFIX = "visit_"
 
 CHECK_REPLY_TIMEOUT_S = 5.0
 HANDOVER_CAP_S = 120.0
@@ -223,6 +229,10 @@ class _Roster:
     waiting: list[Terminal] = field(default_factory=list)
     check: _Check | None = None
     check_seq: int = 0
+    # The controller that answered "confirming" and has not answered since:
+    # its page may still be held by the dialog asking its user, so its silence
+    # on a later check is no "ok".
+    confirming_holder: Terminal | None = None
     approved: bool = False  # first check passed: the holder is handing over
     take_now: bool = False
     cycle_started: float = 0.0
@@ -398,9 +408,9 @@ def _stop_pump(terminal: Terminal) -> None:
 
 
 def _is_mirrored_type(message_type: Any) -> bool:
-    if not isinstance(message_type, str):
+    if not isinstance(message_type, str) or not message_type:
         return False
-    return message_type in MIRRORED_TYPES or message_type.startswith(MIRRORED_TYPE_PREFIXES)
+    return message_type not in UNMIRRORED_TYPES and not message_type.startswith(UNMIRRORED_TYPE_PREFIXES)
 
 
 def _install_mirror(roster: _Roster, websocket: Any) -> None:
@@ -480,7 +490,7 @@ def _mirror_text(lanlan_name: str, websocket: Any, text: str) -> None:
         elif message_type == "reload_page":
             _on_config_reload(roster)
         readers = roster.readers()
-        if message_type.startswith(MIRRORED_TYPE_PREFIXES) or _visit_write():
+        if message_type.startswith(VISIT_TYPE_PREFIX) or _visit_write():
             # Visit frames go only to sockets that passed visit_bind (loopback,
             # Origin and CSRF), as the visit module itself sends them. That
             # includes what it writes under another type, such as the debrief
@@ -1130,6 +1140,13 @@ def _start_check(roster: _Roster, phase: str) -> None:
     check = _Check(roster.check_seq, phase)
     roster.check = check
     _send_control(holder, "check", check_id=check.check_id, phase=phase)
+    if roster.confirming_holder is holder:
+        # Still asking its user from an earlier check (the requester gave up
+        # and asked again): wait for the answer, as for that check.
+        check.state = "confirming"
+        for terminal in roster.waiting:
+            _send_control(terminal, "queue", state="confirming")
+        return
     if roster.loop is not None:
         check.timer = roster.loop.call_later(
             CHECK_REPLY_TIMEOUT_S, lambda: _spawn(_check_timed_out(roster, check)),
@@ -1172,6 +1189,10 @@ async def handle_control(terminal: Terminal | None, message: dict) -> None:
         elif op == "cancel":
             _cancel_request(roster, terminal)
     elif terminal.role == ROLE_CONTROLLER and roster.holder is terminal and op == "check_reply":
+        # Any answer, even to a check already given up, shows the page is
+        # no longer held by a dialog.
+        if roster.confirming_holder is terminal:
+            roster.confirming_holder = None
         check = roster.check
         if check is None or message.get("check_id") != check.check_id:
             return
@@ -1247,6 +1268,7 @@ async def _apply_check_answer(roster: _Roster, check: _Check, answer: str) -> No
             check.timer.cancel()
             check.timer = None
         check.state = "confirming"
+        roster.confirming_holder = roster.holder
         for terminal in roster.waiting:
             _send_control(terminal, "queue", state="confirming")
         return
