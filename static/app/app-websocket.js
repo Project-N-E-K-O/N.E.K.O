@@ -3940,6 +3940,9 @@
                         : response.metadata;
                     var hasStructuredResponseBlocks = Array.isArray(response.blocks)
                         && response.blocks.length > 0;
+                    // 串门台词已在 visit_line_delta 口型链路播放，聊天栏镜像不再重演。
+                    var usesVisitMouth = assistantResponseMeta?.kind === 'visit_line'
+                        && isVisitAssistantMirrorResponse(response);
                     if (response.metadata && response.metadata.game_route) {
                         var gameMeta = response.metadata.game_route;
                         var gameEvent = gameMeta.event || {};
@@ -3997,8 +4000,9 @@
                                 isNewMessage,
                                 { blocks: response.blocks }
                             ) === true;
-                        } else if (hasStructuredResponseBlocks || hasStreamRoutingMeta) {
+                        } else if (hasStructuredResponseBlocks || hasStreamRoutingMeta || usesVisitMouth) {
                             var appendOpts = {};
+                            if (usesVisitMouth) appendOpts.skipMutedLipSync = true;
                             if (hasStructuredResponseBlocks) appendOpts.blocks = response.blocks;
                             if (typeof response.ui_enabled === 'boolean') appendOpts.ui_enabled = response.ui_enabled;
                             if (typeof response.tts_enabled === 'boolean') appendOpts.tts_enabled = response.tts_enabled;
