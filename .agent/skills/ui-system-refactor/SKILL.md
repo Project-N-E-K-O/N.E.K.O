@@ -48,11 +48,12 @@ Project N.E.K.O. 的权威界面规范是仓库文档 [`docs/design/ui-overhaul/
    - 引导动效（`.nk-nudge` 仅配合 `.nk-btn--primary`）由**真实业务状态机**驱动，而非死板静态类名或粗暴 `:has(已启用)` 一刀切；全屏始终最多 1 处，完成后自动交接给下一步或彻底熄灭（**即使已有旧配置，只要资源缺失/损坏，修复按钮依然必须被点亮并引导**）。
    - **严禁自造日夜混用的山寨引导动画**：晴窗下 `.nk-nudge` 守死「不发光、零外环、不用斜扫光」，走同源 `nk-wash` 90° 水平柔光慢漫过 + 四芒星 `nk-twinkle` 轻转四分之一圈（`scale(1)`）；星辉下零漫光、零外扩环，走同源亮着圆钮的 `--nk-lit-glow` 原位暖金柔光呼吸 + 四芒星 `nk-star-blink` 轻闪星芒。
    - **禁止同句提示重复贴两遍**：当下方资源卡已展示完全相同的状态提示时，上方关联按钮的 `aria-describedby` 提示需视觉去重（保留读屏文本，不把同一句话上下贴两遍）。
-3. **动态显隐零瞬切，方向从触发器出发，关闭中途帧严禁塌陷**：
-   - 原生 `<details>` 依托 `neko-ui.css` 内置 `::details-content` 平滑展开；原生 `<dialog>` 配 `@starting-style` + `transition-behavior: allow-discrete`（含 `::backdrop`）做到打开与关闭双程过渡——**硬性避坑：`flex-direction: column` 等布局属性必须写在基础选择器上而非 `[open]` 内**，否则关闭移除 `[open]` 的 360ms 过渡期内元素会瞬回 `flex-direction: row`，把弹窗和按钮拉成竖条爆版！
-   - 业务 JS 切换 `[hidden]` 的子面板、进度条、提示语时，在 `:not([hidden])` 选择器上声明 `animation: nk-panel-reveal var(--nk-t-base) var(--nk-ease) backwards;`（向下展开的下拉改用 `nk-dropdown-in`）；运行态状态圆点用 `.nk-status-dot--ok` 提供柔和呼吸，状态文案切换时做轻量 `nk-content-swap`。
+3. **严防任何 0ms 瞬切（宁可等动效放完再过渡），方向从触发器出发，关闭中途帧严禁塌陷**：
+   - **等主按钮点亮动效播完再收起/关窗（`NekoUI.waitFlash`）**：点亮主按钮（含确认弹窗里的确认按钮、小剧场「继续 / 开始」）点击触发 `NekoUI.flash` 后保持 `opacity: 1`（不得在 `0ms` 变灰压暗），关弹窗、切页或 `window.close()` 前先用 `NekoUI.waitFlash(btn)` 等主体动效播完再接离场过渡（`prefers-reduced-motion` 下立即返回）。
+   - **双程显隐 + 非对称 `overflow` + 焦点防抢滚**：原生 `<details>` 依托 `neko-ui.css` 内置 `::details-content` 平滑展开；原生 `<dialog>` 配 `@starting-style` + `transition-behavior: allow-discrete`（含 `::backdrop`）做到打开与关闭双程过渡——**硬性避坑：`flex-direction: column` 等布局属性必须写在基础选择器上而非 `[open]` 内**，否则关闭移除 `[open]` 的 360ms 过渡期内元素会瞬回 `flex-direction: row`，把弹窗和按钮拉成竖条爆版！凡由 `[hidden]`、`:empty` 或内联 `style.display = 'none'` 显隐的进度条、提示条、表单行、子面板，一律补齐 `@starting-style` + 尺寸/透明度双向过渡 + 非对称 `overflow`（收起 `0s allow-discrete`，展开 `0s var(--nk-t-base) allow-discrete`）+ **仅在隐藏态挂 `display ... allow-discrete`**（防止拖慢响应式断点）；点击展开新区块时的 `focus()` 必须传 `{ preventScroll: true }` 防止把原布局瞬拽出视口，异步加载期间不得在 `0ms` 剥夺主按钮的 `.nk-btn--primary` 身份。
    - **下拉菜单方向红线**：向下展开的下拉菜单与折叠体只能用 `nk-dropdown-in`（负 Y 垂落到 0），**严禁套用自下而上浮起的 `nk-rise`**。
-   - **列表选项切换红线**：切换选中项时严禁 `list.textContent = ''` 清空重建全部选项 DOM（会直接杀死所有 CSS 过渡与 `NekoUI.flash` 点亮动效），必须原地复用节点更新 `aria-selected` 并触发 `NekoUI.flash` + 详情区 `nk-content-swap`（同一项后台刷新数据时不重播）。
+   - **主从列表切换红线（先退后进 + 单次渲染）**：切换选中项时严禁 `list.textContent = ''` 清空重建全部选项 DOM（会直接杀死所有 CSS 过渡与 `NekoUI.flash` 点亮动效），更禁止在 `0ms` 覆盖旧详情先画一帧错误默认按钮再等接口回来跳位；必须原地复用列表节点触发 `NekoUI.flash(选中项)`，同时让旧详情先加 `.is-leaving` 淡出并与接口并行，退场与数据均就绪后再单次渲染新详情并播 `nk-content-swap`（同一项后台刷新数据时不重播）。
+   - **动态行按钮与二级弹窗零漏网**：JS 动态生成的行内状态按钮（如音色预览 loading 旋转圈 + playing 点亮 `NekoUI.flash` + 脉动声波）及所有二级弹窗（如「导入已有音色」弹窗、预览失败卡）必须全量接入原版 5 档 `.nk-btn`、防竖折表头与柔和离场（同步摘除节点前调 `NekoUI.leaveGhost` 并剥离业务查询类名、在新弹窗打开前清理旧替身），绝不允许遗留 `btn sm` 裸按钮。
 4. **折叠区文案只写用户真想知道的事**：
    - 展开说明不是给开发者堆部署免责声明或技术边角料的垃圾桶；优先写清「工作原理」和「怎么做更容易成功 / 遇错怎么处理」，写完站在普通用户角度重读一遍。
 
@@ -71,9 +72,9 @@ Project N.E.K.O. 的权威界面规范是仓库文档 [`docs/design/ui-overhaul/
 2. **配色与对比度守门**：
    `node docs/design/ui-overhaul/tools/palette-check.cjs`（首次在新检出或 worktree 中需先进入 `frontend/plugin-manager` 执行 `npm ci`，并确保本机已安装系统 Chrome）
 3. **独立页结构、动效与状态引导合同测试**：
-   `uv run pytest tests/frontend/test_standalone_pages_stellar.py`（必须同时守住首屏主角、折叠状态、宽度/字距、**原版 5 档按钮无私造外环/波纹**、**下拉菜单展开方向**、**各故障/待办态唯一 `.nk-nudge` 双主题原版动效**、**列表切换 DOM 复用与动效**）
+   `uv run pytest tests/frontend/test_standalone_pages_stellar.py`（必须同时守住首屏主角、折叠状态、宽度/字距、**原版 5 档按钮无私造外环/波纹与二级弹窗零裸按钮**、**下拉菜单展开方向**、**各故障/待办态唯一 `.nk-nudge` 双主题原版动效**、**主按钮 `waitFlash` 防截断与列表切换先退后进零跳位**、**动态区块双程过渡与 `{ preventScroll: true }` 不抢滚**）
 4. **实测体验循环迭代（强制闭环，严禁只靠静态观察思考交差！）**：
-   - **流程钉死**：`改动代码 → 在真实运行的后端上打开浏览器 → 逐个真实悬停/点击/展开/收起/关弹窗（并抓 100–150ms 关闭中途帧检查无塌陷）→ 检查日夜双主题及未加载/故障/已启用/窄屏子状态 → 发现任何僵硬、错位、套娃、重复文案或无动效问题立即修改 → 再跑一轮真机体验验证`。
+   - **流程钉死**：`改动代码 → 在真实运行的后端上打开浏览器 → 逐个真实悬停/点击/展开/收起/关弹窗（含主页面与所有二级弹窗、动态行按钮，并抓 100–150ms 关闭中途帧检查无塌陷、无 0ms 瞬切、无滚动条骤跳）→ 检查日夜双主题及未加载/故障/已启用/窄屏子状态 → 发现任何僵硬、瞬切、错位、裸按钮、套娃、重复文案或无动效问题立即修改 → 再跑一轮真机体验验证`。
    - **禁止跳过实测循环**：静态看 CSS 永远发现不了 `<dialog>` 关闭中途退回 `flex-direction: row` 爆版、按钮未挂 `.nk-btn` 导致点击无点亮光效、展开箭头与两行文案高度错位或上下两处重复同一句提示；必须自己先当真用户点顺手，再交用户验收。
 
 ## 参考文档

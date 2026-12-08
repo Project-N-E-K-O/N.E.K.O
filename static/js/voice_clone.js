@@ -2311,7 +2311,7 @@ function showVoicePreviewErrorNotice(message) {
 
     const okButton = document.createElement('button');
     okButton.type = 'button';
-    okButton.className = 'voice-preview-notice-ok';
+    okButton.className = 'voice-preview-notice-ok nk-btn nk-btn--primary';
     okButton.textContent = window.t ? window.t('common.ok') : 'OK';
 
     header.appendChild(mark);
@@ -2338,11 +2338,15 @@ function showVoicePreviewErrorNotice(message) {
         }
     }
 
-    function close() {
+    async function close(triggerButton) {
         if (closed) return;
         closed = true;
+        if (triggerButton && window.NekoUI && typeof window.NekoUI.waitFlash === 'function') {
+            await window.NekoUI.waitFlash(triggerButton, { maxMs: 520 });
+        }
+        if (cleaned) return;
         backdrop.classList.add('is-closing');
-        window.setTimeout(cleanup, 160);
+        window.setTimeout(cleanup, 220);
     }
 
     function dispose() {
@@ -2364,7 +2368,7 @@ function showVoicePreviewErrorNotice(message) {
         }
     }
 
-    okButton.addEventListener('click', close);
+    okButton.addEventListener('click', () => close(okButton));
     backdrop.addEventListener('click', event => {
         if (event.target === backdrop) close();
     });
@@ -2379,6 +2383,7 @@ const voicePreviewOriginalButtonContents = new WeakMap();
 
 function setVoicePreviewButtonState(btn, state) {
     if (!btn) return;
+    const prevState = btn.dataset.previewState || 'idle';
 
     if (state === 'idle') {
         const originalContent = voicePreviewOriginalButtonContents.get(btn);
@@ -2399,6 +2404,9 @@ function setVoicePreviewButtonState(btn, state) {
         : (window.t ? window.t('voice.loading') : '...');
     btn.disabled = true;
     btn.dataset.previewState = state;
+    if (state === 'playing' && prevState !== 'playing' && window.NekoUI && typeof window.NekoUI.flash === 'function') {
+        window.NekoUI.flash(btn);
+    }
 }
 
 function attachVoicePreviewButton(voiceId, btn) {

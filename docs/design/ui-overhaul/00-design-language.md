@@ -436,7 +436,12 @@ nekoTheme.palettes.register({ id, base, labelKey, label, released })
   - 自己写的弹层：进场加类名 `nk-surface-enter`，收起用 `NekoUI.playLeave(元素, 播完做什么)`，播完才摘。
   - 旧代码直接摘掉、后面的逻辑又依赖「已经摘掉」的：摘之前调 `NekoUI.leaveGhost(元素)`，原地留一个替身淡出，旧逻辑不动。
   - 原生 `<dialog>` 与 `<details>`：`<dialog>` 配合 `@starting-style` 与 `transition-behavior: allow-discrete` 实现打开与关闭双程过渡（含 `::backdrop` 淡入淡出）；`<details>` 利用 `neko-ui.css` 内置的 `::details-content` 平滑展开收起；业务脚本靠 `[hidden]` 显隐的子面板与提示区，展开时在 `:not([hidden])` 选择器上声明 `animation: nk-panel-reveal var(--nk-t-base) var(--nk-ease) backwards;`（向下展开的下拉用 `nk-dropdown-in`），收起时先调 `NekoUI.playLeave`（或配合 CSS `allow-discrete` / `0fr <-> 1fr` 网格过渡）播完再隐藏。`playLeave` 仅响应当前退场动画对应的 `animationName` 结束或取消事件（不会因入场动画被顶掉触发的 `animationcancel` 提前执行回调），但不会自动移除 `nk-surface-leave` 也不提供取消句柄：收起回调执行前必须先核对最新展开/代际状态，仅在仍应隐藏时设 `hidden = true` 并移除 `nk-surface-leave`；若面板在退场动画播完前被重新展开，须立即使旧退场回调失效并移除 `nk-surface-leave`，避免把已重新展开的面板再次隐藏或残留透明不可点状态。
-  - 主从列表切换（如选剧页左列表切右详情）：**禁止在点击选项时清空并重建整个列表 DOM**（重建会直接杀死 CSS 过渡与 `NekoUI.flash` 点亮动效），应当原地复用节点并仅在真正切换到新项时触发 `NekoUI.flash(选中项)` 与详情区 `nk-content-swap`。
+  - 主从列表切换（如选剧页左列表切右详情）：**禁止在点击选项时清空并重建整个列表 DOM**（重建会直接杀死 CSS 过渡与 `NekoUI.flash` 点亮动效），应当原地复用节点并仅在真正切换到新项时触发 `NekoUI.flash(选中项)`；**更禁止在 `0ms` 直接覆写旧详情先画一帧错误默认按钮再等接口回来跳位**——旧详情须先加 `.is-leaving` 退场并与异步接口并行，等退场与数据都就绪后再一次性切入新 DOM 与正确按钮条，并播 `nk-content-swap`。
+- **严防瞬切四条铁律（宁可多等半拍播完动效，绝不 0ms 瞬切）**：
+  1. **等主按钮点亮动效主体播完再收起弹窗 / 切页 / 关窗（`NekoUI.waitFlash`）**：点亮主按钮（`.nk-btn--primary`，含弹窗确认按钮与小剧场「继续 / 开始」）点击触发 `NekoUI.flash` 后，`.nk-btn--primary.is-just-lit[disabled]` 保持 `opacity: 1` 不得在 `0ms` 变灰压暗；关弹窗、切页或 `window.close()` 前先经 `NekoUI.waitFlash(btn)` 等晴窗 `nk-wash` / 星辉 `nk-flare` 主体播完再接过渡动画（`prefers-reduced-motion` 下跳过等待）。
+  2. **所有动态显隐必须双程过渡，禁止仅入场有动画而退场 0ms 瞬塌**：凡由 `[hidden]`、`:empty` 或内联 `style.display = 'none'` 控制显隐的进度面板、提示条、表单行、卡片与操作按钮，均须配齐 `@starting-style` + 尺寸/透明度过渡 + 非对称 `overflow`（收起 `0s allow-discrete`、展开 `0s var(--nk-t-base) allow-discrete`）+ 仅在隐藏态挂 `display ... allow-discrete`（禁止写在展开态以免拖慢响应式断点）。
+  3. **交互触发新区块展开时严防原布局被瞬间切走**：操作进行中不得在 `0ms` 剥夺刚点击或当前主按钮的 `.nk-btn--primary` 与星角，加载态按钮保留可读透明度与旋转指示；展开新区块并移动键盘焦点（如 `focus()`）必须传 `{ preventScroll: true }`，防止浏览器在高度展开中途把原布局瞬间拽出视口。
+  4. **JS 动态按钮与二级弹窗全覆盖**：动态渲染的行内按钮（如音色列表试听按钮的 loading 旋转圈、playing 点亮 `NekoUI.flash` 与脉动声波）及所有二级弹窗（如「导入已有音色」弹窗、失败提示卡）必须与主页面同标准复用原版 5 档 `.nk-btn` 与防瞬切过渡（同步摘除节点前用 `NekoUI.leaveGhost`，并剥离业务查询类名、在新实例打开前清理旧替身），严禁遗留未样式化裸按钮。
 - **同一个弹层或详情只是后台刷新同一份内容时不重播进场**，否则会一闪一闪。
 - **动效从触发它的东西那里出发，方向与几何位置一致，收起时回到它来的地方。** 向下展开的下拉菜单与折叠内容必须用 `nk-dropdown-in`（自触发框下沿轻轻垂落，负 Y 到 0），**禁止把自下而上浮起的 `nk-rise` 套到向下展开的下拉列表上**（否则会出现「从下往上冒出」的违和感）；仅当下拉因视口空间不足向上弹出（`data-nk-placement="up"`）时才用 `nk-rise`。
 - **动效不能改变被修饰的东西量出来的大小。** 进场只动透明度和位置，不用缩放：旧的定位代码会在进场期间量弹层的大小。提示、角标这类加上去的东西不往外探。
@@ -478,7 +483,7 @@ nekoTheme.palettes.register({ id, base, labelKey, label, released })
 - `nk-dropdown-in` / `nk-panel-reveal` / `nk-content-swap`：分别用于向下展开的下拉菜单与折叠面板、动态 `[hidden]` 子区块显隐、主从列表详情切换；全站 `.nk details` 原生折叠已内置 `::details-content` 平滑过渡。
 - 点亮态 `.nk-btn--primary` / `.nk-seg` 全局点击动效委托：`static/neko-ui.js` 自动为所有 `.nk-btn--primary` / `.nk-starcorner` / `.nk-seg > button` 触发原版 `NekoUI.flash`（晴窗 `nk-wash`+转星，星辉 `nk-flare`+迸星芒+星点）；非主按钮保持原版纯缩放按压，不额外叠加外扩波纹。独立页直接挂类复用，禁止手写孤立按钮或私造新按钮变体。
 - `.nk-groupcard` + `.nk-kv` + `.nk-status-dot`：分组卡内用细线分隔可展开行（不再每行套圆角盒）、展开详情区用 `.nk-kv` 细线键值双栏行、运行中状态点用 `.nk-status-dot--ok` 轻呼吸。
-- `playLeave(元素, 播完做什么)` / `leaveGhost(元素)`：收起的过渡（见 3.6）。
+- `playLeave(元素, 播完做什么)` / `leaveGhost(元素)` / `waitFlash(元素, 选项)` / `waitTransition(元素, 选项)`：收起、替身淡出、等点亮动效播完与等退场过渡（见 3.6）。
 
 记号的含义：**星是「唯一的那一个」**（几档里选中的那一档、当前的导航项、主按钮角上）；**猫爪是「开着」**（开关的滑钮上、多选的格子里）。两个主题一样。
 
@@ -551,7 +556,7 @@ nekoTheme.palettes.register({ id, base, labelKey, label, released })
 6. 八种语言的文案都加了；说明只写一句、只占一行、末尾不加句号，同卡一致。
 7. `design-lint`、`palette-check`、`align-check`（`all` 和 `all --shell`）、`copy-check`（同上）、`scroll-flash both`、`motion-audit` 日夜，都过；独立页改动同时更新 `design-lint.cjs` 名单与 `tests/frontend/test_standalone_pages_stellar.py` 布局合同测试。
 8. 相关的测试过。
-9. **实测体验循环迭代（严禁只靠静态观察思考交差）**：晴窗、星辉以及关键子状态（首启弹窗、未准备、资源损坏待修复、已启用、窄屏）逐张截图检查之外，还必须**把真实交互从头到尾亲自点一遍并循环修顺手**：悬停/点击页内每一类大小按钮与彩色主钮/分段钮确认具备标准设计语言光效与反馈；点开所有下拉框确认展开方向与触发器一致；开合 `<details>`、`<dialog>`（含抓取 100–150ms 关闭中途帧确认布局不塌陷）、动态 `[hidden]` 面板确认零瞬切；切换列表项确认节点复用与平滑过渡；检查无同句重复提示与四层碎盒套娃后再交用户验收。
+9. **实测体验循环迭代（严禁只靠静态观察思考交差）**：晴窗、星辉以及关键子状态（首启弹窗、未准备、资源损坏待修复、已启用、窄屏、二级弹窗）逐张截图检查之外，还必须**把真实交互从头到尾亲自点一遍并循环修顺手**：悬停/点击页内每一类大小按钮与彩色主钮/分段钮确认具备标准设计语言光效与反馈，且点击后不会在 `0ms` 被关窗/关弹窗/变灰/剥夺主按钮身份截断；点开所有下拉框确认展开方向与触发器一致；开合 `<details>`、`<dialog>`（含抓取 100–150ms 关闭中途帧确认布局不塌陷）、动态 `[hidden]` / `:empty` / `display:none` 面板与二级弹窗确认双程过渡零瞬切、焦点切换不抢滚；切换列表项确认节点复用、先退后进与零按钮跳位；检查无同句重复提示、无裸按钮与四层碎盒套娃后再交用户验收。
 10. 改动涉及首页时，网页单窗口和 Electron 多窗口两种运行方式都考虑到；没在真的桌面端里试过的，在 PR 说明里写明。
 
 ## 设计决定
@@ -576,6 +581,6 @@ nekoTheme.palettes.register({ id, base, labelKey, label, released })
 - **说明文字一行、一句、不加句号；同一组要么都有要么都没有**（2026-12-07）。说明太长、有的有有的没有，界面就显得乱。
 - **进场时不许闪滚动条**（2026-12-07）。内容带位移进场时会让容器短暂溢出，滚动条闪一下就是明显的瑕疵；用 `.nk-scroll-settle` 和 `scroll-flash` 检查兜住。
 - **先定叙事与折叠，再换材质（反平铺）**（2026-12-08）。迁移小剧场、声纹、声音克隆、云存档四个独立页的第一轮中，只换色板和玻璃材质却沿用了原有平铺结构，导致首屏被大段说明和空旷宽卡占满、主次不明。补定 2.10 五条结构规矩：用默认折叠 `<details>` 压住次要说明、用 DOM 顺序配 `[hidden]` 与 `:has()` 按状态切换主次（保证键盘 Tab 顺序与视觉一致）、单栏收窄与双栏提前生效、破坏性按钮退边、中英混排标题收紧字距，并把结构断言放进 `tests/frontend/test_standalone_pages_stellar.py` 自动化守门。
-- **严守原版五档按钮边界、双主题原生动效语汇与动态零瞬切**（2026-12-08）。独立页多轮真机验收固化四条教训：(1) 严禁私自新造按钮样式（如细红框变体）或在晴窗按钮上叠加亮青描边、3px 外环蓝晕、点击扩散波纹等违背「主色不做细线」「晴窗不发光」的魔改；`neko-ui.css` 严格锁回原版 5 档按钮（`primary` / 仅列表行用的 `tonal` / 克制使用的 `secondary` / 轻量辅助 `ghost` / 无描边 `danger`），各页面按语义清理对 `secondary` 与 `tonal` 的滥用；(2) 下拉列表误套向上浮起的 `nk-rise` 导致从下往上出现——新增 `nk-dropdown-in` 专管向下垂落；(3) 声纹页由真实状态机驱动唯一 `.nk-btn--primary.nk-nudge`（含资源损坏时引导「修复资源」），且 `.nk-nudge` 严格拆分为晴窗「漫」（90° 水平柔光慢漫过 + 轻转 90° 四芒星，零发光零外环）与星辉「点」（原位暖金柔光呼吸 + 轻闪星芒）两套原版动效语汇，彻底废除斜扫光与歪晃星；(4) 原生 `<dialog>` / `<details>` / `[hidden]` 面板与小剧场列表切换（原地复用 DOM 节点）配齐双程过渡，且行内操作名（`.nk-action-ref`）坚持无框纯色排版，全部写入 `tests/frontend/test_standalone_pages_stellar.py` 自动化守门。
+- **严守原版五档按钮边界、双主题原生动效语汇与动态零瞬切**（2026-12-08）。独立页多轮真机验收固化五条教训：(1) 严禁私自新造按钮样式（如细红框变体）或在晴窗按钮上叠加亮青描边、3px 外环蓝晕、点击扩散波纹等违背「主色不做细线」「晴窗不发光」的魔改；`neko-ui.css` 严格锁回原版 5 档按钮（`primary` / 仅列表行用的 `tonal` / 克制使用的 `secondary` / 轻量辅助 `ghost` / 无描边 `danger`），各页面及所有二级弹窗按语义清理裸按钮与滥用；(2) 下拉列表误套向上浮起的 `nk-rise` 导致从下往上出现——新增 `nk-dropdown-in` 专管向下垂落；(3) 声纹页由真实状态机驱动唯一 `.nk-btn--primary.nk-nudge`（含资源损坏时引导「修复资源」），且 `.nk-nudge` 严格拆分为晴窗「漫」（90° 水平柔光慢漫过 + 轻转 90° 四芒星，零发光零外环）与星辉「点」（原位暖金柔光呼吸 + 轻闪星芒）两套原版动效语汇，彻底废除斜扫光与歪晃星；(4) 原生 `<dialog>` / `<details>` / `[hidden]` / `:empty` / `style.display` 面板配齐双程过渡与非对称 `overflow`，行内操作名（`.nk-action-ref`）坚持无框纯色排版；(5) **严防瞬切**：新增 `NekoUI.waitFlash` 与 `NekoUI.waitTransition`，要求主按钮与确认钮先播完 `is-just-lit` 再收起弹窗或关窗、小剧场切剧先 `.is-leaving` 淡出并待接口就绪再单次入场杜绝错按钮闪现与跳位、声纹点击「检查并加载资源」时保持主按钮身份且焦点转移带 `{ preventScroll: true }` 杜绝原布局被瞬切、音色预览按钮配齐 loading 旋转圈与 playing 点亮 `NekoUI.flash` + 脉动声波，全部写入 `tests/frontend/test_standalone_pages_stellar.py` 自动化守门。
 
 美术稿没有画到、照规矩推出来的部分：主按钮的样子（规矩 1）；语音面板和各个小弹窗整块晴空（规矩 5）；悬停、按下、禁用、键盘焦点的样子；输入框、折叠组、键位框、音量条四个控件；星辉的全部数值；折光图在晴空上只叠两成（内容区是 78%）。

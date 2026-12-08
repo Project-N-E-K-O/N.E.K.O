@@ -150,10 +150,12 @@ body.nk-standalone-page .nk-page-header :is(button, a, input, select, [tabindex]
 /* 页头标题统一使用展示宋体（--nk-type-title），标题前配一颗四芒星 */
 body.nk-standalone-page .nk-page-header__title {
   display: inline-flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 10px;
   min-width: 0;
   margin: 0;
+  white-space: nowrap;
   color: var(--nk-ink);
   font: var(--nk-type-title);
   letter-spacing: calc(var(--nk-ls, 1) * .06em);
@@ -359,6 +361,17 @@ body.nk-standalone-page .modal-btn-danger {
 body.nk-standalone-page .modal-btn-danger:hover {
   filter: var(--nk-hover);
   box-shadow: var(--nk-hover-ring);
+}
+
+@media (max-width: 520px) {
+  body.nk-standalone-page .nk-page-header {
+    padding: 10px 14px;
+    gap: var(--nk-s-2);
+  }
+
+  body.nk-standalone-page .nk-page-header__title {
+    font-size: var(--nk-fs-lg);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

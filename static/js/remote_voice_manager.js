@@ -48,7 +48,7 @@
         if (text !== undefined) element.textContent = text;
         return element;
     };
-    const button = (label, handler, className = 'btn sm') => {
+    const button = (label, handler, className = 'nk-btn nk-btn--secondary nk-btn--sm') => {
         const element = node('button', className, t(label));
         element.type = 'button';
         element.addEventListener('click', handler);
@@ -56,7 +56,13 @@
     };
     const operations = new RemoteVoiceOperation((...args) => root.fetch(...args));
     let active = null;
+    let activeGhost = null;
     let buttonGeneration = 0;
+
+    function clearGhost() {
+        if (activeGhost && activeGhost.isConnected) activeGhost.remove();
+        activeGhost = null;
+    }
 
     function close() {
         operations.cancel();
@@ -65,6 +71,27 @@
         if (!state) return;
         clearTimeout(state.searchTimer);
         document.removeEventListener('keydown', state.keyboard, true);
+        clearGhost();
+        // 同步摘除真实弹窗以满足无竞态契约，同时原地留一个视觉替身淡出，避免 0ms 瞬切消失。
+        if (root.NekoUI && typeof root.NekoUI.leaveGhost === 'function') {
+            const ghost = root.NekoUI.leaveGhost(state.overlay, { stripClasses: ['remote-voice-overlay'] });
+            if (ghost) {
+                ghost.classList.add('remote-voice-overlay--ghost');
+                ghost.querySelectorAll('.remote-voice-dialog, .remote-voice-table, .remote-voice-status, .remote-voice-close').forEach(el => {
+                    ['remote-voice-dialog', 'remote-voice-table', 'remote-voice-status', 'remote-voice-close'].forEach(cls => {
+                        if (el.classList.contains(cls)) {
+                            el.classList.remove(cls);
+                            el.classList.add(cls + '--ghost');
+                        }
+                    });
+                });
+                ghost.querySelectorAll('input').forEach(input => {
+                    input.removeAttribute('name');
+                    input.disabled = true;
+                });
+                activeGhost = ghost;
+            }
+        }
         state.overlay.remove();
         state.background.inert = state.wasInert;
         document.body.style.overflow = state.previousOverflow;
@@ -95,6 +122,7 @@
 
     function dialog(provider, title) {
         close();
+        clearGhost();
         const state = {
             provider, context: null, voices: [], selection: null, mode: 'list', busy: false,
             returnFocus: document.activeElement, background: document.querySelector('.container'),
@@ -112,7 +140,7 @@
         const header = node('div', 'remote-voice-header');
         const heading = node('h3', '', t(title));
         heading.id = 'remoteVoiceTitle';
-        const closer = button('close', close, 'remote-voice-close');
+        const closer = button('close', close, 'remote-voice-close nk-btn nk-btn--ghost nk-btn--sm');
         closer.setAttribute('aria-label', t('close'));
         header.append(heading, closer);
         state.panel.append(header);
@@ -124,7 +152,7 @@
         state.status.setAttribute('role', 'status');
         state.status.setAttribute('aria-live', 'polite');
         state.footer = node('div', 'remote-voice-footer');
-        state.footer.append(button('cancel', close));
+        state.footer.append(button('cancel', close, 'nk-btn nk-btn--ghost'));
         state.panel.append(state.body, state.status, state.footer);
         state.overlay.append(state.panel);
         document.body.append(state.overlay);
@@ -180,7 +208,7 @@
         const back = button('backToList', () => {
             if (state.importSubmitting) return;
             state.mode = 'list'; listView(state); refresh(state);
-        }, 'remote-voice-link');
+        }, 'remote-voice-link nk-btn nk-btn--ghost nk-btn--sm');
         state.body.append(back);
         const fields = node('div', 'remote-voice-manual');
         function input(label, key, required = false, value = '') {
@@ -268,7 +296,7 @@
             state.status.textContent = t('loading');
             state.searchTimer = setTimeout(() => refresh(state), 250);
         });
-        const refreshButton = button('refresh', () => refresh(state));
+        const refreshButton = button('refresh', () => refresh(state), 'nk-btn nk-btn--secondary nk-btn--sm');
         toolbar.append(state.search, refreshButton);
         const scroller = node('div', 'remote-voice-table-scroll');
         const table = node('table', 'remote-voice-table');
@@ -276,9 +304,9 @@
         for (const key of ['selection', 'name', 'voiceId', 'createdAt', 'status']) row.append(node('th', '', t(key)));
         head.append(row); state.rows = node('tbody'); table.append(head, state.rows); scroller.append(table);
         state.empty = node('p', 'remote-voice-hint', t('empty'));
-        state.more = button('loadMore', () => refresh(state, true)); state.more.hidden = true;
-        const manualButton = button('manualEntry', () => manual(state), 'remote-voice-link');
-        const settings = button('apiSettings', () => { if (typeof root.openApiSettings === 'function') root.openApiSettings(); }, 'remote-voice-link');
+        state.more = button('loadMore', () => refresh(state, true), 'remote-voice-more nk-btn nk-btn--ghost nk-btn--sm'); state.more.hidden = true;
+        const manualButton = button('manualEntry', () => manual(state), 'remote-voice-link nk-btn nk-btn--ghost nk-btn--sm');
+        const settings = button('apiSettings', () => { if (typeof root.openApiSettings === 'function') root.openApiSettings(); }, 'remote-voice-link nk-btn nk-btn--ghost nk-btn--sm');
         state.body.append(toolbar, scroller, state.empty, state.more, manualButton, settings);
         state.importControls = [state.search, refreshButton, manualButton];
         state.submit.textContent = t('importSelected');
@@ -367,7 +395,7 @@
     function openImport() {
         const provider = document.getElementById('voiceProvider').value;
         const state = dialog(provider, 'title');
-        state.submit = button('importSelected', () => submitImport(state)); state.submit.disabled = true;
+        state.submit = button('importSelected', () => submitImport(state), 'nk-btn nk-btn--primary'); state.submit.disabled = true;
         state.footer.append(state.submit);
         listView(state); refresh(state);
     }
@@ -418,11 +446,11 @@
         state.recoveryHint = node('p', 'remote-voice-hint', t('recoverPreparedHint'));
         state.recoveryHint.hidden = true;
         state.body.append(state.recoveryHint);
-        state.recoverPrepared = button('recoverPrepared', () => recoverPreparedOverwrite(state));
+        state.recoverPrepared = button('recoverPrepared', () => recoverPreparedOverwrite(state), 'nk-btn nk-btn--secondary');
         state.recoverPrepared.hidden = true;
         state.recoverPrepared.disabled = true;
         state.footer.append(state.recoverPrepared);
-        state.abandonUnknown = button('abandonUnknown', () => recoverPreparedOverwrite(state, true));
+        state.abandonUnknown = button('abandonUnknown', () => recoverPreparedOverwrite(state, true), 'nk-btn nk-btn--danger');
         state.abandonUnknown.hidden = true;
         state.abandonUnknown.disabled = true;
         state.footer.append(state.abandonUnknown);
@@ -513,11 +541,11 @@
                     if (sent && typeof root.loadVoices === 'function') await root.loadVoices();
                 }
             } finally { if (active === state && operations.current === operation) busy(state, false); }
-        });
+        }, 'nk-btn nk-btn--primary');
         state.submit.disabled = true;
         audio.addEventListener('change', () => busy(state, state.busy));
         state.footer.append(state.submit);
-        const refreshStatus = button('refreshStatus', () => fetchOverwriteStatus(state, localRef));
+        const refreshStatus = button('refreshStatus', () => fetchOverwriteStatus(state, localRef), 'nk-btn nk-btn--secondary');
         refreshStatus.hidden = state.overwriteAllowed;
         state.footer.append(refreshStatus);
         state.refreshStatus = refreshStatus;
@@ -556,12 +584,12 @@
         state.localRef = localRef;
         state.mode = 'status';
         state.body.append(node('p', 'remote-voice-id', voice.remote_voice_id || localRef));
-        state.refreshStatus = button('refreshStatus', () => fetchOverwriteStatus(state, localRef));
+        state.refreshStatus = button('refreshStatus', () => fetchOverwriteStatus(state, localRef), 'nk-btn nk-btn--secondary');
         state.footer.append(state.refreshStatus);
         state.reopenOverwrite = button('overwriteAgain', () => {
             if (active !== state || state.busy || !state.overwriteAllowed) return;
             openOverwrite(localRef, { ...voice, overwrite_status: state.currentOverwriteStatus });
-        });
+        }, 'nk-btn nk-btn--secondary');
         state.reopenOverwrite.hidden = true;
         state.footer.append(state.reopenOverwrite);
         recoveryControls(state);
@@ -573,13 +601,26 @@
         const entry = document.getElementById('importExistingVoice');
         if (!entry) return;
         const provider = document.getElementById('voiceProvider').value;
+        const wasVisible = !entry.hidden;
+        if (entry._leaveGhost && entry._leaveGhost.isConnected) {
+            entry._leaveGhost.remove();
+            entry._leaveGhost = null;
+        }
+        if (wasVisible && root.NekoUI && typeof root.NekoUI.leaveGhost === 'function') {
+            entry._leaveGhost = root.NekoUI.leaveGhost(entry, { stripClasses: ['remote-voice-entry'] });
+        }
         entry.hidden = true;
         entry.disabled = typeof root.t !== 'function';
         try {
             const metadata = typeof loadVoiceCloneProviderRestrictionState === 'function' ? await loadVoiceCloneProviderRestrictionState() : null;
             if (generation !== buttonGeneration) return;
             const info = metadata && metadata.ttsProviders[provider === 'cosyvoice_intl' ? 'cosyvoice' : provider];
-            entry.hidden = !(info && info.voice_management && info.voice_management.manual_import);
+            const showEntry = !!(info && info.voice_management && info.voice_management.manual_import);
+            if (showEntry && entry._leaveGhost && entry._leaveGhost.isConnected) {
+                entry._leaveGhost.remove();
+                entry._leaveGhost = null;
+            }
+            entry.hidden = !showEntry;
         } catch (_) { /* A failed registry load must not invent provider capabilities. */ }
     }
     root.RemoteVoiceManager = { openImport, openOverwrite, openStatus, close, updateEntry };

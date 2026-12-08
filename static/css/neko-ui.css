@@ -721,7 +721,7 @@
 :root .nk-btn--primary:hover { box-shadow: var(--nk-hover-ring), var(--nk-lit-shadow), var(--nk-lit-glow); }
 :root .nk-btn--primary:active { box-shadow: var(--nk-press-glow), var(--nk-lit-shadow), var(--nk-lit-glow); }
 :root .nk-btn[disabled] { opacity: .45; pointer-events: none; }
-:root .nk-btn--primary.is-just-lit[disabled] { opacity: .88; }
+:root .nk-btn--primary.is-just-lit[disabled] { opacity: 1; }
 :root .nk-btn--sm { height: 32px; padding: 0 14px; font-size: var(--nk-fs-sm); --nk-btn-r: 16px; }
 :root .nk-btn--lg { height: 48px; padding: 0 28px; font-size: var(--nk-fs-lg); --nk-btn-r: 24px; }
 :root .nk-btn--block { display: flex; width: 100%; }

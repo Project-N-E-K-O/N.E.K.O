@@ -154,6 +154,7 @@ VOICE_CLONE_API_PROVIDERS = {
                 "prefix_pattern": "^[A-Za-z0-9]+$",
                 "language_hints": ["ch", "en"],
             },
+            "voice_management": {"manual_import": True, "remote_list": True},
         },
         {
             "key": "minimax",
@@ -350,19 +351,29 @@ def _mount_page(
             }
         elif path == "/api/characters/voices":
             payload = VOICE_CLONE_VOICES
+        elif path == "/api/characters/remote_voices/context":
+            payload = {
+                "success": True,
+                "provider": "cosyvoice",
+                "configured": True,
+                "context_token": "ctx-stellar-test",
+                "capabilities": {"list": True, "import": True, "overwrite": True},
+                "required_fields": [],
+            }
         elif path == "/api/characters/remote_voices":
             payload = {
                 "success": True,
-                "provider": "minimax",
+                "provider": "cosyvoice",
                 "voices": [
                     {
-                        "voice_id": "remote-minimax-1",
+                        "voice_id": "cosyvoice-v2-stellar-001",
                         "name": "晴空星语",
-                        "voice_type": "voice_cloning",
-                        "preview_supported": True,
+                        "created_at": "2026-11-13T13:13:21Z",
+                        "status": "ready",
+                        "imported": False,
                     }
                 ],
-                "has_more": False,
+                "next_cursor": None,
             }
         else:
             payload = {"success": True, "ok": True}
@@ -1194,26 +1205,50 @@ def test_theater_story_switch_reuses_dom_and_plays_transition(page: Page) -> Non
             cards[1].__nodeIdentity = 'card-1';
         }"""
     )
+    first_title = page.locator("#theater-detail-title").inner_text()
     page.locator(".theater-story-card").nth(1).click()
-    page.wait_for_timeout(80)
-    result = page.evaluate(
+    # Immediately after clicking another story, the old detail must play its .is-leaving fade-out
+    # instead of 0ms snap-cutting to the new story with wrong provisional buttons.
+    leave_phase = page.evaluate(
         """() => {
             const cards = document.querySelectorAll('.theater-story-card');
             const detail = document.getElementById('theater-detail-content');
-            const hero = detail.querySelector('.theater-hero');
             return {
                 sameNode0: cards[0].__nodeIdentity === 'card-0',
                 sameNode1: cards[1].__nodeIdentity === 'card-1',
                 secondSelected: cards[1].getAttribute('aria-selected') === 'true',
+                secondFlashed: cards[1].classList.contains('is-just-lit'),
+                isLeaving: detail.classList.contains('is-leaving'),
+                titleStillOld: document.getElementById('theater-detail-title').textContent,
+            };
+        }"""
+    )
+    assert leave_phase == {
+        "sameNode0": True,
+        "sameNode1": True,
+        "secondSelected": True,
+        "secondFlashed": True,
+        "isLeaving": True,
+        "titleStillOld": first_title,
+    }
+    # After leave + fetch complete, the detail switches ONCE and animates in cleanly.
+    page.wait_for_function(
+        "(oldTitle) => document.getElementById('theater-detail-content').classList.contains('is-switching') "
+        "&& !document.getElementById('theater-detail-content').classList.contains('is-leaving') "
+        "&& document.getElementById('theater-detail-title').textContent !== oldTitle",
+        arg=first_title,
+    )
+    enter_phase = page.evaluate(
+        """() => {
+            const detail = document.getElementById('theater-detail-content');
+            const hero = detail.querySelector('.theater-hero');
+            return {
                 detailSwitching: detail.classList.contains('is-switching'),
                 heroAnim: getComputedStyle(hero).animationName,
             };
         }"""
     )
-    assert result == {
-        "sameNode0": True,
-        "sameNode1": True,
-        "secondSelected": True,
+    assert enter_phase == {
         "detailSwitching": True,
         "heroAnim": "nk-content-swap",
     }
@@ -1682,19 +1717,67 @@ def test_theater_detail_meta_no_clip_and_nk_button_motion_and_focus(page: Page) 
         "startIsPrimary": True,
     }
 
-    # Clicking delete keeps native borderless danger styling (no fabricated ripple) and opens danger confirm modal.
+    # Clicking delete keeps native borderless danger styling (no fabricated ripple) and opens confirm modal
+    # whose confirm button preserves .nk-btn--primary so NekoUI.flash + waitFlash work on danger confirms too.
     page.locator("#theater-delete-btn").click()
     page.wait_for_selector("#theater-modal:not([hidden])")
     modal_check = page.evaluate(
         """() => ({
             deleteAnim: getComputedStyle(document.getElementById('theater-delete-btn')).animationName,
             deleteDanger: document.getElementById('theater-delete-btn').classList.contains('nk-btn--danger'),
-            confirmDanger: document.getElementById('theater-modal-confirm').classList.contains('nk-btn--danger'),
+            confirmPrimary: document.getElementById('theater-modal-confirm').classList.contains('nk-btn--primary'),
+            confirmDangerClass: document.getElementById('theater-modal-confirm').classList.contains('theater-danger'),
         })"""
     )
-    assert modal_check == {"deleteAnim": "none", "deleteDanger": True, "confirmDanger": True}
-    page.locator("#theater-modal-cancel").click()
+    assert modal_check == {
+        "deleteAnim": "none",
+        "deleteDanger": True,
+        "confirmPrimary": True,
+        "confirmDangerClass": True,
+    }
+    # Clicking modal confirm triggers is-just-lit and waits for flash instead of snapping the modal closed at 0ms.
+    confirm_click = page.evaluate(
+        """() => {
+            const btn = document.getElementById('theater-modal-confirm');
+            const modal = document.getElementById('theater-modal');
+            const origFetch = window.fetch;
+            window.fetch = () => new Promise(() => {});
+            try {
+                btn.click();
+                return {
+                    flashed: btn.classList.contains('is-just-lit'),
+                    modalStillOpenDuringFlash: !modal.hidden,
+                    btnAnim: getComputedStyle(btn).animationName,
+                };
+            } finally {
+                window.fetch = origFetch;
+            }
+        }"""
+    )
+    assert confirm_click == {
+        "flashed": True,
+        "modalStillOpenDuringFlash": True,
+        "btnAnim": "nk-wash",
+    }
     page.wait_for_selector("#theater-modal[hidden]", state="attached")
+
+    # Inline feedback and End button declare allow-discrete transitions on [hidden] for smooth two-way show/hide.
+    transition_check = page.evaluate(
+        """() => {
+            const fb = document.getElementById('theater-inline-feedback');
+            const endBtn = document.getElementById('theater-end-btn');
+            fb.hidden = true;
+            endBtn.hidden = true;
+            return {
+                fbHasDiscreteDisplay: getComputedStyle(fb).transitionProperty.includes('display'),
+                endHasDiscreteDisplay: getComputedStyle(endBtn).transitionProperty.includes('display'),
+            };
+        }"""
+    )
+    assert transition_check == {
+        "fbHasDiscreteDisplay": True,
+        "endHasDiscreteDisplay": True,
+    }
 
     # Active session: End button deepens soft danger fill on hover in light theme (no white washout),
     # and Continue keeps its lit gradient intact + stays visibly bright during its click wash even while busy/disabled.
@@ -1761,10 +1844,233 @@ def test_theater_detail_meta_no_clip_and_nk_button_motion_and_focus(page: Page) 
     )
     assert continue_click["isJustLit"] is True
     assert continue_click["disabled"] is True
-    assert continue_click["opacity"] >= 0.8
+    assert continue_click["opacity"] >= 0.99
     assert continue_click["anim"] == "nk-wash"
     assert continue_click["afterAnim"] == "nk-twinkle"
     assert continue_click["bgSize"].endswith("100% 100%")
     assert continue_click["statusKey"] == "theater.loading"
+
+
+@pytest.mark.frontend
+def test_voice_clone_preview_button_motion_and_remote_voice_modal_styling(page: Page) -> None:
+    _mount_page(page, "voice_clone", theme="light", viewport=(1180, 820))
+    preview_motion = page.evaluate(
+        """() => {
+            const btn = document.querySelector('.voice-preview-btn');
+            if (!btn) return null;
+            setVoicePreviewButtonState(btn, 'loading');
+            const loadingOpacity = parseFloat(getComputedStyle(btn).opacity);
+            const loadingSpinnerAnim = getComputedStyle(btn, '::before').animationName;
+            setVoicePreviewButtonState(btn, 'playing');
+            const playingOpacity = parseFloat(getComputedStyle(btn).opacity);
+            const playingFlashed = btn.classList.contains('is-just-lit');
+            const playingAnim = getComputedStyle(btn).animationName;
+            const playingWaveAnim = getComputedStyle(btn, '::before').animationName;
+            setVoicePreviewButtonState(btn, 'idle');
+            const idleCs = getComputedStyle(btn);
+            return {
+                loadingOpacity,
+                loadingSpinnerAnim,
+                playingOpacity,
+                playingFlashed,
+                playingAnim,
+                playingWaveAnim,
+                idleRestored: !btn.disabled && !btn.dataset.previewState && idleCs.cursor === 'pointer',
+            };
+        }"""
+    )
+    assert preview_motion is not None
+    assert preview_motion["loadingOpacity"] >= 0.85
+    assert preview_motion["loadingSpinnerAnim"] == "vc-preview-spin"
+    assert preview_motion["playingOpacity"] >= 0.99
+    assert preview_motion["playingFlashed"] is True
+    assert preview_motion["playingAnim"] == "nk-wash"
+    assert preview_motion["playingWaveAnim"] == "vc-preview-pulse"
+    assert preview_motion["idleRestored"] is True
+
+    # Open the "导入已有音色" modal and verify zero naked buttons, non-wrapping headers, and ghost fade-out on close.
+    page.wait_for_selector("#importExistingVoice:not([hidden])")
+    page.locator("#importExistingVoice").click()
+    page.wait_for_selector(".remote-voice-table tbody tr")
+    modal_audit = page.evaluate(
+        """() => {
+            const dialog = document.querySelector('.remote-voice-dialog');
+            const buttons = Array.from(dialog.querySelectorAll('button'));
+            const nonNkButtons = buttons.filter((b) => !b.classList.contains('nk-btn')).map((b) => b.textContent.trim());
+            const primaryBtns = buttons.filter((b) => b.classList.contains('nk-btn--primary'));
+            const ths = Array.from(dialog.querySelectorAll('.remote-voice-table th'));
+            const firstThH = ths[0] ? Math.round(ths[0].getBoundingClientRect().height) : 999;
+            const lastThH = ths[ths.length - 1] ? Math.round(ths[ths.length - 1].getBoundingClientRect().height) : 999;
+            const statusCell = dialog.querySelector('.remote-voice-table tbody tr td:last-child');
+            const statusCellH = statusCell ? Math.round(statusCell.getBoundingClientRect().height) : 999;
+            return {
+                buttonCount: buttons.length,
+                nonNkButtons,
+                primaryCount: primaryBtns.length,
+                firstThH,
+                lastThH,
+                statusCellH,
+            };
+        }"""
+    )
+    assert modal_audit["buttonCount"] >= 5
+    assert modal_audit["nonNkButtons"] == []
+    assert modal_audit["primaryCount"] == 1
+    assert modal_audit["firstThH"] <= 48
+    assert modal_audit["lastThH"] <= 48
+    assert modal_audit["statusCellH"] <= 56
+
+    close_ghost = page.evaluate(
+        """() => {
+            window.RemoteVoiceManager.close();
+            const dialogNow = document.querySelector('.remote-voice-dialog');
+            const ghostOverlay = document.querySelector('.remote-voice-overlay--ghost');
+            return {
+                dialogRemovedSynchronously: dialogNow === null,
+                ghostPresent: ghostOverlay !== null,
+                ghostLeaving: !!ghostOverlay && ghostOverlay.classList.contains('nk-surface-leave'),
+            };
+        }"""
+    )
+    assert close_ghost == {
+        "dialogRemovedSynchronously": True,
+        "ghostPresent": True,
+        "ghostLeaving": True,
+    }
+
+
+@pytest.mark.frontend
+def test_voice_identity_prepare_no_snap_cut_and_no_scroll_jump(page: Page) -> None:
+    _mount_page(
+        page,
+        "voice_identity",
+        theme="light",
+        viewport=(1180, 620),
+        voice_resources={
+            "can_enroll": False,
+            "wake_enabled": False,
+            "resources": {
+                "campp": {"required": True, "state": "missing"},
+                "silero": {"required": True, "state": "ready"},
+                "noise_reduction": {"required": True, "state": "ready"},
+            },
+        },
+    )
+    # Clicking "检查并加载资源" in missing-resources state must:
+    # 1. Keep primary button identity on "修复资源" (no 0ms rip-off to gray secondary);
+    # 2. Keep scrollTop unchanged (preventScroll: true on #voice-input-title focus);
+    # 3. Declare two-way allow-discrete transitions on progress panel, resource message, overview, and cancel button.
+    repair_state_check = page.evaluate(
+        """() => {
+            const scroller = document.querySelector('.voice-identity-shell > .container-content');
+            const scrollBefore = scroller ? scroller.scrollTop : window.scrollY;
+            const winScrollBefore = window.scrollY;
+            const origFetch = window.fetch;
+            window.fetch = (input, init) => {
+                const url = typeof input === 'string' ? input : (input && input.url) || '';
+                if (url.includes('/resources/operations')) return new Promise(() => {});
+                return origFetch.call(window, input, init);
+            };
+            const progressPanel = document.getElementById('voice-identity-resource-progress-panel');
+            const cancelBtn = document.getElementById('voice-identity-resource-cancel');
+            const overview = document.querySelector('.resource-overview');
+            const overviewBeforeW = overview ? Math.round(overview.getBoundingClientRect().width) : 0;
+            const hiddenProgressTransition = getComputedStyle(progressPanel).transitionProperty;
+            const hiddenCancelTransition = getComputedStyle(cancelBtn).transitionProperty;
+            try {
+                document.getElementById('voice-identity-prepare').click();
+                const repairBtn = document.getElementById('voice-identity-repair');
+                const prepareBtn = document.getElementById('voice-identity-prepare');
+                const overviewAfterW = overview ? Math.round(overview.getBoundingClientRect().width) : 0;
+                const scrollAfter = scroller ? scroller.scrollTop : window.scrollY;
+                const winScrollAfter = window.scrollY;
+                return {
+                    repairStillPrimary: repairBtn.classList.contains('nk-btn--primary'),
+                    prepareLoading: prepareBtn.classList.contains('is-loading'),
+                    prepareLoadingOpacity: parseFloat(getComputedStyle(prepareBtn).opacity),
+                    overviewWidthStable: overviewBeforeW >= 480 && Math.abs(overviewAfterW - overviewBeforeW) <= 1,
+                    scrollUnchanged: Math.abs(scrollAfter - scrollBefore) <= 1 && Math.abs(winScrollAfter - winScrollBefore) <= 1,
+                    progressHasBlockSizeAndDisplay: hiddenProgressTransition.includes('block-size') && hiddenProgressTransition.includes('display'),
+                    cancelHasDiscreteDisplay: hiddenCancelTransition.includes('display'),
+                };
+            } finally {
+                window.fetch = origFetch;
+            }
+        }"""
+    )
+    assert repair_state_check["repairStillPrimary"] is True
+    assert repair_state_check["prepareLoading"] is True
+    assert repair_state_check["prepareLoadingOpacity"] >= 0.99
+    assert repair_state_check["overviewWidthStable"] is True
+    assert repair_state_check["scrollUnchanged"] is True
+    assert repair_state_check["progressHasBlockSizeAndDisplay"] is True
+    assert repair_state_check["cancelHasDiscreteDisplay"] is True
+
+    # In prepare-needed state (models present on disk, not yet loaded), clicking primary "检查并加载资源"
+    # keeps .nk-btn--primary + .is-just-lit at full opacity so its click wash is never cut off at 0ms.
+    _mount_page(
+        page,
+        "voice_identity",
+        theme="light",
+        viewport=(1180, 620),
+        voice_resources={
+            "can_enroll": False,
+            "wake_enabled": False,
+            "resources": {
+                "campp": {"required": True, "state": "present"},
+                "silero": {"required": True, "state": "present"},
+                "noise_reduction": {"required": True, "state": "present"},
+            },
+        },
+    )
+    prepare_primary_check = page.evaluate(
+        """() => {
+            const origFetch = window.fetch;
+            window.fetch = (input, init) => {
+                const url = typeof input === 'string' ? input : (input && input.url) || '';
+                if (url.includes('/resources/operations')) return new Promise(() => {});
+                return origFetch.call(window, input, init);
+            };
+            try {
+                const prepareBtn = document.getElementById('voice-identity-prepare');
+                const wasPrimary = prepareBtn.classList.contains('nk-btn--primary');
+                prepareBtn.click();
+                return {
+                    wasPrimary,
+                    stillPrimary: prepareBtn.classList.contains('nk-btn--primary'),
+                    flashed: prepareBtn.classList.contains('is-just-lit'),
+                    opacity: parseFloat(getComputedStyle(prepareBtn).opacity),
+                };
+            } finally {
+                window.fetch = origFetch;
+            }
+        }"""
+    )
+    assert prepare_primary_check == {
+        "wasPrimary": True,
+        "stillPrimary": True,
+        "flashed": True,
+        "opacity": 1.0,
+    }
+
+
+@pytest.mark.frontend
+def test_cloudsave_name_note_has_two_way_discrete_transition(page: Page) -> None:
+    _mount_page(page, "cloudsave_manager", theme="light", viewport=(1180, 820))
+    note_check = page.evaluate(
+        """() => {
+            const note = document.getElementById('cloudsave-name-note');
+            if (!note) return null;
+            note.hidden = true;
+            const props = getComputedStyle(note).transitionProperty;
+            return {
+                hasBlockSize: props.includes('block-size'),
+                hasDisplay: props.includes('display'),
+                hasOpacity: props.includes('opacity'),
+            };
+        }"""
+    )
+    assert note_check == {"hasBlockSize": True, "hasDisplay": True, "hasOpacity": True}
+
 
 

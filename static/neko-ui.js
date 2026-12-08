@@ -104,6 +104,89 @@
         }
     }
 
+    // 等待刚刚触发的点亮动效（is-just-lit，如晴窗 nk-wash / 星辉 nk-flare）主体播完再执行离场、切页或弹窗关闭，
+    // 避免按钮刚点下去就被瞬切/关窗截断；「减少动效」或当前未播动效时立刻返回。
+    function parseCssMs(raw, fallback) {
+        const parts = String(raw || '').split(',').map((part) => {
+            const value = parseFloat(part);
+            if (!Number.isFinite(value)) return 0;
+            return /ms\s*$/.test(part.trim()) ? value : value * 1000;
+        });
+        const max = parts.reduce((acc, cur) => Math.max(acc, cur), 0);
+        return max > 0 ? max : fallback;
+    }
+
+    function waitFlash(element, options) {
+        if (!element || !element.isConnected || prefersReducedMotion()) return Promise.resolve();
+        if (!element.classList || !element.classList.contains(FLASH_CLASS)) return Promise.resolve();
+        const opts = options || {};
+        let maxWait = Number(opts.maxMs);
+        if (!Number.isFinite(maxWait) || maxWait <= 0) {
+            try {
+                maxWait = parseCssMs(getComputedStyle(element).getPropertyValue('--nk-t-fx'), 520);
+            } catch (_) { maxWait = 520; }
+        }
+        maxWait = Math.max(0, Math.min(maxWait, 900));
+        let own = [];
+        if (typeof element.getAnimations === 'function') {
+            try {
+                own = element.getAnimations({ subtree: false }).filter((animation) => {
+                    const effect = animation.effect;
+                    if (!effect || effect.target !== element || effect.pseudoElement) return false;
+                    const timing = typeof effect.getComputedTiming === 'function' ? effect.getComputedTiming() : null;
+                    return !!timing && Number.isFinite(timing.endTime);
+                });
+            } catch (_) { own = []; }
+            if (!own.length) return Promise.resolve();
+        }
+        return new Promise((resolve) => {
+            let settled = false;
+            const finish = () => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                resolve();
+            };
+            const timer = setTimeout(finish, maxWait);
+            if (own.length) {
+                Promise.all(own.map((animation) => animation.finished.catch(() => {}))).then(finish);
+            }
+        });
+    }
+
+    // 等待元素自身的 CSS transition（如切换内容前的退场淡出）结束，带时长兜底；「减少动效」或时长为 0 时立刻返回。
+    function waitTransition(element, options) {
+        if (!element || !element.isConnected || prefersReducedMotion()) return Promise.resolve();
+        const opts = options || {};
+        let durationMs = Number(opts.fallbackMs);
+        if (!Number.isFinite(durationMs) || durationMs <= 0) {
+            try {
+                const style = getComputedStyle(element);
+                durationMs = parseCssMs(style.transitionDuration, 0);
+            } catch (_) { durationMs = 0; }
+        }
+        if (durationMs <= 1) return Promise.resolve();
+        return new Promise((resolve) => {
+            let settled = false;
+            const finish = () => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                element.removeEventListener('transitionend', onEnd);
+                element.removeEventListener('transitioncancel', onEnd);
+                resolve();
+            };
+            const onEnd = (event) => {
+                if (event.target !== element) return;
+                if (opts.property && event.propertyName !== opts.property) return;
+                finish();
+            };
+            element.addEventListener('transitionend', onEnd);
+            element.addEventListener('transitioncancel', onEnd);
+            const timer = setTimeout(finish, durationMs + 50);
+        });
+    }
+
     // 旧开关和旧勾选格（她身边面板里的「主动搭话」「看屏幕」、设置里的话题格和进阶里的旧开关项）是旧代码建的，
     // 不是工厂建的，没有地方替它们调 flash。在这里统一看着：用户点了一下，点之前它关着、点之后开了，就给它来一下。
     // 程序改它们的状态不会走到这里。工厂建的开关、勾选格在各自的 change 里调，不归这里管。
@@ -1548,6 +1631,8 @@
         highlightActionRefs,
         flash,
         flashOff,
+        waitFlash,
+        waitTransition,
         playLeave,
         leaveGhost
     };

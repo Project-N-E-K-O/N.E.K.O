@@ -315,13 +315,17 @@
             if (el['resource-card'] && typeof el['resource-card'].setAttribute === 'function') {
                 el['resource-card'].setAttribute('data-next-action', nextAction);
             }
+            const resourceNeedsRepair = resourcesKey === 'voiceIdentity.resourcesNeedRepair'
+                || resourcesKey === 'voiceIdentity.resourcesReadyWakeRepair';
+            const preparePrimary = needsPrepareAction || Boolean(preparing && !resourceNeedsRepair);
+            const repairPrimary = needsRepairAction || Boolean(repairing) || Boolean(preparing && resourceNeedsRepair);
             el.prepare.classList.toggle('is-guided-action', needsPrepareAction);
-            el.prepare.classList.toggle('nk-btn--primary', needsPrepareAction);
-            el.prepare.classList.toggle('nk-btn--secondary', !needsPrepareAction);
+            el.prepare.classList.toggle('nk-btn--primary', preparePrimary);
+            el.prepare.classList.toggle('nk-btn--secondary', !preparePrimary);
             el.prepare.classList.toggle('nk-nudge', needsPrepareAction);
             el.repair.classList.toggle('is-guided-action', needsRepairAction);
-            el.repair.classList.toggle('nk-btn--primary', needsRepairAction);
-            el.repair.classList.toggle('nk-btn--secondary', !needsRepairAction);
+            el.repair.classList.toggle('nk-btn--primary', repairPrimary);
+            el.repair.classList.toggle('nk-btn--secondary', !repairPrimary);
             el.repair.classList.toggle('nk-nudge', needsRepairAction);
             if (el.test && el.test.classList) {
                 el.test.classList.toggle('nk-nudge', needsInputTestAction);
@@ -628,7 +632,7 @@
                 ? t('voiceIdentity.resourceRepairingHelp', 'Downloading and verifying missing voice models, then checking whether they can load. Verified downloads are kept if cancelled.')
                 : t('voiceIdentity.resourcePreparingHelp', 'Preparing voice resources. Test your microphone below when loading finishes. The first load may take a little time.');
             requestAbort = new AbortController(); render();
-            if (kind === 'prepare') document.getElementById('voice-input-title')?.focus?.();
+            if (kind === 'prepare') document.getElementById('voice-input-title')?.focus?.({ preventScroll: true });
             let ownedOperation = null;
             let completionResult = null;
             try {
@@ -741,7 +745,7 @@
             inputSetupDismissed = false;
             inputSetupRequested = true;
             render();
-            el.microphone.focus();
+            el.microphone.focus({ preventScroll: true });
         });
         el['input-close'].addEventListener('click', () => {
             if (pending || operation || trialActive || hooks.enrolling()) return;

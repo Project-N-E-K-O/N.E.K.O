@@ -278,7 +278,11 @@ select {
   animation: nk-rise var(--nk-t-base) var(--nk-ease) 40ms backwards;
 }
 
-.resource-overview,
+.resource-overview {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
 .resource-details {
   min-width: 0;
 }
@@ -446,11 +450,13 @@ select {
 }
 
 .resource-actions {
-  justify-content: flex-end;
+  grid-column: 1 / -1;
+  justify-content: flex-start;
   flex-direction: row;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 10px;
+  margin-top: var(--nk-s-4);
 }
 
 .resource-actions button,
@@ -461,13 +467,65 @@ select {
 }
 
 .resource-summary {
+  display: block;
+  block-size: auto;
   margin: 4px 0 0;
+  padding: 0;
+  border-inline-start: 0 solid transparent;
+  border-radius: var(--nk-r-row);
   color: var(--nk-ink-2);
   font: var(--nk-type-hint);
   letter-spacing: var(--nk-type-hint-track);
   overflow-wrap: anywhere;
-  transition: color var(--nk-t-base) ease, background-color var(--nk-t-base) ease,
-    padding var(--nk-t-base) var(--nk-ease);
+  opacity: 1;
+  overflow: visible;
+  transition: color var(--nk-t-base) ease,
+    background-color var(--nk-t-base) ease,
+    margin-top var(--nk-t-base) var(--nk-ease),
+    padding var(--nk-t-base) var(--nk-ease),
+    border-inline-start-width var(--nk-t-base) var(--nk-ease),
+    border-inline-start-color var(--nk-t-base) ease,
+    block-size var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-fast) var(--nk-ease),
+    overflow 0s var(--nk-t-base) allow-discrete;
+}
+
+#voice-identity-resource-overview {
+  display: block;
+  block-size: auto;
+  opacity: 1;
+  overflow: visible;
+  transition: block-size var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-fast) var(--nk-ease),
+    overflow 0s var(--nk-t-base) allow-discrete;
+}
+
+@starting-style {
+  #voice-identity-resource-overview:not([hidden]),
+  #voice-identity-resource-summary:not([hidden]) {
+    block-size: 0;
+    margin-top: 0;
+    padding-block: 0;
+    opacity: 0;
+    overflow: clip;
+  }
+}
+
+#voice-identity-resource-overview[hidden],
+#voice-identity-resource-summary[hidden] {
+  display: none;
+  block-size: 0;
+  margin-top: 0;
+  padding-block: 0;
+  opacity: 0;
+  overflow: clip;
+  pointer-events: none;
+  transition: block-size var(--nk-t-base) var(--nk-ease),
+    margin-top var(--nk-t-base) var(--nk-ease),
+    padding-block var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-fast) var(--nk-ease),
+    overflow 0s allow-discrete,
+    display var(--nk-t-base) allow-discrete;
 }
 
 .resource-summary.is-ready,
@@ -478,11 +536,19 @@ select {
 #voice-identity-input-notice,
 #voice-identity-test-result,
 #voice-identity-resource-message {
+  display: block;
+  block-size: auto;
   margin: 10px 0 0;
   color: var(--nk-primary-ink-base);
   font: var(--nk-type-hint);
   letter-spacing: var(--nk-type-hint-track);
   overflow-wrap: anywhere;
+  opacity: 1;
+  overflow: visible;
+  transition: block-size var(--nk-t-base) var(--nk-ease),
+    margin-top var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-fast) var(--nk-ease),
+    overflow 0s var(--nk-t-base) allow-discrete;
 }
 
 #voice-identity-resource-message {
@@ -494,26 +560,47 @@ select {
   white-space: pre-line;
 }
 
+@starting-style {
+  #voice-identity-input-notice:not(:empty):not([hidden]),
+  #voice-identity-test-result:not(:empty):not([hidden]),
+  #voice-identity-resource-message:not(:empty):not([hidden]) {
+    block-size: 0;
+    margin-top: 0;
+    opacity: 0;
+    overflow: clip;
+  }
+}
+
 #voice-identity-input-notice:empty,
 #voice-identity-test-result:empty,
-#voice-identity-resource-message:empty {
+#voice-identity-resource-message:empty,
+#voice-identity-resource-message[hidden] {
   display: none;
+  block-size: 0;
+  margin-top: 0;
+  opacity: 0;
+  overflow: clip;
+  pointer-events: none;
+  transition: block-size var(--nk-t-base) var(--nk-ease),
+    margin-top var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-fast) var(--nk-ease),
+    overflow 0s allow-discrete,
+    display var(--nk-t-base) allow-discrete;
 }
 
 .resource-card.is-loading-resources {
-  box-shadow: 0 0 0 1.5px var(--nk-primary), 0 0 0 4px var(--nk-primary-soft), var(--nk-card-shadow);
+  box-shadow: 0 0 0 1px var(--nk-line-strong), var(--nk-card-shadow);
 }
 
 .resource-card.is-loading-resources .resource-summary,
 .resource-summary.is-next {
   margin-top: 10px;
   padding: 10px 14px;
-  border-inline-start: 3px solid var(--nk-primary);
-  border-radius: var(--nk-r-row);
+  border-inline-start-width: 3px;
+  border-inline-start-color: var(--nk-primary);
   color: var(--nk-ink);
   background: var(--nk-primary-soft);
-  font: var(--nk-type-row);
-  letter-spacing: var(--nk-type-row-track);
+  font-weight: 500;
 }
 
 .resource-summary.is-next {
@@ -522,16 +609,88 @@ select {
   border-inline-start-color: var(--nk-ok);
 }
 
+/* 进度面板改为真正的双向高度 + 透明度过渡，避免点「检查并加载资源」时 0ms 顶开或 0ms 塌陷 */
 .resource-progress-panel {
+  display: block;
+  block-size: auto;
   margin-top: var(--nk-s-4);
   padding: var(--nk-s-4);
   border: 1px solid var(--nk-line);
   border-radius: var(--nk-r-ctl);
   background: var(--nk-surface-2);
+  opacity: 1;
+  overflow: visible;
+  transition: block-size var(--nk-t-base) var(--nk-ease),
+    margin-top var(--nk-t-base) var(--nk-ease),
+    padding-block var(--nk-t-base) var(--nk-ease),
+    border-width var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-fast) var(--nk-ease),
+    overflow 0s var(--nk-t-base) allow-discrete;
 }
 
-.resource-progress-panel:not([hidden]) {
-  animation: nk-dropdown-in var(--nk-t-base) var(--nk-ease) backwards;
+@starting-style {
+  .resource-progress-panel:not([hidden]) {
+    block-size: 0;
+    margin-top: 0;
+    padding-block: 0;
+    border-width: 0;
+    opacity: 0;
+    overflow: clip;
+  }
+}
+
+.resource-progress-panel[hidden] {
+  display: none;
+  block-size: 0;
+  margin-top: 0;
+  padding-block: 0;
+  border-width: 0;
+  opacity: 0;
+  overflow: clip;
+  pointer-events: none;
+  transition: block-size var(--nk-t-base) var(--nk-ease),
+    margin-top var(--nk-t-base) var(--nk-ease),
+    padding-block var(--nk-t-base) var(--nk-ease),
+    border-width var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-fast) var(--nk-ease),
+    overflow 0s allow-discrete,
+    display var(--nk-t-base) allow-discrete;
+}
+
+#voice-identity-resource-cancel {
+  max-width: 220px;
+  opacity: 1;
+  overflow: visible;
+  transition: transform var(--nk-t-fast) var(--nk-ease),
+    filter var(--nk-t-base) var(--nk-ease),
+    background-color var(--nk-t-base) ease,
+    opacity var(--nk-t-fast) var(--nk-ease),
+    max-width var(--nk-t-base) var(--nk-ease),
+    padding-inline var(--nk-t-base) var(--nk-ease),
+    overflow 0s var(--nk-t-base) allow-discrete;
+}
+
+@starting-style {
+  #voice-identity-resource-cancel:not([hidden]) {
+    max-width: 0;
+    padding-inline: 0;
+    opacity: 0;
+    overflow: clip;
+  }
+}
+
+#voice-identity-resource-cancel[hidden] {
+  display: none;
+  max-width: 0;
+  padding-inline: 0;
+  opacity: 0;
+  overflow: clip;
+  pointer-events: none;
+  transition: opacity var(--nk-t-fast) var(--nk-ease),
+    max-width var(--nk-t-base) var(--nk-ease),
+    padding-inline var(--nk-t-base) var(--nk-ease),
+    overflow 0s allow-discrete,
+    display var(--nk-t-base) allow-discrete;
 }
 
 .resource-progress-heading {
@@ -920,6 +1079,8 @@ select {
 }
 
 #voice-identity-input-summary {
+  display: block;
+  block-size: auto;
   grid-column: 1;
   align-self: center;
   min-width: 0;
@@ -928,6 +1089,12 @@ select {
   font: var(--nk-type-hint);
   letter-spacing: var(--nk-type-hint-track);
   overflow-wrap: anywhere;
+  opacity: 1;
+  overflow: visible;
+  transition: block-size var(--nk-t-base) var(--nk-ease),
+    margin-top var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-fast) var(--nk-ease),
+    overflow 0s var(--nk-t-base) allow-discrete;
 }
 
 #voice-identity-input-settings {
@@ -937,15 +1104,53 @@ select {
   margin-top: 14px;
   padding: 0 16px;
   font-size: var(--nk-fs-sm);
+  opacity: 1;
+  transition: transform var(--nk-t-fast) var(--nk-ease),
+    filter var(--nk-t-base) var(--nk-ease),
+    background-color var(--nk-t-base) ease,
+    margin-top var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-fast) var(--nk-ease);
 }
 
 .resource-card.is-compact #voice-identity-input-settings {
   margin-top: 10px;
 }
 
-#voice-identity-input-summary:not([hidden]),
-#voice-identity-input-settings:not([hidden]) {
-  animation: nk-panel-reveal var(--nk-t-base) var(--nk-ease) backwards;
+@starting-style {
+  #voice-identity-input-summary:not([hidden]) {
+    block-size: 0;
+    margin-top: 0;
+    opacity: 0;
+    overflow: clip;
+  }
+
+  #voice-identity-input-settings:not([hidden]) {
+    opacity: 0;
+  }
+}
+
+#voice-identity-input-summary[hidden] {
+  display: none;
+  block-size: 0;
+  margin-top: 0;
+  opacity: 0;
+  overflow: clip;
+  pointer-events: none;
+  transition: block-size var(--nk-t-base) var(--nk-ease),
+    margin-top var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-fast) var(--nk-ease),
+    overflow 0s allow-discrete,
+    display var(--nk-t-base) allow-discrete;
+}
+
+#voice-identity-input-settings[hidden] {
+  display: none;
+  margin-top: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition: margin-top var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-fast) var(--nk-ease),
+    display var(--nk-t-fast) allow-discrete;
 }
 
 #voice-identity-input-close {
@@ -958,16 +1163,46 @@ select {
 .enrollment-card {
   position: relative;
   display: flex;
+  block-size: auto;
   min-height: 430px;
   align-items: center;
   padding: var(--nk-s-8) var(--nk-s-6);
   flex-direction: column;
   justify-content: center;
   text-align: center;
+  opacity: 1;
+  overflow: visible;
+  transition: block-size var(--nk-t-base) var(--nk-ease),
+    min-height var(--nk-t-base) var(--nk-ease),
+    padding-block var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-fast) var(--nk-ease),
+    overflow 0s var(--nk-t-base) allow-discrete;
 }
 
-.enrollment-card:not([hidden]) {
-  animation: nk-rise var(--nk-t-base) var(--nk-ease) 60ms backwards;
+@starting-style {
+  .enrollment-card:not([hidden]) {
+    block-size: 0;
+    min-height: 0;
+    padding-block: 0;
+    opacity: 0;
+    overflow: clip;
+  }
+}
+
+.enrollment-card[hidden] {
+  display: none;
+  block-size: 0;
+  min-height: 0;
+  padding-block: 0;
+  opacity: 0;
+  overflow: clip;
+  pointer-events: none;
+  transition: block-size var(--nk-t-base) var(--nk-ease),
+    min-height var(--nk-t-base) var(--nk-ease),
+    padding-block var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-fast) var(--nk-ease),
+    overflow 0s allow-discrete,
+    display var(--nk-t-base) allow-discrete;
 }
 
 .enrollment-copy {
@@ -1083,6 +1318,8 @@ select {
 /* 朗读提示语卡 */
 .voice-prompt {
   position: relative;
+  display: block;
+  block-size: auto;
   margin: var(--nk-s-5) auto 0;
   max-width: 620px;
   padding: var(--nk-s-4) var(--nk-s-5);
@@ -1093,11 +1330,47 @@ select {
   background: var(--nk-surface-2);
   font: 500 var(--nk-fs-lg)/1.7 var(--nk-font);
   letter-spacing: calc(var(--nk-ls, 1) * .06em);
+  opacity: 1;
+  overflow: visible;
+  transition: block-size var(--nk-t-base) var(--nk-ease),
+    margin-top var(--nk-t-base) var(--nk-ease),
+    padding-block var(--nk-t-base) var(--nk-ease),
+    border-width var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-fast) var(--nk-ease),
+    overflow 0s var(--nk-t-base) allow-discrete;
 }
 
-.voice-prompt:not([hidden]),
 .voice-prompt.is-swapping {
   animation: nk-content-swap var(--nk-t-base) var(--nk-ease) backwards;
+}
+
+@starting-style {
+  .voice-prompt:not([hidden]) {
+    block-size: 0;
+    margin-top: 0;
+    padding-block: 0;
+    border-width: 0;
+    opacity: 0;
+    overflow: clip;
+  }
+}
+
+.voice-prompt[hidden] {
+  display: none;
+  block-size: 0;
+  margin-top: 0;
+  padding-block: 0;
+  border-width: 0;
+  opacity: 0;
+  overflow: clip;
+  pointer-events: none;
+  transition: block-size var(--nk-t-base) var(--nk-ease),
+    margin-top var(--nk-t-base) var(--nk-ease),
+    padding-block var(--nk-t-base) var(--nk-ease),
+    border-width var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-fast) var(--nk-ease),
+    overflow 0s allow-discrete,
+    display var(--nk-t-base) allow-discrete;
 }
 
 /* 录音状态胶囊 */
@@ -1105,6 +1378,7 @@ select {
   position: relative;
   z-index: 1;
   display: inline-flex;
+  block-size: auto;
   min-height: 40px;
   align-items: center;
   margin-top: var(--nk-s-5);
@@ -1116,11 +1390,49 @@ select {
   font: var(--nk-type-row);
   letter-spacing: var(--nk-type-row-track);
   gap: 10px;
-  transition: background-color var(--nk-t-base) ease, color var(--nk-t-base) ease;
+  opacity: 1;
+  overflow: visible;
+  transition: background-color var(--nk-t-base) ease,
+    color var(--nk-t-base) ease,
+    block-size var(--nk-t-base) var(--nk-ease),
+    min-height var(--nk-t-base) var(--nk-ease),
+    margin-top var(--nk-t-base) var(--nk-ease),
+    padding-block var(--nk-t-base) var(--nk-ease),
+    border-width var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-fast) var(--nk-ease),
+    overflow 0s var(--nk-t-base) allow-discrete;
 }
 
-.capture-status:not([hidden]) {
-  animation: nk-panel-reveal var(--nk-t-base) var(--nk-ease) backwards;
+@starting-style {
+  .capture-status:not([hidden]) {
+    block-size: 0;
+    min-height: 0;
+    margin-top: 0;
+    padding-block: 0;
+    border-width: 0;
+    opacity: 0;
+    overflow: clip;
+  }
+}
+
+.capture-status[hidden] {
+  display: none;
+  block-size: 0;
+  min-height: 0;
+  margin-top: 0;
+  padding-block: 0;
+  border-width: 0;
+  opacity: 0;
+  overflow: clip;
+  pointer-events: none;
+  transition: block-size var(--nk-t-base) var(--nk-ease),
+    min-height var(--nk-t-base) var(--nk-ease),
+    margin-top var(--nk-t-base) var(--nk-ease),
+    padding-block var(--nk-t-base) var(--nk-ease),
+    border-width var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-fast) var(--nk-ease),
+    overflow 0s allow-discrete,
+    display var(--nk-t-base) allow-discrete;
 }
 
 .record-icon {
@@ -1180,6 +1492,7 @@ select {
 /* 验证通过卡 */
 .verification-result {
   display: grid;
+  block-size: auto;
   width: min(560px, 100%);
   margin: var(--nk-s-5) auto 0;
   justify-items: center;
@@ -1189,10 +1502,43 @@ select {
   background: var(--nk-ok-soft);
   text-align: center;
   gap: var(--nk-s-2);
+  opacity: 1;
+  overflow: visible;
+  transition: block-size var(--nk-t-base) var(--nk-ease),
+    margin-top var(--nk-t-base) var(--nk-ease),
+    padding-block var(--nk-t-base) var(--nk-ease),
+    border-width var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-fast) var(--nk-ease),
+    overflow 0s var(--nk-t-base) allow-discrete;
 }
 
-.verification-result:not([hidden]) {
-  animation: nk-rise var(--nk-t-base) var(--nk-ease) backwards;
+@starting-style {
+  .verification-result:not([hidden]) {
+    block-size: 0;
+    margin-top: 0;
+    padding-block: 0;
+    border-width: 0;
+    opacity: 0;
+    overflow: clip;
+  }
+}
+
+.verification-result[hidden] {
+  display: none;
+  block-size: 0;
+  margin-top: 0;
+  padding-block: 0;
+  border-width: 0;
+  opacity: 0;
+  overflow: clip;
+  pointer-events: none;
+  transition: block-size var(--nk-t-base) var(--nk-ease),
+    margin-top var(--nk-t-base) var(--nk-ease),
+    padding-block var(--nk-t-base) var(--nk-ease),
+    border-width var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-fast) var(--nk-ease),
+    overflow 0s allow-discrete,
+    display var(--nk-t-base) allow-discrete;
 }
 
 .verification-success-icon {
@@ -1287,11 +1633,38 @@ select {
 
 /* ---------- 区块 D：已录入声纹管理卡 ---------- */
 .profile-card {
+  display: block;
+  block-size: auto;
   padding: var(--nk-s-5) var(--nk-s-6);
+  opacity: 1;
+  overflow: visible;
+  transition: block-size var(--nk-t-base) var(--nk-ease),
+    padding-block var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-fast) var(--nk-ease),
+    overflow 0s var(--nk-t-base) allow-discrete;
 }
 
-.profile-card:not([hidden]) {
-  animation: nk-rise var(--nk-t-base) var(--nk-ease) 40ms backwards;
+@starting-style {
+  .profile-card:not([hidden]) {
+    block-size: 0;
+    padding-block: 0;
+    opacity: 0;
+    overflow: clip;
+  }
+}
+
+.profile-card[hidden] {
+  display: none;
+  block-size: 0;
+  padding-block: 0;
+  opacity: 0;
+  overflow: clip;
+  pointer-events: none;
+  transition: block-size var(--nk-t-base) var(--nk-ease),
+    padding-block var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-fast) var(--nk-ease),
+    overflow 0s allow-discrete,
+    display var(--nk-t-base) allow-discrete;
 }
 
 .filter-row {
@@ -1457,7 +1830,7 @@ select {
   background: var(--nk-lit) border-box;
 }
 
-.voice-identity-page button:disabled {
+.voice-identity-page button:disabled:not(.is-just-lit) {
   cursor: not-allowed;
   opacity: .45;
   filter: none;
@@ -2010,6 +2383,35 @@ body.nk-standalone-page .voice-identity-guide-notes > summary:focus-visible {
   .resource-complete-dialog::backdrop,
   .readiness-card,
   .resource-card > .readiness-card[hidden],
+  .resource-progress-panel,
+  .resource-progress-panel[hidden],
+  #voice-identity-resource-overview,
+  #voice-identity-resource-overview[hidden],
+  #voice-identity-resource-summary,
+  #voice-identity-resource-summary[hidden],
+  #voice-identity-resource-message,
+  #voice-identity-resource-message:empty,
+  #voice-identity-resource-message[hidden],
+  #voice-identity-input-notice,
+  #voice-identity-input-notice:empty,
+  #voice-identity-test-result,
+  #voice-identity-test-result:empty,
+  #voice-identity-input-summary,
+  #voice-identity-input-summary[hidden],
+  #voice-identity-input-settings,
+  #voice-identity-input-settings[hidden],
+  #voice-identity-resource-cancel,
+  #voice-identity-resource-cancel[hidden],
+  .enrollment-card,
+  .enrollment-card[hidden],
+  .profile-card,
+  .profile-card[hidden],
+  .voice-prompt,
+  .voice-prompt[hidden],
+  .capture-status,
+  .capture-status[hidden],
+  .verification-result,
+  .verification-result[hidden],
   .status-dot,
   .resource-card,
   .resource-summary,

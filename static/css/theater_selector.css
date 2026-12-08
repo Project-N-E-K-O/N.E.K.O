@@ -31,7 +31,7 @@ body.theater-page {
   background: transparent;
 }
 
-.theater-selector-shell [hidden] {
+.theater-selector-shell [hidden]:not(.theater-inline-feedback):not(#theater-end-btn) {
   display: none !important;
 }
 
@@ -484,7 +484,16 @@ min-height:0}
   max-width: 740px;
   margin: 0 auto;
   padding: var(--nk-s-6) var(--nk-s-8) var(--nk-s-8);
+  opacity: 1;
+  translate: 0 0;
+  transition: opacity var(--nk-t-fast) var(--nk-ease), translate var(--nk-t-fast) var(--nk-ease);
   animation: nk-rise var(--nk-t-base) var(--nk-ease) backwards;
+}
+
+.theater-detail-content.is-leaving {
+  opacity: 0;
+  translate: 0 6px;
+  pointer-events: none;
 }
 
 /* 切换剧目时右侧详情分段柔和入场，避免内容生硬瞬切 */
@@ -588,8 +597,48 @@ min-height:0}
   padding: 0 26px;
 }
 
-.theater-detail-actions #theater-end-btn:not([hidden]) {
-  animation: nk-content-swap var(--nk-t-base) var(--nk-ease) backwards;
+.theater-detail-actions #theater-end-btn {
+  max-width: 220px;
+  opacity: 1;
+  overflow: visible;
+  transition: transform var(--nk-t-fast) var(--nk-ease),
+    filter var(--nk-t-base) var(--nk-ease),
+    background-color var(--nk-t-base) ease,
+    opacity var(--nk-t-fast) var(--nk-ease),
+    max-width var(--nk-t-base) var(--nk-ease),
+    min-width var(--nk-t-base) var(--nk-ease),
+    padding-inline var(--nk-t-base) var(--nk-ease),
+    border-width var(--nk-t-base) var(--nk-ease),
+    overflow 0s var(--nk-t-base) allow-discrete;
+}
+
+@starting-style {
+  .theater-detail-actions #theater-end-btn:not([hidden]) {
+    max-width: 0;
+    min-width: 0;
+    padding-inline: 0;
+    border-width: 0;
+    opacity: 0;
+    overflow: clip;
+  }
+}
+
+.theater-detail-actions #theater-end-btn[hidden] {
+  display: none;
+  max-width: 0;
+  min-width: 0;
+  padding-inline: 0;
+  border-width: 0;
+  opacity: 0;
+  overflow: clip;
+  pointer-events: none;
+  transition: opacity var(--nk-t-fast) var(--nk-ease),
+    max-width var(--nk-t-base) var(--nk-ease),
+    min-width var(--nk-t-base) var(--nk-ease),
+    padding-inline var(--nk-t-base) var(--nk-ease),
+    border-width var(--nk-t-base) var(--nk-ease),
+    overflow 0s allow-discrete,
+    display var(--nk-t-base) allow-discrete;
 }
 
 .theater-detail-actions #theater-delete-btn {
@@ -597,6 +646,8 @@ min-height:0}
 }
 
 .theater-inline-feedback {
+  display: block;
+  block-size: auto;
   margin-bottom: var(--nk-s-4);
   padding: 12px 16px;
   border-radius: var(--nk-r-ctl);
@@ -604,6 +655,39 @@ min-height:0}
   background: var(--nk-primary-soft);
   font: var(--nk-type-hint);
   letter-spacing: var(--nk-type-hint-track);
+  opacity: 1;
+  overflow: visible;
+  transition: block-size var(--nk-t-base) var(--nk-ease),
+    margin-bottom var(--nk-t-base) var(--nk-ease),
+    padding-block var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-fast) var(--nk-ease),
+    overflow 0s var(--nk-t-base) allow-discrete;
+}
+
+@starting-style {
+  .theater-inline-feedback:not([hidden]) {
+    block-size: 0;
+    margin-bottom: 0;
+    padding-block: 0;
+    opacity: 0;
+    overflow: clip;
+  }
+}
+
+.theater-inline-feedback[hidden] {
+  display: none;
+  block-size: 0;
+  margin-bottom: 0;
+  padding-block: 0;
+  opacity: 0;
+  overflow: clip;
+  pointer-events: none;
+  transition: block-size var(--nk-t-base) var(--nk-ease),
+    margin-bottom var(--nk-t-base) var(--nk-ease),
+    padding-block var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-fast) var(--nk-ease),
+    overflow 0s allow-discrete,
+    display var(--nk-t-base) allow-discrete;
 }
 
 .theater-inline-feedback[data-tone="error"] {
@@ -880,10 +964,9 @@ min-height:0}
   background: var(--nk-primary-soft);
 }
 
-/* 弹窗确认主按钮即使含 .theater-danger 仍保持 --nk-on-lit 文字色（晴窗为白，兼容亮色断言） */
+/* 弹窗确认主按钮即使含 .theater-danger 仍沿用 .nk-btn--primary 点亮底与 --nk-on-lit（不覆盖 background-image，让 is-just-lit 光效正常播放） */
 .theater-modal-actions .theater-primary.theater-danger {
-  color: var(--nk-on-lit) !important;
-  background: var(--nk-lit) border-box !important;
+  color: var(--nk-on-lit);
 }
 
 .theater-modal-error {
@@ -977,6 +1060,13 @@ min-height:0}
   }
 
   .theater-story-card,
+  .theater-detail-content,
+  .theater-detail-actions #theater-end-btn,
+  .theater-detail-actions #theater-end-btn[hidden],
+  .theater-inline-feedback,
+  .theater-inline-feedback[hidden],
+  .theater-modal-backdrop,
+  .theater-modal,
   .theater-selector-shell button:not(.neko-window-control-btn),
   .theater-modal button {
     transition: none !important;

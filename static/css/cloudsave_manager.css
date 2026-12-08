@@ -161,15 +161,40 @@ body.nk-standalone-page .cloudsave-status-summary:focus-visible {
   text-overflow: ellipsis;
 }
 
-/* 条件重名提醒：仅检测到冲突风险时显示 */
+/* 条件重名提醒：仅检测到冲突风险时显示，进场/退场双向平滑收展 */
 .cloudsave-name-note {
+  display: block;
+  block-size: auto;
   margin: 0;
   padding: 0;
   border-radius: var(--nk-r-ctl);
   background: var(--nk-warn-soft);
   border: 1px solid color-mix(in srgb, var(--nk-warn) 26%, transparent);
+  opacity: 1;
   overflow: hidden;
-  animation: nk-rise var(--nk-t-base) var(--nk-ease) 40ms backwards;
+  transition: block-size var(--nk-t-base) var(--nk-ease),
+    border-width var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-fast) var(--nk-ease);
+}
+
+@starting-style {
+  .cloudsave-name-note:not([hidden]) {
+    block-size: 0;
+    border-width: 0;
+    opacity: 0;
+  }
+}
+
+.cloudsave-name-note[hidden] {
+  display: none;
+  block-size: 0;
+  border-width: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition: block-size var(--nk-t-base) var(--nk-ease),
+    border-width var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-fast) var(--nk-ease),
+    display var(--nk-t-base) allow-discrete;
 }
 
 .cloudsave-name-note-summary {
@@ -694,7 +719,9 @@ body.nk-standalone-page .cloudsave-name-note-summary:focus-visible {
   }
 
   .cloudsave-item-details,
-  .cloudsave-item-details[hidden] {
+  .cloudsave-item-details[hidden],
+  .cloudsave-name-note,
+  .cloudsave-name-note[hidden] {
     transition: none !important;
   }
 }

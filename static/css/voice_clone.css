@@ -237,6 +237,19 @@ body {
   height: 42px;
   margin: 0 !important;
   white-space: nowrap;
+  opacity: 1;
+  transition: opacity var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease),
+    filter var(--nk-t-base) var(--nk-ease),
+    background-color var(--nk-t-base) ease,
+    border-color var(--nk-t-base) ease,
+    box-shadow var(--nk-t-base) ease;
+}
+
+@starting-style {
+  .remote-voice-entry:not([hidden]) {
+    opacity: 0;
+  }
 }
 
 .remote-voice-entry[hidden] {
@@ -429,6 +442,7 @@ button.api-provider-dropdown-option:disabled {
   display: flex;
   align-items: center;
   gap: 10px;
+  block-size: auto;
   padding: 12px 16px;
   margin-bottom: var(--nk-s-5);
   border-radius: var(--nk-r-ctl);
@@ -438,8 +452,40 @@ button.api-provider-dropdown-option:disabled {
   font: var(--nk-type-hint);
   letter-spacing: var(--nk-type-hint-track);
   cursor: pointer;
-  transition: filter var(--nk-t-base) ease, box-shadow var(--nk-t-base) ease;
-  animation: nk-dropdown-in var(--nk-t-base) var(--nk-ease) backwards;
+  opacity: 1;
+  overflow: visible;
+  transition: filter var(--nk-t-base) ease,
+    box-shadow var(--nk-t-base) ease,
+    block-size var(--nk-t-base) var(--nk-ease),
+    margin-bottom var(--nk-t-base) var(--nk-ease),
+    padding-block var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-fast) var(--nk-ease),
+    overflow 0s var(--nk-t-base) allow-discrete;
+}
+
+@starting-style {
+  .alibaba-api-notice:not([style*="display: none"]) {
+    block-size: 0;
+    margin-bottom: 0;
+    padding-block: 0;
+    opacity: 0;
+    overflow: clip;
+  }
+}
+
+.alibaba-api-notice[style*="display: none"] {
+  block-size: 0;
+  margin-bottom: 0;
+  padding-block: 0;
+  opacity: 0;
+  overflow: clip;
+  pointer-events: none;
+  transition: block-size var(--nk-t-base) var(--nk-ease),
+    margin-bottom var(--nk-t-base) var(--nk-ease),
+    padding-block var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-fast) var(--nk-ease),
+    overflow 0s allow-discrete,
+    display var(--nk-t-base) allow-discrete;
 }
 
 .alibaba-api-notice:hover {
@@ -523,8 +569,10 @@ button.api-provider-dropdown-option:disabled {
   pointer-events: none;
 }
 
-/* ---------- 克隆输入区（紧凑工作区，去掉空旷大白框） ---------- */
+/* ---------- 克隆输入区（原地网格叠放交叉淡切，杜绝切换克隆方式时的 0ms 瞬切与双重叠高） ---------- */
 .clone-input-container {
+  display: grid;
+  align-items: start;
   min-height: 108px;
   width: 100%;
   padding: 14px 16px;
@@ -537,8 +585,70 @@ button.api-provider-dropdown-option:disabled {
 }
 
 .clone-section {
+  grid-area: 1 / 1;
   width: 100%;
-  animation: nk-content-swap var(--nk-t-base) var(--nk-ease) backwards;
+  opacity: 1;
+  translate: 0 0;
+  transition: opacity var(--nk-t-fast) var(--nk-ease),
+    translate var(--nk-t-base) var(--nk-ease);
+}
+
+@starting-style {
+  .clone-section:not([style*="display: none"]) {
+    opacity: 0;
+    translate: 0 6px;
+  }
+}
+
+.clone-section[style*="display: none"] {
+  opacity: 0;
+  translate: 0 -4px;
+  pointer-events: none;
+  transition: opacity var(--nk-t-fast) var(--nk-ease),
+    translate var(--nk-t-fast) var(--nk-ease),
+    display var(--nk-t-fast) allow-discrete;
+}
+
+/* 动态显隐表单行双向平滑收展，避免切服务商 / 声音设计时零毫秒塌陷 */
+#voiceSourceRow,
+#cloneMethodRow,
+#refLanguageRow,
+#vllmRefTextRow {
+  block-size: auto;
+  opacity: 1;
+  overflow: visible;
+  transition: block-size var(--nk-t-base) var(--nk-ease),
+    margin-bottom var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-fast) var(--nk-ease),
+    overflow 0s var(--nk-t-base) allow-discrete;
+}
+
+@starting-style {
+  #voiceSourceRow:not([style*="display: none"]),
+  #cloneMethodRow:not([style*="display: none"]),
+  #refLanguageRow:not([style*="display: none"]),
+  #vllmRefTextRow:not([style*="display: none"]) {
+    block-size: 0;
+    margin-bottom: 0;
+    opacity: 0;
+    overflow: clip;
+  }
+}
+
+#voiceSourceRow[style*="display: none"],
+#cloneMethodRow[style*="display: none"],
+#refLanguageRow[style*="display: none"],
+#vllmRefTextRow[style*="display: none"] {
+  block-size: 0;
+  margin-bottom: 0;
+  opacity: 0;
+  overflow: clip;
+  pointer-events: none;
+  transition: block-size var(--nk-t-base) var(--nk-ease),
+    margin-bottom var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-fast) var(--nk-ease),
+    overflow 0s allow-discrete,
+    display var(--nk-t-base) allow-discrete;
 }
 
 .voice-design-section .field-row {
@@ -865,19 +975,55 @@ button.api-provider-dropdown-option:disabled {
   cursor: not-allowed;
 }
 
+@keyframes vc-preview-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes vc-preview-pulse {
+  0%, 100% { opacity: .68; transform: scale(.92); }
+  50% { opacity: 1; transform: scale(1.06); }
+}
+
+.voice-preview-btn[data-preview-state="loading"],
 .voice-preview-btn[data-preview-state="loading"]:disabled {
+  opacity: .9;
   cursor: progress;
+  pointer-events: auto;
+  background: color-mix(in srgb, var(--nk-primary) 24%, transparent);
+}
+
+.voice-preview-btn[data-preview-state="loading"]::before {
+  content: "";
+  flex: none;
+  width: 13px;
+  height: 13px;
+  border: 2px solid color-mix(in srgb, currentColor 28%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: vc-preview-spin .85s linear infinite;
 }
 
 .voice-preview-btn[data-preview-state="playing"],
 .voice-preview-btn[data-preview-state="playing"]:disabled {
-  background: var(--nk-lit);
+  background-color: transparent;
+  background-image: var(--nk-lit);
   color: var(--nk-on-lit);
   border-color: transparent;
-  box-shadow: var(--nk-lit-glow);
+  box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
   opacity: 1;
   cursor: progress;
   pointer-events: auto;
+}
+
+.voice-preview-btn[data-preview-state="playing"]::before {
+  content: "";
+  flex: none;
+  width: 14px;
+  height: 14px;
+  background: currentColor;
+  -webkit-mask: var(--vc-ico-wave) center / contain no-repeat;
+          mask: var(--vc-ico-wave) center / contain no-repeat;
+  animation: vc-preview-pulse 1.2s ease-in-out infinite;
 }
 
 /* 以线性矢量图标替代白/亮蓝老 PNG，仅在包含原 <img> 时展示 */
@@ -950,18 +1096,36 @@ button.api-provider-dropdown-option:disabled {
   }
 }
 
-/* ---------- 弹窗 1：API 未设置弹窗 (#noApiModal) ---------- */
-.no-api-modal-overlay {
+/* ---------- 弹窗 1 & 2：API 未设置弹窗 (#noApiModal) 与智能静音移除弹窗 (#silenceModal) ---------- */
+.no-api-modal-overlay,
+.silence-modal-overlay {
   position: fixed;
   inset: 0;
   background: var(--nk-scrim);
   -webkit-backdrop-filter: blur(6px);
           backdrop-filter: blur(6px);
-  z-index: var(--nk-z-dialog);
   display: flex;
   align-items: center;
   justify-content: center;
   padding: var(--nk-s-5);
+  z-index: var(--nk-z-dialog);
+  opacity: 1;
+  transition: opacity var(--nk-t-fast) var(--nk-ease);
+}
+
+@starting-style {
+  .no-api-modal-overlay:not([style*="display: none"]),
+  .silence-modal-overlay:not([style*="display: none"]) {
+    opacity: 0;
+  }
+}
+
+.no-api-modal-overlay[style*="display: none"],
+.silence-modal-overlay[style*="display: none"] {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--nk-t-fast) var(--nk-ease),
+    display var(--nk-t-fast) allow-discrete;
 }
 
 .no-api-modal {
@@ -973,7 +1137,22 @@ button.api-provider-dropdown-option:disabled {
   width: 100%;
   text-align: center;
   box-shadow: var(--nk-shadow-2);
-  animation: nk-rise var(--nk-t-base) var(--nk-ease) both;
+  opacity: 1;
+  translate: 0 0;
+  transition: opacity var(--nk-t-fast) var(--nk-ease),
+    translate var(--nk-t-base) var(--nk-ease);
+}
+
+@starting-style {
+  .no-api-modal-overlay:not([style*="display: none"]) .no-api-modal {
+    opacity: 0;
+    translate: 0 var(--nk-rise-shift, 14px);
+  }
+}
+
+.no-api-modal-overlay[style*="display: none"] .no-api-modal {
+  opacity: 0;
+  translate: 0 6px;
 }
 
 .no-api-modal p {
@@ -993,20 +1172,6 @@ button.api-provider-dropdown-option:disabled {
   margin: 12px auto 0;
 }
 
-/* ---------- 弹窗 2：智能静音移除弹窗 (#silenceModal) ---------- */
-.silence-modal-overlay {
-  position: fixed;
-  inset: 0;
-  background: var(--nk-scrim);
-  -webkit-backdrop-filter: blur(6px);
-          backdrop-filter: blur(6px);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: var(--nk-s-5);
-  z-index: var(--nk-z-dialog);
-}
-
 .silence-modal {
   background: var(--nk-surface-solid);
   border: var(--nk-stroke) solid var(--nk-line-strong);
@@ -1014,7 +1179,22 @@ button.api-provider-dropdown-option:disabled {
   width: min(440px, 100%);
   box-shadow: var(--nk-shadow-2);
   overflow: hidden;
-  animation: nk-rise var(--nk-t-base) var(--nk-ease) both;
+  opacity: 1;
+  translate: 0 0;
+  transition: opacity var(--nk-t-fast) var(--nk-ease),
+    translate var(--nk-t-base) var(--nk-ease);
+}
+
+@starting-style {
+  .silence-modal-overlay:not([style*="display: none"]) .silence-modal {
+    opacity: 0;
+    translate: 0 var(--nk-rise-shift, 14px);
+  }
+}
+
+.silence-modal-overlay[style*="display: none"] .silence-modal {
+  opacity: 0;
+  translate: 0 6px;
 }
 
 .silence-modal-header {
@@ -1265,31 +1445,14 @@ button.api-provider-dropdown-option:disabled {
   padding: var(--nk-s-3) var(--nk-s-6) var(--nk-s-5);
 }
 
+/* 试听失败提示确认按钮直接复用 .nk-btn.nk-btn--primary，此处仅保底宽度 */
 .voice-preview-notice-ok {
   min-width: 112px;
-  height: 40px;
-  padding: 0 22px;
-  border: 0;
-  border-radius: var(--nk-r-pill);
-  background: var(--nk-lit) border-box;
-  color: var(--nk-on-lit);
-  box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
-  font: 500 var(--nk-fs-md)/1 var(--nk-font);
-  letter-spacing: calc(var(--nk-ls, 1) * .12em);
-  cursor: pointer;
-  transition: filter var(--nk-t-base) ease, transform var(--nk-t-fast) var(--nk-ease);
-}
-
-.voice-preview-notice-ok:hover {
-  filter: var(--nk-hover);
-}
-
-.voice-preview-notice-ok:active {
-  transform: scale(var(--nk-press));
 }
 
 /* ---------- 弹窗 4：远程音色导入 / 覆写 / 状态恢复弹窗 (.remote-voice-*) ---------- */
-.remote-voice-overlay {
+.remote-voice-overlay,
+.remote-voice-overlay--ghost {
   position: fixed;
   inset: 0;
   z-index: calc(var(--nk-z-dialog) + 10);
@@ -1302,7 +1465,12 @@ button.api-provider-dropdown-option:disabled {
           backdrop-filter: blur(6px);
 }
 
-.remote-voice-dialog {
+.remote-voice-overlay {
+  animation: vc-backdrop-fade-in var(--nk-t-fast) var(--nk-ease) both;
+}
+
+.remote-voice-dialog,
+.remote-voice-dialog--ghost {
   width: min(820px, 100%);
   max-height: calc(100dvh - 40px);
   overflow: auto;
@@ -1313,6 +1481,9 @@ button.api-provider-dropdown-option:disabled {
   border: var(--nk-stroke) solid var(--nk-line-strong);
   border-radius: var(--nk-r-panel);
   box-shadow: var(--nk-shadow-2);
+}
+
+.remote-voice-dialog {
   animation: nk-rise var(--nk-t-base) var(--nk-ease) both;
 }
 
@@ -1321,6 +1492,8 @@ button.api-provider-dropdown-option:disabled {
   align-items: center;
   justify-content: space-between;
   gap: var(--nk-s-3);
+  padding-bottom: var(--nk-s-3);
+  border-bottom: 1px solid var(--nk-line);
 }
 
 .remote-voice-header h3 {
@@ -1330,53 +1503,20 @@ button.api-provider-dropdown-option:disabled {
   letter-spacing: var(--nk-type-title-track);
 }
 
-.remote-voice-close {
-  background: var(--nk-surface-2);
-  color: var(--nk-ink-2);
-  border: 0;
-  border-radius: var(--nk-r-pill);
-  cursor: pointer;
-  height: 32px;
-  padding: 0 14px;
-  font: 500 var(--nk-fs-sm)/1 var(--nk-font);
-  transition: background-color var(--nk-t-base) ease, color var(--nk-t-base) ease;
+/* 所有弹窗内按钮统一复用 neko-ui.css 5 档 .nk-btn 变体，本文件只管间距与布局定位 */
+.remote-voice-dialog .remote-voice-link,
+.remote-voice-dialog--ghost .remote-voice-link {
+  margin: 12px 8px 0 0;
 }
 
-.remote-voice-close:hover {
-  background: var(--nk-primary-soft);
-  color: var(--nk-primary-ink-base);
-}
-
-.remote-voice-dialog .remote-voice-link {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 36px;
-  max-width: 100%;
-  box-sizing: border-box;
-  margin: 12px 10px 0 0;
-  padding: 0 16px;
-  border: var(--nk-stroke) solid var(--nk-edge);
-  border-radius: var(--nk-r-pill);
-  background: var(--nk-surface-2);
-  color: var(--nk-primary-ink-base);
-  font: 500 var(--nk-fs-sm)/1 var(--nk-font);
-  cursor: pointer;
-  transition: filter var(--nk-t-base) ease, border-color var(--nk-t-base) ease;
-}
-
-.remote-voice-dialog .remote-voice-link:hover:not(:disabled) {
-  border-color: var(--nk-primary);
-  filter: var(--nk-hover);
-}
-
-.remote-voice-dialog .remote-voice-link:disabled {
-  opacity: .5;
-  cursor: not-allowed;
+.remote-voice-dialog .remote-voice-more,
+.remote-voice-dialog--ghost .remote-voice-more {
+  margin: 10px 8px 0 0;
 }
 
 .remote-voice-provider,
 .remote-voice-hint {
+  margin: var(--nk-s-3) 0 0;
   color: var(--nk-ink-2);
   font: var(--nk-type-hint);
   letter-spacing: var(--nk-type-hint-track);
@@ -1384,6 +1524,7 @@ button.api-provider-dropdown-option:disabled {
 
 .remote-voice-toolbar {
   display: flex;
+  align-items: center;
   gap: var(--nk-s-3);
   margin: var(--nk-s-4) 0;
 }
@@ -1393,8 +1534,15 @@ button.api-provider-dropdown-option:disabled {
   min-width: 0;
 }
 
+.remote-voice-toolbar .nk-btn {
+  flex: none;
+  height: 38px;
+}
+
 .remote-voice-dialog input[type="text"],
-.remote-voice-dialog input[type="search"] {
+.remote-voice-dialog input[type="search"],
+.remote-voice-dialog--ghost input[type="text"],
+.remote-voice-dialog--ghost input[type="search"] {
   box-sizing: border-box;
   height: 38px;
   padding: 0 14px;
@@ -1403,6 +1551,7 @@ button.api-provider-dropdown-option:disabled {
   font: var(--nk-fw-text) var(--nk-fs-sm)/1.4 var(--nk-font);
   background: var(--nk-surface-2);
   color: var(--nk-ink);
+  transition: border-color var(--nk-t-base) ease, box-shadow var(--nk-t-base) ease;
 }
 
 .remote-voice-dialog input[type="text"]:focus,
@@ -1412,50 +1561,165 @@ button.api-provider-dropdown-option:disabled {
   box-shadow: 0 0 0 4px var(--nk-primary-soft);
 }
 
+.remote-voice-dialog input[type="file"] {
+  padding: 8px 12px;
+  border: var(--nk-stroke) dashed var(--nk-line-strong);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-2);
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+}
+
+.remote-voice-dialog input[type="file"]::file-selector-button {
+  height: 32px;
+  margin-inline-end: 12px;
+  padding: 0 14px;
+  border: var(--nk-stroke) solid var(--nk-edge);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-solid);
+  color: var(--nk-primary-ink-base);
+  font: 500 var(--nk-fs-sm)/1 var(--nk-font);
+  letter-spacing: calc(var(--nk-ls, 1) * .1em);
+  cursor: pointer;
+  transition: filter var(--nk-t-base) ease, transform var(--nk-t-fast) var(--nk-ease);
+}
+
+.remote-voice-dialog input[type="file"]::file-selector-button:hover {
+  filter: var(--nk-hover);
+}
+
 .remote-voice-table-scroll {
   overflow: auto;
   max-height: 340px;
   border: 1px solid var(--nk-line);
   border-radius: var(--nk-r-ctl);
+  background: var(--nk-card);
+  animation: nk-content-swap var(--nk-t-fast) var(--nk-ease) backwards;
 }
 
-.remote-voice-table {
+.remote-voice-table,
+.remote-voice-table--ghost {
   width: 100%;
   border-collapse: collapse;
   font: var(--nk-type-hint);
 }
 
-.remote-voice-table th {
-  text-align: left;
-  background: var(--nk-surface-2);
-  color: var(--nk-ink);
-  font-weight: 500;
+.remote-voice-table th,
+.remote-voice-table--ghost th {
   position: sticky;
   top: 0;
+  z-index: 1;
+  text-align: left;
+  white-space: nowrap;
+  background: var(--nk-surface-2);
+  color: var(--nk-ink);
+  font: 500 var(--nk-fs-sm)/1.3 var(--nk-font);
+  letter-spacing: var(--nk-type-row-track);
 }
 
 .remote-voice-table th,
-.remote-voice-table td {
-  padding: 11px 10px;
+.remote-voice-table td,
+.remote-voice-table--ghost th,
+.remote-voice-table--ghost td {
+  padding: 11px 12px;
   border-bottom: 1px solid var(--nk-line);
+  vertical-align: middle;
+}
+
+.remote-voice-table th:first-child,
+.remote-voice-table td:first-child,
+.remote-voice-table--ghost th:first-child,
+.remote-voice-table--ghost td:first-child {
+  width: 56px;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.remote-voice-table th:last-child,
+.remote-voice-table td:last-child,
+.remote-voice-table--ghost th:last-child,
+.remote-voice-table--ghost td:last-child {
+  white-space: nowrap;
+  text-align: right;
+}
+
+.remote-voice-table tbody tr {
+  transition: background-color var(--nk-t-fast) ease;
+}
+
+.remote-voice-table tbody tr:hover {
+  background: var(--nk-primary-soft);
+}
+
+.remote-voice-table tbody tr:has(input[type="radio"]:checked) {
+  background: color-mix(in srgb, var(--nk-primary) 22%, transparent);
+}
+
+.remote-voice-table tbody tr:last-child td {
+  border-bottom: 0;
 }
 
 .remote-voice-id {
   overflow-wrap: anywhere;
   font: 400 var(--nk-fs-xs)/1.5 var(--nk-font-mono);
+  color: var(--nk-ink-2);
 }
 
 .remote-voice-table .remote-voice-id {
-  max-width: 220px;
+  max-width: 240px;
 }
 
 .remote-voice-table input[type="radio"] {
-  accent-color: var(--nk-primary);
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  border: var(--nk-stroke) solid var(--nk-edge);
+  border-radius: 50%;
+  background: var(--nk-surface-solid);
+  cursor: pointer;
+  vertical-align: middle;
+  transition: border-color var(--nk-t-fast) ease, box-shadow var(--nk-t-fast) ease,
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+.remote-voice-table input[type="radio"]::after {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--nk-primary);
+  scale: 0;
+  transition: scale var(--nk-t-fast) var(--nk-ease);
+}
+
+.remote-voice-table input[type="radio"]:hover:not(:disabled) {
+  border-color: var(--nk-primary);
+  box-shadow: 0 0 0 4px var(--nk-primary-soft);
+}
+
+.remote-voice-table input[type="radio"]:checked {
+  border-color: var(--nk-primary);
+  box-shadow: var(--nk-lit-glow);
+}
+
+.remote-voice-table input[type="radio"]:checked::after {
+  scale: 1;
+}
+
+.remote-voice-table input[type="radio"]:disabled {
+  opacity: .42;
+  cursor: not-allowed;
 }
 
 .remote-voice-manual {
   display: grid;
   gap: var(--nk-s-4);
+  margin-top: var(--nk-s-4);
+  animation: nk-content-swap var(--nk-t-fast) var(--nk-ease) backwards;
 }
 
 .remote-voice-field {
@@ -1469,16 +1733,25 @@ button.api-provider-dropdown-option:disabled {
 .remote-voice-footer {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   justify-content: flex-end;
   gap: var(--nk-s-3);
-  margin-top: var(--nk-s-5);
+  margin-top: var(--nk-s-4);
+  padding-top: var(--nk-s-4);
+  border-top: 1px solid var(--nk-line);
 }
 
 .remote-voice-status {
   min-height: 20px;
+  margin: var(--nk-s-3) 0 0;
   font: var(--nk-type-hint);
   color: var(--nk-ink-2);
   overflow-wrap: anywhere;
+}
+
+.remote-voice-status:empty {
+  min-height: 0;
+  margin-top: 0;
 }
 
 .remote-voice-error,
@@ -1556,9 +1829,37 @@ button.api-provider-dropdown-option:disabled {
   .voice-preview-notice-backdrop,
   .voice-preview-notice-backdrop.is-closing,
   .voice-preview-notice-card,
+  .remote-voice-overlay,
   .remote-voice-dialog,
+  .remote-voice-table-scroll,
+  .remote-voice-manual,
+  .voice-preview-btn[data-preview-state="loading"]::before,
+  .voice-preview-btn[data-preview-state="playing"]::before,
   .error-flash,
   .field-row input.input-error-flash {
     animation: none !important;
+  }
+
+  .alibaba-api-notice,
+  .alibaba-api-notice[style*="display: none"],
+  .clone-section,
+  .clone-section[style*="display: none"],
+  #voiceSourceRow,
+  #cloneMethodRow,
+  #refLanguageRow,
+  #vllmRefTextRow,
+  #voiceSourceRow[style*="display: none"],
+  #cloneMethodRow[style*="display: none"],
+  #refLanguageRow[style*="display: none"],
+  #vllmRefTextRow[style*="display: none"],
+  .remote-voice-entry,
+  .remote-voice-entry[hidden],
+  .no-api-modal-overlay,
+  .no-api-modal-overlay[style*="display: none"],
+  .no-api-modal,
+  .silence-modal-overlay,
+  .silence-modal-overlay[style*="display: none"],
+  .silence-modal {
+    transition: none !important;
   }
 }
