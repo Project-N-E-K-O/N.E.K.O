@@ -170,6 +170,12 @@ class VRMAnimation {
         }
         if (this.lipSyncActive && this.analyser) {
             this._updateLipSync(updateDelta);
+        } else {
+            const model = this.manager.currentModel;
+            const mouthOpen = window.appMutedLipSync?.mouthOpenFor('vrm', model);
+            if (mouthOpen != null && model?.vrm?.expressionManager) {
+                this._applyMouthOpen(model.vrm.expressionManager, mouthOpen);
+            }
         }
 
         if (this.manager?.interaction && typeof this.manager.interaction.updateModelBoundsCache === 'function') {
@@ -1056,7 +1062,10 @@ class VRMAnimation {
         const targetWeight = Math.min(1.0, volume / 128.0);
 
         this.currentMouthWeight += (targetWeight - this.currentMouthWeight) * (12.0 * delta);
-        const finalWeight = Math.max(0, this.currentMouthWeight);
+        this._applyMouthOpen(expressionManager, Math.max(0, this.currentMouthWeight));
+    }
+
+    _applyMouthOpen(expressionManager, mouthOpen) {
         const mouthOpenName = this._mouthExpressionName('aa');
 
         // 待机 VRMA 的 mixer.update 可能在本帧已写入 ih/ou/ee/oh 等口型轨道；
@@ -1077,7 +1086,7 @@ class VRMAnimation {
         }
 
         try {
-            expressionManager.setValue(mouthOpenName, finalWeight);
+            expressionManager.setValue(mouthOpenName, mouthOpen);
         } catch (e) {
             if (!this._lipSyncWarnedNames.has(mouthOpenName)) {
                 this._lipSyncWarnedNames.add(mouthOpenName);

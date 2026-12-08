@@ -423,6 +423,14 @@ export interface Landing {
   pending_delivery?: boolean
 }
 
+export interface WorktreePullRequest {
+  url: string
+  number: number
+  state: 'draft' | 'open' | 'closed' | 'merged' | 'unavailable'
+  checks: 'checksPassed' | 'checksFailed' | 'checksPending' | null
+  review: 'approved' | 'changesRequested' | 'reviewRequired' | null
+}
+
 /**
  * What becomes of work that waits for a familiar busy with something else, in a project without a
  * leader: `ask` the user whether another is to do it in a worktree of its own, `open` another
@@ -714,6 +722,8 @@ export const listWorktrees = (project?: string | null) =>
 /** Merge what it holds into the project's directory, or commit to a branch / open a PR when `payload` specifies it. */
 export const landWorktree = (id: string, payload?: LandWorktreePayload) =>
   send<Landing>('post', tree(id, 'land'), payload, undefined, payload && payload.strategy && payload.strategy !== 'working_files' ? LAND_TIMEOUT_MS : undefined)
+export const getFamiliarPullRequest = (sessionId: string) =>
+  get<{ pull_request: WorktreePullRequest | null }>(`/console/familiars/${encodeURIComponent(sessionId)}/pull-request`)
 /** Remove it with what it holds. */
 export const discardWorktree = (id: string) => send<{ removed: boolean }>('post', tree(id, 'discard'))
 /** Leave it to the user: nothing reminds of it any more. */

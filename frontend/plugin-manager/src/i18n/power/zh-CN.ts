@@ -1122,6 +1122,20 @@ const messages: PowerMessages = {
     },
   },
   trees: {
+    pullRequest: {
+      link: '最近一次 GitHub 交付 · PR #{number}',
+      draft: '草稿',
+      open: '进行中',
+      closed: '已关闭',
+      merged: '已合并',
+      unavailable: '暂时无法获取状态',
+      checksPassed: 'CI 已通过',
+      checksFailed: 'CI 未通过',
+      checksPending: 'CI 等待或运行中',
+      approved: '已批准',
+      changesRequested: '有修改请求',
+      reviewRequired: '等待评审',
+    },
     states: {
       making: '正在建副本', active: '在自己的副本里干活', landing: '办完了，正在合回', resolving: '撞了，它在自己合',
       held: '办完了，等你点合回', unlanded: '没合回去，等你决定', kept: '你说自己处理',

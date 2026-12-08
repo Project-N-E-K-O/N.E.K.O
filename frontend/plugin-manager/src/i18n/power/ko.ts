@@ -1122,6 +1122,20 @@ const messages: PowerMessages = {
     },
   },
   trees: {
+    pullRequest: {
+      link: '최근 GitHub 제출 · PR #{number}',
+      draft: '초안',
+      open: '열림',
+      closed: '닫힘',
+      merged: '병합됨',
+      unavailable: '상태를 가져올 수 없음',
+      checksPassed: 'CI 통과',
+      checksFailed: 'CI 실패',
+      checksPending: 'CI 진행 중',
+      approved: '승인됨',
+      changesRequested: '변경 요청됨',
+      reviewRequired: '리뷰 필요',
+    },
     states: {
       making: '사본 만드는 중', active: '자기 사본에서 작업 중', landing: '끝남, 병합 중', resolving: '충돌, 직접 해결 중',
       held: '끝남, 병합 대기', unlanded: '병합 안 됨, 결정 대기', kept: '직접 처리',

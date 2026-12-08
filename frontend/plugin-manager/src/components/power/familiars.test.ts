@@ -13,7 +13,7 @@ import ResumePane from './space/ResumePane.vue'
 
 const api = vi.hoisted(() => ({
   getTemplates: vi.fn(), draftFamiliar: vi.fn(), makeFamiliar: vi.fn(), pickDirectory: vi.fn(),
-  getProjectBoard: vi.fn(), writeCard: vi.fn(), changeDuty: vi.fn(), tellCommission: vi.fn(), answerCommission: vi.fn(),
+  getProjectBoard: vi.fn(), getFamiliarPullRequest: vi.fn(), writeCard: vi.fn(), changeDuty: vi.fn(), tellCommission: vi.fn(), answerCommission: vi.fn(),
   stopCommission: vi.fn(),
   getTranscript: vi.fn(), getSessionUsage: vi.fn(),
   // Nobody is shelved, and nothing is on record, unless a test says so.
@@ -44,7 +44,7 @@ async function mount(component: Component, props: Record<string, unknown> = {}) 
   const state = reactive({ props })
   const app = createApp({ render: () => h(component, state.props) })
   app.use(ElementPlus)
-  app.use(createI18n({ legacy: false, locale: 'en-US', messages: { 'en-US': { power: words, common: { cancel: 'Cancel' } } } }))
+  app.use(createI18n({ legacy: false, locale: 'en-US', messages: { 'en-US': { power: words, common: { cancel: 'Cancel', refresh: 'Refresh', retry: 'Retry' } } } }))
   app.mount(container)
   cleanup = () => { app.unmount(); container.remove() }
   await flush()
@@ -72,6 +72,7 @@ beforeEach(() => {
     constructor(callback: MutationCallback) { super(callback); markRaw(this) }
   })
   vi.clearAllMocks()
+  api.getFamiliarPullRequest.mockResolvedValue({ pull_request: null })
   api.getLibrary.mockResolvedValue({ familiars: [], total: 0 })
   api.getResume.mockResolvedValue(null)
   api.listProjects.mockResolvedValue({ projects: [] })
@@ -195,6 +196,62 @@ describe('making a familiar', () => {
 })
 
 describe('a familiar up close', () => {
+  it('keeps the latest GitHub PR visible after delivery and refreshes its state', async () => {
+    const url = 'https://github.com/org/repo/pull/42'
+    const delivered = { url, number: 42, state: 'open', checks: 'checksFailed', review: 'changesRequested' }
+    api.getProjectBoard.mockResolvedValue(boardOf([card(), card({ id: 's2' })]))
+    api.getFamiliarPullRequest
+      .mockResolvedValueOnce({ pull_request: delivered })
+      .mockResolvedValueOnce({ pull_request: { ...delivered, state: 'merged', checks: null, review: null } })
+    const { state } = await mount(FamiliarsPane, { project: 'Ledger tool', selectedId: 's1' })
+    const panel = byTest('familiar-pull-request')
+    expect(panel?.querySelector('a')?.getAttribute('href')).toBe(url)
+    expect(panel?.textContent).toContain(words.trees.pullRequest.checksFailed)
+    expect(panel?.textContent).toContain(words.trees.pullRequest.changesRequested)
+    await click(panel?.querySelector('button'))
+    expect(panel?.textContent).toContain(words.trees.pullRequest.merged)
+    state.props = { project: 'Ledger tool', selectedId: 's2' }
+    await flush()
+    expect(api.getFamiliarPullRequest).toHaveBeenLastCalledWith('s2')
+    expect(byTest('familiar-pull-request')).toBeNull()
+  })
+
+  it('loads and refreshes the GitHub PR for a familiar off the board', async () => {
+    const url = 'https://github.com/org/repo/pull/76'
+    const delivered = { url, number: 76, state: 'draft', checks: null, review: null }
+    api.getProjectBoard.mockResolvedValue(boardOf([card()]))
+    api.getTranscript.mockResolvedValue({ readable: true, before: null, entries: [] })
+    api.getFamiliarPullRequest
+      .mockResolvedValueOnce({ pull_request: delivered })
+      .mockResolvedValueOnce({ pull_request: { ...delivered, state: 'open' } })
+    await mount(FamiliarsPane, { project: 'Ledger tool', selectedId: 's7' })
+    const panel = byTest('familiar-past')?.querySelector('[data-testid="familiar-pull-request"]')
+    expect(panel?.querySelector('a')?.getAttribute('href')).toBe(url)
+    expect(panel?.textContent).toContain(words.trees.pullRequest.draft)
+    await click(panel?.querySelector('button'))
+    expect(api.getFamiliarPullRequest.mock.calls).toEqual([['s7'], ['s7']])
+    expect(panel?.textContent).toContain(words.trees.pullRequest.open)
+  })
+
+  it.each([
+    ['s1', { url: 'https://github.com/org/repo/pull/76', number: 76, state: 'draft', checks: null, review: null }],
+    ['s7', null],
+  ] as const)('allows retry after the initial PR query fails for %s', async (sessionId, delivered) => {
+    api.getProjectBoard.mockResolvedValue(boardOf([card()]))
+    api.getTranscript.mockResolvedValue({ readable: true, before: null, entries: [] })
+    api.getFamiliarPullRequest.mockRejectedValueOnce(refusal('server_error', {}, 500))
+      .mockResolvedValueOnce({ pull_request: delivered })
+    await mount(FamiliarsPane, { project: 'Ledger tool', selectedId: sessionId })
+    const panel = byTest('familiar-pull-request')
+    expect(panel?.textContent).toContain(words.trees.pullRequest.unavailable)
+    expect(panel?.querySelector('a')).toBeNull()
+    expect(panel?.querySelector('button')?.textContent).toContain('Retry')
+    await click(panel?.querySelector('button'))
+    expect(api.getFamiliarPullRequest.mock.calls).toEqual([[sessionId], [sessionId]])
+    expect(byTest('familiar-pull-request')?.querySelector('a')?.getAttribute('href') ?? null).toBe(delivered?.url ?? null)
+    if (!delivered) expect(byTest('familiar-pull-request')).toBeNull()
+  })
+
   const selected = vi.fn()
   const show = (members: BoardCard[], selectedId = 's1') => {
     api.getProjectBoard.mockResolvedValue(boardOf(members))

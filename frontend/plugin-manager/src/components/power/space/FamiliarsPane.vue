@@ -4,7 +4,7 @@
     <!-- Of a project: one more familiar for it, and a leader where it has none. Not of the loose ones. -->
     <template v-if="project !== null && loaded && !error">
       <CrewTools :project="project" :has-leader="hasLeader" :lanlan-name="lanlanName" @changed="crewChanged" />
-      <ProjectTrees :project="project" :refresh="board?.revision" />
+      <ProjectTrees :project="project" :refresh="board?.revision" @pr-delivered="refreshDeliveredPullRequest" />
       <!-- Whether the project gets a leader, asked before the thing that brought it up starts anywhere: at no familiar yet. -->
       <div v-if="leaderAsks.length" class="besides" data-testid="leader-asks">
         <BesideAsk
@@ -40,6 +40,10 @@
          Said only of a board that was read, and that is the one the address means. -->
     <article v-if="offBoard" class="detail" :data-detail="selectedId" data-testid="familiar-past">
       <p class="muted">{{ t('power.space.familiars.notOnBoard') }}</p>
+      <FamiliarPullRequest
+        v-if="pullRequest || pullRequestReadFailed" :pull-request="pullRequest"
+        :loading="readingPullRequest" :failed="pullRequestReadFailed" @refresh="loadPullRequest"
+      />
       <div class="views" role="tablist">
         <button
           v-for="name in PAST_VIEWS"
@@ -104,7 +108,13 @@
 
       <!-- It works in a git worktree of its own, or left what it changed there for the user. -->
       <TreeActions v-if="selected.tree" :key="selected.tree.id" :tree="selected.tree" :title="selected.commission?.title" @changed="treeChanged" />
-      <p v-if="treeSaid.said && selected.tree?.id !== treeSaid.tree" class="muted" role="status" data-testid="tree-said">{{ treeSaid.said }}<a v-if="treeSaid.prUrl" :href="treeSaid.prUrl" target="_blank" rel="noopener noreferrer" class="pr-link" data-testid="tree-said-pr-link">{{ treeSaid.prUrl }}</a></p>
+      <p v-if="treeSaid.said && selected.tree?.id !== treeSaid.tree" class="muted" role="status" data-testid="tree-said">
+        {{ treeSaid.said }}<a v-if="treeSaid.prUrl && treeSaid.prUrl !== pullRequest?.url" :href="treeSaid.prUrl" target="_blank" rel="noopener noreferrer" class="pr-link" data-testid="tree-said-pr-link">{{ treeSaid.prUrl }}</a>
+      </p>
+      <FamiliarPullRequest
+        v-if="pullRequest || pullRequestReadFailed" :pull-request="pullRequest"
+        :loading="readingPullRequest" :failed="pullRequestReadFailed" @refresh="loadPullRequest"
+      />
 
       <!-- Whether another is to do what waits for it, busy with something else: drawn under it, not there yet. -->
       <div v-if="besides.length" class="besides">
@@ -270,10 +280,10 @@
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
-  askEphemeralCommission, changeDuty, consoleErrorCode, dismissFamiliar, getProjectBoard, getRoleModels, getTemplates,
+  askEphemeralCommission, changeDuty, consoleErrorCode, dismissFamiliar, getFamiliarPullRequest, getProjectBoard, getRoleModels, getTemplates,
   mergeFamiliar, redirectCommission, renameFamiliar, setFamiliarModel, stopCommission, tellCommission, writeCard,
 } from '@/api/console'
-import type { Board, BoardCard, FamiliarTemplate, RoleModelSlot } from '@/api/console'
+import type { Board, BoardCard, FamiliarTemplate, RoleModelSlot, WorktreePullRequest } from '@/api/console'
 import AskBox from '../AskBox.vue'
 import { answeringAs, describeAnswerError, rememberAsks, saysSomething } from '../ask'
 import type { GivenAnswer } from '../ask'
@@ -283,6 +293,7 @@ import FamiliarCard from '../home/FamiliarCard.vue'
 import { describeConsoleError } from '../powerFormat'
 import { sendAnswer } from '../useAskAnswers'
 import CrewTools from './CrewTools.vue'
+import FamiliarPullRequest from './FamiliarPullRequest.vue'
 import LibraryPane from './LibraryPane.vue'
 import ProjectTrees from './ProjectTrees.vue'
 import ResumePane from './ResumePane.vue'
@@ -318,6 +329,10 @@ rememberAsks()
 const answered = ref<{ id: string; said: string } | null>(null)
 // What came of the last thing done to its worktree: said after the worktree is gone from its card as well.
 const treeSaid = ref({ tree: '', said: '', prUrl: '' })
+const pullRequest = ref<WorktreePullRequest | null>(null)
+const readingPullRequest = ref(false)
+const pullRequestReadFailed = ref(false)
+let pullRequestRead = 0
 const busy = ref('')
 const sentence = ref('')
 const sideAnswer = ref<{ commissionId: string; text: string } | null>(null)
@@ -423,6 +438,7 @@ const resumeKey = computed(() => {
 const offBoard = computed(() => Boolean(
   loaded.value && board.value && !error.value && props.settled && props.selectedId && !selected.value,
 ))
+const pullRequestSessionId = computed(() => selected.value?.id ?? (offBoard.value ? props.selectedId : ''))
 const ask = computed(() => (selected.value?.state === 'waiting_user' ? selected.value.commission?.ask ?? null : null))
 // What it has done is its familiar's record: one another familiar started, and a copy, have none of
 // their own (what they did is part of the thing they were started for, or of the one they copy).
@@ -795,7 +811,32 @@ async function saveCard() {
 
 function treeChanged(tree: string, said: string, prUrl = '') {
   treeSaid.value = { tree, said, prUrl }
+  if (prUrl) void loadPullRequest()
   void load()
+}
+
+function refreshDeliveredPullRequest(sessionId: string) {
+  if (sessionId === pullRequestSessionId.value) void loadPullRequest()
+}
+
+async function loadPullRequest() {
+  const id = pullRequestSessionId.value
+  const read = ++pullRequestRead
+  readingPullRequest.value = Boolean(id)
+  if (!id) return
+  try {
+    const result = await getFamiliarPullRequest(id)
+    if (alive && read === pullRequestRead && pullRequestSessionId.value === id) {
+      pullRequest.value = result.pull_request
+      pullRequestReadFailed.value = false
+    }
+  } catch {
+    if (alive && read === pullRequestRead && pullRequestSessionId.value === id) {
+      pullRequestReadFailed.value = true
+    }
+  } finally {
+    if (alive && read === pullRequestRead) readingPullRequest.value = false
+  }
 }
 
 /** One more familiar, or a leader, was made: shown at once, and up close. */
@@ -833,6 +874,11 @@ watch(() => props.selectedId, () => {
   sideAnswer.value = null
   view.value = startingView()
   pastView.value = 'talk'
+})
+watch(pullRequestSessionId, () => {
+  pullRequest.value = null
+  pullRequestReadFailed.value = false
+  void loadPullRequest()
 })
 document.addEventListener('visibilitychange', onVisibility)
 onBeforeUnmount(() => {
