@@ -326,6 +326,23 @@ describe('the worktrees of a project that wait for the user', () => {
     expect(api.listWorktrees).toHaveBeenCalledTimes(2)
   })
 
+  it('keeps the PR link and stop action available outside the familiar board', async () => {
+    const prUrl = 'https://github.com/example/app/pull/9'
+    const reviewing = tree({ state: 'pr_open', reason: '', conflicts: [], pr_url: prUrl })
+    const kept = tree({ state: 'kept', reason: '', conflicts: [] })
+    api.listWorktrees.mockResolvedValueOnce({ worktrees: [reviewing] }).mockResolvedValue({ worktrees: [kept] })
+    api.keepWorktree.mockResolvedValue({ worktree: kept })
+
+    await mount(ProjectTrees, { project: 'App' })
+
+    expect(byTest('tree-pr-link')?.getAttribute('href')).toBe(prUrl)
+    await click(byTest('tree-stop-pr-waiting'))
+    expect(api.keepWorktree).toHaveBeenCalledWith(reviewing.id)
+    expect(byTest('tree-stop-pr-waiting')).toBeNull()
+    expect(byTest('trees-said')).toBeNull()
+    expect(byTest('tree-note')?.textContent).toBe(words.trees.keptNote)
+  })
+
   it('say what came of the last one dealt with, also once it is not listed any more', async () => {
     api.listWorktrees.mockResolvedValueOnce({ worktrees: [tree({ state: 'held', reason: 'ask' })] }).mockResolvedValue({ worktrees: [] })
     api.landWorktree.mockResolvedValue({ status: 'landed', files: [{ path: 'a.py' }], more: 0, conflicts: [], resolving: false, detail: '' })

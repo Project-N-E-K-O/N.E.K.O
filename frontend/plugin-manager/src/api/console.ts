@@ -379,6 +379,7 @@ export interface BoardTree {
   project_dir: string
   commission_id: string | null
   pr_target?: { remote: string; base_branch: string; repository: string }
+  pr_url?: string
 }
 
 /** A git worktree on record, as the list of them has it. */

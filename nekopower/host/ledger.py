@@ -1780,6 +1780,7 @@ class Tree:
             "created_at": self.created_at,
             "updated_at": self.updated_at,
             **({"pr_target": target} if (target := self.pr_target()) else {}),
+            **({"pr_url": self.pr_url} if self.state == TREE_WAITING_FOR_PR and self.pr_url else {}),
         }
 
 
@@ -3015,10 +3016,14 @@ class Ledger:
         return any(same_directory(workdir, tree["workdir"]) for tree in trees)
 
     async def awaits_project_pr(self, commission_id: str) -> bool:
-        """Return whether the current worktree is awaiting its project's PR."""
+        """Return whether GitHub delivery prevents the commission from resuming."""
         def read(conn: sqlite3.Connection) -> bool:
-            current = conn.execute("SELECT workdir FROM commissions WHERE id = ?", (commission_id,)).fetchone()
-            return current is not None and self._awaits_project_pr(conn, commission_id, current["workdir"])
+            current = conn.execute("SELECT workdir, status FROM commissions WHERE id = ?", (commission_id,)).fetchone()
+            # A working commission can receive follow-ups during automatic inspection, which also uses "landing".
+            return (
+                current is not None and current["status"] in ("blocked", "failed", "queued")
+                and self._awaits_project_pr(conn, commission_id, current["workdir"])
+            )
 
         return await self.run(read)
 

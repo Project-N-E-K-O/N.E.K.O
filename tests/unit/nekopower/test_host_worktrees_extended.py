@@ -929,7 +929,8 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
             assert Path(review.path).is_dir()
             assert (await host.ledger.get(tree.commission_id)).status == "blocked"
             assert (await host.latest_worktree_pull_request(member["session_id"]))["url"] == pr_url
-            assert (await host.worktrees(project="Demo"))[0]["state"] == "pr_open"
+            listed_tree, = await host.worktrees(project="Demo")
+            assert (listed_tree["state"], listed_tree["pr_url"]) == ("pr_open", pr_url)
 
             if final_pr_state == "merged":
                 # A resume can queue while startup is recovering an interrupted delivery.

@@ -1770,6 +1770,44 @@ async def test_what_goes_on_with_one_that_ended_takes_it_as_it_ended(server, hos
     assert (receipt.kind, told) == ("told", ["c1"])
 
 
+async def test_follow_up_reaches_working_task_during_project_pr_inspection(
+    server, hosts, tmp_path, monkeypatch,
+):
+    from nekopower.host.decision import Triage
+
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
+    workdir = str(tmp_path / "worktree")
+    session = await host.ledger.create_session(lanlan_name="Lan", name="Exports", kind="single", workdir=workdir)
+    commission, _ = await host.ledger.create(
+        lanlan_name="Lan", title="修复导出", dispatch_text="修复导出", source="dispatch",
+        route="task_agent", workdir=workdir, session_id=session.id,
+    )
+    assert (await host.ledger.transition(commission.id, "working")).applied
+    await host.ledger.add_tree(
+        id="inspected-worktree", project_dir=str(tmp_path), path=workdir, workdir=workdir,
+        state="landing", commission_id=commission.id, pr_repository="github.com/acme/demo",
+    )
+
+    async def triage(_request: Any) -> Triage:
+        return Triage(kind="tell", targets=[commission.id])
+
+    told: list[tuple[str, str]] = []
+
+    async def tell(commission_id: str, text: str, **_kwargs: Any) -> bool:
+        told.append((commission_id, text))
+        return True
+
+    monkeypatch.setattr(host.brain._decision, "triage", triage)
+    monkeypatch.setattr(host.brain, "tell", tell)
+
+    text = "再补一个导出回归测试"
+    receipt = await _dispatch(host, text)
+
+    assert (receipt.kind, receipt.commission_id) == ("told", commission.id)
+    assert told == [(commission.id, text)]
+    assert [item.id for item in await host.ledger.select()] == [commission.id]
+
+
 @pytest.mark.parametrize(
     ("routing", "state", "review_starts_during_delivery"),
     [("tell", "blocked", False), ("continue", "failed", False), ("tell", "blocked", True)],
