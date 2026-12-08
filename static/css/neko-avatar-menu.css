@@ -406,7 +406,23 @@
   flex: none; align-self: stretch; display: flex; align-items: flex-start; justify-content: center; box-sizing: border-box;
   width: 40px; min-height: 0; height: auto; margin: 0; padding: var(--nk-share-check-top, 12px) 0 0;   /* 12px：勾选框的顶边和「屏幕共享」四个字的字顶齐平，和下面「空间音频」那一格同一个规矩 */
   border: 0; border-radius: var(--nk-r-row); background: none; box-shadow: none; overflow: visible; cursor: pointer;
-  transition: background-color var(--nk-t-base) ease, opacity var(--nk-t-base) ease;
+  transition: background-color var(--nk-t-base) ease, opacity var(--nk-t-base) var(--nk-ease),
+    width var(--nk-t-base) var(--nk-ease), visibility var(--nk-t-base) step-end;
+}
+/* 勾选框只在能用的时候出现（语音通话中，或者正在共享、正在启动；判断在 app-audio-capture.js）。
+   不能用时宽度收到 0、淡出，后面的名字同时挪回和下面两行设备入口对齐；收完 visibility 变 hidden，键盘和读屏都到不了 */
+.nk-orbs-host .neko-share-toggle-btn.neko-share-toggle-check[data-nk-share-available="false"] {
+  width: 0; opacity: 0; visibility: hidden; pointer-events: none;
+}
+.nk-orbs-host .neko-share-toggle-btn.neko-share-toggle-check:not([data-nk-share-available="false"]) {
+  transition-timing-function: ease, var(--nk-ease), var(--nk-ease), step-start;
+}
+.nk-orbs-host .neko-share-toggle-check + [data-neko-mic-main-action] { transition: padding-left var(--nk-t-base) var(--nk-ease) !important; }
+.nk-orbs-host .neko-share-toggle-check.is-instant,
+.nk-orbs-host .neko-share-toggle-check.is-instant + [data-neko-mic-main-action] { transition: none !important; }
+@media (prefers-reduced-motion: reduce) {
+  .nk-orbs-host .neko-share-toggle-check,
+  .nk-orbs-host .neko-share-toggle-check + [data-neko-mic-main-action] { transition: none !important; }
 }
 .nk-orbs-host .neko-share-toggle-check > :not(.nk-pawmark) { display: none !important; }
 .nk-orbs-host .neko-share-toggle-check:hover { background-color: var(--nk-primary-soft); box-shadow: none; }
@@ -415,7 +431,7 @@
 .nk-orbs-host .neko-share-toggle-check:active > .nk-pawmark { transform: scale(.86); }
 .nk-orbs-host .neko-share-toggle-check:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: -2px; }
 /* 行首有勾选框时，后面那一截的名字紧跟着它（和「空间音频」的名字左边对齐） */
-.nk-orbs-host .neko-share-toggle-check + [data-neko-mic-main-action] { padding-left: 0 !important; }
+.nk-orbs-host .neko-share-toggle-check:not([data-nk-share-available="false"]) + [data-neko-mic-main-action] { padding-left: 0 !important; }
 
 /* 锁：挂在圆钮栏下面的小圆钮。
    锁定状态原来的代码没有写成属性，这里从它已有的痕迹里读：

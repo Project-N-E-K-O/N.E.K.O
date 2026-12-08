@@ -511,7 +511,9 @@
             '.neko-share-toggle-mini.is-active .neko-share-toggle-knob{left:calc(100% - 21px);}',
             '.neko-share-toggle-btn.is-instant .neko-share-toggle-wave,.neko-share-toggle-btn.is-instant .neko-share-toggle-label,.neko-share-toggle-btn.is-instant .neko-share-toggle-knob{transition:none!important;}',
             '@media (prefers-reduced-motion:reduce){.neko-share-toggle-btn .neko-share-toggle-wave,.neko-share-toggle-btn .neko-share-toggle-label,.neko-share-toggle-btn .neko-share-toggle-knob{transition:none!important;}.neko-share-toggle-btn.is-sparkling .neko-share-toggle-spark{animation:none!important;}}',
-            '.neko-share-toggle-btn.is-busy{opacity:.6;cursor:default;}'
+            '.neko-share-toggle-btn.is-busy{opacity:.6;cursor:default;}',
+            // 勾选框不能用的时候不出现（她身边的语音面板里另有带过渡的写法，见 neko-avatar-menu.css）
+            '.neko-share-toggle-btn[data-nk-share-available="false"]{display:none;}'
         ].join('\n');
         document.head.appendChild(style);
     }
@@ -629,7 +631,17 @@
         var active = isScreenShareActive();
         shareToggleButtonRegistry.forEach(function (btn) {
             if (typeof btn._nekoSetShareActive === 'function') btn._nekoSetShareActive(active, !!instant);
+            if (typeof btn._nekoSyncShareAvailability === 'function') btn._nekoSyncShareAvailability(!!instant);
         });
+    }
+
+    // 语音面板「屏幕共享」那一行行首的勾选框只在能用的时候出现：语音通话中，或者正在共享、共享正在启动
+    // （通话已经结束也留着，保证随时能停掉共享）。正在处理这一下点击时也留着，不在手底下消失。
+    function isShareCheckAvailable(button) {
+        if (window.isRecording) return true;
+        if (isScreenShareActive()) return true;
+        if (typeof window.isScreenSharingStartPending === 'function' && window.isScreenSharingStartPending()) return true;
+        return !!button._nekoShareBusy;
     }
 
     function ensureShareToggleStateObserver() {
@@ -644,8 +656,16 @@
             }
             return;
         }
-        shareToggleStateObserver = new MutationObserver(function () { syncShareToggleButtons(false); });
+        var resync = function () { syncShareToggleButtons(false); };
+        shareToggleStateObserver = new MutationObserver(resync);
         shareToggleStateObserver.observe(target, { attributes: true, attributeFilter: ['class'] });
+        // 通话开始、结束：麦克风按钮的 class（active / recording）跟着变；通话标志真正落定时
+        // 麦克风占用（mic-lease-changed）也会变，开场成功时还有 neko:voice-session-started。
+        // 三处都接上，勾选框的出现和消失跟着它们走，不轮询
+        var mic = micButton();
+        if (mic) shareToggleStateObserver.observe(mic, { attributes: true, attributeFilter: ['class'] });
+        window.addEventListener('mic-lease-changed', resync);
+        window.addEventListener('neko:voice-session-started', resync);
     }
 
     function createScreenShareToggleButton(options) {
@@ -785,6 +805,27 @@
         }
 
         button.addEventListener('click', handleToggleClick);
+
+        if (check) {
+            // 不能用的时候整个收起来（样式在 neko-avatar-menu.css：宽度收到 0、淡出，后面的名字跟着挪回和设备行对齐）。
+            // 收起来以后键盘到不了、读屏也读不到。不加「先开语音通话」之类的提示：这一行也管她主动看哪块屏幕
+            button._nekoSyncShareAvailability = function (instant) {
+                var available = isShareCheckAvailable(button);
+                if (button._nekoShareAvailable === available) return;
+                button._nekoShareAvailable = available;
+                if (instant && button.isConnected) button.classList.add('is-instant');
+                button.dataset.nkShareAvailable = available ? 'true' : 'false';
+                button.inert = !available;
+                if (available) button.removeAttribute('aria-hidden');
+                else button.setAttribute('aria-hidden', 'true');
+                if (button.classList.contains('is-instant')) {
+                    void button.offsetWidth;
+                    button.classList.remove('is-instant');
+                }
+            };
+            // 刚建出来还没挂到页面上：按当时的状态直接画，不播过渡
+            button._nekoSyncShareAvailability(true);
+        }
 
         pruneShareToggleButtons();
         shareToggleButtonRegistry.push(button);
@@ -4115,7 +4156,13 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
             var MIC_ACTION_HOVER_KEEP_ZONE_PX = 16;
             var MIC_SCREEN_RETURN_CLOSE_DELAY_MS = 220;
             var MIC_SCREEN_RETURN_RECHECK_MS = 90;
+            // 悬停刚把子窗自动展开后的这段时间里点这一行，算作「打开」，不收回。
+            // 习惯点击打开的人，鼠标移上去到按下之间子窗已经被悬停打开了，这时收回会变成「一点就没」
+            var MIC_ACTION_HOVER_OPEN_CLICK_GRACE_MS = 600;
+            // 现在展开的是哪一行（打开中也算）。只经 setActiveMicActionKey 改，行的底色跟着它
             var activeMicActionKey = null;
+            // 鼠标现在在哪一行上。行的底色 = 鼠标在这一行上，或者它的子窗展开着（syncMicActionRowSurfaces）
+            var hoveredMicActionKey = null;
             var micActionHoverCollapseTimer = null;
             var micActionHoverOpenGeneration = 0;
             var micHoverPointer = null;
@@ -4381,11 +4428,33 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                 return !!(panel && panel.isConnected && panel.matches(':hover'));
             }
 
+            // 三行入口的底色和 aria-expanded 只在这里写：从「展开的是哪一行」和「鼠标在哪一行上」推出来
+            function syncMicActionRowSurfaces() {
+                leftColumn.querySelectorAll('[data-neko-mic-main-action]').forEach(function (button) {
+                    var key = button.dataset.nekoMicMainAction;
+                    var expanded = key === activeMicActionKey;
+                    var surface = button._nekoMicActionRow || button;
+                    surface.style.background = (expanded || key === hoveredMicActionKey)
+                        ? 'var(--neko-popup-hover)' : 'transparent';
+                    button.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+                });
+            }
+
+            function setActiveMicActionKey(key) {
+                activeMicActionKey = key;
+                syncMicActionRowSurfaces();
+            }
+
+            function setHoveredMicActionKey(key) {
+                hoveredMicActionKey = key;
+                syncMicActionRowSurfaces();
+            }
+
             function closeMicSubwindow() {
                 clearMicActionHoverCollapseTimer();
                 cancelMicScreenReturnCloseTimer();
                 micActionHoverOpenGeneration += 1;
-                activeMicActionKey = null;
+                setActiveMicActionKey(null);
                 discardCachedScreenMicSubwindow();
                 var ownerSelector = micPopup.id ? '[data-neko-sidepanel-owner="' + micPopup.id + '"]' : '.neko-mic-subwindow';
                 document.querySelectorAll(ownerSelector + '.neko-mic-subwindow').forEach(function (panel) {
@@ -4431,11 +4500,6 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                         return;
                     }
                     closeMicSubwindow();
-                    leftColumn.querySelectorAll(
-                        '[data-neko-mic-main-action-row], [data-neko-mic-main-action]'
-                    ).forEach(function (surface) {
-                        surface.style.background = 'transparent';
-                    });
                 }
                 micActionHoverCollapseTimer = setTimeout(attemptCollapse, MIC_ACTION_HOVER_COLLAPSE_MS);
             }
@@ -4485,11 +4549,6 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                         return;
                     }
                     closeMicSubwindow();
-                    leftColumn.querySelectorAll(
-                        '[data-neko-mic-main-action-row], [data-neko-mic-main-action]'
-                    ).forEach(function (surface) {
-                        surface.style.background = 'transparent';
-                    });
                 }, MIC_SCREEN_RETURN_CLOSE_DELAY_MS);
             });
 
@@ -4517,7 +4576,7 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                     }
                     return Promise.resolve(existing);
                 }
-                activeMicActionKey = actionKey;
+                setActiveMicActionKey(actionKey);
                 var generation = ++micActionHoverOpenGeneration;
                 return Promise.resolve(openFn(triggerEvent)).then(function () {
                     if (generation !== micActionHoverOpenGeneration || activeMicActionKey !== actionKey) return null;
@@ -4807,43 +4866,61 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                 button.appendChild(textWrap);
                 button.appendChild(arrow);
 
-                function actionSurface() {
-                    return button._nekoMicActionRow || button;
-                }
-
                 function openActionPanel(event) {
-                    actionSurface().style.background = 'var(--neko-popup-hover)';
                     return openMicActionPanel(actionKey, onClick, event).catch(function (error) {
                         console.error('[麦克风弹窗] 子窗口打开失败:', error);
                     });
                 }
 
+                button.setAttribute('aria-expanded', 'false');
                 // Resolve hover permission at event time: desktop bridges may
                 // arrive after rendering.
                 button.addEventListener('mouseenter', function (event) {
+                    // 没有外面那一行时按钮自己就是这一行
+                    if (!button._nekoMicActionRow) setHoveredMicActionKey(actionKey);
                     if (button._nekoMicHoverDismissed) return;
                     var openOnHover = typeof interactionOptions.openOnHover === 'function'
                         ? interactionOptions.openOnHover()
                         : interactionOptions.openOnHover !== false;
                     if (openOnHover) {
+                        // 记下悬停自动展开的时刻（已经开着的不算），点击时用来判断是不是刚被悬停打开
+                        if (activeMicActionKey !== actionKey) button._nekoMicHoverOpenedAt = Date.now();
                         openActionPanel(event);
                     } else {
                         clearMicActionHoverCollapseTimer();
-                        actionSurface().style.background = 'var(--neko-popup-hover)';
                     }
                 });
                 button.addEventListener('mouseleave', function (event) {
-                    button._nekoMicHoverDismissed = false;
                     // Shared rows own the full hover surface, including any
                     // sibling toggle. Their mouseleave handler closes the panel.
                     if (button._nekoMicActionRow) return;
-                    actionSurface().style.background = 'transparent';
+                    button._nekoMicHoverDismissed = false;
+                    if (hoveredMicActionKey === actionKey) setHoveredMicActionKey(null);
                     scheduleMicActionHoverCollapse(event);
                 });
+                // 点击（键盘的回车、空格也走这里）是切换：没展开就展开，展开着就收回。两个例外照样是「打开」：
+                // 悬停刚把它展开不久（MIC_ACTION_HOVER_OPEN_CLICK_GRACE_MS），
+                // 屏幕来源子窗还在「悬停时先不列、点了才列」的状态（点击是把来源列出来）
                 button.addEventListener('click', function (e) {
                     e.stopPropagation();
-                    button._nekoMicHoverDismissed = false;
-                    openActionPanel(e);
+                    if (activeMicActionKey !== actionKey) {
+                        button._nekoMicHoverDismissed = false;
+                        openActionPanel(e);
+                        return;
+                    }
+                    var panel = getOwnedMicSubwindow();
+                    var awaitingExplicitOpen = !!(panel
+                        && typeof panel._nekoIsAwaitingExplicitOpen === 'function'
+                        && panel._nekoIsAwaitingExplicitOpen());
+                    var justOpenedByHover = Date.now() - (button._nekoMicHoverOpenedAt || 0)
+                        < MIC_ACTION_HOVER_OPEN_CLICK_GRACE_MS;
+                    if (awaitingExplicitOpen || justOpenedByHover) {
+                        openActionPanel(e);
+                        return;
+                    }
+                    closeMicSubwindow();
+                    // 收回时鼠标还停在这一行上：等它离开这一行再回来才重新悬停展开（和点 × 关子窗同一个标记）
+                    if (hoveredMicActionKey === actionKey) button._nekoMicHoverDismissed = true;
                 });
                 return button;
             }
@@ -4876,11 +4953,15 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                     trailingControl.style.marginRight = '10px';
                     row.appendChild(trailingControl);
                 }
+                var rowKey = actionButton.dataset.nekoMicMainAction;
                 row.addEventListener('mouseenter', function () {
                     clearMicActionHoverCollapseTimer();
+                    setHoveredMicActionKey(rowKey);
                 });
                 row.addEventListener('mouseleave', function (event) {
-                    row.style.background = 'transparent';
+                    // 离开这一行：点击收回、点 × 关掉留下的「先别悬停展开」到此为止
+                    actionButton._nekoMicHoverDismissed = false;
+                    if (hoveredMicActionKey === rowKey) setHoveredMicActionKey(null);
                     scheduleMicActionHoverCollapse(event);
                 });
                 return row;
@@ -5202,6 +5283,12 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                             '[data-neko-screen-source-deferred-load]'
                         );
                         if (loadButton) loadButton.click();
+                    };
+                    // 还没列来源、等着点一下才列：这时点这一行是「列出来」，不是收回
+                    panel._nekoIsAwaitingExplicitOpen = function () {
+                        // 列出来以后那颗「重新选择」按钮还在，所以还要看列表里有没有来源
+                        return !!screenSourceList.querySelector('[data-neko-screen-source-deferred-load]')
+                            && !screenSourceList.querySelector('.screen-source-option');
                     };
                     // 渲染结果决定能否缓存：列表 / 延迟按钮为 true，空列表、
                     // 失败和面板失效为 false（见 isScreenMicSubwindowReusable）。
