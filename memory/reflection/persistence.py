@@ -564,7 +564,7 @@ class PersistenceMixin:
             )
         return {"reflections": len(removed), "surfaced": surfaced_removed}
 
-    async def asave_reflections(self, name: str, reflections: list[dict]) -> None:
+    async def asave_reflections(self, name: str, reflections: list[dict]) -> bool:
         from memory.archive_shards import aappend_to_shard
         assert_cloudsave_writable(
             self._config_manager,
@@ -580,7 +580,7 @@ class PersistenceMixin:
                     all_on_disk = [r for r in data if isinstance(r, dict)]
             except (json.JSONDecodeError, OSError) as e:
                 logger.warning(f"[Reflection] {name}: 读取现有 reflections 失败，中止保存以保护归档数据: {e}")
-                return
+                return False
 
         merged, to_archive, _ = self._prepare_save_reflections(name, reflections, all_on_disk)
 
@@ -603,6 +603,7 @@ class PersistenceMixin:
         await await_retirement(
             atomic_write_json_async(path, merged, indent=2, ensure_ascii=False)
         )
+        return True
 
     def load_surfaced(self, name: str) -> list[dict]:
         """Load the list of reflections that were surfaced in proactive chat."""

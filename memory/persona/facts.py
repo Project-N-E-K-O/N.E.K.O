@@ -576,9 +576,11 @@ class FactsMixin:
                 )
                 return False
 
-            from memory.evidence import fact_vote_key, fact_vote_receipt, remember_fact_vote
-            key = fact_vote_key(delta.get('source_fact_id'), delta.get('source_fact_subject'))
-            if key in (entry.get('_local_fact_votes') or {}):
+            from memory.evidence import capture_fact_vote_sources, fact_vote_covered, fact_vote_receipt, recorded_fact_votes, remember_fact_vote
+            if delta.get('source_fact_id') and 'source_message_ids' not in delta:
+                delta = await capture_fact_vote_sources(delta, os.path.join(self._config_manager.memory_dir, name))
+            if delta.get('source_fact_id') and fact_vote_covered(recorded_fact_votes(entry), delta.get('source_fact_subject'),
+                                                                delta['source_fact_id'], delta.get('source_message_ids')):
                 return True
             now_iso = datetime.now().isoformat()
             snapshot = self._compute_evidence_after_delta(

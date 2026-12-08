@@ -202,16 +202,6 @@ def _replay_persona_rewrite(persona_manager, entry: dict, payload: dict) -> None
                 entry[key] = None
 
 
-def _replay_reflection_rewrite(entry: dict, new_text: str) -> None:
-    """Write a lost reflection rewrite back, as the live writers did."""
-    from memory._embeddings.schema import clear_embedding_fields
-
-    entry['text'] = new_text
-    clear_embedding_fields(entry)
-    entry.pop('embedding_model', None)
-    entry.pop('embedding_text_hash', None)
-
-
 def make_reflection_evidence_handler(reflection_engine):
     """Build the `reflection.evidence_updated` apply handler bound to an
     engine instance (for file-path resolution)."""
@@ -361,7 +351,10 @@ def make_reflection_state_changed_handler(reflection_engine):
                     r['reject_reason'] = payload['reject_explanation']
                     changed = True
             if text_state == _REWRITE_PENDING:
-                _replay_reflection_rewrite(r, payload['rewrite_text'])
+                from memory._reflection.schema import rewrite_reflection_text
+                rewrite_reflection_text(r, payload['rewrite_text'])
+                if 'rewrite_updated_at' in payload:
+                    r['updated_at'] = payload['rewrite_updated_at']
                 changed = True
             break
         if changed:
@@ -732,7 +725,8 @@ def make_reflection_archive_handler(reflection_engine):
             for r in data:
                 if isinstance(r, dict) and r.get('id') == merged_keep_id:
                     if r.get('text') != survivor_rewrite:
-                        _replay_reflection_rewrite(r, survivor_rewrite)
+                        from memory._reflection.schema import rewrite_reflection_text
+                        rewrite_reflection_text(r, survivor_rewrite)
                         view_changed = True
                     break
         if view_changed:

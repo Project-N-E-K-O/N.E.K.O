@@ -1,0 +1,162 @@
+"""Upgrade and cross-device consent replay using synthetic chats and disposable bindings."""
+import json
+from copy import deepcopy
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from memory.user_profile import USER_PROFILE_RHYTHM_MIN_SAMPLES
+from services.chat_sync.profile_sharing import sync_profile_sharing
+from tests.chat_sync_writer_fixture import isolated_chat_sync_writer  # noqa: F401
+from tests.unit.test_chat_sync_runtime import OWNER, UID, setup_runtime
+from tests.unit.test_shared_user_profile import _make_store, _write_char_json
+
+
+def old_profile(tmp_path):
+    roles = {"猫娘": {"Neko": {"_reserved": {"character_uid": UID}}, "Peer": {}}}
+    store = _make_store(tmp_path, characters=roles)
+    store._config_manager.app_docs_dir = tmp_path
+    _write_char_json(tmp_path, "Neko", "persona.json", {"master": {"facts": [
+        {"id": "m1", "text": "I collect paper lighthouses."},
+    ]}})
+    evidence, _ = store.collect_private_user_evidence()
+    profile = store.load_profile()
+    profile["identity"] = [{"id": "lighthouses", "text": "Collects paper lighthouses.",
+                            "source_keys": evidence[0]["source_keys"]}]
+    Path(store.profile_path).write_text(json.dumps(profile))
+    return roles, store
+
+
+async def receipt(roles, runtime, enabled):
+    config = SimpleNamespace(aload_characters=AsyncMock(side_effect=lambda: deepcopy(roles)),
+                             save_characters=lambda value: roles.update(deepcopy(value)))
+    async def commit(save, value):
+        save(value)
+    request = AsyncMock(return_value={"ownerId": OWNER, "characterSyncId": UID, "enabled": enabled, "revision": 2})
+    await sync_profile_sharing(config, "Neko", runtime.state.binding(UID), request, commit)
+    assert request.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_paused_pre_upgrade_contributor_waits_for_first_read(tmp_path):
+    roles, store = old_profile(tmp_path)
+    runtime, _, _ = setup_runtime(tmp_path)
+    render = lambda: store.render_for_dialog("en", character_name="Peer", characters_data=roles)
+    try:
+        assert "paper lighthouses" in render()  # unbound local character
+        await runtime.configure("https://sync.test")
+        await runtime.enable(UID, "Neko")
+        assert render() == ""  # still awaiting the first read
+        # The original installation paused sync; the other device has since opted out.
+        await runtime.pause(UID)
+        grant = runtime.state.binding(UID)
+        assert not grant["enabled"] and grant["binding_id"]
+        # Peer: "What hobbies have I told you about?"
+        before_read = render()
+        await receipt(roles, runtime, False)
+        assert "paper lighthouses" not in render()  # receiving the remote decision hides it
+        assert "paper lighthouses" not in before_read
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("maintenance", ["amaintain_incremental", "amaintain_weekly"])
+async def test_first_read_delay_does_not_erase_activity_if_the_role_is_still_shared(tmp_path, maintenance):
+    roles, store = old_profile(tmp_path)
+    # "Good evening, I am here to fold paper." -> "Welcome back, shall we make another lighthouse?"
+    at = datetime(2026, 11, 4, 21).timestamp()
+    for i in range(USER_PROFILE_RHYTHM_MIN_SAMPLES):
+        assert store.record_user_activity("Neko", at=at + i * 60, op_id=f"evening-folding-{i}")
+    render = lambda: store.render_for_proactive_phase2("en", character_name="Peer", now=at + 3600)
+    expected = render()
+    assert expected and store.load_profile()["activity_rhythm"]["total_samples"] == USER_PROFILE_RHYTHM_MIN_SAMPLES
+    runtime, _, _ = setup_runtime(tmp_path)
+    try:
+        await runtime.configure("https://sync.test")
+        await runtime.enable(UID, "Neko")
+        assert render() == ""
+        await getattr(store, maintenance)(now=at + 3600)
+        assert render() == ""
+        assert store.load_profile()["identity"]
+        await receipt(roles, runtime, True)
+        assert (store.load_profile()["activity_rhythm"]["total_samples"], render()) == (USER_PROFILE_RHYTHM_MIN_SAMPLES, expected)
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_peer_cannot_retain_details_only_supported_by_the_revoked_role(tmp_path, monkeypatch, legacy):
+    roles = {"猫娘": {"Neko": {"_reserved": {"character_uid": UID}}, "Peer": {}}}
+    store = _make_store(tmp_path, characters=roles)
+    store._config_manager.app_docs_dir = tmp_path
+    private = "I build paper lighthouses in my workshop."
+    public = "I enjoy working with paper."
+    for name, turns in (("Neko", [private]), ("Peer", [public, "I draw maps.", "I ride the train."])):
+        _write_char_json(tmp_path, name, "persona.json", {"master": {"facts": [
+            {"id": str(i), "text": turn} for i, turn in enumerate(turns)]}})
+    evidence, _ = store.collect_private_user_evidence()
+    cite = {row["text"]: row["id"] for row in evidence}
+    async def synthesize(prompt):
+        assert private in prompt and public in prompt
+        return [{"op": "add", "section": "identity", "text": "Enjoys paper craft and builds paper lighthouses in a workshop.",
+                 "evidence_ids": [cite[private], cite[public]]},
+                {"op": "add", "section": "identity", "text": "Enjoys working with paper.",
+                 "evidence_ids": [cite[public]]}]
+    monkeypatch.setattr(store, "_acall_incremental_model", synthesize)
+    assert (await store.amaintain_incremental())["added"] == 2
+    if legacy:
+        profile = store.load_profile()
+        for entry in profile["identity"]:
+            entry.pop("source_groups", None)
+        Path(store.profile_path).write_text(json.dumps(profile))
+    render = lambda: store.render_for_dialog("en", character_name="Peer", characters_data=roles)
+    assert "lighthouses" in render()
+    runtime, _, _ = setup_runtime(tmp_path)
+    try:
+        await runtime.configure("https://sync.test")
+        await runtime.enable(UID, "Neko")
+        await receipt(roles, runtime, False)
+        assert roles["猫娘"]["Neko"]["_reserved"]["profile_sharing_receipt"]["enabled"] is False
+        # Peer: "What do you know about my paper crafts?"
+        answer = render()
+        assert "Enjoys working with paper." in answer
+        assert "lighthouses" not in answer
+        await store.amaintain_incremental()
+        saved = store.load_profile()
+        assert len(saved["identity"]) == 1
+        public_keys = next(row["source_keys"] for row in evidence if row["text"] == public)
+        assert set(public_keys).isdisjoint(saved["meta"]["processed_source_keys"])
+    finally:
+        await runtime.close()
+
+
+def test_capped_legacy_provenance_cannot_hide_the_only_witness_for_a_private_detail(tmp_path):
+    _, store = old_profile(tmp_path)
+    public_keys = [f"Peer|persona:master|paper-{i}" for i in range(12)]
+    private_key = f"uid:{UID}|persona:master|lighthouses"
+    cite = {"ev_1": public_keys, "ev_2": [private_key]}
+    profile = store.load_profile()
+    profile["identity"] = []
+    counts = store._apply_ops_to_profile(
+        profile, [{"op": "add", "section": "identity", "text": "Builds paper lighthouses.",
+                   "evidence_ids": list(cite)}],
+        allowed_ops=frozenset({"add"}), evidence_id_to_source_keys=cite, now=1,
+    )
+    assert counts["added"] == 1
+    current = profile["identity"][0]
+    assert private_key in current["source_keys"] and len(current["source_keys"]) == 12
+    # Old versions filled the cap from the first fact before recording the second one.
+    profile["identity"].append({**current, "id": "old", "source_keys": public_keys})
+    del profile["identity"][1]["source_groups"]
+    profile["meta"]["processed_source_keys"] = public_keys
+    filtered, removed = store._filter_profile_by_provenance(
+        profile, characters_data={"猫娘": {"Peer": {}}}, active_source_keys=set(public_keys),
+        recovering_chars=set(),
+    )
+    assert removed == 2 and not filtered["identity"]
+    assert not filtered["meta"]["processed_source_keys"]

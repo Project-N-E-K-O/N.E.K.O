@@ -8,6 +8,8 @@ Nothing here reads a clock, a file or a native memory row.
 from copy import deepcopy
 import math
 
+from utils.long_term_memory_protocol import retired_wording_id
+
 SCHEMA_VERSION = 3
 PROGRESS_MAX = 2000
 EVIDENCE_MAX = 20000
@@ -139,6 +141,14 @@ def _merge_ids(base_local, local, base_remote, remote, limit):
     return merged[-limit:]
 
 
+def merge_signal_votes(local, remote):
+    # The server has accepted the remote decision for a shared fact. Later facts add independent receipts.
+    votes = {(vote['subject'], vote['factId']): vote for vote in remote}
+    for vote in local:
+        votes.setdefault((vote['subject'], vote['factId']), vote)
+    return list(votes.values())[-1000:]
+
+
 def _merge_field(name, base_local, local, base_remote, remote, local_wins, has_base):
     if local is _ABSENT or remote is _ABSENT:
         held_by_local = remote is _ABSENT
@@ -147,6 +157,8 @@ def _merge_field(name, base_local, local, base_remote, remote, local_wins, has_b
             return local if held_by_local else remote
         # One side dropped the field while the other rewrote it: the contested-wording rule decides.
         return local if local_wins else remote
+    if name == 'signalVotes':
+        return merge_signal_votes(local, remote)
     if name in ONLY_TURNS_TRUE:
         return bool(local) or bool(remote)
     if name in ID_LISTS and isinstance(local, list) and isinstance(remote, list):
@@ -159,6 +171,11 @@ def _merge_field(name, base_local, local, base_remote, remote, local_wins, has_b
             value = remote + (local - (0 if base_local is _ABSENT else base_local))
         if name == 'importance':
             value = min(10, max(1, value))
+        elif name == 'reinforcement':
+            from config import EVIDENCE_REINFORCEMENT_CAP
+            # Historical uncapped snapshots retain their original counter semantics.
+            if max(local, remote) <= EVIDENCE_REINFORCEMENT_CAP:
+                value = min(value, EVIDENCE_REINFORCEMENT_CAP)
         elif name in ('userConfirmCount', 'userFactReinforceCount'):
             value = max(0, value)
         return value if abs(value) <= MAX_INTEGER else remote
@@ -169,7 +186,62 @@ def _merge_field(name, base_local, local, base_remote, remote, local_wins, has_b
     return local if local_wins else remote
 
 
-def _merge_entry(base_local, local, base_remote, remote):
+def _shared_seed_adjustment(key, base, versions):
+    """The initial score is the highest cited user importance. Both writers may have priced the same increase."""
+    from memory._reflection.schema import matches_synthesis_feedback, synthesis_seed, unvoted_synthesis_seed
+    from utils.long_term_memory_protocol import SUBJECTS
+
+    old = versions[0]
+    rows = [version[key] for version in versions]
+    meta = rows[0]['metadata']
+    marker = meta.get('synthesisBatchId', '')
+    if not marker.startswith('local-reflection-') or any(
+        row['text'] != rows[0]['text'] or row['metadata'].get('synthesisBatchId') != marker for row in rows[1:]
+    ):
+        return None
+
+    seed = (base.get('synthesisSeeds') or {}).get(key[1], {}).get(key[2])
+    if not seed:
+        seed = unvoted_synthesis_seed(meta)
+    if not seed:
+        return None
+    cited = set(seed['ids'])
+    if any(not cited.issubset(row['metadata'].get('sourceFactIds', ())) for row in rows):
+        return None
+    # A bare citation can be shared by different entities. Its wording and owner must survive on each side.
+    facts = [[], [], []]
+    for fid in seed['ids']:
+        keys = [('fact', subject, fid) for subject in SUBJECTS if any(('fact', subject, fid) in v for v in versions)]
+        if len(keys) != 1 or keys[0] not in old:
+            return None
+        source = keys[0]
+        for members, version in zip(facts, versions):
+            fact = version.get(source)
+            if not fact or fact['text'] != old[source]['text'] or fact['metadata'].get('status'):
+                return None
+            members.append(fact['metadata'])
+    before = seed['points']
+    if synthesis_seed(facts[0]) != before:
+        return None
+    increases = []
+    final_seed = before
+    for members, row in zip(facts[1:], rows[1:]):
+        current = row['metadata']
+        points = synthesis_seed(members)
+        increase = points - before
+        score = current.get('reinforcement', 0)
+        if increase <= 0 or score <= meta.get('reinforcement', 0):
+            return None
+        # Older peers can send upgraded facts with an impression score that still predates the upgrade.
+        start = meta.get('reinforcement', 0) + increase
+        if not matches_synthesis_feedback(start, meta, current):
+            return None
+        increases.append(min(increase, score - meta.get('reinforcement', 0)))
+        final_seed = max(final_seed, points)
+    return min(increases), {'ids': seed['ids'], 'points': final_seed}
+
+
+def _merge_entry(base_local, local, base_remote, remote, shared_seed=0):
     """Both sides hold the entry and at least one field differs on each."""
     has_base = base_local is not None or base_remote is not None
     old_local = {**(base_local['metadata'] if base_local else {}), **({'text': base_local['text']} if base_local else {})}
@@ -186,6 +258,8 @@ def _merge_entry(base_local, local, base_remote, remote):
         if ours == yours and (name not in COUNTERS or not has_base):
             # Two equal counters reached from one base are still two separate increments.
             return yours
+        if shared_seed and name == 'reinforcement':
+            ours -= shared_seed
         return _merge_field(name, before_ours, ours, before_yours, yours, local_wins, has_base)
 
     # The lifecycle stage is settled first; a wording both sides rewrote then
@@ -202,6 +276,58 @@ def _merge_entry(base_local, local, base_remote, remote):
     text = merged.pop('text')
     return {'kind': remote['kind'], 'subject': remote['subject'], 'id': remote['id'], 'text': text,
             'metadata': {name: merged[name] for name in sorted(merged)}}
+
+
+def reconcile_wording_retirements(entries, versions):
+    """Keep an offline rewrite and its original wording's independent retirement receipt."""
+    proofs, originals, rewrites = {}, {}, {}
+    def rank(item):
+        return (item['at'], *(item.get(field, '') for field in ('reason', 'issue', 'mergedInto', 'restates')))
+
+    for row in versions:
+        meta = row['metadata']
+        marker = meta.get('permanentSuppression')
+        if not marker or meta.get('archived') or meta.get('archivedAt') is not None:
+            continue
+        key = (row['kind'], row['subject'], meta.get('retiredOriginalId', row['id']))
+        words = proofs.setdefault(key, {})
+        prior = words.get(row['text'])
+        if not prior or rank(marker) > rank(prior):
+            words[row['text']] = marker
+        if key not in originals or 'retiredOriginalId' not in meta:
+            originals[key] = row
+    if not proofs:
+        return
+    for row in versions:
+        key = _key(row)
+        meta = row['metadata']
+        if (key in proofs and row['text'] not in proofs[key] and not meta.get('permanentSuppression')
+                and meta.get('voidedAt') is None and not meta.get('archived') and meta.get('archivedAt') is None
+                and meta.get('status') not in ('denied', 'retracted', 'merged', 'superseded')):
+            rewrites.setdefault(key, []).append(row)
+    for key, words in proofs.items():
+        kind, subject, original_id = key
+        current = entries.get(key)
+        alternatives = rewrites.get(key)
+        if current and alternatives and (current['text'] in words or current['metadata'].get('permanentSuppression')
+                or not originals[key]['metadata'].get('retiredOriginalId') and any(r['text'] == current['text'] for r in alternatives)):
+            current = next((row for row in alternatives if row['text'] == current['text']), alternatives[-1])
+            entries[key] = deepcopy(current)
+        for text, marker in words.items():
+            detached = (kind, subject, retired_wording_id(kind, subject, original_id, text))
+            if detached in entries and entries[detached]['metadata'].get('retiredOriginalId') != original_id:
+                raise ValueError('conflicting_retired_wording_id')
+            if ((current and current['text'] == text) or
+                    (not current and not originals[key]['metadata'].get('retiredOriginalId') and len(words) == 1)):
+                base = deepcopy(current or originals[key])
+                base['metadata'].update(status='superseded', permanentSuppression=deepcopy(marker))
+                base['metadata'].pop('retiredOriginalId', None)
+                entries[key] = base
+                entries.pop(detached, None)
+            else:
+                entries[detached] = {'kind': kind, 'subject': subject, 'id': detached[2], 'text': text,
+                                     'metadata': {'status': 'superseded', 'permanentSuppression': deepcopy(marker),
+                                                  'retiredOriginalId': original_id}}
 
 
 def merge_retirement(previous, incoming):
@@ -307,7 +433,8 @@ def merge_documents(base, local, remote, completed_at, *, report=None):
     about deletions and is ignored.
 
     report, when given, receives ``localEvidenceDropped``: whether fitting the
-    evidence lists dropped a record this device held.
+    evidence lists dropped a record this device held. The report also carries the initial
+    scores already included by both writers so a subsequent recovery can use them.
     """
     narrow = remote['schemaVersion'] == 1
     remote = coldened(upgraded(remote))
@@ -342,9 +469,30 @@ def merge_documents(base, local, remote, completed_at, *, report=None):
         elif yours is None:
             chosen = ours if _user_decided(ours, old_ours) else None
         else:
-            chosen = _merge_entry(old_ours, ours, old_yours, yours)
+            shared_seed = 0
+            if key[0] == 'reflection' and old_ours and old_yours:
+                adjustment = _shared_seed_adjustment(key, base, (before_remote, mine, theirs))
+                if adjustment:
+                    shared_seed, seed = adjustment
+                    if report is not None:
+                        report.setdefault('synthesisSeeds', {}).setdefault(key[1], {})[key[2]] = seed
+            chosen = _merge_entry(old_ours, ours, old_yours, yours, shared_seed)
         if chosen is not None:
             entries[key] = deepcopy(chosen)
+            # An older peer may omit receipts while retaining the target's judged fact IDs.
+            if ours and yours and 'signalVotes' not in chosen['metadata']:
+                retained = set(chosen['metadata'].get('signalFactIds', []))
+                known = merge_signal_votes(ours['metadata'].get('signalVotes', []), yours['metadata'].get('signalVotes', []))
+                proofs = [vote for vote in known if vote['factId'] in retained]
+                if proofs:
+                    entries[key]['metadata']['signalVotes'] = deepcopy(proofs)
+            # An older peer can change the wording without knowing the pin field.
+            if key[0] == 'persona' and 'userPinned' not in chosen['metadata'] and ours and yours:
+                for row in (ours, yours):
+                    if 'userPinned' in row['metadata']:
+                        entries[key]['metadata']['userPinned'] = row['metadata']['userPinned']
+                        break
+    reconcile_wording_retirements(entries, [*mine.values(), *theirs.values()])
     old = published or {'evidence': empty_evidence(), 'progress': {'a': [], 'b': []}}
     cold = merge_cold(old.get('cold') or [], local.get('cold') or [], remote.get('cold') or [])
     # A listed row is cold whatever either side did to its copy, and a device

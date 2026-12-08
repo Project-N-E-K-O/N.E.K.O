@@ -1185,3 +1185,738 @@ async def test_line_resting_only_on_the_ais_words_retires_nothing(tmp_path):
     assert stored[created[0]["id"]]["fact_source_counts"] == {"user": 0, "ai": 5}
     assert "permanent_suppression" not in stored["ref_old"]
     assert "supersedes" not in stored[created[0]["id"]]
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("marker, edit, calls", [
+    ("local-reflection-3913a43e", None, 0),
+    ("local-reflection-3913a43e", "f0", 1),
+    ("local-reflection-3913a43e", "🐱", 1),
+    ("local-reflection-3913a43e", "merged-edit", 1),
+    ("local-reflection-3913a43e", "replacement-id", 1),
+    ("local-reflection-3913a43e", "old-local", 1),
+    ("local-reflection-3913a43e", "during-read", 1),
+    ("local-reflection-3913a43e", "during-inference", 1),
+    ("local-reflection-3913a43e", "during-skip", 1),
+    ("partial:local-reflection-3913a43e", None, 1),
+])
+async def test_imported_mobile_batch_receipt_after_interruption(tmp_path, marker, edit, calls):
+    from copy import deepcopy
+    from memory.long_term_sync import export_document, import_document, read_views
+
+    # Include an uncited fact and IDs whose JavaScript and Python sort orders differ.
+    ids = ["f0", "f1", "f2", "🐱", "\ue000"]
+    facts = [{"kind": "fact", "subject": "master", "id": fid, "text": f"Original {fid}",
+              "metadata": {"importance": 7}} for fid in ids]
+    impression = {"kind": "reflection", "subject": "master", "id": "local-reflection-old",
+                  "text": "One verified topic", "metadata": {"sourceFactIds": ["f0"],
+                  "synthesisBatchId": marker, "evidenceReview": "supported", "status": "pending"}}
+    packet = {"schemaVersion": 3, "completedAt": 100, "evidence": {"confirmations": [], "retirements": []},
+              "progress": {"a": [], "b": []}, "entries": [*facts, impression]}
+    directory = tmp_path / CHAR
+    merged = deepcopy(packet)
+    if edit == "merged-edit":
+        merged["entries"][0]["text"] = "Corrected before desktop synthesis"
+    elif edit == "replacement-id":
+        merged["entries"][0].update(id="replacement", text="Corrected before desktop synthesis")
+    native = import_document(merged, read_views(directory), published=packet)
+    if edit == "old-local":
+        native["reflections"][0].pop("_mobile_batch_sources", None)
+    for key in ("facts", "reflections"):
+        _write_json(str(tmp_path), key + ".json", native[key])
+    fs, _, engine = _install(str(tmp_path))
+    if edit and edit in ids:
+        await fs.aedit_fact_manual(CHAR, edit, "Corrected before desktop synthesis")
+    if edit in ("during-inference", "during-skip"):
+        targets = [_reflection("existing", "Original impression", entity="master")] if edit == "during-skip" else []
+        await engine.asave_reflections(CHAR, targets)
+
+        async def receive_and_correct(*args, **kwargs):
+            await engine.asave_reflections(CHAR, [*targets, *native["reflections"]])
+            await fs.aedit_fact_manual(CHAR, "f0", "Corrected before desktop synthesis")
+            answer = {"reflection": "Original impression", "entity": "master"}
+            if targets:
+                assert "reflection.existing" in args[1]
+                answer.update(skip=True, covered_by="reflection.existing")
+            return SimpleNamespace(content=json.dumps(answer)), 0
+
+        with _patch_vectors(_FakeEmbeddingService()), patch("memory.thinking_llm.ainvoke_thinking", receive_and_correct):
+            assert await engine.synthesize_reflections(CHAR) == []
+        assert not any(row.get("absorbed") for row in await fs.aload_facts(CHAR))
+        if targets:
+            assert not (await engine.aload_reflections(CHAR))[0].get("covered_fact_ids")
+    if edit == "during-read":
+        read = engine.aload_reflections
+        corrected = False
+        async def correct_while_reading(*args, **kwargs):
+            nonlocal corrected
+            result = await read(*args, **kwargs)
+            if not corrected:
+                corrected = True
+                await fs.aedit_fact_manual(CHAR, "f0", "Corrected before desktop synthesis")
+            return result
+        with patch.object(engine, "aload_reflections", correct_while_reading):
+            assert await engine.synthesize_reflections(CHAR) == []
+        assert not any(row.get("absorbed") for row in await fs.aload_facts(CHAR))
+    if edit:
+        outgoing = export_document(read_views(directory), 200)
+        assert "synthesisBatchId" not in next(row for row in outgoing["entries"] if row["id"] == impression["id"])["metadata"]
+    prompts = []
+    answer = {"entity": "master", "reflection": "Corrected before desktop synthesis", "based_on": [1]} if edit == "f0" else {}
+    with _patch_vectors(_FakeEmbeddingService()), _llm(answer, prompts):
+        created = await engine.synthesize_reflections(CHAR)
+    if answer:
+        assert [(row["text"], row["source_fact_ids"]) for row in created] == [(answer["reflection"], ["f0"])]
+    assert len(prompts) == calls
+    if edit and edit != "old-local":
+        assert "Corrected before desktop synthesis" in prompts[0]
+    assert sum(bool(row.get("absorbed")) for row in await fs.aload_facts(CHAR)) == (5 if not calls else 1 if answer else 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("selected, corrected", [("a-second", False), ("z-first", False), ("z-first", True)])
+async def test_interrupted_mobile_cutoff_tie(tmp_path, selected, corrected):
+    from memory._reflection.schema import mobile_batch_id
+    from memory.long_term_sync import import_document, read_views
+
+    earlier = [f"f{i}" for i in range(19)]
+    facts = [{"kind": "fact", "subject": "master", "id": fid, "text": f"Likes {fid}",
+              "metadata": {"importance": 6, "createdAt": min(i + 1, 20)}}
+             for i, fid in enumerate([*earlier, "a-second", "z-first"])]
+    receipt = {"kind": "reflection", "subject": "master", "id": "topic", "text": "A saved impression",
+               "metadata": {"synthesisBatchId": mobile_batch_id([*earlier, selected]),
+                            "sourceFactIds": [earlier[0]], "evidenceReview": "supported", "status": "pending"}}
+    packet = {"schemaVersion": 3, "completedAt": 100, "entries": [*facts, receipt],
+              "progress": {"a": [], "b": []}, "evidence": {"retirements": [], "confirmations": []}}
+    native = import_document(packet, read_views(tmp_path / CHAR))
+    for key in ("facts", "reflections"):
+        _write_json(str(tmp_path), key + ".json", native[key])
+    fs, _, engine = _install(str(tmp_path))
+    if corrected:
+        await fs.aedit_fact_manual(CHAR, selected, "Corrected wording")
+    prompts = []
+    with _patch_vectors(_FakeEmbeddingService()), _llm({}, prompts):
+        await engine.synthesize_reflections(CHAR)
+    pending = {r["id"] for r in await fs.aload_facts(CHAR) if not r.get("absorbed")}
+    assert len(prompts) == int(corrected)
+    assert pending == (set(earlier + ["a-second", "z-first"]) if corrected else {"a-second", "z-first"} - {selected})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('arrival', ['corrected', 'finished', 'attribution'])
+async def test_changed_sources_during_inference_discard_the_late_answer(tmp_path, arrival):
+    directory = str(tmp_path)
+    facts = _facts()
+    facts[0].update(importance=9, source='ai_disclosure')
+    _write_json(directory, 'facts.json', facts)
+    store, _, engine = _install(directory)
+
+    async def answer(*args, **kwargs):
+        if arrival == 'corrected':
+            await store.aedit_fact_manual(CHAR, 'f0', 'Changed during inference')
+        elif arrival == 'attribution':
+            current = await store.aload_facts(CHAR)
+            next(row for row in current if row['id'] == 'f0')['source'] = 'user_observation'
+            await store.asave_facts(CHAR)
+        else:
+            await engine.asave_reflections(CHAR, [_reflection('from_phone', 'Completed on phone')])
+            await store.amark_absorbed(CHAR, [row['id'] for row in facts])
+        return SimpleNamespace(content=json.dumps({'entity': 'relationship', 'reflection': 'Late answer', 'based_on': [1]})), 0
+
+    with _patch_vectors(_FakeEmbeddingService()), patch('memory.thinking_llm.ainvoke_thinking', answer):
+        assert await engine.synthesize_reflections(CHAR) == []
+    assert [row['id'] for row in await engine.aload_reflections(CHAR)] == (['from_phone'] if arrival == 'finished' else [])
+    assert sum(bool(row.get('absorbed')) for row in await store.aload_facts(CHAR)) == (5 if arrival == 'finished' else 0)
+    if arrival == 'attribution':
+        answer = {'entity': 'relationship', 'reflection': 'Updated attribution', 'based_on': [1]}
+        with _patch_vectors(_FakeEmbeddingService()), _llm(answer, []):
+            created = await engine.synthesize_reflections(CHAR)
+        assert created[0]['fact_source_counts'] == {'user': 1, 'ai': 0}
+        assert created[0]['reinforcement'] == 0.6
+
+
+@pytest.mark.asyncio
+async def test_new_fact_does_not_join_already_written_desktop_batch(tmp_path):
+    directory = str(tmp_path)
+    _write_json(directory, 'facts.json', _facts())
+    store, _, engine = _install(directory)
+    with _patch_vectors(_FakeEmbeddingService()), _llm({'entity': 'relationship', 'reflection': 'Original impression'}, []):
+        assert len(await engine.synthesize_reflections(CHAR)) == 1
+    # Restore the persisted state between saving the impression and marking its five inputs.
+    _write_json(directory, 'facts.json', _facts(6))
+    from memory.long_term_sync import export_document, read_views
+    views = read_views(tmp_path / CHAR)
+    rows = export_document(views, 100)['entries']
+    marker = next(r for r in rows if r['kind'] == 'reflection')['metadata']['synthesisBatchId']
+    assert marker.startswith('local-reflection-')
+    assert {r['id'] for r in rows if r['kind'] == 'fact'
+            and r['metadata'].get('synthesisBatchId', '').startswith(f'member:{marker}:')} == {f'f{i}' for i in range(5)}
+    views['facts'][0]['text'] = 'Corrected after the interruption'
+    changed = export_document(views, 101)['entries']
+    assert next(r for r in changed if r['kind'] == 'reflection')['metadata']['synthesisBatchId'] == 'invalidated'
+
+    store, _, engine = _install(directory)
+    prompts = []
+    with _patch_vectors(_FakeEmbeddingService()), _llm({}, prompts):
+        assert await engine.synthesize_reflections(CHAR) == []
+    assert not prompts
+    assert [row['id'] for row in await store.aload_facts(CHAR) if not row.get('absorbed')] == ['f5']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('prior_status', ['confirmed', 'promoted'])
+async def test_regenerated_imported_primary_has_a_distinct_editable_id(tmp_path, prior_status):
+    from memory._reflection.schema import reflection_id_from_facts
+    from memory.long_term_sync import export_document, read_views
+
+    facts = _facts()
+    rid = reflection_id_from_facts([f['id'] for f in facts])
+    prior = _reflection(rid, 'Before correction', status=prior_status, source_fact_ids=['f0'])
+    prior['_sync_metadata'] = {'synthesisBatchId': 'invalidated'}
+    _write_json(str(tmp_path), 'facts.json', facts)
+    _write_json(str(tmp_path), 'reflections.json', [prior])
+    _, _, engine = _install(str(tmp_path))
+    with _patch_vectors(_FakeEmbeddingService()), _llm({'entity': 'relationship', 'reflection': 'After correction'}, []):
+        new, = await engine.synthesize_reflections(CHAR)
+    assert new['id'] != rid
+    assert await engine.amanual_review_reflection(CHAR, new['id'], 'edit', edited_text='Edited new topic')
+    rows = export_document(read_views(tmp_path / CHAR), 100)['entries']
+    assert {r['id']: r['text'] for r in rows if r['kind'] == 'reflection'} == {rid: 'Before correction', new['id']: 'Edited new topic'}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('status, change', [
+    ('pending', None), ('pending', 'fact'), ('promoted', None), ('promoted', 'fact'), ('pending', 'retire-during-read'),
+    ('pending', 'later-support'), ('pending', 'unjudged-citation'),
+])
+async def test_mobile_partial_takeover_checks_portable_sources(tmp_path, monkeypatch, change, status):
+    from memory.long_term_sync import import_document, read_views
+    from memory.reflection import _reflection_id_from_facts
+
+    facts = [{'kind': 'fact', 'subject': 'master', 'id': f'f{i}', 'text': 'Tea 🍵' if not i else f'Fact {i}',
+              'metadata': {'importance': 7, 'source': 'user_observation', 'sourceMessageIds': ['💬', 'm'],
+                           'eventAt': 1712345678456, 'sourceCreatedAt': 1712345678123}} for i in range(5)]
+    primary_id = _reflection_id_from_facts([row['id'] for row in facts])
+    receipt = {'kind': 'reflection', 'subject': 'master', 'id': primary_id, 'text': 'A verified tea preference',
+               'metadata': {'status': status, 'evidenceReview': 'supported', 'sourceFactIds': ['f0'],
+                            'synthesisBatchId': 'partial:v2:1d6705f32c2bd45d39c3690bbba10f8c1787146aee01734dd3f68ffe7584028f'}}
+    if change in ('later-support', 'unjudged-citation'):
+        receipt['metadata']['sourceFactIds'].append('f4')
+        if change == 'later-support':
+            receipt['metadata']['signalFactIds'] = ['f4']
+    document = {'schemaVersion': 3, 'completedAt': 100, 'entries': [*facts, receipt],
+                'evidence': {'confirmations': [], 'retirements': []}, 'progress': {'a': [], 'b': []}}
+    native = import_document(document, read_views(tmp_path / CHAR))
+    for key in ('facts', 'reflections'):
+        _write_json(str(tmp_path), key + '.json', native[key])
+    store, _, engine = _install(str(tmp_path))
+    if change == 'retire-during-read':
+        read = engine.aload_reflections
+        async def retire_after_read(*args, **kwargs):
+            initial = await read(*args, **kwargs)
+            monkeypatch.setattr(engine, 'aload_reflections', read)
+            result = await engine.aapply_introspection_actions(CHAR, [{
+                'action': 'suppress', 'entity': 'master', 'targets': [(primary_id, receipt['text'])], 'reason': 'contradicted',
+            }])
+            assert result['applied'] == 1
+            return initial
+        monkeypatch.setattr(engine, 'aload_reflections', retire_after_read)
+    if change == 'fact':
+        await store.aedit_fact_manual(CHAR, 'f0', 'Coffee instead')
+    prompts = []
+    with _patch_vectors(_FakeEmbeddingService()), _llm({}, prompts):
+        await engine.synthesize_reflections(CHAR)
+    valid = change in (None, 'later-support')
+    assert [row['id'] for row in await store.aload_facts(CHAR) if row.get('absorbed')] == (['f0'] if valid else [])
+    assert len(prompts) == int(not valid)
+    if change == 'fact':
+        assert 'Coffee instead' in prompts[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["persona", "reflection"])
+@pytest.mark.parametrize("mixed", [False, True])
+async def test_retired_coverage_does_not_consume_the_batch(tmp_path, monkeypatch, kind, mixed):
+    directory = str(tmp_path)
+    _write_json(directory, "facts.json", _facts())
+    text = "主人每晚睡前都会对小天说晚安"
+    if kind == "persona":
+        _write_json(directory, "persona.json", {"relationship": {"facts": [_persona_entry("night", text)]}})
+        key = "persona.relationship.night"
+    else:
+        _write_json(directory, "reflections.json", [_reflection("night", text)])
+        key = "reflection.night"
+    _, persona, engine = _install(directory)
+    owner = persona if kind == "persona" else engine
+    # Retire the target after coverage has been attached, before the final write.
+    boundary = "_afind_retired_restatement" if mixed else "_aclear_synth_backoff"
+    original = getattr(engine, boundary)
+
+    async def retire(*args, **kwargs):
+        outcome = await owner.aapply_introspection_actions(CHAR, [{
+            "action": "suppress", "targets": [("night", text)], "entity": "relationship",
+            "reason": "contradicted", "issue": "contradicted",
+        }])
+        assert outcome["applied"] == 1
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(engine, boundary, retire)
+    skip = {"skip": True, "covered_by": key, "based_on": [1]}
+    fresh = {"reflection": "主人习惯自己烘焙咖啡", "entity": "master", "temporal_scope": "pattern", "based_on": [2]}
+    with _patch_vectors(_FakeEmbeddingService()), _llm([skip, fresh] if mixed else skip, []):
+        assert await engine.synthesize_reflections(CHAR) == []
+    assert not any(row.get("absorbed") for row in _read_json(directory, "facts.json"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revoked", [False, True])
+@pytest.mark.parametrize("existing_topic", [False, True])
+async def test_interrupted_synthesis_recovers_only_surviving_topics(tmp_path, monkeypatch, revoked, existing_topic):
+    from memory.long_term_sync import export_document, read_views, matches_mobile_partial_synthesis
+    directory = str(tmp_path)
+    facts = _facts()
+    _write_json(directory, "facts.json", facts)
+    text = "主人每晚睡前都会对小天说晚安"
+    if existing_topic:
+        _write_json(directory, "reflections.json", [_reflection("night", text)])
+    store, _, engine = _install(directory)
+    check = store.acheck_synthesis_sources_locked
+
+    async def interrupt(*args, **kwargs):
+        if kwargs.get("mark"):
+            raise OSError("interrupted fact save")
+        return await check(*args, **kwargs)
+
+    monkeypatch.setattr(store, "acheck_synthesis_sources_locked", interrupt)
+    skip = {"skip": True, "covered_by": "reflection.night", "based_on": [1]}
+    fresh = {"reflection": "主人习惯自己烘焙咖啡", "entity": "master", "temporal_scope": "pattern", "based_on": [2]}
+    first = skip if existing_topic else {"reflection": text, "entity": "relationship", "temporal_scope": "pattern", "based_on": [1]}
+    with _patch_vectors(_FakeEmbeddingService()), _llm([first, fresh], []):
+        with pytest.raises(OSError, match="interrupted fact save"):
+            await engine.synthesize_reflections(CHAR)
+    _, _, engine = _install(directory)
+    if revoked:
+        target = next(row for row in await engine.aload_reflections(CHAR) if row['text'] == text)
+        result = await engine.aapply_introspection_actions(CHAR, [{
+            "action": "suppress", "targets": [(target['id'], text)], "entity": "relationship",
+            "reason": "contradicted", "issue": "contradicted",
+        }])
+        assert result["applied"] == 1
+        assert await store.aedit_fact_manual(CHAR, 'f0', 'A corrected fact about the withdrawn topic')
+    if existing_topic or revoked:
+        doc = export_document(read_views(tmp_path / CHAR), 100)
+        survivor = next(row for row in doc['entries'] if row['kind'] == 'reflection' and row['metadata']['sourceFactIds'] == ['f1'])
+        assert matches_mobile_partial_synthesis([facts[1]], survivor['metadata']['synthesisBatchId'])
+        views = read_views(tmp_path / CHAR)
+        views['facts'].append({**facts[1], 'id': 'later', 'text': '手冲咖啡也很好喝'})
+        topic = next(row for row in views['reflections'] if row['id'] == survivor['id'])
+        topic['source_fact_ids'].append('later')
+        for signals in ([], ['later']):
+            topic.setdefault('_sync_metadata', {})['signalFactIds'] = signals
+            projected = next(row for row in export_document(views, 101)['entries'] if row['id'] == survivor['id'])
+            marker = projected['metadata']['synthesisBatchId']
+            if signals:
+                assert matches_mobile_partial_synthesis([facts[1]], marker)
+            else:
+                assert marker == 'invalidated'
+    with _llm({}, calls := []):
+        await engine.synthesize_reflections(CHAR)
+    assert not calls
+    assert [f["id"] for f in _read_json(directory, "facts.json") if f.get("absorbed")] == (
+        ["f1"] if revoked else ["f0", "f1"])
+
+
+@pytest.mark.asyncio
+async def test_recovered_siblings_reprice_their_own_sources_once(tmp_path, monkeypatch):
+    import hashlib
+    from memory.long_term_sync import export_document, import_document, read_views
+    directory = str(tmp_path)
+    facts = _facts(source="ai_disclosure")
+    for fact in facts:
+        fact['hash'] = hashlib.sha256(fact['text'].encode()).hexdigest()[:16]
+    _write_json(directory, "facts.json", facts)
+    store, _, engine = _install(directory)
+    check = store.acheck_synthesis_sources_locked
+
+    async def stop(*args, **kwargs):
+        if kwargs.get('mark'):
+            raise OSError("interrupted fact save")
+        return await check(*args, **kwargs)
+
+    monkeypatch.setattr(store, 'acheck_synthesis_sources_locked', stop)
+    answer = [{"reflection": text, "entity": "relationship", "temporal_scope": "pattern", "based_on": [i]}
+              for i, text in [(1, "主人习惯在睡前道别"), (2, "主人喜欢咖啡")]]
+    with _patch_vectors(_FakeEmbeddingService()), _llm(answer, []):
+        with pytest.raises(OSError, match="interrupted fact save"):
+            await engine.synthesize_reflections(CHAR)
+    store, _, engine = _install(directory)
+    await store._apersist_new_facts(CHAR, [{**facts[0], 'source': 'user_observation'}], semantic_dedup=False)
+    views = read_views(tmp_path / CHAR)
+    projected_seeds = {}
+    packet = export_document(views, 100, projected_seeds=projected_seeds)
+    assert 'synthesisSeeds' not in packet
+    returned = import_document(packet, views)
+    assert sorted(row['reinforcement'] for row in returned['reflections']) == [0, 0.2]
+    first = next(r for r in returned['reflections'] if r['source_fact_ids'] == ['f0'])
+    assert first['_synthesis_seed']['points'] == 0.2
+    assert projected_seeds[first['entity']][first['id']] == first['_synthesis_seed']
+    # A peer can confirm either before or after receiving the corrected seed.
+    from copy import deepcopy
+    for remote_points, confirms, supports, expected_seed in [(1.5, 1, 0, 0), (1.7, 1, 0, 0.2),
+                                                            (1.2, 1, 0, 0.2), (0.7, 0, 1, 0.2), (0.5, 0, 1, 0)]:
+        reply = deepcopy(packet)
+        meta = next(row['metadata'] for row in reply['entries'] if row['id'] == first['id'])
+        meta.update(status='confirmed', userConfirmCount=confirms, userFactReinforceCount=supports,
+                    reinforcement=remote_points, reinLastSignalAt=101)
+        received = import_document(reply, views)
+        received_row = next(row for row in received['reflections'] if row['id'] == first['id'])
+        assert received_row['_synthesis_seed']['points'] == expected_seed
+
+    # The local vote and the peer's engagement both advance the shared, already repriced seed.
+    concurrent = deepcopy(views)
+    local = next(row for row in concurrent['reflections'] if row['id'] == first['id'])
+    local.update(reinforcement=0.5, user_fact_reinforce_count=1, rein_last_signal_at=datetime.now().isoformat())
+    reply = deepcopy(packet)
+    meta = next(row['metadata'] for row in reply['entries'] if row['id'] == first['id'])
+    meta.update(reinforcement=1.0, userFactReinforceCount=1, reinLastSignalAt=101)
+    received = import_document(reply, concurrent, base_document=packet)
+    row = next(row for row in received['reflections'] if row['id'] == first['id'])
+    assert row['_synthesis_seed']['points'] == 0.2
+    assert next(item['metadata']['reinforcement'] for item in export_document(received, 102)['entries'] if item['id'] == first['id']) == 1.0
+
+    # An independent signal after publication survives a return and a second recovery.
+    first.update(reinforcement=0.7, user_fact_reinforce_count=1, rein_last_signal_at=datetime.now().isoformat())
+    await engine.asave_reflections(CHAR, returned['reflections'])
+    # A skipped evidence save must leave every fact available to the next recovery pass.
+    from memory.reflection import persistence
+    from unittest.mock import patch
+    save = engine.asave_reflections
+    # A second sibling still needs to be repriced when its source changes locally.
+    await store._apersist_new_facts(CHAR, [{**facts[1], 'source': 'user_observation'}], semantic_dedup=False)
+    async def fail_save_read(*args):
+        with patch.object(persistence, 'read_json_async', side_effect=OSError('temporary read failure')):
+            return await save(*args)
+
+    with _llm({}, calls := []):
+        with patch.object(engine, 'asave_reflections', fail_save_read):
+            await engine.synthesize_reflections(CHAR)
+        assert not any(f.get('absorbed') for f in _read_json(directory, 'facts.json'))
+        await engine.synthesize_reflections(CHAR)
+        await engine.synthesize_reflections(CHAR)
+    assert calls == []
+    siblings = sorted(await engine.aload_reflections(CHAR), key=lambda r: r['source_fact_ids'])
+    assert [row['reinforcement'] for row in siblings] == [0.7, 0.2]
+    assert [row['fact_source_counts']['user'] for row in siblings] == [1, 1]
+
+
+@pytest.mark.parametrize('upgrade_on_peer, peer_recovered', [(False, False), (True, False), (True, True)])
+def test_returned_merge_includes_seed_change_since_the_acknowledged_snapshot(tmp_path, upgrade_on_peer, peer_recovered):
+    from copy import deepcopy
+    from memory._reflection.schema import mobile_batch_sources
+    from memory.long_term_merge import merge_documents
+    from memory.long_term_sync import export_document, import_document, read_views
+
+    facts = _facts(2, source='ai_disclosure')
+    facts[0]['source'] = 'user_observation'
+    facts[1]['importance'] = 9
+    ids = [f['id'] for f in facts]
+    row = _reflection('topic', '主人习惯在睡前道晚安', status='pending', rein=0, source_fact_ids=ids,
+                      _synthesis_sources=mobile_batch_sources((f['entity'], f['id'], f['text']) for f in facts),
+                      _synthesis_seed={'ids': ids, 'points': 0}, _synthesis_coverage=[])
+    views = {**read_views(tmp_path), 'facts': facts, 'reflections': [row]}
+    seeds = {}
+    base = export_document(views, 100, projected_seeds=seeds)
+    assert seeds['relationship']['topic']['points'] == pytest.approx(0.2)
+    peer = deepcopy(base)
+    # The peer continued the conversation (+0.3) and confirmed the topic (+1.5).
+    peer['entries'][-1]['metadata'].update(status='confirmed', reinforcement=2.4 if peer_recovered else 2.0,
+                                          userConfirmCount=1, reinLastSignalAt=102)
+    if upgrade_on_peer:
+        next(r for r in peer['entries'] if r['id'] == 'f1')['metadata']['source'] = 'user_observation'
+    else:
+        facts[1]['source'] = 'user_observation'
+    current = export_document(views, 103)
+    combined = merge_documents({'document': base, 'nativeEntries': base['entries']}, current, peer, 103)
+    received = import_document(combined, views, merged=True, published=peer, base_document=base, base_seeds=seeds)
+    assert received['reflections'][0]['reinforcement'] == pytest.approx(2.0 if upgrade_on_peer and not peer_recovered else 2.4)
+    assert export_document(received, 104)['entries'][-1]['metadata']['reinforcement'] == pytest.approx(2.4)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change,fresh", [
+    ("support", False), ("different-text", False), ("removed-citation", False), ("unjudged-citation", False),
+    ("support", True), ("removed-citation", True), ("unjudged-citation", True),
+])
+async def test_mobile_support_after_interrupted_desktop_batch(tmp_path, change, fresh):
+    from memory._reflection.schema import mobile_batch_sources
+    from memory.long_term_sync import export_document, import_document, read_views
+    from memory.reflection.synthesis import _reflection_id_from_facts
+
+    facts = _facts(source='user_observation', created_at=datetime.now().isoformat())
+    ids = [f['id'] for f in facts]
+    rid = _reflection_id_from_facts(ids)
+    proof = mobile_batch_sources((f['entity'], f['id'], f['text']) for f in facts)
+    topic = _reflection(rid, '主人习惯在睡前道晚安', source_fact_ids=['f0'], synthesis_batch_id=rid,
+                        _synthesis_sources=proof, _synthesis_seed={'ids': ['f0'], 'points': 0.2}, _synthesis_coverage=[])
+    directory = str(tmp_path)
+    _write_json(directory, 'facts.json', facts)
+    _write_json(directory, 'reflections.json', [topic])
+    before = read_views(tmp_path / CHAR)
+    packet = export_document(before, 100)
+    returned = next(row for row in packet['entries'] if row['kind'] == 'reflection')
+    returned['metadata'].update(sourceFactIds=['f0', 'later'], signalFactIds=['later'],
+                                userFactReinforceCount=1, reinforcement=1.5)
+    packet['entries'].append({'kind': 'fact', 'subject': 'relationship', 'id': 'later', 'text': '今晚也道了晚安',
+                              'metadata': {'source': 'user_observation', 'importance': 7, 'signalJudged': True}})
+    if change == 'different-text':
+        returned['text'] = 'A rewritten topic'
+    elif change == 'removed-citation':
+        returned['metadata']['sourceFactIds'] = ['later']
+    elif change == 'unjudged-citation':
+        returned['metadata']['signalFactIds'] = []
+
+    received = import_document(packet, read_views(tmp_path / 'new-device') if fresh else before, published=packet)
+    stored = received['reflections'][0]
+    if not fresh and change != 'support':
+        assert '_synthesis_sources' not in stored
+        return
+    if not fresh:
+        assert stored['_synthesis_seed'] == topic['_synthesis_seed']
+    for kind in ('facts', 'reflections'):
+        _write_json(directory, kind + '.json', received[kind])
+    _, _, engine = _install(directory)
+    with _patch_vectors(_FakeEmbeddingService()), _llm({}, calls := []):
+        await engine.synthesize_reflections(CHAR)
+    assert len(calls) == (0 if change == 'support' else 1)
+    assert {f['id'] for f in _read_json(directory, 'facts.json') if f.get('absorbed')} == (set(ids) if change == 'support' else set())
+    assert _read_json(directory, 'reflections.json')[0]['reinforcement'] == 1.5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('change', ['edit', 'confirm-edit', 'confirm', 'replay', 'introspection', 'introspection-unchanged'])
+async def test_rewritten_desktop_topic_releases_its_batch(tmp_path, change):
+    import hashlib
+    from memory._reflection.schema import mobile_batch_sources, reflection_id_from_facts
+    from memory.evidence_handlers import make_reflection_state_changed_handler
+    from memory.long_term_sync import export_document, matches_mobile_partial_synthesis, read_views
+
+    facts = _facts()
+    batch = reflection_id_from_facts([f['id'] for f in facts])
+    proof = mobile_batch_sources((f['entity'], f['id'], f['text']) for f in facts)
+    first, second = [_reflection(rid, text, status='pending', source_fact_ids=[fid],
+                                 synthesis_batch_id=batch, _synthesis_sources=proof, _synthesis_coverage=[])
+                     for rid, text, fid in [(batch, '喜欢茶', 'f0'), ('second', '喜欢咖啡', 'f1')]]
+    _write_json(str(tmp_path), 'facts.json', facts)
+    _write_json(str(tmp_path), 'reflections.json', [first, second])
+    store, _, engine = _install(str(tmp_path))
+    corrected = '喜欢热牛奶'
+    if change.startswith('introspection'):
+        result = await engine.aapply_introspection_actions(CHAR, [{
+            'action': 'rewrite', 'entity': first['entity'], 'targets': [(batch, first['text'])],
+            'text': first['text'] if change == 'introspection-unchanged' else corrected,
+        }])
+        assert result['applied'] == 1
+    elif change == 'replay':
+        handler = make_reflection_state_changed_handler(engine)
+        assert handler(CHAR, {'reflection_id': batch, 'from': 'pending', 'to': 'confirmed',
+                              'rewrite_text': corrected, 'rewrite_text_sha256': hashlib.sha256(corrected.encode()).hexdigest(),
+                              'previous_text_sha256': hashlib.sha256(first['text'].encode()).hexdigest()})
+    else:
+        assert await engine.amanual_review_reflection(
+            CHAR, batch, 'edit' if change == 'edit' else 'confirm',
+            edited_text=first['text'] if change == 'confirm' else corrected)
+    packet = export_document(read_views(tmp_path / CHAR), 100)
+    markers = {r['id']: r['metadata']['synthesisBatchId'] for r in packet['entries'] if r['kind'] == 'reflection'}
+    unchanged = change in ('confirm', 'introspection-unchanged')
+    if unchanged:
+        assert markers[batch] == markers['second'] and markers[batch].startswith('local-reflection-')
+    else:
+        assert markers[batch] == 'invalidated'
+        assert matches_mobile_partial_synthesis([facts[1]], markers['second'])
+    with _llm({}, calls := []):
+        await engine.synthesize_reflections(CHAR)
+    assert not calls
+    assert [f['id'] for f in await store.aload_facts(CHAR) if f['absorbed']] == (
+        [f['id'] for f in facts] if unchanged else ['f1'])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('edit', [False, True])
+async def test_legacy_desktop_siblings_without_source_proof(tmp_path, edit):
+    from memory._reflection.schema import reflection_id_from_facts
+    from memory.long_term_sync import export_document, read_views
+
+    facts = _facts()
+    batch = reflection_id_from_facts([f['id'] for f in facts])
+    first = _reflection(batch, '喜欢茶', source_fact_ids=['f0'], synthesis_batch_id=batch)
+    second = _reflection('second', '喜欢咖啡', source_fact_ids=['f1'], synthesis_batch_id=batch)
+    _write_json(str(tmp_path), 'facts.json', facts)
+    _write_json(str(tmp_path), 'reflections.json', [first, second])
+    store, _, engine = _install(str(tmp_path))
+    if edit:
+        assert await engine.amanual_review_reflection(CHAR, second['id'], 'edit', edited_text='改喝牛奶')
+        outgoing = export_document(read_views(tmp_path / CHAR), 100)
+        primary = next(r for r in outgoing['entries'] if r['id'] == batch)
+        assert primary['metadata']['synthesisBatchId'] == 'invalidated'
+    with _patch_vectors(_FakeEmbeddingService()), _llm({}, calls := []):
+        await engine.synthesize_reflections(CHAR)
+    assert len(calls) == int(edit)
+    assert [f['id'] for f in await store.aload_facts(CHAR) if f.get('absorbed')] == (
+        [] if edit else ['f0', 'f1'])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('upgrade, confirm, score', [
+    ('f0', None, 0.6), ('f1', None, 0), ('f0', 'local', 2.1), ('f0', 'historical', 2.0),
+    ('f0', 'returned', 2.1),
+])
+async def test_mobile_recovery_reprices_the_cited_user_source(tmp_path, upgrade, confirm, score):
+    from memory._reflection.schema import mobile_batch_id
+    from memory.long_term_sync import export_document, import_document, read_views
+
+    facts = [{'kind': 'fact', 'subject': 'relationship', 'id': f'f{i}', 'text': f'Observation {i}',
+              'metadata': {'createdAt': 100, 'importance': 9, 'source': 'ai_disclosure'}} for i in range(5)]
+    citation = {'status': 'pending', 'sourceAttribution': 'batch', 'sourceFactIds': ['f0'],
+                'countedFactIds': ['f0'], 'factSourceCounts': {'user': 0, 'ai': 1}, 'reinforcement': 0,
+                'evidenceReview': 'supported', 'synthesisBatchId': mobile_batch_id([f['id'] for f in facts])}
+    if confirm == 'historical':
+        citation.update(status='confirmed', reinforcement=2.0, userConfirmCount=1, reinLastSignalAt=110)
+    topic = {'kind': 'reflection', 'subject': 'relationship', 'id': 'topic', 'text': 'An impression', 'metadata': citation}
+    packet = {'schemaVersion': 3, 'completedAt': 120, 'entries': [*facts, topic],
+              'evidence': {'confirmations': [], 'retirements': []}, 'progress': {'a': [], 'b': []}}
+    directory = tmp_path / CHAR
+    native = import_document(packet, read_views(directory))
+    for key in ('facts', 'reflections'):
+        _write_json(str(tmp_path), key + '.json', native[key])
+    store, _, engine = _install(str(tmp_path))
+    if confirm == 'local':
+        assert await engine.amanual_review_reflection(CHAR, 'topic', 'confirm')
+    member = next(f for f in native['facts'] if f['id'] == upgrade)
+    await store._apersist_new_facts(CHAR, [{**member, 'source': 'user_observation'}], semantic_dedup=False)
+    before = read_views(directory)
+    outgoing = export_document(before, 200)
+    projected = next(r['metadata'] for r in outgoing['entries'] if r['id'] == 'topic')
+    counts = {'user': 1, 'ai': 0} if upgrade == 'f0' else {'user': 0, 'ai': 1}
+    assert projected['reinforcement'] == pytest.approx(0.6 if confirm == 'returned' else score)
+    assert projected['factSourceCounts'] == counts
+    if confirm == 'returned':
+        projected.update(status='confirmed', userConfirmCount=1, reinforcement=2.1, reinLastSignalAt=201)
+        returned = import_document(outgoing, before, published=outgoing)
+        _write_json(str(tmp_path), 'reflections.json', returned['reflections'])
+    with _llm({}, calls := []):
+        await engine.synthesize_reflections(CHAR)
+        await engine.synthesize_reflections(CHAR)
+    assert not calls
+    assert all(f['absorbed'] for f in await store.aload_facts(CHAR))
+    row, = await engine.aload_reflections(CHAR)
+    assert row['reinforcement'] == pytest.approx(score)
+    assert row['fact_source_counts'] == counts
+
+@pytest.mark.asyncio
+async def test_new_desktop_recovers_seed_from_another_desktop(tmp_path):
+    from memory._reflection.schema import mobile_batch_sources, reflection_id_from_facts
+    from memory.long_term_sync import export_document, import_document, read_views
+
+    facts = _facts(source='ai_disclosure', importance=9)
+    batch = reflection_id_from_facts([f['id'] for f in facts])
+    topic = _reflection(batch, '喜欢咖啡', status='pending', rein=0, rein_last_signal_at=None, source_fact_ids=['f0'],
+                        synthesis_batch_id=batch, _synthesis_coverage=[], _synthesis_seed={'ids': ['f0'], 'points': 0},
+                        _synthesis_sources=mobile_batch_sources((f['entity'], f['id'], f['text']) for f in facts))
+    views = {**read_views(tmp_path / CHAR), 'facts': facts, 'reflections': [topic]}
+    received = import_document(export_document(views, 100), read_views(tmp_path / CHAR))
+    for kind in ('facts', 'reflections'):
+        _write_json(str(tmp_path), kind + '.json', received[kind])
+    store, _, engine = _install(str(tmp_path))
+    await store._apersist_new_facts(CHAR, [{**received['facts'][0], 'source': 'user_observation'}], semantic_dedup=False)
+    with _llm({}, calls := []):
+        await engine.synthesize_reflections(CHAR)
+    row, = await engine.aload_reflections(CHAR)
+    assert not calls and all(f['absorbed'] for f in await store.aload_facts(CHAR))
+    assert row['fact_source_counts'] == {'user': 1, 'ai': 0}
+    assert row['reinforcement'] == pytest.approx(0.6)
+
+
+@pytest.mark.parametrize('prior_points', [0, 0.2])
+@pytest.mark.parametrize('feedback', ['confirm', 'independent-engagements', 'stale-peer'])
+def test_shared_synthesis_seed_change_counts_once(tmp_path, prior_points, feedback):
+    from copy import deepcopy
+    from memory._reflection.schema import mobile_batch_id
+    from memory.long_term_merge import merge_documents
+    from memory.long_term_sync import import_document, export_document, read_views
+
+    ids = ['f0', 'f1']
+    facts = [{'kind': 'fact', 'subject': 'relationship', 'id': fid, 'text': 'Observation ' + fid,
+              'metadata': {'source': 'user_observation' if i == 0 and prior_points else 'ai_disclosure',
+                           'importance': 7 if i == 0 else 9}} for i, fid in enumerate(ids)]
+    marker = mobile_batch_id(ids)
+    topic = {'kind': 'reflection', 'subject': 'relationship', 'id': 'topic', 'text': 'An impression',
+             'metadata': {'sourceAttribution': 'batch', 'sourceFactIds': ids, 'countedFactIds': ids,
+                          'createdAt': 100, 'synthesisBatchId': marker, 'evidenceReview': 'supported', 'status': 'pending',
+                          'reinforcement': prior_points, **({'reinLastSignalAt': 100} if prior_points else {})}}
+    shared = {'schemaVersion': 3, 'entries': [*facts, topic], 'completedAt': 101,
+              'evidence': {'confirmations': [], 'retirements': []}, 'progress': {'a': [], 'b': []}}
+    native = import_document(shared, read_views(tmp_path))
+    base = {'document': shared, 'nativeEntries': export_document(native, 101)['entries']}
+    if prior_points:
+        base['synthesisSeeds'] = {'relationship': {'topic': {'ids': ids, 'points': prior_points}}}
+    native['facts'][1]['source'] = 'user_observation'
+    if feedback == 'independent-engagements':
+        native['reflections'][0].update(reinforcement=prior_points + 0.3, rein_last_signal_at=datetime.now().isoformat())
+    local = export_document(native, 102)
+    remote = deepcopy(local)
+    if feedback == 'independent-engagements':
+        remote['entries'][-1]['metadata'].update(reinforcement=0.9, reinLastSignalAt=103)
+        expected = 1.2
+    else:
+        peer_seed = prior_points if feedback == 'stale-peer' else 0.6
+        remote['entries'][-1]['metadata'].update(reinforcement=1.5 + peer_seed, userConfirmCount=1,
+                                               status='confirmed', reinLastSignalAt=103)
+        expected = 2.1
+    report = {}
+    combined = merge_documents(base, local, remote, 104, report=report)
+    assert combined['entries'][-1]['metadata']['reinforcement'] == pytest.approx(expected)
+    received = import_document(combined, native, merged=True, published=remote,
+                               base_document=shared, base_seeds=base.get('synthesisSeeds'),
+                               merged_seeds=report.get('synthesisSeeds'))
+    assert export_document(received, 105)['entries'][-1]['metadata']['reinforcement'] == pytest.approx(expected)
+
+
+@pytest.mark.asyncio
+async def test_interrupted_partial_batch_carries_the_same_facts_on_a_new_device(tmp_path, monkeypatch):
+    from memory.facts.recheck_manual import SYNTHESIS_CARRIED_KEY
+    from memory.long_term_sync import export_document, import_document, matches_mobile_partial_synthesis, read_views
+
+    directory = str(tmp_path)
+    facts = _facts(6, created_at=datetime.now().isoformat(timespec='milliseconds'))
+    facts[4][SYNTHESIS_CARRIED_KEY] = 'ref_previous'
+    _write_json(directory, 'facts.json', facts)
+    store, _, engine = _install(directory)
+    check = store.acheck_synthesis_sources_locked
+
+    async def interrupt(*args, **kwargs):
+        if kwargs.get('mark'):
+            raise OSError('interrupted fact save')
+        return await check(*args, **kwargs)
+
+    monkeypatch.setattr(store, 'acheck_synthesis_sources_locked', interrupt)
+    answer = {'reflection': '主人每晚练琴', 'entity': 'master', 'based_on': [1]}
+    with _patch_vectors(_FakeEmbeddingService()), _llm(answer, []), pytest.raises(OSError):
+        await engine.synthesize_reflections(CHAR)
+    views = read_views(tmp_path / CHAR)
+    topic, = views['reflections']
+    cited, = topic['source_fact_ids']
+    snapshot = export_document(views, 100)
+    portable = next(row for row in snapshot['entries'] if row['kind'] == 'reflection')
+    assert matches_mobile_partial_synthesis([next(f for f in facts if f['id'] == cited)], portable['metadata']['synthesisBatchId'])
+    peer = tmp_path / 'peer'
+    received = import_document(snapshot, read_views(peer / CHAR))
+    for kind in ('facts', 'reflections'):
+        _write_json(str(peer), kind + '.json', received[kind])
+    for place in (directory, str(peer)):
+        restored, _, engine = _install(place)
+        with _llm({}, calls := []):
+            await engine.synthesize_reflections(CHAR)
+            await engine.synthesize_reflections(CHAR)
+        assert not calls
+        saved = await restored.aload_facts(CHAR)
+        assert {f['id'] for f in saved if f.get('absorbed')} == {cited, 'f4'}
+        assert all(f.get(SYNTHESIS_CARRIED_KEY) == topic['synthesis_batch_id'] for f in saved if not f.get('absorbed'))

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from fastapi.testclient import TestClient
+import httpx
 
 from memory import experiences, legacy_ingame_cleanup
 
@@ -730,14 +730,12 @@ async def test_restore_http_route_enforces_loopback_origin_guard_and_restores(en
 
     monkeypatch.setattr(env.runtime, "_memory_runtime_init_completed", True)
     monkeypatch.setattr(env.runtime, "_memory_storage_blocked_after_init", False)
-    client = TestClient(env.runtime.app, base_url="http://127.0.0.1:48915", client=("127.0.0.1", 50000))
-    blocked = client.post(
-        f"/internal/memory/{NAME}/legacy_ingame_cleanup/restore",
-        headers={"Origin": "https://evil.example"},
-    )
-    assert blocked.status_code == 403
-
-    ok = client.post(f"/internal/memory/{NAME}/legacy_ingame_cleanup/restore")
+    transport = httpx.ASGITransport(app=env.runtime.app, client=("127.0.0.1", 50000))
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:48915") as client:
+        path = f"/internal/memory/{NAME}/legacy_ingame_cleanup/restore"
+        blocked = await client.post(path, headers={"Origin": "https://evil.example"})
+        assert blocked.status_code == 403
+        ok = await client.post(path)
     assert ok.status_code == 200
     assert ok.json() == {
         "ok": True,

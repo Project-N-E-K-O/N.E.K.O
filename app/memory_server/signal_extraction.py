@@ -303,6 +303,8 @@ async def _adispatch_evidence_signals(
         if source == EVIDENCE_SOURCE_USER_FACT and s.get('_track_fact_vote'):
             delta['source_fact_id'] = s['source_fact_id']
             delta['source_fact_subject'] = s.get('source_fact_subject')
+            if 'source_message_ids' in s:
+                delta['source_message_ids'] = s['source_message_ids']
         target_type = s.get('target_type')
         target_id = s.get('target_id')
         if not target_id:
@@ -371,7 +373,9 @@ async def _commit_fact_judgments(name, signals, batch_ids):
                      and f.get('id') and not f.get('signal_processed', True) and not awaiting_arbitration(f)}
             if not set(batch_ids) <= ready or any(s.get('source_fact_id') not in batch_ids for s in signals):
                 return False
-            signals = [dict(s, _track_fact_vote=True) for s in signals]
+        # A standalone character can bind later. Its judged messages must survive the first upload too.
+        signals = [dict(s, _track_fact_vote=True) if linked or (
+            s.get('source_fact_id') in batch_ids and 'source_message_ids' in s) else s for s in signals]
         if signals and not await _adispatch_evidence_signals(name, signals, source=EVIDENCE_SOURCE_USER_FACT):
             return False
         if batch_ids:

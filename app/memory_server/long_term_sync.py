@@ -15,7 +15,7 @@ from uuid import uuid4
 from memory.long_term_sync import DesktopLongTermAdapter, JOURNAL, LongTermMemoryRecoveryRequired, advance_view_generation, managed_path, view_files, export_document, import_document, read_views
 from memory.long_term_sync import LongTermArchiveSubjectUnavailable, LongTermMemoryCapacityExceeded, RetirementSubjectConflict, retirement_evidence, validate_retirement_subjects
 from memory.long_term_sync import LongTermEvidenceCapacityExceeded
-from memory.long_term_sync import acknowledge_fact_votes, reconcile_fact_votes
+from memory.long_term_sync import accepted_upload_base, acknowledge_fact_votes, reconcile_fact_votes
 from memory.long_term_merge import EVIDENCE_MAX, coldened, merge_documents, prune_cold, prune_evidence, same_content, upgraded
 from utils.long_term_memory_protocol import MAX_ENTRIES, MAX_INTEGER
 from memory.recent import _await_recent_mutation_to_completion as _complete_file_commit
@@ -315,7 +315,8 @@ def _capture(name, force, expected_uid=None, require_consumed=False):
                 # organizer's next snapshot is merged in; until then the reason is shown.
                 # Checked before the export, which refuses such lists as an invalid document.
                 raise LongTermEvidenceCapacityExceeded()
-            document = export_document(views, completed, source_evidence=_snapshot_source_evidence(name, views))
+            projected_seeds = {}
+            document = export_document(views, completed, source_evidence=_snapshot_source_evidence(name, views), projected_seeds=projected_seeds)
         except (LongTermMemoryCapacityExceeded, LongTermArchiveSubjectUnavailable) as error:
             if _uid(name) != uid or _binding(uid) != binding:
                 return None if expected_uid is not None else False
@@ -344,7 +345,8 @@ def _capture(name, force, expected_uid=None, require_consumed=False):
             # The replaced snapshot may be on its way to the server right now; it is kept
             # so that its acceptance, or its return as the next revision, is recognized.
             adapter.write_local(binding, epoch, base=base, sent=[pending, *local['sent']] if pending else local['sent'],
-                                pending={'operationId': uuid4().hex, 'baseRevision': revision, 'document': document})
+                                pending={'operationId': uuid4().hex, 'baseRevision': revision, 'document': document,
+                                         **({'synthesisSeeds': projected_seeds} if projected_seeds else {})})
             # Everything saved so far is in a snapshot (or needs none), so nothing is owed.
             adapter.owed_path(uid).unlink(missing_ok=True)
         except OSError as error:
@@ -951,8 +953,8 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
             # accepted (a lost reply, or a capture that replaced it mid-upload). It is
             # already in the native views, so it becomes the base as it stands: merging
             # it in again would add its increments a second time.
-            adapter.write_local(binding, epoch, pending=None, republish=True, base={
-                'revision': remote['revision'], 'document': remote['document'], 'nativeEntries': own['document']['entries']})
+            adapter.write_local(binding, epoch, pending=None, republish=True,
+                                base=accepted_upload_base(own, remote['revision'], remote['document']))
             _unpublished_after_apply.add(name)
             return True
         directory = Path(runtime._config_manager.memory_dir) / name
@@ -965,7 +967,8 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
             # published document become one document; an upload the server never
             # accepted is part of what this device holds, never of the base.
             current = export_document(existing, remote['completedAt'], source_evidence=source_evidence)
-            current = reconcile_fact_votes(current, existing, base, remote['document'])
+            repriced = {}
+            current = reconcile_fact_votes(current, existing, base, remote['document'], repriced=repriced)
             report = {}
             merged = merge_documents(base if base and base['document'] is not None else None,
                                      current, remote['document'], remote['completedAt'], report=report)
@@ -974,15 +977,19 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
             unpublished = not same_content(merged, remote['document'])
             if unpublished:
                 _unpublished_after_apply.add(name)
-            views = import_document(merged, existing, merged=True, source_evidence=source_evidence)
-            acknowledge_fact_votes(views, remote['document'])
+            base_document = base['document'] if base else None
+            base_seeds = base.get('synthesisSeeds') if base else None
+            views = import_document(merged, existing, merged=True, source_evidence=source_evidence,
+                                    published=remote['document'], base_document=base_document, base_seeds=base_seeds,
+                                    merged_seeds=report.get('synthesisSeeds'))
+            acknowledge_fact_votes(views, remote['document'], repriced)
             # The base keeps the published entries as this device would export them,
             # so whatever the merge kept from this device still differs from it and
             # the next capture uploads it; so do retirements the remote does not
             # carry as superseded yet.
             native_entries = export_document(import_document(
                 remote['document'], existing, merged=True, source_evidence=source_evidence,
-                keep_unpublished_retirements=False,
+                keep_unpublished_retirements=False, base_document=base_document, base_seeds=base_seeds,
             ), remote['completedAt'], source_evidence=source_evidence)['entries']
             from memory.archive_shards import (
                 FACT_ARCHIVE_DIRNAME,

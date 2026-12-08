@@ -642,11 +642,38 @@ class DesktopChatSyncRuntime:
                 task = asyncio.create_task(self._automatic_profiles(bindings, presence))
                 self._flights["profile"] = task
                 self._track(task)
+        if getattr(self.profiles.adapter, 'config', None) is not None and self.recent_character_name:
+            previous = self._flights.get("profile_sharing")
+            if previous is None or previous.done():
+                task = asyncio.create_task(self._poll_profile_sharing(bindings, presence))
+                self._flights["profile_sharing"] = task
+                self._track(task)
         previous = self._flights.get("model")
         if self.models.adapter is not None and (previous is None or previous.done()):
             task = asyncio.create_task(self._automatic_models(bindings, presence))
             self._flights["model"] = task
             self._track(task)
+
+    async def _poll_profile_sharing(self, bindings, presence):
+        """A contributing character can withdraw consent while another character is active."""
+        from services.chat_sync.profile_sharing import sync_profile_sharing
+        for binding in bindings:
+            if not binding["enabled"] or not binding["binding_id"]:
+                continue
+            uid = binding["character_uid"]
+            domain = ChatDomain(binding["owner_id"], uid).key()
+            channel = "profile_sharing"
+            if not await asyncio.to_thread(self.scheduler.claim, domain, channel, binding["generation"], presence):
+                continue
+            try:
+                name = await self.recent_character_name(uid)
+                if name is None:
+                    raise ValueError("chat_sync_character_not_found")
+                _, request, commit = await self._bound_transport(uid, expected_binding=binding)
+                await sync_profile_sharing(self.profiles.adapter.config, name, binding, request, commit)
+                await asyncio.to_thread(self.scheduler.success, domain, channel)
+            except (ValueError, OSError, sqlite3.Error) as error:
+                await asyncio.to_thread(self.scheduler.failure, domain, channel, binding["generation"], presence, error)
 
     async def _automatic_models(self, bindings, presence):
         current_uid = await self._current_character_uid()
@@ -1505,18 +1532,31 @@ class DesktopChatSyncRuntime:
                 raise ValueError("invalid_chat_sync_binding")
             if before_send is not None:
                 await before_send()
-            binding = await asyncio.to_thread(self._activate, prepared, receipt.get("bindingId"), fingerprint, writer_epoch)
+            activate_args = (prepared, receipt["bindingId"], fingerprint, writer_epoch)
+            config = getattr(self.profiles.adapter, "config", None)
+            if config is None:
+                binding = await asyncio.to_thread(self._activate, *activate_args)
+            else:
+                from services.chat_sync.profile_sharing import stage_first_read
+                from utils.character_memory import character_config_mutation_lock
+                async with character_config_mutation_lock:
+                    characters = await config.aload_characters()
+                    changed = stage_first_read(characters, character_uid, owner, bool(binding and binding["enabled"]))
+                    binding = await asyncio.to_thread(self._activate, *activate_args,
+                        save_consent=(lambda: config.save_characters(characters)) if changed else None)
             await self._recover_originals()
             self.wake_scheduler()
             return binding
 
-    def _activate(self, prepared: dict, binding_id: str, fingerprint: str, writer_epoch) -> dict:
+    def _activate(self, prepared: dict, binding_id: str, fingerprint: str, writer_epoch, *, save_consent=None) -> dict:
         """Order consent changes with the same gate as local response commits."""
         with self.session_commit_guard(fingerprint), self._commit_lock, self.writer.locked():
             self.writer.check()
             if self._closing:
                 raise ValueError("chat_sync_closing")
             self.writer.require_epoch(writer_epoch)
+            if save_consent:
+                save_consent()
             return self.state.activate(prepared, binding_id)
 
     async def pause(self, character_uid: str) -> None:

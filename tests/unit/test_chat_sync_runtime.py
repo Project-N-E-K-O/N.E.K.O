@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager, closing, contextmanager
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+from pathlib import Path
 import sqlite3
 import socket
 import ssl
@@ -2636,5 +2637,100 @@ async def test_retired_role_purges_all_memory_sync_states_without_touching_other
                 assert [row[0] for row in conn.execute(f'SELECT domain FROM {table}')] == ['other-domain']
         # The confirmed long-term base and inbox of the retired role go with it; other roles keep theirs.
         assert [path.exists() for path in kept + dropped] == [True, True, False, False]
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_existing_role_waits_for_profile_consent_after_enrollment(tmp_path):
+    from copy import deepcopy
+    from unittest.mock import AsyncMock
+    from services.chat_sync.profile_sync import DesktopProfileAdapter
+    from services.chat_sync.profile_sharing import sync_profile_sharing
+    from memory.user_profile import is_character_profile_shared
+
+    runtime, _, _ = setup_runtime(tmp_path)
+    roles = {'猫娘': {'Neko': {'_reserved': {'character_uid': UID}}}}
+    config = SimpleNamespace(aload_characters=AsyncMock(side_effect=lambda: deepcopy(roles)),
+                             save_characters=lambda value: roles.update(deepcopy(value)))
+    runtime.profiles.adapter = DesktopProfileAdapter(config)
+    try:
+        await runtime.configure('https://sync.test')
+        assert is_character_profile_shared(roles, 'Neko')
+        grant = await runtime.enable(UID, 'Neko')
+        assert grant['enabled'] and not is_character_profile_shared(roles, 'Neko')
+        request = AsyncMock(return_value=dict(ownerId=OWNER, characterSyncId=UID, revision=3, enabled=False))
+
+        async def commit(save, value):
+            save(value)
+
+        await sync_profile_sharing(config, 'Neko', grant, request, commit)
+        assert not is_character_profile_shared(roles, 'Neko')
+        assert request.await_count == 1
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("had_receipt", "remote_enabled"), [(False, False), (False, True), (True, False)])
+async def test_idle_peer_observes_contributor_profile_consent_after_upgrade(tmp_path, had_receipt, remote_enabled):
+    from copy import deepcopy
+    from unittest.mock import AsyncMock
+    from services.chat_sync.profile_sync import DesktopProfileAdapter
+    from tests.unit.test_shared_user_profile import _make_store, _write_char_json
+
+    enabled = {"owner": OWNER, "uid": UID, "revision": 1, "enabled": True}
+    role = {"_reserved": {"character_uid": UID}}
+    if had_receipt:
+        role["_reserved"]["profile_sharing_receipt"] = enabled
+    roles = {"猫娘": {"Neko": role, "Peer": {}}}
+    store = _make_store(tmp_path, characters=roles)
+    store._config_manager.app_docs_dir = tmp_path
+    _write_char_json(tmp_path, "Neko", "persona.json", {"master": {"facts": [
+        {"id": "a1", "text": "I collect marbled notebooks."},
+    ]}})
+    evidence, _ = store.collect_private_user_evidence()
+    profile = store.load_profile()
+    profile["identity"] = [{"id": "notebooks", "text": "Collects marbled notebooks.",
+                            "source_keys": evidence[0]["source_keys"]}]
+    Path(store.profile_path).write_text(json.dumps(profile))
+    initial, _, _ = setup_runtime(tmp_path)
+    try:
+        await initial.configure("https://sync.test")
+        await initial.enable(UID, "Neko")
+    finally:
+        await initial.close()
+
+    def render():
+        return store.render_for_dialog("en", character_name="Peer", characters_data=roles)
+
+    # The memory process can render before any sync runtime starts.
+    assert ("Collects marbled notebooks." in render()) is had_receipt
+
+    class SharingService(SyntheticService):
+        async def request(self, request):
+            if request.url.path.endswith("/profile-sharing"):
+                assert request.headers["X-Neko-Chat-Binding"] == BINDING
+                self.requests.append(request)
+                return httpx.Response(200, json={"ownerId": OWNER, "characterSyncId": UID,
+                                                 "revision": 2, "enabled": remote_enabled})
+            if request.url.path.endswith("/profile"):
+                return httpx.Response(200, json={})
+            return await super().request(request)
+
+    runtime, remote, _ = setup_runtime(tmp_path, SharingService())
+    config = SimpleNamespace(aload_characters=AsyncMock(side_effect=lambda: deepcopy(roles)),
+                             save_characters=lambda value: roles.update(deepcopy(value)))
+    runtime.profiles.adapter = DesktopProfileAdapter(config)
+    runtime.current_character_uid_provider = AsyncMock(return_value=OTHER_UID)
+    try:
+        await runtime.scheduler_tick()
+        await runtime._flights["profile_sharing"]
+        assert sum(r.url.path.endswith("/profile-sharing") for r in remote.requests) == 1
+        assert roles["猫娘"]["Neko"]["_reserved"]["profile_sharing_receipt"]["enabled"] is remote_enabled
+        assert ("marbled notebooks" in render()) is remote_enabled
+        await runtime.scheduler_tick()
+        await runtime._flights["profile_sharing"]
+        assert sum(r.url.path.endswith("/profile-sharing") for r in remote.requests) == 1
     finally:
         await runtime.close()

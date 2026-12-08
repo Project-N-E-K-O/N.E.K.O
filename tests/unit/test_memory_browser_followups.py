@@ -344,6 +344,7 @@ def test_reflection_confirm_replay_writes_back_lost_edit_and_skips_later_one(tmp
         "reflection_id": "r1", "from": "pending", "to": "confirmed",
         "rewrite_text_sha256": _sha("edited"), "rewrite_text": "edited",
         "previous_text_sha256": _sha("draft"),
+        "rewrite_updated_at": "2026-11-01T11:20:13.200000",
     }
 
     path = _seed_reflections(tmp_path, [{
@@ -351,6 +352,7 @@ def test_reflection_confirm_replay_writes_back_lost_edit_and_skips_later_one(tmp
         "embedding": "AAAA", "embedding_model": "legacy",
     }])
     assert handler(NAME, payload) is True
+    assert _read_json(path)[0]['updated_at'] == payload['rewrite_updated_at']
     row = _read_json(path)[0]
     assert row["text"] == "edited" and row["status"] == "confirmed"
     assert row["embedding"] is None and "embedding_model" not in row

@@ -6,17 +6,19 @@ from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import math
 import re
 from pathlib import Path
 import sys
 from uuid import uuid4
 
+from memory._reflection.schema import incomplete_synthesis_topics, matches_synthesis_feedback, matches_synthesis_vote_score, mobile_batch_id, mobile_batch_sources, mobile_synthesis_seed, recovered_synthesis_evidence, synthesis_sources
 from memory import cold_store
-from memory.evidence import count_fact_sources
+from memory.evidence import count_fact_sources, vote_message_ids
 from memory.introspection import PERMANENT_SUPPRESSION_KEY, is_permanently_suppressed
-from memory.long_term_merge import COLD_MAX, coldened, empty_evidence, merge_retirement
+from memory.long_term_merge import COLD_MAX, coldened, empty_evidence, merge_retirement, reconcile_wording_retirements
 from memory.scopes import is_legacy_private_entry
-from utils.long_term_memory_protocol import MAX_ENTRIES, SCHEMA_VERSION, document, head
+from utils.long_term_memory_protocol import MAX_ENTRIES, SCHEMA_VERSION, document, head, retired_wording_id, validate_permanent_suppression
 from utils.recent_memory_protocol import canonical
 
 
@@ -124,6 +126,9 @@ def view_files(views):
 EVIDENCE_FIELDS = {'reinforcement': 'reinforcement', 'disputation': 'disputation', 'importance': 'importance',
     'user_fact_reinforce_count': 'userFactReinforceCount', 'protected': 'protected',
     'rein_last_signal_at': 'reinLastSignalAt', 'disp_last_signal_at': 'dispLastSignalAt'}
+
+
+ARCHIVE_PROGRESS_FIELDS = {'sub_zero_days': 'subZeroDays', 'sub_zero_last_increment_date': 'subZeroLastIncrementDate'}
 
 
 # arbitration_reason an import gives a listed row it moves into cold storage; the
@@ -333,10 +338,12 @@ def _cold_list(views, state):
     return listed[-COLD_MAX:]
 
 
-def export_document(views, completed_at, *, source_evidence=None):
+def export_document(views, completed_at, *, source_evidence=None, projected_seeds=None):
     if any(isinstance(row, dict) and private(row) and row.get('entity') in SUBJECTS
            and row.get('_near_dup_pending') for row in views.get('facts', [])):
         raise ValueError('long_term_memory_arbitration_pending')
+    from memory.facts.recheck_manual import SYNTHESIS_CARRIED_KEY
+
     rows = {}
     state = views.get('sync') or {}
     cold = _cold_list(views, state)
@@ -353,6 +360,12 @@ def export_document(views, completed_at, *, source_evidence=None):
         text = native.get('text')
         if not isinstance(text, str) or not text.strip():
             return
+        if kind == 'reflection' and any(fid in waiting_fact_ids for _, fid, _ in synthesis_sources(native)):
+            # A peer may take over before local recovery runs. Project the same seed and evidence counts.
+            patch = recovered_synthesis_evidence(native, private_facts)
+            native = {**native, **patch}
+            if projected_seeds is not None and '_synthesis_seed' in patch:
+                projected_seeds.setdefault(subject, {})[_entry_id(subject, native)] = patch['_synthesis_seed']
         key = _entry_id(subject, native)
         metadata = {**deepcopy(native.get('_sync_metadata') or {}), 'sourceSyncId': native.get('source_sync_id') or f'desktop:{key}'[:200],
                     'createdAt': timestamp(native.get('created_at')), 'updatedAt': timestamp(native.get('updated_at') or native.get('created_at'))}
@@ -361,6 +374,11 @@ def export_document(views, completed_at, *, source_evidence=None):
             # must not republish citations this device has since dropped.
             metadata.pop('sourceCreatedAt', None)
             metadata.pop('sourceMessageIds', None)
+            if native.get(SYNTHESIS_CARRIED_KEY) and not native.get('absorbed'):
+                metadata['synthesisBatchId'] = _member_stamp(native[SYNTHESIS_CARRIED_KEY],
+                    {'subject': subject, 'id': key, 'text': text}, kind='carry')
+            elif str(metadata.get('synthesisBatchId', '')).startswith('carry:'):
+                metadata.pop('synthesisBatchId', None)
         for original, portable in EVIDENCE_FIELDS.items():
             if native.get(original) is not None:
                 metadata[portable] = timestamp(native[original]) if portable.endswith('At') else native[original]
@@ -370,6 +388,8 @@ def export_document(views, completed_at, *, source_evidence=None):
         if kind == 'persona':
             if native.get('source') == 'character_card':
                 return
+            if type(native.get('user_pinned')) is bool:
+                metadata['userPinned'] = native['user_pinned']
             sources = list(native.get('merged_from_ids') or [])
             if native.get('source') == 'reflection' and native.get('source_id'):
                 sources.append(native['source_id'])
@@ -441,6 +461,68 @@ def export_document(views, completed_at, *, source_evidence=None):
         if kind == 'reflection':
             if native.get('status') not in ('pending', 'confirmed', 'promoted', 'promote_blocked', 'merged', 'denied', 'archived', 'superseded', 'retracted'):
                 return
+            proof = native.get('_synthesis_sources') or native.get('_mobile_batch_sources')
+            if (subject, key) in incomplete_topics and not proof and not str(metadata.get('synthesisBatchId', '')).startswith('partial:v2:'):
+                # A pre-proof desktop primary can otherwise be mistaken for a full receipt on the receiver.
+                metadata['synthesisBatchId'] = 'invalidated'
+            if metadata.get('synthesisBatchId') == 'invalidated':
+                proof = None
+            cited = set(native.get('source_fact_ids') or [])
+            partial = (subject, key) in incomplete_topics or (
+                '_synthesis_sources' in native and native.get('_synthesis_coverage') != [])
+            used = native.get('_synthesis_used_ids')
+            if (proof and used is not None and not partial and not native.get('voided_at')
+                    and not is_permanently_suppressed(native) and native['status'] in ('pending', 'confirmed', 'promoted')):
+                # Project the same accounting if sync wins the race with the local fact save.
+                batch = native['synthesis_batch_id']
+                if all((fact := rows.get(('fact', owner, fid))) and hashlib.sha256(fact['text'].encode()).hexdigest() == digest
+                       for owner, fid, digest in proof):
+                    for owner, fid, _ in proof:
+                        fact = rows['fact', owner, fid]
+                        if fact['metadata'].get('absorbed'):
+                            continue
+                        prior = private_facts.get(fid, {}).get(SYNTHESIS_CARRIED_KEY)
+                        if fid not in used and not prior:
+                            fact['metadata']['synthesisBatchId'] = _member_stamp(batch, fact, kind='carry')
+                        elif fid in used and prior and prior != batch:
+                            fact['metadata']['absorbed'] = True
+                            fact['metadata'].pop('synthesisBatchId', None)
+                partial = True
+            # A revoked sibling's sources no longer attest to this surviving impression.
+            required = [source for source in proof if source[1] in cited] if proof and partial else proof
+            if proof and (not required or any((fact := rows.get(('fact', owner, fid))) is None
+                          or hashlib.sha256(fact['text'].encode()).hexdigest() != digest
+                          for owner, fid, digest in required)):
+                # A desktop primary's ID is a legacy receipt even without an explicit marker.
+                if key.startswith('ref_') or key == mobile_batch_id([fid for _, fid, _ in proof]):
+                    metadata['synthesisBatchId'] = 'invalidated'
+                else:
+                    metadata.pop('synthesisBatchId', None)
+            elif (not proof and str(metadata.get('synthesisBatchId', '')).startswith('local-reflection-')
+                  and waiting_fact_ids.intersection(native.get('source_fact_ids') or [])):
+                # A pre-upgrade local row has no record of the wording at handoff.
+                metadata.pop('synthesisBatchId', None)
+            elif proof and any(fid in waiting_fact_ids for _, fid, _ in proof):
+                if native.get('voided_at') or is_permanently_suppressed(native) or native['status'] not in ('pending', 'confirmed', 'promoted'):
+                    metadata['synthesisBatchId'] = 'invalidated'
+                elif partial and cited != {fid for _, fid, _ in proof}:
+                    # Later supports may extend the citations. Only original sources belong in the receipt.
+                    members = [rows['fact', owner, fid] for owner, fid, _ in required]
+                    later = cited.difference(fid for _, fid, _ in required)
+                    metadata['synthesisBatchId'] = (_portable_partial_receipt(members)
+                                                    if members and later.issubset(metadata.get('signalFactIds', []))
+                                                    else 'invalidated')
+                else:
+                    marker = mobile_batch_id([fid for _, fid, _ in proof])
+                    metadata['synthesisBatchId'] = marker
+                    # A new receiver can reprice a native desktop's verified initial score after a source upgrade.
+                    seed = native.get('_synthesis_seed')
+                    if ('_synthesis_sources' in native and seed and set(seed['ids']) == cited
+                            and seed['points'] == native.get('reinforcement')):
+                        metadata['sourceAttribution'] = 'batch'
+                    for owner, fid, _ in proof:
+                        source = rows['fact', owner, fid]
+                        source['metadata']['synthesisBatchId'] = _member_stamp(marker, source)
             metadata['sourceFactIds'] = list(native.get('source_fact_ids') or [])
             metadata['evidenceReview'] = native.get('_sync_metadata', {}).get('evidenceReview', 'supported')
             if native.get('confirmed_at'):
@@ -448,6 +530,13 @@ def export_document(views, completed_at, *, source_evidence=None):
             if native.get('promoted_at'):
                 metadata['promotedAt'] = timestamp(native['promoted_at'])
         if kind in ('persona', 'reflection'):
+            for field, portable in ARCHIVE_PROGRESS_FIELDS.items():
+                value = native.get(field)
+                # An explicit zero resets the receiving device's count. A missing field preserves it.
+                if value is not None and (field == 'sub_zero_days' or value or portable in metadata):
+                    metadata[portable] = value
+                elif field in native:
+                    metadata.pop(portable, None)
             # What a receiver needs to keep the "backed by the user" gate: explicit
             # confirmations, which facts were counted, and the counts themselves for
             # when those facts are not in the snapshot.
@@ -460,13 +549,34 @@ def export_document(views, completed_at, *, source_evidence=None):
             counts = native.get('fact_source_counts')
             if isinstance(counts, dict) and all(type(counts.get(key)) is int and counts[key] >= 0 for key in ('user', 'ai')):
                 metadata['factSourceCounts'] = {'user': counts['user'], 'ai': counts['ai']}
+        original_id = metadata.pop('retiredOriginalId', None)
+        metadata.pop('permanentSuppression', None)
         if kind in ('persona', 'reflection') and is_permanently_suppressed(native):
             # Retired by introspection on this device: peers drop it instead
             # of injecting it, and this device keeps its own row (see import).
             metadata['status'] = 'superseded'
             marker = native[PERMANENT_SUPPRESSION_KEY]
+            if isinstance(marker, dict) and (type(marker.get('at')) is int or isinstance(marker.get('at'), str) and marker['at']):
+                try:
+                    proof = {key: marker[key] for key in ('reason', 'issue', 'restates') if key in marker}
+                    previous = (native.get('_sync_metadata') or {}).get('permanentSuppression')
+                    if isinstance(previous, dict) and type(previous.get('at')) is int and iso(previous['at']) == marker['at']:
+                        proof['at'] = previous['at']
+                    else:
+                        proof['at'] = timestamp(marker['at'])
+                    if 'merged_into' in marker:
+                        proof['mergedInto'] = marker['merged_into']
+                    validate_permanent_suppression(proof)
+                except (ValueError, TypeError, OSError, OverflowError):
+                    pass  # Older local flags can lack a portable date or reason.
+                else:
+                    metadata['permanentSuppression'] = proof
+                    if isinstance(original_id, str) and key == retired_wording_id(kind, subject, original_id, text):
+                        metadata['retiredOriginalId'] = original_id
             if isinstance(marker, dict) and marker.get('merged_into'):
                 metadata['supersededById'] = str(marker['merged_into'])[:200]
+        if 'retiredOriginalId' in metadata:
+            metadata = {field: metadata[field] for field in ('status', 'permanentSuppression', 'retiredOriginalId')}
         identity = (kind, subject, key)
         if identity in cold_keys or (kind == 'fact' and _is_cold_row(native)):
             # A cold row travels as its cold-list item only, whatever copy is left elsewhere.
@@ -483,12 +593,47 @@ def export_document(views, completed_at, *, source_evidence=None):
         for value in views[field]:
             if isinstance(value, dict):
                 add('fact', value.get('entity'), value, archived=archived)
+    waiting_fact_ids = {fid for (kind, _, fid), row in rows.items() if kind == 'fact'
+                        and not row['metadata'].get('absorbed') and not row['metadata'].get('archived')}
+    private_facts = {row['id']: row for row in views['facts'] if isinstance(row, dict) and row.get('id') and private(row)}
+    incomplete_topics = incomplete_synthesis_topics(views['reflections'])
     for value in views['reflections']:
         if isinstance(value, dict):
             add('reflection', value.get('entity'), value)
     for entry in state.get('dormantEntries', []):
         if (entry['kind'], entry['subject'], entry['id']) not in cold_keys:
             rows.setdefault((entry['kind'], entry['subject'], entry['id']), deepcopy(entry))
+    # The portable target records which facts it processed, including disputes with no support citation.
+    for key, target in _vote_targets(views):
+        if key not in rows:
+            continue
+        meta = rows[key]['metadata']
+        from memory.long_term_merge import merge_signal_votes
+        judged, proofs = [], []
+        for vote in target['_local_fact_votes'].values():
+            fact = rows.get(('fact', vote.get('subject') or key[1], vote['id']))
+            if fact and fact['metadata'].get('signalJudged', True) and fact['metadata'].get('source') != 'ai_disclosure':
+                judged.append(vote['id'])
+                if 'sourceMessageIds' in vote:
+                    proofs.append({'subject': fact['subject'], 'factId': vote['id'],
+                                   'sourceMessageIds': list(dict.fromkeys(vote['sourceMessageIds']))[-200:]})
+        if proofs:
+            meta['signalVotes'] = merge_signal_votes(proofs, meta.get('signalVotes', []))
+        if judged:
+            meta['signalFactIds'] = list(dict.fromkeys([*meta.get('signalFactIds', []), *judged]))[-1000:]
+    # A target may retain a previously shared vote after its source fact becomes scoped.
+    scoped = {('fact', row.get('entity'), row.get('id')) for group in
+              (views['facts'], views['archive'], (views.get('coldStubs') or {}).get('fact', []))
+              for row in group if isinstance(row, dict) and not private(row)} - rows.keys() - cold_keys
+    if scoped:
+        for row in rows.values():
+            meta = row['metadata']
+            if 'signalVotes' in meta:
+                kept = [vote for vote in meta['signalVotes'] if ('fact', vote['subject'], vote['factId']) not in scoped]
+                if kept:
+                    meta['signalVotes'] = kept
+                else:
+                    del meta['signalVotes']
     if len(rows) > MAX_ENTRIES:
         raise LongTermMemoryCapacityExceeded()
     progress = state.get('progress') or {}
@@ -520,45 +665,158 @@ def validate_retirement_subjects(previous, incoming):
 def _vote_targets(views):
     for subject in SUBJECTS:
         for entry in views['persona'].get(subject, {}).get('facts', []):
-            if isinstance(entry, dict) and entry.get('_local_fact_votes'):
+            if isinstance(entry, dict) and entry.get('_local_fact_votes') and private(entry) and entry.get('source') != 'character_card':
                 yield ('persona', subject, entry.get('id')), entry
     for entry in views['reflections']:
-        if isinstance(entry, dict) and entry.get('_local_fact_votes'):
+        if isinstance(entry, dict) and entry.get('_local_fact_votes') and private(entry):
             yield ('reflection', entry.get('entity'), entry.get('id')), entry
 
 
 def _judged_ids(document):
+    # Disclosures skip scoring. Their done flag cannot acknowledge a later user confirmation.
     return {(row['subject'], row['id']) for row in document['entries']
-            if row['kind'] == 'fact' and row['metadata'].get('signalJudged', True)}
+            if row['kind'] == 'fact' and row['metadata'].get('source') != 'ai_disclosure'
+            and row['metadata'].get('signalJudged', True)}
 
 
-def _unpublished_reinforcement(meta, count):
+def _freeze_legacy_votes(incoming, sender, local_persona, local_reflections):
+    """A legacy vote can be recovered only from its one unambiguous original chat."""
+    from memory.evidence import legacy_single_chat_votes
+    from memory.long_term_merge import merge_signal_votes
+
+    singles = legacy_single_chat_votes(
+        ((r['id'], r['subject'], r['metadata']) for r in sender['entries'] if r['kind'] == 'fact'),
+        (r['id'] for r in sender.get('cold', []) if r['kind'] == 'fact'))
+    reported = {(r['kind'], r['subject'], r['id']): set(r['metadata']['signalFactIds']).difference(
+        v['factId'] for v in r['metadata'].get('signalVotes', []))
+        for r in sender['entries'] if r['kind'] != 'fact' and r['metadata'].get('signalFactIds')}
+
+    entries = list(incoming['entries'])
+    for index, row in enumerate(entries):
+        meta = row['metadata']
+        if row['kind'] == 'fact' or not meta.get('signalFactIds'):
+            continue
+        key = row['subject'], row['id']
+        previous = (local_persona if row['kind'] == 'persona' else local_reflections).get(key, {})
+        old_meta = previous.get('_sync_metadata') or {}
+        frozen = {v['factId']: v for v in old_meta.get('signalVotes', [])}
+        peer_ids = reported.get((row['kind'], *key), ())
+        supplied = meta.get('signalVotes', [])
+        explicit = {vote['factId'] for vote in supplied}
+        legacy = []
+        for fid in meta['signalFactIds']:
+            if fid in explicit:
+                continue
+            if fid in frozen:
+                legacy.append(frozen[fid])
+            elif fid in peer_ids and fid in singles:
+                legacy.append(singles[fid])
+        if legacy:
+            # Preserve explicit receipts first if the older and newer lists have different retention windows.
+            proofs = merge_signal_votes(supplied, legacy)
+            entries[index] = {**row, 'metadata': {**meta, 'signalVotes': proofs}}
+    return {**incoming, 'entries': entries}
+
+
+def _unpublished_reinforcement(meta, count, other_delta):
     from config import EVIDENCE_REINFORCEMENT_CAP, USER_FACT_REINFORCE_DELTA
     from memory.evidence import fact_combo_bonus
     bonus = fact_combo_bonus(meta.get('userFactReinforceCount', 0), count)
-    return min(EVIDENCE_REINFORCEMENT_CAP - meta.get('reinforcement', 0), count * USER_FACT_REINFORCE_DELTA + bonus)
+    room = max(0, EVIDENCE_REINFORCEMENT_CAP - meta.get('reinforcement', 0) - other_delta)
+    return min(room, count * USER_FACT_REINFORCE_DELTA + bonus)
 
 
-def reconcile_fact_votes(current, views, base, remote):
-    """Discard only local, unpublished votes whose source the peer already judged."""
+def reconcile_fact_votes(current, views, base, remote, *, repriced=None):
+    """Remove duplicate votes and price independent supports at their merged ordinal."""
     if not base or not base.get('document') or base['document'].get('lineage', 0) != remote.get('lineage', 0):
         return current
     published = _judged_ids(base['document'])
-    overlaps = _judged_ids(remote) - published
-    if not overlaps:
-        return current
+    done = _judged_ids(remote)
+    overlaps = done - published
     def keyed(rows):
         return {(r['kind'], r['subject'], r['id']): r['metadata'] for r in rows}
     result = deepcopy(current)
     before, mine, peer = keyed(base['nativeEntries']), keyed(result['entries']), keyed(remote['entries'])
+    shared = keyed(base['document']['entries'])
+    # Targets carry bare fact IDs. An ambiguous ID cannot establish which message was processed.
+    peer_proof = {row['id']: None for row in remote.get('cold', []) if row['kind'] == 'fact'}
+    for key, meta in peer.items():
+        kind, subject, fid = key
+        if kind == 'fact':
+            peer_proof[fid] = (meta.get('sourceMessageIds', []), shared.get(key, {}).get('sourceMessageIds', [])) if (
+                fid not in peer_proof and (subject, fid) in done) else None
+    # Use native sources before the 200-message wire limit so a missing fresh message never loses a vote.
+    local_proof = {(row.get('entity'), row.get('id')): row.get('source_message_ids') or []
+                   for group in ('archive', 'facts') for row in views.get(group, []) if isinstance(row, dict) and private(row)}
     for key, target in _vote_targets(views):
         votes = target['_local_fact_votes']
         discarded = {fid for fid, vote in votes.items() if (vote.get('subject') or key[1], vote['id']) in overlaps}
-        if key not in mine or not discarded:
+        if key not in mine:
             continue
         old, meta = before.get(key, {}), mine[key]
+        prior_target, peer_target = shared.get(key, {}), peer.get(key, {})
+        seen = vote_message_ids(peer_target.get('sourceMessageIds', []))
+        fresh = seen.difference(vote_message_ids(prior_target.get('sourceMessageIds', [])))
+        prior_signals = set(prior_target.get('signalFactIds', []))
+        frozen = {v['factId'] for v in peer_target.get('signalVotes', [])}
+        prior_votes = {(v['subject'], v['factId']) for v in prior_target.get('signalVotes', [])}
+        for vote in peer_target.get('signalVotes', []):
+            seen.update(vote_message_ids(vote['sourceMessageIds']))
+            if (vote['subject'], vote['factId']) not in prior_votes and vote['factId'] not in prior_signals:
+                fresh.update(vote_message_ids(vote['sourceMessageIds']))
+        for fid in peer_target.get('signalFactIds', []):
+            if fid in frozen:
+                continue
+            proof = peer_proof.get(fid)
+            if proof:
+                current_sources, previous_sources = proof
+                # A fact may acquire new sources after the target has already judged it.
+                if fid in prior_signals:
+                    seen.update(vote_message_ids(previous_sources))
+                else:
+                    seen.update(vote_message_ids(current_sources))
+                    fresh.update(vote_message_ids(current_sources))
+        # The journal preserves acceptance order when multiple votes share a clock tick.
+        ordered = sorted(votes.items(), key=lambda item: (item[1]['at'], item[1].get('order', 0)))
+        for fid, vote in ordered:
+            source = (vote.get('subject') or key[1], vote['id'])
+            if source in published:
+                continue
+            # A later reconfirmation extends the fact, but cannot retroactively change this decision's evidence.
+            messages = vote_message_ids(vote.get('sourceMessageIds', local_proof.get(source) or []))
+            if fid not in discarded:
+                if not fresh.isdisjoint(messages) and seen.issuperset(messages):
+                    discarded.add(fid)
+                    if repriced is not None:
+                        repriced[key, fid] = None
+                else:
+                    seen.update(messages)
+            if fid in discarded and 'signalVotes' in meta:
+                meta['signalVotes'] = [v for v in meta['signalVotes'] if (v['subject'], v['factId']) != source]
+            if fid in discarded and vote['id'] not in old.get('signalFactIds', []) and 'signalFactIds' in meta:
+                meta['signalFactIds'] = [item for item in meta['signalFactIds'] if item != vote['id']]
         for field, clock in [('reinforcement', 'reinLastSignalAt'), ('disputation', 'dispLastSignalAt')]:
             removed = [v for fid, v in votes.items() if fid in discarded and v['field'] == field]
+            if field == 'reinforcement':
+                peer_meta = peer.get(key, {})
+                changed = any(peer_meta.get(name, 0) != shared.get(key, {}).get(name, 0)
+                              for name in (field, 'userFactReinforceCount'))
+                if removed or (key in peer and changed):
+                    surviving = [(v['at'], fid, v) for fid, v in ordered if v['field'] == field
+                                 and fid not in discarded and (v.get('subject') or key[1], v['id']) not in published]
+                    # Reserve the local change from manual confirmations and other non-fact signals.
+                    prior_points = sum(v['amount'] for _, _, v in surviving)
+                    other_delta = meta.get(field, 0) - old.get(field, 0) - prior_points - sum(v['amount'] for v in removed)
+                    total = 0
+                    for ordinal, (_, fid, vote) in enumerate(surviving, 1):
+                        after = _unpublished_reinforcement(peer_meta, ordinal, other_delta)
+                        amount = after - total
+                        total = after
+                        if repriced is not None:
+                            repriced[key, fid] = amount
+                    delta = total - prior_points
+                    if delta:
+                        meta[field] = meta.get(field, 0) + delta
             if not removed:
                 continue
             for name, amount in [(field, sum(v['amount'] for v in removed)),
@@ -567,14 +825,6 @@ def reconcile_fact_votes(current, views, base, remote):
                     meta[name] -= amount
                     if meta[name] == 0 and name not in old:
                         del meta[name]
-            if field == 'reinforcement':
-                # Replaying the surviving votes removes any threshold bonus dependent on a discarded vote.
-                surviving = sum(v['field'] == field and fid not in discarded and
-                                (v.get('subject') or key[1], v['id']) not in published for fid, v in votes.items())
-                if surviving:
-                    was = _unpublished_reinforcement(old, surviving + len(removed))
-                    kept = _unpublished_reinforcement(peer.get(key, {}), surviving)
-                    meta[field] = meta.get(field, 0) + sum(v['amount'] for v in removed) + kept - was
             if meta.get(clock) in {timestamp(v['at']) for v in removed}:
                 times = [timestamp(v['at']) for fid, v in votes.items() if fid not in discarded and v['field'] == field]
                 if clock in old:
@@ -586,17 +836,156 @@ def reconcile_fact_votes(current, views, base, remote):
     return result
 
 
-def acknowledge_fact_votes(views, remote):
+def acknowledge_fact_votes(views, remote, repriced=None):
+    from memory.long_term_merge import merge_signal_votes
     done = _judged_ids(remote)
+    proofs = {(row['kind'], row['subject'], row['id']): row['metadata']['signalVotes']
+              for row in remote['entries'] if row['metadata'].get('signalVotes')}
+    reported = {(row['kind'], row['subject'], row['id']): row['metadata']['signalFactIds']
+                for row in remote['entries'] if row['kind'] != 'fact' and row['metadata'].get('signalFactIds')}
     for target_key, target in _vote_targets(views):
-        votes = {fid: v for fid, v in target['_local_fact_votes'].items() if (v.get('subject') or target_key[1], v['id']) not in done}
+        receipts = target['_local_fact_votes']
+        finished = {fid for fid, v in receipts.items() if (v.get('subject') or target_key[1], v['id']) in done}
+        # An unchanged native row bypasses reconstruction during import. Preserve its acknowledged
+        # target references before removing the private receipts that used to project them.
+        finished_ids = {receipts[fid]['id'] for fid in finished}
+        accepted = [fid for fid in reported.get(target_key, []) if fid in finished_ids]
+        if accepted:
+            meta = target.setdefault('_sync_metadata', {})
+            meta['signalFactIds'] = list(dict.fromkeys([*meta.get('signalFactIds', []), *accepted]))[-1000:]
+            accepted_proofs = [v for v in proofs.get(target_key, []) if (v['subject'], v['factId']) in done and v['factId'] in accepted]
+            if accepted_proofs:
+                meta['signalVotes'] = merge_signal_votes(meta.get('signalVotes', []), accepted_proofs)
+        votes = {fid: v for fid, v in receipts.items() if fid not in finished
+                 and (repriced is None or repriced.get((target_key, fid), 0) is not None)}
         if votes:
+            # Commit the new marginal prices together with the new baseline for subsequent deliveries.
+            for fid, vote in votes.items():
+                if repriced is not None and (target_key, fid) in repriced:
+                    vote['amount'] = repriced[target_key, fid]
             target['_local_fact_votes'] = votes
         else:
             del target['_local_fact_votes']
 
 
-def import_document(incoming, existing, *, merged=False, source_evidence=None, keep_unpublished_retirements=True):
+def _portable_partial_receipt(members):
+    parts = []
+    for row in sorted(members, key=lambda item: item['id']):
+        meta = row['metadata']
+        importance = meta.get('importance', 5)
+        if isinstance(importance, float) and importance.is_integer():
+            importance = int(importance)
+        parts.append([row['id'], row['subject'], row['text'], meta['source'], importance,
+                      meta.get('sourceCreatedAt'), meta.get('eventAt'), sorted(meta.get('sourceMessageIds') or [])])
+    return _partial_receipt_digest(parts)
+
+
+def _partial_receipt_digest(parts):
+    data = json.dumps(parts, ensure_ascii=False, separators=(',', ':')).encode()
+    return 'partial:v2:' + hashlib.sha256(data).hexdigest()
+
+
+def matches_mobile_partial_synthesis(facts, marker):
+    """Verify the cited subset against native facts as they stand at commit."""
+    parts = []
+    for fact in sorted(facts, key=lambda row: row['id']):
+        meta = fact.get('_sync_metadata') or {}
+
+        def clock(native, portable):
+            value = fact.get(native)
+            if value is None:
+                return None
+            saved = meta.get(portable)
+            # A timestamp imported at millisecond precision must round-trip exactly.
+            return saved if saved is not None and iso(saved) == value else timestamp(value)
+
+        importance = fact.get('importance', 5)
+        if isinstance(importance, float) and importance.is_integer():
+            importance = int(importance)
+        event = clock('event_start_at', 'eventAt') if 'eventAt' in meta or not meta else None
+        parts.append([fact['id'], fact.get('entity'), fact['text'], fact.get('source', 'user_observation'),
+                      importance, clock('source_created_at', 'sourceCreatedAt'), event,
+                      sorted(fact.get('source_message_ids') or [])])
+    return marker == _partial_receipt_digest(parts)
+
+
+def _member_stamp(marker, row, *, kind='member'):
+    material = json.dumps([row['subject'], row['id'], row['text']], ensure_ascii=False, separators=(',', ':'))
+    return f"{kind}:{marker}:{hashlib.sha256(material.encode()).hexdigest()}"
+
+
+def _mobile_recovery_proofs(published):
+    receipts = [row for row in published['entries'] if row['kind'] == 'reflection'
+                and str(row['metadata'].get('synthesisBatchId', '')).startswith('local-reflection-')
+                and row['metadata'].get('evidenceReview') == 'supported']
+    if not receipts:
+        return {}
+    from config import REFLECTION_SYNTHESIS_FACTS_MAX
+    facts = [row for row in published['entries'] if row['kind'] == 'fact'
+             and not any(row['metadata'].get(key) for key in ('absorbed', 'archived', 'status'))
+             and row['metadata'].get('importance', 5) >= 5]
+    if not facts:
+        return {}
+    from itertools import combinations
+    from math import comb
+
+    def priority(row):
+        return -row['metadata'].get('importance', 5), row['metadata'].get('createdAt', 0)
+
+    limit = REFLECTION_SYNTHESIS_FACTS_MAX
+    facts.sort(key=lambda row: (*priority(row), row['id']))
+    wanted = {r['metadata']['synthesisBatchId'] for r in receipts}
+    matches = {}
+
+    def consider(batch):
+        ids = [r['id'] for r in batch]
+        marker = mobile_batch_id(ids)
+        if marker in wanted and len(set(ids)) == len(ids):
+            proof = mobile_batch_sources((r['subject'], r['id'], r['text']) for r in batch)
+            if marker in matches and matches[marker] != proof:
+                matches[marker] = None  # A colliding legacy receipt cannot prove either set.
+            else:
+                matches[marker] = proof
+
+    consider(facts[:limit])
+    if len(facts) > limit and priority(facts[limit - 1]) == priority(facts[limit]):
+        cutoff = priority(facts[limit])
+        fixed = [r for r in facts[:limit] if priority(r) < cutoff]
+        tied = [r for r in facts if priority(r) == cutoff]
+        slots = limit - len(fixed)
+        # The wire sorted legacy rows by identity, losing SQLite's insertion order at the cutoff.
+        if comb(len(tied), slots) <= 256:
+            for extra in combinations(tied, slots):
+                consider([*fixed, *extra])
+        else:
+            # A large tie is still provable if the impression cites every remaining slot.
+            by_id = {r['id']: r for r in tied}
+            if len(by_id) == len(tied):
+                for receipt in receipts:
+                    cited = set(receipt['metadata'].get('sourceFactIds', ()))
+                    extra = [by_id[fid] for fid in cited if fid in by_id]
+                    if len(extra) == slots:
+                        consider([*fixed, *extra])
+    # Stamped rows carry the original membership independently of the current ranking.
+    stamped = {}
+    for row in published['entries']:
+        stamp = row['metadata'].get('synthesisBatchId', '')
+        if row['kind'] == 'fact' and stamp.startswith('member:'):
+            marker = stamp.split(':', 2)[1]
+            if marker in wanted:
+                stamped.setdefault(marker, []).append(row)
+    for marker, batch in stamped.items():
+        ids = [row['id'] for row in batch]
+        valid = (len(ids) <= limit and len(set(ids)) == len(ids) and marker == mobile_batch_id(ids)
+                 and all(row['metadata']['synthesisBatchId'] == _member_stamp(marker, row)
+                         and not row['metadata'].get('archived') and not row['metadata'].get('status')
+                         and row['metadata'].get('importance', 5) >= 5 for row in batch))
+        matches[marker] = mobile_batch_sources((row['subject'], row['id'], row['text']) for row in batch) if valid else None
+    return {(r['subject'], r['id'], r['text'], marker): matches[marker] for r in receipts
+            if matches.get(marker := r['metadata']['synthesisBatchId'])}
+
+
+def import_document(incoming, existing, *, merged=False, source_evidence=None, keep_unpublished_retirements=True, published=None, base_document=None, base_seeds=None, merged_seeds=None):
     """Write a portable document into native views.
 
     merged says the document already contains what this device holds (the
@@ -606,7 +995,16 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
     """
     from memory.facts.recheck_manual import SYNTHESIS_CARRIED_KEY
 
-    incoming = coldened(document(incoming))
+    incoming = document(incoming)
+    # Capture the sender's entire batch before terminal siblings move to cold storage.
+    receipt_document = published if published is not None else incoming
+    incoming = coldened(incoming)
+    recovery_proofs = _mobile_recovery_proofs(receipt_document)
+    topic_groups = {}
+    for entry in receipt_document['entries']:
+        marker = entry['metadata'].get('synthesisBatchId')
+        if entry['kind'] == 'reflection' and isinstance(marker, str) and marker.startswith('local-reflection-'):
+            topic_groups.setdefault(marker, []).append([entry['subject'], entry['id']])
     previous_state = existing.get('sync') or {}
     validate_retirement_subjects(previous_state.get('evidence', {}).get('retirements', []),
                                  incoming.get('evidence', {}).get('retirements', []))
@@ -653,12 +1051,20 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
                    for row in existing['archive'] + existing['facts'] if isinstance(row, dict) and private(row)}
     local_reflections = {(row.get('entity'), _entry_id(row.get('entity'), row)): row
                          for row in existing['reflections'] if isinstance(row, dict) and private(row)}
+    incoming = _freeze_legacy_votes(incoming, receipt_document, local_persona, local_reflections)
     pending = set()
-    if merged:
+    current = {}
+    has_retirement = any(is_permanently_suppressed(row) for group in (local_persona, local_reflections) for row in group.values())
+    if merged or keep_unpublished_retirements and (has_retirement or any('permanentSuppression' in row['metadata'] for row in incoming['entries'])):
         # A row the document leaves as this device already exports it stays as it is:
         # rebuilding it would drop what the protocol does not carry.
         current = {(row['kind'], row['subject'], row['id']): row
                    for row in export_document(existing, incoming['completedAt'], source_evidence=source_evidence)['entries']}
+        if keep_unpublished_retirements:
+            selected = {(r['kind'], r['subject'], r['id']): r for r in incoming['entries']}
+            reconcile_wording_retirements(selected, [*current.values(), *incoming['entries']])
+            incoming['entries'] = [r for key, r in selected.items() if key not in cold_keys]
+    if merged:
         pending = {(row['kind'], row['subject'], row['id']) for row in incoming['entries']
                    if current.get((row['kind'], row['subject'], row['id'])) == row}
     result['sync']['dormantEntries'] = [deepcopy(row) for row in previous_state.get('dormantEntries', [])
@@ -668,9 +1074,7 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
         native = value if isinstance(value, dict) else {'text': str(value)}
         return (kind, subject, _entry_id(subject, native)) in pending
 
-    # Rows introspection retired here stay as they are: a snapshot carries
-    # them as superseded (or, from a peer that has not seen the retirement,
-    # live), and neither may replace, duplicate or delete this device's row.
+    # Preserve native-only legacy flags; portable retirements follow their original wording.
     locally_retired = (
         {('persona', subject, key) for (subject, key), row in local_persona.items()
          if is_permanently_suppressed(row)}
@@ -682,7 +1086,16 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
         # retirement it does not carry as superseded is unpublished and has
         # to stay a difference, or the next capture never publishes it.
         locally_retired &= {(row['kind'], row['subject'], row['id']) for row in incoming['entries']
-                            if row['metadata'].get('status') == 'superseded'}
+                            if 'permanentSuppression' in row['metadata']}
+
+    for row in incoming['entries']:
+        key = (row['kind'], row['subject'], row['id'])
+        if key in locally_retired and key not in pending:
+            if 'permanentSuppression' in row['metadata']:
+                locally_retired.discard(key)
+            elif key in current and 'permanentSuppression' in current[key]['metadata'] and (
+                    current[key]['text'] != row['text'] or not keep_unpublished_retirements):
+                locally_retired.discard(key)
 
     def retired(kind, subject, value):
         return isinstance(value, dict) and (kind, subject, _entry_id(subject, value)) in locally_retired
@@ -749,10 +1162,17 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
         if (kind, subject, row['id']) in pending or (kind, subject, row['id']) in locally_retired:
             continue
         # Whole demoted rows were turned into cold-list items on the way in.
-        if meta.get('voidedAt') is not None or meta.get('status') in ('denied', 'retracted', 'superseded', 'merged'):
+        if 'permanentSuppression' not in meta and (meta.get('voidedAt') is not None or meta.get('status') in ('denied', 'retracted', 'superseded', 'merged')):
             result['sync']['dormantEntries'].append(deepcopy(row))
             continue
         native = {'_sync_metadata': deepcopy(meta), 'id': row['id'], 'text': row['text'], 'source_sync_id': meta.get('sourceSyncId') or f'snapshot:{row["id"]}'[:200]}
+        if 'permanentSuppression' in meta:
+            proof = meta['permanentSuppression']
+            native[PERMANENT_SUPPRESSION_KEY] = {key: proof[key] for key in ('reason', 'issue', 'restates') if key in proof}
+            native[PERMANENT_SUPPRESSION_KEY]['at'] = iso(proof['at']) or (
+                datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(milliseconds=proof['at'])).isoformat()
+            if 'mergedInto' in proof:
+                native[PERMANENT_SUPPRESSION_KEY]['merged_into'] = proof['mergedInto']
         if ('temporalScope' if kind == 'reflection' else 'eventWhen') in meta and kind != 'persona':
             # The sender already examined this row for event time.
             from config import MEMORY_SCHEMA_VERSION_CURRENT
@@ -772,6 +1192,12 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
             if portable in meta: native[original] = iso(meta[portable])
         for original, portable in [('event_when_raw', 'eventWhen'), ('relation_type', 'relationType'), ('temporal_scope', 'temporalScope')]:
             if portable in meta: native[original] = deepcopy(meta[portable])
+        if kind in ('persona', 'reflection'):
+            previous = (local_persona if kind == 'persona' else local_reflections).get((subject, row['id']), {})
+            # New peers send the day and count together. Older snapshots keep local progress.
+            for field, portable in ARCHIVE_PROGRESS_FIELDS.items():
+                if portable in meta or field in previous:
+                    native[field] = meta.get(portable, previous.get(field))
         if kind == 'persona':
             if 'versionHistory' in meta:
                 native['version_history'] = [
@@ -789,11 +1215,14 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
                     if field in previous:
                         native[field] = deepcopy(previous[field])
             _carried_fact_accounting(native, meta, incoming_fact_sources, withdrawn_facts, previous, shared_ids)
+            # Older writers omit the pin. Only an explicit false releases it.
+            if 'userPinned' in meta or 'user_pinned' in previous:
+                native['user_pinned'] = meta.get('userPinned', previous.get('user_pinned'))
             if 'protected' in previous:
                 native.setdefault('protected', previous['protected'])
             # The protocol omits receiver-only state and external-import ledgers.
             # Keep these locally; reflection links still come from the snapshot.
-            for field in ('suppress', 'suppressed_at', 'recent_mentions', 'sub_zero_days', 'sub_zero_last_increment_date'):
+            for field in ('suppress', 'suppressed_at', 'recent_mentions'):
                 if field in previous:
                     native[field] = deepcopy(previous[field])
             if previous.get('source') and previous['source'] != 'reflection':
@@ -818,7 +1247,11 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
                     native.setdefault('schema_version', previous['schema_version'])
             if previous.get('text') == native['text'] and previous.get('extraction_path'):
                 native['extraction_path'] = previous['extraction_path']
-            if previous.get('text') == native['text'] and previous.get(SYNTHESIS_CARRIED_KEY):
+            stamp = str(meta.get('synthesisBatchId', '')).split(':')
+            if (len(stamp) == 3 and stamp[0] == 'carry' and stamp[1] and not native['absorbed']
+                    and meta['synthesisBatchId'] == _member_stamp(stamp[1], row, kind='carry')):
+                native[SYNTHESIS_CARRIED_KEY] = stamp[1]
+            elif previous.get('text') == native['text'] and previous.get(SYNTHESIS_CARRIED_KEY):
                 # This device already showed the same wording to one synthesis
                 # batch; a rebuilt row must not count as unseen and start another.
                 native[SYNTHESIS_CARRIED_KEY] = previous[SYNTHESIS_CARRIED_KEY]
@@ -843,6 +1276,19 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
             result['archive' if meta.get('archived') else 'facts'].append(native)
         else:
             previous = local_reflections.get((subject, row['id']), {})
+            marker = meta.get('synthesisBatchId')
+            if marker and marker == (previous.get('_sync_metadata') or {}).get('synthesisBatchId'):
+                # Replaying the same receipt must never certify a later wording.
+                proof = previous.get('_mobile_batch_sources')
+            else:
+                proof = recovery_proofs.get((subject, row['id'], row['text'], marker))
+            if proof:
+                native['_mobile_batch_sources'] = proof
+                seen = topic_groups.get(marker, [])
+                if previous.get('_mobile_batch_sources') == proof:
+                    seen = seen + previous.get('_synthesis_siblings', [])
+                if len(seen) > 1:
+                    native['_synthesis_siblings'] = [list(ref) for ref in sorted(set(map(tuple, seen)))]
             if merged and '_local_fact_votes' in previous:
                 native['_local_fact_votes'] = deepcopy(previous['_local_fact_votes'])
             if previous.get('text') == native['text'] and 'covered_fact_ids' in previous:
@@ -855,18 +1301,26 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
                 native['confirmed_at'] = iso(meta.get('evidenceReviewedAt', incoming['completedAt']))
             if meta.get('promotedAt'):
                 native['promoted_at'] = iso(meta['promotedAt'])
-            # The synthesis-time evidence age and fact accounting are this device's
-            # record and not part of the protocol; a snapshot of the same row must
-            # not drop them (without the age a line retired as stale stays hidden,
-            # without the counts an AI-only line counts as backed). They only hold
-            # for the same text on the same facts: a peer's rewrite may rest on
-            # older ones.
-            if (
-                previous.get('text') == native['text']
-                and sorted(previous.get('source_fact_ids') or []) == sorted(native['source_fact_ids'])
-            ):
-                # A line the sender confirmed passed this gate there, and that
-                # confirmation is not in the protocol: stale counts would hold it here.
+            same_text = previous.get('text') == native['text']
+            prior_ids = set(previous.get('source_fact_ids') or [])
+            cited = set(native['source_fact_ids'])
+            same_sources = same_text and prior_ids == cited
+            # A later support extends the citations without changing which facts the desktop synthesized.
+            prior_proof = synthesis_sources(previous)
+            added_support = (prior_proof and proof == prior_proof and prior_ids and prior_ids < cited
+                             and (cited - prior_ids).issubset(meta.get('signalFactIds', [])))
+            same_topic = same_text and (same_sources or added_support)
+            if previous.get('_synthesis_sources') and same_topic:
+                for field in ('_synthesis_sources', '_synthesis_coverage', '_synthesis_used_ids', '_synthesis_seed', '_synthesis_siblings', 'synthesis_batch_id'):
+                    if field in previous:
+                        native[field] = deepcopy(previous[field])
+            elif proof:
+                seed = previous.get('_synthesis_seed') if same_topic and prior_proof == proof else None
+                seed = seed or mobile_synthesis_seed(meta, proof)
+                if seed:
+                    native['_synthesis_seed'] = deepcopy(seed)
+            # Age and counts describe the current citations and can only be carried over unchanged.
+            if same_sources:
                 confirmed_remotely = previous.get('status') == 'pending' and native['status'] != 'pending'
                 for field in ('source_facts_oldest_at',) if confirmed_remotely else ('source_facts_oldest_at', 'fact_source_counts', 'counted_fact_ids'):
                     if field in previous:
@@ -895,8 +1349,89 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
         if isinstance(counted, list) and counted and all(fid in incoming_fact_sources for fid in counted):
             row['fact_source_counts'] = count_fact_sources(
                 [{'source': incoming_fact_sources[fid]} for fid in counted if fid not in withdrawn_facts])
+    # A returned snapshot can already include the corrected seed projected before local recovery.
+    # Advance the private baseline with that score so a later vote is not charged for it twice.
+    pending_facts = {f['id']: f for f in result['facts'] if isinstance(f, dict) and f.get('id') and private(f) and f['id'] not in shared_ids}
+    waiting = {fid for fid, f in pending_facts.items() if not f.get('absorbed')}
+    base_rows, peer_rows = {}, {}
+    if waiting and base_document and base_document.get('lineage', 0) == incoming.get('lineage', 0):
+        base_rows = {(r['subject'], r['id']): r for r in base_document['entries'] if r['kind'] == 'reflection'}
+        if merged and published and base_seeds:
+            peer_rows = {(r['subject'], r['id']): r for r in published['entries'] if r['kind'] == 'reflection'}
+    for row in result['reflections']:
+        if not isinstance(row, dict) or not row.get('_synthesis_seed') or not any(fid in waiting for _, fid, _ in synthesis_sources(row)):
+            continue
+        previous = local_reflections.get((row.get('entity'), row['id']))
+        if not previous:
+            continue
+        patch = recovered_synthesis_evidence(previous, pending_facts)
+        if '_synthesis_seed' not in patch or row.get('reinforcement') is None:
+            continue
+        key = (row.get('entity'), row['id'])
+        recorded = (base_seeds or {}).get(row.get('entity'), {}).get(row['id'])
+        # The merger priced this exact seed before combining independent feedback. Its decision also survives recovery.
+        settled = (merged_seeds or {}).get(key[0], {}).get(key[1])
+        returned = (settled if settled == patch['_synthesis_seed'] else
+                    _returned_synthesis_seed(previous, row, patch, base_rows.get(key), recorded, peer_rows.get(key)))
+        if returned:
+            row['_synthesis_seed'] = returned
     return result
 
+
+
+def _returned_synthesis_seed(previous, row, patch, base_row, recorded, peer):
+    from config import EVIDENCE_REINFORCEMENT_CAP
+
+    projected = patch['reinforcement']
+    seed = patch['_synthesis_seed']
+    if base_row and base_row['text'] == row['text']:
+        meta = base_row['metadata']
+        if recorded == seed:
+            return seed
+        if (isinstance(recorded, dict) and recorded.get('ids') == seed['ids']
+                and peer and peer['text'] == row['text'] and 'reinforcement' in peer['metadata']
+                and 'reinforcement' in meta):
+            peer_meta = peer['metadata']
+            # The merge already added the local change since the acknowledged snapshot to the peer's score.
+            combined = peer_meta['reinforcement'] + (projected - meta['reinforcement'])
+            if math.isclose(min(EVIDENCE_REINFORCEMENT_CAP, combined), row['reinforcement'], abs_tol=1e-9):
+                return seed
+            # The peer can upgrade a fact before recovering the topic. Its uncounted engaged turns
+            # and counted votes describe the returned score with the new or the previously recorded seed.
+            score = peer_meta['reinforcement']
+            if score == row['reinforcement'] and 0 <= score < EVIDENCE_REINFORCEMENT_CAP:
+                current_start = meta['reinforcement'] + seed['points'] - recorded['points']
+                current_fits = matches_synthesis_feedback(current_start, meta, peer_meta)
+                prior_fits = matches_synthesis_feedback(meta['reinforcement'], meta, peer_meta)
+                if current_fits and (not prior_fits or peer_meta.get('sourceAttribution') == 'batch'):
+                    return seed
+                if prior_fits and not current_fits:
+                    return recorded
+        # The acknowledged initial score belongs to its own source version. Later local or
+        # remote feedback changes the running total but cannot make that seed unpublished.
+        if (set(meta.get('sourceFactIds', [])) == set(patch['_synthesis_seed']['ids'])
+                and meta.get('reinforcement') == patch['_synthesis_seed']['points']
+                and meta.get('reinLastSignalAt') in (None, meta.get('createdAt'))
+                and not meta.get('userFactReinforceCount') and not meta.get('userConfirmCount')):
+            return seed
+        # A baseline published after feedback can also be matched against the local projection.
+        if (set(meta.get('sourceFactIds', [])) == set(previous.get('source_fact_ids', []))
+                and meta.get('factSourceCounts') == row.get('fact_source_counts') and meta.get('reinforcement') is not None):
+            votes = (meta.get('userFactReinforceCount', 0), previous.get('user_fact_reinforce_count') or 0,
+                     (previous.get('user_confirm_count') or 0) - meta.get('userConfirmCount', 0))
+            if (matches_synthesis_vote_score(meta['reinforcement'], projected, *votes, shared=True)
+                    and (projected == EVIDENCE_REINFORCEMENT_CAP or projected == previous.get('reinforcement')
+                         or not matches_synthesis_vote_score(meta['reinforcement'], previous.get('reinforcement') or 0, *votes, shared=True))):
+                return seed
+    # With no matching baseline, verify the score against the documented vote amounts.
+    old_supports = previous.get('user_fact_reinforce_count') or 0
+    supports = row.get('user_fact_reinforce_count') or 0
+    confirmations = (row.get('user_confirm_count') or 0) - (previous.get('user_confirm_count') or 0)
+    votes = (row['reinforcement'], old_supports, supports, confirmations)
+    if matches_synthesis_vote_score(projected, *votes) and (
+            row['reinforcement'] == EVIDENCE_REINFORCEMENT_CAP
+            or not matches_synthesis_vote_score(previous.get('reinforcement') or 0, *votes)):
+        return seed
 
 
 def _carried_fact_accounting(native, meta, fact_sources, withdrawn, previous, shared_ids=frozenset()):
@@ -1421,6 +1956,12 @@ def _retirement_verdict(matching, fact, ids, latest):
 SENT_SNAPSHOTS_KEPT = 3
 
 
+def accepted_upload_base(operation, revision, published=None):
+    return {'revision': revision, 'document': operation['document'] if published is None else published,
+            'nativeEntries': operation['document']['entries'],
+            **({'synthesisSeeds': operation['synthesisSeeds']} if operation.get('synthesisSeeds') else {})}
+
+
 def _current_state(value):
     """Read a state file written before uploads carried a base revision.
 
@@ -1569,17 +2110,16 @@ class DesktopLongTermAdapter:
         if not local:
             return False
         if local['pending'] and local['pending']['operationId'] == operation:
-            uploaded, waiting = local['pending']['document'], None
+            uploaded, waiting = local['pending'], None
         else:
             # A capture replaced the snapshot while this upload was in flight. What the
             # server took is still the base; the newer snapshot now rests on it, so only
             # what it adds counts as unpublished and nothing is counted twice.
-            uploaded = next((item['document'] for item in local['sent'] if item['operationId'] == operation), None)
+            uploaded = next((item for item in local['sent'] if item['operationId'] == operation), None)
             if uploaded is None:
                 return False
             waiting = {**local['pending'], 'baseRevision': revision} if local['pending'] else None
-        self.write_local(binding, epoch, pending=waiting,
-                         base={'revision': revision, 'document': uploaded, 'nativeEntries': uploaded['entries']})
+        self.write_local(binding, epoch, pending=waiting, base=accepted_upload_base(uploaded, revision))
         return True
 
     def refresh_pending(self, binding, epoch, operation, now):

@@ -1861,6 +1861,59 @@ def test_retirement_subject_collision_rejects_the_snapshot_without_changing_loca
     assert existing == before
 
 
+@pytest.mark.parametrize('kind', ['persona', 'reflection'])
+def test_snapshot_carries_the_archive_day_and_count_in_both_directions(kind):
+    empty = {'persona': {}, 'facts': [], 'archive': [], 'reflections': []}
+    native = import_document(learned(), empty)
+    def target(views):
+        return views['persona']['master']['facts'][0] if kind == 'persona' else views['reflections'][0]
+    target(native).update(sub_zero_days=13, sub_zero_last_increment_date='2026-12-01')
+    wire = export_document(native, 3000)
+    fresh = target(import_document(wire, empty))
+    assert (fresh['sub_zero_days'], fresh['sub_zero_last_increment_date']) == (13, '2026-12-01')
+    remote = next(row for row in wire['entries'] if row['kind'] == kind)
+    remote['metadata'].update(subZeroDays=14, subZeroLastIncrementDate='2026-12-02')
+    imported = target(import_document(wire, native))
+    assert (imported['sub_zero_days'], imported['sub_zero_last_increment_date']) == (14, '2026-12-02')
+
+
+@pytest.mark.parametrize('kind', ['persona', 'reflection'])
+def test_archive_counter_reset_is_explicit_but_an_old_packet_keeps_progress(kind):
+    empty = {'persona': {}, 'facts': [], 'archive': [], 'reflections': []}
+    source = import_document(learned(), empty)
+
+    def target(views):
+        return views['persona']['master']['facts'][0] if kind == 'persona' else views['reflections'][0]
+
+    target(source).update(sub_zero_days=13, sub_zero_last_increment_date='2026-12-01')
+    first = export_document(source, 3000)
+    peer = merged_import(first, empty, baseline=None)
+    target(source).update(sub_zero_days=0, text='Updated preference')
+    reset = export_document(source, 4000)
+    row = next(row for row in reset['entries'] if row['kind'] == kind)
+    assert row['metadata']['subZeroDays'] == 0
+    assert target(merged_import(reset, peer, baseline=first['entries']))['sub_zero_days'] == 0
+    del row['metadata']['subZeroDays']
+    assert target(merged_import(reset, peer, baseline=first['entries']))['sub_zero_days'] == 13
+
+
+@pytest.mark.parametrize('release', [True, False])
+def test_older_writer_cannot_release_a_persona_pin(release):
+    initial = learned()
+    existing = import_document(initial, {'persona': {}, 'facts': [], 'archive': [], 'reflections': []})
+    existing['persona']['master']['facts'][0]['user_pinned'] = True
+    base = export_document(existing, 3000)
+    incoming = deepcopy(base)
+    row = next(r for r in incoming['entries'] if r['kind'] == 'persona')
+    assert row['metadata'].pop('userPinned') is True
+    row['text'] += ' (updated)'
+    if release:
+        row['metadata']['userPinned'] = False
+    merged = merge_documents({'document': base, 'nativeEntries': base['entries']}, base, incoming, 4000)
+    assert next(r for r in merged['entries'] if r['kind'] == 'persona')['metadata']['userPinned'] is (not release)
+    assert import_document(merged, existing)['persona']['master']['facts'][0]['user_pinned'] is (not release)
+
+
 @pytest.mark.parametrize('protected', [True, False])
 def test_sync_retains_persona_protection_flag(protected):
     snapshot = learned()
@@ -3524,3 +3577,74 @@ def test_legacy_neko_fact_without_source_preserves_user_observation_roundtrip():
         {'persona': {}, 'facts': [], 'archive': [], 'reflections': []},
     )
     assert imported_legacy_wire['facts'][0]['source'] == 'user_observation'
+
+
+@pytest.mark.asyncio
+async def test_capture_withholds_scoped_vote_sources_and_pending_judgments(owner):
+    def vote(fid):
+        return {'subject': 'master', 'factId': fid, 'sourceMessageIds': [f'from-{fid}']}
+
+    facts = [{'id': 'group', 'scope': 'group:one', 'text': 'Group fact', 'entity': 'master'},
+             {'id': 'shared', 'text': 'Private fact', 'entity': 'master'}]
+    target = {'id': 'p', 'text': 'Persona', '_sync_metadata': {'signalVotes': [vote('group'), vote('shared')]}}
+    atomic_write_json(owner.directory / FILES['facts'], facts)
+    atomic_write_json(owner.directory / FILES['persona'], {'master': {'facts': [target]}})
+    assert owner.native._capture('Neko', True)
+    packet = local_state(owner)['pending']['document']
+    assert {row['id'] for row in packet['entries']} == {'shared', 'p'}
+    assert next(row for row in packet['entries'] if row['id'] == 'p')['metadata']['signalVotes'] == [vote('shared')]
+    assert read_views(owner.directory)['persona']['master']['facts'][0] == target
+    facts[1]['_near_dup_pending'] = True
+    atomic_write_json(owner.directory / FILES['facts'], facts)
+    with pytest.raises(ValueError, match='arbitration_pending'):
+        owner.native._capture('Neko', True)
+    assert local_state(owner)['pending']['document'] == packet
+
+
+@pytest.mark.parametrize('kind', ['persona', 'reflection'])
+@pytest.mark.parametrize('issue,blocks', [('hollow', True), ('stale', False)])
+def test_permanent_retirement_round_trips_and_preserves_restatement_policy(kind, issue, blocks):
+    from memory.introspection import build_permanent_suppression, retirement_blocks_restatement
+    # Synthetic dialogue: "I used to swim every Friday." / "My shift changed; that is out of date."
+    empty = {'persona': {}, 'facts': [], 'archive': [], 'reflections': []}
+    source = import_document(learned(text='I used to swim every Friday.'), empty)
+    def target(views):
+        return views['persona']['master']['facts'][0] if kind == 'persona' else views['reflections'][0]
+    target(source)['permanent_suppression'] = build_permanent_suppression('weekly review', '2025-01-01T00:00:00+00:00', issue=issue)
+    sent = export_document(source, 3000)
+    proof = next(row for row in sent['entries'] if row['kind'] == kind)['metadata']['permanentSuppression']
+    assert proof == {'at': 1735689600000, 'reason': 'weekly review', 'issue': issue}
+    restored = import_document(sent, empty)
+    assert retirement_blocks_restatement(target(restored)) == blocks
+    returned = export_document(restored, 4000)
+    assert next(row for row in returned['entries'] if row['kind'] == kind)['metadata']['permanentSuppression'] == proof
+
+
+@pytest.mark.parametrize('swap', [False, True])
+@pytest.mark.parametrize('kind', ['persona', 'reflection'])
+def test_offline_rewrite_preserves_retired_wording_across_sync_and_restart(swap, kind):
+    from memory.introspection import retirement_blocks_restatement
+    # User: "I do not always want quiet. Only after the night shift." Assistant: "I will remember that distinction."
+    empty = {'persona': {}, 'facts': [], 'archive': [], 'reflections': []}
+    old, new = 'You always want quiet.', 'You only want quiet after the night shift.'
+    base = import_document(learned(text=old), empty)
+    def active(views):
+        return views['persona']['master']['facts'] if kind == 'persona' else views['reflections']
+    active(base)[0]['text'] = old
+    retired, edited = deepcopy(base), deepcopy(base)
+    active(retired)[0]['permanent_suppression'] = {'at': '2025-02-01T00:00:00+00:00', 'reason': 'weekly review', 'issue': 'hollow'}
+    active(edited)[0]['text'] = new
+    local, remote = (edited, retired) if swap else (retired, edited)
+    wire = export_document(base, 1000)
+    receipt = {'document': wire, 'nativeEntries': wire['entries']}
+    merged = merge_documents(receipt, export_document(local, 2000), export_document(remote, 3000), 4000)
+    for initial in (local, remote, empty):
+        restored = import_document(merged, initial, merged=True)
+        rows = {row['text']: row for row in active(restored)}
+        assert len(active(restored)) == 2 and set(rows) == {old, new}
+        assert retirement_blocks_restatement(rows[old]) and not rows[new].get('permanent_suppression')
+        echoed = export_document(restored, 5000)
+        assert next(r for r in echoed['entries'] if 'retiredOriginalId' in r['metadata']) == next(
+            r for r in merged['entries'] if 'retiredOriginalId' in r['metadata'])
+        again = import_document(echoed, restored, merged=True)
+        assert sorted((r['id'], r['text']) for r in active(again)) == sorted((r['id'], r['text']) for r in rows.values())

@@ -23,7 +23,7 @@ import json
 import os
 
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 
 
@@ -92,9 +92,11 @@ class EvidenceFlowMixin:
                 )
                 return False
 
-            from memory.evidence import fact_vote_key, fact_vote_receipt, remember_fact_vote
-            key = fact_vote_key(delta.get('source_fact_id'), delta.get('source_fact_subject'))
-            if key in (entry.get('_local_fact_votes') or {}):
+            from memory.evidence import capture_fact_vote_sources, fact_vote_covered, fact_vote_receipt, recorded_fact_votes, remember_fact_vote
+            if delta.get('source_fact_id') and 'source_message_ids' not in delta:
+                delta = await capture_fact_vote_sources(delta, os.path.join(self._config_manager.memory_dir, lanlan_name))
+            if delta.get('source_fact_id') and fact_vote_covered(recorded_fact_votes(entry), delta.get('source_fact_subject'),
+                                                                delta['source_fact_id'], delta.get('source_message_ids')):
                 return True
             now_iso = datetime.now().isoformat()
             snapshot = self._compute_evidence_after_delta(
@@ -441,17 +443,21 @@ class EvidenceFlowMixin:
             if entry is None:
                 return None
             prev_status = str(entry.get("status") or "pending")
-            now_iso = datetime.now().isoformat()
+            now = datetime.now()
+            now_iso = now.isoformat()
             text_changed = bool(cleaned and cleaned != entry.get("text"))
+            if text_changed:
+                from memory.temporal import _parse_iso_safe, to_naive_local
+                previous = to_naive_local(_parse_iso_safe(entry.get("updated_at") or entry.get("created_at")))
+                # Settings backups order edits at millisecond precision, including after a clock rollback.
+                rewrite_at = max(now, previous + timedelta(milliseconds=1)).isoformat() if previous else now_iso
 
             def _apply_text_edit(target: dict) -> None:
                 if not text_changed or cleaned is None:
                     return
-                from memory._embeddings.schema import clear_embedding_fields
-                target["text"] = cleaned
-                clear_embedding_fields(target)
-                target.pop("embedding_model", None)
-                target.pop("embedding_text_hash", None)
+                from memory._reflection.schema import rewrite_reflection_text
+                rewrite_reflection_text(target, cleaned)
+                target["updated_at"] = rewrite_at
 
             if decision == "confirm" and prev_status == "pending":
                 if self._event_log is not None:
@@ -468,6 +474,7 @@ class EvidenceFlowMixin:
                         import hashlib
                         payload["rewrite_text_sha256"] = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()
                         payload["rewrite_text"] = cleaned
+                        payload["rewrite_updated_at"] = rewrite_at
                         payload["previous_text_sha256"] = hashlib.sha256(
                             str(entry.get("text") or "").encode("utf-8"),
                         ).hexdigest()
@@ -506,10 +513,11 @@ class EvidenceFlowMixin:
                 await self.asave_reflections(lanlan_name, reflections_full)
 
         if decision == "confirm" and self._event_log is not None:
+            from memory.evidence import MANUAL_REFLECTION_CONFIRM_POINTS
             await self.aapply_signal(
                 lanlan_name,
                 reflection_id,
-                {"reinforcement": 1.5, "disputation": 0.0},
+                {"reinforcement": MANUAL_REFLECTION_CONFIRM_POINTS, "disputation": 0.0},
                 source=EVIDENCE_SOURCE_USER_CONFIRM,
             )
 
@@ -528,7 +536,7 @@ class EvidenceFlowMixin:
         merged_text: str,
     ) -> dict:
         """Atomically update ``keep_id`` with ``merged_text`` and archive ``drop_id`` under one lock."""
-        from memory._embeddings.schema import clear_embedding_fields
+        from memory._reflection.schema import rewrite_reflection_text
         from memory.archive_shards import aappend_to_shard, apick_today_shard_path
         from memory.event_log import EVT_REFLECTION_STATE_CHANGED
         from memory.introspection import is_permanently_suppressed
@@ -608,10 +616,7 @@ class EvidenceFlowMixin:
 
             def _sync_mutate(view):
                 if cleaned != str(keep_entry.get("text") or ""):
-                    keep_entry["text"] = cleaned
-                    clear_embedding_fields(keep_entry)
-                    keep_entry.pop("embedding_model", None)
-                    keep_entry.pop("embedding_text_hash", None)
+                    rewrite_reflection_text(keep_entry, cleaned)
                 view[:] = [r for r in view if r.get("id") != drop_id]
 
             def _sync_save(n: str, view):
