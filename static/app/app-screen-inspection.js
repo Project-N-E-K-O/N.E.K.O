@@ -229,6 +229,16 @@ export async function handleScreenInspection(request, state, socket) {
         };
         check();
         if (request.scope !== undefined && request.scope !== scope.key) throw new Error('scope_changed');
+        if (scope.stream && scope.stream === state.screenCaptureStream) {
+            // Reading the cached stream (overview, or a crop's validate) is a
+            // use of it, as for the screenshot and proactive paths: renew its
+            // idle deadline so it is not torn down between a reply's reads.
+            state.screenCaptureStreamLastUsed = Date.now();
+            const appScreen = window.appScreen;
+            if (appScreen && typeof appScreen.scheduleScreenCaptureIdleCheck === 'function') {
+                appScreen.scheduleScreenCaptureIdleCheck();
+            }
+        }
         if (request.operation === 'validate') {
             Object.assign(reply, {success: true, scope: scope.key});
         } else {

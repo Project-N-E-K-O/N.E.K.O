@@ -572,6 +572,23 @@ await test('picker monitor stream overrides a stale selected monitor ID', async 
     assert.deepEqual(f.captures, [], 'must use the actual picker stream, not stale screen:1');
     assert.equal(stream.getVideoTracks()[0].readyState, 'live');
 });
+// Reading a cached picker stream renews its idle deadline, as the screenshot
+// and proactive paths do, so a reply's crop after the overview still finds it.
+await test('reading a cached picker stream renews its idle deadline', async () => {
+    const f = sharingFixture();
+    const stream = sharedStream('monitor');
+    f.mediaDevices.getUserMedia = async () => { throw new Error('native capture unavailable'); };
+    f.mediaDevices.getDisplayMedia = async () => stream;
+    assert.equal(await f.window.acquireOrReuseCachedStream({allowPrompt: true}), stream);
+    for (const operation of ['overview', 'validate']) {
+        f.state.screenCaptureStreamLastUsed = 1;
+        f.state.screenCaptureStreamIdleTimer = null;
+        await run({operation, request_id: operation}, f.state, f.socket);
+        assert.equal(f.sent.at(-1).success, true, operation);
+        assert.ok(f.state.screenCaptureStreamLastUsed > 1, `${operation} renews the last use`);
+        assert.ok(f.state.screenCaptureStreamIdleTimer, `${operation} reschedules the idle check`);
+    }
+});
 await test('a bound native window stream still permits read-only inspection', async () => {
     const f = sharingFixture();
     await f.window.selectScreenSource('window:2', 'Editor');
