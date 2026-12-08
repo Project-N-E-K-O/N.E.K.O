@@ -207,6 +207,8 @@ def _safe_streams() -> None:
             try:
                 reconfigure(errors="backslashreplace")
             except (ValueError, OSError):
+                # A stream that cannot be reconfigured keeps its own error
+                # handler; the check itself does not depend on the log.
                 pass
 
 
