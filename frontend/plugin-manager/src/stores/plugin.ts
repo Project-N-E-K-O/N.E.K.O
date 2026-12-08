@@ -94,13 +94,14 @@ export const usePluginStore = defineStore('plugin', () => {
   // 防止请求堆积：正在进行的请求
   let pendingFetchStatus: Promise<PluginStatusRefreshResult> | null = null
   let latestStatusRefresh = { ticket: 0, applied: false }
+  type SummaryRefreshState =
+    | { seq: number; status: 'pending'; promise: Promise<void> }
+    | { seq: number; status: 'applied' }
+    | { seq: number; status: 'failed'; error: unknown }
+
   let pendingFetchSummaries: Promise<void> | null = null
   let pendingFetchSummariesLocale: string | null = null
-  let latestSummariesRefresh: { seq: number; applied: boolean; error: unknown } = {
-    seq: 0,
-    applied: false,
-    error: null,
-  }
+  let latestSummariesRefresh: SummaryRefreshState = { seq: 0, status: 'applied' }
   const pendingFetchDetails = new Map<string, Promise<void>>()
   let pendingPluginListRegistrySync: Promise<RegistrySyncResult> | null = null
   const pluginListRegistrySynced = ref(false)
@@ -195,6 +196,18 @@ export const usePluginStore = defineStore('plugin', () => {
 
   const pluginSummariesWithStatus = computed(() => pluginSummaries.value.map(withDisplayState))
 
+  async function settleSupersededSummary(seq: number, selfPromise: Promise<void>): Promise<void> {
+    const latest = latestSummariesRefresh
+    if (latest.seq <= seq) return
+    if (latest.status === 'pending' && latest.promise !== selfPromise) {
+      await latest.promise
+      return
+    }
+    if (latest.status === 'failed') {
+      throw latest.error ?? new Error('Plugin summaries refresh failed')
+    }
+  }
+
   async function fetchPluginSummaries(force = false, options: RegistrySyncOptions = {}) {
     const requestLocale = getLocale()
     if (!force && pendingFetchSummaries && pendingFetchSummariesLocale === requestLocale) {
@@ -203,7 +216,6 @@ export const usePluginStore = defineStore('plugin', () => {
     const seq = ++fetchSummariesSeq
     const statusTicket = ++statusReadSequence
     const savesBefore = autoStartSaveSeq
-    latestSummariesRefresh = { seq, applied: false, error: null }
     pendingFetchSummariesLocale = requestLocale
     let settled = false
     let request!: Promise<void>
@@ -213,14 +225,7 @@ export const usePluginStore = defineStore('plugin', () => {
           ? { preserveMessagesOn404: true }
           : undefined)
         if (seq !== fetchSummariesSeq) {
-          const replacement = pendingFetchSummaries
-          if (replacement && replacement !== request) {
-            await replacement
-            return
-          }
-          if (latestSummariesRefresh.seq > seq && !latestSummariesRefresh.applied) {
-            throw latestSummariesRefresh.error ?? new Error('Plugin summaries refresh failed')
-          }
+          await settleSupersededSummary(seq, request)
           return
         }
         const nextSummaries = (response.plugins || []).map((plugin) => {
@@ -235,21 +240,13 @@ export const usePluginStore = defineStore('plugin', () => {
         pluginSummarySnapshotLoaded.value = true
         pluginSummaryFetchedAt.value = Date.now()
         pluginSummaryFetchedLocale.value = requestLocale
-        latestSummariesRefresh = { seq, applied: true, error: null }
+        latestSummariesRefresh = { seq, status: 'applied' }
       } catch (err) {
         if (seq === fetchSummariesSeq) {
-          latestSummariesRefresh = { seq, applied: false, error: err }
+          latestSummariesRefresh = { seq, status: 'failed', error: err }
           throw err
         }
-        const replacement = pendingFetchSummaries
-        if (replacement && replacement !== request) {
-          await replacement
-          return
-        }
-        if (latestSummariesRefresh.seq > seq && latestSummariesRefresh.applied) {
-          return
-        }
-        throw latestSummariesRefresh.error ?? err
+        await settleSupersededSummary(seq, request)
       } finally {
         settled = true
         if (seq === fetchSummariesSeq) {
@@ -260,6 +257,7 @@ export const usePluginStore = defineStore('plugin', () => {
     })()
     if (!settled && seq === fetchSummariesSeq) {
       pendingFetchSummaries = request
+      latestSummariesRefresh = { seq, status: 'pending', promise: request }
     }
     return request
   }
@@ -409,15 +407,31 @@ export const usePluginStore = defineStore('plugin', () => {
       ...Object.keys(pluginDetails.value), ...pendingFetchDetails.keys(),
     ])
     // Reads started before this reconciliation describe the previous install.
-    fetchSummariesSeq += 1
+    const syncSeq = ++fetchSummariesSeq
     pendingFetchSummaries = null
     pendingFetchSummariesLocale = null
     for (const id of loadedDetailIds) {
       invalidateDetail(id)
     }
     let summariesUpdated = false
+    const syncTask = refreshRegistrySummaries(options)
+    const syncCompletion = syncTask.then(
+      () => undefined,
+      (err) => {
+        if (fetchSummariesSeq === syncSeq) {
+          latestSummariesRefresh = { seq: syncSeq, status: 'failed', error: err }
+        }
+        throw err
+      },
+    )
+    // Prevent unhandled rejection on the derived promise when no superseded
+    // caller awaits it; callers that do await syncCompletion still observe errors.
+    syncCompletion.catch(() => {})
+    if (fetchSummariesSeq === syncSeq) {
+      latestSummariesRefresh = { seq: syncSeq, status: 'pending', promise: syncCompletion }
+    }
     try {
-      const result = await refreshRegistrySummaries(options)
+      const result = await syncTask
       summariesUpdated = true
       return result
     } finally {

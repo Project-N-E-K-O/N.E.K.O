@@ -119,6 +119,36 @@ describe('plugin store registry refresh policy', () => {
     expect(store.pluginSummarySnapshotLoaded).toBe(false)
   })
 
+  it('waits for an in-flight registry sync instead of rejecting superseded summary requests as failed', async () => {
+    let completeOld!: (value: any) => void
+    let completeLang!: (value: any) => void
+    let completeRegistry!: (value: any) => void
+    vi.mocked(getPluginSummaries)
+      .mockImplementationOnce(() => new Promise(resolve => { completeOld = resolve }))
+      .mockImplementationOnce(() => new Promise(resolve => { completeLang = resolve }))
+      .mockResolvedValueOnce({ plugins: [plugin('fresh')], message: '' })
+    vi.mocked(refreshPluginsRegistry).mockImplementationOnce(
+      () => new Promise(resolve => { completeRegistry = resolve }),
+    )
+    const store = usePluginStore()
+
+    const old = store.fetchPluginSummaries()
+    locale.value = 'en-US'
+    const langRefresh = store.fetchPluginSummaries(true)
+    const sync = store.syncRegistryAndFetchSummaries()
+
+    // Old request finishes while registry sync is still awaiting refreshPluginsRegistry.
+    completeOld({ plugins: [plugin('stale-a')] })
+    completeLang({ plugins: [plugin('stale-b')] })
+    completeRegistry(registryRefreshResult())
+
+    await expect(sync).resolves.toMatchObject({ registryRefreshed: true })
+    await expect(old).resolves.toBeUndefined()
+    await expect(langRefresh).resolves.toBeUndefined()
+    expect(store.pluginSummaries.map(p => p.id)).toEqual(['fresh'])
+    expect(store.pluginSummarySnapshotLoaded).toBe(true)
+  })
+
   it('does not overwrite a fresh single status with an older full snapshot', async () => {
     let complete!: (value: any) => void
     vi.mocked(getPluginStatus)
