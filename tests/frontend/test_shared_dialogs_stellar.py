@@ -436,6 +436,34 @@ def _locale(name: str) -> dict:
     return json.loads((ROOT / "static/locales" / f"{name}.json").read_text(encoding="utf-8"))
 
 
+def _show_context_prompt(page: Page, strings: dict, context: str) -> list[str]:
+    """The home page's three-choice prompt with one locale's real copy; returns the three labels."""
+    prompt = strings["contextPrompt"]
+    labels = [prompt["never"], prompt[context]["decline"], prompt[context]["accept"]]
+    page.evaluate(
+        """([title, message, labels]) => { window.showDecisionPrompt({ title, message, dismissValue: 'decline',
+            buttons: [{ value: 'never', text: labels[0], variant: 'secondary' },
+                      { value: 'decline', text: labels[1], variant: 'secondary' },
+                      { value: 'accept', text: labels[2], variant: 'primary' }] }); }""",
+        [prompt[context]["title"], prompt[context]["message"], labels],
+    )
+    _settle(page)
+    return labels
+
+
+def _show_autostart_prompt(page: Page, strings: dict) -> None:
+    auto = strings["autostartPrompt"]
+    page.evaluate(
+        """([title, message, labels]) => { window.showDecisionPrompt({ skin: 'autostart-retention', title, message,
+            dismissValue: null, closeOnClickOutside: false, closeOnEscape: false,
+            buttons: [{ value: 'later', text: labels[0], variant: 'secondary' },
+                      { value: 'accept', text: labels[1], variant: 'primary' },
+                      { value: 'never', text: labels[2], variant: 'link' }] }); }""",
+        [auto["title"], auto["message"], [auto["later"], auto["startNow"], auto["never"]]],
+    )
+    _settle(page)
+
+
 @pytest.mark.frontend
 def test_button_labels_in_every_language_stay_inside_their_buttons(page: Page) -> None:
     """Button copy comes from eight locales and the dialog has a fixed width: buttons that do not fit one
@@ -446,17 +474,8 @@ def test_button_labels_in_every_language_stay_inside_their_buttons(page: Page) -
     rows_seen: dict[str, int] = {}
     for name in locales:
         strings = _locale(name)
-        prompt = strings["contextPrompt"]
         for context in ("work", "play"):
-            labels = [prompt["never"], prompt[context]["decline"], prompt[context]["accept"]]
-            page.evaluate(
-                """([title, message, labels]) => { window.showDecisionPrompt({ title, message, dismissValue: 'decline',
-                    buttons: [{ value: 'never', text: labels[0], variant: 'secondary' },
-                              { value: 'decline', text: labels[1], variant: 'secondary' },
-                              { value: 'accept', text: labels[2], variant: 'primary' }] }); }""",
-                [prompt[context]["title"], prompt[context]["message"], labels],
-            )
-            _settle(page)
+            labels = _show_context_prompt(page, strings, context)
             buttons = page.evaluate(MEASURE_BUTTONS)
             assert [b["text"] for b in buttons] == labels
             for button in buttons:
@@ -466,16 +485,7 @@ def test_button_labels_in_every_language_stay_inside_their_buttons(page: Page) -
             _close_all(page)
 
         # The autostart prompt keeps its own centred layout; its copy must fit its buttons too.
-        auto = strings["autostartPrompt"]
-        page.evaluate(
-            """([title, message, labels]) => { window.showDecisionPrompt({ skin: 'autostart-retention', title, message,
-                dismissValue: null, closeOnClickOutside: false, closeOnEscape: false,
-                buttons: [{ value: 'later', text: labels[0], variant: 'secondary' },
-                          { value: 'accept', text: labels[1], variant: 'primary' },
-                          { value: 'never', text: labels[2], variant: 'link' }] }); }""",
-            [auto["title"], auto["message"], [auto["later"], auto["startNow"], auto["never"]]],
-        )
-        _settle(page)
+        _show_autostart_prompt(page, strings)
         autostart_buttons = page.evaluate(MEASURE_BUTTONS)
         for button in autostart_buttons:
             _assert_label_fits(button, (name, "autostart"))
@@ -498,6 +508,33 @@ def test_button_labels_in_every_language_stay_inside_their_buttons(page: Page) -
     assert tall["height"] > 40
     _assert_label_fits(tall, ("long label",))
     _close_all(page)
+
+
+@pytest.mark.frontend
+def test_labels_wrap_inside_buttons_in_a_narrow_window(page: Page) -> None:
+    """In a phone-sized window the autostart prompt's two big buttons become full-width and narrower than
+    their longest labels; the skin's own rule forbids wrapping, so the shared look has to lift it."""
+    _mount(page, "/home_host", "light")
+    page.set_viewport_size({"width": 360, "height": 780})
+    locales = sorted(path.stem for path in (ROOT / "static/locales").glob("*.json"))
+    wrapped = 0
+    for name in locales:
+        strings = _locale(name)
+        _show_autostart_prompt(page, strings)
+        buttons = page.evaluate(MEASURE_BUTTONS)
+        for button in buttons:
+            _assert_label_fits(button, (name, "autostart@360"))
+        wrapped += sum(1 for b in buttons if not b["link"] and b["height"] > 48)
+        link = [b for b in buttons if b["link"]][0]
+        assert all(link["top"] >= b["top"] + b["height"] for b in buttons if not b["link"]), (name, buttons)
+        _close_all(page)
+
+        _show_context_prompt(page, strings, "work")
+        for button in page.evaluate(MEASURE_BUTTONS):
+            _assert_label_fits(button, (name, "work@360"))
+        _close_all(page)
+    # the case is real: at this width at least one locale's label does not fit on one line
+    assert wrapped >= 1
 
 
 @pytest.mark.frontend

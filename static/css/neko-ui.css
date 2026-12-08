@@ -1827,7 +1827,10 @@ body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .mod
   min-height: 48px;
   padding: 6px 28px;
   font-size: var(--nk-fs-lg);
+  /* 皮肤原来是「不换行 + 超出裁掉」。角上的星要伸到按钮外面，所以不能裁；不裁就得允许换行，
+     不然窄窗口里放不下的字会伸出按钮。短文案照样是一行 */
   overflow: visible;
+  white-space: normal;
 }
 
 /* 皮肤原来的悬停是往上抬一下；这里和别的按钮一样，只变亮、不位移 */
