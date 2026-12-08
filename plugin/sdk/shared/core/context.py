@@ -471,10 +471,8 @@ class SdkContext:
         Role-aware text contract: ``data['summary']`` / ``data['detail']``
         (and any text field that flows into the dialog channel) MAY contain
         ``{MASTER_NAME}`` / ``{LANLAN_NAME}`` placeholders. The host
-        substitutes them at the LLM-injection boundary (and at verbatim
-        ``direct_reply`` exits), per session. Plugin code can't pick the
-        right name itself — visibility filtering decides which session
-        receives the text, so substitution has to happen host-side. Prefer
+        substitutes them at the LLM-injection boundary for the session that
+        receives the text. Visibility filtering selects the session. Prefer
         the placeholders over hardcoded ``\"用户\"`` / ``\"master\"`` /
         ``\"主人\"``. See docs/plugins/push-message.md (\"Role-aware
         text\") for details.

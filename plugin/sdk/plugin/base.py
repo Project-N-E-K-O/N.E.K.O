@@ -418,10 +418,7 @@ class NekoPluginBase(_SharedNekoPluginBase):
         Role-aware text contract: ``summary`` / ``detail`` (and any text in
         ``parts``) MAY contain ``{MASTER_NAME}`` / ``{LANLAN_NAME}``
         placeholders. The host expands them at the LLM-injection boundary
-        (and at the verbatim ``direct_reply`` exit), per session. Plugin code
-        can't pick the right name itself — visibility filtering decides which
-        ``LLMSessionManager`` receives the text, so substitution has to be
-        host-side.
+        for the session selected by visibility filtering.
 
         Use this for character-aware text like
         ``\"Immediately describe the latest screen to {MASTER_NAME}...\"`` instead of hardcoded

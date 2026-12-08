@@ -301,11 +301,17 @@ return await self.finish(
 
 Resolution order is runtime `meta.agent` > static entry `metadata` > default `task_result`. `expires_in_s` applies only to `event` results; expired receipts no longer reach the main AI. The host only lets a successful `user_plugin task_result` downgrade to `event`; a `proactive_message` cannot masquerade as a task completion. `result_kind` is orthogonal to `visibility` / `ai_behavior` / `delivery` and only changes the outer prompt wording.
 
+## Character replies and plugin display
+
+Give the character facts to work from through `finish(data={"summary": ..., "detail": ...})` or `push_message(ai_behavior="respond", ...)`. The character composes any reply in its own voice. Use source-labeled plugin output in chat, HUD notifications, or a card for text that must keep its exact wording, such as paths, numbers, and button labels.
+
+When the user needs more detail than the character, send the exact text with `visibility=["chat", "hud"]` and `ai_behavior="blind"`, then send a separate short factual update with `visibility=[]` and `ai_behavior="respond"` if a character reply is needed.
+
 ## Role-aware text: `{MASTER_NAME}` / `{LANLAN_NAME}`
 
-Plugins put strings into the conversation LLM context through `finish()`'s `data.summary` / `data.detail`, `push_message()`'s `parts[*].text`, and similar channels (or straight into TTS / chat bubbles with `direct_reply`). **Do not hardcode** `"user"` / `"master"` / `"用户"` / `"主人"` in these strings:
+Plugins send facts to the conversation model through `finish()`'s `data.summary` / `data.detail`, `push_message()`'s `parts[*].text`, and similar channels. **Do not hardcode** `"user"` / `"master"` / `"用户"` / `"主人"` in these strings:
 
-- **Awkward voice**: the AI reads "report to the user…" literally instead of using the actual `master_name`.
+- **Session-specific names**: placeholders let the host insert the names chosen for the current conversation.
 - **Multi-character drift**: each `LLMSessionManager` has its own `lanlan_name`; when a plugin broadcasts to several characters, hardcoded text makes all of them use the same wording.
 
 | Placeholder | Replaced with |
@@ -318,7 +324,7 @@ The host expands them per target session at the LLM injection point (`main_logic
 ```python
 # ✅ Recommended: let the host expand per session
 await self.finish(data={
-    "summary": "Immediately describe what just happened on screen to {MASTER_NAME}",
+    "summary": "{MASTER_NAME}'s screen recording finished with 2 clips.",
 })
 
 self.push_message(parts=[{
@@ -327,7 +333,7 @@ self.push_message(parts=[{
 }], ai_behavior="respond")
 
 # ❌ Not recommended: hardcoded, generic voice + multi-character drift
-await self.finish(data={"summary": "Immediately describe to the user..."})
+await self.finish(data={"summary": "The user's screen recording finished with 2 clips."})
 ```
 
 Implementation details:
@@ -342,7 +348,6 @@ Scope:
 |---|---|
 | `finish(data={"summary": ..., "detail": ...})` | ✅ |
 | `push_message(parts=[{"type": "text", ...}])` into LLM context | ✅ |
-| `task_result` + `direct_reply=True` (straight to TTS, bypassing the LLM) | ✅ |
 | `push_message(visibility=["chat"], ai_behavior="blind")` straight into a chat bubble | ✅ |
 | `push_message(visibility=["hud"])` HUD toast text | ✅ |
 | Static description fields (`description` in `plugin.toml`, entry `name`, etc.) | ❌ not expanded (for developers / UI, not conversation channels) |

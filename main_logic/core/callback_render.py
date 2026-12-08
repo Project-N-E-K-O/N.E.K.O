@@ -25,6 +25,7 @@ import re
 
 from config.prompts.prompts_sys import (
     _loc,
+    PLUGIN_CALLBACK_GUIDANCE,
     SYSTEM_NOTIFICATION_TASK_ACTIVE,
     SYSTEM_NOTIFICATION_TASK_PASSIVE,
     SYSTEM_NOTIFICATION_EVENT_ACTIVE,
@@ -54,6 +55,9 @@ _STATUS_EMOJI = {
 # Fallback wait window before a voice-injected task_outcome card degrades from
 # pending turn-attach to standalone when no AI text/transcript frame arrives.
 _VOICE_OUTCOME_ATTACH_WAIT_S = 5.0
+
+# One localized guidance line per batch containing plugin callbacks.
+_PLUGIN_CALLBACK_GUIDANCE_MAX_TOKENS = 72
 
 
 def _format_callback_source(cb: dict, lang: str) -> str:
@@ -340,6 +344,12 @@ def _render_callback_inner_item(
     return line
 
 
+def _plugin_callback_guidance(callbacks: list, lang: str) -> str:
+    if any(cb.get("source_kind") == "plugin" for cb in callbacks):
+        return _loc(PLUGIN_CALLBACK_GUIDANCE, lang) + "\n\n"
+    return ""
+
+
 def _build_callback_instruction(
     callbacks,
     *,
@@ -464,7 +474,7 @@ def _build_callback_instruction(
             # tells the AI that something happened. Strip trailing newline so
             # the joined output is clean.
             parts.append(header.rstrip())
-    rendered = "\n\n".join(parts)
+    rendered = _plugin_callback_guidance(callbacks, lang) + "\n\n".join(parts)
     # Total input budget: many callbacks accumulating must not blow up the turn.
     from utils.tokenize import truncate_to_tokens
     from config import AGENT_CALLBACK_TOTAL_MAX_TOKENS
@@ -642,6 +652,8 @@ def _render_pending_extra_replies_by_origin(
                 + _loc(CONTEXT_SUMMARY_EVENT_FOOTER, lang)
             )
     rendered = "".join(blocks)
+    if rendered:
+        rendered = _plugin_callback_guidance(task_entries + event_entries, lang) + rendered
     # Total input budget for the voice hot-swap injection (mirror of the
     # text-mode cap in _build_callback_instruction). Backstop only — callers
     # should pre-select within budget via _select_callbacks_within_token_budget
@@ -688,6 +700,7 @@ def _select_callbacks_within_token_budget(
     _ITEM_OVERHEAD_TOKENS = 48
     selected: list = []
     used = 0
+    has_plugin_guidance = False
     for i, cb in enumerate(callbacks):
         if isinstance(cb, dict):
             # Single-brief callbacks (explicit spoken_brief or task_agent) inject
@@ -718,6 +731,9 @@ def _select_callbacks_within_token_budget(
                 + count_tokens(_expand(cb.get("output_hint") or ""))
                 + _ITEM_OVERHEAD_TOKENS
             )
+            if not has_plugin_guidance and cb.get("source_kind") == "plugin":
+                t += _PLUGIN_CALLBACK_GUIDANCE_MAX_TOKENS
+                has_plugin_guidance = True
         else:
             t = count_tokens(_expand(str(cb))) + _ITEM_OVERHEAD_TOKENS
         if selected and used + t > total_budget:

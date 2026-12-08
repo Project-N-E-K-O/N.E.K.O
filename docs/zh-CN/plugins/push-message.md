@@ -301,11 +301,17 @@ return await self.finish(
 
 解析优先级为「运行时 `meta.agent` > entry 静态 `metadata` > 默认 `task_result`」。`expires_in_s` 只对 `event` 结果生效；过期回执不会再进入主 AI。宿主只允许成功的 `user_plugin task_result` 降级为 `event`，不能把 `proactive_message` 反向伪装成任务完成。`result_kind` 与 `visibility` / `ai_behavior` / `delivery` 正交，只决定外层 prompt 的措辞。
 
+## 角色回复与插件展示
+
+用 `finish(data={"summary": ..., "detail": ...})` 或 `push_message(ai_behavior="respond", ...)` 提供事实，让角色用自己的口吻回应。路径、数字、按钮名称等需要精确保留的内容，请放在带插件来源的聊天消息、HUD 通知或卡片里。
+
+当用户需要看到比角色更多的细节时，可用 `visibility=["chat", "hud"]` 和 `ai_behavior="blind"` 展示原文。有必要让角色回应时，再用 `visibility=[]` 和 `ai_behavior="respond"` 单独发送简短的事实摘要。
+
 ## 角色感知文本：`{MASTER_NAME}` / `{LANLAN_NAME}`
 
-插件通过 `finish()` 的 `data.summary` / `data.detail`、`push_message()` 的 `parts[*].text` 等渠道把字符串送进对话 LLM 上下文（或在 `direct_reply` 时直接进 TTS / 聊天气泡）。这些字符串里**不要硬编码** `"用户"` / `"user"` / `"master"` / `"主人"`：
+插件通过 `finish()` 的 `data.summary` / `data.detail`、`push_message()` 的 `parts[*].text` 等渠道把事实提供给对话模型。这些字符串里**不要硬编码** `"用户"` / `"user"` / `"master"` / `"主人"`：
 
-- **口吻别扭**：主 AI 看到「向用户汇报…」会原样照念，而不是用实际的 `master_name`。
+- **会话称呼**：占位符让宿主填入当前会话选定的称呼。
 - **多角色失真**：每个 `LLMSessionManager` 有自己的 `lanlan_name`；一个插件广播给多个角色时，硬编码会让所有角色用同一份措辞。
 
 | 占位符 | 替换成 |
@@ -318,7 +324,7 @@ return await self.finish(
 ```python
 # ✅ 推荐：让宿主按 session 展开
 await self.finish(data={
-    "summary": "立即基于最新画面向 {MASTER_NAME} 叙述刚才发生的事",
+    "summary": "{MASTER_NAME} 的录屏已结束，保存了 2 段视频。",
 })
 
 self.push_message(parts=[{
@@ -327,7 +333,7 @@ self.push_message(parts=[{
 }], ai_behavior="respond")
 
 # ❌ 不推荐：硬编码，口吻泛化 + 多角色失真
-await self.finish(data={"summary": "立即向用户叙述..."})
+await self.finish(data={"summary": "用户的录屏已结束，保存了 2 段视频。"})
 ```
 
 实现细节：
@@ -342,7 +348,6 @@ await self.finish(data={"summary": "立即向用户叙述..."})
 |---|---|
 | `finish(data={"summary": ..., "detail": ...})` | ✅ |
 | `push_message(parts=[{"type": "text", ...}])` 进 LLM 上下文 | ✅ |
-| `task_result` + `direct_reply=True`（绕过 LLM 直接 TTS） | ✅ |
 | `push_message(visibility=["chat"], ai_behavior="blind")` 直进聊天气泡 | ✅ |
 | `push_message(visibility=["hud"])` HUD toast 文本 | ✅ |
 | 静态描述字段（`plugin.toml` 的 `description`、入口的 `name` 等） | ❌ 不展开（给开发者 / UI 看，不进对话渠道） |

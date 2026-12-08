@@ -301,11 +301,17 @@ return await self.finish(
 
 優先順位は「実行時 `meta.agent` > entry の静的 `metadata` > 既定の `task_result`」です。`expires_in_s` は `event` 結果にだけ効き、期限切れの応答はメイン AI に届きません。ホストが `event` への格下げを許すのは成功した `user_plugin task_result` だけで、`proactive_message` をタスク完了に見せかけることはできません。`result_kind` は `visibility` / `ai_behavior` / `delivery` と直交し、外側プロンプトの文面だけを決めます。
 
+## キャラクターの返答とプラグインの表示
+
+`finish(data={"summary": ..., "detail": ...})` や `push_message(ai_behavior="respond", ...)` で事実を伝えると、キャラクターは自分の口調で返答します。パス、数値、ボタン名など正確な表記が必要な情報は、プラグインが送信元として表示されるチャットメッセージ、HUD 通知、カードに載せてください。
+
+ユーザーに詳しい内容を見せたい場合は、`visibility=["chat", "hud"]` と `ai_behavior="blind"` を指定して原文を表示できます。キャラクターの返答も必要なら、`visibility=[]` と `ai_behavior="respond"` を指定して、要点を事実として別に送ってください。
+
 ## ロールを意識したテキスト：`{MASTER_NAME}` / `{LANLAN_NAME}`
 
-プラグインは `finish()` の `data.summary` / `data.detail`、`push_message()` の `parts[*].text` などを通じて文字列を会話の LLM コンテキストに入れます（`direct_reply` では TTS / チャット吹き出しに直接入ります）。これらの文字列に `"用户"` / `"user"` / `"master"` / `"主人"` を**ハードコードしないでください**：
+プラグインは `finish()` の `data.summary` / `data.detail`、`push_message()` の `parts[*].text` などを通じて会話モデルに事実を伝えます。これらの文字列に `"用户"` / `"user"` / `"master"` / `"主人"` を**ハードコードしないでください**：
 
-- **口調が不自然**：AI は「ユーザーに報告…」をそのまま読み上げ、実際の `master_name` を使いません。
+- **セッションごとの呼び名**：プレースホルダーを使うと、ホストが現在のセッションで設定された呼び名を挿入します。
 - **複数キャラクターでの破綻**：各 `LLMSessionManager` は自分の `lanlan_name` を持ちます。プラグインが複数のキャラクターに送ると、ハードコードした文面では全員が同じ言い回しになります。
 
 | プレースホルダー | 置換先 |
@@ -318,7 +324,7 @@ return await self.finish(
 ```python
 # ✅ 推奨：ホストに session ごとに展開させる
 await self.finish(data={
-    "summary": "最新の画面をもとに、さっき起きたことを {MASTER_NAME} にすぐ説明する",
+    "summary": "{MASTER_NAME} の画面録画が終わり、動画が 2 本保存されました。",
 })
 
 self.push_message(parts=[{
@@ -327,7 +333,7 @@ self.push_message(parts=[{
 }], ai_behavior="respond")
 
 # ❌ 非推奨：ハードコード。口調が一般化し、複数キャラクターで破綻する
-await self.finish(data={"summary": "すぐにユーザーに説明する..."})
+await self.finish(data={"summary": "ユーザーの画面録画が終わり、動画が 2 本保存されました。"})
 ```
 
 実装の詳細：
@@ -342,7 +348,6 @@ await self.finish(data={"summary": "すぐにユーザーに説明する..."})
 |---|---|
 | `finish(data={"summary": ..., "detail": ...})` | ✅ |
 | `push_message(parts=[{"type": "text", ...}])` の LLM コンテキスト入り | ✅ |
-| `task_result` + `direct_reply=True`（LLM を経由せず直接 TTS） | ✅ |
 | `push_message(visibility=["chat"], ai_behavior="blind")` で直接チャット吹き出しへ | ✅ |
 | `push_message(visibility=["hud"])` の HUD トースト | ✅ |
 | 静的な説明フィールド（`plugin.toml` の `description`、entry の `name` など） | ❌ 展開されない（開発者 / UI 向けで、会話経路に入らない） |
