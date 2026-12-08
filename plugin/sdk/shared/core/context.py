@@ -520,9 +520,9 @@ class SdkContext:
         Two orthogonal axes drive the host's downstream behaviour:
 
         * ``visibility`` (``list[\"chat\" | \"hud\"]``, default ``[]``) — where
-          the user sees the *plugin's* parts rendered verbatim.  Empty
-          list means the user does not see the parts directly; if AI also
-          responds, only the AI's reply is visible.
+          the user sees the *plugin's* parts using that surface's formatting.
+          An empty list hides the parts from the user, who may still see
+          the AI's reply.
         * ``ai_behavior`` (``\"respond\" | \"read\" | \"blind\"``, default
           ``\"respond\"``) — how the LLM treats the parts: generate a turn
           immediately, ingest into context for natural mention later, or
