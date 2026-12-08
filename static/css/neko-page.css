@@ -179,30 +179,39 @@ body.nk-standalone-page .nk-page-header__title::before {
   animation-delay: 2.5s;
 }
 
-/* ---------- 3. 窗口控制条融入晴空 / 夜空玻璃 ---------- */
+/* ---------- 3. 窗口控制钮：统一对齐 .nk-titlebar__ctl + .nk-winbtn（无胶囊外壳，不抢戏破坏沉浸感） ---------- */
 body.nk-standalone-page .neko-window-controls {
-  --neko-window-control-color: var(--nts-topbar-text, var(--nk-ink-sky));
-  --neko-window-control-group-background: var(--nts-topbar-bg, var(--nk-glass-raise));
-  --neko-window-control-group-border: color-mix(in srgb, var(--nk-line-strong) 48%, transparent);
+  --neko-window-control-color: var(--nts-topbar-text, var(--nk-ink-2));
+  --neko-window-control-group-background: transparent;
+  --neko-window-control-group-border: transparent;
   --neko-window-control-hover-background: var(--nk-primary-soft);
   --neko-window-control-active-background: color-mix(in srgb, var(--nk-primary) 26%, transparent);
   --neko-window-control-close-color: var(--neko-window-control-color);
-  border-radius: var(--nk-r-pill);
-  padding: 3px 4px;
-  box-shadow: var(--nk-shadow-1);
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
 
 body.nk-standalone-page .neko-window-controls :is(.neko-window-control-btn, .minimize-btn, .maximize-btn, .close-btn, .close-page-btn) {
-  border-radius: var(--nk-r-pill);
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--neko-window-control-color);
   transition: background-color var(--nk-t-base) var(--nk-ease), color var(--nk-t-base) var(--nk-ease),
-    transform var(--nk-t-fast) var(--nk-ease), box-shadow var(--nk-t-base) var(--nk-ease);
+    transform var(--nk-t-base) var(--nk-ease);
 }
 
 body.nk-standalone-page .neko-window-controls :is(.neko-window-control-btn, .minimize-btn, .maximize-btn, .close-btn, .close-page-btn):hover {
+  background: var(--nk-primary-soft);
+  color: var(--nk-ink);
   transform: none;
-  box-shadow: var(--nk-hover-ring);
+  box-shadow: none;
 }
 
 body.nk-standalone-page .neko-window-controls.neko-window-controls :is(.close-btn, .close-page-btn, [data-neko-window-control="close"]):hover {
@@ -213,16 +222,19 @@ body.nk-standalone-page .neko-window-controls.neko-window-controls :is(.close-bt
 
 body.nk-standalone-page .neko-window-controls :is(.neko-window-control-btn, .minimize-btn, .maximize-btn, .close-btn, .close-page-btn):active {
   transform: scale(var(--nk-press-sm));
+  transition-duration: var(--nk-t-fast);
 }
 
 body.nk-standalone-page .neko-window-controls .neko-window-control-btn.is-pinned {
   color: var(--nk-primary-ink-base);
   background: var(--nk-primary-soft);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--nk-primary) 45%, transparent);
+  box-shadow: none;
 }
 
 body.nk-standalone-page .neko-window-controls .neko-window-control-btn.is-pinned:hover {
-  box-shadow: var(--nk-hover-ring), inset 0 0 0 1px color-mix(in srgb, var(--nk-primary) 60%, transparent);
+  background: color-mix(in srgb, var(--nk-primary) 26%, transparent);
+  color: var(--nk-primary-ink-base);
+  box-shadow: none;
 }
 
 body.nk-standalone-page .neko-window-controls .neko-window-control-btn:focus-visible,

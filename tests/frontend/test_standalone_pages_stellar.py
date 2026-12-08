@@ -2342,6 +2342,53 @@ def test_voice_preview_button_no_morph_in_zh_and_smooth_inline_size_for_long_loc
     }
 
 
+@pytest.mark.frontend
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("page_key", ["theater", "voice_identity", "voice_clone", "cloudsave_manager"])
+def test_standalone_window_controls_are_frameless_winbtn_style(
+    page: Page,
+    theme: str,
+    page_key: str,
+) -> None:
+    """Top-right window controls on migrated standalone pages must match .nk-winbtn:
+    no outer capsule background/border/shadow, circular 30x30 buttons floating directly on the titlebar."""
+    _mount_page(page, page_key, theme=theme, viewport=(1180, 820))
+    info = page.evaluate(
+        """() => {
+            const group = document.querySelector('.neko-window-controls');
+            if (!group) return null;
+            const gStyle = getComputedStyle(group);
+            const buttons = Array.from(group.querySelectorAll('button')).filter(b => !b.hidden);
+            return {
+                bg: gStyle.backgroundColor,
+                borderWidth: gStyle.borderTopWidth,
+                shadow: gStyle.boxShadow,
+                paddingTop: gStyle.paddingTop,
+                buttonCount: buttons.length,
+                buttons: buttons.map(b => {
+                    const s = getComputedStyle(b);
+                    return {
+                        w: Math.round(b.getBoundingClientRect().width),
+                        h: Math.round(b.getBoundingClientRect().height),
+                        bg: s.backgroundColor,
+                        radius: s.borderTopLeftRadius,
+                    };
+                }),
+            };
+        }"""
+    )
+    assert info is not None and info["buttonCount"] >= 1
+    assert info["bg"] == "rgba(0, 0, 0, 0)"
+    assert info["borderWidth"] == "0px"
+    assert info["shadow"] == "none"
+    assert info["paddingTop"] == "0px"
+    for b in info["buttons"]:
+        assert b["w"] == 30 and b["h"] == 30
+        assert b["bg"] == "rgba(0, 0, 0, 0)"
+        assert b["radius"] in ("50%", "15px", "999px")
+
+
+
 
 
 
