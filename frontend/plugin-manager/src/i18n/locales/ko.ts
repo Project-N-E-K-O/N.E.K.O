@@ -773,7 +773,6 @@ export default {
     multiSelect: '다중 선택',
     exitMultiSelect: '다중 선택 종료',
     moreActions: '더 보기',
-    moreTools: '도구 및 설정',
     selectedCount: '{count}개 선택됨',
     selectAllVisible: '현재 보이는 항목 전체 선택',
     invertVisibleSelection: '현재 보이는 항목 반전 선택',

@@ -773,7 +773,6 @@ export default {
     multiSelect: '多选',
     exitMultiSelect: '退出多选',
     moreActions: '更多',
-    moreTools: '工具与设置',
     selectedCount: '已选 {count} 项',
     selectAllVisible: '全选当前',
     invertVisibleSelection: '反选当前',

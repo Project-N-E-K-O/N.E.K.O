@@ -1,7 +1,7 @@
 <template>
   <div class="status-indicator">
     <span
-      v-bind="{ type: tagType }"
+      :data-status-type="tagType"
       :class="['status-tag', `status-${status}`, statusToneClass]"
       :style="{ '--status-color': statusColor }"
     >

@@ -773,7 +773,6 @@ export default {
     multiSelect: 'Multi-select',
     exitMultiSelect: 'Exit Multi-select',
     moreActions: 'More',
-    moreTools: 'Tools & settings',
     selectedCount: '{count} selected',
     selectAllVisible: 'Select Visible',
     invertVisibleSelection: 'Invert Visible',

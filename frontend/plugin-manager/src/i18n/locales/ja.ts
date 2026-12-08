@@ -773,7 +773,6 @@ export default {
     multiSelect: '複数選択',
     exitMultiSelect: '複数選択を終了',
     moreActions: 'その他',
-    moreTools: 'ツールと設定',
     selectedCount: '{count} 件を選択中',
     selectAllVisible: '表示中をすべて選択',
     invertVisibleSelection: '表示中を反転選択',

@@ -66,7 +66,8 @@ describe('small control accessibility', () => {
   ])('keeps the %s semantic color mapping', async (status, type) => {
     const container = await mountControl(StatusIndicator, { status })
     const tag = container.querySelector<HTMLElement>('.status-tag')!
-    expect(tag.getAttribute('type')).toBe(type)
+    expect(tag.getAttribute('data-status-type')).toBe(type)
+    expect(tag.getAttribute('type')).toBeNull()
     expect(tag.style.getPropertyValue('--status-color')).toBe(STATUS_COLORS[status as PluginStatus])
     expect(tag.textContent?.trim()).not.toBe('')
   })

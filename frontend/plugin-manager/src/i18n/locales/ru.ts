@@ -773,7 +773,6 @@ export default {
     multiSelect: 'Множественный выбор',
     exitMultiSelect: 'Выйти из выбора',
     moreActions: 'Ещё',
-    moreTools: 'Инструменты и настройки',
     selectedCount: 'Выбрано: {count}',
     selectAllVisible: 'Выбрать видимые',
     invertVisibleSelection: 'Инвертировать видимые',

@@ -169,6 +169,7 @@
           <ul v-if="topConsumers.length" class="row-list">
             <li v-for="item in topConsumers" :key="item.pluginId" class="row-list__item">
               <button
+                v-if="item.known"
                 type="button"
                 class="consumer-row"
                 @click="navigateToPlugin(item.pluginId)"
@@ -180,6 +181,13 @@
                 </span>
                 <span class="row-chevron" aria-hidden="true">›</span>
               </button>
+              <div v-else class="consumer-row consumer-row--static">
+                <span class="consumer-row__name nk-capbox" :title="item.name">{{ item.name }}</span>
+                <span class="consumer-row__metrics">
+                  <span class="consumer-row__cpu nk-capbox">{{ item.cpuDisplay }}</span>
+                  <span class="consumer-row__mem nk-capbox">{{ item.memDisplay }}</span>
+                </span>
+              </div>
             </li>
           </ul>
 
@@ -209,7 +217,7 @@
           </div>
 
           <div
-            v-else-if="pluginDataError && !faultyPlugins.length"
+            v-if="pluginDataError"
             class="health-line health-line--error"
             role="status"
           >
@@ -217,17 +225,23 @@
             <span class="health-line__text nk-capbox">{{ t('messages.fetchFailed') }}</span>
           </div>
 
-          <template v-else-if="faultyPlugins.length">
+          <template v-if="faultyPlugins.length">
             <div v-if="crashedPlugins.length" class="crashed-banner" role="alert">
-              <span class="status-dot status-dot--danger" aria-hidden="true" />
-              <span class="crashed-banner__text nk-capbox">
-                {{ t('dashboard.crashedAlert', { count: crashedPlugins.length }) }}
-              </span>
+              <button
+                type="button"
+                class="crashed-banner__btn"
+                @click="handleCrashedBannerClick"
+              >
+                <span class="status-dot status-dot--danger" aria-hidden="true" />
+                <span class="crashed-banner__text nk-capbox">
+                  {{ t('dashboard.crashedAlert', { count: crashedPlugins.length }) }}
+                </span>
+              </button>
             </div>
             <div v-else class="crashed-banner" role="alert">
               <span class="status-dot status-dot--danger" aria-hidden="true" />
               <span class="crashed-banner__text nk-capbox">
-                {{ t(faultyPlugins[0]?.status === 'source_missing' ? 'status.sourceMissing' : 'status.loadFailed') }}
+                {{ faultBannerLabel }}
               </span>
             </div>
             <ul class="row-list row-list--crashed">
@@ -248,7 +262,15 @@
             </ul>
           </template>
 
-          <div v-else class="health-line">
+          <div
+            v-else-if="pluginDataLoaded && !pluginDataError && totalPlugins === 0"
+            class="health-line health-line--empty"
+          >
+            <span class="status-dot status-dot--off" aria-hidden="true" />
+            <span class="health-line__text nk-capbox">{{ t('common.noData') }}</span>
+          </div>
+
+          <div v-else-if="pluginDataLoaded && !pluginDataError" class="health-line">
             <span class="status-dot status-dot--ok" aria-hidden="true" />
             <span class="health-line__text nk-capbox">{{ t('dashboard.allRunningWell') }}</span>
           </div>
@@ -293,8 +315,11 @@ const metricsStore = useMetricsStore()
 const serverInfo = ref<ServerInfo | null>(null)
 const serverInfoLoading = ref(false)
 const serverInfoError = ref(false)
-const pluginDataLoading = ref(true)
-const pluginDataLoaded = ref(false)
+const initialSnapshotsReady = Boolean(
+  pluginStore.pluginSummarySnapshotLoaded && pluginStore.pluginStatusSnapshotLoaded,
+)
+const pluginDataLoaded = ref(initialSnapshotsReady)
+const pluginDataLoading = ref(!initialSnapshotsReady)
 const pluginDataError = ref(false)
 const metricsLoading = ref(false)
 const refreshing = ref(false)
@@ -349,6 +374,14 @@ const stoppedCount = computed(() => statusSummary.value.counts.stopped)
 const crashedCount = computed(() => statusSummary.value.counts.crashed)
 const crashedPlugins = computed(() => statusSummary.value.crashed)
 const faultyPlugins = computed(() => statusSummary.value.faulty)
+const faultBannerLabel = computed(() => {
+  const hasLoadFailed = faultyPlugins.value.some((p) => p.status === PluginStatus.LOAD_FAILED)
+  const hasSourceMissing = faultyPlugins.value.some((p) => p.status === 'source_missing')
+  if (hasLoadFailed && hasSourceMissing) {
+    return `${t('status.loadFailed')} · ${t('status.sourceMissing')}`
+  }
+  return t(hasSourceMissing ? 'status.sourceMissing' : 'status.loadFailed')
+})
 
 const statItems = computed(() => [
   {
@@ -454,8 +487,10 @@ const topConsumers = computed(() => {
     .map((item) => {
       const cpu = sanitizeNonNegative(item.cpu_percent)
       const mem = sanitizeNonNegative(item.memory_mb)
+      const known = pluginNameById.value.has(item.plugin_id)
       return {
         pluginId: item.plugin_id,
+        known,
         name: pluginNameById.value.get(item.plugin_id) || item.plugin_id,
         cpu,
         mem,
@@ -477,6 +512,14 @@ const quickLinks = computed(() => [
 
 function navigateToPlugin(pluginId: string) {
   void router.push(`/plugins/${encodeURIComponent(pluginId)}`)
+}
+
+function handleCrashedBannerClick() {
+  if (crashedPlugins.value.length === 1 && crashedPlugins.value[0]) {
+    navigateToPlugin(crashedPlugins.value[0].id)
+    return
+  }
+  void router.push('/plugins')
 }
 
 // ── Data fetching ─────────────────────────────────────────────────────
@@ -1194,6 +1237,14 @@ onUnmounted(() => {
   color: var(--nk-ink);
 }
 
+.consumer-row--static {
+  cursor: default;
+}
+
+.consumer-row--static:hover {
+  background: transparent;
+}
+
 .crashed-row:hover {
   background: var(--nk-danger-soft);
   color: var(--nk-ink);
@@ -1322,6 +1373,27 @@ onUnmounted(() => {
   border-radius: 2px;
   background: var(--nk-danger);
   pointer-events: none;
+}
+
+.crashed-banner__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nk-s-2);
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.crashed-banner__btn:focus-visible {
+  outline: 2px solid var(--nk-danger);
+  outline-offset: 2px;
+  border-radius: var(--nk-r-mark);
 }
 
 .crashed-banner__text {

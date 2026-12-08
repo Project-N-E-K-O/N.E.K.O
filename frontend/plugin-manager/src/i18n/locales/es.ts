@@ -773,7 +773,6 @@ export default {
     multiSelect: 'Selección múltiple',
     exitMultiSelect: 'Salir de selección múltiple',
     moreActions: 'Más',
-    moreTools: 'Herramientas y ajustes',
     selectedCount: '{count} seleccionados',
     selectAllVisible: 'Seleccionar visibles',
     invertVisibleSelection: 'Invertir visibles',

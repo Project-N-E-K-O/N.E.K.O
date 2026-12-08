@@ -24,6 +24,8 @@ type SummaryRow = { id: string; name: string; status: string }
 const pluginStoreState = vi.hoisted(() => ({
   pluginSummaries: [] as SummaryRow[],
   pluginSummariesWithStatus: [] as SummaryRow[],
+  pluginSummarySnapshotLoaded: false,
+  pluginStatusSnapshotLoaded: false,
   fetchPluginSummaries: vi.fn().mockResolvedValue(undefined),
   fetchPluginStatus: vi.fn().mockResolvedValue('applied'),
 }))
@@ -123,6 +125,8 @@ function makeMetric(
 beforeEach(() => {
   vi.clearAllMocks()
   vi.spyOn(ElMessage, 'error').mockImplementation(() => ({ close: () => {} }) as never)
+  reactivePluginStore.pluginSummarySnapshotLoaded = false
+  reactivePluginStore.pluginStatusSnapshotLoaded = false
   setPlugins([
     { id: 'alpha', name: 'Alpha Plugin', status: 'running' },
     { id: 'beta', name: 'Beta Plugin', status: 'running' },
@@ -294,7 +298,7 @@ describe('Dashboard.vue (4A briefing layout)', () => {
     pluginStoreState.fetchPluginSummaries.mockImplementationOnce(
       () => new Promise<void>((resolve) => { resolveSummaries = resolve }),
     )
-    setPlugins([])
+    setPlugins([{ id: 'alpha', name: 'Alpha', status: 'running' }])
     const pendingRoot = await mountDashboard()
     expect(pendingRoot.querySelector('.health-line--loading')?.textContent).toContain('common.loading')
     expect(pendingRoot.textContent).not.toContain('dashboard.allRunningWell')
@@ -304,26 +308,52 @@ describe('Dashboard.vue (4A briefing layout)', () => {
       'dashboard.allRunningWell',
     )
 
+    // 1b. Zero plugins installed: shows noData instead of allRunningWell
+    setPlugins([])
+    const emptyRoot = await mountDashboard()
+    expect(emptyRoot.querySelector('.health-line--empty')?.textContent).toContain('common.noData')
+    expect(emptyRoot.textContent).not.toContain('dashboard.allRunningWell')
+
     // 2. Failed plugin status load: shows error state instead of green healthy hint
+    setPlugins([{ id: 'alpha', name: 'Alpha', status: 'running' }])
     pluginStoreState.fetchPluginStatus.mockResolvedValueOnce('failed')
     const failedRoot = await mountDashboard()
     expect(failedRoot.querySelector('.health-line--error')?.textContent).toContain('messages.fetchFailed')
     expect(failedRoot.textContent).not.toContain('dashboard.allRunningWell')
 
-    // 3. load_failed / source_missing fault: surfaces alert list instead of allRunningWell
+    // 3. load_failed / source_missing fault: surfaces combined banner + rows, plus fetch error when refresh fails
     setPlugins([
       { id: 'ok', name: 'Healthy', status: 'running' },
       { id: 'broken-load', name: 'Broken Loader', status: 'load_failed' },
       { id: 'missing-src', name: 'Missing Source', status: 'source_missing' },
     ])
+    pluginStoreState.fetchPluginStatus.mockResolvedValueOnce('failed')
     const faultyRoot = await mountDashboard()
     expect(faultyRoot.textContent).not.toContain('dashboard.allRunningWell')
+    expect(faultyRoot.querySelector('.health-line--error')?.textContent).toContain('messages.fetchFailed')
+    expect(faultyRoot.querySelector('.crashed-banner__text')?.textContent).toContain('status.loadFailed')
+    expect(faultyRoot.querySelector('.crashed-banner__text')?.textContent).toContain('status.sourceMissing')
     const faultRows = Array.from(faultyRoot.querySelectorAll('.crashed-row'))
     expect(faultRows).toHaveLength(2)
     expect(faultRows[0]?.textContent).toContain('Broken Loader')
     expect(faultRows[0]?.textContent).toContain('status.loadFailed')
     expect(faultRows[1]?.textContent).toContain('Missing Source')
     expect(faultRows[1]?.textContent).toContain('status.sourceMissing')
+
+    // 4. Unknown plugin_id in metrics renders non-interactive row without dead link navigation
+    setPlugins([{ id: 'known', name: 'Known Plugin', status: 'running' }])
+    reactiveMetricsStore.allMetrics = [makeMetric('orphan-id', 9.9, 128)]
+    const orphanRoot = await mountDashboard()
+    expect(orphanRoot.querySelector('button.consumer-row')).toBeNull()
+    expect(orphanRoot.querySelector('div.consumer-row--static')?.textContent).toContain('orphan-id')
+
+    // 5. Re-entering Dashboard with already-loaded snapshots skips loading flicker
+    reactivePluginStore.pluginSummarySnapshotLoaded = true
+    reactivePluginStore.pluginStatusSnapshotLoaded = true
+    pluginStoreState.fetchPluginSummaries.mockImplementationOnce(() => new Promise(() => {}))
+    const cachedRoot = await mountDashboard()
+    expect(cachedRoot.querySelector('.health-line--loading')).toBeNull()
+    expect(cachedRoot.querySelector('.health-line__text')?.textContent?.trim()).toBe('dashboard.allRunningWell')
   })
 
   it('ignores stale initial fetchServerInfo failure after a newer manual refresh succeeds', async () => {

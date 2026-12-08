@@ -653,7 +653,7 @@ describe('usePackageManager i18n messages', () => {
     }
   })
 
-  it('defines plugin packaging UI, dashboard, and moreTools keys across all 8 locales', () => {
+  it('defines plugin packaging UI and dashboard keys across all 8 locales', () => {
     const locales = { 'en-US': en, es, ja, ko, pt, ru, 'zh-CN': zhCN, 'zh-TW': zhTW }
     const dashboardKeys = [
       'serviceOnline',
@@ -675,7 +675,6 @@ describe('usePackageManager i18n messages', () => {
       expect(pack.nav.packageManager, `${name} packageManager.title`).toBe(pack.packageManager.title)
       expect(pack.nav.packageManager).not.toBe('包管理')
       expect(pack.nav.packageManager).not.toBe('Package Manager')
-      expect(pack.plugins.moreTools.length, `${name} plugins.moreTools`).toBeGreaterThan(0)
       expect(pack.packageManager.keepTempDir.toLowerCase()).not.toContain('staging')
       expect(pack.packageManager.buildTargetHint, `${name} buildTargetHint placeholder`).toContain('{count}')
       expect(pack.dashboard.crashedAlert, `${name} crashedAlert placeholder`).toContain('{count}')

@@ -210,7 +210,7 @@
                   <el-dropdown-menu class="header-more-menu">
                     <el-dropdown-item
                       command="package"
-                      :aria-label="$t('plugins.openPackageManager')"
+                      :aria-label="drawers.package.visible ? `${$t('common.close')} ${$t('plugins.openPackageManager')}` : $t('plugins.openPackageManager')"
                       data-yui-guide-id="plugin-list-package-panel-toggle"
                     >
                       <span class="header-more-menu__row" :class="{ 'header-more-menu__row--active': drawers.package.visible }">
@@ -221,7 +221,7 @@
                     </el-dropdown-item>
                     <el-dropdown-item
                       command="mirror"
-                      :aria-label="$t('plugins.openMirrorSource')"
+                      :aria-label="drawers.mirror.visible ? $t('mirrorSource.close') : $t('plugins.openMirrorSource')"
                       data-yui-guide-id="plugin-list-mirror-source-toggle"
                     >
                       <span class="header-more-menu__row" :class="{ 'header-more-menu__row--active': drawers.mirror.visible }">
