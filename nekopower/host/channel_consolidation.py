@@ -89,7 +89,9 @@ def _owner_fact_segments(text: str) -> list[str]:
                 high = middle - 1
         pieces.append(text[:low])
         text = text[low:]
-    return pieces
+    # The receiving endpoint skips blank messages. Filter before assigning
+    # source IDs/progress indices so processed counts remain a strict contract.
+    return [piece for piece in pieces if piece.strip()]
 
 
 def _encode_scope_component(value: str) -> str:
@@ -938,8 +940,10 @@ class ChannelConsolidator:
                 return packed
 
             pending_owner_msgs = await asyncio.to_thread(pack_segments)
-            for idx in range(0, len(pending_owner_msgs), _OWNER_EXTRACT_BATCH_SIZE):
-                if idx >= max_owner_msgs:
+            idx, extract_batches = 0, 0
+            chunk_limit = _OWNER_EXTRACT_BATCH_SIZE
+            while idx < len(pending_owner_msgs):
+                if extract_batches >= max_extract_batches:
                     # Partial-row progress is durable; the original row cursor
                     # cannot advance until every segment has been extracted.
                     return {"channel_slug": channel_slug, "status": "owner_extract_pending"}
@@ -949,7 +953,7 @@ class ChannelConsolidator:
                     return await trust_unavailable()
                 if not is_verified_owner_dm:
                     break
-                chunk_pairs = pending_owner_msgs[idx : idx + _OWNER_EXTRACT_BATCH_SIZE]
+                chunk_pairs = pending_owner_msgs[idx : idx + chunk_limit]
                 chunk_texts = [pair[1] for pair in chunk_pairs]
                 chunk_prov = [
                     {"source_id": source, "created_at": int(round(ts * 1000.0))}
@@ -964,7 +968,17 @@ class ChannelConsolidator:
                     sender_id=dm_peer_id,
                     messages=chunk_texts,
                     message_provenance=chunk_prov,
+                    **({"lossless": True} if native_platform else {}),
                 )
+                if (native_platform and isinstance(ext_res, dict) and not ext_res.get("ok")
+                        and ext_res.get("reason") == "fact_input_budget_exceeded"):
+                    fit = ext_res.get("retry_message_count")
+                    if type(fit) is int and 0 < fit < len(chunk_pairs):
+                        # This refusal ran no model and wrote no facts. Strictly
+                        # decreasing prefixes bound retries; only successful model
+                        # batches spend the configured per-pass call budget.
+                        chunk_limit = fit
+                        continue
                 if (not isinstance(ext_res, dict) or not ext_res.get("ok")
                         or ("processed" in ext_res and ext_res["processed"] != len(chunk_texts))):
                     logger.warning("[ChannelConsolidation] owner_dm_extract failed for %s: %r", channel_slug, ext_res)
@@ -979,6 +993,8 @@ class ChannelConsolidator:
                         succeeded=False,
                     )
                     return {"channel_slug": channel_slug, "status": "owner_extract_failed"}
+                idx += len(chunk_pairs)
+                extract_batches += 1
                 extracted_count += int(ext_res.get("processed") or len(chunk_texts))
                 await self._record_stage_checkpoint(
                     channel_slug=channel_slug,

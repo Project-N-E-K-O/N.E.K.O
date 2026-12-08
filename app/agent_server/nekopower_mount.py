@@ -1476,6 +1476,7 @@ class HttpMemoryBridge:
         self,
         lanlan_name: str,
         *,
+        lossless: bool = False,
         platform: str,
         sender_id: str,
         messages: Sequence[str],
@@ -1501,6 +1502,8 @@ class HttpMemoryBridge:
             "sender_id": str(sender_id).strip(),
             "messages": clean_msgs,
         }
+        if lossless:
+            body["lossless"] = True
         if raw_prov is not None:
             body["message_provenance"] = clean_prov
         if language:
@@ -1511,6 +1514,11 @@ class HttpMemoryBridge:
                 json=body,
                 timeout=65.0,
             )
+            if resp.status_code == 413 and lossless:
+                detail = resp.json().get("detail", {})
+                if isinstance(detail, dict) and detail.get("reason") == "fact_input_budget_exceeded":
+                    return {"ok": False, "processed": 0, "reason": "fact_input_budget_exceeded",
+                            "retry_message_count": detail.get("retry_message_count", 0)}
             if resp.status_code != 200:
                 return {"ok": False, "processed": 0, "reason": f"http_{resp.status_code}"}
             data = resp.json()

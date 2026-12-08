@@ -178,6 +178,8 @@ async def test_signed_admission_round_trip_rejects_console_and_wrong_path(tmp_pa
 async def test_owner_core_authorization_fences_unbind_across_every_await(tmp_path, monkeypatch, stage):
     async with setup(tmp_path) as (host, memory, source):
         adapter = host.channel_adapter
+        if stage == "default":
+            await host.ledger.run(lambda c: c.execute("UPDATE channel_policies SET lanlan_name=''"))
         args = dict(character="Neko", platform=source.platform, sender_id="owner", chat_id="owner")
         async def revoke():
             memory.owner = False
@@ -350,6 +352,8 @@ async def test_owner_core_admission_rechecks_live_master_switch(tmp_path, monkey
         return state["on"]
     async with setup(tmp_path, enabled=enabled) as (host, memory, source):
         adapter = host.channel_adapter
+        if stage == "default":
+            await host.ledger.run(lambda c: c.execute("UPDATE channel_policies SET lanlan_name=''"))
         async def default():
             if stage == "default":
                 state["on"] = False
@@ -520,3 +524,136 @@ async def test_interrupted_native_core_recovers_only_with_durable_lane(tmp_path,
             adapter._owner_core_turn.assert_not_awaited()
         row = await host.ledger.run(lambda c: c.execute("SELECT status,execution_backend FROM channel_messages WHERE id=?", (mid,)).fetchone())
         assert tuple(row) == ("done", backend)
+
+
+async def test_explicit_owner_character_never_waits_on_default(tmp_path):
+    import asyncio
+    async with setup(tmp_path) as (host, memory, source):
+        default = AsyncMock(side_effect=lambda: asyncio.Event().wait())
+        host.channel_adapter._default_lanlan_provider = default
+        result = await asyncio.wait_for(host.channel_adapter.authorize_owner_core(
+            character="Neko", platform=source.platform, sender_id="owner", chat_id="owner"), 1)
+        assert result is True
+        default.assert_not_called()
+
+
+@pytest.mark.parametrize("inbound_backend,notice_backend", [("scoped", ""), ("scoped", "scoped"), ("", "scoped")])
+async def test_recovered_scoped_batch_with_piggyback_notice(tmp_path, inbound_backend, notice_backend):
+    import time
+    from tests.unit.nekopower.messenger_dispatch_helpers import store_message
+    async with setup(tmp_path) as (host, memory, source):
+        adapter = host.channel_adapter
+        memory.owner = False
+        adapter._owner_core_turn = AsyncMock()
+        async def run(**kwargs):
+            await kwargs["prompt_builder"]("scoped-session", False)
+            return DialogueTurnResult(ok=True, fallback=False, text="recovered scoped reply")
+        host.channels.run_dialogue_turn = AsyncMock(side_effect=run)
+        slug = "scoped-piggyback-recovery"
+        base = dict(channel_slug=slug, plugin_id=source.binding_id, platform=source.platform,
+            chat_type="dm", external_chat_id="owner", sender_id="owner", lanlan_name="Neko",
+            created_at=time.time(), trust_tier="T2", status="running", stage="executing",
+            lease_host="previous", lease_token="same-previous-lease", attempts=1)
+        mid = await store_message(host.ledger, **base, external_message_id="incoming", text="hello",
+                                  execution_backend=inbound_backend)
+        wake = await store_message(host.ledger, **base, external_message_id="notice", text="Permission updated",
+                                   direction="system", execution_backend=notice_backend)
+        claim = (await adapter._claim_next_batch(slug, debounced=True)).claim
+        assert claim.interrupted and {it["id"] for it in claim.items} == {mid, wake}
+        await adapter._process_claim(claim)
+        adapter._owner_core_turn.assert_not_awaited()
+        rows = await host.ledger.run(lambda c: c.execute("SELECT payload_json FROM channel_outbox").fetchall())
+        if inbound_backend:
+            host.channels.run_dialogue_turn.assert_awaited_once()
+            assert len(rows) == 1 and json.loads(rows[0][0])["text"] == "recovered scoped reply"
+        else:
+            host.channels.run_dialogue_turn.assert_not_awaited()
+            assert not rows
+
+
+async def test_native_stranger_after_trust_retry_still_enters_approval_list(tmp_path, monkeypatch):
+    async with setup(tmp_path) as (host, memory, source):
+        adapter = host.channel_adapter
+        await host.ledger.run(lambda c: c.execute("DELETE FROM channel_policies"))
+        monkeypatch.setattr(adapter, "_retry_base_delay", 0)
+        monkeypatch.setattr(adapter, "_live_owner_status", AsyncMock(side_effect=[(False, False), (False, True), (False, True)]))
+        result = await adapter.handle_platform_inbound(source, {"platform": source.platform, "chat_type": "dm",
+            "external_chat_id": "stranger", "sender_id": "stranger", "external_message_id": "rejected", "text": "private body"})
+        assert result == {"accepted": False, "reason": "unauthorized_dm"}
+        rows = await host.ledger.run(lambda c: c.execute("SELECT sender_id,reason FROM channel_inbound_rejections").fetchall())
+        assert [tuple(row) for row in rows] == [("stranger", "unauthorized_dm")]
+        assert await host.ledger.run(lambda c: c.execute("SELECT count(*) FROM channel_messages").fetchone()[0]) == 0
+
+
+@pytest.mark.parametrize("count", [1, 7])
+async def test_scoped_asr_overflow_delivers_one_visible_reply_without_model(tmp_path, monkeypatch, count):
+    from unittest.mock import Mock
+    from nekopower.host import platform_core_client
+    async with setup(tmp_path) as (host, memory, source):
+        adapter = host.channel_adapter
+        monkeypatch.setattr(adapter, "_kick_channel", Mock())
+        memory.owner = False
+        model = AsyncMock()
+        host.channels.run_dialogue_turn = model
+        host.channels.capabilities = AsyncMock(return_value={"supports_images": False})
+        async def resolve(**kwargs):
+            for item in kwargs["batch"]:
+                item["media_text"] = "evidence"
+                item["speech"] = ["recognized speech " * (2500 if count == 1 else 400)]
+            return []
+        monkeypatch.setattr(platform_core_client, "resolve_batch_media", resolve)
+        for i in range(count):
+            result = await adapter.handle_platform_inbound(source, {"platform": source.platform, "chat_type": "group",
+                "external_chat_id": "group-room", "sender_id": "owner", "external_message_id": f"voice-{i}",
+                "mentioned": True, "text": "", "attachments": [{"type": "audio", "url": "https://example.com/a.wav"}]})
+            assert result["accepted"], result
+        slug = await host.ledger.run(lambda c: c.execute("SELECT channel_slug FROM channel_messages LIMIT 1").fetchone()[0])
+        claim = (await adapter._claim_next_batch(slug, debounced=True)).claim
+        assert len(claim.items) == count
+        await adapter._process_claim(claim)
+        model.assert_not_awaited()
+        rows = await host.ledger.run(lambda c: c.execute("SELECT payload_json FROM channel_outbox").fetchall())
+        from config.prompts.prompts_platform_input import get_platform_input_too_long_reply
+        from utils.language_utils import get_global_language_full
+        assert len(rows) == 1 and json.loads(rows[0][0])["text"] == get_platform_input_too_long_reply(get_global_language_full())
+        assert await host.ledger.run(lambda c: c.execute("SELECT count(*) FROM channel_messages WHERE direction='in' AND status='done'").fetchone()[0]) == count
+        assert (await adapter._claim_next_batch(slug, debounced=True)).claim is None
+
+
+async def test_new_piggyback_notice_stamps_scoped_execution_lane(tmp_path):
+    import time
+    from tests.unit.nekopower.messenger_dispatch_helpers import store_message
+    async with setup(tmp_path) as (host, memory, source):
+        memory.owner = False
+        adapter = host.channel_adapter
+        slug = "new-piggyback-lane"
+        base = dict(channel_slug=slug, plugin_id=source.binding_id, platform=source.platform,
+            chat_type="dm", external_chat_id="owner", sender_id="owner", lanlan_name="Neko",
+            created_at=time.time(), trust_tier="T2")
+        mid = await store_message(host.ledger, **base, external_message_id="incoming", text="hello")
+        wake = await store_message(host.ledger, **base, external_message_id="notice", text="Permission updated", direction="system")
+        async def run(**kwargs):
+            prompt = await kwargs["prompt_builder"]("scoped-session", False)
+            assert "Permission updated" in prompt
+            rows = await host.ledger.run(lambda c: c.execute(
+                "SELECT execution_backend,lease_token,status FROM channel_messages WHERE id IN (?,?)", (mid, wake)).fetchall())
+            assert len(rows) == 2 and len({row[1] for row in rows}) == 1
+            assert all(row[0] == "scoped" and row[2] == "running" for row in rows)
+            return DialogueTurnResult(ok=True, fallback=False, text="reply")
+        host.channels.run_dialogue_turn = AsyncMock(side_effect=run)
+        claim = (await adapter._claim_next_batch(slug, debounced=True)).claim
+        assert [item["id"] for item in claim.items] == [mid]
+        await adapter._process_claim(claim)
+        host.channels.run_dialogue_turn.assert_awaited_once()
+
+
+async def test_only_last_pending_message_has_media_preserves_both_chunks():
+    from nekopower.host.channel_adapter import ExternalChannelAdapter
+    rows = [{"id": i, "event_id": f"M{i}", "sender_id": "owner", "plugin_id": "@host:qq_official",
+             "platform": "qq_official", "chat_type": "dm", "text": "hi", "trust_tier": "T1", "is_owner": True,
+             "content": {"text": "hi", "attachments": []}} for i in range(33)]
+    rows[-1]["content"]["attachments"] = [{"type": "audio", "url": "voice"}]
+    first, tail = ExternalChannelAdapter._split_fitting_batch(rows, max_tokens=100000)
+    assert first == rows[:32] and tail == rows[32:]
+    second, empty = ExternalChannelAdapter._split_fitting_batch(tail, max_tokens=100000)
+    assert first + second == rows and not empty

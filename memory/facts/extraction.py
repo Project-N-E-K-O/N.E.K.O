@@ -233,6 +233,7 @@ class ExtractionMixin:
         from memory.long_term_sync import conversation_present, retirement_source_prompt
         wall_clock = datetime.now()
         now = conversation_present(messages, wall_clock) or wall_clock
+        from .input_budget import requires_lossless_fact_input
         conversation_text, source_instruction = retirement_source_prompt(
             os.path.join(self._config_manager.memory_dir, lanlan_name) if getattr(self._config_manager, 'memory_dir', None) is not None else None,
             messages,
@@ -241,6 +242,7 @@ class ExtractionMixin:
             lang=prompt_lang,
             per_message_max_tokens=per_message_max_tokens,
             total_max_tokens=conversation_max_tokens,
+            require_lossless=requires_lossless_fact_input(),
             now=now,
         )
 

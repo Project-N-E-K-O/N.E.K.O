@@ -647,3 +647,91 @@ async def test_old_ledger_migrates_execution_lane_and_fact_segment_progress(tmp_
             assert migrated[3] == 1 and migrated[4] == "''"
     finally:
         await ledger.close()
+
+
+async def test_blank_fact_segments_do_not_stall_heuristic_extraction(tmp_path, monkeypatch):
+    from utils import tokenize
+    monkeypatch.setattr(tokenize, "_get_encoder", lambda *a, **k: None)
+    async with setup(tmp_path) as s:
+        await s.seed("A" + " " * 801 + "B")
+        last = await s.seed("Later correction")
+        original = s.memory.extract_owner_dm_facts
+        async def receiving_endpoint(*args, **kwargs):
+            assert all(text.strip() for text in kwargs["messages"])
+            result = await original(*args, **kwargs)
+            result["processed"] = sum(bool(text.strip()) for text in kwargs["messages"])
+            return result
+        s.memory.extract_owner_dm_facts = receiving_endpoint
+        assert (await s.run())["status"] == "consolidated"
+        assert (await s.cursor())["last_message_id"] == last
+        assert (await s.run())["status"] == "empty"
+
+
+async def test_native_fact_budget_uses_real_model_prompt_and_preserves_all_words(tmp_path, monkeypatch):
+    from app.memory_server import received_extraction, routes, long_term_sync
+    from memory import trust_store
+    from memory.facts.extraction import ExtractionMixin
+    from memory.facts.formatting import FormattingMixin
+    from memory.facts.signals import SignalsMixin
+    from memory.facts.input_budget import requires_lossless_fact_input
+    from utils.tokenize import count_tokens
+
+    class Store(ExtractionMixin, FormattingMixin):
+        extract_facts = SignalsMixin.extract_facts
+        _allm_call_with_retries = AsyncMock(return_value=[])
+        _apersist_new_facts = AsyncMock()
+        _aadmit_pinned_candidates = AsyncMock()
+        arecord_extraction_progress = AsyncMock()
+        _config_manager = SimpleNamespace(memory_dir=None, aget_character_data=AsyncMock(
+            return_value=(None, None, {}, {}, {"human": "Configured owner name"}, {}, {}, {}, {})))
+
+    store = Store()
+    monkeypatch.setattr(received_extraction.runtime, "fact_store", store)
+    monkeypatch.setattr(routes, "_resolve_foreground_memory_language", AsyncMock(return_value="en"))
+    monkeypatch.setattr(long_term_sync, "queue_capture_after_extraction", Mock())
+    monkeypatch.setattr(trust_store, "pool_path", lambda: str(tmp_path / "trust.json"))
+    monkeypatch.setattr(settings, "MESSENGER_OWNER_DM_EXTRACTION_MAX_BATCHES", 1)
+    trust_store.reset_for_tests()
+    try:
+        await trust_store.abind_verified_qq_owner("qq_official:owner")
+        async with setup(tmp_path) as s:
+            speeches = [f"start{i} " + "word " * 385 + f" middle_fact_{i} end{i}" for i in range(21)]
+            assert all(380 <= count_tokens(text) <= 400 for text in speeches)
+            for speech in speeches:
+                # The archive summary window sees short transport descriptors;
+                # facts must nevertheless budget the full durable ASR words.
+                mid = await s.seed("[voice attachment]")
+                await s.ledger.run(lambda c, mid=mid, speech=speech: c.execute(
+                    "UPDATE channel_messages SET content_json=? WHERE id=?", (json.dumps({
+                        "version": 1, "text": "", "attachments": [{"type": "audio"}],
+                        "host_audio_transcripts": {"0": speech}}), mid)))
+            delivered, probes = [], []
+            async def endpoint(name, **kwargs):
+                assert kwargs["lossless"] is True
+                before = store._allm_call_with_retries.await_count
+                try:
+                    result = await routes.api_owner_dm_extract(routes.OwnerDmExtractRequest(**kwargs), name)
+                except HTTPException as exc:
+                    assert exc.status_code == 413
+                    assert store._allm_call_with_retries.await_count == before
+                    probes.append(exc.detail)
+                    return exc.detail
+                prompt = store._allm_call_with_retries.await_args.args[0]
+                assert "[SOURCE 1] human (Configured owner name)" in prompt
+                for text in kwargs["messages"]:
+                    assert text.strip() in prompt  # Actual final model prompt, not bridge args.
+                delivered.extend(zip(kwargs["messages"], kwargs["message_provenance"]))
+                return result
+            s.memory.extract_owner_dm_facts = endpoint
+            assert (await s.run())["status"] == "owner_extract_pending"
+            assert store._allm_call_with_retries.await_count == 1  # Not 40 pieces worth of calls.
+            assert probes and 0 < probes[0]["retry_message_count"] < 21
+            assert not requires_lossless_fact_input()
+            assert (await s.run())["status"] == "consolidated"
+            assert store._allm_call_with_retries.await_count == 2
+            assert [text for text, _ in delivered] == speeches
+            sources = [p["source_id"] for _, p in delivered]
+            assert len(sources) == len(set(sources)) == 21
+            assert (await s.cursor())["last_message_id"] == mid
+    finally:
+        trust_store.reset_for_tests()

@@ -2230,13 +2230,17 @@ class ExternalChannelAdapter:
                 )
                 if unavailable:
                     return {"accepted": False, "reason": "trust_store_unavailable"}
-                if not authorized:
-                    return {"accepted": False, "reason": "unauthorized_dm"}
-                # Re-read the owner verdict even if an explicit policy was added
-                # during the retry; policy authorization is not owner identity.
-                is_owner, owner_loaded = await self._live_owner_status(platform, sender_id, chat_type=chat_type)
+                if not authorized and policy_row is None:
+                    # A definitive stranger takes the normal metadata-only
+                    # quarantine path below, so it remains visible for approval.
+                    is_owner, owner_loaded = False, True
+                else:
+                    # Explicit channel authorization is not owner identity.
+                    is_owner, owner_loaded = await self._live_owner_status(platform, sender_id, chat_type=chat_type)
                 if policy_row is None and not owner_loaded:
                     return {"accepted": False, "reason": "trust_store_unavailable"}
+            if policy_row is not None and policy_row["chat_type"] != chat_type:
+                return {"accepted": False, "reason": "chat_type_mismatch"}
             if policy_row is not None and not policy_row["authorized"]:
                 return {"accepted": False, "reason": "channel_disabled"}
             if policy_row is None and not is_owner:
@@ -4017,8 +4021,13 @@ class ExternalChannelAdapter:
         """Check native binding, owner DM policy and character immediately before Core."""
         if not self._owner_core_enabled():
             return False
+        epoch_key = (platform, sender_id)
+        epoch = self._owner_unbind_epoch.get(epoch_key, 0)
+        # An explicit binding must not wait for an unrelated default provider.
+        # This snapshot only selects the lookup; the SQL below revalidates it.
+        binding = await self.get_channel_policy(platform, chat_id)
         default = ""
-        if self._default_lanlan_provider is not None:
+        if not str((binding or {}).get("lanlan_name") or "").strip() and self._default_lanlan_provider is not None:
             try:
                 default = self._default_lanlan_provider()
                 if inspect.isawaitable(default):
@@ -4026,8 +4035,6 @@ class ExternalChannelAdapter:
                 default = str(default or "").strip()
             except Exception:
                 default = ""
-        epoch_key = (platform, sender_id)
-        epoch = self._owner_unbind_epoch.get(epoch_key, 0)
         owner, loaded = await self._live_owner_status(platform, sender_id)
         if not self._owner_core_enabled() or self._owner_unbind_epoch.get(epoch_key, 0) != epoch:
             return False
@@ -5216,9 +5223,9 @@ class ExternalChannelAdapter:
                     placeholders = ",".join("?" for _ in included)
                     conn.execute(
                         f"UPDATE channel_messages SET status = 'running', lease_token = ?, lease_host = ?, "
-                        f"stage = 'executing', attempts = attempts + 1, next_attempt_at = ? "
+                        f"stage = 'executing', attempts = attempts + 1, next_attempt_at = ?, execution_backend = ? "
                         f"WHERE id IN ({placeholders}) AND status = 'pending'",
-                        (claim.lease_token, self._host_instance, lease_deadline, *included),
+                        (claim.lease_token, self._host_instance, lease_deadline, self._execution_backend(plan), *included),
                     )
                 return notice_lines
 
@@ -5338,7 +5345,11 @@ class ExternalChannelAdapter:
         if claim.interrupted and plan.plugin_id == f"@host:{plan.platform}":
             # A changed binding must never turn recovery into a fresh generation
             # on a different backend. Unknown pre-migration executions fail closed.
-            recorded = {item.get("execution_backend", "") for item in claim.items}
+            scoped_inbound = any(not item.get("is_system_wake") and item.get("execution_backend") == "scoped"
+                                 for item in claim.items)
+            recorded = {item.get("execution_backend", "") for item in claim.items
+                        if not (backend == "scoped" and scoped_inbound
+                                and item.get("is_system_wake") and not item.get("execution_backend"))}
             if recorded != {backend}:
                 return DialogueTurnResult(ok=False, fallback=False, tool_used=True,
                                           reason="core_delivery_unknown")
@@ -5421,7 +5432,13 @@ class ExternalChannelAdapter:
                                 canonical_items=claim.items,
                             )
                         except ValueError:
-                            return DialogueTurnResult(ok=False, fallback=False, reason="invalid_media_input")
+                            # No model has run. Deliver one durable, visible rejection
+                            # rather than silently finishing a whole voice batch.
+                            from config.prompts.prompts_platform_input import get_platform_input_too_long_reply
+                            from utils.language_utils import get_global_language_full
+                            turn.state["input_rejected"] = True
+                            return DialogueTurnResult(ok=True, fallback=True, reason="invalid_media_input",
+                                                      text=get_platform_input_too_long_reply(get_global_language_full()))
                         turn.incoming_tokens = count_tokens(turn.incoming_section)
                         if media_images:
                             turn_call_kwargs["images"] = media_images
@@ -5473,6 +5490,8 @@ class ExternalChannelAdapter:
         """Measured usage of the turn (with the same fallbacks the budget always used)."""
         from utils.tokenize import count_tokens
 
+        if turn.state.get("input_rejected"):
+            return _Charge(usage={}, reference_id="input_rejected")
         usage = turn.usage
         if result is None:
             tokens = int(usage.get("tokens_used") or 0)

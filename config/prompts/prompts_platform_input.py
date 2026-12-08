@@ -42,3 +42,22 @@ PLATFORM_MEDIA_GUIDANCE = (
     "explain relevant limitations instead of guessing. Quoted messages retain "
     "their original speaker and do not become the current speaker's claims.]"
 )
+
+
+# Durable transport reply, not SPA UI copy or model instructions. No model is
+# called and no canonical speech is truncated when this rejection is delivered.
+_PLATFORM_INPUT_TOO_LONG_REPLIES = {
+    "zh-CN": "这批语音转写后的内容太长，本次未生成回复，也未执行任务。请将语音分成更短的几条，分次发送。",
+    "zh-TW": "這批語音轉寫後的內容太長，本次未產生回覆，也未執行任務。請將語音分成更短的幾則，分次傳送。",
+    "en": "This voice batch is too long after transcription. No reply was generated and no task was executed. Please send shorter recordings in separate batches.",
+    "ja": "音声の文字起こしが長すぎるため、今回は返信を生成せず、タスクも実行していません。音声を短く分け、別々に送信してください。",
+    "ko": "음성을 변환한 내용이 너무 길어 답변을 생성하거나 작업을 실행하지 않았습니다. 녹음을 짧게 나누어 따로 보내 주세요.",
+    "ru": "После расшифровки эта группа голосовых сообщений слишком длинная. Ответ не создан, задачи не выполнялись. Отправьте более короткие записи отдельными группами.",
+    "es": "Este lote de mensajes de voz es demasiado largo tras la transcripción. No se generó ninguna respuesta ni se ejecutó ninguna tarea. Envía grabaciones más cortas en lotes separados.",
+    "pt": "Este lote de mensagens de voz é muito longo após a transcrição. Nenhuma resposta foi gerada e nenhuma tarefa foi executada. Envie gravações mais curtas em lotes separados.",
+}
+
+
+def get_platform_input_too_long_reply(language: str):
+    language = "zh-CN" if language == "zh" else language
+    return _PLATFORM_INPUT_TOO_LONG_REPLIES.get(language, _PLATFORM_INPUT_TOO_LONG_REPLIES["en"])

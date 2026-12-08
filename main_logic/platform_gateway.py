@@ -157,6 +157,11 @@ class OwnerDialogueGateway:
                         for content, stored in zip(contents, request.stored_transcriptions):
                             for index, speech in stored.items():
                                 content["attachments"][int(index)]["transcript"] = speech
+                    # Verified durable speech is canonical even when supplemental
+                    # media resolution fails (including its serialized-size guard).
+                    memory_text = canonical_platform_words(contents)
+                    if len(memory_text) > settings.PLATFORM_CORE_MAX_TEXT_CHARS:
+                        return outcome("invalid_core_input")
                     try:
                         media = await self.resolve_media(request.character, contents)
                         recognized = media.get("transcriptions", [])
@@ -190,7 +195,7 @@ class OwnerDialogueGateway:
                         memory_text, turn_text, turn_images = resolved_memory_text, resolved_turn_text, resolved_images
                     except Exception:
                         # Metadata fallback is honest; never start another reply model.
-                        turn_text = request.text
+                        turn_text = memory_text or request.text
                 authorized = await self.authorize(request)
                 if authorized is not True:
                     return outcome("session_busy" if authorized is None else "owner_not_authorized")

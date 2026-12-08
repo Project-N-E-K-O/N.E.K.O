@@ -493,3 +493,21 @@ async def test_cold_persisted_conversation_route_does_not_use_task_model(tmp_pat
     if not native:
         assert result["reason"] == "character_api_not_ready"
     agent.assert_not_awaited()
+
+
+async def test_cold_binding_survives_missing_adapter_table(tmp_path):
+    import sqlite3
+    from nekopower.host.channel import _read_cold_channel_binding
+    path = tmp_path / "cold.db"
+    with sqlite3.connect(path) as conn:
+        conn.executescript("""
+            CREATE TABLE channel_bindings(lanlan_name, channel_kind, session_key, session_id);
+            CREATE TABLE sessions(id,agent_id,preset,model_set,model_slot,model_ident,model_tier);
+            CREATE TABLE agents(id,session_id,dismissed_at);
+            INSERT INTO channel_bindings VALUES('Neko','ext_qq_official_group','room','s');
+            INSERT INTO sessions VALUES('s','a','conversation','builtin','slot','chosen','conversation');
+            INSERT INTO agents VALUES('a','s',123);
+        """)
+    result = _read_cold_channel_binding(path, "Neko", "ext_qq_official_group", "room")
+    assert result["dismissed_at"] == 123 and result["model_ident"] == "chosen"
+    assert result["native"] is False

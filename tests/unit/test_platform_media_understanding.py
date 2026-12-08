@@ -84,7 +84,7 @@ async def test_dns_private_resolution_never_connects(monkeypatch):
     lookup.assert_awaited_once()
 
 
-@pytest.mark.parametrize("case", ["ok", "redirect_private", "declared_large", "stream_large", "encoded"])
+@pytest.mark.parametrize("case", ["ok", "redirect_private", "declared_large", "stream_large", "encoded", "http404"])
 @pytest.mark.parametrize("limit", [2, 8])
 async def test_pinned_public_download_and_limits(monkeypatch, case, limit):
     import aiohttp
@@ -94,7 +94,7 @@ async def test_pinned_public_download_and_limits(monkeypatch, case, limit):
     seen = []
 
     class Response:
-        status = 302 if case == "redirect_private" else 200
+        status = 302 if case == "redirect_private" else 404 if case == "http404" else 200
         headers = ({"Location": "http://127.0.0.1/secret"} if case == "redirect_private"
                    else {"Content-Encoding": "gzip"} if case == "encoded" else {})
         content_length = 999 if case == "declared_large" else None
@@ -131,8 +131,9 @@ async def test_pinned_public_download_and_limits(monkeypatch, case, limit):
     if case == "ok" and limit >= 4:
         assert await media.download_media("https://cdn.example/image", max_bytes=limit) == b"1234"
     else:
-        with pytest.raises(media.MediaError):
+        with pytest.raises(media.MediaError) as exc:
             await media.download_media("https://cdn.example/image", max_bytes=limit)
+        assert isinstance(exc.value, media.MediaNotReadError) is (case in {"http404", "declared_large", "encoded"})
     assert len(seen) == 1  # No private redirect request, no second DNS lookup.
     lookup.assert_awaited_once()
 
@@ -404,3 +405,22 @@ async def test_downloader_receives_remaining_batch_budget(monkeypatch, fail_firs
     content = {"attachments": [{"type": "file", "name": "n.txt", "url": str(i)} for i in range(3)]}
     await media.PlatformMediaResolver(AsyncMock(), downloader=download).resolve("cat", [content])
     assert limits == ([8, 8, 1] if fail_first else [8, 8, 2])
+
+
+async def test_proven_zero_body_failures_do_not_starve_later_voice():
+    download = AsyncMock(side_effect=[media.MediaNotReadError("media_http_error"),
+                                     media.MediaNotReadError("media_http_error"), wav()])
+    transcribe = AsyncMock(return_value="valid later speech")
+    result = await media.PlatformMediaResolver(transcribe, downloader=download).resolve("cat", [{"attachments": [
+        {"type": "audio", "url": f"voice-{i}"} for i in range(3)]}])
+    assert download.await_count == 3
+    assert result["transcripts"] == [["valid later speech"]]
+    transcribe.assert_awaited_once()
+
+
+async def test_unknown_partial_failures_still_consume_full_reservations():
+    download = AsyncMock(side_effect=OSError("stream failed after reading bytes"))
+    result = await media.PlatformMediaResolver(AsyncMock(), downloader=download).resolve("cat", [{"attachments": [
+        {"type": "audio", "url": f"voice-{i}"} for i in range(3)]}])
+    assert download.await_count == 2
+    assert "media_batch_too_large" in result["texts"][0]

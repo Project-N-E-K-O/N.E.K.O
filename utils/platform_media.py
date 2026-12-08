@@ -19,6 +19,10 @@ class MediaError(ValueError):
     """Stable, non-sensitive failure code for an individual attachment."""
 
 
+class MediaNotReadError(MediaError):
+    """Downloader rejected headers/status without reading any response body."""
+
+
 async def download_media(url: str, *, max_bytes: int | None = None) -> bytes:
     """Fetch public HTTP(S) bytes with DNS pinning and no ambient credentials."""
     import aiohttp
@@ -56,12 +60,12 @@ async def download_media(url: str, *, max_bytes: int | None = None) -> bytes:
                         url = urljoin(url, response.headers.get("Location", ""))
                         continue
                     if response.status != 200:
-                        raise MediaError("media_http_error")
+                        raise MediaNotReadError("media_http_error")
                     if response.headers.get("Content-Encoding", "identity").lower() != "identity":
-                        raise MediaError("media_encoded_response")
+                        raise MediaNotReadError("media_encoded_response")
                     if (response.content_length is not None
                             and response.content_length > limit):
-                        raise MediaError("media_too_large")
+                        raise MediaNotReadError("media_too_large")
                     data = bytearray()
                     while True:
                         # At most one overflow-probe byte, not another full chunk.
@@ -322,7 +326,13 @@ class PlatformMediaResolver:
                             # Failed/partial downloads conservatively spend their reservation.
                             # Otherwise repeated bad streams could evade the aggregate cap.
                             byte_count += allowance
-                            data = await self.downloader(url, max_bytes=allowance)
+                            try:
+                                data = await self.downloader(url, max_bytes=allowance)
+                            except MediaNotReadError:
+                                # Only an explicit zero-body outcome refunds the
+                                # reservation; unknown/partial reads stay charged.
+                                byte_count -= allowance
+                                raise
                             if len(data) > allowance:
                                 raise MediaError("media_batch_too_large")
                             byte_count -= allowance - len(data)

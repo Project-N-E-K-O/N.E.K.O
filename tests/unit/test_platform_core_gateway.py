@@ -1230,3 +1230,29 @@ async def test_unverified_stored_speech_never_reaches_resolver_or_core():
                                            message_ids=[1], stored_transcriptions=[{"0": "unverified"}]))
     assert result["reason"] == "session_busy" and manager.calls == 0
     resolve.assert_not_awaited()
+
+
+@pytest.mark.parametrize("oversize", [False, True])
+async def test_verified_speech_survives_resolver_rejection(monkeypatch, oversize):
+    from config import nekopower_settings as settings
+    from utils.platform_media import PlatformMediaResolver
+    from utils.platform_content import platform_content_fingerprint
+    speech = "s" * (settings.PLATFORM_CORE_MAX_TEXT_CHARS + 1 if oversize else 3000)
+    content = {"text": "body", "attachments": [{"type": "audio", "url": "expired", "name": "x" * 61000}]}
+    fingerprint = platform_content_fingerprint(content)
+    manager = Manager()
+    capture = AsyncMock(wraps=manager._process_stream_input)
+    manager._process_stream_input = capture
+    resolver = PlatformMediaResolver(AsyncMock(), downloader=AsyncMock())
+    result = await OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True),
+        resolve_media=resolver.resolve, persist_speech=AsyncMock(return_value=True)).submit(
+            request(contents=[content], message_ids=[1], stored_transcriptions=[{"0": speech}]))
+    assert platform_content_fingerprint(content) == fingerprint
+    assert "transcript" not in content["attachments"][0]
+    if oversize:
+        assert result["reason"] == "invalid_core_input" and manager.calls == 0
+    else:
+        assert result["ok"]
+        message = capture.await_args.args[0]
+        assert message["memory_text"] == "body\n" + speech
+        assert message["data"] == "body\n" + speech

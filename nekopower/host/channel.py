@@ -255,17 +255,28 @@ def _read_cold_channel_binding(
     try:
         conn.row_factory = sqlite3.Row
         row = conn.execute(
-            "SELECT s.preset, s.model_set, s.model_slot, s.model_ident, s.model_tier, a.dismissed_at, "
-            "EXISTS(SELECT 1 FROM plugin_platform_bindings p WHERE p.enabled=1 "
-            "AND p.plugin_id='@host:' || p.platform "
-            "AND cb.channel_kind IN ('ext_' || p.platform || '_dm', 'ext_' || p.platform || '_group')) AS native "
+            "SELECT s.preset, s.model_set, s.model_slot, s.model_ident, s.model_tier, a.dismissed_at "
             "FROM channel_bindings cb "
             "JOIN sessions s ON s.id = cb.session_id "
             "LEFT JOIN agents a ON a.id = s.agent_id AND a.session_id = s.id "
             "WHERE cb.lanlan_name = ? AND cb.channel_kind = ? AND cb.session_key = ?",
             (lanlan_name, channel_kind, session_key),
         ).fetchone()
-        return dict(row) if row is not None else None
+        if row is None:
+            return None
+        binding = dict(row, native=False)
+        try:
+            binding["native"] = bool(conn.execute(
+                "SELECT 1 FROM plugin_platform_bindings p WHERE p.enabled=1 "
+                "AND p.plugin_id='@host:' || p.platform "
+                "AND ? IN ('ext_' || p.platform || '_dm', 'ext_' || p.platform || '_group') LIMIT 1",
+                (channel_kind,),
+            ).fetchone())
+        except sqlite3.OperationalError:
+            # Adapter tables may not exist before the first native connection.
+            # Do not discard the persisted model or dismissal in that case.
+            pass
+        return binding
     except sqlite3.OperationalError:
         return None
     finally:

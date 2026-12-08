@@ -873,6 +873,7 @@ class OwnerDmMessageProvenance(BaseModel):
 
 
 class OwnerDmExtractRequest(BaseModel):
+    lossless: bool = False
     platform: str = Field(min_length=1, max_length=64)
     sender_id: str = Field(min_length=1, max_length=128)
     messages: list[str] = Field(min_length=1, max_length=40)
@@ -896,7 +897,8 @@ async def api_owner_dm_extract(req: OwnerDmExtractRequest, lanlan_name: str):
     from memory import trust_store
     from memory.facts import FactExtractionFailed
     from memory.long_term_sync import FactEvidenceUnavailable
-    from .received_extraction import extract_owner_dm_messages
+    from .received_extraction import extract_owner_dm_messages, OWNER_DM_MESSAGE_MAX_TOKENS
+    from memory.facts.input_budget import FactInputBudgetExceeded, lossless_fact_input
 
     lanlan_name = validate_lanlan_name(lanlan_name)
     platform = req.platform.strip().lower()
@@ -933,13 +935,22 @@ async def api_owner_dm_extract(req: OwnerDmExtractRequest, lanlan_name: str):
     )
     try:
         authorize_owner_dm()
-        with language_context(memory_language):
+        if req.lossless:
+            from utils.tokenize import count_tokens
+            # The legacy receiver caps each body before it reaches the formatter.
+            # Reject that loss too; native Host already splits into <=400 tokens.
+            if any(count_tokens(text) > OWNER_DM_MESSAGE_MAX_TOKENS for text in clean_messages):
+                raise FactInputBudgetExceeded(0)
+        with language_context(memory_language), lossless_fact_input(req.lossless):
             processed = await extract_owner_dm_messages(
                 lanlan_name,
                 clean_messages,
                 message_provenance=clean_prov if raw_prov is not None else None,
                 authorization_check=authorize_owner_dm,
             )
+    except FactInputBudgetExceeded as exc:
+        raise HTTPException(status_code=413, detail={"ok": False, "reason": "fact_input_budget_exceeded",
+                            "retry_message_count": exc.retry_message_count}) from exc
     except (FactExtractionFailed, FactEvidenceUnavailable, MaintenanceModeError) as exc:
         logger.warning(f"[OwnerDmExtract] {lanlan_name}: 提取失败，fail-closed: {type(exc).__name__}")
         raise HTTPException(status_code=503, detail={"ok": False, "reason": "extraction_failed"}) from exc
