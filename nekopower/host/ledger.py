@@ -505,6 +505,9 @@ CREATE TABLE IF NOT EXISTS worktrees (
     checks INTEGER NOT NULL DEFAULT 0,
     conflicts TEXT NOT NULL DEFAULT '[]',
     reason TEXT NOT NULL DEFAULT '',
+    pr_remote TEXT NOT NULL DEFAULT '',
+    pr_base_branch TEXT NOT NULL DEFAULT '',
+    pr_repository TEXT NOT NULL DEFAULT '',
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
 );
@@ -1742,6 +1745,15 @@ class Tree:
     reason: str
     created_at: float
     updated_at: float
+    pr_remote: str = ""
+    pr_base_branch: str = ""
+    pr_repository: str = ""
+
+    def pr_target(self) -> dict[str, str] | None:
+        """Return the destination fixed for this worktree when it was made."""
+        if not self.pr_repository:
+            return None
+        return {"remote": self.pr_remote, "base_branch": self.pr_base_branch, "repository": self.pr_repository}
 
     def to_json(self) -> dict[str, Any]:
         """Return it as a page shows it."""
@@ -1761,6 +1773,7 @@ class Tree:
             "reason": self.reason,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
+            **({"pr_target": target} if (target := self.pr_target()) else {}),
         }
 
 
@@ -1768,7 +1781,7 @@ _TREE_COLUMNS: tuple[str, ...] = tuple(item.name for item in fields(Tree))
 _TREE_UPDATABLE: frozenset[str] = frozenset(
     {
         "session_id", "commission_id", "repo_root", "path", "workdir", "token", "state", "rounds", "checks",
-        "conflicts", "reason",
+        "conflicts", "reason", "pr_remote", "pr_base_branch", "pr_repository",
     }
 )
 
@@ -2057,7 +2070,10 @@ class Ledger:
         """Give a ledger made by an earlier build the columns added since (``_ADDED_COLUMNS``, ``_ADDED_SESSION_COLUMNS``)."""
         for table, added in (("commissions", _ADDED_COLUMNS), ("sessions", _ADDED_SESSION_COLUMNS),
                              ("host_calls", (("grant_id", "TEXT"), ("scope_ref", "TEXT"))),
-                             ("worktrees", (("repo_root", "TEXT NOT NULL DEFAULT ''"),)),
+                             ("worktrees", (("repo_root", "TEXT NOT NULL DEFAULT ''"),
+                                            ("pr_remote", "TEXT NOT NULL DEFAULT ''"),
+                                            ("pr_base_branch", "TEXT NOT NULL DEFAULT ''"),
+                                            ("pr_repository", "TEXT NOT NULL DEFAULT ''"))),
                              ("cron_jobs", (("revision", "INTEGER NOT NULL DEFAULT 0"),
                                             ("schedule_revision", "INTEGER NOT NULL DEFAULT 0"),
                                             ("claim_token", "TEXT"))),
@@ -4099,6 +4115,7 @@ class Ledger:
                 "token": "",
                 "state": "making", "rounds": 0, "checks": 0, "conflicts": (), "reason": "",
                 "created_at": now, "updated_at": now,
+                "pr_remote": "", "pr_base_branch": "", "pr_repository": "",
             }
             row.update(values)
             if row["state"] not in TREE_STATES:
@@ -7325,15 +7342,21 @@ class Ledger:
         """Return whether a commission has an event of a kind."""
         return await self.first_event_at(commission_id, kind) is not None
 
-    async def last_event_in(self, session_id: str, kind: str) -> dict[str, Any] | None:
-        """Return what the latest event of a kind says among the commissions of a session; None when there is none."""
+    async def last_event_in(
+        self, session_id: str, kind: str, *, text_field: str | None = None
+    ) -> dict[str, Any] | None:
+        """Return the latest event payload of a kind in a session, optionally requiring a text field."""
 
         def work(conn: sqlite3.Connection) -> dict[str, Any] | None:
-            row = conn.execute(
+            query = (
                 "SELECT events.payload FROM events JOIN commissions ON commissions.id = events.commission_id "
-                "WHERE commissions.session_id = ? AND events.type = ? ORDER BY events.rowid DESC LIMIT 1",
-                (session_id, kind),
-            ).fetchone()
+                "WHERE commissions.session_id = ? AND events.type = ?"
+            )
+            args = (session_id, kind)
+            if text_field is not None:
+                query += " AND json_type(events.payload, ?) = 'text'"
+                args += (f"$.{text_field}",)
+            row = conn.execute(query + " ORDER BY events.rowid DESC LIMIT 1", args).fetchone()
             return _load(row["payload"]) if row is not None else None
 
         return await self.run(work)

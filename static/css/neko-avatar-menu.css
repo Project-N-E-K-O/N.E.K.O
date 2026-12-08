@@ -11,8 +11,8 @@
    引用是在声明它的那个元素上算出来再往下传的。主题属性要是挂在某个子元素上（体验页里晴窗、星辉并排摆），
    得在那个元素上重算一遍，不然里面的圆钮、面板拿到的还是外面那个主题的颜色。夜间不一样的几项在下面那一组里再盖一遍 */
 :root, [data-theme] {
-  /* 菜单底色跟着「菜单不透明度」设置走（--neko-floating-menu-opacity-factor：0–2，默认 1） */
-  --nk-menu-alpha: min(100%, calc(var(--neko-floating-menu-opacity-factor, 1) * 94%));
+  /* 菜单底色跟着「菜单不透明度」设置走（--neko-floating-menu-opacity-factor：0–2，默认 1 对应不透明，调低才半透明） */
+  --nk-menu-alpha: min(100%, calc(var(--neko-floating-menu-opacity-factor, 1) * 100%));
   --nk-menu-surface: color-mix(in srgb, var(--nk-surface-solid) var(--nk-menu-alpha), transparent);
 
   /* ── 材质（总纲 docs/design/ui-overhaul/00-design-language.md 的「哲学」和「规范」）──
@@ -28,7 +28,7 @@
      设置窗口的导航栏上带颜色的不到一成，另有四成只压暗、不染色（样式表里做不出「只压暗」，照带颜色的那一份取）。
      两处都用两成：按样式库的 --nk-refract-opacity 折算（它是冰晶上的数），夜间那个数是 0，这个跟着是 0 */
   --nk-menu-refract-opacity: calc(var(--nk-refract-opacity, 0) * .26);
-  /* 折光图是一张不透明的图，叠上去以后整块面板就不透明了。平时无所谓（面板本来就九成四不透明）；
+  /* 折光图叠上去会把整块面板压实。默认不透明度下本来就不透明；
      用户把「菜单不透明度」调低了，就不叠它，面板照旧半透明。这个数只有 0 和 1：不透明度没调低、而且有折光图（日间）时是 1 */
   --nk-menu-refract-on: calc(clamp(0, (var(--neko-floating-menu-opacity-factor, 1) - .99) * 1000, 1) * clamp(0, var(--nk-refract-opacity, 0) * 1000, 1));
   /* 折光图要按上面的透明度减淡，可背景图层没有单独的透明度：在折光图上面再盖一层同一道渐变，透明度取剩下的那一份。

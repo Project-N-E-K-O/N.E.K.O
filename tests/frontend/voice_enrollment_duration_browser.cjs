@@ -192,8 +192,8 @@ async function main() {
         const guide = page.locator('#voice-identity-guide');
         assert.equal(await guide.evaluate(el => el.matches(':modal')), true);
         const guideTitles = {
-            en: ['How to use', 'About voice profiles'],
-            'zh-CN': ['使用说明', '声纹说明'],
+            en: ['How to use', 'How it works & recording tips'],
+            'zh-CN': ['使用说明', '声纹原理与录音贴士'],
         }[expectedPageLanguage];
         assert.equal(await guide.locator('h2').textContent(), guideTitles[0]);
         assert.equal(await guide.locator('h3').textContent(), guideTitles[1]);
@@ -258,15 +258,15 @@ async function main() {
         await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'light'));
         await page.locator('#voice-identity-test').click();
         await page.waitForFunction(() => !document.getElementById('voice-identity-start').disabled);
-        assert.equal(await inputSetup.isVisible(), false);
+        await inputSetup.waitFor({ state: 'hidden' });
         assert.equal(await page.locator('#voice-identity-input-settings').isVisible(), true);
         assert.match(await page.locator('#voice-identity-input-summary').textContent(), /passed|通过/);
         assert.equal(await page.evaluate(() => document.activeElement.id), 'voice-identity-input-settings');
         await page.screenshot({ path: path.join(scratch, 'input-setup-completed.png') });
         await page.waitForFunction(() => document.getElementById('voice-identity-resource-card').classList.contains('is-compact'));
-        assert.equal(await page.locator('#voice-identity-resource-summary').isVisible(), false);
-        assert.equal(await page.locator('#voice-identity-resource-message').isVisible(), false);
-        assert.equal(await page.locator('#voice-identity-input-summary').isVisible(), false);
+        await page.locator('#voice-identity-resource-summary').waitFor({ state: 'hidden' });
+        await page.locator('#voice-identity-resource-message').waitFor({ state: 'hidden' });
+        await page.locator('#voice-identity-input-summary').waitFor({ state: 'hidden' });
         assert.equal(await page.locator('#voice-identity-input-settings').isVisible(), true);
         await page.screenshot({ path: path.join(scratch, 'input-setup-compact.png') });
         const streamsBeforeReopen = await page.evaluate(() => window.__durationEvidence.streams.length);
@@ -275,7 +275,7 @@ async function main() {
         assert.equal(await page.evaluate(() => document.activeElement.id), 'voice-identity-microphone');
         assert.equal(await page.evaluate(() => window.__durationEvidence.streams.length), streamsBeforeReopen);
         await page.locator('#voice-identity-input-close').click();
-        assert.equal(await inputSetup.isVisible(), false);
+        await inputSetup.waitFor({ state: 'hidden' });
         const check = requests.find(entry => entry.path.endsWith('/audio/check'));
         assert.equal(check.bytes, sampleRate * 3 * 2);
         assert.equal(check.ticket, 'controlled-browser-ticket');

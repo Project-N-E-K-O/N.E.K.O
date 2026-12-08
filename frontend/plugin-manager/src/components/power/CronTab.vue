@@ -161,7 +161,7 @@
       </el-form>
       <el-alert v-if="formError" :title="formError" type="error" :closable="false" show-icon data-testid="cron-form-error" />
       <template #footer>
-        <el-button :disabled="busy === 'save'" @click="editing = false">{{ t('common.cancel') }}</el-button>
+        <el-button text :disabled="busy === 'save'" @click="editing = false">{{ t('common.cancel') }}</el-button>
         <el-button type="primary" :loading="busy === 'save'" data-testid="cron-form-save" @click="save">
           {{ t('power.cron.save') }}
         </el-button>
@@ -172,7 +172,7 @@
       <p>{{ target?.name }}</p>
       <p class="muted">{{ t('power.cron.deleteText') }}</p>
       <template #footer>
-        <el-button @click="deleting = false">{{ t('common.cancel') }}</el-button>
+        <el-button text @click="deleting = false">{{ t('common.cancel') }}</el-button>
         <el-button type="danger" :loading="busy === 'delete'" data-testid="cron-delete-confirm" @click="confirmDelete">
           {{ t('power.cron.delete') }}
         </el-button>
@@ -413,27 +413,27 @@ onMounted(load)
 </script>
 
 <style scoped>
-.panel { background: var(--el-bg-color); border: 1px solid var(--surface-border, var(--el-border-color-lighter)); border-radius: var(--radius-card, 10px); padding: 18px 20px; }
+.panel { background: var(--nk-card); border: 1px solid var(--nk-card-edge); box-shadow: var(--nk-card-shadow); border-radius: var(--nk-r-card); padding: 18px 20px; }
 .head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 12px; }
-.head h2 { margin: 0 0 4px; font-size: 17px; }
+.head h2 { margin: 0 0 4px; font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); }
 .head-actions { display: flex; gap: 8px; flex-shrink: 0; }
 .head-actions .el-button + .el-button { margin-left: 0; }
-.muted { color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.6; margin: 0; }
-.small { font-size: 12px; }
+.muted { color: var(--nk-ink-2); font-size: var(--nk-fs-sm); line-height: 1.6; margin: 0; }
+.small { font-size: var(--nk-fs-xs); }
 .block { margin-bottom: 12px; }
-.status-note { margin-bottom: 10px; color: var(--el-color-primary); }
+.status-note { margin-bottom: 10px; color: var(--nk-primary-ink); }
 .rows { width: 100%; border-collapse: collapse; margin-top: 8px; }
-.rows th, .rows td { text-align: left; padding: 10px 8px; border-top: 1px solid var(--el-border-color-lighter); vertical-align: top; }
-.rows th { border-top: 0; font-weight: 500; font-size: 13px; color: var(--el-text-color-secondary); }
-.title { font-weight: 600; overflow-wrap: anywhere; }
+.rows th, .rows td { text-align: left; padding: 10px 8px; border-top: 1px solid var(--nk-card-edge); vertical-align: top; }
+.rows th { border-top: 0; font-weight: 500; font-size: var(--nk-fs-sm); color: var(--nk-ink-2); }
+.title { font-weight: 500; overflow-wrap: anywhere; }
 .prompt-preview { max-width: 340px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
-.mono { font-family: Consolas, Menlo, monospace; font-size: 12px; white-space: nowrap; }
+.mono { font-family: var(--nk-font-mono); letter-spacing: 0; font-size: var(--nk-fs-xs); white-space: nowrap; }
 .act { text-align: right; white-space: nowrap; }
 .act .el-button + .el-button { margin-left: 6px; }
 .presets { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
-.preset-chip { font: inherit; font-size: 12px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--el-border-color); background: var(--el-fill-color-lighter); color: var(--el-text-color-regular); cursor: pointer; }
-.preset-chip.active { border-color: var(--el-color-primary); color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
+.preset-chip { font: inherit; font-size: var(--nk-fs-xs); padding: 3px 10px; border-radius: var(--nk-r-pill); border: 1px solid var(--nk-edge); background: var(--nk-surface-2); color: var(--nk-ink-2); cursor: pointer; }
+.preset-chip.active { border-color: var(--nk-primary); color: var(--nk-primary-ink); background: var(--nk-primary-soft); }
 .hint-line { margin-top: 4px; }
 .form-row { display: flex; gap: 12px; }
 .half { flex: 1; }

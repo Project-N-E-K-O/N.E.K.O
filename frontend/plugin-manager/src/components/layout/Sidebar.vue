@@ -1,22 +1,20 @@
 <template>
   <nav ref="sidebar" class="sidebar" :class="{ 'sidebar--collapsed': collapsed }">
-    <div class="sidebar-brand">
-      <img src="@/assets/neko-logo.png" alt="N.E.K.O" class="sidebar-brand__logo" draggable="false" />
-      <span class="sidebar-brand__text">N.E.K.O</span>
+    <div v-if="!narrow" class="sidebar-toolbar">
+      <button
+        ref="sidebarToggle"
+        class="sidebar-toggle nk-winbtn"
+        type="button"
+        :aria-label="t(collapsed ? 'nav.expandSidebar' : 'nav.collapseSidebar')"
+        :title="t(collapsed ? 'nav.expandSidebar' : 'nav.collapseSidebar')"
+        :aria-expanded="!collapsed"
+        aria-controls="sidebar-navigation"
+        @click="toggleCollapsed"
+      >
+        <el-icon aria-hidden="true"><DArrowRight v-if="collapsed" /><DArrowLeft v-else /></el-icon>
+      </button>
     </div>
-    <button
-      v-if="!narrow"
-      ref="sidebarToggle"
-      class="sidebar-toggle"
-      type="button"
-      :aria-label="t(collapsed ? 'nav.expandSidebar' : 'nav.collapseSidebar')"
-      :title="t(collapsed ? 'nav.expandSidebar' : 'nav.collapseSidebar')"
-      :aria-expanded="!collapsed"
-      aria-controls="sidebar-navigation"
-      @click="toggleCollapsed"
-    >
-      <el-icon aria-hidden="true"><DArrowRight v-if="collapsed" /><DArrowLeft v-else /></el-icon>
-    </button>
+
     <div id="sidebar-navigation" class="sidebar-nav">
       <router-link
         v-for="item in navItems"
@@ -27,12 +25,15 @@
       >
         <button
           class="nav-item"
-          :class="{ 'nav-item--active': isExactActive || isRouteActive(item.path), 'nav-item--sub': item.sub }"
+          :class="{
+            'nav-item--active nk-starcorner': isExactActive || isRouteActive(item.path),
+            'nav-item--sub': item.sub,
+          }"
           :aria-label="item.label"
           :title="collapsed ? item.label : undefined"
           :aria-current="isExactActive || isRouteActive(item.path) ? 'page' : undefined"
           :data-yui-guide-id="item.guideId || null"
-          @click="navigate"
+          @click="handleNavClick($event, item.path, isExactActive || isRouteActive(item.path), navigate)"
         >
           <el-icon class="nav-item__icon"><component :is="item.icon" /></el-icon>
           <span class="nav-item__label">{{ item.label }}</span>
@@ -69,11 +70,11 @@
             >
               <button
                 class="nav-item nav-item--sub"
-                :class="{ 'nav-item--active': isActive || isAdapterActive(adapter.id) }"
+                :class="{ 'nav-item--active nk-starcorner': isActive || isAdapterActive(adapter.id) }"
                 :aria-label="adapter.name"
                 :title="collapsed ? adapter.name : undefined"
                 :aria-current="isActive || isAdapterActive(adapter.id) ? 'page' : undefined"
-                @click="navigate"
+                @click="handleNavClick($event, adapter.path, isActive || isAdapterActive(adapter.id), navigate)"
               >
                 <el-icon class="nav-item__icon"><Link /></el-icon>
                 <span class="nav-item__label">{{ adapter.name }}</span>
@@ -89,10 +90,11 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import type { Component } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, type NavigationFailure } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { usePluginStore } from '@/stores/plugin'
 import MotionTransition from '@/motion/MotionTransition.vue'
+import { nkFlash } from '@/motion/nkFlash'
 import { useSidebarState } from '@/composables/useSidebarState'
 import { Odometer, Box, VideoPlay, Monitor, Link, Collection, Connection, Tools, Setting, FolderOpened, HomeFilled, Lock, Tickets, DArrowLeft, DArrowRight, ArrowDown } from '@element-plus/icons-vue'
 
@@ -161,6 +163,34 @@ function isRouteActive(path: string): boolean {
   return route.path === path || route.path.startsWith(`${path}/`)
 }
 
+let navClickSeq = 0
+async function handleNavClick(
+  event: MouseEvent,
+  path: string,
+  alreadyActive: boolean,
+  navigate: (e?: MouseEvent) => Promise<void | NavigationFailure>,
+) {
+  const target = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
+  const seq = ++navClickSeq
+  let failure: void | NavigationFailure
+  try {
+    failure = await navigate(event)
+  } catch {
+    return
+  }
+  // 总纲 3.4 / 3.5：仅在路由确实切换至当前点击目标且未被更新点击抢占时触发点亮与星角动效。
+  if (
+    !alreadyActive &&
+    target &&
+    target.isConnected &&
+    seq === navClickSeq &&
+    !failure &&
+    isRouteActive(path)
+  ) {
+    nkFlash(target)
+  }
+}
+
 onMounted(() => {
   if (pluginStore.pluginSummariesWithStatus.length === 0) {
     void pluginStore.fetchPluginSummaries().catch(error => {
@@ -171,193 +201,52 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.sidebar {
-  position: relative;
-  min-height: 0;
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-  padding: 14px 10px;
-  gap: 6px;
-  background: var(--surface-workspace);
-  border-radius: var(--radius-card);
-}
-
-.sidebar-brand {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 12px 18px;
-}
-
-.sidebar-brand__logo {
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-chip);
-  object-fit: contain;
-  flex-shrink: 0;
-}
-
-.sidebar-brand__text {
-  font-size: 17px;
-  font-weight: 800;
-  color: var(--el-text-color-primary);
-  letter-spacing: 0.5px;
-}
-
-.sidebar-nav {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-  padding: 2px;
-  scrollbar-width: thin;
-}
+.sidebar { position: relative; min-height: 0; height: 100%; display: flex; flex-direction: column; padding: 2px 0 12px; gap: 2px; }
+.sidebar-toolbar { display: flex; justify-content: flex-end; padding: 0 12px 2px; flex-shrink: 0; }
+.sidebar--collapsed .sidebar-toolbar { justify-content: center; padding-inline: 0; }
+.sidebar-toggle { color: var(--nk-icon); }
+.sidebar-toggle:hover { color: var(--nk-ink-sky); background: var(--nk-primary-soft); }
+.sidebar-nav { display: flex; flex-direction: column; gap: 4px; flex: 1; min-height: 0; overflow: hidden auto; padding: 10px 14px 16px 12px; }
 
 .nav-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  padding: 10px 14px;
-  border: none;
-  border-radius: var(--radius-panel);
-  background: transparent;
-  color: var(--el-text-color-regular);
-  font-size: 14px;
-  font-weight: 500;
-  cursor: pointer;
-  text-align: left;
-  position: relative;
-  transition:
-    background-color var(--motion-duration-normal) var(--motion-ease-standard),
-    color var(--motion-duration-normal) var(--motion-ease-standard),
-    transform var(--motion-duration-fast) var(--motion-ease-standard),
-    box-shadow var(--motion-duration-normal) var(--motion-ease-standard);
+  position: relative; display: flex; align-items: center; gap: 10px; flex: none; width: 100%; min-height: 38px;
+  padding: 0 14px 0 12px; border: var(--nk-stroke) solid transparent; border-radius: var(--nk-r-ctl);
+  background: transparent; color: var(--nk-ink-sky); font: var(--nk-fw-text) var(--nk-fs-md) / 1 var(--nk-font);
+  letter-spacing: calc(var(--nk-ls, 1) * .12em); cursor: pointer; text-align: left;
+  transition: background-color var(--nk-t-base), color var(--nk-t-base), box-shadow var(--nk-t-fast), filter var(--nk-t-base), transform var(--nk-t-fast);
 }
+.nav-item:hover { background: var(--nk-primary-soft); color: var(--nk-ink); box-shadow: var(--nk-hover-ring); }
+.nav-item:active { transform: scale(var(--nk-press)); }
+.nav-item--active { color: var(--nk-on-lit); background: var(--nk-lit) border-box; font-weight: 500; box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow); --nk-starcorner-inset: var(--nk-stroke); --nk-starcorner-size: 9px; }
+.nav-item--active:hover { color: var(--nk-on-lit); background: var(--nk-lit) border-box; filter: var(--nk-hover); box-shadow: var(--nk-hover-ring), var(--nk-lit-shadow), var(--nk-lit-glow); }
+.nav-item--sub { min-height: 34px; padding-left: 26px; font-size: var(--nk-fs-sm); color: var(--nk-ink-sky-2); }
+.nav-item--sub.nav-item--active { color: var(--nk-on-lit); }
 
-.nav-item:hover {
-  background: color-mix(in srgb, var(--el-color-primary) 6%, transparent);
-  color: var(--el-color-primary);
-  transform: translateX(2px);
-}
+.nav-item__icon { font-size: 17px; flex-shrink: 0; width: 20px; height: 20px; display: flex; align-items: center; justify-content: center; color: var(--nk-icon); transition: color var(--nk-t-base); }
+.nav-item:not(.nav-item--active):hover .nav-item__icon { color: var(--nk-ink); }
+.nav-item--active .nav-item__icon { color: var(--nk-on-lit); }
+.nav-item__label { min-width: 0; line-height: 1.4; white-space: nowrap; overflow-x: clip; overflow-y: visible; text-overflow: ellipsis; text-box: trim-both cap alphabetic; }
 
-.nav-item--active {
-  background: color-mix(in srgb, var(--el-color-primary) 12%, transparent);
-  color: var(--el-color-primary);
-  font-weight: 600;
-  box-shadow: inset 3px 0 0 var(--el-color-primary);
-}
-
-.nav-item--active:hover {
-  transform: none;
-}
-
-.nav-item--sub {
-  padding-left: 22px;
-  font-size: 13px;
-}
-
-/* 行高只由 20px 的图标盒和同高的文字行决定：收起时文字隐藏，行高不变，图标只做水平移动。 */
-.nav-item__icon {
-  font-size: 17px;
-  flex-shrink: 0;
-  width: 20px;
-  height: 20px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: inherit;
-}
-
-.nav-item__label {
-  line-height: 20px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.nav-divider {
-  height: 1px;
-  margin: 8px 12px;
-  background: var(--surface-border);
-}
-
-.nav-group-label {
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--el-text-color-secondary);
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  /* 展开动画的首帧侧栏仍是收起宽度，换行会把下方适配器整体推低一帧。 */
-  white-space: nowrap;
-}
-
-.adapter-links { position: relative; display: flex; flex-direction: column; gap: 2px; }
-.nav-group-toggle {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  min-height: 32px;
-  padding: 4px 14px;
-  border: 0;
-  border-radius: var(--radius-control);
-  color: var(--el-text-color-secondary);
-  background: transparent;
-  cursor: pointer;
-}
-.nav-group-toggle:hover,
-.nav-group-toggle--active { color: var(--el-color-primary); background: var(--surface-inset); }
-.nav-group-toggle:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 2px; }
-.nav-group-chevron { transition: transform var(--motion-duration-normal) var(--motion-ease-standard); }
+.nav-divider { flex: none; height: 1px; margin: 8px 10px; background: var(--nk-line-strong); opacity: .7; }
+.nav-group-label { font: var(--nk-type-group); letter-spacing: var(--nk-type-group-track); color: var(--nk-ink-sky-2); white-space: nowrap; text-box: trim-both cap alphabetic; }
+.adapter-links { display: flex; flex-direction: column; gap: 4px; }
+.nav-group-toggle { display: flex; align-items: center; justify-content: space-between; min-height: 32px; padding: 4px 12px; border: 0; border-radius: var(--nk-r-row); color: var(--nk-ink-sky-2); background: transparent; cursor: pointer; transition: background-color var(--nk-t-base), color var(--nk-t-base); }
+.nav-group-toggle:hover, .nav-group-toggle--active { color: var(--nk-ink); background: var(--nk-primary-soft); }
+.nav-group-chevron { color: var(--nk-icon); transition: transform var(--nk-t-base) var(--nk-ease); }
 .nav-group-chevron:not(.is-open) { transform: rotate(-90deg); }
-.sidebar--collapsed .nav-group-toggle { justify-content: center; padding-inline: 0; }
-.sidebar--collapsed .nav-group-label { display: none; }
 
-.sidebar--collapsed { padding-inline: 6px; }
-.sidebar--collapsed .sidebar-brand { justify-content: center; padding-inline: 0; }
-.sidebar--collapsed .sidebar-brand__text,
-.sidebar--collapsed .nav-item__label { display: none; }
-.sidebar--collapsed .nav-item,
-.sidebar--collapsed .nav-item--sub { justify-content: center; padding-inline: 10px; }
-.sidebar--collapsed .nav-divider { margin-inline: 8px; }
-
-.sidebar-toggle {
-  position: absolute;
-  top: 24px;
-  right: -13px;
-  width: 26px;
-  height: 26px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid var(--surface-border);
-  border-radius: 50%;
-  background: var(--surface-workspace);
-  color: var(--el-text-color-regular);
-  box-shadow: var(--surface-shadow);
-  cursor: pointer;
-  z-index: 1;
-  transition: color var(--motion-duration-fast) var(--motion-ease-standard),
-    box-shadow var(--motion-duration-fast) var(--motion-ease-standard);
-}
-.sidebar-toggle:hover { color: var(--el-color-primary); box-shadow: var(--surface-shadow-hover); }
-.sidebar-toggle:focus-visible,
-.nav-item:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 2px; }
+.sidebar--collapsed .sidebar-nav { padding: 10px 10px 16px; }
+.sidebar--collapsed :is(.nav-group-label, .nav-item__label) { display: none; }
+.sidebar--collapsed :is(.nav-group-toggle, .nav-item, .nav-item--sub) { justify-content: center; padding-inline: 0; --nk-starcorner-size: 7px; }
+.sidebar--collapsed .nav-divider { margin-inline: 6px; }
 
 @media (max-width: 640px) {
-  .sidebar { padding-inline: 6px; }
-  .sidebar-brand { justify-content: center; padding-inline: 0; }
-  .sidebar-brand__text, .nav-item__label, .nav-group-label { display: none; }
-  .nav-item, .nav-item--sub { justify-content: center; padding-inline: 10px; }
-  .nav-divider { margin-inline: 8px; }
+  .sidebar-nav { padding: 10px 10px 16px; }
+  .nav-item__label, .nav-group-label { display: none; }
+  .nav-group-toggle, .nav-item, .nav-item--sub { justify-content: center; padding-inline: 0; --nk-starcorner-size: 7px; }
+  .nav-divider { margin-inline: 6px; }
 }
-
 @media (prefers-reduced-motion: reduce) {
-  .nav-item, .nav-group-chevron, .sidebar-toggle { transition: none; }
-  .nav-item:hover { transform: none; }
+  .nav-item, .nav-item__icon, .nav-group-toggle, .nav-group-chevron { transition: none; }
 }
 </style>

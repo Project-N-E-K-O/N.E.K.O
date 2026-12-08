@@ -138,28 +138,28 @@ watch(() => [props.sessionId, props.refresh], ([sessionId], before) => {
 </script>
 
 <style scoped>
-.usage h4 { margin: 12px 0 6px; font-size: 13px; font-weight: 600; color: var(--el-text-color-secondary); }
+.usage h4 { margin: 12px 0 6px; font-size: var(--nk-fs-sm); font-weight: 500; color: var(--nk-ink-2); }
 .text { margin: 0 0 6px; overflow-wrap: anywhere; }
-.muted { margin: 4px 0 0; color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.6; }
-.bar { height: 8px; border-radius: 4px; overflow: hidden; background: var(--el-fill-color); }
-.bar i { display: block; height: 100%; background: var(--el-color-primary); }
-.bar i.near { background: var(--el-color-warning); }
+.muted { margin: 4px 0 0; color: var(--nk-ink-2); font-size: var(--nk-fs-xs); line-height: 1.6; }
+.bar { height: 8px; border-radius: var(--nk-r-pill); overflow: hidden; background: var(--nk-groove); }
+.bar i { display: block; height: 100%; background: var(--nk-lit); }
+.bar i.near { background: var(--nk-warn); }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; margin: 0; }
-.tiles div { padding: 8px 10px; border: 1px solid var(--el-border-color-lighter); border-radius: 8px; }
-.tiles dt { font-size: 12px; color: var(--el-text-color-secondary); }
-.tiles dd { margin: 0; font-size: 18px; font-weight: 600; }
-.breakdown { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--el-border-color-lighter); }
-.seg-bar { display: flex; height: 10px; border-radius: 5px; overflow: hidden; background: var(--el-fill-color); }
+.tiles div { padding: 8px 10px; border: 1px solid var(--nk-card-edge); border-radius: var(--nk-r-row); background: var(--nk-surface-2); }
+.tiles dt { font-size: var(--nk-fs-xs); color: var(--nk-ink-2); }
+.tiles dd { margin: 0; font-family: var(--nk-font-num); font-variant-numeric: tabular-nums; font-size: var(--nk-fs-lg); font-weight: 500; }
+.breakdown { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--nk-card-edge); }
+.seg-bar { display: flex; height: 10px; border-radius: var(--nk-r-pill); overflow: hidden; background: var(--nk-surface-sunken); }
 .seg { display: block; height: 100%; min-width: 0; }
-.seg--system { background: #409eff; }
-.seg--tools { background: #67c23a; }
-.seg--space_brief { background: #8b5cf6; }
-.seg--messages { background: #e6a23c; }
-.seg--compact_buffer { background: #f56c6c; }
-.seg--free { background: var(--el-fill-color-darker); }
-.seg-legend { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 6px 12px; margin: 8px 0 4px; font-size: 12px; }
+.seg--system { background: var(--nk-primary); }
+.seg--tools { background: var(--nk-ok); }
+.seg--space_brief { background: color-mix(in srgb, var(--nk-primary) 55%, var(--nk-pink)); }
+.seg--messages { background: var(--nk-warn); }
+.seg--compact_buffer { background: var(--nk-danger); }
+.seg--free { background: var(--nk-groove); }
+.seg-legend { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 6px 12px; margin: 8px 0 4px; font-size: var(--nk-fs-xs); }
 .seg-legend div { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-.seg-legend dt { display: flex; align-items: center; gap: 5px; color: var(--el-text-color-secondary); }
-.seg-legend dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+.seg-legend dt { display: flex; align-items: center; gap: 5px; color: var(--nk-ink-2); }
+.seg-legend dd { margin: 0; font-family: var(--nk-font-num); font-weight: 500; font-variant-numeric: tabular-nums; }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; flex: none; }
 </style>

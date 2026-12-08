@@ -4,7 +4,7 @@
       <div>
         <div class="mirror-source-panel__title">
           <el-icon><Connection /></el-icon>
-          <span>{{ t('mirrorSource.title') }}</span>
+          <span class="nk-capbox">{{ t('mirrorSource.title') }}</span>
         </div>
         <p>{{ t('mirrorSource.description') }}</p>
       </div>
@@ -54,8 +54,6 @@
 
         <el-button
           v-if="mode === 'auto'"
-          type="primary"
-          plain
           :loading="resetting"
           @click="resetHistory"
         >
@@ -140,11 +138,11 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.mirror-source-panel { padding: 18px; border: 1px solid var(--surface-border); border-radius: var(--radius-card, 16px); background: var(--surface-card); box-shadow: var(--surface-shadow); }
-.mirror-source-panel__header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding-bottom: 16px; border-bottom: 1px solid var(--surface-border); }
-.mirror-source-panel__title { display: flex; align-items: center; gap: 8px; color: var(--el-text-color-primary); font-size: 18px; font-weight: 650; }
-.mirror-source-panel__title .el-icon { color: var(--el-color-primary); }
-.mirror-source-panel__header p { max-width: 410px; margin: 7px 0 0; color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.55; }
-.mirror-source-panel__content { padding-top: 20px; }
+.mirror-source-panel { padding: 18px; border: 1px solid var(--nk-card-edge); border-radius: var(--nk-r-card); background: var(--nk-card); box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow); }
+.mirror-source-panel__header { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--nk-s-3); padding-bottom: var(--nk-s-4); border-bottom: 1px solid var(--nk-line); }
+.mirror-source-panel__title { display: flex; align-items: center; gap: var(--nk-s-2); color: var(--nk-ink); font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); }
+.mirror-source-panel__title .el-icon { color: var(--nk-primary-ink); }
+.mirror-source-panel__header p { max-width: 410px; margin: 7px 0 0; color: var(--nk-ink-2); font-size: var(--nk-fs-sm); line-height: 1.55; }
+.mirror-source-panel__content { display: flex; flex-direction: column; gap: var(--nk-s-3); padding-top: var(--nk-s-5); }
 .mirror-source-panel :deep(.el-select) { width: 100%; }
 </style>

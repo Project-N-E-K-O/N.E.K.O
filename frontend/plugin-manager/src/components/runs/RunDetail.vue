@@ -149,7 +149,7 @@ const formattedError = computed(() =>
   flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 14px;
+  gap: var(--nk-s-3);
 }
 .run-summary__identity {
   min-width: 0;
@@ -157,33 +157,35 @@ const formattedError = computed(() =>
 }
 .run-summary h2 {
   margin: 0 0 5px;
-  font-size: 1.125rem;
-  line-height: 1.35;
-  font-weight: 650;
+  font: var(--nk-type-card);
+  letter-spacing: var(--nk-type-card-track);
+  color: var(--nk-ink);
   overflow-wrap: anywhere;
 }
 .run-summary p {
-  color: var(--el-text-color-secondary);
-  font-size: 0.75rem;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-xs);
   overflow-wrap: anywhere;
   margin: 0;
 }
 .run-summary p:last-child {
   margin-top: 6px;
-  color: var(--el-text-color-regular);
-  font-size: 0.8125rem;
+  color: var(--nk-ink-2);
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-sm);
+  letter-spacing: 0;
 }
 .run-summary :deep(.run-status) {
   flex-shrink: 0;
-  padding: 5px 9px;
+  padding: 5px 10px;
   border-radius: var(--run-radius);
-  background: var(--surface-inset);
+  background: var(--nk-surface-sunken);
 }
 .run-facts {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
-  gap: 12px 16px;
-  padding: 16px 0 10px;
+  gap: var(--nk-s-3) var(--nk-s-4);
+  padding: var(--nk-s-4) 0 var(--nk-s-3);
   margin: 0;
 }
 .run-facts > div {
@@ -191,26 +193,27 @@ const formattedError = computed(() =>
 }
 .run-facts dt,
 .run-metadata dt {
-  color: var(--el-text-color-secondary);
-  font-size: 0.75rem;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-xs);
   margin-bottom: 5px;
 }
 .run-facts dd,
 .run-metadata dd {
   margin: 0;
-  color: var(--el-text-color-regular);
-  font-size: 0.8125rem;
+  color: var(--nk-ink);
+  font-size: var(--nk-fs-sm);
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
 }
 .run-id {
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-  font-size: 0.75rem;
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  letter-spacing: 0;
   user-select: text;
 }
 .run-metadata {
-  font-size: 0.75rem;
-  color: var(--el-text-color-secondary);
+  font-size: var(--nk-fs-xs);
+  color: var(--nk-ink-2);
 }
 .run-metadata summary {
   cursor: pointer;
@@ -219,64 +222,68 @@ const formattedError = computed(() =>
 }
 .run-metadata dl {
   display: grid;
-  gap: 10px;
-  margin: 10px 0 0;
+  gap: var(--nk-s-3);
+  margin: var(--nk-s-3) 0 0;
 }
 .run-metadata dl > div {
   min-width: 0;
 }
 .run-metadata summary:focus-visible {
-  outline: 2px solid var(--el-color-primary);
+  outline: 2px solid var(--nk-primary-ink);
   outline-offset: 2px;
   border-radius: var(--run-radius);
 }
 .run-execution {
-  margin-top: 16px;
-  color: var(--el-text-color-regular);
-  font-size: 0.8125rem;
+  margin-top: var(--nk-s-4);
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-sm);
 }
 .run-progress {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: 10px;
+  gap: var(--nk-s-3);
 }
 .run-progress :deep(.el-progress) {
   grid-column: 1/-1;
 }
 .run-progress strong {
+  font-family: var(--nk-font-num);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
 .run-error {
-  margin-top: 16px;
-  padding: 16px;
-  border-inline-start: 2px solid var(--el-color-danger);
+  margin-top: var(--nk-s-4);
+  padding: var(--nk-s-4);
+  border: 1px solid var(--nk-card-edge);
+  border-inline-start: 3px solid var(--nk-danger);
   border-radius: var(--run-radius);
-  background: color-mix(in srgb, var(--el-color-danger) 6%, var(--surface-workspace));
+  background: var(--nk-card);
 }
 .run-error h3 {
   margin: 0 0 7px;
-  color: var(--el-color-danger);
-  font-size: 0.875rem;
+  color: var(--nk-danger);
+  font-size: var(--nk-fs-md);
+  font-weight: 500;
 }
 .run-error p {
   margin: 0;
-  color: var(--el-text-color-regular);
-  font-size: 0.8125rem;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-sm);
   overflow-wrap: anywhere;
 }
 .run-error details {
-  margin-top: 12px;
-  color: var(--el-text-color-secondary);
-  font-size: 0.75rem;
+  margin-top: var(--nk-s-3);
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-xs);
 }
 .run-error summary {
   cursor: pointer;
 }
 .run-error pre {
-  margin: 10px 0 0;
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  margin: var(--nk-s-3) 0 0;
+  font-family: var(--nk-font-mono);
+  letter-spacing: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -284,22 +291,22 @@ const formattedError = computed(() =>
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
-  margin-top: 20px;
-  color: var(--el-color-warning);
-  font-size: 0.8125rem;
+  gap: var(--nk-s-3);
+  margin-top: var(--nk-s-5);
+  color: var(--nk-warn);
+  font-size: var(--nk-fs-sm);
 }
 .detail-loading {
-  padding: 24px 0;
+  padding: var(--nk-s-6) 0;
   display: grid;
-  gap: 16px;
-  color: var(--el-text-color-secondary);
-  font-size: 0.8125rem;
+  gap: var(--nk-s-4);
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-sm);
 }
 .detail-loading i {
   width: 80%;
   height: 12px;
-  background: var(--surface-border);
+  background: var(--nk-line);
   border-radius: var(--run-radius);
 }
 .detail-loading i:last-child {
@@ -308,13 +315,13 @@ const formattedError = computed(() =>
 @container run-workbench (max-width: 380px) {
   .run-facts {
     grid-template-columns: minmax(0, 1fr);
-    gap: 10px;
+    gap: var(--nk-s-3);
   }
   .run-facts > div {
     display: flex;
     flex-wrap: wrap;
     justify-content: space-between;
-    gap: 5px 12px;
+    gap: 5px var(--nk-s-3);
   }
   .run-facts dt {
     margin-bottom: 0;

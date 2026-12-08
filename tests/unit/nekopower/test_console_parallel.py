@@ -130,6 +130,7 @@ async def test_none_of_these_routes_answers_without_the_token_of_this_launch(con
         ("post", "/console/familiars/member", {"project": "Garden"}),
         ("post", "/console/space/projects/leader", {"project": "Garden"}),
         ("get", "/console/familiars/x/transcript/search?q=beans", None),
+        ("get", "/console/familiars/x/pull-request", None),
     ]
     for method, path, payload in asked:
         answered = await console.client.request(method, path, headers={TOKEN_HEADER: "another"}, json=payload)
@@ -221,6 +222,73 @@ async def test_a_project_is_given_its_leader_once(consoles, tmp_path):
 # ---------------------------------------------------------------------------
 # The worktrees, and what the user decides on them
 # ---------------------------------------------------------------------------
+
+
+async def test_the_last_github_delivery_still_has_a_status_after_the_worktree_is_gone(consoles, tmp_path, monkeypatch):
+    console = consoles(tmp_path)
+    session = await _project(console)
+    path = f"/familiars/{session}/pull-request"
+    url = "https://github.com/org/repo/pull/42"
+    data = {
+        "state": "OPEN", "isDraft": True, "reviewDecision": "CHANGES_REQUESTED",
+        "statusCheckRollup": [{"status": "COMPLETED", "conclusion": "FAILURE"}, {"state": "PENDING"}],
+    }
+
+    async def run_gh(program, cwd, args, *, action, timeout):
+        assert program == "gh"
+        assert args[:6] == ["pr", "view", "42", "--repo", "github.com/org/repo", "--json"]
+        return 0, json.dumps(data).encode(), b""
+
+    monkeypatch.setattr(console.host.task_agents.worktrees, "_run_gh", run_gh)
+    assert (await console.get(path)).json()["pull_request"] is None
+    commission, _ = await console.host.ledger.create(
+        title="Deliver a change", dispatch_text="Deliver a change",
+        source="session", lanlan_name="Lan", session_id=session, status="done",
+    )
+    await console.host.ledger.append_event(commission.id, "landed", {"pr_url": url})
+    await console.host.ledger.append_event(commission.id, "landed", {"files": []})
+    assert (await console.get(path)).json()["pull_request"] == {
+        "url": url, "number": 42, "state": "draft", "checks": "checksFailed", "review": "changesRequested",
+    }
+
+    data.update(state="MERGED", isDraft=False, reviewDecision="APPROVED", statusCheckRollup=[{"state": "SUCCESS"}])
+    assert (await console.get(path)).json()["pull_request"] == {
+        "url": url, "number": 42, "state": "merged", "checks": "checksPassed", "review": "approved",
+    }
+
+    from nekopower.host.worktrees import WorktreeError
+
+    async def github_unavailable(*args, **kwargs):
+        raise WorktreeError("gh failed")
+
+    monkeypatch.setattr(console.host.task_agents.worktrees, "_run_gh", github_unavailable)
+    assert (await console.get(path)).json()["pull_request"] == {
+        "url": url, "number": 42, "state": "unavailable", "checks": None, "review": None,
+    }
+
+
+async def test_an_enterprise_pr_keeps_its_link_without_a_status_query(consoles, tmp_path, monkeypatch):
+    console = consoles(tmp_path)
+    session = await _project(console)
+    path = f"/familiars/{session}/pull-request"
+    commission, _ = await console.host.ledger.create(
+        title="Deliver a change", dispatch_text="Deliver a change",
+        source="session", lanlan_name="Lan", session_id=session, status="done",
+    )
+
+    async def no_query(*args, **kwargs):
+        pytest.fail("Only canonical GitHub.com links should trigger a status query")
+
+    monkeypatch.setattr(console.host.task_agents.worktrees, "_run_gh", no_query)
+    url = "https://github.example.org:8443/org/repo/pull/42"
+    await console.host.ledger.append_event(commission.id, "landed", {"pr_url": url})
+    assert (await console.get(path)).json()["pull_request"] == {
+        "url": url, "number": 42, "state": "unavailable", "checks": None, "review": None,
+    }
+
+    for unsafe_url in ("javascript:alert(1)", "https://user:secret@github.example.org/org/repo/pull/42"):
+        await console.host.ledger.append_event(commission.id, "landed", {"pr_url": unsafe_url})
+        assert (await console.get(path)).json()["pull_request"] is None
 
 
 async def test_the_worktrees_are_listed_of_a_project_or_of_all(consoles, tmp_path):

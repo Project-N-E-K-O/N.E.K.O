@@ -13,11 +13,13 @@
         <el-table-column :label="t('knowledge.sourceName')" min-width="180"><template #default="scope">{{ scope.row.name }} <el-tag v-if="scope.row.removed" type="info" size="small">{{ t('knowledge.removedSource') }}</el-tag></template></el-table-column>
         <el-table-column prop="chars" :label="t('knowledge.sourceChars')" width="100" />
         <el-table-column :label="t('knowledge.sourceVersion')" width="90"><template #default="scope">{{ scope.row.current_version ?? '—' }}</template></el-table-column>
-        <el-table-column :label="t('knowledge.actions')" min-width="210">
+        <el-table-column :label="t('knowledge.actions')" min-width="240">
           <template #default="scope">
-            <el-button link type="primary" @click="showVersions(scope.row)">{{ t('knowledge.sourceHistory') }}</el-button>
-            <el-button v-if="!pack.retained && !scope.row.removed" link type="primary" @click="chooseSource(scope.row)">{{ t('knowledge.replaceSource') }}</el-button>
-            <el-button v-if="!pack.retained && !scope.row.removed" link type="danger" :disabled="mutating" @click="removeSource(scope.row)">{{ t('knowledge.remove') }}</el-button>
+            <div class="source-actions">
+              <el-button size="small" @click="showVersions(scope.row)">{{ t('knowledge.sourceHistory') }}</el-button>
+              <el-button v-if="!pack.retained && !scope.row.removed" size="small" @click="chooseSource(scope.row)">{{ t('knowledge.replaceSource') }}</el-button>
+              <el-button v-if="!pack.retained && !scope.row.removed" size="small" type="danger" :disabled="mutating" @click="removeSource(scope.row)">{{ t('knowledge.remove') }}</el-button>
+            </div>
           </template>
         </el-table-column>
       </el-table>
@@ -71,11 +73,11 @@
               {{ t(job.state === 'active' ? 'knowledge.exportCompleted' : `knowledge.${job.state === 'queued' ? 'jobQueued' : job.state === 'building' ? 'jobBuilding' : job.state === 'failed' ? 'jobFailed' : 'jobCancelled'}`) }}
             </el-tag>
             <div v-if="job.state === 'active' && job.result?.artifact_id" class="artifact-actions">
-              <el-button type="primary" :loading="downloading === job.job_id" :disabled="deleting === job.job_id" @click="download(job)">
+              <el-button size="small" type="primary" plain :loading="downloading === job.job_id" :disabled="deleting === job.job_id" @click="download(job)">
                 <el-icon><Download /></el-icon><span>{{ t('knowledge.downloadExport') }}</span>
               </el-button>
-              <el-button plain :disabled="deleting === job.job_id" @click="preparePublication(job)">{{ t('knowledge.publishMarket') }}</el-button>
-              <el-button class="artifact-delete" type="danger" text :loading="deleting === job.job_id"
+              <el-button size="small" :disabled="deleting === job.job_id" @click="preparePublication(job)">{{ t('knowledge.publishMarket') }}</el-button>
+              <el-button class="artifact-delete" size="small" type="danger" :loading="deleting === job.job_id"
                 :disabled="downloading === job.job_id || publishing || (publicationOpen && publicationJob?.job_id === job.job_id)"
                 @click="deleteExport(job)">{{ t('knowledge.deleteExport') }}</el-button>
             </div>
@@ -93,7 +95,7 @@
         <el-table-column prop="version" :label="t('knowledge.sourceVersion')" width="90" />
         <el-table-column prop="name" :label="t('knowledge.sourceName')" min-width="160" />
         <el-table-column :label="t('knowledge.time')" min-width="170"><template #default="scope">{{ formatTime(scope.row.created_at) }}</template></el-table-column>
-        <el-table-column :label="t('knowledge.actions')" width="100"><template #default="scope"><el-button link type="primary" :disabled="scope.row.current || mutating || (requiresAcknowledgment && !acknowledged)" @click="restore(scope.row)">{{ t('knowledge.restoreSource') }}</el-button></template></el-table-column>
+        <el-table-column :label="t('knowledge.actions')" min-width="120"><template #default="scope"><el-button size="small" type="primary" plain :disabled="scope.row.current || mutating || (requiresAcknowledgment && !acknowledged)" @click="restore(scope.row)">{{ t('knowledge.restoreSource') }}</el-button></template></el-table-column>
       </el-table>
     </el-dialog>
     <el-dialog v-model="publicationOpen" :title="t('knowledge.publishMarket')" append-to-body width="min(640px, 94vw)" :close-on-click-modal="!publishing" :close-on-press-escape="!publishing" :show-close="!publishing">
@@ -109,7 +111,7 @@
           : marketAuthStateMessageKey || (marketAuthBusy ? 'market.loginStarted' : 'knowledge.reasons.market_auth_required')) }}
       </p>
       <template #footer>
-        <el-button :disabled="publishing" @click="publicationOpen = false">{{ t('common.cancel') }}</el-button>
+        <el-button text :disabled="publishing" @click="publicationOpen = false">{{ t('common.cancel') }}</el-button>
         <el-button v-if="publicationMarketReady" type="primary" :disabled="!publicationConfirmed || !publicationTitle.trim()" :loading="publishing" @click="publish">{{ t('knowledge.publishMarket') }}</el-button>
         <el-button v-else-if="authCheck === 'ready' && (!marketAuthStateMessageKey || marketAuth.market_state === 'token_rejected')"
           type="primary" :loading="marketAuthBusy" @click="startMarketLogin()">{{ t('knowledge.loginToMarket') }}</el-button>
@@ -407,45 +409,46 @@ async function publish() {
 </script>
 
 <style scoped>
-.pack-summary { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
-.export-panel { margin-top: 28px; color: var(--el-text-color-primary); }
-.export-create { padding: 20px; border: 1px solid var(--el-color-primary-light-7); border-radius: 16px; background: var(--el-color-primary-light-9); }
-.export-heading { display: flex; align-items: flex-start; gap: 14px; }
-.export-icon, .artifact-icon { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 44px; height: 44px; border-radius: 12px; background: var(--el-bg-color); color: var(--el-color-primary); }
+.pack-summary { display: flex; gap: var(--nk-s-3); align-items: center; flex-wrap: wrap; }
+.source-actions { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.source-actions .el-button + .el-button { margin-left: 0; }
+.export-panel { margin-top: var(--nk-s-6); color: var(--nk-ink); }
+.export-create { padding: var(--nk-s-5); border: 1px solid var(--nk-card-edge); border-left: 3px solid var(--nk-primary); border-radius: var(--nk-r-card); background: var(--nk-card); }
+.export-heading { display: flex; align-items: flex-start; gap: var(--nk-s-3); }
+.export-icon, .artifact-icon { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 44px; height: 44px; border-radius: var(--nk-r-ctl); background: var(--nk-primary-soft); color: var(--nk-primary-ink); }
 .export-heading-copy { flex: 1; min-width: 0; }
-.export-heading h3 { margin: 0 0 7px; font-size: 17px; font-weight: 600; line-height: 1.4; }
-.export-heading p { margin: 0; color: var(--el-text-color-regular); font-size: 13px; line-height: 1.65; }
+.export-heading h3 { margin: 0 0 7px; font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); color: var(--nk-ink); }
+.export-heading p { margin: 0; color: var(--nk-ink-2); font-size: var(--nk-fs-sm); line-height: 1.65; }
 .export-actions { flex: 0 0 auto; padding-top: 2px; }
-.export-actions .el-button, .artifact-actions .el-button { min-height: 36px; border-radius: 10px; }
 .export-actions .el-icon, .artifact-actions .el-icon { margin-right: 6px; }
-.export-readiness { display: flex; align-items: flex-start; gap: 7px; margin-top: 18px; color: var(--el-text-color-regular); font-size: 13px; line-height: 1.6; }
+.export-readiness { display: flex; align-items: flex-start; gap: 7px; margin-top: var(--nk-s-4); color: var(--nk-ink-2); font-size: var(--nk-fs-sm); line-height: 1.6; }
 .export-readiness .el-icon { flex-shrink: 0; margin-top: 3px; }
-.export-readiness.is-ready { color: var(--el-text-color-regular); }
-.export-readiness.is-ready .el-icon { color: var(--el-color-success); }
-.export-version-hint { margin: 6px 0 0 21px; color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.6; }
-.export-history-heading { display: flex; align-items: center; gap: 8px; margin: 26px 0 12px; }
-.export-history-heading h4 { margin: 0; font-size: 14px; font-weight: 600; }
-.export-count { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 22px; padding: 0 5px; border-radius: 7px; background: var(--el-fill-color); color: var(--el-text-color-secondary); font-size: 12px; }
-.export-history { display: grid; gap: 12px; }
-.artifact-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; align-items: start; padding: 16px; border: 1px solid var(--el-border-color-lighter); border-radius: 14px; background: var(--el-bg-color); }
-.artifact-icon { width: 40px; height: 44px; border-radius: 10px; background: var(--el-fill-color-light); }
+.export-readiness.is-ready { color: var(--nk-ink); }
+.export-readiness.is-ready .el-icon { color: var(--nk-ok); }
+.export-version-hint { margin: 6px 0 0 21px; color: var(--nk-ink-2); font-size: var(--nk-fs-xs); line-height: 1.6; }
+.export-history-heading { display: flex; align-items: center; gap: var(--nk-s-2); margin: var(--nk-s-6) 0 var(--nk-s-3); }
+.export-history-heading h4 { margin: 0; font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); color: var(--nk-ink); }
+.export-count { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 22px; padding: 0 6px; border-radius: var(--nk-r-pill); background: var(--nk-surface-sunken); color: var(--nk-ink-2); font-family: var(--nk-font-num); font-variant-numeric: tabular-nums; font-size: var(--nk-fs-xs); }
+.export-history { display: grid; gap: var(--nk-s-3); }
+.artifact-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: var(--nk-s-3); align-items: start; padding: var(--nk-s-4); border: 1px solid var(--nk-card-edge); border-radius: var(--nk-r-ctl); background: var(--nk-card); }
+.artifact-icon { width: 40px; height: 44px; border-radius: var(--nk-r-ctl); background: var(--nk-surface-sunken); }
 .artifact-info { min-width: 0; }
-.artifact-name, .publication-pack-name { font-size: 14px; font-weight: 600; line-height: 1.55; overflow-wrap: anywhere; }
-.artifact-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-top: 7px; color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.5; }
-.artifact-format { padding: 0 5px; border: 1px solid var(--el-border-color-lighter); border-radius: 4px; font-size: 10px; letter-spacing: .5px; }
+.artifact-name, .publication-pack-name { font-size: var(--nk-fs-md); font-weight: 500; line-height: 1.55; overflow-wrap: anywhere; color: var(--nk-ink); }
+.artifact-meta { display: flex; align-items: center; flex-wrap: wrap; gap: var(--nk-s-2) var(--nk-s-3); margin-top: 7px; color: var(--nk-ink-2); font-size: var(--nk-fs-xs); line-height: 1.5; }
+.artifact-format { padding: 0 6px; border: 1px solid var(--nk-line); border-radius: var(--nk-r-pill); font-family: var(--nk-font-mono); font-size: var(--nk-fs-xs); letter-spacing: 0; }
 .artifact-status { margin-top: 1px; }
-.artifact-status.el-tag--success { color: var(--el-text-color-regular); }
-.artifact-actions { grid-column: 2 / -1; display: flex; justify-content: flex-end; gap: 8px; padding-top: 2px; }
+.artifact-status.el-tag--success { color: var(--nk-ok); }
+.artifact-actions { grid-column: 2 / -1; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--nk-s-2); padding-top: 2px; }
 .artifact-actions .el-button + .el-button { margin-left: 0; }
-.export-empty { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 26px 18px; border: 1px dashed var(--el-border-color); border-radius: 14px; color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.6; }
+.export-empty { display: flex; align-items: center; justify-content: center; gap: var(--nk-s-3); padding: var(--nk-s-6) var(--nk-s-4); border: 1px dashed var(--nk-line); border-radius: var(--nk-r-ctl); color: var(--nk-ink-2); font-size: var(--nk-fs-sm); line-height: 1.6; }
 @media (max-width: 600px) {
-  .export-create { padding: 16px; }
-  .export-heading { flex-wrap: wrap; gap: 12px; }
+  .export-create { padding: var(--nk-s-4); }
+  .export-heading { flex-wrap: wrap; gap: var(--nk-s-3); }
   .export-icon { width: 38px; height: 38px; }
   .export-heading-copy { flex-basis: calc(100% - 50px); }
   .export-actions { width: 100%; padding-top: 4px; }
   .export-actions .el-button { width: 100%; }
-  .artifact-row { grid-template-columns: minmax(0, 1fr) auto; gap: 10px; padding: 14px; }
+  .artifact-row { grid-template-columns: minmax(0, 1fr) auto; gap: 10px; padding: var(--nk-s-3); }
   .artifact-icon { display: none; }
   .artifact-actions { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .artifact-actions .el-button { flex: 1; min-width: 0; height: auto; white-space: normal; }

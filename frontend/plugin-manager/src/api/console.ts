@@ -95,6 +95,11 @@ export interface Place {
   bytes_whole: boolean
 }
 
+export interface ProjectPRDelivery {
+  remote: string
+  base_branch: string | null
+}
+
 export interface SpaceProject {
   name: string
   description: string
@@ -106,6 +111,7 @@ export interface SpaceProject {
   archived_at: number | null
   archive_year: string | null
   directory: string | null
+  pr_delivery?: ProjectPRDelivery
 }
 
 export interface SpaceStrayTopic {
@@ -372,6 +378,7 @@ export interface BoardTree {
   reason: string
   project_dir: string
   commission_id: string | null
+  pr_target?: { remote: string; base_branch: string; repository: string }
 }
 
 /** A git worktree on record, as the list of them has it. */
@@ -421,6 +428,14 @@ export interface Landing {
   pr_url?: string
   pr_number?: number
   pending_delivery?: boolean
+}
+
+export interface WorktreePullRequest {
+  url: string
+  number: number
+  state: 'draft' | 'open' | 'closed' | 'merged' | 'unavailable'
+  checks: 'checksPassed' | 'checksFailed' | 'checksPending' | null
+  review: 'approved' | 'changesRequested' | 'reviewRequired' | null
 }
 
 /**
@@ -714,6 +729,8 @@ export const listWorktrees = (project?: string | null) =>
 /** Merge what it holds into the project's directory, or commit to a branch / open a PR when `payload` specifies it. */
 export const landWorktree = (id: string, payload?: LandWorktreePayload) =>
   send<Landing>('post', tree(id, 'land'), payload, undefined, payload && payload.strategy && payload.strategy !== 'working_files' ? LAND_TIMEOUT_MS : undefined)
+export const getFamiliarPullRequest = (sessionId: string) =>
+  get<{ pull_request: WorktreePullRequest | null }>(`/console/familiars/${encodeURIComponent(sessionId)}/pull-request`)
 /** Remove it with what it holds. */
 export const discardWorktree = (id: string) => send<{ removed: boolean }>('post', tree(id, 'discard'))
 /** Leave it to the user: nothing reminds of it any more. */
@@ -1368,6 +1385,8 @@ export const listProjects = () => get<{ projects: SpaceProject[] }>('/console/sp
 export const listStrayTopics = () => get<{ topics: SpaceStrayTopic[] }>('/console/space/stray-topics')
 export const setProjectWorkdir = (project: string, workdir: string) =>
   send<{ project: SpaceProject }>('post', '/console/space/projects/workdir', { project, workdir })
+export const setProjectPRDelivery = (project: string, delivery: ProjectPRDelivery | null) =>
+  send<{ project: SpaceProject }>('post', '/console/space/projects/pr-delivery', { project, delivery })
 /** Put a project away into the archive: nothing is removed, and a commission that names it brings it back. */
 export const archiveProject = (project: string) =>
   send<{ project: SpaceProject }>('post', '/console/space/projects/archive', { project })

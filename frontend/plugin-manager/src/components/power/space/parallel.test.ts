@@ -11,7 +11,7 @@ import type { Component } from 'vue'
 import { createI18n } from 'vue-i18n'
 import ElementPlus from 'element-plus'
 import words from '@/i18n/power/en-US'
-import type { Board, BoardAsk, BoardCard, CommissionRow, SpaceProject, Worktree } from '@/api/console'
+import type { Board, BoardAsk, BoardCard, CommissionRow, SpaceProject, Worktree, WorktreePullRequest } from '@/api/console'
 import FamiliarSpace from '@/views/FamiliarSpace.vue'
 import LandingCard from '../LandingCard.vue'
 import CrewTools from './CrewTools.vue'
@@ -22,7 +22,9 @@ import TreeActions from './TreeActions.vue'
 
 const api = vi.hoisted(() => ({
   listProjects: vi.fn(), listStrayTopics: vi.fn(async () => ({ topics: [] as unknown[] })), setProjectWorkdir: vi.fn(), pickDirectory: vi.fn(), readRules: vi.fn(), writeRules: vi.fn(),
-  getProjectBoard: vi.fn(), writeCard: vi.fn(), tellCommission: vi.fn(), answerCommission: vi.fn(), stopCommission: vi.fn(),
+  getProjectBoard: vi.fn(),
+  getFamiliarPullRequest: vi.fn(async (): Promise<{ pull_request: WorktreePullRequest | null }> => ({ pull_request: null })),
+  writeCard: vi.fn(), tellCommission: vi.fn(), answerCommission: vi.fn(), stopCommission: vi.fn(),
   // Nobody is shelved, and nothing is on record, unless a test says so.
   getLibrary: vi.fn(async () => ({ familiars: [], total: 0 })), getResume: vi.fn(async () => null),
   getTranscript: vi.fn(), searchTranscript: vi.fn(), getSessionUsage: vi.fn(),
@@ -72,7 +74,7 @@ async function mount(component: Component, props: Record<string, unknown> = {}) 
   const listeners = Object.fromEntries(['onChanged', 'onSelect'].map(name => [name, (...args: unknown[]) => events.push([name, args])]))
   const app = createApp({ render: () => h(component, { ...state.props, ...listeners }) })
   app.use(ElementPlus)
-  app.use(createI18n({ legacy: false, locale: 'en-US', messages: { 'en-US': { power: words, common: { cancel: 'Cancel' } } } }))
+  app.use(createI18n({ legacy: false, locale: 'en-US', messages: { 'en-US': { power: words, common: { cancel: 'Cancel', refresh: 'Refresh' } } } }))
   app.mount(container)
   cleanup = () => { app.unmount(); container.remove() }
   await flush()
@@ -219,6 +221,29 @@ describe('what a familiar changed in a worktree of its own', () => {
     expect(byTest('tree-note')?.textContent).toBe(words.trees.unchanged)
   })
 
+  it('shows the frozen PR destination before submitting draft delivery', async () => {
+    const prTarget = { repository: 'github.com/example/app', remote: 'upstream', base_branch: 'release' }
+    api.landWorktree.mockResolvedValueOnce({
+      status: 'landed', files: [], more: 0, conflicts: [], resolving: false, detail: '',
+      branch: 'nekopower/t1', pr_url: 'https://github.com/example/app/pull/9',
+    })
+    await mount(TreeActions, {
+      tree: tree({ state: 'held', reason: 'pr_approval', conflicts: [], pr_target: prTarget }),
+      title: 'Add an export',
+    })
+    expect(byTest('tree-land')).toBeNull()
+    expect(byTest('tree-land-branch')).toBeNull()
+    await click(byTest('tree-land-pr'))
+    expect(api.landWorktree).not.toHaveBeenCalled()
+    const destination = byTest('tree-pr-destination')?.textContent
+    for (const part of [...Object.values(prTarget), 'nekopower/t1']) expect(destination).toContain(part)
+    expect(byTest('tree-deliver-branch')).toBeNull()
+    await click(byTest('tree-deliver-confirm'))
+    expect(api.landWorktree).toHaveBeenCalledWith('t1', expect.objectContaining({
+      strategy: 'pr', title: 'Add an export', draft: true,
+    }))
+  })
+
   it('is discarded only once that is confirmed', async () => {
     api.discardWorktree.mockResolvedValue({ removed: true })
     await mount(TreeActions, { tree: tree() })
@@ -252,6 +277,25 @@ describe('what a familiar changed in a worktree of its own', () => {
 })
 
 describe('the worktrees of a project that wait for the user', () => {
+  it('shows the first PR on the selected familiar after delivery from the project worktree list', async () => {
+    const url = 'https://github.com/org/repo/pull/99'
+    api.getProjectBoard.mockResolvedValue(board([card({ id: 's2', name: 'App/worker' })]))
+    api.listWorktrees.mockResolvedValueOnce({ worktrees: [tree({ state: 'held', reason: 'ask' })] })
+      .mockResolvedValue({ worktrees: [] })
+    api.getFamiliarPullRequest.mockResolvedValueOnce({ pull_request: null })
+      .mockResolvedValueOnce({ pull_request: { url, number: 99, state: 'draft', checks: null, review: null } })
+    api.landWorktree.mockResolvedValueOnce({
+      status: 'landed', files: [], more: 0, conflicts: [], resolving: false, detail: '',
+      branch: 'neko/export', pr_url: url,
+    })
+    await mount(FamiliarsPane, { project: 'App', selectedId: 's2' })
+    expect(byTest('familiar-pull-request')).toBeNull()
+    await click(byTest('project-trees')?.querySelector('[data-testid="tree-land-pr"]'))
+    await click(byTest('tree-deliver-confirm'))
+    expect(api.getFamiliarPullRequest.mock.calls).toEqual([['s2'], ['s2']])
+    expect(byTest('familiar-pull-request')?.querySelector('a')?.getAttribute('href')).toBe(url)
+  })
+
   it('are listed apart from the familiars, read again when the board moves, and not the ones at work', async () => {
     api.listWorktrees.mockResolvedValue({ worktrees: [tree(), tree({ id: 't2', state: 'active', reason: '' }), tree({ id: 't3', state: 'held', reason: 'ask' })] })
     const { state } = await mount(ProjectTrees, { project: 'App', refresh: 'r1' })

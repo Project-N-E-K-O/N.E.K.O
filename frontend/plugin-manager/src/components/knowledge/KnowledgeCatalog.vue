@@ -55,9 +55,9 @@
             />
           </template>
         </el-table-column>
-        <el-table-column :label="t('knowledge.actions')" width="90" align="center">
+        <el-table-column :label="t('knowledge.actions')" min-width="110" align="center">
           <template #default="scope">
-            <el-button link type="primary" @click="emit('open-entry', scope.row)">{{ t('knowledge.details') }}</el-button>
+            <el-button size="small" type="primary" plain @click="emit('open-entry', scope.row)">{{ t('knowledge.details') }}</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -139,7 +139,7 @@ function entryPreview(row: KnowledgeEntry): string {
   overflow: hidden;
   border: 0;
   background: none;
-  color: var(--el-text-color-primary);
+  color: var(--nk-ink);
   font: inherit;
   font-weight: 500;
   text-align: left;
@@ -150,12 +150,13 @@ function entryPreview(row: KnowledgeEntry): string {
 
 .link-cell:hover,
 .link-cell:focus-visible {
-  color: var(--el-color-primary);
+  color: var(--nk-primary-ink);
 }
 
 .pager span {
   min-width: 70px;
-  color: var(--el-text-color-secondary);
+  color: var(--nk-ink-2);
+  font-family: var(--nk-font-num);
   text-align: center;
   font-variant-numeric: tabular-nums;
 }

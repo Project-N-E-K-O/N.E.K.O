@@ -6,20 +6,22 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title data-i18n="cloudsave.pageTitle">云存档管理 - Project N.E.K.O.</title>
     <script src="/static/i18n-i18next.js?v={{ static_asset_version }}"></script>
-    <script src="/static/common_dialogs.js"></script>
-    <link rel="stylesheet" href="/static/css/cloudsave_manager.css">
+    <script src="/static/common_dialogs.js?v={{ static_asset_version }}"></script>
+    <link rel="stylesheet" href="/static/css/neko-ui.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/window_controls.css?v={{ static_asset_version }}">
-    <link rel="stylesheet" href="/static/css/dark-mode.css">
-    <script src="/static/theme-manager.js"></script>
+    <link rel="stylesheet" href="/static/css/neko-page.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/cloudsave_manager.css?v={{ static_asset_version }}">
+    <script src="/static/theme-manager.js?v={{ static_asset_version }}"></script>
+    <script src="/static/neko-ui.js?v={{ static_asset_version }}" defer></script>
     <script src="/static/js/window_controls.js?v={{ static_asset_version }}" defer></script>
     {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
 </head>
-<body>
+<body class="nk nk-standalone-page cloudsave-page">
     <div class="container">
-        <div class="container-header">
-            <h2 data-i18n="cloudsave.headerTitle" data-text="Cloud Save Manager">云存档管理</h2>
+        <div class="container-header nk-page-header">
+            <h2 class="nk-page-header__title" data-i18n="cloudsave.headerTitle" data-text="Cloud Save Manager">云存档管理</h2>
             <div class="header-actions">
-                <button type="button" class="btn sm secondary" id="refresh-cloudsave-btn" data-i18n="cloudsave.refresh">刷新</button>
+                <button type="button" class="btn sm secondary nk-btn nk-btn--ghost nk-btn--sm" id="refresh-cloudsave-btn" data-i18n="cloudsave.refresh">刷新</button>
                 <div class="neko-window-controls">
                     <button type="button" class="neko-window-control-btn" data-neko-window-control="pin" hidden data-i18n-title="common.pinWindow" data-i18n-aria="common.pinWindow" title="置顶窗口" aria-label="置顶窗口" aria-pressed="false">
                         <span class="neko-window-pin-icon" aria-hidden="true"></span>
@@ -40,27 +42,38 @@
         <div class="container-content">
             <input type="hidden" id="lanlan_name" value="{{ lanlan_name | e }}">
 
-            <p class="page-subtitle" id="cloudsave-subtitle" data-i18n="cloudsave.subtitle">可按角色逐个生成或恢复本地云快照，不会自动覆盖全局配置。</p>
-            <div class="cloudsave-status-card">
-                <div id="cloudsave-provider-status" data-i18n="cloudsave.loadingSummary">云存档摘要加载中...</div>
-                <div id="cloudsave-provider-scope"></div>
-                <div class="page-meta-row">
-                    <div id="cloudsave-current-character"></div>
-                </div>
+            <div class="cloudsave-overview">
+                <details class="cloudsave-status-card nk-card">
+                    <summary class="cloudsave-status-summary">
+                        <span class="cloudsave-status-indicator nk-status-dot nk-status-dot--primary" aria-hidden="true"></span>
+                        <div class="page-meta-row">
+                            <div id="cloudsave-current-character" class="nk-chip nk-chip--blue"></div>
+                        </div>
+                        <div id="cloudsave-provider-status" data-i18n="cloudsave.loadingSummary">云存档摘要加载中...</div>
+                    </summary>
+                    <div class="cloudsave-status-details">
+                        <div id="cloudsave-provider-scope"></div>
+                        <p class="page-subtitle" id="cloudsave-subtitle" data-i18n="cloudsave.subtitle">可按角色逐个生成或恢复本地云快照，不会自动覆盖全局配置</p>
+                    </div>
+                </details>
+
+                <details class="cloudsave-name-note" id="cloudsave-name-note" role="note" aria-live="polite" hidden>
+                    <summary class="cloudsave-name-note-summary">
+                        <span class="cloudsave-name-note-title" data-i18n="cloudsave.nameConflictNotice.title">重名提醒</span>
+                        <span class="cloudsave-name-note-preview" data-i18n="cloudsave.nameConflictNotice.bodyStorage">同名角色会共用同一个云存档，同步前请先改名以免互相覆盖</span>
+                    </summary>
+                    <div class="cloudsave-name-note-content">
+                        <p class="cloudsave-name-note-body" data-i18n="cloudsave.nameConflictNotice.bodyImpact">创意工坊与自创角色均按角色名保存；同名上传或恢复会直接覆盖彼此的设置与记忆。</p>
+                        <p class="cloudsave-name-note-body" data-i18n="cloudsave.nameConflictNotice.bodyAction">若两者并非同一角色，请先在角色管理中改名后再同步。</p>
+                    </div>
+                </details>
             </div>
 
-            <div class="cloudsave-name-note" role="note" aria-live="polite">
-                <div class="cloudsave-name-note-title" data-i18n="cloudsave.nameConflictNotice.title">重名提醒</div>
-                <p class="cloudsave-name-note-body" data-i18n="cloudsave.nameConflictNotice.bodyStorage">云存档按角色名作为单个角色槽位存储，不会因为“来自创意工坊”或“自创角色”而自动分开。</p>
-                <p class="cloudsave-name-note-body" data-i18n="cloudsave.nameConflictNotice.bodyImpact">如果两个不同来源的角色重名，生成快照或恢复都会按同一个云端角色处理，可能互相覆盖角色设置、记忆目录和云端记录。</p>
-                <p class="cloudsave-name-note-body" data-i18n="cloudsave.nameConflictNotice.bodyAction">准备同步前，请先确认角色名唯一；若不是同一个角色，请先改名再生成或恢复快照。</p>
-            </div>
-
-            <div id="cloudsave-empty-state" class="cloudsave-empty" style="display:none;" data-i18n="cloudsave.emptyState">当前没有可展示的角色摘要。</div>
+            <div id="cloudsave-empty-state" class="cloudsave-empty" style="display:none;" data-i18n="cloudsave.emptyState">当前没有可展示的角色摘要</div>
             <div id="cloudsave-list" class="cloudsave-list"></div>
         </div>
     </div>
 
-    <script src="/static/js/cloudsave_manager.js"></script>
+    <script src="/static/js/cloudsave_manager.js?v={{ static_asset_version }}"></script>
 </body>
 </html>

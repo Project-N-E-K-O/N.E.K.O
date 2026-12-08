@@ -55,7 +55,7 @@ import stat
 import time
 from pathlib import Path
 from collections.abc import AsyncIterator, Iterator, Sequence
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from nekopower.host.ledger import (
     ACTIVE_STATUSES,
@@ -67,7 +67,11 @@ from nekopower.host.ledger import (
     Session,
     Tree,
 )
+from nekopower.host.paths import is_stray_scope
 from nekopower.host.permissions import OPEN_SESSION
+
+if TYPE_CHECKING:
+    from nekopower.host.space import ProjectPRDelivery
 
 logger = logging.getLogger(__name__)
 
@@ -76,13 +80,15 @@ REASON_CONFLICT = "conflict"
 REASON_FAILED = "failed"
 REASON_INSPECTION = "inspection"
 REASON_ASK = "ask"
+REASON_PR_APPROVAL = "pr_approval"
 REASON_STOPPED = "stopped"
 REASON_RESTART = "restart"
 # What it changed was landed, but for files that are never carried over (too large, or a
 # repository of their own): those are still in it.
 REASON_SKIPPED = "skipped"
 TREE_REASONS: tuple[str, ...] = (
-    REASON_CONFLICT, REASON_FAILED, REASON_INSPECTION, REASON_ASK, REASON_STOPPED, REASON_RESTART, REASON_SKIPPED,
+    REASON_CONFLICT, REASON_FAILED, REASON_INSPECTION, REASON_ASK, REASON_PR_APPROVAL,
+    REASON_STOPPED, REASON_RESTART, REASON_SKIPPED,
 )
 
 # What an inspector found (the ``inspected`` event).
@@ -1126,8 +1132,8 @@ class TreeWork:
         the commission gets another. Otherwise one is made for a session
         that is to have one (``seat``) and can change files. Where none
         can be made: a member works in its project's directory, once
-        nobody else changes files there; a task agent of a team is not
-        started.
+        nobody else changes files there. For PR delivery and team parts,
+        an isolated worktree is required.
         """
         from config.prompts import prompts_nekopower_brain as texts
 
@@ -1179,10 +1185,23 @@ class TreeWork:
             return row
         if kept.seat != "tree" or not changes or kept.kind not in ("line", "child"):
             return None
-        row, why, detail = await self._make_tree(commission, kept, home)
+        project = kept.project or commission.project
+        delivery = None
+        if kept.kind == "line" and self._space is not None and project and not is_stray_scope(project):
+            delivery, readable = await self._space.read_project_pr_delivery(project)
+            if not readable:
+                detail = "the project's delivery settings cannot be read"
+                await self._note_tree_event(commission.id, "tree_not_made", {"reason": "project_unreadable", "detail": detail})
+                raise RuntimeError(detail)
+        if delivery is None:
+            row, why, detail = await self._make_tree(commission, kept, home)
+        else:
+            row, why, detail = await self._make_tree(commission, kept, home, pr_delivery=delivery)
         if row is not None:
             return row
         await self._note_tree_event(commission.id, "tree_not_made", {"reason": why, "detail": detail})
+        if delivery is not None:
+            raise RuntimeError(f"could not start a worktree for PR delivery: {detail or why}")
         if kept.kind == "child":
             raise RuntimeError(texts.TEAM_MEMBER_NO_TREE.format(reason=detail or why))
         await self._takes_its_turn(commission.id, kept)
@@ -1223,7 +1242,8 @@ class TreeWork:
                 self._tree_of.pop(commission_id, None)
 
     async def _make_tree(
-        self, commission: Commission, kept: Session, home: str, *, start: Any = None
+        self, commission: Commission, kept: Session, home: str, *, start: Any = None,
+        pr_delivery: ProjectPRDelivery | None = None,
     ) -> tuple[Tree | None, str, str]:
         """Make a worktree of ``home`` for a commission; returns its row, or None with why none was made."""
         while self._trees_looking and not self._closed:
@@ -1231,12 +1251,13 @@ class TreeWork:
         # (Nothing is awaited between the look above and this.)
         self._trees_making += 1
         try:
-            return await self._make_tree_now(commission, kept, home, start=start)
+            return await self._make_tree_now(commission, kept, home, start=start, pr_delivery=pr_delivery)
         finally:
             self._trees_making -= 1
 
     async def _make_tree_now(
-        self, commission: Commission, kept: Session, home: str, *, start: Any = None
+        self, commission: Commission, kept: Session, home: str, *, start: Any = None,
+        pr_delivery: ProjectPRDelivery | None = None,
     ) -> tuple[Tree | None, str, str]:
         from config import nekopower_settings as settings
         from nekopower.host.paths import worktree_name
@@ -1252,6 +1273,8 @@ class TreeWork:
             return None, "git_failed", str(exc)
         if not probe.usable:
             return None, str(probe.reason), probe.detail
+        if pr_delivery is not None and probe.repo_root is None:
+            return None, "not_git", "PR delivery requires a Git repository"
         async with self._tree_room:
             # Counted and put on record in one go: the room one takes is not taken by another
             # that starts at the same moment.
@@ -1304,6 +1327,12 @@ class TreeWork:
                 await self._ledger.drop_tree(row.id)
                 self._trees_mine.discard(row.id)
                 return None, "moved", "the project was given another directory meanwhile"
+            target: dict[str, Any] = {}
+            if pr_delivery is not None:
+                start = await self.worktrees.project_pr_start(probe.repo_root, pr_delivery.remote, pr_delivery.base_branch)
+                target = {
+                    "pr_remote": start.remote, "pr_base_branch": start.branch, "pr_repository": start.repository,
+                }
             handle = await (self.worktrees.create(home, path, start) if start is not None else self.worktrees.create(home, path))
         except (WorktreeError, ValueError, OSError) as exc:
             await self._ledger.drop_tree(row.id)
@@ -1316,7 +1345,7 @@ class TreeWork:
             raise
         self._tree_handles[row.id] = handle
         row = await self._ledger.update_tree(
-            row.id, state="active", token=handle.token, workdir=str(handle.workdir), repo_root=str(handle.repo_root)
+            row.id, state="active", token=handle.token, workdir=str(handle.workdir), repo_root=str(handle.repo_root), **target,
         ) or row
         self._tree_of[commission.id] = row.id
         self._tree_sessions[kept.id] = row.id
@@ -1709,11 +1738,11 @@ class TreeWork:
                 self._dones.pop(commission_id, None)
                 await self._send_back(commission_id, row, findings)
                 return "sent back"
-        if chosen["mode"] == "ask":
+        if row.pr_repository or chosen["mode"] == "ask":
             if self._stale(commission_id, done):
                 # More was said to it meanwhile: not held back under the run that does that.
                 return await self._at_work_again(row)
-            return await self._not_landed(row, commission, done, REASON_ASK)
+            return await self._not_landed(row, commission, done, REASON_PR_APPROVAL if row.pr_repository else REASON_ASK)
         result = await self._merge_or_markers(row, handle, unless=lambda: self._stale(commission_id, done))
         if result is None:
             return await self._at_work_again(row)
@@ -2392,6 +2421,8 @@ class TreeWork:
         if reason == REASON_ASK:
             # Nothing went wrong: said so, lest whoever is told (a leader, of a part of its team) has it done again.
             told = texts.TREE_HELD.format(path=row.workdir)
+        elif reason == REASON_PR_APPROVAL:
+            told = texts.TREE_HELD_FOR_PR.format(path=row.workdir)
         words = texts.TREE_NOT_LANDED_FALLBACK_EN
         reason_text = words[reason].format(rounds=rounds)
         where_text = words["where"].format(path=row.workdir)
@@ -2429,7 +2460,11 @@ class TreeWork:
                     "fallback": copies_text_en,
                 }
             )
-        choices_key = "choices_ask" if reason == REASON_ASK else "choices"
+        choices_key = "choices"
+        if row.pr_repository:
+            choices_key = "choices_pr_approval"
+        elif reason == REASON_ASK:
+            choices_key = "choices_ask"
         shown += words[choices_key]
         parts.append(
             {
@@ -2468,7 +2503,8 @@ class TreeWork:
     ) -> str:
         from config import nekopower_settings as settings
 
-        state = "held" if reason == REASON_ASK else "unlanded"
+        held = reason in (REASON_ASK, REASON_PR_APPROVAL)
+        state = "held" if held else "unlanded"
         # Nothing more is said to it from here until it stands as stuck: steered in meanwhile, what
         # the user says would start a run that the end of this closes. Said after, it takes the
         # commission up again, as what is said to any that is stuck.
@@ -2481,12 +2517,12 @@ class TreeWork:
             self._forget_tree(row)
             self._dones.pop(commission.id, None)
             payload: dict[str, Any] = {"tree": row.id, "path": row.workdir, "reason": reason}
-            if reason != REASON_ASK:
+            if not held:
                 payload.update(
                     conflicts=list(conflicts)[: settings.TREE_FILES_LISTED], rounds=rounds, detail=detail,
                     left_changed=list(left_changed)[: settings.TREE_FILES_LISTED], kept_copies=kept_copies,
                 )
-            await self._note_tree_event(commission.id, "landing_held" if reason == REASON_ASK else "not_landed", payload)
+            await self._note_tree_event(commission.id, "landing_held" if held else "not_landed", payload)
             told, shown, ui_notice = self._not_landed_texts(
                 row, commission.lang, reason, rounds=rounds, detail=detail, conflicts=conflicts, kept_copies=kept_copies
             )
@@ -2496,7 +2532,10 @@ class TreeWork:
             await self._end(
                 commission.id,
                 "blocked",
-                reason="what it changed was not landed in its project's directory",
+                reason=(
+                    "its draft pull request awaits approval"
+                    if reason == REASON_PR_APPROVAL else "what it changed was not landed in its project's directory"
+                ),
                 text=said,
                 shown="\n\n".join(part for part in (done.text, shown) if part),
                 ui_notice=ui_notice,
@@ -2720,6 +2759,15 @@ class TreeWork:
         this moment.
         """
         async with self._tree_in_hand(tree_id, TREE_STATES_LEFT) as row:
+            if row.pr_repository:
+                from nekopower.host.worktrees import PullRequest
+
+                if not isinstance(landing, PullRequest):
+                    raise ValueError("pr_confirmation_required")
+                landing = dataclasses.replace(
+                    landing, branch=f"nekopower/{row.id}", remote=row.pr_remote,
+                    base_branch=row.pr_base_branch, draft=True, repository=row.pr_repository,
+                )
             handle = await self._handle_of(row)
             if handle is None:
                 # Gone (or its repository is: there is nothing to merge it into), or there and

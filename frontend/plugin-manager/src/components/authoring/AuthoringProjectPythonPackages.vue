@@ -100,15 +100,15 @@
             </div>
             <div class="python-packages-actions">
               <el-button
-                text
+                size="small"
                 :disabled="busy || !editable(requirement)"
                 @click="openEditor(index)"
                 >{{ t('common.edit') }}</el-button
               >
-              <el-button v-if="canPin(requirement)" text :disabled="busy" @click="pin(index)">{{
+              <el-button v-if="canPin(requirement)" size="small" :disabled="busy" @click="pin(index)">{{
                 t('pythonPackages.pin')
               }}</el-button>
-              <el-button text type="danger" :disabled="busy" @click="remove(index)">{{
+              <el-button size="small" type="danger" :disabled="busy" @click="remove(index)">{{
                 t('pythonPackages.remove')
               }}</el-button>
             </div>
@@ -487,7 +487,7 @@ defineExpose({ reload, dirty, confirmDiscard })
 <style scoped>
 .python-packages {
   display: grid;
-  gap: 16px;
+  gap: var(--nk-s-4);
   min-width: 0;
 }
 .python-packages h3 {
@@ -497,7 +497,7 @@ defineExpose({ reload, dirty, confirmDiscard })
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: var(--nk-s-2);
 }
 .python-packages-actions .el-button + .el-button {
   margin-left: 0;
@@ -511,9 +511,9 @@ defineExpose({ reload, dirty, confirmDiscard })
   align-items: center;
   flex-wrap: wrap;
   justify-content: space-between;
-  gap: 8px;
-  padding: 12px 0;
-  border-bottom: 1px solid var(--el-border-color-lighter);
+  gap: var(--nk-s-2);
+  padding: var(--nk-s-3) 0;
+  border-bottom: 1px solid var(--nk-line);
 }
 .python-package-declaration {
   display: grid;
@@ -528,12 +528,15 @@ summary {
 pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font-size: 12px;
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  letter-spacing: 0;
 }
 .python-package-log {
   max-height: 320px;
   overflow: auto;
-  background: var(--el-fill-color-light);
-  padding: 12px;
+  background: var(--nk-surface-sunken);
+  border-radius: var(--nk-r-ctl);
+  padding: var(--nk-s-3);
 }
 </style>

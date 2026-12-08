@@ -1,14 +1,15 @@
 <template>
   <el-dropdown @command="handleCommand" trigger="click" :persistent="false">
-    <el-button
-      circle
+    <button
+      type="button"
+      class="language-trigger nk-winbtn"
       :aria-label="t('common.chooseLanguage')"
       :title="t('common.chooseLanguage')"
       :aria-busy="localeLoadState.pending !== null"
       data-testid="language-switcher"
     >
       <span class="language-icon">{{ displayLabel }}</span>
-    </el-button>
+    </button>
     <template #dropdown>
       <el-dropdown-menu>
         <el-dropdown-item command="auto" :disabled="isApplied('auto')">
@@ -77,10 +78,15 @@ function handleCommand(command: LocaleSetting) {
 </script>
 
 <style scoped>
+.language-trigger {
+  color: var(--nk-ink-2);
+}
+
 .language-icon {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--el-text-color-primary);
+  font: 500 var(--nk-fs-xs) / 1 var(--nk-font);
+  letter-spacing: 0;
+  color: inherit;
+  text-box: trim-both cap alphabetic;
 }
 
 .el-dropdown-menu__item span {

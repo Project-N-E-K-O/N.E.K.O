@@ -19,7 +19,6 @@
           <el-button
             v-if="refreshInList"
             :icon="Refresh"
-            text
             size="small"
             data-yui-guide-id="runs-refresh"
             :loading="refreshing"
@@ -80,7 +79,6 @@
             <el-button
               v-if="!refreshInList"
               :icon="Refresh"
-              text
               size="small"
               data-yui-guide-id="runs-refresh"
               :loading="refreshing"
@@ -89,8 +87,6 @@
             >
             <el-button
               v-if="canCancel"
-              plain
-              type="danger"
               size="small"
               data-yui-guide-id="runs-detail-cancel"
               :loading="cancellingId === selectedId"
@@ -190,12 +186,12 @@ watch(selectedId, async () => {
 </script>
 <style scoped>
 .runs-page {
-  --run-radius: var(--radius-card);
+  --run-radius: var(--nk-r-ctl);
   container-type: inline-size;
   container-name: run-workbench;
   height: 100%;
   min-height: v-bind('PANEL_HOST_MIN_HEIGHT');
-  background: var(--surface-workspace);
+  background: transparent;
   min-width: 0;
 }
 .runs-workspace {
@@ -212,42 +208,44 @@ watch(selectedId, async () => {
   min-height: 0;
 }
 .runs-list-pane {
-  border-inline-end: 1px solid var(--surface-border);
+  border-inline-end: 1px solid var(--nk-line);
 }
 .runs-pane-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--nk-s-3);
   min-height: 58px;
-  padding: 12px 20px;
-  border-bottom: 1px solid var(--surface-border);
+  padding: var(--nk-s-3) var(--nk-s-5);
+  border-bottom: 1px solid var(--nk-line);
   flex-shrink: 0;
 }
 .runs-pane-title {
   display: flex;
   align-items: center;
   min-width: 0;
-  gap: 9px;
+  gap: var(--nk-s-2);
 }
 .runs-pane-title h1,
 .runs-pane-title h2 {
-  font-size: 0.9375rem;
-  font-weight: 600;
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-type-row-track);
+  color: var(--nk-ink);
   margin: 0;
   overflow-wrap: anywhere;
 }
 .runs-count {
-  font-size: 0.75rem;
+  font-family: var(--nk-font-num);
+  font-size: var(--nk-fs-xs);
   font-variant-numeric: tabular-nums;
-  color: var(--el-text-color-secondary);
+  color: var(--nk-ink-2);
 }
 .runs-actions {
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
   align-items: center;
-  gap: 8px;
+  gap: var(--nk-s-2);
 }
 .runs-actions :deep(.el-button + .el-button) {
   margin-inline-start: 0;
@@ -260,48 +258,45 @@ watch(selectedId, async () => {
   overflow-x: hidden;
 }
 .runs-detail-scroll {
-  padding: 20px 24px;
-}
-.runs-page :deep(.el-button) {
-  border-radius: var(--run-radius);
+  padding: var(--nk-s-5) var(--nk-s-6);
 }
 .runs-feedback {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
-  margin: 14px 20px;
-  color: var(--el-color-warning);
-  font-size: 0.8125rem;
+  gap: var(--nk-s-2);
+  margin: var(--nk-s-3) var(--nk-s-5);
+  color: var(--nk-warn);
+  font-size: var(--nk-fs-sm);
 }
 .runs-connection-note {
   margin: 0;
-  padding: 12px 20px;
-  font-size: 0.75rem;
-  color: var(--el-text-color-secondary);
-  border-bottom: 1px solid var(--surface-border);
+  padding: var(--nk-s-3) var(--nk-s-5);
+  font-size: var(--nk-fs-xs);
+  color: var(--nk-ink-2);
+  border-bottom: 1px solid var(--nk-line);
 }
 .runs-empty {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 10px;
+  gap: var(--nk-s-2);
   text-align: center;
-  padding: 40px 20px;
+  padding: var(--nk-s-10) var(--nk-s-5);
   min-height: 240px;
-  color: var(--el-text-color-secondary);
-  font-size: 0.8125rem;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-sm);
 }
 .runs-empty > .el-icon {
-  font-size: 28px;
-  color: var(--el-color-primary);
+  font-size: var(--nk-fs-2xl);
+  color: var(--nk-primary-ink);
   opacity: 0.7;
 }
 .runs-empty strong {
-  font-size: 0.9375rem;
+  font-size: var(--nk-fs-md);
   font-weight: 500;
-  color: var(--el-text-color-regular);
+  color: var(--nk-ink);
 }
 .runs-empty p {
   margin: 0;
@@ -322,19 +317,23 @@ watch(selectedId, async () => {
 .runs-back {
   display: none;
   align-items: center;
-  gap: 5px;
+  gap: var(--nk-s-1);
   min-height: 32px;
   border: 0;
-  border-radius: var(--run-radius);
-  padding: 3px;
-  color: var(--el-text-color-regular);
+  border-radius: var(--nk-r-pill);
+  padding: 4px var(--nk-s-2);
+  color: var(--nk-ink-2);
   font: inherit;
-  font-size: 0.75rem;
+  font-size: var(--nk-fs-xs);
   background: transparent;
   cursor: pointer;
 }
+.runs-back:hover {
+  background: var(--nk-primary-soft);
+  color: var(--nk-ink);
+}
 .runs-back:focus-visible {
-  outline: 2px solid var(--el-color-primary);
+  outline: 2px solid var(--nk-primary-ink);
   outline-offset: 2px;
 }
 @supports (grid-template-rows: subgrid) {

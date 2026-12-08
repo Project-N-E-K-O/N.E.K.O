@@ -77,25 +77,25 @@ defineExpose({
 .run-list {
   display: grid;
   gap: 2px;
-  padding: 0 8px 8px;
+  padding: 0 var(--nk-s-2) var(--nk-s-2);
 }
 .run-list__columns,
 .run-row {
   display: grid;
   grid-template-columns: minmax(52px, 0.7fr) minmax(0, 2fr) 90px;
   align-items: center;
-  gap: 8px;
-  padding-inline: 12px;
+  gap: var(--nk-s-2);
+  padding-inline: var(--nk-s-3);
 }
 .run-list__columns {
   position: sticky;
   top: 0;
   z-index: 1;
   min-height: 36px;
-  background: var(--surface-workspace);
-  color: var(--el-text-color-secondary);
-  font-size: 0.75rem;
-  border-bottom: 1px solid var(--surface-border);
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-xs);
+  border-bottom: 1px solid var(--nk-line);
 }
 .run-list__columns span:last-child {
   text-align: end;
@@ -107,20 +107,21 @@ defineExpose({
   border: 0;
   border-radius: var(--run-radius);
   background: transparent;
-  color: var(--el-text-color-primary);
+  color: var(--nk-ink);
   font: inherit;
   text-align: start;
   cursor: pointer;
+  transition: background-color var(--nk-t-fast) var(--nk-ease), box-shadow var(--nk-t-fast) var(--nk-ease);
 }
 .run-row:hover {
-  background: var(--surface-inset);
+  background: var(--nk-surface-2);
 }
 .run-row[aria-pressed='true'] {
-  background: color-mix(in srgb, var(--el-color-primary) 9%, var(--surface-workspace));
-  box-shadow: inset 2px 0 var(--el-color-primary);
+  background: var(--nk-primary-soft);
+  box-shadow: inset 3px 0 0 var(--nk-primary);
 }
 .run-row:focus-visible {
-  outline: 2px solid var(--el-color-primary);
+  outline: 2px solid var(--nk-primary-ink);
   outline-offset: -2px;
 }
 .run-row__main {
@@ -129,12 +130,14 @@ defineExpose({
   gap: 3px;
 }
 .run-row__name {
-  font-size: 0.8125rem;
-  font-weight: 600;
+  font-size: var(--nk-fs-sm);
+  font-weight: 500;
 }
 .run-row__identity {
-  font-size: 0.75rem;
-  color: var(--el-text-color-secondary);
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  letter-spacing: 0;
+  color: var(--nk-ink-2);
 }
 .run-row__name,
 .run-row__identity {
@@ -143,9 +146,10 @@ defineExpose({
   white-space: nowrap;
 }
 .run-row__time {
-  font-size: 0.75rem;
+  font-family: var(--nk-font-num);
+  font-size: var(--nk-fs-xs);
   line-height: 1.5;
-  color: var(--el-text-color-secondary);
+  color: var(--nk-ink-2);
   font-variant-numeric: tabular-nums;
   text-align: end;
 }
@@ -154,7 +158,12 @@ defineExpose({
   .run-row {
     grid-template-columns: minmax(44px, 0.6fr) minmax(0, 2fr) 66px;
     gap: 6px;
-    padding-inline: 8px;
+    padding-inline: var(--nk-s-2);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .run-row {
+    transition: none;
   }
 }
 </style>

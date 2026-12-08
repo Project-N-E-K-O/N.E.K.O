@@ -124,24 +124,28 @@ const syncText = computed(() => {
 .authoring-workspace {
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-xs);
-  padding: var(--spacing-sm) var(--spacing-md);
-  border: 1px solid var(--surface-border);
-  border-radius: var(--radius-control);
-  background: var(--surface-card);
+  gap: var(--nk-s-1);
+  padding: var(--nk-s-2) var(--nk-s-4);
+  border: 1px solid var(--nk-card-edge);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-card);
 }
 .authoring-workspace h4,
 .authoring-workspace h5 {
   display: flex;
   align-items: center;
-  gap: var(--spacing-xs);
-  margin: var(--spacing-xs) 0 0;
+  gap: var(--nk-s-1);
+  margin: var(--nk-s-1) 0 0;
 }
 .authoring-workspace h4 {
-  font-size: 14px;
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-type-row-track);
+  color: var(--nk-ink);
 }
 .authoring-workspace h5 {
-  font-size: 13px;
+  font-size: var(--nk-fs-sm);
+  font-weight: 500;
+  color: var(--nk-ink);
 }
 .authoring-workspace p {
   margin: 0;
@@ -149,12 +153,12 @@ const syncText = computed(() => {
 .authoring-workspace__facts {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-  gap: var(--spacing-xs) var(--spacing-md);
+  gap: var(--nk-s-1) var(--nk-s-4);
   margin: 0;
 }
 .authoring-workspace__facts dt {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-xs);
 }
 .authoring-workspace__facts dd {
   margin: 0;
@@ -164,7 +168,7 @@ const syncText = computed(() => {
 .authoring-workspace__commits {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--nk-s-1);
   max-height: 260px;
   margin: 0;
   padding: 0;
@@ -176,14 +180,14 @@ const syncText = computed(() => {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: var(--spacing-xs);
+  gap: var(--nk-s-1);
   min-width: 0;
 }
 .authoring-workspace__changes code {
   overflow-wrap: anywhere;
 }
 .authoring-workspace__sha {
-  color: var(--el-color-primary);
+  color: var(--nk-primary-ink);
 }
 .authoring-workspace__subject {
   min-width: 0;
@@ -193,4 +197,3 @@ const syncText = computed(() => {
   margin-left: auto;
 }
 </style>
->

@@ -68,6 +68,13 @@
                 {{ t('power.space.workdirChange') }}
               </el-button>
             </div>
+            <ProjectPRDelivery
+              v-if="!isArchived"
+              :key="selected.name"
+              :project="selected"
+              :saving="savingDeliveries.has(selected.name)"
+              :save-delivery="saveDelivery"
+            />
           </dl>
         </section>
         <section v-else-if="selectedStray" class="project" data-testid="space-stray-topic">
@@ -92,7 +99,7 @@
           </div>
           <el-alert v-if="workdirError" :title="workdirError" type="error" :closable="false" show-icon class="block" data-testid="workdir-error" />
           <template #footer>
-            <el-button @click="changing = false">{{ t('common.cancel') }}</el-button>
+            <el-button text @click="changing = false">{{ t('common.cancel') }}</el-button>
             <el-button
               type="primary"
               :loading="saving"
@@ -106,7 +113,7 @@
         <!-- A familiar of a project that was put away since: it is said whose it is, and that project is a click away. -->
         <div v-if="archivedHome" class="archived-home" role="note" data-testid="familiar-archived">
           <span>{{ t('power.space.archivedFamiliar', { project: archivedHome.name, year: archivedHome.archive_year }) }}</span>
-          <el-button size="small" link type="primary" data-testid="familiar-archived-open" @click="choose(archivedHome)">
+          <el-button size="small" data-testid="familiar-archived-open" @click="choose(archivedHome)">
             {{ t('power.space.archivedOpen') }}
           </el-button>
         </div>
@@ -154,12 +161,13 @@
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { listProjects, listStrayTopics, pickDirectory, setProjectWorkdir } from '@/api/console'
-import type { SpaceProject, SpaceScope, SpaceStrayTopic } from '@/api/console'
+import { listProjects, listStrayTopics, pickDirectory, setProjectPRDelivery, setProjectWorkdir } from '@/api/console'
+import type { ProjectPRDelivery as PRDelivery, SpaceProject, SpaceScope, SpaceStrayTopic } from '@/api/console'
 import ActivityPane from '@/components/power/space/ActivityPane.vue'
 import FamiliarsPane from '@/components/power/space/FamiliarsPane.vue'
 import NotesPane from '@/components/power/space/NotesPane.vue'
 import PreferencesPane from '@/components/power/space/PreferencesPane.vue'
+import ProjectPRDelivery from '@/components/power/space/ProjectPRDelivery.vue'
 import ReviewsPane from '@/components/power/space/ReviewsPane.vue'
 import RulesPane from '@/components/power/space/RulesPane.vue'
 import { describeConsoleError } from '@/components/power/powerFormat'
@@ -180,6 +188,7 @@ const workdir = ref('')
 const workdirError = ref('')
 const picking = ref(false)
 const saving = ref(false)
+const savingDeliveries = ref(new Set<string>())
 
 const active = computed(() => projects.value.filter(project => !project.archive_year))
 const archived = computed(() => projects.value.filter(project => project.archive_year))
@@ -339,9 +348,9 @@ async function saveWorkdir() {
   if (!project) return
   saving.value = true
   try {
-    const changed = (await setProjectWorkdir(project.name, workdir.value.trim())).project
-    // The one that was changed, as the service has it now; the rest of the list is as it was.
-    projects.value = projects.value.map(other => (other === project ? { ...other, ...changed } : other))
+    const { project: changed } = await setProjectWorkdir(project.name, workdir.value.trim())
+    const activeProject = projects.value.find(other => other.name === project.name && !other.archive_year)
+    if (activeProject) activeProject.workdir = changed.workdir
     workdirError.value = ''
     changing.value = false
   } catch (failure) {
@@ -351,33 +360,45 @@ async function saveWorkdir() {
   }
 }
 
+async function saveDelivery(name: string, delivery: PRDelivery | null) {
+  if (savingDeliveries.value.has(name)) return
+  savingDeliveries.value.add(name)
+  try {
+    const { project } = await setProjectPRDelivery(name, delivery)
+    const activeProject = projects.value.find(other => other.name === name && !other.archive_year)
+    if (activeProject) activeProject.pr_delivery = project.pr_delivery
+  } finally {
+    savingDeliveries.value.delete(name)
+  }
+}
+
 onMounted(() => void load())
 </script>
 
 <style scoped>
-.familiar-space { max-width: 1280px; margin: 0 auto; padding: var(--spacing-lg, 24px); }
+.familiar-space { max-width: 1280px; margin: 0 auto; padding: var(--nk-s-6); }
 .page-heading { margin-bottom: 18px; }
-h1 { margin: 0 0 8px; font-size: 26px; }
-.page-heading p { margin: 0; color: var(--el-text-color-secondary); line-height: 1.6; }
+h1 { margin: 0 0 8px; font: var(--nk-type-page-title); letter-spacing: var(--nk-type-page-title-track); }
+.page-heading p { margin: 0; color: var(--nk-ink-2); line-height: 1.6; }
 .layout { display: flex; gap: 18px; align-items: flex-start; }
-.scopes { flex: none; width: 230px; background: var(--el-bg-color); border: 1px solid var(--surface-border, var(--el-border-color-lighter)); border-radius: var(--radius-card, 10px); padding: 8px; min-height: 120px; }
-.scope { display: flex; flex-direction: column; align-items: flex-start; width: 100%; border: 0; background: none; color: inherit; font: inherit; text-align: left; padding: 8px 10px; border-radius: 8px; cursor: pointer; }
-.scope:hover { background: var(--el-fill-color-light); }
-.scope.on { background: var(--el-color-primary-light-9); color: var(--el-color-primary); }
-.scope .name { font-weight: 600; overflow-wrap: anywhere; }
-.scope small { color: var(--el-text-color-secondary); font-size: 12px; }
-.group { font-size: 12px; color: var(--el-text-color-secondary); padding: 12px 10px 4px; }
+.scopes { flex: none; width: 230px; background: var(--nk-card); border: 1px solid var(--nk-card-edge); box-shadow: var(--nk-card-shadow); border-radius: var(--nk-r-card); padding: 8px; min-height: 120px; }
+.scope { display: flex; flex-direction: column; align-items: flex-start; width: 100%; border: 0; background: none; color: inherit; font: inherit; text-align: left; padding: 8px 10px; border-radius: var(--nk-r-row); cursor: pointer; }
+.scope:hover { background: var(--nk-surface-2); }
+.scope.on { background: var(--nk-primary-soft); color: var(--nk-primary-ink); }
+.scope .name { font-weight: 500; overflow-wrap: anywhere; }
+.scope small { color: var(--nk-ink-2); font-size: var(--nk-fs-xs); }
+.group { font-size: var(--nk-fs-xs); color: var(--nk-ink-2); padding: 12px 10px 4px; }
 .body { flex: 1; min-width: 0; }
-.project { background: var(--el-bg-color); border: 1px solid var(--surface-border, var(--el-border-color-lighter)); border-radius: var(--radius-card, 10px); padding: 16px 20px; margin-bottom: 14px; }
-.project h2 { margin: 0 0 6px; font-size: 18px; overflow-wrap: anywhere; }
-.project dl { margin: 10px 0 0; font-size: 13px; }
+.project { background: var(--nk-card); border: 1px solid var(--nk-card-edge); box-shadow: var(--nk-card-shadow); border-radius: var(--nk-r-card); padding: 16px 20px; margin-bottom: 14px; }
+.project h2 { margin: 0 0 6px; font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); overflow-wrap: anywhere; }
+.project dl { margin: 10px 0 0; font-size: var(--nk-fs-sm); }
 .project dl > div { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
 .pick { display: flex; gap: 8px; margin: 12px 0; }
-.project dt { color: var(--el-text-color-secondary); flex: none; }
+.project dt { color: var(--nk-ink-2); flex: none; }
 .project dd { margin: 0; overflow-wrap: anywhere; }
-.muted { color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.6; margin: 0; }
+.muted { color: var(--nk-ink-2); font-size: var(--nk-fs-sm); line-height: 1.6; margin: 0; }
 .pad { padding: 4px 10px 8px; }
-.archived-home { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; padding: 8px 12px; font-size: 13px; border-radius: 8px; background: var(--el-fill-color-light); }
+.archived-home { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; padding: 8px 12px; font-size: var(--nk-fs-sm); border-radius: var(--nk-r-ctl); background: var(--nk-card); border: 1px solid var(--nk-card-edge); }
 .block { margin-bottom: 12px; }
 @media (max-width: 860px) {
   .layout { flex-direction: column; }

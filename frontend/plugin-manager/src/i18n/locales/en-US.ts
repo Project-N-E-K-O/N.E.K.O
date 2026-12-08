@@ -54,11 +54,8 @@ export default {
     noData: 'No Data',
     unknown: 'Unknown',
     nA: 'N/A',
-    chooseTheme: 'Choose theme',
-    lightModeNeko: 'Light Mode (N.E.K.O)',
-    lightModePaper: 'Light Mode (Paper)',
-    darkModeNeko: 'Dark Mode (N.E.K.O)',
-    darkModeGraphite: 'Dark Mode (Graphite)',
+    switchToLight: 'Switch to Sunlit Window',
+    switchToDark: 'Switch to Starglow',
     logoutConfirmTitle: 'Notice',
     disconnected: 'Server disconnected',
     languageAuto: 'Auto'

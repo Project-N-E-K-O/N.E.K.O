@@ -2,10 +2,10 @@
   <div ref="reader" class="output-reader" :class="{ 'output-reader--fullscreen': fullScreen }">
     <div class="reader-toolbar">
       <template v-if="isJson && !needsLoad">
-        <el-button text size="small" @click="setCollapsed(false)">{{
+        <el-button size="small" @click="setCollapsed(false)">{{
           t('runs.expandAll')
         }}</el-button>
-        <el-button text size="small" @click="setCollapsed(true)">{{
+        <el-button size="small" @click="setCollapsed(true)">{{
           t('runs.collapseAll')
         }}</el-button>
         <div class="reader-search">
@@ -41,12 +41,11 @@
         </div>
       </template>
       <div class="reader-tools">
-        <el-button text size="small" :icon="copied ? Check : CopyDocument" @click="copyOutput">{{
+        <el-button size="small" :icon="copied ? Check : CopyDocument" @click="copyOutput">{{
           t(copied ? 'runs.copied' : 'runs.copyOutput')
         }}</el-button>
         <el-button
           v-if="!fullScreen"
-          text
           size="small"
           :icon="FullScreen"
           @click="$emit('expand')"
@@ -227,7 +226,7 @@ watch(activeMatch, () => void focusMatch(), { immediate: true })
   --json-number: var(--code-number);
   --json-boolean: var(--code-keyword);
   min-width: 0;
-  color: var(--el-text-color-regular);
+  color: var(--nk-ink);
 }
 .reader-toolbar {
   position: sticky;
@@ -236,17 +235,17 @@ watch(activeMatch, () => void focusMatch(), { immediate: true })
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
-  padding: 8px 10px;
-  border-bottom: 1px solid var(--surface-border);
-  background: var(--surface-workspace);
+  gap: var(--nk-s-2);
+  padding: var(--nk-s-2) var(--nk-s-3);
+  border-bottom: 1px solid var(--nk-line);
+  background: var(--nk-surface-solid);
 }
 .reader-toolbar :deep(.el-button + .el-button) {
   margin-inline-start: 0;
 }
 .reader-tools {
   display: flex;
-  gap: 4px;
+  gap: var(--nk-s-2);
   margin-inline-start: auto;
 }
 .reader-search {
@@ -255,12 +254,14 @@ watch(activeMatch, () => void focusMatch(), { immediate: true })
   align-items: center;
   min-width: 0;
   max-width: 340px;
-  border: 1px solid var(--surface-border);
-  border-radius: var(--run-radius);
-  background: var(--surface-workspace);
+  border: 1px solid var(--nk-edge);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-solid);
+  transition: border-color var(--nk-t-base) var(--nk-ease), box-shadow var(--nk-t-base) var(--nk-ease);
 }
 .reader-search:focus-within {
-  border-color: var(--el-color-primary);
+  border-color: var(--nk-primary);
+  box-shadow: 0 0 0 3px var(--nk-primary-soft);
 }
 .reader-search input {
   width: 100%;
@@ -268,19 +269,22 @@ watch(activeMatch, () => void focusMatch(), { immediate: true })
   background: transparent;
   color: inherit;
   border: 0;
-  padding: 5px 9px;
+  padding: 5px 10px;
   font: inherit;
-  font-size: 0.75rem;
+  font-size: var(--nk-fs-xs);
   outline: none;
 }
 .reader-search input::placeholder {
-  color: var(--el-text-color-secondary);
+  color: var(--nk-ink-3);
+  opacity: 1;
 }
 .reader-search__count {
   white-space: nowrap;
   padding-inline: 4px;
-  font-size: 0.6875rem;
-  color: var(--el-text-color-secondary);
+  font-family: var(--nk-font-num);
+  font-size: var(--nk-fs-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--nk-ink-2);
 }
 .reader-search button {
   display: inline-flex;
@@ -289,19 +293,16 @@ watch(activeMatch, () => void focusMatch(), { immediate: true })
   background: transparent;
   color: inherit;
   cursor: pointer;
-  border-radius: var(--run-radius);
+  border-radius: var(--nk-r-pill);
 }
 .reader-search button:disabled {
   opacity: 0.4;
   cursor: default;
 }
 .output-code {
-  padding: 10px 12px 14px 0;
-  font:
-    0.78125rem/1.75 ui-monospace,
-    SFMono-Regular,
-    Consolas,
-    monospace;
+  padding: var(--nk-s-3) var(--nk-s-3) var(--nk-s-4) 0;
+  font: 400 var(--nk-fs-sm)/1.75 var(--nk-font-mono);
+  letter-spacing: 0;
 }
 .json-line {
   display: flex;
@@ -312,19 +313,19 @@ watch(activeMatch, () => void focusMatch(), { immediate: true })
 /* Highlight tints stay light enough that every code colour keeps 4.5:1 on the
  * highlighted row; the active row is told apart by its warning edge. */
 .json-line--match {
-  background: color-mix(in srgb, var(--el-color-warning) 6%, transparent);
+  background: color-mix(in srgb, var(--nk-warn) 6%, transparent);
 }
 .json-line--active {
-  background: color-mix(in srgb, var(--el-color-warning) 10%, transparent);
-  box-shadow: inset 2px 0 var(--el-color-warning);
+  background: color-mix(in srgb, var(--nk-warn) 10%, transparent);
+  box-shadow: inset 2px 0 var(--nk-warn);
 }
 .json-line__number {
   flex: 0 0 3.5em;
   padding-inline: 6px 10px;
   text-align: end;
   user-select: none;
-  font-size: 0.6875rem;
-  color: var(--el-text-color-secondary);
+  font-size: var(--nk-fs-xs);
+  color: var(--nk-ink-2);
   opacity: 0.7;
 }
 .json-line__content {
@@ -351,7 +352,7 @@ watch(activeMatch, () => void focusMatch(), { immediate: true })
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--el-text-color-secondary);
+  color: var(--nk-ink-2);
   cursor: pointer;
   border-radius: var(--run-radius);
   font: inherit;
@@ -376,40 +377,35 @@ watch(activeMatch, () => void focusMatch(), { immediate: true })
 .json-close,
 .json-null,
 .json-preview {
-  color: var(--el-text-color-secondary);
+  color: var(--nk-ink-2);
 }
 .json-size {
-  padding-inline-start: 12px;
-  color: var(--el-text-color-secondary);
-  font-size: 0.6875rem;
+  padding-inline-start: var(--nk-s-3);
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-xs);
 }
 .reader-deferred {
-  padding: 10px 16px 18px;
-  color: var(--el-text-color-secondary);
-  font-size: 0.8125rem;
+  padding: var(--nk-s-3) var(--nk-s-4) var(--nk-s-5);
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-sm);
 }
 .reader-pages {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 12px;
+  gap: var(--nk-s-3);
   align-items: center;
-  padding: 16px 12px 0;
-  color: var(--el-text-color-secondary);
-  font:
-    0.75rem/1.5 system-ui,
-    sans-serif;
+  padding: var(--nk-s-4) var(--nk-s-3) 0;
+  color: var(--nk-ink-2);
+  font: 400 var(--nk-fs-xs)/1.5 var(--nk-font);
 }
 .output-text {
   margin: 0;
-  padding: 14px 16px;
+  padding: var(--nk-s-4);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font:
-    0.8125rem/1.7 ui-monospace,
-    SFMono-Regular,
-    Consolas,
-    monospace;
+  font: 400 var(--nk-fs-sm)/1.7 var(--nk-font-mono);
+  letter-spacing: 0;
 }
 .output-link {
   user-select: text;
@@ -417,7 +413,7 @@ watch(activeMatch, () => void focusMatch(), { immediate: true })
   border: 0;
   background: transparent;
   font: inherit;
-  color: var(--el-color-primary);
+  color: var(--nk-primary-ink);
   cursor: pointer;
   text-align: start;
   overflow-wrap: anywhere;
@@ -425,11 +421,11 @@ watch(activeMatch, () => void focusMatch(), { immediate: true })
 }
 .json-toggle:focus-visible,
 .reader-search button:focus-visible {
-  outline: 2px solid var(--el-color-primary);
+  outline: 2px solid var(--nk-primary-ink);
   outline-offset: -2px;
 }
 .output-reader--fullscreen {
-  --run-radius: var(--radius-card);
+  --run-radius: var(--nk-r-ctl);
 }
 @container run-workbench (max-width: 500px) {
   .output-reader {
@@ -451,6 +447,11 @@ watch(activeMatch, () => void focusMatch(), { immediate: true })
   }
   .reader-search button {
     padding: 10px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .reader-search {
+    transition: none;
   }
 }
 </style>

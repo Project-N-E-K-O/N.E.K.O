@@ -182,28 +182,24 @@ async function createRepo() {
 .authoring-publish-repository {
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-sm);
+  gap: var(--nk-s-2);
 }
 .authoring-publish-repository:empty {
   display: none;
 }
 .authoring-publish-manual {
-  margin: var(--spacing-xs) 0 0;
-  padding: var(--spacing-sm);
-  border-radius: var(--radius-control);
-  background: var(--surface-inset);
-  color: var(--el-text-color-regular);
-  font:
-    12px/1.7 ui-monospace,
-    SFMono-Regular,
-    Menlo,
-    Consolas,
-    monospace;
+  margin: var(--nk-s-1) 0 0;
+  padding: var(--nk-s-2);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-sunken);
+  color: var(--nk-ink-2);
+  font: 400 var(--nk-fs-xs)/1.7 var(--nk-font-mono);
+  letter-spacing: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 .authoring-publish-notes {
   margin: 0;
-  padding-left: var(--spacing-md);
+  padding-left: var(--nk-s-4);
 }
 </style>

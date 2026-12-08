@@ -12,7 +12,7 @@
       <div class="market-panel__heading-copy">
         <div class="market-panel__heading-title">
           <el-icon><ShoppingCart /></el-icon>
-          <span>{{ t('market.title') }}</span>
+          <span class="nk-capbox">{{ t('market.title') }}</span>
         </div>
         <span class="market-panel__heading-hint">{{ t('market.subtitle') }}</span>
       </div>
@@ -26,7 +26,8 @@
         >
           <template #reference>
             <button
-              class="market-panel__icon-btn"
+              type="button"
+              class="market-panel__icon-btn nk-winbtn"
               :title="t('settings.channel')"
             >
               <el-icon><Setting /></el-icon>
@@ -51,7 +52,8 @@
         </el-popover>
         <button
           v-if="marketBaseUrl"
-          class="market-panel__icon-btn"
+          type="button"
+          class="market-panel__icon-btn nk-winbtn"
           :title="t('market.openInBrowser')"
           @click="openMarketExternal"
         >
@@ -81,8 +83,8 @@
       <span class="market-panel__install-resume-percent">{{ installTask.percent }}%</span>
       <el-button
         size="small"
-        text
         type="primary"
+        plain
         @click="installTaskDialogVisible = true"
       >
         {{ t('market.viewInstallProgress') }}
@@ -147,7 +149,7 @@
         v-else-if="lastLoadFailed && plugins.length === 0"
         :description="t('market.loadFailed')"
       >
-        <el-button type="primary" :loading="loading" @click="loadPlugins">
+        <el-button type="primary" :plain="embedded" :loading="loading" @click="loadPlugins">
           {{ t('market.retry') }}
         </el-button>
       </EmptyState>
@@ -212,6 +214,7 @@
       <template #footer>
         <el-button
           v-if="!installTask.done"
+          text
           :loading="installTask.cancelling"
           :disabled="installTask.task?.cancel_requested"
           @click="handleCancelInstall"
@@ -1200,84 +1203,74 @@ watch(
 .market-panel {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: var(--nk-s-4);
   width: 100%;
   min-width: 0;
 }
 
 /* 高度与滚动由插件管理的抽屉统一给出（.plugin-workbench__rail-inner > *）。 */
 .market-panel--embedded {
-  padding: 18px 18px 24px;
-  background: var(--surface-card);
-  border-radius: var(--radius-card);
-  border: 1px solid var(--surface-border);
-  box-shadow: var(--surface-shadow);
+  padding: 18px 18px var(--nk-s-6);
+  background: var(--nk-card);
+  border-radius: var(--nk-r-card);
+  border: 1px solid var(--nk-card-edge);
+  box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
 }
 
 .market-panel__heading {
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
-  gap: 12px;
-  padding-bottom: 4px;
+  gap: var(--nk-s-3);
+  padding-bottom: var(--nk-s-1);
 }
 
 .market-panel__heading-copy {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--nk-s-1);
   min-width: 0;
 }
 
 .market-panel__heading-title {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 16px;
-  font-weight: 700;
-  color: var(--el-text-color-primary);
+  gap: var(--nk-s-2);
+  font: var(--nk-type-card);
+  letter-spacing: var(--nk-type-card-track);
+  color: var(--nk-ink);
 }
 
 .market-panel__heading-hint {
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
+  font-size: var(--nk-fs-xs);
+  color: var(--nk-ink-2);
 }
 
 .market-panel__heading-actions {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--nk-s-1);
   flex-shrink: 0;
 }
 
 .market-panel__icon-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  border: none;
-  border-radius: var(--radius-control);
-  background: transparent;
-  color: var(--el-text-color-secondary);
-  cursor: pointer;
-  transition: background-color 0.2s ease, color 0.2s ease;
-}
-
-.market-panel__icon-btn:hover {
-  background: color-mix(in srgb, var(--el-color-primary) 8%, transparent);
-  color: var(--el-color-primary);
+  width: 30px;
+  height: 30px;
 }
 
 .market-panel__toolbar-right {
   display: flex;
   align-items: center;
-  gap: 10px;
-  flex-shrink: 0;
+  flex-wrap: wrap;
+  gap: var(--nk-s-2);
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .market-panel__sort {
   width: 140px;
+  max-width: 100%;
 }
 
 .market-panel__content {
@@ -1285,38 +1278,38 @@ watch(
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: var(--nk-s-4);
 }
 
 .market-panel__pagination {
   display: flex;
   justify-content: center;
-  padding-top: 8px;
+  padding-top: var(--nk-s-2);
 }
 
 .market-panel__empty-hint {
-  font-size: 13px;
-  color: var(--el-text-color-secondary);
-  margin-top: 8px;
+  font-size: var(--nk-fs-sm);
+  color: var(--nk-ink-2);
+  margin-top: var(--nk-s-2);
 }
 
 .market-panel__channel-form {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--nk-s-2);
 }
 
 .market-panel__channel-label {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--el-text-color-primary);
+  font-size: var(--nk-fs-sm);
+  font-weight: 500;
+  color: var(--nk-ink);
 }
 
 .market-panel__channel-hint {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--nk-fs-xs);
   line-height: 1.4;
-  color: var(--el-text-color-secondary);
+  color: var(--nk-ink-2);
 }
 
 .market-panel__install-resume {
@@ -1324,13 +1317,15 @@ watch(
   align-items: center;
   /* 窄面板下让按钮换行而不是被挤出边界——它是静默安装后唯一的取消入口。 */
   flex-wrap: wrap;
-  gap: 8px;
-  padding: 6px 12px;
-  border: 1px solid var(--el-color-primary-light-7);
-  border-radius: var(--radius-chip);
-  background: var(--el-color-primary-light-9);
-  font-size: 12px;
-  color: var(--el-text-color-regular);
+  gap: var(--nk-s-2);
+  padding: var(--nk-s-2) var(--nk-s-3);
+  border: 1px solid var(--nk-card-edge);
+  border-left: 3px solid var(--nk-primary);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-card);
+  box-shadow: var(--nk-card-shadow);
+  font-size: var(--nk-fs-xs);
+  color: var(--nk-ink);
 }
 
 .market-panel__install-resume-text {
@@ -1343,27 +1338,28 @@ watch(
 
 .market-panel__install-resume-percent {
   flex: none;
-  color: var(--el-text-color-secondary);
+  font-family: var(--nk-font-num);
+  color: var(--nk-ink-2);
   font-variant-numeric: tabular-nums;
 }
 
 .market-install-progress {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--nk-s-3);
 }
 
 .market-install-progress__message {
-  font-size: 14px;
-  color: var(--el-text-color-primary);
+  font-size: var(--nk-fs-sm);
+  color: var(--nk-ink);
   line-height: 1.5;
 }
 
 .market-install-progress__meta {
   display: flex;
   justify-content: space-between;
-  gap: 12px;
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
+  gap: var(--nk-s-3);
+  font-size: var(--nk-fs-xs);
+  color: var(--nk-ink-2);
 }
 </style>

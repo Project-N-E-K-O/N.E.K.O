@@ -29,7 +29,7 @@
             <span class="who">{{ who({ role: hit.role, tool: hit.tool, failed: false }) }}</span>
             <time v-if="hit.time" class="muted">{{ clockTime(hit.time, true) }}</time>
             <span class="grow" />
-            <el-button size="small" link type="primary" :loading="opening === hit.at" :data-hit-open="hit.at" @click="openHit(hit.at)">
+            <el-button size="small" :loading="opening === hit.at" :data-hit-open="hit.at" @click="openHit(hit.at)">
               {{ shownHit === hit.at ? t('power.transcript.hitClose') : t('power.transcript.hitOpen') }}
             </el-button>
           </header>
@@ -78,7 +78,7 @@
         </details>
         <el-button
           v-if="entry.cut || entry.calls.some(call => call.cut)"
-          size="small" link type="primary" :loading="opening === entry.at" :data-whole="entry.at" @click="open(entry)"
+          size="small" :loading="opening === entry.at" :data-whole="entry.at" @click="open(entry)"
         >{{ t('power.transcript.whole') }}</el-button>
       </article>
       </template>
@@ -248,18 +248,18 @@ watch(() => props.sessionId, () => {
 .search { display: flex; align-items: center; gap: 6px; }
 .search .el-input { max-width: 320px; }
 .search .el-button + .el-button { margin-left: 0; }
-.hit { padding: 6px 12px; border-left: 2px solid var(--el-color-primary-light-5); }
+.hit { padding: 6px 12px; border-left: 2px solid var(--nk-primary); }
 .hit header { display: flex; gap: 8px; align-items: baseline; }
 .more { display: flex; align-items: center; gap: 8px; }
 .grow { flex: 1; }
-.muted { margin: 0; color: var(--el-text-color-secondary); font-size: 12px; }
-.entry { max-width: 88%; padding: 8px 12px; border-radius: 10px; background: var(--el-fill-color-light); }
-.entry--user { align-self: flex-end; background: var(--el-color-primary-light-9); }
-.entry--tool_result, .entry--notice, .entry--summary { max-width: 100%; background: none; border-left: 2px solid var(--el-border-color); border-radius: 0; padding: 2px 12px; }
+.muted { margin: 0; color: var(--nk-ink-2); font-size: var(--nk-fs-xs); }
+.entry { max-width: 88%; padding: 8px 12px; border-radius: var(--nk-r-ctl); background: var(--nk-surface-2); }
+.entry--user { align-self: flex-end; background: var(--nk-primary-soft); }
+.entry--tool_result, .entry--notice, .entry--summary { max-width: 100%; background: none; border-left: 2px solid var(--nk-line); border-radius: 0; padding: 2px 12px; }
 .entry header { display: flex; gap: 8px; align-items: baseline; }
-.who { font-size: 12px; font-weight: 600; color: var(--el-text-color-secondary); }
+.who { font-size: var(--nk-fs-xs); font-weight: 500; color: var(--nk-ink-2); }
 .text { margin: 4px 0 0; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
-.entry--tool_result .text { font: 12.5px/1.6 Consolas, Menlo, monospace; max-height: 240px; overflow: auto; }
-.call summary { cursor: pointer; font: 12.5px Consolas, Menlo, monospace; color: var(--el-text-color-secondary); }
-.call pre { margin: 4px 0; padding: 8px 10px; max-height: 240px; overflow: auto; white-space: pre-wrap; word-break: break-all; font: 12.5px/1.6 Consolas, Menlo, monospace; border-radius: 8px; background: var(--el-fill-color); }
+.entry--tool_result .text { font-family: var(--nk-font-mono); font-size: var(--nk-fs-xs); line-height: 1.6; letter-spacing: 0; max-height: 240px; overflow: auto; }
+.call summary { cursor: pointer; font-family: var(--nk-font-mono); font-size: var(--nk-fs-xs); letter-spacing: 0; color: var(--nk-ink-2); }
+.call pre { margin: 4px 0; padding: 8px 10px; max-height: 240px; overflow: auto; white-space: pre-wrap; word-break: break-all; font-family: var(--nk-font-mono); font-size: var(--nk-fs-xs); line-height: 1.6; letter-spacing: 0; border-radius: var(--nk-r-row); background: var(--nk-surface-sunken); }
 </style>

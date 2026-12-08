@@ -10,16 +10,16 @@ const messages = vi.hoisted(() => ({ success: vi.fn(), warning: vi.fn(), error: 
 vi.mock('element-plus', () => ({ ElMessage: messages }))
 vi.mock('@/i18n', () => ({ getLocale: () => 'en-US', i18n: { global: { t: (key: string) => key } } }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
+const themeToggleSpy = vi.hoisted(() => vi.fn())
 vi.mock('@/composables/useDarkMode', async () => {
   const { ref } = await import('vue')
   return {
     useDarkMode: () => ({
       isDark: ref(false),
-      lightPalette: ref('neko'),
-      darkPalette: ref('neko'),
+      palette: ref('qingchuang'),
       setDarkMode: vi.fn(),
-      setLightPalette: vi.fn(),
-      setDarkPalette: vi.fn(),
+      toggleDarkMode: themeToggleSpy,
+      setPalette: vi.fn(),
     }),
   }
 })
@@ -211,5 +211,22 @@ describe('titlebar refresh through the real plugin store', () => {
     expect(oldResult).toBe('superseded')
     expect(store.pluginStatuses.demo?.status).toBe('running')
     expect(store.pluginStatusSnapshotLoaded).toBe(true)
+  })
+  it('toggles between 晴窗 and 星辉 with a single lightweight button click', async () => {
+    const root = document.createElement('div')
+    document.body.append(root)
+    const app = createApp(Header)
+    app.use(createPinia())
+    app.config.globalProperties.$t = (key: string) => key
+    app.component('ElIcon', defineComponent({ setup: (_, { slots }) => () => h('span', slots.default?.()) }))
+    app.mount(root)
+    cleanup = () => { app.unmount(); root.remove() }
+    const themeBtn = root.querySelector('[data-testid="theme-switcher"]') as HTMLButtonElement
+    expect(themeBtn).toBeTruthy()
+    expect(themeBtn.getAttribute('aria-label')).toBe('common.switchToDark')
+    expect(themeBtn.hasAttribute('aria-pressed')).toBe(false)
+    themeBtn.click()
+    await nextTick()
+    expect(themeToggleSpy).toHaveBeenCalledOnce()
   })
 })
