@@ -29,8 +29,10 @@
     var SEND_SELECTOR = '#textSendButton, .send-button-circle';
     var MIC_SELECTOR = '#micButton, [id$="-btn-mic"]';
     var COMPOSER_SELECTOR = '#textInputBox, .composer-input';
-    // Goodbye mode's "come back" buttons: a click starts a text session.
-    var RETURN_SELECTOR = '#returnSessionButton, .neko-idle-return-btn';
+    // Goodbye mode's side "come back" button: its click starts a text session.
+    // (The return ball on the model only clears the goodbye state, which the
+    // backend still accepts while handing over, so it is left alone.)
+    var RETURN_SELECTOR = '#returnSessionButton';
     var MEMORY_DIALOG_ID = 'memory-unsaved-switch-dialog';
     // The model manager's save button (templates/model_manager.html).
     var MODEL_SAVE_BUTTON_ID = 'save-position-btn';

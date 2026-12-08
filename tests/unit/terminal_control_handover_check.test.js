@@ -807,8 +807,9 @@ test('a repeated handover notice does not announce the handover again', () => {
 });
 
 test('the goodbye come-back button says a handover is coming instead of timing out', () => {
-  // Its click starts a text session, which the backend drops until the
-  // handover is done.
+  // The side button's click starts a text session, which the backend drops
+  // until the handover is done. The return ball only clears the goodbye
+  // state, which the backend still accepts: it is not held.
   const listeners = [];
   const toasts = [];
   const { control, stop } = loadModule([], {
@@ -817,13 +818,15 @@ test('the goodbye come-back button says a handover is coming instead of timing o
       showStatusToast: (text) => toasts.push(text),
     },
   });
-  const ball = {
+  const element = (match) => ({
     nodeType: 1,
-    closest: (selector) => (selector.split(',').map((s) => s.trim()).includes('.neko-idle-return-btn') ? {} : null),
-  };
-  const click = () => {
+    closest: (selector) => (selector.split(',').map((s) => s.trim()).includes(match) ? {} : null),
+  });
+  const button = element('#returnSessionButton');
+  const ball = element('.neko-idle-return-btn');
+  const click = (target = button) => {
     const event = {
-      type: 'click', cancelable: true, target: ball, prevented: false,
+      type: 'click', cancelable: true, target, prevented: false,
       preventDefault() { this.prevented = true; }, stopImmediatePropagation() {},
     };
     listeners.filter(([type]) => type === 'click').forEach(([, fn]) => fn(event));
@@ -833,6 +836,7 @@ test('the goodbye come-back button says a handover is coming instead of timing o
   control.receive({ event: 'handover_pending' });
   assert.equal(click(), true);
   assert.equal(toasts[toasts.length - 1], '即将交给其他终端');
+  assert.equal(click(ball), false);
   control.receive({ event: 'handover_cleared' });
   assert.equal(click(), false);
   stop();

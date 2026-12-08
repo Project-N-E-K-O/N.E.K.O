@@ -451,6 +451,13 @@ async def test_promoted_terminal_with_a_full_queue_is_disconnected_not_left_lock
     # closed and the page comes back as itself.
     monkeypatch.setattr(terminal_control, "QUEUE_MAX", 2)
     manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+    delivered: list[int] = []
+
+    async def trigger_agent_callbacks() -> None:
+        delivered.append(len(manager.pending_agent_callbacks))
+
+    manager.trigger_agent_callbacks = trigger_agent_callbacks
+    manager.pending_agent_callbacks = ["task finished"]
     await _settle()
     _request(b)
     await _until(lambda: a.control("check"))
@@ -477,6 +484,10 @@ async def test_promoted_terminal_with_a_full_queue_is_disconnected_not_left_lock
 
     assert b.close_code == terminal_control.CLOSE_CODE_TRY_AGAIN
     assert a.control("role")[-1]["role"] == "readonly"  # the handover did happen
+    await _until(lambda: not terminal_control._rosters["Lan"].switching)
+    await _settle()
+    # Nothing is caught up on the socket being closed: its page reconnects.
+    assert delivered == []
     stuck.set()
     await _close((a, a_task), (b, b_task))
 

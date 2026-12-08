@@ -368,14 +368,13 @@ def test_floating_mic_button_id_still_matches_the_input_selector() -> None:
 
 
 def test_goodbye_return_and_survey_skip_buttons_still_match() -> None:
-    # While a handover is pending, goodbye mode's "come back" buttons are
-    # blocked with a hint (their session start would be dropped). On a
+    # While a handover is pending, goodbye mode's side "come back" button is
+    # blocked with a hint (its session start would be dropped). On a
     # read-only page the survey lets only its skip button through. A renamed
     # button would fall out of these selectors without any error.
     control = _read("static/app/app-terminal-control.js")
-    assert "'#returnSessionButton, .neko-idle-return-btn'" in control
+    assert "RETURN_SELECTOR = '#returnSessionButton'" in control
     assert 'id="returnSessionButton"' in _read("templates/index.html")
-    assert "neko-idle-return-btn`;" in _read("static/avatar/avatar-ui-buttons/methods-return.js")
     assert '#survey-modal-overlay button[type="button"]' in _read("static/app/app-readonly-lock.js")
     survey = _read("static/app/app-ui/bootstrap-goodbye-and-toasts.js")
     assert "skipBtn.type = 'button';" in survey
