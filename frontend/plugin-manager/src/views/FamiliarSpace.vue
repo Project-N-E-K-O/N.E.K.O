@@ -68,6 +68,13 @@
                 {{ t('power.space.workdirChange') }}
               </el-button>
             </div>
+            <ProjectPRDelivery
+              v-if="!isArchived"
+              :key="selected.name"
+              :project="selected"
+              :saving="savingDeliveries.has(selected.name)"
+              :save-delivery="saveDelivery"
+            />
           </dl>
         </section>
         <section v-else-if="selectedStray" class="project" data-testid="space-stray-topic">
@@ -154,12 +161,13 @@
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { listProjects, listStrayTopics, pickDirectory, setProjectWorkdir } from '@/api/console'
-import type { SpaceProject, SpaceScope, SpaceStrayTopic } from '@/api/console'
+import { listProjects, listStrayTopics, pickDirectory, setProjectPRDelivery, setProjectWorkdir } from '@/api/console'
+import type { ProjectPRDelivery as PRDelivery, SpaceProject, SpaceScope, SpaceStrayTopic } from '@/api/console'
 import ActivityPane from '@/components/power/space/ActivityPane.vue'
 import FamiliarsPane from '@/components/power/space/FamiliarsPane.vue'
 import NotesPane from '@/components/power/space/NotesPane.vue'
 import PreferencesPane from '@/components/power/space/PreferencesPane.vue'
+import ProjectPRDelivery from '@/components/power/space/ProjectPRDelivery.vue'
 import ReviewsPane from '@/components/power/space/ReviewsPane.vue'
 import RulesPane from '@/components/power/space/RulesPane.vue'
 import { describeConsoleError } from '@/components/power/powerFormat'
@@ -180,6 +188,7 @@ const workdir = ref('')
 const workdirError = ref('')
 const picking = ref(false)
 const saving = ref(false)
+const savingDeliveries = ref(new Set<string>())
 
 const active = computed(() => projects.value.filter(project => !project.archive_year))
 const archived = computed(() => projects.value.filter(project => project.archive_year))
@@ -339,15 +348,27 @@ async function saveWorkdir() {
   if (!project) return
   saving.value = true
   try {
-    const changed = (await setProjectWorkdir(project.name, workdir.value.trim())).project
-    // The one that was changed, as the service has it now; the rest of the list is as it was.
-    projects.value = projects.value.map(other => (other === project ? { ...other, ...changed } : other))
+    const { project: changed } = await setProjectWorkdir(project.name, workdir.value.trim())
+    const activeProject = projects.value.find(other => other.name === project.name && !other.archive_year)
+    if (activeProject) activeProject.workdir = changed.workdir
     workdirError.value = ''
     changing.value = false
   } catch (failure) {
     workdirError.value = describeConsoleError(failure, t, te)
   } finally {
     saving.value = false
+  }
+}
+
+async function saveDelivery(name: string, delivery: PRDelivery | null) {
+  if (savingDeliveries.value.has(name)) return
+  savingDeliveries.value.add(name)
+  try {
+    const { project } = await setProjectPRDelivery(name, delivery)
+    const activeProject = projects.value.find(other => other.name === name && !other.archive_year)
+    if (activeProject) activeProject.pr_delivery = project.pr_delivery
+  } finally {
+    savingDeliveries.value.delete(name)
   }
 }
 

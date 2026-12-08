@@ -4,6 +4,9 @@ const messages: PowerMessages = {
   name: 'NekoPower',
   nav: { home: 'Inicio', space: 'Espacio de familiares', runtime: 'Entorno de familiares', plugins: 'Plugins', overview: 'Resumen', commissions: 'Tareas', mcp: 'Herramientas MCP' },
   errors: {
+    bad_pr_delivery: 'Introduce un remoto de Git y una rama base válidos.',
+    pr_delivery_needs_workdir: 'Configura una carpeta de proyecto antes de habilitar la entrega por PR.',
+    pr_confirmation_required: 'Confirma la creación del PR en borrador en la tarjeta del familiar.',
     generic: 'Algo salió mal. Inténtalo de nuevo.',
     forbidden: 'Esta página no tiene permiso para hacer eso. Recárgala e inténtalo de nuevo.',
     agent_unreachable: 'El servicio de NekoPower no responde. Puede que aún se esté iniciando.',
@@ -480,6 +483,16 @@ const messages: PowerMessages = {
     },
   },
   space: {
+    prDelivery: {
+      label: 'Entrega',
+      pr: 'Pull request de GitHub',
+      files: 'Integrar en los archivos del proyecto',
+      change: 'Cambiar',
+      hint: 'El trabajo parte de la rama base remota. Tras tu confirmación, NekoPower subirá los cambios y abrirá un PR en borrador.',
+      remote: 'Remoto de Git',
+      baseBranch: 'Rama base',
+      defaultBranch: 'Rama predeterminada del remoto',
+    },
     title: 'Espacio de familiares',
     subtitle: 'Las normas que los familiares siguen al trabajar y la experiencia que han ido acumulando. Son archivos de texto plano: cambiarlos aquí es lo mismo que editar los archivos.',
     global: 'Global',
@@ -1122,6 +1135,8 @@ const messages: PowerMessages = {
     },
   },
   trees: {
+    createDraftPr: 'Crear PR en borrador',
+    prDestination: 'Subir {branch} a {repository} ({remote}) y abrir un PR en borrador hacia {base_branch}.',
     pullRequest: {
       link: 'Última entrega en GitHub · PR #{number}',
       draft: 'Borrador',
@@ -1141,6 +1156,7 @@ const messages: PowerMessages = {
       held: 'Terminado, esperando que integres', unlanded: 'Sin integrar, esperándote', kept: 'Te encargas tú',
     },
     reasons: {
+      pr_approval: 'Listo, a la espera de tu confirmación para crear un PR en borrador',
       conflict: 'siguió chocando', failed: 'no se pudo escribir en la carpeta del proyecto', inspection: 'no pasó la revisión',
       ask: 'te pregunta primero', stopped: 'se detuvo antes de terminar', restart: 'sin integrar al reiniciar',
       skipped: 'hay archivos que no se llevaron',

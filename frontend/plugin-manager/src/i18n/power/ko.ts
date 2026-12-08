@@ -4,6 +4,9 @@ const messages: PowerMessages = {
   name: '냥파워',
   nav: { home: '홈', space: '사역마 공간', runtime: '사역마 런타임', plugins: '플러그인', overview: '개요', commissions: '맡긴 일', mcp: 'MCP 도구' },
   errors: {
+    bad_pr_delivery: '유효한 Git 원격과 대상 브랜치를 입력하세요.',
+    pr_delivery_needs_workdir: 'PR 반영을 사용하려면 먼저 프로젝트 폴더를 설정하세요.',
+    pr_confirmation_required: '사역마 카드에서 초안 PR 생성을 확인하세요.',
     generic: '문제가 생겼어요. 다시 시도해 주세요.',
     forbidden: '이 페이지에서는 그렇게 할 권한이 없어요. 페이지를 새로 고친 뒤 다시 시도해 주세요.',
     agent_unreachable: '냥파워 서비스가 응답하지 않아요. 아직 시작하는 중일 수 있어요.',
@@ -480,6 +483,16 @@ const messages: PowerMessages = {
     },
   },
   space: {
+    prDelivery: {
+      label: '결과 반영 방식',
+      pr: 'GitHub 풀 리퀘스트',
+      files: '프로젝트 파일에 병합',
+      change: '변경',
+      hint: '원격 대상 브랜치에서 작업을 시작합니다. 확인한 후 NekoPower가 푸시하고 초안 PR을 생성합니다.',
+      remote: 'Git 원격',
+      baseBranch: '대상 브랜치',
+      defaultBranch: '원격 기본 브랜치',
+    },
     title: '사역마 공간',
     subtitle: '사역마가 일할 때 따르는 수칙과 그동안 쌓은 경험이에요. 모두 일반 텍스트 파일이라, 여기서 고치는 것과 파일을 직접 고치는 것은 같아요.',
     global: '전체',
@@ -1122,6 +1135,8 @@ const messages: PowerMessages = {
     },
   },
   trees: {
+    createDraftPr: '초안 PR 생성',
+    prDestination: '{branch}를 {repository}({remote})에 푸시하고 {base_branch}에 대한 초안 PR을 생성합니다.',
     pullRequest: {
       link: '최근 GitHub 제출 · PR #{number}',
       draft: '초안',
@@ -1141,6 +1156,7 @@ const messages: PowerMessages = {
       held: '끝남, 병합 대기', unlanded: '병합 안 됨, 결정 대기', kept: '직접 처리',
     },
     reasons: {
+      pr_approval: '작업 완료, 초안 PR 생성 확인 대기 중',
       conflict: '몇 번 충돌해 병합 못 함', failed: '프로젝트 폴더에 쓰지 못함', inspection: '검수 불통과',
       ask: '먼저 물어봄', stopped: '끝내기 전에 멈춤', restart: '재시작 때 병합 안 됨',
       skipped: '옮기지 못한 파일 있음',

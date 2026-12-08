@@ -5248,7 +5248,9 @@
                 "files": " Arquivos em conflito: {{files}}",
                 "copies": " Alguns arquivos da pasta do projeto não puderam voltar ao que eram; os originais estão em: {{path}}",
                 "choices": " No cartão do familiar você pode escolher: tentar de novo, descartar ou cuidar disso você mesmo.",
-                "choices_ask": " No cartão do familiar você pode escolher: aplicar ou descartar."
+                "choices_ask": " No cartão do familiar você pode escolher: aplicar ou descartar.",
+                "pr_approval": "O trabalho foi concluído e aguarda confirmação para criar um PR como rascunho.",
+                "choices_pr_approval": " Abra o cartão do familiar para verificar o destino e confirmar a entrega."
             }
         }
     },
