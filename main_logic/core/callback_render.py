@@ -363,8 +363,12 @@ def _build_callback_instruction(
     master_name: str,
     passive: bool = False,
     spoken: bool = False,
+    include_plugin_guidance: bool = True,
 ) -> str:
     """Render a list of agent_task_callbacks into the LLM injection string.
+
+    Specialized prompts that already define how the character handles plugin
+    messages can omit the generic guidance to retain their data budget.
 
     Each callback carries an ``origin`` tag stamped by the host at the
     EventBus → callback boundary:
@@ -479,7 +483,9 @@ def _build_callback_instruction(
             # tells the AI that something happened. Strip trailing newline so
             # the joined output is clean.
             parts.append(header.rstrip())
-    rendered = _plugin_callback_guidance(callbacks, lang) + "\n\n".join(parts)
+    rendered = "\n\n".join(parts)
+    if include_plugin_guidance:
+        rendered = _plugin_callback_guidance(callbacks, lang) + rendered
     # Total input budget: many callbacks accumulating must not blow up the turn.
     from utils.tokenize import truncate_to_tokens
     from config import AGENT_CALLBACK_TOTAL_MAX_TOKENS
@@ -674,12 +680,14 @@ def _select_callbacks_within_token_budget(
     *,
     lanlan_name: str = "",
     master_name: str = "",
+    plugin_guidance_split_at: int | None = None,
 ):
     """Greedily take the oldest prefix of ``callbacks`` whose cumulative
     summary/detail token count stays within ``total_budget``.
 
     Expands ``{LANLAN_NAME}`` / ``{MASTER_NAME}`` placeholders before counting
     so selection accounts for the same expanded text the renderer emits.
+    A split charges for plugin guidance again if both rendered batches need it.
     Returns ``(selected, deferred)``. Always selects at least one item so the
     queue makes forward progress (each item is already per-item capped at
     enqueue). The point: a caller that acks + clears must ack/clear only the
@@ -707,6 +715,8 @@ def _select_callbacks_within_token_budget(
     used = 0
     has_plugin_guidance = False
     for i, cb in enumerate(callbacks):
+        if i == plugin_guidance_split_at:
+            has_plugin_guidance = False
         if isinstance(cb, dict):
             # Single-brief callbacks (explicit spoken_brief or task_agent) inject
             # one bounded brief rather than both summary and detail.
@@ -755,22 +765,14 @@ def call_select_callbacks_within_token_budget(
     *,
     lanlan_name: str = "",
     master_name: str = "",
+    plugin_guidance_split_at: int | None = None,
 ):
-    """Invoke a callback budget selector while staying compatible with 2-arg test stubs.
-
-    Fast path passes ``lanlan_name`` and ``master_name`` directly when calling
-    the native ``_select_callbacks_within_token_budget`` implementation. When a
-    test monkeypatches the module symbol with a legacy 2-argument callable
-    ``(callbacks, total_budget)``, inspect its signature and forward only the
-    keyword arguments it accepts.
-    """
+    """Forward budget parameters while supporting older two-argument test stubs."""
+    kwargs = {"lanlan_name": lanlan_name, "master_name": master_name}
+    if plugin_guidance_split_at is not None:
+        kwargs["plugin_guidance_split_at"] = plugin_guidance_split_at
     if selector is _select_callbacks_within_token_budget:
-        return selector(
-            callbacks,
-            total_budget,
-            lanlan_name=lanlan_name,
-            master_name=master_name,
-        )
+        return selector(callbacks, total_budget, **kwargs)
     try:
         sig = inspect.signature(selector)
     except (TypeError, ValueError):
@@ -783,15 +785,11 @@ def call_select_callbacks_within_token_budget(
         inspect.Parameter.POSITIONAL_OR_KEYWORD,
         inspect.Parameter.KEYWORD_ONLY,
     )
-    kwargs = {}
-    if has_var_kw or (
-        "lanlan_name" in params and params["lanlan_name"].kind in kw_kinds
-    ):
-        kwargs["lanlan_name"] = lanlan_name
-    if has_var_kw or (
-        "master_name" in params and params["master_name"].kind in kw_kinds
-    ):
-        kwargs["master_name"] = master_name
+    if not has_var_kw:
+        kwargs = {
+            name: value for name, value in kwargs.items()
+            if name in params and params[name].kind in kw_kinds
+        }
     return selector(callbacks, total_budget, **kwargs)
 
 

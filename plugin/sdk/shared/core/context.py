@@ -471,8 +471,8 @@ class SdkContext:
         Role-aware text contract: ``data['summary']`` / ``data['detail']``
         (and any text field that flows into the dialog channel) MAY contain
         ``{MASTER_NAME}`` / ``{LANLAN_NAME}`` placeholders. The host
-        substitutes them at the LLM-injection boundary for the session that
-        receives the text. Visibility filtering selects the session. Prefer
+        substitutes the current session's names before displaying text in
+        chat or the HUD and before giving facts to the model. Prefer
         the placeholders over hardcoded ``\"用户\"`` / ``\"master\"`` /
         ``\"主人\"``. See docs/plugins/push-message.md (\"Role-aware
         text\") for details.

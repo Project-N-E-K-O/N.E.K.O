@@ -601,5 +601,11 @@ def test_plugin_guidance_budget_uses_active_tokenizer_fallback(monkeypatch):
         exact_budget = guidance_cost + 2 * (1 + 48)
         assert _select_callbacks_within_token_budget(rows, exact_budget - 1) == (rows[:1], rows[1:])
         assert _select_callbacks_within_token_budget(rows, exact_budget) == (rows, [])
+        assert _select_callbacks_within_token_budget(
+            rows, exact_budget, plugin_guidance_split_at=1,
+        ) == (rows[:1], rows[1:])
+        assert _select_callbacks_within_token_budget(
+            rows, exact_budget + guidance_cost, plugin_guidance_split_at=1,
+        ) == (rows, [])
     finally:
         _plugin_callback_guidance_token_budget.cache_clear()

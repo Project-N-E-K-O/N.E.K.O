@@ -417,8 +417,8 @@ class NekoPluginBase(_SharedNekoPluginBase):
 
         Role-aware text contract: ``summary`` / ``detail`` (and any text in
         ``parts``) MAY contain ``{MASTER_NAME}`` / ``{LANLAN_NAME}``
-        placeholders. The host expands them at the LLM-injection boundary
-        for the session selected by visibility filtering.
+        placeholders. The host substitutes the current session's names
+        before displaying text in chat or the HUD and before giving facts to the model.
 
         Use this for character-aware text like
         ``\"{MASTER_NAME}'s screen recording ended and saved two clips.\"`` instead of hardcoded

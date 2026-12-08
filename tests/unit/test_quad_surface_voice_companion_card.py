@@ -2189,8 +2189,10 @@ async def test_start_session_prepare_runtime_new_true_drops_old_pending_cards_wh
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("empty_text", ["", " \t\n"])
 async def test_empty_text_passive_does_not_double_send_while_proactive_commits_standalone(
     monkeypatch: pytest.MonkeyPatch,
+    empty_text: str,
 ) -> None:
     """Empty-text passive whose inline commit failed buffers directly without retrying on the same failing WS; empty-text proactive still commits standalone."""
     # 1. Empty-text passive on a failing socket -> only 1 commit attempt (no duplicate retry), buffered for reconnect.
@@ -2220,9 +2222,9 @@ async def test_empty_text_passive_does_not_double_send_while_proactive_commits_s
         "title": "Silent diff",
         "source_kind": "task_agent",
         "source_name": "Silent diff",
-        "text": "",
-        "summary": "",
-        "detail": "",
+        "text": empty_text,
+        "summary": empty_text,
+        "detail": empty_text,
         "has_diff": True,
         "landed_files_count": 1,
         "delivery_mode": "passive",
@@ -2231,6 +2233,7 @@ async def test_empty_text_passive_does_not_double_send_while_proactive_commits_s
     await character_runtime._handle_agent_event(empty_passive_event)
     await mgr_passive.flush_bg()
     assert passive_attempts == 1
+    assert not mgr_passive.pending_agent_callbacks
     assert len(getattr(mgr_passive, "_pending_task_outcome_commits", {})) == 1
 
     # Reconnecting flushes the buffered empty-text passive card once.
@@ -2256,6 +2259,7 @@ async def test_empty_text_passive_does_not_double_send_while_proactive_commits_s
     )
     empty_pro_event = {**empty_passive_event, "task_id": "comm-empty-pro", "delivery_mode": "proactive"}
     await character_runtime._handle_agent_event(empty_pro_event)
+    assert not mgr_pro.pending_agent_callbacks
     pro_commits = [
         f
         for f in ws_pro.sent

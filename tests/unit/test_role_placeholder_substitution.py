@@ -285,6 +285,35 @@ async def test_legacy_reply_flag_keeps_model_and_display_delivery_independent(
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("facts", [{}, {"summary": " \t", "detail": "\n"}])
+async def test_only_legacy_text_events_use_display_text_as_callback_facts(monkeypatch, facts):
+    from app import main_server
+
+    mgr = _mgr_for_main_server()
+    _patch_main_server(monkeypatch, mgr)
+    display_text = "Full build log for chat"
+    await main_server._handle_agent_event({
+        "event_type": "proactive_message",
+        "lanlan_name": "兰兰",
+        "task_id": "t-display",
+        "channel": "plugin:demo",
+        "text": display_text,
+        "visibility": ["chat"],
+        **facts,
+    })
+
+    mgr.render_chat_blocks.assert_awaited_once_with(
+        [{"type": "text", "text": display_text}],
+        request_id="t-display", source="plugin", source_name="demo",
+    )
+    if facts:
+        mgr.submit_proactive_callback.assert_not_called()
+    else:
+        mgr.submit_proactive_callback.assert_called_once()
+        assert mgr.submit_proactive_callback.call_args.args[0]["summary"] == display_text
+
+
+@pytest.mark.unit
 async def test_main_server_chat_passthrough_substitutes_master_name(monkeypatch):
     """visibility=["chat"] + ai_behavior="blind" → text goes verbatim to
     ``render_chat_blocks`` (skipping the LLM). Without substitution the

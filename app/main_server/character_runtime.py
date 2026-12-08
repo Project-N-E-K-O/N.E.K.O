@@ -1881,11 +1881,11 @@ async def _handle_agent_event(event: dict):
             # empty-check / log / callback paths use the stripped form.
             text = raw_text.strip()
             # HUD/chat text can differ from the facts sent to the model.
-            # Use display text as callback content only for legacy text-only events.
-            cb_summary = event.get("summary") or ""
-            cb_detail = event.get("detail") or ""
+            # Only legacy events without fact fields use display text as callback content.
+            cb_summary = str(event.get("summary") or "").strip()
+            cb_detail = str(event.get("detail") or "").strip()
             spoken_brief = str(event.get("spoken_brief") or "").strip()
-            if not (cb_summary or cb_detail or spoken_brief):
+            if not any(field in event for field in ("summary", "detail", "spoken_brief")):
                 cb_summary = cb_detail = text
 
             # v2 push_message: media parts (image/audio/video) ride on the
@@ -2428,9 +2428,8 @@ async def _handle_agent_event(event: dict):
                 and delivery_mode != "silent"
                 and hasattr(mgr, "commit_task_outcome")
             ):
-                # Empty-text task_result (e.g. error/diff/media-only) skips the
-                # LLM callback branch above; flush any staged companion card as
-                # standalone immediately so it never lingers uncommitted.
+                # With no callback facts or deferred images, commit the staged
+                # companion card standalone so it never lingers uncommitted.
                 # Passive deliveries already attempted an inline standalone
                 # commit inside ``_stage_task_outcome_for_event``; if that
                 # failed, buffer directly for reconnect/switch flush instead of

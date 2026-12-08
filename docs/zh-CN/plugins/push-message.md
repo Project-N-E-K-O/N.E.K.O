@@ -49,7 +49,7 @@ if not result["submitted"]:
 
 ### 两条轴的语义
 
-**`visibility`** — plugin 的 parts 直接渲染给用户的目标列表（**与 AI 无关**），可同时多选（如 `["chat", "hud"]`）：
+**`visibility`** — 向用户展示插件 parts 的位置（**与 AI 无关**），可同时多选（如 `["chat", "hud"]`）：
 
 | 值 | 含义 |
 |---|---|
