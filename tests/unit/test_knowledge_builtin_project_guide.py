@@ -24,7 +24,7 @@ GUIDES = Path(__file__).resolve().parents[2] / "assets" / "knowledge"
 
 def test_each_guide_edition_declares_the_same_distinct_topics():
     topic_sets = []
-    for language in ("zh-cn", "en", "ja", "ko", "ru"):
+    for language in ("zh-cn", "zh-tw", "en", "ja", "ko", "ru"):
         path = GUIDES / f"neko.project-guide.{language}.json"
         entries = json.loads(path.read_text(encoding="utf-8"))["entries"]
         editions = [translation(entry["tags"]) for entry in entries]
@@ -35,7 +35,7 @@ def test_each_guide_edition_declares_the_same_distinct_topics():
     assert all(topics == topic_sets[0] for topics in topic_sets)
 
 
-@pytest.mark.parametrize("language", ["zh-cn", "en", "ja", "ko", "ru"])
+@pytest.mark.parametrize("language", ["zh-cn", "zh-tw", "en", "ja", "ko", "ru"])
 def test_visit_invitation_card_explains_the_code_alphabet(language):
     path = GUIDES / f"neko.project-guide.{language}.json"
     entries = json.loads(path.read_text(encoding="utf-8"))["entries"]
@@ -50,9 +50,12 @@ async def test_project_guide_is_ready_for_chat_and_respects_user_choices(tmp_pat
         service = routes._service
         record = load_registry(tmp_path).packs[PACK_ID]
         assert record.enabled and record.auto_context and record.origin == "builtin"
-        assert record.entries == 540
+        assert record.entries == 648
         for language, question, title in [
             ("zh-CN", "主动搭话怎么开", "开启主动搭话"),
+            ("zh-TW", "主動搭話怎麼開", "開啟主動搭話"),
+            ("zh-TW", "隱私模式是什麼", "隱私模式的作用"),
+            ("zh-TW", "不希望她自己看桌面，該怎麼設定？", "隱私模式的作用"),
             ("zh-CN", "主动搭话怎么关", "让猫娘暂停主动打扰"),
             ("en", "How do I turn off proactive chat?", "Pausing unsolicited conversation"),
             ("en", "How can I disable proactive chat?", "Pausing unsolicited conversation"),
@@ -88,7 +91,7 @@ async def test_project_guide_is_ready_for_chat_and_respects_user_choices(tmp_pat
                 passage = context["knowledge"]["context"].partition("内容:")[2]
                 assert 0 <= passage.find("总开关") < passage.find("至少一种搭话方式")
         disabled = await service.set_entry_disabled(PACK_ID, "开启主动搭话", True)
-        assert disabled["disabled_entries"] == 5
+        assert disabled["disabled_entries"] == 6
         query = "How do I turn on proactive chat?"
         card_id = f"{PACK_ID}/enabling proactive chat"
         assert card_id not in (await service.query(query=query, language="en"))["card_ids"]
@@ -186,6 +189,7 @@ async def test_negated_proactive_chat_requests_retrieve_the_pausing_instructions
     try:
         await service.start()
         for language, question, expected in [
+            ("zh-TW", "不要打開主動搭話", "讓貓娘暫停主動打擾"),
             ("zh-CN", "不要打开主动搭话", "让猫娘暂停主动打扰"),
             ("zh-CN", "我不想开启主动搭话", "让猫娘暂停主动打扰"),
             ("en", "don't enable proactive chat", "Pausing unsolicited conversation"),
@@ -270,12 +274,12 @@ async def test_chinese_only_upgrade_keeps_preferences_and_card_opt_outs(tmp_path
     try:
         await service.start()
         record = load_registry(tmp_path).packs[PACK_ID]
-        assert record.entries == 540
+        assert record.entries == 648
         assert record.installed_at == prior.installed_at
         assert not record.enabled and not record.auto_context and not record.local_embedding
         assert set(record.disabled_titles) == {
             title_key(title) for title in (
-                "开启主动搭话", "Enabling proactive chat", "自分から話しかけてもらう設定",
+                "开启主动搭话", "開啟主動搭話", "Enabling proactive chat", "自分から話しかけてもらう設定",
                 "먼저 말 걸기 켜기", "Как включить инициативные беседы",
             )
         }
@@ -283,41 +287,43 @@ async def test_chinese_only_upgrade_keeps_preferences_and_card_opt_outs(tmp_path
         await service.stop()
 
 
-async def test_multilingual_upgrade_preserves_individual_opt_outs(tmp_path, monkeypatch):
-    old_guides = tmp_path / "previous-edition"
-    shutil.copytree(GUIDES, old_guides)
-    path = old_guides / f"{PACK_ID}.json"
+async def test_five_language_upgrade_preserves_topic_and_individual_opt_outs(tmp_path, monkeypatch):
+    path = GUIDES / f"{PACK_ID}.json"
     old = json.loads(path.read_text(encoding="utf-8"))
-    old["entries"][0]["summary"] = "Previous shipped edition."
+    for language in ("en", "ja", "ko", "ru"):
+        edition = GUIDES / f"neko.project-guide.{language}.json"
+        old["entries"].extend(json.loads(edition.read_text(encoding="utf-8"))["entries"])
     old["material_type"] = "corpus"
-    path.write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
     root = tmp_path / "library"
-    service = knowledge_service.KnowledgeService(root, project_guide=path)
+    service = await _started(root)
     try:
-        await service.start()
-        previous = load_registry(root).packs[PACK_ID]
+        await _import(service, old)
+        await service.set_entry_disabled(PACK_ID, "隐私模式的作用", True)
         await service.set_pack_auto_context(PACK_ID, False)
     finally:
         await service.stop()
-    # Older multilingual installations could opt out of a single language.
+    # This was a bundled installation. One topic was fully disabled and an
+    # older client disabled only the Simplified Chinese card of another.
     registry = load_registry(root)
-    prior = replace(registry.packs[PACK_ID], disabled_titles=("开启主动搭话",))
-    knowledge_service.save_registry(root, registry.with_pack(prior))
-    service = knowledge_service.KnowledgeService(root, project_guide=GUIDES / path.name)
+    previous = registry.packs[PACK_ID]
+    assert previous.entries == 540 and len(previous.disabled_titles) == 5
+    prior = replace(previous, origin="builtin", disabled_titles=(*previous.disabled_titles, "开启主动搭话"))
+    knowledge_service.save_registry(root, replace(registry.with_pack(prior), project_guide_sha256=prior.pack_sha256))
+    service = knowledge_service.KnowledgeService(root, project_guide=path)
     try:
         await service.start()
         current = load_registry(root).packs[PACK_ID]
         assert current.pack_sha256 != previous.pack_sha256
         assert previous.declared_material_type == "corpus" and current.declared_material_type == "knowledge"
         assert current.installed_at == previous.installed_at and not current.auto_context
-        assert current.disabled_titles == ("开启主动搭话",)
+        assert set(current.disabled_titles) == {*prior.disabled_titles, "隱私模式的作用"}
         assert (root / "history" / PACK_ID / previous.file_name).is_file()
         assert not (root / "packs" / previous.file_name).exists()
         result = await service.query(query="How do I turn on proactive chat?", language="en")
         assert result["card_ids"][0] == f"{PACK_ID}/enabling proactive chat"
     finally:
         await service.stop()
-    service = knowledge_service.KnowledgeService(root, project_guide=GUIDES / path.name)
+    service = knowledge_service.KnowledgeService(root, project_guide=path)
     try:
         monkeypatch.setattr(service._store, "replace_pack", lambda *a, **kw: pytest.fail("unchanged guide reindexed"))
         await service.start()
@@ -434,6 +440,6 @@ async def test_deferred_legacy_upgrade_remembers_explicit_removal(tmp_path, monk
         if remove:
             assert PACK_ID not in registry.packs
         else:
-            assert registry.packs[PACK_ID].entries == 540
+            assert registry.packs[PACK_ID].entries == 648
     finally:
         await service.stop()

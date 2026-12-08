@@ -474,24 +474,17 @@ class KnowledgeService(
         pack = decode_pack_bytes(_read_bounded(path))
         if pack.pack_id != path.stem:
             raise KnowledgePackError("pack_id_mismatch")
-        entries = list(pack.entries)
-        disabled = set(previous.disabled_titles if previous else ())
-        disabled_topics = set()
-        if previous and previous.pack_sha256 == _CHINESE_PROJECT_GUIDE_SHA256:
-            disabled_topics = {edition[0] for entry in pack.entries if entry.key in disabled
-                               and (edition := card_translation(entry.tags))}
-        for language in ("en", "ja", "ko", "ru"):
+        chinese_entries = pack.entries
+        entries = list(chinese_entries)
+        for language in ("en", "ja", "ko", "ru", "zh-tw"):
             translation_path = path.with_name(f"neko.project-guide.{language}.json")
             translation = decode_pack_bytes(_read_bounded(translation_path))
             if translation.pack_id != translation_path.stem or len(translation.entries) != len(pack.entries):
                 raise KnowledgePackError("invalid_project_guide_translation")
-            if disabled_topics:
-                disabled.update(entry.key for entry in translation.entries
-                                if (edition := card_translation(entry.tags)) and edition[0] in disabled_topics)
             entries.extend(translation.entries)
         if len({entry.key for entry in entries}) != len(entries):
             raise KnowledgePackError("duplicate_title")
-        source = replace(pack.source, name="N.E.K.O. 使用指南 / User Guide · 中文 / English / 日本語 / 한국어 / Русский")
+        source = replace(pack.source, name="N.E.K.O. 使用指南 / User Guide · 简体中文 / 繁體中文 / English / 日本語 / 한국어 / Русский")
         pack = replace(pack, entries=tuple(entries), source=source)
         raw = canonical_pack_bytes(pack)
         digest = pack_sha256(raw)
@@ -505,6 +498,7 @@ class KnowledgeService(
         chunks = _count_admitted_chunks(pack, fit=fit)
         self._check_commit_capacity(pack, chunks, len(raw), self._active_job_files())
         now = utc_now()
+        disabled = set(previous.disabled_titles if previous else ())
         if previous is None:
             record = PackRecord(
                 pack_id=pack.pack_id, pack_sha256=digest, source=source,
@@ -512,6 +506,27 @@ class KnowledgeService(
                 enabled=True, auto_context=True, origin="builtin", installed_at=now, updated_at=now,
             )
         else:
+            # The first Chinese-only release predates translation tags. Its
+            # original title keys still identify topics in the Chinese edition.
+            legacy_chinese = previous.pack_sha256 == _CHINESE_PROJECT_GUIDE_SHA256
+            old_entries = chinese_entries if legacy_chinese else ()
+            previous_path = self.root / PACKS_DIR / previous.file_name
+            if previous_path.exists():
+                previous_raw = _read_bounded(previous_path)
+                _retain_revision(self.root / "history" / pack.pack_id / previous.file_name,
+                                 previous_raw, previous.pack_sha256)
+                if disabled and not legacy_chinese:
+                    old_entries = decode_pack_bytes(previous_raw).entries
+            if disabled:
+                # A per-language opt-out from an older build stays per-language.
+                # Extend it to new editions only if the entire topic was off.
+                old_topics: dict[str, set[str]] = {}
+                for entry in old_entries:
+                    if edition := card_translation(entry.tags):
+                        old_topics.setdefault(edition[0], set()).add(entry.key)
+                disabled_topics = {topic for topic, keys in old_topics.items() if keys <= disabled}
+                disabled.update(entry.key for entry in entries
+                                if (edition := card_translation(entry.tags)) and edition[0] in disabled_topics)
             record = replace(
                 previous, pack_sha256=digest, source=source, declared_material_type=pack.material_type,
                 entries=len(entries), chunks=chunks,
@@ -519,11 +534,6 @@ class KnowledgeService(
             )
         registry = replace(self._registry.with_pack(record), project_guide_initialized=True, project_guide_sha256=digest)
         raw_path = self.root / PACKS_DIR / record.file_name
-        if previous:
-            previous_path = self.root / PACKS_DIR / previous.file_name
-            if previous_path.exists():
-                _retain_revision(self.root / "history" / pack.pack_id / previous.file_name,
-                                 _read_bounded(previous_path), previous.pack_sha256)
         atomic_write_bytes(raw_path, raw)
         try:
             actual = self._store.replace_pack(pack, pack_sha256=record.pack_sha256, disabled_keys=disabled, fit=fit)
