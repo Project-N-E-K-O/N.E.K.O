@@ -468,12 +468,21 @@
     // because an idle controller hands over at once: a stray click on the
     // model must not take control from the terminal being used.
     var PET_CONFIRM_MS = 3000;
+    // A tap counts at its touchstart: the lock cancels that, so most browsers
+    // send no click for it; where one still comes this soon, it is the same tap.
+    var TAP_CLICK_MS = 800;
     var petHintAt = 0;
+    var lastTapAt = 0;
 
     function confirmInPetWindow(eventType) {
-        if (eventType === 'touchstart') return; // the tap's click is the one counted
-        if (eventType !== 'click') return false;
         var now = Date.now();
+        if (eventType === 'touchstart') {
+            lastTapAt = now;
+        } else if (eventType !== 'click') {
+            return false;
+        } else if (lastTapAt && now - lastTapAt < TAP_CLICK_MS) {
+            return;
+        }
         if (petHintAt && now - petHintAt < PET_CONFIRM_MS) {
             petHintAt = 0;
             requestControl(false);

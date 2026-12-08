@@ -656,6 +656,26 @@ test('in the desktop pet window a tap counts once and a key is not a click', () 
   stop();
 });
 
+test('in the desktop pet window taps that bring no click still ask on the second one', () => {
+  // The lock cancels touchstart, so by the Touch Events spec the browser
+  // sends no click for the tap: the tap itself has to count.
+  const { act, toasts, requests, clock, stop } = lockedPage(true);
+  act('touchstart');
+  assert.deepEqual(toasts, [CLICK_AGAIN]);
+  clock.now += 400;
+  act('touchstart');
+  assert.deepEqual(requests().map((m) => m.op), ['request']);
+  stop();
+
+  // A mouse click a while after a tap is a press of its own.
+  const page = lockedPage(true);
+  page.act('touchstart');
+  page.clock.now += 1000;
+  page.act('click');
+  assert.equal(page.requests().length, 1);
+  page.stop();
+});
+
 test('a shown card that changes its content asks the desktop chat window to recount', () => {
   // queued -> confirming: longer text, no take-now button; the clickable
   // area the chat window reported for the card must follow.
@@ -1278,7 +1298,32 @@ function lockModule() {
     getDisplayMedia: async () => 'screen-stream',
   };
   const mediaDevices = Object.create(proto);
-  const window = { addEventListener() {}, XMLHttpRequest: function () {}, fetch: async () => 'ok', location: { href: 'http://127.0.0.1/' } };
+  // Common dialogs: each one adds a .modal-overlay to the page.
+  const overlays = [];
+  const overlay = () => {
+    const attrs = new Set();
+    const el = {
+      hasAttribute: (name) => attrs.has(name),
+      setAttribute: (name) => attrs.add(name),
+      removeAttribute: (name) => attrs.delete(name),
+      allowed: () => attrs.has('data-neko-readonly-allow'),
+    };
+    overlays.push(el);
+    return el;
+  };
+  // Native <dialog>: showModal / close on the prototype, as in the browser.
+  class HTMLDialogElement {
+    constructor() { this.open = false; this.isConnected = true; }
+    showModal() { this.open = true; }
+    close() { this.open = false; }
+  }
+  const dialogProto = { showModal: HTMLDialogElement.prototype.showModal, close: HTMLDialogElement.prototype.close };
+  const window = {
+    addEventListener() {}, XMLHttpRequest: function () {}, fetch: async () => 'ok', location: { href: 'http://127.0.0.1/' },
+    HTMLDialogElement,
+    showAlert: () => { overlay(); return Promise.resolve(true); },
+    showConfirm: () => { overlay(); return Promise.resolve(true); },
+  };
   window.XMLHttpRequest.prototype = { open() {}, send() {} };
   const context = {
     window,
@@ -1287,13 +1332,13 @@ function lockModule() {
       documentElement: { classList: { add() {}, remove() {} } },
       head: { appendChild() {} },
       createElement: () => ({}),
-      querySelectorAll: () => [],
+      querySelectorAll: (selector) => (selector === '.modal-overlay' ? overlays.slice() : []),
     },
     URL, Promise, console, setTimeout, DOMException,
   };
   vm.createContext(context);
   vm.runInContext(LOCK_SOURCE, context, { filename: 'app-readonly-lock.js' });
-  return { lock: window.nekoReadonlyLock, mediaDevices, proto };
+  return { lock: window.nekoReadonlyLock, mediaDevices, proto, window, overlays, overlay, HTMLDialogElement, dialogProto };
 }
 
 test('a read-only page starts no capture, from any feature, and gets the calls back after', async () => {
@@ -1311,6 +1356,39 @@ test('a read-only page starts no capture, from any feature, and gets the calls b
   assert.equal(Object.prototype.hasOwnProperty.call(mediaDevices, 'getUserMedia'), false);
   assert.equal(mediaDevices.getDisplayMedia, proto.getDisplayMedia);
   assert.equal(await mediaDevices.getDisplayMedia({ video: true }), 'screen-stream');
+});
+
+test('an alert opened while read-only can be closed; a confirm opened then stays locked', async () => {
+  const { lock, window, overlays } = lockModule();
+  const showAlert = window.showAlert;
+  lock.lock();
+  await window.showAlert('notice');     // e.g. the content filter notice from a copied message
+  await window.showConfirm('change a setting?');
+  assert.equal(overlays[0].allowed(), true);
+  assert.equal(overlays[1].allowed(), false);
+
+  lock.unlock();
+  assert.equal(window.showAlert, showAlert);
+  assert.equal(overlays[0].allowed(), false);
+  await window.showAlert('as before');  // the controller: untouched
+  assert.equal(overlays[2].allowed(), false);
+});
+
+test('a native modal dialog asked for while read-only opens once the page has control again', () => {
+  const { lock, HTMLDialogElement, dialogProto } = lockModule();
+  const conflict = new HTMLDialogElement();
+  const dropped = new HTMLDialogElement();
+  lock.lock();
+  conflict.showModal(); // a profile-sync result that arrived after the page locked
+  dropped.showModal();
+  dropped.close();      // given up by its code meanwhile: never opens
+  assert.equal(conflict.open, false);
+
+  lock.unlock();
+  assert.equal(conflict.open, true);
+  assert.equal(dropped.open, false);
+  assert.equal(HTMLDialogElement.prototype.showModal, dialogProto.showModal);
+  assert.equal(HTMLDialogElement.prototype.close, dialogProto.close);
 });
 
 // ---- The card in the browser's top layer -------------------------------------

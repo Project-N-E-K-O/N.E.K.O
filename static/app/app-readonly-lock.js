@@ -13,7 +13,8 @@
  * backend says "read-only") every listener returns immediately, and fetch /
  * XMLHttpRequest / sendBeacon stay the original functions: a single terminal
  * behaves exactly as before. The same holds for the capture calls
- * (getUserMedia / getDisplayMedia), refused only while locked.
+ * (getUserMedia / getDisplayMedia), refused only while locked, and for
+ * showAlert / HTMLDialogElement.showModal, changed only while locked.
  *
  * Exposes window.nekoReadonlyLock = { lock, unlock, isLocked }.
  */
@@ -34,7 +35,8 @@
         + '#prominent-notice-overlay, #survey-modal-overlay';
     // A confirm / alert dialog already open when the page locks covers it the
     // same way; answering it is local too. Only those are allowed (marked in
-    // lock()): one opened later stays locked like everything else.
+    // lock()), and alerts opened later (see the dialog guard below); any other
+    // dialog opened later stays locked like everything else.
     var DIALOG_SELECTOR = '.modal-overlay';
     // Chat history: scroll, select and copy text, but no clicks.
     var HISTORY_SELECTOR = '.message-list, .message-list-shell, #chatContainer, #chat-container';
@@ -263,6 +265,85 @@
         captureOriginals = null;
     }
 
+    // ---- Dialogs opened while locked ---------------------------------------
+    // An alert opened while locked (a notice from a copied message) only
+    // tells something: closing it answers nothing, so it can be closed like
+    // the dialogs already open at lock time. Confirm and prompt dialogs opened
+    // later stay locked: their answer may change settings.
+    // A native <dialog> opened with showModal() makes the rest of the page
+    // inert, card included, and its own buttons are locked: one asked for
+    // while locked opens once the page has control again.
+
+    var dialogOriginals = null;
+    var deferredModals = [];
+
+    function openDialogOverlays() {
+        try {
+            return Array.prototype.slice.call(document.querySelectorAll(DIALOG_SELECTOR));
+        } catch (_) {
+            return [];
+        }
+    }
+
+    function allowDialog(overlay) {
+        if (overlay.hasAttribute(ALLOW_ATTR)) return;
+        overlay.setAttribute(ALLOW_ATTR, '');
+        allowedDialogs.push(overlay);
+    }
+
+    function installDialogGuard() {
+        if (dialogOriginals) return;
+        dialogOriginals = {};
+        var showAlert = window.showAlert;
+        if (typeof showAlert === 'function') {
+            dialogOriginals.showAlert = { fn: showAlert, own: Object.prototype.hasOwnProperty.call(window, 'showAlert') };
+            window.showAlert = function () {
+                var before = openDialogOverlays();
+                var result = showAlert.apply(this, arguments);
+                openDialogOverlays().forEach(function (overlay) {
+                    if (before.indexOf(overlay) === -1) allowDialog(overlay);
+                });
+                return result;
+            };
+        }
+        var proto = window.HTMLDialogElement && window.HTMLDialogElement.prototype;
+        if (proto && typeof proto.showModal === 'function' && typeof proto.close === 'function') {
+            var close = proto.close;
+            dialogOriginals.dialog = { proto: proto, showModal: proto.showModal, close: close };
+            proto.showModal = function () {
+                if (deferredModals.indexOf(this) === -1) deferredModals.push(this);
+            };
+            proto.close = function () {
+                // Given up before it opened: it must not open later.
+                var index = deferredModals.indexOf(this);
+                if (index !== -1) deferredModals.splice(index, 1);
+                return close.apply(this, arguments);
+            };
+        }
+    }
+
+    function removeDialogGuard() {
+        if (!dialogOriginals) return;
+        var saved = dialogOriginals;
+        dialogOriginals = null;
+        if (saved.showAlert) {
+            try {
+                if (saved.showAlert.own) window.showAlert = saved.showAlert.fn;
+                else delete window.showAlert;
+            } catch (_) { /* noop */ }
+        }
+        if (saved.dialog) {
+            saved.dialog.proto.showModal = saved.dialog.showModal;
+            saved.dialog.proto.close = saved.dialog.close;
+        }
+        var pending = deferredModals;
+        deferredModals = [];
+        pending.forEach(function (dialog) {
+            if (!dialog.isConnected || dialog.open) return;
+            try { dialog.showModal(); } catch (_) { /* noop */ }
+        });
+    }
+
     function lock() {
         if (locked) return;
         locked = true;
@@ -277,6 +358,7 @@
         closeNativeDialogs();
         installWriteGuard();
         installCaptureGuard();
+        installDialogGuard();
     }
 
     function unlock() {
@@ -289,16 +371,11 @@
         allowedDialogs = [];
         removeWriteGuard();
         removeCaptureGuard();
+        removeDialogGuard();
     }
 
     function allowOpenDialogs() {
-        try {
-            Array.prototype.forEach.call(document.querySelectorAll(DIALOG_SELECTOR), function (overlay) {
-                if (overlay.hasAttribute(ALLOW_ATTR)) return;
-                overlay.setAttribute(ALLOW_ATTR, '');
-                allowedDialogs.push(overlay);
-            });
-        } catch (_) { /* noop */ }
+        openDialogOverlays().forEach(allowDialog);
     }
 
     // A native <dialog> opened with showModal() sits in the browser's top
