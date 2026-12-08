@@ -40,6 +40,7 @@ from nekopower.host.execution_audit import ExecutionAudit
 from nekopower.host.ledger import (
     ACTIVE_STATUSES,
     ENDED_STATUSES,
+    UNDER_WAY_STATUSES,
     Commission,
     Ledger,
     Session,
@@ -8344,7 +8345,7 @@ class TaskAgentManager(
                 self._resume.pop(commission_id, None)
                 # PR recovery can park a queued commission before this list is drained.
                 await self._ledger.transition(
-                    commission_id, "failed", reason=_SHUT_DOWN_REASON, only_from=("queued",),
+                    commission_id, "failed", reason=_SHUT_DOWN_REASON, only_from=UNDER_WAY_STATUSES,
                 )
 
         async def fail_open(commission_id: str) -> None:
