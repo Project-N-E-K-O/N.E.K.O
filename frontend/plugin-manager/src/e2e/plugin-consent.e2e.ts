@@ -441,10 +441,35 @@ for (const themeMode of ['qingchuang', 'xinghui'] as const) {
     await expect(page.locator(summary)).toBeVisible()
     expect.soft(await contrastFailures(page, [`${summary} strong`, `${summary} .perm-summary__count`])).toEqual([])
 
+    // #5 & #6 anti-mutation: PluginDetail keeps >=16px left breathing room from sidebar,
+    // and .perm-summary text (.nk-capbox) visual midline aligns within <=2px of the action button midline.
+    const detailPermGeometry = await page.evaluate(() => {
+      const sidebar = document.querySelector('.app-sidebar')!.getBoundingClientRect()
+      const card = document.querySelector('[data-yui-guide-id="plugin-detail-card"]')!.getBoundingClientRect()
+      const strong = document.querySelector('[data-test="summary"] strong')!
+      const text = strong.getBoundingClientRect()
+      const btn = document.querySelector('[data-test="summary"] [data-test="decide-items"]')!.getBoundingClientRect()
+      const mid = (r: DOMRect) => r.top + r.height / 2
+      return {
+        leftGap: card.left - sidebar.right,
+        midDiff: Math.abs(mid(text) - mid(btn)),
+        hasCapbox: strong.classList.contains('nk-capbox'),
+      }
+    })
+    expect(detailPermGeometry.leftGap, 'PluginDetail card clipped by sidebar shadow').toBeGreaterThanOrEqual(16)
+    expect(detailPermGeometry.hasCapbox, '.perm-summary lost .nk-capbox optical alignment').toBe(true)
+    expect(detailPermGeometry.midDiff, '.perm-summary text midline off from action button').toBeLessThanOrEqual(2)
+
     await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/_privacy`)
     const suggestion = '[data-test="suggest-off"]'
     await expect(page.locator(suggestion)).toBeVisible()
     expect(await contrastFailures(page, [suggestion])).toEqual([])
+    const privacyGap = await page.evaluate(() => {
+      const sidebar = document.querySelector('.app-sidebar')!.getBoundingClientRect()
+      const content = document.querySelector('.privacy-page > *')!.getBoundingClientRect()
+      return content.left - sidebar.right
+    })
+    expect(privacyGap, 'PrivacyOverview card clipped by sidebar shadow').toBeGreaterThanOrEqual(16)
   })
 }
 
