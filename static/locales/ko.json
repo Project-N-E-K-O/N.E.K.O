@@ -3434,12 +3434,12 @@
         "personalityCleared": "캐릭터 카드 기본 성격으로 복원되었습니다",
         "personalityClearFailed": "성격 설정을 지우지 못했습니다",
         "personalityModuleUnavailable": "성격 선택 모듈이 아직 로드되지 않았습니다",
-        "personaPromptVersionLabel": "신규 성격 버전 (v2)",
+        "personaPromptVersionLabel": "신규 페르소나 버전 (v2)",
         "personaPromptVersionV2Hint": "현재 v2 사용 중 · 끄면 기존 v1으로 되돌릴 수 있습니다",
         "personaPromptVersionV1Hint": "현재 기존 v1 사용 중 · 켜면 신규 v2로 복원됩니다",
-        "personaPromptVersionSavedV2": "신규 v2 성격 버전으로 전환했습니다",
-        "personaPromptVersionSavedV1": "기존 v1 성격 버전으로 되돌렸습니다",
-        "personaPromptVersionSaveFailed": "성격 버전 전환에 실패했습니다",
+        "personaPromptVersionSavedV2": "신규 v2 페르소나 버전으로 전환했습니다",
+        "personaPromptVersionSavedV1": "기존 v1 페르소나 버전으로 되돌렸습니다",
+        "personaPromptVersionSaveFailed": "페르소나 버전 전환에 실패했습니다",
         "manageModel": "모델을 관리하려면 클릭하세요.",
         "fillProfileNameFirst": "먼저 neko 프로필 이름을 입력한 다음 모델을 설정하세요.",
         "fillProfileNameFirstForCardFace": "먼저 neko 프로필 이름을 입력한 다음 카드 이미지를 설정하세요.",
@@ -4544,17 +4544,17 @@
             "proactiveVisionChat": "화면 공유",
             "proactiveVisionChatTooltip": "켜면 네코가 말을 걸 때와 음성 통화 중에 화면을 봅니다. 먼저 말 걸기를 활성화하고 프라이버시 모드를 비활성화해야 합니다.",
             "proactiveNewsChat": "뉴스 웹사이트",
-            "proactiveNewsChatTooltip": "Twitter/X 인기 주제, Google 트렌드, Steam 인기작으로 대화 (중국 본토에서는 웨이보·바이두 톄바·小黑盒)",
+            "proactiveNewsChatTooltip": "Twitter/X 인기 주제, Google 트렌드, Steam 인기작으로 먼저 말을 겁니다 (중국 본토에서는 웨이보·바이두 톄바·샤오헤이허)",
             "proactiveCommunityChat": "먀오 우주",
             "proactiveCommunityChatTooltip": "먀오 우주 탐색 피드의 공개 카드를 사용해 먼저 말을 겁니다",
             "proactiveVideoChat": "동영상 웹사이트",
-            "proactiveVideoChatTooltip": "동영상 콘텐츠를 사용하여 채팅",
+            "proactiveVideoChatTooltip": "동영상 콘텐츠로 먼저 말을 겁니다",
             "proactivePersonalChat": "개인 업데이트",
-            "proactivePersonalChatTooltip": "연결된 소셜 플랫폼의 개인 업데이트로 대화",
+            "proactivePersonalChatTooltip": "연결된 소셜 플랫폼의 개인 업데이트로 먼저 말을 겁니다",
             "proactiveMusicChat": "음악 추천",
-            "proactiveMusicChatTooltip": "추천 음악을 사용하여 채팅",
+            "proactiveMusicChatTooltip": "추천 음악으로 먼저 말을 겁니다",
             "proactiveMemeChat": "밈 공유",
-            "proactiveMemeChatTooltip": "재미있는 밈을 공유하여 채팅",
+            "proactiveMemeChatTooltip": "재미있는 밈을 공유하며 먼저 말을 겁니다",
             "proactiveMiniGameInviteChat": "미니게임 초대",
             "proactiveMiniGameInviteChatTooltip": "조건이 맞을 때 미니게임에 초대하여 말걸기",
             "proactiveTheaterInviteChat": "작은 극장",
@@ -5082,7 +5082,7 @@
                     "proactiveMiniGameInviteEnabled": "미니게임 초대",
                     "proactiveTheaterInviteEnabled": "작은 극장",
                     "proactiveChatInterval": "먼저 말 걸기 간격",
-                    "proactiveVisionInterval": "화면 채팅 간격",
+                    "proactiveVisionInterval": "화면 확인 간격",
                     "subtitleEnabled": "실시간 자막",
                     "mergeMessagesEnabled": "메시지 병합",
                     "avatarReactionBubbleEnabled": "표정 말풍선",
@@ -5522,7 +5522,7 @@
         },
         "step13": {
             "title": "💬 먼저 말 걸기",
-            "desc": "동반자는 주기적으로 대화를 시작합니다. 여기서 간격을 조정하세요~"
+            "desc": "동반자가 먼저 말을 걸어 대화를 시작합니다. 여기서 간격을 조정하세요~"
         },
         "step14": {
             "title": "🔒 프라이버시 모드",
@@ -6716,8 +6716,8 @@
             "title": "업데이트 정보"
         },
         "personaV2Upgrade": {
-            "title": "기본 성격이 v2로 업그레이드되었습니다",
-            "message": "내장 성격 프리셋과 기본 프롬프트가 더 자연스럽고 간결한 v2로 업그레이드되었으며, v2 전용 「자연스러운 대화」와 「다정한 동반자」가 새로 추가되었습니다. v1 전환을 지원하는 기존 내장 프리셋과 기본 프롬프트는 캐릭터 카드의 「신규 성격 버전 (v2)」 스위치로 언제든 기존 v1으로 돌아갈 수 있습니다."
+            "title": "기본 페르소나가 v2로 업그레이드되었습니다",
+            "message": "내장 페르소나 프리셋과 기본 프롬프트가 더 자연스럽고 간결한 v2로 업그레이드되었으며, v2 전용 「자연스러운 대화」와 「다정한 동반자」가 새로 추가되었습니다. v1 전환을 지원하는 기존 내장 프리셋과 기본 프롬프트는 캐릭터 카드의 「신규 페르소나 버전 (v2)」 스위치로 언제든 기존 v1으로 돌아갈 수 있습니다."
         }
     },
     "survey": {
