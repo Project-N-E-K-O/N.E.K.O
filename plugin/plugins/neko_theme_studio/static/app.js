@@ -542,11 +542,9 @@ var TIME_MAX_SECONDS = 60;
 var RE_FONT = /^[A-Za-z0-9\u4e00-\u9fff ,'"\-_.]{1,200}$/;
 var RE_FORBIDDEN = /[;{}<>\\]|@import|url\s*\(/i;
 var RE_INSET = /^inset$/i;
-/* 聊天背景图：整串锚定成「none」或插件 backgrounds/ 下图片的绝对 url(...)。
- * 只认 127.0.0.1 / localhost —— 背景图由插件服务在 48916 提供，而消费方是
- * 应用窗口（48911），相对路径会被解析到应用自己的静态目录（404）。
- * 与后端 RE_BG_URL、loader RE_BG_VALUE 三处必须一致。 */
-var RE_BG_VALUE = /^(?:none|url\(\s*"?(?:https?:\/\/(?:127\.0\.0\.1|localhost):[0-9]{2,5})?\/plugin\/neko_theme_studio\/ui\/backgrounds\/[A-Za-z0-9._-]{1,80}"?\s*\))$/i;
+/* 聊天背景图的规范落盘形态是裸 data URL；兼容旧绝对地址和 url(data:)。
+ * 与后端 _is_safe_value / _canonicalize_value 保持一致。 */
+var RE_BG_VALUE = /^(?:none|url\(\s*"?(?:https?:\/\/(?:127\.0\.0\.1|localhost):[0-9]{2,5})?\/plugin\/neko_theme_studio\/ui\/backgrounds\/[A-Za-z0-9._-]{1,80}"?\s*\)|data:image\/(?:png|jpe?g|webp|gif);base64,[A-Za-z0-9+/]+={0,2}|url\(\s*["']?data:image\/(?:png|jpe?g|webp|gif);base64,[A-Za-z0-9+/]+={0,2}["']?\s*\))$/i;
 
 /** 与后端 _shadow_tokens 同构：按「括号外空白」切分；括号不配对 → []。 */
 function shadowTokens(value) {
@@ -707,12 +705,11 @@ function isSafeGradient(v) {
 function isSafeValue(key, value) {
   if (typeof value !== 'string') return false;
   var v = value.trim();
-  if (!v || v.length > 300) return false;
   var item = CATALOG_BY_KEY[key];
   var type = item ? item.type : 'color';
-  // 背景图必须排在 RE_FORBIDDEN 之前：黑名单里有 `url\s*\(`，而 url(...) 正是
-  // 背景图的唯一合法写法。整串锚定，只认 none 或本插件 backgrounds/ 的绝对地址。
-  if (type === 'image') return RE_BG_VALUE.test(v);
+  // 图片可能超过普通变量的 300 字符上限；必须先于长度/url 黑名单判断。
+  if (type === 'image') return v.length <= 8 * 1024 * 1024 && RE_BG_VALUE.test(v);
+  if (!v || v.length > 300) return false;
   if (type === 'select') {
     // 下拉类变量：值必须是 CATALOG 里声明的某个 option，整串匹配。
     var choices = (item && item.options) || [];
@@ -2427,7 +2424,7 @@ async function uploadBackgroundImage(item, filename, base64, input) {
     var result = await callPlugin('import_background', { filename: filename, data: base64 });
     var url = result && result.url ? String(result.url) : '';
     if (!url) throw new Error('后端没有返回图片地址');
-    markEdited(item.key, 'url("' + url + '")');
+    markEdited(item.key, url);
     syncRow(item.key);
     setStatus('已选择背景图片', 'ok');
     showToast('已选择背景图片', 'ok');
@@ -3897,10 +3894,10 @@ async function exportTheme() {
   }
 }
 
-// 与 plugin/__init__.py 的 IMPORT_MAX_CHARS 保持一致。宿主的 input_schema 会在
-// entry 被调用之前就按 maxLength 拒绝超长输入，并把错误包成 INTERNAL，用户看到的
-// 是一条看不懂的内部报错 —— 所以这里先拦一次，给出人话提示。
+// JSON 文本仍受 256 KiB 限制；原生 v2 base64 使用 8 MiB 包上限。宿主会在
+// entry 调用前按 maxLength 拒绝超长输入，所以这里先拦一次，给出人话提示。
 var IMPORT_MAX_CHARS = 262144;
+var IMPORT_NATIVE_MAX_CHARS = 11184816; // 8 MiB * 4 / 3 + 8，与后端 input_schema 一致。
 
 function openImport() {
   openModal('import', '导入主题', '粘贴调色板 JSON 文本。导入为整体替换；非法条目会被后端丢弃。', '');
@@ -3909,9 +3906,11 @@ function openImport() {
 async function doImport() {
   var text = $('modal-text').value.trim();
   if (!text) { showToast('请先粘贴内容'); return; }
-  if (text.length > IMPORT_MAX_CHARS) {
-    var tooLong = '导入内容过长（' + text.length + ' 字符，上限 ' + IMPORT_MAX_CHARS +
-      ' 字符）。请删掉不必要的内容后重试。';
+  var nativePackage = text.indexOf('UEsDB') === 0;
+  var importLimit = nativePackage ? IMPORT_NATIVE_MAX_CHARS : IMPORT_MAX_CHARS;
+  if (text.length > importLimit) {
+    var tooLong = (nativePackage ? '原生主题包' : '调色板 JSON') + '过长（' + text.length +
+      ' 字符，上限 ' + importLimit + ' 字符）。请删掉不必要的内容后重试。';
     showNotice('error', tooLong);
     showToast('导入失败', 'error');
     setStatus('导入失败：内容过长', 'error');

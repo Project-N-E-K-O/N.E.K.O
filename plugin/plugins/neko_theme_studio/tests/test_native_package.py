@@ -1,4 +1,5 @@
 """Backend/native-package integration; host modules are allowed in tests only."""
+
 from __future__ import annotations
 
 import ast
@@ -20,15 +21,17 @@ import pytest
 from PIL import Image
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
-REPO_ROOT = Path(
-    os.environ.get("NEKO_PLUGIN_TEST_REPO_ROOT", "")
-) if os.environ.get("NEKO_PLUGIN_TEST_REPO_ROOT") else next(
-    (
-        candidate
-        for candidate in (Path.cwd(), *PLUGIN_ROOT.parents)
-        if (candidate / "services" / "theme_packages.py").exists()
-    ),
-    PLUGIN_ROOT.parents[2],
+REPO_ROOT = (
+    Path(os.environ.get("NEKO_PLUGIN_TEST_REPO_ROOT", ""))
+    if os.environ.get("NEKO_PLUGIN_TEST_REPO_ROOT")
+    else next(
+        (
+            candidate
+            for candidate in (Path.cwd(), *PLUGIN_ROOT.parents)
+            if (candidate / "services" / "theme_packages.py").exists()
+        ),
+        PLUGIN_ROOT.parents[2],
+    )
 )
 
 if not (REPO_ROOT / "services" / "theme_packages.py").exists():
@@ -121,21 +124,29 @@ class NativePackageContractTests(unittest.TestCase):
         image_url, _ = self._image("JPEG")
         palette = backend.default_palette()
         palette["vars"]["--nts-chat-bg-image"] = image_url
-        palette["vars"].update({
-            "--nts-chat-bg": "#ffffff", "--nts-ai-bubble-text": "#202020",
-            "--nts-glass-filter": "blur(12px) saturate(120%)",
-            "--nts-panel-glass-blur": "blur(10px)",
-        })
+        palette["vars"].update(
+            {
+                "--nts-chat-bg": "#ffffff",
+                "--nts-ai-bubble-text": "#202020",
+                "--nts-glass-filter": "blur(12px) saturate(120%)",
+                "--nts-panel-glass-blur": "blur(10px)",
+            }
+        )
         palette["dark_vars"] = dict(palette["vars"])
         palette["light"] = palette["vars"]
-        applied = self._call(self.plugin.apply_theme(
-            vars=palette["vars"], dark_vars=palette["dark_vars"], name="Contract"
-        ))
+        applied = self._call(
+            self.plugin.apply_theme(vars=palette["vars"], dark_vars=palette["dark_vars"], name="Contract")
+        )
         self.assertTrue(applied.is_ok(), getattr(applied, "error", applied))
-        built = self._call(self.plugin.build_theme_package(
-            id="contract-theme", name="Contract", author="Tests", version="1.0.0",
-            description="Backend/parser contract",
-        ))
+        built = self._call(
+            self.plugin.build_theme_package(
+                id="contract-theme",
+                name="Contract",
+                author="Tests",
+                version="1.0.0",
+                description="Backend/parser contract",
+            )
+        )
         self.assertTrue(built.is_ok(), getattr(built, "error", built))
         result = built.value
         self.assertEqual(result["filename"], "contract-theme.neko-theme")
@@ -156,14 +167,25 @@ class NativePackageContractTests(unittest.TestCase):
 
     def test_native_package_import_round_trip(self) -> None:
         image_url, _ = self._image("PNG")
-        applied = self._call(self.plugin.apply_theme(vars={
-            "--nts-chat-bg": "#ffffff", "--nts-ai-bubble-text": "#202020",
-            "--nts-chat-bg-image": image_url,
-        }, dark_vars={"--nts-chat-bg": "#181818", "--nts-ai-bubble-text": "#f0f0f0"}))
+        applied = self._call(
+            self.plugin.apply_theme(
+                vars={
+                    "--nts-chat-bg": "#ffffff",
+                    "--nts-ai-bubble-text": "#202020",
+                    "--nts-chat-bg-image": image_url,
+                },
+                dark_vars={"--nts-chat-bg": "#181818", "--nts-ai-bubble-text": "#f0f0f0"},
+            )
+        )
         self.assertTrue(applied.is_ok(), getattr(applied, "error", applied))
-        built = self._call(self.plugin.build_theme_package(
-            id="round-trip", name="Round Trip", author="Tests", version="1.0.0",
-        ))
+        built = self._call(
+            self.plugin.build_theme_package(
+                id="round-trip",
+                name="Round Trip",
+                author="Tests",
+                version="1.0.0",
+            )
+        )
         self.assertTrue(built.is_ok(), getattr(built, "error", built))
         imported = self._call(self.plugin.import_theme(payload=built.value["package_b64"]))
         self.assertTrue(imported.is_ok(), getattr(imported, "error", imported))
@@ -208,9 +230,13 @@ class NativePackageContractTests(unittest.TestCase):
         for image_format, suffix in expected.items():
             with self.subTest(image_format=image_format):
                 url, _ = self._image(image_format)
-                payload = native.encode_package({
-                    "schema": 1, "vars": {"--nts-chat-bg-image": url},
-                }, image_loader=lambda _: None)
+                payload = native.encode_package(
+                    {
+                        "schema": 1,
+                        "vars": {"--nts-chat-bg-image": url},
+                    },
+                    image_loader=lambda _: None,
+                )
                 raw = base64.b64decode(payload["package_b64"])
                 host_parser.parse_package(raw)
                 with zipfile.ZipFile(io.BytesIO(raw)) as archive:
@@ -228,8 +254,10 @@ class NativePackageContractTests(unittest.TestCase):
                 elif isinstance(node, ast.ImportFrom):
                     names = [node.module or ""]
                 for name in names:
-                    self.assertFalse(any(name == item or name.startswith(item) for item in forbidden),
-                                     f"{path}:{node.lineno} imports {name}")
+                    self.assertFalse(
+                        any(name == item or name.startswith(item) for item in forbidden),
+                        f"{path}:{node.lineno} imports {name}",
+                    )
 
     def test_status_contract_and_no_host_writes(self) -> None:
         status = self._call(self.plugin.get_native_status())
@@ -239,9 +267,252 @@ class NativePackageContractTests(unittest.TestCase):
         self.assertFalse(status.value["capabilities"]["can_install"])
         self.assertTrue(status.value["capabilities"]["can_export"])
         opened = self._call(self.plugin.open_native_settings())
-        self.assertTrue(opened.is_ok(), opened)
-        self.assertEqual(opened.value["url"], "http://127.0.0.1:3155/settings/theme-packages")
+        self.assertFalse(opened.is_ok(), opened)
+        self.assertFalse(status.value["capabilities"]["can_open_settings"])
         self.assertNotEqual(self.plugin.theme_path.parent, PLUGIN_ROOT / "static")
+
+    def test_data_url_background_survives_restart_gc_and_export(self) -> None:
+        image_url, payload = self._image("PNG")
+        legacy_url = f'url("{image_url}")'
+        saved_filename = self.plugin._save_background_bytes(payload)
+        applied = self._call(
+            self.plugin.apply_theme(
+                vars={
+                    "--nts-chat-bg-image": legacy_url,
+                    "--nts-chat-bg": "#ffffff",
+                },
+                dark_vars={"--nts-chat-bg-image": legacy_url},
+            )
+        )
+        self.assertTrue(applied.is_ok(), getattr(applied, "error", applied))
+        self.assertEqual(
+            backend._canonicalize_value("--nts-chat-bg-image", legacy_url),
+            image_url,
+        )
+        self.assertTrue(backend._is_safe_value("--nts-chat-bg-image", image_url))
+        self.assertTrue(backend._is_safe_value("--nts-chat-bg-image", legacy_url))
+        saved = self._call(self.plugin.save_theme(name="Data URL background"))
+        self.assertTrue(saved.is_ok(), getattr(saved, "error", saved))
+
+        restarted = backend.NekoThemeStudioPlugin(self.ctx)
+        restarted._ensure_dirs()
+        restarted._gc_backgrounds()
+        self.assertTrue((restarted._backgrounds_dir() / saved_filename).is_file())
+        self.assertFalse((restarted._backgrounds_dir() / ".trash" / saved_filename).exists())
+        state = self._call(restarted.get_theme())
+        self.assertTrue(state.is_ok(), getattr(state, "error", state))
+        self.assertEqual(state.value["vars"]["--nts-chat-bg-image"], image_url)
+        reapplied = self._call(
+            restarted.apply_saved_theme(
+                theme_id=saved.value["theme"]["id"],
+            )
+        )
+        self.assertTrue(reapplied.is_ok(), getattr(reapplied, "error", reapplied))
+        self.assertTrue(reapplied.value["applied"])
+
+        exported = self._call(restarted.export_theme())
+        self.assertTrue(exported.is_ok(), getattr(exported, "error", exported))
+        parsed = host_parser.parse_package(base64.b64decode(exported.value["package_b64"]))
+        self.assertIn("--nts-chat-bg-image", parsed.light)
+        self.assertEqual(len(parsed.images), 1)
+
+    def test_schedule_migrates_from_static_without_overwriting(self) -> None:
+        legacy_dir = Path(self.temp.name) / "legacy-static"
+        legacy_dir.mkdir()
+        legacy = legacy_dir / "schedule.json"
+        legacy.write_text('{"enabled": true, "rules": []}', encoding="utf-8")
+        self.plugin.static_dir = legacy_dir
+        self.assertEqual(self.plugin._schedule_path(), self.plugin.data_dir / "schedule.json")
+        self.plugin._ensure_dirs()
+        self.assertEqual(
+            self.plugin._schedule_path().read_text(encoding="utf-8"),
+            legacy.read_text(encoding="utf-8"),
+        )
+        self.assertTrue(legacy.exists())
+        updated = '{"enabled": false, "rules": []}'
+        self.plugin._schedule_path().write_text(updated, encoding="utf-8")
+        self.plugin._ensure_dirs()
+        self.assertEqual(self.plugin._schedule_path().read_text(encoding="utf-8"), updated)
+
+    def test_large_native_archive_imports_and_round_trips(self) -> None:
+        buffer = io.BytesIO()
+        Image.frombytes(
+            "RGB",
+            (512, 512),
+            os.urandom(512 * 512 * 3),
+        ).save(buffer, format="PNG")
+        image_url = "data:image/png;base64," + base64.b64encode(
+            buffer.getvalue(),
+        ).decode("ascii")
+        applied = self._call(
+            self.plugin.apply_theme(
+                vars={
+                    "--nts-chat-bg-image": image_url,
+                    "--nts-chat-bg": "#ffffff",
+                    "--nts-ai-bubble-text": "#202020",
+                },
+                dark_vars={"--nts-chat-bg-image": image_url},
+            )
+        )
+        self.assertTrue(applied.is_ok(), getattr(applied, "error", applied))
+        saved = self._call(self.plugin.save_theme(name="Large native archive"))
+        self.assertTrue(saved.is_ok(), getattr(saved, "error", saved))
+        exported = self._call(
+            self.plugin.export_theme_archive(
+                theme_id=saved.value["theme"]["id"],
+            )
+        )
+        self.assertTrue(exported.is_ok(), getattr(exported, "error", exported))
+        self.assertGreater(len(exported.value["data"]), 262144)
+        imported = self._call(
+            self.plugin.import_theme_archive(
+                filename="large.neko-theme",
+                data=exported.value["data"],
+            )
+        )
+        self.assertTrue(imported.is_ok(), getattr(imported, "error", imported))
+        self.assertEqual(imported.value["source_format"], "native-v2")
+        self.assertTrue(imported.value["theme"]["has_image"])
+        saved = self._call(
+            self.plugin.apply_saved_theme(
+                theme_id=imported.value["theme"]["id"],
+            )
+        )
+        self.assertTrue(saved.is_ok(), getattr(saved, "error", saved))
+        state = self._call(self.plugin.get_theme())
+        self.assertEqual(state.value["vars"]["--nts-chat-bg-image"], image_url)
+
+    def test_legacy_archive_with_manifest_still_imports(self) -> None:
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("manifest.json", '{"format_version": 1}')
+            archive.writestr("theme.json", '{"name":"Legacy","vars":{"--nts-chat-bg":"#ffffff"}}')
+        imported = self._call(
+            self.plugin.import_theme_archive(
+                data=base64.b64encode(buffer.getvalue()).decode("ascii"),
+            )
+        )
+        self.assertTrue(imported.is_ok(), getattr(imported, "error", imported))
+        self.assertEqual(imported.value["source_format"], "zip")
+
+    def test_activation_uses_saved_snapshot_and_checks_sdk_result(self) -> None:
+        calls = []
+
+        class _RejectedThemePackages:
+            async def install_and_activate(self, package_bytes, effects_enabled, *, sha256):
+                calls.append((package_bytes, effects_enabled))
+                return {"ok": False, "message": "host refused"}
+
+        self.ctx.theme_packages = _RejectedThemePackages()
+        palette = backend.default_palette()
+        palette["vars"] = {"--nts-chat-bg": "#123456"}
+        palette["dark_vars"] = dict(palette["vars"])
+        self.plugin._read_unlocked = lambda **_: (_ for _ in ()).throw(
+            AssertionError("activation must not reread the saved palette"),
+        )
+        result = self._call(self.plugin._activate_current_theme(palette))
+        self.assertFalse(result["activated"])
+        self.assertIn("host refused", result["activation_error"])
+        self.assertIs(calls[0][1], True)
+        parsed = host_parser.parse_package(calls[0][0])
+        self.assertEqual(parsed.light["--nts-chat-bg"], "#123456")
+
+    def test_disabled_activation_sends_empty_package_and_preserves_draft(self) -> None:
+        calls = []
+
+        class _ThemePackages:
+            async def install_and_activate(self, package_bytes, effects_enabled, *, sha256):
+                calls.append((package_bytes, effects_enabled))
+                return {"ok": True}
+
+        self.ctx.theme_packages = _ThemePackages()
+        result = self._call(
+            self.plugin.apply_theme(
+                vars={"--nts-chat-bg": "#abcdef"},
+                enabled=False,
+            )
+        )
+        self.assertTrue(result.is_ok(), getattr(result, "error", result))
+        self.assertTrue(result.value["activated"])
+        self.assertFalse(result.value["enabled"])
+        self.assertIs(calls[0][1], True)
+        installed = host_parser.parse_package(calls[0][0])
+        self.assertNotIn("--nts-chat-bg", installed.light)
+        state = self._call(self.plugin.get_theme())
+        self.assertEqual(state.value["vars"]["--nts-chat-bg"], "#abcdef")
+
+    def test_export_only_builds_file_without_installing(self) -> None:
+        calls = []
+
+        class _ThemePackages:
+            async def install_and_activate(self, package_bytes, effects_enabled, *, sha256):
+                calls.append(package_bytes)
+                return {"ok": True}
+
+        self.ctx.theme_packages = _ThemePackages()
+        exported = self._call(self.plugin.export_theme())
+        self.assertTrue(exported.is_ok(), getattr(exported, "error", exported))
+        self.assertEqual(calls, [])
+
+    def test_hosted_entries_have_public_ui_action_decorators(self) -> None:
+        names = (
+            "apply_theme",
+            "reset_theme",
+            "export_theme",
+            "import_theme",
+            "save_theme",
+            "apply_saved_theme",
+            "delete_theme",
+            "export_to_file",
+            "import_theme_archive",
+            "export_theme_archive",
+            "import_background",
+            "open_native_settings",
+        )
+        for name in names:
+            action = getattr(getattr(self.plugin, name), "__neko_ui_action__", None)
+            self.assertIsNotNone(action, name)
+            self.assertEqual(action["id"], name)
+
+    def test_native_settings_uses_only_explicit_host_url(self) -> None:
+        self.ctx.native_settings_url = "/settings/theme-packages"
+        self.assertFalse(self._call(self.plugin.open_native_settings()).is_ok())
+        self.ctx.native_settings_url = "https://host.example/settings/theme-packages"
+        opened = self._call(self.plugin.open_native_settings())
+        self.assertTrue(opened.is_ok(), opened)
+        self.assertEqual(opened.value["url"], self.ctx.native_settings_url)
+        self.assertTrue(self._call(self.plugin.get_native_status()).value["capabilities"]["can_open_settings"])
+
+    def test_shipped_presets_normalize_and_parse(self) -> None:
+        for theme_id in ("amber-dusk", "graphite"):
+            with self.subTest(theme_id=theme_id):
+                applied = self._call(self.plugin.apply_saved_theme(theme_id=theme_id))
+                self.assertTrue(applied.is_ok(), getattr(applied, "error", applied))
+                exported = self._call(self.plugin.export_theme())
+                self.assertTrue(exported.is_ok(), getattr(exported, "error", exported))
+                host_parser.parse_package(base64.b64decode(exported.value["package_b64"]))
+
+    def test_native_value_conversion_for_legacy_ui_values(self) -> None:
+        palette = backend.default_palette()
+        palette["vars"].update(
+            {
+                "--nts-bubble-veil": "0.35",
+                "--nts-bubble-radius": "1rem",
+                "--nts-chat-bg": "#ffffff",
+            }
+        )
+        palette["dark_vars"] = dict(palette["vars"])
+        package = native.encode_package(palette, image_loader=lambda _: None)
+        parsed = host_parser.parse_package(base64.b64decode(package["package_b64"]))
+        self.assertEqual(parsed.light["--nts-bubble-veil"], "0")
+        self.assertEqual(parsed.light["--nts-bubble-radius"], "16px")
+        with pytest.raises(ValueError, match="not a portable native value"):
+            native.encode_package(
+                {
+                    "vars": {"--nts-chat-opacity": "inherit"},
+                },
+                image_loader=lambda _: None,
+            )
 
     def test_native_action_responses_share_package_contract(self) -> None:
         actions = (
@@ -253,8 +524,7 @@ class NativePackageContractTests(unittest.TestCase):
             result = self._call(awaitable)
             self.assertTrue(result.is_ok(), getattr(result, "error", result))
             payload = result.value
-            for key in ("filename", "package_b64", "sha256", "size", "format",
-                        "requires_native_import", "state"):
+            for key in ("filename", "package_b64", "sha256", "size", "format", "requires_native_import", "state"):
                 self.assertIn(key, payload)
             self.assertEqual(payload["format"], "neko-theme-package-v2")
             self.assertTrue(payload["requires_native_import"])
@@ -274,23 +544,25 @@ class NativePackageContractTests(unittest.TestCase):
         (legacy_backgrounds / "background.png").write_bytes(b"legacy")
         self.plugin.static_dir = legacy_root
         self.plugin._ensure_dirs()
-        self.assertEqual((self.plugin._library_dir() / "saved.json").read_text(encoding="utf-8"),
-                         '{"name":"Saved"}')
+        self.assertEqual((self.plugin._library_dir() / "saved.json").read_text(encoding="utf-8"), '{"name":"Saved"}')
         self.assertEqual((self.plugin._backgrounds_dir() / "background.png").read_bytes(), b"legacy")
         self.assertTrue((legacy_library / "saved.json").exists())
         self.assertTrue((legacy_backgrounds / "background.png").exists())
 
 
-@pytest.mark.parametrize("resource,field,token", [
-    (resource, field, token)
-    for resource, fields in native.UI_FIELDS.items()
-    for field, token in fields.items()
-])
+@pytest.mark.parametrize(
+    "resource,field,token",
+    [(resource, field, token) for resource, fields in native.UI_FIELDS.items() for field, token in fields.items()],
+)
 def test_each_native_token_round_trips(resource: str, field: str, token: str) -> None:
     value = _sample_value(token)
-    package = native.encode_package({
-        "vars": {token: value}, "dark_vars": {token: value},
-    }, image_loader=lambda _: None)
+    package = native.encode_package(
+        {
+            "vars": {token: value},
+            "dark_vars": {token: value},
+        },
+        image_loader=lambda _: None,
+    )
     parsed = host_parser.parse_package(base64.b64decode(package["package_b64"]))
     assert token in parsed.light, f"{resource}.{field}"
     assert token in parsed.dark, f"{resource}.{field}"

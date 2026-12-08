@@ -78,6 +78,7 @@ def lifecycle(*args, **kwargs):
 
     return decorate
 
+
 # --------------------------------------------------------------------------- 常量
 
 SCHEMA_VERSION = 1
@@ -287,9 +288,7 @@ GRADIENT_MAX_STOPS = 4
 GRADIENT_MAX_CHARS = 300
 
 #: 允许的颜色值形态。刻意保守：整串锚定，杜绝把任意 CSS 注入变量。
-RE_HEX = re.compile(
-    r"^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$", re.IGNORECASE
-)
+RE_HEX = re.compile(r"^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$", re.IGNORECASE)
 RE_RGB = re.compile(
     r"^rgba?\(\s*[0-9]{1,3}\s*,\s*[0-9]{1,3}\s*,\s*[0-9]{1,3}"
     r"\s*(?:,\s*(?:0|1|0?\.[0-9]+)\s*)?\)$",
@@ -357,10 +356,12 @@ LENGTH_VARS = frozenset(
 #:   ``backdrop-filter: var(--nts-chat-blur, blur(18px))``
 #: 若只写 ``18px``，backdrop-filter 会因语法非法被整条丢弃 → 毛玻璃消失，
 #: 且**没有任何报错**。这里两种写法都接受，并由面板统一输出 ``blur(...)``。
-BLUR_VARS = frozenset({
-    "--nts-chat-blur",
-    "--nts-panel-glass-blur",
-})
+BLUR_VARS = frozenset(
+    {
+        "--nts-chat-blur",
+        "--nts-panel-glass-blur",
+    }
+)
 RE_BLUR = re.compile(r"^blur\(\s*-?[0-9]{1,4}(?:\.[0-9]+)?(?:px|rem|em|pt)\s*\)$", re.IGNORECASE)
 #: 裸长度里对 blur 合法的写法。``blur()`` 只接受绝对长度，``%``/``vh``/``vw``
 #: 会被 ``backdrop-filter`` 整条丢弃；而 ``RE_LENGTH`` 为了 shadow 偏移量必须放行它们，
@@ -433,12 +434,14 @@ FONT_VARS = frozenset({"--nts-font-family"})
 #: 乘子，由 CSS 的 ``calc()`` 同时乘进 alpha 与 blur 半径 —— 见 gen-css.js 的
 #: bubble veil 段。之所以做成乘子而不是布尔开关：乘子取值连续，用户可以要
 #: 「一半虚化」，且值非法时整条声明失效的表现是"回到原生"而不是"变成全透明"。
-NUMBER_VARS = frozenset({
-    "--nts-chat-opacity",
-    "--nts-bubble-veil",
-    "--nts-chat-bg-image-brightness",
-    "--nts-chat-top-fade",
-})
+NUMBER_VARS = frozenset(
+    {
+        "--nts-chat-opacity",
+        "--nts-bubble-veil",
+        "--nts-chat-bg-image-brightness",
+        "--nts-chat-top-fade",
+    }
+)
 
 #: v0.13.0：文字渐变（见 ``GRADIENT_VARS``）。
 KNOWN_VARS = KNOWN_VARS | frozenset({"--nts-text-gradient"})
@@ -548,16 +551,17 @@ def _zone_for_hour(hour: Any) -> str:
             return zone
     return SCHEDULE_ZONES[-1]
 
+
 #: 主题「风格族」：面板主题库按族分组浏览（v0.2.0）。
 #: 值必须与 ``plugin/static/app.js`` 的族表、``_work/FEATURE-CONTRACT-0.2.0.md`` §3
 #: 三处一致；未知族一律规整成 ``light``（老条目没有 family 字段时也从亮/暗推断）。
 PRESET_FAMILIES = (
-    "glassy",    # 液态玻璃
+    "glassy",  # 液态玻璃
     "gradient",  # 渐变
-    "dark",      # 暗色
-    "light",     # 浅色
-    "texture",   # 纸感 / 质地
-    "minimal",   # 极简
+    "dark",  # 暗色
+    "light",  # 浅色
+    "texture",  # 纸感 / 质地
+    "minimal",  # 极简
 )
 
 #: 分享包（zip）与图片的体积上限。压缩包是**别人给的**文件，必须按不可信输入处理。
@@ -602,9 +606,7 @@ RE_BG_NAME = re.compile(r"^[a-z0-9]{8,32}\.(?:png|jpg|jpeg|webp|gif)$")
 #: 两处引用都要认：theme.json / 仓库条目写的是 ``backgrounds/<name>``，
 #: 而内置主题里是可移植写法 ``images/<name>``。早先只匹配前者，结果插件一启动
 #: 就把「只被内置主题引用」的图片当孤儿删掉 —— 预设点开就没有背景图了。
-RE_BG_REF_TEXT = re.compile(
-    r"(?:backgrounds|images)/([a-z0-9]{8,32}\.(?:png|jpg|jpeg|webp|gif))"
-)
+RE_BG_REF_TEXT = re.compile(r"(?:backgrounds|images)/([a-z0-9]{8,32}\.(?:png|jpg|jpeg|webp|gif))")
 #: 背景图变量（值只有两种合法形态：``none`` 或指向本插件 backgrounds/ 的 url()）。
 IMAGE_VARS = frozenset({"--nts-chat-bg-image"})
 #: 值里抓文件名（兼容 ``url("images/x.png")`` 与绝对地址两种写法）。
@@ -615,6 +617,16 @@ RE_BG_URL = re.compile(
     r'^url\(\s*"?(?:https?://(?:127\.0\.0\.1|localhost):[0-9]{2,5})?'
     r"/plugin/neko_theme_studio/ui/backgrounds/[A-Za-z0-9._-]{1,80}"
     r'"?\s*\)$'
+)
+# Canonical stored form is a bare data URL. Legacy url("data:...") archives are
+# accepted on input and normalized, so every layer can round-trip backgrounds.
+RE_DATA_IMAGE_VALUE = re.compile(
+    r"data:image/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/]+={0,2}",
+    re.I,
+)
+RE_DATA_IMAGE_URL = re.compile(
+    r"""url\(\s*["']?(data:image/(?:png|jpe?g|webp|gif);base64,[A-Za-z0-9+/]+={0,2})["']?\s*\)""",
+    re.I,
 )
 #: 图片判定（魔数优先，扩展名只用于分享包内文件筛选）。
 IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".gif")
@@ -631,6 +643,17 @@ def _image_extension(data: bytes) -> str:
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "webp"
     return ""
+
+
+def _data_image_in_value(value: Any) -> str:
+    """Return the canonical bare data URL, including legacy url(...) inputs."""
+    if not isinstance(value, str):
+        return ""
+    value = value.strip()
+    match = RE_DATA_IMAGE_URL.fullmatch(value)
+    if match:
+        value = match.group(1)
+    return value if RE_DATA_IMAGE_VALUE.fullmatch(value) else ""
 
 
 def _strip_controls(text: str) -> str:
@@ -692,6 +715,7 @@ def _material_badge(raw: Any) -> dict[str, Any] | None:
         "quality": quality,
         "quality_label": _materials.QUALITY_LABELS.get(quality, quality),
     }
+
 
 def _preset_preview(light: dict, dark: dict) -> dict:
     """给面板的缩略色板：亮/暗各取 7 个已校验值。"""
@@ -783,12 +807,7 @@ def _preset_family(raw: dict, vars_map: dict, dark_map: dict) -> str:
         # 真半透（0.02 < alpha ≤ 0.30）+ 足够强的 backdrop blur 才算玻璃族；
         # 老主题里大量 ``transparent``/``blur(18px)`` 的写法是为了「不影响原生」，
         # 把它们判成玻璃族会让分类失去意义。
-        if (
-            alpha is not None
-            and 0.02 < alpha <= 0.30
-            and blur is not None
-            and float(blur.group(1)) >= 20.0
-        ):
+        if alpha is not None and 0.02 < alpha <= 0.30 and blur is not None and float(blur.group(1)) >= 20.0:
             return "glassy"
     # 亮色模式就是用户第一眼看到的默认形态：亮色底偏暗才归 dark，其余归 light。
     light_luma = _color_luma((vars_map or {}).get("--nts-chat-bg"))
@@ -837,9 +856,7 @@ def _parse_theme_json(payload: bytes) -> dict:
         raise SdkError(f"主题文件不是合法 JSON：{exc}") from exc
     if not isinstance(parsed, dict):
         raise SdkError("主题文件必须是一个 JSON 对象。")
-    if not isinstance(parsed.get("vars"), dict) and not isinstance(
-        parsed.get("dark_vars"), dict
-    ):
+    if not isinstance(parsed.get("vars"), dict) and not isinstance(parsed.get("dark_vars"), dict):
         raise SdkError("主题文件缺少 vars / dark_vars 字段。")
     return parsed
 
@@ -863,6 +880,7 @@ def _theme_tags(value: Any) -> list:
 
 
 # --------------------------------------------------------------------------- 默认调色板
+
 
 def _default_vars() -> dict[str, str]:
     """亮色（``:root``）默认值 —— **空**，这是刻意的。
@@ -932,9 +950,12 @@ KEYWORD_VARS: dict[str, tuple[str, ...]] = {
 # Native package tokens are the export contract. Keep the studio's accepted
 # vocabulary a superset so importing a package never silently drops valid data.
 KNOWN_VARS = KNOWN_VARS | frozenset(_native_package.TOKEN_TO_FIELD)
-LENGTH_VARS = LENGTH_VARS | frozenset({
-    "--nts-ai-bubble-border-width", "--nts-user-bubble-border-width",
-})
+LENGTH_VARS = LENGTH_VARS | frozenset(
+    {
+        "--nts-ai-bubble-border-width",
+        "--nts-user-bubble-border-width",
+    }
+)
 
 #: v0.4.27 新增：背景图适应方式。并进 ``KNOWN_VARS``，三端（后端 / 面板 / loader）同表。
 KNOWN_VARS = KNOWN_VARS | frozenset({"--nts-chat-bg-fit", "--nts-corner-style"})
@@ -1040,12 +1061,7 @@ def _shadow_layer_ok(tokens: list) -> bool:
             if insets > 1:
                 return False
             continue
-        if (
-            RE_KEYWORD_COLOR.match(token)
-            or RE_HEX.match(token)
-            or RE_RGB.match(token)
-            or RE_HSL.match(token)
-        ):
+        if RE_KEYWORD_COLOR.match(token) or RE_HEX.match(token) or RE_RGB.match(token) or RE_HSL.match(token):
             colors += 1
             if colors > 1:
                 return False
@@ -1094,12 +1110,7 @@ def _split_top_level_commas(text: str) -> list[str] | None:
 
 def _color_ok(value: str) -> bool:
     """单色（渐变停止点用）：hex / rgb() / hsl() / 命名色 / transparent 之一。"""
-    return bool(
-        RE_KEYWORD_COLOR.match(value)
-        or RE_HEX.match(value)
-        or RE_RGB.match(value)
-        or RE_HSL.match(value)
-    )
+    return bool(RE_KEYWORD_COLOR.match(value) or RE_HEX.match(value) or RE_RGB.match(value) or RE_HSL.match(value))
 
 
 def _filter_chain_ok(value: str) -> bool:
@@ -1193,10 +1204,11 @@ def _is_safe_value(name: str, value: Any) -> bool:
         # 改由 RE_BG_URL 整串锚定（只允许本插件 backgrounds/ 目录里的文件）。
         if v.lower() == "none" or bool(RE_BG_URL.match(v)):
             return True
-        if not v.startswith("data:image/"):
+        data_url = _data_image_in_value(v)
+        if not data_url:
             return False
         try:
-            data = base64.b64decode(v.split(",", 1)[1], validate=True)
+            data = base64.b64decode(data_url.split(",", 1)[1], validate=True)
             ext = _image_extension(data)
             return bool(ext) and len(data) <= IMAGE_MAX_BYTES
         except (ValueError, TypeError, IndexError):
@@ -1207,12 +1219,7 @@ def _is_safe_value(name: str, value: Any) -> bool:
     if RE_FORBIDDEN.search(v):
         return False
     if kind == "color":
-        return bool(
-            RE_KEYWORD_COLOR.match(v)
-            or RE_HEX.match(v)
-            or RE_RGB.match(v)
-            or RE_HSL.match(v)
-        )
+        return bool(RE_KEYWORD_COLOR.match(v) or RE_HEX.match(v) or RE_RGB.match(v) or RE_HSL.match(v))
     if kind == "length":
         # 负长度在 CSS 里一律非法（``border-radius`` / ``font-size`` 收到负值会把整条
         # 声明丢掉 → 面板报成功、外观不变）。RE_LENGTH 为了 shadow 的偏移量必须允许
@@ -1270,9 +1277,7 @@ def _is_safe_value(name: str, value: Any) -> bool:
         layers = _split_shadow_layers(v)
         if not layers or len(layers) > SHADOW_MAX_LAYERS:
             return False
-        return all(
-            _shadow_layer_ok(_shadow_tokens(layer)) for layer in layers
-        )
+        return all(_shadow_layer_ok(_shadow_tokens(layer)) for layer in layers)
     return False
 
 
@@ -1292,6 +1297,8 @@ def _canonicalize_value(name: str, value: str) -> str:
       ``3s``。CSS 的 ``animation-duration: 3`` 是非法值（时长必须带单位），
       不补的话整条 animation 声明会被丢弃 → 用户看到「节奏填了但不动」。
     """
+    if name in IMAGE_VARS:
+        return _data_image_in_value(value) or value
     if name in KEYWORD_VARS:
         # 关键字大小写不敏感（CSS 本身也是），统一落盘成小写，面板下拉才能对上。
         return value.lower()
@@ -1309,9 +1316,7 @@ def _canonicalize_value(name: str, value: str) -> str:
     return value
 
 
-def _validate_palette(
-    vars_in: Any, dark_in: Any
-) -> tuple[dict[str, str], dict[str, str], list[str]]:
+def _validate_palette(vars_in: Any, dark_in: Any) -> tuple[dict[str, str], dict[str, str], list[str]]:
     """校验并过滤两组变量。
 
     :returns: ``(clean_vars, clean_dark, errors)`` —— clean 字典是**唯一**
@@ -1335,9 +1340,7 @@ def _validate_palette(
             if name not in KNOWN_VARS:
                 # 形式合法但没有规则消费 → 必须报错。否则「报成功的静默空操作」
                 # 会让用户以为改成功了（独立验证者实测过 --nts-nope-var）。
-                errors.append(
-                    f"{label}: 未知变量名已拒绝 {name!r}（拼写错误？见 README 变量清单）"
-                )
+                errors.append(f"{label}: 未知变量名已拒绝 {name!r}（拼写错误？见 README 变量清单）")
                 continue
             if raw_value is None:
                 # 显式置空 = 删除该键（回退到 N.E.K.O 原生值）。
@@ -1482,6 +1485,7 @@ def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
 
 # --------------------------------------------------------------------------- 插件
 
+
 @neko_plugin
 class NekoThemeStudioPlugin(NekoPluginBase):
     """主题工坊：调色板的唯一权威保管者。"""
@@ -1526,23 +1530,15 @@ class NekoThemeStudioPlugin(NekoPluginBase):
         name = str(name) if isinstance(name, str) and name.strip() else base["name"]
 
         updated_at = raw.get("updated_at")
-        updated_at = (
-            str(updated_at)
-            if isinstance(updated_at, str) and updated_at.strip()
-            else base["updated_at"]
-        )
+        updated_at = str(updated_at) if isinstance(updated_at, str) and updated_at.strip() else base["updated_at"]
 
         # 磁盘上的内容也要过滤：文件可能被手工编辑或被其它程序写坏。
-        clean_vars, clean_dark, errors = _validate_palette(
-            raw.get("vars"), raw.get("dark_vars")
-        )
+        clean_vars, clean_dark, errors = _validate_palette(raw.get("vars"), raw.get("dark_vars"))
         for message in errors:
             self._log("warning", f"theme.json 中被忽略的条目 —— {message}")
 
         # 材质：缺失 / 老版本 theme.json 都没有这一段 → 补默认（未启用）。
-        clean_materials, material_warnings = _materials.normalize_materials(
-            raw.get("materials")
-        )
+        clean_materials, material_warnings = _materials.normalize_materials(raw.get("materials"))
         for message in material_warnings:
             self._log("warning", f"theme.json 的材质设置被修正 —— {message}")
 
@@ -1712,9 +1708,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
                     # v0.15.4：指纹过期同样要补。install 升级了加载器，theme.json 里
                     # 仍是旧 loader_version，页面内的旧加载器据此认定「远端就是我这一版」
                     # 而永不升级 —— 只能靠插件启动时把指纹刷新到当前资产。
-                    stale = (
-                        parsed.get("material_compile_version") != _materials.COMPILE_VERSION
-                    )
+                    stale = parsed.get("material_compile_version") != _materials.COMPILE_VERSION
                     if stale:
                         self._write_unlocked(self._normalize(parsed))
                         self._log(
@@ -1786,9 +1780,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
                     key = str(raw_name)
                     if not RE_VAR_NAME.match(key):
                         continue
-                    if raw_value is None or (
-                        isinstance(raw_value, str) and not raw_value.strip()
-                    ):
+                    if raw_value is None or (isinstance(raw_value, str) and not raw_value.strip()):
                         merged.pop(key, None)
             merged_vars.update(clean_vars)
             merged_dark.update(clean_dark)
@@ -1819,25 +1811,17 @@ class NekoThemeStudioPlugin(NekoPluginBase):
             # 提交全量；按键合并会让「把某参数改回默认」这种操作无法表达
             # （缺省键 = 保持不变，与「改回默认」在语义上撞车）。
             if isinstance(materials_in, dict):
-                clean_materials, material_warnings = _materials.normalize_materials(
-                    materials_in
-                )
+                clean_materials, material_warnings = _materials.normalize_materials(materials_in)
                 # custom_presets 是用户的素材库，跟五节参数不同：五节是「当前这一套」，
                 # 整份替换才对；预设库要是也整份换，面板漏带一次就把用户存的预设全清空。
                 # 所以按名字合并 —— 删除走 delete_material_preset 那条独立路径。
-                stored_materials = _materials.normalize_materials(
-                    palette.get("materials")
-                )[0]
+                stored_materials = _materials.normalize_materials(palette.get("materials"))[0]
                 merged_custom = dict(stored_materials.get("custom_presets") or {})
                 merged_custom.update(clean_materials.get("custom_presets") or {})
                 clean_materials["custom_presets"] = merged_custom
                 # 传了自定义预设名却没带库（导出后重新导入的老面板）时，按合并结果补回标签。
                 raw_preset = str((materials_in or {}).get("preset") or "").strip()
-                if (
-                    raw_preset
-                    and raw_preset not in _materials.PRESET_IDS
-                    and raw_preset in merged_custom
-                ):
+                if raw_preset and raw_preset not in _materials.PRESET_IDS and raw_preset in merged_custom:
                     clean_materials["preset"] = raw_preset
                 palette["materials"] = clean_materials
                 # 材质警告是「已钳制生效」，不是「被拒绝」——不能塞进 errors，
@@ -1846,9 +1830,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
                     self._log("warning", f"apply_theme 材质被修正 —— {message}")
                 accepted += 1
             elif materials_in is not None:
-                errors.append(
-                    f"materials: 必须是对象，收到 {type(materials_in).__name__}"
-                )
+                errors.append(f"materials: 必须是对象，收到 {type(materials_in).__name__}")
 
             palette["updated_at"] = _now_iso()
             palette["schema"] = SCHEMA_VERSION
@@ -1870,8 +1852,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
             self._log("warning", f"背景图回收失败（忽略）：{exc}")
         self._log(
             "info",
-            "neko_theme_studio 已启动，调色板 "
-            f"({len(palette['vars'])} 亮色 / {len(palette['dark_vars'])} 暗色变量)",
+            f"neko_theme_studio 已启动，调色板 ({len(palette['vars'])} 亮色 / {len(palette['dark_vars'])} 暗色变量)",
         )
         # Scheduling changes the studio draft only; native activation remains an
         # explicit user import in the main application.
@@ -1937,6 +1918,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
 
     # ------------------------------------------------------------- entries
 
+    @ui.action(id="repair_app")
     @plugin_entry(
         id="repair_app",
         name=tr("entries.repair_app.name", default="修复应用侧集成"),
@@ -1958,6 +1940,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
     async def repair_app(self, dry_run: Any = False, **_):
         return Ok({**self._native_status(), "dry_run": _coerce_bool(dry_run)})
 
+    @ui.action(id="detach_theme")
     @plugin_entry(
         id="detach_theme",
         name=tr("entries.detach_theme.name", default="卸载应用侧主题"),
@@ -1969,9 +1952,15 @@ class NekoThemeStudioPlugin(NekoPluginBase):
         input_schema={"type": "object", "properties": {}},
     )
     async def detach_theme(self, **_):
-        return Ok({**self._native_status(), "detached": False,
-                   "detail": "插件不再修改宿主；请在主站主题包页面停用已导入的主题。"})
+        return Ok(
+            {
+                **self._native_status(),
+                "detached": False,
+                "detail": "插件不再修改宿主；请在主站主题包页面停用已导入的主题。",
+            }
+        )
 
+    @ui.action(id="restore_theme_patch")
     @plugin_entry(
         id="restore_theme_patch",
         name=tr("entries.restore_theme_patch.name", default="重新接入应用侧主题"),
@@ -1982,17 +1971,26 @@ class NekoThemeStudioPlugin(NekoPluginBase):
         input_schema={"type": "object", "properties": {}},
     )
     async def restore_theme_patch(self, **_):
-            return Ok({**self._native_status(), "restored": False,
-                   "detail": "请生成 ZIP 并在主站主题包页面导入。"})
+        return Ok({**self._native_status(), "restored": False, "detail": "请生成 ZIP 并在主站主题包页面导入。"})
 
     def _native_settings_url(self) -> str:
-        try:
-            parts = urllib.parse.urlsplit(str(self.service.url))
-        except Exception:  # noqa: BLE001 — service may be disabled by the user
-            return ""
-        if parts.scheme not in {"http", "https"} or not parts.netloc:
-            return ""
-        return f"{parts.scheme}://{parts.netloc}/settings/theme-packages"
+        # A relative plugin service URL says nothing about the host origin.
+        # Only use an absolute URL explicitly supplied by the host context.
+        for attribute in (
+            "native_settings_url",
+            "theme_packages_settings_url",
+            "settings_url",
+        ):
+            value = getattr(self.ctx, attribute, "")
+            if not isinstance(value, str):
+                continue
+            try:
+                parts = urllib.parse.urlsplit(value.strip())
+            except ValueError:
+                continue
+            if parts.scheme in {"http", "https"} and parts.netloc and not parts.username and not parts.password:
+                return value.strip()
+        return ""
 
     def _native_status(self) -> dict[str, Any]:
         can_install = getattr(getattr(self, "ctx", None), "theme_packages", None) is not None
@@ -2004,9 +2002,11 @@ class NekoThemeStudioPlugin(NekoPluginBase):
                 "can_export": True,
                 "can_install": can_install,
                 "can_activate": can_install,
+                "can_open_settings": bool(self._native_settings_url()),
             },
         }
 
+    @ui.action(id="get_native_status")
     @plugin_entry(
         id="get_native_status",
         name=tr("entries.get_native_status.name", default="读取原生导入状态"),
@@ -2016,10 +2016,13 @@ class NekoThemeStudioPlugin(NekoPluginBase):
     async def get_native_status(self, **_):
         return Ok(self._native_status())
 
+    @ui.action(id="open_native_settings")
     @plugin_entry(
         id="open_native_settings",
         name=tr("entries.open_native_settings.name", default="打开原生主题包设置"),
-        description=tr("entries.open_native_settings.description", default="返回主站主题包设置页 URL，便于手动管理已安装主题。"),
+        description=tr(
+            "entries.open_native_settings.description", default="返回主站主题包设置页 URL，便于手动管理已安装主题。"
+        ),
         input_schema={"type": "object", "properties": {}},
     )
     async def open_native_settings(self, **_):
@@ -2028,42 +2031,54 @@ class NekoThemeStudioPlugin(NekoPluginBase):
             return Err(SdkError("主站服务未启用，请手动打开 N.E.K.O 的「设置 → 主题包」。"))
         return Ok({"url": url})
 
+    @ui.action(id="build_theme_package")
     @plugin_entry(
         id="build_theme_package",
         name=tr("entries.build_theme_package.name", default="生成原生主题包"),
-        description=tr("entries.build_theme_package.description", default="把当前调色板打包为原生 v2 ZIP，下载后在主站主题包页面导入。"),
+        description=tr(
+            "entries.build_theme_package.description",
+            default="把当前调色板打包为原生 v2 ZIP，下载后在主站主题包页面导入。",
+        ),
         input_schema={
             "type": "object",
             "properties": {
-                "theme_id": {"type": "string"}, "id": {"type": "string"},
-                "name": {"type": "string"}, "author": {"type": "string"},
-                "version": {"type": "string"}, "description": {"type": "string"},
+                "theme_id": {"type": "string"},
+                "id": {"type": "string"},
+                "name": {"type": "string"},
+                "author": {"type": "string"},
+                "version": {"type": "string"},
+                "description": {"type": "string"},
             },
         },
     )
     async def build_theme_package(
-        self, theme_id: Any = "", id: Any = "", name: Any = "",
-        author: Any = "N.E.K.O Theme Studio", version: Any = "1.0.0",
-        description: Any = "", **_,
+        self,
+        theme_id: Any = "",
+        id: Any = "",
+        name: Any = "",
+        author: Any = "N.E.K.O Theme Studio",
+        version: Any = "1.0.0",
+        description: Any = "",
+        **_,
     ):
         try:
-            theme_name, vars_map, dark_map, materials_map = self._current_or_saved(
-                str(theme_id or "").strip()
-            )
+            theme_name, vars_map, dark_map, materials_map = self._current_or_saved(str(theme_id or "").strip())
             if isinstance(name, str) and name.strip():
                 theme_name = _clip_name(name.strip(), theme_name)
-            palette = {**self._read_unlocked(), "name": theme_name,
-                       "vars": vars_map, "dark_vars": dark_map}
+            palette = {**self._read_unlocked(), "name": theme_name, "vars": vars_map, "dark_vars": dark_map}
             if materials_map is not None:
                 palette["materials"] = materials_map
             palette = self._with_material_vars(palette)
             for key in ("vars", "dark_vars"):
-                palette[key] = {**palette[key], **palette.get("material_vars", {}).get(
-                    "light" if key == "vars" else "dark", {})}
+                palette[key] = {
+                    **palette[key],
+                    **palette.get("material_vars", {}).get("light" if key == "vars" else "dark", {}),
+                }
             result = self._native_package_result(
                 palette,
                 package_id=str(id),
-                author=str(author)[:80], version=str(version)[:32],
+                author=str(author)[:80],
+                version=str(version)[:32],
                 description=str(description)[:500],
             )
             return Ok(result)
@@ -2079,33 +2094,48 @@ class NekoThemeStudioPlugin(NekoPluginBase):
 
     def _native_package_result(self, palette: dict[str, Any], **metadata: Any) -> dict[str, Any]:
         package = _native_package.encode_package(
-            palette, image_loader=self._load_native_image,
-            package_id=str(metadata.pop("package_id", "")), **metadata,
+            palette,
+            image_loader=self._load_native_image,
+            package_id=str(metadata.pop("package_id", "")),
+            **metadata,
         )
         return {
             **package,
             **self._native_status(),
-            "state": self._read_unlocked(),
+            # Callers pass the palette snapshot they just saved. Never re-read
+            # disk here: a concurrent write could otherwise make the package,
+            # enabled state and returned state disagree.
+            "state": self._with_material_vars(palette),
         }
 
-    async def _activate_current_theme(self) -> dict[str, Any]:
-        """Install the just-saved palette through the official SDK namespace."""
+    async def _activate_current_theme(self, palette: dict[str, Any]) -> dict[str, Any]:
+        """Install the saved snapshot; the SDK's second argument enables effects."""
         namespace = getattr(getattr(self, "ctx", None), "theme_packages", None)
         if namespace is None:
             return {"activated": False, "reason": "sdk_unavailable"}
         try:
-            package = self._native_package_result(
-                self._with_material_vars(self._read_unlocked())
-            )
+            snapshot = self._with_material_vars(palette)
+            enabled = bool(snapshot.get("enabled", True))
+            # Disabling must still install a valid empty package through the
+            # official parser; passing enabled=False only disables effects.
+            package = self._native_package_result(snapshot if enabled else {})
             package_bytes = base64.b64decode(package["package_b64"], validate=True)
-            enabled = bool(self._read_unlocked().get("enabled", True))
             installed = await namespace.install_and_activate(
                 package_bytes,
-                enabled,
+                True,
                 sha256=package["sha256"],
             )
+            if isinstance(installed, dict) and installed.get("ok") is False:
+                message = str(installed.get("error") or installed.get("message") or "宿主拒绝了主题包")
+                self._log("warning", f"主题已保存，但自动启用失败：{message}")
+                return {
+                    "activated": False,
+                    "activation_error": message,
+                    "install_result": installed,
+                }
             return {
                 "activated": True,
+                "enabled": enabled,
                 "theme_package": {
                     "filename": package["filename"],
                     "sha256": package["sha256"],
@@ -2117,6 +2147,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
             self._log("warning", f"主题已保存，但自动启用失败：{exc}")
             return {"activated": False, "activation_error": str(exc)}
 
+    @ui.action(id="get_theme")
     @plugin_entry(
         id="get_theme",
         name=tr("entries.get_theme.name", default="读取当前主题"),
@@ -2133,6 +2164,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
         except Exception as exc:  # noqa: BLE001
             return Err(SdkError(f"读取主题失败：{exc}"))
 
+    @ui.action(id="material_spec")
     @plugin_entry(
         id="material_spec",
         name=tr("entries.material_spec.name", default="读取材质参数表"),
@@ -2169,25 +2201,21 @@ class NekoThemeStudioPlugin(NekoPluginBase):
                         for param in _materials.PARAMS
                     ],
                     "sections": [
-                        {"id": section, "label": _materials.SECTION_LABELS[section]}
-                        for section in _materials.SECTIONS
+                        {"id": section, "label": _materials.SECTION_LABELS[section]} for section in _materials.SECTIONS
                     ],
                     "components": [
-                        {"id": comp, "label": _materials.COMPONENT_LABELS[comp]}
-                        for comp in _materials.COMPONENTS
+                        {"id": comp, "label": _materials.COMPONENT_LABELS[comp]} for comp in _materials.COMPONENTS
                     ],
                     "component_params": list(_materials.COMPONENT_PARAMS),
                     "quality": [
-                        {"id": mode, "label": _materials.QUALITY_LABELS[mode]}
-                        for mode in _materials.QUALITY_MODES
+                        {"id": mode, "label": _materials.QUALITY_LABELS[mode]} for mode in _materials.QUALITY_MODES
                     ],
                     # 六套内置 + custom 一共七张卡：custom 不是「另存的一套值」，
                     # 而是「回到参数默认值」，所以它的 params 是默认表而不是空表。
                     "presets": {
                         preset_id: {
                             "label": _materials.PRESET_LABELS[preset_id],
-                            "params": _materials.PRESETS.get(preset_id)
-                            or _materials._blank_params(),
+                            "params": _materials.PRESETS.get(preset_id) or _materials._blank_params(),
                         }
                         for preset_id in _materials.PRESET_IDS
                     },
@@ -2196,15 +2224,14 @@ class NekoThemeStudioPlugin(NekoPluginBase):
                     "blur_levels": dict(_materials.BLUR_LEVELS),
                     # 用户自存的预设：面板按名字列卡片，切换时后端按整套参数铺底，
                     # 与内置预设走同一条 apply_materials 分支。
-                    "custom_presets": dict(
-                        _materials.normalize_materials(current)[0].get("custom_presets") or {}
-                    ),
+                    "custom_presets": dict(_materials.normalize_materials(current)[0].get("custom_presets") or {}),
                     "current": current,
                 }
             )
         except Exception as exc:  # noqa: BLE001
             return Err(SdkError(f"读取材质参数表失败：{exc}"))
 
+    @ui.action(id="preview_materials")
     @plugin_entry(
         id="preview_materials",
         name=tr("entries.preview_materials.name", default="预览材质变量"),
@@ -2255,6 +2282,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
         except Exception as exc:  # noqa: BLE001
             return Err(SdkError(f"编译材质变量失败：{exc}"))
 
+    @ui.action(id="save_material_preset")
     @plugin_entry(
         id="save_material_preset",
         name=tr("entries.save_material_preset.name", default="保存自定义材质预设"),
@@ -2262,7 +2290,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
             "entries.save_material_preset.description",
             default=(
                 "把当前五节材质参数存成一份命名预设（custom_presets），预设列表里即可一键切换。",
-                "传入 materials 时以传入值为准（等于「保存并应用」）。"
+                "传入 materials 时以传入值为准（等于「保存并应用」）。",
             ),
         ),
         input_schema={
@@ -2293,16 +2321,19 @@ class NekoThemeStudioPlugin(NekoPluginBase):
             if errors:
                 return Err(SdkError("；".join(errors)))
             current = palette.get("materials") or {}
-            return Ok({
-                "name": title,
-                "names": sorted((current.get("custom_presets") or {}).keys()),
-                "materials": current,
-            })
+            return Ok(
+                {
+                    "name": title,
+                    "names": sorted((current.get("custom_presets") or {}).keys()),
+                    "materials": current,
+                }
+            )
         except _ThemeUnreadable as exc:
             return Err(SdkError(str(exc)))
         except Exception as exc:  # noqa: BLE001
             return Err(SdkError(f"保存自定义预设失败：{exc}"))
 
+    @ui.action(id="delete_material_preset")
     @plugin_entry(
         id="delete_material_preset",
         name=tr("entries.delete_material_preset.name", default="删除自定义材质预设"),
@@ -2338,16 +2369,19 @@ class NekoThemeStudioPlugin(NekoPluginBase):
                 palette["updated_at"] = _now_iso()
                 self._write_unlocked(palette)
             current = palette.get("materials") or {}
-            return Ok({
-                "deleted": title,
-                "names": sorted((current.get("custom_presets") or {}).keys()),
-                "materials": current,
-            })
+            return Ok(
+                {
+                    "deleted": title,
+                    "names": sorted((current.get("custom_presets") or {}).keys()),
+                    "materials": current,
+                }
+            )
         except _ThemeUnreadable as exc:
             return Err(SdkError(str(exc)))
         except Exception as exc:  # noqa: BLE001
             return Err(SdkError(f"删除自定义预设失败：{exc}"))
 
+    @ui.action(id="loader_report")
     @plugin_entry(
         id="loader_report",
         name=tr("entries.loader_report.name", default="加载器诊断"),
@@ -2406,8 +2440,19 @@ class NekoThemeStudioPlugin(NekoPluginBase):
         raw_root = report.get("rootInfo")
         root_clean: dict[str, str] = {}
         if isinstance(raw_root, dict):
-            for key in ("className", "inline", "bg", "bgi", "bf", "hits", "rect", "opacity",
-                        "visibility", "display", "zIndex"):
+            for key in (
+                "className",
+                "inline",
+                "bg",
+                "bgi",
+                "bf",
+                "hits",
+                "rect",
+                "opacity",
+                "visibility",
+                "display",
+                "zIndex",
+            ):
                 if raw_root.get(key):
                     root_clean[key] = str(raw_root.get(key))[:400]
         raw_shell = report.get("shellInfo")
@@ -2463,28 +2508,31 @@ class NekoThemeStudioPlugin(NekoPluginBase):
                 past = old.get("history")
                 if isinstance(past, list):
                     payload["history"] = past[-19:]
-            payload["history"].append({
-                "at": received_at,
-                "page": payload["page"],
-                "loader_version": payload["loader_version"],
-                "nts_vars": payload["nts_vars"],
-                "mt_vars": payload["mt_vars"],
-                "rules": payload["rules"],
-                "focus_rules": payload["focus_rules"],
-                "attrs": payload["attrs"],
-                "errors": payload["errors"],
-                "under_glow": sample_clean.get("--nts-mt-under-glow", ""),
-                "rim_img": sample_clean.get("--nts-mt-rim-img", "")[:80],
-                "comp_matched": payload["comp_matched"],
-                "bg_c": sample_clean.get("--nts-mt-bg-c", "")[:60],
-                "elem_bg": elem_clean.get("background-color", ""),
-                "elem_filter": elem_clean.get("backdrop-filter", "")[:60],
-            })
+            payload["history"].append(
+                {
+                    "at": received_at,
+                    "page": payload["page"],
+                    "loader_version": payload["loader_version"],
+                    "nts_vars": payload["nts_vars"],
+                    "mt_vars": payload["mt_vars"],
+                    "rules": payload["rules"],
+                    "focus_rules": payload["focus_rules"],
+                    "attrs": payload["attrs"],
+                    "errors": payload["errors"],
+                    "under_glow": sample_clean.get("--nts-mt-under-glow", ""),
+                    "rim_img": sample_clean.get("--nts-mt-rim-img", "")[:80],
+                    "comp_matched": payload["comp_matched"],
+                    "bg_c": sample_clean.get("--nts-mt-bg-c", "")[:60],
+                    "elem_bg": elem_clean.get("background-color", ""),
+                    "elem_filter": elem_clean.get("backdrop-filter", "")[:60],
+                }
+            )
             _write_json_atomic(target, payload)
             return Ok({"path": str(target), "received_at": received_at})
         except OSError as exc:
             return Err(f"写入诊断记录失败：{exc}")
 
+    @ui.action(id="apply_theme")
     @plugin_entry(
         id="apply_theme",
         name=tr("entries.apply_theme.name", default="应用主题"),
@@ -2532,9 +2580,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
                 return Err(SdkError(_permission_hint(exc)))
             return Err(SdkError(f"写入主题失败：{exc}"))
 
-        gave_input = any(
-            x is not None for x in (vars, dark_vars, name, enabled, materials)
-        )
+        gave_input = any(x is not None for x in (vars, dark_vars, name, enabled, materials))
 
         if errors:
             # 合法部分已落盘；把被拒绝的条目如实回传给面板展示。
@@ -2544,13 +2590,14 @@ class NekoThemeStudioPlugin(NekoPluginBase):
                 # 否则调用方只看 status 会以为写成功了。
                 return Err(SdkError("没有写入任何改动：" + "；".join(errors)))
             result = self._native_package_result(palette)
-            result.update(await self._activate_current_theme())
+            result.update(await self._activate_current_theme(palette))
             result["rejected"] = errors
             return Ok(result)
         result = self._native_package_result(palette)
-        result.update(await self._activate_current_theme())
+        result.update(await self._activate_current_theme(palette))
         return Ok(result)
 
+    @ui.action(id="reset_theme")
     @plugin_entry(
         id="reset_theme",
         name=tr("entries.reset_theme.name", default="恢复默认主题"),
@@ -2567,11 +2614,12 @@ class NekoThemeStudioPlugin(NekoPluginBase):
                 palette["updated_at"] = _now_iso()
                 self._write_unlocked(palette)
             result = self._native_package_result(palette)
-            result.update(await self._activate_current_theme())
+            result.update(await self._activate_current_theme(palette))
             return Ok(result)
         except Exception as exc:  # noqa: BLE001
             return Err(SdkError(f"恢复默认主题失败：{exc}"))
 
+    @ui.action(id="export_theme")
     @plugin_entry(
         id="export_theme",
         name=tr("entries.export_theme.name", default="导出主题"),
@@ -2588,14 +2636,14 @@ class NekoThemeStudioPlugin(NekoPluginBase):
         except Exception as exc:  # noqa: BLE001
             return Err(SdkError(f"导出主题失败：{exc}"))
 
+    @ui.action(id="theme_json")
     @plugin_entry(
         id="theme_json",
         name=tr("entries.theme_json.name", default="复制主题 JSON"),
         description=tr(
             "entries.theme_json.description",
             default=(
-                "把仓库里或内置的一套主题导出成可分享的纯文本 JSON；"
-                "引用背景图的变量会被摘掉（图片无法放进文本）。"
+                "把仓库里或内置的一套主题导出成可分享的纯文本 JSON；引用背景图的变量会被摘掉（图片无法放进文本）。"
             ),
         ),
         input_schema={
@@ -2622,11 +2670,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
         try:
             record = self._load_library_item(theme_id)
             raw_vars = record.get("vars") if isinstance(record.get("vars"), dict) else {}
-            raw_dark = (
-                record.get("dark_vars")
-                if isinstance(record.get("dark_vars"), dict)
-                else {}
-            )
+            raw_dark = record.get("dark_vars") if isinstance(record.get("dark_vars"), dict) else {}
             # 图片没法变成文本：先数出这套主题引用了哪些图（去重后的文件名），
             # 再把对应变量从导出的 JSON 里摘掉。
             # 必须在 _validate_palette **之前**从原始记录里数：内置主题存的是可移植的
@@ -2645,9 +2689,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
                     basename = match.group(1).replace("\\", "/").rsplit("/", 1)[-1]
                     if basename:
                         image_names.add(basename)
-            clean_vars, clean_dark, _errors = _validate_palette(
-                record.get("vars"), record.get("dark_vars")
-            )
+            clean_vars, clean_dark, _errors = _validate_palette(record.get("vars"), record.get("dark_vars"))
             for mapping in (clean_vars, clean_dark):
                 for key in [k for k in mapping if k in image_keys]:
                     mapping.pop(key, None)
@@ -2665,9 +2707,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
             # 塞进 JSON 只会让贴出来的内容翻几倍，且对方导入后也不会生效。
             record_materials = record.get("materials")
             if isinstance(record_materials, dict):
-                clean_materials, _material_warnings = _materials.normalize_materials(
-                    record_materials
-                )
+                clean_materials, _material_warnings = _materials.normalize_materials(record_materials)
                 if clean_materials.get("enabled"):
                     payload["materials"] = clean_materials
             text = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True)
@@ -2686,6 +2726,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
             }
         )
 
+    @ui.action(id="import_theme")
     @plugin_entry(
         id="import_theme",
         name=tr("entries.import_theme.name", default="导入主题"),
@@ -2699,8 +2740,8 @@ class NekoThemeStudioPlugin(NekoPluginBase):
                 "payload": {
                     "type": "string",
                     "minLength": 2,
-                    "maxLength": IMPORT_MAX_CHARS,
-                    "description": "调色板 JSON 文本",
+                    "maxLength": _native_package.MAX_BYTES * 4 // 3 + 8,
+                    "description": "调色板 JSON 文本或原生 v2 主题包 base64",
                 }
             },
             "required": ["payload"],
@@ -2712,12 +2753,11 @@ class NekoThemeStudioPlugin(NekoPluginBase):
         text = payload.strip()
         if not text:
             return Err(SdkError("导入内容为空。"))
-        if len(text) > IMPORT_MAX_CHARS:
-            native_limit = _native_package.MAX_BYTES * 4 // 3 + 8
-            if not text.startswith("UEsDB") or len(text) > native_limit:
-                return Err(SdkError(
-                    f"导入内容过长（{len(text)} 字符，上限 {native_limit}）。"
-                ))
+        if text.startswith("{") and len(text) > IMPORT_MAX_CHARS:
+            return Err(SdkError(f"调色板 JSON 过长（{len(text)} 字符，上限 {IMPORT_MAX_CHARS}）。"))
+        native_limit = _native_package.MAX_BYTES * 4 // 3 + 8
+        if not text.startswith("{") and len(text) > native_limit:
+            return Err(SdkError(f"原生主题包过长（{len(text)} 字符，上限 {native_limit}）。"))
 
         native_images: dict[str, bytes] = {}
         try:
@@ -2751,9 +2791,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
                 clean_dark, gone_dark = self._without_missing_images(clean_dark)
                 for gone in (gone_light, gone_dark):
                     for key in gone:
-                        errors = list(errors) + [
-                            f"{key}: 引用的背景图已不存在，已回退原生"
-                        ]
+                        errors = list(errors) + [f"{key}: 引用的背景图已不存在，已回退原生"]
 
                 # 全被拒 = 这次导入没有任何可用内容。旧实现在这里照样写盘，
                 # 结果「导入成功」却把用户原来的调色板清空（变量全丢、名字还改了）。
@@ -2770,8 +2808,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
                 )
                 if not clean_vars and not clean_dark and not has_material:
                     raise SdkError(
-                        "导入内容里没有可用的变量（变量名或取值都不被识别），"
-                        "已取消导入，当前调色板没有改动。"
+                        "导入内容里没有可用的变量（变量名或取值都不被识别），已取消导入，当前调色板没有改动。"
                     )
 
                 old_light = set(palette["vars"])
@@ -2813,12 +2850,10 @@ class NekoThemeStudioPlugin(NekoPluginBase):
                 "rejected": errors,
                 "cleared": cleared,
             }
-            result.update(await self._activate_current_theme())
-            return Ok(
-                result
-            )
+            result.update(await self._activate_current_theme(palette))
+            return Ok(result)
         result = {**self._with_material_vars(palette), "cleared": cleared}
-        result.update(await self._activate_current_theme())
+        result.update(await self._activate_current_theme(palette))
         return Ok(result)
 
     # ------------------------------------------------------- 主题仓库 / 背景图
@@ -2839,7 +2874,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
     # -- 「按时段自动换主题」排程 -----------------------------------------
 
     def _schedule_path(self) -> Path:
-        return self.static_dir / SCHEDULE_FILE_NAME
+        return self.data_dir / SCHEDULE_FILE_NAME
 
     def _schedule_defaults(self) -> dict[str, Any]:
         # schema 2：多了 weekend_zones（周末另一套时段表）。schema 1 的文件读进来
@@ -2970,9 +3005,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
             self._log("warning", f"schedule.json 不是合法 JSON（{exc}），按未启用处理")
             return self._schedule_defaults()
         dropped: list[dict[str, Any]] = []
-        schedule, errors = self._normalize_schedule(
-            raw, strict=False, dropped=dropped, drop_missing=drop_missing
-        )
+        schedule, errors = self._normalize_schedule(raw, strict=False, dropped=dropped, drop_missing=drop_missing)
         self._schedule_stale = dropped
         # 去抖：后台线程每 30 秒读一次这份文件，而失效时段不会因为「读」而被改写，
         # 所以同一组错误会一直被读到。以前这里每 30 秒写一条 warning（一天 2880 条），
@@ -3141,9 +3174,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
             return
         self._schedule_started = True
         self._schedule_stop = False
-        threading.Thread(
-            target=self._run_schedule_worker, name="nts-schedule", daemon=True
-        ).start()
+        threading.Thread(target=self._run_schedule_worker, name="nts-schedule", daemon=True).start()
 
     def _ensure_dirs(self) -> None:
         """Ensure mutable data directories exist; never create plugin static files."""
@@ -3176,12 +3207,25 @@ class NekoThemeStudioPlugin(NekoPluginBase):
                     shutil.copy2(source, destination)
                 except OSError as exc:
                     self._log("warning", f"迁移旧版资产失败 {source.name}：{exc}")
+        # The scheduler is mutable user data too. Preserve the shipped legacy
+        # file for rollback, but never write back into the static directory.
+        legacy_schedule = self.static_dir / SCHEDULE_FILE_NAME
+        schedule = self._schedule_path()
+        if legacy_schedule.is_file() and not schedule.exists():
+            try:
+                shutil.copy2(legacy_schedule, schedule)
+            except OSError as exc:
+                self._log("warning", f"迁移旧版排程失败：{exc}")
 
     def _background_url(self, filename: str) -> str:
         data = (self._backgrounds_dir() / filename).read_bytes()
-        mime = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg",
-                "webp": "image/webp", "gif": "image/gif"}.get(
-                    Path(filename).suffix.lower().lstrip("."), "application/octet-stream")
+        mime = {
+            "png": "image/png",
+            "jpg": "image/jpeg",
+            "jpeg": "image/jpeg",
+            "webp": "image/webp",
+            "gif": "image/gif",
+        }.get(Path(filename).suffix.lower().lstrip("."), "application/octet-stream")
         return f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
 
     @staticmethod
@@ -3189,10 +3233,11 @@ class NekoThemeStudioPlugin(NekoPluginBase):
         """Extract an embedded image's content-addressed filename."""
         if not isinstance(value, str):
             return ""
-        match = re.fullmatch(r"data:image/(png|jpe?g|webp|gif);base64,([A-Za-z0-9+/=\s]+)", value)
+        value = _data_image_in_value(value)
+        match = RE_DATA_IMAGE_VALUE.fullmatch(value)
         if match:
             try:
-                data = base64.b64decode(match.group(2), validate=False)
+                data = base64.b64decode(value.split(",", 1)[1], validate=True)
                 digest = hashlib.sha256(data).hexdigest()[:16]
                 ext = "jpg" if match.group(1) == "jpeg" else match.group(1)
                 return f"{digest}.{ext}"
@@ -3228,9 +3273,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
         dropped = []
         for key, value in mapping.items():
             name = self._image_filename_in_value(value)
-            if name and RE_BG_NAME.match(name) and not (
-                self._backgrounds_dir() / name
-            ).is_file():
+            if name and RE_BG_NAME.match(name) and not (self._backgrounds_dir() / name).is_file():
                 dropped.append(str(key))
                 continue
             clean[key] = value
@@ -3276,6 +3319,24 @@ class NekoThemeStudioPlugin(NekoPluginBase):
         referenced = set()
         for text in texts:
             referenced.update(RE_BG_REF_TEXT.findall(text))
+            # Data-URL backgrounds live only in JSON values, not in a
+            # backgrounds/<hash> path. Parse every string value so restart GC
+            # can recover the same content-addressed filename as upload.
+            try:
+                document = json.loads(text)
+            except (ValueError, TypeError, RecursionError):
+                continue
+            pending = [document]
+            while pending:
+                value = pending.pop()
+                if isinstance(value, dict):
+                    pending.extend(value.values())
+                elif isinstance(value, list):
+                    pending.extend(value)
+                elif isinstance(value, str):
+                    filename = self._image_filename_in_value(value)
+                    if filename:
+                        referenced.add(filename)
         removed = []
         # 删除改为「移入 .trash」而不是 unlink：误删时用户还能自己捞回来，
         # 也避免云同步/杀软占用句柄导致的半删除状态。
@@ -3303,9 +3364,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
         if not data:
             raise SdkError("图片内容为空。")
         if len(data) > IMAGE_MAX_BYTES:
-            raise SdkError(
-                f"图片过大（{len(data)} 字节，上限 {IMAGE_MAX_BYTES} 字节）。"
-            )
+            raise SdkError(f"图片过大（{len(data)} 字节，上限 {IMAGE_MAX_BYTES} 字节）。")
         ext = _image_extension(data)
         if not ext:
             raise SdkError("不支持的图片格式（只接受 png / jpg / webp / gif）。")
@@ -3320,9 +3379,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
                 # tmp 名必须唯一：排程线程 apply 与面板 list_themes/import_background
                 # 可能同时落同一张图，共用一个 <hash>.tmp 时先完成的一方 replace 之后，
                 # 另一方就找不到自己的 tmp（报「保存图片失败」），还会残留 .tmp 文件。
-                tmp = target.with_name(
-                    f"{target.name}.{os.getpid()}-{threading.get_ident()}.tmp"
-                )
+                tmp = target.with_name(f"{target.name}.{os.getpid()}-{threading.get_ident()}.tmp")
                 try:
                     tmp.write_bytes(data)
                     # os.replace 在 Windows 上会被「目标正被替换 / 杀软正在扫描」顶掉
@@ -3369,9 +3426,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
                 continue
             if not isinstance(raw, dict):
                 continue
-            clean_vars, clean_dark, errors = _validate_palette(
-                raw.get("vars"), raw.get("dark_vars")
-            )
+            clean_vars, clean_dark, errors = _validate_palette(raw.get("vars"), raw.get("dark_vars"))
             if errors:
                 self._log("warning", f"仓库条目 {path.name} 有 {len(errors)} 条被忽略")
             items.append(
@@ -3381,18 +3436,14 @@ class NekoThemeStudioPlugin(NekoPluginBase):
                     "saved_at": _fmt_saved_at(raw.get("saved_at")),
                     "light": len(clean_vars),
                     "dark": len(clean_dark),
-                    "has_image": bool(
-                        self._image_refs(clean_vars)
-                        or self._image_refs(clean_dark)
-                    ),
+                    "has_image": bool(self._image_refs(clean_vars) or self._image_refs(clean_dark)),
                     "builtin": False,
-                    "note": (raw.get("note").strip()[:120]
-                             if isinstance(raw.get("note"), str) else ""),
+                    "note": (raw.get("note").strip()[:120] if isinstance(raw.get("note"), str) else ""),
                     "tags": [
-                        tag.strip()[:12]
-                        for tag in (raw.get("tags") or [])[:4]
-                        if isinstance(tag, str) and tag.strip()
-                    ] if isinstance(raw.get("tags"), list) else [],
+                        tag.strip()[:12] for tag in (raw.get("tags") or [])[:4] if isinstance(tag, str) and tag.strip()
+                    ]
+                    if isinstance(raw.get("tags"), list)
+                    else [],
                     "family": _preset_family(raw, clean_vars, clean_dark),
                     "preview": _preset_preview(clean_vars, clean_dark),
                     "material": _material_badge(raw.get("materials")),
@@ -3469,12 +3520,8 @@ class NekoThemeStudioPlugin(NekoPluginBase):
                 continue
             if not isinstance(raw, dict):
                 continue
-            local = self._rewrite_archive_refs(
-                raw, {}, label=f"内置主题 {path.stem}", from_presets=True
-            )
-            clean_vars, clean_dark, errors = _validate_palette(
-                local.get("vars"), local.get("dark_vars")
-            )
+            local = self._rewrite_archive_refs(raw, {}, label=f"内置主题 {path.stem}", from_presets=True)
+            clean_vars, clean_dark, errors = _validate_palette(local.get("vars"), local.get("dark_vars"))
             if errors:
                 self._log("warning", f"内置主题 {path.name} 有 {len(errors)} 条被忽略")
             tags_raw = raw.get("tags")
@@ -3492,10 +3539,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
                     "saved_at": "内置",
                     "light": len(clean_vars),
                     "dark": len(clean_dark),
-                    "has_image": bool(
-                        self._image_refs(clean_vars)
-                        or self._image_refs(clean_dark)
-                    ),
+                    "has_image": bool(self._image_refs(clean_vars) or self._image_refs(clean_dark)),
                     "builtin": True,
                     "note": note,
                     "tags": tags,
@@ -3555,9 +3599,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
         with _WRITE_LOCK:
             directory = self._library_dir()
             if len(list(directory.glob("*.json"))) >= LIBRARY_MAX_ITEMS:
-                raise SdkError(
-                    f"主题仓库已满（上限 {LIBRARY_MAX_ITEMS} 个），请先删除一些再保存。"
-                )
+                raise SdkError(f"主题仓库已满（上限 {LIBRARY_MAX_ITEMS} 个），请先删除一些再保存。")
             label = _clip_name(name, DEFAULT_THEME_NAME)
             slug = re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-") or "theme"
             base = f"{slug[:32]}-{datetime.now().strftime('%Y%m%d%H%M%S')}"
@@ -3576,9 +3618,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
             }
             # 材质随主题成套保存：切回这套主题时「配色 + 玻璃质感」必须一起回来，
             # 否则用户会看到「换个主题连材质都变了」。
-            clean_materials, _material_warnings = _materials.normalize_materials(
-                materials
-            )
+            clean_materials, _material_warnings = _materials.normalize_materials(materials)
             record["materials"] = clean_materials
             # 导入别人的主题时把作者写的简介/标签一起留住（面板「自定义」里会展示）。
             clean_note = _theme_note(note)
@@ -3606,9 +3646,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
             return record
 
     @staticmethod
-    def _theme_summary(
-        record: dict, *, light: int, dark: int, has_image: bool
-    ) -> dict:
+    def _theme_summary(record: dict, *, light: int, dark: int, has_image: bool) -> dict:
         return {
             "id": str(record.get("id") or ""),
             "name": _clip_name(record.get("name"), DEFAULT_THEME_NAME),
@@ -3680,9 +3718,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
             record["tags"] = clean_tags
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-            archive.writestr(
-                "theme.json", json.dumps(record, ensure_ascii=False, indent=2)
-            )
+            archive.writestr("theme.json", json.dumps(record, ensure_ascii=False, indent=2))
             archive.writestr("README.txt", ARCHIVE_README)
             for filename in sorted({item[1] for item in refs}):
                 path = self._backgrounds_dir() / filename
@@ -3708,9 +3744,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
                 continue
             if not isinstance(raw, dict):
                 continue
-            if not isinstance(raw.get("vars"), dict) or not isinstance(
-                raw.get("dark_vars"), dict
-            ):
+            if not isinstance(raw.get("vars"), dict) or not isinstance(raw.get("dark_vars"), dict):
                 continue
             theme_id = str(raw.get("id") or path.stem).strip()
             if not RE_THEME_ID.match(theme_id):
@@ -3748,14 +3782,8 @@ class NekoThemeStudioPlugin(NekoPluginBase):
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
             for record in records:
-                vars_map = {
-                    str(key): portable(value)
-                    for key, value in record["vars"].items()
-                }
-                dark_map = {
-                    str(key): portable(value)
-                    for key, value in record["dark_vars"].items()
-                }
+                vars_map = {str(key): portable(value) for key, value in record["vars"].items()}
+                dark_map = {str(key): portable(value) for key, value in record["dark_vars"].items()}
                 images.update(item[1] for item in self._image_refs(record["vars"]))
                 images.update(item[1] for item in self._image_refs(record["dark_vars"]))
                 doc = {
@@ -3785,22 +3813,15 @@ class NekoThemeStudioPlugin(NekoPluginBase):
                         "name": doc["name"],
                         "light": len(vars_map),
                         "dark": len(dark_map),
-                        "has_image": bool(
-                            self._image_refs(record["vars"])
-                            or self._image_refs(record["dark_vars"])
-                        ),
+                        "has_image": bool(self._image_refs(record["vars"]) or self._image_refs(record["dark_vars"])),
                     }
                 )
             for filename in sorted(images):
                 try:
-                    archive.write(
-                        self._backgrounds_dir() / filename, f"images/{filename}"
-                    )
+                    archive.write(self._backgrounds_dir() / filename, f"images/{filename}")
                 except OSError as exc:  # pragma: no cover
                     self._log("warning", f"备份图片失败（已跳过）{filename}：{exc}")
-            archive.writestr(
-                "manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2)
-            )
+            archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
             archive.writestr("README.txt", LIBRARY_ARCHIVE_README)
             count = len(manifest["themes"])
         payload = buffer.getvalue()
@@ -3815,9 +3836,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
         单条坏了只跳过它，不拒绝整个包（用户可能只是有一两条手改坏了）。
         """
         if len(data) > ARCHIVE_MAX_BYTES:
-            raise SdkError(
-                f"备份包过大（{len(data)} 字节，上限 {ARCHIVE_MAX_BYTES} 字节）。"
-            )
+            raise SdkError(f"备份包过大（{len(data)} 字节，上限 {ARCHIVE_MAX_BYTES} 字节）。")
         try:
             archive = zipfile.ZipFile(io.BytesIO(data))
         except zipfile.BadZipFile as exc:
@@ -3827,14 +3846,10 @@ class NekoThemeStudioPlugin(NekoPluginBase):
         with archive:
             infos = [info for info in archive.infolist() if not info.is_dir()]
             if len(infos) > ARCHIVE_MAX_ENTRIES:
-                raise SdkError(
-                    f"备份包条目过多（{len(infos)} 个，上限 {ARCHIVE_MAX_ENTRIES} 个）。"
-                )
+                raise SdkError(f"备份包条目过多（{len(infos)} 个，上限 {ARCHIVE_MAX_ENTRIES} 个）。")
             total = sum(info.file_size for info in infos)
             if total > ARCHIVE_MAX_UNCOMPRESSED:
-                raise SdkError(
-                    f"备份包解压后过大（{total} 字节，上限 {ARCHIVE_MAX_UNCOMPRESSED} 字节）。"
-                )
+                raise SdkError(f"备份包解压后过大（{total} 字节，上限 {ARCHIVE_MAX_UNCOMPRESSED} 字节）。")
             for info in infos:
                 name = info.filename.replace("\\", "/")
                 if name.startswith("images/"):
@@ -3858,10 +3873,8 @@ class NekoThemeStudioPlugin(NekoPluginBase):
             raise SdkError("备份包里没有任何主题（期望 themes/*.json）。")
         return items, images
 
-    def _rewrite_archive_refs(
-        self, raw: dict, images: dict, *, label: str, from_presets: bool = False
-    ) -> dict:
-        """把分享包里的图片落盘到本机，并把引用改写成绝对 URL。
+    def _rewrite_archive_refs(self, raw: dict, images: dict, *, label: str, from_presets: bool = False) -> dict:
+        """把分享包里的图片落盘到本机，并把引用改写成裸 data URL。
 
         ``from_presets=True`` 时，包内没带这张图会再去 ``presets/`` 里找 ——
         内置主题的图是**随插件一起发布**的，不是"缺失"，绝不能按第三方分享包
@@ -3872,13 +3885,14 @@ class NekoThemeStudioPlugin(NekoPluginBase):
         def rewrite(value: Any) -> Any:
             if not isinstance(value, str):
                 return value
-            if value.startswith("data:image/"):
+            data_url = _data_image_in_value(value)
+            if data_url or value.lstrip().lower().startswith("data:image/"):
                 try:
-                    payload = base64.b64decode(value.split(",", 1)[1], validate=True)
+                    payload = base64.b64decode(data_url.split(",", 1)[1], validate=True)
                     filename = self._save_background_bytes(payload, label=label)
                 except (ValueError, TypeError, IndexError, SdkError):
                     return ""
-                return f'url("{self._background_url(filename)}")'
+                return self._background_url(filename)
             match = RE_URL_ANY.search(value)
             if not match and re.fullmatch(r"images/[A-Za-z0-9._-]{1,80}", value):
                 match = re.fullmatch(r"images/([A-Za-z0-9._-]{1,80})", value)
@@ -3908,31 +3922,21 @@ class NekoThemeStudioPlugin(NekoPluginBase):
                 # —— 文件名就是内容哈希，同名必然同内容 —— 直接复用它。
                 # 不这么做的话，「复制导出的 JSON 再粘贴导入」会把用户自己的背景图
                 # 静默丢掉，只剩下颜色（真 bug，实测复现）。
-                if RE_BG_NAME.match(basename) and (
-                    self._backgrounds_dir() / basename
-                ).is_file():
-                    return f'url("{self._background_url(basename)}")'
+                if RE_BG_NAME.match(basename) and (self._backgrounds_dir() / basename).is_file():
+                    return self._background_url(basename)
                 # 确实没有这张图 → 整条丢弃（= 回退原生），绝不把别人的路径写进 theme.json。
                 self._log("warning", f"分享包里缺少图片 {basename}，该引用已丢弃")
                 return ""
             filename = self._save_background_bytes(payload, label=label)
-            return f'url("{self._background_url(filename)}")'
+            return self._background_url(filename)
 
         vars_in = raw.get("vars")
         dark_in = raw.get("dark_vars")
         out = {
             "schema": SCHEMA_VERSION,
             "name": _clip_name(raw.get("name"), DEFAULT_THEME_NAME),
-            "vars": (
-                {str(k): rewrite(v) for k, v in vars_in.items()}
-                if isinstance(vars_in, dict)
-                else {}
-            ),
-            "dark_vars": (
-                {str(k): rewrite(v) for k, v in dark_in.items()}
-                if isinstance(dark_in, dict)
-                else {}
-            ),
+            "vars": ({str(k): rewrite(v) for k, v in vars_in.items()} if isinstance(vars_in, dict) else {}),
+            "dark_vars": ({str(k): rewrite(v) for k, v in dark_in.items()} if isinstance(dark_in, dict) else {}),
         }
         # 材质整段原样带过来：它只含颜色/数值，不含图片引用，不需要 rewrite。
         # 落盘前的合法性由 _materials.normalize_materials 统一兜底。
@@ -3951,9 +3955,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
     def _parse_archive(self, data: bytes, *, label: str) -> tuple:
         """解析分享包（zip 或裸 JSON），返回 ``(调色板, 来源格式)``。"""
         if len(data) > ARCHIVE_MAX_BYTES:
-            raise SdkError(
-                f"分享包过大（{len(data)} 字节，上限 {ARCHIVE_MAX_BYTES} 字节）。"
-            )
+            raise SdkError(f"分享包过大（{len(data)} 字节，上限 {ARCHIVE_MAX_BYTES} 字节）。")
         if data[:4] != b"PK\x03\x04":
             # 裸 JSON（别人直接发 theme.json / 手工精简的 {"vars":{...}}）：
             # 走与 zip 包内 theme.json 相同的结构校验，再改写图片引用。
@@ -3967,15 +3969,10 @@ class NekoThemeStudioPlugin(NekoPluginBase):
         with archive:
             infos = archive.infolist()
             if len(infos) > ARCHIVE_MAX_ENTRIES:
-                raise SdkError(
-                    f"压缩包条目过多（{len(infos)} 个，上限 {ARCHIVE_MAX_ENTRIES}）。"
-                )
+                raise SdkError(f"压缩包条目过多（{len(infos)} 个，上限 {ARCHIVE_MAX_ENTRIES}）。")
             total = sum(info.file_size for info in infos)
             if total > ARCHIVE_MAX_UNCOMPRESSED:
-                raise SdkError(
-                    "压缩包解压后过大"
-                    f"（{total} 字节，上限 {ARCHIVE_MAX_UNCOMPRESSED}）。"
-                )
+                raise SdkError(f"压缩包解压后过大（{total} 字节，上限 {ARCHIVE_MAX_UNCOMPRESSED}）。")
             entries = {}
             for info in infos:
                 name = info.filename.replace("\\", "/")
@@ -3988,6 +3985,32 @@ class NekoThemeStudioPlugin(NekoPluginBase):
                     raise SdkError(f"压缩包里有重复文件名：{name}")
                 entries[name] = info.filename
 
+            native_v2 = False
+            if "manifest.json" in entries:
+                try:
+                    manifest = json.loads(
+                        archive.read(entries["manifest.json"]).decode("utf-8"),
+                    )
+                    native_v2 = isinstance(manifest, dict) and manifest.get("format_version") == 2
+                except (ValueError, TypeError, OSError, zipfile.BadZipFile):
+                    native_v2 = False
+            if native_v2:
+                try:
+                    parsed, native_images = _native_package.decode_package(data)
+                except (ValueError, TypeError, KeyError, zipfile.BadZipFile) as exc:
+                    raise SdkError(f"原生主题包无法解析：{exc}") from exc
+                if parsed.get("description"):
+                    parsed["note"] = parsed["description"]
+                parsed["tags"] = ["native-v2"]
+                return (
+                    self._rewrite_archive_refs(
+                        parsed,
+                        native_images,
+                        label="原生主题包",
+                    ),
+                    "native-v2",
+                )
+
             json_names = [n for n in entries if n.lower().endswith(".json")]
             json_names.sort(
                 key=lambda item: (
@@ -3996,13 +4019,9 @@ class NekoThemeStudioPlugin(NekoPluginBase):
                 )
             )
             if not json_names:
-                raise SdkError(
-                    "压缩包里没有 theme.json（主题分享包应包含一个 JSON 调色板）。"
-                )
+                raise SdkError("压缩包里没有 theme.json（主题分享包应包含一个 JSON 调色板）。")
             try:
-                parsed = json.loads(
-                    archive.read(entries[json_names[0]]).decode("utf-8", "replace")
-                )
+                parsed = json.loads(archive.read(entries[json_names[0]]).decode("utf-8", "replace"))
             except (ValueError, TypeError) as exc:
                 raise SdkError(f"压缩包里的 JSON 无法解析：{exc}") from exc
             if not isinstance(parsed, dict):
@@ -4017,6 +4036,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
 
     # ---------------------------------------------------------------- entries
 
+    @ui.action(id="list_themes")
     @plugin_entry(
         id="list_themes",
         name=tr("entries.list_themes.name", default="列出主题仓库"),
@@ -4033,6 +4053,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
             return Err(SdkError(f"列出主题仓库失败：{exc}"))
         return Ok({"count": len(items), "themes": items})
 
+    @ui.action(id="get_schedule")
     @plugin_entry(
         id="get_schedule",
         name=tr("entries.get_schedule.name", default="读取自动换主题排程"),
@@ -4082,6 +4103,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
             }
         )
 
+    @ui.action(id="save_schedule")
     @plugin_entry(
         id="save_schedule",
         name=tr("entries.save_schedule.name", default="保存自动换主题排程"),
@@ -4157,6 +4179,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
             }
         )
 
+    @ui.action(id="save_theme")
     @plugin_entry(
         id="save_theme",
         name=tr("entries.save_theme.name", default="保存到主题仓库"),
@@ -4196,22 +4219,11 @@ class NekoThemeStudioPlugin(NekoPluginBase):
             # 「点一下就把整套配色清空」的陷阱条目（旧版本已经能产生这种条目）。
             # 这里保存的是**整套配色**，一个可用变量都没有就没有可存的东西；
             # 只想存材质参数的用户走「材质预设」（save_material_preset），功能不缺。
-            _clean_vars, _clean_dark, _ignored = _validate_palette(
-                palette["vars"], palette["dark_vars"]
-            )
+            _clean_vars, _clean_dark, _ignored = _validate_palette(palette["vars"], palette["dark_vars"])
             if not _clean_vars and not _clean_dark:
-                return Err(
-                    SdkError(
-                        "当前主题没有任何可用的配色变量（可能刚恢复默认），"
-                        "先调几个颜色再保存到主题库。"
-                    )
-                )
+                return Err(SdkError("当前主题没有任何可用的配色变量（可能刚恢复默认），先调几个颜色再保存到主题库。"))
             record = self._save_library_item(
-                name=(
-                    name
-                    if isinstance(name, str) and name.strip()
-                    else palette["name"]
-                ),
+                name=(name if isinstance(name, str) and name.strip() else palette["name"]),
                 vars_map=palette["vars"],
                 dark_map=palette["dark_vars"],
                 # 简介/标签在保存时就能写：面板「保存」框里有「一句话简介」，
@@ -4228,10 +4240,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
             record,
             light=len(record["vars"]),
             dark=len(record["dark_vars"]),
-            has_image=bool(
-                self._image_refs(record["vars"])
-                or self._image_refs(record["dark_vars"])
-            ),
+            has_image=bool(self._image_refs(record["vars"]) or self._image_refs(record["dark_vars"])),
         )
         self._log("info", f"已保存到主题仓库：{summary['name']}（{summary['id']}）")
         return Ok({"saved": True, "theme": summary})
@@ -4257,17 +4266,13 @@ class NekoThemeStudioPlugin(NekoPluginBase):
         record["name"] = local["name"]
         with _WRITE_LOCK:
             palette = self._read_unlocked(strict=True)
-            clean_vars, clean_dark, errors = _validate_palette(
-                record.get("vars"), record.get("dark_vars")
-            )
+            clean_vars, clean_dark, errors = _validate_palette(record.get("vars"), record.get("dark_vars"))
             # 仓库条目可能引用一张后来被删掉的背景图；写进 theme.json 只会 404。
             clean_vars, gone_light = self._without_missing_images(clean_vars)
             clean_dark, gone_dark = self._without_missing_images(clean_dark)
             for gone in (gone_light, gone_dark):
                 for key in gone:
-                    errors = list(errors) + [
-                        f"{key}: 引用的背景图已不存在，已回退原生"
-                    ]
+                    errors = list(errors) + [f"{key}: 引用的背景图已不存在，已回退原生"]
             if not clean_vars and not clean_dark:
                 # 旧版本允许保存空调色板，仓库里可能已经躺着这种条目。直接应用会
                 # 把用户当前配色整片清空（面板只显示「已应用」），必须在写盘前拦住。
@@ -4281,16 +4286,15 @@ class NekoThemeStudioPlugin(NekoPluginBase):
             # 老条目没有 materials 字段 → 保持用户当前材质不动（不要顺手清成默认）。
             record_materials = record.get("materials")
             # 材质锁定：用户手调的那套要留住，切主题不覆盖（lock 由面板「跟随主题」开关写）。
-            locked_materials = _materials.normalize_materials(
-                palette.get("materials")
-            )[0]
+            locked_materials = _materials.normalize_materials(palette.get("materials"))[0]
             material_applied = False
             # 只带开关的 materials（内置「非材质版」主题就是 {"enabled": false}）按补丁处理：
             # 关掉高级材质，但保留用户手调的五节参数 —— 重新打开不该回到出厂默认。
-            material_patch = (
-                isinstance(record_materials, dict)
-                and set(record_materials) <= {"enabled", "lock", "version"}
-            )
+            material_patch = isinstance(record_materials, dict) and set(record_materials) <= {
+                "enabled",
+                "lock",
+                "version",
+            }
             if isinstance(record_materials, dict) and locked_materials.get("lock"):
                 self._log(
                     "info",
@@ -4317,11 +4321,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
                 merged_custom.update(imported_materials.get("custom_presets") or {})
                 imported_materials["custom_presets"] = merged_custom
                 raw_preset = str(imported_materials.get("preset") or "").strip()
-                if (
-                    raw_preset
-                    and raw_preset not in _materials.PRESET_IDS
-                    and raw_preset in merged_custom
-                ):
+                if raw_preset and raw_preset not in _materials.PRESET_IDS and raw_preset in merged_custom:
                     imported_materials["preset"] = raw_preset
                 palette["materials"] = imported_materials
                 material_applied = True
@@ -4332,13 +4332,14 @@ class NekoThemeStudioPlugin(NekoPluginBase):
             palette["schema"] = SCHEMA_VERSION
             self._write_unlocked(palette)
         return {
+            # The caller activates this exact saved snapshot, without another
+            # disk read that could race a concurrent apply/import.
+            "palette": palette,
             "theme": self._theme_summary(
                 record,
                 light=len(clean_vars),
                 dark=len(clean_dark),
-                has_image=bool(
-                    self._image_refs(clean_vars) or self._image_refs(clean_dark)
-                ),
+                has_image=bool(self._image_refs(clean_vars) or self._image_refs(clean_dark)),
             ),
             "light": len(clean_vars),
             "dark": len(clean_dark),
@@ -4349,12 +4350,11 @@ class NekoThemeStudioPlugin(NekoPluginBase):
             "material_locked": bool(locked_materials.get("lock")),
             # 应用后高级材质是开还是关：面板据此把「材质已换」和「材质已关闭」说清楚。
             "material_enabled": bool(
-                (palette.get("materials") or {}).get("enabled")
-                if isinstance(palette.get("materials"), dict)
-                else False
+                (palette.get("materials") or {}).get("enabled") if isinstance(palette.get("materials"), dict) else False
             ),
         }
 
+    @ui.action(id="apply_saved_theme")
     @plugin_entry(
         id="apply_saved_theme",
         name=tr("entries.apply_saved_theme.name", default="切换到仓库主题"),
@@ -4382,19 +4382,20 @@ class NekoThemeStudioPlugin(NekoPluginBase):
         if rejected:
             self._log("warning", f"apply_saved_theme 拒绝 {len(rejected)} 条：{rejected[:3]}")
         result = {
-                "applied": True,
-                "theme": outcome["theme"],
-                "light": outcome["light"],
-                "dark": outcome["dark"],
-                "rejected": rejected,
-                "material_applied": outcome.get("material_applied", False),
-                "material_present": outcome.get("material_present", False),
-                "material_locked": outcome.get("material_locked", False),
-                "material_enabled": outcome.get("material_enabled", False),
-            }
-        result.update(await self._activate_current_theme())
+            "applied": True,
+            "theme": outcome["theme"],
+            "light": outcome["light"],
+            "dark": outcome["dark"],
+            "rejected": rejected,
+            "material_applied": outcome.get("material_applied", False),
+            "material_present": outcome.get("material_present", False),
+            "material_locked": outcome.get("material_locked", False),
+            "material_enabled": outcome.get("material_enabled", False),
+        }
+        result.update(await self._activate_current_theme(outcome["palette"]))
         return Ok(result)
 
+    @ui.action(id="delete_theme")
     @plugin_entry(
         id="delete_theme",
         name=tr("entries.delete_theme.name", default="删除仓库主题"),
@@ -4424,8 +4425,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
                 raise SdkError(f"仓库条目 id 非法，已拒绝删除：{requested!r}")
             if self._preset_path(requested).is_file():
                 raise SdkError(
-                    "内置主题不能删除（它随插件一起发布）。"
-                    "想留下改动过的版本：先点「应用」，再「保存到仓库」另存一份。"
+                    "内置主题不能删除（它随插件一起发布）。想留下改动过的版本：先点「应用」，再「保存到仓库」另存一份。"
                 )
             directory = self._library_dir().resolve()
             path = (directory / f"{requested}.json").resolve()
@@ -4440,6 +4440,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
             return Err(SdkError(f"删除仓库主题失败：{exc}"))
         return Ok({"deleted": True, "theme_id": str(theme_id)})
 
+    @ui.action(id="update_theme_meta")
     @plugin_entry(
         id="update_theme_meta",
         name=tr("entries.update_theme_meta.name", default="修改主题信息"),
@@ -4490,8 +4491,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
                 raise SdkError(f"仓库条目 id 非法，已拒绝修改：{record_id!r}")
             if self._preset_path(record_id).is_file():
                 raise SdkError(
-                    "内置主题不能改名/改备注（它随插件一起发布）。"
-                    "想改就用「应用」+「保存到仓库」另存一份，再改那一份。"
+                    "内置主题不能改名/改备注（它随插件一起发布）。想改就用「应用」+「保存到仓库」另存一份，再改那一份。"
                 )
             directory = self._library_dir().resolve()
             path = (directory / f"{record_id}.json").resolve()
@@ -4576,6 +4576,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
             }
         )
 
+    @ui.action(id="import_theme_archive")
     @plugin_entry(
         id="import_theme_archive",
         name=tr("entries.import_theme_archive.name", default="导入主题分享包"),
@@ -4608,22 +4609,16 @@ class NekoThemeStudioPlugin(NekoPluginBase):
         label = f"来自 {filename or '分享包'}"
         try:
             theme, source_format = self._parse_archive(payload, label=label)
-            clean_vars, clean_dark, errors = _validate_palette(
-                theme.get("vars"), theme.get("dark_vars")
-            )
+            clean_vars, clean_dark, errors = _validate_palette(theme.get("vars"), theme.get("dark_vars"))
             # 别人的 JSON 里常带着「他本机的背景图地址」（http://127.0.0.1:48916/...），
             # 到了本机就是 404 引用。落库前先丢掉，条目上也就不会谎报「含背景图」。
             clean_vars, gone_light = self._without_missing_images(clean_vars)
             clean_dark, gone_dark = self._without_missing_images(clean_dark)
             for gone in (gone_light, gone_dark):
                 for key in gone:
-                    errors = list(errors) + [
-                        f"{key}: 引用的背景图在本机不存在，已回退原生"
-                    ]
+                    errors = list(errors) + [f"{key}: 引用的背景图在本机不存在，已回退原生"]
             if not clean_vars and not clean_dark:
-                raise SdkError(
-                    "分享包里没有可用的调色板变量（可能不是主题工坊的分享包）。"
-                )
+                raise SdkError("分享包里没有可用的调色板变量（可能不是主题工坊的分享包）。")
             record = self._save_library_item(
                 name=theme.get("name"),
                 vars_map=clean_vars,
@@ -4637,16 +4632,12 @@ class NekoThemeStudioPlugin(NekoPluginBase):
         except Exception as exc:  # noqa: BLE001
             return Err(SdkError(f"导入主题分享包失败：{exc}"))
         if errors:
-            self._log(
-                "warning", f"import_theme_archive 拒绝 {len(errors)} 条：{errors[:3]}"
-            )
+            self._log("warning", f"import_theme_archive 拒绝 {len(errors)} 条：{errors[:3]}")
         summary = self._theme_summary(
             record,
             light=len(clean_vars),
             dark=len(clean_dark),
-            has_image=bool(
-                self._image_refs(clean_vars) or self._image_refs(clean_dark)
-            ),
+            has_image=bool(self._image_refs(clean_vars) or self._image_refs(clean_dark)),
         )
         return Ok(
             {
@@ -4657,6 +4648,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
             }
         )
 
+    @ui.action(id="export_theme_archive")
     @plugin_entry(
         id="export_theme_archive",
         name=tr("entries.export_theme_archive.name", default="导出主题分享包"),
@@ -4689,13 +4681,13 @@ class NekoThemeStudioPlugin(NekoPluginBase):
             record["vars"] = local["vars"]
             record["dark_vars"] = local["dark_vars"]
             record["name"] = local["name"]
-            clean_vars, clean_dark, _errors = _validate_palette(
-                record.get("vars"), record.get("dark_vars")
-            )
+            clean_vars, clean_dark, _errors = _validate_palette(record.get("vars"), record.get("dark_vars"))
             name = _clip_name(record.get("name"), DEFAULT_THEME_NAME)
             palette = {
-                **self._read_unlocked(), "name": name,
-                "vars": clean_vars, "dark_vars": clean_dark,
+                **self._read_unlocked(),
+                "name": name,
+                "vars": clean_vars,
+                "dark_vars": clean_dark,
             }
             if materials_map := local.get("materials"):
                 palette["materials"] = materials_map
@@ -4722,9 +4714,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
                 label=f"主题 {record.get('name') or theme_id}",
                 from_presets=True,
             )
-            clean_vars, clean_dark, _errors = _validate_palette(
-                local.get("vars"), local.get("dark_vars")
-            )
+            clean_vars, clean_dark, _errors = _validate_palette(local.get("vars"), local.get("dark_vars"))
             return (
                 _clip_name(local.get("name"), DEFAULT_THEME_NAME),
                 clean_vars,
@@ -4732,9 +4722,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
                 local.get("materials"),
             )
         palette = self._normalize(self._read_unlocked())
-        clean_vars, clean_dark, _errors = _validate_palette(
-            palette.get("vars"), palette.get("dark_vars")
-        )
+        clean_vars, clean_dark, _errors = _validate_palette(palette.get("vars"), palette.get("dark_vars"))
         return (
             _clip_name(palette.get("name"), DEFAULT_THEME_NAME),
             clean_vars,
@@ -4742,6 +4730,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
             palette.get("materials"),
         )
 
+    @ui.action(id="import_library")
     @plugin_entry(
         id="import_library",
         name=tr("entries.import_library.name", default="恢复主题库备份"),
@@ -4786,12 +4775,8 @@ class NekoThemeStudioPlugin(NekoPluginBase):
             theme = item["theme"]
             label = _clip_name(theme.get("name"), DEFAULT_THEME_NAME) or item.get("path") or "主题"
             try:
-                local = self._rewrite_archive_refs(
-                    theme, images, label=f"主题库备份 · {label}"
-                )
-                clean_vars, clean_dark, _errors = _validate_palette(
-                    local.get("vars"), local.get("dark_vars")
-                )
+                local = self._rewrite_archive_refs(theme, images, label=f"主题库备份 · {label}")
+                clean_vars, clean_dark, _errors = _validate_palette(local.get("vars"), local.get("dark_vars"))
                 if not clean_vars and not clean_dark:
                     raise SdkError("这套主题里没有可用的调色板变量。")
                 record = self._save_library_item(
@@ -4813,10 +4798,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
                     record,
                     light=len(record["vars"]),
                     dark=len(record["dark_vars"]),
-                    has_image=bool(
-                        self._image_refs(record["vars"])
-                        or self._image_refs(record["dark_vars"])
-                    ),
+                    has_image=bool(self._image_refs(record["vars"]) or self._image_refs(record["dark_vars"])),
                 )
             )
 
@@ -4838,6 +4820,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
             }
         )
 
+    @ui.action(id="export_to_file")
     @plugin_entry(
         id="export_to_file",
         name=tr("entries.export_to_file.name", default="导出到文件"),
@@ -4875,17 +4858,11 @@ class NekoThemeStudioPlugin(NekoPluginBase):
         # 不是未捕获异常。
         for _label, _raw in (("kind", kind), ("target", target), ("name", name)):
             if _raw is not None and not isinstance(_raw, str):
-                return Err(
-                    SdkError(
-                        f"导出参数 {_label} 必须是字符串，收到 {type(_raw).__name__}。"
-                    )
-                )
+                return Err(SdkError(f"导出参数 {_label} 必须是字符串，收到 {type(_raw).__name__}。"))
         kind = (kind or "zip").strip().lower()
         target = (target or "desktop").strip().lower()
         if kind not in ("zip", "json", "library"):
-            return Err(
-                SdkError(f"不支持的导出格式：{kind}（只能是 zip / json / library）。")
-            )
+            return Err(SdkError(f"不支持的导出格式：{kind}（只能是 zip / json / library）。"))
         if target not in ("desktop", "downloads", "plugin"):
             return Err(SdkError(f"不支持的导出位置：{target}（只能是 desktop / downloads / plugin）。"))
         if kind == "library":
@@ -4908,9 +4885,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
             )
 
         try:
-            theme_name, vars_map, dark_map, materials_map = self._current_or_saved(
-                str(theme_id).strip()
-            )
+            theme_name, vars_map, dark_map, materials_map = self._current_or_saved(str(theme_id).strip())
         except SdkError as exc:
             return Err(exc)
         except Exception as exc:  # noqa: BLE001
@@ -4921,14 +4896,21 @@ class NekoThemeStudioPlugin(NekoPluginBase):
         try:
             if kind == "zip":
                 palette = {
-                    **self._read_unlocked(), "name": theme_name,
-                    "vars": vars_map, "dark_vars": dark_map,
+                    **self._read_unlocked(),
+                    "name": theme_name,
+                    "vars": vars_map,
+                    "dark_vars": dark_map,
                 }
                 if materials_map is not None:
                     palette["materials"] = materials_map
                 result = self._native_package_result(palette)
-                result.update({"kind": kind, "target": target,
-                               "images": len(self._image_refs(vars_map)) + len(self._image_refs(dark_map))})
+                result.update(
+                    {
+                        "kind": kind,
+                        "target": target,
+                        "images": len(self._image_refs(vars_map)) + len(self._image_refs(dark_map)),
+                    }
+                )
                 return Ok(result)
             doc = {
                 "schema": SCHEMA_VERSION,
@@ -4957,12 +4939,13 @@ class NekoThemeStudioPlugin(NekoPluginBase):
         self._log("info", f"已准备导出文件 {filename}（{len(payload)} 字节）")
         return Ok(result)
 
+    @ui.action(id="import_background")
     @plugin_entry(
         id="import_background",
         name=tr("entries.import_background.name", default="上传聊天背景图"),
         description=tr(
             "entries.import_background.description",
-            default="保存背景图到插件 static/backgrounds/，返回可写进 --nts-chat-bg-image 的绝对 URL。",
+            default="保存背景图到插件数据目录，返回可写进 --nts-chat-bg-image 的图片地址。",
         ),
         input_schema={
             "type": "object",
@@ -4986,9 +4969,7 @@ class NekoThemeStudioPlugin(NekoPluginBase):
         except Exception:  # noqa: BLE001
             return Err(SdkError("图片内容不是合法的 base64。"))
         try:
-            saved = self._save_background_bytes(
-                payload, label=f"来自 {filename or '面板'}"
-            )
+            saved = self._save_background_bytes(payload, label=f"来自 {filename or '面板'}")
         except SdkError as exc:
             return Err(exc)
         except Exception as exc:  # noqa: BLE001

@@ -402,7 +402,7 @@
       "auto_start": false,
       "description": {
         "$i18n": "entries.import_background.description",
-        "default": "保存背景图到插件 static/backgrounds/，返回可写进 --nts-chat-bg-image 的绝对 URL。"
+        "default": "保存背景图到插件数据目录，返回可写进 --nts-chat-bg-image 的图片地址。"
       },
       "event_key": "neko_theme_studio.import_background",
       "event_type": "plugin_entry",
@@ -482,8 +482,8 @@
       "input_schema": {
         "properties": {
           "payload": {
-            "description": "调色板 JSON 文本",
-            "maxLength": 262144,
+            "description": "调色板 JSON 文本或原生 v2 主题包 base64",
+            "maxLength": 11184818,
             "minLength": 2,
             "type": "string"
           }
@@ -1476,7 +1476,7 @@
       "auto_start": false,
       "description": {
         "$i18n": "entries.import_background.description",
-        "default": "保存背景图到插件 static/backgrounds/，返回可写进 --nts-chat-bg-image 的绝对 URL。"
+        "default": "保存背景图到插件数据目录，返回可写进 --nts-chat-bg-image 的图片地址。"
       },
       "dynamic": false,
       "enabled": true,
@@ -1574,8 +1574,8 @@
       "input_schema": {
         "properties": {
           "payload": {
-            "description": "调色板 JSON 文本",
-            "maxLength": 262144,
+            "description": "调色板 JSON 文本或原生 v2 主题包 base64",
+            "maxLength": 11184818,
             "minLength": 2,
             "type": "string"
           }
@@ -2704,7 +2704,7 @@
       "auto_start": false,
       "description": {
         "$i18n": "entries.import_background.description",
-        "default": "保存背景图到插件 static/backgrounds/，返回可写进 --nts-chat-bg-image 的绝对 URL。"
+        "default": "保存背景图到插件数据目录，返回可写进 --nts-chat-bg-image 的图片地址。"
       },
       "dynamic": false,
       "enabled": true,
@@ -2802,8 +2802,8 @@
       "input_schema": {
         "properties": {
           "payload": {
-            "description": "调色板 JSON 文本",
-            "maxLength": 262144,
+            "description": "调色板 JSON 文本或原生 v2 主题包 base64",
+            "maxLength": 11184818,
             "minLength": 2,
             "type": "string"
           }
@@ -3390,7 +3390,7 @@
   },
   "schema_version": 5,
   "sdk_version": "0.1.0",
-  "source_bytes": 4107899,
+  "source_bytes": 4155050,
   "source_files": [
     ".gitignore",
     "DESIGN.md",
@@ -3398,6 +3398,8 @@
     "__init__.py",
     "config.example.toml",
     "config.schema.json",
+    "locales/en.json",
+    "locales/zh-CN.json",
     "materials.py",
     "native_package.py",
     "plugin.toml",
@@ -3521,5 +3523,5 @@
     "tests/test_native_package.py",
     "tests/test_smoke.py"
   ],
-  "source_sha256": "db65a70d0aa3bdf53da895b9efb7e54508bbfe434836d537a09f0ff861ee8737"
+  "source_sha256": "1feba27ffc0306ef07bda724988fcda5a80e69d524aa437ac7f11f9b260a7c1f"
 }

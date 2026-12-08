@@ -396,7 +396,11 @@ def test_oversized_result_returns_a_correlated_fault(monkeypatch):
         zmq_transport.CH_RES,
         {"req_id": "large", "success": True, "data": "x" * 4096, "error": None},
     )
-    channel, result = zmq_transport._decode_uplink(raw, expected_token="token", allowed_channels=zmq_transport._CONTROL_UPLINK_CHANNELS)
+    channel, result = zmq_transport._decode_uplink(
+        raw,
+        expected_token="token",
+        allowed_channels=zmq_transport._CONTROL_UPLINK_CHANNELS,
+    )
     assert channel == zmq_transport.CH_RES
     assert len(raw) <= 1024
     assert result["req_id"] == "large"
@@ -522,6 +526,47 @@ def test_control_uplink_ceiling_clears_the_export_push_it_was_derived_from() -> 
     widest_theme_package_frame = 8 * 1024 * 1024 * 4 // 3 + 64 * 1024
     assert zmq_transport._control_uplink_max_bytes() > widest_measurable_control_frame
     assert zmq_transport._control_uplink_max_bytes() > widest_theme_package_frame
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.parametrize(
+    ("payload_bytes", "expected"),
+    [
+        pytest.param(512 * 1024, 12 * 1024 * 1024, id="default-floor"),
+        pytest.param(9 * 1024 * 1024, 13 * 1024 * 1024 + 64 * 1024, id="larger-plane"),
+    ],
+)
+def test_control_uplink_ceiling_tracks_the_message_plane_payload_budget(
+    payload_bytes: int,
+    expected: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import runpy
+
+    import plugin.settings as settings_mod
+
+    monkeypatch.setenv("NEKO_MESSAGE_PLANE_PAYLOAD_MAX_BYTES", str(payload_bytes))
+    monkeypatch.delenv("NEKO_PLUGIN_ZMQ_CONTROL_UPLINK_MAX_BYTES", raising=False)
+    configured_values = runpy.run_path(settings_mod.__file__)
+
+    assert configured_values["PLUGIN_ZMQ_CONTROL_UPLINK_MAX_BYTES"] == expected
+
+
+@pytest.mark.plugin_unit
+def test_control_uplink_ceiling_keeps_the_environment_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import runpy
+
+    import plugin.settings as settings_mod
+
+    monkeypatch.setenv("NEKO_MESSAGE_PLANE_PAYLOAD_MAX_BYTES", str(16 * 1024 * 1024))
+    monkeypatch.setenv(
+        "NEKO_PLUGIN_ZMQ_CONTROL_UPLINK_MAX_BYTES", str(11 * 1024 * 1024)
+    )
+    configured_values = runpy.run_path(settings_mod.__file__)
+
+    assert configured_values["PLUGIN_ZMQ_CONTROL_UPLINK_MAX_BYTES"] == 11 * 1024 * 1024
 
 
 @pytest.mark.plugin_unit
@@ -1126,7 +1171,11 @@ def test_non_string_keys_survive_the_uplink(value: dict) -> None:
     payload = {"req_id": "r1", "success": True, "data": value}
 
     raw = zmq_transport._encode_uplink("tok", zmq_transport.CH_RES, payload)
-    channel, decoded = zmq_transport._decode_uplink(raw, expected_token="tok", allowed_channels=zmq_transport._CONTROL_UPLINK_CHANNELS)
+    channel, decoded = zmq_transport._decode_uplink(
+        raw,
+        expected_token="tok",
+        allowed_channels=zmq_transport._CONTROL_UPLINK_CHANNELS,
+    )
 
     assert channel == zmq_transport.CH_RES
     _assert_same_including_key_types(decoded["data"], value)

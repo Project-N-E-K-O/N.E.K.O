@@ -62,17 +62,28 @@
     new MutationObserver(syncEffects).observe(root, { attributes: true, attributeFilter: ['data-theme'] });
     pointerMotion.addEventListener('change', syncEffects);
     syncEffects();
-    // The Electron full chat uses a different storage partition from Settings.
-    if (location.pathname === '/chat_full' && window.nekoChatWindow && typeof EventSource === 'function') {
+    // Settings and Electron auxiliary pages keep their existing Broadcast-
+    // Channel/storage path. Ordinary browser pages use SSE, while Electron
+    // full chat subscribes to both so cross-partition installs still refresh.
+    const isThemeSettings = document.getElementById('theme-selection') !== null;
+    const isElectronFullChat = location.pathname === '/chat_full' && window.nekoChatWindow;
+    const isElectron = typeof window.nekoChatWindow !== 'undefined'
+        || document.body?.classList.contains('neko-electron-runtime');
+    const useSelectionEvents = !isThemeSettings && (!isElectron || isElectronFullChat)
+        && typeof EventSource === 'function';
+    if (useSelectionEvents) {
         const changes = new EventSource('/api/theme-packages/changes');
         changes.addEventListener('selection', refresh);
-    } else if (typeof BroadcastChannel === 'function') {
-        const channel = new BroadcastChannel(channelName);
-        channel.addEventListener('message', refresh);
-    } else {
-        window.addEventListener('storage', event => {
-            if (event.key === channelName) refresh();
-        });
+    }
+    if (isThemeSettings || isElectron || !useSelectionEvents) {
+        if (typeof BroadcastChannel === 'function') {
+            const channel = new BroadcastChannel(channelName);
+            channel.addEventListener('message', refresh);
+        } else {
+            window.addEventListener('storage', event => {
+                if (event.key === channelName) refresh();
+            });
+        }
     }
     window.addEventListener('pageshow', event => {
         if (event.persisted) refresh();

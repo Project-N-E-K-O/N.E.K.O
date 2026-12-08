@@ -9,12 +9,25 @@ entry = "plugin.plugins.neko_theme_studio:NekoThemeStudioPlugin"
 recommended = ">=0.1.0,<0.2.0"
 supported = ">=0.1.0,<0.3.0"
 
+[plugin.i18n]
+default_locale = "zh-CN"
+locales_dir = "locales"
+
 [plugin_runtime]
 enabled = true
 auto_start = false
 
-[permissions.require."system.fs:write"]
-reason = { zh-CN = "保存主题编辑、壁纸、预设与备份到插件数据目录。", zh-TW = "儲存主題編輯、桌布、預設與備份到外掛資料目錄。", en = "Save theme edits, wallpapers, presets and backups in the plugin data directory.", ja = "テーマの編集、壁紙、プリセット、バックアップをプラグインデータディレクトリに保存します。", ko = "테마 편집, 배경화면, 프리셋 및 백업을 플러그인 데이터 디렉터리에 저장합니다.", ru = "Сохранять изменения тем, обои, пресеты и резервные копии в каталоге данных плагина.", es = "Guardar cambios de tema, fondos, preajustes y copias de seguridad en el directorio de datos del plugin.", pt = "Salvar alterações de tema, papéis de parede, predefinições e backups no diretório de dados do plugin." }
-
 [permissions.require."plugin_sdk.theme.packages:write"]
-reason = { zh-CN = "通过官方 SDK 安装并启用用户选择的主题包。", zh-TW = "透過官方 SDK 安裝並啟用使用者選擇的主題包。", en = "Install and activate a user-selected theme package through the official SDK.", ja = "公式 SDK 経由でユーザーが選択したテーマパッケージをインストールして有効にします。", ko = "공식 SDK를 통해 사용자가 선택한 테마 패키지를 설치하고 활성화합니다.", ru = "Устанавливать и активировать выбранный пользователем пакет темы через официальный SDK.", es = "Instalar y activar un paquete de tema elegido por el usuario mediante el SDK oficial.", pt = "Instalar e ativar um pacote de tema escolhido pelo usuário pelo SDK oficial." }
+reason = { zh-CN = "当用户应用或导入主题，且宿主提供官方主题包 SDK 时，通过该 SDK 安装并激活主题包。", zh-TW = "當使用者套用或匯入主題，且宿主提供官方主題包 SDK 時，透過該 SDK 安裝並啟用主題包。", en = "When a user applies or imports a theme on a host that provides the official theme-package SDK, install and activate the package through that SDK.", ja = "ユーザーがテーマを適用またはインポートし、ホストが公式テーマパッケージ SDK を提供している場合、その SDK 経由でパッケージをインストールして有効にします。", ko = "사용자가 테마를 적용하거나 가져오고 호스트가 공식 테마 패키지 SDK를 제공할 때 해당 SDK를 통해 패키지를 설치하고 활성화합니다.", ru = "Когда пользователь применяет или импортирует тему на хосте с официальным SDK пакетов тем, устанавливать и активировать пакет через этот SDK.", es = "Cuando el usuario aplica o importa un tema en un host que ofrece el SDK oficial de paquetes de temas, instalar y activar el paquete mediante ese SDK.", pt = "Quando o usuário aplica ou importa um tema em um host que oferece o SDK oficial de pacotes de temas, instalar e ativar o pacote por meio desse SDK." }
+
+[plugin.ui]
+enabled = true
+expose_legacy_static_panel = false
+
+[[plugin.ui.panel]]
+id = "main"
+title = { "$i18n" = "ui.title", default = "主题工坊" }
+entry = "static/index.html"
+mode = "static"
+context = "dashboard"
+permissions = ["state:read", "config:read", "action:call"]

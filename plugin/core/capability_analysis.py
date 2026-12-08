@@ -24,7 +24,9 @@ from plugin.utils.source_paths import is_vendor_sync_path, iter_plugin_python_fi
 # What the analyzer reports, in the earlier capability names that stored
 # reports and approvals use; each maps to a permission id in
 # plugin.sdk.shared.permissions.
-CAPABILITIES = tuple(sorted(spec.legacy_name for spec in PERMISSIONS.values() if spec.legacy_name))
+CAPABILITIES = tuple(
+    sorted(spec.legacy_name for spec in PERMISSIONS.values() if spec.legacy_name)
+)
 # Bump when a change to analysis makes persisted reports stale.
 # 5: permission ids, declarations, blind spots; legacy capabilities unchanged.
 # 6: run_in_executor(None, ...) is no longer a context_loss blind spot.
@@ -144,9 +146,7 @@ class _AnalysisWalker:
 
     def check(self) -> None:
         self.nodes += 1
-        if self.nodes > MAX_NODES or (
-            self.stop is not None and self.stop.is_set()
-        ):
+        if self.nodes > MAX_NODES or (self.stop is not None and self.stop.is_set()):
             raise _AnalysisBudgetExceeded
 
     def poll(self) -> None:
@@ -377,24 +377,62 @@ _FAMILY_NAMES = ("AF_UNIX", "AddressFamily")
 # Names that can rewrite a module attribute or run code built at runtime.
 # Any use of one (a name, an attribute or the same string) counts as a
 # family write; see _families_written.
-_DYNAMIC_WRITERS = frozenset({
-    "setattr", "delattr", "__setattr__", "__delattr__",
-    "exec", "eval", "compile", "vars", "globals", "locals", "__dict__", "__builtins__",
-    "__getattribute__", "attrgetter", "methodcaller",
-    # Any use other than a call with a str-constant name (g = getattr).
-    "getattr", "getattr_static",
-    # Another module object behind "import socket".
-    "modules", "meta_path", "path_hooks",
-    # A writable namespace dict (f.__globals__["socket"] = ...), or a writer
-    # looked up by a runtime string (pydoc.locate("builtins.setattr")).
-    "__globals__", "f_globals", "f_locals", "f_builtins", "_getframe", "currentframe",
-    "get_referents", "get_referrers", "getmembers", "locate", "resolve_name", "pythonapi",
-})
+_DYNAMIC_WRITERS = frozenset(
+    {
+        "setattr",
+        "delattr",
+        "__setattr__",
+        "__delattr__",
+        "exec",
+        "eval",
+        "compile",
+        "vars",
+        "globals",
+        "locals",
+        "__dict__",
+        "__builtins__",
+        "__getattribute__",
+        "attrgetter",
+        "methodcaller",
+        # Any use other than a call with a str-constant name (g = getattr).
+        "getattr",
+        "getattr_static",
+        # Another module object behind "import socket".
+        "modules",
+        "meta_path",
+        "path_hooks",
+        # A writable namespace dict (f.__globals__["socket"] = ...), or a writer
+        # looked up by a runtime string (pydoc.locate("builtins.setattr")).
+        "__globals__",
+        "f_globals",
+        "f_locals",
+        "f_builtins",
+        "_getframe",
+        "currentframe",
+        "get_referents",
+        "get_referrers",
+        "getmembers",
+        "locate",
+        "resolve_name",
+        "pythonapi",
+    }
+)
 # Modules that reach a writer without spelling its name (pickle.loads of a
 # builtins.setattr global, ctypes PyObject_SetAttr); importing one at all, by
 # import or from-import, disables the downgrade.
 _OPAQUE_WRITER_MODULES = frozenset(
-    {"ctypes", "_ctypes", "pickle", "_pickle", "marshal", "copyreg", "shelve", "gc", "pydoc", "pkgutil"}
+    {
+        "ctypes",
+        "_ctypes",
+        "pickle",
+        "_pickle",
+        "marshal",
+        "copyreg",
+        "shelve",
+        "gc",
+        "pydoc",
+        "pkgutil",
+    }
 )
 # Writers whose name argument, when a str constant, is read statically.
 _NAMED_WRITERS = frozenset({"setattr", "delattr", "__setattr__", "__delattr__"})
@@ -402,7 +440,16 @@ _NAME_READERS = frozenset({"getattr", "getattr_static"})
 # Modules any from-import of which disables the downgrade (from functools
 # import partial can wrap setattr; from sys import modules swaps socket).
 _REFLECTION_MODULES = frozenset(
-    {"builtins", "operator", "_operator", "inspect", "sys", "importlib", "functools", "_functools"}
+    {
+        "builtins",
+        "operator",
+        "_operator",
+        "inspect",
+        "sys",
+        "importlib",
+        "functools",
+        "_functools",
+    }
 )
 
 
@@ -445,8 +492,10 @@ def _receiver_root(node) -> str | None:
             node = node.value
         elif isinstance(node, ast.Call) and node.args:
             callee = node.func
-            name = callee.id if isinstance(callee, ast.Name) else (
-                callee.attr if isinstance(callee, ast.Attribute) else None
+            name = (
+                callee.id
+                if isinstance(callee, ast.Name)
+                else (callee.attr if isinstance(callee, ast.Attribute) else None)
             )
             if name in _NAME_READERS:
                 node = node.args[0]
@@ -466,10 +515,17 @@ def _super_initialisers(tree, walker) -> set[int]:
     found: set[int] = set()
     for node in ast.walk(tree):
         walker.poll()
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "__init__":
+        if (
+            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name == "__init__"
+        ):
             for child in ast.walk(node):
                 walker.poll()
-                if isinstance(child, ast.Attribute) and child.attr == "__init__" and _super_call(child.value):
+                if (
+                    isinstance(child, ast.Attribute)
+                    and child.attr == "__init__"
+                    and _super_call(child.value)
+                ):
                     found.add(id(child))
     return found
 
@@ -561,16 +617,27 @@ def _families_written(sources, walker, written=None) -> bool:
             if _binds_super(node):
                 return True
             if isinstance(node, ast.Import):
-                socket_names.update(item.asname or item.name for item in node.names if item.name == "socket")
-                if any(item.name.split(".")[0] in _OPAQUE_WRITER_MODULES for item in node.names):
+                socket_names.update(
+                    item.asname or item.name
+                    for item in node.names
+                    if item.name == "socket"
+                )
+                if any(
+                    item.name.split(".")[0] in _OPAQUE_WRITER_MODULES
+                    for item in node.names
+                ):
                     return True
             elif isinstance(node, ast.ImportFrom):
                 if node.module == "socket" and not node.level:
                     socket_names.update(item.asname or item.name for item in node.names)
                 if (
                     not node.level
-                    and (node.module or "").split(".")[0] in (_REFLECTION_MODULES | _OPAQUE_WRITER_MODULES)
-                ) or any(item.name in _DYNAMIC_WRITERS or item.name == "*" for item in node.names):
+                    and (node.module or "").split(".")[0]
+                    in (_REFLECTION_MODULES | _OPAQUE_WRITER_MODULES)
+                ) or any(
+                    item.name in _DYNAMIC_WRITERS or item.name == "*"
+                    for item in node.names
+                ):
                     # Strict on purpose: any name from a reflective module, a
                     # writer name from any module (from .compat import setattr
                     # as sa, from re import compile), and any star import
@@ -578,8 +645,10 @@ def _families_written(sources, walker, written=None) -> bool:
                     return True
             elif isinstance(node, ast.Call):
                 callee = node.func
-                name = callee.id if isinstance(callee, ast.Name) else (
-                    callee.attr if isinstance(callee, ast.Attribute) else None
+                name = (
+                    callee.id
+                    if isinstance(callee, ast.Name)
+                    else (callee.attr if isinstance(callee, ast.Attribute) else None)
                 )
                 if name in _NAMED_WRITERS or name in _NAME_READERS:
                     constant = _constant_attribute_name(node, name)
@@ -599,13 +668,23 @@ def _families_written(sources, walker, written=None) -> bool:
                 name = node.id if isinstance(node, ast.Name) else node.attr
                 if name in _DYNAMIC_WRITERS and id(node) not in static_callees:
                     return True
-                if name == "__init__" and isinstance(node, ast.Attribute) and id(node) not in super_initialisers:
+                if (
+                    name == "__init__"
+                    and isinstance(node, ast.Attribute)
+                    and id(node) not in super_initialisers
+                ):
                     # A socket re-initialised in place (main.s.__init__(AF_INET)
                     # from another file).
                     return True
-                if name == "super" and isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
+                if (
+                    name == "super"
+                    and isinstance(node, ast.Attribute)
+                    and isinstance(node.ctx, (ast.Store, ast.Del))
+                ):
                     return True
-                if isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
+                if isinstance(node, ast.Attribute) and isinstance(
+                    node.ctx, (ast.Store, ast.Del)
+                ):
                     if node.attr in _FAMILY_NAMES or node.attr in _CONSTRUCTOR_NAMES:
                         return True
                     root = _receiver_root(node.value)
@@ -626,11 +705,20 @@ def _families_written(sources, walker, written=None) -> bool:
             elif isinstance(node, ast.keyword):
                 if node.arg in _FAMILY_NAMES:
                     return True
-            elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
+            elif (
+                isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr))
+                and node.value is not None
+            ):
                 root = _receiver_root(node.value)
                 if root:
-                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                    aliases.extend((target.id, root) for target in targets if isinstance(target, ast.Name))
+                    targets = (
+                        node.targets if isinstance(node, ast.Assign) else [node.target]
+                    )
+                    aliases.extend(
+                        (target.id, root)
+                        for target in targets
+                        if isinstance(target, ast.Name)
+                    )
         # Aliases of those names (S = socket.socket; S.connect = ...).
         readers: dict[str, list[str]] = {}
         for alias, root in aliases:
@@ -689,7 +777,7 @@ def _local_construction(node: ast.Call, called: str, external, bound, bindings) 
 
 def _unmark_local_socket(resolved: str) -> tuple[str, bool]:
     if resolved.startswith(_UNIX_SOCKET):
-        plain = "socket.socket()" + resolved[len(_UNIX_SOCKET):]
+        plain = "socket.socket()" + resolved[len(_UNIX_SOCKET) :]
         if isinstance(resolved, _Reflected):
             plain = _Reflected(plain, resolved.legacy)
         return plain, True
@@ -697,7 +785,9 @@ def _unmark_local_socket(resolved: str) -> tuple[str, bool]:
 
 
 _MODULE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
-_RELATIVE_MODULE_NAME = re.compile(r"(\.+)((?:[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)?)")
+_RELATIVE_MODULE_NAME = re.compile(
+    r"(\.+)((?:[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)?)"
+)
 
 
 def _absolute_module(name: str, package: str | None) -> str | None:
@@ -742,8 +832,16 @@ def _literal_import(node: ast.AST, bindings) -> tuple[str, str] | None:
     resolved, external, bound = _resolve_with_origin(_name(func), bindings)
     # Not through a followed getattr (im = getattr(importlib, "import_module")):
     # that stays a dynamic_import blind spot, as getattr(...)("x") does.
-    if bound and external and resolved == "importlib.import_module" and not isinstance(resolved, _Reflected):
-        if any(item.arg not in ("name", "package") for item in node.keywords) or len(node.args) > 2:
+    if (
+        bound
+        and external
+        and resolved == "importlib.import_module"
+        and not isinstance(resolved, _Reflected)
+    ):
+        if (
+            any(item.arg not in ("name", "package") for item in node.keywords)
+            or len(node.args) > 2
+        ):
             return None
         module = _literal_string(_call_argument(node, 0, "name"))
         if module is None:
@@ -778,7 +876,9 @@ def _external_getattr(node: ast.AST, bindings, walker) -> str | None:
         return None
     receiver, attribute = found
     inner = _resolve_chain_root(receiver, bindings, walker)
-    resolved, external, bound = inner[:3] if inner else _resolve_with_origin(_name(receiver), bindings)
+    resolved, external, bound = (
+        inner[:3] if inner else _resolve_with_origin(_name(receiver), bindings)
+    )
     if not (external and bound and resolved):
         return None
     if len(resolved) + len(attribute) + 1 > MAX_REFERENCE_LENGTH:
@@ -795,7 +895,9 @@ def _through_attribute_binding(dotted: str, bindings) -> bool:
     if not dotted or "." not in dotted:
         return False
     parts = dotted.split(".")
-    return any(".".join(parts[:index]) in bindings for index in range(2, len(parts) + 1))
+    return any(
+        ".".join(parts[:index]) in bindings for index in range(2, len(parts) + 1)
+    )
 
 
 def _constructor_via_attribute(func: ast.AST, bindings) -> bool:
@@ -804,7 +906,9 @@ def _constructor_via_attribute(func: ast.AST, bindings) -> bool:
     found = _constant_getattr(func, bindings)
     if found is not None:
         receiver = _name(found[0])
-        return _through_attribute_binding(receiver and f"{receiver}.{found[1]}", bindings)
+        return _through_attribute_binding(
+            receiver and f"{receiver}.{found[1]}", bindings
+        )
     return _through_attribute_binding(_dotted_name(func), bindings)
 
 
@@ -814,7 +918,9 @@ _ROOT_GETATTR = "getattr"
 _ROOT_SOCKET = "socket"
 
 
-def _resolve_chain_root(raw_node: ast.AST, bindings, walker) -> tuple[str, bool, bool, str] | None:
+def _resolve_chain_root(
+    raw_node: ast.AST, bindings, walker
+) -> tuple[str, bool, bool, str] | None:
     """Resolve an attribute / call chain rooted in something _name cannot
     spell, as the equivalent plain spelling:
 
@@ -860,7 +966,11 @@ def _resolve_chain_root(raw_node: ast.AST, bindings, walker) -> tuple[str, bool,
                     if not dotted and isinstance(func, ast.Attribute):
                         imported = _literal_import(func.value, bindings)
                         if imported is not None:
-                            called, external, bound = f"{imported[1]}.{func.attr}", True, True
+                            called, external, bound = (
+                                f"{imported[1]}.{func.attr}",
+                                True,
+                                True,
+                            )
                     if not (external and bound):
                         called = None
                 else:
@@ -872,7 +982,9 @@ def _resolve_chain_root(raw_node: ast.AST, bindings, walker) -> tuple[str, bool,
                 ):
                     root = _extend(called, "()")
                     root = (
-                        _Reflected(_UNIX_SOCKET, root.legacy) if isinstance(root, _Reflected) else _UNIX_SOCKET,
+                        _Reflected(_UNIX_SOCKET, root.legacy)
+                        if isinstance(root, _Reflected)
+                        else _UNIX_SOCKET,
                         True,
                         _ROOT_SOCKET,
                     )
@@ -941,7 +1053,10 @@ def _resolved_references(tree, walker: _AnalysisWalker):
 
 
 def _references(
-    tree, walker: _AnalysisWalker, families_trusted: bool = True, attributes_written=frozenset()
+    tree,
+    walker: _AnalysisWalker,
+    families_trusted: bool = True,
+    attributes_written=frozenset(),
 ):
     def scope(body, inherited, parameters=(), function="", outer_rebound=frozenset()):
         nodes = list(walker.scope_nodes(body))
@@ -950,7 +1065,9 @@ def _references(
         # Names rebound here, plus those inherited from enclosing scopes that
         # this scope does not bind itself (it may import its own copy).
         rebound = _derived_rebound(
-            _rebound_names(nodes, walker) | (outer_rebound - declared), assignments, walker
+            _rebound_names(nodes, walker) | (outer_rebound - declared),
+            assignments,
+            walker,
         )
         comprehension_locals = _comprehension_locals(nodes, walker)
         # Also assigned and imported here, or bound by a comprehension in
@@ -967,26 +1084,40 @@ def _references(
                         continue
                     name = item.asname or item.name.split(".")[0]
                     import_counts[name] = import_counts.get(name, 0) + 1
-            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            elif isinstance(
+                node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+            ):
                 import_counts[node.name] = import_counts.get(node.name, 0) + 1
         # Imported or defined (def / class) and also assigned, or bound that
         # way more than once; with a star import any name may be rebound.
-        imported = {name for name, count in import_counts.items() if count > 1 or name in assigned}
+        imported = {
+            name
+            for name, count in import_counts.items()
+            if count > 1 or name in assigned
+        }
         if star:
             imported |= assigned | set(import_counts)
-        comprehended = set().union(*comprehension_locals.values()) if comprehension_locals else set()
+        comprehended = (
+            set().union(*comprehension_locals.values())
+            if comprehension_locals
+            else set()
+        )
         # Names a match pattern captures (case s:, case [*s], case {**s}).
         captured = {
             name
             for node in nodes
             if isinstance(node, (ast.MatchAs, ast.MatchStar, ast.MatchMapping))
-            for name in ((node.rest,) if isinstance(node, ast.MatchMapping) else (node.name,))
+            for name in (
+                (node.rest,) if isinstance(node, ast.MatchMapping) else (node.name,)
+            )
             if name
         }
         # Parameters may already hold another socket (def f(sock): if sock
         # is None: sock = socket.socket(AF_UNIX)).
         _propagate_assignments(
-            assignments, bindings, walker,
+            assignments,
+            bindings,
+            walker,
             rebound | shared | imported | comprehended | captured | set(parameters),
             # A module-level name may also be replaced from another module.
             escaped=(escaped | attributes_written) if body is tree.body else escaped,
@@ -1006,7 +1137,10 @@ def _references(
             for key, value in assignments
             if isinstance(value, ast.Name)
             and value.id in _BUILTINS
-            and (value.id in rebound or (value.id in bindings and bindings[value.id][0] is None))
+            and (
+                value.id in rebound
+                or (value.id in bindings and bindings[value.id][0] is None)
+            )
         }
         # ... and aliases of those aliases (b = a).
         grown = True
@@ -1014,23 +1148,34 @@ def _references(
             grown = False
             for key, value in assignments:
                 walker.check()
-                if isinstance(value, ast.Name) and value.id in shadowed_aliases and key not in shadowed_aliases:
+                if (
+                    isinstance(value, ast.Name)
+                    and value.id in shadowed_aliases
+                    and key not in shadowed_aliases
+                ):
                     shadowed_aliases.add(key)
                     grown = True
 
         def nested(body, inherited, parameters=(), function="", owner=None):
             # A function or lambda defined inside a comprehension also sees
             # the comprehension's own names.
-            extra = comprehension_locals.get(id(owner), frozenset()) if owner is not None else frozenset()
+            extra = (
+                comprehension_locals.get(id(owner), frozenset())
+                if owner is not None
+                else frozenset()
+            )
             return scope(body, inherited, parameters, function, rebound | extra)
 
-        for reference in _emit_references(nodes, bindings, nested, walker, function, shared):
+        for reference in _emit_references(
+            nodes, bindings, nested, walker, function, shared
+        ):
             # Nested scopes already applied their own view of rebinding.
             if id(reference.node) in own:
                 changes = {}
                 if not reference.rebound and (
                     reference.raw_root in rebound
-                    or reference.raw_root in comprehension_locals.get(id(reference.node), ())
+                    or reference.raw_root
+                    in comprehension_locals.get(id(reference.node), ())
                 ):
                     changes["rebound"] = True
                 if id(reference.node) in written:
@@ -1045,7 +1190,9 @@ def _references(
 
     shared = _shared_names(tree, walker)
     escaped = _escaped_names(tree, walker)
-    yield from scope(tree.body, {} if families_trusted else {_FAMILIES_WRITTEN: (None, False)})
+    yield from scope(
+        tree.body, {} if families_trusted else {_FAMILIES_WRITTEN: (None, False)}
+    )
 
 
 def _shared_names(tree, walker) -> frozenset[str]:
@@ -1132,12 +1279,13 @@ def _rebound_names(nodes, walker) -> frozenset[str]:
             # place, so the name's origin is no longer certain.
             # A constant (the optional-import fallback "requests = None") is
             # not an alternative origin worth weakening the import for.
-            opaque = (
-                isinstance(node, ast.AugAssign)
-                or (not _name(node.value) and not isinstance(node.value, ast.Constant))
+            opaque = isinstance(node, ast.AugAssign) or (
+                not _name(node.value) and not isinstance(node.value, ast.Constant)
             )
             for target in targets:
-                if isinstance(target, (ast.Tuple, ast.List)) or (opaque and isinstance(target, ast.Name)):
+                if isinstance(target, (ast.Tuple, ast.List)) or (
+                    opaque and isinstance(target, ast.Name)
+                ):
                     _target_names(target, names)
     return frozenset(names)
 
@@ -1165,13 +1313,19 @@ def _escaped_names(tree, walker) -> frozenset[str]:
                 and not node.attr.startswith("_")
             ):
                 receivers.add(id(node.value))
-        elif isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Store) and id(node) not in receivers:
+        elif (
+            isinstance(node, ast.Name)
+            and not isinstance(node.ctx, ast.Store)
+            and id(node) not in receivers
+        ):
             escaped.add(node.id)
     return frozenset(escaped)
 
 
 def _is_data_read_result(resolved: str) -> bool:
-    return "()" in resolved and _matches(resolved.split("(", 1)[0], _DATA_READS + ("os.getenv", "os.getenvb"))
+    return "()" in resolved and _matches(
+        resolved.split("(", 1)[0], _DATA_READS + ("os.getenv", "os.getenvb")
+    )
 
 
 def _comprehension_locals(nodes, walker) -> dict[int, frozenset[str]]:
@@ -1179,7 +1333,9 @@ def _comprehension_locals(nodes, walker) -> dict[int, frozenset[str]]:
     local: dict[int, set[str]] = {}
     for node in nodes:
         walker.check()
-        if isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+        if isinstance(
+            node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)
+        ):
             names: set[str] = set()
             for generator in node.generators:
                 _target_names(generator.target, names)
@@ -1215,9 +1371,7 @@ def _collect_declarations(nodes, parameters, walker):
     for node in nodes:
         walker.check()
         if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
-            targets = (
-                node.targets if isinstance(node, ast.Assign) else [node.target]
-            )
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             for target in targets:
                 walker.check()
                 key = _name(target)
@@ -1225,9 +1379,7 @@ def _collect_declarations(nodes, parameters, walker):
                     assignments.append((key, node.value))
                     if isinstance(target, ast.Name):
                         declared.add(key)
-        elif isinstance(
-            node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-        ):
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             declared.add(node.name)
         elif isinstance(node, ast.ImportFrom):
             for item in node.names:
@@ -1249,11 +1401,13 @@ def _build_bindings(declared, inherited, nodes, walker):
         if key.startswith(_UNTRUSTED):
             # A name this scope binds itself is judged here, not by the
             # enclosing scope's rebinding of the same spelling.
-            if key[len(_UNTRUSTED):] not in declared:
+            if key[len(_UNTRUSTED) :] not in declared:
                 bindings[key] = value
         elif key.partition(".")[0] not in declared:
             # A local socket is only trusted in the scope that made it.
-            bindings[key] = (_unmark_local_socket(value[0])[0], value[1]) if value[0] else value
+            bindings[key] = (
+                (_unmark_local_socket(value[0])[0], value[1]) if value[0] else value
+            )
     for node in nodes:
         walker.check()
         if isinstance(node, ast.ImportFrom):
@@ -1270,9 +1424,7 @@ def _build_bindings(declared, inherited, nodes, walker):
         elif isinstance(node, ast.Import):
             for item in node.names:
                 walker.check()
-                imported = (
-                    item.name if item.asname else item.name.split(".")[0]
-                )
+                imported = item.name if item.asname else item.name.split(".")[0]
                 bindings[item.asname or item.name.split(".")[0]] = (
                     imported,
                     not _sdk_module(imported),
@@ -1287,7 +1439,12 @@ def _references_binding(value: str, key: str) -> bool:
 
 
 def _propagate_assignments(
-    assignments, bindings, walker, uncertain_names=frozenset(), unfollowed=frozenset(), escaped=frozenset()
+    assignments,
+    bindings,
+    walker,
+    uncertain_names=frozenset(),
+    unfollowed=frozenset(),
+    escaped=frozenset(),
 ):
     """Resolve aliases until the final binding of each assignment stops changing.
 
@@ -1302,20 +1459,30 @@ def _propagate_assignments(
         counts[key] = counts.get(key, 0) + 1
     # Bound more than once: the name may hold another socket, or another
     # value than the AF_UNIX family, so it is not known to be local.
-    uncertain = {key for key, count in counts.items() if count > 1} | set(uncertain_names)
+    uncertain = {key for key, count in counts.items() if count > 1} | set(
+        uncertain_names
+    )
     # A family name already bound (imported or inherited) and also assigned
     # here (from socket import AF_UNIX; AF_UNIX = 2).
-    uncertain.update(key for key in counts if bindings.get(key, (None,))[0] in _UNIX_FAMILIES)
+    uncertain.update(
+        key for key in counts if bindings.get(key, (None,))[0] in _UNIX_FAMILIES
+    )
     # A plain name read from an attribute binding (make = ns.make): the
     # attribute may be bound more than once, or elsewhere.
     attribute_keys = {key for key in counts if "." in key}
-    attribute_keys.update(key for key in bindings if "." in key and not key.startswith(_UNTRUSTED))
+    attribute_keys.update(
+        key for key in bindings if "." in key and not key.startswith(_UNTRUSTED)
+    )
     if attribute_keys:
         for key, node in assignments:
             walker.check()
             if "." not in key:
                 found = _constant_getattr(node)
-                value = f"{_name(found[0])}.{found[1]}" if found is not None else _name(node)
+                value = (
+                    f"{_name(found[0])}.{found[1]}"
+                    if found is not None
+                    else _name(node)
+                )
                 if _through_attribute_binding(value, attribute_keys):
                     uncertain.add(key)
     # Root names each plain-name assignment reads from (alias = family).
@@ -1367,7 +1534,11 @@ def _propagate_assignments(
         for key, node in assignments:
             walker.check()
             literal = _resolve_chain_root(node, bindings, walker)
-            if literal is not None and literal[3] != _ROOT_IMPORT and id(node) in unfollowed:
+            if (
+                literal is not None
+                and literal[3] != _ROOT_IMPORT
+                and id(node) in unfollowed
+            ):
                 literal = None
             # As with a plain x = x.attr, a getattr or socket rooted in the
             # name it is assigned to is not followed (it would grow forever);
@@ -1378,7 +1549,12 @@ def _propagate_assignments(
             ):
                 # The construction itself, not a method taken from it
                 # (connect = socket.socket(socket.AF_UNIX).connect).
-                bind(key, literal[0], literal[1], literal[3] == _ROOT_SOCKET and literal[0] == _UNIX_SOCKET)
+                bind(
+                    key,
+                    literal[0],
+                    literal[1],
+                    literal[3] == _ROOT_SOCKET and literal[0] == _UNIX_SOCKET,
+                )
                 continue
             value = _name(node)
             if not value or _references_binding(value, key):
@@ -1388,7 +1564,10 @@ def _propagate_assignments(
                 bind(key, resolved, external)
         # A _Reflected path equals its plain text; compare the legacy
         # spelling too, or an alias chain could stop one round early.
-        state = {key: (value, getattr(value[0], "legacy", None)) for key, value in resolved_bindings.items()}
+        state = {
+            key: (value, getattr(value[0], "legacy", None))
+            for key, value in resolved_bindings.items()
+        }
         if state == previous or not resolved_bindings:
             return
         if rounds > 2 * len(assignments) + 2:
@@ -1467,16 +1646,34 @@ def _propagate_self_attributes(node, bindings, walker, shared=frozenset()):
             nodes = list(walker.scope_nodes(method.body))
             declared, method_assignments = _collect_declarations(
                 nodes,
-                [arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg) if arg],
+                [
+                    arg.arg
+                    for arg in (
+                        *args.posonlyargs,
+                        *args.args,
+                        *args.kwonlyargs,
+                        args.vararg,
+                        args.kwarg,
+                    )
+                    if arg
+                ],
                 walker,
             )
-            own = [(key, value) for key, value in method_assignments if key.startswith("self.")]
+            own = [
+                (key, value)
+                for key, value in method_assignments
+                if key.startswith("self.")
+            ]
             assignments.extend(own)
             # Loop / with / except / walrus targets shadow module names too.
             local = declared | _rebound_names(nodes, walker)
-            unfollowed.update(id(value) for _key, value in own if _plain_root(value) in local)
+            unfollowed.update(
+                id(value) for _key, value in own if _plain_root(value) in local
+            )
     class_bindings = dict(bindings)
-    _propagate_assignments(assignments, class_bindings, walker, shared, frozenset(unfollowed))
+    _propagate_assignments(
+        assignments, class_bindings, walker, shared, frozenset(unfollowed)
+    )
     return class_bindings
 
 
@@ -1503,7 +1700,11 @@ def _emit_references(nodes, bindings, scope, walker, function="", shared=frozens
                 arg.arg for arg in (args.vararg, args.kwarg) if arg is not None
             ]
             body = [node.body] if isinstance(node, ast.Lambda) else node.body
-            name = function if isinstance(node, ast.Lambda) else _qualified(function, node.name)
+            name = (
+                function
+                if isinstance(node, ast.Lambda)
+                else _qualified(function, node.name)
+            )
             yield from scope(body, bindings, parameters, function=name, owner=node)
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
             yield _Reference(node, "", False, None, function, False)
@@ -1513,17 +1714,30 @@ def _emit_references(nodes, bindings, scope, walker, function="", shared=frozens
                 receiver, attribute = getattr_reference
                 raw = _name(receiver)
                 inner = _resolve_chain_root(receiver, bindings, walker)
-                resolved, external, bound = inner[:3] if inner else _resolve_with_origin(raw, bindings)
-                method, local_socket = _unmark_local_socket(_extend(resolved, "." + attribute))
+                resolved, external, bound = (
+                    inner[:3] if inner else _resolve_with_origin(raw, bindings)
+                )
+                method, local_socket = _unmark_local_socket(
+                    _extend(resolved, "." + attribute)
+                )
                 # getattr(x, "f") only retrieves f; getattr(x, "f")() calls it.
                 is_call = isinstance(node, ast.Call) and isinstance(node.func, ast.Call)
                 if not local_socket and is_call:
                     # getattr(socket, "socket")(socket.AF_UNIX), and the same
                     # for a datagram endpoint (as the attribute call below).
-                    local_socket = _local_construction(node, method, external, bound, bindings)
+                    local_socket = _local_construction(
+                        node, method, external, bound, bindings
+                    )
                 yield _Reference(
-                    node, method, external, bound, function, is_call,
-                    raw_root=_plain_root(receiver) if inner and inner[3] != _ROOT_IMPORT else _root_name(raw),
+                    node,
+                    method,
+                    external,
+                    bound,
+                    function,
+                    is_call,
+                    raw_root=_plain_root(receiver)
+                    if inner and inner[3] != _ROOT_IMPORT
+                    else _root_name(raw),
                     local_socket=local_socket,
                 )
             else:
@@ -1538,7 +1752,9 @@ def _emit_references(nodes, bindings, scope, walker, function="", shared=frozens
                         raw_root = _plain_root(target)
                         # As for the attribute (tok = os.environ.get("X");
                         # getattr(tok, "strip")()): the read is already reported.
-                        via_call_result = _is_data_read_result(_resolve(raw_root, bindings)[0])
+                        via_call_result = _is_data_read_result(
+                            _resolve(raw_root, bindings)[0]
+                        )
                 else:
                     resolved, external, bound = _resolve_with_origin(raw, bindings)
                     via_call_result = (
@@ -1548,9 +1764,15 @@ def _emit_references(nodes, bindings, scope, walker, function="", shared=frozens
                     )
                 resolved, local_socket = _unmark_local_socket(resolved)
                 if not local_socket and isinstance(node, ast.Call):
-                    local_socket = _local_construction(node, resolved, external, bound, bindings)
+                    local_socket = _local_construction(
+                        node, resolved, external, bound, bindings
+                    )
                 yield _Reference(
-                    node, resolved, external, bound, function,
+                    node,
+                    resolved,
+                    external,
+                    bound,
+                    function,
                     isinstance(node, ast.Call),
                     raw_root=raw_root,
                     via_call_result=via_call_result,
@@ -1563,13 +1785,20 @@ def _emit_references(nodes, bindings, scope, walker, function="", shared=frozens
             # references so the legacy capability scan is unchanged.
             resolved, external, bound = _resolve_with_origin(node.id, bindings)
             # Only the mapping itself, not a stored result (tok = os.environ.get()).
-            if external and bound and (resolved in _DATA_READS or resolved == "sys.modules"):
-                yield _Reference(node, resolved, external, bound, function, False, raw_root=node.id)
+            if (
+                external
+                and bound
+                and (resolved in _DATA_READS or resolved == "sys.modules")
+            ):
+                yield _Reference(
+                    node, resolved, external, bound, function, False, raw_root=node.id
+                )
 
 
 def iter_capability_sources(root: Path) -> Iterator[Path]:
     return (
-        path for path in iter_plugin_python_files(root, ordered=True)
+        path
+        for path in iter_plugin_python_files(root, ordered=True)
         if not _is_test_source(path.relative_to(root))
     )
 
@@ -1677,7 +1906,16 @@ _EXTERNAL_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
             *(
                 f"{module}.{name}"
                 for module in ("requests", "httpx")
-                for name in ("get", "post", "put", "patch", "delete", "head", "options", "request")
+                for name in (
+                    "get",
+                    "post",
+                    "put",
+                    "patch",
+                    "delete",
+                    "head",
+                    "options",
+                    "request",
+                )
             ),
             "requests.Session",
             "requests.session",
@@ -1749,8 +1987,14 @@ _EXTERNAL_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
             "os.posix_spawn",
             "os.posix_spawnp",
             "os.startfile",
-            *(f"os.spawn{suffix}" for suffix in ("l", "le", "lp", "lpe", "v", "ve", "vp", "vpe")),
-            *(f"os.exec{suffix}" for suffix in ("l", "le", "lp", "lpe", "v", "ve", "vp", "vpe")),
+            *(
+                f"os.spawn{suffix}"
+                for suffix in ("l", "le", "lp", "lpe", "v", "ve", "vp", "vpe")
+            ),
+            *(
+                f"os.exec{suffix}"
+                for suffix in ("l", "le", "lp", "lpe", "v", "ve", "vp", "vpe")
+            ),
             "asyncio.create_subprocess_exec",
             "asyncio.create_subprocess_shell",
             "multiprocessing.Process",
@@ -1832,6 +2076,7 @@ _DATA_WRITE_METHODS = frozenset({"update", "clear", "__setitem__", "__delitem__"
 _SDK_PERMISSION_SUFFIXES = (
     (".models.get_client", _MODELS),
     (".theme_packages.install_and_activate", _THEME_PACKAGES),
+    (".theme_package_install_and_activate", _THEME_PACKAGES),
     (".service.asgi", _LISTEN),
     (".service.bind_port", _LISTEN),
     (".service.ManagedAsgiServer", _LISTEN),
@@ -1868,8 +2113,18 @@ _IMPORT_HINTS = {
 # Builtins the scan cares about; only when the name is not rebound.
 _BUILTINS = frozenset({"open", "eval", "exec", "compile", "getattr", "__import__"})
 
-_DYNAMIC_IMPORT_CALLS = ("importlib.import_module", "importlib.__import__", "builtins.__import__")
-_CODE_EXEC_CALLS = ("builtins.eval", "builtins.exec", "builtins.compile", "runpy.run_path", "runpy.run_module")
+_DYNAMIC_IMPORT_CALLS = (
+    "importlib.import_module",
+    "importlib.__import__",
+    "builtins.__import__",
+)
+_CODE_EXEC_CALLS = (
+    "builtins.eval",
+    "builtins.exec",
+    "builtins.compile",
+    "runpy.run_path",
+    "runpy.run_module",
+)
 _NATIVE_LOADERS = (
     "ctypes.CDLL",
     "ctypes.WinDLL",
@@ -1904,8 +2159,12 @@ _NOT_ANALYZED_WARNINGS = frozenset(
     {"budget_exceeded", "source_too_large", "source_unreadable", "analysis_failed"}
 )
 # Non-Python code the scan does not read (hosted UI scripts and the like).
-_NON_PYTHON_CODE_SUFFIXES = frozenset({".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".vue"})
-_NON_PYTHON_SKIPPED_DIRS = frozenset({".git", "node_modules", "__pycache__", ".venv", "venv", "vendor"})
+_NON_PYTHON_CODE_SUFFIXES = frozenset(
+    {".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".vue"}
+)
+_NON_PYTHON_SKIPPED_DIRS = frozenset(
+    {".git", "node_modules", "__pycache__", ".venv", "venv", "vendor"}
+)
 # Skipped directories that may hold code the plugin ships or runs; listed as
 # not analyzed. vendor/ has its own reason; .git and __pycache__ are not code.
 _LISTED_SKIPPED_DIRS = frozenset({".venv", "venv", "node_modules"})
@@ -1924,7 +2183,7 @@ def _matches(name: str, patterns) -> bool:
         if name == pattern or name.startswith(pattern + "("):
             return True
         if name.startswith(pattern + "."):
-            attribute = re.split(r"[.(]", name[len(pattern) + 1:], maxsplit=1)[0]
+            attribute = re.split(r"[.(]", name[len(pattern) + 1 :], maxsplit=1)[0]
             if attribute not in _METADATA_ATTRIBUTES:
                 return True
     return False
@@ -2001,7 +2260,9 @@ def _reference_permissions(reference: _Reference) -> list[tuple[str, str, dict]]
     if not legacy_external:
         # Definite only for the SDK itself, not the plugin's own plugin.* modules.
         sdk_resolved = (
-            reference.bound is True and legacy_method is reference.method and _sdk_origin(legacy_method)
+            reference.bound is True
+            and legacy_method is reference.method
+            and _sdk_origin(legacy_method)
         )
         sdk_basis = direct if sdk_resolved else BASIS_SUFFIX_MATCH
         capability = _capability_for(legacy_method)
@@ -2016,10 +2277,14 @@ def _reference_permissions(reference: _Reference) -> list[tuple[str, str, dict]]
         return results
     if name in _OPEN_CALLS and reference.is_call:
         permissions, mode = _open_permissions(reference, name)
-        results.extend((permission, direct, {"mode": mode}) for permission in permissions)
+        results.extend(
+            (permission, direct, {"mode": mode}) for permission in permissions
+        )
         return results
     for permission, patterns in _EXTERNAL_RULES:
-        if _matches(name, patterns) and not _matches(name, _NOT_UNDER.get(permission, ())):
+        if _matches(name, patterns) and not _matches(
+            name, _NOT_UNDER.get(permission, ())
+        ):
             basis = direct
             if _matches(name, _DATA_READS):
                 # A mutating method, called or only taken (set_env = os.environ.update).
@@ -2033,13 +2298,19 @@ def _reference_permissions(reference: _Reference) -> list[tuple[str, str, dict]]
                 basis = named
             results.append((permission, basis, {}))
     if reference.is_call and name in _DATAGRAM_ENDPOINTS:
-        results.extend((_LISTEN, basis, {}) for basis in _datagram_listen(reference.node, direct, named))
+        results.extend(
+            (_LISTEN, basis, {})
+            for basis in _datagram_listen(reference.node, direct, named)
+        )
     if reference.local_socket:
         # Only local socket files are reached: possible use at most.
         results = [
             (
                 permission,
-                named if permission in (_NETWORK, _LISTEN) and _BASIS_RANK[basis] > _BASIS_RANK[named] else basis,
+                named
+                if permission in (_NETWORK, _LISTEN)
+                and _BASIS_RANK[basis] > _BASIS_RANK[named]
+                else basis,
                 extra,
             )
             for permission, basis, extra in results
@@ -2072,7 +2343,9 @@ def _datagram_listen(node: ast.AST, direct: str, named: str) -> tuple[str, ...]:
     # only **options can still carry remote_addr.
     if remote is None and any(item.arg is None for item in node.keywords):
         return (named,)
-    if remote is not None and not (isinstance(remote, ast.Constant) and remote.value is None):
+    if remote is not None and not (
+        isinstance(remote, ast.Constant) and remote.value is None
+    ):
         # A client with a fixed source address (local_addr=("0.0.0.0", 0),
         # remote_addr=peer) binds too, but need not be listening: possible.
         return (named,)
@@ -2113,7 +2386,8 @@ def _explained_by_listen(prefixes: set[str], listen_rows) -> bool:
     """
     direct = [row["method"] for row in listen_rows if row["basis"] in DIRECT_BASES]
     return bool(prefixes) and all(
-        any(method.startswith((prefix + ".", prefix + "(")) for method in direct) for prefix in prefixes
+        any(method.startswith((prefix + ".", prefix + "(")) for method in direct)
+        for prefix in prefixes
     )
 
 
@@ -2127,7 +2401,11 @@ def _reference_blind_spot(reference: _Reference) -> str | None:
         if reference.is_call and name in _DYNAMIC_IMPORT_CALLS:
             # A literal module is followed like an import (see _literal_import),
             # unless the import function's name is also rebound in this scope.
-            return None if reference.imported and not reference.rebound else "dynamic_import"
+            return (
+                None
+                if reference.imported and not reference.rebound
+                else "dynamic_import"
+            )
         # Reaching modules through sys.modules (lookups, copies, views,
         # aliases) is dynamic; only a membership test ("x" in sys.modules) is not.
         if _matches(name, ("sys.modules",)) and not reference.membership:
@@ -2139,7 +2417,8 @@ def _reference_blind_spot(reference: _Reference) -> str | None:
             bare = (
                 isinstance(node.func, ast.Name)
                 and node.func.id == "getattr"
-                and reference.bound is None  # not rebound, e.g. by from builtins import getattr
+                and reference.bound
+                is None  # not rebound, e.g. by from builtins import getattr
             )
             if bare and _literal_string(_call_argument(node, 1, "name")) is not None:
                 return None
@@ -2153,7 +2432,8 @@ def _reference_blind_spot(reference: _Reference) -> str | None:
         if _matches(name, _CONTEXT_LOSS):
             return "context_loss"
     if method.endswith(".__dict__") and (
-        (reference.bound is True and _sdk_origin(method)) or ("." + method).endswith(".ctx.__dict__")
+        (reference.bound is True and _sdk_origin(method))
+        or ("." + method).endswith(".ctx.__dict__")
     ):
         return "reflective_access"
     if reference.is_call and method.endswith(".run_in_executor"):
@@ -2208,22 +2488,31 @@ def skipped_inventory(
     prunes directories it rejects before they count toward the bound.
     """
     inventory: dict = {
-        "vendor": [], "skipped_dir": [], "non_python": [], "test_source": [],
-        "truncated": False, "unreadable": False,
+        "vendor": [],
+        "skipped_dir": [],
+        "non_python": [],
+        "test_source": [],
+        "truncated": False,
+        "unreadable": False,
     }
     try:
         visited = 0
+
         def unreadable(_error: OSError) -> None:
             inventory["unreadable"] = True
 
-        for current, directories, files in os.walk(root, onerror=unreadable, followlinks=False):
+        for current, directories, files in os.walk(
+            root, onerror=unreadable, followlinks=False
+        ):
             if stop is not None and stop.is_set():
                 inventory["truncated"] = True
                 break
             base = Path(current)
             # The Python scan skips vendor/ at any depth; list each one.
             inventory["vendor"].extend(
-                (base / name).relative_to(root).as_posix() for name in sorted(directories) if name == "vendor"
+                (base / name).relative_to(root).as_posix()
+                for name in sorted(directories)
+                if name == "vendor"
             )
             inventory["skipped_dir"].extend(
                 (base / name).relative_to(root).as_posix()
@@ -2271,15 +2560,25 @@ def _skipped_parts(
     inventory = skipped_inventory(root, stop, include)
     skipped: list[dict] = []
     for reason, is_dir in (
-        ("vendor", True), ("skipped_dir", True), ("non_python", False), ("test_source", False),
+        ("vendor", True),
+        ("skipped_dir", True),
+        ("non_python", False),
+        ("test_source", False),
     ):
         files = inventory[reason]
         if include is not None:
             files = [relative for relative in files if include(Path(relative), is_dir)]
-        skipped.extend({"reason": reason, "file": relative} for relative in files[:_MAX_NON_PYTHON_REPORTED])
+        skipped.extend(
+            {"reason": reason, "file": relative}
+            for relative in files[:_MAX_NON_PYTHON_REPORTED]
+        )
         if len(files) > _MAX_NON_PYTHON_REPORTED:
             skipped.append(
-                {"reason": reason, "file": None, "omitted": len(files) - _MAX_NON_PYTHON_REPORTED}
+                {
+                    "reason": reason,
+                    "file": None,
+                    "omitted": len(files) - _MAX_NON_PYTHON_REPORTED,
+                }
             )
     if inventory["truncated"]:
         skipped.append({"reason": "budget_exceeded", "file": None})
@@ -2315,13 +2614,17 @@ def read_capability_sources(
             try:
                 size = path.stat().st_size
                 if size > MAX_FILE_BYTES or sources.size + size > MAX_SOURCE_BYTES:
-                    sources.warnings.append({"code": "source_too_large", "file": relative})
+                    sources.warnings.append(
+                        {"code": "source_too_large", "file": relative}
+                    )
                     continue
                 sources.size += size
                 with tokenize.open(path) as stream:
                     source = stream.read(MAX_FILE_BYTES + 1)
                 if len(source) > MAX_FILE_BYTES:
-                    sources.warnings.append({"code": "source_too_large", "file": relative})
+                    sources.warnings.append(
+                        {"code": "source_too_large", "file": relative}
+                    )
                     continue
                 sources.files.append((relative, source))
             except (OSError, UnicodeError, SyntaxError, LookupError):
@@ -2364,17 +2667,28 @@ class _PermissionCollector:
         elif _BASIS_RANK[basis] > _BASIS_RANK[previous["basis"]]:
             rows[key] = {**row, "basis": basis}
 
-    def add_blind_spot(self, kind: str, file: str | None, line: int | None, **extra) -> None:
+    def add_blind_spot(
+        self, kind: str, file: str | None, line: int | None, **extra
+    ) -> None:
         if kind == "not_analyzed":
             # Unscanned parts are always kept, one row per file and reason.
             self.not_analyzed.setdefault(
-                (file, extra.get("reason")), {"type": kind, "file": file, "line": None, **extra}
+                (file, extra.get("reason")),
+                {"type": kind, "file": file, "line": None, **extra},
             )
             return
         key = (kind, file, line)
         if kind == "context_loss":
-            if key not in self.context_loss and len(self.context_loss) < MAX_BLIND_SPOTS:
-                self.context_loss[key] = {"type": kind, "file": file, "line": line, **extra}
+            if (
+                key not in self.context_loss
+                and len(self.context_loss) < MAX_BLIND_SPOTS
+            ):
+                self.context_loss[key] = {
+                    "type": kind,
+                    "file": file,
+                    "line": line,
+                    **extra,
+                }
             return
         if key not in self._counted:
             self._counted.add(key)
@@ -2383,11 +2697,16 @@ class _PermissionCollector:
         if key in self.blind_spots or len(self.blind_spots) >= MAX_BLIND_SPOTS:
             return
         self.blind_spots[key] = {
-            "type": kind, "file": file, "line": line, **extra,
+            "type": kind,
+            "file": file,
+            "line": line,
+            **extra,
             "high_risk": kind in HIGH_RISK_BLIND_SPOT_TYPES,
         }
 
-    def _add_import_hints(self, relative: str, reference: _Reference, hints: dict[str, set[str]]) -> None:
+    def _add_import_hints(
+        self, relative: str, reference: _Reference, hints: dict[str, set[str]]
+    ) -> None:
         for permission, prefixes in hints.items():
             self.import_hint_prefixes.setdefault(permission, set()).update(prefixes)
             self.import_hints.setdefault(
@@ -2404,12 +2723,18 @@ class _PermissionCollector:
     def scan(self, relative: str, reference: _Reference) -> None:
         node = reference.node
         if isinstance(node, (ast.Import, ast.ImportFrom)):
-            if isinstance(node, ast.ImportFrom) and any(item.name == "*" for item in node.names):
-                self.add_blind_spot("dynamic_import", relative, node.lineno, method="import *")
+            if isinstance(node, ast.ImportFrom) and any(
+                item.name == "*" for item in node.names
+            ):
+                self.add_blind_spot(
+                    "dynamic_import", relative, node.lineno, method="import *"
+                )
             self._add_import_hints(relative, reference, _import_hints(node))
             return
         if reference.imported and not reference.rebound:
-            self._add_import_hints(relative, reference, _import_hints(reference.imported))
+            self._add_import_hints(
+                relative, reference, _import_hints(reference.imported)
+            )
         row = {
             "file": relative,
             "line": node.lineno,
@@ -2420,21 +2745,34 @@ class _PermissionCollector:
             self.add_finding(permission, basis, {**row, **extra})
         kind = _reference_blind_spot(reference)
         if kind:
-            self.add_blind_spot(kind, relative, node.lineno, method=str(reference.method))
+            self.add_blind_spot(
+                kind, relative, node.lineno, method=str(reference.method)
+            )
 
-    def report(self, declarations: PermissionDeclarations, warnings, skipped) -> tuple[dict, dict]:
+    def report(
+        self, declarations: PermissionDeclarations, warnings, skipped
+    ) -> tuple[dict, dict]:
         for warning in warnings:
             code = warning.get("code")
             if code in _NOT_ANALYZED_WARNINGS:
-                self.add_blind_spot("not_analyzed", warning.get("file"), None, reason=code)
+                self.add_blind_spot(
+                    "not_analyzed", warning.get("file"), None, reason=code
+                )
         for item in skipped:
-            extra = {key: value for key, value in item.items() if key not in ("file", "reason")}
-            self.add_blind_spot("not_analyzed", item.get("file"), None, reason=item["reason"], **extra)
+            extra = {
+                key: value
+                for key, value in item.items()
+                if key not in ("file", "reason")
+            }
+            self.add_blind_spot(
+                "not_analyzed", item.get("file"), None, reason=item["reason"], **extra
+            )
         for permission, row in self.import_hints.items():
             if permission in self.findings:
                 continue
             if permission == _NETWORK and _explained_by_listen(
-                self.import_hint_prefixes[permission], self.findings.get(_LISTEN, {}).values()
+                self.import_hint_prefixes[permission],
+                self.findings.get(_LISTEN, {}).values(),
             ):
                 continue
             self.findings[permission] = {(row["file"], row["line"]): row}
@@ -2454,8 +2792,11 @@ class _PermissionCollector:
                 "findings": rows,
                 "basis": basis,
             }
+
         def ordered(rows):
-            return sorted(rows, key=lambda row: (row["file"] or "", row["line"] or 0, row["type"]))
+            return sorted(
+                rows, key=lambda row: (row["file"] or "", row["line"] or 0, row["type"])
+            )
 
         files = []
         for file in sorted(self.file_counts):
@@ -2469,7 +2810,9 @@ class _PermissionCollector:
                     "file": file,
                     "count": sum(types.values()),
                     "types": types,
-                    "high_risk": any(kind in HIGH_RISK_BLIND_SPOT_TYPES for kind in types),
+                    "high_risk": any(
+                        kind in HIGH_RISK_BLIND_SPOT_TYPES for kind in types
+                    ),
                 }
             )
         spots = {
@@ -2477,7 +2820,11 @@ class _PermissionCollector:
             "blind_spot_files": files,
             "not_analyzed": sorted(
                 self.not_analyzed.values(),
-                key=lambda row: (row["file"] is None, row["file"] or "", row.get("reason") or ""),
+                key=lambda row: (
+                    row["file"] is None,
+                    row["file"] or "",
+                    row.get("reason") or "",
+                ),
             ),
             "context_loss": ordered(self.context_loss.values()),
         }
@@ -2502,7 +2849,9 @@ def analyze_capabilities(
     ``include_context_loss``, for ``neko-plugin check``.
     """
     walker = _AnalysisWalker(stop)
-    sources = sources if sources is not None else read_capability_sources(root, stop=stop)
+    sources = (
+        sources if sources is not None else read_capability_sources(root, stop=stop)
+    )
     if declarations is None:
         declarations, _issues = parse_permission_declarations(sources.manifest or {})
     evidence: list[dict] = []
@@ -2512,11 +2861,14 @@ def analyze_capabilities(
     manifest = sources.manifest if isinstance(sources.manifest, Mapping) else None
     if isinstance(manifest, Mapping):
         plugin_sec = manifest.get("plugin")
-        service_sec = plugin_sec.get("service") if isinstance(plugin_sec, Mapping) else None
+        service_sec = (
+            plugin_sec.get("service") if isinstance(plugin_sec, Mapping) else None
+        )
         if isinstance(service_sec, Mapping):
             raw_enabled = service_sec.get("enabled")
             service_enabled = raw_enabled is True or (
-                isinstance(raw_enabled, str) and raw_enabled.strip().lower() in {"1", "true", "yes", "on"}
+                isinstance(raw_enabled, str)
+                and raw_enabled.strip().lower() in {"1", "true", "yes", "on"}
             )
             if service_enabled:
                 collector.add_finding(
@@ -2533,7 +2885,9 @@ def analyze_capabilities(
     # The socket module is shared by every file of the plugin.
     attributes_written: set[str] = set()
     try:
-        families_trusted = not _families_written(sources.files, walker, attributes_written)
+        families_trusted = not _families_written(
+            sources.files, walker, attributes_written
+        )
     except _AnalysisBudgetExceeded:
         families_trusted = False
     try:
@@ -2547,7 +2901,9 @@ def analyze_capabilities(
             count += 1
             walker.check()
             seen: set[tuple[str, int]] = set()
-            for reference in _references(tree, walker, families_trusted, frozenset(attributes_written)):
+            for reference in _references(
+                tree, walker, families_trusted, frozenset(attributes_written)
+            ):
                 collector.scan(relative, reference)
                 if isinstance(reference.node, (ast.Import, ast.ImportFrom)):
                     continue
@@ -2638,9 +2994,15 @@ def compare_declarations(report: dict) -> list[PermissionIssue]:
                     },
                 )
             )
-        elif item.get("declared") is not None and not findings and (status != "unavailable" or unread):
+        elif (
+            item.get("declared") is not None
+            and not findings
+            and (status != "unavailable" or unread)
+        ):
             severity = "info" if unread else "warning"
-            issues.append(PermissionIssue(severity, "declared_unused", {"permission": permission}))
+            issues.append(
+                PermissionIssue(severity, "declared_unused", {"permission": permission})
+            )
     return issues
 
 
@@ -2680,11 +3042,21 @@ def summarize_permissions(report: dict) -> dict:
     detected: list[dict] = []
     for permission, item in (report.get("permissions") or {}).items():
         if item.get("declared"):
-            declared.append({"permission": permission, "source": "declared", "level": item["declared"]})
+            declared.append(
+                {
+                    "permission": permission,
+                    "source": "declared",
+                    "level": item["declared"],
+                }
+            )
         elif item.get("findings"):
             # Point at a row of the reported (strongest) basis.
             first = next(
-                (row for row in item["findings"] if row.get("basis") == item.get("basis")),
+                (
+                    row
+                    for row in item["findings"]
+                    if row.get("basis") == item.get("basis")
+                ),
                 item["findings"][0],
             )
             detected.append(
@@ -2698,7 +3070,11 @@ def summarize_permissions(report: dict) -> dict:
             )
     rows = declared + detected
     blind_types = sorted(
-        {row["type"] for row in report.get("blind_spots") or [] if row.get("type") in COUNTED_BLIND_SPOT_TYPES},
+        {
+            row["type"]
+            for row in report.get("blind_spots") or []
+            if row.get("type") in COUNTED_BLIND_SPOT_TYPES
+        },
         key=COUNTED_BLIND_SPOT_TYPES.index,
     )
     rows.extend({"type": kind, "source": "unconfirmed"} for kind in blind_types)

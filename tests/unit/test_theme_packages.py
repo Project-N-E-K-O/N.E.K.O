@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import io
 import json
@@ -14,70 +15,138 @@ from PIL import Image
 from main_routers import theme_packages_router
 from main_routers.system_router._shared import AUTOSTART_CSRF_TOKEN
 from services import theme_packages
-from services.theme_packages import FORMAT_VERSION, MAX_PACKAGE_BYTES, ThemePackageError, ThemePackageStore, parse_package
+from services.theme_packages import (
+    FORMAT_VERSION,
+    MAX_PACKAGE_BYTES,
+    ThemePackageError,
+    ThemePackageStore,
+    parse_package,
+)
+
+
+def test_selection_changed_event_survives_event_loop_restart(monkeypatch):
+    monkeypatch.setattr(theme_packages, "_selection_changed", asyncio.Event())
+    monkeypatch.setattr(theme_packages, "_selection_changed_loop", None)
+
+    async def abandon_wait():
+        changed = theme_packages.selection_changed_event()
+        waiter = asyncio.create_task(changed.wait())
+        await asyncio.sleep(0)
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+
+    async def notify_and_wait():
+        changed = theme_packages.selection_changed_event()
+        theme_packages.notify_selection_changed()
+        await asyncio.wait_for(changed.wait(), timeout=1)
+
+    asyncio.run(abandon_wait())
+    asyncio.run(notify_and_wait())
 
 
 def pack(*, light=None, dark=None, version=1, entries=(), materials=None):
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr("manifest.json", json.dumps({
-            "format_version": version, "id": "test", "name": "Test theme",
-            "author": "Neko", "version": "1.0.0", "description": "",
-        }))
+        archive.writestr(
+            "manifest.json",
+            json.dumps(
+                {
+                    "format_version": version,
+                    "id": "test",
+                    "name": "Test theme",
+                    "author": "Neko",
+                    "version": "1.0.0",
+                    "description": "",
+                }
+            ),
+        )
         if version == 1:
-            archive.writestr("theme.json", json.dumps({
-                "vars": light if light is not None else {"--nts-accent": "#123abc"},
-                "dark_vars": dark if dark is not None else {},
-                **({"materials": materials} if materials is not None else {}),
-            }))
+            archive.writestr(
+                "theme.json",
+                json.dumps(
+                    {
+                        "vars": light
+                        if light is not None
+                        else {"--nts-accent": "#123abc"},
+                        "dark_vars": dark if dark is not None else {},
+                        **({"materials": materials} if materials is not None else {}),
+                    }
+                ),
+            )
         for name, data in entries:
             archive.writestr(name, data)
     return buffer.getvalue()
 
 
 def test_package_is_data_only_and_falls_back_per_mode():
-    theme = parse_package(pack(light={
-        "--nts-accent": "#123abc", "--nts-new-key": "ignored",
-        "--chat-theme-workshop-compact-input-text": "#fff",
-        "--nts-user-bubble-gradient": "linear-gradient(135deg, rgba(2, 3, 4, 0.8) 0%, #ffaabb 100%)",
-        "--nts-chat-blur": "blur(8px)",
-    }, dark={"--nts-ai-bubble-text": "#fff"}))
+    theme = parse_package(
+        pack(
+            light={
+                "--nts-accent": "#123abc",
+                "--nts-new-key": "ignored",
+                "--chat-theme-workshop-compact-input-text": "#fff",
+                "--nts-user-bubble-gradient": "linear-gradient(135deg, rgba(2, 3, 4, 0.8) 0%, #ffaabb 100%)",
+                "--nts-chat-blur": "blur(8px)",
+            },
+            dark={"--nts-ai-bubble-text": "#fff"},
+        )
+    )
     assert theme.light["--nts-accent"] == "#123abc"
     assert theme.ignored_fields == 2
     assert "--nts-new-key" not in theme.stylesheet()
     assert "--chat-theme-workshop-compact-input-text" not in theme.stylesheet()
     assert theme.dark == {"--nts-ai-bubble-text": "#fff"}
-    assert theme.stylesheet().endswith(':root[data-theme="dark"]{--nts-ai-bubble-text:#fff}')
+    assert theme.stylesheet().endswith(
+        ':root[data-theme="dark"]{--nts-ai-bubble-text:#fff}'
+    )
 
 
 def test_resource_pack_overrides_only_named_fields_and_modes():
-    data = pack(version=2, entries=[
-        ("assets/", b""),
-        ("assets/neko/ui/composer.json", json.dumps({
-            "light": {"background": "#336699", "border": "#224466", "future_property": "ignored"},
-            "dark": {"text": "#fff", "future_property": "ignored"},
-        })),
-        ("assets/neko/ui/typography.json", '{"light":{"family":"Georgia, serif"}}'),
-        ("assets/neko/ui/future-surface.json", '{"light":{"background":"#fff"}}'),
-    ])
+    data = pack(
+        version=2,
+        entries=[
+            ("assets/", b""),
+            (
+                "assets/neko/ui/composer.json",
+                json.dumps(
+                    {
+                        "light": {
+                            "background": "#336699",
+                            "border": "#224466",
+                            "future_property": "ignored",
+                        },
+                        "dark": {"text": "#fff", "future_property": "ignored"},
+                    }
+                ),
+            ),
+            ("assets/neko/ui/typography.json", '{"light":{"family":"Georgia, serif"}}'),
+            ("assets/neko/ui/future-surface.json", '{"light":{"background":"#fff"}}'),
+        ],
+    )
     theme = parse_package(data)
     assert theme.light == {
-        "--nts-input-bg": "#336699", "--nts-input-border": "#224466", "--nts-font-family": "Georgia, serif",
+        "--nts-input-bg": "#336699",
+        "--nts-input-border": "#224466",
+        "--nts-font-family": "Georgia, serif",
     }
     assert theme.dark == {"--nts-input-text": "#fff"}
     assert theme.ignored_fields == 2
     assert "future" not in theme.stylesheet()
 
 
-@pytest.mark.parametrize(("version", "path", "content"), [
-    (1, "assets/neko/ui/composer.json", "{}"),
-    (2, "theme.json", '{"vars":{},"dark_vars":{}}'),
-    (2, "assets/neko/ui/composer.css", ""),
-    (2, "assets/neko/ui/composer.json", '{"light":{"background":"invalid"}}'),
-    (2, "assets/neko/ui/composer.json", '{"light":[]}'),
-    (2, "assets/neko/ui/chat.json", '{"light":{"image":"images/missing.png"}}'),
-    (2, "assets/neko/ui/typography.json", '{"light":{"line_height":1.6}}'),
-])
+@pytest.mark.parametrize(
+    ("version", "path", "content"),
+    [
+        (1, "assets/neko/ui/composer.json", "{}"),
+        (2, "theme.json", '{"vars":{},"dark_vars":{}}'),
+        (2, "assets/neko/ui/composer.css", ""),
+        (2, "assets/neko/ui/composer.json", '{"light":{"background":"invalid"}}'),
+        (2, "assets/neko/ui/composer.json", '{"light":[]}'),
+        (2, "assets/neko/ui/chat.json", '{"light":{"image":"images/missing.png"}}'),
+        (2, "assets/neko/ui/typography.json", '{"light":{"line_height":1.6}}'),
+    ],
+)
 def test_resource_format_validates_layout_and_known_values(version, path, content):
     with pytest.raises(ThemePackageError, match="invalid"):
         parse_package(pack(version=version, entries=[(path, content)]))
@@ -87,26 +156,53 @@ def test_resource_pack_resolves_packaged_image(monkeypatch):
     monkeypatch.setattr(theme_packages, "_MAX_ANIMATED_IMAGE_PIXELS", 1)
     picture = io.BytesIO()
     Image.new("RGB", (3, 2), "#552244").save(picture, format="PNG")
-    theme = parse_package(pack(version=2, entries=[
-        ("assets/neko/ui/chat.json", '{"dark":{"image":"images/wall.png","image_fit":"contain"}}'),
-        ("images/wall.png", picture.getvalue()),
-    ]))
+    theme = parse_package(
+        pack(
+            version=2,
+            entries=[
+                (
+                    "assets/neko/ui/chat.json",
+                    '{"dark":{"image":"images/wall.png","image_fit":"contain"}}',
+                ),
+                ("images/wall.png", picture.getvalue()),
+            ],
+        )
+    )
     assert theme.light == {}
-    assert theme.dark == {"--nts-chat-bg-image": "wall.png", "--nts-chat-bg-fit": "contain"}
+    assert theme.dark == {
+        "--nts-chat-bg-image": "wall.png",
+        "--nts-chat-bg-fit": "contain",
+    }
     assert theme.images["wall.png"] == (picture.getvalue(), "image/png")
-    assert f'/api/theme-packages/image/{theme.info["sha256"]}/wall.png' in theme.stylesheet()
+    assert (
+        f"/api/theme-packages/image/{theme.info['sha256']}/wall.png"
+        in theme.stylesheet()
+    )
 
 
-@pytest.mark.parametrize(("image_format", "extension", "mime"), [
-    ("GIF", "gif", "image/gif"),
-    ("PNG", "png", "image/png"),
-    ("WEBP", "webp", "image/webp"),
-], ids=["gif", "apng", "webp"])
-def test_packaged_animation_preserves_bytes_and_enforces_both_limits(monkeypatch, image_format, extension, mime):
+@pytest.mark.parametrize(
+    ("image_format", "extension", "mime"),
+    [
+        ("GIF", "gif", "image/gif"),
+        ("PNG", "png", "image/png"),
+        ("WEBP", "webp", "image/webp"),
+    ],
+    ids=["gif", "apng", "webp"],
+)
+def test_packaged_animation_preserves_bytes_and_enforces_both_limits(
+    monkeypatch, image_format, extension, mime
+):
     picture = io.BytesIO()
     first = Image.new("RGB", (3, 2), "#552244")
     second = Image.new("RGB", (3, 2), "#339966")
-    first.save(picture, format=image_format, save_all=True, append_images=[second], duration=100, loop=0)
+    first.save(
+        picture,
+        format=image_format,
+        save_all=True,
+        append_images=[second],
+        duration=100,
+        loop=0,
+    )
     filename = f"wall.{extension}"
     image_bytes = picture.getvalue()
     archive = pack(
@@ -132,7 +228,15 @@ def apng_with_poster():
     picture = io.BytesIO()
     poster = Image.new("RGB", (3, 2), "#552244")
     frames = [Image.new("RGB", poster.size, color) for color in ("#339966", "#222266")]
-    poster.save(picture, format="PNG", save_all=True, default_image=True, append_images=frames, duration=100, loop=0)
+    poster.save(
+        picture,
+        format="PNG",
+        save_all=True,
+        default_image=True,
+        append_images=frames,
+        duration=100,
+        loop=0,
+    )
     return picture.getvalue()
 
 
@@ -152,7 +256,9 @@ def test_packaged_apng_rejects_inconsistent_declared_frame_count(apng_with_poste
     # Declare three animation frames where the file has two and a separate poster.
     control = struct.pack(">4sII", b"acTL", 3, 0)
     chunk = control + struct.pack(">I", zlib.crc32(control))
-    image_bytes = apng_with_poster[:offset] + chunk + apng_with_poster[offset + len(chunk):]
+    image_bytes = (
+        apng_with_poster[:offset] + chunk + apng_with_poster[offset + len(chunk) :]
+    )
     with Image.open(io.BytesIO(image_bytes)) as image:
         assert image.n_frames == 4
         image.verify()
@@ -163,9 +269,18 @@ def test_packaged_apng_rejects_inconsistent_declared_frame_count(apng_with_poste
 def workshop_pack(theme, entries=()):
     data = io.BytesIO()
     with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr("theme.json", json.dumps({
-            "schema_version": 1, "name": "Workshop export", "light": {}, "dark": {}, **theme,
-        }))
+        archive.writestr(
+            "theme.json",
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "name": "Workshop export",
+                    "light": {},
+                    "dark": {},
+                    **theme,
+                }
+            ),
+        )
         for filename, content in entries:
             archive.writestr(filename, content)
     return data.getvalue()
@@ -174,38 +289,67 @@ def workshop_pack(theme, entries=()):
 def test_workshop_import_retains_supported_settings_and_reports_others():
     picture = io.BytesIO()
     Image.new("RGB", (1, 1), "#552244").save(picture, format="PNG")
-    data = workshop_pack({
-        "light": {
-            "surface": "#112233", "background_image": "wall.png", "blur_px": 0,
-            "panel_opacity": 0.25, "bubble_opacity": 0.3,
-            "gradients": {"surface": {"angle": 160, "stops": [["#11223380", 0], ["#445566", 1]]}},
-            "chrome": {
-                "radii": {"bubble": 40, "window": 15},
-                "surfaces": {"composer": {"bg": "#112233", "border": "#224466", "text": "#ffffff"}},
+    data = workshop_pack(
+        {
+            "light": {
+                "surface": "#112233",
+                "background_image": "wall.png",
+                "blur_px": 0,
+                "panel_opacity": 0.25,
+                "bubble_opacity": 0.3,
+                "gradients": {
+                    "surface": {
+                        "angle": 160,
+                        "stops": [["#11223380", 0], ["#445566", 1]],
+                    }
+                },
+                "chrome": {
+                    "radii": {"bubble": 40, "window": 15},
+                    "surfaces": {
+                        "composer": {
+                            "bg": "#112233",
+                            "border": "#224466",
+                            "text": "#ffffff",
+                        }
+                    },
+                },
             },
+            "material": {"preset": "liquid", "quality": "ultra"},
         },
-        "material": {"preset": "liquid", "quality": "ultra"},
-    }, [("wall.png", picture.getvalue())])
+        [("wall.png", picture.getvalue())],
+    )
     theme = parse_package(data)
     assert theme.info["name"] == "Workshop export"
     assert theme.light == {
-        "--nts-chat-bg": "#112233", "--nts-chat-bg-image": "wall.png", "--nts-chat-blur": "none",
-        "--nts-chat-opacity": "0.25", "--nts-chat-gradient": "linear-gradient(160deg, #11223380 0%, #445566 100%)",
-        "--nts-bubble-radius": "40px", "--nts-shell-radius": "15px",
-        "--nts-input-bg": "#112233", "--nts-input-border": "#224466",
+        "--nts-chat-bg": "#112233",
+        "--nts-chat-bg-image": "wall.png",
+        "--nts-chat-blur": "none",
+        "--nts-chat-opacity": "0.25",
+        "--nts-chat-gradient": "linear-gradient(160deg, #11223380 0%, #445566 100%)",
+        "--nts-bubble-radius": "40px",
+        "--nts-shell-radius": "15px",
+        "--nts-input-bg": "#112233",
+        "--nts-input-border": "#224466",
         "--nts-input-text": "#ffffff",
     }
     assert theme.dark == {}
     assert theme.ignored_fields == 2
     assert theme.images["wall.png"][1] == "image/png"
-    assert f'/api/theme-packages/image/{theme.info["sha256"]}/wall.png' in theme.stylesheet()
+    assert (
+        f"/api/theme-packages/image/{theme.info['sha256']}/wall.png"
+        in theme.stylesheet()
+    )
 
 
 def test_workshop_import_accepts_numeric_and_string_line_height():
-    theme = parse_package(workshop_pack({
-        "light": {"chrome": {"font": {"size": 15, "line_height": 1.6}}},
-        "dark": {"chrome": {"font": {"line_height": "1.75"}}},
-    }))
+    theme = parse_package(
+        workshop_pack(
+            {
+                "light": {"chrome": {"font": {"size": 15, "line_height": 1.6}}},
+                "dark": {"chrome": {"font": {"line_height": "1.75"}}},
+            }
+        )
+    )
     assert theme.light == {"--nts-font-size": "15px", "--nts-line-height": "1.6"}
     assert theme.dark == {"--nts-line-height": "1.75"}
 
@@ -213,44 +357,87 @@ def test_workshop_import_accepts_numeric_and_string_line_height():
 @pytest.mark.parametrize("line_height", [True, 0.79, 3.01, float("inf"), "1.6px"])
 def test_workshop_import_rejects_invalid_line_height(line_height):
     with pytest.raises(ThemePackageError, match="invalid"):
-        parse_package(workshop_pack({"light": {"chrome": {"font": {"line_height": line_height}}}}))
+        parse_package(
+            workshop_pack({"light": {"chrome": {"font": {"line_height": line_height}}}})
+        )
 
 
-@pytest.mark.parametrize(("surface", "composer", "input_colors"), [
-    ("#123", {}, {"--chat-theme-workshop-compact-input-text": "#fff"}),
-    (None, {}, {}),
-    ("#123", {"bg": "#234"}, {"--nts-input-bg": "#234", "--nts-input-text": "#fff"}),
-    (None, {"bg": "#234"}, {"--nts-input-bg": "#234", "--nts-input-text": "#fff"}),
-    ("#123", {"text": "#ddf"}, {"--nts-input-text": "#ddf"}),
-    ("#123", {"bg": "#234", "text": "#ddf"}, {"--nts-input-bg": "#234", "--nts-input-text": "#ddf"}),
-])
-def test_workshop_import_pairs_composer_text_with_themed_background(surface, composer, input_colors):
-    theme = parse_package(workshop_pack({
-        "light": {
-            "surface": surface, "text": "#fff",
-            "chrome": {"bubble_text": {"assistant": "#abc"}, "surfaces": {"composer": composer}},
-        },
-        "dark": {"text": "#111"},
-    }))
+@pytest.mark.parametrize(
+    ("surface", "composer", "input_colors"),
+    [
+        ("#123", {}, {"--chat-theme-workshop-compact-input-text": "#fff"}),
+        (None, {}, {}),
+        (
+            "#123",
+            {"bg": "#234"},
+            {"--nts-input-bg": "#234", "--nts-input-text": "#fff"},
+        ),
+        (None, {"bg": "#234"}, {"--nts-input-bg": "#234", "--nts-input-text": "#fff"}),
+        ("#123", {"text": "#ddf"}, {"--nts-input-text": "#ddf"}),
+        (
+            "#123",
+            {"bg": "#234", "text": "#ddf"},
+            {"--nts-input-bg": "#234", "--nts-input-text": "#ddf"},
+        ),
+    ],
+)
+def test_workshop_import_pairs_composer_text_with_themed_background(
+    surface, composer, input_colors
+):
+    theme = parse_package(
+        workshop_pack(
+            {
+                "light": {
+                    "surface": surface,
+                    "text": "#fff",
+                    "chrome": {
+                        "bubble_text": {"assistant": "#abc"},
+                        "surfaces": {"composer": composer},
+                    },
+                },
+                "dark": {"text": "#111"},
+            }
+        )
+    )
     assert theme.light == {
         **({"--nts-chat-bg": surface} if surface is not None else {}),
-        "--nts-ai-bubble-text": "#abc", "--nts-user-bubble-text": "#fff",
+        "--nts-ai-bubble-text": "#abc",
+        "--nts-user-bubble-text": "#fff",
         **input_colors,
     }
-    assert theme.dark == {"--nts-ai-bubble-text": "#111", "--nts-user-bubble-text": "#111"}
+    assert theme.dark == {
+        "--nts-ai-bubble-text": "#111",
+        "--nts-user-bubble-text": "#111",
+    }
 
 
-@pytest.mark.parametrize(("theme", "entries", "error"), [
-    ({"schema_version": 2}, (), "newer"),
-    ({"light": {"background_image": "images/missing.png"}}, (), "invalid"),
-    ({"light": {"background_image": "wall.png"}}, (("wall.png", b"not an image"),), "invalid"),
-    (
-        {"light": {"gradients": {"panel": {"angle": 90, "stops": [["#112233", 1], ["#445566", 0]]}}}},
-        (),
-        "invalid",
-    ),
-    ({"light": {"blur_px": True}}, (), "invalid"),
-])
+@pytest.mark.parametrize(
+    ("theme", "entries", "error"),
+    [
+        ({"schema_version": 2}, (), "newer"),
+        ({"light": {"background_image": "images/missing.png"}}, (), "invalid"),
+        (
+            {"light": {"background_image": "wall.png"}},
+            (("wall.png", b"not an image"),),
+            "invalid",
+        ),
+        (
+            {
+                "light": {
+                    "gradients": {
+                        "panel": {
+                            "angle": 90,
+                            "stops": [["#112233", 1], ["#445566", 0]],
+                        }
+                    }
+                }
+            },
+            (),
+            "invalid",
+        ),
+        ({"light": {"blur_px": True}}, (), "invalid"),
+    ],
+)
 def test_workshop_import_validates_images_schema_and_values(theme, entries, error):
     with pytest.raises(ThemePackageError, match=error):
         parse_package(workshop_pack(theme, entries))
@@ -274,22 +461,25 @@ def test_package_preserves_chat_appearance_settings():
     assert theme.ignored_fields == 0
 
 
-@pytest.mark.parametrize(("key", "value"), [
-    ("--nts-font-family", "Arial; color:red"),
-    ("--nts-font-family", "url(https://neko.test/font)"),
-    ("--nts-font-family", "'unclosed"),
-    ("--nts-font-family", "123, monospace"),
-    ("--nts-font-family", "-12px, serif"),
-    ("--nts-font-family", "inherit, serif"),
-    ("--nts-font-size", "200px"),
-    ("--nts-line-height", "0"),
-    ("--nts-shadow", "0 2px 1000px #fff"),
-    ("--nts-shadow", "0 0 -4px #fff"),
-    ("--nts-shadow", "0 #fff 2px"),
-    ("--nts-shadow", "0 2px url(https://neko.test/a)"),
-    ("--nts-panel-glow-strength", "1.1"),
-    ("--nts-panel-glow-size", "200px"),
-])
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("--nts-font-family", "Arial; color:red"),
+        ("--nts-font-family", "url(https://neko.test/font)"),
+        ("--nts-font-family", "'unclosed"),
+        ("--nts-font-family", "123, monospace"),
+        ("--nts-font-family", "-12px, serif"),
+        ("--nts-font-family", "inherit, serif"),
+        ("--nts-font-size", "200px"),
+        ("--nts-line-height", "0"),
+        ("--nts-shadow", "0 2px 1000px #fff"),
+        ("--nts-shadow", "0 0 -4px #fff"),
+        ("--nts-shadow", "0 #fff 2px"),
+        ("--nts-shadow", "0 2px url(https://neko.test/a)"),
+        ("--nts-panel-glow-strength", "1.1"),
+        ("--nts-panel-glow-size", "200px"),
+    ],
+)
 def test_rejects_invalid_extra_chat_appearance_settings(key, value):
     with pytest.raises(ThemePackageError, match="invalid"):
         parse_package(pack(light={key: value}))
@@ -297,15 +487,22 @@ def test_rejects_invalid_extra_chat_appearance_settings(key, value):
 
 def test_font_family_allows_quoted_digit_names_and_generic_fallback():
     family = '"123", Noto Sans, 宋体, monospace'
-    assert parse_package(pack(light={"--nts-font-family": family})).light["--nts-font-family"] == family
+    assert (
+        parse_package(pack(light={"--nts-font-family": family})).light[
+            "--nts-font-family"
+        ]
+        == family
+    )
 
 
 def test_package_counts_ignored_fields_once_across_palettes_and_warns_for_materials():
-    theme = parse_package(pack(
-        light={"--nts-future-veil": "1"},
-        dark={"--nts-future-veil": "0", "--nts-future-glow": "0.3"},
-        materials={"enabled": True},
-    ))
+    theme = parse_package(
+        pack(
+            light={"--nts-future-veil": "1"},
+            dark={"--nts-future-veil": "0", "--nts-future-glow": "0.3"},
+            materials={"enabled": True},
+        )
+    )
     assert theme.ignored_fields == 3
     assert theme.light == theme.dark == {}
 
@@ -341,25 +538,29 @@ def test_advanced_glass_and_glow_require_opt_in_for_the_selected_package(tmp_pat
 
 
 def test_package_emits_only_consumed_chrome_tokens_and_pairs_compact_text_per_mode():
-    theme = parse_package(pack(
-        light={"--nts-ai-bubble-text": "#fff"},
-        dark={
-            "--nts-chat-bg": "#fff",
-            "--nts-ai-bubble-text": "#161616",
-            "--nts-chrome-surface": "#fff",
-            "--nts-chrome-ink": "#161616",
-            "--nts-chrome-bg": "#ddd",
-            "--nts-chrome-surface-2": "#ddd",
-            "--nts-chrome-ink-sub": "#161616",
-            "--nts-chrome-border": "#161616",
-            "--nts-accent-ink": "#161616",
-            "--nts-accent-on": "#161616",
-            "--nts-accent-soft": "#161616",
-        },
-    ))
+    theme = parse_package(
+        pack(
+            light={"--nts-ai-bubble-text": "#fff"},
+            dark={
+                "--nts-chat-bg": "#fff",
+                "--nts-ai-bubble-text": "#161616",
+                "--nts-chrome-surface": "#fff",
+                "--nts-chrome-ink": "#161616",
+                "--nts-chrome-bg": "#ddd",
+                "--nts-chrome-surface-2": "#ddd",
+                "--nts-chrome-ink-sub": "#161616",
+                "--nts-chrome-border": "#161616",
+                "--nts-accent-ink": "#161616",
+                "--nts-accent-on": "#161616",
+                "--nts-accent-soft": "#161616",
+            },
+        )
+    )
     assert theme.dark == {
-        "--nts-chat-bg": "#fff", "--nts-ai-bubble-text": "#161616",
-        "--nts-chrome-surface": "#fff", "--nts-chrome-ink": "#161616",
+        "--nts-chat-bg": "#fff",
+        "--nts-ai-bubble-text": "#161616",
+        "--nts-chrome-surface": "#fff",
+        "--nts-chrome-ink": "#161616",
     }
     light, dark = theme.stylesheet().splitlines()
     assert "--chat-theme-compact-text" not in light
@@ -373,21 +574,48 @@ def test_package_bridges_opacity_only_in_the_mode_that_sets_it():
     assert "--neko-chat-opacity-factor" not in dark
 
 
-@pytest.mark.parametrize("value", [
-    "#abc; color:red", "var(--x)", "rgb(255,0,1000)", "url(https://neko.test/a)",
-    "rgb(100%, 0, 0)", "rgba(255, 0%, 0, 0.5)",
-])
+@pytest.mark.parametrize(
+    "value",
+    [
+        "#abc; color:red",
+        "var(--x)",
+        "rgb(255,0,1000)",
+        "url(https://neko.test/a)",
+        "rgb(100%, 0, 0)",
+        "rgba(255, 0%, 0, 0.5)",
+    ],
+)
 def test_rejects_invalid_typed_tokens(value):
     with pytest.raises(ThemePackageError, match="invalid"):
         parse_package(pack(light={"--nts-accent": value}))
 
 
-@pytest.mark.parametrize("value", ["rgb(255, 0, 0)", "rgb(100%, 0%, 0%)", "rgba(100%, 0%, 0%, .5)", "rgba(255, 0, 0, 50%)"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        "rgb(255, 0, 0)",
+        "rgb(100%, 0%, 0%)",
+        "rgba(100%, 0%, 0%, .5)",
+        "rgba(255, 0, 0, 50%)",
+    ],
+)
 def test_accepts_consistent_rgb_channels_and_independent_alpha(value):
-    assert parse_package(pack(light={"--nts-accent": value})).light["--nts-accent"] == value
+    assert (
+        parse_package(pack(light={"--nts-accent": value})).light["--nts-accent"]
+        == value
+    )
 
 
-@pytest.mark.parametrize("path", ["../outside.png", "images/../outside.png", "images\\outside.png", "page.js", "theme.css"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "../outside.png",
+        "images/../outside.png",
+        "images\\outside.png",
+        "page.js",
+        "theme.css",
+    ],
+)
 def test_rejects_unrecognized_archive_paths(path):
     with pytest.raises(ThemePackageError, match="invalid"):
         parse_package(pack(entries=[(path, b"")]))
@@ -411,7 +639,9 @@ def test_rejects_oversized_and_newer_packages():
         bytes(MAX_PACKAGE_BYTES + 1),
         pack(entries=[("images/big.png", bytes(4 * 1024 * 1024 + 1))]),
         pack(entries=[(f"images/img{i}.png", b"") for i in range(299)]),
-        pack(entries=[(f"images/img{i}.png", bytes(4 * 1024 * 1024)) for i in range(7)]),
+        pack(
+            entries=[(f"images/img{i}.png", bytes(4 * 1024 * 1024)) for i in range(7)]
+        ),
     ]:
         with pytest.raises(ThemePackageError, match="tooLarge"):
             parse_package(data)
@@ -425,9 +655,13 @@ def test_image_is_rebound_to_package_and_must_exist():
     light = {"--nts-chat-bg-image": 'url("images/a.png")'}
     with pytest.raises(ThemePackageError, match="invalid"):
         parse_package(pack(light=light))
-    theme = parse_package(pack(light=light, entries=[("images/a.png", picture.getvalue())]))
+    theme = parse_package(
+        pack(light=light, entries=[("images/a.png", picture.getvalue())])
+    )
     assert theme.images["a.png"][1] == "image/png"
-    assert f'/api/theme-packages/image/{theme.info["sha256"]}/a.png' in theme.stylesheet()
+    assert (
+        f"/api/theme-packages/image/{theme.info['sha256']}/a.png" in theme.stylesheet()
+    )
     with pytest.raises(ThemePackageError, match="invalid"):
         parse_package(pack(entries=[("images/a.jpg", picture.getvalue())]))
 
@@ -452,8 +686,12 @@ def test_install_select_switch_reset_and_detect_bad_integrity(tmp_path):
     assert (tmp_path / "active").read_text() == ""
 
 
-def test_host_routes_require_local_same_origin_csrf_and_explicit_apply(tmp_path, monkeypatch):
-    monkeypatch.setattr(theme_packages_router, "_store", lambda: ThemePackageStore(tmp_path))
+def test_host_routes_require_local_same_origin_csrf_and_explicit_apply(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        theme_packages_router, "_store", lambda: ThemePackageStore(tmp_path)
+    )
     app = FastAPI()
     app.include_router(theme_packages_router.router)
     base = "/api/theme-packages"
@@ -465,24 +703,65 @@ def test_host_routes_require_local_same_origin_csrf_and_explicit_apply(tmp_path,
         "X-CSRF-Token": AUTOSTART_CSRF_TOKEN,
     }
     zip_headers = {**headers, "Content-Type": "application/zip"}
-    with TestClient(app, base_url="http://127.0.0.1:48911", client=("127.0.0.1", 12345)) as client:
+    with TestClient(
+        app, base_url="http://127.0.0.1:48911", client=("127.0.0.1", 12345)
+    ) as client:
         assert client.post(base + "/preview", content=data).status_code == 403
-        assert client.post(base + "/preview", content=data, headers={
-            **zip_headers, "Origin": "http://127.0.0.1:48916", "Sec-Fetch-Site": "same-site",
-        }).status_code == 403
-        assert client.post(base + "/preview", content=data, headers={
-            **zip_headers, "X-CSRF-Token": "invalid",
-        }).status_code == 403
+        assert (
+            client.post(
+                base + "/preview",
+                content=data,
+                headers={
+                    **zip_headers,
+                    "Origin": "http://127.0.0.1:48916",
+                    "Sec-Fetch-Site": "same-site",
+                },
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                base + "/preview",
+                content=data,
+                headers={
+                    **zip_headers,
+                    "X-CSRF-Token": "invalid",
+                },
+            ).status_code
+            == 403
+        )
         preview = client.post(base + "/preview", content=data, headers=zip_headers)
         assert preview.status_code == 200
         assert preview.json()["sha256"] == digest
         assert preview.json()["ignored_fields"] == 0
-        assert client.get(base).json() == {"packages": [], "active": None, "effects_enabled": False}
-        assert client.post(base + "/install", params={"sha256": digest}, content=data, headers=zip_headers).status_code == 200
+        assert client.get(base).json() == {
+            "packages": [],
+            "active": None,
+            "effects_enabled": False,
+        }
+        assert (
+            client.post(
+                base + "/install",
+                params={"sha256": digest},
+                content=data,
+                headers=zip_headers,
+            ).status_code
+            == 200
+        )
         assert client.get(base + "/active.css").text == ""
-        assert client.put(base + "/active", json={"sha256": digest}, headers=headers).status_code == 204
+        assert (
+            client.put(
+                base + "/active", json={"sha256": digest}, headers=headers
+            ).status_code
+            == 204
+        )
         assert "#123abc" in client.get(base + "/active.css").text
-        assert client.put(base + "/active", json={"sha256": None}, headers=headers).status_code == 204
+        assert (
+            client.put(
+                base + "/active", json={"sha256": None}, headers=headers
+            ).status_code
+            == 204
+        )
         assert client.get(base + "/active.css").text == ""
     with TestClient(app, client=("203.0.113.10", 12345)) as remote:
         assert remote.get(base + "/active.css").status_code == 404

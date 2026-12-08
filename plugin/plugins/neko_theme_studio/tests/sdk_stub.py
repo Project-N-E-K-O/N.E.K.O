@@ -1,4 +1,5 @@
 """Minimal SDK surface used by backend unit tests (production never imports this)."""
+
 from __future__ import annotations
 
 import logging
@@ -28,12 +29,14 @@ class Err:
 def plugin_entry(*args, **kwargs):
     def decorate(fn):
         return fn
+
     return decorate
 
 
 def lifecycle(*args, **kwargs):
     def decorate(fn):
         return fn
+
     return decorate
 
 
@@ -45,6 +48,14 @@ class ui:
     @staticmethod
     def context(*args, **kwargs):
         return lambda fn: fn
+
+    @staticmethod
+    def action(*, id=None, **kwargs):
+        def decorate(fn):
+            fn.__neko_ui_action__ = {"id": id, **kwargs}
+            return fn
+
+        return decorate
 
 
 def tr(key, default=None, **kwargs):

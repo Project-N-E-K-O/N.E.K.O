@@ -22,15 +22,21 @@ from utils.file_utils import atomic_write_bytes, atomic_write_text
 FORMAT_VERSION = 2
 MAX_PACKAGE_BYTES = 8 * 1024 * 1024
 _selection_changed = asyncio.Event()
+_selection_changed_loop: asyncio.AbstractEventLoop | None = None
 
 
 def selection_changed_event() -> asyncio.Event:
+    global _selection_changed, _selection_changed_loop
+    loop = asyncio.get_running_loop()
+    if _selection_changed_loop is not loop:
+        _selection_changed = asyncio.Event()
+        _selection_changed_loop = loop
     return _selection_changed
 
 
 def notify_selection_changed() -> None:
     global _selection_changed
-    changed = _selection_changed
+    changed = selection_changed_event()
     _selection_changed = asyncio.Event()
     changed.set()
 
@@ -49,17 +55,30 @@ _UI_DIR = "assets/neko/ui/"
 _UI_PATH = re.compile(_UI_DIR + r"([a-z][a-z0-9-]{0,47})\.json")
 _ARCHIVE_DIRS = {"assets/", "assets/neko/", _UI_DIR, "images/"}
 _IMAGE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}\.(?:png|jpe?g|webp|gif)", re.I)
-_IMAGE_REF = re.compile(r"""url\((?:"images/([^"]+)"|'images/([^']+)'|images/([^\s()]+))\)""")
-_IMAGE_FORMATS = {".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG", ".webp": "WEBP", ".gif": "GIF"}
+_IMAGE_REF = re.compile(
+    r"""url\((?:"images/([^"]+)"|'images/([^']+)'|images/([^\s()]+))\)"""
+)
+_IMAGE_FORMATS = {
+    ".png": "PNG",
+    ".jpg": "JPEG",
+    ".jpeg": "JPEG",
+    ".webp": "WEBP",
+    ".gif": "GIF",
+}
 _COLOR_FUNCTION = re.compile(r"(rgba?|hsla?)\(\s*([0-9.,%\s+-]+)\)")
 _HEX_COLOR = re.compile(r"#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})", re.I)
 _NUMBER = re.compile(r"(?:0|[1-9][0-9]*)(?:\.[0-9]+)?|\.[0-9]+")
 _GRADIENT = re.compile(r"linear-gradient\((.*)\)")
 _STOP = re.compile(r"(?P<color>.*?)(?:\s+(?P<position>[0-9.]+)%)?")
-_GRADIENTS = frozenset({
-    "--nts-chat-gradient", "--nts-chat-panel-gradient", "--nts-ai-bubble-gradient", "--nts-user-bubble-gradient",
-    "--nts-text-gradient",
-})
+_GRADIENTS = frozenset(
+    {
+        "--nts-chat-gradient",
+        "--nts-chat-panel-gradient",
+        "--nts-ai-bubble-gradient",
+        "--nts-user-bubble-gradient",
+        "--nts-text-gradient",
+    }
+)
 _TOKEN_ALIASES = {"--nts-panel-gradient": "--nts-chat-panel-gradient"}
 _GLASS_FILTERS = {"--nts-glass-filter", "--nts-bubble-glass-filter"}
 _FILTER_TERM = re.compile(r"(blur|saturate|brightness|contrast)\(([0-9.]+)(px|%)\)")
@@ -70,7 +89,9 @@ _GLASS_MOTION = {"--nts-glass-sheen", "--nts-glass-caustic"}
 _GLASS_POINTER = {"--nts-glass-specular", "--nts-ambient-glow"}
 _GLASS_NOISE = "--nts-glass-noise"
 _GLASS_LIGHTING = _GLASS_MOTION | _GLASS_POINTER | {_GLASS_NOISE}
-_ADVANCED_EFFECTS = _GLASS_FILTERS | _GLASS_LIGHTING | {_PULSE_SPEED, _PULSE_STRENGTH, _PANEL_BLUR}
+_ADVANCED_EFFECTS = (
+    _GLASS_FILTERS | _GLASS_LIGHTING | {_PULSE_SPEED, _PULSE_STRENGTH, _PANEL_BLUR}
+)
 _WORKSHOP_COMPACT_INPUT_TEXT = "--chat-theme-workshop-compact-input-text"
 _PANEL_DEPTH = {
     "--nts-panel-edge-gradient": "--chat-theme-panel-edge",
@@ -79,23 +100,66 @@ _PANEL_DEPTH = {
     "--nts-glass-thickness": "--chat-theme-glass-thickness",
     "--nts-glass-dispersion": "--chat-theme-glass-dispersion",
 }
-_COLORS = frozenset({
-    "--nts-accent", "--nts-chat-bg", "--nts-chat-panel-bg", "--nts-ai-bubble-bg", "--nts-ai-bubble-text",
-    "--nts-user-bubble-bg", "--nts-user-bubble-text", "--nts-tool-bubble-bg",
-    "--nts-tool-bubble-text", "--nts-topbar-bg", "--nts-topbar-text",
-    "--nts-glass-tint", "--nts-panel-glow-color",
-    "--nts-chrome-surface", "--nts-chrome-ink",
-    "--nts-input-bg", "--nts-input-text", "--nts-input-border", "--nts-input-placeholder",
-    "--nts-send-bg", "--nts-send-text", "--nts-ai-bubble-border", "--nts-user-bubble-border",
-    "--nts-button-bg", "--nts-button-text", "--nts-button-hover-bg",
-    "--nts-code-bg", "--nts-code-text", "--nts-image-bg", "--nts-status-bg", "--nts-status-text",
-    "--nts-panel-bg", "--nts-panel-text", "--nts-panel-text-sub", "--nts-panel-border",
-    "--nts-panel-border-color", "--nts-popover-bg", "--nts-popover-text", "--nts-popover-border",
-    "--nts-modal-bg", "--nts-modal-text", "--nts-overlay-bg",
-    "--nts-rec-bg", "--nts-rec-text", "--nts-rec-border", "--nts-chip-bg", "--nts-chip-text",
-    "--nts-link", "--nts-highlight", "--nts-accent-bg", "--nts-scrollbar-thumb", "--nts-scrollbar-track",
-    "--nts-panel-glass-tint", "--nts-glass-highlight", "--nts-glass-rim", "--nts-bubble-glass-tint",
-})
+_COLORS = frozenset(
+    {
+        "--nts-accent",
+        "--nts-chat-bg",
+        "--nts-chat-panel-bg",
+        "--nts-ai-bubble-bg",
+        "--nts-ai-bubble-text",
+        "--nts-user-bubble-bg",
+        "--nts-user-bubble-text",
+        "--nts-tool-bubble-bg",
+        "--nts-tool-bubble-text",
+        "--nts-topbar-bg",
+        "--nts-topbar-text",
+        "--nts-glass-tint",
+        "--nts-panel-glow-color",
+        "--nts-chrome-surface",
+        "--nts-chrome-ink",
+        "--nts-input-bg",
+        "--nts-input-text",
+        "--nts-input-border",
+        "--nts-input-placeholder",
+        "--nts-send-bg",
+        "--nts-send-text",
+        "--nts-ai-bubble-border",
+        "--nts-user-bubble-border",
+        "--nts-button-bg",
+        "--nts-button-text",
+        "--nts-button-hover-bg",
+        "--nts-code-bg",
+        "--nts-code-text",
+        "--nts-image-bg",
+        "--nts-status-bg",
+        "--nts-status-text",
+        "--nts-panel-bg",
+        "--nts-panel-text",
+        "--nts-panel-text-sub",
+        "--nts-panel-border",
+        "--nts-panel-border-color",
+        "--nts-popover-bg",
+        "--nts-popover-text",
+        "--nts-popover-border",
+        "--nts-modal-bg",
+        "--nts-modal-text",
+        "--nts-overlay-bg",
+        "--nts-rec-bg",
+        "--nts-rec-text",
+        "--nts-rec-border",
+        "--nts-chip-bg",
+        "--nts-chip-text",
+        "--nts-link",
+        "--nts-highlight",
+        "--nts-accent-bg",
+        "--nts-scrollbar-thumb",
+        "--nts-scrollbar-track",
+        "--nts-panel-glass-tint",
+        "--nts-glass-highlight",
+        "--nts-glass-rim",
+        "--nts-bubble-glass-tint",
+    }
+)
 _CHOICES = {
     "--nts-chat-bg-fit": frozenset({"cover", "contain"}),
     "--nts-chat-bg-position": frozenset({"center", "top", "bottom", "left", "right"}),
@@ -132,14 +196,35 @@ _TYPOGRAPHY = {"--nts-font-family", "--nts-font-size", "--nts-line-height"}
 _SHADOW_KEY = "--nts-shadow"
 _FONT_NAME = r"[\w.-]+(?: +[\w.-]+)*"
 _FONT_IDENT = r"(?:--|-?[^\W\d])[\w-]*"
-_FONT_FAMILY = re.compile(rf"""{_FONT_IDENT}(?: +{_FONT_IDENT})*|"{_FONT_NAME}"|'{_FONT_NAME}'""")
-_RESERVED_FONT_NAMES = {"default", "inherit", "initial", "revert", "revert-layer", "unset"}
+_FONT_FAMILY = re.compile(
+    rf"""{_FONT_IDENT}(?: +{_FONT_IDENT})*|"{_FONT_NAME}"|'{_FONT_NAME}'"""
+)
+_RESERVED_FONT_NAMES = {
+    "default",
+    "inherit",
+    "initial",
+    "revert",
+    "revert-layer",
+    "unset",
+}
 _FONT_SIZE = re.compile(r"([0-9.]+)(px|rem|em)")
 _SHADOW_LENGTH = re.compile(r"(-?[0-9.]+)(px|rem|em)")
 _AT_TOP_LEVEL = r"(?![^()]*\))"
-_TOKENS = _COLORS | _CHOICES.keys() | _LIMITS.keys() | _GRADIENTS | _TYPOGRAPHY | _GLASS_FILTERS | {
-    _BLUR_KEY, _IMAGE_KEY, _SHADOW_KEY, _PULSE_SPEED, _PANEL_BLUR,
-}
+_TOKENS = (
+    _COLORS
+    | _CHOICES.keys()
+    | _LIMITS.keys()
+    | _GRADIENTS
+    | _TYPOGRAPHY
+    | _GLASS_FILTERS
+    | {
+        _BLUR_KEY,
+        _IMAGE_KEY,
+        _SHADOW_KEY,
+        _PULSE_SPEED,
+        _PANEL_BLUR,
+    }
+)
 # Resource names and fields are the pack contract. The CSS names stay internal to the renderer.
 _UI_RESOURCES = {
     "chat": {
@@ -173,55 +258,99 @@ _UI_RESOURCES = {
     },
     "send": {"background": "--nts-send-bg", "text": "--nts-send-text"},
     "topbar": {"background": "--nts-topbar-bg", "text": "--nts-topbar-text"},
-    "chrome": {"accent": "--nts-accent", "surface": "--nts-chrome-surface", "text": "--nts-chrome-ink"},
+    "chrome": {
+        "accent": "--nts-accent",
+        "surface": "--nts-chrome-surface",
+        "text": "--nts-chrome-ink",
+    },
     "bubbles": {"radius": "--nts-bubble-radius", "veil": "--nts-bubble-veil"},
     "assistant-bubble": {
-        "background": "--nts-ai-bubble-bg", "text": "--nts-ai-bubble-text", "gradient": "--nts-ai-bubble-gradient",
-        "border": "--nts-ai-bubble-border", "border_width": "--nts-ai-bubble-border-width",
+        "background": "--nts-ai-bubble-bg",
+        "text": "--nts-ai-bubble-text",
+        "gradient": "--nts-ai-bubble-gradient",
+        "border": "--nts-ai-bubble-border",
+        "border_width": "--nts-ai-bubble-border-width",
     },
     "user-bubble": {
-        "background": "--nts-user-bubble-bg", "text": "--nts-user-bubble-text", "gradient": "--nts-user-bubble-gradient",
-        "border": "--nts-user-bubble-border", "border_width": "--nts-user-bubble-border-width",
+        "background": "--nts-user-bubble-bg",
+        "text": "--nts-user-bubble-text",
+        "gradient": "--nts-user-bubble-gradient",
+        "border": "--nts-user-bubble-border",
+        "border_width": "--nts-user-bubble-border-width",
     },
-    "tool-bubble": {"background": "--nts-tool-bubble-bg", "text": "--nts-tool-bubble-text"},
-    "typography": {"family": "--nts-font-family", "size": "--nts-font-size", "line_height": "--nts-line-height"},
-    "tool-button": {"background": "--nts-button-bg", "text": "--nts-button-text", "hover": "--nts-button-hover-bg"},
+    "tool-bubble": {
+        "background": "--nts-tool-bubble-bg",
+        "text": "--nts-tool-bubble-text",
+    },
+    "typography": {
+        "family": "--nts-font-family",
+        "size": "--nts-font-size",
+        "line_height": "--nts-line-height",
+    },
+    "tool-button": {
+        "background": "--nts-button-bg",
+        "text": "--nts-button-text",
+        "hover": "--nts-button-hover-bg",
+    },
     "code": {"background": "--nts-code-bg", "text": "--nts-code-text"},
     "attachment": {"background": "--nts-image-bg", "radius": "--nts-card-radius"},
     "status": {"background": "--nts-status-bg", "text": "--nts-status-text"},
     "panel": {
-        "background": "--nts-panel-bg", "text": "--nts-panel-text", "muted_text": "--nts-panel-text-sub",
-        "separator": "--nts-panel-border", "border": "--nts-panel-border-color",
+        "background": "--nts-panel-bg",
+        "text": "--nts-panel-text",
+        "muted_text": "--nts-panel-text-sub",
+        "separator": "--nts-panel-border",
+        "border": "--nts-panel-border-color",
         "border_width": "--nts-panel-border-width",
     },
     "popover": {
-        "background": "--nts-popover-bg", "text": "--nts-popover-text", "border": "--nts-popover-border",
+        "background": "--nts-popover-bg",
+        "text": "--nts-popover-text",
+        "border": "--nts-popover-border",
         "radius": "--nts-popover-radius",
     },
     "dialog": {
-        "background": "--nts-modal-bg", "text": "--nts-modal-text", "overlay": "--nts-overlay-bg",
+        "background": "--nts-modal-bg",
+        "text": "--nts-modal-text",
+        "overlay": "--nts-overlay-bg",
         "radius": "--nts-modal-radius",
     },
     "recommendation": {
-        "background": "--nts-rec-bg", "text": "--nts-rec-text", "border": "--nts-rec-border",
+        "background": "--nts-rec-bg",
+        "text": "--nts-rec-text",
+        "border": "--nts-rec-border",
         "radius": "--nts-rec-radius",
     },
     "chip": {"background": "--nts-chip-bg", "text": "--nts-chip-text"},
     "message": {
-        "link": "--nts-link", "highlight": "--nts-highlight", "text_gradient": "--nts-text-gradient",
+        "link": "--nts-link",
+        "highlight": "--nts-highlight",
+        "text_gradient": "--nts-text-gradient",
         "accent_background": "--nts-accent-bg",
     },
     "scrollbar": {"thumb": "--nts-scrollbar-thumb", "track": "--nts-scrollbar-track"},
     "glass": {
-        "panel_tint": "--nts-panel-glass-tint", "highlight": "--nts-glass-highlight", "rim": "--nts-glass-rim",
-        "bubble_tint": "--nts-bubble-glass-tint", "filter": "--nts-glass-filter",
-        "glow_pulse": _PULSE_STRENGTH, "glow_period": _PULSE_SPEED,
-        "corner_glow": "--nts-panel-corner-glow", "edge_gradient": "--nts-panel-edge-gradient",
-        "sheen": "--nts-panel-sheen", "inner_glow": "--nts-panel-inner-glow",
-        "lens": "--nts-glass-lens", "thickness": "--nts-glass-thickness", "dispersion": "--nts-glass-dispersion",
-        "panel_blur": _PANEL_BLUR, "bubble_filter": "--nts-bubble-glass-filter",
-        "sweep": "--nts-glass-sheen", "noise": _GLASS_NOISE, "specular": "--nts-glass-specular",
-        "ambient": "--nts-ambient-glow", "caustic": "--nts-glass-caustic",
+        "panel_tint": "--nts-panel-glass-tint",
+        "highlight": "--nts-glass-highlight",
+        "rim": "--nts-glass-rim",
+        "bubble_tint": "--nts-bubble-glass-tint",
+        "filter": "--nts-glass-filter",
+        "glow_pulse": _PULSE_STRENGTH,
+        "glow_period": _PULSE_SPEED,
+        "corner_glow": "--nts-panel-corner-glow",
+        "edge_gradient": "--nts-panel-edge-gradient",
+        "sheen": "--nts-panel-sheen",
+        "inner_glow": "--nts-panel-inner-glow",
+        "lens": "--nts-glass-lens",
+        "thickness": "--nts-glass-thickness",
+        "dispersion": "--nts-glass-dispersion",
+        "panel_blur": _PANEL_BLUR,
+        "bubble_filter": "--nts-bubble-glass-filter",
+        "sweep": "--nts-glass-sheen",
+        "noise": _GLASS_NOISE,
+        "specular": "--nts-glass-specular",
+        "ambient": "--nts-ambient-glow",
+        "caustic": "--nts-glass-caustic",
     },
 }
 _store_lock = threading.Lock()
@@ -249,31 +378,56 @@ class ThemePackage:
                     value = f'url("/api/theme-packages/image/{self.info["sha256"]}/{value}")'
                 declarations.append(f"{key}:{value}")
             if "--nts-chat-opacity" in palette:
-                declarations.append("--neko-chat-opacity-factor:var(--nts-chat-opacity)!important")
+                declarations.append(
+                    "--neko-chat-opacity-factor:var(--nts-chat-opacity)!important"
+                )
             if "--nts-chat-bg" in palette and "--nts-ai-bubble-text" in palette:
-                declarations.append("--chat-theme-compact-text:var(--nts-ai-bubble-text)")
+                declarations.append(
+                    "--chat-theme-compact-text:var(--nts-ai-bubble-text)"
+                )
             if "--nts-text-gradient" in palette:
                 declarations.append("--chat-theme-gradient-text:transparent")
             if "--nts-scrollbar-track" in palette:
                 declarations.append('--chat-theme-scroll-track-content:""')
             if palette.get("--nts-corner-style") == "continuous":
                 declarations.append("--chat-theme-corner-shape:squircle")
-            if palette.get(_IMAGE_KEY, "none") != "none" and "--nts-chat-bg-image-brightness" in palette:
-                declarations.append("--chat-theme-image-shade:var(--chat-theme-brightness-overlay)")
+            if (
+                palette.get(_IMAGE_KEY, "none") != "none"
+                and "--nts-chat-bg-image-brightness" in palette
+            ):
+                declarations.append(
+                    "--chat-theme-image-shade:var(--chat-theme-brightness-overlay)"
+                )
             if palette.get("--nts-bubble-veil") == "0":
-                declarations.extend(("--chat-theme-bubble-veil:transparent", "--chat-theme-bubble-filter:none"))
-            panel_depth = [f"var({name})" for key, name in _PANEL_DEPTH.items() if float(palette.get(key, "0")) > 0]
+                declarations.extend(
+                    (
+                        "--chat-theme-bubble-veil:transparent",
+                        "--chat-theme-bubble-filter:none",
+                    )
+                )
+            panel_depth = [
+                f"var({name})"
+                for key, name in _PANEL_DEPTH.items()
+                if float(palette.get(key, "0")) > 0
+            ]
             if panel_depth:
                 declarations.append("--chat-theme-panel-depth:" + ",".join(panel_depth))
-            if (effects_enabled and float(palette.get(_PULSE_STRENGTH, "0")) > 0
-                    and "--nts-panel-glow-color" in palette):
-                declarations.extend((
-                    "--chat-theme-glow-animation:neko-package-glow",
-                    '--chat-theme-glow-content:""',
-                    "--chat-theme-animated-panel-shadow:var(--chat-theme-panel-outline,inset 0 0 transparent)",
-                ))
+            if (
+                effects_enabled
+                and float(palette.get(_PULSE_STRENGTH, "0")) > 0
+                and "--nts-panel-glow-color" in palette
+            ):
+                declarations.extend(
+                    (
+                        "--chat-theme-glow-animation:neko-package-glow",
+                        '--chat-theme-glow-content:""',
+                        "--chat-theme-animated-panel-shadow:var(--chat-theme-panel-outline,inset 0 0 transparent)",
+                    )
+                )
             if effects_enabled:
-                lighting = {key for key in _GLASS_LIGHTING if float(palette.get(key, "0")) > 0}
+                lighting = {
+                    key for key in _GLASS_LIGHTING if float(palette.get(key, "0")) > 0
+                }
                 if lighting:
                     declarations.append('--chat-theme-glass-content:""')
                 if lighting & _GLASS_MOTION:
@@ -281,27 +435,33 @@ class ThemePackage:
                 if lighting & _GLASS_POINTER:
                     declarations.append("--chat-theme-pointer-light:1")
                 if _GLASS_NOISE in lighting:
-                    declarations.append("--chat-theme-noise-image:" + _noise_image(float(palette[_GLASS_NOISE])))
+                    declarations.append(
+                        "--chat-theme-noise-image:"
+                        + _noise_image(float(palette[_GLASS_NOISE]))
+                    )
             if "--nts-send-bg" in palette or "--nts-send-text" in palette:
                 declarations.append("--chat-theme-send-image-display:none")
                 declarations.append("--chat-theme-send-glyph-display:block")
                 declarations.append("--chat-theme-send-glyph:var(--nts-send-text,#fff)")
             return f"{selector}{{{';'.join(declarations)}}}"
 
-        return "\n".join((
-            rule(':root:not([data-theme="dark"])', self.light),
-            rule(':root[data-theme="dark"]', self.dark),
-        ))
+        return "\n".join(
+            (
+                rule(':root:not([data-theme="dark"])', self.light),
+                rule(':root[data-theme="dark"]', self.dark),
+            )
+        )
 
 
 def _noise_image(strength: float) -> str:
     opacity = f"{0.18 * strength:.4f}"
     return (
         'url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%2780%27 '
-        'height=%2780%27%3E%3Cfilter id=%27n%27%3E%3CfeTurbulence type=%27fractalNoise%27 '
-        'baseFrequency=%27.85%27 numOctaves=%272%27 stitchTiles=%27stitch%27/%3E%3C/filter%3E'
-        '%3Crect width=%2780%27 height=%2780%27 filter=%27url(%23n)%27 opacity=%27'
-        + opacity + '%27/%3E%3C/svg%3E")'
+        "height=%2780%27%3E%3Cfilter id=%27n%27%3E%3CfeTurbulence type=%27fractalNoise%27 "
+        "baseFrequency=%27.85%27 numOctaves=%272%27 stitchTiles=%27stitch%27/%3E%3C/filter%3E"
+        "%3Crect width=%2780%27 height=%2780%27 filter=%27url(%23n)%27 opacity=%27"
+        + opacity
+        + '%27/%3E%3C/svg%3E")'
     )
 
 
@@ -334,10 +494,20 @@ def _manifest(data: bytes, digest: str) -> dict:
     if not isinstance(pack_id, str) or not _ID.fullmatch(pack_id):
         raise ThemePackageError("invalid")
     info = {"format_version": version, "sha256": digest, "id": pack_id}
-    for key, limit in (("name", 120), ("author", 120), ("version", 64), ("description", 1024)):
+    for key, limit in (
+        ("name", 120),
+        ("author", 120),
+        ("version", 64),
+        ("description", 1024),
+    ):
         value = manifest.get(key)
-        if not isinstance(value, str) or len(value) > limit or any(
-            (ord(ch) < 32 and ch != "\n") or 0xD800 <= ord(ch) <= 0xDFFF for ch in value
+        if (
+            not isinstance(value, str)
+            or len(value) > limit
+            or any(
+                (ord(ch) < 32 and ch != "\n") or 0xD800 <= ord(ch) <= 0xDFFF
+                for ch in value
+            )
         ):
             raise ThemePackageError("invalid")
         if key in {"name", "version"} and not value.strip():
@@ -362,14 +532,20 @@ def _read_archive(data: bytes) -> dict[str, bytes]:
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             entries = archive.infolist()
-            if len(entries) > _MAX_ENTRIES or sum(item.file_size for item in entries) > _MAX_TOTAL_BYTES:
+            if (
+                len(entries) > _MAX_ENTRIES
+                or sum(item.file_size for item in entries) > _MAX_TOTAL_BYTES
+            ):
                 raise ThemePackageError("tooLarge")
             has_manifest = any(entry.filename == "manifest.json" for entry in entries)
             for entry in entries:
                 name = entry.orig_filename
                 if (
-                    name != entry.filename or name.casefold() in seen or entry.flag_bits & 1
-                    or entry.compress_type not in {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}
+                    name != entry.filename
+                    or name.casefold() in seen
+                    or entry.flag_bits & 1
+                    or entry.compress_type
+                    not in {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}
                 ):
                     raise ThemePackageError("invalid")
                 seen.add(name.casefold())
@@ -379,14 +555,25 @@ def _read_archive(data: bytes) -> dict[str, bytes]:
                     continue
                 if kind not in {0, stat.S_IFREG}:
                     raise ThemePackageError("invalid")
-                if name in {"manifest.json", "theme.json", "README.txt"} or _UI_PATH.fullmatch(name):
+                if name in {
+                    "manifest.json",
+                    "theme.json",
+                    "README.txt",
+                } or _UI_PATH.fullmatch(name):
                     limit = _MAX_JSON_BYTES
                 elif _IMAGE.fullmatch(name.removeprefix("images/")):
                     limit = _MAX_IMAGE_BYTES
                 else:
                     raise ThemePackageError("invalid")
                 result[name] = _read_entry(archive, entry, limit)
-    except (OSError, RuntimeError, EOFError, UnicodeError, zipfile.BadZipFile, zlib.error) as exc:
+    except (
+        OSError,
+        RuntimeError,
+        EOFError,
+        UnicodeError,
+        zipfile.BadZipFile,
+        zlib.error,
+    ) as exc:
         raise ThemePackageError("invalid") from exc
     return result
 
@@ -430,8 +617,13 @@ def _image(data: bytes, name: str) -> tuple[bytes, str]:
     except ThemePackageError:
         raise
     except (
-        OSError, SyntaxError, ValueError, IndexError, struct.error,
-        Image.DecompressionBombError, Image.DecompressionBombWarning,
+        OSError,
+        SyntaxError,
+        ValueError,
+        IndexError,
+        struct.error,
+        Image.DecompressionBombError,
+        Image.DecompressionBombWarning,
     ) as exc:
         raise ThemePackageError("invalid") from exc
     return data, Image.MIME[expected]
@@ -447,7 +639,10 @@ def _color(value: str) -> bool:
     parts = [part.strip() for part in arguments.split(",")]
     if len(parts) != len(function):
         return False
-    if function.startswith("rgb") and len({part.endswith("%") for part in parts[:3]}) != 1:
+    if (
+        function.startswith("rgb")
+        and len({part.endswith("%") for part in parts[:3]}) != 1
+    ):
         return False
     for i, part in enumerate(parts):
         percent = part.endswith("%")
@@ -482,9 +677,10 @@ def _gradient(value: str) -> bool:
         return False
     for stop in stops:
         color, position = _STOP.fullmatch(stop.strip()).groups()
-        if not _color(color) or (position is not None and (
-            not _NUMBER.fullmatch(position) or float(position) > 100
-        )):
+        if not _color(color) or (
+            position is not None
+            and (not _NUMBER.fullmatch(position) or float(position) > 100)
+        ):
             return False
     return True
 
@@ -492,13 +688,18 @@ def _gradient(value: str) -> bool:
 def _typography(key: str, value: str) -> bool:
     if key == "--nts-font-family":
         names = (part.strip() for part in value.split(","))
-        return all(_FONT_FAMILY.fullmatch(name) and name.lower() not in _RESERVED_FONT_NAMES for name in names)
+        return all(
+            _FONT_FAMILY.fullmatch(name) and name.lower() not in _RESERVED_FONT_NAMES
+            for name in names
+        )
     if key == "--nts-line-height":
         return bool(_NUMBER.fullmatch(value) and 0.8 <= float(value) <= 3)
     match = _FONT_SIZE.fullmatch(value)
     if not match or not _NUMBER.fullmatch(match[1]):
         return False
-    return 8 <= float(match[1]) <= 32 if match[2] == "px" else 0.5 <= float(match[1]) <= 2
+    return (
+        8 <= float(match[1]) <= 32 if match[2] == "px" else 0.5 <= float(match[1]) <= 2
+    )
 
 
 def _shadow(value: str) -> bool:
@@ -536,7 +737,11 @@ def _shadow(value: str) -> bool:
 
 
 def _palette(
-    raw: object, images: dict, ignored: set[str], *, extra_colors: frozenset[str] = frozenset(),
+    raw: object,
+    images: dict,
+    ignored: set[str],
+    *,
+    extra_colors: frozenset[str] = frozenset(),
 ) -> dict[str, str]:
     if not isinstance(raw, dict):
         raise ThemePackageError("invalid")
@@ -559,20 +764,28 @@ def _palette(
             valid = _gradient(value)
         elif key in {_BLUR_KEY, _PANEL_BLUR}:
             blur = re.fullmatch(r"blur\(\s*([0-9.]+)px\s*\)", value)
-            valid = value == "none" or (blur and _NUMBER.fullmatch(blur[1]) and float(blur[1]) <= 24)
+            valid = value == "none" or (
+                blur and _NUMBER.fullmatch(blur[1]) and float(blur[1]) <= 24
+            )
         elif key in _GLASS_FILTERS:
             valid = _glass_filter(value)
         elif key == _PULSE_SPEED:
             limit = re.fullmatch(r"([0-9.]+)(ms|s)", value)
-            valid = limit and _NUMBER.fullmatch(limit[1]) and (
-                2 <= float(limit[1]) / (1000 if limit[2] == "ms" else 1) <= 60
+            valid = (
+                limit
+                and _NUMBER.fullmatch(limit[1])
+                and (2 <= float(limit[1]) / (1000 if limit[2] == "ms" else 1) <= 60)
             )
         elif key in _CHOICES:
             valid = value in _CHOICES[key]
         elif key in _LIMITS:
             unit, limit = _LIMITS[key]
             number = value.removesuffix(unit)
-            valid = value.endswith(unit) and _NUMBER.fullmatch(number) and float(number) <= limit
+            valid = (
+                value.endswith(unit)
+                and _NUMBER.fullmatch(number)
+                and float(number) <= limit
+            )
         elif key in _TYPOGRAPHY:
             valid = _typography(key, value)
         elif key == _SHADOW_KEY:
@@ -608,7 +821,9 @@ def _glass_filter(value: str) -> bool:
     return bool(names)
 
 
-def _resource_palettes(entries: dict[str, bytes], ignored: set[str]) -> tuple[dict, dict]:
+def _resource_palettes(
+    entries: dict[str, bytes], ignored: set[str]
+) -> tuple[dict, dict]:
     palettes = {"light": {}, "dark": {}}
     for path, raw in entries.items():
         match = _UI_PATH.fullmatch(path)
@@ -630,17 +845,27 @@ def _resource_palettes(entries: dict[str, bytes], ignored: set[str]) -> tuple[di
                     ignored.add(f"{path}:{field}")
                     continue
                 if key == _IMAGE_KEY and value != "none":
-                    if not isinstance(value, str) or not value.startswith("images/") or not _IMAGE.fullmatch(value[7:]):
+                    if (
+                        not isinstance(value, str)
+                        or not value.startswith("images/")
+                        or not _IMAGE.fullmatch(value[7:])
+                    ):
                         raise ThemePackageError("invalid")
                     value = f'url("{value}")'
                 palettes[mode][key] = value
     return palettes["light"], palettes["dark"]
 
 
-def _workshop_fields(raw: object, fields: dict, ignored: set[str], section: str) -> dict:
+def _workshop_fields(
+    raw: object, fields: dict, ignored: set[str], section: str
+) -> dict:
     if not isinstance(raw, dict):
         raise ThemePackageError("invalid")
-    ignored.update(f"{section}.{name}" for name, value in raw.items() if name not in fields and value is not None)
+    ignored.update(
+        f"{section}.{name}"
+        for name, value in raw.items()
+        if name not in fields and value is not None
+    )
     return {key: raw[name] for name, key in fields.items() if raw.get(name) is not None}
 
 
@@ -674,57 +899,123 @@ def _workshop_gradient(raw: object) -> str:
 
 
 def _workshop_chrome(raw: object, ignored: set[str]) -> dict:
-    chrome = _workshop_fields(raw, {
-        name: name for name in ("radii", "shadow", "surfaces", "bubble_text", "font", "borders")
-    }, ignored, "chrome")
+    chrome = _workshop_fields(
+        raw,
+        {
+            name: name
+            for name in (
+                "radii",
+                "shadow",
+                "surfaces",
+                "bubble_text",
+                "font",
+                "borders",
+            )
+        },
+        ignored,
+        "chrome",
+    )
     result = {}
     if "radii" in chrome:
-        radius = _workshop_fields(chrome["radii"], {
-            "bubble": "--nts-bubble-radius", "window": "--nts-shell-radius",
-            "panel": "--nts-chat-panel-radius", "control": "--nts-radius",
-        }, ignored, "chrome.radii")
-        result.update({key: _workshop_number(value, 0, 40) + "px" for key, value in radius.items()})
+        radius = _workshop_fields(
+            chrome["radii"],
+            {
+                "bubble": "--nts-bubble-radius",
+                "window": "--nts-shell-radius",
+                "panel": "--nts-chat-panel-radius",
+                "control": "--nts-radius",
+            },
+            ignored,
+            "chrome.radii",
+        )
+        result.update(
+            {
+                key: _workshop_number(value, 0, 40) + "px"
+                for key, value in radius.items()
+            }
+        )
     if "shadow" in chrome:
-        shadow = _workshop_fields(chrome["shadow"], {
-            name: name for name in ("x", "y", "blur", "spread", "color")
-        }, ignored, "chrome.shadow")
+        shadow = _workshop_fields(
+            chrome["shadow"],
+            {name: name for name in ("x", "y", "blur", "spread", "color")},
+            ignored,
+            "chrome.shadow",
+        )
         color = shadow.get("color")
         if not isinstance(color, str) or not _HEX_COLOR.fullmatch(color):
             raise ThemePackageError("invalid")
-        lengths = [_workshop_number(shadow.get(key, 0), -40, 40) + "px" for key in ("x", "y", "spread")]
+        lengths = [
+            _workshop_number(shadow.get(key, 0), -40, 40) + "px"
+            for key in ("x", "y", "spread")
+        ]
         lengths.insert(2, _workshop_number(shadow.get("blur", 0), 0, 80) + "px")
         result["--nts-shadow"] = " ".join((*lengths, color))
     if "surfaces" in chrome:
-        surfaces = _workshop_fields(chrome["surfaces"], {
-            "composer": "composer", "topbar": "topbar", "send": "send",
-        }, ignored, "chrome.surfaces")
+        surfaces = _workshop_fields(
+            chrome["surfaces"],
+            {
+                "composer": "composer",
+                "topbar": "topbar",
+                "send": "send",
+            },
+            ignored,
+            "chrome.surfaces",
+        )
         for name, surface in surfaces.items():
             fields = _UI_RESOURCES[name]
             mapping = {"bg": fields["background"], "text": fields["text"]}
             if name == "composer":
                 mapping["border"] = fields["border"]
-            result.update(_workshop_fields(surface, mapping, ignored, f"chrome.surfaces.{name}"))
+            result.update(
+                _workshop_fields(surface, mapping, ignored, f"chrome.surfaces.{name}")
+            )
     if "borders" in chrome:
-        borders = _workshop_fields(chrome["borders"], {
-            "assistant_bubble": "assistant-bubble", "user_bubble": "user-bubble",
-        }, ignored, "chrome.borders")
+        borders = _workshop_fields(
+            chrome["borders"],
+            {
+                "assistant_bubble": "assistant-bubble",
+                "user_bubble": "user-bubble",
+            },
+            ignored,
+            "chrome.borders",
+        )
         for name, border in borders.items():
             fields = _UI_RESOURCES[name]
-            values = _workshop_fields(border, {
-                "color": fields["border"], "width": fields["border_width"],
-            }, ignored, f"chrome.borders.{name}")
+            values = _workshop_fields(
+                border,
+                {
+                    "color": fields["border"],
+                    "width": fields["border_width"],
+                },
+                ignored,
+                f"chrome.borders.{name}",
+            )
             if fields["border"] not in values:
                 raise ThemePackageError("invalid")
-            values[fields["border_width"]] = _workshop_number(values.get(fields["border_width"], 1), 0, 4) + "px"
+            values[fields["border_width"]] = (
+                _workshop_number(values.get(fields["border_width"], 1), 0, 4) + "px"
+            )
             result.update(values)
     if "bubble_text" in chrome:
-        result.update(_workshop_fields(chrome["bubble_text"], {
-            "assistant": "--nts-ai-bubble-text", "user": "--nts-user-bubble-text",
-        }, ignored, "chrome.bubble_text"))
+        result.update(
+            _workshop_fields(
+                chrome["bubble_text"],
+                {
+                    "assistant": "--nts-ai-bubble-text",
+                    "user": "--nts-user-bubble-text",
+                },
+                ignored,
+                "chrome.bubble_text",
+            )
+        )
     if "font" in chrome:
-        font = _workshop_fields(chrome["font"], _UI_RESOURCES["typography"], ignored, "chrome.font")
+        font = _workshop_fields(
+            chrome["font"], _UI_RESOURCES["typography"], ignored, "chrome.font"
+        )
         if "--nts-font-size" in font:
-            font["--nts-font-size"] = _workshop_number(font["--nts-font-size"], 11, 20) + "px"
+            font["--nts-font-size"] = (
+                _workshop_number(font["--nts-font-size"], 11, 20) + "px"
+            )
         line_height = font.get("--nts-line-height")
         if type(line_height) in (int, float):
             font["--nts-line-height"] = str(line_height)
@@ -733,17 +1024,31 @@ def _workshop_chrome(raw: object, ignored: set[str]) -> dict:
 
 
 def _workshop_palette(raw: object, ignored: set[str]) -> dict:
-    palette = _workshop_fields(raw, {
-        "accent": "--nts-accent", "surface": "--nts-chat-bg", "text": "text",
-        "assistant_bubble": "--nts-ai-bubble-bg", "user_bubble": "--nts-user-bubble-bg",
-        "tint": "--nts-glass-tint", "panel_opacity": "--nts-chat-opacity", "blur_px": _BLUR_KEY,
-        "background_image": _IMAGE_KEY, "gradients": "gradients", "chrome": "chrome",
-    }, ignored, "palette")
+    palette = _workshop_fields(
+        raw,
+        {
+            "accent": "--nts-accent",
+            "surface": "--nts-chat-bg",
+            "text": "text",
+            "assistant_bubble": "--nts-ai-bubble-bg",
+            "user_bubble": "--nts-user-bubble-bg",
+            "tint": "--nts-glass-tint",
+            "panel_opacity": "--nts-chat-opacity",
+            "blur_px": _BLUR_KEY,
+            "background_image": _IMAGE_KEY,
+            "gradients": "gradients",
+            "chrome": "chrome",
+        },
+        ignored,
+        "palette",
+    )
     color = palette.pop("text", None)
     if color is not None:
         palette.update({"--nts-ai-bubble-text": color, "--nts-user-bubble-text": color})
     if "--nts-chat-opacity" in palette:
-        palette["--nts-chat-opacity"] = _workshop_number(palette["--nts-chat-opacity"], 0, 1)
+        palette["--nts-chat-opacity"] = _workshop_number(
+            palette["--nts-chat-opacity"], 0, 1
+        )
     if _BLUR_KEY in palette:
         blur = palette[_BLUR_KEY]
         if type(blur) is not int or not 0 <= blur <= 24:
@@ -755,11 +1060,20 @@ def _workshop_palette(raw: object, ignored: set[str]) -> dict:
             raise ThemePackageError("invalid")
         palette[_IMAGE_KEY] = f'url("images/{filename}")'
     if "gradients" in palette:
-        gradients = _workshop_fields(palette.pop("gradients"), {
-            "surface": "--nts-chat-gradient", "panel": "--nts-chat-panel-gradient",
-            "assistant_bubble": "--nts-ai-bubble-gradient", "user_bubble": "--nts-user-bubble-gradient",
-        }, ignored, "palette.gradients")
-        palette.update({key: _workshop_gradient(value) for key, value in gradients.items()})
+        gradients = _workshop_fields(
+            palette.pop("gradients"),
+            {
+                "surface": "--nts-chat-gradient",
+                "panel": "--nts-chat-panel-gradient",
+                "assistant_bubble": "--nts-ai-bubble-gradient",
+                "user_bubble": "--nts-user-bubble-gradient",
+            },
+            ignored,
+            "palette.gradients",
+        )
+        palette.update(
+            {key: _workshop_gradient(value) for key, value in gradients.items()}
+        )
     if "chrome" in palette:
         palette.update(_workshop_chrome(palette.pop("chrome"), ignored))
     if color is not None and "--nts-input-text" not in palette:
@@ -777,10 +1091,19 @@ def _workshop_info(theme: dict, digest: str) -> dict:
         raise ThemePackageError("invalid")
     if version > 1:
         raise ThemePackageError("newer")
-    return _manifest(json.dumps({
-        "format_version": 1, "id": f"workshop-{digest[:40]}", "name": theme.get("name"),
-        "author": "", "version": "1", "description": "",
-    }).encode(), digest)
+    return _manifest(
+        json.dumps(
+            {
+                "format_version": 1,
+                "id": f"workshop-{digest[:40]}",
+                "name": theme.get("name"),
+                "author": "",
+                "version": "1",
+                "description": "",
+            }
+        ).encode(),
+        digest,
+    )
 
 
 def _workshop_package(entries: dict[str, bytes], digest: str) -> ThemePackage:
@@ -792,14 +1115,31 @@ def _workshop_package(entries: dict[str, bytes], digest: str) -> ThemePackage:
     theme = _json_object(raw)
     info = _workshop_info(theme, digest)
     ignored = set()
-    _workshop_fields(theme, {
-        name: name for name in ("schema_version", "name", "light", "dark")
-    }, ignored, "theme")
-    images = {name: _image(raw, name) for name, raw in entries.items() if name != "theme.json"}
+    _workshop_fields(
+        theme,
+        {name: name for name in ("schema_version", "name", "light", "dark")},
+        ignored,
+        "theme",
+    )
+    images = {
+        name: _image(raw, name) for name, raw in entries.items() if name != "theme.json"
+    }
     extra_colors = frozenset({_WORKSHOP_COMPACT_INPUT_TEXT})
-    light = _palette(_workshop_palette(theme.get("light"), ignored), images, ignored, extra_colors=extra_colors)
-    dark = _palette(_workshop_palette(theme.get("dark"), ignored), images, ignored, extra_colors=extra_colors)
-    if set(images) != {palette[_IMAGE_KEY] for palette in (light, dark) if _IMAGE_KEY in palette}:
+    light = _palette(
+        _workshop_palette(theme.get("light"), ignored),
+        images,
+        ignored,
+        extra_colors=extra_colors,
+    )
+    dark = _palette(
+        _workshop_palette(theme.get("dark"), ignored),
+        images,
+        ignored,
+        extra_colors=extra_colors,
+    )
+    if set(images) != {
+        palette[_IMAGE_KEY] for palette in (light, dark) if _IMAGE_KEY in palette
+    }:
         raise ThemePackageError("invalid")
     return ThemePackage(info, light, dark, images, len(ignored))
 
@@ -814,7 +1154,11 @@ def parse_package(data: bytes) -> ThemePackage:
     if any(_IMAGE.fullmatch(name) for name in entries):
         raise ThemePackageError("invalid")
     info = _manifest(entries.get("manifest.json", b""), digest)
-    images = {path[7:]: _image(item, path) for path, item in entries.items() if path.startswith("images/")}
+    images = {
+        path[7:]: _image(item, path)
+        for path, item in entries.items()
+        if path.startswith("images/")
+    }
     ignored = set()
     if info["format_version"] == 1:
         if any(path.startswith(_UI_DIR) for path in entries):
@@ -888,15 +1232,29 @@ class ThemePackageStore:
                     with zipfile.ZipFile(stream) as archive:
                         if "manifest.json" in archive.namelist():
                             entry = archive.getinfo("manifest.json")
-                            info = _manifest(_read_entry(archive, entry, _MAX_JSON_BYTES), path.stem)
+                            info = _manifest(
+                                _read_entry(archive, entry, _MAX_JSON_BYTES), path.stem
+                            )
                         else:
                             entry = archive.getinfo("theme.json")
-                            theme = _json_object(_read_entry(archive, entry, _MAX_WORKSHOP_JSON_BYTES))
+                            theme = _json_object(
+                                _read_entry(archive, entry, _MAX_WORKSHOP_JSON_BYTES)
+                            )
                             info = _workshop_info(theme, path.stem)
                         packages.append(info)
-            except (ThemePackageError, OSError, KeyError, RuntimeError, EOFError, zipfile.BadZipFile, zlib.error):
+            except (
+                ThemePackageError,
+                OSError,
+                KeyError,
+                RuntimeError,
+                EOFError,
+                zipfile.BadZipFile,
+                zlib.error,
+            ):
                 continue
-        return sorted(packages, key=lambda item: (item["name"].casefold(), item["sha256"]))
+        return sorted(
+            packages, key=lambda item: (item["name"].casefold(), item["sha256"])
+        )
 
     def active_selection(self) -> tuple[ThemePackage | None, bool]:
         try:
@@ -911,7 +1269,9 @@ class ThemePackageStore:
     def active(self) -> ThemePackage | None:
         return self.active_selection()[0]
 
-    def set_active_package(self, digest: str | None, effects_enabled: bool = False) -> None:
+    def set_active_package(
+        self, digest: str | None, effects_enabled: bool = False
+    ) -> None:
         with _store_lock:
             if digest is not None:
                 self.get(digest)

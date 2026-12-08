@@ -7,6 +7,7 @@ scan the way ``neko-plugin check`` judges them: no errors, and only the
 reviewed exceptions below ("possible use" call sites left undeclared, and
 declared uses the scan cannot see yet).
 """
+
 from __future__ import annotations
 
 import subprocess
@@ -33,10 +34,19 @@ _THEME_WRITE = "plugin_sdk.theme.packages:write"
 
 # Reviewed classification: permission -> (level, background).
 _EXPECTED = {
-    "lifekit": {_NET: ("require", False), _ENV: ("require", False), _FS_READ: ("require", False), _PUSH: ("ask", False)},
-    "mcp_adapter": {_NET: ("require", False), _SPAWN: ("require", False), _ENV: ("require", False)},
+    "lifekit": {
+        _NET: ("require", False),
+        _ENV: ("require", False),
+        _FS_READ: ("require", False),
+        _PUSH: ("ask", False),
+    },
+    "mcp_adapter": {
+        _NET: ("require", False),
+        _SPAWN: ("require", False),
+        _ENV: ("require", False),
+    },
     "memo_reminder": {_PUSH: ("require", False)},
-    "neko_theme_studio": {_FS_WRITE: ("require", False), _THEME_WRITE: ("require", False)},
+    "neko_theme_studio": {_THEME_WRITE: ("require", False)},
     "web_search": {_NET: ("require", False)},
 }
 
@@ -44,9 +54,27 @@ _EXPECTED = {
 # their call sites (file, function, method), listed once per line the scan
 # reports (it keeps one finding per file and line), so a new call on another
 # line is not let through, not even in the same function. Maps plugin id to
-# {permission: [(file, function, method), ...]}. No built-in plugin needs an
-# exception at present.
-_ALLOWED_POSSIBLE: dict[str, dict[str, list[tuple[str, str, str]]]] = {}
+# {permission: [(file, function, method), ...]}. Theme Studio only writes below
+# its data_path, so the scanner's possible-only filesystem sites stay undeclared.
+_ALLOWED_POSSIBLE: dict[str, dict[str, list[tuple[str, str, str]]]] = {
+    "neko_theme_studio": {
+        _FS_WRITE: [
+            ("__init__.py", "_write_json_atomic", "open"),
+            ("__init__.py", "_write_json_atomic", "os.replace"),
+            ("__init__.py", "NekoThemeStudioPlugin._ensure_file", "os.replace"),
+            ("__init__.py", "NekoThemeStudioPlugin._ensure_dirs", "shutil.copy2"),
+            ("__init__.py", "NekoThemeStudioPlugin._ensure_dirs", "shutil.copy2"),
+            ("__init__.py", "NekoThemeStudioPlugin._gc_backgrounds", "os.replace"),
+            (
+                "__init__.py",
+                "NekoThemeStudioPlugin._save_background_bytes",
+                "os.replace",
+            ),
+            ("__init__.py", "NekoThemeStudioPlugin._save_library_item", "open"),
+            ("__init__.py", "NekoThemeStudioPlugin._save_library_item", "os.replace"),
+        ],
+    },
+}
 
 # Declared uses the scan cannot see yet, as {plugin id: {permission, ...}}.
 # The theme SDK client is reached through a compatibility `getattr`, which the
@@ -76,7 +104,9 @@ def _tracked_plugins() -> tuple[str, ...] | None:
     except OSError:
         return None
     assert completed.returncode == 0, completed.stderr
-    return tuple(sorted(Path(line).parent.name for line in completed.stdout.splitlines() if line))
+    return tuple(
+        sorted(Path(line).parent.name for line in completed.stdout.splitlines() if line)
+    )
 
 
 # Parametrize over the reviewed list, so a local plugin in the checkout is not
@@ -85,7 +115,9 @@ _BUILTIN = tuple(sorted(_EXPECTED))
 
 
 def _manifest(plugin_id: str) -> dict:
-    return tomllib.loads((_PLUGINS / plugin_id / "plugin.toml").read_text(encoding="utf-8"))
+    return tomllib.loads(
+        (_PLUGINS / plugin_id / "plugin.toml").read_text(encoding="utf-8")
+    )
 
 
 def test_every_builtin_plugin_has_a_reviewed_classification() -> None:
@@ -99,7 +131,8 @@ def test_every_builtin_plugin_has_a_reviewed_classification() -> None:
 def test_declared_levels_match_classification(plugin_id: str) -> None:
     declarations, _issues = parse_permission_declarations(_manifest(plugin_id))
     actual = {
-        permission: (item.level, item.background) for permission, item in declarations.items.items()
+        permission: (item.level, item.background)
+        for permission, item in declarations.items.items()
     }
     assert actual == _EXPECTED[plugin_id]
 
@@ -121,7 +154,9 @@ def test_texts_cover_all_locales(plugin_id: str) -> None:
         if item.background:
             texts.append(("background_reason", item.background_reason))
         for label, text in texts:
-            assert isinstance(text, dict), f"{permission}.{label} must be a locale table"
+            assert isinstance(text, dict), (
+                f"{permission}.{label} must be a locale table"
+            )
             assert set(text) == _LOCALES, f"{permission}.{label} locales"
 
 
@@ -134,7 +169,9 @@ def test_declarations_match_permission_scan(plugin_id: str) -> None:
     unused = {i.params["permission"] for i in issues if i.code == "declared_unused"}
     assert unused == _ALLOWED_UNUSED.get(plugin_id, set())
     allowed = _ALLOWED_POSSIBLE.get(plugin_id, {})
-    possible = {i.params["permission"] for i in issues if i.code == "used_undeclared_possible"}
+    possible = {
+        i.params["permission"] for i in issues if i.code == "used_undeclared_possible"
+    }
     assert possible == set(allowed)
     for permission, sites in allowed.items():
         found = Counter(

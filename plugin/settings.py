@@ -1,4 +1,3 @@
-
 import math
 import os
 import warnings
@@ -44,9 +43,13 @@ def _validate_market_origin(origin: str) -> str:
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         raise ValueError(f"Invalid NEKO_MARKET_ORIGINS entry: {origin!r}")
     if parsed.username or parsed.password:
-        raise ValueError(f"NEKO_MARKET_ORIGINS entry must not include credentials: {origin!r}")
+        raise ValueError(
+            f"NEKO_MARKET_ORIGINS entry must not include credentials: {origin!r}"
+        )
     if parsed.path not in ("", "/") or parsed.params or parsed.query or parsed.fragment:
-        raise ValueError(f"NEKO_MARKET_ORIGINS entries must be origins only: {origin!r}")
+        raise ValueError(
+            f"NEKO_MARKET_ORIGINS entries must be origins only: {origin!r}"
+        )
     hostname = (parsed.hostname or "").lower()
     http_allowed_hosts = {
         "localhost",
@@ -65,6 +68,7 @@ def _validate_market_origin(origin: str) -> str:
 
 
 # ========== Path configuration ==========
+
 
 def get_builtin_plugin_config_root() -> Path:
     """Get bundled-plugin root, repository plugin/plugins."""
@@ -169,7 +173,10 @@ def get_plugin_config_root() -> Path:
 def get_plugin_config_roots(*, state_root: Path | None = None) -> tuple[Path, ...]:
     """Return executable plugin roots in effective-source priority order."""
     roots: list[Path] = []
-    for root in (get_user_plugin_exec_root(state_root=state_root), get_builtin_plugin_config_root()):
+    for root in (
+        get_user_plugin_exec_root(state_root=state_root),
+        get_builtin_plugin_config_root(),
+    ):
         if root not in roots:
             roots.append(root)
     return tuple(roots)
@@ -192,7 +199,10 @@ def get_user_package_profiles_root(*, state_root: Path | None = None) -> Path:
             Path(legacy_plugin_root).expanduser().resolve().parent
             / ".neko-package-profiles"
         ).resolve()
-    return ((state_root if state_root is not None else get_plugin_state_root()).parent / ".neko-package-profiles").resolve()
+    return (
+        (state_root if state_root is not None else get_plugin_state_root()).parent
+        / ".neko-package-profiles"
+    ).resolve()
 
 
 def get_user_plugin_packages_root(*, state_root: Path | None = None) -> Path:
@@ -212,7 +222,10 @@ def get_user_plugin_packages_root(*, state_root: Path | None = None) -> Path:
             Path(legacy_plugin_root).expanduser().resolve().parent
             / ".neko-plugin-packages"
         ).resolve()
-    return ((state_root if state_root is not None else get_plugin_state_root()).parent / ".neko-plugin-packages").resolve()
+    return (
+        (state_root if state_root is not None else get_plugin_state_root()).parent
+        / ".neko-plugin-packages"
+    ).resolve()
 
 
 # Resolve one coherent set of default roots. Public helpers stay fresh outside
@@ -223,7 +236,9 @@ USER_PLUGIN_EXEC_ROOT = get_user_plugin_exec_root(state_root=PLUGIN_STATE_ROOT)
 # Compatibility alias: historically this was both code and state. It now
 # deliberately names the execution root only.
 USER_PLUGIN_CONFIG_ROOT = USER_PLUGIN_EXEC_ROOT
-USER_PACKAGE_PROFILES_ROOT = get_user_package_profiles_root(state_root=PLUGIN_STATE_ROOT)
+USER_PACKAGE_PROFILES_ROOT = get_user_package_profiles_root(
+    state_root=PLUGIN_STATE_ROOT
+)
 USER_PLUGIN_PACKAGES_ROOT = get_user_plugin_packages_root(state_root=PLUGIN_STATE_ROOT)
 PLUGIN_CONFIG_ROOTS = get_plugin_config_roots(state_root=PLUGIN_STATE_ROOT)
 
@@ -244,7 +259,9 @@ LIFECYCLE_QUEUE_MAX = _get_int_env("NEKO_LIFECYCLE_QUEUE_MAX", 1000)
 # Env: NEKO_MESSAGE_QUEUE_MAX, default=1000
 # Bounds plugin-to-main message queues, preventing unlimited accumulation.
 MESSAGE_QUEUE_MAX = _get_int_env("NEKO_MESSAGE_QUEUE_MAX", 1000)
-EXPORT_INLINE_BINARY_MAX_BYTES = _get_int_env("NEKO_EXPORT_INLINE_BINARY_MAX_BYTES", 256 * 1024)
+EXPORT_INLINE_BINARY_MAX_BYTES = _get_int_env(
+    "NEKO_EXPORT_INLINE_BINARY_MAX_BYTES", 256 * 1024
+)
 
 
 @dataclass(frozen=True)
@@ -284,6 +301,7 @@ def get_plugin_rpc_quotas() -> PluginRpcQuotas:
         ),
     )
 
+
 RUN_TOKEN_SECRET = os.getenv("NEKO_RUN_TOKEN_SECRET", "dev-insecure-run-token-secret")
 RUN_TOKEN_TTL_SECONDS = _get_int_env("NEKO_RUN_TOKEN_TTL_SECONDS", 3600)
 # Maximum run execution seconds; automatically mark timeout after expiry.
@@ -293,9 +311,13 @@ RUN_EXECUTION_TIMEOUT = _get_float_env("NEKO_RUN_EXECUTION_TIMEOUT", 300.0)
 # Env: NEKO_RUN_STORE_MAX_COMPLETED, default=500
 RUN_STORE_MAX_COMPLETED = _get_int_env("NEKO_RUN_STORE_MAX_COMPLETED", 500)
 
-BLOB_STORE_DIR = os.getenv("NEKO_BLOB_STORE_DIR", str((Path(__file__).parent / "store" / "blobs").resolve()))
+BLOB_STORE_DIR = os.getenv(
+    "NEKO_BLOB_STORE_DIR", str((Path(__file__).parent / "store" / "blobs").resolve())
+)
 BLOB_UPLOAD_MAX_BYTES = _get_int_env("NEKO_BLOB_UPLOAD_MAX_BYTES", 200 * 1024 * 1024)
-BLOB_UPLOAD_SESSION_TTL_SECONDS = _get_float_env("NEKO_BLOB_UPLOAD_SESSION_TTL_SECONDS", 3600.0)
+BLOB_UPLOAD_SESSION_TTL_SECONDS = _get_float_env(
+    "NEKO_BLOB_UPLOAD_SESSION_TTL_SECONDS", 3600.0
+)
 
 
 # ========== Timeouts and polling, seconds ==========
@@ -362,7 +384,10 @@ PLUGIN_SHUTDOWN_TIMEOUT = _get_float_env("NEKO_PLUGIN_SHUTDOWN_TIMEOUT", 1.5)
 
 # Maximum total wait for all plugins during server shutdown.
 # Env: PLUGIN_SHUTDOWN_TOTAL_TIMEOUT or NEKO_PLUGIN_SHUTDOWN_TOTAL_TIMEOUT, default=3.
-_shutdown_total_timeout_str = os.getenv("PLUGIN_SHUTDOWN_TOTAL_TIMEOUT", os.getenv("NEKO_PLUGIN_SHUTDOWN_TOTAL_TIMEOUT", "3"))
+_shutdown_total_timeout_str = os.getenv(
+    "PLUGIN_SHUTDOWN_TOTAL_TIMEOUT",
+    os.getenv("NEKO_PLUGIN_SHUTDOWN_TOTAL_TIMEOUT", "3"),
+)
 try:
     PLUGIN_SHUTDOWN_TOTAL_TIMEOUT = int(_shutdown_total_timeout_str)
 except ValueError:
@@ -378,11 +403,15 @@ QUEUE_GET_TIMEOUT = _get_float_env("NEKO_QUEUE_GET_TIMEOUT", 1.0)
 # Interval polling shared response_map for bus.*.get and related APIs;
 # - Smaller: less latency jitter, higher throughput, more CPU.
 # - Larger: less CPU, more response-latency variation.
-BUS_SDK_POLL_INTERVAL_SECONDS = _get_float_env("NEKO_BUS_SDK_POLL_INTERVAL_SECONDS", 0.002)
+BUS_SDK_POLL_INTERVAL_SECONDS = _get_float_env(
+    "NEKO_BUS_SDK_POLL_INTERVAL_SECONDS", 0.002
+)
 
 # Maximum status-consumer wait during shutdown.
 # Env: NEKO_STATUS_CONSUMER_SHUTDOWN_TIMEOUT, default=0.5
-STATUS_CONSUMER_SHUTDOWN_TIMEOUT = _get_float_env("NEKO_STATUS_CONSUMER_SHUTDOWN_TIMEOUT", 0.5)
+STATUS_CONSUMER_SHUTDOWN_TIMEOUT = _get_float_env(
+    "NEKO_STATUS_CONSUMER_SHUTDOWN_TIMEOUT", 0.5
+)
 
 # Maximum plugin-process graceful-shutdown wait.
 # Env: NEKO_PROCESS_SHUTDOWN_TIMEOUT, default=1.0
@@ -408,7 +437,9 @@ NEKO_AUTH_URL = _validate_http_url(
 # NOTE: This is the Plugin Market client. The community / Servers Desktop PKCE
 # flow uses a different client id (env NEKO_SERVERS_DESKTOP_CLIENT_ID) and owns
 # it in main_routers/community_oauth.py — never reuse neko-desktop there.
-NEKO_AUTH_CLIENT_ID = os.getenv("NEKO_AUTH_CLIENT_ID", "neko-desktop").strip() or "neko-desktop"
+NEKO_AUTH_CLIENT_ID = (
+    os.getenv("NEKO_AUTH_CLIENT_ID", "neko-desktop").strip() or "neko-desktop"
+)
 
 # Shared URL policy keeps application and plugin Market origins aligned.
 from utils.market_config import get_market_api_url, get_market_web_url
@@ -421,8 +452,7 @@ MARKET_WEB_URL = get_market_web_url()
 # Env: NEKO_MARKET_ORIGINS, default=Project N.E.K.O Market public origins
 # This affects CORS security; configure trusted marketplace frontend domains only.
 _default_market_origins = (
-    "https://market.project-neko.cn,"
-    "https://marketplace.project-neko.cn"
+    "https://market.project-neko.cn,https://marketplace.project-neko.cn"
 )
 MARKET_ORIGINS = [
     _validate_market_origin(o)
@@ -447,11 +477,15 @@ COMMUNICATION_THREAD_POOL_MAX_WORKERS = max(32, (os.cpu_count() or 1) + 8)
 # Default max_count for message retrieval.
 # Env: NEKO_MESSAGE_QUEUE_DEFAULT_MAX_COUNT, default=100
 # Used by bus.messages.get/events.get/lifecycle.get when max_count is unspecified.
-MESSAGE_QUEUE_DEFAULT_MAX_COUNT = _get_int_env("NEKO_MESSAGE_QUEUE_DEFAULT_MAX_COUNT", 100)
+MESSAGE_QUEUE_DEFAULT_MAX_COUNT = _get_int_env(
+    "NEKO_MESSAGE_QUEUE_DEFAULT_MAX_COUNT", 100
+)
 
 # Default max_count for status messages.
 # Env: NEKO_STATUS_MESSAGE_DEFAULT_MAX_COUNT, default=100
-STATUS_MESSAGE_DEFAULT_MAX_COUNT = _get_int_env("NEKO_STATUS_MESSAGE_DEFAULT_MAX_COUNT", 100)
+STATUS_MESSAGE_DEFAULT_MAX_COUNT = _get_int_env(
+    "NEKO_STATUS_MESSAGE_DEFAULT_MAX_COUNT", 100
+)
 
 
 # ========== SDK metadata attributes ==========
@@ -478,7 +512,9 @@ PLUGIN_LOG_MESSAGE_FORWARD = _get_bool_env("NEKO_PLUGIN_LOG_MESSAGE_FORWARD", Tr
 
 # Whether to print synchronous SDK-call warnings ("Sync call '...' may block ...").
 # Env: NEKO_PLUGIN_LOG_SYNC_CALL_WARNINGS, default=True
-PLUGIN_LOG_SYNC_CALL_WARNINGS = _get_bool_env("NEKO_PLUGIN_LOG_SYNC_CALL_WARNINGS", True)
+PLUGIN_LOG_SYNC_CALL_WARNINGS = _get_bool_env(
+    "NEKO_PLUGIN_LOG_SYNC_CALL_WARNINGS", True
+)
 
 # Whether to print subscription information on changes.
 # Env: NEKO_PLUGIN_LOG_BUS_SUBSCRIPTIONS, default=True
@@ -486,7 +522,9 @@ PLUGIN_LOG_BUS_SUBSCRIPTIONS = _get_bool_env("NEKO_PLUGIN_LOG_BUS_SUBSCRIPTIONS"
 
 # Whether to print subscription requests.
 # Env: NEKO_PLUGIN_LOG_BUS_SUBSCRIBE_REQUESTS, default=True
-PLUGIN_LOG_BUS_SUBSCRIBE_REQUESTS = _get_bool_env("NEKO_PLUGIN_LOG_BUS_SUBSCRIBE_REQUESTS", True)
+PLUGIN_LOG_BUS_SUBSCRIBE_REQUESTS = _get_bool_env(
+    "NEKO_PLUGIN_LOG_BUS_SUBSCRIBE_REQUESTS", True
+)
 
 # Whether ctx.status.update prints logs.
 # Env: NEKO_PLUGIN_LOG_CTX_STATUS_UPDATE, default=True
@@ -512,7 +550,9 @@ MESSAGE_SCHEMA_ALLOW_UNSAFE = _get_bool_env("NEKO_MESSAGE_SCHEMA_ALLOW_UNSAFE", 
 
 # Whether unknown fields outside the schema trigger warnings.
 # Env: NEKO_MESSAGE_SCHEMA_WARN_UNKNOWN_FIELDS, default=True
-MESSAGE_SCHEMA_WARN_UNKNOWN_FIELDS = _get_bool_env("NEKO_MESSAGE_SCHEMA_WARN_UNKNOWN_FIELDS", True)
+MESSAGE_SCHEMA_WARN_UNKNOWN_FIELDS = _get_bool_env(
+    "NEKO_MESSAGE_SCHEMA_WARN_UNKNOWN_FIELDS", True
+)
 
 # [MESSAGE FORWARD] deduplication window, seconds.
 # Env: NEKO_PLUGIN_MESSAGE_FORWARD_LOG_DEDUP_WINDOW_SECONDS, default=1.0
@@ -560,6 +600,7 @@ def resolve_message_plane_rpc_endpoint() -> str:
         os.getenv("NEKO_MESSAGE_PLANE_RPC", str(MESSAGE_PLANE_ZMQ_RPC_ENDPOINT)),
     )
 
+
 # Message-plane ZeroMQ PUB endpoint for high-frequency watcher/export-progress subscriptions and pushes.
 # TCP loopback 127.0.0.1 can be faster than IPC on some systems.
 # Env: NEKO_MESSAGE_PLANE_ZMQ_PUB_ENDPOINT, default="tcp://127.0.0.1:38866"
@@ -571,12 +612,16 @@ MESSAGE_PLANE_ZMQ_PUB_ENDPOINT = os.getenv(
 # Message plane always runs as an embedded thread.
 # Retain endpoint settings without supporting external standalone-process mode.
 
-MESSAGE_PLANE_VALIDATE_MODE = os.getenv("NEKO_MESSAGE_PLANE_VALIDATE_MODE", "strict").lower()
+MESSAGE_PLANE_VALIDATE_MODE = os.getenv(
+    "NEKO_MESSAGE_PLANE_VALIDATE_MODE", "strict"
+).lower()
 if MESSAGE_PLANE_VALIDATE_MODE not in ("off", "warn", "strict"):
     MESSAGE_PLANE_VALIDATE_MODE = "strict"
 
 MESSAGE_PLANE_TOPIC_MAX = _get_int_env("NEKO_MESSAGE_PLANE_TOPIC_MAX", 2000)
-MESSAGE_PLANE_TOPIC_NAME_MAX_LEN = _get_int_env("NEKO_MESSAGE_PLANE_TOPIC_NAME_MAX_LEN", 128)
+MESSAGE_PLANE_TOPIC_NAME_MAX_LEN = _get_int_env(
+    "NEKO_MESSAGE_PLANE_TOPIC_NAME_MAX_LEN", 128
+)
 # Shared message-plane per-payload byte limit for plugin push_message and host ingest
 # payload_too_large checks, preventing divergent limits.
 # 512KiB rather than 256KiB: inline base64 images consume 4/3 of raw bytes, so this budget
@@ -585,7 +630,9 @@ MESSAGE_PLANE_TOPIC_NAME_MAX_LEN = _get_int_env("NEKO_MESSAGE_PLANE_TOPIC_NAME_M
 # 384KiB raw. Legacy binary_data raw-byte duplicates were removed concurrently; before that,
 # images cost ~2.34x, limiting a 256KiB budget to ~110KiB images.
 # Env: NEKO_MESSAGE_PLANE_PAYLOAD_MAX_BYTES, default=512*1024
-MESSAGE_PLANE_PAYLOAD_MAX_BYTES = _get_int_env("NEKO_MESSAGE_PLANE_PAYLOAD_MAX_BYTES", 512 * 1024)
+MESSAGE_PLANE_PAYLOAD_MAX_BYTES = _get_int_env(
+    "NEKO_MESSAGE_PLANE_PAYLOAD_MAX_BYTES", 512 * 1024
+)
 MESSAGE_PLANE_STORE_MAXLEN = _get_int_env("NEKO_MESSAGE_PLANE_STORE_MAXLEN", 20000)
 
 # Independent frames-store capacity. Never reuse MESSAGE_PLANE_STORE_MAXLEN, the
@@ -608,7 +655,9 @@ MESSAGE_PLANE_FRAMES_STORE_MAXLEN = max(
 MESSAGE_PLANE_FRAMES_BRIDGE_MAX_PENDING = max(
     1, _get_int_env("NEKO_MESSAGE_PLANE_FRAMES_BRIDGE_MAX_PENDING", 64)
 )
-MESSAGE_PLANE_GET_RECENT_MAX_LIMIT = _get_int_env("NEKO_MESSAGE_PLANE_GET_RECENT_MAX_LIMIT", 1000)
+MESSAGE_PLANE_GET_RECENT_MAX_LIMIT = _get_int_env(
+    "NEKO_MESSAGE_PLANE_GET_RECENT_MAX_LIMIT", 1000
+)
 
 MESSAGE_PLANE_ZMQ_INGEST_ENDPOINT = os.getenv(
     "NEKO_MESSAGE_PLANE_ZMQ_INGEST_ENDPOINT",
@@ -616,19 +665,33 @@ MESSAGE_PLANE_ZMQ_INGEST_ENDPOINT = os.getenv(
 )
 MESSAGE_PLANE_INGEST_RCVHWM = _get_int_env("NEKO_MESSAGE_PLANE_INGEST_RCVHWM", 10000)
 
-MESSAGE_PLANE_INGEST_STATS_LOG_ENABLED = _get_bool_env("NEKO_MESSAGE_PLANE_INGEST_STATS_LOG_ENABLED", True)
-MESSAGE_PLANE_INGEST_STATS_LOG_INFO = _get_bool_env("NEKO_MESSAGE_PLANE_INGEST_STATS_LOG_INFO", True)
-MESSAGE_PLANE_INGEST_STATS_LOG_VERBOSE = _get_bool_env("NEKO_MESSAGE_PLANE_INGEST_STATS_LOG_VERBOSE", False)
-MESSAGE_PLANE_INGEST_STATS_INTERVAL_SECONDS = _get_float_env("NEKO_MESSAGE_PLANE_INGEST_STATS_INTERVAL_SECONDS", 1.0)
-MESSAGE_PLANE_INGEST_BACKPRESSURE_SLEEP_SECONDS = _get_float_env("NEKO_MESSAGE_PLANE_INGEST_BACKPRESSURE_SLEEP_SECONDS", 0.0)
+MESSAGE_PLANE_INGEST_STATS_LOG_ENABLED = _get_bool_env(
+    "NEKO_MESSAGE_PLANE_INGEST_STATS_LOG_ENABLED", True
+)
+MESSAGE_PLANE_INGEST_STATS_LOG_INFO = _get_bool_env(
+    "NEKO_MESSAGE_PLANE_INGEST_STATS_LOG_INFO", True
+)
+MESSAGE_PLANE_INGEST_STATS_LOG_VERBOSE = _get_bool_env(
+    "NEKO_MESSAGE_PLANE_INGEST_STATS_LOG_VERBOSE", False
+)
+MESSAGE_PLANE_INGEST_STATS_INTERVAL_SECONDS = _get_float_env(
+    "NEKO_MESSAGE_PLANE_INGEST_STATS_INTERVAL_SECONDS", 1.0
+)
+MESSAGE_PLANE_INGEST_BACKPRESSURE_SLEEP_SECONDS = _get_float_env(
+    "NEKO_MESSAGE_PLANE_INGEST_BACKPRESSURE_SLEEP_SECONDS", 0.0
+)
 
 # Plugin -> message_plane ingest PUSH send timeout (ms). Prevents plugin thread from blocking indefinitely
 # under heavy backpressure.
 # Env: NEKO_MESSAGE_PLANE_INGEST_SNDTIMEO_MS, default=1000
-MESSAGE_PLANE_INGEST_SNDTIMEO_MS = _get_int_env("NEKO_MESSAGE_PLANE_INGEST_SNDTIMEO_MS", 1000)
+MESSAGE_PLANE_INGEST_SNDTIMEO_MS = _get_int_env(
+    "NEKO_MESSAGE_PLANE_INGEST_SNDTIMEO_MS", 1000
+)
 
 MESSAGE_PLANE_PUB_ENABLED = _get_bool_env("NEKO_MESSAGE_PLANE_PUB_ENABLED", True)
-MESSAGE_PLANE_VALIDATE_PAYLOAD_BYTES = _get_bool_env("NEKO_MESSAGE_PLANE_VALIDATE_PAYLOAD_BYTES", True)
+MESSAGE_PLANE_VALIDATE_PAYLOAD_BYTES = _get_bool_env(
+    "NEKO_MESSAGE_PLANE_VALIDATE_PAYLOAD_BYTES", True
+)
 
 # Clamp >=1 at load too. Python queue.Queue(maxsize=0) is unbounded, not
 # reject-all; zero/negative configuration otherwise gives batchers unbounded queues,
@@ -637,7 +700,9 @@ MESSAGE_PLANE_VALIDATE_PAYLOAD_BYTES = _get_bool_env("NEKO_MESSAGE_PLANE_VALIDAT
 MESSAGE_PLANE_PUSH_BATCHER_MAX_QUEUE = max(
     1, _get_int_env("NEKO_MESSAGE_PLANE_PUSH_BATCHER_MAX_QUEUE", 100000)
 )
-MESSAGE_PLANE_PUSH_BATCHER_REJECT_RATIO = _get_float_env("NEKO_MESSAGE_PLANE_PUSH_BATCHER_REJECT_RATIO", 0.9)
+MESSAGE_PLANE_PUSH_BATCHER_REJECT_RATIO = _get_float_env(
+    "NEKO_MESSAGE_PLANE_PUSH_BATCHER_REJECT_RATIO", 0.9
+)
 MESSAGE_PLANE_PUSH_BATCHER_ENQUEUE_TIMEOUT_SECONDS = _get_float_env(
     "NEKO_MESSAGE_PLANE_PUSH_BATCHER_ENQUEUE_TIMEOUT_SECONDS",
     0.01,
@@ -681,13 +746,18 @@ PLUGIN_ZMQ_MESSAGE_PUSH_BATCH_SIZE = max(
 # Env: NEKO_PLUGIN_ZMQ_CONTROL_UPLINK_MAX_BYTES
 PLUGIN_ZMQ_CONTROL_UPLINK_MAX_BYTES = _get_int_env(
     "NEKO_PLUGIN_ZMQ_CONTROL_UPLINK_MAX_BYTES",
-    # Theme-package SDK calls may carry an 8 MiB ZIP as base64 (~11.18 MiB).
-    12 * 1024 * 1024,
+    # Theme-package SDK calls may carry an 8 MiB ZIP as base64 (~11.18 MiB),
+    # while SDK responses may carry a full message-plane payload plus images.
+    max(
+        12 * 1024 * 1024, 4 * 1024 * 1024 + MESSAGE_PLANE_PAYLOAD_MAX_BYTES + 64 * 1024
+    ),
 )
 
 # PUSH flush milliseconds, balancing small frequent batches versus large infrequent batches.
 # Env: NEKO_PLUGIN_ZMQ_MESSAGE_PUSH_FLUSH_INTERVAL_MS, default=5
-PLUGIN_ZMQ_MESSAGE_PUSH_FLUSH_INTERVAL_MS = _get_int_env("NEKO_PLUGIN_ZMQ_MESSAGE_PUSH_FLUSH_INTERVAL_MS", 5)
+PLUGIN_ZMQ_MESSAGE_PUSH_FLUSH_INTERVAL_MS = _get_int_env(
+    "NEKO_PLUGIN_ZMQ_MESSAGE_PUSH_FLUSH_INTERVAL_MS", 5
+)
 
 # Global synchronous-call handler policy, "warn" / "reject".
 # Env: NEKO_PLUGIN_SYNC_CALL_POLICY, default="warn"
@@ -700,7 +770,10 @@ SYNC_CALL_IN_HANDLER_POLICY = _sync_policy
 # Switched on, the host still judges and records every use but refuses none.
 # Only the host's own configuration can set it; plugins cannot.
 # Env: NEKO_PLUGIN_PERMISSION_CHECKS_DISABLED, default=false
-PLUGIN_PERMISSION_CHECKS_DISABLED = _get_bool_env("NEKO_PLUGIN_PERMISSION_CHECKS_DISABLED", False)
+PLUGIN_PERMISSION_CHECKS_DISABLED = _get_bool_env(
+    "NEKO_PLUGIN_PERMISSION_CHECKS_DISABLED", False
+)
+
 
 # Deprecated alias of the master switch, read only when set and kept for one
 # release: "off" / "observe" switch checks off, "enforce" leaves them on. Any
@@ -720,7 +793,9 @@ PLUGIN_CAPABILITY_POLICY = _get_optional_lower_env("NEKO_PLUGIN_CAPABILITY_POLIC
 # - memory: retain in memory, lost on main-process restart.
 # - file: persistent file storage.
 # Env: NEKO_PLUGIN_STATE_BACKEND, default="off"
-PLUGIN_STATE_BACKEND_DEFAULT = os.getenv("NEKO_PLUGIN_STATE_BACKEND", "off").strip().lower()
+PLUGIN_STATE_BACKEND_DEFAULT = (
+    os.getenv("NEKO_PLUGIN_STATE_BACKEND", "off").strip().lower()
+)
 if PLUGIN_STATE_BACKEND_DEFAULT not in ("off", "memory", "file"):
     PLUGIN_STATE_BACKEND_DEFAULT = "off"
 
@@ -735,24 +810,29 @@ PLUGIN_STORE_BACKEND_DEFAULT = os.getenv("NEKO_PLUGIN_STORE_BACKEND", "off")
 # Env: PLUGIN_ENABLE_DEPENDENCY_CHECK, default=False
 # - False skips checks and permits unmet dependencies, recommended only for development/debugging.
 # - True strictly checks dependencies and rejects unmet requirements.
-PLUGIN_ENABLE_DEPENDENCY_CHECK = os.getenv("PLUGIN_ENABLE_DEPENDENCY_CHECK", "false").lower() in ("true", "1", "yes")
+PLUGIN_ENABLE_DEPENDENCY_CHECK = os.getenv(
+    "PLUGIN_ENABLE_DEPENDENCY_CHECK", "false"
+).lower() in ("true", "1", "yes")
 
 # Whether plugin-ID collisions are checked.
 # Env: PLUGIN_ENABLE_ID_CONFLICT_CHECK, default=False
 # - False permits duplicate declared IDs, potentially unpredictable and recommended only for debugging.
 # - True enables strict collision detection and renaming.
-PLUGIN_ENABLE_ID_CONFLICT_CHECK = os.getenv("PLUGIN_ENABLE_ID_CONFLICT_CHECK", "false").lower() in ("true", "1", "yes")
+PLUGIN_ENABLE_ID_CONFLICT_CHECK = os.getenv(
+    "PLUGIN_ENABLE_ID_CONFLICT_CHECK", "false"
+).lower() in ("true", "1", "yes")
 
 
 # ========== Configuration validation ==========
 
+
 def validate_config() -> None:
     """
     Validate configuration.
-    
+
     Hard validation raises at module import, detecting invalid configuration before startup.
     If configuration becomes runtime-adjustable, update validation timing and policy together.
-    
+
     Raises:
         ValueError: Invalid configuration.
     """
@@ -765,17 +845,17 @@ def validate_config() -> None:
         raise ValueError("LIFECYCLE_QUEUE_MAX must be positive")
     if LIFECYCLE_QUEUE_MAX > 1000000:
         raise ValueError("LIFECYCLE_QUEUE_MAX is unreasonably large (max: 1000000)")
-    
+
     if MESSAGE_QUEUE_MAX <= 0:
         raise ValueError("MESSAGE_QUEUE_MAX must be positive")
     if MESSAGE_QUEUE_MAX > 1000000:
         raise ValueError("MESSAGE_QUEUE_MAX is unreasonably large (max: 1000000)")
-    
+
     if PLUGIN_EXECUTION_TIMEOUT <= 0:
         raise ValueError("PLUGIN_EXECUTION_TIMEOUT must be positive")
     if PLUGIN_EXECUTION_TIMEOUT > 3600:
         raise ValueError("PLUGIN_EXECUTION_TIMEOUT is unreasonably large (max: 3600s)")
-    
+
     if PLUGIN_TRIGGER_TIMEOUT <= 0:
         raise ValueError("PLUGIN_TRIGGER_TIMEOUT must be positive")
     if PLUGIN_TRIGGER_TIMEOUT > 3600:
@@ -795,18 +875,28 @@ def validate_config() -> None:
         raise ValueError("PLUGIN_SHUTDOWN_TIMEOUT must be positive")
     if PLUGIN_SHUTDOWN_TIMEOUT > 300:
         raise ValueError("PLUGIN_SHUTDOWN_TIMEOUT is unreasonably large (max: 300s)")
-    
+
     if PLUGIN_SHUTDOWN_TOTAL_TIMEOUT <= 0:
         raise ValueError("PLUGIN_SHUTDOWN_TOTAL_TIMEOUT must be positive")
     if PLUGIN_SHUTDOWN_TOTAL_TIMEOUT > 300:
-        raise ValueError("PLUGIN_SHUTDOWN_TOTAL_TIMEOUT is unreasonably large (max: 300s)")
+        raise ValueError(
+            "PLUGIN_SHUTDOWN_TOTAL_TIMEOUT is unreasonably large (max: 300s)"
+        )
 
-    if not math.isfinite(PLUGIN_HOT_RELOAD_INTERVAL) or not PLUGIN_HOT_RELOAD_MIN_INTERVAL_SECONDS <= PLUGIN_HOT_RELOAD_INTERVAL <= 60:
+    if (
+        not math.isfinite(PLUGIN_HOT_RELOAD_INTERVAL)
+        or not PLUGIN_HOT_RELOAD_MIN_INTERVAL_SECONDS
+        <= PLUGIN_HOT_RELOAD_INTERVAL
+        <= 60
+    ):
         raise ValueError(
             f"PLUGIN_HOT_RELOAD_INTERVAL must be in "
             f"[{PLUGIN_HOT_RELOAD_MIN_INTERVAL_SECONDS}, 60] seconds"
         )
-    if not math.isfinite(PLUGIN_HOT_RELOAD_DEBOUNCE) or not 0.0 <= PLUGIN_HOT_RELOAD_DEBOUNCE <= 60:
+    if (
+        not math.isfinite(PLUGIN_HOT_RELOAD_DEBOUNCE)
+        or not 0.0 <= PLUGIN_HOT_RELOAD_DEBOUNCE <= 60
+    ):
         raise ValueError("PLUGIN_HOT_RELOAD_DEBOUNCE must be in [0, 60] seconds")
 
     if QUEUE_GET_TIMEOUT <= 0:
@@ -817,22 +907,30 @@ def validate_config() -> None:
     if BUS_SDK_POLL_INTERVAL_SECONDS < 0:
         raise ValueError("BUS_SDK_POLL_INTERVAL_SECONDS must be >= 0")
     if BUS_SDK_POLL_INTERVAL_SECONDS > 1:
-        raise ValueError("BUS_SDK_POLL_INTERVAL_SECONDS is unreasonably large (max: 1s)")
+        raise ValueError(
+            "BUS_SDK_POLL_INTERVAL_SECONDS is unreasonably large (max: 1s)"
+        )
 
     if PLUGIN_MESSAGE_FORWARD_LOG_DEDUP_WINDOW_SECONDS < 0:
         raise ValueError("PLUGIN_MESSAGE_FORWARD_LOG_DEDUP_WINDOW_SECONDS must be >= 0")
     if PLUGIN_MESSAGE_FORWARD_LOG_DEDUP_WINDOW_SECONDS > 3600:
-        raise ValueError("PLUGIN_MESSAGE_FORWARD_LOG_DEDUP_WINDOW_SECONDS is unreasonably large (max: 3600s)")
+        raise ValueError(
+            "PLUGIN_MESSAGE_FORWARD_LOG_DEDUP_WINDOW_SECONDS is unreasonably large (max: 3600s)"
+        )
 
     if PLUGIN_BUS_CHANGE_LOG_DEDUP_WINDOW_SECONDS < 0:
         raise ValueError("PLUGIN_BUS_CHANGE_LOG_DEDUP_WINDOW_SECONDS must be >= 0")
     if PLUGIN_BUS_CHANGE_LOG_DEDUP_WINDOW_SECONDS > 3600:
-        raise ValueError("PLUGIN_BUS_CHANGE_LOG_DEDUP_WINDOW_SECONDS is unreasonably large (max: 3600s)")
+        raise ValueError(
+            "PLUGIN_BUS_CHANGE_LOG_DEDUP_WINDOW_SECONDS is unreasonably large (max: 3600s)"
+        )
 
     if STATUS_CONSUMER_SHUTDOWN_TIMEOUT <= 0:
         raise ValueError("STATUS_CONSUMER_SHUTDOWN_TIMEOUT must be positive")
     if STATUS_CONSUMER_SHUTDOWN_TIMEOUT > 300:
-        raise ValueError("STATUS_CONSUMER_SHUTDOWN_TIMEOUT is unreasonably large (max: 300s)")
+        raise ValueError(
+            "STATUS_CONSUMER_SHUTDOWN_TIMEOUT is unreasonably large (max: 300s)"
+        )
 
     if PROCESS_SHUTDOWN_TIMEOUT <= 0:
         raise ValueError("PROCESS_SHUTDOWN_TIMEOUT must be positive")
@@ -849,21 +947,27 @@ def validate_config() -> None:
     _validate_http_url(MARKET_WEB_URL, name="MARKET_WEB_URL", allow_empty=True)
     for origin in MARKET_ORIGINS:
         _validate_market_origin(origin)
-    
+
     if COMMUNICATION_THREAD_POOL_MAX_WORKERS <= 0:
         raise ValueError("COMMUNICATION_THREAD_POOL_MAX_WORKERS must be positive")
     if COMMUNICATION_THREAD_POOL_MAX_WORKERS > 100:
-        raise ValueError("COMMUNICATION_THREAD_POOL_MAX_WORKERS is unreasonably large (max: 100)")
-    
+        raise ValueError(
+            "COMMUNICATION_THREAD_POOL_MAX_WORKERS is unreasonably large (max: 100)"
+        )
+
     if MESSAGE_QUEUE_DEFAULT_MAX_COUNT <= 0:
         raise ValueError("MESSAGE_QUEUE_DEFAULT_MAX_COUNT must be positive")
     if MESSAGE_QUEUE_DEFAULT_MAX_COUNT > 10000:
-        raise ValueError("MESSAGE_QUEUE_DEFAULT_MAX_COUNT is unreasonably large (max: 10000)")
-    
+        raise ValueError(
+            "MESSAGE_QUEUE_DEFAULT_MAX_COUNT is unreasonably large (max: 10000)"
+        )
+
     if STATUS_MESSAGE_DEFAULT_MAX_COUNT <= 0:
         raise ValueError("STATUS_MESSAGE_DEFAULT_MAX_COUNT must be positive")
     if STATUS_MESSAGE_DEFAULT_MAX_COUNT > 10000:
-        raise ValueError("STATUS_MESSAGE_DEFAULT_MAX_COUNT is unreasonably large (max: 10000)")
+        raise ValueError(
+            "STATUS_MESSAGE_DEFAULT_MAX_COUNT is unreasonably large (max: 10000)"
+        )
 
 
 # Validate configuration at module load.
@@ -897,7 +1001,9 @@ def __getattr__(name: str) -> object:
     if alias is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     resolve, replacement = alias
-    hint = f"use {replacement} instead" if replacement else "the host no longer reads it"
+    hint = (
+        f"use {replacement} instead" if replacement else "the host no longer reads it"
+    )
     warnings.warn(
         f"plugin.settings.{name} is deprecated; {hint}.",
         DeprecationWarning,
@@ -941,14 +1047,12 @@ __all__ = [
     "get_user_plugin_config_root",
     "get_user_package_profiles_root",
     "get_user_plugin_packages_root",
-    
     # Queue configuration.
     "EVENT_QUEUE_MAX",
     "LIFECYCLE_QUEUE_MAX",
     "MESSAGE_QUEUE_MAX",
     "PluginRpcQuotas",
     "get_plugin_rpc_quotas",
-
     # Timeout configuration.
     "PLUGIN_EXECUTION_TIMEOUT",
     "PLUGIN_TRIGGER_TIMEOUT",
@@ -963,23 +1067,18 @@ __all__ = [
     "STATUS_CONSUMER_SHUTDOWN_TIMEOUT",
     "PROCESS_SHUTDOWN_TIMEOUT",
     "PROCESS_TERMINATE_TIMEOUT",
-    
     # Thread-pool configuration.
     "COMMUNICATION_THREAD_POOL_MAX_WORKERS",
-    
     # Message-queue configuration.
     "MESSAGE_QUEUE_DEFAULT_MAX_COUNT",
     "STATUS_MESSAGE_DEFAULT_MAX_COUNT",
-    
     # SDK metadata attributes.
     "NEKO_PLUGIN_META_ATTR",
     "NEKO_PLUGIN_TAG",
-    
     # Message-schema validation.
     "MESSAGE_SCHEMA_STRICT",
     "MESSAGE_SCHEMA_ALLOW_UNSAFE",
     "MESSAGE_SCHEMA_WARN_UNKNOWN_FIELDS",
-    
     # Other configuration.
     "STATUS_CONSUMER_SLEEP_INTERVAL",
     "MESSAGE_CONSUMER_SLEEP_INTERVAL",
@@ -995,23 +1094,18 @@ __all__ = [
     "SYNC_CALL_IN_HANDLER_POLICY",
     "PLUGIN_PERMISSION_CHECKS_DISABLED",
     "PLUGIN_CAPABILITY_POLICY",
-
     # Message plane
     "MESSAGE_PLANE_ZMQ_RPC_ENDPOINT",
     "MESSAGE_PLANE_ZMQ_PUB_ENDPOINT",
     "MESSAGE_PLANE_ZMQ_INGEST_ENDPOINT",
     "MESSAGE_PLANE_VALIDATE_MODE",
-
     # State-persistence configuration.
     "PLUGIN_STATE_BACKEND_DEFAULT",
-
     # Run configuration.
     "RUN_EXECUTION_TIMEOUT",
     "RUN_STORE_MAX_COMPLETED",
-
     # Validation functions.
     "validate_config",
-
     # Legacy-plugin aliases resolved lazily by module __getattr__; see _DEPRECATED_ALIASES.
     "PLUGIN_CONFIG_ROOT",  # noqa: F822
     "MARKET_URL",  # noqa: F822
