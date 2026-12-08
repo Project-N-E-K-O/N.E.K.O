@@ -86,9 +86,21 @@
                     });
                 });
                 ghost.querySelectorAll('input').forEach(input => {
+                    if (input.disabled) input.dataset.ghostDisabled = 'true';
                     input.removeAttribute('name');
                     input.disabled = true;
                 });
+                const ghostPanel = ghost.querySelector('.remote-voice-dialog--ghost');
+                if (ghostPanel && state.panel) {
+                    ghostPanel.scrollTop = state.panel.scrollTop;
+                    ghostPanel.scrollLeft = state.panel.scrollLeft;
+                }
+                const liveScroll = state.panel ? state.panel.querySelector('.remote-voice-table-scroll') : null;
+                const ghostScroll = ghost.querySelector('.remote-voice-table-scroll');
+                if (liveScroll && ghostScroll) {
+                    ghostScroll.scrollTop = liveScroll.scrollTop;
+                    ghostScroll.scrollLeft = liveScroll.scrollLeft;
+                }
                 activeGhost = ghost;
             }
         }

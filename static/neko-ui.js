@@ -65,6 +65,12 @@
     function flash(element) { playMoment(element, FLASH_CLASS); }
     // 用户刚取消的那一刻（勾选格：肉垫抬起来）。规矩和 flash 一样：只在用户操作时调
     function flashOff(element) { playMoment(element, UNFLASH_CLASS); }
+    // 状态中途退出（如试听提前停止）时立刻撤销尚未播完的点亮/取消动效，避免高亮残留在空闲态
+    function cancelFlash(element) {
+        if (!element || !element.classList) return;
+        if (typeof element._nekoFlashDone === 'function') element._nekoFlashDone();
+        element.classList.remove(FLASH_CLASS, UNFLASH_CLASS);
+    }
     function playMoment(element, className) {
         if (!element || !element.classList || !element.isConnected) return;
         if (typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
@@ -1631,6 +1637,7 @@
         highlightActionRefs,
         flash,
         flashOff,
+        cancelFlash,
         waitFlash,
         waitTransition,
         playLeave,

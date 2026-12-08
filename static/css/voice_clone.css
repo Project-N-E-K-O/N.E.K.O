@@ -1561,7 +1561,8 @@ button.api-provider-dropdown-option:disabled {
   box-shadow: 0 0 0 4px var(--nk-primary-soft);
 }
 
-.remote-voice-dialog input[type="file"] {
+.remote-voice-dialog input[type="file"],
+.remote-voice-dialog--ghost input[type="file"] {
   padding: 8px 12px;
   border: var(--nk-stroke) dashed var(--nk-line-strong);
   border-radius: var(--nk-r-ctl);
@@ -1570,7 +1571,8 @@ button.api-provider-dropdown-option:disabled {
   font: var(--nk-type-hint);
 }
 
-.remote-voice-dialog input[type="file"]::file-selector-button {
+.remote-voice-dialog input[type="file"]::file-selector-button,
+.remote-voice-dialog--ghost input[type="file"]::file-selector-button {
   height: 32px;
   margin-inline-end: 12px;
   padding: 0 14px;
@@ -1643,6 +1645,11 @@ button.api-provider-dropdown-option:disabled {
   text-align: right;
 }
 
+.remote-voice-overlay--ghost .remote-voice-table-scroll,
+.remote-voice-overlay--ghost .remote-voice-manual {
+  animation: none;
+}
+
 .remote-voice-table tbody tr {
   transition: background-color var(--nk-t-fast) ease;
 }
@@ -1651,11 +1658,13 @@ button.api-provider-dropdown-option:disabled {
   background: var(--nk-primary-soft);
 }
 
-.remote-voice-table tbody tr:has(input[type="radio"]:checked) {
+.remote-voice-table tbody tr:has(input[type="radio"]:checked),
+.remote-voice-table--ghost tbody tr:has(input[type="radio"]:checked) {
   background: color-mix(in srgb, var(--nk-primary) 22%, transparent);
 }
 
-.remote-voice-table tbody tr:last-child td {
+.remote-voice-table tbody tr:last-child td,
+.remote-voice-table--ghost tbody tr:last-child td {
   border-bottom: 0;
 }
 
@@ -1665,11 +1674,13 @@ button.api-provider-dropdown-option:disabled {
   color: var(--nk-ink-2);
 }
 
-.remote-voice-table .remote-voice-id {
+.remote-voice-table .remote-voice-id,
+.remote-voice-table--ghost .remote-voice-id {
   max-width: 240px;
 }
 
-.remote-voice-table input[type="radio"] {
+.remote-voice-table input[type="radio"],
+.remote-voice-table--ghost input[type="radio"] {
   appearance: none;
   -webkit-appearance: none;
   display: inline-grid;
@@ -1686,7 +1697,8 @@ button.api-provider-dropdown-option:disabled {
     transform var(--nk-t-fast) var(--nk-ease);
 }
 
-.remote-voice-table input[type="radio"]::after {
+.remote-voice-table input[type="radio"]::after,
+.remote-voice-table--ghost input[type="radio"]::after {
   content: "";
   width: 8px;
   height: 8px;
@@ -1701,16 +1713,19 @@ button.api-provider-dropdown-option:disabled {
   box-shadow: 0 0 0 4px var(--nk-primary-soft);
 }
 
-.remote-voice-table input[type="radio"]:checked {
+.remote-voice-table input[type="radio"]:checked,
+.remote-voice-table--ghost input[type="radio"]:checked {
   border-color: var(--nk-primary);
   box-shadow: var(--nk-lit-glow);
 }
 
-.remote-voice-table input[type="radio"]:checked::after {
+.remote-voice-table input[type="radio"]:checked::after,
+.remote-voice-table--ghost input[type="radio"]:checked::after {
   scale: 1;
 }
 
-.remote-voice-table input[type="radio"]:disabled {
+.remote-voice-table input[type="radio"]:disabled,
+.remote-voice-table--ghost input[type="radio"][data-ghost-disabled="true"] {
   opacity: .42;
   cursor: not-allowed;
 }
@@ -1741,7 +1756,8 @@ button.api-provider-dropdown-option:disabled {
   border-top: 1px solid var(--nk-line);
 }
 
-.remote-voice-status {
+.remote-voice-status,
+.remote-voice-status--ghost {
   min-height: 20px;
   margin: var(--nk-s-3) 0 0;
   font: var(--nk-type-hint);
@@ -1749,7 +1765,8 @@ button.api-provider-dropdown-option:disabled {
   overflow-wrap: anywhere;
 }
 
-.remote-voice-status:empty {
+.remote-voice-status:empty,
+.remote-voice-status--ghost:empty {
   min-height: 0;
   margin-top: 0;
 }
@@ -1760,7 +1777,8 @@ button.api-provider-dropdown-option:disabled {
   font: var(--nk-type-hint);
 }
 
-.remote-voice-dialog [hidden] {
+.remote-voice-dialog [hidden],
+.remote-voice-dialog--ghost [hidden] {
   display: none !important;
 }
 
@@ -1780,11 +1798,13 @@ button.api-provider-dropdown-option:disabled {
     padding: var(--nk-s-4);
   }
 
-  .remote-voice-overlay {
+  .remote-voice-overlay,
+  .remote-voice-overlay--ghost {
     padding: 10px;
   }
 
-  .remote-voice-dialog {
+  .remote-voice-dialog,
+  .remote-voice-dialog--ghost {
     padding: var(--nk-s-4);
     max-height: calc(100dvh - 20px);
     border-radius: var(--nk-r-card);
@@ -1802,7 +1822,8 @@ button.api-provider-dropdown-option:disabled {
     max-height: 260px;
   }
 
-  .remote-voice-table {
+  .remote-voice-table,
+  .remote-voice-table--ghost {
     min-width: 570px;
   }
 

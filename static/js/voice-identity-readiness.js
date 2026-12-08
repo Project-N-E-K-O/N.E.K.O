@@ -738,6 +738,25 @@
                 if (at === epoch) { resourceFeedbackIssue = true; el['resource-message'].textContent = hooks.error(error); }
             } finally { if (at === epoch) { pending = false; render(); } }
         }
+        function isElementVisibleInViewport(node) {
+            if (!node || typeof node.getBoundingClientRect !== 'function') return true;
+            const rect = node.getBoundingClientRect();
+            const vh = root.innerHeight || (document.documentElement && document.documentElement.clientHeight) || 0;
+            if (vh <= 0) return true;
+            if (rect.top < 0 || rect.bottom > vh) return false;
+            let parent = node.parentElement;
+            while (parent && parent !== document.body && parent !== document.documentElement) {
+                if (typeof root.getComputedStyle === 'function' && typeof parent.getBoundingClientRect === 'function') {
+                    const overflowY = root.getComputedStyle(parent).overflowY;
+                    if ((overflowY === 'auto' || overflowY === 'scroll') && parent.scrollHeight > parent.clientHeight) {
+                        const pRect = parent.getBoundingClientRect();
+                        if (rect.top < pRect.top || rect.bottom > pRect.bottom) return false;
+                    }
+                }
+                parent = parent.parentElement;
+            }
+            return true;
+        }
         el.test.addEventListener('click', testInput);
         el['input-settings'].addEventListener('click', () => {
             if (pending || operation || hooks.enrolling()) return;
@@ -746,6 +765,19 @@
             inputSetupRequested = true;
             render();
             el.microphone.focus({ preventScroll: true });
+            const revealIfNeeded = () => {
+                if (el['input-setup'].hidden) return;
+                if (document.activeElement !== el.microphone) return;
+                if (!isElementVisibleInViewport(el.microphone) && typeof el.microphone.scrollIntoView === 'function') {
+                    const reduced = typeof root.matchMedia === 'function' && root.matchMedia('(prefers-reduced-motion: reduce)').matches;
+                    el.microphone.scrollIntoView({ block: 'nearest', behavior: reduced ? 'auto' : 'smooth' });
+                }
+            };
+            if (root.NekoUI && typeof root.NekoUI.waitTransition === 'function') {
+                root.NekoUI.waitTransition(el['input-setup'], { property: 'block-size' }).then(revealIfNeeded);
+            } else {
+                revealIfNeeded();
+            }
         });
         el['input-close'].addEventListener('click', () => {
             if (pending || operation || trialActive || hooks.enrolling()) return;
@@ -761,7 +793,7 @@
         // cannot rule out repair of an existing but unusable model. Keep an
         // unsupported installation's reason here instead of opening raw docs.
         el.repair.addEventListener('click', () => runResource('repair'));
-        el['resource-cancel'].addEventListener('click', () => cancelOperation().catch(() => {}));
+        el['resource-cancel'].addEventListener('click', () => { if (operation) cancelOperation().catch(() => {}); });
         el['wake-enable'].addEventListener('change', async () => {
             if (pending || hooks.enrolling()) return;
             const desired = el['wake-enable'].checked;

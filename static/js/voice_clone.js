@@ -1102,6 +1102,15 @@ function sanitizeMiniMaxPrefix(prefix) {
         .slice(0, MINIMAX_PREFIX_MAX_LENGTH);
 }
 
+function isCosyVoiceProvider(provider) {
+    return provider === 'cosyvoice' || provider === 'cosyvoice_intl';
+}
+
+function isCosyVoicePrefixInvalid(provider, trimmedValue) {
+    if (!trimmedValue || !isCosyVoiceProvider(provider)) return false;
+    return !/^[0-9a-zA-Z]{1,10}$/.test(trimmedValue);
+}
+
 function isVoiceDesignPrefixInvalid(provider, trimmedValue) {
     if (!trimmedValue) return false;
     const designConstraints = getVoiceDesignMetadata(provider);
@@ -1170,8 +1179,8 @@ function normalizePrefixInputForProvider(options = {}) {
         return trimmedValue;
     }
 
-    if (provider === 'cosyvoice' || provider === 'cosyvoice_intl') {
-        const invalid = trimmedValue.length > 0 && !/^[0-9a-zA-Z]{1,10}$/.test(trimmedValue);
+    if (isCosyVoiceProvider(provider)) {
+        const invalid = isCosyVoicePrefixInvalid(provider, trimmedValue);
         setPrefixFieldErrorState(prefixInput, invalid, { flash: Boolean((options.fromInput || options.fromBlur) && invalid) });
         return trimmedValue;
     }
@@ -1945,6 +1954,16 @@ async function registerVoice() {
         resultDiv.className = 'result error';
         return true;
     };
+    const validateCosyVoicePrefix = () => {
+        if (!isCosyVoicePrefixInvalid(provider, prefix)) return false;
+        const prefixInput = document.getElementById('prefix');
+        setPrefixFieldErrorState(prefixInput, true, { flash: true });
+        resultDiv.textContent = window.t
+            ? window.t('voice.prefixFormatError')
+            : '前缀格式错误：请使用 1-10 个英文字母或数字，不能包含下划线或空格';
+        resultDiv.className = 'result error';
+        return true;
+    };
 
     // 根据克隆方式验证输入
     if (currentVoiceSource === 'design') {
@@ -1960,16 +1979,7 @@ async function registerVoice() {
         }
         const designConstraints = getVoiceDesignMetadata(provider);
         const prefixMax = Number(designConstraints.prefix_max);
-        const prefixPattern = String(designConstraints.prefix_pattern || '');
-        let prefixMatches = true;
-        if (prefixPattern) {
-            try {
-                prefixMatches = new RegExp(prefixPattern).test(prefix);
-            } catch (error) {
-                console.warn('Invalid Voice Design prefix pattern in provider metadata:', error);
-            }
-        }
-        if ((prefixMax > 0 && prefix.length > prefixMax) || !prefixMatches) {
+        if (isVoiceDesignPrefixInvalid(provider, prefix)) {
             resultDiv.textContent = window.t
                 ? window.t('voice.designPrefixInvalid', { max: prefixMax })
                 : `The prefix must be 1-${prefixMax} characters using only English letters and numbers, with no underscores or spaces.`;
@@ -2019,6 +2029,9 @@ async function registerVoice() {
         if (validateDoubaoSpeakerId()) {
             return;
         }
+        if (validateCosyVoicePrefix()) {
+            return;
+        }
         // vLLM-Omni 必须填写参考音频原文
         if (provider === 'vllm_omni') {
             const refTextEl = document.getElementById('vllmRefText');
@@ -2050,6 +2063,9 @@ async function registerVoice() {
             return;
         }
         if (validateDoubaoSpeakerId()) {
+            return;
+        }
+        if (validateCosyVoicePrefix()) {
             return;
         }
         // 验证URL格式
@@ -2342,11 +2358,51 @@ function showVoicePreviewErrorNotice(message) {
         if (closed) return;
         closed = true;
         if (triggerButton && window.NekoUI && typeof window.NekoUI.waitFlash === 'function') {
-            await window.NekoUI.waitFlash(triggerButton, { maxMs: 520 });
+            await window.NekoUI.waitFlash(triggerButton);
         }
         if (cleaned) return;
+        const reducedMotion = typeof window.matchMedia === 'function'
+            && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        if (reducedMotion || !backdrop.isConnected) {
+            cleanup();
+            return;
+        }
         backdrop.classList.add('is-closing');
-        window.setTimeout(cleanup, 220);
+        let hasLeaveAnimation = false;
+        try {
+            const style = window.getComputedStyle(backdrop);
+            const names = String(style.animationName || '')
+                .split(',')
+                .map(part => part.trim())
+                .filter(part => part && part !== 'none');
+            const durations = String(style.animationDuration || '')
+                .split(',')
+                .map(part => {
+                    const value = parseFloat(part);
+                    if (!Number.isFinite(value)) return 0;
+                    return /ms\s*$/.test(part.trim()) ? value : value * 1000;
+                });
+            hasLeaveAnimation = names.length > 0 && durations.some(ms => ms > 0);
+        } catch (_) {
+            hasLeaveAnimation = false;
+        }
+        if (!hasLeaveAnimation) {
+            cleanup();
+            return;
+        }
+        if (window.NekoUI && typeof window.NekoUI.playLeave === 'function') {
+            window.NekoUI.playLeave(backdrop, cleanup, { className: 'is-closing' });
+        } else {
+            const onLeaveEnd = event => {
+                if (event.target !== backdrop) return;
+                backdrop.removeEventListener('animationend', onLeaveEnd);
+                backdrop.removeEventListener('animationcancel', onLeaveEnd);
+                cleanup();
+            };
+            backdrop.addEventListener('animationend', onLeaveEnd);
+            backdrop.addEventListener('animationcancel', onLeaveEnd);
+            window.setTimeout(cleanup, 300);
+        }
     }
 
     function dispose() {
@@ -2386,6 +2442,11 @@ function setVoicePreviewButtonState(btn, state) {
     const prevState = btn.dataset.previewState || 'idle';
 
     if (state === 'idle') {
+        if (window.NekoUI && typeof window.NekoUI.cancelFlash === 'function') {
+            window.NekoUI.cancelFlash(btn);
+        } else if (btn.classList && typeof btn.classList.remove === 'function') {
+            btn.classList.remove('is-just-lit', 'is-just-unlit');
+        }
         const originalContent = voicePreviewOriginalButtonContents.get(btn);
         if (originalContent !== undefined) {
             btn.innerHTML = originalContent;

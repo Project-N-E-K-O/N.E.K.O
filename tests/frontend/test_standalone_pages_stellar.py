@@ -1206,19 +1206,20 @@ def test_theater_story_switch_reuses_dom_and_plays_transition(page: Page) -> Non
         }"""
     )
     first_title = page.locator("#theater-detail-title").inner_text()
-    page.locator(".theater-story-card").nth(1).click()
-    # Immediately after clicking another story, the old detail must play its .is-leaving fade-out
-    # instead of 0ms snap-cutting to the new story with wrong provisional buttons.
+    # Click and sample the synchronous leave phase inside the same browser task so CI scheduling
+    # jitter between two Playwright round-trips cannot let the 200ms leave transition finish early.
     leave_phase = page.evaluate(
         """() => {
             const cards = document.querySelectorAll('.theater-story-card');
             const detail = document.getElementById('theater-detail-content');
+            cards[1].click();
             return {
                 sameNode0: cards[0].__nodeIdentity === 'card-0',
                 sameNode1: cards[1].__nodeIdentity === 'card-1',
                 secondSelected: cards[1].getAttribute('aria-selected') === 'true',
                 secondFlashed: cards[1].classList.contains('is-just-lit'),
                 isLeaving: detail.classList.contains('is-leaving'),
+                isInert: Boolean(detail.inert),
                 titleStillOld: document.getElementById('theater-detail-title').textContent,
             };
         }"""
@@ -1229,12 +1230,14 @@ def test_theater_story_switch_reuses_dom_and_plays_transition(page: Page) -> Non
         "secondSelected": True,
         "secondFlashed": True,
         "isLeaving": True,
+        "isInert": True,
         "titleStillOld": first_title,
     }
-    # After leave + fetch complete, the detail switches ONCE and animates in cleanly.
+    # After leave + fetch complete, the detail switches ONCE, unlocks inert, and animates in cleanly.
     page.wait_for_function(
         "(oldTitle) => document.getElementById('theater-detail-content').classList.contains('is-switching') "
         "&& !document.getElementById('theater-detail-content').classList.contains('is-leaving') "
+        "&& !document.getElementById('theater-detail-content').inert "
         "&& document.getElementById('theater-detail-title').textContent !== oldTitle",
         arg=first_title,
     )
