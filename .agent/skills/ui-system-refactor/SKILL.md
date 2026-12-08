@@ -27,7 +27,7 @@ Project N.E.K.O. 的权威界面规范是仓库文档 [`docs/design/ui-overhaul/
 4. **渐进披露，消灭重复文案**：首启引导弹窗只突出「现在要做的 3 步」，底部规则细节折叠进 `<details>`；同一句状态或提示不要在多个区域反复贴。
 5. **合并碎盒，克制中英混排字距**：
    - 同一对象的相邻内容（如剧目前情 + 双角色对照）合进一张 `.nk-card` 内用细线/浅底区分，禁止卡片里套阴影圆角碎盒。
-   - 含拉丁字母 / 英文词的标题（如 `Owner 声纹`）字距限制在 `calc(var(--nk-ls, 1) * .04em)`～`.06em`，绝不对中英混排标题套用 `.18em`–`.20em` 宽字距把单词拉散。
+   - 独立页头标题直接使用 `--nk-type-page-title` / `--nk-type-page-title-track`（`0.06em` 字距），绝不对含英文词的标题套用 `.18em`–`.20em` 宽字距把单词拉散。
 
 详细反例对照、实改范式与 CSS 技巧见 [反平铺排版实战手册](references/anti-flat-layout.md)。
 
@@ -35,25 +35,25 @@ Project N.E.K.O. 的权威界面规范是仓库文档 [`docs/design/ui-overhaul/
 
 只看代码推理或只拍静止截图验收，必然漏掉动态交互、关闭中途帧塌陷和按钮缺动效等问题。改页面时必须把「直接复用 `neko-ui` 现成控件 + 亲自实测点一遍」当成硬性工作流：
 
-1. **严禁手写孤立按钮，更严禁私自新造按钮样式或魔改原版按钮外观与动效——严格复用 `neko-ui.css` 原版 5 档按钮**：
-   - 每个迁移页面必须加载 `static/neko-ui.js`；页内**所有**按钮只允许使用 `neko-ui.css` 原版 5 档变体，按职责严格归位，**禁止私造新变体或滥用带框次按钮 / 列表浅底按钮**：
-     - `.nk-btn--primary`：一屏最多一颗点亮主操作（渐变底 + 四芒星角）；
-     - `.nk-btn--tonal`：**仅限列表/条目里每一行都有的主要动作**（如试听、上传、收藏；主色浅底无描边，不得滥用到顶栏「使用说明」等单颗辅助按钮上）；
-     - `.nk-btn--secondary`：常规次要按钮（原版白底浅灰边），克制使用，不得把顶栏工具、收起、取消全塞进线框按钮；
-     - `.nk-btn--ghost`：无底无边轻按钮（悬停铺原版 `--nk-primary-soft` 浅底），用于「使用说明」「刷新」「更多剧本」「导入剧本」「收起」「取消」等辅助操作；
-     - `.nk-btn--danger`：原版无描边浅红底，用于删除、忘记、结束演绎、覆盖本地等破坏性操作。
-   - **动效总纲红线**：`neko-ui.js` 只为原版「点亮态」控件（`.nk-btn--primary` / `.nk-starcorner` / `.nk-seg > button`）自动触发 `NekoUI.flash`（晴窗 `nk-wash`+转星 / 星辉 `nk-flare`+迸星芒+星点）；非主按钮保持原版纯缩放按压与原生悬停，**禁止在晴窗按钮上叠加亮青细描边、外圈蓝晕、发光 blur、点击外扩波纹或被总纲废弃的白色斜扫光**；页面 CSS 不得在按钮上写高权重 `animation:` 规则压掉 `.is-just-lit`。
-   - 分段切换直接挂 `.nk-seg`，分组列表直接挂 `.nk-groupcard` + 细线行 + `.nk-kv`（禁止外卡 → 行卡 → 子区卡 → 字段卡四层套娃），运行态圆点直接挂 `.nk-status-dot`；右上角窗口控制钮统一无胶囊外框（对齐 `.nk-winbtn`：外层透明无边无影，内部 `30×30` 圆形按钮悬停铺柔和浅底、关闭悬停淡红底，由 `neko-page.css` 统一承接，禁止套胶囊外壳破坏沉浸感）。
+1. **严禁手写孤立按钮，更严禁私自新造按钮样式或魔改原版按钮外观与动效——严格复用 `neko-ui.css` 五种 `.nk-btn`（以总纲 §4.2 为准）**：
+   - 每个迁移页面必须加载 `static/neko-ui.js`；页内**所有**按钮只允许使用 `neko-ui.css` 五种变体，按 §4.2 严格归位：
+     - `.nk-btn--primary`：这一屏最要紧的 1 颗动作，点亮（渐变底 + 四芒星角）；禁用时不点亮（同禁用次按钮，无角星且圆角恢复），仅 `is-just-lit` / `aria-busy="true"` / `is-loading` 执行态保持点亮；
+     - `.nk-btn--tonal`：重复出现的主要动作（如列表每一行都有的试听、上传，主色浅底无描边）；
+     - `.nk-btn--secondary`：**正文里的普通动作与功能入口默认用它**（如「更多剧本」「导入剧本」「加载更多」「手动填写 ID」「麦克风设置」等，字色始终走 `--nk-primary-ink-base`）；
+     - `.nk-btn--ghost`：用于**取消、关闭、收起这类退出动作**，以及**与右上角透明窗口控制钮同级的窗框辅助工具**（如页头「前往 API 设置」「使用说明」、不抢视线的「刷新」按钮；正文里的真正功能入口不用它，避免只有字看不出能点）；
+     - `.nk-btn--danger`：删了找不回来的破坏性动作（原版无描边浅红底 `--nk-danger-soft` + `--nk-danger`，如删除、忘记；非永久删除如「结束演绎」用 `secondary`）。
+   - **动效总纲红线**：`neko-ui.js` 只为点亮态控件（`.nk-btn--primary` / `.nk-starcorner` / `.nk-seg > button`）自动触发 `NekoUI.flash`（晴窗 `nk-wash`+转星 / 星辉 `nk-flare`+迸星芒+星点）；通用弹窗 `.modal-btn-primary` 的点亮与等待**仅在独立页（`body.nk-standalone-page`）生效**；非主按钮保持原版缩放按压与变量驱动悬停（晴窗压深底色、星辉亮一档并保对比度 >= 4.5），**禁止在晴窗按钮上叠加亮青细描边、外圈蓝晕、发光 blur、点击外扩波纹或被总纲废弃的白色斜扫光**；页面 CSS 不得在按钮上写高权重 `animation:` 规则压掉 `.is-just-lit`。
+   - 分段切换直接挂 `.nk-seg`，分组列表直接挂 `.nk-groupcard` + 细线行 + `.nk-kv`（禁止外卡 → 行卡 → 子区卡 → 字段卡四层套娃），状态指示点用 `.nk-status-dot`（保持静止，不做常驻呼吸）；单选用星（`--nk-star-mask`），多选/开关/步骤完成态用猫爪（`--nk-paw-mask`，勾选格和步骤条支持踩爪印）；右上角窗口控制钮统一无胶囊外框（对齐 `.nk-winbtn`：外层透明无边无影，内部 `30×30` 圆形按钮悬停铺柔和浅底、关闭悬停淡红底，由 `neko-page.css` 统一承接）。
 2. **凡页面有待办或故障修复操作，必须按原版「晴窗是漫、星辉是点」动效语汇引导**：
    - 引导动效（`.nk-nudge` 仅配合 `.nk-btn--primary`）由**真实业务状态机**驱动，而非死板静态类名或粗暴 `:has(已启用)` 一刀切；全屏始终最多 1 处，完成后自动交接给下一步或彻底熄灭（**即使已有旧配置，只要资源缺失/损坏，修复按钮依然必须被点亮并引导**）。
-   - **严禁自造日夜混用的山寨引导动画**：晴窗下 `.nk-nudge` 守死「不发光、零外环、不用斜扫光」，走同源 `nk-wash` 90° 水平柔光慢漫过 + 四芒星 `nk-twinkle` 轻转四分之一圈（`scale(1)`）；星辉下零漫光、零外扩环，走同源亮着圆钮的 `--nk-lit-glow` 原位暖金柔光呼吸 + 四芒星 `nk-star-blink` 轻闪星芒。
+   - **严禁自造日夜混用的山寨引导动画**：晴窗下 `.nk-nudge` 守死「不发光、零外环、不用斜扫光」，按 8 秒节拍走同源 `nk-wash` 90° 水平柔光慢漫过 + 四芒星 `nk-twinkle` 轻转四分之一圈（`scale(1)`）；星辉下零漫光、零外扩环，按 4 秒节拍走同源亮着圆钮的 `--nk-lit-glow` 原位暖金柔光呼吸 + 四芒星 `nk-star-blink` 轻闪星芒。
    - **禁止同句提示重复贴两遍**：当下方资源卡已展示完全相同的状态提示时，上方关联按钮的 `aria-describedby` 提示需视觉去重（保留读屏文本，不把同一句话上下贴两遍）。
-3. **严防任何 0ms 瞬切（宁可等动效放完再过渡），方向从触发器出发，关闭中途帧严禁塌陷**：
-   - **等主按钮点亮动效播完再收起/关窗（`NekoUI.waitFlash`）**：点亮主按钮（含确认弹窗里的确认按钮、小剧场「继续 / 开始」）点击触发 `NekoUI.flash` 后保持 `opacity: 1`（不得在 `0ms` 变灰压暗），关弹窗、切页或 `window.close()` 前先用 `NekoUI.waitFlash(btn)` 等主体动效播完再接离场过渡（`prefers-reduced-motion` 下立即返回）。
-   - **双程显隐 + 非对称 `overflow` + 焦点防抢滚**：原生 `<details>` 依托 `neko-ui.css` 内置 `::details-content` 平滑展开；原生 `<dialog>` 配 `@starting-style` + `transition-behavior: allow-discrete`（含 `::backdrop`）做到打开与关闭双程过渡——**硬性避坑：`flex-direction: column` 等布局属性必须写在基础选择器上而非 `[open]` 内**，否则关闭移除 `[open]` 的 360ms 过渡期内元素会瞬回 `flex-direction: row`，把弹窗和按钮拉成竖条爆版！凡由 `[hidden]`、`:empty` 或内联 `style.display = 'none'` 显隐的进度条、提示条、表单行、子面板，一律补齐 `@starting-style` + 尺寸/透明度双向过渡 + 非对称 `overflow`（收起 `0s allow-discrete`，展开 `0s var(--nk-t-base) allow-discrete`）+ **仅在隐藏态挂 `display ... allow-discrete`**（防止拖慢响应式断点）；点击展开新区块时的 `focus()` 必须传 `{ preventScroll: true }` 防止把原布局瞬拽出视口，异步加载期间不得在 `0ms` 剥夺主按钮的 `.nk-btn--primary` 身份。
+3. **严防 0ms 瞬切，方向从触发器出发，关闭中途帧严禁塌陷**：
+   - **`NekoUI.waitFlash` 统一节拍**：点亮主按钮（含独立页多按钮确认弹窗确认按钮、小剧场「继续 / 开始」）点击触发 `NekoUI.flash` 后保持 `opacity: 1`，关弹窗、切页或 `window.close()` 前经 `NekoUI.waitFlash(btn)` 等到亮起来就关，**上限 `--nk-t-base`（晴窗 360ms、星辉 150ms），单按钮提示框不等；仅独立页（`body.nk-standalone-page`）生效**（`prefers-reduced-motion` 下跳过等待）。
+   - **双程显隐 + 非对称 `overflow` + 焦点防抢滚**：原生 `<details>` 依托 `neko-ui.css` 内置 `::details-content` 平滑展开；原生 `<dialog>` 配 `@starting-style` + `transition-behavior: allow-discrete`（`flex-direction: column` 写在基础选择器而非 `[open]` 内防关闭中途塌陷）；动态 `[hidden]` / `:empty` / `display: none` 区块配双程过渡与非对称 `overflow`（详细写法与 `playLeave` / `smoothInlineSize` 避坑见 `docs/design/ui-overhaul/tools/README.md`）；展开新区块的 `focus()` 必传 `{ preventScroll: true }`。
    - **下拉菜单方向红线**：向下展开的下拉菜单与折叠体只能用 `nk-dropdown-in`（负 Y 垂落到 0），**严禁套用自下而上浮起的 `nk-rise`**。
-   - **主从列表切换与异步列表刷新红线（统一走框架 `beginSwapLeave` + `smoothSwap` + `revealSwap`）**：切换选中项时严禁 `list.textContent = ''` 清空重建全部选项 DOM（会直接杀死所有 CSS 过渡与 `NekoUI.flash` 点亮动效），更禁止在刷新列表或切详情时 `0ms` 瞬塌容器高度再把新节点直接砸进复用中的 `<tbody>`/列表容器；必须原地复用列表节点触发 `NekoUI.flash(选中项)`，并对异步刷新列表与动态容器切换统一使用 `NekoUI.beginSwapLeave`（旧内容先淡出并 `inert` 锁交互，与接口并行，按钮不在用户手下挪位）+ `NekoUI.smoothSwap`（同步写 DOM 保契约 + 父子联动高度平滑补间 + 双主题 `.nk-swap-enter` 渐入，晴窗轻浮漫入、星辉零位移叠 `nk-ignite`；分页追加仅淡入新增行；后台静默刷新不重播）。
-   - **动态行按钮与二级弹窗零漏网**：JS 动态生成的行内状态按钮（如音色预览 loading 旋转圈 + playing 点亮 `NekoUI.flash` + 脉动声波）及所有二级弹窗（如「导入已有音色」弹窗、预览失败卡）必须全量接入原版 5 档 `.nk-btn`、防竖折表头与柔和离场（同步摘除节点前调 `NekoUI.leaveGhost` 并剥离业务查询类名、在新弹窗打开前清理旧替身），绝不允许遗留 `btn sm` 裸按钮。
+   - **主从列表切换与异步列表刷新**：原地复用列表节点触发 `NekoUI.flash`，异步列表刷新统一走 `NekoUI.beginSwapLeave` + `NekoUI.smoothSwap` + `NekoUI.revealSwap`；切换条目时若辅助接口较慢，不得把整块详情区长时间置空不可见，应先渲染新条目主体内容并局部展示加载态。
+   - **动态行按钮与二级弹窗零漏网**：JS 动态生成的行内状态按钮及所有二级弹窗必须全量接入五种 `.nk-btn` 与柔和离场（`NekoUI.leaveGhost`），严禁遗留未样式化裸按钮。
 4. **折叠区文案只写用户真想知道的事**：
    - 展开说明不是给开发者堆部署免责声明或技术边角料的垃圾桶；优先写清「工作原理」和「怎么做更容易成功 / 遇错怎么处理」，写完站在普通用户角度重读一遍。
 
@@ -63,19 +63,19 @@ Project N.E.K.O. 的权威界面规范是仓库文档 [`docs/design/ui-overhaul/
 - **玻璃层级**：一块面板最多一种晴空（`.nk-glass--sky`）；独立页面用 `.nk-glass--ice` 做画布，晴空只留在页头或侧栏，卡片用 `.nk-card`。
 - **通用弹窗兼容 Theme Studio**：改 `.modal-overlay` / `.modal-dialog` 样式时，必须保留 `--nts-overlay-bg` / `--nts-modal-radius` / `--nts-modal-bg` / `--nts-modal-text` 优先回退到 `--nk-*`，且**不要覆写** `.modal-overlay` 的顶层 `z-index`（避免被 driver.js 新手引导层遮住）。
 - **动画与层叠陷阱**：含自定义下拉菜单的卡片用 `animation-fill-mode: backwards`（不要用 `both` / `forwards` 残留 `transform` 制造低层 stacking context 挡住菜单）；全屏遮罩只淡入不做 `nk-rise` 位移（避免顶部露缝），只让内部卡片做 `nk-rise`。
-- **字体与高对比度**：不使用 `font-weight >= 600`；字距统一乘 `var(--nk-ls, 1)`；自定义滑块/控件必须补 `@media (forced-colors: active)` 规则。
+- **字体与高对比度**：字重仅用 `300 / 400 / 500`（24px 以上大字可用 `300`，24px 以下界面文字用 `400`，需要强调的小字用 `500`，严禁 `>= 600`）；字号仅用七档（`12 / 13 / 15 / 17 / 22 / 30 / 42`）；字距统一乘 `var(--nk-ls, 1)`，等宽 ID 设 `letter-spacing: 0`；自定义滑块/控件必须补 `@media (forced-colors: active)` 规则。
 
 ## 四、提交前必跑自检与交互态视觉验收
 
-1. **静态色板与文案守门**：
-   `node docs/design/ui-overhaul/tools/design-lint.cjs`（新改的独立页 CSS 要加入该脚本的 `PAGE_CSS` 名单）
-2. **配色与对比度守门**：
-   `node docs/design/ui-overhaul/tools/palette-check.cjs`（首次在新检出或 worktree 中需先进入 `frontend/plugin-manager` 执行 `npm ci`，并确保本机已安装系统 Chrome）
-3. **独立页结构、动效与状态引导合同测试**：
-   `uv run pytest tests/frontend/test_standalone_pages_stellar.py`（必须同时守住首屏主角、折叠状态、宽度/字距、**原版 5 档按钮无私造外环/波纹与二级弹窗零裸按钮**、**下拉菜单展开方向**、**各故障/待办态唯一 `.nk-nudge` 双主题原版动效**、**主按钮 `waitFlash` 防截断与列表切换先退后进零跳位**、**动态区块双程过渡与 `{ preventScroll: true }` 不抢滚**）
-4. **实测体验循环迭代（强制闭环，严禁只靠静态观察思考交差！）**：
-   - **流程钉死**：`改动代码 → 在真实运行的后端上打开浏览器 → 逐个真实悬停/点击/展开/收起/关弹窗（含主页面与所有二级弹窗、动态行按钮，并抓 100–150ms 关闭中途帧检查无塌陷、无 0ms 瞬切、无滚动条骤跳）→ 检查日夜双主题及未加载/故障/已启用/窄屏子状态 → 发现任何僵硬、瞬切、错位、裸按钮、套娃、重复文案或无动效问题立即修改 → 再跑一轮真机体验验证`。
-   - **禁止跳过实测循环**：静态看 CSS 永远发现不了 `<dialog>` 关闭中途退回 `flex-direction: row` 爆版、按钮未挂 `.nk-btn` 导致点击无点亮光效、展开箭头与两行文案高度错位或上下两处重复同一句提示；必须自己先当真用户点顺手，再交用户验收。
+1. **静态色板与文案检查（已接入 PR CI）**：
+   `node docs/design/ui-overhaul/tools/design-lint.cjs`（在 `.github/workflows/unit-test-shards.yml` 的 `frontend-contract (Node)` job 自动执行；新改的独立页 CSS 要加入该脚本的 `PAGE_CSS` 名单）
+2. **配色与对比度检查（本地必跑，合入 `main` 后在 `remote-voice-chromium` 运行，不在 PR CI 运行）**：
+   `node docs/design/ui-overhaul/tools/palette-check.cjs`（需 Playwright；worktree 下可通过 `NEKO_TEST_PLAYWRIGHT_MODULE` 指向已有 `frontend/plugin-manager/node_modules/playwright`）
+3. **独立页结构、动效与状态引导合同测试（仅本地验证，不在 PR CI 自动运行）**：
+   `uv run pytest tests/frontend/test_standalone_pages_stellar.py`（改独立页提交前在本地跑通，覆盖首屏主角、折叠状态、宽度/字距、五种按钮分工与无私造外环/波纹、下拉菜单几何展开方向、待办态唯一 `.nk-nudge`、独立页 `waitFlash` 节拍与非独立页不受影响、慢接口详情不留白与列表平滑切换）
+4. **浏览器交互实测循环（不靠静态看代码或只拍静图交差）**：
+   - **流程钉死**：`改动代码 → 在浏览器中打开页面 → 逐个真实悬停/点击/展开/收起/关弹窗（含主页面与所有二级弹窗、动态行按钮，并抓关闭中途帧检查无塌陷、无 0ms 瞬切、无滚动条骤跳）→ 检查日夜双主题及未加载/故障/已启用/窄屏子状态 → 发现任何僵硬、瞬切、错位、裸按钮、套娃、重复文案或无动效问题立即修改 → 再跑一轮验证`。
+   - 若本次只在 Chromium 浏览器中验证、未在真实 Electron 桌面端里实测，PR 说明里必须如实写明。
 
 ## 参考文档
 

@@ -1193,7 +1193,21 @@
                         resolve(value);
                     }, 200);
                 };
-                if (triggerBtn && window.NekoUI && typeof window.NekoUI.waitFlash === 'function') {
+                const isStandalonePage = !!(
+                    document.body
+                    && document.body.classList
+                    && typeof document.body.classList.contains === 'function'
+                    && document.body.classList.contains('nk-standalone-page')
+                );
+                const isMultiButtonDialog = footer.querySelectorAll('.modal-btn').length > 1;
+                if (
+                    isStandalonePage
+                    && isMultiButtonDialog
+                    && modalConfig.type !== 'alert'
+                    && triggerBtn
+                    && window.NekoUI
+                    && typeof window.NekoUI.waitFlash === 'function'
+                ) {
                     window.NekoUI.waitFlash(triggerBtn).then(commitClose, commitClose);
                 } else {
                     commitClose();
@@ -1217,7 +1231,7 @@
                 }
                 okBtn.textContent = okText;
                 okBtn.onclick = () => {
-                    finish(true, okBtn);
+                    finish(true);
                 };
                 footer.appendChild(okBtn);
             } else if (modalConfig.type === 'confirm') {
@@ -1323,7 +1337,7 @@
                         }
                     }
                     button.onclick = () => {
-                        finish(buttonConfig.value, variant === 'modal-btn-primary' ? button : null);
+                        finish(buttonConfig.value, buttons.length > 1 && variant === 'modal-btn-primary' ? button : null);
                     };
                     footer.appendChild(button);
                 });

@@ -26,7 +26,7 @@
     var createId = transport.createId;
     var requestJson = transport.requestJson;
     // pendingEnd 跨窗口保存结束回执，确保返回选剧页后才询问是否写入记忆。
-    var state = { stories: [], storyId: '', characterId: '', session: null, archives: [], busy: false, channel: null, pendingEnd: null, memoryPromptActive: false };
+    var state = { stories: [], storyId: '', characterId: '', session: null, sessionLoading: false, archives: [], busy: false, channel: null, pendingEnd: null, memoryPromptActive: false };
     // 同一剧本在切换猫娘后仍保持相同 story_id，单独世代号用于拦截旧角色的迟到响应。
     var characterEpoch = 0;
     var modalResolve = null;
@@ -195,24 +195,25 @@
     function renderActions() {
         var kind = sessionKind();
         var memoryOnly = !!(selectedStory() || {}).memory_only;
+        var loadingSession = Boolean(state.sessionLoading && !memoryOnly);
         var startButton = $('theater-start-btn');
-        var startKey = state.session ? 'theater.restartSession' : 'theater.start';
-        startButton.textContent = state.session
+        var startKey = (!loadingSession && state.session) ? 'theater.restartSession' : 'theater.start';
+        startButton.textContent = (!loadingSession && state.session)
             ? t(startKey, '重新开始')
             : t(startKey, '开始');
         startButton.setAttribute('data-i18n', startKey);
-        startButton.disabled = memoryOnly || state.busy || !state.storyId || kind === 'active';
+        startButton.disabled = loadingSession || memoryOnly || state.busy || !state.storyId || kind === 'active';
         var continueButton = $('theater-continue-btn');
-        continueButton.disabled = state.busy || (state.session && state.session.continuation_allowed === false) || (kind !== 'active' && kind !== 'paused');
+        continueButton.disabled = loadingSession || state.busy || (state.session && state.session.continuation_allowed === false) || (kind !== 'active' && kind !== 'paused');
         var endButton = $('theater-end-btn');
-        endButton.hidden = kind !== 'active';
-        endButton.disabled = state.busy || kind !== 'active';
+        endButton.hidden = loadingSession || kind !== 'active';
+        endButton.disabled = loadingSession || state.busy || kind !== 'active';
         var deleteButton = $('theater-delete-btn');
         deleteButton.disabled = memoryOnly || state.busy || !state.storyId;
-        var continueBlocked = Boolean(state.session && state.session.continuation_allowed === false);
-        var startIsPrimary = kind === 'new' || kind === 'ended';
-        var continueIsPrimary = (kind === 'active' || kind === 'paused') && !continueBlocked;
-        var endIsPrimaryRecovery = kind === 'active' && continueBlocked;
+        var continueBlocked = !loadingSession && Boolean(state.session && state.session.continuation_allowed === false);
+        var startIsPrimary = !loadingSession && (kind === 'new' || kind === 'ended');
+        var continueIsPrimary = !loadingSession && (kind === 'active' || kind === 'paused') && !continueBlocked;
+        var endIsPrimaryRecovery = !loadingSession && kind === 'active' && continueBlocked;
         startButton.classList.toggle('is-current-primary', startIsPrimary);
         startButton.classList.toggle('nk-btn--primary', startIsPrimary);
         startButton.classList.toggle('nk-btn--secondary', !startIsPrimary);
@@ -220,8 +221,16 @@
         continueButton.classList.toggle('nk-btn--primary', continueIsPrimary);
         continueButton.classList.toggle('nk-btn--secondary', !continueIsPrimary);
         endButton.classList.toggle('is-current-primary', endIsPrimaryRecovery);
+        endButton.classList.add('nk-btn--secondary');
+        endButton.classList.remove('nk-btn--danger');
         // Keep the active primary CTA leftmost in both DOM/Tab order and visual layout.
         var actionsBar = startButton.parentElement;
+        if (actionsBar && actionsBar.classList) {
+            actionsBar.classList.toggle('is-session-loading', loadingSession);
+        }
+        if (actionsBar && typeof actionsBar.setAttribute === 'function') {
+            actionsBar.setAttribute('aria-busy', loadingSession ? 'true' : 'false');
+        }
         if (actionsBar && typeof actionsBar.insertBefore === 'function' && deleteButton && deleteButton.parentElement === actionsBar) {
             var desired = endIsPrimaryRecovery
                 ? [endButton, continueButton, startButton]
@@ -245,6 +254,8 @@
         }
         $('theater-session-hint').textContent = memoryOnly
             ? t('theater.deletedStoryMemoryHint', '剧本已删除，可查看保留的记忆摘要或选择忘记。重新导入剧本后才能演绎。')
+            : loadingSession
+            ? t('theater.loadingSession', '正在读取演绎进度...')
             : state.session && state.session.continuation_allowed === false
             ? t('theater.sessionHintPackageChanged', '剧本已更新，旧进度无法继续；结束旧演绎后可以重新开始。')
             : kind === 'active'
@@ -255,7 +266,8 @@
                 ? t('theater.sessionHintEndedRestart', '本次演绎已结束，点击“重新开始”创建新的演绎。')
                 : t('theater.sessionHintNew', '点击“开始”创建本次演绎。');
         var badge = $('theater-session-badge');
-        badge.textContent = memoryOnly ? t('theater.deletedStoryMemory', '已删除 · 记忆管理') : kind === 'active'
+        badge.hidden = loadingSession;
+        badge.textContent = loadingSession ? '' : memoryOnly ? t('theater.deletedStoryMemory', '已删除 · 记忆管理') : kind === 'active'
             ? t('theater.running', '演出中')
             : kind === 'paused'
                 ? t('theater.paused', '已退出')
@@ -401,7 +413,7 @@
             pin.addEventListener('click', function () { toggleArchivePin(archive); });
             var view = document.createElement('button');
             view.type = 'button';
-            view.className = 'theater-memory-view nk-btn nk-btn--ghost nk-btn--sm';
+            view.className = 'theater-memory-view nk-btn nk-btn--secondary nk-btn--sm';
             view.dataset.theaterViewSession = String(archive.session_id || '');
             view.textContent = t('theater.viewPerformance', '查看');
             view.disabled = state.busy;
@@ -566,8 +578,9 @@
             setFeedback('');
             renderStories(storyChanged ? storyId : '');
             var leaveDone = Promise.resolve();
+            var isMemoryOnly = Boolean((selectedStory() || {}).memory_only);
             if (shouldTransition) {
-                // 切剧时先让旧详情优雅淡出并 inert 锁住键盘交互，与新剧状态请求并行；等淡出与 Session 就绪后再一次性切入正确按钮条，杜绝 0ms 瞬切与按钮跳位。
+                // 切剧时先让旧详情优雅淡出并 inert 锁住键盘交互，与新剧状态请求并行；淡出结束后立即展示新剧标题、前情与角色，不让慢接口把右侧整栏锁白。
                 detailTransitionEpoch = selectionEpoch;
                 setDetailLeaving(detailEl, true);
                 leaveDone = waitDetailLeave(detailEl);
@@ -576,6 +589,7 @@
                 pendingLocaleDetailRender = false;
                 setDetailLeaving(detailEl, false);
                 state.session = null;
+                state.sessionLoading = !isMemoryOnly;
                 memoryArchivesRequestEpoch += 1;
                 state.archives = [];
                 renderDetail(false);
@@ -583,40 +597,69 @@
             }
             setStatus('theater.loadingSession', '正在读取演绎进度...');
             try {
-                if ((selectedStory() || {}).memory_only) {
+                if (isMemoryOnly) {
                     await leaveDone;
                     if (state.storyId !== storyId || selectionCharacterEpoch !== characterEpoch || selectionEpoch !== storySelectionEpoch) return false;
                     state.session = null;
+                    state.sessionLoading = false;
                     memoryArchivesRequestEpoch += 1;
                     state.archives = [];
                     setDetailLeaving(detailEl, false);
                     finishDetailTransition(selectionEpoch, true);
-                    renderDetail(shouldTransition);
-                    detailRendered = true;
+                    if (!detailRendered) {
+                        renderDetail(shouldTransition);
+                        detailRendered = true;
+                    } else {
+                        renderActions();
+                    }
                     setStatus('theater.ready', '就绪');
                     if (selectedStory().forget_pending) setFeedback(t('theater.storyMemoryForgetFailed', '剧本记忆删除失败，请重试。'), true);
                     syncStoryUrl(storyId);
                     return true;
                 }
+                var activeSettled = false;
+                if (shouldTransition) {
+                    // 短退场完成后若 /active 仍在途中，先呈递新剧详情正文并在动作条显示轻量加载态，避免长耗时请求让右侧整栏保持透明不可见。
+                    leaveDone.then(function () {
+                        if (activeSettled || detailRendered) return;
+                        if (state.storyId !== storyId || selectionCharacterEpoch !== characterEpoch || selectionEpoch !== storySelectionEpoch) return;
+                        state.session = null;
+                        state.sessionLoading = true;
+                        memoryArchivesRequestEpoch += 1;
+                        state.archives = [];
+                        setDetailLeaving(detailEl, false);
+                        finishDetailTransition(selectionEpoch, true);
+                        renderDetail(true);
+                        detailRendered = true;
+                    });
+                }
                 var result;
                 try {
                     result = await requestJson(api.active + '?story_id=' + encodeURIComponent(storyId));
                 } catch (_) {
+                    activeSettled = true;
                     // 只允许当前选择发布断网状态；旧请求失败不能覆盖玩家后来切换的剧本。
                     if (state.storyId !== storyId || selectionCharacterEpoch !== characterEpoch || selectionEpoch !== storySelectionEpoch) return false;
                     await leaveDone;
                     if (state.storyId !== storyId || selectionCharacterEpoch !== characterEpoch || selectionEpoch !== storySelectionEpoch) return false;
                     state.session = null;
+                    state.sessionLoading = false;
                     memoryArchivesRequestEpoch += 1;
                     state.archives = [];
                     setDetailLeaving(detailEl, false);
                     finishDetailTransition(selectionEpoch, true);
-                    renderDetail(shouldTransition);
-                    detailRendered = true;
+                    if (detailRendered) {
+                        renderActions();
+                        renderMemoryArchives();
+                    } else {
+                        renderDetail(shouldTransition);
+                        detailRendered = true;
+                    }
                     setStatus('theater.failed', '出错了');
                     setFeedback(t('theater.sessionLoadFailed', '演绎进度读取失败，请重试。'), true);
                     return false;
                 }
+                activeSettled = true;
                 if (state.storyId !== storyId || selectionCharacterEpoch !== characterEpoch || selectionEpoch !== storySelectionEpoch) return;
                 var nextSession = null;
                 var prevPendingEnd = state.pendingEnd;
@@ -640,17 +683,22 @@
                     }
                 }
                 else if (result._status !== 404) loadWarning = true;
-                // Session 就绪且旧详情淡出完成后立即展示新剧简介、按钮条并同步地址栏，不让慢归档请求阻塞提前交互或导致地址停在旧剧本。
+                // Session 就绪且旧详情淡出完成后立即补齐按钮条并同步地址栏；若详情已提前展示，仅平滑更新动作区而不整栏重刷。
                 await leaveDone;
                 if (state.storyId !== storyId || selectionCharacterEpoch !== characterEpoch || selectionEpoch !== storySelectionEpoch) return false;
                 state.session = nextSession;
+                state.sessionLoading = false;
                 if (state.pendingEnd === prevPendingEnd) state.pendingEnd = nextPendingEnd;
                 memoryArchivesRequestEpoch += 1;
                 state.archives = [];
                 setDetailLeaving(detailEl, false);
                 finishDetailTransition(selectionEpoch, true);
-                renderDetail(shouldTransition);
-                detailRendered = true;
+                if (detailRendered) {
+                    renderActions();
+                } else {
+                    renderDetail(shouldTransition);
+                    detailRendered = true;
+                }
                 syncStoryUrl(storyId);
                 try {
                     await loadMemoryArchives(storyId, selectionCharacterEpoch, selectionEpoch);
@@ -751,8 +799,9 @@
         modalClosing = true;
         var closeToken = ++modalCloseToken;
         var currentResolve = resolve;
-        // 点确认主按钮时先等点亮漫光 / 星芒余辉主体播完，再平滑收起弹窗，杜绝 0ms 瞬切截断按钮动效。
-        if (confirmed && triggerButton) {
+        // 多按钮确认框点确认主按钮时先等点亮漫光 / 星辉亮起（上限 --nk-t-base），再平滑收起弹窗；单按钮只读弹窗不等。
+        var isSingleAction = $('theater-modal-cancel').hidden;
+        if (confirmed && triggerButton && !isSingleAction) {
             await waitControlFlash(triggerButton);
         }
         if (modalResolve !== currentResolve || $('theater-modal').hidden) {
@@ -1259,6 +1308,7 @@
         var requestedStoryId = preferredStoryId || queryStoryId;
         state.storyId = requestedStoryId || String((state.stories[0] || {}).story_id || '');
         if (!state.stories.some(function (story) { return String(story.story_id) === state.storyId; })) state.storyId = String((state.stories[0] || {}).story_id || '');
+        state.sessionLoading = Boolean(state.storyId && !(selectedStory() || {}).memory_only);
         setDetailLeaving($('theater-detail-content'), false);
         renderStories(); renderDetail();
         // 导入/删除期间 loadStories 也会在 busy 状态内运行，允许这一次内部详情刷新。
@@ -1296,6 +1346,7 @@
             state.characterId = '';
             state.pendingEnd = null;
             state.session = null;
+            state.sessionLoading = false;
             memoryArchivesRequestEpoch += 1;
             state.archives = [];
             modalQueue.splice(0).forEach(function (request) { request.resolve(false); });

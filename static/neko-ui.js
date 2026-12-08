@@ -19,12 +19,12 @@
  *   NekoUI.createEars()                                   面板顶边上的一对猫耳
  *   NekoUI.attachMarquee(text, row)                       一行放不下的文字：省略号，鼠标移上去滚动着看全
  *   NekoUI.attachScrollHint(scroller)                     没滚到底时，底部出渐隐和小三角
- *   NekoUI.playLeave(element, done)                       收起动效播完再做 done（比如摘掉元素）
+ *   NekoUI.playLeave(element, done, options)              收起动效播完再做 done，返回可取消句柄 { cancel, done }
  *   NekoUI.leaveGhost(element)                            元素马上要被旧代码摘掉：原地留一个替身淡出
  *   NekoUI.beginSwapLeave(target)                         异步刷新/切换前淡出旧内容并锁住交互，返回 { done, cancel }
  *   NekoUI.clearSwapLeave(target)                         主动清理节点或节点列表上挂起的退场态（nk-swap-leaving / inert）
  *   NekoUI.smoothSwap(container, mutate, options)         同步改 DOM + 自动高度平滑过渡 + 换内容双主题渐入（防瞬切）
- *   NekoUI.smoothInlineSize(element, mutate)              状态按钮改文案时若宽度变化，用 WAAPI 平滑展开/缩回（不与 is-just-lit 冲突）
+ *   NekoUI.smoothInlineSize(element, mutate)              状态按钮改文案时若宽度变化，用 WAAPI 平滑展开/缩回（带超时兜底清理）
  *   NekoUI.revealSwap(target)                             重播单个或一批节点的 .nk-swap-enter 渐入动效
  *   NekoUI.highlightActionRefs(root)                      给说明文案里引用的按钮名（「…」/“…”/«…»/"…"）套 .nk-action-ref
  *   NekoUI.icon(name)                                     线性图标（static/avatar/avatar-ui-icons.js）
@@ -115,8 +115,9 @@
         }
     }
 
-    // 等待刚刚触发的点亮动效（is-just-lit，如晴窗 nk-wash / 星辉 nk-flare）主体播完再执行离场、切页或弹窗关闭，
-    // 避免按钮刚点下去就被瞬切/关窗截断；「减少动效」或当前未播动效时立刻返回。
+    // 等待刚刚触发的点亮动效（is-just-lit，如晴窗 nk-wash / 星辉 nk-flare）亮起来再执行离场、切页或弹窗关闭，
+    // 默认上限跟随当前主题的基础节奏变量 --nk-t-base（晴窗 360ms、星辉 150ms），避免按钮刚点下去就被瞬切也避免久等；
+    // 「减少动效」或当前未播动效时立刻返回。
     function parseCssMs(raw, fallback) {
         const parts = String(raw || '').split(',').map((part) => {
             const value = parseFloat(part);
@@ -127,15 +128,26 @@
         return max > 0 ? max : fallback;
     }
 
+    function readBaseDurationMs(element, fallback) {
+        const targets = [element, typeof document !== 'undefined' ? document.documentElement : null];
+        for (let index = 0; index < targets.length; index += 1) {
+            const target = targets[index];
+            if (!target || typeof window.getComputedStyle !== 'function') continue;
+            try {
+                const ms = parseCssMs(window.getComputedStyle(target).getPropertyValue('--nk-t-base'), 0);
+                if (ms > 0) return ms;
+            } catch (_) {}
+        }
+        return fallback;
+    }
+
     function waitFlash(element, options) {
         if (!element || !element.isConnected || prefersReducedMotion()) return Promise.resolve();
         if (!element.classList || !element.classList.contains(FLASH_CLASS)) return Promise.resolve();
-        const opts = options || {};
+        const opts = typeof options === 'number' ? { maxMs: options } : (options || {});
         let maxWait = Number(opts.maxMs);
         if (!Number.isFinite(maxWait) || maxWait <= 0) {
-            try {
-                maxWait = parseCssMs(getComputedStyle(element).getPropertyValue('--nk-t-fx'), 520);
-            } catch (_) { maxWait = 520; }
+            maxWait = readBaseDurationMs(element, 360);
         }
         maxWait = Math.max(0, Math.min(maxWait, 900));
         let own = [];
@@ -225,7 +237,15 @@
                 if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(() => window.requestAnimationFrame(verifySeg));
                 else setTimeout(verifySeg, 40);
             } else {
-                const btn = target.closest('.nk-btn--primary, .nk-starcorner, .modal-btn-primary');
+                const isStandalonePage = !!(
+                    document.body
+                    && document.body.classList
+                    && document.body.classList.contains('nk-standalone-page')
+                );
+                const primarySelector = isStandalonePage
+                    ? '.nk-btn--primary, .nk-starcorner, .modal-btn-primary'
+                    : '.nk-btn--primary, .nk-starcorner';
+                const btn = target.closest(primarySelector);
                 if (btn && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true') {
                     flash(btn);
                 }
@@ -1128,30 +1148,64 @@
     }
 
     // 给元素加上离场的类，播完（或超时兜底）后调 done，done 只会被调一次。
+    // 返回可取消句柄 { cancel, done }：cancel() 会取消兜底定时与事件监听、移除离场类并阻止 done 回调；
+    // done 是 Promise（正常播完 resolve(true)，被取消 resolve(false)）。兼容忽略返回值或只传回调的旧用法。
     // options.className：离场用的类，默认 nk-surface-leave；options.timeout：兜底毫秒数。
     function playLeave(element, done, options) {
-        const opts = options || {};
-        let finished = false;
-        const finish = () => {
-            if (finished) return;
-            finished = true;
+        const callback = typeof done === 'function' ? done : null;
+        const opts = (typeof done === 'object' && done !== null && !options) ? done : (options || {});
+        const leaveClass = opts.className || 'nk-surface-leave';
+        let settled = false;
+        let timer = 0;
+        let expectedNames = [];
+        let resolveDone = null;
+        const donePromise = new Promise((resolve) => { resolveDone = resolve; });
+
+        const cleanupListeners = () => {
+            clearTimeout(timer);
             if (element) {
                 element.removeEventListener('animationend', onEnd);
                 element.removeEventListener('animationcancel', onEnd);
+                if (element._nekoLeaveCancel === cancel) element._nekoLeaveCancel = null;
             }
-            if (typeof done === 'function') done();
         };
-        let expectedNames = [];
+        const finish = () => {
+            if (settled) return;
+            settled = true;
+            cleanupListeners();
+            try {
+                if (callback) callback();
+            } finally {
+                resolveDone(true);
+            }
+        };
+        const cancel = () => {
+            if (settled) return;
+            settled = true;
+            cleanupListeners();
+            if (element && element.classList) {
+                element.classList.remove(leaveClass);
+            }
+            resolveDone(false);
+        };
         const onEnd = (event) => {
             if (event.target !== element) return;
             if (expectedNames.length > 0 && event.animationName && !expectedNames.includes(event.animationName)) return;
             finish();
         };
         if (!element || !element.isConnected || prefersReducedMotion()) {
+            if (element && typeof element._nekoLeaveCancel === 'function') {
+                element._nekoLeaveCancel();
+            }
             finish();
-            return;
+            return { cancel: () => {}, done: donePromise };
         }
-        element.classList.add(opts.className || 'nk-surface-leave');
+        if (typeof element._nekoLeaveCancel === 'function') {
+            element._nekoLeaveCancel();
+            void element.offsetWidth;
+        }
+        element._nekoLeaveCancel = cancel;
+        element.classList.add(leaveClass);
         let own = null;
         try {
             own = window.getComputedStyle(element);
@@ -1182,7 +1236,8 @@
                 wait = longest > 0 ? longest + 80 : 280;
             } catch (_) { wait = 280; }
         }
-        setTimeout(finish, wait);
+        timer = setTimeout(finish, wait);
+        return { cancel, done: donePromise };
     }
 
     // 旧代码里有些弹层是直接从页面上摘掉的，后面还跟着一串依赖「已经摘掉」的逻辑，不好改成等动效。
@@ -1470,22 +1525,29 @@
         } catch (_) {}
         const prevOverflow = element.style.overflow;
         const prevBoxSizing = element.style.boxSizing;
+        const prevWidth = element.style.width;
         element.style.boxSizing = 'border-box';
         element.style.overflow = 'hidden';
         let anim = null;
+        let timer = 0;
         let finished = false;
         const cleanup = () => {
             if (finished) return;
             finished = true;
+            clearTimeout(timer);
             if (anim) {
+                anim.onfinish = null;
+                anim.oncancel = null;
                 try { anim.cancel(); } catch (_) {}
                 anim = null;
             }
             element.style.overflow = prevOverflow;
             element.style.boxSizing = prevBoxSizing;
+            element.style.width = prevWidth;
             if (element._nekoInlineSizeDone === cleanup) element._nekoInlineSizeDone = null;
         };
         element._nekoInlineSizeDone = cleanup;
+        timer = setTimeout(cleanup, durationMs + 120);
         try {
             anim = element.animate(
                 [{ width: `${fromWidth}px` }, { width: `${toWidth}px` }],

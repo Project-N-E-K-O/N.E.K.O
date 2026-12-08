@@ -74,21 +74,11 @@ CI 守门：
 
 旧的 `#chat-container`（纯 DOM 聊天）已弃用，CSS 强制隐藏。`app-chat-adapter.js` 拦截所有遗留的 `appendMessage()` 调用并统一路由到 React 侧。修改聊天 UI/逻辑时去 `/frontend/react-neko-chat/` 改，不要碰 `#chat-container` 的旧代码。
 
-## 前端 UI 改造：真机实测体验循环迭代 + 复用现成设计语言组件
+## 前端 UI 改造：晴窗与星辉设计语言
 
-改动或新建前端页面、独立窗口、弹窗时，必须严格遵守两条硬性实践（详细规范见 `.agent/skills/ui-system-refactor/SKILL.md` 与 `docs/design/ui-overhaul/00-design-language.md`）：
-
-1. **钉死「实测体验循环迭代」，严禁只做静态代码观察或只拍首屏静图**：
-   - 改完任何 UI 后，必须对着真实运行的页面用浏览器逐个走一遍用户路径：**悬停每一类大小按钮、点击彩色主按钮与分段切换、展开/收起下拉框与折叠区、打开并关闭弹窗（抓 100ms–150ms 关闭中途帧验证无布局塌陷）、切换列表选项、覆盖未初始化/故障待修复/已启用/窄屏/日夜双主题**。
-   - 只要在真实交互中发现瞬切、错位、重复提示、按钮无动效或视觉别扭，**原地修改 → 再实测一轮**，循环收敛到自己亲手点着顺手再交给用户验收；绝不允许「看代码觉得没问题 / 拍一张静止首屏图就交差」。
-2. **必须严格复用 `static/css/neko-ui.css` 与 `static/neko-ui.js` 原版现成组件，禁止各页手写孤立样式，更禁止私自新造按钮样式与山寨动效**：
-   - 凡引入晴窗与星辉的页面都必须加载 `static/neko-ui.js`，所有按钮**只允许使用原版 5 档 `.nk-btn` 变体**（`--primary` 唯一点亮主按钮 / `--tonal` 仅限列表每一行都有的主要动作 / `--secondary` 常规带边次要按钮，克制使用 / `--ghost` 顶栏、说明、折叠收起、取消等轻量辅助动作 / `--danger` 无描边浅红底危险操作，配 `--sm` / `--lg`）。**严禁私自新造第 6 种按钮变体，严禁在晴窗按钮上加亮青细描边、外扩蓝环、发光 blur、点击扩散波纹或被总纲废弃的斜扫光**；任何新增动效都必须分别使用「晴窗（漫）」与「星辉（点）」两套原版动效语汇并通过主题变量分派。
-   - 分段切换挂 `.nk-seg`，分组与详情行复用 `.nk-groupcard` + 细线行 + `.nk-kv`（禁止列表项与键值字段层层套圆角盒子），状态指示点用 `.nk-status-dot`；右上角窗口控制钮（`.nk-winbtn` / `body.nk-standalone-page .neko-window-controls`）统一无胶囊外框、无底无影，`30×30` 圆形图标按钮直接融入标题栏（悬停铺柔和浅底，关闭悬停淡红底），禁止再给窗口控制条加外框胶囊抢戏。
-   - `<dialog>` 做 `transition: display ... allow-discrete` 关闭过渡时，`flex-direction: column` 等内部布局属性必须写在基础选择器而非 `[open]` 里，否则关闭瞬间 `[open]` 移除而 `display: flex` 仍在过渡期，会导致弹窗退回横向 `row`、内部按钮被拉伸爆版。
-3. **严防任何 0ms 瞬切，且必须覆盖所有 JS 动态小按钮与二级弹窗**：
-   - **宁可多等半拍播完动效，也不瞬切**：主按钮（含弹窗确认钮、小剧场「继续 / 开始」）点击触发 `NekoUI.flash` 时保持 `opacity: 1`，关弹窗 / 切页 / `window.close()` 前先用 `NekoUI.waitFlash(btn)` 等主体漫光/星辉闪耀播完再接离场过渡（`prefers-reduced-motion` 下跳过等待）；列表切详情与**所有异步列表刷新 / 视图切换**（如「导入已有音色」点刷新/加载更多/切手动填写、音色列表刷新、云存档列表刷新）统一复用共享框架 `NekoUI.beginSwapLeave` + `NekoUI.smoothSwap` + `NekoUI.revealSwap`（旧内容先淡出且 `inert` 锁交互并与接口并行，退场与数据就绪后同步更新 DOM + 平滑容器高度补间 + 双主题 `.nk-swap-enter` 渐入，分页追加仅淡入新增行），严禁 `replaceChildren()`/`innerHTML = ''` 导致 0ms 瞬塌瞬现或先画错按钮再跳位。
-   - **所有动态显隐必须双程过渡且禁止焦点抢滚**：`[hidden]` / `:empty` / `style.display = 'none'` 显隐的进度面板、提示条、表单行与子面板必须配 `@starting-style` + 尺寸/透明度双程过渡 + 非对称 `overflow` + 隐藏态 `display ... allow-discrete`（禁止写在展开态以免拖慢响应式断点）；点击展开新区块时的无障碍 `focus()` 必须带 `{ preventScroll: true }`，任务运行中不得在 `0ms` 剥夺主按钮 `.nk-btn--primary` 身份。
-   - **二级弹窗与动态行按钮零遗漏**：JS 动态创建的弹窗（如「导入已有音色」弹窗、失败提示卡）和行内状态按钮（如试听 loading 旋转圈 + playing 点亮 `NekoUI.flash` + 脉动声波）必须与主页面同标准复用 `.nk-btn` 与退场过渡（同步摘除节点前用 `NekoUI.leaveGhost`，剥离业务查询类名并在新实例打开前清理旧替身），严禁遗留未样式化裸按钮。
+- 改动或新建任何前端页面、独立窗口或弹窗前，先读权威设计规范 `docs/design/ui-overhaul/00-design-language.md` 与执行清单 `.agent/skills/ui-system-refactor/SKILL.md`（细节以这两份文档为准，不在此重复展开）。
+- 严格复用 `static/css/neko-ui.css` 与 `static/neko-ui.js` 的现成控件和 `--nk-*` 变量，五种 `.nk-btn` 分工以规范 §4.2 为准，不手写孤立按钮或硬编码色值。
+- 改完必须在浏览器里实际走完关键交互路径（日夜双主题、关键状态与窄屏）并跑齐对应自检（`design-lint.cjs`、`palette-check.cjs` 及独立页本地合同测试），不要只看代码或只拍首屏静图交差。
 
 ## 架构：跨模块 prompt 不能写死特定游戏 / 功能
 

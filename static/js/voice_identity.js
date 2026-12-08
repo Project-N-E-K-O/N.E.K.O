@@ -129,7 +129,8 @@
         statusRefreshFallbackEpoch: 0,
         statusRefreshFallbackSequence: 0,
         statusRefreshFailureSequence: 0,
-        statusRefreshRecoverySequence: 0
+        statusRefreshRecoverySequence: 0,
+        progressAnimationReady: false
     };
 
     const elements = {};
@@ -175,6 +176,57 @@
         elements.reenroll = document.getElementById('voice-identity-reenroll');
         elements.delete = document.getElementById('voice-identity-delete');
         elements.filter = document.getElementById('voice-identity-filter');
+    }
+
+    function upgradeFilterSwitch() {
+        if (!elements.filter || !window.NekoUI || typeof window.NekoUI.createSwitch !== 'function') return;
+        if (elements.filter.classList && elements.filter.classList.contains('nk-switch')) return;
+        const oldInput = elements.filter;
+        const wrapper = typeof oldInput.closest === 'function' ? oldInput.closest('label.switch') : null;
+        const mountTarget = wrapper || oldInput;
+        if (!mountTarget || !mountTarget.parentNode || typeof mountTarget.replaceWith !== 'function') return;
+        const control = window.NekoUI.createSwitch({
+            id: oldInput.id || 'voice-identity-filter',
+            checked: oldInput.checked,
+            disabled: oldInput.disabled
+        });
+        if (typeof oldInput.getAttribute === 'function' && typeof control.input.setAttribute === 'function') {
+            for (const attr of ['aria-labelledby', 'aria-describedby', 'aria-label', 'data-i18n-aria']) {
+                const value = oldInput.getAttribute(attr);
+                if (value !== null) control.input.setAttribute(attr, value);
+            }
+        }
+        mountTarget.replaceWith(control.element);
+        elements.filter = control.input;
+    }
+
+    function triggerStepPawStamp(item) {
+        if (!item || !item.classList || typeof item.getAnimations !== 'function') return;
+        if (typeof window.matchMedia === 'function'
+            && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+            return;
+        }
+        item.classList.toggle('is-paw-stamped', false);
+        if (typeof item.offsetWidth === 'number') void item.offsetWidth;
+        item.classList.add('is-paw-stamped');
+        let running = [];
+        try {
+            running = item.getAnimations({ subtree: true }).filter(function (animation) {
+                const effect = animation.effect;
+                if (!effect || effect.target !== item) return false;
+                const timing = typeof effect.getComputedTiming === 'function' ? effect.getComputedTiming() : null;
+                return Boolean(timing && Number.isFinite(timing.endTime));
+            });
+        } catch (_) { running = []; }
+        if (!running.length) {
+            item.classList.toggle('is-paw-stamped', false);
+            return;
+        }
+        Promise.all(running.map(function (animation) {
+            return animation.finished.catch(function () {});
+        })).then(function () {
+            item.classList.toggle('is-paw-stamped', false);
+        });
     }
 
     async function loadCsrfToken(signal) {
@@ -724,10 +776,10 @@
         const captureVisible = !resultVisible && active
             && ['preparing', 'recording', 'checking', 'finalizing'].includes(state.uiPhase);
         if (elements.result) elements.result.hidden = !resultVisible;
-        if (elements.eyebrow) elements.eyebrow.hidden = resultVisible;
+        if (elements.eyebrow) elements.eyebrow.hidden = true;
         if (elements.actions) elements.actions.hidden = resultVisible;
         if (elements.stepTitle) elements.stepTitle.hidden = resultVisible;
-        if (elements.stepBody) elements.stepBody.hidden = !active || resultVisible;
+        if (elements.stepBody) elements.stepBody.hidden = true;
         if (elements.resultTitle && resultVisible) {
             elements.resultTitle.textContent = translate(
                 'voiceIdentity.verificationResultTitle',
@@ -781,11 +833,17 @@
                 : '';
         }
         if (elements.progress) elements.progress.forEach((item, index) => {
+            const wasCompleted = Boolean(item.classList && item.classList.contains('completed'));
             const completed = resultVisible || (active && index < displayedSegment - 1);
             const current = !resultVisible && active && index === displayedSegment - 1;
             item.classList.toggle('active', completed || current);
             item.classList.toggle('completed', completed);
             item.classList.toggle('current', current);
+            if (!completed && item.classList) {
+                item.classList.toggle('is-paw-stamped', false);
+            } else if (!wasCompleted && completed && state.progressAnimationReady && !state.cancelPending) {
+                triggerStepPawStamp(item);
+            }
             if (typeof item.setAttribute === 'function') {
                 item.setAttribute('aria-current', current ? 'step' : 'false');
                 const progressKey = completed
@@ -796,8 +854,7 @@
                     : current ? `Segment ${index + 1} current` : `Segment ${index + 1} pending`;
                 item.setAttribute('aria-label', translate(progressKey, progressFallback, { index: index + 1 }));
             }
-            if (completed) item.textContent = '✓';
-            else item.textContent = String(index + 1);
+            item.textContent = completed ? '' : String(index + 1);
         });
         if (elements.stepTitle) elements.stepTitle.textContent = active ? translate('voiceIdentity.readingPromptLabel', '朗读提示语') : translate('voiceIdentity.privacyTitle', '请录制三段参考和一段验证录音');
         if (elements.stepBody) elements.stepBody.textContent = translate('voiceIdentity.activeRecordingBody', '请按平时的音量和语速朗读下面的完整句子。');
@@ -1804,8 +1861,10 @@
         if (state.filterPending || state.busy) return;
         state.statusEpoch += 1;
         const desired = elements.filter.checked;
-        if (desired && elements.filter.nextElementSibling && window.NekoUI && typeof window.NekoUI.flash === 'function') {
-            window.NekoUI.flash(elements.filter.nextElementSibling);
+        const isFactorySwitch = Boolean(elements.filter.classList && elements.filter.classList.contains('nk-switch'));
+        const flashTarget = isFactorySwitch ? elements.filter : (elements.filter.nextElementSibling || null);
+        if (desired && !isFactorySwitch && flashTarget && window.NekoUI && typeof window.NekoUI.flash === 'function') {
+            window.NekoUI.flash(flashTarget);
         }
         state.filterPending = true;
         setMessage('');
@@ -1821,9 +1880,9 @@
             const reconciled = await reconcileStatus();
             if (!reconciled || state.requestedEnabled !== desired) {
                 elements.filter.checked = state.requestedEnabled;
-                if (!state.requestedEnabled && elements.filter.nextElementSibling
+                if (!state.requestedEnabled && flashTarget
                     && window.NekoUI && typeof window.NekoUI.cancelFlash === 'function') {
-                    window.NekoUI.cancelFlash(elements.filter.nextElementSibling);
+                    window.NekoUI.cancelFlash(flashTarget);
                 }
                 setMessage(
                     translate('voiceIdentity.requestFailed', '操作失败，请稍后重试。'),
@@ -1989,6 +2048,7 @@
             if (!status) throw new Error('status_unavailable');
             state.initialized = true;
             applyStatus(status);
+            state.progressAnimationReady = true;
         } catch (error) {
             if (retryEpoch !== state.statusEpoch) return;
             state.completionResult = null;
@@ -2062,6 +2122,7 @@
 
     async function initialize() {
         cacheElements();
+        upgradeFilterSwitch();
         initializeUsageGuide();
         if (typeof window.createVoiceIdentityReadiness === 'function') readiness = window.createVoiceIdentityReadiness({
             translate, request: apiRequest, status: reconcileStatus, render,
@@ -2084,6 +2145,7 @@
             state.initialized = true;
             state.initializationError = false;
             applyStatus(status);
+            state.progressAnimationReady = true;
             if (readiness) {
                 // Resource diagnostics own their error display and retry flow.
                 try { await readiness.refreshResources(); } catch (_) {}

@@ -162,6 +162,7 @@ function createHarness({
     runtimeMode = 'enforce',
     readinessController = null,
     workletFlushGate,
+    nekoUi = null,
 } = {}) {
     const elementIds = [
         'voice-identity-status-dot',
@@ -655,6 +656,7 @@ function createHarness({
     window.AudioWorkletNode = MockAudioWorkletNode;
     window.performance = context.performance;
     if (readinessController) window.createVoiceIdentityReadiness = () => readinessController;
+    if (nekoUi) window.NekoUI = nekoUi;
     if (manualRouteRecovery) context.Date = { now: () => fakeNow };
 
     vm.runInNewContext(source, context, { filename: path.join(__dirname, 'js/voice_identity.js') });
@@ -2791,4 +2793,75 @@ test('old five-step endpoints and DOM contracts do not return', () => {
     ]) {
         assert.equal(source.includes(retired) || template.includes(retired), false, retired);
     }
+});
+
+test('active enrollment keeps eyebrow/body hidden and renders paw-ready completed steps without checkmarks', async () => {
+    const harness = createHarness({ initialEnrollmentNextSegment: 2 });
+    await harness.initialize();
+
+    assert.equal(harness.elements.get('voice-identity-eyebrow').hidden, true);
+    assert.equal(harness.elements.get('voice-identity-step-body').hidden, true);
+    assert.equal(harness.progressSteps[0].classList.contains('completed'), true);
+    assert.equal(harness.progressSteps[0].textContent, '');
+    assert.equal(harness.progressSteps[1].classList.contains('current'), true);
+    assert.equal(harness.progressSteps[1].textContent, '2');
+    assert.equal(harness.progressSteps[2].classList.contains('active'), false);
+    assert.equal(harness.progressSteps[2].textContent, '3');
+});
+
+test('filter switch upgrades via NekoUI.createSwitch while preserving ARIA attributes and change handling', async () => {
+    const filterSwitchAttrs = new Map();
+    const upgradedInput = createElement();
+    upgradedInput.classList.add('nk-switch');
+    upgradedInput.setAttribute = (name, value) => filterSwitchAttrs.set(name, value);
+    upgradedInput.getAttribute = name => (filterSwitchAttrs.has(name) ? filterSwitchAttrs.get(name) : null);
+    let createSwitchCalls = 0;
+    const nekoUi = {
+        createSwitch(opts) {
+            createSwitchCalls += 1;
+            upgradedInput.id = opts.id;
+            upgradedInput.checked = Boolean(opts.checked);
+            upgradedInput.disabled = Boolean(opts.disabled);
+            return { element: upgradedInput, input: upgradedInput };
+        },
+        cancelFlash() {},
+    };
+    const harness = createHarness({ initialProfile: true, initialRequested: false, nekoUi });
+    const oldFilter = harness.elements.get('voice-identity-filter');
+    const attrs = new Map([
+        ['aria-labelledby', 'voice-filter-title'],
+        ['aria-describedby', 'voice-filter-help'],
+    ]);
+    oldFilter.id = 'voice-identity-filter';
+    oldFilter.getAttribute = name => (attrs.has(name) ? attrs.get(name) : null);
+    let replacedWith = null;
+    const wrapper = {
+        parentNode: {},
+        replaceWith(node) {
+            replacedWith = node;
+        },
+    };
+    oldFilter.closest = selector => (selector === 'label.switch' ? wrapper : null);
+
+    await harness.initialize();
+
+    assert.equal(createSwitchCalls, 1);
+    assert.equal(replacedWith, upgradedInput);
+    assert.equal(upgradedInput.id, 'voice-identity-filter');
+    assert.equal(upgradedInput.getAttribute('aria-labelledby'), 'voice-filter-title');
+    assert.equal(upgradedInput.getAttribute('aria-describedby'), 'voice-filter-help');
+    assert.equal(upgradedInput.checked, false);
+
+    upgradedInput.checked = true;
+    await upgradedInput.emit('change');
+    const filterPut = harness.fetchCalls.find(call => call.url === `${API_ROOT}/filter`);
+    assert.ok(filterPut);
+    assert.equal(JSON.parse(filterPut.options.body).enabled, true);
+
+    assert.match(template, /class="brand-star nk-star nk-star--mark nk-star--idle"/);
+    assert.equal(template.includes('brand-cat-paw'), false);
+    assert.equal(template.includes('card-cat-paw'), false);
+    assert.match(template, /nk-btn--ghost nk-btn--sm" id="voice-identity-guide-open"/);
+    assert.match(template, /nk-btn--secondary nk-btn--sm" id="voice-identity-input-settings"/);
+    assert.equal(stylesheet.includes('nk-status-pulse'), false);
 });

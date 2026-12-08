@@ -92,8 +92,8 @@ body.theater-page {
   gap: 10px;
   margin: 0;
   color: var(--nk-ink);
-  font: var(--nk-type-title);
-  letter-spacing: calc(var(--nk-ls, 1) * .06em);
+  font: var(--nk-type-page-title);
+  letter-spacing: var(--nk-type-page-title-track);
   text-box: trim-both cap alphabetic;
 }
 
@@ -584,6 +584,30 @@ min-height:0}
   letter-spacing: var(--nk-type-hint-track);
 }
 
+.theater-detail-actions.is-session-loading .theater-session-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--nk-ink-3);
+}
+
+.theater-detail-actions.is-session-loading .theater-session-hint::before {
+  content: "";
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1.5px solid color-mix(in srgb, var(--nk-primary) 28%, transparent);
+  border-top-color: var(--nk-primary);
+  animation: theater-spin 0.8s linear infinite;
+}
+
+@keyframes theater-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 /* 三态主操作组统一等高 40px 与一致节奏，消除「小大小」和三套杂乱版式 */
 .theater-detail-actions .theater-primary,
 .theater-detail-actions #theater-end-btn {
@@ -604,6 +628,9 @@ min-height:0}
   transition: transform var(--nk-t-fast) var(--nk-ease),
     filter var(--nk-t-base) var(--nk-ease),
     background-color var(--nk-t-base) ease,
+    border-color var(--nk-t-base) ease,
+    color var(--nk-t-base) ease,
+    box-shadow var(--nk-t-base) ease,
     opacity var(--nk-t-fast) var(--nk-ease),
     max-width var(--nk-t-base) var(--nk-ease),
     min-width var(--nk-t-base) var(--nk-ease),
@@ -1053,6 +1080,7 @@ min-height:0}
   .theater-detail-content.is-switching .theater-dossier-card,
   .theater-detail-content.is-switching .theater-memory-card,
   .theater-detail-actions #theater-end-btn:not([hidden]),
+  .theater-detail-actions.is-session-loading .theater-session-hint::before,
   .theater-story-card.is-just-lit,
   .theater-story-card.is-just-lit::before,
   .theater-story-card.is-just-lit::after,

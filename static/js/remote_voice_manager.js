@@ -221,7 +221,7 @@
             const back = button('backToList', () => {
                 if (state.importSubmitting) return;
                 state.mode = 'list'; listView(state); refresh(state);
-            }, 'remote-voice-link nk-btn nk-btn--ghost nk-btn--sm');
+            }, 'remote-voice-link nk-btn nk-btn--secondary nk-btn--sm');
             state.body.append(back);
             const fields = node('div', 'remote-voice-manual');
             function input(label, key, required = false, value = '') {
@@ -283,11 +283,22 @@
         radio.setAttribute('aria-label', voice.name || voice.voice_id);
         radio.addEventListener('change', () => { state.selection = voice; busy(state, state.busy); });
         cell.append(radio); row.append(cell);
-        row.append(node('td', '', voice.name || voice.voice_id), node('td', 'remote-voice-id', voice.voice_id));
+        const nameText = voice.name || voice.voice_id;
+        const nameCell = node('td', 'remote-voice-name', nameText);
+        nameCell.title = nameText;
+        const idCell = node('td', 'remote-voice-id', voice.voice_id);
+        idCell.title = voice.voice_id;
+        row.append(nameCell, idCell);
         const date = voice.created_at ? new Date(voice.created_at) : null;
-        row.append(node('td', '', date && !Number.isNaN(date.getTime()) ? date.toLocaleString() : t('unknown')));
+        const dateText = date && !Number.isNaN(date.getTime()) ? date.toLocaleString() : t('unknown');
+        const dateCell = node('td', 'remote-voice-created', dateText);
+        dateCell.title = dateText;
+        row.append(dateCell);
         const statusKey = voice.imported ? 'alreadyImported' : voice.status === 'ready' ? 'ready' : voice.status === 'processing' ? 'processing' : voice.status === 'failed' ? 'failed' : voice.status === 'unavailable' ? 'unavailable' : 'unverified';
-        row.append(node('td', '', t(statusKey)));
+        const statusText = t(statusKey);
+        const statusCell = node('td', 'remote-voice-status-cell', statusText);
+        statusCell.title = statusText;
+        row.append(statusCell);
         return row;
     }
 
@@ -360,9 +371,9 @@
             for (const key of ['selection', 'name', 'voiceId', 'createdAt', 'status']) row.append(node('th', '', t(key)));
             head.append(row); state.rows = node('tbody'); table.append(head, state.rows); scroller.append(table);
             state.empty = node('p', 'remote-voice-hint', t('empty'));
-            state.more = button('loadMore', () => refresh(state, true), 'remote-voice-more nk-btn nk-btn--ghost nk-btn--sm'); state.more.hidden = true;
-            const manualButton = button('manualEntry', () => manual(state), 'remote-voice-link nk-btn nk-btn--ghost nk-btn--sm');
-            const settings = button('apiSettings', () => { if (typeof root.openApiSettings === 'function') root.openApiSettings(); }, 'remote-voice-link nk-btn nk-btn--ghost nk-btn--sm');
+            state.more = button('loadMore', () => refresh(state, true), 'remote-voice-more nk-btn nk-btn--secondary nk-btn--sm'); state.more.hidden = true;
+            const manualButton = button('manualEntry', () => manual(state), 'remote-voice-link nk-btn nk-btn--secondary nk-btn--sm');
+            const settings = button('apiSettings', () => { if (typeof root.openApiSettings === 'function') root.openApiSettings(); }, 'remote-voice-link nk-btn nk-btn--secondary nk-btn--sm');
             state.body.append(toolbar, scroller, state.empty, state.more, manualButton, settings);
             state.importControls = [state.search, refreshButton, manualButton];
         };

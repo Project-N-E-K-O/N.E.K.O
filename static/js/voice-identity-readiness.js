@@ -20,6 +20,30 @@
         ['microphone', 'actual-device', 'input-notice', 'input-setup', 'input-settings', 'input-close', 'input-summary', 'resource-card', 'resource-overview', 'resource-progress', 'resource-progress-panel', 'resource-phase', 'resource-step', 'resource-targets', 'resource-download-info', 'gain', 'gain-value', 'meter', 'test', 'test-cancel', 'test-result', 'resources', 'prepare', 'download', 'repair', 'resource-cancel', 'resource-message', 'wake-enable'].forEach(name => { el[name] = document.getElementById('voice-identity-' + name); });
         if (!el.microphone) return null;
         const t = hooks.translate;
+        let wakeCheckControl = null;
+        if (el['wake-enable'] && root.NekoUI && typeof root.NekoUI.createCheck === 'function'
+            && typeof el['wake-enable'].closest === 'function') {
+            const oldWake = el['wake-enable'];
+            const oldLabel = oldWake.closest('label.wake-enable-label');
+            if (oldLabel && oldLabel.parentNode && typeof oldLabel.replaceWith === 'function') {
+                const labelSpan = typeof oldLabel.querySelector === 'function' ? oldLabel.querySelector('[data-i18n]') : null;
+                const titleKey = (labelSpan && typeof labelSpan.getAttribute === 'function' && labelSpan.getAttribute('data-i18n')) || 'voiceIdentity.wakeEnable';
+                const titleFallback = (labelSpan && labelSpan.textContent) || t('voiceIdentity.wakeEnable', '启用唤醒词');
+                wakeCheckControl = root.NekoUI.createCheck({
+                    id: oldWake.id || 'voice-identity-wake-enable',
+                    className: 'wake-enable-check',
+                    titleKey,
+                    title: titleFallback,
+                    checked: oldWake.checked,
+                    disabled: oldWake.disabled
+                });
+                oldLabel.replaceWith(wakeCheckControl.element);
+                el['wake-enable'] = wakeCheckControl.input;
+            }
+        }
+        if (el.gain && root.NekoUI && typeof root.NekoUI.enhanceSlider === 'function') {
+            root.NekoUI.enhanceSlider(el.gain);
+        }
         const completeDialog = document.getElementById('voice-identity-resource-complete');
         const completeClose = document.getElementById('voice-identity-resource-complete-close');
         let completeNoticeTimer = null;
@@ -286,8 +310,15 @@
             el['test-cancel'].hidden = !trialActive;
             el.prepare.disabled = pending || !!operation || hooks.enrolling();
             el.download.disabled = pending || !!operation || hooks.enrolling() || !resources || !resources.resources || !resources.resources.wake_runtime || ['missing', 'unavailable'].includes(resources.resources.wake_runtime.state);
-            el['wake-enable'].disabled = pending || hooks.enrolling() || !resources || resources.wake_managed === true;
-            el['wake-enable'].checked = !!(resources && resources.wake_enabled);
+            const wakeDisabled = pending || hooks.enrolling() || !resources || resources.wake_managed === true;
+            const wakeChecked = !!(resources && resources.wake_enabled);
+            if (wakeCheckControl) {
+                wakeCheckControl.setDisabled(wakeDisabled);
+                wakeCheckControl.setChecked(wakeChecked);
+            } else {
+                el['wake-enable'].disabled = wakeDisabled;
+                el['wake-enable'].checked = wakeChecked;
+            }
             el.repair.hidden = false;
             el.repair.disabled = pending || !!operation || hooks.enrolling();
             el['resource-cancel'].hidden = !operation;
@@ -841,6 +872,9 @@
             finally { if (at === epoch) { pending = false; requestAbort = null; render(); } }
         });
         el.microphone.addEventListener('change', () => { selectedId = el.microphone.value; try { localStorage.setItem('neko_selected_microphone', selectedId); } catch (_) {} invalidate('voiceIdentity.inputChanged'); });
+        el.gain.addEventListener('input', () => {
+            if (el['gain-value']) el['gain-value'].textContent = root.nekoMicrophoneInput.gain(el.gain.value) + ' dB';
+        });
         el.gain.addEventListener('change', () => { gainDb = root.nekoMicrophoneInput.gain(el.gain.value); try { localStorage.setItem('neko_mic_gain_db', String(gainDb)); } catch (_) {} invalidate('voiceIdentity.inputChanged'); });
         root.addEventListener('storage', event => {
             if (!['neko_selected_microphone', 'neko_mic_gain_db', 'neko_noise_reduction'].includes(event.key)) return;
@@ -859,6 +893,9 @@
             enumerate().catch(() => {});
         });
         root.addEventListener('localechange', () => {
+            if (wakeCheckControl && wakeCheckControl.title) {
+                wakeCheckControl.title.textContent = t('voiceIdentity.wakeEnable', wakeCheckControl.title.textContent);
+            }
             if (actualLabel) el['actual-device'].textContent = actualLabel;
             if (fallbackShown) el['input-notice'].textContent = t('voiceIdentity.inputFallback', 'Selected microphone unavailable. Using the displayed device; repeat the input test.');
             if (currentMessage) message(currentMessage.key, currentMessage.fallback, currentMessage.error);

@@ -2023,3 +2023,108 @@ test('a download still running after 120 seconds is allowed to finish within the
     assert.equal(queries, 2);
     assert.equal(h.calls.some(call => call.url.endsWith('/cancel')), false);
 });
+
+test('NekoUI factory controls upgrade wake checkbox and gain slider while preserving handlers and live gain readout', async () => {
+    const elements = new Map();
+    const events = new Map();
+    const calls = [];
+    const storage = new Map();
+    const oldWake = element();
+    oldWake.id = 'voice-identity-wake-enable';
+    const labelSpan = { getAttribute: name => (name === 'data-i18n' ? 'voiceIdentity.wakeEnable' : null), textContent: '启用唤醒词' };
+    let replacedLabelWith = null;
+    const oldLabel = {
+        parentNode: {},
+        querySelector: selector => (selector === '[data-i18n]' ? labelSpan : null),
+        replaceWith(node) { replacedLabelWith = node; }
+    };
+    oldWake.closest = selector => (selector === 'label.wake-enable-label' ? oldLabel : null);
+    elements.set('voice-identity-wake-enable', oldWake);
+
+    const upgradedWakeInput = element();
+    const upgradedWakeTitle = { textContent: '启用唤醒词' };
+    const upgradedWakeRoot = element();
+    let checkOpts = null;
+    const enhancedSliders = [];
+    const root = {
+        crypto,
+        location: { origin: 'http://localhost:48911' },
+        opener: null,
+        nekoMicrophoneInput: input,
+        NekoUI: {
+            createCheck(opts) {
+                checkOpts = opts;
+                upgradedWakeInput.id = opts.id;
+                upgradedWakeTitle.textContent = opts.title;
+                return {
+                    element: upgradedWakeRoot,
+                    input: upgradedWakeInput,
+                    title: upgradedWakeTitle,
+                    setChecked(value) { upgradedWakeInput.checked = !!value; },
+                    setDisabled(disabled) { upgradedWakeInput.disabled = !!disabled; }
+                };
+            },
+            enhanceSlider(slider) {
+                enhancedSliders.push(slider);
+                slider.classList.toggle('nk-slider', true);
+                return slider;
+            }
+        },
+        addEventListener(name, fn) { events.set(name, fn); },
+        removeEventListener(name, fn) { if (events.get(name) === fn) events.delete(name); },
+        setTimeout,
+        clearTimeout
+    };
+    const document = {
+        documentElement: { lang: 'zh-CN' },
+        getElementById(id) {
+            if (!elements.has(id)) elements.set(id, element());
+            return elements.get(id);
+        },
+        createElement: element
+    };
+    const hooks = {
+        translate: (_, fallback) => fallback,
+        render() {},
+        error: error => error.message,
+        enrolling: () => false,
+        stream: () => null,
+        async microphone() {},
+        async capture() { return new ArrayBuffer(288000); },
+        pause() {},
+        stop() {},
+        cancel() {},
+        status: async () => {},
+        async request(url, config) {
+            calls.push({ url, config });
+            if (url === '/resources') return { can_enroll: true, wake_enabled: true, resources: {} };
+            return {};
+        }
+    };
+    vm.runInNewContext(readinessSource, {
+        window: root,
+        document,
+        navigator: { mediaDevices: { enumerateDevices: async () => [], addEventListener() {} } },
+        localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
+        crypto, AbortController, Uint8Array, Date, Math, Promise
+    }, { filename: path.join(__dirname, 'js/voice-identity-readiness.js') });
+    const controller = root.createVoiceIdentityReadiness(hooks);
+    assert.equal(replacedLabelWith, upgradedWakeRoot);
+    assert.equal(checkOpts.id, 'voice-identity-wake-enable');
+    assert.equal(checkOpts.titleKey, 'voiceIdentity.wakeEnable');
+    assert.equal(enhancedSliders.length, 1);
+    assert.equal(enhancedSliders[0], elements.get('voice-identity-gain'));
+    assert.equal(elements.get('voice-identity-gain').classList.contains('nk-slider'), true);
+
+    await controller.refreshResources();
+    assert.equal(upgradedWakeInput.checked, true);
+    upgradedWakeInput.checked = false;
+    await upgradedWakeInput.emit('change');
+    const prefCall = calls.find(call => call.url === '/resources/wake-word/preference');
+    assert.ok(prefCall);
+    assert.equal(JSON.parse(prefCall.config.body).enabled, false);
+
+    elements.get('voice-identity-gain').value = '9';
+    elements.get('voice-identity-gain').emit('input');
+    assert.equal(elements.get('voice-identity-gain-value').textContent, '9 dB');
+});

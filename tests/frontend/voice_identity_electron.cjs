@@ -212,7 +212,7 @@ app.whenReady().then(async () => {
     assert.equal(usageGuide.notesInDialog, 2);
     assert.equal(usageGuide.inlineNotes, 0);
     assert.equal(usageGuide.idleRecordingHelpHidden, true);
-    assert.match(usageGuide.firstStep, /首次使用.*检查并加载资源/);
+    assert.match(usageGuide.firstStep, /首次使用.*检查资源/);
     await win.webContents.executeJavaScript("document.getElementById('voice-identity-guide-confirm').click(); true;");
     await waitFor("!document.getElementById('voice-identity-guide').open && document.activeElement.id === 'voice-identity-guide-open'");
     await win.webContents.executeJavaScript("document.getElementById('voice-identity-guide-open').click(); true;");
@@ -233,6 +233,50 @@ app.whenReady().then(async () => {
         assert.equal(notesBeforeExpand.collapsedByDefault, true, '320x360 usage guide: notes details must be collapsed by default');
         await win.webContents.executeJavaScript("document.querySelector('#voice-identity-guide details.voice-identity-guide-notes > summary').click(); true;");
         await waitFor("Boolean(document.querySelector('#voice-identity-guide details.voice-identity-guide-notes')?.open)");
+        // Wait for the ::details-content expand transition (and any finite dialog open animation)
+        // to settle before measuring scrollHeight and finalRule geometry.
+        await win.webContents.executeJavaScript(`new Promise((resolve, reject) => {
+            const dialog = document.getElementById('voice-identity-guide');
+            const notes = dialog.querySelector('details.voice-identity-guide-notes');
+            const body = dialog.querySelector('.voice-identity-guide-body');
+            const rule = document.getElementById('voice-identity-rule-note');
+            const timer = setTimeout(() => reject(new Error('320x360 usage guide details expand transition timed out')), 12000);
+            let startedFrames = 0;
+            let stableFrames = 0;
+            let prevKey = '';
+            const isFiniteRunning = (animation) => {
+                if (animation.playState !== 'running') return false;
+                const timing = animation.effect && animation.effect.getComputedTiming ? animation.effect.getComputedTiming() : null;
+                return !timing || timing.iterations !== Infinity;
+            };
+            const check = () => {
+                startedFrames += 1;
+                const running = dialog.getAnimations ? dialog.getAnimations({ subtree: true }).filter(isFiniteRunning) : [];
+                const detailsOverflow = getComputedStyle(notes, '::details-content').overflow;
+                const key = [
+                    Math.round(body.scrollHeight),
+                    Math.round(notes.getBoundingClientRect().height),
+                    Math.round(rule.getBoundingClientRect().bottom),
+                ].join(':');
+                if (startedFrames >= 2 && running.length === 0 && detailsOverflow !== 'clip') {
+                    if (key === prevKey) {
+                        stableFrames += 1;
+                        if (stableFrames >= 2) {
+                            clearTimeout(timer);
+                            resolve(true);
+                            return;
+                        }
+                    } else {
+                        stableFrames = 0;
+                    }
+                } else {
+                    stableFrames = 0;
+                }
+                prevKey = key;
+                requestAnimationFrame(check);
+            };
+            requestAnimationFrame(check);
+        })`);
         guideLayout = await win.webContents.executeJavaScript(`(() => {
             const dialog = document.getElementById('voice-identity-guide');
             const body = dialog.querySelector('.voice-identity-guide-body');

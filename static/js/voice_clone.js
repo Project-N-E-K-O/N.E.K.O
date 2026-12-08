@@ -773,7 +773,7 @@ function applyVoiceCloneProviderRestrictions(providerSelect) {
     return providerSelect.value !== previousValue;
 }
 
-let voiceCloneDropdownHandlersBound = false;
+const voiceCloneSelectControls = new WeakMap();
 
 function getVoiceCloneDropdownPlaceholder(select) {
     const fallbackText = window.t ? window.t('api.providerSelectPlaceholder') : '请选择服务商';
@@ -784,14 +784,70 @@ function getVoiceCloneDropdownPlaceholder(select) {
     return labelText || fallbackText;
 }
 
+function isVoiceCloneDropdownOptionVisible(option) {
+    return !!option && !option.hidden && option.style.display !== 'none';
+}
+
+function getVoiceCloneDropdownOptions(select) {
+    if (!select) return [];
+    return Array.from(select.options)
+        .filter(isVoiceCloneDropdownOptionVisible)
+        .map(option => ({
+            value: option.value,
+            label: option.textContent,
+            disabled: !!option.disabled,
+        }));
+}
+
+function decorateVoiceCloneSelectMenu(entry) {
+    if (!entry) return;
+    const { select, wrapper, trigger } = entry;
+    const menus = Array.from(wrapper.querySelectorAll('.nk-select__menu'));
+    let openMenu = null;
+    const visibleOptions = getVoiceCloneDropdownOptions(select);
+
+    menus.forEach(menuEl => {
+        const isLeaving = !!menuEl.inert || menuEl.classList.contains('nk-surface-leave');
+        if (isLeaving) {
+            if (select.id && menuEl.id === `${select.id}-menu`) {
+                menuEl.removeAttribute('id');
+            }
+            menuEl.classList.remove('api-provider-dropdown-menu');
+            return;
+        }
+        openMenu = menuEl;
+        menuEl.classList.add('api-provider-dropdown-menu');
+        if (select.id) {
+            menuEl.id = `${select.id}-menu`;
+        }
+        const optionButtons = Array.from(menuEl.querySelectorAll('.nk-select__option'));
+        optionButtons.forEach((btn, index) => {
+            const item = visibleOptions[index];
+            btn.classList.add('api-provider-dropdown-option');
+            if (item) {
+                btn.dataset.value = item.value;
+                const isSelected = item.value === select.value;
+                btn.classList.toggle('selected', isSelected);
+                btn.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+                if (item.disabled) {
+                    btn.disabled = true;
+                    btn.setAttribute('aria-disabled', 'true');
+                }
+            }
+        });
+    });
+
+    const isOpen = !!openMenu && trigger.getAttribute('aria-expanded') === 'true';
+    wrapper.classList.toggle('open', isOpen);
+}
+
 function closeVoiceCloneSelectDropdown(wrapper) {
     if (!wrapper) return;
-
-    wrapper.classList.remove('open');
-
     const trigger = wrapper.querySelector('.api-provider-dropdown-trigger');
-    if (trigger) {
-        trigger.setAttribute('aria-expanded', 'false');
+    if (trigger && trigger.getAttribute('aria-expanded') === 'true') {
+        trigger.click();
+    } else {
+        wrapper.classList.remove('open');
     }
 }
 
@@ -803,71 +859,6 @@ function closeAllVoiceCloneSelectDropdowns(exceptWrapper = null) {
     });
 }
 
-function openVoiceCloneSelectDropdown(wrapper) {
-    if (!wrapper || wrapper.classList.contains('disabled')) return;
-
-    closeAllVoiceCloneSelectDropdowns(wrapper);
-    wrapper.classList.add('open');
-
-    const trigger = wrapper.querySelector('.api-provider-dropdown-trigger');
-    if (trigger) {
-        trigger.setAttribute('aria-expanded', 'true');
-    }
-}
-
-function isVoiceCloneDropdownOptionVisible(option) {
-    return !!option && !option.hidden && option.style.display !== 'none';
-}
-
-function buildVoiceCloneSelectDropdownMenu(select) {
-    if (!select) return;
-
-    const wrapper = select.closest('.api-provider-dropdown');
-    const menu = wrapper ? wrapper.querySelector('.api-provider-dropdown-menu') : null;
-    const menuScroll = menu ? menu.querySelector('.api-provider-dropdown-menu-scroll') : null;
-    if (!wrapper || !menu || !menuScroll) return;
-
-    menuScroll.innerHTML = '';
-
-    const options = Array.from(select.options).filter(isVoiceCloneDropdownOptionVisible);
-    if (options.length === 0) {
-        const emptyState = document.createElement('div');
-        emptyState.className = 'api-provider-dropdown-empty';
-        emptyState.textContent = window.t ? window.t('api.noOptionsAvailable') : '暂无可选项';
-        menuScroll.appendChild(emptyState);
-        return;
-    }
-
-    options.forEach(option => {
-        const item = document.createElement('button');
-        item.type = 'button';
-        item.className = 'api-provider-dropdown-option';
-        item.setAttribute('role', 'option');
-        item.dataset.value = option.value;
-        item.textContent = option.textContent;
-
-        if (option.disabled) {
-            item.disabled = true;
-            item.setAttribute('aria-disabled', 'true');
-        }
-
-        item.addEventListener('click', event => {
-            event.preventDefault();
-
-            if (option.disabled || select.disabled || !isVoiceCloneDropdownOptionVisible(option)) {
-                return;
-            }
-
-            select.value = option.value;
-            syncVoiceCloneSelectDropdowns(select);
-            select.dispatchEvent(new Event('change', { bubbles: true }));
-            closeVoiceCloneSelectDropdown(wrapper);
-        });
-
-        menuScroll.appendChild(item);
-    });
-}
-
 function syncVoiceCloneSelectDropdowns(targetSelect = null, { rebuild = false } = {}) {
     const selects = targetSelect
         ? [targetSelect]
@@ -875,117 +866,113 @@ function syncVoiceCloneSelectDropdowns(targetSelect = null, { rebuild = false } 
 
     selects.forEach(select => {
         if (!select) return;
+        const entry = voiceCloneSelectControls.get(select);
+        if (!entry) return;
 
-        const wrapper = select.closest('.api-provider-dropdown');
-        const trigger = wrapper ? wrapper.querySelector('.api-provider-dropdown-trigger') : null;
-        const current = wrapper ? wrapper.querySelector('.api-provider-dropdown-current') : null;
-        const menu = wrapper ? wrapper.querySelector('.api-provider-dropdown-menu') : null;
+        const { wrapper, trigger, valueEl, control } = entry;
+        const placeholder = getVoiceCloneDropdownPlaceholder(select);
+        trigger.setAttribute('aria-label', placeholder);
 
-        if (!wrapper || !trigger || !current || !menu) return;
-
-        if (rebuild) {
-            buildVoiceCloneSelectDropdownMenu(select);
+        const nextOptions = getVoiceCloneDropdownOptions(select);
+        const nextOptionsKey = JSON.stringify(nextOptions);
+        if (rebuild && nextOptionsKey !== entry.optionsKey) {
+            entry.optionsKey = nextOptionsKey;
+            control.setOptions(nextOptions);
         }
 
         const selectedOption = select.options[select.selectedIndex] || null;
-        const placeholder = getVoiceCloneDropdownPlaceholder(select);
+        const hasVisibleSelected = Boolean(selectedOption && isVoiceCloneDropdownOptionVisible(selectedOption));
+        control.setValue(hasVisibleSelected ? select.value : '');
+        if (!hasVisibleSelected && valueEl) {
+            valueEl.textContent = placeholder;
+        }
+        if (valueEl) {
+            valueEl.classList.toggle('placeholder', !hasVisibleSelected);
+        }
 
-        current.textContent = selectedOption && isVoiceCloneDropdownOptionVisible(selectedOption)
-            ? selectedOption.textContent
-            : placeholder;
-        current.classList.toggle('placeholder', !selectedOption || !isVoiceCloneDropdownOptionVisible(selectedOption));
-
-        trigger.disabled = !!select.disabled;
+        control.setDisabled(!!select.disabled);
         wrapper.classList.toggle('disabled', !!select.disabled);
-
-        menu.querySelectorAll('.api-provider-dropdown-option').forEach(item => {
-            const isSelected = item.dataset.value === select.value;
-            item.classList.toggle('selected', isSelected);
-            item.setAttribute('aria-selected', isSelected ? 'true' : 'false');
-        });
-
-        if (select.disabled) {
-            closeVoiceCloneSelectDropdown(wrapper);
-        }
+        decorateVoiceCloneSelectMenu(entry);
     });
-}
-
-function bindVoiceCloneDropdownGlobalHandlers() {
-    if (voiceCloneDropdownHandlersBound) return;
-
-    document.addEventListener('click', event => {
-        if (!event.target.closest('.api-provider-dropdown')) {
-            closeAllVoiceCloneSelectDropdowns();
-        }
-    });
-
-    document.addEventListener('keydown', event => {
-        if (event.key === 'Escape') {
-            closeAllVoiceCloneSelectDropdowns();
-        }
-    });
-
-    window.addEventListener('resize', () => closeAllVoiceCloneSelectDropdowns());
-
-    voiceCloneDropdownHandlersBound = true;
 }
 
 function initVoiceCloneSelectDropdown(select) {
     if (!select || select.dataset.dropdownEnhanced === 'true' || !select.parentNode) return;
-
-    bindVoiceCloneDropdownGlobalHandlers();
+    if (!window.NekoUI || typeof window.NekoUI.createSelect !== 'function') return;
 
     const wrapper = document.createElement('div');
     wrapper.className = 'api-provider-dropdown';
+    wrapper.setAttribute('data-nk-menu-host', '');
 
     select.parentNode.insertBefore(wrapper, select);
     wrapper.appendChild(select);
 
-    const trigger = document.createElement('button');
-    trigger.type = 'button';
-    trigger.className = 'api-provider-dropdown-trigger';
-    trigger.setAttribute('aria-haspopup', 'listbox');
-    trigger.setAttribute('aria-expanded', 'false');
-    trigger.setAttribute('aria-label', getVoiceCloneDropdownPlaceholder(select));
-    trigger.innerHTML = '<span class="api-provider-dropdown-current"></span><span class="api-provider-dropdown-arrow" aria-hidden="true"></span>';
-
-    const menu = document.createElement('div');
-    menu.className = 'api-provider-dropdown-menu';
-    menu.setAttribute('role', 'listbox');
-
-    const menuScroll = document.createElement('div');
-    menuScroll.className = 'api-provider-dropdown-menu-scroll';
-
-    if (select.id) {
-        menu.id = `${select.id}-menu`;
-        trigger.id = `${select.id}-dropdown-trigger`;
-        trigger.setAttribute('aria-controls', menu.id);
-    }
-
-    menu.appendChild(menuScroll);
-    wrapper.appendChild(trigger);
-    wrapper.appendChild(menu);
-
-    select.classList.add('is-enhanced');
-    select.dataset.dropdownEnhanced = 'true';
-
-    trigger.addEventListener('click', event => {
-        event.preventDefault();
-
-        if (wrapper.classList.contains('open')) {
-            closeVoiceCloneSelectDropdown(wrapper);
-        } else {
-            openVoiceCloneSelectDropdown(wrapper);
+    const initialOptions = getVoiceCloneDropdownOptions(select);
+    const placeholder = getVoiceCloneDropdownPlaceholder(select);
+    const control = window.NekoUI.createSelect({
+        options: initialOptions,
+        value: select.value,
+        placeholder,
+        ariaLabel: placeholder,
+        disabled: !!select.disabled,
+        className: 'api-provider-dropdown-trigger',
+        onChange(nextValue) {
+            if (select.disabled) return;
+            const matched = Array.from(select.options).find(option => option.value === nextValue);
+            if (!matched || matched.disabled || !isVoiceCloneDropdownOptionVisible(matched)) return;
+            if (select.value !== nextValue) {
+                select.value = nextValue;
+                select.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+            syncVoiceCloneSelectDropdowns(select);
         }
     });
 
-    select.addEventListener('change', () => syncVoiceCloneSelectDropdowns(select));
+    const trigger = control.element;
+    const valueEl = trigger.querySelector('.nk-select__value');
+    const arrowEl = trigger.querySelector('.nk-select__arrow');
+    if (valueEl) valueEl.classList.add('api-provider-dropdown-current');
+    if (arrowEl) arrowEl.classList.add('api-provider-dropdown-arrow');
+    if (select.id) {
+        trigger.id = `${select.id}-dropdown-trigger`;
+        trigger.setAttribute('aria-controls', `${select.id}-menu`);
+    }
 
-    const observer = new MutationObserver(() => {
-        syncVoiceCloneSelectDropdowns(select, { rebuild: true });
+    wrapper.appendChild(trigger);
+    select.classList.add('is-enhanced');
+    select.dataset.dropdownEnhanced = 'true';
+
+    const entry = {
+        select,
+        wrapper,
+        trigger,
+        valueEl,
+        control,
+        optionsKey: JSON.stringify(initialOptions),
+    };
+    voiceCloneSelectControls.set(select, entry);
+
+    wrapper.addEventListener('click', () => {
+        closeAllVoiceCloneSelectDropdowns(wrapper);
+    }, true);
+
+    trigger.addEventListener('click', () => decorateVoiceCloneSelectMenu(entry));
+    trigger.addEventListener('keydown', event => {
+        if (event.key === 'ArrowDown') {
+            decorateVoiceCloneSelectMenu(entry);
+        }
     });
 
-    observer.observe(select, {
+    const wrapperObserver = new MutationObserver(() => decorateVoiceCloneSelectMenu(entry));
+    wrapperObserver.observe(wrapper, { childList: true });
+    wrapperObserver.observe(trigger, { attributes: true, attributeFilter: ['aria-expanded'] });
+
+    select.addEventListener('change', () => syncVoiceCloneSelectDropdowns(select));
+
+    const selectObserver = new MutationObserver(() => {
+        syncVoiceCloneSelectDropdowns(select, { rebuild: true });
+    });
+    selectObserver.observe(select, {
         childList: true,
         subtree: true,
         characterData: true,
@@ -1377,6 +1364,7 @@ if (window.i18n) {
     window.i18n.on('languageChanged', function () {
         updateFileButtonText();
         updateRegisterButtonText();
+        syncVoiceCloneSelectDropdowns(null, { rebuild: true });
     });
     // 监听所有翻译更新
     const originalChangeLanguage = window.i18n.changeLanguage;

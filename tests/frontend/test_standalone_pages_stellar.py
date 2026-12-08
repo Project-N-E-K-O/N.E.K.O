@@ -397,6 +397,26 @@ def _mount_page(
     page.goto(f"http://neko.test{spec['path']}", wait_until="domcontentloaded")
     page.wait_for_function("() => !window.i18next || window.i18next.isInitialized", timeout=10000)
     page.wait_for_selector(ready_selector or spec["ready_selector"], timeout=10000)
+    if page_key == "voice_clone" and ready_selector is None:
+        # voice_clone runs an initial loadVoices() and a second loadVoices() after /api/config/page_config
+        # resolves; wait for the second swap to finish so callers never race with its beginSwapLeave/inert window.
+        page.wait_for_function(
+            """() => {
+                const list = document.getElementById('voice-list-container');
+                const refreshBtn = document.getElementById('refresh-voices-btn');
+                const gen = typeof voiceListLoadGeneration === 'number' ? voiceListLoadGeneration : 2;
+                return Boolean(
+                    list
+                    && gen >= 2
+                    && list.querySelector('.voice-list-item')
+                    && !list.inert
+                    && !list.classList.contains('nk-swap-leaving')
+                    && !list.classList.contains('nk-swap-enter')
+                    && (!refreshBtn || !refreshBtn.disabled)
+                );
+            }""",
+            timeout=10000,
+        )
     if page_key == "voice_identity" and not keep_voice_guide_open:
         page.evaluate(
             """() => {
@@ -1132,6 +1152,7 @@ def test_voice_identity_state_driven_nudge_guides_prepare_repair_and_clears_when
 
 @pytest.mark.frontend
 def test_voice_clone_provider_dropdown_unfolds_downward_not_upward(page: Page) -> None:
+    """Provider dropdown must unfold downward below its trigger inside the viewport, not upward."""
     _mount_page(page, "voice_clone", theme="light", viewport=(1180, 780))
     page.locator("#voiceProvider-dropdown-trigger").click()
     page.wait_for_selector(".api-provider-dropdown.open .api-provider-dropdown-menu")
@@ -1142,16 +1163,61 @@ def test_voice_clone_provider_dropdown_unfolds_downward_not_upward(page: Page) -
             return { animationName: cs.animationName, transformOrigin: cs.transformOrigin };
         }"""
     )
-    assert anim["animationName"] == "nk-dropdown-in"
+    assert "nk-dropdown-in" in anim["animationName"], f"unexpected dropdown animation: {anim}"
+    geo = page.evaluate(
+        """async () => {
+            const dropdown = document.querySelector('.api-provider-dropdown.open');
+            const trigger = document.getElementById('voiceProvider-dropdown-trigger');
+            const menu = dropdown.querySelector('.api-provider-dropdown-menu');
+            const anims = menu.getAnimations ? menu.getAnimations({ subtree: true }) : [];
+            await Promise.allSettled(anims.map((a) => a.finished));
+            await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+            const triggerRect = trigger.getBoundingClientRect();
+            const menuRect = menu.getBoundingClientRect();
+            const firstOpt = menu.querySelector('.api-provider-dropdown-option');
+            const firstOptRect = firstOpt ? firstOpt.getBoundingClientRect() : null;
+            const hit = firstOptRect
+                ? document.elementFromPoint(
+                    firstOptRect.left + firstOptRect.width / 2,
+                    firstOptRect.top + firstOptRect.height / 2,
+                )
+                : null;
+            return {
+                placement: dropdown.getAttribute('data-nk-placement') || '',
+                triggerBottom: triggerRect.bottom,
+                triggerLeft: triggerRect.left,
+                triggerRight: triggerRect.right,
+                menuTop: menuRect.top,
+                menuBottom: menuRect.bottom,
+                menuLeft: menuRect.left,
+                menuHeight: menuRect.height,
+                menuWidth: menuRect.width,
+                viewportHeight: window.innerHeight,
+                firstOptTop: firstOptRect ? firstOptRect.top : -1,
+                firstOptClickable: Boolean(firstOpt && hit && firstOpt.contains(hit)),
+            };
+        }"""
+    )
+    assert geo["placement"] != "up"
+    assert geo["menuHeight"] > 40
+    assert geo["menuWidth"] > 100
+    assert geo["menuTop"] >= geo["triggerBottom"] - 2, f"menu did not unfold below trigger: {geo}"
+    assert geo["menuBottom"] <= geo["viewportHeight"], f"menu overflowed viewport bottom: {geo}"
+    assert geo["menuLeft"] >= geo["triggerLeft"] - 4 and geo["menuLeft"] <= geo["triggerRight"], geo
+    assert geo["firstOptTop"] >= geo["triggerBottom"] - 2, f"first option is not below trigger: {geo}"
+    assert geo["firstOptClickable"] is True
 
 
 @pytest.mark.frontend
 def test_small_buttons_follow_canonical_neko_ui_variants_and_hover_feedback(page: Page) -> None:
+    """Small/entry buttons must follow section 4.2 canonical variants and produce a genuinely visible
+    hover change in backgroundColor, color, borderColor, or filter (never a transparent 0px shadow)."""
     cases = [
         ("cloudsave_manager", [("#refresh-cloudsave-btn", "ghost")]),
         (
             "voice_clone",
             [
+                (".goto-api-settings-btn", "ghost"),
                 ("#refresh-voices-btn", "ghost"),
                 (".file-input-label", "secondary"),
                 (".voice-preview-btn", "tonal"),
@@ -1165,7 +1231,7 @@ def test_small_buttons_follow_canonical_neko_ui_variants_and_hover_feedback(page
                 ("#voice-identity-delete", "danger"),
             ],
         ),
-        ("theater", [("#theater-market-btn", "ghost"), ("#theater-delete-btn", "danger")]),
+        ("theater", [("#theater-market-btn", "secondary"), ("#theater-delete-btn", "danger")]),
     ]
     for page_key, items in cases:
         _mount_page(page, page_key, theme="light", viewport=(1180, 780))
@@ -1178,12 +1244,14 @@ def test_small_buttons_follow_canonical_neko_ui_variants_and_hover_feedback(page
             rest = loc.evaluate(
                 """(el) => {
                     const cs = getComputedStyle(el);
+                    const hasBorder = parseFloat(cs.borderTopWidth) > 0 && cs.borderTopStyle !== 'none';
                     return {
                         classes: Array.from(el.classList),
                         bg: cs.backgroundColor,
-                        border: cs.borderTopColor,
+                        color: cs.color,
+                        border: hasBorder ? cs.borderTopColor : 'rgba(0, 0, 0, 0)',
                         shadow: cs.boxShadow,
-                        filter: cs.filter,
+                        filter: cs.filter === 'brightness(1)' ? 'none' : cs.filter,
                     };
                 }"""
             )
@@ -1193,18 +1261,23 @@ def test_small_buttons_follow_canonical_neko_ui_variants_and_hover_feedback(page
             hovered = loc.evaluate(
                 """(el) => {
                     const cs = getComputedStyle(el);
+                    const hasBorder = parseFloat(cs.borderTopWidth) > 0 && cs.borderTopStyle !== 'none';
                     return {
                         bg: cs.backgroundColor,
-                        border: cs.borderTopColor,
+                        color: cs.color,
+                        border: hasBorder ? cs.borderTopColor : 'rgba(0, 0, 0, 0)',
                         shadow: cs.boxShadow,
-                        filter: cs.filter,
+                        filter: cs.filter === 'brightness(1)' ? 'none' : cs.filter,
                     };
                 }"""
             )
-            assert hovered != {k: rest[k] for k in ("bg", "border", "shadow", "filter")}, (
-                f"{page_key} {sel} showed zero computed hover change in light mode: {rest}"
+            # Only visible paint properties count (transparent 0px box-shadow is NOT hover feedback).
+            visible_keys = ("bg", "color", "border", "filter")
+            assert any(hovered[k] != rest[k] for k in visible_keys), (
+                f"{page_key} {sel} showed no visible hover change (bg/color/border/filter) in light mode: "
+                f"rest={rest} hovered={hovered}"
             )
-            # Strict PR #4619 day-theme invariant: no fabricated cyan thin border or outer halo box-shadow on hover.
+            # Strict day-theme invariant: no fabricated cyan thin border or outer halo box-shadow on hover.
             assert hovered["border"] != "rgb(64, 197, 241)", f"{page_key} {sel} leaked forbidden cyan hover border"
             assert hovered["shadow"] in ("none", "rgba(0, 0, 0, 0) 0px 0px 0px 0px"), (
                 f"{page_key} {sel} leaked forbidden day-theme outer hover ring: {hovered['shadow']}"
@@ -1319,7 +1392,7 @@ def test_voice_identity_dialog_close_no_explosion_dedup_hint_and_nudge_pauses(pa
     assert open_state["nudgeWhileModalOpen"] == "none"
     assert open_state["reenrollHintDeduped"] is True
     assert open_state["reenrollHintTextPreserved"] is True
-    assert open_state["statusDotAnim"] == "nk-status-pulse"
+    assert open_state["statusDotAnim"] == "none"
     assert open_state["nonNkBtnCount"] == 0
 
     # Click confirm and deterministically capture/pause the closing animation inside the browser
@@ -1381,23 +1454,23 @@ def test_voice_identity_dialog_close_no_explosion_dedup_hint_and_nudge_pauses(pa
     page.wait_for_timeout(80)
     assert page.evaluate("() => getComputedStyle(document.getElementById('voice-identity-repair')).animationName") == "none"
 
-    # Under reduced motion, .status-dot.ready keeps a green halo and .switch-track transition is disabled in Chromium.
+    # Under reduced motion, .status-dot.ready keeps a green halo and #voice-identity-filter.nk-switch transition is disabled.
     page.emulate_media(reduced_motion="reduce")
     page.wait_for_timeout(60)
     reduced = page.evaluate(
         """() => {
             const dot = document.getElementById('voice-identity-status-dot');
-            const track = document.querySelector('.switch-track');
+            const sw = document.querySelector('#voice-identity-filter.nk-switch') || document.querySelector('.switch-track');
             return {
                 dotAnim: getComputedStyle(dot).animationName,
                 dotShadow: getComputedStyle(dot).boxShadow,
-                trackTransition: getComputedStyle(track).transitionDuration,
+                trackTransition: getComputedStyle(sw).transitionDuration,
             };
         }"""
     )
     assert reduced["dotAnim"] == "none"
     assert "136, 152, 168" not in reduced["dotShadow"] and reduced["dotShadow"] != "none"
-    assert reduced["trackTransition"] in ("0s", "0.00001s")
+    assert float(reduced["trackTransition"].rstrip("s")) <= 0.001
 
 
 @pytest.mark.frontend
@@ -1853,8 +1926,9 @@ def test_theater_detail_meta_no_clip_and_nk_button_motion_and_focus(page: Page) 
         "endHasDiscreteDisplay": True,
     }
 
-    # Active session: End button deepens soft danger fill on hover in light theme (no white washout),
-    # and Continue keeps its lit gradient intact + stays visibly bright during its click wash even while busy/disabled.
+    # Active session: End button is secondary (not danger, keeping only 2 danger buttons on screen),
+    # gives visible hover feedback, and Continue keeps its lit gradient intact + stays visibly bright
+    # during its click wash even while busy/disabled.
     _mount_page(
         page,
         "theater",
@@ -1870,11 +1944,33 @@ def test_theater_detail_meta_no_clip_and_nk_button_motion_and_focus(page: Page) 
         },
         ready_selector="#theater-end-btn:not([hidden])",
     )
-    end_idle_bg = page.evaluate("() => getComputedStyle(document.getElementById('theater-end-btn')).backgroundColor")
+    danger_audit = page.evaluate(
+        """() => {
+            const visibleDangers = Array.from(document.querySelectorAll('.nk-btn--danger')).filter((el) => {
+                const r = el.getBoundingClientRect();
+                return !el.hidden && r.width > 0 && r.height > 0 && getComputedStyle(el).display !== 'none';
+            }).map((el) => el.id || el.className);
+            const endBtn = document.getElementById('theater-end-btn');
+            const cs = getComputedStyle(endBtn);
+            return {
+                visibleDangers,
+                endIsSecondary: endBtn.classList.contains('nk-btn--secondary') && !endBtn.classList.contains('nk-btn--danger'),
+                endIdle: { bg: cs.backgroundColor, color: cs.color, filter: cs.filter, border: cs.borderTopColor },
+            };
+        }"""
+    )
+    assert danger_audit["endIsSecondary"] is True
+    assert len(danger_audit["visibleDangers"]) == 2, f"Expected exactly 2 danger buttons on theater screen: {danger_audit}"
     page.locator("#theater-end-btn").hover()
     page.wait_for_function(
-        "(idleBg) => getComputedStyle(document.getElementById('theater-end-btn')).backgroundColor !== idleBg",
-        arg=end_idle_bg,
+        """(idle) => {
+            const cs = getComputedStyle(document.getElementById('theater-end-btn'));
+            return cs.backgroundColor !== idle.bg
+                || cs.color !== idle.color
+                || cs.filter !== idle.filter
+                || cs.borderTopColor !== idle.border;
+        }""",
+        arg=danger_audit["endIdle"],
     )
     continue_click = page.evaluate(
         """() => {
@@ -2375,11 +2471,11 @@ def test_voice_preview_button_no_morph_in_zh_and_smooth_inline_size_for_long_loc
     page: Page,
     theme: str,
 ) -> None:
-    """Preview button must stay rock-steady (0px width jump) in zh-CN across idle/loading/playing/idle,
+    """Preview button must keep a settled rock-steady width in zh-CN across idle/loading/playing/idle,
     and smoothly animate inline-size via WAAPI without stretching sibling buttons in long locales."""
     _mount_page(page, "voice_clone", theme=theme, viewport=(1180, 820))
     zh_check = page.evaluate(
-        """() => {
+        """async () => {
             document.documentElement.lang = 'zh-CN';
             const origT = window.t;
             window.t = (k) => ({
@@ -2388,22 +2484,44 @@ def test_voice_preview_button_no_morph_in_zh_and_smooth_inline_size_for_long_loc
             }[k] || (origT ? origT(k) : k));
             const btn = document.querySelector('.voice-preview-btn');
             const del = btn.parentElement.querySelector('.voice-delete-btn');
-            const w = (el) => Math.round(el.getBoundingClientRect().width);
-            const idleW = w(btn);
-            const delIdleW = del ? w(del) : 0;
+            const widthAnims = () => (btn.getAnimations ? btn.getAnimations() : []).filter(
+                (a) => a.effect && a.effect.getKeyframes().some((kf) => 'width' in kf),
+            );
+            const settleAndMeasure = async () => {
+                const startedWidthAnims = widthAnims().length;
+                const anims = btn.getAnimations ? btn.getAnimations({ subtree: false }) : [];
+                const finite = anims.filter((a) => {
+                    const t = a.effect && a.effect.getComputedTiming ? a.effect.getComputedTiming() : null;
+                    return !t || t.iterations !== Infinity;
+                });
+                await Promise.allSettled(finite.map((a) => a.finished));
+                if (typeof btn._nekoInlineSizeDone === 'function') btn._nekoInlineSizeDone();
+                await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+                return {
+                    w: Math.round(btn.getBoundingClientRect().width * 10) / 10,
+                    delW: del ? Math.round(del.getBoundingClientRect().width * 10) / 10 : 0,
+                    inlineWidthCleared: btn.style.width === '',
+                    startedWidthAnims,
+                };
+            };
+            const idle = await settleAndMeasure();
             setVoicePreviewButtonState(btn, 'loading');
-            const loadingW = w(btn);
+            const loading = await settleAndMeasure();
             setVoicePreviewButtonState(btn, 'playing');
-            const playingW = w(btn);
-            const delPlayingW = del ? w(del) : 0;
+            const playing = await settleAndMeasure();
             setVoicePreviewButtonState(btn, 'idle');
-            const backW = w(btn);
+            const back = await settleAndMeasure();
             window.t = origT;
-            return { idleW, loadingW, playingW, backW, delIdleW, delPlayingW };
+            return { idle, loading, playing, back };
         }"""
     )
-    assert zh_check["idleW"] == zh_check["loadingW"] == zh_check["playingW"] == zh_check["backW"]
-    assert zh_check["delIdleW"] == zh_check["delPlayingW"]
+    for phase_name in ("idle", "loading", "playing", "back"):
+        phase = zh_check[phase_name]
+        assert phase["inlineWidthCleared"] is True, f"{phase_name} kept inline width: {phase}"
+        assert abs(phase["w"] - zh_check["idle"]["w"]) <= 0.5, f"zh-CN width drifted on {phase_name}: {zh_check}"
+        assert abs(phase["delW"] - zh_check["idle"]["delW"]) <= 0.5, f"sibling delete drifted: {zh_check}"
+        if phase_name != "idle":
+            assert phase["startedWidthAnims"] == 0, f"zh-CN {phase_name} started width tween: {phase}"
 
     long_locale_check = page.evaluate(
         """() => {
@@ -3267,6 +3385,710 @@ def test_remote_voice_load_more_preserves_selection_and_search_clears_pending_le
     assert after_search["inert"] is False
     assert after_search["opacity"] >= 0.99
     page.evaluate("() => window.RemoteVoiceManager.close()")
+
+
+@pytest.mark.frontend
+def test_standalone_dialog_pacing_non_standalone_isolation_and_global_ui_contracts(page: Page) -> None:
+    """Verify non-standalone pages are unaffected by standalone confirm flash/wait or :root interpolate-size,
+    standalone alerts close immediately while confirms cap waitFlash at --nk-t-base (Starlight faster than
+    Clear Window), Starlight danger:active contrast stays >= 4.5, --nk-t-nudge is 8s/4s, status dots stay
+    still, and playLeave/smoothInlineSize handle cancellation and missing-finish cleanup safely."""
+    # 1. Non-standalone page (no body.nk-standalone-page, simulating index.html / chat.html) in dark mode.
+    def serve_non_standalone(route) -> None:
+        path = urlparse(route.request.url).path
+        if path == "/non_standalone_probe":
+            body = (
+                "<!doctype html><html data-theme='dark'><head><meta charset='utf-8'>"
+                "<link rel='stylesheet' href='/static/css/neko-ui.css'>"
+                "<script src='/static/neko-ui.js'></script>"
+                "<script src='/static/common_dialogs.js'></script>"
+                "</head><body><main>Non-standalone host</main></body></html>"
+            )
+            route.fulfill(status=200, content_type="text/html; charset=utf-8", body=body)
+            return
+        if path.startswith("/static/"):
+            asset = ROOT / path.lstrip("/")
+            if asset.is_file():
+                mime = mimetypes.guess_type(asset.name)[0] or "application/octet-stream"
+                route.fulfill(status=200, content_type=f"{mime}; charset=utf-8", body=asset.read_bytes())
+                return
+        route.fulfill(status=404, body=b"")
+
+    page.route("**/*", serve_non_standalone)
+    page.goto("http://neko.test/non_standalone_probe", wait_until="domcontentloaded")
+    page.wait_for_function("() => Boolean(window.showConfirm && window.NekoUI)", timeout=5000)
+    non_standalone = page.evaluate(
+        """() => {
+            window.showConfirm('Non-standalone confirm test');
+            const overlay = document.querySelector('.modal-overlay');
+            const btn = overlay.querySelector('.modal-btn-primary');
+            btn.click();
+            const rootCs = getComputedStyle(document.documentElement);
+            return {
+                flashed: btn.classList.contains('is-just-lit'),
+                closingImmediately: overlay.style.animation.includes('fadeOut'),
+                rootInterpolateSize: rootCs.getPropertyValue('interpolate-size') || rootCs.interpolateSize || '',
+            };
+        }"""
+    )
+    assert non_standalone["flashed"] is False
+    assert non_standalone["closingImmediately"] is True
+    assert non_standalone["rootInterpolateSize"] != "allow-keywords"
+    page.unroute("**/*", serve_non_standalone)
+
+    # 2. Standalone page: single-button showAlert never waits; multi-button showConfirm caps waitFlash
+    #    at --nk-t-base (Clear Window 360ms > Starlight 150ms).
+    confirm_timings: dict[str, float] = {}
+    for theme in ("light", "dark"):
+        _mount_page(page, "cloudsave_manager", theme=theme, viewport=(1180, 820))
+        alert_immediate = page.evaluate(
+            """() => {
+                window.showAlert('Single button alert check');
+                const overlay = document.querySelector('.modal-overlay');
+                const btn = overlay.querySelector('.modal-btn-primary');
+                btn.click();
+                return overlay.style.animation.includes('fadeOut');
+            }"""
+        )
+        assert alert_immediate is True, f"Single-button alert waited unexpectedly in {theme} mode"
+        page.wait_for_function("() => !document.querySelector('.modal-overlay')", timeout=3000)
+
+        confirm_result = page.evaluate(
+            """() => new Promise((resolve) => {
+                window.showConfirm('Multi button confirm check');
+                const overlay = document.querySelector('.modal-overlay');
+                const btn = overlay.querySelector('.modal-btn-primary');
+                const t0 = performance.now();
+                btn.click();
+                const flashed = btn.classList.contains('is-just-lit');
+                const stillOpenAtClick = !overlay.style.animation.includes('fadeOut');
+                const waitDone = () => {
+                    if (!document.querySelector('.modal-overlay')) {
+                        resolve({
+                            flashed,
+                            stillOpenAtClick,
+                            elapsedMs: performance.now() - t0,
+                            tBase: getComputedStyle(document.documentElement).getPropertyValue('--nk-t-base').trim(),
+                            tNudge: getComputedStyle(document.documentElement).getPropertyValue('--nk-t-nudge').trim(),
+                            riseShift: getComputedStyle(document.documentElement).getPropertyValue('--nk-rise-shift').trim(),
+                        });
+                        return;
+                    }
+                    requestAnimationFrame(waitDone);
+                };
+                requestAnimationFrame(waitDone);
+            })"""
+        )
+        assert confirm_result["flashed"] is True
+        assert confirm_result["stillOpenAtClick"] is True
+        assert confirm_result["tBase"] == ("360ms" if theme == "light" else "150ms")
+        assert confirm_result["tNudge"] == ("8s" if theme == "light" else "4s")
+        assert confirm_result["riseShift"] == ("14px" if theme == "light" else "0px")
+        confirm_timings[theme] = confirm_result["elapsedMs"]
+
+    assert confirm_timings["light"] < 900, f"Clear Window confirm too slow: {confirm_timings}"
+    assert confirm_timings["dark"] < 650, f"Starlight confirm too slow: {confirm_timings}"
+    assert confirm_timings["dark"] < confirm_timings["light"], (
+        f"Starlight confirm must close faster than Clear Window: {confirm_timings}"
+    )
+
+    # 3. Starlight .nk-btn--danger:active contrast >= 4.5 across sky, ice, and card surfaces,
+    #    no perpetual breathing on .nk-status-dot--ok, playLeave cancellable handle, and
+    #    smoothInlineSize fallback cleanup.
+    # Currently mounted on cloudsave_manager in dark mode.
+    global_checks = page.evaluate(
+        """async () => {
+            const parseRgba = (str) => {
+                const m = /^rgba?\\(([^)]+)\\)$/.exec(str);
+                if (m) {
+                    const p = m[1].split(/[,/\\s]+/).filter(Boolean).map(Number);
+                    return [p[0], p[1], p[2], p.length > 3 ? p[3] : 1];
+                }
+                const s = /^color\\(srgb\\s+([^)]+)\\)$/.exec(str);
+                if (s) {
+                    const p = s[1].split(/[/\\s]+/).filter(Boolean).map(Number);
+                    return [p[0] * 255, p[1] * 255, p[2] * 255, p.length > 3 ? p[3] : 1];
+                }
+                return null;
+            };
+            const resolveColor = (expr) => {
+                const probe = document.createElement('span');
+                probe.style.color = expr;
+                document.body.appendChild(probe);
+                const c = parseRgba(getComputedStyle(probe).color);
+                probe.remove();
+                return c;
+            };
+            const over = (bot, top) => {
+                const a = top[3];
+                return [0, 1, 2].map((i) => top[i] * a + bot[i] * (1 - a)).concat(1);
+            };
+            const applyBrightness = (rgba, factor) => [
+                Math.min(255, rgba[0] * factor),
+                Math.min(255, rgba[1] * factor),
+                Math.min(255, rgba[2] * factor),
+                rgba[3],
+            ];
+            const lum = (c) => {
+                const [r, g, b] = c.slice(0, 3).map((v) => {
+                    const u = v / 255;
+                    return u <= 0.03928 ? u / 12.92 : Math.pow((u + 0.055) / 1.055, 2.4);
+                });
+                return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            };
+            const contrast = (a, b) => {
+                const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
+                return (hi + 0.05) / (lo + 0.05);
+            };
+            const rootCs = getComputedStyle(document.documentElement);
+            const filterExpr = rootCs.getPropertyValue('--nk-danger-active-filter').trim();
+            const brightMatch = /brightness\\(([0-9.]+)\\)/.exec(filterExpr);
+            const brightFactor = brightMatch ? Number(brightMatch[1]) : 1;
+            const activeBg = resolveColor('var(--nk-danger-active-bg)');
+            const activeInk = resolveColor('var(--nk-danger-active-ink)');
+            const skyB = resolveColor('var(--nk-sky-b)');
+            const iceTop = resolveColor('#17163b');
+            const cardFill = resolveColor('var(--nk-card)');
+            const surfaces = {
+                sky: over(skyB, activeBg),
+                ice: over(iceTop, activeBg),
+                card: over(over(iceTop, cardFill), activeBg),
+            };
+            const dangerActiveContrasts = {};
+            for (const [name, bg] of Object.entries(surfaces)) {
+                const fg = applyBrightness(over(bg, activeInk), brightFactor);
+                const bgAfter = applyBrightness(bg, brightFactor);
+                dangerActiveContrasts[name] = Math.round(contrast(fg, bgAfter) * 100) / 100;
+            }
+
+            const dot = document.createElement('span');
+            dot.className = 'nk-status-dot nk-status-dot--ok';
+            document.body.appendChild(dot);
+            const dotAnim = getComputedStyle(dot).animationName;
+            dot.remove();
+
+            // playLeave cancellable handle
+            const leaveEl = document.createElement('div');
+            document.body.appendChild(leaveEl);
+            let leaveCallbackFired = false;
+            const handle = window.NekoUI.playLeave(leaveEl, () => { leaveCallbackFired = true; }, { timeout: 2000 });
+            const hasHandleApi = Boolean(handle && typeof handle.cancel === 'function' && handle.done && typeof handle.done.then === 'function');
+            handle.cancel();
+            const cancelResolved = await handle.done;
+            const leaveClassRemoved = !leaveEl.classList.contains('nk-surface-leave');
+            leaveEl.remove();
+
+            // smoothInlineSize safety timer fallback when WAAPI animation never settles
+            const sizeBtn = document.createElement('button');
+            sizeBtn.className = 'nk-btn nk-btn--tonal';
+            sizeBtn.style.setProperty('--nk-t-base', '40ms');
+            sizeBtn.textContent = 'Short';
+            document.body.appendChild(sizeBtn);
+            const origAnimate = sizeBtn.animate;
+            sizeBtn.animate = () => ({
+                cancel() {},
+                finish() {},
+                onfinish: null,
+                oncancel: null,
+            });
+            window.NekoUI.smoothInlineSize(sizeBtn, () => {
+                sizeBtn.textContent = 'Much Longer Label For Fallback Cleanup';
+            });
+            await new Promise((r) => setTimeout(r, 260));
+            const fallbackCleaned = sizeBtn.style.width === '' && sizeBtn.style.overflow === '';
+            sizeBtn.animate = origAnimate;
+            sizeBtn.remove();
+
+            return {
+                dangerActiveContrasts,
+                dotAnim,
+                hasHandleApi,
+                leaveCallbackFired,
+                cancelResolved,
+                leaveClassRemoved,
+                fallbackCleaned,
+            };
+        }"""
+    )
+    for surface, ratio in global_checks["dangerActiveContrasts"].items():
+        assert ratio >= 4.5, f"Starlight danger:active contrast too low on {surface}: {ratio}"
+    assert global_checks["dotAnim"] == "none"
+    assert global_checks["hasHandleApi"] is True
+    assert global_checks["leaveCallbackFired"] is False
+    assert global_checks["cancelResolved"] is False
+    assert global_checks["leaveClassRemoved"] is True
+    assert global_checks["fallbackCleaned"] is True
+
+    neko_ui_css = (ROOT / "static" / "css" / "neko-ui.css").read_text(encoding="utf-8")
+    assert ':not([data-theme="dark"]) .nk-btn--tonal' not in neko_ui_css
+    assert "@keyframes nk-panel-reveal" in neko_ui_css
+    reveal_rule = neko_ui_css.split("@keyframes nk-panel-reveal", 1)[1].split("}", 1)[0]
+    assert "--nk-rise-shift" in reveal_rule
+
+
+@pytest.mark.frontend
+def test_theater_slow_active_reveals_story_immediately_and_cloudsave_warnings_use_hairline(page: Page) -> None:
+    """1) In /theater, a slow /active API response must not hold the right detail pane blank/inert:
+       the newly selected story title and premise render right after leave while only the actions
+       bar shows a loading state until /active resolves; End button stays secondary even when
+       continuation_allowed is false.
+    2) In /cloudsave_manager, warnings use a neutral surface with a 3px --nk-warn left hairline
+       (no --nk-warn-soft yellow background fill), and recovery guidance is a neutral collapsible
+       panel without warning tint."""
+    # Part 1: Theater slow /active story switch
+    _mount_page(page, "theater", theme="light", viewport=(1180, 820))
+    page.evaluate(
+        """() => {
+            const origFetch = window.fetch.bind(window);
+            window.__releaseActive = null;
+            window.fetch = (input, init) => {
+                const url = typeof input === 'string' ? input : (input && input.url) || '';
+                if (url.includes('/api/theater-numeric/session/active')) {
+                    return new Promise((resolve) => {
+                        window.__releaseActive = () => resolve(new Response(JSON.stringify({
+                            ok: true,
+                            resumed: true,
+                            session: {
+                                session_id: 'sess-slow-2',
+                                story_package_id: 'midnight_observatory',
+                                revision: 1,
+                                lifecycle_revision: 1,
+                                status: 'active',
+                                continuation_allowed: false,
+                            },
+                        }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+                    });
+                }
+                return origFetch(input, init);
+            };
+        }"""
+    )
+    page.locator(".theater-story-card").nth(1).click()
+    # Even while /active is still unresolved, story 2 title & premise must appear promptly and interactively.
+    page.wait_for_function(
+        """() => {
+            const detail = document.getElementById('theater-detail-content');
+            const title = document.getElementById('theater-detail-title');
+            const actions = document.querySelector('.theater-detail-actions');
+            return Boolean(
+                window.__releaseActive
+                && title && title.textContent.includes('午夜天文台')
+                && detail && !detail.inert && !detail.classList.contains('is-leaving')
+                && parseFloat(getComputedStyle(detail).opacity) >= 0.99
+                && actions && actions.classList.contains('is-session-loading')
+                && actions.getAttribute('aria-busy') === 'true'
+            );
+        }""",
+        timeout=3000,
+    )
+    # Resolve /active with continuation_allowed=false: loading clears and End button stays secondary (not danger).
+    page.evaluate("() => window.__releaseActive()")
+    page.wait_for_function(
+        """() => {
+            const actions = document.querySelector('.theater-detail-actions');
+            const endBtn = document.getElementById('theater-end-btn');
+            return actions && !actions.classList.contains('is-session-loading')
+                && endBtn && !endBtn.hidden;
+        }""",
+        timeout=3000,
+    )
+    after_active = page.evaluate(
+        """() => {
+            const endBtn = document.getElementById('theater-end-btn');
+            const dangerIds = Array.from(document.querySelectorAll('.nk-btn--danger'))
+                .filter((el) => !el.hidden && el.getBoundingClientRect().width > 0)
+                .map((el) => el.id);
+            return {
+                endSecondary: endBtn.classList.contains('nk-btn--secondary'),
+                endDanger: endBtn.classList.contains('nk-btn--danger'),
+                dangerCount: dangerIds.length,
+            };
+        }"""
+    )
+    assert after_active == {"endSecondary": True, "endDanger": False, "dangerCount": 2}
+
+    # Part 2: Cloudsave warning hairline & neutral recovery guidance panel (no muddy --nk-warn-soft fill)
+    warning_summary = json.loads(json.dumps(CLOUDSAVE_SUMMARY))
+    warning_summary["items"] = [
+        {
+            **CLOUDSAVE_SUMMARY["items"][1],
+            "relation_state": "diverged",
+            "local_exists": True,
+            "cloud_exists": True,
+            "local_asset_source": "local_import",
+            "local_asset_state": "import_required",
+            "cloud_asset_source": "steam_workshop",
+            "cloud_asset_state": "present",
+            "local_origin_source": "local_import",
+            "cloud_origin_source": "local_import",
+            "warnings": ["LOCAL_CONTAINS_CUSTOM_RESOURCES", "LOCAL_MISSING_RESOURCES"],
+            "resource_sources": ["local_import", "steam_workshop"],
+        }
+    ]
+    _mount_page(
+        page,
+        "cloudsave_manager",
+        theme="light",
+        viewport=(1180, 860),
+        cloudsave_summary=warning_summary,
+    )
+    page.locator(".cloudsave-item-header").first.click()
+    page.wait_for_selector(".cloudsave-item.is-open .cloudsave-warning")
+    cloud_audit = page.evaluate(
+        """() => {
+            const resolveBg = (expr) => {
+                const probe = document.createElement('div');
+                probe.style.backgroundColor = expr;
+                document.body.appendChild(probe);
+                const c = getComputedStyle(probe).backgroundColor;
+                probe.remove();
+                return c;
+            };
+            const warnSoft = resolveBg('var(--nk-warn-soft)');
+            const warnColor = resolveBg('var(--nk-warn)');
+            const surfaceSolid = resolveBg('var(--nk-surface-solid)');
+            const warningEl = document.querySelector('.cloudsave-warning');
+            const warnCs = getComputedStyle(warningEl);
+            const guidancePanel = document.querySelector('details.cloudsave-guidance-panel');
+            const guidanceItem = document.querySelector('.cloudsave-guidance');
+            const guidancePanelBg = guidancePanel ? getComputedStyle(guidancePanel).backgroundColor : null;
+            const guidanceItemBg = guidanceItem ? getComputedStyle(guidanceItem).backgroundColor : null;
+            const refreshBtn = document.getElementById('refresh-cloudsave-btn');
+            return {
+                warnBgIsNotWarnSoft: warnCs.backgroundColor !== warnSoft,
+                warnBgMatchesSurfaceSolid: warnCs.backgroundColor === surfaceSolid,
+                warnLeftBorderWidth: warnCs.borderLeftWidth,
+                warnLeftBorderColorMatchesWarn: warnCs.borderLeftColor === warnColor,
+                hasGuidanceDetails: Boolean(guidancePanel),
+                guidanceBgNotWarnSoft: guidancePanelBg !== warnSoft && guidanceItemBg !== warnSoft,
+                refreshIsGhost: refreshBtn.classList.contains('nk-btn--ghost'),
+            };
+        }"""
+    )
+    assert cloud_audit == {
+        "warnBgIsNotWarnSoft": True,
+        "warnBgMatchesSurfaceSolid": True,
+        "warnLeftBorderWidth": "3px",
+        "warnLeftBorderColorMatchesWarn": True,
+        "hasGuidanceDetails": True,
+        "guidanceBgNotWarnSoft": True,
+        "refreshIsGhost": True,
+    }
+
+
+@pytest.mark.frontend
+def test_voice_identity_star_title_paw_stepper_clean_enrollment_and_factory_controls(page: Page) -> None:
+    """Verify /voice_identity uses a Star header mark (no pink cat paw), unified --nk-type-card
+    headings, NekoUI factory controls, static status dot, a >= 28px lit cat-paw completed stepper,
+    and a clean enrollment card without stacked explanation paragraphs above the reading sentence."""
+    # Part 1: Ready/enrolled state -> star mark, unified serif card titles, factory switch/check/slider, static dot
+    _mount_page(
+        page,
+        "voice_identity",
+        theme="light",
+        viewport=(1120, 860),
+        voice_resources={
+            "can_enroll": True,
+            "wake_enabled": False,
+            "resources": {
+                "campp": {"required": True, "state": "ready"},
+                "silero": {"required": True, "state": "ready"},
+                "noise_reduction": {"required": False, "state": "ready"},
+            },
+        },
+    )
+    ready_audit = page.evaluate(
+        """() => {
+            const firstFont = (v) => String(v).split(',')[0].trim().replace(/["']/g, '');
+            const displayFont = firstFont(getComputedStyle(document.documentElement).getPropertyValue('--nk-font-display'));
+            const cardTitles = ['#voice-filter-title', '#voice-resource-title', '#voice-input-title'];
+            const allCardTitlesDisplay = cardTitles.every((sel) => {
+                const el = document.querySelector(sel);
+                return el && firstFont(getComputedStyle(el).fontFamily) === displayFont;
+            });
+            const guideBtn = document.getElementById('voice-identity-guide-open');
+            const inputSettingsBtn = document.getElementById('voice-identity-input-settings');
+            const filterHelp = document.getElementById('voice-filter-help').textContent.trim();
+            return {
+                hasBrandStar: Boolean(document.querySelector('.voice-identity-header .brand-star.nk-star')),
+                noBrandCatPaw: document.querySelector('.brand-cat-paw') === null,
+                noCardCatPaw: document.querySelector('.card-cat-paw') === null,
+                allCardTitlesDisplay,
+                statusDotStatic: getComputedStyle(document.getElementById('voice-identity-status-dot')).animationName === 'none',
+                filterSwitchIsNk: Boolean(document.querySelector('#voice-identity-filter.nk-switch')),
+                wakeCheckIsNk: Boolean(document.querySelector('label.nk-check .nk-pawmark')),
+                gainSliderIsNk: Boolean(document.querySelector('#voice-identity-gain.nk-slider')),
+                guideBtnGhost: Boolean(guideBtn && guideBtn.classList.contains('nk-btn--ghost')),
+                inputSettingsSecondary: Boolean(inputSettingsBtn && inputSettingsBtn.classList.contains('nk-btn--secondary')),
+                filterHelpNoPeriodOrJargon: !filterHelp.endsWith('。') && !filterHelp.includes('后端') && !filterHelp.includes('检测器'),
+            };
+        }"""
+    )
+    assert ready_audit == {
+        "hasBrandStar": True,
+        "noBrandCatPaw": True,
+        "noCardCatPaw": True,
+        "allCardTitlesDisplay": True,
+        "statusDotStatic": True,
+        "filterSwitchIsNk": True,
+        "wakeCheckIsNk": True,
+        "gainSliderIsNk": True,
+        "guideBtnGhost": True,
+        "inputSettingsSecondary": True,
+        "filterHelpNoPeriodOrJargon": True,
+    }
+
+    # Part 2: Mid-enrollment (step 2 of 4) -> lit >= 28px circle with cat paw mask on completed step 1,
+    # number on current step 2, and clean enrollment card (eyebrow + step-body hidden).
+    _mount_page(
+        page,
+        "voice_identity",
+        theme="light",
+        viewport=(1120, 860),
+        ready_selector="#voice-identity-enrollment:not([hidden])",
+        voice_status={
+            **VOICE_IDENTITY_STATUS,
+            "has_profile": False,
+            "requested_enabled": False,
+            "effective_enabled": False,
+            "enrollment_active": True,
+            "enrollment": {
+                "enrollment_id": "enr-paw-test",
+                "profile_id": "owner-paw-test",
+                "next_segment_index": 2,
+                "accepted_segments": 1,
+                "required_segments": 4,
+                "phase": "collecting_reference",
+                "remaining_seconds": 40,
+            },
+        },
+        voice_resources={
+            "can_enroll": True,
+            "wake_enabled": False,
+            "resources": {
+                "campp": {"required": True, "state": "ready"},
+                "silero": {"required": True, "state": "ready"},
+                "noise_reduction": {"required": False, "state": "ready"},
+            },
+        },
+    )
+    enrolling_audit = page.evaluate(
+        """() => {
+            const step1 = document.querySelector('.segment-progress span[data-step="1"]');
+            const step2 = document.querySelector('.segment-progress span[data-step="2"]');
+            const s1Rect = step1.getBoundingClientRect();
+            const s1Cs = getComputedStyle(step1);
+            const s1After = getComputedStyle(step1, '::after');
+            const s1Mask = (s1After.maskImage && s1After.maskImage !== 'none')
+                || (s1After.webkitMaskImage && s1After.webkitMaskImage !== 'none');
+            const eyebrow = document.getElementById('voice-identity-eyebrow');
+            const stepBody = document.getElementById('voice-identity-step-body');
+            return {
+                step1Completed: step1.classList.contains('completed'),
+                step1EmptyText: step1.textContent.trim() === '',
+                step1SizeAtLeast28: s1Rect.width >= 28 && s1Rect.height >= 28,
+                step1LitGradient: s1Cs.backgroundImage.includes('linear-gradient'),
+                step1HasPawMask: Boolean(s1Mask),
+                step2Current: step2.classList.contains('current') || step2.classList.contains('active'),
+                step2ShowsNumber: step2.textContent.trim() === '2',
+                eyebrowHidden: Boolean(eyebrow && eyebrow.hidden),
+                stepBodyHidden: Boolean(stepBody && stepBody.hidden),
+            };
+        }"""
+    )
+    assert enrolling_audit == {
+        "step1Completed": True,
+        "step1EmptyText": True,
+        "step1SizeAtLeast28": True,
+        "step1LitGradient": True,
+        "step1HasPawMask": True,
+        "step2Current": True,
+        "step2ShowsNumber": True,
+        "eyebrowHidden": True,
+        "stepBodyHidden": True,
+    }
+
+
+@pytest.mark.frontend
+def test_voice_clone_import_table_no_overflow_single_line_seg_star_radio_and_dark_placeholder(
+    page: Page,
+) -> None:
+    """Verify PR #4629 /voice_clone fixes:
+    1) Import modal table has zero horizontal scroll and visible status column header at 700x750
+       in en, ja, and ru (plus star radio mark and monospace letter-spacing: 0).
+    2) .nk-seg segmented controls stay on a single line in ja and ru at 700x750 and 1180x820.
+    3) Import modal search input placeholder keeps >= 4.5 contrast in dark theme."""
+    dense_remote_voices = {
+        "success": True,
+        "provider": "cosyvoice",
+        "voices": [
+            {
+                "voice_id": f"cosyvoice-v2-stellar-very-long-identifier-00{i}",
+                "name": f"晴空星语示例音色{i}",
+                "created_at": "2026-11-13T13:13:21Z",
+                "status": "ready",
+                "imported": i == 1,
+            }
+            for i in range(6)
+        ],
+        "next_cursor": "cursor-next",
+    }
+
+    _mount_page(page, "voice_clone", theme="light", viewport=(700, 750))
+    page.unroute("**/api/characters/remote_voices")
+    page.route(
+        "**/api/characters/remote_voices*",
+        lambda r: r.fulfill(
+            status=200,
+            content_type="application/json; charset=utf-8",
+            body=json.dumps(dense_remote_voices, ensure_ascii=False),
+        ),
+    )
+
+    # Part 1: 700x750 import table zero horizontal overflow + visible status header across en, ja, ru
+    for lang in ("en", "ja", "ru"):
+        page.evaluate(
+            "(lng) => window.changeLanguage ? window.changeLanguage(lng) : (window.i18next && window.i18next.changeLanguage(lng))",
+            lang,
+        )
+        page.wait_for_function("(lng) => document.documentElement.lang === lng || (window.i18next && window.i18next.language === lng)", arg=lang, timeout=5000)
+        page.wait_for_timeout(100)
+        page.evaluate("() => window.RemoteVoiceManager.openImport()")
+        page.wait_for_selector(".remote-voice-table tbody tr", timeout=5000)
+        page.wait_for_function(
+            "() => document.querySelector('.remote-voice-dialog')?.getAttribute('aria-busy') === 'false'",
+            timeout=5000,
+        )
+        table_audit = page.evaluate(
+            """() => {
+                const wrap = document.querySelector('.remote-voice-table-scroll');
+                const wrapRect = wrap.getBoundingClientRect();
+                const ths = Array.from(document.querySelectorAll('.remote-voice-table thead th'));
+                const lastTh = ths[ths.length - 1];
+                const lastThRect = lastTh.getBoundingClientRect();
+                const firstRadio = document.querySelector('.remote-voice-table tbody input[type="radio"]');
+                firstRadio.checked = true;
+                const radioCs = getComputedStyle(firstRadio);
+                const radioAfter = getComputedStyle(firstRadio, '::after');
+                const starMask = (radioAfter.maskImage && radioAfter.maskImage !== 'none')
+                    || (radioAfter.webkitMaskImage && radioAfter.webkitMaskImage !== 'none');
+                const remoteId = document.querySelector('.remote-voice-id');
+                const cardVoiceId = document.querySelector('.voice-id');
+                const moreBtn = document.querySelector('.remote-voice-more');
+                return {
+                    scrollWidth: wrap.scrollWidth,
+                    clientWidth: wrap.clientWidth,
+                    lastThRight: lastThRect.right,
+                    wrapRight: wrapRect.right,
+                    radioLit: radioCs.backgroundImage.includes('linear-gradient'),
+                    radioStarMask: Boolean(starMask),
+                    remoteIdTrack: remoteId ? getComputedStyle(remoteId).letterSpacing : '0px',
+                    cardVoiceIdTrack: cardVoiceId ? getComputedStyle(cardVoiceId).letterSpacing : '0px',
+                    moreIsSecondary: Boolean(moreBtn && moreBtn.classList.contains('nk-btn--secondary')),
+                };
+            }"""
+        )
+        assert table_audit["scrollWidth"] <= table_audit["clientWidth"] + 1, (
+            f"Import table overflowed horizontally at 700x750 in {lang}: {table_audit}"
+        )
+        assert table_audit["lastThRight"] <= table_audit["wrapRight"] + 1, (
+            f"Status column header clipped at 700x750 in {lang}: {table_audit}"
+        )
+        assert table_audit["radioLit"] is True and table_audit["radioStarMask"] is True, table_audit
+        assert table_audit["remoteIdTrack"] in ("0px", "normal")
+        assert table_audit["cardVoiceIdTrack"] in ("0px", "normal")
+        assert table_audit["moreIsSecondary"] is True
+        page.evaluate("() => window.RemoteVoiceManager.close()")
+
+    # Part 2: .nk-seg keeps generous width in zh-CN (>= 240px) and stays strictly single-line
+    # and aligned across zh-CN, ja, and ru at 700x750 and 1180x820.
+    for width, height in ((700, 750), (1180, 820)):
+        page.set_viewport_size({"width": width, "height": height})
+        for lang in ("zh-CN", "ja", "ru"):
+            page.evaluate(
+                "(lng) => window.changeLanguage ? window.changeLanguage(lng) : (window.i18next && window.i18next.changeLanguage(lng))",
+                lang,
+            )
+            page.wait_for_timeout(120)
+            seg_audit = page.evaluate(
+                """() => {
+                    const segs = Array.from(document.querySelectorAll('.clone-method-toggle.nk-seg'));
+                    const segTops = segs.map((s) => Math.round(s.getBoundingClientRect().top));
+                    return {
+                        alignedAcrossGrid: segTops.length >= 2 && Math.max(...segTops) - Math.min(...segTops) <= 2,
+                        items: segs.map((seg) => {
+                            const rect = seg.getBoundingClientRect();
+                            const btns = Array.from(seg.querySelectorAll('button')).filter((b) => !b.hidden && b.getBoundingClientRect().width > 0);
+                            const tops = btns.map((b) => Math.round(b.getBoundingClientRect().top));
+                            const heights = btns.map((b) => Math.round(b.getBoundingClientRect().height));
+                            return {
+                                width: Math.round(rect.width),
+                                count: btns.length,
+                                sameRow: tops.length > 0 && Math.max(...tops) - Math.min(...tops) <= 2,
+                                singleLineHeight: heights.every((h) => h <= 42),
+                                noOverflow: seg.scrollWidth <= seg.clientWidth + 2,
+                            };
+                        }),
+                    };
+                }"""
+            )
+            assert len(seg_audit["items"]) >= 2
+            assert seg_audit["alignedAcrossGrid"] is True, f".nk-seg misaligned in {lang} at {width}x{height}: {seg_audit}"
+            for entry in seg_audit["items"]:
+                assert entry["sameRow"] is True, f".nk-seg wrapped to 2 lines in {lang} at {width}x{height}: {entry}"
+                assert entry["singleLineHeight"] is True, f".nk-seg button text wrapped in {lang} at {width}x{height}: {entry}"
+                assert entry["noOverflow"] is True, f".nk-seg overflowed in {lang} at {width}x{height}: {entry}"
+                if lang == "zh-CN":
+                    assert entry["width"] >= 240, f"zh-CN .nk-seg too narrow at {width}x{height}: {entry}"
+
+    # Part 3: Dark-theme import search placeholder contrast >= 4.5
+    _mount_page(page, "voice_clone", theme="dark", viewport=(700, 750))
+    page.evaluate("() => window.RemoteVoiceManager.openImport()")
+    page.wait_for_selector(".remote-voice-toolbar input[type='search']", timeout=5000)
+    placeholder_contrast = page.evaluate(
+        """() => {
+            const parseRgba = (str) => {
+                const m = /^rgba?\\(([^)]+)\\)$/.exec(str);
+                if (m) {
+                    const p = m[1].split(/[,/\\s]+/).filter(Boolean).map(Number);
+                    return [p[0], p[1], p[2], p.length > 3 ? p[3] : 1];
+                }
+                const s = /^color\\(srgb\\s+([^)]+)\\)$/.exec(str);
+                if (s) {
+                    const p = s[1].split(/[/\\s]+/).filter(Boolean).map(Number);
+                    return [p[0] * 255, p[1] * 255, p[2] * 255, p.length > 3 ? p[3] : 1];
+                }
+                return null;
+            };
+            const over = (bot, top) => {
+                const a = top[3];
+                return [0, 1, 2].map((i) => top[i] * a + bot[i] * (1 - a)).concat(1);
+            };
+            const lum = (c) => {
+                const [r, g, b] = c.slice(0, 3).map((v) => {
+                    const u = v / 255;
+                    return u <= 0.03928 ? u / 12.92 : Math.pow((u + 0.055) / 1.055, 2.4);
+                });
+                return 0.2126 * r + 0.7152 * g + 0.7152 * b;
+            };
+            const contrast = (a, b) => {
+                const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
+                return (hi + 0.05) / (lo + 0.05);
+            };
+            const input = document.querySelector('.remote-voice-toolbar input[type="search"]');
+            const ph = getComputedStyle(input, '::placeholder');
+            const dialogBg = parseRgba(getComputedStyle(document.querySelector('.remote-voice-dialog')).backgroundColor) || [23, 22, 59, 1];
+            const inputBgRaw = parseRgba(getComputedStyle(input).backgroundColor) || [0, 0, 0, 0];
+            const inputBg = over([23, 22, 59, 1], over(dialogBg, inputBgRaw));
+            const phRaw = parseRgba(ph.color);
+            const phAlpha = (phRaw ? phRaw[3] : 1) * parseFloat(ph.opacity || '1');
+            const phFg = over(inputBg, [phRaw[0], phRaw[1], phRaw[2], phAlpha]);
+            return Math.round(contrast(phFg, inputBg) * 100) / 100;
+        }"""
+    )
+    assert placeholder_contrast >= 4.5, f"Dark search placeholder contrast too low: {placeholder_contrast}"
+    page.evaluate("() => window.RemoteVoiceManager.close()")
+
 
 
 

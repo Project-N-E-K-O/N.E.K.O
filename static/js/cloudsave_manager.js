@@ -1592,7 +1592,7 @@
             warnings.className = 'cloudsave-warning-list';
             visibleWarnings.forEach(code => {
                 const warning = document.createElement('div');
-                warning.className = 'cloudsave-warning nk-note nk-note--warn';
+                warning.className = 'cloudsave-warning';
                 warning.textContent = summarizeWarning(code);
                 warnings.appendChild(warning);
             });
@@ -1600,10 +1600,18 @@
         }
 
         if (guidanceItems.length > 0) {
-            const titleNode = document.createElement('div');
+            const guidancePanel = document.createElement('details');
+            guidancePanel.className = 'cloudsave-guidance-panel';
+            guidancePanel.open = true;
+
+            const guidanceSummary = document.createElement('summary');
+            guidanceSummary.className = 'cloudsave-guidance-summary';
+
+            const titleNode = document.createElement('span');
             titleNode.className = 'cloudsave-section-title';
             titleNode.textContent = translate('cloudsave.resourceRecoveryTitle', 'Resource recovery notes');
-            details.appendChild(titleNode);
+            guidanceSummary.appendChild(titleNode);
+            guidancePanel.appendChild(guidanceSummary);
 
             const guidanceList = document.createElement('div');
             guidanceList.className = 'cloudsave-guidance-list';
@@ -1623,7 +1631,8 @@
                 guidance.appendChild(guidanceBody);
                 guidanceList.appendChild(guidance);
             });
-            details.appendChild(guidanceList);
+            guidancePanel.appendChild(guidanceList);
+            details.appendChild(guidancePanel);
         }
 
         const actions = document.createElement('div');

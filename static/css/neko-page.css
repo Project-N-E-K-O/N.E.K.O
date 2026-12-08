@@ -147,7 +147,7 @@ body.nk-standalone-page .nk-page-header :is(button, a, input, select, [tabindex]
   -webkit-app-region: no-drag;
 }
 
-/* 页头标题统一使用展示宋体（--nk-type-title），标题前配一颗四芒星 */
+/* 页头标题统一使用注册角色（--nk-type-page-title / --nk-type-page-title-track），标题前配一颗四芒星 */
 body.nk-standalone-page .nk-page-header__title {
   display: inline-flex;
   flex-shrink: 0;
@@ -157,8 +157,8 @@ body.nk-standalone-page .nk-page-header__title {
   margin: 0;
   white-space: nowrap;
   color: var(--nk-ink);
-  font: var(--nk-type-title);
-  letter-spacing: calc(var(--nk-ls, 1) * .06em);
+  font: var(--nk-type-page-title);
+  letter-spacing: var(--nk-type-page-title-track);
   text-box: trim-both cap alphabetic;
 }
 
@@ -371,8 +371,16 @@ body.nk-standalone-page .modal-btn-danger {
 }
 
 body.nk-standalone-page .modal-btn-danger:hover {
-  filter: var(--nk-hover);
+  background: var(--nk-danger-hover-bg);
+  color: var(--nk-danger-hover-ink, var(--nk-danger));
+  filter: var(--nk-danger-hover-filter, var(--nk-hover));
   box-shadow: var(--nk-hover-ring);
+}
+
+body.nk-standalone-page .modal-btn-danger:active {
+  background: var(--nk-danger-active-bg);
+  color: var(--nk-danger-active-ink, var(--nk-danger));
+  filter: var(--nk-danger-active-filter, var(--nk-hover));
 }
 
 @media (max-width: 520px) {

@@ -296,6 +296,11 @@ jobs:
           node --test tests/frontend/vrm_emotion_manager.test.cjs tests/frontend/vrm_emotion_source.test.cjs
           node --test tests/frontend/pr23_live2d_emotion_manager.test.cjs
 
+      # Pure Node static guard over Stellar Window stylesheets, UI scripts, and
+      # 8-locale hint copy (no browser, <1s).
+      - name: Run UI design static lint
+        run: node docs/design/ui-overhaul/tools/design-lint.cjs
+
   cat-basic-interactions-browser:
     name: cat basic interactions (Chromium actual page)
     if: github.event_name != 'pull_request'
@@ -421,6 +426,11 @@ jobs:
           NEKO_TEST_PLAYWRIGHT_MODULE: ${{ github.workspace }}/frontend/plugin-manager/node_modules/playwright
           NEKO_TEST_ARTIFACT_DIR: ${{ runner.temp }}/voice-recovery-chromium
         run: node tests/frontend/voice_recovery_browser.cjs
+
+      - name: Run UI palette contrast check
+        env:
+          NEKO_TEST_PLAYWRIGHT_MODULE: ${{ github.workspace }}/frontend/plugin-manager/node_modules/playwright
+        run: node docs/design/ui-overhaul/tools/palette-check.cjs
 
       - name: Retain remote voice Chromium diagnostics
         if: always()

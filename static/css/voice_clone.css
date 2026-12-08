@@ -47,7 +47,7 @@ body {
   overflow: hidden;
 }
 
-/* 顶栏「前往 API 设置」直接由 .nk-btn.nk-btn--ghost.nk-btn--sm 托管，这里只去掉 <a> 默认下划线 */
+/* 顶栏「前往 API 设置」直接由 .nk-btn.nk-btn--ghost.nk-btn--sm 托管（三档超低优先透明壳层控件），这里只去掉 <a> 默认下划线 */
 .goto-api-settings-btn,
 .goto-api-settings-btn:hover {
   text-decoration: none;
@@ -90,8 +90,20 @@ body {
   animation-delay: 60ms;
 }
 
-/* 模式双列与参数双列：消除上半区 7 层竖直平铺感，任一项被 JS 隐藏时自动平滑占满 */
-.voice-mode-grid,
+/* 模式同行自适应并排：按自然内容宽度分配，保证 8 语种在 700px/1180px 下分段控件不折行、左右对齐 */
+.voice-mode-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--nk-s-3) var(--nk-s-4);
+  align-items: flex-start;
+  margin-bottom: var(--nk-s-4);
+}
+
+:lang(ru) .voice-mode-grid {
+  gap: var(--nk-s-3) var(--nk-s-2);
+}
+
+/* 参数双列：消除上半区纵向平铺感，任一项被 JS 隐藏时自动平滑占满 */
 .voice-meta-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
@@ -105,10 +117,17 @@ body {
   margin-bottom: 0;
 }
 
-.voice-mode-grid > .field-row,
+.voice-mode-grid > .field-row {
+  flex: 1 1 max-content;
+  margin-bottom: 0;
+  min-width: 0;
+  max-width: 100%;
+}
+
 .voice-meta-grid > .field-row {
   margin-bottom: 0;
   min-width: 0;
+  max-width: 100%;
 }
 
 .voice-meta-grid > .voice-vllm-row {
@@ -303,6 +322,7 @@ body {
 .field-row input::placeholder,
 .field-row textarea::placeholder {
   color: var(--nk-ink-3);
+  opacity: 1;
 }
 
 .field-row input:focus,
@@ -383,7 +403,7 @@ body {
   display: none !important;
 }
 
-/* ---------- 自定义下拉 .api-provider-dropdown（对齐 .nk-select 视觉） ---------- */
+/* ---------- 下拉选择（由 NekoUI.createSelect 工厂构建，保留 .api-provider-dropdown 布局与测试契约） ---------- */
 .api-provider-dropdown {
   position: relative;
   width: 100%;
@@ -399,69 +419,19 @@ body {
   clip-path: inset(50%);
 }
 
-button.api-provider-dropdown-trigger {
+.api-provider-dropdown .nk-select {
+  --nk-select-width: 100%;
   width: 100%;
   height: 42px;
-  margin: 0;
   padding: 0 14px 0 16px;
-  border-radius: var(--nk-r-ctl);
-  border: var(--nk-stroke) solid var(--nk-edge);
-  background: var(--nk-surface-solid);
-  color: var(--nk-ink);
-  font: var(--nk-fw-text) var(--nk-fs-sm)/1.4 var(--nk-font);
-  letter-spacing: calc(var(--nk-ls, 1) * .04em);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  cursor: pointer;
-  transition: border-color var(--nk-t-base) ease, box-shadow var(--nk-t-base) ease,
-    transform var(--nk-t-fast) var(--nk-ease);
-  box-sizing: border-box;
 }
 
-button.api-provider-dropdown-trigger:hover:not(:disabled),
-.api-provider-dropdown.open button.api-provider-dropdown-trigger {
-  border-color: var(--nk-primary);
-  box-shadow: 0 0 0 4px var(--nk-primary-soft);
-}
-
-button.api-provider-dropdown-trigger:active:not(:disabled) {
-  transform: scale(var(--nk-press));
-}
-
-.api-provider-dropdown-current {
-  flex: 1;
-  min-width: 0;
-  text-align: left;
-  white-space: nowrap;
-  overflow-x: clip;
-  overflow-y: visible;
-  text-overflow: ellipsis;
-  text-box: trim-both cap alphabetic;
-}
-
-.api-provider-dropdown-current.placeholder {
+.api-provider-dropdown .nk-select__value.placeholder {
   color: var(--nk-ink-3);
 }
 
-.api-provider-dropdown-arrow {
-  width: 14px;
-  height: 14px;
-  flex-shrink: 0;
-  background: currentColor;
-  opacity: .75;
-  -webkit-mask: var(--nk-caret-mask) center / contain no-repeat;
-          mask: var(--nk-caret-mask) center / contain no-repeat;
-  transition: transform var(--nk-t-base) var(--nk-ease);
-}
-
-.api-provider-dropdown.open .api-provider-dropdown-arrow {
-  transform: rotate(180deg);
-}
-
-.api-provider-dropdown.disabled button.api-provider-dropdown-trigger,
-button.api-provider-dropdown-trigger:disabled {
+.api-provider-dropdown.disabled .nk-select,
+.api-provider-dropdown .nk-select:disabled {
   background: var(--nk-surface-sunken);
   color: var(--nk-ink-3);
   border-color: var(--nk-line);
@@ -470,98 +440,28 @@ button.api-provider-dropdown-trigger:disabled {
   opacity: .55;
 }
 
-.api-provider-dropdown-menu {
+.api-provider-dropdown > .nk-select__menu {
   position: absolute;
-  top: calc(100% + 6px);
-  left: 0;
+  left: 0 !important;
   right: 0;
-  display: none;
-  opacity: 0;
-  translate: 0 var(--nk-drop-shift, -8px);
-  pointer-events: none;
-  border-radius: var(--nk-r-ctl);
-  border: 1px solid var(--nk-line-strong);
-  background: var(--nk-surface-solid);
-  box-shadow: var(--nk-shadow-2);
-  overflow: hidden;
+  max-width: none;
   z-index: var(--nk-z-popover);
-  box-sizing: border-box;
-  transition: opacity var(--nk-t-fast) var(--nk-ease),
-    translate var(--nk-t-fast) var(--nk-ease),
-    display var(--nk-t-fast) allow-discrete;
 }
 
-.api-provider-dropdown.open .api-provider-dropdown-menu {
-  display: block;
-  opacity: 1;
-  translate: 0 0;
-  pointer-events: auto;
-  transform-origin: top center;
-  animation: nk-dropdown-in var(--nk-t-base) var(--nk-ease) backwards;
+.api-provider-dropdown > .nk-select__menu[data-nk-placement="down"] {
+  top: calc(100% + 6px) !important;
+  bottom: auto;
 }
 
-.api-provider-dropdown-menu-scroll {
-  max-height: 300px;
-  overflow-y: auto;
-  padding: 6px;
-  box-sizing: border-box;
-  scrollbar-gutter: stable;
+.api-provider-dropdown > .nk-select__menu[data-nk-placement="up"] {
+  top: auto !important;
+  bottom: calc(100% + 6px);
 }
 
-button.api-provider-dropdown-option,
-.api-provider-dropdown-empty {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  width: 100%;
-  min-height: 36px;
-  margin: 0;
-  padding: 6px 12px;
-  border: 0;
-  border-radius: var(--nk-r-row);
-  background: transparent;
-  color: var(--nk-ink-2);
-  font: var(--nk-fw-text) var(--nk-fs-sm)/1.4 var(--nk-font);
-  letter-spacing: calc(var(--nk-ls, 1) * .04em);
-  text-align: left;
-  box-sizing: border-box;
-}
-
-button.api-provider-dropdown-option {
-  cursor: pointer;
-  transition: background-color var(--nk-t-fast) ease, color var(--nk-t-fast) ease;
-}
-
-button.api-provider-dropdown-option:hover:not(:disabled) {
-  background: var(--nk-primary-soft);
-  color: var(--nk-ink);
-}
-
-button.api-provider-dropdown-option.selected {
-  background: var(--nk-primary-soft);
-  color: var(--nk-primary-ink-base);
-}
-
-button.api-provider-dropdown-option.selected::after {
-  content: "";
-  flex: none;
-  width: 11px;
-  height: 11px;
-  background: var(--nk-primary);
-  -webkit-mask: var(--nk-star-mask) center / contain no-repeat;
-          mask: var(--nk-star-mask) center / contain no-repeat;
-}
-
-button.api-provider-dropdown-option:disabled {
+.api-provider-dropdown .nk-select__option:disabled {
   color: var(--nk-ink-3);
   opacity: .45;
   cursor: not-allowed;
-}
-
-.api-provider-dropdown-empty {
-  color: var(--nk-ink-3);
-  cursor: default;
 }
 
 /* ---------- 提示横幅 & 创意工坊参考语音卡 ---------- */
@@ -678,15 +578,47 @@ button.api-provider-dropdown-option:disabled {
 
 /* ---------- 分段切换（声音来源 / 克隆方式）：直接复用 neko-ui.css .nk-seg 与 NekoUI.flash 点亮动效 ---------- */
 .clone-method-toggle {
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  width: 100%;
+  min-width: max-content;
+  max-width: min(100%, 288px);
 }
 
-.clone-method-btn {
+:lang(ja) .clone-method-toggle,
+:lang(ru) .clone-method-toggle {
+  max-width: min(100%, 320px);
+}
+
+:root .clone-method-toggle.nk-seg > .clone-method-btn {
+  flex: 1 1 auto;
   min-width: 108px;
   height: 34px;
-  padding: 0 18px;
+  padding: 0 16px;
   margin: 0;
+  letter-spacing: calc(var(--nk-ls, 1) * .08em);
+  text-indent: calc(var(--nk-ls, 1) * .08em);
   cursor: pointer;
+}
+
+:lang(ja) .clone-method-toggle.nk-seg > .clone-method-btn {
+  min-width: 96px;
+  padding: 0 12px;
+  letter-spacing: calc(var(--nk-ls, 1) * .06em);
+  text-indent: calc(var(--nk-ls, 1) * .06em);
+}
+
+:lang(ru) .clone-method-toggle.nk-seg > .clone-method-btn {
+  min-width: 0;
+  padding: 0 7px;
+  letter-spacing: 0;
+  text-indent: 0;
+}
+
+.clone-method-btn > span {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .clone-method-btn.disabled,
@@ -927,6 +859,7 @@ button.api-provider-dropdown-option:disabled {
   background: var(--nk-surface-sunken) !important;
   color: var(--nk-ink) !important;
   font-family: var(--nk-font-mono);
+  letter-spacing: 0;
   padding: 2px 6px;
   border-radius: var(--nk-r-mark);
 }
@@ -1100,6 +1033,7 @@ button.api-provider-dropdown-option:disabled {
   margin-top: 3px;
   color: var(--nk-ink-2);
   font: 400 var(--nk-fs-xs)/1.5 var(--nk-font-mono);
+  letter-spacing: 0;
   overflow-wrap: anywhere;
 }
 
@@ -1490,6 +1424,7 @@ button.api-provider-dropdown-option:disabled {
 .silence-md5 {
   font-family: var(--nk-font-mono);
   font-size: var(--nk-fs-xs);
+  letter-spacing: 0;
   color: var(--nk-ink-3);
   word-break: break-all;
 }
@@ -1717,6 +1652,14 @@ button.api-provider-dropdown-option:disabled {
   transition: border-color var(--nk-t-base) ease, box-shadow var(--nk-t-base) ease;
 }
 
+.remote-voice-dialog input[type="text"]::placeholder,
+.remote-voice-dialog input[type="search"]::placeholder,
+.remote-voice-dialog--ghost input[type="text"]::placeholder,
+.remote-voice-dialog--ghost input[type="search"]::placeholder {
+  color: var(--nk-ink-3);
+  opacity: 1;
+}
+
 .remote-voice-dialog input[type="text"]:focus,
 .remote-voice-dialog input[type="search"]:focus {
   outline: none;
@@ -1764,6 +1707,7 @@ button.api-provider-dropdown-option:disabled {
 .remote-voice-table,
 .remote-voice-table--ghost {
   width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
   font: var(--nk-type-hint);
 }
@@ -1775,17 +1719,19 @@ button.api-provider-dropdown-option:disabled {
   z-index: 1;
   text-align: left;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   background: var(--nk-surface-2);
   color: var(--nk-ink);
   font: 500 var(--nk-fs-sm)/1.3 var(--nk-font);
-  letter-spacing: var(--nk-type-row-track);
+  letter-spacing: calc(var(--nk-ls, 1) * .04em);
 }
 
 .remote-voice-table th,
 .remote-voice-table td,
 .remote-voice-table--ghost th,
 .remote-voice-table--ghost td {
-  padding: 11px 12px;
+  padding: 8px;
   border-bottom: 1px solid var(--nk-line);
   vertical-align: middle;
 }
@@ -1794,17 +1740,122 @@ button.api-provider-dropdown-option:disabled {
 .remote-voice-table td:first-child,
 .remote-voice-table--ghost th:first-child,
 .remote-voice-table--ghost td:first-child {
-  width: 56px;
+  width: 50px;
+  padding-inline: 6px;
   text-align: center;
   white-space: nowrap;
+}
+
+:lang(en) .remote-voice-table th:first-child,
+:lang(en) .remote-voice-table td:first-child,
+:lang(en) .remote-voice-table--ghost th:first-child,
+:lang(en) .remote-voice-table--ghost td:first-child {
+  width: 64px;
+}
+
+:lang(ru) .remote-voice-table th:first-child,
+:lang(ru) .remote-voice-table td:first-child,
+:lang(ru) .remote-voice-table--ghost th:first-child,
+:lang(ru) .remote-voice-table--ghost td:first-child {
+  width: 76px;
+}
+
+:lang(es) .remote-voice-table th:first-child,
+:lang(es) .remote-voice-table td:first-child,
+:lang(es) .remote-voice-table--ghost th:first-child,
+:lang(es) .remote-voice-table--ghost td:first-child,
+:lang(pt) .remote-voice-table th:first-child,
+:lang(pt) .remote-voice-table td:first-child,
+:lang(pt) .remote-voice-table--ghost th:first-child,
+:lang(pt) .remote-voice-table--ghost td:first-child {
+  width: 90px;
+}
+
+.remote-voice-table th:nth-child(2),
+.remote-voice-table td:nth-child(2),
+.remote-voice-table--ghost th:nth-child(2),
+.remote-voice-table--ghost td:nth-child(2) {
+  width: 22%;
+}
+
+.remote-voice-table th:nth-child(3),
+.remote-voice-table td:nth-child(3),
+.remote-voice-table--ghost th:nth-child(3),
+.remote-voice-table--ghost td:nth-child(3) {
+  width: 26%;
+}
+
+.remote-voice-table th:nth-child(4),
+.remote-voice-table td:nth-child(4),
+.remote-voice-table--ghost th:nth-child(4),
+.remote-voice-table--ghost td:nth-child(4) {
+  width: 21%;
+}
+
+:lang(es) .remote-voice-table th:nth-child(2),
+:lang(es) .remote-voice-table td:nth-child(2),
+:lang(es) .remote-voice-table--ghost th:nth-child(2),
+:lang(es) .remote-voice-table--ghost td:nth-child(2),
+:lang(pt) .remote-voice-table th:nth-child(2),
+:lang(pt) .remote-voice-table td:nth-child(2),
+:lang(pt) .remote-voice-table--ghost th:nth-child(2),
+:lang(pt) .remote-voice-table--ghost td:nth-child(2) {
+  width: 21%;
+}
+
+:lang(es) .remote-voice-table th:nth-child(3),
+:lang(es) .remote-voice-table td:nth-child(3),
+:lang(es) .remote-voice-table--ghost th:nth-child(3),
+:lang(es) .remote-voice-table--ghost td:nth-child(3),
+:lang(pt) .remote-voice-table th:nth-child(3),
+:lang(pt) .remote-voice-table td:nth-child(3),
+:lang(pt) .remote-voice-table--ghost th:nth-child(3),
+:lang(pt) .remote-voice-table--ghost td:nth-child(3) {
+  width: 24%;
+}
+
+:lang(es) .remote-voice-table th:nth-child(4),
+:lang(es) .remote-voice-table td:nth-child(4),
+:lang(es) .remote-voice-table--ghost th:nth-child(4),
+:lang(es) .remote-voice-table--ghost td:nth-child(4),
+:lang(pt) .remote-voice-table th:nth-child(4),
+:lang(pt) .remote-voice-table td:nth-child(4),
+:lang(pt) .remote-voice-table--ghost th:nth-child(4),
+:lang(pt) .remote-voice-table--ghost td:nth-child(4) {
+  width: 20%;
 }
 
 .remote-voice-table th:last-child,
 .remote-voice-table td:last-child,
 .remote-voice-table--ghost th:last-child,
 .remote-voice-table--ghost td:last-child {
-  white-space: nowrap;
+  padding-inline: 8px 10px;
   text-align: right;
+}
+
+.remote-voice-table td:last-child,
+.remote-voice-table--ghost td:last-child {
+  white-space: normal;
+  overflow-wrap: break-word;
+  font-size: var(--nk-fs-xs);
+  line-height: 1.35;
+}
+
+.remote-voice-table .remote-voice-name,
+.remote-voice-table--ghost .remote-voice-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.remote-voice-table .remote-voice-created,
+.remote-voice-table--ghost .remote-voice-created {
+  font: var(--nk-type-note);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  line-height: 1.35;
+  overflow-wrap: break-word;
+  color: var(--nk-ink-2);
 }
 
 .remote-voice-overlay--ghost .remote-voice-table-scroll,
@@ -1834,12 +1885,17 @@ button.api-provider-dropdown-option:disabled {
 .remote-voice-id {
   overflow-wrap: anywhere;
   font: 400 var(--nk-fs-xs)/1.5 var(--nk-font-mono);
+  letter-spacing: 0;
   color: var(--nk-ink-2);
 }
 
 .remote-voice-table .remote-voice-id,
 .remote-voice-table--ghost .remote-voice-id {
-  max-width: 240px;
+  max-width: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  overflow-wrap: normal;
 }
 
 .remote-voice-table input[type="radio"],
@@ -1848,27 +1904,32 @@ button.api-provider-dropdown-option:disabled {
   -webkit-appearance: none;
   display: inline-grid;
   place-items: center;
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
   margin: 0;
   border: var(--nk-stroke) solid var(--nk-edge);
   border-radius: 50%;
   background: var(--nk-surface-solid);
   cursor: pointer;
   vertical-align: middle;
-  transition: border-color var(--nk-t-fast) ease, box-shadow var(--nk-t-fast) ease,
-    transform var(--nk-t-fast) var(--nk-ease);
+  transition: border-color var(--nk-t-fast) ease, background-color var(--nk-t-fast) ease,
+    box-shadow var(--nk-t-fast) ease, transform var(--nk-t-fast) var(--nk-ease);
 }
 
 .remote-voice-table input[type="radio"]::after,
 .remote-voice-table--ghost input[type="radio"]::after {
   content: "";
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--nk-primary);
+  width: 12px;
+  height: 12px;
+  background: var(--nk-on-lit);
+  -webkit-mask: var(--nk-star-mask) center / contain no-repeat;
+          mask: var(--nk-star-mask) center / contain no-repeat;
+  opacity: 0;
   scale: 0;
-  transition: scale var(--nk-t-fast) var(--nk-ease);
+  rotate: var(--nk-twinkle-from, -90deg);
+  transition: opacity var(--nk-t-fast) ease,
+    scale var(--nk-t-fast) var(--nk-ease),
+    rotate var(--nk-t-base) var(--nk-ease);
 }
 
 .remote-voice-table input[type="radio"]:hover:not(:disabled) {
@@ -1876,21 +1937,47 @@ button.api-provider-dropdown-option:disabled {
   box-shadow: 0 0 0 4px var(--nk-primary-soft);
 }
 
+.remote-voice-table input[type="radio"]:active:not(:disabled) {
+  transform: scale(var(--nk-press-sm));
+}
+
 .remote-voice-table input[type="radio"]:checked,
 .remote-voice-table--ghost input[type="radio"]:checked {
-  border-color: var(--nk-primary);
+  border-color: transparent;
+  background: var(--nk-lit) border-box;
   box-shadow: var(--nk-lit-glow);
 }
 
 .remote-voice-table input[type="radio"]:checked::after,
 .remote-voice-table--ghost input[type="radio"]:checked::after {
+  opacity: 1;
   scale: 1;
+  rotate: 0deg;
 }
 
 .remote-voice-table input[type="radio"]:disabled,
 .remote-voice-table--ghost input[type="radio"][data-ghost-disabled="true"] {
   opacity: .42;
   cursor: not-allowed;
+}
+
+@media (forced-colors: active) {
+  .remote-voice-table input[type="radio"],
+  .remote-voice-table--ghost input[type="radio"] {
+    border-color: ButtonText;
+    background: Canvas;
+  }
+
+  .remote-voice-table input[type="radio"]:checked,
+  .remote-voice-table--ghost input[type="radio"]:checked {
+    border-color: Highlight;
+    background: Highlight;
+  }
+
+  .remote-voice-table input[type="radio"]:checked::after,
+  .remote-voice-table--ghost input[type="radio"]:checked::after {
+    background: HighlightText;
+  }
 }
 
 .remote-voice-manual {
@@ -1954,7 +2041,19 @@ button.api-provider-dropdown-option:disabled {
   outline-offset: 2px;
 }
 
-/* ---------- 响应式断点（保留 420×820 窄视口远程弹窗表格横滚契约） ---------- */
+/* ---------- 响应式断点（780px 紧凑弹窗边距；保留 420×820 窄视口远程弹窗表格横滚契约） ---------- */
+@media (max-width: 780px) {
+  .remote-voice-overlay,
+  .remote-voice-overlay--ghost {
+    padding: var(--nk-s-4);
+  }
+
+  .remote-voice-dialog,
+  .remote-voice-dialog--ghost {
+    padding: var(--nk-s-5);
+  }
+}
+
 @media (max-width: 600px) {
   .container-content {
     padding: var(--nk-s-4);
@@ -2217,8 +2316,8 @@ button.api-provider-dropdown-option:disabled {
   .silence-modal-overlay,
   .silence-modal-overlay[style*="display: none"],
   .silence-modal,
-  .api-provider-dropdown-menu,
-  .api-provider-dropdown-arrow,
+  .remote-voice-table input[type="radio"],
+  .remote-voice-table input[type="radio"]::after,
   .voice-list-refresh-status,
   .voice-list-refresh-status[hidden],
   .vc-warn-tip-pop,

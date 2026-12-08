@@ -113,26 +113,12 @@ select {
   gap: 10px;
 }
 
-/* 暖的记号：肉垫在日夜与黑金下统一走 --nk-pink */
-.brand-cat-paw,
-.card-cat-paw {
-  display: inline-flex;
-  pointer-events: none;
-}
-
-.brand-cat-paw {
-  width: 26px;
-  height: 22px;
+/* 标题旁四芒星：对齐小剧场 / 云存档 / 音色注册，星辉下按 --nk-star-idle 偶尔一闪 */
+.brand-star {
+  width: 18px;
+  height: 18px;
   flex: 0 0 auto;
-  color: var(--nk-pink);
-  filter: drop-shadow(0 1px 1px color-mix(in srgb, var(--nk-ink) 18%, transparent));
-}
-
-.brand-cat-paw svg,
-.card-cat-paw svg {
-  width: 100%;
-  height: 100%;
-  fill: currentColor;
+  pointer-events: none;
 }
 
 .voice-identity-header h2 {
@@ -142,8 +128,8 @@ select {
   overflow-x: clip;
   overflow-y: visible;
   color: var(--nk-ink);
-  font: var(--nk-type-title);
-  letter-spacing: calc(var(--nk-ls, 1) * .04em);
+  font: var(--nk-type-page-title, var(--nk-type-title));
+  letter-spacing: var(--nk-type-page-title-track, calc(var(--nk-ls, 1) * .06em));
   text-overflow: ellipsis;
   white-space: nowrap;
   text-box: trim-both cap alphabetic;
@@ -218,7 +204,6 @@ select {
   --nk-status-dot-color: var(--nk-dot-ok);
   background: var(--nk-dot-ok);
   box-shadow: 0 0 0 6px color-mix(in srgb, var(--nk-dot-ok) 22%, transparent);
-  animation: nk-status-pulse 3.4s ease-in-out infinite;
 }
 
 .status-dot.warning {
@@ -486,6 +471,20 @@ select {
   overflow-wrap: anywhere;
 }
 
+/* 启用唤醒词勾选格由 NekoUI.createCheck 生成，左移 8px 使爪印框与下方说明齐平 */
+.wake-enable-check {
+  margin: -4px -8px 0;
+  align-self: flex-start;
+}
+
+.wake-enable-label {
+  gap: 10px;
+  color: var(--nk-ink);
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-type-row-track);
+  cursor: pointer;
+}
+
 .wake-settings-download {
   display: flex;
   flex-direction: column;
@@ -506,74 +505,6 @@ select {
 
 .wake-download-note[hidden] {
   display: none;
-}
-
-.wake-enable-label {
-  gap: 10px;
-  color: var(--nk-ink);
-  font: var(--nk-type-row);
-  letter-spacing: var(--nk-type-row-track);
-  cursor: pointer;
-}
-
-/* 原生 checkbox 重绘为猫爪勾选框（与 .nk-pawmark 同一视觉） */
-.wake-enable-label input[type="checkbox"] {
-  appearance: none;
-  -webkit-appearance: none;
-  position: relative;
-  flex: none;
-  width: 20px;
-  height: 20px;
-  margin: 0;
-  border-radius: var(--nk-r-mark);
-  border: var(--nk-stroke) solid var(--nk-edge);
-  background: var(--nk-surface-solid);
-  cursor: pointer;
-  transition: border-color var(--nk-t-base) ease, background var(--nk-t-base) ease,
-    box-shadow var(--nk-t-base) ease, transform var(--nk-t-fast) var(--nk-ease);
-}
-
-.wake-enable-label input[type="checkbox"]::before,
-.wake-enable-label input[type="checkbox"]::after {
-  content: "";
-  position: absolute;
-  inset: 2px;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--nk-t-base) ease;
-}
-
-.wake-enable-label input[type="checkbox"]::before {
-  background: var(--nk-on-lit-mark-shadow, transparent);
-  -webkit-mask: var(--nk-paw-shadow-mask) center / contain no-repeat;
-          mask: var(--nk-paw-shadow-mask) center / contain no-repeat;
-}
-
-.wake-enable-label input[type="checkbox"]::after {
-  background: var(--nk-on-lit-mark);
-  -webkit-mask: var(--nk-paw-mask) center / contain no-repeat;
-          mask: var(--nk-paw-mask) center / contain no-repeat;
-}
-
-.wake-enable-label input[type="checkbox"]:checked {
-  border-color: transparent;
-  background: var(--nk-lit) border-box;
-  box-shadow: var(--nk-lit-glow);
-}
-
-.wake-enable-label input[type="checkbox"]:checked::before,
-.wake-enable-label input[type="checkbox"]:checked::after {
-  opacity: 1;
-}
-
-.wake-enable-label input[type="checkbox"]:hover:not(:disabled) {
-  border-color: var(--nk-primary);
-  box-shadow: 0 0 0 4px var(--nk-primary-soft);
-}
-
-.wake-enable-label input[type="checkbox"]:disabled {
-  opacity: .45;
-  cursor: not-allowed;
 }
 
 .resource-actions {
@@ -1047,16 +978,9 @@ select {
   font-variant-numeric: tabular-nums;
 }
 
-/* 原生 <input type="range"> 对齐 .nk-slider 视觉，并与左侧 40px 下拉框同高齐平 */
-.readiness-card input[type="range"] {
-  appearance: none;
-  -webkit-appearance: none;
-  display: block;
-  width: 100%;
+/* 增益滑块由 NekoUI.enhanceSlider 接管为 .nk-slider，此处仅对齐左侧 40px 下拉框高度 */
+:root .readiness-card input[type="range"].nk-slider {
   height: 40px;
-  margin: 0;
-  background: transparent;
-  cursor: pointer;
 }
 
 .input-volume-row {
@@ -1080,115 +1004,68 @@ select {
   min-width: 0;
 }
 
-.readiness-card input[type="range"]::-webkit-slider-runnable-track {
-  height: 8px;
-  border-radius: var(--nk-r-pill);
-  background: var(--nk-groove);
-}
-
-.readiness-card input[type="range"]::-webkit-slider-thumb {
-  appearance: none;
-  -webkit-appearance: none;
-  width: 26px;
-  height: 18px;
-  margin-top: -5px;
-  border: 0;
-  border-radius: 9px;
-  background: var(--nk-knob);
-  box-shadow: var(--nk-shadow-1);
-  transition: transform var(--nk-t-base) var(--nk-ease), box-shadow var(--nk-t-base) ease;
-}
-
-.readiness-card input[type="range"]:hover:not(:disabled)::-webkit-slider-thumb {
-  box-shadow: 0 0 0 5px var(--nk-primary-soft), var(--nk-shadow-1);
-}
-
-.readiness-card input[type="range"]:active:not(:disabled)::-webkit-slider-thumb {
-  transform: scale(1.25, 1.12);
-}
-
-.readiness-card input[type="range"]::-moz-range-track {
-  height: 8px;
-  border-radius: var(--nk-r-pill);
-  background: var(--nk-groove);
-}
-
-.readiness-card input[type="range"]::-moz-range-thumb {
-  width: 26px;
-  height: 18px;
-  border: 0;
-  border-radius: 9px;
-  background: var(--nk-knob);
-  box-shadow: var(--nk-shadow-1);
-}
-
-.readiness-card input[type="range"]:disabled {
-  opacity: .5;
-  cursor: not-allowed;
-}
-
 @media (forced-colors: active) {
-  .readiness-card input[type="range"]::-webkit-slider-runnable-track {
+  :root .readiness-card input[type="range"]::-webkit-slider-runnable-track {
     background: Canvas;
     border: 1px solid ButtonText;
   }
 
-  .readiness-card input[type="range"]::-moz-range-track {
+  :root .readiness-card input[type="range"]::-moz-range-track {
     background: Canvas;
     border: 1px solid ButtonText;
   }
 
-  .readiness-card input[type="range"]:disabled::-webkit-slider-runnable-track {
+  :root .readiness-card input[type="range"]:disabled::-webkit-slider-runnable-track {
     border-color: GrayText;
   }
 
-  .readiness-card input[type="range"]:disabled::-moz-range-track {
+  :root .readiness-card input[type="range"]:disabled::-moz-range-track {
     border-color: GrayText;
   }
 
-  .readiness-card input[type="range"]::-webkit-slider-thumb {
+  :root .readiness-card input[type="range"]::-webkit-slider-thumb {
     background: Highlight;
     border: 2px solid Canvas;
     box-shadow: none;
   }
 
-  .readiness-card input[type="range"]::-moz-range-thumb {
+  :root .readiness-card input[type="range"]::-moz-range-thumb {
     background: Highlight;
     border: 2px solid Canvas;
     box-shadow: none;
   }
 
-  .readiness-card input[type="range"]:hover:not(:disabled)::-webkit-slider-thumb {
+  :root .readiness-card input[type="range"]:hover:not(:disabled)::-webkit-slider-thumb {
     background: Highlight;
     border: 2px solid ButtonText;
     box-shadow: none;
   }
 
-  .readiness-card input[type="range"]:hover:not(:disabled)::-moz-range-thumb {
+  :root .readiness-card input[type="range"]:hover:not(:disabled)::-moz-range-thumb {
     background: Highlight;
     border: 2px solid ButtonText;
     box-shadow: none;
   }
 
-  .readiness-card input[type="range"]:active:not(:disabled)::-webkit-slider-thumb {
+  :root .readiness-card input[type="range"]:active:not(:disabled)::-webkit-slider-thumb {
     background: ButtonText;
     border: 2px solid Highlight;
     box-shadow: none;
   }
 
-  .readiness-card input[type="range"]:active:not(:disabled)::-moz-range-thumb {
+  :root .readiness-card input[type="range"]:active:not(:disabled)::-moz-range-thumb {
     background: ButtonText;
     border: 2px solid Highlight;
     box-shadow: none;
   }
 
-  .readiness-card input[type="range"]:disabled::-webkit-slider-thumb {
+  :root .readiness-card input[type="range"]:disabled::-webkit-slider-thumb {
     background: GrayText;
     border: 2px solid Canvas;
     box-shadow: none;
   }
 
-  .readiness-card input[type="range"]:disabled::-moz-range-thumb {
+  :root .readiness-card input[type="range"]:disabled::-moz-range-thumb {
     background: GrayText;
     border: 2px solid Canvas;
     box-shadow: none;
@@ -1283,6 +1160,8 @@ select {
   transition: transform var(--nk-t-fast) var(--nk-ease),
     filter var(--nk-t-base) var(--nk-ease),
     background-color var(--nk-t-base) ease,
+    border-color var(--nk-t-base) ease,
+    box-shadow var(--nk-t-base) ease,
     opacity var(--nk-t-fast) var(--nk-ease);
 }
 
@@ -1382,21 +1261,7 @@ select {
   width: 100%;
 }
 
-.card-cat-paw {
-  position: absolute;
-  z-index: 0;
-  width: 68px;
-  height: 54px;
-  color: color-mix(in srgb, var(--nk-pink) 24%, transparent);
-}
-
-.card-cat-paw-top {
-  top: 20px;
-  right: 26px;
-  transform: rotate(18deg);
-}
-
-/* 四段进度条：当前段走点亮 --nk-lit，已完成走 --nk-ok */
+/* 四段进度条：已完成走点亮 --nk-lit + 规范猫爪记号（§3.3 踩爪印），当前段点亮留序号，未完成空心圆；走过的连线用 --nk-primary */
 .segment-progress {
   position: relative;
   display: flex;
@@ -1405,19 +1270,44 @@ select {
   justify-content: space-between;
   margin: 0 auto var(--nk-s-4);
   isolation: isolate;
+  --vi-progress-segments: 0;
+}
+
+.segment-progress:has(span[data-step="1"].completed) {
+  --vi-progress-segments: 1;
+}
+
+.segment-progress:has(span[data-step="2"].completed) {
+  --vi-progress-segments: 2;
+}
+
+.segment-progress:has(span[data-step="3"].completed) {
+  --vi-progress-segments: 3;
+}
+
+.segment-progress::before,
+.segment-progress::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 17px;
+  border-radius: var(--nk-r-pill);
+  transform: translateY(-50%);
+  pointer-events: none;
 }
 
 .segment-progress::before {
-  position: absolute;
   right: 17px;
-  left: 17px;
-  top: 50%;
   height: 2px;
-  border-radius: var(--nk-r-pill);
   background: var(--nk-line-strong);
   opacity: .55;
-  content: "";
-  transform: translateY(-50%);
+}
+
+.segment-progress::after {
+  width: calc((100% - 34px) * var(--vi-progress-segments, 0) / 3);
+  height: var(--nk-lit-stroke);
+  background: var(--nk-primary);
+  transition: width var(--nk-t-slow) var(--nk-ease);
 }
 
 .segment-progress span {
@@ -1439,6 +1329,28 @@ select {
     transform var(--nk-t-base) var(--nk-ease);
 }
 
+.segment-progress span::before,
+.segment-progress span::after {
+  content: "";
+  position: absolute;
+  inset: 6px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--nk-t-lit) ease;
+}
+
+.segment-progress span::before {
+  background: var(--nk-on-lit-mark-shadow, transparent);
+  -webkit-mask: var(--nk-paw-shadow-mask) center / contain no-repeat;
+          mask: var(--nk-paw-shadow-mask) center / contain no-repeat;
+}
+
+.segment-progress span::after {
+  background: var(--nk-on-lit-mark);
+  -webkit-mask: var(--nk-paw-mask) center / contain no-repeat;
+          mask: var(--nk-paw-mask) center / contain no-repeat;
+}
+
 .segment-progress span.active,
 .segment-progress span.current {
   border-color: transparent;
@@ -1449,17 +1361,42 @@ select {
 }
 
 .segment-progress span.completed {
-  border-color: var(--nk-ok);
-  color: var(--nk-ok);
-  background: var(--nk-surface-solid);
-  box-shadow: 0 0 0 3px var(--nk-ok-soft);
+  border-color: transparent;
+  color: var(--nk-on-lit);
+  background: var(--nk-lit) border-box;
+  box-shadow: var(--nk-lit-glow);
+  transform: none;
   font-size: 0;
 }
 
+.segment-progress span.completed::before,
 .segment-progress span.completed::after {
-  content: "✓";
-  font-size: var(--nk-fs-sm);
-  font-weight: 500;
+  opacity: 1;
+}
+
+.segment-progress span.completed.is-paw-stamped {
+  background-image:
+    linear-gradient(90deg, transparent, color-mix(in srgb, #fff calc(min(1, var(--nk-wash) * 6, (1 - var(--nk-wash)) * 4) * var(--nk-wash-front-a, 0) * 100%), transparent), transparent),
+    var(--nk-lit);
+  background-repeat: no-repeat;
+  background-size: var(--nk-wash-front-w, 40px) 100%, 100% 100%;
+  background-position: calc(var(--nk-wash) * 100% + (var(--nk-wash) - .5) * var(--nk-wash-front-w, 40px)) 0, 0 0;
+  background-origin: border-box;
+  animation-name: var(--nk-lit-fx, nk-wash), nk-paw-press;
+  animation-duration: var(--nk-t-fx), var(--nk-t-paw-press);
+  animation-timing-function: var(--nk-ease-fx), cubic-bezier(.3, 0, .3, 1);
+  animation-delay: var(--nk-paw-fx-delay, 0ms), calc(var(--nk-t-paw) * .72);
+  animation-fill-mode: forwards, none;
+  filter: brightness(calc(1 + var(--nk-flare) * var(--nk-flare-gain)));
+  box-shadow: 0 0 0 calc((1 - var(--nk-flare)) * var(--nk-flare-ring)) color-mix(in srgb, var(--nk-lit-a) calc(var(--nk-flare) * var(--nk-flare-ring-a) * 100%), transparent), var(--nk-lit-glow);
+}
+
+.segment-progress span.completed.is-paw-stamped::after {
+  animation: nk-paw-stamp var(--nk-t-paw) var(--nk-ease-paw) both;
+}
+
+.segment-progress span.completed.is-paw-stamped::before {
+  animation: nk-paw-shade var(--nk-t-paw) var(--nk-ease-paw) both;
 }
 
 .step-count {
@@ -1871,7 +1808,11 @@ select {
   text-align: left;
 }
 
-/* 过滤总开关：56×26 胶囊 + 点亮底 + 粉肉垫滑钮（与 .nk-switch 完全一致） */
+/* 过滤总开关由 NekoUI.createSwitch 接管为 .nk-switch；保留极简无 JS 兜底与静态焦点环契约 */
+.filter-row > .nk-switch {
+  align-self: center;
+}
+
 .switch {
   position: relative;
   display: inline-block;
@@ -1903,94 +1844,8 @@ select {
   inset: 0;
   border-radius: var(--nk-r-pill);
   border: var(--nk-stroke) solid var(--nk-edge);
-  --nk-wash: 0;
-  background:
-    linear-gradient(90deg, transparent, color-mix(in srgb, #fff calc(min(1, var(--nk-wash) * 6, (1 - var(--nk-wash)) * 4) * var(--nk-wash-front-a, 0) * 100%), transparent), transparent) calc(var(--nk-wash) * 100% + (var(--nk-wash) - .5) * var(--nk-wash-front-w, 40px)) 0 / var(--nk-wash-front-w, 40px) 100% no-repeat border-box,
-    var(--nk-lit) 0 0 / calc(var(--nk-wash) * 100%) 100% no-repeat border-box,
-    var(--nk-groove);
+  background: var(--nk-groove);
   cursor: pointer;
-  transition: --nk-wash var(--nk-t-lit) var(--nk-ease-lit), border-color var(--nk-t-base) ease,
-    box-shadow var(--nk-t-base) ease, filter var(--nk-t-base) ease;
-}
-
-.switch-track::after {
-  content: "";
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 26px;
-  height: 19px;
-  border-radius: 10px;
-  background: var(--nk-knob);
-  box-shadow: var(--nk-shadow-1);
-  transition: transform var(--nk-t-knob) var(--nk-ease-lit), width var(--nk-t-base) var(--nk-ease),
-    left var(--nk-t-base) var(--nk-ease), background-color var(--nk-t-base) ease;
-}
-
-.switch-track::before {
-  content: "";
-  position: absolute;
-  z-index: 1;
-  top: 2px;
-  left: 2px;
-  width: 26px;
-  height: 19px;
-  pointer-events: none;
-  background: var(--nk-pink);
-  opacity: 0;
-  -webkit-mask: var(--nk-paw-mask) center / 13px 13px no-repeat;
-          mask: var(--nk-paw-mask) center / 13px 13px no-repeat;
-  transition: transform var(--nk-t-knob) var(--nk-ease-lit), width var(--nk-t-base) var(--nk-ease),
-    left var(--nk-t-base) var(--nk-ease), opacity var(--nk-t-lit) ease;
-}
-
-.switch input:active:not(:disabled) + .switch-track::after,
-.switch input:active:not(:disabled) + .switch-track::before {
-  width: 31px;
-}
-
-.switch input:checked:active:not(:disabled) + .switch-track::after,
-.switch input:checked:active:not(:disabled) + .switch-track::before {
-  left: -3px;
-}
-
-.switch-track.is-just-lit {
-  animation: var(--nk-lit-fx, nk-wash) var(--nk-t-fx) var(--nk-ease-fx) both;
-  transition: --nk-wash var(--nk-t-lit) var(--nk-ease-lit), border-color var(--nk-t-base);
-  filter: brightness(calc(1 + var(--nk-flare) * var(--nk-flare-gain))) !important;
-  box-shadow: 0 0 0 calc((1 - var(--nk-flare)) * var(--nk-flare-ring)) color-mix(in srgb, var(--nk-lit-a) calc(var(--nk-flare) * var(--nk-flare-ring-a) * 100%), transparent), var(--nk-lit-glow) !important;
-}
-
-.switch input:checked + .switch-track {
-  --nk-wash: 1;
-  border-color: transparent;
-  box-shadow: var(--nk-lit-glow);
-}
-
-.switch input:checked + .switch-track::after {
-  transform: translateX(23px);
-  background: var(--nk-knob-on);
-}
-
-.switch input:checked + .switch-track::before {
-  transform: translateX(23px);
-  opacity: 1;
-}
-
-.switch:hover input:not(:disabled) + .switch-track {
-  border-color: var(--nk-primary);
-  box-shadow: var(--nk-hover-ring), 0 0 0 4px var(--nk-primary-soft);
-}
-
-.switch:hover input:checked:not(:disabled) + .switch-track {
-  border-color: transparent;
-  filter: var(--nk-hover);
-  box-shadow: var(--nk-hover-ring), 0 0 0 4px var(--nk-primary-soft), var(--nk-lit-glow);
-}
-
-.switch input:disabled + .switch-track {
-  cursor: not-allowed;
-  opacity: .5;
 }
 
 /* ---------- 按钮层级：全部直接基于 neko-ui.css .nk-btn 家族，本页只留尺寸微调与静态契约兜底 ---------- */
@@ -2526,18 +2381,6 @@ body.nk-standalone-page .voice-identity-guide-notes > summary:focus-visible {
     padding-left: 16px;
   }
 
-  .card-cat-paw-top {
-    top: 12px;
-    right: 10px;
-    opacity: .72;
-  }
-
-  .enrollment-card h2 {
-    max-width: calc(100% - 34px);
-    margin-right: auto;
-    margin-left: auto;
-  }
-
   .voice-prompt {
     margin-top: 16px;
     padding: 14px 16px;
@@ -2558,6 +2401,7 @@ body.nk-standalone-page .voice-identity-guide-notes > summary:focus-visible {
 
 @media (prefers-reduced-motion: reduce) {
   .voice-identity-page .voice-identity-header::after,
+  .brand-star,
   .status-card,
   .resource-card,
   .resource-progress-panel:not([hidden]),
@@ -2566,7 +2410,9 @@ body.nk-standalone-page .voice-identity-guide-notes > summary:focus-visible {
   .profile-card:not([hidden]),
   .verification-result:not([hidden]),
   .voice-prompt:not([hidden]),
-  .status-dot.ready,
+  .segment-progress span.completed.is-paw-stamped,
+  .segment-progress span.completed.is-paw-stamped::before,
+  .segment-progress span.completed.is-paw-stamped::after,
   .status-card p.is-swapping,
   .voice-prompt.is-swapping,
   .capture-status:not([hidden]),
@@ -2618,20 +2464,13 @@ body.nk-standalone-page .voice-identity-guide-notes > summary:focus-visible {
   .capture-status[hidden],
   .verification-result,
   .verification-result[hidden],
+  .segment-progress::after,
+  .segment-progress span,
+  .segment-progress span::before,
+  .segment-progress span::after,
   .status-dot,
   .resource-card,
-  .resource-summary,
-  .switch-track,
-  .switch-track::before,
-  .switch-track::after {
-    transition: none !important;
-  }
-
-  .readiness-card input[type="range"]::-webkit-slider-thumb {
-    transition: none !important;
-  }
-
-  .readiness-card input[type="range"]::-moz-range-thumb {
+  .resource-summary {
     transition: none !important;
   }
 

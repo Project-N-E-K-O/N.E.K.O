@@ -23,15 +23,7 @@
     <main class="voice-identity-shell container">
         <header class="voice-identity-header container-header page-title-bar">
             <div class="voice-identity-brand">
-                <span class="brand-cat-paw" aria-hidden="true">
-                    <svg viewBox="0 0 44 36" focusable="false">
-                        <ellipse cx="22" cy="24" rx="10" ry="8"></ellipse>
-                        <circle cx="9" cy="12" r="4"></circle>
-                        <circle cx="18" cy="7" r="4"></circle>
-                        <circle cx="28" cy="7" r="4"></circle>
-                        <circle cx="37" cy="12" r="4"></circle>
-                    </svg>
-                </span>
+                <span class="brand-star nk-star nk-star--mark nk-star--idle" aria-hidden="true"></span>
                 <h2 data-i18n="voiceIdentity.pageTitle" data-i18n-aria="voiceIdentity.pageTitle" aria-label="Owner 声纹" data-text="Owner 声纹">Owner 声纹</h2>
             </div>
             <div class="neko-window-controls">
@@ -96,7 +88,7 @@
                         <div>
                             <h2 id="voice-filter-title" data-i18n="voiceIdentity.filterLabel">Owner 声纹过滤</h2>
                             <p id="voice-filter-help" data-i18n="voiceIdentity.filterHelp">
-                                声纹验证通过后激活对话；若已配置本地唤醒词且检测器就绪，命中也可直接激活，无需确认说话人身份。激活期间可直接接话，也会接收附近其他人的声音；连续 30 秒无人声后重新等待激活。
+                                识别到你的声音或唤醒词后开启对话，30 秒无人声后重新等待
                             </p>
                         </div>
                         <label class="switch">
@@ -119,7 +111,7 @@
                 <section class="resource-card" id="voice-identity-resource-card" aria-labelledby="voice-resource-title">
                     <div class="resource-header-row">
                         <h2 class="resource-card-title" id="voice-resource-title" data-i18n="voiceIdentity.resourceSettingsTitle">资源与唤醒设置</h2>
-                        <button type="button" class="secondary-button nk-btn nk-btn--ghost nk-btn--sm" id="voice-identity-input-settings" aria-controls="voice-identity-input-setup" aria-expanded="false" data-i18n="voiceIdentity.inputSettings" hidden>麦克风设置</button>
+                        <button type="button" class="secondary-button nk-btn nk-btn--secondary nk-btn--sm" id="voice-identity-input-settings" aria-controls="voice-identity-input-setup" aria-expanded="false" data-i18n="voiceIdentity.inputSettings" hidden>麦克风设置</button>
                     </div>
                     <div class="resource-overview">
                         <div id="voice-identity-resource-overview">
@@ -196,15 +188,6 @@
 
                 <section class="enrollment-card" id="voice-identity-enrollment"
                     aria-labelledby="voice-identity-step-title">
-                    <span class="card-cat-paw card-cat-paw-top" aria-hidden="true">
-                        <svg viewBox="0 0 44 36" focusable="false">
-                            <ellipse cx="22" cy="24" rx="10" ry="8"></ellipse>
-                            <circle cx="9" cy="12" r="4"></circle>
-                            <circle cx="18" cy="7" r="4"></circle>
-                            <circle cx="28" cy="7" r="4"></circle>
-                            <circle cx="37" cy="12" r="4"></circle>
-                        </svg>
-                    </span>
                     <div class="enrollment-copy">
                         <div class="segment-progress" id="voice-identity-progress" role="list"
                             data-i18n-aria="voiceIdentity.progressLabel" aria-label="四段录入进度">
@@ -216,7 +199,7 @@
                         <p class="step-count" id="voice-identity-step-count" aria-live="polite"
                             aria-atomic="true"></p>
                         <p class="eyebrow" id="voice-identity-eyebrow"
-                            data-i18n="voiceIdentity.localOnly">所有音频都在本地服务中处理</p>
+                            data-i18n="voiceIdentity.localOnly" hidden>所有音频都在本地服务中处理</p>
                         <h2 id="voice-identity-step-title" tabindex="-1"
                             data-i18n="voiceIdentity.privacyTitle">请录制三段参考和一段验证录音</h2>
                         <p id="voice-identity-step-body" class="enrollment-help" hidden></p>
@@ -285,7 +268,7 @@
         </div>
         <div class="voice-identity-guide-body" tabindex="0">
             <p class="voice-identity-guide-lead" data-i18n="voiceIdentity.privacyBody">
-                录下你的声音特征后，她能认出是你说话来激活对话（激活期间也可能收到附近其他声音）。录音会发送到运行本页 N.E.K.O. 后端的主机处理，校验通过后只加密保存声纹，不留原始录音。
+                录下你的声音特征后，她能认出是你说话来激活对话（激活期间也可能收到附近其他声音）。录音只在运行 N.E.K.O. 的电脑上处理，校验通过后仅加密保存声纹，不留原始录音。
             </p>
             <ol class="voice-identity-guide-steps">
                 <li data-nk-highlight-refs data-i18n="voiceIdentity.setupGuideResources">首次使用请先点击「检查资源」，准备好本地声纹识别组件。</li>

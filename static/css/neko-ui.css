@@ -59,6 +59,8 @@
      新面板不要自己拼字号字重，用这几个角色：font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); */
   --nk-type-title: var(--nk-fw-title) var(--nk-fs-xl)/1.25 var(--nk-font-display);   /* 面板标题：一屏一处 */
   --nk-type-title-track: calc(var(--nk-ls) * .2em);
+  --nk-type-page-title: var(--nk-fw-title) var(--nk-fs-xl)/1.25 var(--nk-font-display); /* 独立页页头标题：常含中英混排，字距比面板标题收紧 */
+  --nk-type-page-title-track: calc(var(--nk-ls) * .06em);
   --nk-type-row: 500 var(--nk-fs-md)/1.4 var(--nk-font);                              /* 一行设置的名字、列表里的名字、子窗标题 */
   --nk-type-row-track: calc(var(--nk-ls) * .1em);
   --nk-type-hint: var(--nk-fw-text) var(--nk-fs-sm)/1.55 var(--nk-font);              /* 名字下面的说明 */
@@ -136,7 +138,7 @@
   --nk-breathe-depth: .3;      /* 最暗的时候，折光图是最浓时的这么多 */
   --nk-nudge-fx: nk-nudge-wash;        /* 待办主按钮引导：晴窗是「漫」（同源 nk-wash 水平柔光），星辉是「点」（原位暖金柔光呼吸） */
   --nk-nudge-star-fx: nk-nudge-twinkle; /* 晴窗的星只轻轻转四分之一圈不放大；星辉是 nk-nudge-blink 轻闪星芒 */
-  --nk-t-nudge: 4.2s;
+  --nk-t-nudge: 8s;
   --nk-drop-shift: -8px;       /* 下拉菜单向下垂落距离（从触发框下沿展开，不反向往上飘） */
   /* 悬停和按下 */
   --nk-hover: brightness(1.06);            /* 悬停：慢慢变亮一点，不位移。用法 filter: var(--nk-hover) */
@@ -181,6 +183,12 @@
   --nk-primary-ink-base: #215f97;       /* 同上。晴空玻璃里会把 --nk-primary-ink 换成图标色，卡片再用这个换回来 */
   --nk-icon: #3a86c5;                      /* 美术：晴空玻璃上的图标、圆钮里的图标（不是文字，3:1 就够） */
   --nk-primary-soft: rgb(64 197 241 / .18);
+  --nk-tonal-hover-bg: rgb(64 197 241 / .28);
+  --nk-tonal-active-bg: rgb(64 197 241 / .34);
+  --nk-tonal-hover-ink: var(--nk-ink-ice);
+  --nk-tonal-active-ink: var(--nk-ink-ice);
+  --nk-tonal-hover-filter: none;
+  --nk-tonal-active-filter: none;
   --nk-on-primary: var(--nk-on-lit);       /* 旧名字：现在点亮的东西上面都用 --nk-on-lit */
 
   /* 粉和星 */
@@ -246,6 +254,12 @@
   --nk-ok: #0f7550;      --nk-ok-soft: rgb(31 158 110 / .14);
   --nk-warn: #8f5606;    --nk-warn-soft: rgb(230 160 40 / .18);
   --nk-danger: #b02240;  --nk-danger-soft: rgb(214 58 87 / .12);   /* 调：危险按钮的字压在自己的浅底上，按晴空、冰晶、内容卡量到 4.5 以上 */
+  --nk-danger-hover-bg: rgb(214 58 87 / .18);
+  --nk-danger-active-bg: rgb(214 58 87 / .24);
+  --nk-danger-hover-ink: color-mix(in srgb, var(--nk-danger) 80%, var(--nk-ink-ice));
+  --nk-danger-active-ink: color-mix(in srgb, var(--nk-danger) 76%, var(--nk-ink-ice));
+  --nk-danger-hover-filter: none;
+  --nk-danger-active-filter: none;
   --nk-badge: #ff4d70;
   /* 状态点（头像角上的小圆点）：在线、等待或离开、离线。日夜同一组 */
   --nk-dot-ok: #32c777;  --nk-dot-warn: #f4b53d;  --nk-dot-off: #aab4c7;
@@ -332,6 +346,12 @@
   --nk-primary-ink-base: #ffd88a;
   --nk-icon: #c9c4ee;
   --nk-primary-soft: rgb(255 208 116 / .18);
+  --nk-tonal-hover-bg: rgb(255 208 116 / .22);
+  --nk-tonal-active-bg: rgb(255 208 116 / .26);
+  --nk-tonal-hover-ink: initial;
+  --nk-tonal-active-ink: initial;
+  --nk-tonal-hover-filter: var(--nk-hover);
+  --nk-tonal-active-filter: var(--nk-hover);
   --nk-on-primary: var(--nk-on-lit);
 
   /* 粉和星 */
@@ -392,6 +412,12 @@
   --nk-ok: #7ee2b4;      --nk-ok-soft: rgb(126 226 180 / .16);
   --nk-warn: #ffd07e;    --nk-warn-soft: rgb(255 208 126 / .16);
   --nk-danger: #ff97a9;  --nk-danger-soft: rgb(255 143 163 / .16);
+  --nk-danger-hover-bg: rgb(255 143 163 / .18);
+  --nk-danger-active-bg: rgb(255 143 163 / .20);
+  --nk-danger-hover-ink: var(--nk-danger);
+  --nk-danger-active-ink: var(--nk-danger);
+  --nk-danger-hover-filter: var(--nk-hover);
+  --nk-danger-active-filter: var(--nk-hover);
   --nk-badge: #ff5f7e;
   --nk-boost: #ffb85c;
   --nk-knob: #dcd9f5;
@@ -429,6 +455,8 @@
   --nk-primary-ink-base: #f5d488;
   --nk-icon: #d6c8a6;                      /* 香槟色：晴空那一种玻璃上的图标 */
   --nk-primary-soft: rgb(240 192 98 / .16);
+  --nk-tonal-hover-bg: rgb(240 192 98 / .22);
+  --nk-tonal-active-bg: rgb(240 192 98 / .26);
   --nk-on-primary: var(--nk-on-lit);
 
   /* 粉和星 */
@@ -490,6 +518,10 @@
   --nk-ok: #86dcae;      --nk-ok-soft: rgb(134 220 174 / .16);
   --nk-warn: #ffb46a;    --nk-warn-soft: rgb(255 180 106 / .16);
   --nk-danger: #ff9a90;  --nk-danger-soft: rgb(255 154 144 / .16);
+  --nk-danger-hover-bg: rgb(255 154 144 / .18);
+  --nk-danger-active-bg: rgb(255 154 144 / .20);
+  --nk-danger-hover-ink: var(--nk-danger);
+  --nk-danger-active-ink: var(--nk-danger);
   --nk-badge: #ff5f6e;
   --nk-boost: #ff9a4a;
   --nk-knob: #d8d0c2;
@@ -498,7 +530,9 @@
 }
 
 /* ---------- 2. 基础 ---------- */
-:root {
+/* 仅限独立页与 .nk 折叠组件开启关键字尺寸插值，避免影响 index.html / chat.html 的全局行为 */
+body.nk-standalone-page,
+.nk details {
   interpolate-size: allow-keywords;
 }
 .nk, .nk * , .nk *::before, .nk *::after { box-sizing: border-box; }
@@ -745,15 +779,29 @@
   color: var(--nk-tonal-ink, var(--nk-primary-ink));
   background: var(--nk-primary-soft);
 }
-:root .nk-btn--tonal:hover { background: color-mix(in srgb, var(--nk-primary) 28%, transparent); filter: none; }
-:root .nk-btn--tonal:active { background: color-mix(in srgb, var(--nk-primary) 34%, transparent); filter: none; }
-:root:not([data-theme="dark"]) .nk-btn--tonal:hover,
-:root:not([data-theme="dark"]) .nk-btn--tonal:active { color: var(--nk-ink); }
+:root .nk-btn--tonal:hover {
+  background: var(--nk-tonal-hover-bg);
+  color: var(--nk-tonal-hover-ink, var(--nk-tonal-ink, var(--nk-primary-ink)));
+  filter: var(--nk-tonal-hover-filter, var(--nk-hover));
+}
+:root .nk-btn--tonal:active {
+  background: var(--nk-tonal-active-bg);
+  color: var(--nk-tonal-active-ink, var(--nk-tonal-ink, var(--nk-primary-ink)));
+  filter: var(--nk-tonal-active-filter, var(--nk-hover));
+}
 :root .nk-btn--ghost { color: var(--nk-ink-2); }
 :root .nk-btn--ghost:hover { background: var(--nk-primary-soft); filter: none; box-shadow: none; }
 :root .nk-btn--danger { color: var(--nk-danger); background: var(--nk-danger-soft); border-color: transparent; }
-:root .nk-btn--danger:hover { background: color-mix(in srgb, var(--nk-danger) 20%, transparent); filter: none; }
-:root .nk-btn--danger:active { background: color-mix(in srgb, var(--nk-danger) 26%, transparent); filter: none; }
+:root .nk-btn--danger:hover {
+  background: var(--nk-danger-hover-bg);
+  color: var(--nk-danger-hover-ink, var(--nk-danger));
+  filter: var(--nk-danger-hover-filter, var(--nk-hover));
+}
+:root .nk-btn--danger:active {
+  background: var(--nk-danger-active-bg);
+  color: var(--nk-danger-active-ink, var(--nk-danger));
+  filter: var(--nk-danger-active-filter, var(--nk-hover));
+}
 /* 禁用的主按钮不点亮：点亮是「开着、可用、本屏最重要的那一个」，点不了的东西不该亮着。和禁用的次要按钮一个样子
    （抬起一层的底、细边、主色的字、整颗 .45），角上没有星，右上角恢复圆角。正在执行中的（刚被点亮、aria-busy、is-loading）不算，保持点亮。
    选择器带 :root：要压过上面右上角直角的 !important，夜间还要压过 dark-mode.css 里给所有按钮的规则 */
@@ -1398,11 +1446,7 @@
 .nk-status--ok { color: var(--nk-ok); }       .nk-status--ok::before { background: var(--nk-ok); box-shadow: 0 0 0 3px var(--nk-ok-soft); }
 .nk-status--warn { color: var(--nk-warn); }   .nk-status--warn::before { background: var(--nk-warn); box-shadow: 0 0 0 3px var(--nk-warn-soft); }
 .nk-status--danger { color: var(--nk-danger); } .nk-status--danger::before { background: var(--nk-danger); box-shadow: 0 0 0 3px var(--nk-danger-soft); }
-/* 独立状态圆点：运行中 / 已激活态柔和呼吸，避免像贴死在卡片上的静态圆点 */
-@keyframes nk-status-pulse {
-  0%, 100% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--nk-status-dot-color, var(--nk-dot-ok)) 24%, transparent); }
-  50% { box-shadow: 0 0 0 9px color-mix(in srgb, var(--nk-status-dot-color, var(--nk-dot-ok)) 6%, transparent); }
-}
+/* 独立状态圆点：无交互时保持静止，仅在状态切换时平滑过渡颜色与柔晕 */
 .nk-status-dot {
   flex: none;
   width: 10px;
@@ -1416,7 +1460,6 @@
   --nk-status-dot-color: var(--nk-dot-ok);
   background: var(--nk-dot-ok);
   box-shadow: 0 0 0 5px color-mix(in srgb, var(--nk-dot-ok) 22%, transparent);
-  animation: nk-status-pulse 3.4s ease-in-out infinite;
 }
 .nk-status-dot--warn {
   --nk-status-dot-color: var(--nk-dot-warn);
@@ -1643,8 +1686,8 @@
 @keyframes nk-rise { from { opacity: 0; translate: 0 var(--nk-rise-shift, 14px); } }
 /* 下拉菜单 / 折叠内容向下垂落展开：从触发器下沿出发，不反向从下往上飘 */
 @keyframes nk-dropdown-in { from { opacity: 0; translate: 0 var(--nk-drop-shift, -8px); } }
-/* 面板与子区块动态显隐入场：轻淡入 + 微幅位移（不改布局尺寸） */
-@keyframes nk-panel-reveal { from { opacity: 0; translate: 0 8px; } }
+/* 面板与子区块动态显隐入场：晴窗随 --nk-rise-shift 轻浮淡入，星辉零位移原位显影（不改布局尺寸） */
+@keyframes nk-panel-reveal { from { opacity: 0; translate: 0 var(--nk-rise-shift, 0px); } }
 /* 列表/容器换内容柔和过渡：晴窗随 --nk-rise-shift 轻浮淡入，星辉零位移原位显影（叠 --nk-rise-extra: nk-ignite） */
 @keyframes nk-content-swap { from { opacity: 0; translate: 0 calc(var(--nk-rise-shift, 14px) * .45); } }
 .nk-swap-leaving {
@@ -1704,12 +1747,12 @@
      右上角金星静歇后按 nk-star-blink 轻闪一下星芒再落回。
    悬停、聚焦、禁用、加载中、播 is-just-lit 点亮光效或弹窗打开时自动静止，完全让位于原版交互动效。 */
 @keyframes nk-nudge-wash {
-  0%, 56% { --nk-nudge-wash: 0; }
-  94%, 100% { --nk-nudge-wash: 1; }
+  0%, 72% { --nk-nudge-wash: 0; }
+  95%, 100% { --nk-nudge-wash: 1; }
 }
 @keyframes nk-nudge-twinkle {
-  0%, 56% { transform: rotate(0deg) scale(1); filter: drop-shadow(0 0 0 transparent); }
-  88%, 100% { transform: rotate(90deg) scale(1); filter: drop-shadow(0 0 0 transparent); }
+  0%, 72% { transform: rotate(0deg) scale(1); filter: drop-shadow(0 0 0 transparent); }
+  92%, 100% { transform: rotate(90deg) scale(1); filter: drop-shadow(0 0 0 transparent); }
 }
 @keyframes nk-nudge-glow {
   0%, 100% { box-shadow: var(--nk-lit-shadow), 0 0 10px color-mix(in srgb, var(--nk-lit-a) 26%, transparent); }
@@ -1733,13 +1776,13 @@
   background-repeat: no-repeat;
   background-origin: border-box;
   animation-name: var(--nk-nudge-fx, nk-nudge-wash);
-  animation-duration: var(--nk-t-nudge, 4.2s);
+  animation-duration: var(--nk-t-nudge, 8s);
   animation-timing-function: var(--nk-ease);
   animation-iteration-count: infinite;
 }
 :root:not(:has(dialog[open], .modal-overlay.show, .modal-backdrop:not([hidden]))) .nk-btn--primary.nk-nudge:not(:disabled):not([aria-busy="true"]):not(.is-loading):not(.is-just-lit):not(:hover):not(:focus-visible)::after {
   animation-name: var(--nk-nudge-star-fx, nk-nudge-twinkle);
-  animation-duration: var(--nk-t-nudge, 4.2s);
+  animation-duration: var(--nk-t-nudge, 8s);
   animation-timing-function: var(--nk-ease);
   animation-iteration-count: infinite;
 }
@@ -1778,7 +1821,8 @@
 }
 /* 已经处于点亮态的主按钮被点击时，保留底层完整 --nk-lit 渐变（避免白字短暂落在空白底上），
    由同源 nk-wash 的 90deg 水平柔光完整漫过按钮表面，星辉则照常走 nk-flare + 迸星芒 + 散开星点。 */
-:root :is(.nk-btn--primary, .modal-btn-primary).is-just-lit {
+:root .nk-btn--primary.is-just-lit,
+body.nk-standalone-page .modal-btn-primary.is-just-lit {
   background-size: calc(var(--nk-wash-front-w) * 1.6) 100%, 100% 100% !important;
   background-position: calc(var(--nk-wash) * 100% + (var(--nk-wash) - .5) * var(--nk-wash-front-w) * 1.6) 0, 0 0 !important;
   transition: opacity var(--nk-t-base) var(--nk-ease), transform var(--nk-t-fast) var(--nk-ease) !important;
@@ -1877,7 +1921,7 @@
   .nk-surface-enter, .nk-surface-leave, .nk-swap-enter { animation-duration: 0.01ms !important; }
   .nk-swap-leaving { transition-duration: 0.01ms !important; }
   .is-just-lit, .is-just-lit::before, .is-just-lit::after, .is-just-unlit, .is-just-unlit::before, .is-just-unlit::after, .nk-glass--breathe::before,
-  .nk-shell-enter::after, .nk-streak-enter::after, .nk-titlebar__title .nk-star, .nk-star--idle, .nk-nudge, .nk-nudge::after, .nk-status-dot--ok { animation: none !important; }
+  .nk-shell-enter::after, .nk-streak-enter::after, .nk-titlebar__title .nk-star, .nk-star--idle, .nk-nudge, .nk-nudge::after { animation: none !important; }
   .nk details::details-content,
   .nk details[open]::details-content { transition-duration: 0.01ms !important; transition-delay: 0s !important; }
   .nk *, .nk *::before, .nk *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
