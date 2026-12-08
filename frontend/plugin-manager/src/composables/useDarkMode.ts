@@ -1,28 +1,50 @@
-import { ref, onMounted, type Ref } from 'vue'
+import { ref, onMounted } from 'vue'
 
 const DARK_MODE_KEY = 'neko-dark-mode'
+const PALETTE_ATTRIBUTE = 'data-nk-palette'
+const PALETTE_EVENT = 'neko-palette-changed'
+const THEME_EVENT_ORIGIN = 'plugin-manager'
+
+const PALETTE_STORAGE_KEYS = {
+  light: 'neko-palette-light',
+  dark: 'neko-palette-dark',
+} as const
+
+export const LIGHT_PALETTES = ['qingchuang'] as const
+export const DARK_PALETTES = ['xinghui', 'blackgold'] as const
+
+export type ThemeBase = keyof typeof PALETTE_STORAGE_KEYS
+export type LightPaletteId = (typeof LIGHT_PALETTES)[number]
+export type DarkPaletteId = (typeof DARK_PALETTES)[number]
+export type PaletteId = LightPaletteId | DarkPaletteId
+
+const PALETTES_BY_BASE: Record<ThemeBase, readonly PaletteId[]> = {
+  light: LIGHT_PALETTES,
+  dark: DARK_PALETTES,
+}
+
 const isDark = ref(false)
+const palette = ref<PaletteId>('qingchuang')
+const sessionPalette: Record<ThemeBase, PaletteId | null> = {
+  light: null,
+  dark: null,
+}
+
+let shownPaletteId: PaletteId | null = null
+let blackgoldStylesLoaded = false
 let listenersRegistered = false
+
+function ensureBlackgoldStylesLoaded() {
+  if (blackgoldStylesLoaded || import.meta.env.VITEST) return
+  blackgoldStylesLoaded = true
+  void import('virtual:neko-ui-blackgold.css').catch(() => {
+    blackgoldStylesLoaded = false
+  })
+}
 let darkModeInitEpoch = 0
 // The host's mode is unknown while its bridge read is pending or after a bridge
 // write failed; a choice made then is sent to the host even if unchanged here.
 let hostModeUnconfirmed = false
-
-// Light/dark is shared with the main N.E.K.O app; each mode's palette is a
-// plugin-manager-only preference and never reaches the host bridge.
-const PALETTE_OPTIONS = {
-  light: ['neko', 'paper'],
-  dark: ['neko', 'graphite'],
-} as const
-type PaletteSlot = keyof typeof PALETTE_OPTIONS
-type Palette<S extends PaletteSlot> = (typeof PALETTE_OPTIONS)[S][number]
-export type LightPalette = Palette<'light'>
-export type DarkPalette = Palette<'dark'>
-const PALETTE_SLOTS = Object.keys(PALETTE_OPTIONS) as PaletteSlot[]
-const palettes: { [S in PaletteSlot]: Ref<Palette<S>> } = {
-  light: ref<LightPalette>('neko'),
-  dark: ref<DarkPalette>('neko'),
-}
 
 type NekoDarkModeBridge = {
   get?: () => boolean | Promise<boolean>
@@ -48,24 +70,65 @@ function writeStoredDarkMode(dark: boolean) {
   } catch {}
 }
 
-function paletteKey(slot: PaletteSlot) {
-  return `neko-plugin-manager-${slot}-palette`
-}
-
-function parsePalette<S extends PaletteSlot>(slot: S, value: string | null): Palette<S> {
-  const options: readonly string[] = PALETTE_OPTIONS[slot]
-  return value !== null && options.includes(value) ? (value as Palette<S>) : 'neko'
-}
-
-function readStoredPalette<S extends PaletteSlot>(slot: S): Palette<S> {
+function getSystemPrefersDark() {
   try {
-    return parsePalette(slot, localStorage.getItem(paletteKey(slot)))
+    return window.matchMedia('(prefers-color-scheme: dark)').matches
   } catch {
-    return 'neko'
+    return false
   }
 }
 
-function applyDarkMode(dark: boolean | null | undefined, options: { persist?: boolean } = {}) {
+function baseForPalette(id: string | null | undefined): ThemeBase | null {
+  if (!id) return null
+  if ((LIGHT_PALETTES as readonly string[]).includes(id)) return 'light'
+  if ((DARK_PALETTES as readonly string[]).includes(id)) return 'dark'
+  return null
+}
+
+function defaultPaletteFor(base: ThemeBase): PaletteId {
+  return base === 'dark' ? 'xinghui' : 'qingchuang'
+}
+
+function resolvePaletteFor(base: ThemeBase): PaletteId {
+  let stored: string | null = null
+  try {
+    stored = localStorage.getItem(PALETTE_STORAGE_KEYS[base])
+  } catch {
+    stored = null
+  }
+  const candidate = stored ?? sessionPalette[base]
+  if (candidate && PALETTES_BY_BASE[base].includes(candidate as PaletteId)) {
+    return candidate as PaletteId
+  }
+  return defaultPaletteFor(base)
+}
+
+function syncPaletteForBase(base: ThemeBase, options: { silent?: boolean } = {}): PaletteId {
+  const html = document.documentElement
+  const resolved = resolvePaletteFor(base)
+  if (resolved === 'blackgold') {
+    ensureBlackgoldStylesLoaded()
+  }
+  if (html.getAttribute(PALETTE_ATTRIBUTE) !== resolved) {
+    html.setAttribute(PALETTE_ATTRIBUTE, resolved)
+  }
+  palette.value = resolved
+  const changed = resolved !== shownPaletteId
+  shownPaletteId = resolved
+  if (changed && !options.silent) {
+    window.dispatchEvent(
+      new CustomEvent(PALETTE_EVENT, {
+        detail: { palette: resolved, base, origin: THEME_EVENT_ORIGIN },
+      }),
+    )
+  }
+  return resolved
+}
+
+function applyDarkMode(
+  dark: boolean | null | undefined,
+  options: { persist?: boolean; silentPalette?: boolean } = {},
+) {
   const resolvedDark = typeof dark === 'boolean' ? dark : getSystemPrefersDark()
   const html = document.documentElement
   if (resolvedDark) {
@@ -79,37 +142,7 @@ function applyDarkMode(dark: boolean | null | undefined, options: { persist?: bo
   if (options.persist !== false) {
     writeStoredDarkMode(resolvedDark)
   }
-}
-
-// Both palette attributes stay set whichever mode is active, so a light/dark
-// switch made by the main app or another window lands on the palette the user
-// picked here for that mode.
-function applyPalette<S extends PaletteSlot>(
-  slot: S,
-  palette: Palette<S>,
-  options: { persist?: boolean } = {}
-) {
-  const html = document.documentElement
-  const attribute = `data-${slot}-palette`
-  if (palette === 'neko') {
-    html.removeAttribute(attribute)
-  } else {
-    html.setAttribute(attribute, palette)
-  }
-  palettes[slot].value = palette
-  if (options.persist !== false) {
-    try {
-      localStorage.setItem(paletteKey(slot), palette)
-    } catch {}
-  }
-}
-
-function getSystemPrefersDark() {
-  try {
-    return window.matchMedia('(prefers-color-scheme: dark)').matches
-  } catch {
-    return false
-  }
+  syncPaletteForBase(resolvedDark ? 'dark' : 'light', { silent: options.silentPalette })
 }
 
 function setupThemeSyncListeners() {
@@ -119,15 +152,22 @@ function setupThemeSyncListeners() {
   listenersRegistered = true
 
   window.addEventListener('storage', (event) => {
-    const slot = PALETTE_SLOTS.find((candidate) => event.key === paletteKey(candidate))
-    if (slot) {
-      applyPalette(slot, parsePalette(slot, event.newValue), { persist: false })
+    if (event.key === null) {
+      sessionPalette.light = null
+      sessionPalette.dark = null
+      applyDarkMode(readStoredDarkMode(), { persist: false })
+      return
+    }
+    if (event.key === PALETTE_STORAGE_KEYS.light || event.key === PALETTE_STORAGE_KEYS.dark) {
+      const slot: ThemeBase = event.key === PALETTE_STORAGE_KEYS.dark ? 'dark' : 'light'
+      sessionPalette[slot] = null
+      syncPaletteForBase(isDark.value ? 'dark' : 'light')
       return
     }
     if (event.key !== DARK_MODE_KEY) {
       return
     }
-    if (event.newValue === null) {
+    if (event.newValue === null || event.newValue === '') {
       applyDarkMode(null, { persist: false })
       return
     }
@@ -135,10 +175,32 @@ function setupThemeSyncListeners() {
   })
 
   window.addEventListener('neko-theme-changed', (event: Event) => {
-    const detail = (event as CustomEvent<{ darkMode?: boolean }>).detail
-    if (detail && typeof detail.darkMode === 'boolean') {
+    const detail = (event as CustomEvent<{ darkMode?: boolean; origin?: string }>).detail
+    if (!detail || detail.origin === THEME_EVENT_ORIGIN) {
+      return
+    }
+    if (typeof detail.darkMode === 'boolean') {
       applyDarkMode(detail.darkMode, { persist: false })
     }
+  })
+
+  window.addEventListener(PALETTE_EVENT, (event: Event) => {
+    const detail = (
+      event as CustomEvent<{ palette?: string; base?: ThemeBase; origin?: string }>
+    ).detail
+    if (!detail || detail.origin === THEME_EVENT_ORIGIN) {
+      return
+    }
+    const incomingBase = baseForPalette(detail.palette)
+    if (incomingBase && detail.palette) {
+      sessionPalette[incomingBase] = detail.palette as PaletteId
+      const activeBase: ThemeBase = isDark.value ? 'dark' : 'light'
+      if (incomingBase === activeBase) {
+        syncPaletteForBase(activeBase, { silent: true })
+      }
+      return
+    }
+    syncPaletteForBase(isDark.value ? 'dark' : 'light', { silent: true })
   })
 
   try {
@@ -153,12 +215,15 @@ function setupThemeSyncListeners() {
 
 export function initDarkMode() {
   setupThemeSyncListeners()
+  sessionPalette.light = null
+  sessionPalette.dark = null
+  shownPaletteId = null
 
-  for (const slot of PALETTE_SLOTS) {
-    applyPalette(slot, readStoredPalette(slot), { persist: false })
-  }
   const saved = readStoredDarkMode()
-  applyDarkMode(saved !== null ? saved : getSystemPrefersDark(), { persist: saved !== null })
+  applyDarkMode(saved !== null ? saved : getSystemPrefersDark(), {
+    persist: saved !== null,
+    silentPalette: true,
+  })
 
   const bridge = getNekoDarkModeBridge()
   if (bridge && typeof bridge.get === 'function') {
@@ -184,7 +249,7 @@ export function initDarkMode() {
   }
 }
 
-function setDarkMode(dark: boolean) {
+export function setDarkMode(dark: boolean) {
   // An explicit choice wins over a bridge read that is still pending, so it is
   // saved and sent to the host even when the page already shows that mode.
   darkModeInitEpoch += 1
@@ -212,31 +277,46 @@ function setDarkMode(dark: boolean) {
     }
   }
 
-  window.dispatchEvent(new CustomEvent('neko-theme-changed', {
-    detail: { darkMode: dark },
-  }))
+  window.dispatchEvent(
+    new CustomEvent('neko-theme-changed', {
+      detail: { darkMode: dark, origin: THEME_EVENT_ORIGIN },
+    }),
+  )
 }
 
-function setLightPalette(palette: LightPalette) {
-  applyPalette('light', palette)
+export function toggleDarkMode() {
+  setDarkMode(!isDark.value)
 }
 
-function setDarkPalette(palette: DarkPalette) {
-  applyPalette('dark', palette)
+export function setPalette(id: PaletteId): boolean {
+  const targetBase = baseForPalette(id)
+  if (!targetBase) return false
+  sessionPalette[targetBase] = id
+  try {
+    localStorage.setItem(PALETTE_STORAGE_KEYS[targetBase], id)
+  } catch {}
+  const targetDark = targetBase === 'dark'
+  if (targetDark !== isDark.value) {
+    setDarkMode(targetDark)
+  } else {
+    syncPaletteForBase(targetBase)
+  }
+  return true
 }
 
 export function useDarkMode() {
   onMounted(() => {
     const html = document.documentElement
-    isDark.value = html.classList.contains('dark')
+    const dark = html.getAttribute('data-theme') === 'dark' || html.classList.contains('dark')
+    isDark.value = dark
+    syncPaletteForBase(dark ? 'dark' : 'light', { silent: true })
   })
 
   return {
     isDark,
-    lightPalette: palettes.light,
-    darkPalette: palettes.dark,
+    palette,
     setDarkMode,
-    setLightPalette,
-    setDarkPalette,
+    toggleDarkMode,
+    setPalette,
   }
 }

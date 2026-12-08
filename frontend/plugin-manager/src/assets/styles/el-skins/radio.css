@@ -1,0 +1,17 @@
+/** Element Plus Radio「晴窗与星辉」四芒星单选框皮肤（绝不用圆点，随 el-radio 按需共置）。 */
+:root .el-radio { --el-radio-text-color: var(--nk-ink-2); --el-radio-font-weight: 400; }
+:root .el-radio__inner { width: 20px; height: 20px; border: var(--nk-stroke) solid var(--nk-edge); background: var(--nk-surface-solid); transition: border-color var(--nk-t-base), box-shadow var(--nk-t-base); }
+:root .el-radio__input.is-checked .el-radio__inner { background: var(--nk-lit) border-box; border-color: transparent; box-shadow: var(--nk-lit-glow); }
+:root .el-radio__inner::after { width: 11px; height: 11px; border-radius: 0; background: var(--nk-on-lit); mask: var(--nk-star-mask) center / contain no-repeat; transform: translate(-50%, -50%) scale(0); transition: transform var(--nk-t-fast) var(--nk-ease); }
+:root .el-radio__input.is-checked .el-radio__inner::after { transform: translate(-50%, -50%) scale(1); }
+:root .el-radio__inner.is-just-lit {
+  background: var(--nk-lit) border-box !important;
+  filter: brightness(calc(1 + var(--nk-flare) * var(--nk-flare-gain))) !important;
+  box-shadow: 0 0 0 calc((1 - var(--nk-flare)) * var(--nk-flare-ring)) color-mix(in srgb, var(--nk-lit-a) calc(var(--nk-flare) * var(--nk-flare-ring-a) * 100%), transparent), var(--nk-lit-glow) !important;
+  animation: var(--nk-disc-fx, nk-bloom) var(--nk-t-fx) var(--nk-ease-fx) both !important;
+}
+:root .el-radio__inner.is-just-lit::after { animation: var(--nk-star-fx, nk-twinkle) var(--nk-t-glow) var(--nk-ease) both; }
+:root .el-radio__input.is-checked + .el-radio__label { color: var(--nk-ink); font-weight: 500; }
+@media (prefers-reduced-motion: reduce) {
+  :root :is(.el-radio__inner, .el-radio__inner::after) { transition: none !important; animation: none !important; }
+}

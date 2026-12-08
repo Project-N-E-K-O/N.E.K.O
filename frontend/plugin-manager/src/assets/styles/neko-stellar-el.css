@@ -1,0 +1,63 @@
+/**
+ * Element Plus 全局基础控件「晴窗与星辉」统一皮肤（零主题分叉）。
+ * 按需控件（switch / checkbox / radio / segmented / card / table / tabs / select / drawer / tag / alert / pawmark）
+ * 存放于 `./el-skins/*.css`，由 `vite.config.ts` 自动按组件共置加载。
+ */
+
+/* 1. 五档按钮（primary / tonal / secondary / ghost / danger） */
+:root .el-button {
+  border-radius: var(--nk-r-pill); border: var(--nk-stroke) solid var(--nk-edge);
+  background: var(--nk-surface-2); color: var(--nk-primary-ink-base);
+  font-family: var(--nk-font); font-weight: 500; letter-spacing: calc(var(--nk-ls, 1) * .1em);
+  transition: transform var(--nk-t-fast) var(--nk-ease), filter var(--nk-t-base), background-color var(--nk-t-base), border-color var(--nk-t-base), color var(--nk-t-base), box-shadow var(--nk-t-base);
+}
+:root .el-button > span { text-box: trim-both cap alphabetic; }
+:root .el-button:not(.is-disabled, [disabled]):hover { background: var(--nk-secondary-bg-hover); border-color: var(--nk-primary); color: var(--nk-primary-ink-base); filter: var(--nk-soft-btn-filter-hover); box-shadow: var(--nk-hover-ring); }
+:root .el-button:not(.is-disabled, [disabled]):active { transform: scale(var(--nk-press)); }
+:root .el-button:is(.is-disabled, [disabled]) { opacity: .45; }
+
+/* primary 复用 neko-ui.css `.nk-starcorner` 规则（含星角 + 星辉 3 火星） */
+:root .el-button--primary { --nk-starcorner-inset: var(--nk-stroke); --nk-starcorner-size: 8px; color: var(--nk-on-lit); background: var(--nk-lit) border-box; border-color: transparent; box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow); }
+:root .el-button--primary:not(.is-disabled, [disabled]):hover { color: var(--nk-on-lit); background: var(--nk-lit) border-box; border-color: transparent; filter: var(--nk-hover); box-shadow: var(--nk-hover-ring), var(--nk-lit-shadow), var(--nk-lit-glow); }
+:root .el-button--primary:not(.is-disabled, [disabled]):active { box-shadow: var(--nk-press-glow), var(--nk-lit-shadow), var(--nk-lit-glow); }
+:root .el-button--primary:is(.is-disabled, [disabled]):not(.is-just-lit, [aria-busy="true"], .is-loading) { background: var(--nk-surface-2); color: var(--nk-primary-ink-base); border-color: var(--nk-edge); box-shadow: none; border-top-right-radius: var(--nk-r-pill) !important; }
+:root .el-button--primary:is(.is-disabled, [disabled]):not(.is-just-lit, [aria-busy="true"], .is-loading)::after,
+:root .el-button:is(.is-plain, .is-text, .is-link, .is-circle)::after,
+:root .el-button:is(.is-plain, .is-text, .is-link, .is-circle)::before { display: none; }
+
+:root .el-button:is(.el-button--primary.is-plain, .nk-btn-tonal, .nk-btn--tonal) { background: var(--nk-primary-soft); border-color: transparent; color: var(--nk-tonal-ink, var(--nk-primary-ink-base)); box-shadow: none; border-top-right-radius: var(--nk-r-pill) !important; }
+:root .el-button:is(.el-button--primary.is-plain, .nk-btn-tonal, .nk-btn--tonal):not(.is-disabled, [disabled]):hover { background: var(--nk-tonal-bg-hover); border-color: transparent; color: var(--nk-tonal-ink, var(--nk-primary-ink-base)); }
+:root .el-button:is(.is-text, .is-link) { background: transparent; border-color: transparent; color: var(--nk-ink-2); box-shadow: none; border-top-right-radius: var(--nk-r-pill) !important; }
+:root .el-button:is(.is-text, .is-link):not(.is-disabled, [disabled]):hover { background: var(--nk-primary-soft); border-color: transparent; color: var(--nk-ink); filter: none; box-shadow: none; }
+:root .el-button--danger { background: var(--nk-danger-soft); border-color: transparent; color: var(--nk-danger); }
+:root .el-button--danger:not(.is-disabled, [disabled]):hover { background: var(--nk-danger-bg-hover); border-color: transparent; color: var(--nk-danger); }
+:root .el-button--danger:is(.is-text, .is-link) { background: transparent; }
+:root .el-button.is-circle { border-radius: 50% !important; }
+
+/* 2. 输入与编程式弹层（弹窗、下拉、提示条；晴窗浮起 14px，星辉不位移） */
+:root :is(.el-input__wrapper, .el-textarea__inner) { border-radius: var(--nk-r-ctl); background-color: var(--nk-surface-solid); box-shadow: 0 0 0 var(--nk-stroke) var(--nk-edge) inset; color: var(--nk-ink); transition: box-shadow var(--nk-t-base); }
+:root :is(.el-input__wrapper, .el-textarea__inner):is(:hover, :focus, .is-focus) { box-shadow: 0 0 0 var(--nk-stroke) var(--nk-primary) inset, 0 0 0 4px var(--nk-primary-soft); }
+:root :is(.el-input__inner, .el-textarea__inner)::placeholder { color: var(--nk-ink-3); }
+:root .el-overlay { background-color: var(--nk-scrim); }
+:root :is(.el-dialog, .el-message-box) {
+  background-color: var(--nk-surface-solid); background-image: var(--nk-glass-ice);
+  border: var(--nk-stroke) solid var(--nk-line-strong); box-shadow: var(--nk-shadow-2); color: var(--nk-ink);
+  --el-dialog-border-radius: var(--nk-r-popup); --el-messagebox-border-radius: var(--nk-r-popup);
+  animation-name: nk-rise, var(--nk-rise-extra, none); animation-duration: var(--nk-t-base), var(--nk-t-glow);
+  animation-timing-function: var(--nk-ease), ease-out; animation-fill-mode: both;
+}
+:root :is(.el-dialog__title, .el-message-box__title) { font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); color: var(--nk-ink); }
+:root .el-popper.is-light { background: var(--nk-surface-solid); border: 1px solid var(--nk-line-strong); border-radius: var(--nk-r-ctl); box-shadow: var(--nk-shadow-2); color: var(--nk-ink); }
+:root .el-dropdown-menu { background: transparent; padding: 4px; }
+:root .el-dropdown-menu__item { border-radius: var(--nk-r-row); color: var(--nk-ink-2); font-weight: 400; }
+:root .el-dropdown-menu__item:not(.is-disabled):hover { background: var(--nk-primary-soft); color: var(--nk-ink); }
+:root .el-message { border-radius: var(--nk-r-pill); background: var(--nk-surface-solid); border: var(--nk-stroke) solid var(--nk-line-strong); box-shadow: var(--nk-shadow-2); color: var(--nk-ink); }
+:root .el-message__content { color: var(--nk-ink); font-weight: 500; font-size: var(--nk-fs-sm); }
+:root .el-message--success .el-message__icon { color: var(--nk-ok); }
+:root .el-message--warning .el-message__icon { color: var(--nk-warn); }
+:root .el-message--error .el-message__icon { color: var(--nk-danger); }
+:root .el-message--info .el-message__icon { color: var(--nk-primary-ink); }
+
+@media (prefers-reduced-motion: reduce) {
+  :root :is(.el-button, .el-button::after, .el-dialog, .el-message-box) { transition: none !important; animation: none !important; }
+}

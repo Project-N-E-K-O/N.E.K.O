@@ -1,112 +1,27 @@
-/* color palette from <https://github.com/vuejs/theme> */
-:root {
-  --vt-c-white: #ffffff;
-  --vt-c-white-soft: #f8f8f8;
-  --vt-c-white-mute: #f2f2f2;
-
-  --vt-c-black: #181818;
-  --vt-c-black-soft: #222222;
-  --vt-c-black-mute: #282828;
-
-  --vt-c-indigo: #2c3e50;
-
-  --vt-c-divider-light-1: rgba(60, 60, 60, 0.29);
-  --vt-c-divider-light-2: rgba(60, 60, 60, 0.12);
-  --vt-c-divider-dark-1: rgba(84, 84, 84, 0.65);
-  --vt-c-divider-dark-2: rgba(84, 84, 84, 0.48);
-
-  --vt-c-text-light-1: var(--vt-c-indigo);
-  --vt-c-text-light-2: rgba(60, 60, 60, 0.66);
-  --vt-c-text-dark-1: var(--vt-c-white);
-  --vt-c-text-dark-2: rgba(235, 235, 235, 0.64);
-}
-
-/* semantic color variables for this project */
-:root {
-  --color-background: var(--vt-c-white);
-  --color-background-soft: var(--vt-c-white-soft);
-  --color-background-mute: var(--vt-c-white-mute);
-
-  --color-border: var(--vt-c-divider-light-2);
-  --color-border-hover: var(--vt-c-divider-light-1);
-
-  --color-heading: var(--vt-c-text-light-1);
-  --color-text: var(--vt-c-text-light-1);
-
-  --section-gap: 160px;
-}
-
-/* 暗色变量跟【应用自己的主题开关】（html.dark），不跟 prefers-color-scheme。
-
-   这里原先写的是 @media (prefers-color-scheme: dark) { :root { … } }——那是 Vue
-   脚手架模板带来的（见本文件首行的出处注释），它只看系统偏好。而本应用其余所有
-   暗色（Element Plus 变量、页头/侧栏/标题栏）都跟 html.dark。两个开关不同源，
-   "系统深色 + 应用里选浅色"时就会分叉：body 变 #181818，而卡片/标签仍是浅色，
-   于是半透明毛玻璃的页头叠在黑底上渲染成灰色（实测 rgb(174,174,174)，只有这一行
-   变色，不透明的卡片不受影响）。
-
-   改成 html.dark 后"跟随系统"的行为不丢：initDarkMode() 在没有用户偏好时会采用
-   系统偏好并给 <html> 加上 .dark（见 composables/useDarkMode.ts）。 */
-html.dark {
-  --color-background: var(--vt-c-black);
-  --color-background-soft: var(--vt-c-black-soft);
-  --color-background-mute: var(--vt-c-black-mute);
-
-  --color-border: var(--vt-c-divider-dark-2);
-  --color-border-hover: var(--vt-c-divider-dark-1);
-
-  --color-heading: var(--vt-c-text-dark-1);
-  --color-text: var(--vt-c-text-dark-2);
-}
-
-*,
-*::before,
-*::after {
-  box-sizing: border-box;
-  margin: 0;
-}
+/* 晴窗与星辉基础排版、字重兜底与减少动效（零 600+ 粗体，等宽字距归零） */
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+html, body, #app { width: 100%; height: 100%; }
+html, body { overflow: hidden; }
+#app { height: 100vh; }
 
 body {
-  width: 100%;
-  height: 100vh;
-  margin: 0;
-  padding: 0;
-  color: var(--color-text);
-  background: var(--color-background);
-  transition:
-    color 0.5s,
-    background-color 0.5s;
-  line-height: 1.6;
-  font-family:
-    Inter,
-    -apple-system,
-    BlinkMacSystemFont,
-    'Segoe UI',
-    Roboto,
-    Oxygen,
-    Ubuntu,
-    Cantarell,
-    'Fira Sans',
-    'Droid Sans',
-    'Helvetica Neue',
-    sans-serif;
-  font-size: 15px;
-  text-rendering: optimizelegibility;
+  color: var(--nk-ink);
+  background: var(--nk-glass-ice);
+  font: var(--nk-fw-text) var(--nk-fs-md) / 1.6 var(--nk-font);
+  letter-spacing: var(--nk-track);
+  text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  overflow: hidden;
 }
 
-img,
-svg,
-a[href] {
-  -webkit-user-drag: none;
-  -khtml-user-drag: none;
-}
+strong, b, th { font-weight: 500; }
+code, pre, kbd, samp, .nk-mono { font-family: var(--nk-font-mono); letter-spacing: 0; }
+:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 2px; }
+img, svg, a[href] { -webkit-user-drag: none; }
+img, svg, button, [role="button"], .el-button, .el-button *, button * { user-select: none; }
 
-img,
-svg {
-  -moz-user-select: none;
-  -ms-user-select: none;
-  user-select: none;
+@media (prefers-reduced-motion: reduce) {
+  .is-just-lit, .is-just-lit::before, .is-just-lit::after,
+  .is-just-unlit, .is-just-unlit::before, .is-just-unlit::after,
+  .nk-glass--breathe::before, .nk-shell-enter::after, .nk-streak-enter::after,
+  .nk-star--idle, .nk-surface-enter, .nk-surface-leave { animation: none !important; }
 }
