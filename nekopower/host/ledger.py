@@ -4263,22 +4263,25 @@ class Ledger:
 
     async def record_project_pr(self, tree: Tree, pr_url: str) -> None:
         """Track a delivered project PR and park its interrupted task in the same transaction."""
-        def work(conn: sqlite3.Connection) -> None:
+        def work(conn: sqlite3.Connection) -> Transition | None:
             saved = conn.execute(
                 "UPDATE worktrees SET state = ?, reason = '', pr_url = ?, updated_at = ? "
                 "WHERE id = ? AND state = ? AND updated_at = ? AND pr_repository <> ''",
                 (TREE_WAITING_FOR_PR, pr_url, self._clock(), tree.id, tree.state, tree.updated_at),
             )
             if not saved.rowcount or tree.commission_id is None:
-                return
+                return None
             current = conn.execute("SELECT workdir FROM commissions WHERE id = ?", (tree.commission_id,)).fetchone()
-            if current is not None and same_directory(current["workdir"], tree.workdir):
-                self._transition(
-                    conn, tree.commission_id, "blocked", "its project pull request is under review",
-                    {}, only_from=frozenset({"failed", "queued"}), waiting_for_project_pr=True,
-                )
+            if current is None or not same_directory(current["workdir"], tree.workdir):
+                return None
+            return self._transition(
+                conn, tree.commission_id, "blocked", "its project pull request is under review",
+                {}, only_from=frozenset({"failed", "queued"}), waiting_for_project_pr=True,
+            )
 
-        await self.run(work)
+        result = await self.run(work)
+        if result is not None and result.applied:
+            self._notify(result.commission, result.previous)
 
     async def drop_tree(self, tree_id: str) -> bool:
         """Take a git worktree off the record; returns whether it was there."""
