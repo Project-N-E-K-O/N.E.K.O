@@ -40,7 +40,10 @@
          Said only of a board that was read, and that is the one the address means. -->
     <article v-if="offBoard" class="detail" :data-detail="selectedId" data-testid="familiar-past">
       <p class="muted">{{ t('power.space.familiars.notOnBoard') }}</p>
-      <FamiliarPullRequest v-if="pullRequest" :pull-request="pullRequest" :loading="readingPullRequest" @refresh="loadPullRequest" />
+      <FamiliarPullRequest
+        v-if="pullRequest || pullRequestReadFailed" :pull-request="pullRequest"
+        :loading="readingPullRequest" :failed="pullRequestReadFailed" @refresh="loadPullRequest"
+      />
       <div class="views" role="tablist">
         <button
           v-for="name in PAST_VIEWS"
@@ -108,7 +111,10 @@
       <p v-if="treeSaid.said && selected.tree?.id !== treeSaid.tree" class="muted" role="status" data-testid="tree-said">
         {{ treeSaid.said }}<a v-if="treeSaid.prUrl && treeSaid.prUrl !== pullRequest?.url" :href="treeSaid.prUrl" target="_blank" rel="noopener noreferrer" class="pr-link" data-testid="tree-said-pr-link">{{ treeSaid.prUrl }}</a>
       </p>
-      <FamiliarPullRequest v-if="pullRequest" :pull-request="pullRequest" :loading="readingPullRequest" @refresh="loadPullRequest" />
+      <FamiliarPullRequest
+        v-if="pullRequest || pullRequestReadFailed" :pull-request="pullRequest"
+        :loading="readingPullRequest" :failed="pullRequestReadFailed" @refresh="loadPullRequest"
+      />
 
       <!-- Whether another is to do what waits for it, busy with something else: drawn under it, not there yet. -->
       <div v-if="besides.length" class="besides">
@@ -325,6 +331,7 @@ const answered = ref<{ id: string; said: string } | null>(null)
 const treeSaid = ref({ tree: '', said: '', prUrl: '' })
 const pullRequest = ref<WorktreePullRequest | null>(null)
 const readingPullRequest = ref(false)
+const pullRequestReadFailed = ref(false)
 let pullRequestRead = 0
 const busy = ref('')
 const sentence = ref('')
@@ -821,10 +828,11 @@ async function loadPullRequest() {
     const result = await getFamiliarPullRequest(id)
     if (alive && read === pullRequestRead && pullRequestSessionId.value === id) {
       pullRequest.value = result.pull_request
+      pullRequestReadFailed.value = false
     }
   } catch {
-    if (alive && read === pullRequestRead && pullRequestSessionId.value === id && pullRequest.value) {
-      pullRequest.value = { ...pullRequest.value, state: 'unavailable', checks: null, review: null }
+    if (alive && read === pullRequestRead && pullRequestSessionId.value === id) {
+      pullRequestReadFailed.value = true
     }
   } finally {
     if (alive && read === pullRequestRead) readingPullRequest.value = false
@@ -869,6 +877,7 @@ watch(() => props.selectedId, () => {
 })
 watch(pullRequestSessionId, () => {
   pullRequest.value = null
+  pullRequestReadFailed.value = false
   void loadPullRequest()
 })
 document.addEventListener('visibilitychange', onVisibility)

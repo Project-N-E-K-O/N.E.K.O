@@ -44,7 +44,7 @@ async function mount(component: Component, props: Record<string, unknown> = {}) 
   const state = reactive({ props })
   const app = createApp({ render: () => h(component, state.props) })
   app.use(ElementPlus)
-  app.use(createI18n({ legacy: false, locale: 'en-US', messages: { 'en-US': { power: words, common: { cancel: 'Cancel', refresh: 'Refresh' } } } }))
+  app.use(createI18n({ legacy: false, locale: 'en-US', messages: { 'en-US': { power: words, common: { cancel: 'Cancel', refresh: 'Refresh', retry: 'Retry' } } } }))
   app.mount(container)
   cleanup = () => { app.unmount(); container.remove() }
   await flush()
@@ -231,6 +231,25 @@ describe('a familiar up close', () => {
     await click(panel?.querySelector('button'))
     expect(api.getFamiliarPullRequest.mock.calls).toEqual([['s7'], ['s7']])
     expect(panel?.textContent).toContain(words.trees.pullRequest.open)
+  })
+
+  it.each([
+    ['s1', { url: 'https://github.com/org/repo/pull/76', number: 76, state: 'draft', checks: null, review: null }],
+    ['s7', null],
+  ] as const)('allows retry after the initial PR query fails for %s', async (sessionId, delivered) => {
+    api.getProjectBoard.mockResolvedValue(boardOf([card()]))
+    api.getTranscript.mockResolvedValue({ readable: true, before: null, entries: [] })
+    api.getFamiliarPullRequest.mockRejectedValueOnce(refusal('server_error', {}, 500))
+      .mockResolvedValueOnce({ pull_request: delivered })
+    await mount(FamiliarsPane, { project: 'Ledger tool', selectedId: sessionId })
+    const panel = byTest('familiar-pull-request')
+    expect(panel?.textContent).toContain(words.trees.pullRequest.unavailable)
+    expect(panel?.querySelector('a')).toBeNull()
+    expect(panel?.querySelector('button')?.textContent).toContain('Retry')
+    await click(panel?.querySelector('button'))
+    expect(api.getFamiliarPullRequest.mock.calls).toEqual([[sessionId], [sessionId]])
+    expect(byTest('familiar-pull-request')?.querySelector('a')?.getAttribute('href') ?? null).toBe(delivered?.url ?? null)
+    if (!delivered) expect(byTest('familiar-pull-request')).toBeNull()
   })
 
   const selected = vi.fn()
