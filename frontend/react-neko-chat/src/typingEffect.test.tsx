@@ -1,14 +1,16 @@
 import { act, render } from '@testing-library/react';
 import { useRef } from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_TYPING_EFFECT_STYLE,
+  STARBURST_IDLE_MS,
   TYPING_EFFECT_CHANGED_EVENT,
   TYPING_EFFECT_ITEM_CLASS,
   TYPING_EFFECT_LAYER_CLASS,
   TYPING_EFFECT_MAX_ITEMS,
   TYPING_EFFECT_STORAGE_KEY,
   TYPING_EFFECT_STYLE_STORAGE_KEY,
+  findSentenceStart,
   readTypingEffectEnabled,
   readTypingEffectStyle,
   renderGlowLine,
@@ -118,12 +120,97 @@ describe('typing effect in the chat input', () => {
   });
 });
 
+describe('starburst', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function setup() {
+    window.localStorage.setItem(TYPING_EFFECT_STORAGE_KEY, 'true');
+    window.localStorage.setItem(TYPING_EFFECT_STYLE_STORAGE_KEY, 'starburst');
+    const utils = render(<Harness />);
+    const input = utils.getByTestId('input') as HTMLTextAreaElement;
+    giveSize(input);
+    const typeChar = (ch: string) => {
+      input.value += ch;
+      input.selectionStart = input.selectionEnd = input.value.length;
+      typeInto(input, 'insertText', ch);
+    };
+    return { ...utils, input, typeChar };
+  }
+
+  const charge = () => document.querySelector<HTMLElement>(`.${TYPING_EFFECT_ITEM_CLASS}--charge`);
+
+  it('builds up one star while typing instead of a star per letter', () => {
+    vi.useFakeTimers();
+    const { typeChar } = setup();
+    typeChar('a');
+    const first = Number(charge()?.style.getPropertyValue('--fx-c'));
+    typeChar('b');
+    typeChar('c');
+    expect(document.querySelectorAll(`.${TYPING_EFFECT_ITEM_CLASS}--charge`)).toHaveLength(1);
+    expect(Number(charge()?.style.getPropertyValue('--fx-c'))).toBeGreaterThan(first);
+    expect(count('burst')).toBe(0);
+  });
+
+  it('bursts when typing pauses, and the held star goes away', () => {
+    vi.useFakeTimers();
+    const { typeChar } = setup();
+    typeChar('a');
+    typeChar('b');
+    act(() => {
+      vi.advanceTimersByTime(STARBURST_IDLE_MS + 10);
+    });
+    expect(charge()).toBeNull();
+    expect(count('burst')).toBe(1);
+    expect(count('spark')).toBeGreaterThan(0);
+    expect(count('streak')).toBe(0);
+  });
+
+  it('bursts right away with a streak over the sentence when a sentence ends', () => {
+    vi.useFakeTimers();
+    const { typeChar } = setup();
+    typeChar('a');
+    typeChar('b');
+    typeChar('。');
+    expect(count('burst')).toBe(1);
+    expect(charge()).toBeNull();
+  });
+
+  it('quietly drops the held star when the message was sent before the pause', () => {
+    vi.useFakeTimers();
+    const { input, typeChar } = setup();
+    typeChar('a');
+    input.value = '';
+    act(() => {
+      vi.advanceTimersByTime(STARBURST_IDLE_MS + 10);
+    });
+    expect(charge()).toBeNull();
+    expect(count('burst')).toBe(0);
+  });
+
+  it('removes the held star when the effect is turned off', () => {
+    vi.useFakeTimers();
+    const { typeChar } = setup();
+    typeChar('a');
+    expect(charge()).not.toBeNull();
+    act(() => setEnabled(false));
+    expect(charge()).toBeNull();
+  });
+
+  it('finds where the current sentence starts', () => {
+    expect(findSentenceStart('你好。今天也想聊天。', 10)).toBe(3);
+    expect(findSentenceStart('hello world!', 12)).toBe(0);
+    expect(findSentenceStart('第一行\n第二行', 7)).toBe(4);
+  });
+});
+
 describe('renderGlowLine', () => {
   it('caps how many effect items are alive at once', () => {
     const textarea = document.createElement('textarea');
     document.body.appendChild(textarea);
     giveSize(textarea);
-    for (let i = 0; i < TYPING_EFFECT_MAX_ITEMS + 10; i += 1) renderGlowLine(textarea, { length: 1, wordEnd: true });
+    for (let i = 0; i < TYPING_EFFECT_MAX_ITEMS + 10; i += 1) renderGlowLine(textarea, { length: 1, wordEnd: true, sentenceEnd: false });
     expect(document.querySelectorAll(`.${TYPING_EFFECT_ITEM_CLASS}`).length).toBe(TYPING_EFFECT_MAX_ITEMS);
     textarea.remove();
   });
@@ -131,7 +218,7 @@ describe('renderGlowLine', () => {
   it('draws nothing for a hidden input', () => {
     const textarea = document.createElement('textarea');
     document.body.appendChild(textarea);
-    expect(renderGlowLine(textarea, { length: 1, wordEnd: true })).toBe(0);
+    expect(renderGlowLine(textarea, { length: 1, wordEnd: true, sentenceEnd: false })).toBe(0);
     expect(document.querySelector(`.${TYPING_EFFECT_LAYER_CLASS}`)).toBeNull();
     textarea.remove();
   });

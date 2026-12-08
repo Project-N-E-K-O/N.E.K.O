@@ -1775,7 +1775,8 @@
     // 可选的样式，与 typingEffect.ts 的 TYPING_EFFECT_STYLES 一一对应，第一项是默认。
     // 只有一种时不显示「特效样式」这一行（一档的档位线没有可选的）
     const TYPING_EFFECT_STYLES = [
-        { value: 'glow-line', labelKey: 'avatarMenu.settings.appearance.typingEffectGlowLine', label: '字光' }
+        { value: 'glow-line', labelKey: 'avatarMenu.settings.appearance.typingEffectGlowLine', label: '字光' },
+        { value: 'starburst', labelKey: 'avatarMenu.settings.appearance.typingEffectStarburst', label: '星芒' }
     ];
 
     function readLocalSetting(key) {
@@ -1806,7 +1807,7 @@
         let styleRow = null;
         card.appendChild(switchRow({
             titleKey: 'avatarMenu.settings.appearance.typingEffect', title: '打字特效',
-            hintKey: 'avatarMenu.settings.appearance.typingEffectHint', hint: '打字时，刚打出的字下面亮起一道光',
+            hintKey: 'avatarMenu.settings.appearance.typingEffectHint', hint: '打字时，输入框里跟着亮起一点光',
             get: typingEffectEnabled,
             set: (enabled) => writeTypingEffectSetting(TYPING_EFFECT_STORAGE_KEY, enabled ? 'true' : 'false'),
             after: () => {

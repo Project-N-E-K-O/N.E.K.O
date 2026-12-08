@@ -8599,9 +8599,10 @@
                 "chatFontDefault": "デフォルト",
                 "chatFontHandwritten": "手書き",
                 "typingEffect": "タイピングエフェクト",
-                "typingEffectHint": "入力したばかりの文字の下に光がともります",
+                "typingEffectHint": "入力に合わせて、入力欄に小さな光がともります",
                 "typingEffectStyle": "エフェクトの種類",
                 "typingEffectGlowLine": "光のライン",
+                "typingEffectStarburst": "星のきらめき",
                 "language": "表示言語",
                 "languageHint": "変更すると、彼女が話す言語も切り替わります"
             },

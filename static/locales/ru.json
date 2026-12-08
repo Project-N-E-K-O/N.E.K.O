@@ -8599,9 +8599,10 @@
                 "chatFontDefault": "Обычный",
                 "chatFontHandwritten": "Рукописный",
                 "typingEffect": "Эффект печати",
-                "typingEffectHint": "Под только что набранным текстом загорается полоска света",
+                "typingEffectHint": "Пока вы печатаете, в поле ввода загорается огонёк",
                 "typingEffectStyle": "Стиль эффекта",
                 "typingEffectGlowLine": "Световая линия",
+                "typingEffectStarburst": "Звёздная вспышка",
                 "language": "Язык интерфейса",
                 "languageHint": "Она тоже начнёт говорить на этом языке"
             },

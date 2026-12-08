@@ -8599,9 +8599,10 @@
                 "chatFontDefault": "Normal",
                 "chatFontHandwritten": "Manuscrita",
                 "typingEffect": "Efecto de escritura",
-                "typingEffectHint": "Una luz suave brilla bajo lo que acabas de escribir",
+                "typingEffectHint": "Una pequeña luz te acompaña mientras escribes",
                 "typingEffectStyle": "Estilo del efecto",
                 "typingEffectGlowLine": "Línea de luz",
+                "typingEffectStarburst": "Destello",
                 "language": "Idioma de la interfaz",
                 "languageHint": "Ella también pasará a hablar en este idioma"
             },
