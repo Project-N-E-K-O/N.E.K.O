@@ -187,15 +187,15 @@ READONLY_DROPPED = {
 }
 
 _ROUTER = "main_routers/websocket_router.py"
-_ACTION_EQ_RE = re.compile(r"(?<![A-Za-z_])action == \"([a-z_]+)\"")
-_ACTION_IN_RE = re.compile(r"(?<![A-Za-z_])action in [({]([^)}]*)[)}]")
+_ACTION_EQ_RE = re.compile(r"(?<![A-Za-z0-9_])action == \"([a-z0-9_]+)\"")
+_ACTION_IN_RE = re.compile(r"(?<![A-Za-z0-9_])action in [({]([^)}]*)[)}]")
 
 
 def _router_actions() -> set[str]:
     source = _read(_ROUTER)
     actions = set(_ACTION_EQ_RE.findall(source))
     for group in _ACTION_IN_RE.findall(source):
-        actions.update(re.findall(r"\"([a-z_]+)\"", group))
+        actions.update(re.findall(r"\"([a-z0-9_]+)\"", group))
     return actions
 
 
@@ -212,7 +212,7 @@ def test_every_ws_action_has_a_readonly_decision() -> None:
 
 def test_readonly_branch_allows_only_the_listed_actions() -> None:
     source = _read(_ROUTER)
-    allowed = set(re.findall(r"readonly_action == \"([a-z_]+)\"", source))
+    allowed = set(re.findall(r"readonly_action == \"([a-z0-9_]+)\"", source))
     assert allowed == READONLY_ALLOWED
     assert "readonly_action == _terminals.CONTROL_TYPE" in source
     # The demoted page's music player state takes the narrow path.

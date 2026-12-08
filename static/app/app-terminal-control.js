@@ -473,7 +473,7 @@
     // Shown by the page lock when a blocked action is tried: the input-area
     // buttons look unchanged, so the hint itself carries the way out.
     // Returns false when this page leaves the hint to the page lock's toast.
-    function showLockedPrompt(eventType) {
+    function showLockedPrompt(eventType, event) {
         if (role !== 'readonly') return;
         if (queueState === 'queued' || queueState === 'confirming') {
             showQueueCard(queueState, true);
@@ -482,7 +482,7 @@
         // The answer (queued, or control itself) comes within moments and
         // says more than a hint would now.
         if (queueState === 'requesting') return;
-        if (!cardShownHere()) return confirmInPetWindow(eventType);
+        if (!cardShownHere()) return confirmInPetWindow(eventType, event);
         fillCard('locked', tr('becameReadonly', '焦点在其他终端，此终端只读'), tr('requestControl', '获取焦点'));
     }
 
@@ -498,9 +498,12 @@
     var petHintAt = 0;
     var lastTapAt = 0;
 
-    function confirmInPetWindow(eventType) {
+    function confirmInPetWindow(eventType, event) {
         var now = Date.now();
         if (eventType === 'touchstart') {
+            // Each finger of a pinch starts a touch of its own: only the
+            // first one is a tap.
+            if (event && event.touches && event.touches.length > 1) return;
             lastTapAt = now;
         } else if (eventType !== 'click') {
             return false;

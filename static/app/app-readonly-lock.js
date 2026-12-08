@@ -75,13 +75,14 @@
         return false;
     }
 
-    function showLockedHint(eventType) {
+    function showLockedHint(event) {
+        var eventType = event.type;
         // The terminal-control module shows a card with a "get control" button
         // (in the desktop pet window: a hint, and a second click asks).
         var control = window.nekoTerminalControl;
         if (control && typeof control.showLockedPrompt === 'function') {
             // false: left to this toast.
-            try { if (control.showLockedPrompt(eventType) !== false) return; } catch (_) { /* fall back to the toast */ }
+            try { if (control.showLockedPrompt(eventType, event) !== false) return; } catch (_) { /* fall back to the toast */ }
         }
         var now = Date.now();
         if (now - lastToastAt < TOAST_INTERVAL_MS) return;
@@ -103,7 +104,7 @@
         if (event.cancelable) event.preventDefault();
         event.stopImmediatePropagation();
         if (event.type === 'click' || event.type === 'keydown' || event.type === 'touchstart') {
-            showLockedHint(event.type);
+            showLockedHint(event);
         }
     }
 
@@ -272,12 +273,17 @@
     // tells something: closing it answers nothing, so it can be closed like
     // the dialogs already open at lock time. Confirm and prompt dialogs opened
     // later stay locked: their answer may change settings.
+    // A decision prompt (autostart, screen-sharing suggestion) prepared while
+    // the page had control can arrive after it lost it. It keeps Tab inside
+    // itself and cannot be closed, so a keyboard could not reach the card: it
+    // opens once the page has control again.
     // A native <dialog> opened with showModal() makes the rest of the page
     // inert, card included, and its own buttons are locked: one asked for
     // while locked opens once the page has control again.
 
     var dialogOriginals = null;
     var deferredModals = [];
+    var deferredPrompts = [];
 
     function openDialogOverlays() {
         try {
@@ -308,6 +314,22 @@
                 return result;
             };
         }
+        var showDecisionPrompt = window.showDecisionPrompt;
+        if (typeof showDecisionPrompt === 'function') {
+            dialogOriginals.showDecisionPrompt = {
+                fn: showDecisionPrompt,
+                own: Object.prototype.hasOwnProperty.call(window, 'showDecisionPrompt')
+            };
+            window.showDecisionPrompt = function () {
+                var self = this;
+                var args = arguments;
+                return new Promise(function (resolve, reject) {
+                    deferredPrompts.push(function () {
+                        try { resolve(showDecisionPrompt.apply(self, args)); } catch (error) { reject(error); }
+                    });
+                });
+            };
+        }
         var proto = window.HTMLDialogElement && window.HTMLDialogElement.prototype;
         if (proto && typeof proto.showModal === 'function' && typeof proto.close === 'function') {
             var close = proto.close;
@@ -334,6 +356,12 @@
                 else delete window.showAlert;
             } catch (_) { /* noop */ }
         }
+        if (saved.showDecisionPrompt) {
+            try {
+                if (saved.showDecisionPrompt.own) window.showDecisionPrompt = saved.showDecisionPrompt.fn;
+                else delete window.showDecisionPrompt;
+            } catch (_) { /* noop */ }
+        }
         if (saved.dialog) {
             saved.dialog.proto.showModal = saved.dialog.showModal;
             saved.dialog.proto.close = saved.dialog.close;
@@ -344,6 +372,9 @@
             if (!dialog.isConnected || dialog.open) return;
             try { dialog.showModal(); } catch (_) { /* noop */ }
         });
+        var prompts = deferredPrompts;
+        deferredPrompts = [];
+        prompts.forEach(function (open) { open(); });
     }
 
     function lock() {

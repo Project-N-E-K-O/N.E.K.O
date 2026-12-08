@@ -53,6 +53,7 @@ function documentStub() {
 function loadModule(childWindows, extra = {}) {
   const sent = [];
   const intervals = new Set();
+  const timeouts = new Set();
   const storage = new Map();
   const window = {
     addEventListener() {},
@@ -71,8 +72,20 @@ function loadModule(childWindows, extra = {}) {
   const context = {
     window,
     WebSocket: { OPEN: 1 },
-    setTimeout,
-    clearTimeout,
+    // Tracked so stop() can clear them: a pending 10 s reset timer would
+    // otherwise keep the test process alive.
+    setTimeout: (fn, ms, ...args) => {
+      const id = setTimeout(() => {
+        timeouts.delete(id);
+        fn(...args);
+      }, ms);
+      timeouts.add(id);
+      return id;
+    },
+    clearTimeout: (id) => {
+      timeouts.delete(id);
+      clearTimeout(id);
+    },
     setInterval: (fn, ms) => {
       const id = setInterval(fn, ms);
       intervals.add(id);
@@ -91,7 +104,10 @@ function loadModule(childWindows, extra = {}) {
   vm.createContext(context);
   (extra.preload || []).forEach(([source, filename]) => vm.runInContext(source, context, { filename }));
   vm.runInContext(SOURCE, context, { filename: 'app-terminal-control.js' });
-  const stop = () => intervals.forEach((id) => clearInterval(id));
+  const stop = () => {
+    intervals.forEach((id) => clearInterval(id));
+    timeouts.forEach((id) => clearTimeout(id));
+  };
   return { control: window.nekoTerminalControl, sent, stop };
 }
 
@@ -689,6 +705,18 @@ test('in the desktop pet window taps that bring no click still ask on the second
   page.act('click');
   assert.equal(page.requests().length, 1);
   page.stop();
+});
+
+test('in the desktop pet window the fingers of one pinch are one tap', () => {
+  const { act, toasts, requests, clock, stop } = lockedPage(true);
+  act('touchstart', { touches: [{}] });
+  act('touchstart', { touches: [{}, {}] }); // the second finger
+  assert.deepEqual(toasts, [CLICK_AGAIN]);
+  assert.equal(requests().length, 0, 'a pinch on the model must not take control');
+  clock.now += 400;
+  act('touchstart', { touches: [{}] });
+  assert.deepEqual(requests().map((m) => m.op), ['request']);
+  stop();
 });
 
 test('a shown card that changes its content asks the desktop chat window to recount', () => {
@@ -1432,6 +1460,7 @@ function lockModule() {
     HTMLDialogElement,
     showAlert: () => { overlay(); return Promise.resolve(true); },
     showConfirm: () => { overlay(); return Promise.resolve(true); },
+    showDecisionPrompt: (config) => { overlay(); return Promise.resolve(config.answer); },
   };
   window.XMLHttpRequest.prototype = { open() {}, send() {} };
   const context = {
@@ -1498,6 +1527,24 @@ test('a native modal dialog asked for while read-only opens once the page has co
   assert.equal(dropped.open, false);
   assert.equal(HTMLDialogElement.prototype.showModal, dialogProto.showModal);
   assert.equal(HTMLDialogElement.prototype.close, dialogProto.close);
+});
+
+test('a decision prompt that arrives after the page lost control opens once it has control again', async () => {
+  // Prepared while the page had control (autostart, screen-sharing
+  // suggestion): it keeps Tab inside itself and cannot be closed, so shown
+  // now, a keyboard could not reach the card.
+  const { lock, window, overlays } = lockModule();
+  const showDecisionPrompt = window.showDecisionPrompt;
+  lock.lock();
+  const answer = window.showDecisionPrompt({ answer: 'later' });
+  await Promise.resolve();
+  assert.equal(overlays.length, 0);
+
+  lock.unlock();
+  assert.equal(window.showDecisionPrompt, showDecisionPrompt);
+  assert.equal(overlays.length, 1);
+  assert.equal(await answer, 'later');
+  assert.equal(await window.showDecisionPrompt({ answer: 'accept' }), 'accept'); // the controller: untouched
 });
 
 // ---- The card in the browser's top layer -------------------------------------
