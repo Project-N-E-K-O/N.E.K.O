@@ -46,6 +46,7 @@
                 <el-button
                   size="small"
                   :type="row.state === 'granted' ? 'primary' : undefined"
+                  :plain="row.state === 'granted'"
                   :disabled="busy !== null"
                   :loading="busy === row.permission"
                   :data-test="`dialog-allow-${row.permission}`"
@@ -57,6 +58,7 @@
                   v-if="refusable(row)"
                   size="small"
                   :type="row.state === 'denied' ? 'primary' : undefined"
+                  :plain="row.state === 'denied'"
                   :disabled="busy !== null"
                   :data-test="`dialog-refuse-${row.permission}`"
                   @click="decide(row, 'denied')"
@@ -92,9 +94,17 @@
         <details v-if="usedRow.declared?.level !== 'require'" class="perm-dialog__when" data-test="dialog-when">
           <summary>{{ t('pluginConsent.dialogs.firstUse.when') }}</summary>
           <div class="perm-dialog__choices">
-            <label v-for="choice in choices" :key="choice" :data-test="`dialog-when-${choice}`">
-              <input v-model="condition" type="radio" name="perm-dialog-when" :value="choice" :disabled="busy !== null" />
-              {{ t(`pluginConsent.tab.condition.${choice}`) }}
+            <label v-for="choice in choices" :key="choice" class="perm-dialog__choice" :data-test="`dialog-when-${choice}`">
+              <input
+                v-model="condition"
+                class="perm-dialog__radio"
+                type="radio"
+                name="perm-dialog-when"
+                :value="choice"
+                :disabled="busy !== null"
+                @change="onChoiceChange"
+              />
+              <span class="nk-capbox">{{ t(`pluginConsent.tab.condition.${choice}`) }}</span>
             </label>
             <span class="perm-dialog__tag" data-test="self-reported">{{ t('pluginConsent.tab.condition.selfReported') }}</span>
           </div>
@@ -124,7 +134,7 @@
         <el-button v-else data-test="dialog-done" @click="close(false)">{{ t('pluginConsent.dialogs.done') }}</el-button>
       </template>
       <template v-else-if="start">
-        <el-button :disabled="busy !== null" data-test="dialog-skip" @click="close(false)">
+        <el-button text :disabled="busy !== null" data-test="dialog-skip" @click="close(false)">
           {{ t(request.kind === 'upgrade' ? 'pluginConsent.dialogs.upgrade.notStart' : 'pluginConsent.dialogs.first.notStart') }}
         </el-button>
         <el-button type="primary" :disabled="busy !== null" data-test="dialog-start" @click="close(true)">
@@ -143,6 +153,7 @@ import { computed, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { hasConsentWord, messageKeyReady } from '@/i18n'
 import { ElMessage } from 'element-plus'
+import { nkFlash } from '@/motion/nkFlash'
 import '@/assets/styles/permissionPalette.css'
 import {
   decidePermission,
@@ -421,6 +432,11 @@ async function decideUsed(state: 'granted' | 'denied') {
   const chosen = state === 'granted' && row.declared?.level !== 'require' ? condition.value : undefined
   if (await save(row, state, chosen)) close(false)
 }
+function onChoiceChange(event: Event) {
+  if (event.isTrusted && event.currentTarget instanceof Element) {
+    nkFlash(event.currentTarget)
+  }
+}
 function close(startNow: boolean) {
   if (busy.value !== null) return
   emit('result', { start: startNow, changed })
@@ -431,18 +447,21 @@ function close(startNow: boolean) {
 .perm-dialog {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  color: var(--el-text-color-primary);
+  gap: var(--nk-s-3);
+  color: var(--nk-ink);
 }
 .perm-dialog__intro,
 .perm-dialog__note {
   margin: 0;
-  color: var(--el-text-color-regular);
+  color: var(--nk-ink-2);
 }
 .perm-dialog__note {
-  padding: 6px 10px;
-  border-left: 3px solid var(--perm-medium);
-  background: var(--perm-medium-bg);
+  padding: var(--nk-s-2) var(--nk-s-3);
+  border: 1px solid var(--nk-card-edge);
+  border-left: 3px solid var(--nk-warn);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-card);
+  font-size: var(--nk-fs-sm);
 }
 .perm-dialog__tier {
   display: flex;
@@ -452,8 +471,9 @@ function close(startNow: boolean) {
 .perm-dialog__tier-head {
   display: flex;
   align-items: center;
-  gap: 8px;
-  color: var(--el-text-color-regular);
+  gap: var(--nk-s-2);
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-sm);
 }
 .perm-dialog__dot {
   width: 8px;
@@ -462,74 +482,171 @@ function close(startNow: boolean) {
   background: var(--perm-tier-color);
 }
 .perm-dialog__item {
-  padding: 10px 12px;
+  padding: 10px var(--nk-s-3);
+  border: 1px solid var(--nk-card-edge);
   border-left: 3px solid var(--perm-tier-color);
-  border-radius: 2px;
-  background: var(--perm-tier-bg);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-card);
 }
 .perm-dialog__item-head {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--nk-s-2);
 }
 .perm-dialog__buttons {
   margin-left: auto;
   display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.perm-dialog__buttons :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 .perm-dialog__tag {
   padding: 0 6px;
-  border-radius: 4px;
-  font-size: 12px;
+  border-radius: var(--nk-r-mark);
+  font-size: var(--nk-fs-xs);
   line-height: 20px;
-  background: var(--perm-tier-tag, var(--el-fill-color));
-  color: var(--perm-tier-color, var(--el-text-color-secondary));
+  background: var(--perm-tier-tag, var(--nk-surface-sunken));
+  color: var(--perm-tier-color, var(--nk-ink-2));
 }
 .perm-dialog__tag--alert {
-  background: var(--perm-high-tag);
-  color: var(--perm-high);
+  background: var(--nk-danger-soft);
+  color: var(--nk-danger);
 }
 .perm-dialog__line {
-  margin: 4px 0 0;
-  color: var(--el-text-color-secondary);
-  font-size: 13px;
+  margin: var(--nk-s-1) 0 0;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-sm);
 }
 .perm-dialog__item--alert .perm-dialog__line {
-  color: var(--perm-high);
+  color: var(--nk-danger);
 }
 .perm-dialog__partial {
   margin: 0;
-  color: var(--perm-high);
-  font-size: 13px;
+  color: var(--nk-danger);
+  font-size: var(--nk-fs-sm);
 }
 .perm-dialog__cause {
   margin: 0;
-  padding: 8px 12px;
-  border-radius: 4px;
-  background: var(--el-color-primary-light-9);
+  padding: var(--nk-s-2) var(--nk-s-3);
+  border: 1px solid var(--nk-card-edge);
+  border-left: 3px solid var(--nk-primary);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-card);
+  color: var(--nk-ink);
+  font-size: var(--nk-fs-sm);
 }
 .perm-dialog__later {
   margin: 0;
-  padding: 8px 12px;
-  border-radius: 4px;
-  background: var(--el-fill-color-lighter);
-  color: var(--el-text-color-secondary);
-  font-size: 13px;
+  padding: var(--nk-s-2) var(--nk-s-3);
+  border: 1px solid var(--nk-line);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-sunken);
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-sm);
 }
 .perm-dialog__muted {
   margin: 0;
-  color: var(--el-text-color-secondary);
-  font-size: 13px;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-sm);
 }
 .perm-dialog__when summary {
   cursor: pointer;
-  color: var(--el-color-primary);
+  color: var(--nk-primary-ink);
+  font-size: var(--nk-fs-sm);
+  font-weight: 500;
 }
 .perm-dialog__choices {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
-  margin-top: 6px;
+  gap: var(--nk-s-3);
+  margin-top: var(--nk-s-2);
+}
+.perm-dialog__choice {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nk-s-2);
+  cursor: pointer;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-sm);
+  transition: color var(--nk-t-base) var(--nk-ease);
+}
+.perm-dialog__choice:has(.perm-dialog__radio:checked) {
+  color: var(--nk-ink);
+  font-weight: 500;
+}
+.perm-dialog__radio {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  border-radius: 50%;
+  border: var(--nk-stroke) solid var(--nk-edge);
+  background: var(--nk-surface-solid);
+  cursor: pointer;
+  transition:
+    border-color var(--nk-t-base) var(--nk-ease),
+    box-shadow var(--nk-t-base) var(--nk-ease),
+    filter var(--nk-t-base) var(--nk-ease);
+}
+.perm-dialog__radio::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 10px;
+  height: 10px;
+  background: var(--nk-on-lit);
+  mask: var(--nk-star-mask) center / contain no-repeat;
+  transform: scale(0);
+  transition: transform var(--nk-t-fast) var(--nk-ease);
+}
+.perm-dialog__radio:checked {
+  background: var(--nk-lit) border-box;
+  border-color: transparent;
+  box-shadow: var(--nk-lit-glow);
+}
+.perm-dialog__radio:checked::after {
+  transform: scale(1);
+}
+.perm-dialog__radio:not(:disabled):hover {
+  border-color: var(--nk-primary);
+  box-shadow: var(--nk-hover-ring), 0 0 0 4px var(--nk-primary-soft);
+}
+.perm-dialog__radio:checked:not(:disabled):hover {
+  border-color: transparent;
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring), 0 0 0 4px var(--nk-primary-soft), var(--nk-lit-glow);
+}
+.perm-dialog__radio.is-just-lit {
+  background: var(--nk-lit) border-box !important;
+  filter: brightness(calc(1 + var(--nk-flare) * var(--nk-flare-gain))) !important;
+  box-shadow: 0 0 0 calc((1 - var(--nk-flare)) * var(--nk-flare-ring)) color-mix(in srgb, var(--nk-lit-a) calc(var(--nk-flare) * var(--nk-flare-ring-a) * 100%), transparent), var(--nk-lit-glow) !important;
+  animation: var(--nk-disc-fx, nk-bloom) var(--nk-t-fx) var(--nk-ease-fx) both !important;
+}
+.perm-dialog__radio.is-just-lit::after {
+  animation: var(--nk-star-fx, nk-twinkle) var(--nk-t-glow) var(--nk-ease) both;
+}
+.perm-dialog__radio:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+}
+.perm-dialog__radio:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+@media (prefers-reduced-motion: reduce) {
+  .perm-dialog__choice,
+  .perm-dialog__radio,
+  .perm-dialog__radio::after {
+    transition: none;
+    animation: none;
+  }
 }
 </style>

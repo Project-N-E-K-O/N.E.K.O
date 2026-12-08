@@ -90,12 +90,13 @@ async function handleChange(value: string | number | boolean) {
 .plugin-auto-start-switch {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--nk-s-2);
   flex-wrap: wrap;
 }
 
 .plugin-auto-start-switch__hint {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
 }
 </style>
