@@ -753,11 +753,13 @@ appearanceTest(
     const auditThemePage = (theme: 'light' | 'dark') =>
       page.evaluate((mode) => {
         const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!
+        ctx.fillStyle = 'rgba(0, 0, 0, 0)'
         const resolveColor = (raw: string) => {
           ctx.clearRect(0, 0, 1, 1)
-          ctx.fillStyle = 'rgba(0, 0, 0, 0)'
+          ctx.save()
           ctx.fillStyle = raw
           ctx.fillRect(0, 0, 1, 1)
+          ctx.restore()
           const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data
           return { r: r!, g: g!, b: b!, a: a! / 255, raw }
         }
@@ -877,11 +879,13 @@ appearanceTest(
       const readNormalizedState = () =>
         target.evaluate((el, childSel) => {
           const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!
+          ctx.fillStyle = 'rgba(0, 0, 0, 0)'
           const toRgba = (raw: string) => {
             ctx.clearRect(0, 0, 1, 1)
-            ctx.fillStyle = 'rgba(0, 0, 0, 0)'
+            ctx.save()
             ctx.fillStyle = raw
             ctx.fillRect(0, 0, 1, 1)
+            ctx.restore()
             return Array.from(ctx.getImageData(0, 0, 1, 1).data)
           }
           const splitLayers = (value: string) => {

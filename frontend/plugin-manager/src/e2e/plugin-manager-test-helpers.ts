@@ -222,11 +222,13 @@ export function contrastFailures(page: Page, selectors: string[], minimum = 4.5)
       const context = document.createElement('canvas').getContext('2d', {
         willReadFrequently: true,
       })!
+      context.fillStyle = 'rgba(0, 0, 0, 0)'
       const rgba = (value: string) => {
         context.clearRect(0, 0, 1, 1)
-        context.fillStyle = 'rgba(0, 0, 0, 0)'
+        context.save()
         context.fillStyle = value
         context.fillRect(0, 0, 1, 1)
+        context.restore()
         return Array.from(context.getImageData(0, 0, 1, 1).data)
       }
       const effectiveOpacity = (el: Element): number => {

@@ -17,8 +17,8 @@
         <div class="titlebar-controls">
           <button
             v-if="pinAvailable"
-            class="titlebar-control titlebar-control--pin nk-winbtn"
-            :class="{ 'is-pinned': isPinned }"
+            class="titlebar-control titlebar-control--pin"
+            :class="['nk-winbtn', { 'is-pinned': isPinned }]"
             type="button"
             :title="pinLabel"
             :aria-label="pinLabel"
@@ -338,8 +338,9 @@ onBeforeUnmount(() => {
 .titlebar-control--pin.is-pinned { background: var(--nk-primary-soft); color: var(--nk-primary-ink); }
 .titlebar-control--pin.is-pinned:hover { background: var(--nk-tonal-bg-hover); color: var(--nk-primary-ink); }
 
+@keyframes neko-plugin-pin-lock { 0% { transform: rotate(-40deg); } 100% { transform: rotate(0deg) translateY(-1px); } }
 .titlebar-pin-icon { display: block; width: 15px; height: 15px; transform: rotate(-40deg); transform-origin: 50% 68%; transition: transform var(--nk-t-base) var(--nk-ease); }
-.titlebar-control--pin.is-pinned .titlebar-pin-icon { transform: rotate(0deg) translateY(-1px); }
+.titlebar-control--pin.is-pinned .titlebar-pin-icon { transform: rotate(0deg) translateY(-1px); animation: neko-plugin-pin-lock var(--nk-t-base) var(--nk-ease); }
 .titlebar-minimize-icon { width: 11px; height: 1.5px; border-radius: var(--nk-r-pill); background: currentColor; transform: translateY(3px); }
 .titlebar-maximize-icon { position: relative; width: 10px; height: 10px; border: 1.5px solid currentColor; border-radius: 2px; }
 .titlebar-maximize-icon.is-restored { transform: translate(1.5px, 1.5px); }
@@ -362,7 +363,7 @@ onBeforeUnmount(() => {
   .connection-banner { padding-inline: var(--nk-s-2); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .app-root::after { animation: none !important; }
+  .app-root::after, .titlebar-control--pin.is-pinned .titlebar-pin-icon { animation: none !important; }
   .app-sidebar, .titlebar-pin-icon { transition: none; }
 }
 </style>
