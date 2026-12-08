@@ -72,9 +72,11 @@ from utils.file_utils import atomic_write_bytes, atomic_write_json
 from .diagnostics import KnowledgeDiagnostics
 from .models import (
     MATERIAL_TYPES,
+    MAX_ENTRIES_PER_PACK,
     MAX_PACK_BYTES,
     MAX_TOTAL_PACK_BYTES,
     MAX_TOTAL_ENTRIES,
+    KnowledgeEntry,
     KnowledgePack,
     KnowledgePackError,
     parse_pack,
@@ -143,6 +145,45 @@ _LEGACY_MULTILINGUAL_GUIDES = frozenset({
     "4c4cce82cca1aad37975f245b2fce404dc6c43c13a99315d9dd40838f3196b71",
     "582a7afb5e1e3fa88ffd770a113a4a38828e94f1363bcadb4031bff9953a21c7",
 })
+
+
+def _bundled_guide_revision(record: PackRecord, last_installed: str) -> bool:
+    if record.origin != "builtin" or record.subscription or record.archive_sha256:
+        return False
+    if last_installed:
+        return record.pack_sha256 == last_installed
+    return (record.pack_sha256 == _CHINESE_PROJECT_GUIDE_SHA256
+            or record.pack_sha256 in _LEGACY_MULTILINGUAL_GUIDES)
+
+
+def _guide_opt_outs(
+    keys: set[str], old_entries: Sequence[KnowledgeEntry], entries: Sequence[KnowledgeEntry],
+) -> tuple[set[str], bool]:
+    """Carry over whole-topic and individual-edition choices, including renamed cards."""
+    editions = {entry.key: edition for entry in entries if (edition := card_translation(entry.tags))}
+    # Prerelease cards without topic tags can still be identified by their
+    # current title or, after a rename, an unambiguous title alias.
+    aliases: dict[str, set[tuple[str, str]]] = {}
+    for entry in entries:
+        if entry.key in editions:
+            for alias in entry.terms.get("alias", ()):
+                aliases.setdefault(title_key(alias), set()).add(editions[entry.key])
+    by_name = {key: next(iter(found)) for key, found in aliases.items() if len(found) == 1}
+    by_name.update(editions)
+    old = {entry.key: edition for entry in old_entries
+           if (edition := card_translation(entry.tags) or by_name.get(entry.key))}
+    disabled_editions = {edition for key, edition in old.items() if key in keys}
+    active_topics = {topic for key, (topic, _) in old.items() if key not in keys}
+    disabled_topics = {topic for topic, _ in disabled_editions} - active_topics
+
+    # Without the old catalogue we cannot tell which editions a topic had.
+    # Keep recognized topics off and report any choice that cannot be mapped.
+    uncertain = keys - old.keys()
+    disabled_topics.update(by_name[key][0] for key in uncertain if key in by_name)
+    unknown = uncertain - by_name.keys()
+    result = {key for key, edition in editions.items()
+              if edition in disabled_editions or edition[0] in disabled_topics}
+    return result | unknown, not unknown
 
 
 class Embedder(Protocol):
@@ -458,24 +499,17 @@ class KnowledgeService(
         if previous is None:
             if self._registry.project_guide_initialized:
                 return
-        else:
-            if last_installed:
-                owned = previous.pack_sha256 == last_installed
-            else:
-                owned = (previous.pack_sha256 == _CHINESE_PROJECT_GUIDE_SHA256
-                         or previous.pack_sha256 in _LEGACY_MULTILINGUAL_GUIDES)
-            if not owned or previous.origin != "builtin" or previous.subscription or previous.archive_sha256:
-                if not self._registry.project_guide_initialized:
-                    registry = replace(self._registry, project_guide_initialized=True)
-                    save_registry(self.root, registry)
-                    self._publish_registry(registry)
-                return
+        elif not _bundled_guide_revision(previous, last_installed):
+            if not self._registry.project_guide_initialized:
+                registry = replace(self._registry, project_guide_initialized=True)
+                save_registry(self.root, registry)
+                self._publish_registry(registry)
+            return
 
         pack = decode_pack_bytes(_read_bounded(path))
         if pack.pack_id != path.stem:
             raise KnowledgePackError("pack_id_mismatch")
-        chinese_entries = pack.entries
-        entries = list(chinese_entries)
+        entries = list(pack.entries)
         for language in ("en", "ja", "ko", "ru", "zh-tw"):
             translation_path = path.with_name(f"neko.project-guide.{language}.json")
             translation = decode_pack_bytes(_read_bounded(translation_path))
@@ -488,7 +522,7 @@ class KnowledgeService(
         pack = replace(pack, entries=tuple(entries), source=source)
         raw = canonical_pack_bytes(pack)
         digest = pack_sha256(raw)
-        if previous and digest == previous.pack_sha256:
+        if previous and digest == previous.pack_sha256 and pack.pack_id not in self._broken_packs:
             if last_installed != digest or not self._registry.project_guide_initialized:
                 registry = replace(self._registry, project_guide_initialized=True, project_guide_sha256=digest)
                 save_registry(self.root, registry)
@@ -506,29 +540,26 @@ class KnowledgeService(
                 enabled=True, auto_context=True, origin="builtin", installed_at=now, updated_at=now,
             )
         else:
-            # The first Chinese-only release predates translation tags. Its
-            # original title keys still identify topics in the Chinese edition.
-            legacy_chinese = previous.pack_sha256 == _CHINESE_PROJECT_GUIDE_SHA256
-            old_entries = chinese_entries if legacy_chinese else ()
             previous_path = self.root / PACKS_DIR / previous.file_name
-            if previous_path.exists():
+            old_entries = pack.entries if previous.pack_sha256 == digest else ()
+            try:
                 previous_raw = _read_bounded(previous_path)
+            except OSError:
+                previous_raw = None
+            if previous_raw is not None and pack_sha256(previous_raw) == previous.pack_sha256:
                 _retain_revision(self.root / "history" / pack.pack_id / previous.file_name,
                                  previous_raw, previous.pack_sha256)
-                if disabled and not legacy_chinese:
-                    old_entries = decode_pack_bytes(previous_raw).entries
+                if disabled and not old_entries:
+                    with contextlib.suppress(KnowledgePackError):
+                        old_entries = decode_pack_bytes(previous_raw).entries
+            enabled = previous.enabled
             if disabled:
-                # A per-language opt-out from an older build stays per-language.
-                # Extend it to new editions only if the entire topic was off.
-                old_topics: dict[str, set[str]] = {}
-                for entry in old_entries:
-                    if edition := card_translation(entry.tags):
-                        old_topics.setdefault(edition[0], set()).add(entry.key)
-                disabled_topics = {topic for topic, keys in old_topics.items() if keys <= disabled}
-                disabled.update(entry.key for entry in entries
-                                if (edition := card_translation(entry.tags)) and edition[0] in disabled_topics)
+                disabled, accounted_for = _guide_opt_outs(disabled, old_entries, entries)
+                if not accounted_for:
+                    logger.warning("[Knowledge] recovered guide kept off: an earlier opt-out could not be mapped")
+                    enabled = False
             record = replace(
-                previous, pack_sha256=digest, source=source, declared_material_type=pack.material_type,
+                previous, pack_sha256=digest, source=source, declared_material_type=pack.material_type, enabled=enabled,
                 entries=len(entries), chunks=chunks,
                 disabled_titles=tuple(sorted(disabled)), updated_at=now,
             )
@@ -629,6 +660,44 @@ class KnowledgeService(
         task = self._own_background_task(asyncio.create_task(persist()))
         await asyncio.shield(task)
 
+    def _read_registered_pack(self, record: PackRecord, indexed_sha: str | None, guide_sha: str) -> bytes:
+        path = self.root / PACKS_DIR / record.file_name
+        try:
+            raw = _read_bounded(path)
+            if pack_sha256(raw) != record.pack_sha256:
+                raise KnowledgePackError("pack_file_mismatch")
+            return raw
+        except (OSError, KnowledgePackError):
+            if (not self._project_guide or record.pack_id != self._project_guide.stem
+                    or not _bundled_guide_revision(record, guide_sha)):
+                raise
+
+        # Recover the previous catalogue before reconciliation drops its index.
+        # Only byte-for-byte agreement with the registered revision is sufficient.
+        history = self.root / "history" / record.pack_id / record.file_name
+        raw = None
+        try:
+            raw = _read_bounded(history)
+        except OSError:
+            pass
+        if raw is None or pack_sha256(raw) != record.pack_sha256:
+            if indexed_sha != record.pack_sha256 or record.entries > MAX_ENTRIES_PER_PACK:
+                raise KnowledgePackError("pack_file_mismatch")
+            try:
+                rows = self._store.list_entries(pack_ids=[record.pack_id], limit=record.entries, offset=0)
+                raw = canonical_pack_bytes(KnowledgePack(
+                    record.pack_id, record.declared_material_type, record.source,
+                    tuple(KnowledgeEntry(row.title, row.summary, row.content,
+                                         {role: tuple(values) for role, values in row.terms.items()}, tuple(row.tags))
+                          for row in sorted(rows, key=lambda row: row.entry_id)),
+                ))
+            except (TypeError, ValueError, AttributeError) as exc:
+                raise KnowledgePackError("pack_file_mismatch") from exc
+            if pack_sha256(raw) != record.pack_sha256:
+                raise KnowledgePackError("pack_file_mismatch")
+        atomic_write_bytes(path, raw)
+        return raw
+
     def _reconcile_blocking(self, registry: Registry) -> tuple[list[str], Registry]:
         """Match the registry; return packs whose complete index cannot be rebuilt."""
         indexed = self._store.pack_versions()
@@ -650,9 +719,7 @@ class KnowledgeService(
             # current: a pack whose file is gone or altered cannot be rebuilt
             # and is not served.
             try:
-                raw = _read_bounded(self.root / PACKS_DIR / record.file_name)
-                if pack_sha256(raw) != record.pack_sha256:
-                    raise KnowledgePackError("pack_file_mismatch")
+                raw = self._read_registered_pack(record, indexed.get(pack_id), registry.project_guide_sha256)
                 if (
                     indexed.get(pack_id) == record.pack_sha256
                     # The version row alone does not prove the rows are all

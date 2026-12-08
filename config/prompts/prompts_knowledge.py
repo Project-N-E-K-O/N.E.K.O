@@ -84,14 +84,14 @@ PUBLIC_KNOWLEDGE_TOOL_DESCRIPTION = {
 }
 
 PUBLIC_KNOWLEDGE_QUERY_DESCRIPTION = {
-    "zh": "lookup 时填写要查的词条或问题，sample 时填写用户指定的条目标签。",
-    "zh-TW": "lookup 時填寫要查的詞條或問題，sample 時填寫使用者指定的條目標籤。",
-    "en": "For lookup, the term or question to look up. For sample, the entry tag the user requested.",
-    "ja": "lookup では調べる語句や質問、sample ではユーザーが指定した項目のタグを入力します。",
-    "ko": "lookup에는 찾을 용어나 질문을, sample에는 사용자가 지정한 항목 태그를 입력하세요.",
-    "ru": "Для lookup укажите термин или вопрос. Для sample укажите тег записей, выбранный пользователем.",
-    "es": "Para lookup, indica el término o la pregunta. Para sample, indica la etiqueta que haya pedido el usuario.",
-    "pt": "Para lookup, informe o termo ou a pergunta. Para sample, informe a etiqueta que o usuário pediu.",
+    "zh": "lookup 时填写要查的词条或问题，sample 时填写用户指定的完整标签，保留前缀（如 topic:astronomy）。",
+    "zh-TW": "lookup 時填寫要查的詞條或問題，sample 時填寫使用者指定的完整標籤，保留前綴（如 topic:astronomy）。",
+    "en": "For lookup, enter the term or question. For sample, enter the exact requested tag, including any prefix (e.g. topic:astronomy).",
+    "ja": "lookup では調べる語句や質問、sample では指定されたタグを接頭辞も含めてそのまま入力します（例：topic:astronomy）。",
+    "ko": "lookup에는 찾을 용어나 질문을, sample에는 요청한 태그를 접두사까지 그대로 입력하세요(예: topic:astronomy).",
+    "ru": "Для lookup укажите термин или вопрос. Для sample укажите запрошенный тег целиком, включая префикс (например, topic:astronomy).",
+    "es": "Para lookup, indica el término o la pregunta. Para sample, indica la etiqueta exacta solicitada, con su prefijo (p. ej., topic:astronomy).",
+    "pt": "Para lookup, informe o termo ou a pergunta. Para sample, informe a etiqueta exata solicitada, incluindo o prefixo (por exemplo, topic:astronomy).",
 }
 
 PUBLIC_KNOWLEDGE_MODE_DESCRIPTION = {

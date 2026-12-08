@@ -942,7 +942,8 @@
         "match:action:watch my desktop",
         "match:action:view my desktop",
         "match:action:look at my screen",
-        "match:action:see my screen"
+        "match:action:see my screen",
+        "match:lead-ins:neko|hey|hey neko|so|ok|okay"
       ],
       "summary": "For automatic viewing, Privacy Mode must be off, Proactive Chat on, and Screen Share on.",
       "content": "Open Settings beside the character. Turn off Privacy Mode, turn on Proactive Chat, then hover over that row and turn on Screen Share in its sidebar. Grant capture permission if your system or browser asks. Automatic viewing during a voice call needs the same settings: one off and two on."
@@ -1006,7 +1007,7 @@
         "translation:guide-046:en"
       ],
       "summary": "Turn on Save Screenshots Locally in Settings. Manual captures go in the Pictures folder inside your active N.E.K.O data folder. If that location is unavailable, N.E.K.O uses N.E.K.O/Pictures in your home folder when available.",
-      "content": "While running, the app cleans these copies after seven days. This controls local copies. Separate vision settings govern automatic screen viewing."
+      "content": "If you moved your data out of the home-folder N.E.K.O directory and kept the old directory, the app skips that fallback. Saving fails if no writable location is available. While running, the app cleans these copies after seven days. This controls local copies. Separate vision settings govern automatic screen viewing."
     },
     {
       "title": "What usage telemetry collects",
@@ -1631,10 +1632,11 @@
       "content": "Search participation permits model-initiated lookup. Automatic reference retrieves related material before replies in text or standalone speech-to-text chat. Try a card title or a specific alias. Unrelated small talk needs no reference."
     },
     {
-      "title": "Disabling one knowledge card",
+      "title": "Disabling a knowledge topic and its translations",
       "terms": {
         "alias": [
-          "disable single entry"
+          "disable single entry",
+          "Disabling one knowledge card"
         ],
         "recognition": [
           "Can I switch off just one card?",
@@ -1647,8 +1649,8 @@
         "English",
         "translation:guide-079:en"
       ],
-      "summary": "Under Knowledge base → Entries, locate the entry, inspect its status and Details, then adjust its enabled state.",
-      "content": "Details show title, recognition terms, tags, summary and text. To stop searching the whole pack, change its Use in retrieval switch."
+      "summary": "In Knowledge base → Entries, find the entry and check its title, summary and text in Details. Disabling it also disables every translation of that topic in the same pack.",
+      "content": "An entry without translations is disabled on its own. To exclude the whole pack from searches, turn off Use in retrieval for that pack."
     },
     {
       "title": "Local vectors and keyword lookup",
