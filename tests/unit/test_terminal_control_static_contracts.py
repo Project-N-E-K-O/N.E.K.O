@@ -4,7 +4,9 @@ These fail when other code changes in a way the read-only / handover logic
 would silently miss, so whoever changes it decides how terminals handle it:
 a new WS action, a new way to send typed text, a new page with the chat
 socket, a new shutdown signal, or a renamed hook the pre-handover check
-relies on. New display messages need nothing: copying is default allow.
+relies on. New display messages need nothing: copying is default allow; a new
+message whose handler acts on the page or a device is flagged, as is a new
+page or window that opens its own chat socket.
 """
 
 from __future__ import annotations
@@ -76,6 +78,54 @@ def test_device_and_session_frames_are_not_copied_and_display_frames_are() -> No
         assert t in handled, t
         assert terminal_control._is_mirrored_type(t), t
     assert terminal_control._is_mirrored_type("visit_line")
+
+
+# A copied frame runs its handler on read-only pages too. One that drives the
+# device or the page (plays, opens, captures, reloads...) must be excluded, or
+# listed below when read-only pages are meant to act on it. Found by its name
+# or by device calls in its handler; display frames pass without a list.
+# Only device words: generic verbs (start, open, run...) also name display
+# frames, and opening or playing is caught by the handler's calls.
+_DEVICE_NAME_RE = re.compile(
+    r"(?:^|_)(?:play|playing|mic|voice|record|recording|capture|screenshot|camera|screen"
+    r"|speech|tts|sound|video|launch|reload|navigate)(?:_|$)"
+)
+_DEVICE_CALL_RE = re.compile(
+    r"getUserMedia|getDisplayMedia|window\.open\(|new Audio\(|\.play\(\)|AudioContext"
+    r"|location\.(?:href|assign|replace|reload)"
+)
+_HANDLER_SCAN_CHARS = 4000
+
+# Copied on purpose although their handler acts on the page.
+COPIED_ACTING_FRAMES = {
+    "reload_page": "settings changed for every page: read-only pages reload too",
+}
+
+
+def _handler_blocks() -> dict[str, str]:
+    source = _read("static/app/app-websocket.js")
+    hits = list(_HANDLED_TYPE_RE.finditer(source))
+    blocks: dict[str, str] = {}
+    for index, match in enumerate(hits):
+        end = hits[index + 1].start() if index + 1 < len(hits) else len(source)
+        end = min(end, match.start() + _HANDLER_SCAN_CHARS)
+        blocks[match.group(1)] = blocks.get(match.group(1), "") + source[match.start():end]
+    return blocks
+
+
+def test_copied_frames_that_act_on_the_page_are_reviewed() -> None:
+    blocks = _handler_blocks()
+    assert len(blocks) > 40, "socket handler not found; update this scan"
+    acting = sorted(
+        t for t, body in blocks.items()
+        if terminal_control._is_mirrored_type(t) and (_DEVICE_NAME_RE.search(t) or _DEVICE_CALL_RE.search(body))
+    )
+    assert acting == sorted(COPIED_ACTING_FRAMES), (
+        "these frames are copied to read-only pages, where their handler runs too. "
+        "Device or session frames: add them to UNMIRRORED_TYPES (or a prefix) in "
+        "main_routers/terminal_control.py; frames read-only pages should act on: "
+        f"list them in COPIED_ACTING_FRAMES with the reason. Found: {acting}"
+    )
 
 
 # ---- G2: typed text has one way out ------------------------------------------
@@ -315,3 +365,74 @@ def test_floating_mic_button_id_still_matches_the_input_selector() -> None:
     selector = '[id$="-btn-mic"]'
     assert selector in _read("static/app/app-readonly-lock.js")
     assert selector in _read("static/app/app-terminal-control.js")
+
+
+# ---- The desktop app is one terminal ------------------------------------------
+
+# Each chat socket (/ws/<character>) is a terminal. In the desktop app the chat
+# window borrows the pet window's socket (the app does it for /chat pages), so
+# the app counts as one terminal. A page or window that opens a chat socket of
+# its own is a terminal of its own: in the desktop app one of its windows would
+# be locked read-only by the other. Let it borrow the existing socket, as the
+# chat window does, before listing it here.
+
+_CHAT_SOCKET_URL_RE = re.compile(r"/ws/(?:['\"`]|\$\{)")
+_CHAT_SOCKET_OPENERS = {
+    "static/app/app-websocket.js": "the main page's socket",
+    "templates/viewer.html": "the Monitor server's own page; that server serves it and its socket",
+}
+_CHAT_SOCKET_PAGES = {"index.html", "chat.html"}
+_CHAT_WINDOW_PATH_JS = r"/^\/chat(?:_full)?(?:\/|$)/"
+_CHAT_WINDOW_PATH_RE = re.compile(r"^/chat(?:_full)?(?:/|$)")
+_ROUTE_RE = re.compile(r"@router\.get\(\s*['\"]([^'\"]+)['\"]")
+
+
+def _socket_url_sources() -> dict[str, str]:
+    sources = dict(_frontend_sources())
+    for path in sorted((ROOT / "templates").rglob("*.html")):
+        sources[path.relative_to(ROOT).as_posix()] = path.read_text(encoding="utf-8", errors="replace")
+    react_src = ROOT / "frontend" / "react-neko-chat" / "src"
+    for path in sorted(react_src.rglob("*")):
+        if path.suffix in {".ts", ".tsx", ".js", ".jsx"}:
+            sources[path.relative_to(ROOT).as_posix()] = path.read_text(encoding="utf-8", errors="replace")
+    return sources
+
+
+def test_only_the_known_code_opens_a_chat_socket() -> None:
+    openers = sorted(path for path, text in _socket_url_sources().items() if _CHAT_SOCKET_URL_RE.search(text))
+    assert openers == sorted(_CHAT_SOCKET_OPENERS), (
+        "a chat socket (/ws/<character>) makes a terminal; see the note above "
+        f"_CHAT_SOCKET_OPENERS. Found: {openers}"
+    )
+
+
+def test_only_the_known_pages_load_the_chat_socket() -> None:
+    pages = sorted(
+        path.name for path in (ROOT / "templates").rglob("*.html")
+        if "/static/app/app-websocket.js" in path.read_text(encoding="utf-8", errors="replace")
+    )
+    assert pages == sorted(_CHAT_SOCKET_PAGES), (
+        "a new page with the chat socket is a terminal of its own (in the desktop app, "
+        f"a window locked read-only by the pet window); see the note above. Found: {pages}"
+    )
+
+
+def test_every_chat_page_route_is_seen_as_the_desktop_chat_window() -> None:
+    # On the desktop, chat.html borrows the pet window's socket and the
+    # control module tells it apart by its path. A chat route on another path
+    # would be taken for a second pet window.
+    assert _CHAT_WINDOW_PATH_JS in _read("static/app/app-terminal-control.js")
+    pages_router = _read("main_routers/pages_router.py")
+    starts = [(m.start(), m.group(1)) for m in _ROUTE_RE.finditer(pages_router)]
+    chat_routes = []
+    for index, (start, path) in enumerate(starts):
+        end = starts[index + 1][0] if index + 1 < len(starts) else len(pages_router)
+        if "templates/chat.html" in pages_router[start:end]:
+            chat_routes.append(path)
+    assert {"/chat", "/chat_full"} <= set(chat_routes), "chat routes not found; update this scan"
+    assert [p for p in chat_routes if not _CHAT_WINDOW_PATH_RE.match(p)] == []
+    elsewhere = sorted(
+        path.relative_to(ROOT).as_posix() for path in (ROOT / "main_routers").rglob("*.py")
+        if path.name != "pages_router.py" and "templates/chat.html" in path.read_text(encoding="utf-8", errors="replace")
+    )
+    assert elsewhere == [], f"chat.html is rendered outside pages_router.py: {elsewhere}"
