@@ -79,6 +79,7 @@ CI 守门：
 - 改动或新建任何前端页面、独立窗口或弹窗前，先读权威设计规范 `docs/design/ui-overhaul/00-design-language.md` 与执行清单 `.agent/skills/ui-system-refactor/SKILL.md`（细节以这两份文档为准，不在此重复展开）。
 - 严格复用 `static/css/neko-ui.css` 与 `static/neko-ui.js` 的现成控件和 `--nk-*` 变量，五种 `.nk-btn` 分工以规范 §4.2 为准，不手写孤立按钮或硬编码色值。
 - 改完必须在浏览器里实际走完关键交互路径（日夜双主题、关键状态与窄屏）并跑齐对应自检（`design-lint.cjs`、`palette-check.cjs` 及独立页本地合同测试），不要只看代码或只拍首屏静图交差。
+- **总纲不能顺手改**：要改 `00-design-language.md`，在 PR 描述里写明改了哪几节和理由，等项目负责人看过后由他打 `design-language-approved` 标签（CI 检查 `.github/workflows/design-language-guard.yml` 在那之前一直红）。代理不许自己建或者打这个标签。流程见 `docs/contributing/ui-changes.md`，踩过的坑和怎么评审见 `.agent/skills/ui-system-refactor/references/`。
 
 ## 架构：跨模块 prompt 不能写死特定游戏 / 功能
 
@@ -173,7 +174,7 @@ NekoPower（喵能力，`nekopower/`）里同一样东西，界面和代码用�
 | `packaging-pitfalls` | 改 Nuitka 参数、打包和校验脚本、构建工作流、内置资源、依赖、`docs/` 站点 |
 | `package-split-contracts` | 改已经拆成包的后端大文件（`main_logic/core`、`app/memory_server`、`utils/config_manager`、`nekopower/host/task_agents` 等），或要再拆别的大文件 |
 | `frontend-architecture` | 改 `static/`、`templates/`、`frontend/react-neko-chat/`，或排查「网页正常、桌面端不对」 |
-| `ui-system-refactor` | 新建或重做任何前端页面、独立窗口或弹窗（晴窗与星辉视觉语言、反平铺信息架构、提交前自检） |
+| `ui-system-refactor` | 新建或重做任何前端页面、独立窗口或弹窗（晴窗与星辉视觉语言、反平铺信息架构、提交前自检），评审界面 PR，或者要改设计总纲（界面 PR 踩过的坑、怎么评审、改总纲要批准） |
 | `avatar-rendering` | 改 Live2D / VRM / MMD 渲染、帧率、形象周边的弹窗和点击穿透、内置模型和动作文件 |
 | `voice-realtime-tts` | 改语音会话启停、热切换、realtime 客户端、外部 TTS、独立 ASR |
 | `llm-providers-and-prompts` | 改厂商参数、接入新的 provider 或网关、写或翻译提示词、改反套话改写 |

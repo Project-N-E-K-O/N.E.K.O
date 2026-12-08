@@ -9,6 +9,10 @@ Project N.E.K.O. 的权威界面规范是仓库文档 [`docs/design/ui-overhaul/
 
 > 旧版 V1.0 的「胶囊 50px + 20 层 text-shadow 描边 + 写死品牌蓝」规范已过时，**不要再套用**。
 
+**总纲不能顺手改。** 要改 `00-design-language.md`，在 PR 描述里写明改了哪几节、为什么改，等项目负责人看过后由他给 PR 打 `design-language-approved` 标签；在那之前 CI 的「Design spec change needs owner approval label」一直是红的。代理不许自己建或者打这个标签。流程见贡献文档「界面改动」一页（`docs/contributing/ui-changes.md`）。
+
+动手前先看 [界面 PR 里踩过的坑](references/pr-pitfalls.md)：#4619、#4629 实际出过的问题，#4629 把 #4619 的坑又踩了一遍。评审别人的界面 PR 照 [界面 PR 怎么评审](references/reviewing-ui-prs.md) 做。
+
 ## 一、改页面前先做「反平铺」信息架构（硬性前置）
 
 只把颜色和圆角换成 `--nk-*` 变量，**不等于做好了 UI**。本仓库旧页面最普遍的通病是**平铺**——把副标题、前置条件、警告、详细说明、全部表单项和主列表按顺序堆满屏幕，没有叙事、没有主次、没有引导、没有折叠。
@@ -82,4 +86,6 @@ Project N.E.K.O. 的权威界面规范是仓库文档 [`docs/design/ui-overhaul/
 - 📘 [晴窗与星辉完整设计语言](../../../docs/design/ui-overhaul/00-design-language.md) — 哲学、全套变量、动效与自查清单
 - 🧰 [检查与截图工具说明](../../../docs/design/ui-overhaul/tools/README.md) — `design-lint`、`palette-check`、`align-check`、`probe` 等用法
 - 📐 [反平铺排版实战手册](references/anti-flat-layout.md) — 反模式对照、零 JS 渐进披露写法与四页改造复盘
+- 🧯 [界面 PR 里踩过的坑](references/pr-pitfalls.md) — #4619、#4629 实际出过的问题：现象、对应总纲哪一节、正确做法
+- 🔍 [界面 PR 怎么评审](references/reviewing-ui-prs.md) — 跑起来看、前后对比图、撤掉修复看测试、查 CI 是否真跑、守卫管不到的地方
 - 🗄️ [历史 V1.0 规范（已过时，仅作老代码考古）](references/design-system.md)
