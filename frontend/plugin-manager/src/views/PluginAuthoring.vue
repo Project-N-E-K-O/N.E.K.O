@@ -7,6 +7,7 @@
             <el-button v-if="requestedProject" :icon="ArrowLeft" @click="goHome">{{
               t('authoring.back')
             }}</el-button>
+            <span class="nk-star nk-star--mark nk-star--idle authoring-header__star" aria-hidden="true" />
             <h2 :title="headerTitle">{{ headerTitle }}</h2>
             <template v-if="current">
               <AuthoringProjectStatus :project="current" />
@@ -43,7 +44,6 @@
               >
               <el-button
                 type="danger"
-                text
                 :icon="Delete"
                 :disabled="busy"
                 @click="confirmRemove(current)"
@@ -301,3 +301,9 @@ async function confirmRemove(project: AuthoringProject) {
 </script>
 
 <style src="@/assets/styles/authoring.css"></style>
+<style scoped>
+.authoring-header__star {
+  width: 14px;
+  height: 14px;
+}
+</style>

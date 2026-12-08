@@ -3,7 +3,7 @@
     <figcaption v-if="label" class="authoring-small authoring-muted">{{ label }}</figcaption>
     <div class="authoring-guide-command__row">
       <code>{{ command }}</code>
-      <el-button size="small" text :icon="copied ? Check : CopyDocument" @click="copy">
+      <el-button size="small" :icon="copied ? Check : CopyDocument" @click="copy">
         {{ copied ? guide.labels.copied : guide.labels.copy }}
       </el-button>
     </div>
@@ -45,20 +45,22 @@ async function copy() {
 .authoring-guide-command__row {
   display: flex;
   align-items: flex-start;
-  gap: var(--spacing-xs);
-  padding: 6px 6px 6px var(--spacing-sm);
-  border-radius: var(--radius-control);
-  background: var(--surface-inset);
-  border: 1px solid var(--surface-border);
+  gap: var(--nk-s-1);
+  padding: 6px 6px 6px var(--nk-s-2);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-sunken);
+  border: 1px solid var(--nk-card-edge);
 }
 .authoring-guide-command__note {
-  margin: 4px 0 0;
+  margin: var(--nk-s-1) 0 0;
   overflow-wrap: anywhere;
 }
 .authoring-guide-command__row code {
   flex: 1;
   min-width: 0;
   padding-top: 3px;
+  font-family: var(--nk-font-mono);
+  letter-spacing: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }

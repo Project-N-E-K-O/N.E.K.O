@@ -3,16 +3,12 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.toolbar {
   justify-content: flex-start;
-  margin-bottom: 14px;
-  padding: 12px;
+  gap: var(--nk-s-3);
+  margin-bottom: var(--nk-s-4);
+  padding: var(--nk-s-3);
   border: 1px solid var(--knowledge-line);
-  border-radius: var(--radius-panel);
+  border-radius: var(--nk-r-ctl);
   background: var(--knowledge-surface-muted);
 }
 
@@ -27,8 +23,8 @@
 }
 
 .toolbar__hint {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-xs);
 }
 
 .toolbar__end {
@@ -39,14 +35,14 @@
   min-width: 0;
   overflow: hidden;
   border: 1px solid var(--knowledge-line);
-  border-radius: var(--radius-panel);
+  border-radius: var(--nk-r-ctl);
   background: var(--knowledge-surface);
 }
 
 .table-shell :deep(.el-table) {
   --el-table-border-color: var(--knowledge-line);
   --el-table-header-bg-color: var(--knowledge-surface-muted);
-  --el-table-row-hover-bg-color: var(--el-color-primary-light-9);
+  --el-table-row-hover-bg-color: var(--nk-primary-soft);
 }
 
 .table-shell :deep(.el-table__inner-wrapper::before) {
@@ -54,20 +50,20 @@
 }
 
 .table-shell :deep(.el-table th.el-table__cell) {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
-  font-weight: 600;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-xs);
+  font-weight: 500;
 }
 
 @media (max-width: 640px) {
   .toolbar .el-input,
   .toolbar .el-select,
   .toolbar .el-button {
-      width: 100%;
-      max-width: none;
-    }
+    width: 100%;
+    max-width: none;
+  }
 
   .toolbar__end {
-      margin-left: 0;
-    }
+    margin-left: 0;
+  }
 }

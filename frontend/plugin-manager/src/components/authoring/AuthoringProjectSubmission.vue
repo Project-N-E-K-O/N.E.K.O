@@ -301,7 +301,7 @@ defineExpose({ reload: () => Promise.all([reload(), zonesError.value ? loadZones
 .authoring-submission {
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-sm);
-  margin-top: var(--spacing-sm);
+  gap: var(--nk-s-2);
+  margin-top: var(--nk-s-2);
 }
 </style>

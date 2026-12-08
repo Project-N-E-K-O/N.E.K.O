@@ -92,7 +92,7 @@
           class="authoring-publish-step__prerequisite authoring-small"
         >
           {{ t('authoring.publishPrerequisite', stepRef(flow.prerequisites[step.id]!)) }}
-          <el-button link type="primary" size="small" @click="goToStep(flow.prerequisites[step.id]!)">
+          <el-button size="small" @click="goToStep(flow.prerequisites[step.id]!)">
             {{ t('authoring.publishGoToStep', stepRef(flow.prerequisites[step.id]!)) }}
           </el-button>
         </p>
@@ -766,26 +766,26 @@ async function confirmCancel() {
 .authoring-publish {
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-sm);
+  gap: var(--nk-s-2);
   max-width: 960px;
 }
 .authoring-publish-steps {
-  margin: var(--spacing-sm) 0 0;
+  margin: var(--nk-s-2) 0 0;
 }
 .authoring-publish-step {
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-xs);
-  padding: var(--spacing-md);
-  border: 1px solid var(--surface-border);
-  border-radius: var(--radius-panel);
-  background: var(--surface-inset);
+  gap: var(--nk-s-2);
+  padding: var(--nk-s-4);
+  border-radius: var(--nk-r-card);
+  background: var(--nk-card);
+  box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
 }
 .authoring-publish-pager {
   display: flex;
   align-items: center;
-  gap: var(--spacing-sm);
-  margin-top: var(--spacing-md);
+  gap: var(--nk-s-2);
+  margin-top: var(--nk-s-4);
 }
 .authoring-publish-pager__count {
   flex: 1;
@@ -798,21 +798,21 @@ async function confirmCancel() {
   margin: 0;
 }
 .authoring-publish-step--current {
-  border-left: 3px solid var(--el-color-primary);
-  background: var(--surface-raised, var(--surface-inset));
+  border-left: 3px solid var(--nk-primary);
 }
 .authoring-publish-step__header {
   display: flex;
   align-items: center;
-  gap: var(--spacing-sm);
+  gap: var(--nk-s-2);
 }
 .authoring-publish-step__header h3 {
   margin: 0;
-  font-size: 15px;
-  font-weight: 600;
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-type-row-track);
+  color: var(--nk-ink);
 }
 .authoring-publish-step__header h3:focus-visible {
-  outline: 2px solid var(--el-color-primary);
+  outline: 2px solid var(--nk-primary-ink);
   outline-offset: 2px;
   border-radius: 2px;
 }
@@ -820,10 +820,10 @@ async function confirmCancel() {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: var(--spacing-xs);
-  padding: 6px var(--spacing-sm);
-  border-radius: var(--radius-control);
-  background: color-mix(in srgb, var(--el-color-info) 10%, transparent);
-  color: var(--el-text-color-regular);
+  gap: var(--nk-s-2);
+  padding: var(--nk-s-2) var(--nk-s-3);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-sunken);
+  color: var(--nk-ink-2);
 }
 </style>

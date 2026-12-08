@@ -76,36 +76,32 @@ const finishedAt = computed(() =>
 
 <style scoped>
 .authoring-publish-task {
-  margin-top: var(--spacing-sm);
-  padding: var(--spacing-sm) var(--spacing-md);
-  border: 1px solid var(--surface-border);
-  border-radius: var(--radius-panel);
-  background: var(--surface-card);
+  margin-top: var(--nk-s-2);
+  padding: var(--nk-s-2) var(--nk-s-4);
+  border: 1px solid var(--nk-card-edge);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-card);
 }
 .authoring-publish-task h4 {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: var(--spacing-sm);
+  gap: var(--nk-s-2);
   margin: 0;
 }
 .authoring-publish-task__cancel {
   margin-left: auto;
 }
 .authoring-publish-task details pre {
-  margin: var(--spacing-xs) 0 0;
+  margin: var(--nk-s-1) 0 0;
   max-height: 240px;
   overflow: auto;
-  padding: var(--spacing-sm);
-  border-radius: var(--radius-control);
-  background: var(--surface-inset);
-  color: var(--el-text-color-regular);
-  font:
-    12px/1.7 ui-monospace,
-    SFMono-Regular,
-    Menlo,
-    Consolas,
-    monospace;
+  padding: var(--nk-s-2);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-sunken);
+  color: var(--nk-ink-2);
+  font: 400 var(--nk-fs-xs)/1.7 var(--nk-font-mono);
+  letter-spacing: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }

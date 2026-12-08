@@ -145,14 +145,10 @@ function formatClock(value: unknown): string {
 
 <style scoped>
 .section-title {
-  margin: 0;
-  color: var(--el-text-color-primary);
-  font-size: 14px;
-  font-weight: 700;
-}
-
-.section-title {
-  margin: 18px 0 10px;
+  margin: var(--nk-s-4) 0 var(--nk-s-2);
+  color: var(--nk-ink);
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-type-row-track);
 }
 
 .section-title:first-of-type {
@@ -160,7 +156,7 @@ function formatClock(value: unknown): string {
 }
 
 .text-warning {
-  color: var(--el-color-warning);
+  color: var(--nk-warn);
 }
 
 .diagnostic-time {
@@ -172,24 +168,26 @@ function formatClock(value: unknown): string {
 }
 
 .diagnostic-time__date {
-  color: var(--el-text-color-regular);
-  font-size: 13px;
-  font-weight: 600;
+  color: var(--nk-ink);
+  font-family: var(--nk-font-num);
+  font-size: var(--nk-fs-sm);
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
 
 .diagnostic-time__clock {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
+  color: var(--nk-ink-2);
+  font-family: var(--nk-font-num);
+  font-size: var(--nk-fs-xs);
   font-variant-numeric: tabular-nums;
 }
 
 .result-tag {
-  border-radius: var(--radius-chip);
+  border-radius: var(--nk-r-pill);
   font-weight: 500;
 }
 
 .is-empty {
-  color: var(--el-text-color-placeholder);
+  color: var(--nk-ink-3);
 }
 </style>

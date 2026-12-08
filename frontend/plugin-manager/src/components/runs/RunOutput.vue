@@ -121,63 +121,65 @@ const expanded = computed({
 </script>
 <style scoped>
 .run-output {
-  margin-top: 18px;
+  margin-top: var(--nk-s-5);
   min-width: 0;
 }
 .output-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 12px;
+  gap: var(--nk-s-3);
+  margin-bottom: var(--nk-s-3);
 }
 .output-heading h3 {
-  font-size: 0.875rem;
-  font-weight: 600;
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-type-row-track);
+  color: var(--nk-ink);
   margin: 0;
 }
 .output-count {
-  color: var(--el-text-color-secondary);
-  font-size: 0.75rem;
+  color: var(--nk-ink-2);
+  font-family: var(--nk-font-num);
+  font-size: var(--nk-fs-xs);
   font-variant-numeric: tabular-nums;
 }
 .output-empty {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 12px 0;
-  color: var(--el-text-color-secondary);
-  font-size: 0.8125rem;
+  gap: var(--nk-s-2);
+  padding: var(--nk-s-3) 0;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-sm);
 }
 .output-feedback {
   display: flex;
   flex-wrap: wrap;
-  gap: 12px;
+  gap: var(--nk-s-3);
   align-items: center;
-  margin-bottom: 12px;
-  color: var(--el-color-warning);
-  font-size: 0.8125rem;
+  margin-bottom: var(--nk-s-3);
+  color: var(--nk-warn);
+  font-size: var(--nk-fs-sm);
 }
 .output-items {
   display: grid;
-  gap: 16px;
+  gap: var(--nk-s-4);
 }
 .output-item {
   min-width: 0;
   border-radius: var(--run-radius);
   overflow: clip;
-  border: 1px solid var(--surface-border);
-  background: var(--surface-workspace);
+  border: 1px solid var(--nk-card-edge);
+  background: var(--nk-card);
 }
 .output-item__header {
   display: grid;
   grid-template-columns: 16px minmax(0, 1fr) auto 16px;
   align-items: center;
-  gap: 8px;
-  padding: 11px 14px;
-  background: color-mix(in srgb, var(--surface-inset) 35%, var(--surface-workspace));
-  font-size: 0.75rem;
-  color: var(--el-text-color-regular);
+  gap: var(--nk-s-2);
+  padding: var(--nk-s-3) var(--nk-s-4);
+  background: var(--nk-surface-sunken);
+  font-size: var(--nk-fs-xs);
+  color: var(--nk-ink);
   cursor: pointer;
 }
 .output-item__header > span {
@@ -185,7 +187,7 @@ const expanded = computed({
   overflow-wrap: anywhere;
 }
 .output-item__header:focus-visible {
-  outline: 2px solid var(--el-color-primary);
+  outline: 2px solid var(--nk-primary-ink);
   outline-offset: -2px;
   border-radius: var(--run-radius);
 }
@@ -195,35 +197,33 @@ const expanded = computed({
 .output-item__type {
   display: inline-block;
   white-space: nowrap;
-  margin-inline-start: 8px;
-  font-size: 0.6875rem;
-  color: var(--el-text-color-secondary);
+  margin-inline-start: var(--nk-s-2);
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  letter-spacing: 0;
+  color: var(--nk-ink-2);
 }
 .output-item__header time {
-  color: var(--el-text-color-secondary);
-}
-.output-item__header time {
+  color: var(--nk-ink-2);
   margin-inline-start: auto;
+  font-family: var(--nk-font-num);
   font-variant-numeric: tabular-nums;
 }
 /* The page (or reading dialog) owns vertical scrolling, not individual outputs. */
 :global(.run-output-dialog) {
   display: flex;
   flex-direction: column;
-  --run-radius: var(--radius-card);
+  --run-radius: var(--nk-r-ctl);
 }
 :global(.run-output-dialog .el-dialog__header) {
   margin: 0;
-  padding: 16px 24px;
-  border-bottom: 1px solid var(--surface-border);
+  padding: var(--nk-s-4) var(--nk-s-6);
+  border-bottom: 1px solid var(--nk-line);
 }
 :global(.run-output-dialog .el-dialog__body) {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   padding: 0;
-}
-:global(.run-output-dialog .el-button) {
-  border-radius: var(--run-radius);
 }
 </style>
