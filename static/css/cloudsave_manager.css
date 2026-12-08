@@ -464,12 +464,38 @@ body.nk-standalone-page .cloudsave-name-note-summary:focus-visible {
 }
 
 .cloudsave-item-details {
+  display: block;
+  block-size: auto;
+  opacity: 1;
+  overflow: visible;
   padding-top: var(--nk-s-3);
   border-top: 1px solid var(--nk-line);
+  transition: block-size var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-base) var(--nk-ease),
+    padding-top var(--nk-t-base) var(--nk-ease),
+    border-top-color var(--nk-t-base) var(--nk-ease),
+    overflow var(--nk-t-base) allow-discrete,
+    display var(--nk-t-base) allow-discrete;
 }
 
-.cloudsave-item-details:not([hidden]) {
-  animation: nk-dropdown-in var(--nk-t-base) var(--nk-ease) backwards;
+@starting-style {
+  .cloudsave-item-details:not([hidden]) {
+    block-size: 0;
+    opacity: 0;
+    padding-top: 0;
+    border-top-color: transparent;
+    overflow: clip;
+  }
+}
+
+.cloudsave-item-details[hidden] {
+  display: none;
+  block-size: 0;
+  opacity: 0;
+  padding-top: 0;
+  border-top-color: transparent;
+  overflow: clip;
+  pointer-events: none;
 }
 
 /* ---------- 展开详情双栏本地 / 云端状态：单一整合面板 + .nk-kv 细线键值行 ---------- */

@@ -1509,6 +1509,29 @@ def test_cloudsave_groupcard_alignment_and_empty_local_vs_workshop_conflict(page
     assert metrics["kvRowCount"] >= 6
     assert metrics["allActionsUseNkBtn"] is True
 
+    # Collapsing an expanded character row must animate smoothly (no 0ms snap-shut).
+    page.wait_for_timeout(420)
+    open_h = page.evaluate("() => Math.round(document.querySelector('.cloudsave-item-details').getBoundingClientRect().height)")
+    page.locator(".cloudsave-item-header").first.click()
+    page.wait_for_timeout(120)
+    mid_collapse = page.evaluate(
+        """() => {
+            const d = document.querySelector('.cloudsave-item-details');
+            return {
+                hidden: d.hidden,
+                disp: getComputedStyle(d).display,
+                h: Math.round(d.getBoundingClientRect().height),
+                op: parseFloat(getComputedStyle(d).opacity),
+            };
+        }"""
+    )
+    assert mid_collapse["hidden"] is True
+    assert mid_collapse["disp"] == "block"
+    assert 0 < mid_collapse["h"] < open_h
+    assert 0 < mid_collapse["op"] < 1
+    page.wait_for_timeout(320)
+    assert page.evaluate("() => getComputedStyle(document.querySelector('.cloudsave-item-details')).display") == "none"
+
     # Two distinct Steam Workshop items sharing the same character name must also show the conflict note.
     workshop_id_conflict = {
         **CLOUDSAVE_SUMMARY,

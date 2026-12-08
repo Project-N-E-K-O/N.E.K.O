@@ -336,6 +336,9 @@ button.api-provider-dropdown-trigger:disabled {
   left: 0;
   right: 0;
   display: none;
+  opacity: 0;
+  translate: 0 var(--nk-drop-shift, -8px);
+  pointer-events: none;
   border-radius: var(--nk-r-ctl);
   border: 1px solid var(--nk-line-strong);
   background: var(--nk-surface-solid);
@@ -343,12 +346,18 @@ button.api-provider-dropdown-trigger:disabled {
   overflow: hidden;
   z-index: var(--nk-z-popover);
   box-sizing: border-box;
+  transition: opacity var(--nk-t-fast) var(--nk-ease),
+    translate var(--nk-t-fast) var(--nk-ease),
+    display var(--nk-t-fast) allow-discrete;
 }
 
 .api-provider-dropdown.open .api-provider-dropdown-menu {
   display: block;
+  opacity: 1;
+  translate: 0 0;
+  pointer-events: auto;
   transform-origin: top center;
-  animation: nk-dropdown-in var(--nk-t-base) var(--nk-ease) both;
+  animation: nk-dropdown-in var(--nk-t-base) var(--nk-ease) backwards;
 }
 
 .api-provider-dropdown-menu-scroll {

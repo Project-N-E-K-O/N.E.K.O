@@ -779,10 +779,21 @@ min-height:0}
   background: var(--nk-scrim);
   -webkit-backdrop-filter: blur(6px);
           backdrop-filter: blur(6px);
+  opacity: 1;
+  transition: opacity var(--nk-t-fast) var(--nk-ease),
+    display var(--nk-t-fast) allow-discrete;
+}
+
+@starting-style {
+  .theater-modal-backdrop:not([hidden]) {
+    opacity: 0;
+  }
 }
 
 .theater-modal-backdrop[hidden] {
   display: none;
+  opacity: 0;
+  pointer-events: none;
 }
 
 .theater-modal {
@@ -793,7 +804,22 @@ min-height:0}
   color: var(--nk-ink);
   background: var(--nk-surface-solid);
   box-shadow: var(--nk-shadow-2);
-  animation: nk-rise var(--nk-t-base) var(--nk-ease) both;
+  opacity: 1;
+  translate: 0 0;
+  transition: opacity var(--nk-t-fast) var(--nk-ease),
+    translate var(--nk-t-base) var(--nk-ease);
+}
+
+@starting-style {
+  .theater-modal-backdrop:not([hidden]) .theater-modal {
+    opacity: 0;
+    translate: 0 var(--nk-rise-shift, 14px);
+  }
+}
+
+.theater-modal-backdrop[hidden] .theater-modal {
+  opacity: 0;
+  translate: 0 6px;
 }
 
 .theater-modal:focus {

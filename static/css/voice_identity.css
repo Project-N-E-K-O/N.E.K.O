@@ -613,12 +613,19 @@ select {
 
 /* ---------- 嵌套子面板：麦克风与试录 (.readiness-card) ---------- */
 .readiness-card {
+  display: block;
   min-width: 0;
+  block-size: auto;
+  opacity: 1;
+  overflow: visible;
   padding: 22px;
-}
-
-.readiness-card:not([hidden]) {
-  animation: nk-dropdown-in var(--nk-t-base) var(--nk-ease) backwards;
+  transition: block-size var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-base) var(--nk-ease),
+    margin-top var(--nk-t-base) var(--nk-ease),
+    padding-top var(--nk-t-base) var(--nk-ease),
+    border-top-color var(--nk-t-base) var(--nk-ease),
+    overflow var(--nk-t-base) allow-discrete,
+    display var(--nk-t-base) allow-discrete;
 }
 
 .resource-card > .readiness-card {
@@ -630,6 +637,28 @@ select {
   border-radius: 0;
   background: transparent;
   box-shadow: none;
+}
+
+@starting-style {
+  .resource-card > .readiness-card:not([hidden]) {
+    block-size: 0;
+    opacity: 0;
+    margin-top: 0;
+    padding-top: 0;
+    border-top-color: transparent;
+    overflow: clip;
+  }
+}
+
+.resource-card > .readiness-card[hidden] {
+  display: none;
+  block-size: 0;
+  opacity: 0;
+  margin-top: 0;
+  padding-top: 0;
+  border-top-color: transparent;
+  overflow: clip;
+  pointer-events: none;
 }
 
 .input-card-heading,
