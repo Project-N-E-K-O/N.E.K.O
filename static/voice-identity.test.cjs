@@ -182,6 +182,7 @@ function createHarness({
         'voice-identity-finish',
         'voice-identity-cancel',
         'voice-identity-profile-controls',
+        'voice-identity-wake-section',
         'voice-identity-profile-manage',
         'voice-identity-profile-actions',
         'voice-identity-reenroll',
@@ -3131,4 +3132,22 @@ test('guideReenroll auto-opens profileManage once and respects user manual colla
     reenrollReady = true;
     harness.dispatch('localechange');
     assert.equal(profileManage.open, true);
+});
+
+test('wake section stays hidden when requested_enabled is true without an available profile', async () => {
+    const harness = createHarness({
+        initialProfile: false,
+        initialRequested: true,
+        initialEffectiveReason: 'profile_incompatible',
+    });
+    await harness.initialize();
+
+    assert.equal(harness.elements.get('voice-identity-profile-controls').hidden, false);
+    assert.equal(harness.elements.get('voice-identity-wake-section').hidden, true);
+    assert.equal(harness.elements.get('voice-identity-profile-manage').hidden, true);
+
+    const enrolled = createHarness({ initialProfile: true, initialRequested: true });
+    await enrolled.initialize();
+    assert.equal(enrolled.elements.get('voice-identity-profile-controls').hidden, false);
+    assert.equal(enrolled.elements.get('voice-identity-wake-section').hidden, false);
 });

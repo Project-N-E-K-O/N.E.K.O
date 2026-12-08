@@ -178,6 +178,7 @@
         elements.finish = document.getElementById('voice-identity-finish');
         elements.cancel = document.getElementById('voice-identity-cancel');
         elements.profileControls = document.getElementById('voice-identity-profile-controls');
+        elements.wakeSection = document.getElementById('voice-identity-wake-section');
         elements.profileManage = document.getElementById('voice-identity-profile-manage');
         elements.profileActions = document.getElementById('voice-identity-profile-actions');
         elements.reenroll = document.getElementById('voice-identity-reenroll');
@@ -669,6 +670,9 @@
             || Boolean(state.enrollmentId) || state.segmentIndex > 0;
         elements.profileControls.hidden = enrollmentBusy
             || (!state.profileAvailable && !state.requestedEnabled);
+        if (elements.wakeSection) {
+            elements.wakeSection.hidden = !state.profileAvailable || enrollmentBusy;
+        }
         if (elements.profileManage) {
             elements.profileManage.hidden = !state.profileAvailable || enrollmentBusy;
         }
