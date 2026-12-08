@@ -1770,6 +1770,57 @@ async def test_what_goes_on_with_one_that_ended_takes_it_as_it_ended(server, hos
     assert (receipt.kind, told) == ("told", ["c1"])
 
 
+@pytest.mark.parametrize(
+    ("routing", "state", "review_starts_during_delivery"),
+    [("tell", "blocked", False), ("continue", "failed", False), ("tell", "blocked", True)],
+)
+async def test_follow_up_does_not_create_a_new_task_during_pr_review(
+    server, hosts, tmp_path, monkeypatch, routing, state, review_starts_during_delivery,
+):
+    from nekopower.host.decision import Triage
+
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
+    workdir = str(tmp_path / "worktree")
+    session = await host.ledger.create_session(lanlan_name="Lan", name="Exports", kind="single", workdir=workdir)
+    commission, _ = await host.ledger.create(
+        lanlan_name="Lan", title="修复导出", dispatch_text="修复导出", source="dispatch",
+        route="task_agent", workdir=workdir, session_id=session.id,
+    )
+    if state == "blocked":
+        assert (await host.ledger.transition(commission.id, "working")).applied
+    assert (await host.ledger.transition(commission.id, state)).applied
+    async def start_review() -> None:
+        await host.ledger.add_tree(
+            id="review-worktree", project_dir=str(tmp_path), path=workdir, workdir=workdir,
+            state="pr_open", commission_id=commission.id, pr_repository="github.com/acme/demo",
+            pr_url="https://github.com/acme/demo/pull/27",
+        )
+
+    if review_starts_during_delivery:
+        tell = host.brain.tell
+
+        async def deliver(commission_id: str, text: str, **kwargs: Any) -> bool:
+            await start_review()
+            return await tell(commission_id, text, **kwargs)
+
+        monkeypatch.setattr(host.brain, "tell", deliver)
+    else:
+        await start_review()
+
+    async def triage(_request: Any) -> Triage:
+        return Triage(kind=routing, targets=[commission.id])
+
+    monkeypatch.setattr(host.brain._decision, "triage", triage)
+
+    receipt = await _dispatch(host, "再补一个导出回归测试")
+
+    assert (receipt.kind, receipt.reason, receipt.commission_id) == ("no_capability", "pr_under_review", commission.id)
+    assert "等待评审" in receipt.text("zh")
+    assert [item.id for item in await host.ledger.select()] == [commission.id]
+    assert (await host.ledger.get(commission.id)).status == state
+    assert not await host.ledger.has_event(commission.id, "told")
+
+
 async def test_what_adds_to_work_is_not_passed_on_once_everything_was_stopped_meanwhile(server, hosts, tmp_path, monkeypatch):
     from nekopower.host.decision import DecisionRequest, LexicalDecisionModel
     from tests.unit.nekopower.test_host_decision import commission
@@ -2586,7 +2637,7 @@ async def test_receipts_render_in_every_language(server, hosts, tmp_path):
         assert len({frozenset(values) for values in table.values()}) == 1
     assert set(COMMISSION_STATUS_WORDS["en"]) == set(STATUSES)
     assert set(NO_CAPABILITY_REASONS["en"]) == {
-        "disabled", "not_installed", "not_enabled", "denied", "no_match", "stopped",
+        "disabled", "not_installed", "not_enabled", "denied", "no_match", "stopped", "pr_under_review",
     }
     assert set(RECEIPT_TEXTS["en"]) == {
         "accepted", "received", "duplicate", "no_capability", "stopped", "told", "answered",
