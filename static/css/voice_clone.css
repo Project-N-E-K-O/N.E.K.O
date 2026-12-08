@@ -1596,7 +1596,6 @@ button.api-provider-dropdown-option:disabled {
   border: 1px solid var(--nk-line);
   border-radius: var(--nk-r-ctl);
   background: var(--nk-card);
-  animation: nk-content-swap var(--nk-t-fast) var(--nk-ease) backwards;
 }
 
 .remote-voice-table,
@@ -1646,8 +1645,9 @@ button.api-provider-dropdown-option:disabled {
 }
 
 .remote-voice-overlay--ghost .remote-voice-table-scroll,
-.remote-voice-overlay--ghost .remote-voice-manual {
-  animation: none;
+.remote-voice-overlay--ghost .remote-voice-manual,
+.remote-voice-overlay--ghost .nk-swap-enter {
+  animation: none !important;
 }
 
 .remote-voice-table tbody tr {
@@ -1734,7 +1734,6 @@ button.api-provider-dropdown-option:disabled {
   display: grid;
   gap: var(--nk-s-4);
   margin-top: var(--nk-s-4);
-  animation: nk-content-swap var(--nk-t-fast) var(--nk-ease) backwards;
 }
 
 .remote-voice-field {
@@ -1763,6 +1762,11 @@ button.api-provider-dropdown-option:disabled {
   font: var(--nk-type-hint);
   color: var(--nk-ink-2);
   overflow-wrap: anywhere;
+  transition: color var(--nk-t-fast) var(--nk-ease), opacity var(--nk-t-fast) var(--nk-ease);
+}
+
+.remote-voice-dialog .remote-voice-hint:not([hidden]) {
+  animation: nk-content-swap var(--nk-t-base) var(--nk-ease) backwards;
 }
 
 .remote-voice-status:empty,

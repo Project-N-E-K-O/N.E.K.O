@@ -1632,8 +1632,20 @@
 @keyframes nk-dropdown-in { from { opacity: 0; translate: 0 var(--nk-drop-shift, -8px); } }
 /* 面板与子区块动态显隐入场：轻淡入 + 微幅位移（不改布局尺寸） */
 @keyframes nk-panel-reveal { from { opacity: 0; translate: 0 8px; } }
-/* 列表详情切换柔和过渡 */
-@keyframes nk-content-swap { from { opacity: 0; translate: 0 6px; } }
+/* 列表/容器换内容柔和过渡：晴窗随 --nk-rise-shift 轻浮淡入，星辉零位移原位显影（叠 --nk-rise-extra: nk-ignite） */
+@keyframes nk-content-swap { from { opacity: 0; translate: 0 calc(var(--nk-rise-shift, 14px) * .45); } }
+.nk-swap-leaving {
+  opacity: 0 !important;
+  translate: 0 calc(var(--nk-rise-shift, 14px) * .25);
+  pointer-events: none !important;
+  transition: opacity var(--nk-t-fast) var(--nk-ease), translate var(--nk-t-fast) var(--nk-ease) !important;
+}
+.nk-swap-enter {
+  animation-name: nk-content-swap, var(--nk-rise-extra, none);
+  animation-duration: var(--nk-t-base), var(--nk-t-slow);
+  animation-timing-function: var(--nk-ease), ease-out;
+  animation-fill-mode: both;
+}
 @keyframes nk-ignite { from { filter: brightness(.3); } }
 @keyframes nk-breathe { from { opacity: var(--nk-breathe-lo, .3); } to { opacity: var(--nk-breathe-hi, 1); } }
 @keyframes nk-twinkle {
@@ -1849,7 +1861,8 @@
 @keyframes nk-surface-out { to { opacity: 0; translate: 0 4px; } }
 
 @media (prefers-reduced-motion: reduce) {
-  .nk-surface-enter, .nk-surface-leave { animation-duration: 0.01ms !important; }
+  .nk-surface-enter, .nk-surface-leave, .nk-swap-enter { animation-duration: 0.01ms !important; }
+  .nk-swap-leaving { transition-duration: 0.01ms !important; }
   .is-just-lit, .is-just-lit::before, .is-just-lit::after, .is-just-unlit, .is-just-unlit::before, .is-just-unlit::after, .nk-glass--breathe::before,
   .nk-shell-enter::after, .nk-streak-enter::after, .nk-titlebar__title .nk-star, .nk-star--idle, .nk-nudge, .nk-nudge::after, .nk-status-dot--ok { animation: none !important; }
   .nk details::details-content,

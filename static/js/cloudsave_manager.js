@@ -1855,14 +1855,38 @@
         }
     }
 
+    let summaryLoadGeneration = 0;
+
     async function loadSummary(options = {}) {
-        const silent = options.silent === true;
+        const opts = options && typeof options === 'object' && !(options instanceof Event) ? options : {};
+        const silent = opts.silent === true;
+        const userRefresh = opts.userRefresh === true;
+        const generation = ++summaryLoadGeneration;
+        const list = document.getElementById('cloudsave-list');
+        const hadSummary = Boolean(state.summary);
+        const leave = userRefresh && list && list.children.length > 0
+            && window.NekoUI && typeof window.NekoUI.beginSwapLeave === 'function'
+            ? window.NekoUI.beginSwapLeave(list)
+            : null;
+        let swapped = false;
         try {
             const summary = await requestJson('/api/cloudsave/summary');
+            if (generation !== summaryLoadGeneration) return summary;
+            if (leave) {
+                await leave.done;
+                if (generation !== summaryLoadGeneration) return summary;
+            }
             state.summary = summary;
-            renderSummary(summary);
+            const shouldAnimate = !silent && (userRefresh || !hadSummary);
+            if (shouldAnimate && list && window.NekoUI && typeof window.NekoUI.smoothSwap === 'function') {
+                window.NekoUI.smoothSwap(list, () => renderSummary(summary), { content: list });
+            } else {
+                renderSummary(summary);
+            }
+            swapped = true;
             return summary;
         } catch (error) {
+            if (leave && generation === summaryLoadGeneration) leave.cancel();
             if (silent) {
                 throw error;
             }
@@ -1879,13 +1903,15 @@
                 ),
             );
             return null;
+        } finally {
+            if (leave && !swapped && generation === summaryLoadGeneration) leave.cancel();
         }
     }
 
     function bindEvents() {
         const refreshButton = document.getElementById('refresh-cloudsave-btn');
         if (refreshButton) {
-            refreshButton.addEventListener('click', loadSummary);
+            refreshButton.addEventListener('click', () => loadSummary({ userRefresh: true }));
         }
 
         const backButton = document.getElementById('back-to-chara-manager-btn');

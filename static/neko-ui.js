@@ -21,6 +21,9 @@
  *   NekoUI.attachScrollHint(scroller)                     没滚到底时，底部出渐隐和小三角
  *   NekoUI.playLeave(element, done)                       收起动效播完再做 done（比如摘掉元素）
  *   NekoUI.leaveGhost(element)                            元素马上要被旧代码摘掉：原地留一个替身淡出
+ *   NekoUI.beginSwapLeave(target)                         异步刷新/切换前淡出旧内容并锁住交互，返回 { done, cancel }
+ *   NekoUI.smoothSwap(container, mutate, options)         同步改 DOM + 自动高度平滑过渡 + 换内容双主题渐入（防瞬切）
+ *   NekoUI.revealSwap(target)                             重播单个或一批节点的 .nk-swap-enter 渐入动效
  *   NekoUI.highlightActionRefs(root)                      给说明文案里引用的按钮名（「…」/“…”/«…»/"…"）套 .nk-action-ref
  *   NekoUI.icon(name)                                     线性图标（static/avatar/avatar-ui-icons.js）
  *
@@ -1212,6 +1215,218 @@
         return ghost;
     }
 
+    // 异步刷新列表或切换容器子视图时的通用防瞬切三件套：
+    // 1. beginSwapLeave(target)：先淡出旧内容并设 inert（与网络请求并行，减少动效/无连接时返回 null 零开销）；
+    // 2. revealSwap(target)：清理旧退场态并重播双主题 .nk-swap-enter（晴窗轻浮漫入、星辉零位移原位显影）；
+    // 3. smoothSwap(container, mutate, options)：同步量高 -> 同步执行 mutate() -> 平滑容器高度 -> 播新内容渐入。
+    function clearSwapLeave(node) {
+        if (!node) return;
+        if (typeof node._nekoSwapLeaveCancel === 'function') {
+            node._nekoSwapLeaveCancel();
+        } else {
+            if (node.classList) node.classList.remove('nk-swap-leaving');
+            if (node._nekoSwapLeaveWasInert !== undefined) {
+                node.inert = node._nekoSwapLeaveWasInert;
+                delete node._nekoSwapLeaveWasInert;
+            }
+        }
+    }
+
+    function beginSwapLeave(target) {
+        if (!target || !target.isConnected || !target.classList || prefersReducedMotion()) return null;
+        if (typeof target._nekoSwapDone === 'function') target._nekoSwapDone();
+        if (target._nekoSwapLeaveWasInert === undefined) {
+            target._nekoSwapLeaveWasInert = Boolean(target.inert);
+        }
+        const alreadyLeaving = target.classList.contains('nk-swap-leaving');
+        target.inert = true;
+        target.classList.add('nk-swap-leaving');
+        const cancel = () => {
+            target.classList.remove('nk-swap-leaving');
+            if (target._nekoSwapLeaveWasInert !== undefined) {
+                target.inert = target._nekoSwapLeaveWasInert;
+                delete target._nekoSwapLeaveWasInert;
+            }
+            if (target._nekoSwapLeaveCancel === cancel) target._nekoSwapLeaveCancel = null;
+        };
+        target._nekoSwapLeaveCancel = cancel;
+        let alreadyFaded = false;
+        if (alreadyLeaving && typeof window.getComputedStyle === 'function') {
+            try { alreadyFaded = parseFloat(window.getComputedStyle(target).opacity) <= 0.05; }
+            catch (_) { alreadyFaded = false; }
+        }
+        const done = alreadyFaded ? Promise.resolve() : waitTransition(target, { property: 'opacity' });
+        return { done, cancel };
+    }
+
+    function revealSwap(target) {
+        if (!target) return;
+        const nodes = (typeof target.length === 'number' && !target.nodeType)
+            ? Array.from(target)
+            : [target];
+        const live = nodes.filter((node) => node && node.nodeType === 1 && node.isConnected && node.classList);
+        if (!live.length) return;
+        live.forEach((node) => {
+            clearSwapLeave(node);
+            if (typeof node._nekoSwapDone === 'function') node._nekoSwapDone();
+            node.classList.remove('nk-swap-enter');
+        });
+        if (prefersReducedMotion()) return;
+        // 单次强制重排让同批次所有节点同步从首帧重播，不产生逐节点 layout thrashing
+        void live[0].offsetWidth;
+        live.forEach((node) => {
+            node.classList.add('nk-swap-enter');
+            let pendingNames = new Set();
+            let fallbackMs = 0;
+            try {
+                const style = window.getComputedStyle(node);
+                String(style.animationName || '')
+                    .split(',')
+                    .map((part) => part.trim())
+                    .filter((part) => part && part !== 'none')
+                    .forEach((name) => pendingNames.add(name));
+                fallbackMs = parseCssMs(style.animationDuration, 0);
+            } catch (_) {
+                pendingNames = new Set();
+                fallbackMs = 0;
+            }
+            if (!pendingNames.size || fallbackMs <= 1) {
+                node.classList.remove('nk-swap-enter');
+                return;
+            }
+            let finished = false;
+            let timer = 0;
+            const done = () => {
+                if (finished) return;
+                finished = true;
+                clearTimeout(timer);
+                node.removeEventListener('animationend', onEnd);
+                node.removeEventListener('animationcancel', onEnd);
+                node.classList.remove('nk-swap-enter');
+                if (node._nekoSwapDone === done) node._nekoSwapDone = null;
+            };
+            const onEnd = (event) => {
+                if (event.target !== node) return;
+                if (pendingNames.size > 0 && event.animationName) {
+                    pendingNames.delete(event.animationName);
+                    if (pendingNames.size > 0) return;
+                }
+                done();
+            };
+            node.addEventListener('animationend', onEnd);
+            node.addEventListener('animationcancel', onEnd);
+            timer = setTimeout(done, fallbackMs + 80);
+            node._nekoSwapDone = done;
+        });
+    }
+
+    function animateContainerHeight(node, fromHeight, toHeight) {
+        if (!node || !node.isConnected) return;
+        if (Math.abs(toHeight - fromHeight) <= 1 || (fromHeight <= 0 && toHeight <= 0)) return;
+        const prevHeight = node.style.height;
+        const prevBoxSizing = node.style.boxSizing;
+        const prevOverflow = node.style.overflow;
+        const prevTransition = node.style.transition;
+        let durationMs = 360;
+        try {
+            durationMs = parseCssMs(window.getComputedStyle(node).getPropertyValue('--nk-t-base'), 360);
+        } catch (_) { durationMs = 360; }
+        node.style.transition = 'none';
+        node.style.boxSizing = 'border-box';
+        node.style.height = `${fromHeight}px`;
+        node.style.overflow = 'hidden';
+        void node.offsetHeight;
+        node.style.transition = `height var(--nk-t-base, ${durationMs}ms) var(--nk-ease, ease)`;
+        node.style.height = `${toHeight}px`;
+
+        let finished = false;
+        let timer = 0;
+        const cleanup = () => {
+            if (finished) return;
+            finished = true;
+            clearTimeout(timer);
+            node.removeEventListener('transitionend', onEnd);
+            node.removeEventListener('transitioncancel', onEnd);
+            node.style.height = prevHeight;
+            node.style.boxSizing = prevBoxSizing;
+            node.style.overflow = prevOverflow;
+            node.style.transition = prevTransition;
+            if (node._nekoHeightDone === cleanup) node._nekoHeightDone = null;
+        };
+        const onEnd = (event) => {
+            if (event.target !== node || event.propertyName !== 'height') return;
+            cleanup();
+        };
+        node.addEventListener('transitionend', onEnd);
+        node.addEventListener('transitioncancel', onEnd);
+        timer = setTimeout(cleanup, durationMs + 80);
+        node._nekoHeightDone = cleanup;
+    }
+
+    function smoothSwap(container, mutate, options) {
+        const opts = options || {};
+        const runMutate = typeof mutate === 'function' ? mutate : null;
+        const resolveContent = () => (
+            typeof opts.content === 'function'
+                ? opts.content()
+                : (opts.content !== undefined ? opts.content : container)
+        );
+        if (!container || !container.isConnected || typeof container.getBoundingClientRect !== 'function' || prefersReducedMotion()) {
+            clearSwapLeave(container);
+            if (runMutate) runMutate();
+            if (opts.content !== null) {
+                const rawTarget = resolveContent();
+                if (rawTarget) {
+                    const list = (typeof rawTarget.length === 'number' && !rawTarget.nodeType) ? Array.from(rawTarget) : [rawTarget];
+                    list.forEach(clearSwapLeave);
+                }
+            }
+            return;
+        }
+
+        const animateHeight = opts.animateHeight !== false;
+        let fromHeight = 0;
+        const activeAncestors = [];
+        if (animateHeight) {
+            fromHeight = container.getBoundingClientRect().height;
+            if (typeof container._nekoHeightDone === 'function') container._nekoHeightDone();
+            // 若外层容器正在播高度补间，一并记录其当前帧高度并释放锁高，避免内层展开被外层临时 overflow: hidden 裁切
+            let parent = container.parentElement;
+            while (parent && parent !== document.body && parent !== document.documentElement) {
+                if (typeof parent._nekoHeightDone === 'function') {
+                    activeAncestors.push({ node: parent, fromHeight: parent.getBoundingClientRect().height });
+                    parent._nekoHeightDone();
+                }
+                parent = parent.parentElement;
+            }
+        }
+
+        clearSwapLeave(container);
+        if (runMutate) runMutate();
+
+        if (animateHeight && container.isConnected) {
+            const toHeight = container.getBoundingClientRect().height;
+            const ancestorTargets = activeAncestors.map((item) => ({
+                node: item.node,
+                fromHeight: item.fromHeight,
+                toHeight: item.node.isConnected ? item.node.getBoundingClientRect().height : item.fromHeight
+            }));
+            animateContainerHeight(container, fromHeight, toHeight);
+            ancestorTargets.forEach((item) => animateContainerHeight(item.node, item.fromHeight, item.toHeight));
+        }
+
+        if (opts.content !== null) {
+            const rawTarget = resolveContent();
+            if (rawTarget) {
+                if (opts.animateContent !== false) revealSwap(rawTarget);
+                else {
+                    const list = (typeof rawTarget.length === 'number' && !rawTarget.nodeType) ? Array.from(rawTarget) : [rawTarget];
+                    list.forEach(clearSwapLeave);
+                }
+            }
+        }
+    }
+
     // ── 输入框 ──────────────────────────────────────────────
     // 设置行里要用户敲一个值的地方（域名、端口、宽高）。外面是一层带框的 <label>，里面一个真的 <input>：点框上哪里光标都进得去。
     // type：'text'（默认）/ 'number'（只收整数，别的字符敲不进去；getValue 给出数字，空着时是 null）。
@@ -1641,6 +1856,9 @@
         waitFlash,
         waitTransition,
         playLeave,
-        leaveGhost
+        leaveGhost,
+        beginSwapLeave,
+        revealSwap,
+        smoothSwap
     };
 })();

@@ -86,7 +86,7 @@ CI 守门：
    - 分段切换挂 `.nk-seg`，分组与详情行复用 `.nk-groupcard` + 细线行 + `.nk-kv`（禁止列表项与键值字段层层套圆角盒子），状态指示点用 `.nk-status-dot`。
    - `<dialog>` 做 `transition: display ... allow-discrete` 关闭过渡时，`flex-direction: column` 等内部布局属性必须写在基础选择器而非 `[open]` 里，否则关闭瞬间 `[open]` 移除而 `display: flex` 仍在过渡期，会导致弹窗退回横向 `row`、内部按钮被拉伸爆版。
 3. **严防任何 0ms 瞬切，且必须覆盖所有 JS 动态小按钮与二级弹窗**：
-   - **宁可多等半拍播完动效，也不瞬切**：主按钮（含弹窗确认钮、小剧场「继续 / 开始」）点击触发 `NekoUI.flash` 时保持 `opacity: 1`，关弹窗 / 切页 / `window.close()` 前先用 `NekoUI.waitFlash(btn)` 等主体漫光/星辉闪耀播完再接离场过渡（`prefers-reduced-motion` 下跳过等待）；列表切详情须先 `.is-leaving` 淡出并与接口并行，退场与数据均就绪后再一次性单次渲染入场，严禁先画错按钮再跳位。
+   - **宁可多等半拍播完动效，也不瞬切**：主按钮（含弹窗确认钮、小剧场「继续 / 开始」）点击触发 `NekoUI.flash` 时保持 `opacity: 1`，关弹窗 / 切页 / `window.close()` 前先用 `NekoUI.waitFlash(btn)` 等主体漫光/星辉闪耀播完再接离场过渡（`prefers-reduced-motion` 下跳过等待）；列表切详情与**所有异步列表刷新 / 视图切换**（如「导入已有音色」点刷新/加载更多/切手动填写、音色列表刷新、云存档列表刷新）统一复用共享框架 `NekoUI.beginSwapLeave` + `NekoUI.smoothSwap` + `NekoUI.revealSwap`（旧内容先淡出且 `inert` 锁交互并与接口并行，退场与数据就绪后同步更新 DOM + 平滑容器高度补间 + 双主题 `.nk-swap-enter` 渐入，分页追加仅淡入新增行），严禁 `replaceChildren()`/`innerHTML = ''` 导致 0ms 瞬塌瞬现或先画错按钮再跳位。
    - **所有动态显隐必须双程过渡且禁止焦点抢滚**：`[hidden]` / `:empty` / `style.display = 'none'` 显隐的进度面板、提示条、表单行与子面板必须配 `@starting-style` + 尺寸/透明度双程过渡 + 非对称 `overflow` + 隐藏态 `display ... allow-discrete`（禁止写在展开态以免拖慢响应式断点）；点击展开新区块时的无障碍 `focus()` 必须带 `{ preventScroll: true }`，任务运行中不得在 `0ms` 剥夺主按钮 `.nk-btn--primary` 身份。
    - **二级弹窗与动态行按钮零遗漏**：JS 动态创建的弹窗（如「导入已有音色」弹窗、失败提示卡）和行内状态按钮（如试听 loading 旋转圈 + playing 点亮 `NekoUI.flash` + 脉动声波）必须与主页面同标准复用 `.nk-btn` 与退场过渡（同步摘除节点前用 `NekoUI.leaveGhost`，剥离业务查询类名并在新实例打开前清理旧替身），严禁遗留未样式化裸按钮。
 

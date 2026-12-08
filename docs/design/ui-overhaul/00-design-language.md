@@ -436,7 +436,7 @@ nekoTheme.palettes.register({ id, base, labelKey, label, released })
   - 自己写的弹层：进场加类名 `nk-surface-enter`，收起用 `NekoUI.playLeave(元素, 播完做什么)`，播完才摘。
   - 旧代码直接摘掉、后面的逻辑又依赖「已经摘掉」的：摘之前调 `NekoUI.leaveGhost(元素)`，原地留一个替身淡出，旧逻辑不动。
   - 原生 `<dialog>` 与 `<details>`：`<dialog>` 配合 `@starting-style` 与 `transition-behavior: allow-discrete` 实现打开与关闭双程过渡（含 `::backdrop` 淡入淡出）；`<details>` 利用 `neko-ui.css` 内置的 `::details-content` 平滑展开收起；业务脚本靠 `[hidden]` 显隐的子面板与提示区，展开时在 `:not([hidden])` 选择器上声明 `animation: nk-panel-reveal var(--nk-t-base) var(--nk-ease) backwards;`（向下展开的下拉用 `nk-dropdown-in`），收起时先调 `NekoUI.playLeave`（或配合 CSS `allow-discrete` / `0fr <-> 1fr` 网格过渡）播完再隐藏。`playLeave` 仅响应当前退场动画对应的 `animationName` 结束或取消事件（不会因入场动画被顶掉触发的 `animationcancel` 提前执行回调），但不会自动移除 `nk-surface-leave` 也不提供取消句柄：收起回调执行前必须先核对最新展开/代际状态，仅在仍应隐藏时设 `hidden = true` 并移除 `nk-surface-leave`；若面板在退场动画播完前被重新展开，须立即使旧退场回调失效并移除 `nk-surface-leave`，避免把已重新展开的面板再次隐藏或残留透明不可点状态。
-  - 主从列表切换（如选剧页左列表切右详情）：**禁止在点击选项时清空并重建整个列表 DOM**（重建会直接杀死 CSS 过渡与 `NekoUI.flash` 点亮动效），应当原地复用节点并仅在真正切换到新项时触发 `NekoUI.flash(选中项)`；**更禁止在 `0ms` 直接覆写旧详情先画一帧错误默认按钮再等接口回来跳位**——旧详情须先加 `.is-leaving` 退场并与异步接口并行，等退场与数据都就绪后再一次性切入新 DOM 与正确按钮条，并播 `nk-content-swap`。
+  - 主从列表切换与异步列表刷新（如选剧页切剧、远程音色弹窗点击「刷新 / 加载更多 / 搜索 / 手动填写切换」、已注册音色列表刷新、云存档列表刷新）：**禁止在点击选项时清空并重建整个列表 DOM**（重建会直接杀死 CSS 过渡与 `NekoUI.flash` 点亮动效），应当原地复用节点并仅在真正切换到新项时触发 `NekoUI.flash(选中项)`；**更禁止在刷新列表或切换详情时 `0ms` 瞬间清空/瞬塌高度再瞬间把新行砸进复用容器**——统一通过共享框架三件套 `NekoUI.beginSwapLeave(target)`（旧内容先淡出并 `inert` 锁交互，与网络请求并行，保持容器不瞬塌、按钮不在手底下挪位）+ `NekoUI.smoothSwap(container, mutate, options)`（同步改 DOM 不引入竞态，自动做容器及嵌套父容器高度补间）+ `NekoUI.revealSwap(target)`（播双主题 `.nk-swap-enter`：晴窗轻浮漫入、星辉零位移叠 `nk-ignite` 原位显影；分页追加时仅对新增行播入场、旧行保持静止）。
 - **严防瞬切四条铁律（宁可多等半拍播完动效，绝不 0ms 瞬切）**：
   1. **等主按钮点亮动效主体播完再收起弹窗 / 切页 / 关窗（`NekoUI.waitFlash`）**：点亮主按钮（`.nk-btn--primary`，含弹窗确认按钮与小剧场「继续 / 开始」）点击触发 `NekoUI.flash` 后，`.nk-btn--primary.is-just-lit[disabled]` 保持 `opacity: 1` 不得在 `0ms` 变灰压暗；关弹窗、切页或 `window.close()` 前先经 `NekoUI.waitFlash(btn)` 等晴窗 `nk-wash` / 星辉 `nk-flare` 主体播完再接过渡动画（`prefers-reduced-motion` 下跳过等待）。
   2. **所有动态显隐必须双程过渡，禁止仅入场有动画而退场 0ms 瞬塌**：凡由 `[hidden]`、`:empty` 或内联 `style.display = 'none'` 控制显隐的进度面板、提示条、表单行、卡片与操作按钮，均须配齐 `@starting-style` + 尺寸/透明度过渡 + 非对称 `overflow`（收起 `0s allow-discrete`、展开 `0s var(--nk-t-base) allow-discrete`）+ 仅在隐藏态挂 `display ... allow-discrete`（禁止写在展开态以免拖慢响应式断点）。
@@ -483,7 +483,7 @@ nekoTheme.palettes.register({ id, base, labelKey, label, released })
 - `nk-dropdown-in` / `nk-panel-reveal` / `nk-content-swap`：分别用于向下展开的下拉菜单与折叠面板、动态 `[hidden]` 子区块显隐、主从列表详情切换；全站 `.nk details` 原生折叠已内置 `::details-content` 平滑过渡。
 - 点亮态 `.nk-btn--primary` / `.nk-seg` 全局点击动效委托：`static/neko-ui.js` 自动为所有 `.nk-btn--primary` / `.nk-starcorner` / `.nk-seg > button` 触发原版 `NekoUI.flash`（晴窗 `nk-wash`+转星，星辉 `nk-flare`+迸星芒+星点）；非主按钮保持原版纯缩放按压，不额外叠加外扩波纹。独立页直接挂类复用，禁止手写孤立按钮或私造新按钮变体。
 - `.nk-groupcard` + `.nk-kv` + `.nk-status-dot`：分组卡内用细线分隔可展开行（不再每行套圆角盒）、展开详情区用 `.nk-kv` 细线键值双栏行、运行中状态点用 `.nk-status-dot--ok` 轻呼吸。
-- `playLeave(元素, 播完做什么)` / `leaveGhost(元素)` / `waitFlash(元素, 选项)` / `waitTransition(元素, 选项)`：收起、替身淡出、等点亮动效播完与等退场过渡（见 3.6）。
+- `playLeave(元素, 播完做什么)` / `leaveGhost(元素)` / `waitFlash(元素, 选项)` / `waitTransition(元素, 选项)` / `cancelFlash(元素)` / `beginSwapLeave(目标)` / `smoothSwap(容器, 更新函数, 选项)` / `revealSwap(目标)`：收起、替身淡出、等点亮动效播完、取消残留点亮与异步列表/容器平滑换内容（先退后进 + 高度平滑补间 + 双主题渐入，见 3.6）。
 
 记号的含义：**星是「唯一的那一个」**（几档里选中的那一档、当前的导航项、主按钮角上）；**猫爪是「开着」**（开关的滑钮上、多选的格子里）。两个主题一样。
 

@@ -2695,21 +2695,40 @@ async function loadVoices() {
 
     if (!container) return;
 
-    // 显示加载状态
-    const loadingText = window.t ? window.t('voice.loading') : '加载中...';
-    container.textContent = '';
-    const loadingDiv = document.createElement('div');
-    loadingDiv.style.textAlign = 'center';
-    loadingDiv.style.color = '#999';
-    loadingDiv.style.padding = '20px';
-    loadingDiv.id = 'voice-list-loading';
-    const loadingSpan = document.createElement('span');
-    loadingSpan.textContent = loadingText;
-    loadingDiv.appendChild(loadingSpan);
-    container.appendChild(loadingDiv);
+    const applyVoiceListSwap = (mutate) => {
+        if (window.NekoUI && typeof window.NekoUI.smoothSwap === 'function') {
+            window.NekoUI.smoothSwap(container, mutate, { content: container });
+        } else {
+            mutate();
+        }
+    };
+
+    const hasRenderedItems = Boolean(
+        typeof container.querySelector === 'function'
+        && container.querySelector('.voice-list-item, .voice-list-empty')
+    );
+    const leave = hasRenderedItems && window.NekoUI && typeof window.NekoUI.beginSwapLeave === 'function'
+        ? window.NekoUI.beginSwapLeave(container)
+        : null;
+
+    if (!leave) {
+        // 首次空载或无动效环境：显示加载状态
+        const loadingText = window.t ? window.t('voice.loading') : '加载中...';
+        container.textContent = '';
+        const loadingDiv = document.createElement('div');
+        loadingDiv.style.textAlign = 'center';
+        loadingDiv.style.color = 'var(--nk-ink-3)';
+        loadingDiv.style.padding = '20px';
+        loadingDiv.id = 'voice-list-loading';
+        const loadingSpan = document.createElement('span');
+        loadingSpan.textContent = loadingText;
+        loadingDiv.appendChild(loadingSpan);
+        container.appendChild(loadingDiv);
+    }
 
     if (refreshBtn) refreshBtn.disabled = true;
 
+    let swapped = false;
     try {
         const currentVoiceId = await getCurrentCharacterVoiceId().catch(error => {
             console.warn('获取当前角色音色失败:', error);
@@ -2738,21 +2757,30 @@ async function loadVoices() {
             }
         }
 
+        if (leave) {
+            await leave.done;
+            if (generation !== voiceListLoadGeneration) return;
+        }
+
         if ((!data.voices || Object.keys(data.voices).length === 0) &&
             (!data.free_voices || Object.keys(data.free_voices).length === 0) &&
             (!data.pinned_voices || data.pinned_voices.length === 0) &&
             (!data.native_voices || Object.keys(data.native_voices).length === 0)) {
-            const noVoicesText = window.t ? window.t('voice.noVoices') : '暂无已注册音色';
-            container.textContent = '';
-            const emptyDiv = document.createElement('div');
-            emptyDiv.className = 'voice-list-empty';
-            const emptySpan = document.createElement('span');
-            emptySpan.textContent = noVoicesText;
-            emptyDiv.appendChild(emptySpan);
-            container.appendChild(emptyDiv);
+            applyVoiceListSwap(() => {
+                const noVoicesText = window.t ? window.t('voice.noVoices') : '暂无已注册音色';
+                container.textContent = '';
+                const emptyDiv = document.createElement('div');
+                emptyDiv.className = 'voice-list-empty';
+                const emptySpan = document.createElement('span');
+                emptySpan.textContent = noVoicesText;
+                emptyDiv.appendChild(emptySpan);
+                container.appendChild(emptyDiv);
+            });
+            swapped = true;
             return;
         }
 
+        applyVoiceListSwap(() => {
         // 清空容器
         container.textContent = '';
 
@@ -3144,20 +3172,30 @@ async function loadVoices() {
                 });
             }
         }
+        });
+        swapped = true;
 
     } catch (error) {
         if (generation !== voiceListLoadGeneration) return;
         console.error('加载音色列表失败:', error);
-        const loadErrorText = window.t ? window.t('voice.loadError') : '加载失败，请稍后重试';
-        container.textContent = '';
-        const errorDiv = document.createElement('div');
-        errorDiv.className = 'voice-list-empty';
-        errorDiv.style.color = '#f44336';
-        const errorSpan = document.createElement('span');
-        errorSpan.textContent = loadErrorText;
-        errorDiv.appendChild(errorSpan);
-        container.appendChild(errorDiv);
+        if (leave) {
+            await leave.done;
+            if (generation !== voiceListLoadGeneration) return;
+        }
+        applyVoiceListSwap(() => {
+            const loadErrorText = window.t ? window.t('voice.loadError') : '加载失败，请稍后重试';
+            container.textContent = '';
+            const errorDiv = document.createElement('div');
+            errorDiv.className = 'voice-list-empty';
+            errorDiv.style.color = 'var(--nk-danger)';
+            const errorSpan = document.createElement('span');
+            errorSpan.textContent = loadErrorText;
+            errorDiv.appendChild(errorSpan);
+            container.appendChild(errorDiv);
+        });
+        swapped = true;
     } finally {
+        if (leave && !swapped && generation === voiceListLoadGeneration) leave.cancel();
         if (refreshBtn && generation === voiceListLoadGeneration) refreshBtn.disabled = false;
     }
 }

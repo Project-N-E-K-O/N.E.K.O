@@ -2076,4 +2076,201 @@ def test_cloudsave_name_note_has_two_way_discrete_transition(page: Page) -> None
     assert note_check == {"hasBlockSize": True, "hasDisplay": True, "hasOpacity": True}
 
 
+@pytest.mark.frontend
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_async_list_refresh_uses_smooth_swap_in_both_themes(page: Page, theme: str) -> None:
+    """Async list refreshes (remote voice import dialog, voice list, cloudsave list) must use the
+    shared NekoUI.beginSwapLeave + NekoUI.smoothSwap primitives instead of 0ms snap-collapse/pop-in."""
+    _mount_page(page, "voice_clone", theme=theme, viewport=(1180, 820))
+    remote_round = {"n": 0}
+
+    def handle_remote_context(route) -> None:
+        route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps(
+                {
+                    "success": True,
+                    "provider": "cosyvoice",
+                    "context_token": "tok_swap",
+                    "configured": True,
+                    "capabilities": {"list": True, "overwrite": False, "manual_import": True},
+                    "required_fields": [],
+                }
+            ),
+        )
+
+    def handle_remote_list(route) -> None:
+        remote_round["n"] += 1
+        if "cursor=page2" in route.request.url:
+            voices = [{"voice_id": f"rv_more_{i}", "name": f"More {i}", "status": "ready"} for i in range(2)]
+            nxt = None
+        elif remote_round["n"] == 1:
+            voices = [{"voice_id": f"rv_init_{i}", "name": f"Init {i}", "status": "ready"} for i in range(3)]
+            nxt = "page2"
+        else:
+            voices = [{"voice_id": f"rv_ref_{i}", "name": f"Refreshed {i}", "status": "ready"} for i in range(6)]
+            nxt = "page2"
+        route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps({"success": True, "voices": voices, "next_cursor": nxt}),
+        )
+
+    page.route("**/api/characters/remote_voices/context*", handle_remote_context)
+    page.route("**/api/characters/remote_voices?*", handle_remote_list)
+    page.route("**/api/characters/remote_voices", handle_remote_list)
+
+    # 1. Open remote import dialog: initial 0 -> 3 rows plays .nk-swap-enter + smooth height transition.
+    page.evaluate("() => window.RemoteVoiceManager.openImport()")
+    page.wait_for_function(
+        "() => document.querySelectorAll('.remote-voice-table tbody tr').length === 3",
+        timeout=5000,
+    )
+    init_enter = page.evaluate(
+        """() => {
+            const tb = document.querySelector('.remote-voice-table tbody');
+            return {
+                hasEnter: tb.classList.contains('nk-swap-enter'),
+                anims: tb.getAnimations ? tb.getAnimations().map(a => a.animationName) : [],
+            };
+        }"""
+    )
+    assert init_enter["hasEnter"] is True
+    assert "nk-content-swap" in init_enter["anims"]
+    if theme == "dark":
+        assert "nk-ignite" in init_enter["anims"]
+
+    # Wait for initial swap + height tween to settle cleanly.
+    page.wait_for_function(
+        "() => !document.querySelector('.remote-voice-table tbody').classList.contains('nk-swap-enter')"
+        " && document.querySelector('.remote-voice-table-scroll').style.height === ''",
+        timeout=3000,
+    )
+
+    # 2. Click Refresh (3 -> 6 rows): old rows enter .nk-swap-leaving + inert (no 0ms vanish),
+    #    then new 6 rows swap in with .nk-swap-enter and smooth container height transition.
+    refresh_t0 = page.evaluate(
+        """() => {
+            const refreshBtn = document.querySelector('.remote-voice-toolbar button');
+            const tb = document.querySelector('.remote-voice-table tbody');
+            refreshBtn.click();
+            return {
+                leaving: tb.classList.contains('nk-swap-leaving'),
+                inert: Boolean(tb.inert),
+                oldRowsPreserved: tb.children.length,
+            };
+        }"""
+    )
+    assert refresh_t0 == {"leaving": True, "inert": True, "oldRowsPreserved": 3}
+
+    page.wait_for_function(
+        "() => document.querySelectorAll('.remote-voice-table tbody tr').length === 6",
+        timeout=3000,
+    )
+    refresh_enter = page.evaluate(
+        """() => {
+            const tb = document.querySelector('.remote-voice-table tbody');
+            const sc = document.querySelector('.remote-voice-table-scroll');
+            return {
+                leaving: tb.classList.contains('nk-swap-leaving'),
+                enter: tb.classList.contains('nk-swap-enter'),
+                inert: Boolean(tb.inert),
+                anims: tb.getAnimations ? tb.getAnimations().map(a => a.animationName) : [],
+                heightAnimating: sc.style.height !== '',
+            };
+        }"""
+    )
+    assert refresh_enter["leaving"] is False
+    assert refresh_enter["enter"] is True
+    assert refresh_enter["inert"] is False
+    assert "nk-content-swap" in refresh_enter["anims"]
+    assert refresh_enter["heightAnimating"] is True
+
+    page.wait_for_function(
+        "() => !document.querySelector('.remote-voice-table tbody').classList.contains('nk-swap-enter')"
+        " && document.querySelector('.remote-voice-table-scroll').style.height === ''",
+        timeout=3000,
+    )
+
+    # 3. Click Load More (6 -> 8 rows): existing rows stay still while ONLY newly appended rows animate in.
+    page.locator(".remote-voice-more").click()
+    page.wait_for_function(
+        "() => document.querySelectorAll('.remote-voice-table tbody tr').length === 8",
+        timeout=3000,
+    )
+    more_check = page.evaluate(
+        """() => {
+            const rows = Array.from(document.querySelectorAll('.remote-voice-table tbody tr'));
+            return {
+                oldRowAnimating: rows[0].classList.contains('nk-swap-enter'),
+                newRowAnimating: rows[6].classList.contains('nk-swap-enter'),
+            };
+        }"""
+    )
+    assert more_check == {"oldRowAnimating": False, "newRowAnimating": True}
+
+    # 4. Switch Manual -> Back to List: nested body + scroller height tweens settle with zero clipping.
+    page.locator(".remote-voice-link").first.click()
+    page.locator(".remote-voice-manual").wait_for(state="visible", timeout=3000)
+    page.locator(".remote-voice-link").first.click()
+    page.wait_for_function(
+        "() => document.querySelectorAll('.remote-voice-table tbody tr').length === 6"
+        " && document.querySelector('.remote-voice-body').style.height === ''"
+        " && document.querySelector('.remote-voice-table-scroll').style.height === ''",
+        timeout=4000,
+    )
+    page.evaluate("() => window.RemoteVoiceManager.close()")
+
+    # 5. Main voice_clone list Refresh button uses beginSwapLeave -> smoothSwap cleanly.
+    voice_refresh_t0 = page.evaluate(
+        """() => {
+            const list = document.getElementById('voice-list-container');
+            const btn = document.getElementById('refresh-voices-btn');
+            const beforeCount = list.querySelectorAll('.voice-list-item, .voice-list-empty').length;
+            btn.click();
+            return {
+                beforeCount,
+                leaving: list.classList.contains('nk-swap-leaving'),
+                inert: Boolean(list.inert),
+            };
+        }"""
+    )
+    assert voice_refresh_t0["beforeCount"] > 0
+    assert voice_refresh_t0["leaving"] is True
+    assert voice_refresh_t0["inert"] is True
+    page.wait_for_function(
+        "() => !document.getElementById('voice-list-container').classList.contains('nk-swap-leaving')"
+        " && !document.getElementById('voice-list-container').inert"
+        " && document.getElementById('voice-list-container').style.height === ''",
+        timeout=3000,
+    )
+
+    # 6. Cloudsave manager Refresh button uses beginSwapLeave -> smoothSwap cleanly.
+    _mount_page(page, "cloudsave_manager", theme=theme, viewport=(1180, 820))
+    page.wait_for_function(
+        "() => document.getElementById('cloudsave-list').children.length > 0"
+        " && !document.getElementById('cloudsave-list').classList.contains('nk-swap-enter')",
+        timeout=4000,
+    )
+    cloud_refresh_t0 = page.evaluate(
+        """() => {
+            const list = document.getElementById('cloudsave-list');
+            document.getElementById('refresh-cloudsave-btn').click();
+            return {
+                leaving: list.classList.contains('nk-swap-leaving'),
+                inert: Boolean(list.inert),
+            };
+        }"""
+    )
+    assert cloud_refresh_t0 == {"leaving": True, "inert": True}
+    page.wait_for_function(
+        "() => !document.getElementById('cloudsave-list').classList.contains('nk-swap-leaving')"
+        " && !document.getElementById('cloudsave-list').inert"
+        " && document.getElementById('cloudsave-list').style.height === ''",
+        timeout=3000,
+    )
+
+
+
 
