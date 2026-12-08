@@ -70,7 +70,7 @@ from nekopower.host.ledger import (
 from nekopower.host.permissions import OPEN_SESSION
 
 if TYPE_CHECKING:
-    from nekopower.host.space.models import ProjectPRDelivery
+    from nekopower.host.space import ProjectPRDelivery
 
 logger = logging.getLogger(__name__)
 

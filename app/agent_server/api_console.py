@@ -685,7 +685,7 @@ def build_console_router(
     @router.post("/space/projects/pr-delivery")
     async def set_project_pr_delivery(payload: dict[str, Any]) -> dict[str, Any]:
         """Set the delivery target of new worktrees for one project."""
-        from nekopower.host.space.models import ProjectPRDelivery
+        from nekopower.host.space import ProjectPRDelivery
 
         project, _ = scope(payload.get("project"))
         if project is None or "delivery" not in payload:
