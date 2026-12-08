@@ -44,7 +44,7 @@ READ_TOKENS = """() => {
     document.body.appendChild(probe);
     const read = (name) => { probe.style.color = `var(${name})`; return getComputedStyle(probe).color; };
     const out = {};
-    for (const name of ['surface-solid', 'surface-2', 'ink', 'ink-2', 'line-strong', 'danger', 'primary-ink',
+    for (const name of ['surface-solid', 'surface-2', 'ink', 'ink-2', 'line-strong', 'danger', 'primary', 'primary-ink',
                         'primary-ink-base', 'primary-soft', 'scrim', 'on-lit', 'warn']) {
         out[name] = read('--nk-' + name);
     }
@@ -332,7 +332,8 @@ def test_skinned_dialogs_follow_the_shared_look(page: Page, theme: str) -> None:
             const overlay = document.createElement('div');
             overlay.className = 'modal-overlay visit-persona-overlay';
             overlay.innerHTML = '<div class="modal-dialog visit-persona"><div class="modal-body visit-persona-body">'
-                + '<p class="visit-dialog-line is-warning">check before leaving</p></div></div>';
+                + '<p class="visit-dialog-line is-warning">check before leaving</p>'
+                + '<textarea class="modal-input visit-persona-text nk-textarea" rows="8">a short introduction</textarea></div></div>';
             document.body.appendChild(overlay);
         }"""
     )
@@ -340,6 +341,31 @@ def test_skinned_dialogs_follow_the_shared_look(page: Page, theme: str) -> None:
     assert persona == {"backgroundColor": "rgba(0, 0, 0, 0)", "backdropFilter": "none", "pointerEvents": "none"}
     assert _style(page, ".modal-dialog.visit-persona", "width")["width"] == "500px"
     assert _style(page, ".visit-dialog-line.is-warning", "color")["color"] == tokens["warn"]
+    # Its introduction box is the library's multi-line text box: same type as the dialog text, no resize
+    # grip, as tall as its text needs (four lines at least) rather than the eight rows the markup asks for.
+    box = page.evaluate(
+        """() => {
+            const node = document.querySelector('.visit-persona-text');
+            const cs = getComputedStyle(node);
+            const body = getComputedStyle(document.querySelector('.visit-persona-body'));
+            return { resize: cs.resize, radius: cs.borderTopLeftRadius, bg: cs.backgroundColor, sameFont: cs.fontFamily === body.fontFamily,
+                     leading: parseFloat(cs.lineHeight) / parseFloat(cs.fontSize), paddingLeft: cs.paddingLeft,
+                     lines: (node.getBoundingClientRect().height - 27) / parseFloat(cs.lineHeight) };
+        }"""
+    )
+    assert box["resize"] == "none" and box["radius"] == "14px" and box["sameFont"] is True
+    # the template's own type and padding, not the dialog's single-line input rule (1.4) or the legacy sheet's
+    assert box["leading"] == pytest.approx(1.65, abs=0.01) and box["paddingLeft"] == "14px"
+    assert box["bg"] == tokens["surface-solid"]
+    assert box["lines"] == pytest.approx(4, abs=0.1)
+    page.evaluate("() => document.querySelector('.visit-persona-text').focus()")
+    page.wait_for_timeout(500)
+    focused = _style(page, ".visit-persona-text", "borderTopColor", "outlineStyle", "boxShadow")
+    assert focused["borderTopColor"] == tokens["primary"]
+    assert focused["outlineStyle"] == "none"
+    assert focused["boxShadow"].startswith(tokens["primary-soft"]) and SKY_BLUE_FOCUS[4:-1] not in focused["boxShadow"]
+    # ...and the panel really asks for it.
+    assert "'modal-input visit-persona-text nk-textarea'" in (ROOT / "static/app/visit-persona-panel.js").read_text(encoding="utf-8")
     page.evaluate("() => document.querySelector('.visit-persona-overlay').remove()")
 
     # An overlay that only borrows the class (the version survey) is left alone.

@@ -1291,6 +1291,29 @@ body.nk-standalone-page,
 /* 焦点框画在外面那层框上（上面的 :focus-within），里面的 <input> 自己不再画一圈（夜间那条全局规则会给它加天蓝的框和光晕） */
 :root .nk-field.nk-field--row > input:focus-visible { outline: 0; box-shadow: none; }
 
+/* 多行输入框（NekoUI.createTextArea；现成的 <textarea> 直接加 nk-textarea 这个类也行）：要用户写一段话的地方。
+   和上面设置行里的单行输入框同一种描边、圆角和聚焦光圈。没有浏览器自带的拖动把手：高度跟着内容走，最少四行，
+   最多到 --nk-textarea-max（默认 38vh），再多在框里滚动。不认 field-sizing 的旧内核按 rows 属性定高。
+   选择器里的 textarea 和 :root 是为了盖过夜间那几条针对 textarea、.modal-input 的全局规则（dark-mode.css） */
+:root textarea.nk-textarea {
+  display: block; box-sizing: border-box; width: 100%;
+  min-height: calc(4lh + 24px + 2 * var(--nk-stroke)); max-height: var(--nk-textarea-max, 38vh);
+  margin: 0; padding: 12px 14px;
+  border-radius: var(--nk-r-ctl); border: var(--nk-stroke) solid var(--nk-edge);
+  background: var(--nk-surface-solid); color: var(--nk-ink);
+  font: var(--nk-fw-text) var(--nk-fs-md)/1.65 var(--nk-font); letter-spacing: var(--nk-track);
+  resize: none; field-sizing: content; overflow-y: auto;
+  outline: 0; box-shadow: none;
+  scrollbar-width: thin; scrollbar-color: var(--nk-line-strong) transparent;
+  transition: border-color var(--nk-t-base) ease, box-shadow var(--nk-t-base) ease;
+}
+:root textarea.nk-textarea::placeholder { color: var(--nk-ink-3); opacity: 1; }
+/* 悬停和光标在里面时描边变主色、外面亮一圈，和单行输入框一样；焦点不再另画轮廓 */
+:root textarea.nk-textarea:hover:not(:disabled),
+:root textarea.nk-textarea:focus { border-color: var(--nk-primary); box-shadow: 0 0 0 4px var(--nk-primary-soft); outline: 0; }
+:root textarea.nk-textarea.is-error { border-color: var(--nk-danger); box-shadow: 0 0 0 4px var(--nk-danger-soft); }
+:root textarea.nk-textarea:disabled { opacity: .5; cursor: default; }
+
 /* 折叠组（NekoUI.createDisclosure）：很少动的一组设置先收着。标题一行的尺寸和卡里的设置行一样（名字、可选的一句说明），
    右边是和下拉框同一个小箭头，展开时转过来。body 里的行照卡里的行排（细线隔开，左右不缩进），展开以后就是接着往下的几行 */
 .nk-disclosure { display: block; }
@@ -1622,7 +1645,8 @@ body:is(.nk-standalone-page, .nk-dialogs) .modal-note {
   color: var(--nk-ink-3) !important;
 }
 
-body:is(.nk-standalone-page, .nk-dialogs) .modal-input {
+/* 弹窗里的单行输入框。已经用了多行模板（nk-textarea）的不归这两条管，样子由模板自己定 */
+body:is(.nk-standalone-page, .nk-dialogs) .modal-input:where(:not(.nk-textarea)) {
   border-radius: var(--nk-r-ctl);
   border: var(--nk-stroke) solid var(--nk-edge);
   background: var(--nk-surface-solid);
@@ -1630,7 +1654,7 @@ body:is(.nk-standalone-page, .nk-dialogs) .modal-input {
   font: var(--nk-fw-text) var(--nk-fs-md)/1.4 var(--nk-font);
 }
 
-body:is(.nk-standalone-page, .nk-dialogs) .modal-input:focus {
+body:is(.nk-standalone-page, .nk-dialogs) .modal-input:where(:not(.nk-textarea)):focus {
   border-color: var(--nk-primary);
   box-shadow: 0 0 0 4px var(--nk-primary-soft);
 }
