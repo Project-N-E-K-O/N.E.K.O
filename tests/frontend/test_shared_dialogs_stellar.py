@@ -536,6 +536,19 @@ def test_labels_wrap_inside_buttons_in_a_narrow_window(page: Page) -> None:
     # the case is real: at this width at least one locale's label does not fit on one line
     assert wrapped >= 1
 
+    # Narrower than the legacy 320px minimum: the dialog shrinks with the window and keeps its 16px margins.
+    page.set_viewport_size({"width": 300, "height": 700})
+    page.evaluate("() => { window.showConfirm('Restore the defaults?', 'Confirm'); }")
+    _settle(page)
+    box = page.evaluate("() => { const r = document.querySelector('.modal-dialog').getBoundingClientRect(); return [r.left, r.right, r.width]; }")
+    assert box[0] >= 15.5 and box[1] <= 284.5 and round(box[2]) == 268, box
+    _close_all(page)
+    # ...and the autostart prompt keeps its own, narrower width there (its skin sets no minimum).
+    _show_autostart_prompt(page, _locale("zh-CN"))
+    box = page.evaluate("() => { const r = document.querySelector('.modal-dialog').getBoundingClientRect(); return [r.left, r.right, r.width]; }")
+    assert box[0] >= 0 and box[1] <= 300 and round(box[2]) == 228, box
+    _close_all(page)
+
 
 @pytest.mark.frontend
 def test_on_resolve_fires_at_the_click_before_the_lit_wait(page: Page) -> None:

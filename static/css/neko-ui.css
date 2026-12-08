@@ -1587,6 +1587,7 @@ body:is(.nk-standalone-page, .nk-dialogs) .modal-overlay:where(:has(> .modal-dia
 body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog {
   box-sizing: border-box;   /* 宽度、按钮的高度都按连边算。独立页、首页、聊天窗各自有一条全局规则让它们本来就是这样，这里写明，不靠别的样式表 */
   width: min(460px, calc(100vw - 32px));
+  min-width: min(320px, calc(100vw - 32px));   /* 脚本里的旧样子定了最小 320px；窗口比它还窄时不能顶出边去 */
   max-width: 100%;
   border-radius: var(--nts-modal-radius, var(--nk-r-panel));
   border: var(--nk-stroke) solid var(--nk-line-strong);
@@ -1787,6 +1788,7 @@ body:is(.nk-standalone-page, .nk-dialogs) .visit-persona .visit-dialog-line.is-m
 /* 开机自启的询问（autostart-retention 皮肤）：小猫和排版是它自己的（居中、大按钮、右下角一行小字），
    这里把被通用规则改掉的排版写回来；底、字、按钮跟通用弹窗走。皮肤自己的夜间规则比通用规则写得重，颜色要在这里再点一遍 */
 body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog.modal-dialog-autostart-retention {
+  min-width: 0;
   width: min(620px, calc(100vw - 72px));
   max-width: min(620px, calc(100vw - 72px));
   -webkit-backdrop-filter: none;
