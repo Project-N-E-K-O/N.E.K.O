@@ -16,10 +16,11 @@ function trackStream(readyState = 'live') {
 function element() {
     const handlers = new Map();
     const classes = new Set();
+    const attributes = new Map();
     const classList = { toggle(name, force) { const on = force === undefined ? !classes.has(name) : !!force; if (on) classes.add(name); else classes.delete(name); return on; }, contains: name => classes.has(name) };
-    return { value: '', textContent: '', checked: false, children: [], style: {}, disabled: false, hidden: false, classList, focus() { this.focused = true; }, setAttribute() {}, removeAttribute() {}, addEventListener(name, fn) { handlers.set(name, fn); }, appendChild(child) { this.children.push(child); }, append(...children) { this.children.push(...children); }, replaceChildren() { this.children = []; }, emit(name, event = { target: this }) { return handlers.get(name)?.(event); } };
+    return { value: '', textContent: '', checked: false, children: [], style: {}, disabled: false, hidden: false, classList, focus() { this.focused = true; }, setAttribute(name, value) { attributes.set(name, String(value)); }, getAttribute(name) { return attributes.has(name) ? attributes.get(name) : null; }, removeAttribute(name) { attributes.delete(name); }, addEventListener(name, fn) { handlers.set(name, fn); }, appendChild(child) { this.children.push(child); }, append(...children) { this.children.push(...children); }, replaceChildren() { this.children = []; }, emit(name, event = { target: this }) { return handlers.get(name)?.(event); } };
 }
-function harness({ checkGate, captureGate, accepted = true, reason = 'no_speech_detected', diagnostics, resourceReady = true, desktopGate, requestRouter, translate = (_, fallback) => fallback, status = async () => {}, errorFormatter = error => error.message, clock = Date, enrolling = () => false, cancel = () => {} } = {}) {
+function harness({ checkGate, captureGate, accepted = true, reason = 'no_speech_detected', diagnostics, resourceReady = true, desktopGate, requestRouter, translate = (_, fallback) => fallback, status = async () => {}, errorFormatter = error => error.message, clock = Date, enrolling = () => false, enrollmentAllowed, hasProfile, cancel = () => {} } = {}) {
     const elements = new Map();
     const events = new Map();
     const mediaEvents = new Map();
@@ -34,6 +35,8 @@ function harness({ checkGate, captureGate, accepted = true, reason = 'no_speech_
     const hooks = {
         translate, render() {}, error: errorFormatter,
         enrolling, stream: () => stream,
+        ...(enrollmentAllowed ? { enrollmentAllowed } : {}),
+        ...(hasProfile ? { hasProfile } : {}),
         async microphone() { stream = trackStream(); controller.receivedStream({ ...stream, label: stream.track.label, deviceId: 'actual-device', fallback: false }); },
         async capture() { if (captureGate) await captureGate.promise; return new ArrayBuffer(288000); },
         pause() {}, stop() { stopped++; if (stream) input.stop(stream); stream = null; }, cancel, status,
@@ -423,7 +426,7 @@ test('resource loading acknowledges the click before reservation and shows actua
     const pending = button.emit('click');
     try {
         assert.equal(card.classList.contains('is-loading-resources'), true, 'feedback appears before the server reserves an operation');
-        assert.equal(button.textContent, 'Checking and loading…');
+        assert.equal(button.textContent, 'Checking…');
         assert.equal(button.disabled, true);
         assert.equal(progress.hidden, false);
         assert.match(h.elements.get('voice-identity-resource-message').textContent, /Preparing voice resources/);
@@ -441,7 +444,7 @@ test('resource loading acknowledges the click before reservation and shows actua
     assert.equal(card.classList.contains('is-loading-resources'), false);
     assert.equal(progress.hidden, true);
     assert.equal(button.disabled, false);
-    assert.equal(button.textContent, 'Check and load resources');
+    assert.equal(button.textContent, 'Check resources');
     assert.match(h.elements.get('voice-identity-resource-summary').textContent, /Select your microphone/);
 });
 
@@ -2022,4 +2025,533 @@ test('a download still running after 120 seconds is allowed to finish within the
     await h.elements.get('voice-identity-download').emit('click');
     assert.equal(queries, 2);
     assert.equal(h.calls.some(call => call.url.endsWith('/cancel')), false);
+});
+
+test('NekoUI factory controls upgrade wake checkbox and gain slider while preserving handlers and live gain readout', async () => {
+    const elements = new Map();
+    const events = new Map();
+    const calls = [];
+    const storage = new Map();
+    const oldWake = element();
+    oldWake.id = 'voice-identity-wake-enable';
+    const labelSpan = { getAttribute: name => (name === 'data-i18n' ? 'voiceIdentity.wakeEnable' : null), textContent: '启用唤醒词' };
+    let replacedLabelWith = null;
+    const oldLabel = {
+        parentNode: {},
+        querySelector: selector => (selector === '[data-i18n]' ? labelSpan : null),
+        replaceWith(node) { replacedLabelWith = node; }
+    };
+    oldWake.closest = selector => (selector === 'label.wake-enable-label' ? oldLabel : null);
+    elements.set('voice-identity-wake-enable', oldWake);
+
+    const upgradedWakeInput = element();
+    const upgradedWakeTitle = { textContent: '启用唤醒词' };
+    const upgradedWakeRoot = element();
+    let checkOpts = null;
+    const enhancedSliders = [];
+    const root = {
+        crypto,
+        location: { origin: 'http://localhost:48911' },
+        opener: null,
+        nekoMicrophoneInput: input,
+        NekoUI: {
+            createCheck(opts) {
+                checkOpts = opts;
+                upgradedWakeInput.id = opts.id;
+                upgradedWakeTitle.textContent = opts.title;
+                return {
+                    element: upgradedWakeRoot,
+                    input: upgradedWakeInput,
+                    title: upgradedWakeTitle,
+                    setChecked(value) { upgradedWakeInput.checked = !!value; },
+                    setDisabled(disabled) { upgradedWakeInput.disabled = !!disabled; }
+                };
+            },
+            enhanceSlider(slider) {
+                enhancedSliders.push(slider);
+                slider.classList.toggle('nk-slider', true);
+                return slider;
+            }
+        },
+        addEventListener(name, fn) { events.set(name, fn); },
+        removeEventListener(name, fn) { if (events.get(name) === fn) events.delete(name); },
+        setTimeout,
+        clearTimeout
+    };
+    const document = {
+        documentElement: { lang: 'zh-CN' },
+        getElementById(id) {
+            if (!elements.has(id)) elements.set(id, element());
+            return elements.get(id);
+        },
+        createElement: element
+    };
+    const hooks = {
+        translate: (_, fallback) => fallback,
+        render() {},
+        error: error => error.message,
+        enrolling: () => false,
+        stream: () => null,
+        async microphone() {},
+        async capture() { return new ArrayBuffer(288000); },
+        pause() {},
+        stop() {},
+        cancel() {},
+        status: async () => {},
+        async request(url, config) {
+            calls.push({ url, config });
+            if (url === '/resources') return { can_enroll: true, wake_enabled: true, resources: {} };
+            return {};
+        }
+    };
+    vm.runInNewContext(readinessSource, {
+        window: root,
+        document,
+        navigator: { mediaDevices: { enumerateDevices: async () => [], addEventListener() {} } },
+        localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
+        crypto, AbortController, Uint8Array, Date, Math, Promise
+    }, { filename: path.join(__dirname, 'js/voice-identity-readiness.js') });
+    const controller = root.createVoiceIdentityReadiness(hooks);
+    assert.equal(replacedLabelWith, upgradedWakeRoot);
+    assert.equal(checkOpts.id, 'voice-identity-wake-enable');
+    assert.equal(checkOpts.titleKey, 'voiceIdentity.wakeEnable');
+    assert.equal(enhancedSliders.length, 1);
+    assert.equal(enhancedSliders[0], elements.get('voice-identity-gain'));
+    assert.equal(elements.get('voice-identity-gain').classList.contains('nk-slider'), true);
+
+    await controller.refreshResources();
+    assert.equal(upgradedWakeInput.checked, true);
+    upgradedWakeInput.checked = false;
+    await upgradedWakeInput.emit('change');
+    const prefCall = calls.find(call => call.url === '/resources/wake-word/preference');
+    assert.ok(prefCall);
+    assert.equal(JSON.parse(prefCall.config.body).enabled, false);
+
+    elements.get('voice-identity-gain').value = '9';
+    elements.get('voice-identity-gain').emit('input');
+    assert.equal(elements.get('voice-identity-gain-value').textContent, '9 dB');
+});
+
+test('gain slider readout keeps uncommitted drag value across rerenders until change commits', async () => {
+    const h = harness();
+    await h.controller.refreshResources();
+    await h.elements.get('voice-identity-test').emit('click');
+    assert.equal(h.controller.canStart(), true);
+    assert.equal(h.elements.get('voice-identity-gain-value').textContent, '0 dB');
+
+    const gain = h.elements.get('voice-identity-gain');
+    const readout = h.elements.get('voice-identity-gain-value');
+    gain.value = '10';
+    gain.emit('input');
+    assert.equal(readout.textContent, '10 dB');
+    assert.equal(h.storage.get('neko_mic_gain_db'), undefined, 'dragging must not persist before change');
+    assert.equal(h.controller.canStart(), true, 'dragging must not invalidate an accepted trial before change');
+
+    h.events.get('localechange')();
+    assert.equal(readout.textContent, '10 dB', 'localechange rerender must preserve the live slider value');
+    h.controller.controls();
+    assert.equal(readout.textContent, '10 dB', 'subsequent controls() render must preserve the live slider value');
+    assert.equal(h.controller.canStart(), true);
+
+    gain.emit('change');
+    assert.equal(h.storage.get('neko_mic_gain_db'), '10');
+    assert.equal(readout.textContent, '10 dB');
+    assert.equal(h.controller.canStart(), false, 'committing gain change invalidates the old trial proof');
+});
+
+test('resource progress panel only collapses duplicate stage messages, keeping unique help and terminal failure reasons visible', async () => {
+    const startGate = deferred();
+    const firstPoll = deferred();
+    const secondPoll = deferred();
+    const confirmRefresh = deferred();
+    let pollCount = 0;
+    let resourceCalls = 0;
+    const h = harness({
+        requestRouter: async url => {
+            if (url === '/resources') {
+                resourceCalls++;
+                if (resourceCalls > 1) return confirmRefresh.promise;
+                return { can_enroll: false, resources: { campp: { state: 'present', required: true } }, wake_enabled: false };
+            }
+            if (url === '/resources/operations') return { operation_id: 'msg-op' };
+            if (url.endsWith('/msg-op/start')) return startGate.promise;
+            if (url.endsWith('/msg-op')) {
+                pollCount++;
+                return pollCount === 1 ? firstPoll.promise : secondPoll.promise;
+            }
+            return {};
+        }
+    });
+    const timers = new Map();
+    let nextTimer = 0;
+    h.root.setTimeout = (fn, delay) => { const id = ++nextTimer; timers.set(id, { fn, delay }); return id; };
+    h.root.clearTimeout = id => timers.delete(id);
+    const pollTimers = () => [...timers.entries()].filter(([, timer]) => timer.delay === 1000);
+
+    await h.controller.refreshResources();
+    const msg = h.elements.get('voice-identity-resource-message');
+    const card = h.elements.get('voice-identity-resource-card');
+    const pending = h.elements.get('voice-identity-prepare').emit('click');
+    try {
+        assert.equal(card.classList.contains('is-loading-resources'), true);
+        assert.match(msg.textContent, /first load/i);
+        assert.equal(msg.classList.contains('is-progress-duplicate'), false, 'unique prepare help must remain visible during submitting');
+
+        startGate.resolve({});
+        firstPoll.resolve({ state: 'running', progress: 0.4 });
+        await new Promise(setImmediate);
+        assert.match(msg.textContent, /40%/);
+        assert.equal(msg.classList.contains('is-progress-duplicate'), true, 'redundant running progress duplicates the progress panel');
+
+        const activePolls = pollTimers();
+        assert.equal(activePolls.length, 1);
+        const [pollId, pollTimer] = activePolls[0];
+        timers.delete(pollId);
+        pollTimer.fn();
+        secondPoll.resolve({ state: 'failed', reason: 'network_error' });
+        await new Promise(setImmediate);
+        assert.equal(card.classList.contains('is-loading-resources'), true, 'still confirming while /resources refresh is in flight');
+        assert.match(msg.textContent, /failed/i);
+        assert.equal(msg.classList.contains('is-progress-duplicate'), false, 'terminal failure reason must remain visible while confirming');
+    } finally {
+        startGate.resolve({});
+        firstPoll.resolve({ state: 'failed', reason: 'network_error' });
+        secondPoll.resolve({ state: 'failed', reason: 'network_error' });
+        for (const [id, timer] of pollTimers()) { timers.delete(id); timer.fn(); }
+        confirmRefresh.resolve({ can_enroll: false, resources: { campp: { state: 'missing', required: true } }, wake_enabled: false });
+        await pending;
+    }
+    assert.equal(card.classList.contains('is-loading-resources'), false);
+    assert.equal(msg.classList.contains('is-progress-duplicate'), false);
+});
+
+test('collapsing microphone setup before trial moves guidance to Microphone settings and respects runtime-off gating', async () => {
+    let allowed = true;
+    const h = harness({
+        enrollmentAllowed: () => allowed,
+        hasProfile: () => false,
+        requestRouter: async url => {
+            if (url === '/resources') {
+                return { can_enroll: true, resources: { campp: { state: 'ready', required: true } }, wake_enabled: false };
+            }
+            if (url === '/resources/operations') return { operation_id: 'guide-op' };
+            if (url.endsWith('/guide-op/start')) return {};
+            if (url.endsWith('/guide-op')) return { state: 'succeeded', progress: 1 };
+            return {};
+        }
+    });
+    await h.controller.refreshResources();
+    const card = h.elements.get('voice-identity-resource-card');
+    const settingsBtn = h.elements.get('voice-identity-input-settings');
+    const testBtn = h.elements.get('voice-identity-test');
+    const summary = h.elements.get('voice-identity-resource-summary');
+
+    assert.equal(card.getAttribute('data-next-action'), 'prepare');
+    await h.elements.get('voice-identity-prepare').emit('click');
+    assert.equal(card.getAttribute('data-next-action'), 'input-test');
+    assert.equal(testBtn.classList.contains('nk-nudge'), true);
+    assert.equal(settingsBtn.hidden, true);
+    assert.equal(settingsBtn.classList.contains('nk-nudge'), false);
+    assert.match(summary.textContent, /Select your microphone/);
+
+    h.elements.get('voice-identity-input-close').emit('click');
+    assert.equal(h.elements.get('voice-identity-input-setup').hidden, true);
+    assert.equal(settingsBtn.hidden, false);
+    assert.equal(card.getAttribute('data-next-action'), 'input-settings');
+    assert.equal(settingsBtn.classList.contains('is-guided-action'), true);
+    assert.equal(settingsBtn.classList.contains('nk-btn--primary'), true);
+    assert.equal(settingsBtn.classList.contains('nk-btn--secondary'), false);
+    assert.equal(settingsBtn.classList.contains('nk-nudge'), true);
+    assert.equal(testBtn.classList.contains('nk-nudge'), false);
+    assert.doesNotMatch(summary.textContent, /below/i, 'collapsed panel must not tell the user to test below');
+
+    settingsBtn.emit('click');
+    assert.equal(h.elements.get('voice-identity-input-setup').hidden, false);
+    assert.equal(card.getAttribute('data-next-action'), 'input-test');
+    assert.equal(settingsBtn.classList.contains('nk-btn--secondary'), true);
+    assert.equal(settingsBtn.classList.contains('nk-btn--primary'), false);
+    assert.equal(settingsBtn.classList.contains('nk-nudge'), false);
+    assert.equal(testBtn.classList.contains('nk-nudge'), true);
+
+    allowed = false;
+    h.controller.controls();
+    assert.equal(card.getAttribute('data-next-action'), 'none', 'disabled enrollment must not guide trial test');
+    assert.equal(testBtn.classList.contains('nk-nudge'), false);
+    assert.equal(settingsBtn.classList.contains('nk-nudge'), false);
+
+    h.elements.get('voice-identity-input-close').emit('click');
+    assert.equal(card.getAttribute('data-next-action'), 'none', 'disabled enrollment must not guide microphone settings when collapsed');
+    assert.equal(settingsBtn.classList.contains('nk-btn--primary'), false);
+    assert.equal(settingsBtn.classList.contains('nk-btn--secondary'), true);
+    assert.equal(settingsBtn.classList.contains('nk-nudge'), false);
+});
+
+test('NekoUI.createSelect upgrades microphone selector while syncing options, change, disabled state, locale, and focus id', async () => {
+    const elements = new Map();
+    const events = new Map();
+    const storage = new Map();
+    let lang = 'zh-CN';
+    let devices = [
+        { kind: 'audioinput', deviceId: 'usb-mic', label: 'USB Studio Mic' },
+        { kind: 'audioinput', deviceId: 'unnamed-mic', label: '' }
+    ];
+    const nativeMic = element();
+    nativeMic.id = 'voice-identity-microphone';
+    const fieldParent = {
+        children: [nativeMic],
+        insertBefore(node, ref) {
+            const idx = this.children.indexOf(ref);
+            if (idx >= 0) this.children.splice(idx, 0, node);
+            else this.children.push(node);
+            node.parentNode = this;
+        }
+    };
+    nativeMic.parentNode = fieldParent;
+    nativeMic.dispatchEvent = event => { nativeMic.emit(event.type, event); return true; };
+    elements.set('voice-identity-microphone', nativeMic);
+
+    let selectOpts = null;
+    const selectTrigger = element();
+    let selectOptions = [];
+    let selectValue = '';
+    let setOptionsCalls = 0;
+    const root = {
+        crypto,
+        location: { origin: 'http://localhost:48911' },
+        opener: null,
+        nekoMicrophoneInput: input,
+        NekoUI: {
+            createSelect(opts) {
+                selectOpts = opts;
+                selectOptions = opts.options.slice();
+                selectValue = opts.value;
+                selectTrigger.disabled = Boolean(opts.disabled);
+                return {
+                    element: selectTrigger,
+                    getValue: () => selectValue,
+                    setValue(value) { selectValue = value; },
+                    setOptions(next) { setOptionsCalls++; selectOptions = next.slice(); },
+                    setDisabled(disabled) { selectTrigger.disabled = Boolean(disabled); }
+                };
+            }
+        },
+        addEventListener(name, fn) { events.set(name, fn); },
+        removeEventListener(name, fn) { if (events.get(name) === fn) events.delete(name); },
+        setTimeout,
+        clearTimeout
+    };
+    const document = {
+        documentElement: { lang },
+        getElementById(id) {
+            if (!elements.has(id)) elements.set(id, element());
+            return elements.get(id);
+        },
+        createElement: element
+    };
+    const hooks = {
+        translate: (key, fallback, values = {}) => {
+            const table = lang === 'zh-CN'
+                ? { 'voiceIdentity.inputDefault': '系统默认', 'voiceIdentity.inputUnnamed': '麦克风 {{index}}', 'voiceIdentity.inputSelect': '麦克风' }
+                : { 'voiceIdentity.inputDefault': 'System default', 'voiceIdentity.inputUnnamed': 'Microphone {{index}}', 'voiceIdentity.inputSelect': 'Microphone' };
+            const raw = table[key] || fallback;
+            return Object.entries(values).reduce((text, [name, value]) => text.replaceAll('{{' + name + '}}', String(value)), raw);
+        },
+        render() {},
+        error: error => error.message,
+        enrolling: () => false,
+        stream: () => null,
+        async microphone() {},
+        async capture() { return new ArrayBuffer(288000); },
+        pause() {},
+        stop() {},
+        cancel() {},
+        status: async () => {},
+        async request(url) {
+            if (url === '/resources') return { can_enroll: true, wake_enabled: false, resources: { campp: { state: 'ready', required: true } } };
+            if (url === '/resources/operations') return { operation_id: 'sel-op' };
+            if (url.endsWith('/sel-op')) return { state: 'succeeded', progress: 1 };
+            return {};
+        }
+    };
+    vm.runInNewContext(readinessSource, {
+        window: root,
+        document,
+        Event: class { constructor(type) { this.type = type; } },
+        navigator: { mediaDevices: { enumerateDevices: async () => devices, addEventListener() {} } },
+        localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
+        crypto, AbortController, Uint8Array, Date, Math, Promise
+    }, { filename: path.join(__dirname, 'js/voice-identity-readiness.js') });
+
+    const controller = root.createVoiceIdentityReadiness(hooks);
+    assert.ok(selectOpts);
+    assert.equal(selectTrigger.id, 'voice-identity-microphone', 'visible nk-select trigger owns the canonical focus/label id');
+    assert.equal(nativeMic.id, 'voice-identity-microphone-native');
+    assert.equal(nativeMic.classList.contains('mic-select-native'), true);
+    assert.equal(nativeMic.tabIndex, -1);
+    assert.equal(nativeMic.getAttribute('aria-hidden'), 'true');
+    assert.equal(selectOptions[0].label, '系统默认');
+
+    await controller.refreshResources();
+    await new Promise(setImmediate);
+    assert.deepEqual(JSON.parse(JSON.stringify(selectOptions)), [
+        { value: '', label: '系统默认' },
+        { value: 'usb-mic', label: 'USB Studio Mic' },
+        { value: 'unnamed-mic', label: '麦克风 1' }
+    ]);
+    const callsAfterEnum = setOptionsCalls;
+    controller.controls();
+    assert.equal(setOptionsCalls, callsAfterEnum, 'unrelated render must not rebuild options or close an open menu');
+
+    selectOpts.onChange('usb-mic');
+    assert.equal(nativeMic.value, 'usb-mic');
+    assert.equal(selectValue, 'usb-mic');
+    assert.equal(selectTrigger.value, 'usb-mic');
+    assert.equal(storage.get('neko_selected_microphone'), 'usb-mic');
+
+    lang = 'en';
+    events.get('localechange')();
+    await new Promise(setImmediate);
+    assert.deepEqual(JSON.parse(JSON.stringify(selectOptions)), [
+        { value: '', label: 'System default' },
+        { value: 'usb-mic', label: 'USB Studio Mic' },
+        { value: 'unnamed-mic', label: 'Microphone 1' }
+    ]);
+    assert.equal(selectTrigger.getAttribute('aria-label'), 'Microphone');
+
+    await elements.get('voice-identity-prepare').emit('click');
+    elements.get('voice-identity-input-close').emit('click');
+    selectTrigger.focused = false;
+    elements.get('voice-identity-input-settings').emit('click');
+    assert.equal(selectTrigger.focused, true, 'reopening microphone settings focuses the visible nk-select trigger');
+});
+
+test('syncMicSelect restores focus to trigger only when devicechange rebuilds an open focused menu', async () => {
+    const elements = new Map();
+    const events = new Map();
+    const mediaEvents = new Map();
+    const storage = new Map();
+    let devices = [
+        { kind: 'audioinput', deviceId: 'mic-a', label: 'Mic A' }
+    ];
+    const nativeMic = element();
+    nativeMic.id = 'voice-identity-microphone';
+    const fieldParent = {
+        children: [nativeMic],
+        insertBefore(node, ref) {
+            const idx = this.children.indexOf(ref);
+            if (idx >= 0) this.children.splice(idx, 0, node);
+            else this.children.push(node);
+            node.parentNode = this;
+        }
+    };
+    nativeMic.parentNode = fieldParent;
+    elements.set('voice-identity-microphone', nativeMic);
+
+    const selectTrigger = element();
+    selectTrigger.isConnected = true;
+    const menuOption = {
+        closest: selector => (selector === '.nk-select__menu' ? {} : null)
+    };
+    const otherButton = element();
+    otherButton.closest = () => null;
+    const document = {
+        documentElement: { lang: 'en' },
+        activeElement: null,
+        getElementById(id) {
+            if (!elements.has(id)) elements.set(id, element());
+            return elements.get(id);
+        },
+        createElement: element
+    };
+    selectTrigger.focus = () => {
+        selectTrigger.focused = true;
+        document.activeElement = selectTrigger;
+    };
+    const root = {
+        crypto,
+        location: { origin: 'http://localhost:48911' },
+        opener: null,
+        nekoMicrophoneInput: input,
+        NekoUI: {
+            createSelect(opts) {
+                selectTrigger.setAttribute('aria-expanded', 'false');
+                return {
+                    element: selectTrigger,
+                    getValue: () => '',
+                    setValue() {},
+                    setOptions() {
+                        // Mirror NekoUI.createSelect setOptions -> close(false) dropping active menu focus.
+                        selectTrigger.setAttribute('aria-expanded', 'false');
+                        if (document.activeElement === menuOption) document.activeElement = null;
+                    },
+                    setDisabled(disabled) { selectTrigger.disabled = Boolean(disabled); }
+                };
+            }
+        },
+        addEventListener(name, fn) { events.set(name, fn); },
+        removeEventListener(name, fn) { if (events.get(name) === fn) events.delete(name); },
+        setTimeout,
+        clearTimeout
+    };
+    const hooks = {
+        translate: (_, fallback) => fallback,
+        render() {},
+        error: error => error.message,
+        enrolling: () => false,
+        stream: () => null,
+        async microphone() {},
+        async capture() { return new ArrayBuffer(288000); },
+        pause() {},
+        stop() {},
+        cancel() {},
+        status: async () => {},
+        async request(url) {
+            if (url === '/resources') return { can_enroll: true, wake_enabled: false, resources: { campp: { state: 'ready', required: true } } };
+            if (url === '/resources/operations') return { operation_id: 'focus-op' };
+            if (url.endsWith('/focus-op')) return { state: 'succeeded', progress: 1 };
+            return {};
+        }
+    };
+    vm.runInNewContext(readinessSource, {
+        window: root,
+        document,
+        navigator: {
+            mediaDevices: {
+                enumerateDevices: async () => devices,
+                addEventListener(name, fn) { mediaEvents.set(name, fn); }
+            }
+        },
+        localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
+        crypto, AbortController, Uint8Array, Date, Math, Promise
+    }, { filename: path.join(__dirname, 'js/voice-identity-readiness.js') });
+
+    const controller = root.createVoiceIdentityReadiness(hooks);
+    await controller.refreshResources();
+    await elements.get('voice-identity-prepare').emit('click');
+    assert.equal(elements.get('voice-identity-input-setup').hidden, false);
+
+    // (a) Focus inside open mic dropdown menu -> devicechange rebuild restores focus to trigger.
+    selectTrigger.focused = false;
+    selectTrigger.setAttribute('aria-expanded', 'true');
+    document.activeElement = menuOption;
+    devices = [
+        { kind: 'audioinput', deviceId: 'mic-a', label: 'Mic A' },
+        { kind: 'audioinput', deviceId: 'mic-b', label: 'Mic B' }
+    ];
+    await mediaEvents.get('devicechange')();
+    await new Promise(setImmediate);
+    assert.equal(selectTrigger.focused, true);
+    assert.equal(document.activeElement, selectTrigger);
+
+    // (b) Focus on another control -> devicechange rebuild must NOT steal focus.
+    selectTrigger.focused = false;
+    selectTrigger.setAttribute('aria-expanded', 'false');
+    document.activeElement = otherButton;
+    devices = [
+        { kind: 'audioinput', deviceId: 'mic-a', label: 'Mic A' }
+    ];
+    await mediaEvents.get('devicechange')();
+    await new Promise(setImmediate);
+    assert.equal(selectTrigger.focused, false);
+    assert.equal(document.activeElement, otherButton);
 });
