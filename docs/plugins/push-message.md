@@ -303,7 +303,7 @@ Resolution order is runtime `meta.agent` > static entry `metadata` > default `ta
 
 ## Character replies and plugin display
 
-Give the character facts to work from through `finish(data={"summary": ..., "detail": ...})` or `push_message(ai_behavior="respond", ...)`. The character composes any reply in its own voice. Use a plugin chat message, HUD notification, or card to display details for the user, such as paths, numbers, and button labels.
+Give the character facts to work from through `finish(data={"summary": ..., "detail": ...})` or `push_message(ai_behavior="respond", ...)`. You can suggest what to highlight, a tone, or a draft. The character chooses how to express it in its own voice and can quote exact names and button labels when needed. Use a plugin chat message, HUD notification, or card to display details for the user, such as paths, numbers, and button labels.
 
 When the user needs more detail than the character, send it with `visibility=["chat", "hud"]` and `ai_behavior="blind"`. If a character reply is needed, send a separate short factual update with `visibility=[]` and `ai_behavior="respond"`.
 
