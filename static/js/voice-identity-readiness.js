@@ -793,7 +793,7 @@
         // cannot rule out repair of an existing but unusable model. Keep an
         // unsupported installation's reason here instead of opening raw docs.
         el.repair.addEventListener('click', () => runResource('repair'));
-        el['resource-cancel'].addEventListener('click', () => { if (operation) cancelOperation().catch(() => {}); });
+        el['resource-cancel'].addEventListener('click', () => (operation ? cancelOperation().catch(() => {}) : Promise.resolve()));
         el['wake-enable'].addEventListener('change', async () => {
             if (pending || hooks.enrolling()) return;
             const desired = el['wake-enable'].checked;

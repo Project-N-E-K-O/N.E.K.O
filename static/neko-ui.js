@@ -1254,7 +1254,7 @@
         let alreadyFaded = false;
         if (alreadyLeaving && typeof window.getComputedStyle === 'function') {
             try { alreadyFaded = parseFloat(window.getComputedStyle(target).opacity) <= 0.05; }
-            catch (_) { alreadyFaded = false; }
+            catch (_) {}
         }
         const done = alreadyFaded ? Promise.resolve() : waitTransition(target, { property: 'opacity' });
         return { done, cancel };
@@ -1289,7 +1289,6 @@
                 fallbackMs = parseCssMs(style.animationDuration, 0);
             } catch (_) {
                 pendingNames = new Set();
-                fallbackMs = 0;
             }
             if (!pendingNames.size || fallbackMs <= 1) {
                 node.classList.remove('nk-swap-enter');
@@ -1331,7 +1330,7 @@
         let durationMs = 360;
         try {
             durationMs = parseCssMs(window.getComputedStyle(node).getPropertyValue('--nk-t-base'), 360);
-        } catch (_) { durationMs = 360; }
+        } catch (_) {}
         node.style.transition = 'none';
         node.style.boxSizing = 'border-box';
         node.style.height = `${fromHeight}px`;
