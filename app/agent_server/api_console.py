@@ -682,6 +682,29 @@ def build_console_router(
         projects = await space_call(host.space.list_projects())
         return {"success": True, "projects": [project.to_json() for project in projects]}
 
+    @router.post("/space/projects/pr-delivery")
+    async def set_project_pr_delivery(payload: dict[str, Any]) -> dict[str, Any]:
+        """Set the delivery target of new worktrees for one project."""
+        from nekopower.host.space.models import ProjectPRDelivery
+
+        project, _ = scope(payload.get("project"))
+        if project is None or "delivery" not in payload:
+            raise _refuse(400, "bad_pr_delivery")
+        try:
+            delivery = ProjectPRDelivery.parse(payload["delivery"])
+        except ValueError as exc:
+            raise _refuse(400, str(exc)) from None
+        host = await get_host()
+        try:
+            changed = await host.space.set_project_pr_delivery(project, delivery)
+        except ValueError as exc:
+            raise _refuse(400, "pr_delivery_needs_workdir" if str(exc) == "pr_delivery_needs_workdir" else "bad_name") from None
+        except OSError:
+            raise _refuse(409, "space_refused") from None
+        if changed is None:
+            raise _refuse(404, "no_project")
+        return {"success": True, "project": changed.to_json()}
+
     @router.get("/space/stray-topics")
     async def list_stray_topics() -> dict[str, Any]:
         """Return active stray lesson topics so the console can inspect, edit, confirm, or delete them."""
@@ -1558,7 +1581,10 @@ def build_console_router(
         # can be discarded); ``not_opened``: it is there and git could not open it just now (try
         # again in a while); ``moved``: one the user sees to was made from where the project worked
         # before (it moved, or was put away), and is not merged there.
-        return _refuse(409, code if code in ("at_work", "busy", "gone", "not_opened", "moved") else "worktree_refused")
+        return _refuse(
+            409, code if code in ("at_work", "busy", "gone", "not_opened", "moved", "pr_confirmation_required")
+            else "worktree_refused",
+        )
 
     @router.get("/worktrees")
     async def list_worktrees(project: str | None = None) -> dict[str, Any]:

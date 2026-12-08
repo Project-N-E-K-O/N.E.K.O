@@ -752,6 +752,130 @@ async def test_host_non_git_project_runs_team_in_parallel_with_linked_deps(
         await host.shutdown()
 
 
+async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "TASK_AGENT_FORK_CONTINUE_ENABLED", False)
+    monkeypatch.setattr(settings, "TASK_AGENT_REVIEW_ENABLED", False)
+    local, bare, other = _make_repo_with_remote(tmp_path, default_branch="develop")
+    _write(other / "remote.txt", "latest remote version\n")
+    _git(other, "add", "remote.txt")
+    _git(other, "commit", "-qm", "advance remote")
+    _git(other, "push", "-q", "origin", "develop")
+    base = _git(bare, "rev-parse", "refs/heads/develop").strip()
+    _write(local / "local-commit.txt", "local commit\n")
+    _git(local, "add", "local-commit.txt")
+    _git(local, "commit", "-qm", "local only")
+    _write(local / "a.txt", "local edit\n")
+    _write(local / "untracked.txt", "untracked\n")
+    local_status = _git(local, "status", "--porcelain")
+
+    remote_url = "https://github.com/example/demo.git"
+    _git(local, "remote", "rename", "origin", "upstream")
+    _git(local, "remote", "set-url", "upstream", remote_url)
+    worker_started = asyncio.Event()
+
+    async def started() -> None:
+        worker_started.set()
+
+    leader = Parent([
+        [
+            call("start_team", {"parts": [
+                {"name": "feature", "preset": "worker", "description": "write feature", "brief": "create feature.txt"},
+            ]}),
+            finish("tool_calls"),
+        ],
+        [call("report", {"status": "ready", "summary": "team finished"}), finish("tool_calls")],
+    ], back=1)
+    worker = ScriptedLLM([
+        [started, call("write", {"file_path": "feature.txt", "content": "task work\n"}), finish("tool_calls")],
+        [call("report", {"status": "ready", "summary": "feature finished"}), finish("tool_calls")],
+    ])
+    host = make_host(
+        tmp_path / "data", None,
+        runtime_factory=scripted_runtime(lambda spec: leader if "start_team" not in spec.disabled_tools else worker),
+        task_agent_model=fake_model, decision_llm=FakeDecisionLLM(),
+    )
+    manager = host.task_agents.worktrees
+    original_git = manager._git
+    pushes: list[tuple[str, ...]] = []
+    created: list[tuple[str | None, PRRequest]] = []
+    pr_url = "https://github.com/example/demo/pull/27"
+
+    async def local_transport(root: Path, *args: str, **kwargs: Any) -> Any:
+        if args[0] in ("fetch", "ls-remote", "push"):
+            assert remote_url in args
+            if args[0] == "push":
+                pushes.append(args)
+            args = tuple(str(bare) if arg == remote_url else arg for arg in args)
+        return await original_git(root, *args, **kwargs)
+
+    async def find_pr(_gh: str, _request: PRRequest, *, repo_selector: str | None = None) -> PRInfo | None:
+        return PRInfo(url=pr_url, number=27) if created else None
+
+    async def create_pr(_gh: str, request: PRRequest, *, repo_selector: str | None = None) -> PRInfo:
+        created.append((repo_selector, request))
+        return PRInfo(url=pr_url, number=27)
+
+    monkeypatch.setattr(manager, "_git", local_transport)
+    monkeypatch.setattr(manager, "_find_existing_pr_with_gh", find_pr)
+    monkeypatch.setattr(manager, "_create_pr_with_gh", create_pr)
+    token = "test-console-token"
+    headers = {TOKEN_HEADER: token}
+    app = FastAPI()
+    app.include_router(build_console_router(lambda: asyncio.sleep(0, result=host), lambda: token))
+
+    try:
+        await host.space.touch_project("Demo", workdir=str(local))
+        await host.derive_leader("Demo", "Lan")
+        await host.permission_store.set_mode("open_session", "allow")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://agent.test") as client:
+            setting_url = "/console/space/projects/pr-delivery"
+            setting = {"remote": "upstream", "base_branch": None}
+            saved = await client.post(setting_url, headers=headers, json={"project": "Demo", "delivery": setting})
+            assert saved.status_code == 200, saved.text
+            assert saved.json()["project"]["pr_delivery"] == setting
+            await host.dispatch("Demo: deliver feature", user_text="deliver feature", lanlan_name="Lan")
+            await asyncio.wait_for(worker_started.wait(), timeout=20)
+            (tree,) = await host.ledger.trees(project="Demo")
+            await wait_status(host, tree.commission_id, "blocked", timeout=30)
+            held = await host.ledger.get_tree(tree.id)
+            assert (held.state, held.reason) == ("held", "pr_approval")
+            target = {"remote": "upstream", "base_branch": "develop", "repository": "github.com/example/demo"}
+            assert held.to_json()["pr_target"] == target
+            assert _git(Path(held.path), "rev-parse", "HEAD").strip() == base
+            assert not pushes and not created
+
+            cleared = await client.post(setting_url, headers=headers, json={"project": "Demo", "delivery": None})
+            assert cleared.status_code == 200 and "pr_delivery" not in cleared.json()["project"]
+            land_url = f"/console/worktrees/{tree.id}/land"
+            refused = await client.post(land_url, headers=headers)
+            assert refused.status_code == 409 and refused.json()["detail"]["code"] == "pr_confirmation_required"
+
+            approval = {"strategy": "pr", "remote": "origin", "branch": "other", "base_branch": "main",
+                        "draft": False, "title": "Deliver feature"}
+            _git(local, "remote", "set-url", "--push", "upstream", "https://github.com/example/other.git")
+            retargeted = await client.post(land_url, headers=headers, json=approval)
+            assert retargeted.json()["status"] == "failed"
+            assert "push destination changed" in retargeted.json()["detail"]
+            assert not pushes and not created
+            _git(local, "remote", "set-url", "--push", "upstream", remote_url)
+
+            delivered = await client.post(land_url, headers=headers, json=approval)
+            assert delivered.status_code == 200, delivered.text
+            assert delivered.json()["pr_url"] == pr_url
+            ((selector, request),) = created
+            assert selector == target["repository"]
+            assert (request.remote, request.base_branch, request.draft) == ("upstream", "develop", True)
+            assert request.branch == f"nekopower/{tree.id}"
+            assert len(pushes) == 1
+            assert _git(bare, "diff", "--name-only", base, request.branch).splitlines() == ["feature.txt"]
+            assert _git(local, "status", "--porcelain") == local_status
+            assert not (local / "feature.txt").exists()
+    finally:
+        await host.shutdown()
+
+
 async def test_console_land_route_supports_branch_and_rejects_bad_strategy(tmp_path: Path) -> None:
     repo = _make_repo(tmp_path / "repo")
     host = make_host(tmp_path / "data", None, task_agent_model=fake_model, decision_llm=FakeDecisionLLM())

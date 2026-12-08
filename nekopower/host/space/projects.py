@@ -50,6 +50,7 @@ from .models import (
     redact,
     DESCRIPTION_AUTHORS,
     Project,
+    ProjectPRDelivery,
     _LeftAside,
     _WorkdirClearing,
 )
@@ -121,6 +122,10 @@ class ProjectsMixin:
             if isinstance(raw_prior, list)
             else ()
         )
+        try:
+            pr_delivery = ProjectPRDelivery.parse(data.get("pr_delivery"))
+        except ValueError:
+            pr_delivery = None
         return Project(
             # A project in use is called what its directory is called, which
             # is how it is made and how it is found: a name changed by hand
@@ -141,6 +146,7 @@ class ProjectsMixin:
             directory=directory.name,
             pending_archive=pending if isinstance(pending, dict) else None,
             prior_workdirs=prior_workdirs,
+            pr_delivery=pr_delivery,
         )
 
     @staticmethod
@@ -574,6 +580,23 @@ class ProjectsMixin:
                 except OSError:
                     # The project works there all the same; its line says the old place till it is written again.
                     logger.warning("a project's working directory was changed, but its line in the index was not", exc_info=True)
+            return changed
+
+        return await self._write(work)
+
+    async def set_project_pr_delivery(self, name: str, delivery: ProjectPRDelivery | None) -> Project | None:
+        """Save how new worktrees of an active project are delivered."""
+        safe_segment(name, "project")
+
+        def work() -> Project | None:
+            directory = self._paths().project_dir(name)
+            project, known = self._project_to_change(directory)
+            if not known:
+                return None
+            if delivery is not None and not project.workdir:
+                raise ValueError("pr_delivery_needs_workdir")
+            changed = replace(project, pr_delivery=delivery)
+            self._put_project(directory, changed)
             return changed
 
         return await self._write(work)

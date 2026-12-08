@@ -13,14 +13,14 @@
 
     <div v-if="decides" class="buttons">
       <!-- What was not carried over is not carried over by trying again either. -->
-      <el-button v-if="!skipped" type="primary" size="small" :loading="busy === 'land'" :disabled="busy !== ''" data-testid="tree-land" @click="land">
+      <el-button v-if="!skipped && !tree.pr_target" type="primary" size="small" :loading="busy === 'land'" :disabled="busy !== ''" data-testid="tree-land" @click="land">
         {{ retries ? t('power.trees.retry') : t('power.trees.land') }}
       </el-button>
-      <el-button v-if="canGitDeliver" size="small" :disabled="busy !== ''" data-testid="tree-land-branch" @click="openDeliver('branch')">
+      <el-button v-if="canGitDeliver && !tree.pr_target" size="small" :disabled="busy !== ''" data-testid="tree-land-branch" @click="openDeliver('branch')">
         {{ t('power.trees.deliverBranch') }}
       </el-button>
       <el-button v-if="canGitDeliver" size="small" :disabled="busy !== ''" data-testid="tree-land-pr" @click="openDeliver('pr')">
-        {{ t('power.trees.deliverPr') }}
+        {{ t(tree.pr_target ? 'power.trees.createDraftPr' : 'power.trees.deliverPr') }}
       </el-button>
       <el-button size="small" :disabled="busy !== ''" data-testid="tree-discard" @click="discarding = true">{{ t('power.trees.discard') }}</el-button>
       <el-button size="small" :loading="busy === 'open'" :disabled="busy !== ''" data-testid="tree-open" @click="open">{{ t('power.trees.open') }}</el-button>
@@ -32,8 +32,11 @@
     <p v-if="error" class="error" role="alert" data-testid="tree-error">{{ error }}</p>
 
     <el-dialog v-model="delivering" :title="t(deliverMode === 'pr' ? 'power.trees.deliverPrTitle' : 'power.trees.deliverBranchTitle')" width="480px" append-to-body>
+      <p v-if="tree.pr_target" class="muted" data-testid="tree-pr-destination">
+        {{ t('power.trees.prDestination', { ...tree.pr_target, branch: `nekopower/${tree.id}` }) }}
+      </p>
       <el-form label-position="top" @submit.prevent>
-        <el-form-item :label="t('power.trees.branchName')">
+        <el-form-item v-if="!tree.pr_target" :label="t('power.trees.branchName')">
           <el-input v-model="deliverForm.branch" :placeholder="t('power.trees.branchPlaceholder')" data-testid="tree-deliver-branch" />
         </el-form-item>
         <el-form-item v-if="deliverMode === 'branch'" :label="t('power.trees.commitMessage')">
@@ -46,14 +49,14 @@
           <el-form-item :label="t('power.trees.prBody')">
             <el-input v-model="deliverForm.prBody" type="textarea" :autosize="{ minRows: 3, maxRows: 8 }" data-testid="tree-deliver-pr-body" />
           </el-form-item>
-          <el-checkbox v-model="deliverForm.draft">{{ t('power.trees.prDraft') }}</el-checkbox>
+          <el-checkbox v-if="!tree.pr_target" v-model="deliverForm.draft">{{ t('power.trees.prDraft') }}</el-checkbox>
         </template>
       </el-form>
       <p v-if="deliverError" class="error">{{ deliverError }}</p>
       <template #footer>
         <el-button @click="delivering = false">{{ t('common.cancel') }}</el-button>
         <el-button type="primary" :loading="busy === 'deliver'" data-testid="tree-deliver-confirm" @click="submitDeliver">
-          {{ t(deliverMode === 'pr' ? 'power.trees.deliverPr' : 'power.trees.deliverBranch') }}
+          {{ t(tree.pr_target ? 'power.trees.createDraftPr' : deliverMode === 'pr' ? 'power.trees.deliverPr' : 'power.trees.deliverBranch') }}
         </el-button>
       </template>
     </el-dialog>
@@ -108,12 +111,13 @@ const decides = computed(() => ['held', 'unlanded', 'kept'].includes(props.tree.
 /** Branch / PR delivery only applies to real git worktrees, not non-git directory copies. */
 const canGitDeliver = computed(() => !skipped.value && props.tree.kind !== 'copy')
 const stateWords = computed(() => {
+  if (props.tree.pr_target && props.tree.state === 'held') return t('power.trees.reasons.pr_approval')
   const key = `power.trees.states.${props.tree.state}`
   return te(key) ? t(key) : props.tree.state
 })
 const reasonWords = computed(() => {
   // Of one at work there is no reason; of one the user is asked about first, the state says it.
-  if (!decides.value || !props.tree.reason || props.tree.reason === 'ask') return ''
+  if (!decides.value || !props.tree.reason || ['ask', 'pr_approval'].includes(props.tree.reason)) return ''
   const key = `power.trees.reasons.${props.tree.reason}`
   return te(key) ? t(key) : props.tree.reason
 })

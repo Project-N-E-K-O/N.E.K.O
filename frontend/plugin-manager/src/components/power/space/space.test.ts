@@ -13,7 +13,7 @@ import ReviewsPane from './ReviewsPane.vue'
 import RulesPane from './RulesPane.vue'
 
 const api = vi.hoisted(() => ({
-  listProjects: vi.fn(), listStrayTopics: vi.fn(async () => ({ topics: [] as SpaceStrayTopic[] })), setProjectWorkdir: vi.fn(), pickDirectory: vi.fn(), readRules: vi.fn(), writeRules: vi.fn(), readIndex: vi.fn(),
+  listProjects: vi.fn(), listStrayTopics: vi.fn(async () => ({ topics: [] as SpaceStrayTopic[] })), setProjectWorkdir: vi.fn(), setProjectPRDelivery: vi.fn(), pickDirectory: vi.fn(), readRules: vi.fn(), writeRules: vi.fn(), readIndex: vi.fn(),
   listEntries: vi.fn(), readEntry: vi.fn(), fileEntry: vi.fn(), editEntry: vi.fn(), deleteEntry: vi.fn(), listRemoved: vi.fn(),
   listReviews: vi.fn(), readReview: vi.fn(), deleteReview: vi.fn(),
   listPreferences: vi.fn(), editPreference: vi.fn(), removePreference: vi.fn(),
@@ -343,6 +343,29 @@ describe('the familiar space page', () => {
     expect(tabs).toEqual([
       words.space.familiars.tab, words.space.tabs.activity, words.space.tabs.rules, words.space.tabs.notes, words.space.tabs.reviews,
     ])
+  })
+
+  it('saves and clears GitHub PR delivery for the selected project', async () => {
+    const delivery = { remote: 'upstream', base_branch: 'release' }
+    api.setProjectPRDelivery.mockResolvedValueOnce({ project: project({ pr_delivery: delivery }) })
+      .mockResolvedValueOnce({ project: project() })
+    route.query = { project: 'Ledger tool' }
+    await mount(FamiliarSpace)
+    expect(byTest('space-project')?.textContent).toContain(words.space.prDelivery.files)
+
+    await click(byTest('project-delivery-edit'))
+    await click(byTest('project-delivery-pr')?.querySelector('input'))
+    await type('project-delivery-remote', 'upstream')
+    await type('project-delivery-base', 'release')
+    await click(byTest('project-delivery-save'))
+    expect(api.setProjectPRDelivery).toHaveBeenLastCalledWith('Ledger tool', delivery)
+    expect(byTest('space-project')?.textContent).toContain(words.space.prDelivery.pr)
+
+    await click(byTest('project-delivery-edit'))
+    await click(byTest('project-delivery-files')?.querySelector('input'))
+    await click(byTest('project-delivery-save'))
+    expect(api.setProjectPRDelivery).toHaveBeenLastCalledWith('Ledger tool', null)
+    expect(byTest('space-project')?.textContent).toContain(words.space.prDelivery.files)
   })
 
   it('names an archived project by its directory and year, and shows it read-only', async () => {

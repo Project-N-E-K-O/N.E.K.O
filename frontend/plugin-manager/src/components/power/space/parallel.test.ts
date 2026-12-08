@@ -221,6 +221,29 @@ describe('what a familiar changed in a worktree of its own', () => {
     expect(byTest('tree-note')?.textContent).toBe(words.trees.unchanged)
   })
 
+  it('shows the frozen PR destination before submitting draft delivery', async () => {
+    const prTarget = { repository: 'github.com/example/app', remote: 'upstream', base_branch: 'release' }
+    api.landWorktree.mockResolvedValueOnce({
+      status: 'landed', files: [], more: 0, conflicts: [], resolving: false, detail: '',
+      branch: 'nekopower/t1', pr_url: 'https://github.com/example/app/pull/9',
+    })
+    await mount(TreeActions, {
+      tree: tree({ state: 'held', reason: 'pr_approval', conflicts: [], pr_target: prTarget }),
+      title: 'Add an export',
+    })
+    expect(byTest('tree-land')).toBeNull()
+    expect(byTest('tree-land-branch')).toBeNull()
+    await click(byTest('tree-land-pr'))
+    expect(api.landWorktree).not.toHaveBeenCalled()
+    const destination = byTest('tree-pr-destination')?.textContent
+    for (const part of [...Object.values(prTarget), 'nekopower/t1']) expect(destination).toContain(part)
+    expect(byTest('tree-deliver-branch')).toBeNull()
+    await click(byTest('tree-deliver-confirm'))
+    expect(api.landWorktree).toHaveBeenCalledWith('t1', expect.objectContaining({
+      strategy: 'pr', title: 'Add an export', draft: true,
+    }))
+  })
+
   it('is discarded only once that is confirmed', async () => {
     api.discardWorktree.mockResolvedValue({ removed: true })
     await mount(TreeActions, { tree: tree() })

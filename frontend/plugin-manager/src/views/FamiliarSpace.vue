@@ -68,6 +68,7 @@
                 {{ t('power.space.workdirChange') }}
               </el-button>
             </div>
+            <ProjectPRDelivery v-if="!isArchived" :key="selected.name" :project="selected" @saved="deliverySaved" />
           </dl>
         </section>
         <section v-else-if="selectedStray" class="project" data-testid="space-stray-topic">
@@ -160,6 +161,7 @@ import ActivityPane from '@/components/power/space/ActivityPane.vue'
 import FamiliarsPane from '@/components/power/space/FamiliarsPane.vue'
 import NotesPane from '@/components/power/space/NotesPane.vue'
 import PreferencesPane from '@/components/power/space/PreferencesPane.vue'
+import ProjectPRDelivery from '@/components/power/space/ProjectPRDelivery.vue'
 import ReviewsPane from '@/components/power/space/ReviewsPane.vue'
 import RulesPane from '@/components/power/space/RulesPane.vue'
 import { describeConsoleError } from '@/components/power/powerFormat'
@@ -349,6 +351,12 @@ async function saveWorkdir() {
   } finally {
     saving.value = false
   }
+}
+
+function deliverySaved(project: SpaceProject) {
+  projects.value = projects.value.map(other => (
+    other.name === project.name && !other.archive_year ? project : other
+  ))
 }
 
 onMounted(() => void load())

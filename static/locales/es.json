@@ -5236,7 +5236,9 @@
                 "files": " Archivos en conflicto: {{files}}",
                 "copies": " Algunos archivos de la carpeta del proyecto no se pudieron dejar como estaban; los originales están en: {{path}}",
                 "choices": " En la tarjeta del familiar puedes elegir: reintentar, descartar o encargarte tú.",
-                "choices_ask": " En la tarjeta del familiar puedes elegir: aplicar o descartar."
+                "choices_ask": " En la tarjeta del familiar puedes elegir: aplicar o descartar.",
+                "pr_approval": "El trabajo está listo y espera tu confirmación para crear un PR en borrador.",
+                "choices_pr_approval": " Abre la tarjeta del familiar para revisar el destino y confirmar la entrega."
             }
         }
     },

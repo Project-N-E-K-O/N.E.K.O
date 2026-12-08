@@ -379,9 +379,17 @@ class RemoteDefaultBranch(Start):
     remote: str = "origin"
     branch: str | None = None
     fetch: bool = True
+    repository: str = ""
 
     async def commit(self, manager: WorktreeManager, repo_root: Path) -> str:
-        commit, label = await manager._resolve_remote_start(repo_root, self.remote, self.branch, fetch=self.fetch)
+        fetch_url = None
+        if self.repository:
+            repository, fetch_url = await manager._project_pr_remote(repo_root, self.remote)
+            if repository != self.repository:
+                raise WorktreeError("the GitHub remote changed before the worktree was created")
+        commit, label = await manager._resolve_remote_start(
+            repo_root, self.remote, self.branch, fetch=self.fetch, fetch_url=fetch_url,
+        )
         await manager._validate_commit_tree(repo_root, commit, label)
         return commit
 
@@ -474,6 +482,7 @@ class PullRequest(Landing):
     gh: str = "gh"
     create_pr: PRCreator | None = None
     find_pr: PRFinder | None = None
+    repository: str = ""
 
     async def land(self, manager: WorktreeManager, worktree: Worktree, result: Snapshot) -> MergeResult:
         return await manager._land_as_pr(worktree, result, self)
@@ -549,6 +558,38 @@ class WorktreeManager:
         found = await self._usable(directory, qualify=False, allow_non_git=False)
         assert found.repo_root is not None
         return await self._discover_remote_default_branch(found.repo_root, remote, fetch=fetch)
+
+    async def project_pr_start(
+        self, repo_root: Path, remote: str, base_branch: str | None
+    ) -> RemoteDefaultBranch:
+        """Resolve the GitHub repository and base branch for a project PR worktree."""
+        repository, fetch_url = await self._project_pr_remote(repo_root, remote)
+        if base_branch:
+            branch = await self._validate_branch_name(repo_root, base_branch)
+        else:
+            branch = await self._discover_remote_url_default_branch(repo_root, fetch_url)
+            if not branch:
+                raise WorktreeError(f"could not determine the default branch of remote {remote!r}")
+        return RemoteDefaultBranch(remote=remote, branch=branch, repository=repository)
+
+    async def _project_pr_remote(self, root: Path, remote: str) -> tuple[str, str]:
+        await self._ensure_remote(root, remote)
+        fetch = await self._git(root, "remote", "get-url", "--", remote, timeout=settings.WORKTREE_GIT_QUERY_SECONDS)
+        fetch_url = fetch.decode().strip()
+        push_url, _ = await self._resolve_push_target(root, remote)
+        repository = self._project_pr_repository(fetch_url, remote, root)
+        if not repository or repository != self._project_pr_repository(push_url, remote, root):
+            raise WorktreeError(f"remote {remote!r} must fetch from and push to the same GitHub.com repository")
+        return repository, fetch_url
+
+    @classmethod
+    def _project_pr_repository(cls, url: str, remote: str, root: Path) -> str:
+        target = cls._normalize_push_target(url, remote, root=root)
+        if target.startswith("remote-repo:github.com/"):
+            repository = (cls._github_repo_from_remote_url(url) or "").lower()
+            if re.fullmatch(r"github\.com/[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+", repository) and not repository.endswith(("/.", "/..")):
+                return repository
+        return ""
 
     async def snapshot(self, directory: Path | str) -> Snapshot:
         """Write what the repository ``directory`` is in holds now as a commit; changes nothing the user sees."""
@@ -1607,7 +1648,7 @@ class WorktreeManager:
         raise WorktreeError(f"could not determine the default branch of remote {remote!r}")
 
     async def _resolve_remote_start(
-        self, repo_root: Path, remote: str, branch: str | None, *, fetch: bool
+        self, repo_root: Path, remote: str, branch: str | None, *, fetch: bool, fetch_url: str | None = None
     ) -> tuple[str, str]:
         await self._ensure_remote(repo_root, remote)
         if branch is not None:
@@ -1628,7 +1669,7 @@ class WorktreeManager:
                 "--refmap=",
                 "--quiet",
                 "--",
-                remote,
+                fetch_url or remote,
                 f"+refs/heads/{resolved_branch}:{tmp_ref}",
                 timeout=settings.WORKTREE_PR_TIMEOUT_SECONDS,
             )
@@ -2188,6 +2229,7 @@ class WorktreeManager:
         delivery_kind: Literal["branch", "pull_request"] = "branch",
         mark_pr_pending: bool = False,
         mark_pr_pending_on_push: bool = False,
+        repository: str = "",
     ) -> MergeResult:
         root = worktree.repo_root
         pending_after_push = mark_pr_pending or mark_pr_pending_on_push
@@ -2219,11 +2261,13 @@ class WorktreeManager:
                 # destination's live default branch even when pushurl differs from fetch url.
                 push_url, differs_from_fetch = await self._resolve_push_target(root, remote_name)
                 push_target = self._normalize_push_target(push_url, remote_name, root=root)
-                if differs_from_fetch and push_url:
+                if repository and self._project_pr_repository(push_url, remote_name, root) != repository:
+                    raise WorktreeError("the GitHub push destination changed since this worktree was created")
+                if (repository or differs_from_fetch) and push_url:
                     push_default = await self._discover_remote_url_default_branch(root, push_url)
                     if not push_default:
                         raise WorktreeError(
-                            f"could not determine the default branch of push destination {push_url!r}"
+                            f"could not determine the default branch of push destination for {remote_name!r}"
                         )
                     protected.add(push_default)
                 else:
@@ -2377,7 +2421,8 @@ class WorktreeManager:
             elif delivery.get("remote") == remote_name and push_target:
                 pushed_targets.setdefault(push_target, str(delivery["pushed_commit"]))
         owns_remote_branch = bool(push_target and push_target in pushed_targets)
-        ls_remote_target = push_url if differs_from_fetch and push_url else remote_name
+        ls_remote_target = push_url if (repository or differs_from_fetch) and push_url else remote_name
+        push_remote = push_url if repository else remote_name
 
         # Reconcile any uninstalled pending commit for this target BEFORE diverging into the
         # new-commit vs no-new-commit paths so an externally rewound or changed remote cannot be
@@ -2507,7 +2552,7 @@ class WorktreeManager:
                     "--no-follow-tags",
                     f"--force-with-lease={ref_name}:",
                     "--",
-                    remote_name,
+                    push_remote,
                     f"{commit_to_push}:{ref_name}",
                     check=False,
                     timeout=settings.WORKTREE_PR_TIMEOUT_SECONDS,
@@ -2546,7 +2591,7 @@ class WorktreeManager:
                     "--no-follow-tags",
                     lease_arg,
                     "--",
-                    remote_name,
+                    push_remote,
                     f"{commit_to_push}:{ref_name}",
                     check=False,
                     timeout=settings.WORKTREE_PR_TIMEOUT_SECONDS,
@@ -3137,6 +3182,8 @@ class WorktreeManager:
             await self._ensure_remote(root, remote_name)
             push_url, differs_from_fetch = await self._resolve_push_target(root, remote_name)
             push_target = self._normalize_push_target(push_url, remote_name, root=root)
+            if pr.repository and self._project_pr_repository(push_url, remote_name, root) != pr.repository:
+                raise WorktreeError("the GitHub push destination changed since this worktree was created")
         except (WorktreeError, GitError) as exc:
             return MergeResult(
                 "failed",
@@ -3246,7 +3293,7 @@ class WorktreeManager:
         can_verify_pr = pr.find_pr is not None or pr.create_pr is None
         gh_repo_selector: str | None = None
         if pr.create_pr is None:
-            gh_repo_selector = await self._gh_repo_selector(root, remote_name)
+            gh_repo_selector = pr.repository or await self._gh_repo_selector(root, remote_name)
             if not gh_repo_selector:
                 return MergeResult(
                     "failed",
@@ -3271,6 +3318,7 @@ class WorktreeManager:
             delivery_kind="pull_request",
             mark_pr_pending=not bool(existing_pr_url),
             mark_pr_pending_on_push=can_verify_pr,
+            repository=pr.repository,
         )
         if branch_result.status in ("conflict", "failed"):
             return branch_result
