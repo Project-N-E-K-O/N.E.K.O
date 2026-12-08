@@ -896,6 +896,16 @@ body {
   letter-spacing: var(--nk-type-card-track);
 }
 
+.voice-list-header-title:focus {
+  outline: none;
+}
+
+.voice-list-header-title:focus-visible {
+  outline: 2px solid var(--nk-primary);
+  outline-offset: 2px;
+  border-radius: var(--nk-r-mark);
+}
+
 .voice-list-refresh-status {
   display: flex;
   align-items: center;
@@ -2254,6 +2264,38 @@ body {
   background: var(--nk-primary-soft);
   color: var(--nk-ink);
   font: 500 var(--nk-fs-xs)/1 var(--nk-font-num);
+}
+
+.doubao-guide-link-status {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: var(--nk-s-3);
+  padding: 10px 12px;
+  border-radius: var(--nk-r-ctl);
+  border-inline-start: 2.5px solid var(--nk-danger);
+  background: var(--nk-danger-soft);
+  color: var(--nk-danger);
+  font: var(--nk-fw-text) var(--nk-fs-sm)/1.5 var(--nk-font);
+  letter-spacing: var(--nk-track);
+}
+
+.doubao-guide-link-status[hidden] {
+  display: none;
+}
+
+.doubao-guide-link-url {
+  display: block;
+  padding: 4px 8px;
+  border-radius: var(--nk-r-mark);
+  background: var(--nk-surface);
+  color: var(--nk-ink);
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  letter-spacing: 0;
+  line-height: 1.4;
+  word-break: break-all;
+  user-select: all;
 }
 
 .doubao-guide-footer {

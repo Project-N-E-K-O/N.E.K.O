@@ -180,7 +180,7 @@
                                 <button type="button" class="primary-button nk-btn nk-btn--primary" id="voice-identity-test" data-i18n="voiceIdentity.inputTest">开始试录</button>
                                 <button type="button" class="secondary-button nk-btn nk-btn--ghost" id="voice-identity-test-cancel" data-i18n="voiceIdentity.cancel" hidden>取消录入</button>
                             </div>
-                            <p class="input-test-help" data-i18n="voiceIdentity.inputTestHelp">试录时将暂停主会话麦克风</p>
+                            <p class="input-test-help" data-i18n="voiceIdentity.inputTestHelp">试录会关闭主会话麦克风，结束后需手动恢复</p>
                         </div>
                         <p id="voice-identity-test-result" role="status" aria-live="polite"></p>
                     </section>
@@ -268,7 +268,7 @@
         </div>
         <div class="voice-identity-guide-body" tabindex="0">
             <p class="voice-identity-guide-lead" data-i18n="voiceIdentity.privacyBody">
-                录下你的声音特征后，她能认出是你说话来激活对话（激活期间也可能收到附近其他声音）。录音只在运行 N.E.K.O. 的电脑上处理，校验通过后仅加密保存声纹，不留原始录音。
+                录下你的声音特征后，她能认出是你说话来激活对话（激活期间也可能收到附近其他声音）。录音在运行 N.E.K.O. 的电脑上处理（若 N.E.K.O. 运行在另一台电脑，音频会发往那台电脑），校验通过后仅加密保存声纹，不留原始录音。
             </p>
             <ol class="voice-identity-guide-steps">
                 <li data-nk-highlight-refs data-i18n="voiceIdentity.setupGuideResources">首次使用请先点击「检查资源」，准备好本地声纹识别组件。</li>

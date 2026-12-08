@@ -1613,11 +1613,13 @@ function updateRefLanguageForVoiceSource(provider) {
     const designLanguageMode = currentVoiceSource === 'design' && isVoiceDesignLanguageSupportedProvider(provider);
     if (currentVoiceSource === 'design' && !designLanguageMode) {
         row.style.display = 'none';
+        row.inert = true;
         return;
     }
 
     const warnTip = document.getElementById('refLanguageWarnTip');
     row.style.display = '';
+    row.inert = false;
     if (designLanguageMode) {
         const languageHints = getVoiceDesignMetadata(provider).language_hints;
         setVoiceCloneI18nText(label, 'voice.designLanguage', '音色语言倾向');
@@ -1738,12 +1740,12 @@ function switchVoiceSource(source) {
     }
 
     if (currentVoiceSource === 'design') {
-        if (cloneMethodRow) cloneMethodRow.style.display = 'none';
+        if (cloneMethodRow) { cloneMethodRow.style.display = 'none'; cloneMethodRow.inert = true; }
         if (fileCloneSection) { fileCloneSection.style.display = 'none'; fileCloneSection.inert = true; }
         if (directLinkCloneSection) { directLinkCloneSection.style.display = 'none'; directLinkCloneSection.inert = true; }
         if (voiceDesignSection) { voiceDesignSection.style.display = 'block'; voiceDesignSection.inert = false; }
     } else {
-        if (cloneMethodRow) cloneMethodRow.style.display = '';
+        if (cloneMethodRow) { cloneMethodRow.style.display = ''; cloneMethodRow.inert = false; }
         if (voiceDesignSection) { voiceDesignSection.style.display = 'none'; voiceDesignSection.inert = true; }
         switchCloneMethod(currentCloneMethod);
     }
@@ -1757,7 +1759,10 @@ function updateVoiceSourceForProvider(provider) {
     const sourceRow = document.getElementById('voiceSourceRow');
     const btnDesign = document.getElementById('btnVoiceSourceDesign');
     const supported = isVoiceDesignSupportedProvider(provider);
-    if (sourceRow) sourceRow.style.display = supported ? '' : 'none';
+    if (sourceRow) {
+        sourceRow.style.display = supported ? '' : 'none';
+        sourceRow.inert = !supported;
+    }
     if (btnDesign) {
         btnDesign.disabled = !supported;
         btnDesign.hidden = !supported;
@@ -1774,7 +1779,9 @@ function updateVoiceSourceForProvider(provider) {
 function updateRefTextRowForProvider(provider) {
     const refTextRow = document.getElementById('vllmRefTextRow');
     if (refTextRow) {
-        refTextRow.style.display = (provider === 'vllm_omni') ? '' : 'none';
+        const showRefText = provider === 'vllm_omni';
+        refTextRow.style.display = showRefText ? '' : 'none';
+        refTextRow.inert = !showRefText;
     }
 }
 
@@ -2392,11 +2399,34 @@ function showVoicePreviewErrorNotice(message, options = {}) {
                 }
             }
         }
-        const fallback = document.querySelector('#voice-list-container .voice-preview-btn:not(:disabled)')
-            || document.querySelector('#voice-list-container .voice-list-item')
-            || document.getElementById('refresh-voices-btn');
-        if (canFocus(fallback)) {
-            fallback.focus();
+        const listHeading = document.getElementById('voice-list-heading')
+            || (typeof document.querySelector === 'function' ? document.querySelector('.voice-list-header-title') : null);
+        if (listHeading && typeof listHeading.getAttribute === 'function'
+            && listHeading.getAttribute('tabindex') === null
+            && typeof listHeading.setAttribute === 'function') {
+            listHeading.setAttribute('tabindex', '-1');
+        }
+        const previewBtns = typeof document.querySelectorAll === 'function'
+            ? Array.from(document.querySelectorAll('#voice-list-container .voice-preview-btn:not(:disabled)'))
+            : (typeof document.querySelector === 'function'
+                ? [document.querySelector('#voice-list-container .voice-preview-btn:not(:disabled)')]
+                : []);
+        const listItems = typeof document.querySelectorAll === 'function'
+            ? Array.from(document.querySelectorAll('#voice-list-container .voice-list-item'))
+            : (typeof document.querySelector === 'function'
+                ? [document.querySelector('#voice-list-container .voice-list-item')]
+                : []);
+        const fallbacks = [
+            ...previewBtns,
+            ...listItems,
+            document.getElementById('refresh-voices-btn'),
+            listHeading,
+        ];
+        for (const candidate of fallbacks) {
+            if (canFocus(candidate)) {
+                candidate.focus();
+                return;
+            }
         }
     }
 
@@ -3391,16 +3421,45 @@ async function deleteVoice(voiceId, voiceName) {
     }
 }
 
+function setDoubaoGuideLinkStatus(message, href) {
+    const statusEl = document.getElementById('doubaoGuideLinkStatus');
+    if (!statusEl) return;
+    const textEl = statusEl.querySelector('.doubao-guide-link-status-text');
+    const urlEl = statusEl.querySelector('.doubao-guide-link-url');
+    if (!message) {
+        if (textEl) textEl.textContent = '';
+        if (urlEl) urlEl.textContent = '';
+        statusEl.hidden = true;
+        return;
+    }
+    if (textEl) textEl.textContent = message;
+    if (urlEl) urlEl.textContent = href || '';
+    statusEl.hidden = false;
+}
+
 function openDoubaoGuideModal(triggerBtn) {
     const dialog = document.getElementById('doubaoGuideModal');
     if (!dialog) return;
+    dialog._openEpoch = (dialog._openEpoch || 0) + 1;
+    dialog._closingWithFlashEpoch = null;
     dialog._returnFocus = triggerBtn || document.activeElement;
+    setDoubaoGuideLinkStatus('', '');
+    const confirmBtn = document.getElementById('doubaoGuideConfirm');
+    if (confirmBtn && typeof confirmBtn.removeAttribute === 'function') {
+        confirmBtn.removeAttribute('aria-disabled');
+    }
     if (!dialog._backdropBound) {
         dialog._backdropBound = true;
         dialog.addEventListener('click', (event) => {
             if (event.target === dialog) closeDoubaoGuideModal();
         });
         dialog.addEventListener('close', () => {
+            dialog._openEpoch = (dialog._openEpoch || 0) + 1;
+            dialog._closingWithFlashEpoch = null;
+            const btn = document.getElementById('doubaoGuideConfirm');
+            if (btn && typeof btn.removeAttribute === 'function') {
+                btn.removeAttribute('aria-disabled');
+            }
             const target = dialog._returnFocus;
             if (target && target.isConnected && typeof target.focus === 'function') {
                 target.focus({ preventScroll: true });
@@ -3420,13 +3479,31 @@ function openDoubaoGuideModal(triggerBtn) {
 async function closeDoubaoGuideModal(triggerBtn) {
     const dialog = document.getElementById('doubaoGuideModal');
     if (!dialog) return;
+    const openEpoch = dialog._openEpoch || 0;
     if (triggerBtn && window.NekoUI && typeof window.NekoUI.waitFlash === 'function') {
-        await window.NekoUI.waitFlash(triggerBtn);
+        if (dialog._closingWithFlashEpoch === openEpoch) return;
+        dialog._closingWithFlashEpoch = openEpoch;
+        if (typeof triggerBtn.setAttribute === 'function') {
+            triggerBtn.setAttribute('aria-disabled', 'true');
+        }
+        try {
+            await window.NekoUI.waitFlash(triggerBtn);
+        } finally {
+            if (dialog._closingWithFlashEpoch === openEpoch) {
+                dialog._closingWithFlashEpoch = null;
+                if (typeof triggerBtn.removeAttribute === 'function') {
+                    triggerBtn.removeAttribute('aria-disabled');
+                }
+            }
+        }
+        if ((dialog._openEpoch || 0) !== openEpoch) return;
     }
     if (typeof dialog.close === 'function' && dialog.open) {
         dialog.close();
-    } else {
+    } else if (typeof dialog.removeAttribute === 'function') {
         dialog.removeAttribute('open');
+        dialog._openEpoch = (dialog._openEpoch || 0) + 1;
+        dialog._closingWithFlashEpoch = null;
     }
 }
 
@@ -3435,9 +3512,25 @@ function openDoubaoConsoleLink(event, link) {
     const shell = window.electronShell;
     if (shell && typeof shell.openExternal === 'function') {
         if (event) event.preventDefault();
-        Promise.resolve(shell.openExternal(href)).catch(() => {
-            window.open(href, '_blank', 'noopener,noreferrer');
-        });
+        const dialog = document.getElementById('doubaoGuideModal');
+        const openEpoch = dialog ? (dialog._openEpoch || 0) : 0;
+        setDoubaoGuideLinkStatus('', '');
+        (async () => {
+            let opened = false;
+            try {
+                const result = await shell.openExternal(href);
+                opened = !(result && result.success === false);
+            } catch (error) {
+                console.warn('Failed to open Doubao console via electronShell:', error);
+                opened = false;
+            }
+            if (opened) return;
+            if (dialog && (dialog._openEpoch || 0) !== openEpoch) return;
+            const message = window.t
+                ? window.t('api.openExternalLinkFailed')
+                : '无法在系统浏览器中打开链接。';
+            setDoubaoGuideLinkStatus(message, href);
+        })();
         return false;
     }
     return true;

@@ -442,8 +442,29 @@ app.whenReady().then(async () => {
     assert.ok(profileLayout.profile.bottom <= profileLayout.resources.top);
     assert.match(profileLayout.hint, /请先完成试录/);
     await resizeViewport(390, 844);
-    const mobileProfile = await win.webContents.executeJavaScript("({ profile: document.querySelector('.profile-card').getBoundingClientRect().toJSON(), resources: document.querySelector('.resource-card').getBoundingClientRect().toJSON(), width: document.documentElement.scrollWidth, viewport: innerWidth })");
+    const mobileProfile = await win.webContents.executeJavaScript(`(() => {
+        const profileEl = document.querySelector('.profile-card');
+        const resourcesEl = document.querySelector('.resource-card');
+        const isVisible = (el) => Boolean(
+            el
+            && !el.hidden
+            && getComputedStyle(el).display !== 'none'
+            && getComputedStyle(el).visibility !== 'hidden'
+        );
+        return {
+            profileVisible: isVisible(profileEl),
+            resourcesVisible: isVisible(resourcesEl),
+            profile: profileEl ? profileEl.getBoundingClientRect().toJSON() : null,
+            resources: resourcesEl ? resourcesEl.getBoundingClientRect().toJSON() : null,
+            width: document.documentElement.scrollWidth,
+            viewport: innerWidth,
+        };
+    })()`);
     assert.equal(mobileProfile.viewport, 390);
+    assert.equal(mobileProfile.profileVisible, true);
+    assert.equal(mobileProfile.resourcesVisible, true);
+    assert.ok(mobileProfile.profile.width > 0 && mobileProfile.profile.height > 0);
+    assert.ok(mobileProfile.resources.width > 0 && mobileProfile.resources.height > 0);
     assert.ok(mobileProfile.resources.top >= mobileProfile.profile.bottom);
     assert.equal(mobileProfile.width, mobileProfile.viewport);
     await resizeViewport(960, 900);

@@ -118,14 +118,57 @@
     // 等待刚刚触发的点亮动效（is-just-lit，如晴窗 nk-wash / 星辉 nk-flare）亮起来再执行离场、切页或弹窗关闭，
     // 默认上限跟随当前主题的基础节奏变量 --nk-t-base（晴窗 360ms、星辉 150ms），避免按钮刚点下去就被瞬切也避免久等；
     // 「减少动效」或当前未播动效时立刻返回。
-    function parseCssMs(raw, fallback) {
-        const parts = String(raw || '').split(',').map((part) => {
-            const value = parseFloat(part);
+    function parseCssMsList(raw) {
+        return String(raw || '').split(',').map((part) => {
+            const trimmed = part.trim();
+            const value = parseFloat(trimmed);
             if (!Number.isFinite(value)) return 0;
-            return /ms\s*$/.test(part.trim()) ? value : value * 1000;
+            return /ms$/i.test(trimmed) ? value : value * 1000;
         });
-        const max = parts.reduce((acc, cur) => Math.max(acc, cur), 0);
+    }
+
+    function parseCssMs(raw, fallback) {
+        const max = parseCssMsList(raw).reduce((acc, cur) => Math.max(acc, cur), 0);
         return max > 0 ? max : fallback;
+    }
+
+    function computeTransitionTimeoutMs(style, targetProperty) {
+        if (!style) return 0;
+        const durations = parseCssMsList(style.transitionDuration);
+        const delays = parseCssMsList(style.transitionDelay);
+        const props = String(style.transitionProperty || '')
+            .split(',')
+            .map((part) => part.trim().toLowerCase())
+            .filter(Boolean);
+        const wanted = targetProperty ? String(targetProperty).trim().toLowerCase() : '';
+        if (props.length > 0) {
+            if (wanted) {
+                let matchedIndex = -1;
+                for (let index = 0; index < props.length; index += 1) {
+                    if (props[index] === wanted || props[index] === 'all') {
+                        matchedIndex = index;
+                    }
+                }
+                if (matchedIndex === -1) return 0;
+                const dur = durations[matchedIndex % durations.length] || 0;
+                const del = delays[matchedIndex % delays.length] || 0;
+                return dur > 0 || del > 0 ? Math.max(0, dur + del) : 0;
+            }
+            let longest = 0;
+            for (let index = 0; index < props.length; index += 1) {
+                if (props[index] === 'none') continue;
+                const dur = durations[index % durations.length] || 0;
+                const del = delays[index % delays.length] || 0;
+                if (dur > 0 || del > 0) {
+                    longest = Math.max(longest, Math.max(0, dur + del));
+                }
+            }
+            return longest;
+        }
+        return durations.reduce((most, dur, index) => {
+            const del = delays[index % delays.length] || 0;
+            return dur > 0 || del > 0 ? Math.max(most, Math.max(0, dur + del)) : most;
+        }, 0);
     }
 
     function readBaseDurationMs(element, fallback) {
@@ -185,7 +228,7 @@
         if (!Number.isFinite(durationMs) || durationMs <= 0) {
             try {
                 const style = getComputedStyle(element);
-                durationMs = parseCssMs(style.transitionDuration, 0);
+                durationMs = computeTransitionTimeoutMs(style, opts.property);
             } catch (_) { durationMs = 0; }
         }
         if (durationMs <= 1) return Promise.resolve();
@@ -1158,6 +1201,7 @@
         let settled = false;
         let timer = 0;
         let expectedNames = [];
+        let trackedAnimations = [];
         let resolveDone = null;
         const donePromise = new Promise((resolve) => { resolveDone = resolve; });
 
@@ -1191,6 +1235,13 @@
         const onEnd = (event) => {
             if (event.target !== element) return;
             if (expectedNames.length > 0 && event.animationName && !expectedNames.includes(event.animationName)) return;
+            if (event.type === 'animationcancel' && trackedAnimations.length > 0) {
+                const matching = event.animationName
+                    ? trackedAnimations.filter((anim) => anim.animationName === event.animationName)
+                    : trackedAnimations;
+                const stillActive = matching.some((anim) => anim.playState !== 'idle' && anim.playState !== 'finished');
+                if (stillActive) return;
+            }
             finish();
         };
         if (!element || !element.isConnected || prefersReducedMotion()) {
@@ -1217,22 +1268,33 @@
             own = null;
             expectedNames = [];
         }
+        if (typeof element.getAnimations === 'function' && expectedNames.length > 0) {
+            try {
+                trackedAnimations = element.getAnimations({ subtree: false }).filter((animation) => {
+                    const effect = animation.effect;
+                    if (!effect || effect.target !== element || effect.pseudoElement) return false;
+                    return expectedNames.includes(animation.animationName);
+                });
+            } catch (_) {
+                trackedAnimations = [];
+            }
+        }
+        if (trackedAnimations.length > 0) {
+            Promise.all(trackedAnimations.map((animation) => animation.finished.catch(() => {}))).then(() => {
+                if (!settled) finish();
+            });
+        }
         element.addEventListener('animationend', onEnd);
         element.addEventListener('animationcancel', onEnd);
         // 兜底的定时器按这个元素收起动效实际的时长算（时长是主题变量，晴窗比星辉慢得多；原来写死 280 毫秒，
         // 晴窗的收起要 360 毫秒，播到一多半就被它掐掉了）。读不出来时照旧 280
         let wait = opts.timeout || 0;
         if (!wait) {
-            const seconds = (text) => String(text || '').split(',').map((part) => {
-                const value = parseFloat(part);
-                if (!Number.isFinite(value)) return 0;
-                return /ms\s*$/.test(part.trim()) ? value : value * 1000;
-            });
             try {
                 const style = own || window.getComputedStyle(element);
-                const durations = seconds(style.animationDuration);
-                const delays = seconds(style.animationDelay);
-                const longest = durations.reduce((most, duration, index) => Math.max(most, duration + (delays[index % delays.length] || 0)), 0);
+                const durations = parseCssMsList(style.animationDuration);
+                const delays = parseCssMsList(style.animationDelay);
+                const longest = durations.reduce((most, duration, index) => Math.max(most, Math.max(0, duration + (delays[index % delays.length] || 0))), 0);
                 wait = longest > 0 ? longest + 80 : 280;
             } catch (_) { wait = 280; }
         }
@@ -1902,46 +1964,65 @@
     // 把引导/说明文案里用引号括起来的按钮名称（「检查并加载资源」、"Start enrollment"、「…」、“…”、«…»）
     // 安全地包成 <span class="nk-action-ref">，保留原 textContent 不变、不用 innerHTML、切换语言自动重标。
     const ACTION_REF_PATTERN = /(「[^」]{1,40}」|“[^”]{1,48}”|‘[^’]{1,48}’|«[^»]{1,48}»|"[^"\n]{1,48}")/g;
+    function collectHighlightTextNodes(node, out) {
+        for (let child = node.firstChild; child; child = child.nextSibling) {
+            if (child.nodeType === 3) {
+                out.push(child);
+            } else if (child.nodeType === 1) {
+                if (child.classList && child.classList.contains('nk-action-ref')) continue;
+                const tag = child.tagName;
+                if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'TEXTAREA' || tag === 'CODE' || tag === 'PRE') continue;
+                collectHighlightTextNodes(child, out);
+            }
+        }
+    }
+
     function highlightElementActionRefs(el) {
         if (!el || el.nodeType !== 1) return;
-        const rawText = el.textContent || '';
-        if (!rawText) return;
-        ACTION_REF_PATTERN.lastIndex = 0;
-        if (!ACTION_REF_PATTERN.test(rawText)) return;
-        ACTION_REF_PATTERN.lastIndex = 0;
-        const frag = document.createDocumentFragment();
-        let lastIndex = 0;
-        let match;
-        while ((match = ACTION_REF_PATTERN.exec(rawText)) !== null) {
-            if (match.index > lastIndex) {
-                frag.appendChild(document.createTextNode(rawText.slice(lastIndex, match.index)));
+        const textNodes = [];
+        collectHighlightTextNodes(el, textNodes);
+        textNodes.forEach((textNode) => {
+            const rawText = textNode.nodeValue || '';
+            if (!rawText) return;
+            ACTION_REF_PATTERN.lastIndex = 0;
+            if (!ACTION_REF_PATTERN.test(rawText)) return;
+            ACTION_REF_PATTERN.lastIndex = 0;
+            const frag = document.createDocumentFragment();
+            let lastIndex = 0;
+            let match;
+            while ((match = ACTION_REF_PATTERN.exec(rawText)) !== null) {
+                if (match.index > lastIndex) {
+                    frag.appendChild(document.createTextNode(rawText.slice(lastIndex, match.index)));
+                }
+                const token = match[0];
+                const ref = document.createElement('span');
+                ref.className = 'nk-action-ref';
+                if (token.length >= 3) {
+                    const openQ = document.createElement('span');
+                    openQ.className = 'nk-action-ref__q';
+                    openQ.textContent = token.slice(0, 1);
+                    const label = document.createElement('span');
+                    label.className = 'nk-action-ref__label';
+                    label.textContent = token.slice(1, -1);
+                    const closeQ = document.createElement('span');
+                    closeQ.className = 'nk-action-ref__q';
+                    closeQ.textContent = token.slice(-1);
+                    ref.appendChild(openQ);
+                    ref.appendChild(label);
+                    ref.appendChild(closeQ);
+                } else {
+                    ref.textContent = token;
+                }
+                frag.appendChild(ref);
+                lastIndex = match.index + token.length;
             }
-            const token = match[0];
-            const ref = document.createElement('span');
-            ref.className = 'nk-action-ref';
-            if (token.length >= 3) {
-                const openQ = document.createElement('span');
-                openQ.className = 'nk-action-ref__q';
-                openQ.textContent = token.slice(0, 1);
-                const label = document.createElement('span');
-                label.className = 'nk-action-ref__label';
-                label.textContent = token.slice(1, -1);
-                const closeQ = document.createElement('span');
-                closeQ.className = 'nk-action-ref__q';
-                closeQ.textContent = token.slice(-1);
-                ref.appendChild(openQ);
-                ref.appendChild(label);
-                ref.appendChild(closeQ);
-            } else {
-                ref.textContent = token;
+            if (lastIndex < rawText.length) {
+                frag.appendChild(document.createTextNode(rawText.slice(lastIndex)));
             }
-            frag.appendChild(ref);
-            lastIndex = match.index + token.length;
-        }
-        if (lastIndex < rawText.length) {
-            frag.appendChild(document.createTextNode(rawText.slice(lastIndex)));
-        }
-        el.replaceChildren(frag);
+            if (textNode.parentNode) {
+                textNode.parentNode.replaceChild(frag, textNode);
+            }
+        });
     }
 
     function highlightActionRefs(root) {

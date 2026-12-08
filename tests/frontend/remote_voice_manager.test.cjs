@@ -741,3 +741,296 @@ test('a confirmed failed overwrite is reported as failed and cannot be mistaken 
     assert.equal(h.button('refreshStatus').hidden, false);
     assert.equal(h.refreshes(), 1);
 });
+
+test('preview error notice focuses list heading outside inert list when refresh button is disabled', () => {
+    const vcSource = fs.readFileSync(path.join(__dirname, '../../static/js/voice_clone.js'), 'utf8');
+    const start = vcSource.indexOf('function showVoicePreviewErrorNotice(');
+    const end = vcSource.indexOf('function setVoicePreviewButtonState(', start);
+    assert.ok(start >= 0 && end > start, 'showVoicePreviewErrorNotice boundaries must exist');
+    const snippet = vcSource.slice(start, end);
+
+    const focused = [];
+    const makeEl = (tag, opts = {}) => {
+        const attrs = { ...(opts.attrs || {}) };
+        const listeners = {};
+        const el = {
+            tagName: tag.toUpperCase(),
+            id: opts.id || '',
+            className: opts.className || '',
+            disabled: Boolean(opts.disabled),
+            hidden: Boolean(opts.hidden),
+            isConnected: opts.isConnected !== false,
+            inert: Boolean(opts.inert),
+            dataset: opts.dataset || {},
+            parentNode: null,
+            children: [],
+            classList: {
+                add() {},
+                remove() {},
+                contains() { return false; },
+            },
+            setAttribute(k, v) { attrs[k] = String(v); },
+            getAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null; },
+            appendChild(child) { child.parentNode = el; el.children.push(child); return child; },
+            removeChild(child) {
+                const i = el.children.indexOf(child);
+                if (i >= 0) el.children.splice(i, 1);
+                child.parentNode = null;
+            },
+            addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
+            removeEventListener(type, fn) {
+                listeners[type] = (listeners[type] || []).filter(item => item !== fn);
+            },
+            dispatch(type, ev = {}) { (listeners[type] || []).forEach(fn => fn(ev)); },
+            closest(sel) {
+                if (sel === '[inert]') return opts.inInert ? { inert: true } : null;
+                return null;
+            },
+            focus() { focused.push(el.id || el.className || tag); },
+        };
+        return el;
+    };
+
+    const origBtn = makeEl('button', { id: 'orig-preview-btn', inInert: true });
+    const otherBtn = makeEl('button', { id: 'other-preview-btn', inInert: true });
+    const liveBtn = makeEl('button', { id: 'live-preview-btn', inInert: false });
+    const refreshBtn = makeEl('button', { id: 'refresh-voices-btn', disabled: true });
+    const heading = makeEl('span', { id: 'voice-list-heading', className: 'voice-list-header-title', attrs: { tabindex: '-1' } });
+    const body = makeEl('body');
+    const docListeners = {};
+    class MockHTMLElement {}
+    const context = vm.createContext({
+        HTMLElement: MockHTMLElement,
+        activeVoicePreviewNotice: null,
+        window: {
+            t: key => key,
+            matchMedia: () => ({ matches: true }),
+            NekoUI: null,
+            setTimeout,
+        },
+        document: {
+            activeElement: null,
+            body,
+            createElement: tag => makeEl(tag),
+            getElementById(id) {
+                if (id === 'refresh-voices-btn') return refreshBtn;
+                if (id === 'voice-list-heading') return heading;
+                return null;
+            },
+            querySelectorAll(sel) {
+                if (sel.includes('.voice-preview-btn')) return [origBtn, otherBtn];
+                return [];
+            },
+            querySelector(sel) {
+                if (sel === '.voice-list-header-title') return heading;
+                return null;
+            },
+            addEventListener(type, fn) { (docListeners[type] ||= []).push(fn); },
+            removeEventListener(type, fn) {
+                docListeners[type] = (docListeners[type] || []).filter(item => item !== fn);
+            },
+        },
+    });
+    vm.runInContext(snippet, context, { filename: 'voice_preview_notice_runtime.cjs' });
+    // Original button still wins when focusable.
+    context.showVoicePreviewErrorNotice('Preview failed', { triggerButton: liveBtn });
+    let okBtn = body.children[0].children[0].children[2].children[0];
+    okBtn.dispatch('click');
+    assert.equal(focused[focused.length - 1], 'live-preview-btn');
+
+    // When list items are inert and refresh button is disabled, focus lands on list heading outside the list.
+    context.showVoicePreviewErrorNotice('Preview failed', { triggerButton: origBtn });
+    okBtn = body.children[0].children[0].children[2].children[0];
+    okBtn.dispatch('click');
+    assert.equal(focused[focused.length - 1], 'voice-list-heading');
+});
+
+test('doubao guide modal guards stale waitFlash close across escape + reopen and surfaces openExternal failures', async () => {
+    const vcSource = fs.readFileSync(path.join(__dirname, '../../static/js/voice_clone.js'), 'utf8');
+    const start = vcSource.indexOf('function setDoubaoGuideLinkStatus(');
+    const end = vcSource.indexOf('// 页面加载时自动加载音色列表', start);
+    assert.ok(start >= 0 && end > start, 'Doubao guide modal helpers must exist');
+    const snippet = vcSource.slice(start, end);
+
+    const statusText = { textContent: '' };
+    const statusUrl = { textContent: '' };
+    const statusEl = {
+        hidden: true,
+        querySelector(sel) {
+            if (sel === '.doubao-guide-link-status-text') return statusText;
+            if (sel === '.doubao-guide-link-url') return statusUrl;
+            return null;
+        },
+    };
+    const confirmAttrs = {};
+    const confirmBtn = {
+        setAttribute(k, v) { confirmAttrs[k] = String(v); },
+        removeAttribute(k) { delete confirmAttrs[k]; },
+    };
+    const dialogListeners = {};
+    let closeCalls = 0;
+    const dialog = {
+        open: false,
+        addEventListener(type, fn) { (dialogListeners[type] ||= []).push(fn); },
+        showModal() { dialog.open = true; },
+        close() {
+            closeCalls++;
+            dialog.open = false;
+            (dialogListeners.close || []).forEach(fn => fn());
+        },
+        setAttribute(k) { if (k === 'open') dialog.open = true; },
+        removeAttribute(k) { if (k === 'open') dialog.open = false; },
+    };
+    const flashGate = deferred();
+    const win = {
+        t: key => (key === 'api.openExternalLinkFailed' ? 'OPEN_FAILED' : key),
+        NekoUI: {
+            highlightActionRefs() {},
+            waitFlash: () => flashGate.promise,
+        },
+        electronShell: null,
+    };
+    const context = vm.createContext({
+        window: win,
+        console: { warn() {} },
+        document: {
+            activeElement: null,
+            getElementById(id) {
+                if (id === 'doubaoGuideModal') return dialog;
+                if (id === 'doubaoGuideLinkStatus') return statusEl;
+                if (id === 'doubaoGuideConfirm') return confirmBtn;
+                return null;
+            },
+        },
+    });
+    vm.runInContext(snippet, context, { filename: 'doubao_guide_runtime.cjs' });
+
+    // 1. Open -> click confirm (pending waitFlash) -> Escape closes -> immediately reopen -> stale waitFlash finishes
+    context.openDoubaoGuideModal();
+    assert.equal(dialog.open, true);
+    const pendingClose = context.closeDoubaoGuideModal(confirmBtn);
+    assert.equal(confirmAttrs['aria-disabled'], 'true');
+    dialog.close(); // simulate Escape
+    assert.equal(confirmAttrs['aria-disabled'], undefined);
+    context.openDoubaoGuideModal();
+    assert.equal(dialog.open, true);
+    flashGate.resolve();
+    await pendingClose;
+    assert.equal(dialog.open, true, 'stale waitFlash must not close freshly re-opened dialog');
+    assert.equal(closeCalls, 1);
+
+    // 2. No electronShell bridge -> native link passes through untouched
+    let prevented = false;
+    const nativeRet = context.openDoubaoConsoleLink(
+        { preventDefault() { prevented = true; } },
+        { href: 'https://console.volcengine.com/speech' }
+    );
+    assert.equal(nativeRet, true);
+    assert.equal(prevented, false);
+
+    // 3. electronShell returns { success: false } -> status alert with copyable URL shown inside dialog
+    win.electronShell = { openExternal: async () => ({ success: false }) };
+    prevented = false;
+    const bridgeRet = context.openDoubaoConsoleLink(
+        { preventDefault() { prevented = true; } },
+        { href: 'https://console.volcengine.com/speech' }
+    );
+    assert.equal(bridgeRet, false);
+    assert.equal(prevented, true);
+    await tick();
+    assert.equal(statusEl.hidden, false);
+    assert.equal(statusText.textContent, 'OPEN_FAILED');
+    assert.equal(statusUrl.textContent, 'https://console.volcengine.com/speech');
+
+    // 4. electronShell throws synchronously -> handled without unhandled exception and shows alert
+    statusEl.hidden = true;
+    win.electronShell = { openExternal() { throw new Error('sync bridge failure'); } };
+    const syncRet = context.openDoubaoConsoleLink(
+        { preventDefault() {} },
+        { href: 'https://console.volcengine.com/speech' }
+    );
+    assert.equal(syncRet, false);
+    await tick();
+    assert.equal(statusEl.hidden, false);
+    assert.equal(statusText.textContent, 'OPEN_FAILED');
+    assert.equal(statusUrl.textContent, 'https://console.volcengine.com/speech');
+
+    // 5. electronShell rejects asynchronously -> handled cleanly and shows alert
+    statusEl.hidden = true;
+    win.electronShell = { openExternal: async () => { throw new Error('async bridge failure'); } };
+    const asyncRet = context.openDoubaoConsoleLink(
+        { preventDefault() {} },
+        { href: 'https://console.volcengine.com/speech' }
+    );
+    assert.equal(asyncRet, false);
+    await tick();
+    assert.equal(statusEl.hidden, false);
+    assert.equal(statusText.textContent, 'OPEN_FAILED');
+    assert.equal(statusUrl.textContent, 'https://console.volcengine.com/speech');
+
+    // 6. Reopening modal clears prior link status
+    context.openDoubaoGuideModal();
+    assert.equal(statusEl.hidden, true);
+    assert.equal(statusText.textContent, '');
+    assert.equal(statusUrl.textContent, '');
+});
+
+test('collapsing voice clone form rows sync inert with display:none', () => {
+    const vcSource = fs.readFileSync(path.join(__dirname, '../../static/js/voice_clone.js'), 'utf8');
+    const start = vcSource.indexOf('function switchVoiceSource(');
+    const end = vcSource.indexOf('// 切换克隆方式', start);
+    assert.ok(start >= 0 && end > start, 'switchVoiceSource helpers must exist');
+    const snippet = vcSource.slice(start, end);
+
+    const makeRow = () => ({ style: { display: '' }, inert: false });
+    const makeBtn = () => ({
+        disabled: false,
+        hidden: false,
+        style: { display: '' },
+        classList: { toggle() {} },
+        setAttribute() {},
+    });
+    const els = {
+        voiceProvider: { value: 'cosyvoice' },
+        btnVoiceSourceClone: makeBtn(),
+        btnVoiceSourceDesign: makeBtn(),
+        cloneMethodRow: makeRow(),
+        voiceSourceRow: makeRow(),
+        fileCloneSection: makeRow(),
+        directLinkCloneSection: makeRow(),
+        voiceDesignSection: makeRow(),
+        vllmRefTextRow: makeRow(),
+    };
+    const context = vm.createContext({
+        currentVoiceSource: 'clone',
+        currentCloneMethod: 'file',
+        isVoiceDesignSupportedProvider: provider => provider === 'cosyvoice',
+        switchCloneMethod() {},
+        normalizePrefixInputForProvider() {},
+        updateRegisterButtonForVoiceSource() {},
+        updateRefLanguageForVoiceSource() {},
+        updateVoiceDesignHint() {},
+        document: { getElementById: id => els[id] || null },
+    });
+    vm.runInContext(snippet, context, { filename: 'voice_clone_rows_runtime.cjs' });
+
+    context.switchVoiceSource('design');
+    assert.equal(els.cloneMethodRow.style.display, 'none');
+    assert.equal(els.cloneMethodRow.inert, true);
+
+    context.switchVoiceSource('clone');
+    assert.equal(els.cloneMethodRow.style.display, '');
+    assert.equal(els.cloneMethodRow.inert, false);
+
+    context.updateVoiceSourceForProvider('minimax');
+    assert.equal(els.voiceSourceRow.style.display, 'none');
+    assert.equal(els.voiceSourceRow.inert, true);
+
+    context.updateRefTextRowForProvider('cosyvoice');
+    assert.equal(els.vllmRefTextRow.style.display, 'none');
+    assert.equal(els.vllmRefTextRow.inert, true);
+
+    context.updateRefTextRowForProvider('vllm_omni');
+    assert.equal(els.vllmRefTextRow.style.display, '');
+    assert.equal(els.vllmRefTextRow.inert, false);
+});

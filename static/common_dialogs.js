@@ -1208,6 +1208,9 @@
                     && window.NekoUI
                     && typeof window.NekoUI.waitFlash === 'function'
                 ) {
+                    if (typeof triggerBtn.setAttribute === 'function') {
+                        triggerBtn.setAttribute('aria-disabled', 'true');
+                    }
                     window.NekoUI.waitFlash(triggerBtn).then(commitClose, commitClose);
                 } else {
                     commitClose();

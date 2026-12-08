@@ -132,7 +132,7 @@
                         </div>
                         <label class="hint" data-i18n="voice.directLinkHint">输入可公网访问的音频文件直链，系统将跳过上传步骤直接使用该链接注册音色</label>
                     </div>
-                    <div id="voiceDesignSection" class="clone-section voice-design-section" style="display: none;">
+                    <div id="voiceDesignSection" class="clone-section voice-design-section" style="display: none;" inert>
                         <label class="section-label">
                             <img src="/static/icons/exclamation.png" alt="" class="section-icon">
                             <span data-i18n="voice.designPromptLabel">Describe the voice you want to design</span>
@@ -179,13 +179,13 @@
                             placeholder="1-10 个字符，仅限英文字母和数字" required>
                     </div>
 
-                    <div class="field-row voice-vllm-row" id="vllmRefTextRow" style="display: none;">
+                    <div class="field-row voice-vllm-row" id="vllmRefTextRow" style="display: none;" inert>
                         <div class="field-label-line">
                             <label for="vllmRefText" data-i18n="voice.vllmRefTextLabel">参考音频原文（必填）</label>
                             <span class="field-required-star" aria-hidden="true">*</span>
                         </div>
-                        <label class="hint" data-i18n="voice.vllmRefTextHint">逐字输入参考音频里说的话，不符会影响克隆音质</label>
-                        <textarea id="vllmRefText" rows="3" data-i18n-placeholder="voice.vllmRefTextPlaceholder" placeholder="例如：希望你以后能够做的比我还好呦"></textarea>
+                        <label id="vllmRefTextHint" class="hint" data-i18n="voice.vllmRefTextHint">逐字输入参考音频里说的话，不符会影响克隆音质</label>
+                        <textarea id="vllmRefText" rows="3" aria-describedby="vllmRefTextHint" data-i18n-placeholder="voice.vllmRefTextPlaceholder" placeholder="例如：希望你以后能够做的比我还好呦"></textarea>
                     </div>
                 </div>
 
@@ -204,7 +204,7 @@
                 <div class="voice-list-header">
                     <label class="voice-list-header-label">
                         <img src="/static/icons/key.png" alt="" class="section-icon">
-                        <span data-i18n="voice.registeredVoices" class="voice-list-header-title">已注册音色</span>
+                        <span id="voice-list-heading" data-i18n="voice.registeredVoices" class="voice-list-header-title" tabindex="-1">已注册音色</span>
                     </label>
                     <button class="btn sm nk-btn nk-btn--ghost nk-btn--sm" onclick="loadVoices()" id="refresh-voices-btn">
                         <span data-i18n="voice.refresh">刷新</span>
@@ -239,6 +239,10 @@
                 <li data-nk-highlight-refs data-i18n="voice.doubaoGuide.step2">在控制台完成一次声音复刻，复制分配到的 S_ 开头 Speaker ID（如 S_xeC2CDp72）。</li>
                 <li data-nk-highlight-refs data-i18n="voice.doubaoGuide.step3">将该 ID 填回本页并上传参考音频，提交后会覆盖更新该音色。</li>
             </ol>
+            <div id="doubaoGuideLinkStatus" class="doubao-guide-link-status" role="alert" hidden>
+                <span class="doubao-guide-link-status-text"></span>
+                <code class="doubao-guide-link-url"></code>
+            </div>
         </div>
         <div class="doubao-guide-footer">
             <a href="https://console.volcengine.com/speech" target="_blank" rel="noopener noreferrer" class="nk-btn nk-btn--secondary doubao-guide-console-link" onclick="return openDoubaoConsoleLink(event, this)" data-i18n="voice.doubaoGuide.openConsole">打开豆包语音控制台 ↗</a>

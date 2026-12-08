@@ -158,8 +158,16 @@
         let setupFeedbackTimer = null;
         let compactSetupProof = null;
         let resourceFeedbackIssue = false;
+        let resourceMessageDuplicatesProgress = false;
         let resourceFeedback = null;
         let pageHidden = false;
+        function displayedGainDb() {
+            return el.gain && el.gain.value !== '' ? root.nekoMicrophoneInput.gain(el.gain.value) : gainDb;
+        }
+        function setResourceMessage(text, { duplicatesProgress = false } = {}) {
+            resourceMessageDuplicatesProgress = Boolean(duplicatesProgress);
+            el['resource-message'].textContent = text;
+        }
         try { selectedId = localStorage.getItem('neko_selected_microphone') || ''; gainDb = root.nekoMicrophoneInput.gain(localStorage.getItem('neko_mic_gain_db')); } catch (_) {}
         el.gain.value = String(gainDb);
         const RESOURCE_HINT_FALLBACKS = {
@@ -258,6 +266,7 @@
             const preparing = resourceBusy && resourceFeedback.kind === 'prepare';
             const repairing = resourceBusy && resourceFeedback.kind === 'repair';
             el['resource-card'].classList.toggle('is-loading-resources', !!resourceBusy);
+            el['resource-message'].classList.toggle('is-progress-duplicate', Boolean(resourceBusy && resourceMessageDuplicatesProgress));
             el['resource-progress-panel'].hidden = !resourceBusy;
             el['resource-progress'].hidden = !resourceBusy;
             const transfer = resourceBusy && resourceFeedback.phase === 'running' ? transferFeedback(resourceFeedback.detail) : null;
@@ -322,13 +331,13 @@
             el.repair.hidden = false;
             el.repair.disabled = pending || !!operation || hooks.enrolling();
             el['resource-cancel'].hidden = !operation;
-            el['gain-value'].textContent = gainDb + ' dB';
+            if (el['gain-value']) el['gain-value'].textContent = displayedGainDb() + ' dB';
             const resourcesKey = resourcesHintKey();
             updateSetupFeedback(inputReady, inputSetupVisible, resourcesKey);
             const enrollmentAllowed = isEnrollmentAllowed();
             const summary = document.getElementById('voice-identity-resource-summary');
             if (summary) {
-                const guideInputNext = enrollmentAllowed && inputSetupStarted && !inputReady && resourcesKey === 'voiceIdentity.resourcesReady';
+                const guideInputNext = enrollmentAllowed && inputSetupVisible && !inputReady && resourcesKey === 'voiceIdentity.resourcesReady';
                 const text = resourceBusy
                     ? t(repairing ? 'voiceIdentity.resourceRepairing' : preparing ? 'voiceIdentity.resourcePreparing' : 'voiceIdentity.resourceOperation_running', 'Preparing resources…')
                     : guideInputNext
@@ -352,10 +361,15 @@
                 && (resourcesKey === 'voiceIdentity.resourcesChecking'
                     || resourcesKey === 'voiceIdentity.resourcesNeeded'
                     || needsInitialInputPanel);
+            const needsInputSettingsAction = actionAllowed && enrollmentAllowed && !needsRepairAction && !needsPrepareAction
+                && resourcesKey === 'voiceIdentity.resourcesReady'
+                && inputSetupStarted && !inputSetupVisible && !inputReady;
             const needsInputTestAction = actionAllowed && enrollmentAllowed && !needsRepairAction && !needsPrepareAction
+                && resourcesKey === 'voiceIdentity.resourcesReady'
                 && inputSetupVisible && !inputReady;
             const nextAction = needsRepairAction ? 'repair'
                 : needsPrepareAction ? 'prepare'
+                : needsInputSettingsAction ? 'input-settings'
                 : needsInputTestAction ? 'input-test'
                 : 'none';
             if (el['resource-card'] && typeof el['resource-card'].setAttribute === 'function') {
@@ -373,6 +387,12 @@
             el.repair.classList.toggle('nk-btn--primary', repairPrimary);
             el.repair.classList.toggle('nk-btn--secondary', !repairPrimary);
             el.repair.classList.toggle('nk-nudge', needsRepairAction);
+            if (el['input-settings'] && el['input-settings'].classList) {
+                el['input-settings'].classList.toggle('is-guided-action', needsInputSettingsAction);
+                el['input-settings'].classList.toggle('nk-btn--primary', needsInputSettingsAction);
+                el['input-settings'].classList.toggle('nk-btn--secondary', !needsInputSettingsAction);
+                el['input-settings'].classList.toggle('nk-nudge', needsInputSettingsAction);
+            }
             if (el.test && el.test.classList) {
                 el.test.classList.toggle('nk-nudge', needsInputTestAction);
             }
@@ -508,7 +528,7 @@
             const payload = await hooks.request('/resources', { method: 'GET' }).catch(error => {
                 if (at === epoch && sequence === resourceSequence) {
                     resourceFeedbackIssue = true;
-                    el['resource-message'].textContent = hooks.error(error);
+                    setResourceMessage(hooks.error(error));
                     render(false);
                 }
                 throw error;
@@ -684,11 +704,14 @@
             const at = ++epoch;
             discardTestForResources(); pending = true;
             resourceFeedback = { epoch: at, kind, phase: 'submitting', progress: null };
-            el['resource-message'].textContent = kind === 'repair'
-                ? t('voiceIdentity.resourceRepairingHelp', 'Downloading and verifying missing voice models, then checking whether they can load. Verified downloads are kept if cancelled.')
-                : enrollmentAllowed
-                    ? t('voiceIdentity.resourcePreparingHelp', 'Preparing voice resources. Test your microphone below when loading finishes. The first load may take a little time.')
-                    : t('voiceIdentity.resourcePreparing', 'Checking and loading…');
+            setResourceMessage(
+                kind === 'repair'
+                    ? t('voiceIdentity.resourceRepairingHelp', 'Downloading and verifying missing voice models, then checking whether they can load. Verified downloads are kept if cancelled.')
+                    : enrollmentAllowed
+                        ? t('voiceIdentity.resourcePreparingHelp', 'Preparing voice resources. Test your microphone below when loading finishes. The first load may take a little time.')
+                        : t('voiceIdentity.resourcePreparing', 'Checking and loading…'),
+                { duplicatesProgress: kind !== 'repair' && !enrollmentAllowed }
+            );
             requestAbort = new AbortController(); render();
             if (kind === 'prepare' && enrollmentAllowed) {
                 const inputTitle = document.getElementById('voice-input-title');
@@ -720,8 +743,12 @@
                     const result = await hooks.request('/resources/operations/' + encodeURIComponent(id), { method: 'GET', signal: requestAbort.signal });
                     if (at !== epoch || operation !== id) return;
                     resourceFeedbackIssue = ['failed', 'cancelled'].includes(result.state) || !!result.reason;
-                    el['resource-message'].textContent = t('voiceIdentity.resourceOperation_' + result.state, result.state || '') + (!result.progress_detail && Number.isFinite(result.progress) ? ' ' + Math.round(result.progress * 100) + '%' : '');
-                    if (result.reason) el['resource-message'].textContent += ' — ' + operationReason(result.reason);
+                    const pollText = t('voiceIdentity.resourceOperation_' + result.state, result.state || '')
+                        + (!result.progress_detail && Number.isFinite(result.progress) ? ' ' + Math.round(result.progress * 100) + '%' : '')
+                        + (result.reason ? ' — ' + operationReason(result.reason) : '');
+                    setResourceMessage(pollText, {
+                        duplicatesProgress: !resourceFeedbackIssue && ['pending', 'queued', 'running', 'succeeded'].includes(result.state)
+                    });
                     resourceFeedback.progress = Number.isFinite(result.progress) ? Math.max(0, Math.min(1, result.progress)) : null;
                     resourceFeedback.detail = result.progress_detail || null;
                     render(false);
@@ -748,7 +775,11 @@
                         if (at === epoch && result.committed === true) {
                             completionResult = result;
                             resourceFeedbackIssue = result.state !== 'succeeded' || !!result.reason;
-                            el['resource-message'].textContent = t('voiceIdentity.resourceOperation_' + result.state, result.state) + (result.reason ? ' — ' + operationReason(result.reason) : '');
+                            setResourceMessage(
+                                t('voiceIdentity.resourceOperation_' + result.state, result.state) + (result.reason ? ' — ' + operationReason(result.reason) : ''),
+                                { duplicatesProgress: !resourceFeedbackIssue }
+                            );
+                            render(false);
                             await refreshResources();
                             if (at === epoch) await hooks.status();
                             return;
@@ -761,16 +792,17 @@
                 }
                 if (at === epoch) {
                     resourceFeedbackIssue = true;
-                    el['resource-message'].textContent = error.message === 'resource_repair_unavailable'
+                    setResourceMessage(error.message === 'resource_repair_unavailable'
                         ? [operationReason(error.message), repairDetails()].filter(Boolean).join('\n')
-                        : hooks.error(error);
+                        : hooks.error(error));
                 }
             } finally {
                 if (at === epoch) {
                     if (kind === 'repair' && completionResult && completionResult.state === 'succeeded' && !completionResult.reason && !resourceFeedbackIssue) {
                         const unresolved = repairDetails();
-                        if (unresolved) { resourceFeedbackIssue = true; el['resource-message'].textContent = unresolved; }
+                        if (unresolved) { resourceFeedbackIssue = true; setResourceMessage(unresolved); }
                     }
+                    resourceMessageDuplicatesProgress = false;
                     pending = false; resourceFeedback = null; requestAbort = null; render();
                     if ((kind === 'prepare' || kind === 'repair') && completionResult && completionResult.state !== 'cancelled') {
                         const needsAttention = completionResult.state !== 'succeeded' || resourceFeedbackIssue || resourcesHintKey() !== 'voiceIdentity.resourcesReady';
@@ -791,13 +823,13 @@
                 if (operation === id && ['succeeded', 'failed', 'cancelled'].includes(result.state)) operation = null;
                 if (at !== epoch || pageHidden) return;
                 resourceFeedbackIssue = result.state !== 'succeeded' || !!result.reason;
-                el['resource-message'].textContent = t('voiceIdentity.resourceOperation_' + result.state, result.state || '');
-                if (result.reason) el['resource-message'].textContent += ' — ' + operationReason(result.reason);
+                setResourceMessage(t('voiceIdentity.resourceOperation_' + result.state, result.state || '')
+                    + (result.reason ? ' — ' + operationReason(result.reason) : ''));
                 await refreshResources();
                 if (at === epoch) await hooks.status();
             } catch (error) {
                 if (operation === id && error.status === 400 && error.message === 'invalid_resource_operation') operation = null;
-                if (at === epoch) { resourceFeedbackIssue = true; el['resource-message'].textContent = hooks.error(error); }
+                if (at === epoch) { resourceFeedbackIssue = true; setResourceMessage(hooks.error(error)); }
             } finally { if (at === epoch) { pending = false; render(); } }
         }
         function isElementVisibleInViewport(node) {
@@ -868,12 +900,12 @@
             requestAbort = new AbortController();
             pending = true; render();
             try { await hooks.request('/resources/wake-word/preference', { method: 'POST', signal: requestAbort.signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: desired }) }); if (at === epoch) await refreshResources(); }
-            catch (error) { if (at === epoch) { resourceFeedbackIssue = true; el['resource-message'].textContent = hooks.error(error); } }
+            catch (error) { if (at === epoch) { resourceFeedbackIssue = true; setResourceMessage(hooks.error(error)); } }
             finally { if (at === epoch) { pending = false; requestAbort = null; render(); } }
         });
         el.microphone.addEventListener('change', () => { selectedId = el.microphone.value; try { localStorage.setItem('neko_selected_microphone', selectedId); } catch (_) {} invalidate('voiceIdentity.inputChanged'); });
         el.gain.addEventListener('input', () => {
-            if (el['gain-value']) el['gain-value'].textContent = root.nekoMicrophoneInput.gain(el.gain.value) + ' dB';
+            if (el['gain-value']) el['gain-value'].textContent = displayedGainDb() + ' dB';
         });
         el.gain.addEventListener('change', () => { gainDb = root.nekoMicrophoneInput.gain(el.gain.value); try { localStorage.setItem('neko_mic_gain_db', String(gainDb)); } catch (_) {} invalidate('voiceIdentity.inputChanged'); });
         root.addEventListener('storage', event => {

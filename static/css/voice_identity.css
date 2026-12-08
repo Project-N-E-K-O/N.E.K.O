@@ -653,9 +653,9 @@ select {
   box-shadow: 0 0 0 1px var(--nk-line-strong), var(--nk-card-shadow);
 }
 
-/* 进度卡片已展示当前阶段与进度时，收起上方重复的「正在检查… / 进行中」横条，避免叠床架屋 */
+/* 进度卡片已展示当前阶段与进度时，仅收起上方重复的阶段提示，保留独有操作说明与终态失败原因 */
 .resource-card.is-loading-resources:has(#voice-identity-resource-progress-panel:not([hidden])) #voice-identity-resource-summary,
-.resource-card.is-loading-resources:has(#voice-identity-resource-progress-panel:not([hidden])) #voice-identity-resource-message {
+.resource-card.is-loading-resources:has(#voice-identity-resource-progress-panel:not([hidden])) #voice-identity-resource-message.is-progress-duplicate {
   display: none;
 }
 

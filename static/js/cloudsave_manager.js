@@ -762,6 +762,9 @@
             });
         }
 
+        guidanceItems.forEach(guidanceItem => {
+            guidanceItem.coversMissingScope = scope;
+        });
         return guidanceItems;
     }
 
@@ -913,6 +916,7 @@
         if (hasLocalImportRequired) {
             pushGuidanceItem(guidanceItems, {
                 key: 'local-manual-import',
+                coversMissingScope: 'local',
                 tone: 'caution',
                 title: translate(
                     'cloudsave.guidance.localManualImport.title',
@@ -927,6 +931,7 @@
         if (hasCloudImportRequired) {
             pushGuidanceItem(guidanceItems, {
                 key: 'cloud-manual-import',
+                coversMissingScope: 'cloud',
                 tone: 'caution',
                 title: translate(
                     'cloudsave.guidance.cloudManualImport.title',
@@ -1579,8 +1584,8 @@
         details.appendChild(metaSections);
 
         const guidanceItems = buildResourceGuidance(item);
-        const coveredLocalMissing = guidanceItems.some(g => (g.key.startsWith('local-workshop-') && !g.key.includes('-ready-')) || g.key === 'local-manual-import');
-        const coveredCloudMissing = guidanceItems.some(g => (g.key.startsWith('cloud-workshop-') && !g.key.includes('-ready-')) || g.key === 'cloud-manual-import');
+        const coveredLocalMissing = guidanceItems.some(g => g.coversMissingScope === 'local');
+        const coveredCloudMissing = guidanceItems.some(g => g.coversMissingScope === 'cloud');
         const visibleWarnings = (Array.isArray(item.warnings) ? item.warnings : []).filter(code => {
             if (code === 'local_resource_missing_on_this_device' && coveredLocalMissing) return false;
             if (code === 'cloud_resource_may_be_missing_after_download' && coveredCloudMissing) return false;

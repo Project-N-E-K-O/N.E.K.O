@@ -1566,14 +1566,38 @@ def test_voice_clone_provider_prefix_validation_and_nk_button_motion(page: Page)
 
     # Verify design-language click motion on segmented toggle, primary button, and secondary button,
     # and ensure switching to Voice Design keeps the design submit label instead of resetting to voice.register.
+    page.evaluate(
+        """() => {
+            const btn = document.getElementById('btnVoiceSourceDesign');
+            window.__segLitSample = null;
+            if (window.__segLitObserver) window.__segLitObserver.disconnect();
+            window.__segLitObserver = new MutationObserver(() => {
+                if (btn && btn.classList.contains('is-just-lit') && !window.__segLitSample) {
+                    const registerText = document.querySelector('.register-voice-btn .register-text');
+                    window.__segLitSample = {
+                        lit: true,
+                        anim: getComputedStyle(btn).animationName,
+                        registerTextExists: Boolean(registerText),
+                        registerTextKey: registerText ? registerText.getAttribute('data-i18n') : null,
+                    };
+                    window.__segLitObserver.disconnect();
+                }
+            });
+            window.__segLitObserver.observe(btn, { attributes: true, attributeFilter: ['class'] });
+        }"""
+    )
     page.locator("#btnVoiceSourceDesign").click()
-    page.wait_for_timeout(60)
+    page.wait_for_function("() => Boolean(window.__segLitSample)", timeout=3000)
     seg_anim = page.evaluate(
         """() => {
+            if (window.__segLitObserver) {
+                window.__segLitObserver.disconnect();
+                window.__segLitObserver = null;
+            }
+            const sample = window.__segLitSample;
             const registerText = document.querySelector('.register-voice-btn .register-text');
             return {
-                lit: document.getElementById('btnVoiceSourceDesign').classList.contains('is-just-lit'),
-                anim: getComputedStyle(document.getElementById('btnVoiceSourceDesign')).animationName,
+                ...sample,
                 registerTextExists: Boolean(registerText),
                 registerTextKey: registerText ? registerText.getAttribute('data-i18n') : null,
             };
@@ -1908,23 +1932,81 @@ def test_theater_detail_meta_no_clip_and_nk_button_motion_and_focus(page: Page) 
     }
     page.wait_for_selector("#theater-modal[hidden]", state="attached")
 
-    # Inline feedback and End button declare allow-discrete transitions on [hidden] for smooth two-way show/hide.
+    # Inline feedback and End button must execute real allow-discrete collapse transitions from
+    # a visible state: stay rendered mid-collapse and reach display: none once the transition finishes.
     transition_check = page.evaluate(
-        """() => {
+        """async () => {
+            const nextTwoFrames = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+            const sampleCollapse = async (el, prepareVisible) => {
+                prepareVisible();
+                await nextTwoFrames();
+                el.getAnimations().forEach((a) => a.finish());
+                await nextTwoFrames();
+                const openRect = el.getBoundingClientRect();
+                const openDisp = getComputedStyle(el).display;
+                el.hidden = true;
+                void el.offsetWidth;
+                let anims = el.getAnimations().filter((a) => a.transitionProperty);
+                if (!anims.length) {
+                    await nextTwoFrames();
+                    anims = el.getAnimations().filter((a) => a.transitionProperty);
+                }
+                anims.forEach((a) => {
+                    a.pause();
+                    const dur = Number(a.effect && a.effect.getComputedTiming().duration) || 360;
+                    a.currentTime = dur * 0.5;
+                });
+                const midCs = getComputedStyle(el);
+                const midRect = el.getBoundingClientRect();
+                const snap = {
+                    openDisp,
+                    openW: Math.round(openRect.width),
+                    openH: Math.round(openRect.height),
+                    midHidden: el.hidden,
+                    midDisp: midCs.display,
+                    midW: Math.round(midRect.width),
+                    midH: Math.round(midRect.height),
+                    midOp: parseFloat(midCs.opacity),
+                    animCount: anims.length,
+                    hasDisplayProp: midCs.transitionProperty.includes('display'),
+                };
+                anims.forEach((a) => a.play());
+                return snap;
+            };
             const fb = document.getElementById('theater-inline-feedback');
             const endBtn = document.getElementById('theater-end-btn');
-            fb.hidden = true;
-            endBtn.hidden = true;
-            return {
-                fbHasDiscreteDisplay: getComputedStyle(fb).transitionProperty.includes('display'),
-                endHasDiscreteDisplay: getComputedStyle(endBtn).transitionProperty.includes('display'),
-            };
+            const fbSnap = await sampleCollapse(fb, () => {
+                fb.textContent = 'Inline feedback discrete transition check';
+                fb.hidden = false;
+            });
+            const endSnap = await sampleCollapse(endBtn, () => {
+                endBtn.disabled = false;
+                endBtn.hidden = false;
+            });
+            return { fb: fbSnap, endBtn: endSnap };
         }"""
     )
-    assert transition_check == {
-        "fbHasDiscreteDisplay": True,
-        "endHasDiscreteDisplay": True,
-    }
+    assert transition_check["fb"]["openDisp"] != "none"
+    assert transition_check["fb"]["midHidden"] is True
+    assert transition_check["fb"]["hasDisplayProp"] is True
+    assert transition_check["fb"]["animCount"] >= 2
+    assert transition_check["fb"]["midDisp"] != "none"
+    assert 0 < transition_check["fb"]["midH"] < transition_check["fb"]["openH"]
+    assert 0 < transition_check["fb"]["midOp"] < 1
+
+    assert transition_check["endBtn"]["openDisp"] != "none"
+    assert transition_check["endBtn"]["midHidden"] is True
+    assert transition_check["endBtn"]["hasDisplayProp"] is True
+    assert transition_check["endBtn"]["animCount"] >= 2
+    assert transition_check["endBtn"]["midDisp"] != "none"
+    assert 0 < transition_check["endBtn"]["midW"] < transition_check["endBtn"]["openW"]
+    assert 0 < transition_check["endBtn"]["midOp"] < 1
+
+    page.wait_for_function(
+        """() => getComputedStyle(document.getElementById('theater-inline-feedback')).display === 'none'
+            && getComputedStyle(document.getElementById('theater-end-btn')).display === 'none'""",
+        timeout=3000,
+    )
 
     # Active session: End button is secondary (not danger, keeping only 2 danger buttons on screen),
     # gives visible hover feedback, and Continue keeps its lit gradient intact + stays visibly bright
@@ -2226,21 +2308,137 @@ def test_voice_identity_prepare_no_snap_cut_and_no_scroll_jump(page: Page) -> No
 
 @pytest.mark.frontend
 def test_cloudsave_name_note_has_two_way_discrete_transition(page: Page) -> None:
+    """Cloudsave name-conflict note must animate both expand and collapse with intermediate frames
+    when toggling between conflict and non-conflict summaries."""
+    conflict_summary = {
+        **CLOUDSAVE_SUMMARY,
+        "items": [
+            {
+                "character_name": "小葵",
+                "display_name": "小葵",
+                "sync_status": "local_only",
+                "available_actions": ["upload"],
+                "has_local": True,
+                "has_cloud": True,
+                "local_exists": True,
+                "cloud_exists": True,
+                "local_origin_source": "",
+                "cloud_origin_source": "steam_workshop",
+                "local_updated_at": "2026-12-07T11:50:00Z",
+                "cloud_updated_at": "2026-12-07T12:00:00Z",
+                "local_summary": {"memory_count": 10, "model_source": "builtin"},
+                "cloud_summary": {"memory_count": 12, "model_source": "steam_workshop"},
+                "warnings": [],
+                "resource_sources": [],
+            }
+        ],
+    }
     _mount_page(page, "cloudsave_manager", theme="light", viewport=(1180, 820))
-    note_check = page.evaluate(
+    assert page.evaluate(
+        "() => { const n = document.getElementById('cloudsave-name-note'); return Boolean(n && n.hidden && getComputedStyle(n).display === 'none'); }"
+    ) is True
+
+    page.evaluate(
+        """({ conflictSummary, cleanSummary }) => {
+            const origFetch = window.fetch.bind(window);
+            window.__nextSummary = conflictSummary;
+            window.__cleanSummary = cleanSummary;
+            window.fetch = (input, init) => {
+                const url = typeof input === 'string' ? input : (input && input.url) || '';
+                if (url.includes('/api/cloudsave/summary')) {
+                    return Promise.resolve(new Response(JSON.stringify(window.__nextSummary), {
+                        status: 200,
+                        headers: { 'Content-Type': 'application/json' },
+                    }));
+                }
+                return origFetch(input, init);
+            };
+            window.__armNoteMidSampler = (expectHidden) => {
+                const note = document.getElementById('cloudsave-name-note');
+                window.__noteMidSample = null;
+                if (window.__noteMidObserver) window.__noteMidObserver.disconnect();
+                window.__noteMidObserver = new MutationObserver(() => {
+                    if (note.hidden !== expectHidden || window.__noteMidSample) return;
+                    window.__noteMidObserver.disconnect();
+                    let attempts = 0;
+                    const capture = () => {
+                        const anims = note.getAnimations().filter((a) => a.transitionProperty);
+                        if (!anims.length && attempts < 3) {
+                            attempts += 1;
+                            requestAnimationFrame(capture);
+                            return;
+                        }
+                        anims.forEach((a) => {
+                            a.pause();
+                            const dur = Number(a.effect && a.effect.getComputedTiming().duration) || 360;
+                            a.currentTime = dur * 0.5;
+                        });
+                        const cs = getComputedStyle(note);
+                        window.__noteMidSample = {
+                            hidden: note.hidden,
+                            disp: cs.display,
+                            h: Math.round(note.getBoundingClientRect().height),
+                            op: parseFloat(cs.opacity),
+                            animCount: anims.length,
+                            hasBlockSize: cs.transitionProperty.includes('block-size'),
+                            hasDisplay: cs.transitionProperty.includes('display'),
+                            hasOpacity: cs.transitionProperty.includes('opacity'),
+                        };
+                        anims.forEach((a) => a.play());
+                    };
+                    void note.offsetWidth;
+                    capture();
+                });
+                window.__noteMidObserver.observe(note, { attributes: true, attributeFilter: ['hidden'] });
+            };
+        }""",
+        {"conflictSummary": conflict_summary, "cleanSummary": CLOUDSAVE_SUMMARY},
+    )
+
+    # Expand: clean summary -> conflict summary
+    page.evaluate("() => window.__armNoteMidSampler(false)")
+    page.locator("#refresh-cloudsave-btn").click()
+    page.wait_for_function("() => Boolean(window.__noteMidSample)", timeout=4000)
+    mid_expand = page.evaluate("() => window.__noteMidSample")
+    page.wait_for_function(
         """() => {
             const note = document.getElementById('cloudsave-name-note');
-            if (!note) return null;
-            note.hidden = true;
-            const props = getComputedStyle(note).transitionProperty;
-            return {
-                hasBlockSize: props.includes('block-size'),
-                hasDisplay: props.includes('display'),
-                hasOpacity: props.includes('opacity'),
-            };
-        }"""
+            const list = document.getElementById('cloudsave-list');
+            return Boolean(
+                note && !note.hidden
+                && note.getAnimations().filter((a) => a.transitionProperty).length === 0
+                && parseFloat(getComputedStyle(note).opacity) >= 0.99
+                && list && !list.inert && !list.classList.contains('nk-swap-leaving')
+            );
+        }""",
+        timeout=4000,
     )
-    assert note_check == {"hasBlockSize": True, "hasDisplay": True, "hasOpacity": True}
+    open_h = page.evaluate("() => Math.round(document.getElementById('cloudsave-name-note').getBoundingClientRect().height)")
+    assert mid_expand["hidden"] is False
+    assert mid_expand["disp"] != "none"
+    assert mid_expand["animCount"] >= 2
+    assert mid_expand["hasBlockSize"] is True
+    assert mid_expand["hasOpacity"] is True
+    assert 0 < mid_expand["h"] < open_h, f"Expand lacked intermediate height: mid={mid_expand}, open_h={open_h}"
+    assert 0 < mid_expand["op"] < 1, f"Expand lacked intermediate opacity: {mid_expand}"
+
+    # Collapse: conflict summary -> clean summary
+    page.evaluate("() => { window.__nextSummary = window.__cleanSummary; window.__armNoteMidSampler(true); }")
+    page.locator("#refresh-cloudsave-btn").click()
+    page.wait_for_function("() => Boolean(window.__noteMidSample)", timeout=4000)
+    mid_collapse = page.evaluate("() => window.__noteMidSample")
+    assert mid_collapse["hidden"] is True
+    assert mid_collapse["disp"] != "none", f"Collapse snapped to display:none immediately: {mid_collapse}"
+    assert mid_collapse["animCount"] >= 2
+    assert mid_collapse["hasBlockSize"] is True
+    assert mid_collapse["hasDisplay"] is True
+    assert mid_collapse["hasOpacity"] is True
+    assert 0 < mid_collapse["h"] < open_h, f"Collapse lacked intermediate height: mid={mid_collapse}, open_h={open_h}"
+    assert 0 < mid_collapse["op"] < 1, f"Collapse lacked intermediate opacity: {mid_collapse}"
+    page.wait_for_function(
+        "() => getComputedStyle(document.getElementById('cloudsave-name-note')).display === 'none'",
+        timeout=4000,
+    )
 
 
 @pytest.mark.frontend
@@ -2533,11 +2731,20 @@ def test_voice_preview_button_no_morph_in_zh_and_smooth_inline_size_for_long_loc
             }[k] || (origT ? origT(k) : k));
             const btn = document.querySelector('.voice-preview-btn');
             const del = btn.parentElement.querySelector('.voice-delete-btn');
+            const btnBefore = Math.round(btn.getBoundingClientRect().width);
             const delBefore = del ? Math.round(del.getBoundingClientRect().width) : 0;
             setVoicePreviewButtonState(btn, 'playing');
             const expandAnims = btn.getAnimations().filter(a => a.effect && a.effect.getKeyframes().some(kf => 'width' in kf));
+            expandAnims.forEach((a) => {
+                a.pause();
+                const dur = Number(a.effect && a.effect.getComputedTiming().duration) || 360;
+                a.currentTime = dur * 0.9;
+            });
+            const btnDuring = Math.round(btn.getBoundingClientRect().width);
             const delDuring = del ? Math.round(del.getBoundingClientRect().width) : 0;
             if (typeof btn._nekoInlineSizeDone === 'function') btn._nekoInlineSizeDone();
+            const btnAfter = Math.round(btn.getBoundingClientRect().width);
+            const delAfter = del ? Math.round(del.getBoundingClientRect().width) : 0;
             setVoicePreviewButtonState(btn, 'idle');
             const retractAnims = btn.getAnimations().filter(a => a.effect && a.effect.getKeyframes().some(kf => 'width' in kf));
             if (typeof btn._nekoInlineSizeDone === 'function') btn._nekoInlineSizeDone();
@@ -2545,14 +2752,18 @@ def test_voice_preview_button_no_morph_in_zh_and_smooth_inline_size_for_long_loc
             return {
                 expandHasWidthAnim: expandAnims.length > 0,
                 retractHasWidthAnim: retractAnims.length > 0,
-                delStayedConstant: delBefore === delDuring,
+                btnExpandedNearPeak: btnDuring > btnBefore && btnAfter >= btnDuring,
+                delStayedConstantDuring: delBefore > 0 && delBefore === delDuring,
+                delStayedConstantAfter: delBefore > 0 && delBefore === delAfter,
             };
         }"""
     )
     assert long_locale_check == {
         "expandHasWidthAnim": True,
         "retractHasWidthAnim": True,
-        "delStayedConstant": True,
+        "btnExpandedNearPeak": True,
+        "delStayedConstantDuring": True,
+        "delStayedConstantAfter": True,
     }
 
 
@@ -3437,8 +3648,8 @@ def test_standalone_dialog_pacing_non_standalone_isolation_and_global_ui_contrac
     page.unroute("**/*", serve_non_standalone)
 
     # 2. Standalone page: single-button showAlert never waits; multi-button showConfirm caps waitFlash
-    #    at --nk-t-base (Clear Window 360ms > Starlight 150ms).
-    confirm_timings: dict[str, float] = {}
+    #    at --nk-t-base (Clear Window 360ms > Starlight 150ms), followed by the ~200ms leave fadeOut.
+    confirm_timings: dict[str, dict[str, float]] = {}
     for theme in ("light", "dark"):
         _mount_page(page, "cloudsave_manager", theme=theme, viewport=(1180, 820))
         alert_immediate = page.evaluate(
@@ -3454,41 +3665,95 @@ def test_standalone_dialog_pacing_non_standalone_isolation_and_global_ui_contrac
         page.wait_for_function("() => !document.querySelector('.modal-overlay')", timeout=3000)
 
         confirm_result = page.evaluate(
-            """() => new Promise((resolve) => {
+            """(activeTheme) => new Promise((resolve, reject) => {
                 window.showConfirm('Multi button confirm check');
                 const overlay = document.querySelector('.modal-overlay');
                 const btn = overlay.querySelector('.modal-btn-primary');
+                let fadeOutAt = null;
+                let rafId = 0;
+                let settled = false;
+                const styleObserver = new MutationObserver(() => {
+                    if (fadeOutAt === null && overlay.style.animation.includes('fadeOut')) {
+                        fadeOutAt = performance.now();
+                    }
+                });
+                styleObserver.observe(overlay, { attributes: true, attributeFilter: ['style'] });
+
+                const cleanup = () => {
+                    clearTimeout(deadlineTimer);
+                    cancelAnimationFrame(rafId);
+                    styleObserver.disconnect();
+                };
+                const deadlineTimer = setTimeout(() => {
+                    if (settled) return;
+                    settled = true;
+                    cleanup();
+                    reject(new Error(`Confirm modal did not close within 3000ms in ${activeTheme} theme`));
+                }, 3000);
+
                 const t0 = performance.now();
                 btn.click();
                 const flashed = btn.classList.contains('is-just-lit');
                 const stillOpenAtClick = !overlay.style.animation.includes('fadeOut');
+                // Pause own flash animations so waitFlash stays pending and must honor its --nk-t-base cap.
+                const ownFlashAnims = btn.getAnimations({ subtree: false }).filter(
+                    (a) => a.effect && a.effect.target === btn && !a.effect.pseudoElement
+                );
+                ownFlashAnims.forEach((a) => a.pause());
+
                 const waitDone = () => {
+                    if (settled) return;
+                    if (fadeOutAt === null && overlay.isConnected && overlay.style.animation.includes('fadeOut')) {
+                        fadeOutAt = performance.now();
+                    }
                     if (!document.querySelector('.modal-overlay')) {
+                        settled = true;
+                        cleanup();
+                        const removedAt = performance.now();
                         resolve({
                             flashed,
                             stillOpenAtClick,
-                            elapsedMs: performance.now() - t0,
+                            pausedFlashAnims: ownFlashAnims.length,
+                            flashWaitMs: fadeOutAt === null ? null : fadeOutAt - t0,
+                            leaveMs: fadeOutAt === null ? null : removedAt - fadeOutAt,
+                            elapsedMs: removedAt - t0,
                             tBase: getComputedStyle(document.documentElement).getPropertyValue('--nk-t-base').trim(),
                             tNudge: getComputedStyle(document.documentElement).getPropertyValue('--nk-t-nudge').trim(),
                             riseShift: getComputedStyle(document.documentElement).getPropertyValue('--nk-rise-shift').trim(),
                         });
                         return;
                     }
-                    requestAnimationFrame(waitDone);
+                    rafId = requestAnimationFrame(waitDone);
                 };
-                requestAnimationFrame(waitDone);
-            })"""
+                rafId = requestAnimationFrame(waitDone);
+            })""",
+            theme,
         )
         assert confirm_result["flashed"] is True
         assert confirm_result["stillOpenAtClick"] is True
+        assert confirm_result["pausedFlashAnims"] >= 1, f"No own flash animation found in {theme}: {confirm_result}"
+        assert confirm_result["flashWaitMs"] is not None, f"fadeOut never observed in {theme}: {confirm_result}"
+        assert confirm_result["leaveMs"] is not None, f"leave duration missing in {theme}: {confirm_result}"
         assert confirm_result["tBase"] == ("360ms" if theme == "light" else "150ms")
         assert confirm_result["tNudge"] == ("8s" if theme == "light" else "4s")
         assert confirm_result["riseShift"] == ("14px" if theme == "light" else "0px")
-        confirm_timings[theme] = confirm_result["elapsedMs"]
+        assert 150 <= confirm_result["leaveMs"] <= 450, f"Unexpected confirm leave duration in {theme}: {confirm_result}"
+        confirm_timings[theme] = {
+            "flashWaitMs": confirm_result["flashWaitMs"],
+            "leaveMs": confirm_result["leaveMs"],
+            "elapsedMs": confirm_result["elapsedMs"],
+        }
 
-    assert confirm_timings["light"] < 900, f"Clear Window confirm too slow: {confirm_timings}"
-    assert confirm_timings["dark"] < 650, f"Starlight confirm too slow: {confirm_timings}"
-    assert confirm_timings["dark"] < confirm_timings["light"], (
+    assert 310 <= confirm_timings["light"]["flashWaitMs"] <= 550, (
+        f"Clear Window flash wait out of --nk-t-base (360ms) budget: {confirm_timings}"
+    )
+    assert 115 <= confirm_timings["dark"]["flashWaitMs"] <= 300, (
+        f"Starlight flash wait out of --nk-t-base (150ms) budget: {confirm_timings}"
+    )
+    assert confirm_timings["dark"]["flashWaitMs"] < confirm_timings["light"]["flashWaitMs"], (
+        f"Starlight flash wait must be shorter than Clear Window: {confirm_timings}"
+    )
+    assert confirm_timings["dark"]["elapsedMs"] < confirm_timings["light"]["elapsedMs"], (
         f"Starlight confirm must close faster than Clear Window: {confirm_timings}"
     )
 
@@ -3669,10 +3934,12 @@ def test_theater_slow_active_reveals_story_immediately_and_cloudsave_warnings_us
         """() => {
             const detail = document.getElementById('theater-detail-content');
             const title = document.getElementById('theater-detail-title');
+            const bg = document.getElementById('theater-detail-background');
             const actions = document.querySelector('.theater-detail-actions');
             return Boolean(
                 window.__releaseActive
                 && title && title.textContent.includes('午夜天文台')
+                && bg && bg.textContent.includes('停电的山顶天文台里，只有星图仪还在缓慢转动。')
                 && detail && !detail.inert && !detail.classList.contains('is-leaving')
                 && parseFloat(getComputedStyle(detail).opacity) >= 0.99
                 && actions && actions.classList.contains('is-session-loading')
@@ -4069,7 +4336,7 @@ def test_voice_clone_import_table_no_overflow_single_line_seg_star_radio_and_dar
                     const u = v / 255;
                     return u <= 0.03928 ? u / 12.92 : Math.pow((u + 0.055) / 1.055, 2.4);
                 });
-                return 0.2126 * r + 0.7152 * g + 0.7152 * b;
+                return 0.2126 * r + 0.7152 * g + 0.0722 * b;
             };
             const contrast = (a, b) => {
                 const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);

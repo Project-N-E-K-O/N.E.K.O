@@ -16,10 +16,11 @@ function trackStream(readyState = 'live') {
 function element() {
     const handlers = new Map();
     const classes = new Set();
+    const attributes = new Map();
     const classList = { toggle(name, force) { const on = force === undefined ? !classes.has(name) : !!force; if (on) classes.add(name); else classes.delete(name); return on; }, contains: name => classes.has(name) };
-    return { value: '', textContent: '', checked: false, children: [], style: {}, disabled: false, hidden: false, classList, focus() { this.focused = true; }, setAttribute() {}, removeAttribute() {}, addEventListener(name, fn) { handlers.set(name, fn); }, appendChild(child) { this.children.push(child); }, append(...children) { this.children.push(...children); }, replaceChildren() { this.children = []; }, emit(name, event = { target: this }) { return handlers.get(name)?.(event); } };
+    return { value: '', textContent: '', checked: false, children: [], style: {}, disabled: false, hidden: false, classList, focus() { this.focused = true; }, setAttribute(name, value) { attributes.set(name, String(value)); }, getAttribute(name) { return attributes.has(name) ? attributes.get(name) : null; }, removeAttribute(name) { attributes.delete(name); }, addEventListener(name, fn) { handlers.set(name, fn); }, appendChild(child) { this.children.push(child); }, append(...children) { this.children.push(...children); }, replaceChildren() { this.children = []; }, emit(name, event = { target: this }) { return handlers.get(name)?.(event); } };
 }
-function harness({ checkGate, captureGate, accepted = true, reason = 'no_speech_detected', diagnostics, resourceReady = true, desktopGate, requestRouter, translate = (_, fallback) => fallback, status = async () => {}, errorFormatter = error => error.message, clock = Date, enrolling = () => false, cancel = () => {} } = {}) {
+function harness({ checkGate, captureGate, accepted = true, reason = 'no_speech_detected', diagnostics, resourceReady = true, desktopGate, requestRouter, translate = (_, fallback) => fallback, status = async () => {}, errorFormatter = error => error.message, clock = Date, enrolling = () => false, enrollmentAllowed, hasProfile, cancel = () => {} } = {}) {
     const elements = new Map();
     const events = new Map();
     const mediaEvents = new Map();
@@ -34,6 +35,8 @@ function harness({ checkGate, captureGate, accepted = true, reason = 'no_speech_
     const hooks = {
         translate, render() {}, error: errorFormatter,
         enrolling, stream: () => stream,
+        ...(enrollmentAllowed ? { enrollmentAllowed } : {}),
+        ...(hasProfile ? { hasProfile } : {}),
         async microphone() { stream = trackStream(); controller.receivedStream({ ...stream, label: stream.track.label, deviceId: 'actual-device', fallback: false }); },
         async capture() { if (captureGate) await captureGate.promise; return new ArrayBuffer(288000); },
         pause() {}, stop() { stopped++; if (stream) input.stop(stream); stream = null; }, cancel, status,
@@ -2127,4 +2130,158 @@ test('NekoUI factory controls upgrade wake checkbox and gain slider while preser
     elements.get('voice-identity-gain').value = '9';
     elements.get('voice-identity-gain').emit('input');
     assert.equal(elements.get('voice-identity-gain-value').textContent, '9 dB');
+});
+
+test('gain slider readout keeps uncommitted drag value across rerenders until change commits', async () => {
+    const h = harness();
+    await h.controller.refreshResources();
+    await h.elements.get('voice-identity-test').emit('click');
+    assert.equal(h.controller.canStart(), true);
+    assert.equal(h.elements.get('voice-identity-gain-value').textContent, '0 dB');
+
+    const gain = h.elements.get('voice-identity-gain');
+    const readout = h.elements.get('voice-identity-gain-value');
+    gain.value = '10';
+    gain.emit('input');
+    assert.equal(readout.textContent, '10 dB');
+    assert.equal(h.storage.get('neko_mic_gain_db'), undefined, 'dragging must not persist before change');
+    assert.equal(h.controller.canStart(), true, 'dragging must not invalidate an accepted trial before change');
+
+    h.events.get('localechange')();
+    assert.equal(readout.textContent, '10 dB', 'localechange rerender must preserve the live slider value');
+    h.controller.controls();
+    assert.equal(readout.textContent, '10 dB', 'subsequent controls() render must preserve the live slider value');
+    assert.equal(h.controller.canStart(), true);
+
+    gain.emit('change');
+    assert.equal(h.storage.get('neko_mic_gain_db'), '10');
+    assert.equal(readout.textContent, '10 dB');
+    assert.equal(h.controller.canStart(), false, 'committing gain change invalidates the old trial proof');
+});
+
+test('resource progress panel only collapses duplicate stage messages, keeping unique help and terminal failure reasons visible', async () => {
+    const startGate = deferred();
+    const firstPoll = deferred();
+    const secondPoll = deferred();
+    const confirmRefresh = deferred();
+    let pollCount = 0;
+    let resourceCalls = 0;
+    const h = harness({
+        requestRouter: async url => {
+            if (url === '/resources') {
+                resourceCalls++;
+                if (resourceCalls > 1) return confirmRefresh.promise;
+                return { can_enroll: false, resources: { campp: { state: 'present', required: true } }, wake_enabled: false };
+            }
+            if (url === '/resources/operations') return { operation_id: 'msg-op' };
+            if (url.endsWith('/msg-op/start')) return startGate.promise;
+            if (url.endsWith('/msg-op')) {
+                pollCount++;
+                return pollCount === 1 ? firstPoll.promise : secondPoll.promise;
+            }
+            return {};
+        }
+    });
+    const timers = new Map();
+    let nextTimer = 0;
+    h.root.setTimeout = (fn, delay) => { const id = ++nextTimer; timers.set(id, { fn, delay }); return id; };
+    h.root.clearTimeout = id => timers.delete(id);
+    const pollTimers = () => [...timers.entries()].filter(([, timer]) => timer.delay === 1000);
+
+    await h.controller.refreshResources();
+    const msg = h.elements.get('voice-identity-resource-message');
+    const card = h.elements.get('voice-identity-resource-card');
+    const pending = h.elements.get('voice-identity-prepare').emit('click');
+    try {
+        assert.equal(card.classList.contains('is-loading-resources'), true);
+        assert.match(msg.textContent, /first load/i);
+        assert.equal(msg.classList.contains('is-progress-duplicate'), false, 'unique prepare help must remain visible during submitting');
+
+        startGate.resolve({});
+        firstPoll.resolve({ state: 'running', progress: 0.4 });
+        await new Promise(setImmediate);
+        assert.match(msg.textContent, /40%/);
+        assert.equal(msg.classList.contains('is-progress-duplicate'), true, 'redundant running progress duplicates the progress panel');
+
+        const activePolls = pollTimers();
+        assert.equal(activePolls.length, 1);
+        const [pollId, pollTimer] = activePolls[0];
+        timers.delete(pollId);
+        pollTimer.fn();
+        secondPoll.resolve({ state: 'failed', reason: 'network_error' });
+        await new Promise(setImmediate);
+        assert.equal(card.classList.contains('is-loading-resources'), true, 'still confirming while /resources refresh is in flight');
+        assert.match(msg.textContent, /failed/i);
+        assert.equal(msg.classList.contains('is-progress-duplicate'), false, 'terminal failure reason must remain visible while confirming');
+    } finally {
+        startGate.resolve({});
+        firstPoll.resolve({ state: 'failed', reason: 'network_error' });
+        secondPoll.resolve({ state: 'failed', reason: 'network_error' });
+        for (const [id, timer] of pollTimers()) { timers.delete(id); timer.fn(); }
+        confirmRefresh.resolve({ can_enroll: false, resources: { campp: { state: 'missing', required: true } }, wake_enabled: false });
+        await pending;
+    }
+    assert.equal(card.classList.contains('is-loading-resources'), false);
+    assert.equal(msg.classList.contains('is-progress-duplicate'), false);
+});
+
+test('collapsing microphone setup before trial moves guidance to Microphone settings and respects runtime-off gating', async () => {
+    let allowed = true;
+    const h = harness({
+        enrollmentAllowed: () => allowed,
+        hasProfile: () => false,
+        requestRouter: async url => {
+            if (url === '/resources') {
+                return { can_enroll: true, resources: { campp: { state: 'ready', required: true } }, wake_enabled: false };
+            }
+            if (url === '/resources/operations') return { operation_id: 'guide-op' };
+            if (url.endsWith('/guide-op/start')) return {};
+            if (url.endsWith('/guide-op')) return { state: 'succeeded', progress: 1 };
+            return {};
+        }
+    });
+    await h.controller.refreshResources();
+    const card = h.elements.get('voice-identity-resource-card');
+    const settingsBtn = h.elements.get('voice-identity-input-settings');
+    const testBtn = h.elements.get('voice-identity-test');
+    const summary = h.elements.get('voice-identity-resource-summary');
+
+    assert.equal(card.getAttribute('data-next-action'), 'prepare');
+    await h.elements.get('voice-identity-prepare').emit('click');
+    assert.equal(card.getAttribute('data-next-action'), 'input-test');
+    assert.equal(testBtn.classList.contains('nk-nudge'), true);
+    assert.equal(settingsBtn.hidden, true);
+    assert.equal(settingsBtn.classList.contains('nk-nudge'), false);
+    assert.match(summary.textContent, /Select your microphone/);
+
+    h.elements.get('voice-identity-input-close').emit('click');
+    assert.equal(h.elements.get('voice-identity-input-setup').hidden, true);
+    assert.equal(settingsBtn.hidden, false);
+    assert.equal(card.getAttribute('data-next-action'), 'input-settings');
+    assert.equal(settingsBtn.classList.contains('is-guided-action'), true);
+    assert.equal(settingsBtn.classList.contains('nk-btn--primary'), true);
+    assert.equal(settingsBtn.classList.contains('nk-btn--secondary'), false);
+    assert.equal(settingsBtn.classList.contains('nk-nudge'), true);
+    assert.equal(testBtn.classList.contains('nk-nudge'), false);
+    assert.doesNotMatch(summary.textContent, /below/i, 'collapsed panel must not tell the user to test below');
+
+    settingsBtn.emit('click');
+    assert.equal(h.elements.get('voice-identity-input-setup').hidden, false);
+    assert.equal(card.getAttribute('data-next-action'), 'input-test');
+    assert.equal(settingsBtn.classList.contains('nk-btn--secondary'), true);
+    assert.equal(settingsBtn.classList.contains('nk-btn--primary'), false);
+    assert.equal(settingsBtn.classList.contains('nk-nudge'), false);
+    assert.equal(testBtn.classList.contains('nk-nudge'), true);
+
+    allowed = false;
+    h.controller.controls();
+    assert.equal(card.getAttribute('data-next-action'), 'none', 'disabled enrollment must not guide trial test');
+    assert.equal(testBtn.classList.contains('nk-nudge'), false);
+    assert.equal(settingsBtn.classList.contains('nk-nudge'), false);
+
+    h.elements.get('voice-identity-input-close').emit('click');
+    assert.equal(card.getAttribute('data-next-action'), 'none', 'disabled enrollment must not guide microphone settings when collapsed');
+    assert.equal(settingsBtn.classList.contains('nk-btn--primary'), false);
+    assert.equal(settingsBtn.classList.contains('nk-btn--secondary'), true);
+    assert.equal(settingsBtn.classList.contains('nk-nudge'), false);
 });
