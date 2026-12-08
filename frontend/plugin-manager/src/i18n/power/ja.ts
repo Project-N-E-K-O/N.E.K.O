@@ -1122,6 +1122,20 @@ const messages: PowerMessages = {
     },
   },
   trees: {
+    pullRequest: {
+      link: 'GitHub での最新の納品 · PR #{number}',
+      draft: '下書き',
+      open: 'オープン',
+      closed: 'クローズ済み',
+      merged: 'マージ済み',
+      unavailable: '状態を取得できません',
+      checksPassed: 'CI 成功',
+      checksFailed: 'CI 失敗',
+      checksPending: 'CI 実行待ち・実行中',
+      approved: '承認済み',
+      changesRequested: '変更をリクエスト済み',
+      reviewRequired: 'レビューが必要',
+    },
     states: {
       making: 'コピーを作成中', active: '専用のコピーで作業中', landing: '完了、反映中', resolving: '衝突、自分で解消中',
       held: '完了、反映待ち', unlanded: '未反映、あなたの判断待ち', kept: '自分で対応する',

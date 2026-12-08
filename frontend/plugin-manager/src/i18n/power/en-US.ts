@@ -1129,6 +1129,20 @@ const messages = {
     },
   },
   trees: {
+    pullRequest: {
+      link: 'Latest GitHub delivery · PR #{number}',
+      draft: 'Draft',
+      open: 'Open',
+      closed: 'Closed',
+      merged: 'Merged',
+      unavailable: 'Status unavailable',
+      checksPassed: 'CI passed',
+      checksFailed: 'CI failed',
+      checksPending: 'CI pending',
+      approved: 'Approved',
+      changesRequested: 'Changes requested',
+      reviewRequired: 'Review required',
+    },
     states: {
       making: 'Making its copy', active: 'Working in a copy of its own', landing: 'Done, merging back', resolving: 'Clashed, merging it',
       held: 'Done, waiting for you to merge', unlanded: 'Not merged, waiting for you', kept: 'You handle it yourself',

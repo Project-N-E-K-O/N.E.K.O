@@ -7324,15 +7324,21 @@ class Ledger:
         """Return whether a commission has an event of a kind."""
         return await self.first_event_at(commission_id, kind) is not None
 
-    async def last_event_in(self, session_id: str, kind: str) -> dict[str, Any] | None:
-        """Return what the latest event of a kind says among the commissions of a session; None when there is none."""
+    async def last_event_in(
+        self, session_id: str, kind: str, *, text_field: str | None = None
+    ) -> dict[str, Any] | None:
+        """Return the latest event payload of a kind in a session, optionally requiring a text field."""
 
         def work(conn: sqlite3.Connection) -> dict[str, Any] | None:
-            row = conn.execute(
+            query = (
                 "SELECT events.payload FROM events JOIN commissions ON commissions.id = events.commission_id "
-                "WHERE commissions.session_id = ? AND events.type = ? ORDER BY events.rowid DESC LIMIT 1",
-                (session_id, kind),
-            ).fetchone()
+                "WHERE commissions.session_id = ? AND events.type = ?"
+            )
+            args = (session_id, kind)
+            if text_field is not None:
+                query += " AND json_type(events.payload, ?) = 'text'"
+                args += (f"$.{text_field}",)
+            row = conn.execute(query + " ORDER BY events.rowid DESC LIMIT 1", args).fetchone()
             return _load(row["payload"]) if row is not None else None
 
         return await self.run(work)
