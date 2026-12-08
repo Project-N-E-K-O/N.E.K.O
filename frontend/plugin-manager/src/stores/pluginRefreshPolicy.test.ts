@@ -82,6 +82,43 @@ describe('plugin store registry refresh policy', () => {
     expect(store.pluginSummaries).toEqual([])
   })
 
+  it('propagates failure when a superseded summary request is replaced by a failing request', async () => {
+    let completeOld!: (value: any) => void
+    let failReplacement!: (reason: Error) => void
+    vi.mocked(getPluginSummaries)
+      .mockImplementationOnce(() => new Promise(resolve => { completeOld = resolve }))
+      .mockImplementationOnce(() => new Promise((_, reject) => { failReplacement = reject }))
+    const store = usePluginStore()
+
+    const old = store.fetchPluginSummaries()
+    locale.value = 'en-US'
+    const replacement = store.fetchPluginSummaries(true)
+
+    // Old request settles first while replacement is still in flight; it must wait for replacement.
+    completeOld({ plugins: [plugin('stale')] })
+    failReplacement(new Error('replacement failed'))
+
+    await expect(replacement).rejects.toThrow('replacement failed')
+    await expect(old).rejects.toThrow('replacement failed')
+    expect(store.pluginSummarySnapshotLoaded).toBe(false)
+  })
+
+  it('rejects a superseded summary request if its replacement already failed before it settles', async () => {
+    let completeOld!: (value: any) => void
+    vi.mocked(getPluginSummaries)
+      .mockImplementationOnce(() => new Promise(resolve => { completeOld = resolve }))
+      .mockRejectedValueOnce(new Error('early replacement failure'))
+    const store = usePluginStore()
+
+    const old = store.fetchPluginSummaries()
+    locale.value = 'en-US'
+    await expect(store.fetchPluginSummaries(true)).rejects.toThrow('early replacement failure')
+
+    completeOld({ plugins: [plugin('stale')] })
+    await expect(old).rejects.toThrow('early replacement failure')
+    expect(store.pluginSummarySnapshotLoaded).toBe(false)
+  })
+
   it('does not overwrite a fresh single status with an older full snapshot', async () => {
     let complete!: (value: any) => void
     vi.mocked(getPluginStatus)

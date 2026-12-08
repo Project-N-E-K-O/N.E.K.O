@@ -96,6 +96,11 @@ export const usePluginStore = defineStore('plugin', () => {
   let latestStatusRefresh = { ticket: 0, applied: false }
   let pendingFetchSummaries: Promise<void> | null = null
   let pendingFetchSummariesLocale: string | null = null
+  let latestSummariesRefresh: { seq: number; applied: boolean; error: unknown } = {
+    seq: 0,
+    applied: false,
+    error: null,
+  }
   const pendingFetchDetails = new Map<string, Promise<void>>()
   let pendingPluginListRegistrySync: Promise<RegistrySyncResult> | null = null
   const pluginListRegistrySynced = ref(false)
@@ -198,13 +203,26 @@ export const usePluginStore = defineStore('plugin', () => {
     const seq = ++fetchSummariesSeq
     const statusTicket = ++statusReadSequence
     const savesBefore = autoStartSaveSeq
+    latestSummariesRefresh = { seq, applied: false, error: null }
     pendingFetchSummariesLocale = requestLocale
-    pendingFetchSummaries = (async () => {
+    let settled = false
+    let request!: Promise<void>
+    request = (async () => {
       try {
         const response = await getPluginSummaries(requestLocale, options.preserveMessagesOn404
           ? { preserveMessagesOn404: true }
           : undefined)
-        if (seq !== fetchSummariesSeq) return
+        if (seq !== fetchSummariesSeq) {
+          const replacement = pendingFetchSummaries
+          if (replacement && replacement !== request) {
+            await replacement
+            return
+          }
+          if (latestSummariesRefresh.seq > seq && !latestSummariesRefresh.applied) {
+            throw latestSummariesRefresh.error ?? new Error('Plugin summaries refresh failed')
+          }
+          return
+        }
         const nextSummaries = (response.plugins || []).map((plugin) => {
           const saved = confirmedAutoStart.get(plugin.id)
           return saved && saved.seq > savesBefore ? withConfirmedAutoStart(plugin, saved.value) : plugin
@@ -217,14 +235,33 @@ export const usePluginStore = defineStore('plugin', () => {
         pluginSummarySnapshotLoaded.value = true
         pluginSummaryFetchedAt.value = Date.now()
         pluginSummaryFetchedLocale.value = requestLocale
+        latestSummariesRefresh = { seq, applied: true, error: null }
+      } catch (err) {
+        if (seq === fetchSummariesSeq) {
+          latestSummariesRefresh = { seq, applied: false, error: err }
+          throw err
+        }
+        const replacement = pendingFetchSummaries
+        if (replacement && replacement !== request) {
+          await replacement
+          return
+        }
+        if (latestSummariesRefresh.seq > seq && latestSummariesRefresh.applied) {
+          return
+        }
+        throw latestSummariesRefresh.error ?? err
       } finally {
+        settled = true
         if (seq === fetchSummariesSeq) {
           pendingFetchSummaries = null
           pendingFetchSummariesLocale = null
         }
       }
     })()
-    return pendingFetchSummaries
+    if (!settled && seq === fetchSummariesSeq) {
+      pendingFetchSummaries = request
+    }
+    return request
   }
 
   async function ensurePluginSummaries(maxAgeMs = PLUGIN_SNAPSHOT_MAX_AGE) {
@@ -724,6 +761,7 @@ export const usePluginStore = defineStore('plugin', () => {
     getPluginById,
     pluginListRegistrySynced,
     registryRevision,
+    pluginSummarySnapshotLoaded,
     pluginStatusSnapshotLoaded,
     // 操作
     fetchPluginSummaries,
