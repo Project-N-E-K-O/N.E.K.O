@@ -1174,6 +1174,7 @@ const messages: PowerMessages = {
     retry: '再試一次',
     discard: '不要了',
     open: '打開目錄',
+    stopPrWaiting: '停止等待並保留工作樹',
     keep: '我自己處理',
     discardTitle: '不要這份副本裡的改動了？',
     discardText: '副本 {path} 連同裡面的改動會被刪掉，刪了找不回來。專案目錄不受影響。',

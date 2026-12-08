@@ -6276,6 +6276,7 @@ class TaskAgentManager(
         shown: str | None = None,
         ui_notice: dict[str, Any] | None = None,
         quiet: bool = False,
+        report_cancelled: bool = False,
         suggested_delivery: Any = None,
         report_artifacts: Sequence[str] = (),
         report_allowed_roots: Sequence[str] = (),
@@ -6342,8 +6343,8 @@ class TaskAgentManager(
                     TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS,
                 )
                 media_artifacts, output_hint = [], ""
-        if commission.parent_id is None and target != "cancelled":
-            # Whoever stopped it knows; the task brain reports a stop when one is due.
+        if commission.parent_id is None and (target != "cancelled" or report_cancelled):
+            # A stop normally has a caller's report. A PR closing on GitHub has none.
             # The commission's own setting decides; the task agent's wish is the fallback.
             # One that nobody dispatched (it was filed for a note from
             # another session) is told with her next turn unless its task

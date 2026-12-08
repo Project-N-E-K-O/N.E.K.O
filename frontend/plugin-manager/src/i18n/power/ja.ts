@@ -1174,6 +1174,7 @@ const messages: PowerMessages = {
     retry: 'もう一度試す',
     discard: '破棄',
     open: 'フォルダを開く',
+    stopPrWaiting: '待機をやめて作業ツリーを保持',
     keep: '自分で対応する',
     discardTitle: 'このコピーの変更を破棄しますか？',
     discardText: 'コピー {path} は変更ごと削除され、元に戻せません。プロジェクトフォルダには影響しません。',

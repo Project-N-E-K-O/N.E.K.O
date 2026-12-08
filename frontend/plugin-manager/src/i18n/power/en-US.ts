@@ -1181,6 +1181,7 @@ const messages = {
     retry: 'Try again',
     discard: 'Discard',
     open: 'Open folder',
+    stopPrWaiting: 'Stop waiting and keep the worktree',
     keep: 'Handle it myself',
     discardTitle: 'Discard the changes in this copy?',
     discardText: 'The copy {path} is deleted with its changes, and they cannot be got back. The project folder is not touched.',

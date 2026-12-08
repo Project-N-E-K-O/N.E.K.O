@@ -3231,6 +3231,9 @@ TREE_LANDED_BRANCH_NO_FILES = "Committed to branch {branch} ({commit})."
 TREE_LANDED_PR = "Pushed branch {branch} (pull request {pr_url}): {files}."
 # Rendered with str.format (branch, pr_url).
 TREE_LANDED_PR_NO_FILES = "Pushed branch {branch} (pull request {pr_url})."
+TREE_PR_MERGED = "{delivery} GitHub reports that the pull request was merged."
+TREE_PR_CLOSED = "Pull request {pr_url} was closed without merging."
+TREE_PR_STOPPED_WAITING = "Stopped tracking pull request {pr_url}. The worktree was kept."
 # Rendered with str.format (files, path).
 TREE_LANDED_SKIPPED = (
     "Not merged, being too large or a repository of their own: {files}. They are kept in {path}, "

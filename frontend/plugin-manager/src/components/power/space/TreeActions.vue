@@ -28,6 +28,12 @@
         v-if="tree.state !== 'kept'" size="small" :loading="busy === 'keep'" :disabled="busy !== ''" data-testid="tree-keep" @click="keep"
       >{{ t('power.trees.keep') }}</el-button>
     </div>
+    <div v-else-if="tree.state === 'pr_open'" class="buttons">
+      <el-button size="small" :loading="busy === 'open'" :disabled="busy !== ''" data-testid="tree-open" @click="open">{{ t('power.trees.open') }}</el-button>
+      <el-button size="small" :loading="busy === 'keep'" :disabled="busy !== ''" data-testid="tree-stop-pr-waiting" @click="keep">
+        {{ t('power.trees.stopPrWaiting') }}
+      </el-button>
+    </div>
     <p v-if="note" class="muted" role="status" data-testid="tree-note">{{ note }}<a v-if="prUrl" :href="prUrl" target="_blank" rel="noopener noreferrer" class="pr-link" data-testid="tree-pr-link">{{ prUrl }}</a></p>
     <p v-if="error" class="error" role="alert" data-testid="tree-error">{{ error }}</p>
 

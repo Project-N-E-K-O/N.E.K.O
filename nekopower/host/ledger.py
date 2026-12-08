@@ -3224,6 +3224,7 @@ class Ledger:
         only_from: Iterable[str] | None = None,
         unless_waiting_in_tree: bool = False,
         reviewed_pr_tree: str | None = None,
+        keep_reviewed_pr: bool = False,
         leveled: LevelTold | None = None,
         archive_full_result: str | None = None,
         archive_artifacts: list[dict[str, Any]] | None = None,
@@ -3245,6 +3246,8 @@ class Ledger:
 
         With ``reviewed_pr_tree``, the move settles only a blocked commission
         whose own worktree still awaits the pull request's outcome.
+        ``keep_reviewed_pr`` transfers that worktree to the user in the same
+        transaction as the commission's settlement.
 
         This is the only way a status changes. A refused move changes nothing
         and is recorded as a ``transition_refused`` event; in particular a
@@ -3278,6 +3281,11 @@ class Ledger:
             )
             if not moved.applied:
                 return moved
+            if reviewed_pr_tree is not None and keep_reviewed_pr:
+                conn.execute(
+                    "UPDATE worktrees SET state = 'kept', reason = '', conflicts = '[]', updated_at = ? WHERE id = ?",
+                    (self._clock(), reviewed_pr_tree),
+                )
             if archive_full_result is not None or archive_artifacts is not None:
                 self._save_archive_full_result_conn(
                     conn,
@@ -3285,6 +3293,7 @@ class Ledger:
                     full_result=archive_full_result,
                     artifacts=archive_artifacts,
                     preserve_existing_full_result=preserve_archive_full_result,
+                    prepend_to_existing_full_result=reviewed_pr_tree is not None,
                 )
             if not reports:
                 return moved
@@ -7389,9 +7398,10 @@ class Ledger:
         return await self.first_event_at(commission_id, kind) is not None
 
     async def last_event_in(
-        self, session_id: str, kind: str, *, text_field: str | None = None
+        self, session_id: str, kind: str, *, text_field: str | None = None,
+        matching: dict[str, str] | None = None,
     ) -> dict[str, Any] | None:
-        """Return the latest event payload of a kind in a session, optionally requiring a text field."""
+        """Return the latest event of a kind in a session with the requested payload fields."""
 
         def work(conn: sqlite3.Connection) -> dict[str, Any] | None:
             query = (
@@ -7402,6 +7412,9 @@ class Ledger:
             if text_field is not None:
                 query += " AND json_type(events.payload, ?) = 'text'"
                 args += (f"$.{text_field}",)
+            for name, value in (matching or {}).items():
+                query += " AND json_extract(events.payload, ?) = ?"
+                args += (f"$.{name}", value)
             row = conn.execute(query + " ORDER BY events.rowid DESC LIMIT 1", args).fetchone()
             return _load(row["payload"]) if row is not None else None
 
@@ -8483,6 +8496,7 @@ class Ledger:
         truncated: bool | None = None,
         artifacts: list[dict[str, Any]] | None = None,
         preserve_existing_full_result: bool = False,
+        prepend_to_existing_full_result: bool = False,
     ) -> CommissionArchive:
         from config.nekopower_settings import COMMISSION_ARCHIVE_FULL_RESULT_MAX_BYTES
         from nekopower.host.commission_archive import truncate_utf8_bytes
@@ -8494,6 +8508,9 @@ class Ledger:
         ).fetchone()
         existing_full = existing["full_result"] if existing is not None else None
         if full_result is not None and not (preserve_existing_full_result and existing_full):
+            if prepend_to_existing_full_result and existing_full:
+                full_result = f"{full_result}\n\n{existing_full}"
+                truncated = truncated or bool(existing["full_result_truncated"])
             bounded_text, cut = truncate_utf8_bytes(full_result, COMMISSION_ARCHIVE_FULL_RESULT_MAX_BYTES)
             is_truncated = 1 if (cut or bool(truncated)) else 0
         elif existing is not None:

@@ -1174,6 +1174,7 @@ const messages: PowerMessages = {
     retry: 'Intentar de nuevo',
     discard: 'Descartar',
     open: 'Abrir carpeta',
+    stopPrWaiting: 'Dejar de esperar y conservar el árbol de trabajo',
     keep: 'Me encargo yo',
     discardTitle: '¿Descartar los cambios de esta copia?',
     discardText: 'La copia {path} se borra con sus cambios y no se pueden recuperar. La carpeta del proyecto no se toca.',

@@ -133,6 +133,24 @@ describe('what a familiar changed in a worktree of its own', () => {
     expect(byTest('tree-keep')).toBeNull()
   })
 
+  it('lets the user stop waiting for a PR and offer the kept worktree for delivery again', async () => {
+    const prTarget = { remote: 'origin', base_branch: 'main', repository: 'github.com/example/demo' }
+    const kept = tree({ state: 'kept', reason: '', conflicts: [], pr_target: prTarget })
+    api.keepWorktree.mockResolvedValue({ worktree: kept })
+    const { state, events } = await mount(TreeActions, {
+      tree: tree({ state: 'pr_open', reason: '', conflicts: [], pr_target: prTarget }),
+    })
+    expect(byTest('tree-land-pr')).toBeNull()
+    expect(byTest('tree-discard')).toBeNull()
+    await click(byTest('tree-stop-pr-waiting'))
+    expect(api.keepWorktree).toHaveBeenCalledWith(kept.id)
+    expect(events).toContainEqual(['onChanged', [kept.id, words.trees.keptNote]])
+    state.props = { tree: kept }
+    await flush()
+    expect(byTest('tree-stop-pr-waiting')).toBeNull()
+    expect(byTest('tree-land-pr')).toBeTruthy()
+  })
+
   it('of which files were not carried over offers no merging again, and warns that discarding takes them too', async () => {
     api.discardWorktree.mockResolvedValue({ removed: true })
     await mount(TreeActions, { tree: tree({ reason: 'skipped', conflicts: ['big.bin'] }) })

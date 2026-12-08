@@ -754,7 +754,7 @@ async def test_host_non_git_project_runs_team_in_parallel_with_linked_deps(
         await host.shutdown()
 
 
-@pytest.mark.parametrize("final_pr_state", ["merged", "closed"])
+@pytest.mark.parametrize("final_pr_state", ["merged", "closed", "stopped"])
 async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, final_pr_state: str
 ) -> None:
@@ -949,27 +949,46 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
                 assert Path(review.path).is_dir()
                 assert (await host.ledger.get(tree.commission_id)).status == "blocked"
 
-            if final_pr_state == "closed":
+            if final_pr_state != "merged":
                 _write(Path(review.path) / "local-follow-up.txt", "not pushed\n")
+            await host.ledger.save_commission_full_result(tree.commission_id, "Original task result")
 
             async def review_settled() -> bool:
                 tracked = await host.ledger.get_tree(tree.id)
                 return tracked is None or tracked.state == "kept"
 
-            remote_pr_state = final_pr_state
-            await wait_until(review_settled, what="the host finishing the reviewed pull request")
+            if final_pr_state == "stopped":
+                detached = await client.post(f"/console/worktrees/{tree.id}/keep", headers=headers)
+                assert detached.status_code == 200, detached.text
+                assert detached.json()["worktree"]["state"] == "kept"
+                assert not await host.ledger.trees_pending("Demo")
+            else:
+                remote_pr_state = final_pr_state
+                await wait_until(review_settled, what="the host finishing the reviewed pull request")
+
             commission = await host.ledger.get(tree.commission_id)
+            assert pr_url in commission.result_summary
+            archived = await host.ledger.get_commission_archive(tree.commission_id)
+            assert archived and pr_url in archived.full_result and "Original task result" in archived.full_result
             if final_pr_state == "merged":
                 assert commission.status == "done"
+                assert "feature.txt" in commission.result_summary
                 assert await host.ledger.get_tree(tree.id) is None
                 assert not Path(review.path).exists()
             else:
                 assert commission.status == "cancelled"
-                assert (await host.ledger.get_tree(tree.id)).state == "kept"
+                kept = await host.ledger.get_tree(tree.id)
+                assert (kept.state, kept.reason, kept.conflicts) == ("kept", "", ())
+                host.task_agents._trees_mine.discard(tree.id)
                 assert tree.id in (await host.task_agents.reconcile_trees())["kept"]
                 assert (await host.ledger.get_tree(tree.id)).state == "kept"
                 assert (Path(review.path) / "local-follow-up.txt").read_text(encoding="utf-8") == "not pushed\n"
-            assert (await host.latest_worktree_pull_request(member["session_id"]))["state"] == final_pr_state
+            assert (await host.latest_worktree_pull_request(member["session_id"]))["state"] == remote_pr_state
+
+            if final_pr_state in ("merged", "closed"):
+                reports = await host.ledger.outbox_pending()
+                assert any(item.commission_id == tree.commission_id and pr_url in item.payload.get("summary", "")
+                           for item in reports)
     finally:
         await host.shutdown()
 
