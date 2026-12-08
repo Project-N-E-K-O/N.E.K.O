@@ -100,7 +100,7 @@ def _error(exc):
     )
 
 
-async def _command(request, keys):
+async def _command(request, keys, *alternatives):
     """Authenticate before consuming even a small selection body; reject extras."""
     rejected = _preflight(request.scope)
     if rejected is not None:
@@ -116,7 +116,7 @@ async def _command(request, keys):
         value = json.loads(raw)
     except (ValueError, RecursionError):
         raise HTTPException(400, detail="invalid model command") from None
-    if not isinstance(value, dict) or set(value) != keys:
+    if not isinstance(value, dict) or set(value) not in (keys, *alternatives):
         raise HTTPException(400, detail="invalid model command fields")
     return value
 
@@ -146,11 +146,17 @@ async def connected_status(request_id: str, response: Response, operation_id: st
 
 @router.post("/launch/{request_id}/select", status_code=202)
 async def select_market_model(request_id: str, request: Request, response: Response):
-    value = await _command(request, {"model_id", "expected_sha256", "byte_size", "operation_id"})
+    value = await _command(request, {"model_id", "expected_sha256", "byte_size", "operation_id"},
+                           {"source", "publishedfileid", "operation_id"})
     if isinstance(value, Response):
         return value
     response.headers["Cache-Control"] = "no-store"
     try:
+        if "source" in value:
+            if value["source"] != "steam_workshop" or not isinstance(value["publishedfileid"], str):
+                raise WorkshopError("model_market_invalid_selection")
+            return {"success": True, **await connected_downloads.select(get_config_manager(), request_id,
+                publishedfileid=value["publishedfileid"], operation_id=value["operation_id"])}
         return {"success": True, **await connected_downloads.select(get_config_manager(), request_id,
             value["model_id"], value["expected_sha256"], value["byte_size"], value["operation_id"])}
     except (WorkshopError, OSError, MaintenanceModeError) as error:

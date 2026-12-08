@@ -35,6 +35,12 @@ async def apply_installed(config, launch: Launch):
     payload = ({"model_type": "live2d", "live2d": result["name"]}
                if kind == "live2d" else {"model_type": "live3d", kind: result["url"]})
 
+    if launch.steam_id:
+        # A source-qualified URL and item ID keep same-named assets in different libraries distinct.
+        payload["item_id"] = launch.steam_id
+        if kind == "live2d":
+            payload["live2d"] = result["url"]
+
     def check_role(characters):
         # The original save calls this inside its lock. A no-op selection must
         # not write configuration, reset model settings or refresh the runtime.
@@ -52,7 +58,14 @@ async def apply_installed(config, launch: Launch):
             same_path = normalized in {result["name"], unquote(models._normalize_live2d_catalog_path(result["url"]))}
         else:
             same_path = current_path == result["url"]
-        if active and avatar.get("asset_source") == "local_imported" and same_path:
+        if launch.steam_id:
+            same_source = (avatar.get("asset_source") == "steam_workshop"
+                           and str(avatar.get("asset_source_id")) == launch.steam_id)
+            if kind == "live2d":
+                same_path = normalized == unquote(models._normalize_live2d_catalog_path(result["url"]))
+        else:
+            same_source = avatar.get("asset_source") == "local_imported"
+        if active and same_source and same_path:
             launch.result = {**result, "already_active": True}
             launch.phase = "completed"
             return True
@@ -82,6 +95,10 @@ async def apply_installed(config, launch: Launch):
         def verify():
             # The worker owns the lifecycle lock through the small Main gate;
             # release it before the original asynchronous character save.
+            if launch.steam_id:
+                from services.model_workshop.steam import verify_install
+                verify_install(launch)
+                return asyncio.run_coroutine_threadsafe(commit_gate(), loop).result()
             with installed_selection(config, result):
                 return asyncio.run_coroutine_threadsafe(commit_gate(), loop).result()
 
@@ -95,6 +112,7 @@ async def apply_installed(config, launch: Launch):
     request = Request({"type": "http", "method": "PUT", "path": "/",
                        "query_string": b"", "headers": [],
                        "state": {"model_workshop_guard": guard,
+                                 "verified_steam_entry": launch.steam_install.entry if launch.steam_install else None,
                                  "model_workshop_saved": lambda: launch.saved(config)}}, receive)
     response = await models.update_catgirl_l2d(launch.name, request)
     data = json.loads(response.body)

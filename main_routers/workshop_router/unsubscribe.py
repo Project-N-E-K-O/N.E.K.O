@@ -482,17 +482,10 @@ async def _unsubscribe_workshop_item(request: Request, commit_started: asyncio.E
 
         target_item_id_str = str(item_id_int)
 
-        def _is_confirmed_workshop_character(snapshot, name: str) -> bool:
-            """
-            Determine whether character `name` in `snapshot` (a snapshot of
-            characters.json) is **explicitly bound** to the current `item_id_int`.
-            The decision only looks at character_origin.source_id /
-            avatar.asset_source_id in the config, never at the .chara.json files on disk.
+        def _is_confirmed_workshop_character(snapshot, name: str, *, include_worn_model=False) -> bool:
+            """Use role provenance for deletion. The active-role precheck may also protect a worn model.
 
-            Used to intercept the scenario where "a same-named .chara.json on disk
-            drags an innocent local character into the candidates and wrongly blocks
-            the current neko from unsubscribing": only block when the current
-            neko genuinely originates from this Workshop item.
+            A .chara.json filename is only a candidate hint: another role can have the same name.
             """
             if not isinstance(snapshot, dict):
                 return False
@@ -508,6 +501,7 @@ async def _unsubscribe_workshop_item(request: Request, commit_started: asyncio.E
             origin_source_id = str(
                 get_reserved(payload, 'character_origin', 'source_id', default='') or ''
             ).strip()
+            # Wearing an item may block removal while active. Only role provenance authorizes deletion.
             asset_source = str(
                 get_reserved(payload, 'avatar', 'asset_source', default='') or ''
             ).strip()
@@ -517,7 +511,7 @@ async def _unsubscribe_workshop_item(request: Request, commit_started: asyncio.E
             return (
                 origin_source == 'steam_workshop' and origin_source_id == target_item_id_str
             ) or (
-                asset_source == 'steam_workshop' and asset_source_id == target_item_id_str
+                include_worn_model and asset_source == 'steam_workshop' and asset_source_id == target_item_id_str
             )
 
         # Precheck: candidates include current neko → block unsubscribe and prompt character switch.
@@ -540,7 +534,7 @@ async def _unsubscribe_workshop_item(request: Request, commit_started: asyncio.E
         if (
             current_catgirl
             and current_catgirl in candidate_names
-            and _is_confirmed_workshop_character(current_characters, current_catgirl)
+            and _is_confirmed_workshop_character(current_characters, current_catgirl, include_worn_model=True)
         ):
             logger.warning(
                 f"取消订阅被阻止: item_id={item_id_int} 对应角色 {current_catgirl} 正是当前猫娘"
@@ -699,7 +693,7 @@ async def _unsubscribe_workshop_item(request: Request, commit_started: asyncio.E
             if (
                 current_catgirl_now
                 and current_catgirl_now in candidate_names
-                and _is_confirmed_workshop_character(characters_mut, current_catgirl_now)
+                and _is_confirmed_workshop_character(characters_mut, current_catgirl_now, include_worn_model=True)
             ):
                 logger.warning(
                     f"取消订阅同步清理被阻止: item_id={item_id_int} 对应角色 "

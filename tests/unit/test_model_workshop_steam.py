@@ -1,0 +1,180 @@
+"""Steam choices use the original role save, and can only complete for the selected Steam item."""
+import copy
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from main_routers import shared_state
+from main_routers.model_market_application import apply_installed
+from services.model_workshop import steam
+from services.model_workshop.market import Launches
+from services.model_workshop.paths import WorkshopError
+from tests.model_workshop_main_runtime import main_character_runtime
+from tests.unit.test_model_workshop_apply_runtime import application, NAME, OTHER, no_network
+from tests.unit.test_model_workshop_install import bundle_path
+from tests.unit.test_model_workshop_migration import owner
+from utils.config_manager import get_reserved
+
+ITEM = "3678960050"
+OP = "1" * 32
+
+
+@pytest.fixture
+def installed(tmp_path, monkeypatch):
+    folder = tmp_path / steam.APP_ID / ITEM
+    monkeypatch.setattr(steam, "get_workshop_library_roots", lambda: [])
+    monkeypatch.setattr(steam, "register_workshop_roots_from_items", lambda items: None)
+
+    def make(kind):
+        _, files = bundle_path(tmp_path, kind)
+        for relative, data in files.items():
+            path = folder / "测试 model" / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        return folder
+    return make
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("format", ["live2d", "vrm", "pmx", "pmd"])
+async def test_subscription_through_real_character_save(application, owner, installed, monkeypatch, no_network, format):
+    _, config = application
+    kind = "mmd" if format in ("pmx", "pmd") else format
+    folder = installed(format)
+    monkeypatch.setattr(config, "workshop_dir", folder.parent)
+    monkeypatch.setattr(steam, "_check_catalog_item", AsyncMock())
+    samples = iter([None, (None, 12, 0, ""), (None, 12, 17, ""), None])
+    checked = []
+    def sample(item):
+        checked.append(item)
+        return next(samples, (None, 12, 5, str(folder)))
+    monkeypatch.setattr(steam, "_sample", sample)
+    monkeypatch.setattr(steam, "asyncio", SimpleNamespace(sleep=AsyncMock()))
+    from utils import config_manager
+    monkeypatch.setattr(config_manager, "get_config_manager", lambda *args, **kwargs: config)
+    async with main_character_runtime(config, {NAME: "idle", OTHER: "idle"}) as runtime:
+        shared_state.init_shared_state(role_state=runtime.module.role_state, config_manager=config,
+            steamworks=None, templates=None, init_one_catgirl=runtime.module.init_one_catgirl)
+        launches = Launches()
+        row = launches.create(config)
+        before = copy.deepcopy(config.load_characters()["猫娘"])
+        row, fresh = launches.select_steam(config, row.request_id, ITEM, OP)
+        assert fresh and launches.select_steam(config, row.request_id, ITEM, OP) == (row, False)
+        with pytest.raises(WorkshopError, match="selection_changed"):
+            launches.select(config, row.request_id, int(ITEM), "a" * 64, 12, OP)
+        await steam.observe_selection(config, row)
+        assert row.phase == "installed" and len(checked) == 5 and set(checked) == {ITEM}
+        assert config.load_characters()["猫娘"] == before
+        receipt = await apply_installed(config, row)
+        assert receipt["phase"] == "saved" and receipt["source"] == "steam_workshop" and receipt["publishedfileid"] == ITEM
+        after = config.load_characters()["猫娘"]
+        assert after[OTHER] == before[OTHER]
+        assert get_reserved(after[NAME], "character_origin") == get_reserved(before[NAME], "character_origin")
+        avatar = get_reserved(after[NAME], "avatar")
+        assert avatar["asset_source_id"] == ITEM and avatar["asset_source"] == "steam_workshop"
+        assert get_reserved(runtime.module.lanlan_basic_config[NAME], "avatar") == avatar
+        if kind == "live2d":
+            assert avatar[kind]["model_path"] == "测试 model/Avatar.model3.json"
+        else:
+            assert avatar[kind]["model_path"] == row.result["url"]
+        again = Launches().create(config)
+        again.selection, again.steam_install, again.result, again.phase = row.selection, row.steam_install, row.result, "installed"
+        assert (await apply_installed(config, again))["phase"] == "completed"
+
+
+def test_card_only_workshop_item_cannot_be_applied(tmp_path):
+    folder = tmp_path / steam.APP_ID / ITEM
+    folder.mkdir(parents=True)
+    (folder / "character.json").write_text("{}")
+    with pytest.raises(WorkshopError, match="steam_invalid_model"):
+        steam.resolve_install(SimpleNamespace(workshop_dir=folder.parent), ITEM, 12, folder)
+
+
+def test_missing_texture_ambiguous_entry_and_changed_install(installed, monkeypatch, caplog):
+    folder = installed("live2d")
+    config = SimpleNamespace(workshop_dir=folder.parent)
+    proof, _ = steam.resolve_install(config, ITEM, 12, folder)
+    row = SimpleNamespace(steam_id=ITEM, steam_install=proof)
+    monkeypatch.setattr(steam, "_sample", lambda item: (None, 12, 5, str(folder)))
+    steam.verify_install(row)
+    (folder / "extra.model3.json").write_text("{}")
+    with pytest.raises(WorkshopError, match="changed"):
+        steam.verify_install(row)
+    with pytest.raises(WorkshopError, match="invalid_model"):
+        steam.resolve_install(config, ITEM, 12, folder)
+    # Both the Market and the by-ID manager use the card's exact entry when the item contains two.
+    from utils.frontend_utils import find_workshop_item_model_file
+    (folder / "chosen.chara.json").write_text(json.dumps({"live2d": proof.entry}))
+    declared, _ = steam.resolve_install(config, ITEM, 12, folder)
+    assert declared.entry == proof.entry
+    assert find_workshop_item_model_file(str(folder)) == str(folder / proof.entry)
+    (folder / "extra.model3.json").unlink()
+    (folder / "测试 model/textures/face.png").unlink()
+    with pytest.raises(WorkshopError, match="invalid_model"):
+        steam.resolve_install(config, ITEM, 12, folder)
+    assert any(ITEM in record.getMessage() and "missing_model_resource" in record.getMessage()
+               and "textures/face.png" in record.getMessage() for record in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_login_refresh_during_validation_resumes_the_same_install(installed, monkeypatch):
+    folder = installed("live2d")
+    checks = iter([None, "market_auth_pending", None])
+    def check(config):
+        if code := next(checks):
+            raise WorkshopError(code)
+    row = SimpleNamespace(steam_id=ITEM, check=check)
+    monkeypatch.setattr(steam, "_check_catalog_item", AsyncMock())
+    monkeypatch.setattr(steam, "_sample", lambda item: (None, 12, 5, str(folder)))
+    monkeypatch.setattr(steam, "asyncio", SimpleNamespace(sleep=AsyncMock()))
+    await steam.observe_selection(SimpleNamespace(workshop_dir=folder.parent), row)
+    assert row.phase == "installed" and row.steam_install.folder == folder
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("last", "code"), [((None, 1, 4, ""), "unsubscribed"), ((None, 2, 1, ""), "changed")])
+async def test_late_unsubscribe_or_identity_change_stops_before_apply(monkeypatch, last, code):
+    samples = iter([(None, 1, 17, ""), None, last])
+    monkeypatch.setattr(steam, "_sample", lambda item: next(samples))
+    monkeypatch.setattr(steam, "_check_catalog_item", AsyncMock())
+    monkeypatch.setattr(steam, "asyncio", SimpleNamespace(sleep=AsyncMock()))
+    row = SimpleNamespace(steam_id=ITEM, check=lambda config: None, result=None)
+    with pytest.raises(WorkshopError, match=code):
+        await steam.observe_selection(None, row)
+    assert row.result is None
+
+
+@pytest.mark.asyncio
+async def test_sdk_download_rejection_returns_a_terminal_reason(monkeypatch):
+    from main_routers.workshop_router import ugc
+    ticks = iter((0, 0, 16))
+    monkeypatch.setattr(steam, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    monkeypatch.setattr(steam, "_sample", lambda item: (None, 1, 1, ""))
+    monkeypatch.setattr(steam, "_check_catalog_item", AsyncMock())
+    monkeypatch.setattr(steam, "asyncio", SimpleNamespace(sleep=AsyncMock()))
+    monkeypatch.setattr(ugc, "_request_workshop_item_download", lambda *args, **kwargs: False)
+    row = SimpleNamespace(steam_id=ITEM, check=lambda config: None, result=None)
+    with pytest.raises(WorkshopError, match="steam_download_failed"):
+        await steam.observe_selection(None, row)
+    assert row.result is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wrong", [{"app_id": 1}, {"publishedfileid": "1"}, {"source": "neko_workshop"}, {}, {"model_format": "unknown"}])
+async def test_main_rechecks_catalog_identity_before_waiting(monkeypatch, wrong):
+    import httpx
+    client_class = httpx.AsyncClient
+    detail = {"source": "steam_workshop", "app_id": 4099310, "publishedfileid": ITEM, "model_format": "live2d"}
+    def respond(request):
+        assert request.url.path == f"/api/v1/steam-models/{ITEM}"
+        return httpx.Response(200, json=detail | wrong)
+    monkeypatch.setattr(steam, "httpx", SimpleNamespace(AsyncClient=lambda **kwargs:
+        client_class(transport=httpx.MockTransport(respond), **kwargs)))
+    monkeypatch.setattr(steam, "get_market_api_url", lambda: "https://market.test")
+    if not wrong or wrong.get("model_format") == "unknown":
+        await steam._check_catalog_item(ITEM)
+    else:
+        with pytest.raises(WorkshopError, match="invalid_selection"):
+            await steam._check_catalog_item(ITEM)

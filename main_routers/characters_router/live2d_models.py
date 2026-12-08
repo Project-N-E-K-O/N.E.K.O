@@ -1076,9 +1076,16 @@ async def update_catgirl_l2d(name: str, request: Request):
                 logger.debug(f"已保存角色 {name} 的PNGTuber配置")
             else:
                 # Update Live2D model settings and save item_id as well, if provided.
-                live2d_model_path, resolved_item_id, resolved_asset_source = await _drain_sync(
-                    lambda: _resolve_live2d_model_binding(live2d_model, item_id=str(item_id or ""))
-                )
+                verified_entry = getattr(market_state, "verified_steam_entry", None)
+                if market_guard is not None and verified_entry:
+                    # The guarded Steam selection already checked this exact file inside this item.
+                    # Persist its filesystem spelling; decoding or guessing again breaks names containing % or spaces.
+                    await _drain_sync(lambda: require_url(_config_manager, live2d_model, for_binding=True))
+                    live2d_model_path, resolved_item_id, resolved_asset_source = verified_entry, str(item_id), "steam_workshop"
+                else:
+                    live2d_model_path, resolved_item_id, resolved_asset_source = await _drain_sync(
+                        lambda: _resolve_live2d_model_binding(live2d_model, item_id=str(item_id or ""))
+                    )
                 set_reserved(
                     characters['猫娘'][name],
                     'avatar',

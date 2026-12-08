@@ -238,3 +238,7 @@ def test_transient_nonatomic_token_write_does_not_permanently_revoke_pairing(con
     assert row.connection.error is None
     path.write_text(json.dumps({'session_id': 'login', 'subject': 'user'}))
     row.check(config)
+    # A Steam worker waiting for this file must still release its slot at the pairing deadline.
+    path.write_text('{')
+    patch_module_clock(monkeypatch, market, monotonic=lambda: row.expires)
+    with pytest.raises(WorkshopError, match='model_market_expired'): row.check(config)

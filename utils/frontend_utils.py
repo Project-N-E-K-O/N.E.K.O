@@ -1312,8 +1312,9 @@ def find_workshop_item_model_file(item_path: str):
        ones (sorted walk); directory links are not followed, and a file whose real
        path leaves the item folder (file or folder link pointing elsewhere) is skipped,
        so other models in the same item stay usable;
-    2. the first candidate named exactly after the folder (``<item id>.model3.json``) wins;
-    3. otherwise the first candidate.
+    2. for a multi-model item, a uniquely declared character-card entry wins;
+    3. the first candidate named exactly after the folder (``<item id>.model3.json``) wins;
+    4. otherwise the first candidate.
     """
     if not item_path or not os.path.isdir(item_path):
         return None
@@ -1335,15 +1336,17 @@ def find_workshop_item_model_file(item_path: str):
                 if file.endswith('.model3.json'):
                     yield os.path.join(root, file)
 
-    first = None
-    for candidate in _candidates():
-        if not _inside(candidate):
-            continue
-        if os.path.basename(candidate) == preferred_name:
-            return candidate
-        if first is None:
-            first = candidate
-    return first
+    candidates = [candidate for candidate in _candidates() if _inside(candidate)]
+    if len(candidates) > 1:
+        # Loading by item ID and applying from the Market must resolve the same file.
+        from pathlib import Path
+        from utils.workshop_model_entry import declared_entry
+        folder = Path(item_path)
+        declared = declared_entry(folder, {Path(path).relative_to(folder).as_posix() for path in candidates})
+        if declared:
+            return str(folder / declared)
+    return next((path for path in candidates if os.path.basename(path) == preferred_name),
+                candidates[0] if candidates else None)
 
 
 def _workshop_item_has_model(item_path: str) -> bool:

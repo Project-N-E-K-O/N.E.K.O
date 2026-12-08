@@ -125,6 +125,9 @@ def full_manager_app(owner, monkeypatch, tmp_path, request):
         getattr(cfg, 'ensure_' + kind + '_directory')()
         app.mount('/user_' + kind, ReadOnlyWorkshopStaticFiles(
             directory=getattr(cfg, kind + '_dir'), config_manager=cfg, maintain_main=True))
+    workshop = tmp_path / "4099310"
+    workshop.mkdir()
+    app.mount("/workshop", StaticFiles(directory=workshop))
     app.mount('/static/vrm/configs', StaticFiles(directory=project / 'static/vrm/configs'))
     app.mount('/static', StaticFiles(directory=ROOT / 'static'))
     @app.get('/model_manager')
