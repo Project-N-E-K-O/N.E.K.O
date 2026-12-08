@@ -154,7 +154,6 @@
         elements.stepTitle = document.getElementById('voice-identity-step-title');
         elements.stepBody = document.getElementById('voice-identity-step-body');
         elements.eyebrow = document.getElementById('voice-identity-eyebrow');
-        elements.processingLocation = document.getElementById('voice-identity-processing-location');
         elements.actions = document.getElementById('voice-identity-actions');
         elements.result = document.getElementById('voice-identity-result');
         elements.resultTitle = document.getElementById('voice-identity-result-title');
@@ -726,7 +725,6 @@
             && ['preparing', 'recording', 'checking', 'finalizing'].includes(state.uiPhase);
         if (elements.result) elements.result.hidden = !resultVisible;
         if (elements.eyebrow) elements.eyebrow.hidden = resultVisible;
-        if (elements.processingLocation) elements.processingLocation.hidden = resultVisible;
         if (elements.actions) elements.actions.hidden = resultVisible;
         if (elements.stepTitle) elements.stepTitle.hidden = resultVisible;
         if (elements.stepBody) elements.stepBody.hidden = !active || resultVisible;
@@ -762,7 +760,7 @@
             // Keep the action clickable during capture so an early click can
             // explain the minimum speech requirement instead of looking inert.
             elements.finish.disabled = !state.recording;
-            elements.finish.textContent = translate('voiceIdentity.finish', '说完了，保存');
+            elements.finish.textContent = translate('voiceIdentity.finish', '说完了');
         }
         if (elements.next) {
             const nextVisible = !resultVisible
@@ -801,8 +799,8 @@
             if (completed) item.textContent = '✓';
             else item.textContent = String(index + 1);
         });
-        if (elements.stepTitle) elements.stepTitle.textContent = active ? translate('voiceIdentity.readingPromptLabel', '朗读提示语') : translate('voiceIdentity.privacyTitle', '录入 3 段声纹和 1 段验证语音');
-        if (elements.stepBody) elements.stepBody.textContent = translate('voiceIdentity.activeRecordingBody', '请按平时的音量和语速朗读下面的完整句子。实际采集满 1.5 秒后可提交，是否接受由后端人声与声纹校验决定。');
+        if (elements.stepTitle) elements.stepTitle.textContent = active ? translate('voiceIdentity.readingPromptLabel', '朗读提示语') : translate('voiceIdentity.privacyTitle', '请录制三段参考和一段验证录音');
+        if (elements.stepBody) elements.stepBody.textContent = translate('voiceIdentity.activeRecordingBody', '请按平时的音量和语速朗读下面的完整句子。');
         if (elements.prompt) {
             let promptIndex = 0;
             if (!resultVisible && active) {
@@ -2004,14 +2002,34 @@
         }
     }
 
+    function boldGuideNoteLeadTerms() {
+        if (typeof document.querySelectorAll !== 'function' || typeof document.createElement !== 'function') return;
+        document.querySelectorAll('.voice-identity-guide-notes-body p').forEach(function (paragraph) {
+            if (!paragraph || typeof paragraph.replaceChildren !== 'function') return;
+            const rawText = paragraph.textContent || '';
+            const match = rawText.match(/^([^：:]{1,24}[：:])([\s\S]*)$/);
+            if (!match) return;
+            const lead = document.createElement('strong');
+            lead.className = 'voice-identity-guide-note-lead';
+            lead.textContent = match[1];
+            paragraph.replaceChildren(lead, document.createTextNode(match[2]));
+            if (!paragraph._updateLabelText) {
+                paragraph._updateLabelText = boldGuideNoteLeadTerms;
+            }
+        });
+    }
+
     function initializeUsageGuide() {
         const dialog = document.getElementById('voice-identity-guide');
         const trigger = document.getElementById('voice-identity-guide-open');
         if (!dialog || typeof dialog.showModal !== 'function' || !trigger) return;
         const closeButton = document.getElementById('voice-identity-guide-close');
         const confirmButton = document.getElementById('voice-identity-guide-confirm');
+        boldGuideNoteLeadTerms();
+        window.addEventListener('localechange', boldGuideNoteLeadTerms);
 
         trigger.addEventListener('click', function () {
+            boldGuideNoteLeadTerms();
             if (!dialog.open) dialog.showModal();
         });
         closeButton.addEventListener('click', function () {

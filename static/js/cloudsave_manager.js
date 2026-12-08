@@ -903,7 +903,14 @@
         buildWorkshopOriginGuidanceForScope(item, 'local').forEach(guidanceItem => pushGuidanceItem(guidanceItems, guidanceItem));
         buildWorkshopOriginGuidanceForScope(item, 'cloud').forEach(guidanceItem => pushGuidanceItem(guidanceItems, guidanceItem));
 
-        if (item.local_exists && item.local_asset_state === 'import_required') {
+        const isSourceDiverged = item.local_exists
+            && item.cloud_exists
+            && isManualImportSource(item.local_asset_source)
+            && item.cloud_asset_source === 'steam_workshop';
+        const hasLocalImportRequired = item.local_exists && item.local_asset_state === 'import_required';
+        const hasCloudImportRequired = item.cloud_exists && item.cloud_asset_state === 'import_required';
+
+        if (hasLocalImportRequired) {
             pushGuidanceItem(guidanceItems, {
                 key: 'local-manual-import',
                 tone: 'caution',
@@ -917,7 +924,7 @@
                 ),
             });
         }
-        if (item.cloud_exists && item.cloud_asset_state === 'import_required') {
+        if (hasCloudImportRequired) {
             pushGuidanceItem(guidanceItems, {
                 key: 'cloud-manual-import',
                 tone: 'caution',
@@ -932,7 +939,7 @@
             });
         }
 
-        if (shouldShowLocalManualSourceGuidance(item)) {
+        if (shouldShowLocalManualSourceGuidance(item) && !isSourceDiverged && !hasLocalImportRequired) {
             pushGuidanceItem(guidanceItems, {
                 key: 'local-manual-source',
                 tone: 'caution',
@@ -960,7 +967,7 @@
                     'If you replaced a model that used to be recoverable from Workshop, it now behaves like a manually imported model. After upload, other devices will still need the model files to be restored manually.',
                 ),
             });
-        } else if (shouldShowCloudManualSourceGuidance(item)) {
+        } else if (shouldShowCloudManualSourceGuidance(item) && !hasCloudImportRequired) {
             pushGuidanceItem(guidanceItems, {
                 key: 'cloud-manual-source',
                 tone: 'strong',
@@ -975,12 +982,7 @@
             });
         }
 
-        if (
-            item.local_exists
-            && item.cloud_exists
-            && isManualImportSource(item.local_asset_source)
-            && item.cloud_asset_source === 'steam_workshop'
-        ) {
+        if (isSourceDiverged) {
             pushGuidanceItem(guidanceItems, {
                 key: 'source-diverged',
                 tone: 'strong',
@@ -1576,10 +1578,19 @@
         );
         details.appendChild(metaSections);
 
-        if (Array.isArray(item.warnings) && item.warnings.length > 0) {
+        const guidanceItems = buildResourceGuidance(item);
+        const coveredLocalMissing = guidanceItems.some(g => (g.key.startsWith('local-workshop-') && !g.key.includes('-ready-')) || g.key === 'local-manual-import');
+        const coveredCloudMissing = guidanceItems.some(g => (g.key.startsWith('cloud-workshop-') && !g.key.includes('-ready-')) || g.key === 'cloud-manual-import');
+        const visibleWarnings = (Array.isArray(item.warnings) ? item.warnings : []).filter(code => {
+            if (code === 'local_resource_missing_on_this_device' && coveredLocalMissing) return false;
+            if (code === 'cloud_resource_may_be_missing_after_download' && coveredCloudMissing) return false;
+            return true;
+        });
+
+        if (visibleWarnings.length > 0) {
             const warnings = document.createElement('div');
             warnings.className = 'cloudsave-warning-list';
-            item.warnings.forEach(code => {
+            visibleWarnings.forEach(code => {
                 const warning = document.createElement('div');
                 warning.className = 'cloudsave-warning nk-note nk-note--warn';
                 warning.textContent = summarizeWarning(code);
@@ -1588,7 +1599,6 @@
             details.appendChild(warnings);
         }
 
-        const guidanceItems = buildResourceGuidance(item);
         if (guidanceItems.length > 0) {
             const titleNode = document.createElement('div');
             titleNode.className = 'cloudsave-section-title';

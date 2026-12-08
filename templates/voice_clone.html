@@ -147,8 +147,14 @@
 
                 <div class="voice-meta-grid">
                     <div class="field-row" id="refLanguageRow">
-                        <label id="refLanguageLabel" for="refLanguage" data-i18n="voice.refLanguage">参考音频语言（注意：不是目标音频，是您上传的参考音频的语言）</label>
-                        <label id="refLanguageHint" class="hint" data-i18n="voice.refLanguageNote">选择您上传的参考音频的语言，中文以外的语言需要指定</label>
+                        <div class="field-label-line">
+                            <label id="refLanguageLabel" for="refLanguage" data-i18n="voice.refLanguage">参考音频语言</label>
+                            <span class="vc-warn-tip" id="refLanguageWarnTip">
+                                <button type="button" class="vc-warn-tip-btn" id="refLanguageWarnBtn" aria-describedby="refLanguageTooltip" data-i18n-aria="voice.refLanguageTooltip" aria-label="注意：这里选的是上传的参考音频本身的语言，不是生成后的目标语言。">!</button>
+                                <span class="vc-warn-tip-pop" id="refLanguageTooltip" role="tooltip" data-i18n="voice.refLanguageTooltip">注意：这里选的是上传的参考音频本身的语言，不是生成后的目标语言。</span>
+                            </span>
+                        </div>
+                        <label id="refLanguageHint" class="hint" data-i18n="voice.refLanguageNote">选择上传音频的语种</label>
                         <select id="refLanguage" class="api-provider-select">
                             <option value="ch" data-i18n="voice.lang.ch">中文</option>
                             <option value="en" data-i18n="voice.lang.en">英语</option>
@@ -161,15 +167,24 @@
                     </div>
 
                     <div class="field-row voice-prefix-row">
-                        <label id="prefixLabel" for="prefix" data-i18n="voice.customPrefix">自定义前缀（必填，用于区分音色）</label>
-                        <label id="prefixHint" class="hint" data-i18n="voice.customPrefixNote">不超过10个字符，只支持数字和英文字母</label>
+                        <div class="field-label-line">
+                            <label id="prefixLabel" for="prefix" data-i18n="voice.customPrefix">自定义前缀（必填）</label>
+                            <span class="field-required-star" aria-hidden="true">*</span>
+                        </div>
+                        <div class="field-hint-line">
+                            <label id="prefixHint" class="hint" data-i18n="voice.customPrefixNote">只能包含英文字母和数字，不能包含空格等符号</label>
+                            <button type="button" id="doubaoGuideTrigger" class="vc-inline-guide-btn" hidden onclick="openDoubaoGuideModal(this)" data-i18n="voice.doubaoGuide.trigger">查看教程</button>
+                        </div>
                         <input type="text" id="prefix" aria-describedby="prefixHint" data-i18n-placeholder="voice.prefixPlaceholder"
-                            placeholder="Maximum 10 characters, numbers and English letters only" required>
+                            placeholder="1-10 个字符，仅限英文字母和数字" required>
                     </div>
 
                     <div class="field-row voice-vllm-row" id="vllmRefTextRow" style="display: none;">
-                        <label for="vllmRefText" data-i18n="voice.vllmRefTextLabel">参考音频原文（vLLM-Omni 克隆必填，须与音频内容严格对应）</label>
-                        <label class="hint" data-i18n="voice.vllmRefTextHint">逐字输入参考音频里说的话，文本与音频不符会导致克隆音质下降</label>
+                        <div class="field-label-line">
+                            <label for="vllmRefText" data-i18n="voice.vllmRefTextLabel">参考音频原文（必填）</label>
+                            <span class="field-required-star" aria-hidden="true">*</span>
+                        </div>
+                        <label class="hint" data-i18n="voice.vllmRefTextHint">逐字输入参考音频里说的话，不符会影响克隆音质</label>
                         <textarea id="vllmRefText" rows="3" data-i18n-placeholder="voice.vllmRefTextPlaceholder" placeholder="例如：希望你以后能够做的比我还好呦"></textarea>
                     </div>
                 </div>
@@ -210,6 +225,26 @@
     <script src="/static/js/voice_clone.js?v={{ static_asset_version|default('0', true) }}"></script>
     <script src="/static/js/remote_voice_manager.js?v={{ static_asset_version|default('0', true) }}"></script>
     <script src="/static/js/voice_silence_remover.js?v={{ static_asset_version|default('0', true) }}"></script>
+
+    <!-- 豆包 Speaker ID 获取教学弹窗 -->
+    <dialog class="doubao-guide-dialog" id="doubaoGuideModal" aria-labelledby="doubaoGuideTitle">
+        <div class="doubao-guide-header">
+            <h3 id="doubaoGuideTitle" data-i18n="voice.doubaoGuide.title">获取豆包 Speaker ID</h3>
+            <button type="button" class="doubao-guide-close" onclick="closeDoubaoGuideModal()" data-i18n-aria="common.close" aria-label="关闭"><span aria-hidden="true">×</span></button>
+        </div>
+        <div class="doubao-guide-body">
+            <p class="doubao-guide-lead" data-i18n="voice.doubaoGuide.lead">NEKO 会直接覆盖更新控制台里已分配的 S_ 音色，不会自动创建新的豆包音色 ID。</p>
+            <ol class="doubao-guide-steps">
+                <li data-nk-highlight-refs data-i18n="voice.doubaoGuide.step1">打开火山引擎豆包语音控制台，开通「声音复刻」服务。</li>
+                <li data-nk-highlight-refs data-i18n="voice.doubaoGuide.step2">在控制台完成一次声音复刻，复制分配到的 S_ 开头 Speaker ID（如 S_xeC2CDp72）。</li>
+                <li data-nk-highlight-refs data-i18n="voice.doubaoGuide.step3">将该 ID 填回本页并上传参考音频，提交后会覆盖更新该音色。</li>
+            </ol>
+        </div>
+        <div class="doubao-guide-footer">
+            <a href="https://console.volcengine.com/speech" target="_blank" rel="noopener noreferrer" class="nk-btn nk-btn--secondary doubao-guide-console-link" onclick="return openDoubaoConsoleLink(event, this)" data-i18n="voice.doubaoGuide.openConsole">打开豆包语音控制台 ↗</a>
+            <button type="button" class="nk-btn nk-btn--primary" id="doubaoGuideConfirm" onclick="closeDoubaoGuideModal(this)" data-i18n="voice.doubaoGuide.dismiss" autofocus>知道了</button>
+        </div>
+    </dialog>
 
     <!-- API未设置提示弹窗 -->
     <div id="noApiModal" class="no-api-modal-overlay" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="noApiModalTitle">

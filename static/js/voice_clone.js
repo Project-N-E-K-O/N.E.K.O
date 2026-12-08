@@ -1235,17 +1235,20 @@ function updatePrefixFieldForProvider(provider) {
         prefixInput.setAttribute('aria-describedby', 'prefixHint');
     }
 
+    const doubaoGuideBtn = document.getElementById('doubaoGuideTrigger');
     if (isDoubaoTtsProvider(provider)) {
         prefixInput.removeAttribute('maxlength');
-        setI18nText(prefixLabel, 'voice.doubaoSpeakerIdLabel', 'Doubao Speaker ID (overwrite existing S_ voice, required)');
-        setI18nText(prefixHint, 'voice.doubaoSpeakerIdNote', 'Clone the voice in the Doubao Speech console first and copy its S_ Speaker ID here; NEKO will overwrite that existing voice and will not create a new Doubao voice ID, e.g. S_xeC2CDp72');
-        setI18nPlaceholder(prefixInput, 'voice.doubaoSpeakerIdPlaceholder', 'e.g. S_xeC2CDp72');
+        setI18nText(prefixLabel, 'voice.doubaoSpeakerIdLabel', '豆包 Speaker ID（必填）');
+        setI18nText(prefixHint, 'voice.doubaoSpeakerIdNote', '覆盖已有 S_ 音色');
+        setI18nPlaceholder(prefixInput, 'voice.doubaoSpeakerIdPlaceholder', '例如：S_xeC2CDp72');
+        if (doubaoGuideBtn) doubaoGuideBtn.hidden = false;
         return;
     }
 
-    setI18nText(prefixLabel, 'voice.customPrefix', '自定义前缀（必填，用于区分音色）');
-    setI18nText(prefixHint, 'voice.customPrefixNote', '不超过10个字符，只支持数字和英文字母');
-    setI18nPlaceholder(prefixInput, 'voice.voiceIdPlaceholder', '不超过10个字符，只支持数字和英文字母');
+    if (doubaoGuideBtn) doubaoGuideBtn.hidden = true;
+    setI18nText(prefixLabel, 'voice.customPrefix', '自定义前缀（必填）');
+    setI18nText(prefixHint, 'voice.customPrefixNote', '只能包含英文字母和数字，不能包含空格等符号');
+    setI18nPlaceholder(prefixInput, 'voice.voiceIdPlaceholder', '1-10 个字符，仅限英文字母和数字');
     setI18nText(registerText, 'voice.register', 'Register Voice');
 }
 
@@ -1625,11 +1628,13 @@ function updateRefLanguageForVoiceSource(provider) {
         return;
     }
 
+    const warnTip = document.getElementById('refLanguageWarnTip');
     row.style.display = '';
     if (designLanguageMode) {
         const languageHints = getVoiceDesignMetadata(provider).language_hints;
-        setVoiceCloneI18nText(label, 'voice.designLanguage', 'Voice language hint');
-        setVoiceCloneI18nText(hint, 'voice.designLanguageNote', 'Only Chinese and English hints are supported for CosyVoice Voice Design.');
+        setVoiceCloneI18nText(label, 'voice.designLanguage', '音色语言倾向');
+        setVoiceCloneI18nText(hint, 'voice.designLanguageNote', '目前支持中文和英文。');
+        if (warnTip) warnTip.hidden = true;
         Array.from(select.options).forEach(option => {
             const allowed = languageHints.includes(option.value);
             option.hidden = !allowed;
@@ -1643,8 +1648,9 @@ function updateRefLanguageForVoiceSource(provider) {
             syncVoiceCloneSelectDropdowns(select, { rebuild: true });
         }
     } else {
-        setVoiceCloneI18nText(label, 'voice.refLanguage', 'Reference audio language');
-        setVoiceCloneI18nText(hint, 'voice.refLanguageNote', 'Select the language spoken in the uploaded reference audio.');
+        setVoiceCloneI18nText(label, 'voice.refLanguage', '参考音频语言');
+        setVoiceCloneI18nText(hint, 'voice.refLanguageNote', '选择上传音频的语种');
+        if (warnTip) warnTip.hidden = false;
         Array.from(select.options).forEach(option => {
             option.hidden = false;
             option.disabled = false;
@@ -3397,6 +3403,58 @@ async function deleteVoice(voiceId, voiceName) {
     }
 }
 
+function openDoubaoGuideModal(triggerBtn) {
+    const dialog = document.getElementById('doubaoGuideModal');
+    if (!dialog) return;
+    dialog._returnFocus = triggerBtn || document.activeElement;
+    if (!dialog._backdropBound) {
+        dialog._backdropBound = true;
+        dialog.addEventListener('click', (event) => {
+            if (event.target === dialog) closeDoubaoGuideModal();
+        });
+        dialog.addEventListener('close', () => {
+            const target = dialog._returnFocus;
+            if (target && target.isConnected && typeof target.focus === 'function') {
+                target.focus({ preventScroll: true });
+            }
+        });
+    }
+    if (window.NekoUI && typeof window.NekoUI.highlightActionRefs === 'function') {
+        window.NekoUI.highlightActionRefs(dialog);
+    }
+    if (typeof dialog.showModal === 'function' && !dialog.open) {
+        dialog.showModal();
+    } else {
+        dialog.setAttribute('open', '');
+    }
+}
+
+async function closeDoubaoGuideModal(triggerBtn) {
+    const dialog = document.getElementById('doubaoGuideModal');
+    if (!dialog) return;
+    if (triggerBtn && window.NekoUI && typeof window.NekoUI.waitFlash === 'function') {
+        await window.NekoUI.waitFlash(triggerBtn);
+    }
+    if (typeof dialog.close === 'function' && dialog.open) {
+        dialog.close();
+    } else {
+        dialog.removeAttribute('open');
+    }
+}
+
+function openDoubaoConsoleLink(event, link) {
+    const href = link && link.href ? link.href : 'https://console.volcengine.com/speech';
+    const shell = window.electronShell;
+    if (shell && typeof shell.openExternal === 'function') {
+        if (event) event.preventDefault();
+        Promise.resolve(shell.openExternal(href)).catch(() => {
+            window.open(href, '_blank', 'noopener,noreferrer');
+        });
+        return false;
+    }
+    return true;
+}
+
 // 页面加载时自动加载音色列表
 (async function initVoiceList() {
     // 等待 i18n 初始化完成
@@ -3405,6 +3463,9 @@ async function deleteVoice(voiceId, voiceName) {
             // 确保页面文本已更新
             if (typeof window.updatePageTexts === 'function') {
                 window.updatePageTexts();
+            }
+            if (window.NekoUI && typeof window.NekoUI.highlightActionRefs === 'function') {
+                window.NekoUI.highlightActionRefs(document);
             }
             // 等待页面完全加载后再加载音色列表
             setTimeout(loadVoices, 500);

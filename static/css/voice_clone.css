@@ -123,11 +123,138 @@ body {
   margin-bottom: var(--nk-s-4);
 }
 
-.field-row > label:not(.hint) {
+.field-row > label:not(.hint),
+.field-label-line {
   margin: 0 0 6px;
   color: var(--nk-ink);
   font: var(--nk-type-row);
   letter-spacing: var(--nk-type-row-track);
+}
+
+.field-label-line {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-width: 100%;
+}
+
+.field-label-line > label {
+  margin: 0;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+}
+
+.field-required-star {
+  margin-inline-start: -1px;
+  color: var(--nk-danger);
+  font: 500 var(--nk-fs-sm)/1 var(--nk-font);
+  user-select: none;
+}
+
+:lang(zh) .field-required-star,
+:lang(ja) .field-required-star {
+  margin-inline-start: -7px;
+}
+
+.field-hint-line {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  width: 100%;
+  margin: 0 0 6px;
+}
+
+.field-hint-line .hint {
+  margin: 0;
+}
+
+.vc-inline-guide-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--nk-primary-ink-base);
+  font: 500 var(--nk-fs-xs)/1.45 var(--nk-font);
+  letter-spacing: var(--nk-type-note-track);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  transition: color var(--nk-t-fast) ease, opacity var(--nk-t-fast) ease;
+}
+
+.vc-inline-guide-btn:hover {
+  color: var(--nk-primary);
+}
+
+.vc-inline-guide-btn[hidden] {
+  display: none;
+}
+
+/* 参考音频语言：紧凑警示角标 + 悬停/聚焦浮层 */
+.vc-warn-tip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.vc-warn-tip[hidden] {
+  display: none;
+}
+
+.vc-warn-tip-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 17px;
+  height: 17px;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--nk-warn) 48%, transparent);
+  border-radius: 50%;
+  background: var(--nk-warn-soft);
+  color: var(--nk-warn);
+  font: 500 11px/1 var(--nk-font-num);
+  cursor: help;
+  transition: border-color var(--nk-t-fast) ease, background-color var(--nk-t-fast) ease,
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+.vc-warn-tip-btn:hover,
+.vc-warn-tip-btn:focus-visible {
+  border-color: var(--nk-warn);
+  transform: scale(1.06);
+}
+
+.vc-warn-tip-pop {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  z-index: var(--nk-z-popover);
+  width: max-content;
+  max-width: min(260px, 70vw);
+  padding: 8px 12px;
+  border-radius: var(--nk-r-ctl);
+  border: 1px solid color-mix(in srgb, var(--nk-warn) 35%, var(--nk-line-strong));
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink);
+  box-shadow: var(--nk-shadow-2);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  line-height: 1.5;
+  white-space: normal;
+  pointer-events: none;
+  opacity: 0;
+  translate: 0 4px;
+  transition: opacity var(--nk-t-fast) var(--nk-ease),
+    translate var(--nk-t-fast) var(--nk-ease);
+}
+
+.vc-warn-tip:hover .vc-warn-tip-pop,
+.vc-warn-tip:focus-within .vc-warn-tip-pop {
+  opacity: 1;
+  translate: 0 0;
 }
 
 .field-row > label em {
@@ -1880,6 +2007,174 @@ button.api-provider-dropdown-option:disabled {
   }
 }
 
+/* ---------- 豆包 Speaker ID 获取教学原生 <dialog> ---------- */
+.doubao-guide-dialog {
+  box-sizing: border-box;
+  flex-direction: column;
+  width: min(468px, calc(100% - 28px));
+  max-width: none;
+  max-height: calc(100% - 36px);
+  margin: auto;
+  padding: var(--nk-s-6);
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  border-radius: var(--nk-r-panel);
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink);
+  box-shadow: var(--nk-shadow-2);
+  overflow: hidden;
+  opacity: 0;
+  translate: 0 var(--nk-rise-shift, 14px);
+  transition: opacity var(--nk-t-base) var(--nk-ease),
+    translate var(--nk-t-base) var(--nk-ease),
+    display var(--nk-t-base) allow-discrete,
+    overlay var(--nk-t-base) allow-discrete;
+}
+
+.doubao-guide-dialog[open] {
+  display: flex;
+  opacity: 1;
+  translate: 0 0;
+}
+
+.doubao-guide-dialog::backdrop {
+  background: var(--nk-scrim);
+  -webkit-backdrop-filter: blur(6px);
+          backdrop-filter: blur(6px);
+  opacity: 0;
+  transition: opacity var(--nk-t-base) var(--nk-ease),
+    display var(--nk-t-base) allow-discrete,
+    overlay var(--nk-t-base) allow-discrete;
+}
+
+.doubao-guide-dialog[open]::backdrop {
+  opacity: 1;
+}
+
+@starting-style {
+  .doubao-guide-dialog[open] {
+    opacity: 0;
+    translate: 0 var(--nk-rise-shift, 14px);
+  }
+
+  .doubao-guide-dialog[open]::backdrop {
+    opacity: 0;
+  }
+}
+
+.doubao-guide-header {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-4);
+}
+
+.doubao-guide-header h3 {
+  margin: 0;
+  color: var(--nk-ink);
+  font: var(--nk-type-title);
+  letter-spacing: calc(var(--nk-ls, 1) * .05em);
+}
+
+.doubao-guide-close {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--nk-surface-2);
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-xl);
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color var(--nk-t-base) ease, color var(--nk-t-base) ease,
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+.doubao-guide-close:hover {
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink-base);
+}
+
+.doubao-guide-close:active {
+  transform: scale(var(--nk-press-sm));
+}
+
+.doubao-guide-body {
+  min-height: 0;
+  margin: var(--nk-s-4) 0 var(--nk-s-5);
+  overflow-y: auto;
+}
+
+.doubao-guide-lead {
+  margin: 0 0 var(--nk-s-4);
+  padding: 11px 14px;
+  border-radius: var(--nk-r-ctl);
+  border-inline-start: 2.5px solid var(--nk-primary);
+  background: var(--nk-surface-2);
+  color: var(--nk-ink);
+  font: var(--nk-fw-text) var(--nk-fs-sm)/1.6 var(--nk-font);
+  letter-spacing: var(--nk-track);
+}
+
+.doubao-guide-steps {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: doubao-step;
+  color: var(--nk-ink);
+  font: var(--nk-fw-text) var(--nk-fs-sm)/1.6 var(--nk-font);
+  letter-spacing: var(--nk-track);
+}
+
+.doubao-guide-steps li {
+  counter-increment: doubao-step;
+  position: relative;
+  min-height: 44px;
+  padding: 10px 14px 10px 50px;
+  border-radius: var(--nk-r-ctl);
+  border: 1px solid var(--nk-line);
+  background: var(--nk-surface-2);
+}
+
+.doubao-guide-steps li::before {
+  content: counter(doubao-step);
+  position: absolute;
+  left: 14px;
+  top: 10px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--nk-primary-soft);
+  color: var(--nk-ink);
+  font: 500 var(--nk-fs-xs)/1 var(--nk-font-num);
+}
+
+.doubao-guide-footer {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--nk-s-3);
+}
+
+.doubao-guide-console-link,
+.doubao-guide-console-link:hover {
+  text-decoration: none;
+}
+
+.doubao-guide-footer .nk-btn--primary {
+  min-width: 112px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .voice-register-main,
   .voice-list-section,
@@ -1925,7 +2220,10 @@ button.api-provider-dropdown-option:disabled {
   .api-provider-dropdown-menu,
   .api-provider-dropdown-arrow,
   .voice-list-refresh-status,
-  .voice-list-refresh-status[hidden] {
+  .voice-list-refresh-status[hidden],
+  .vc-warn-tip-pop,
+  .doubao-guide-dialog,
+  .doubao-guide-dialog::backdrop {
     transition: none !important;
   }
 }

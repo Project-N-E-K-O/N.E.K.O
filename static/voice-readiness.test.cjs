@@ -423,7 +423,7 @@ test('resource loading acknowledges the click before reservation and shows actua
     const pending = button.emit('click');
     try {
         assert.equal(card.classList.contains('is-loading-resources'), true, 'feedback appears before the server reserves an operation');
-        assert.equal(button.textContent, 'Checking and loading…');
+        assert.equal(button.textContent, 'Checking…');
         assert.equal(button.disabled, true);
         assert.equal(progress.hidden, false);
         assert.match(h.elements.get('voice-identity-resource-message').textContent, /Preparing voice resources/);
@@ -441,7 +441,7 @@ test('resource loading acknowledges the click before reservation and shows actua
     assert.equal(card.classList.contains('is-loading-resources'), false);
     assert.equal(progress.hidden, true);
     assert.equal(button.disabled, false);
-    assert.equal(button.textContent, 'Check and load resources');
+    assert.equal(button.textContent, 'Check resources');
     assert.match(h.elements.get('voice-identity-resource-summary').textContent, /Select your microphone/);
 });
 

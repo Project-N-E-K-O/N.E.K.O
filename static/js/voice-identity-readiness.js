@@ -264,7 +264,7 @@
             }
             const prepareKey = preparing ? 'voiceIdentity.resourcePreparing' : 'voiceIdentity.resourcePrepare';
             el.prepare.setAttribute('data-i18n', prepareKey);
-            el.prepare.textContent = t(prepareKey, preparing ? 'Checking and loading…' : 'Check and load resources');
+            el.prepare.textContent = t(prepareKey, preparing ? 'Checking…' : 'Check resources');
             el.prepare.classList.toggle('is-loading', !!preparing);
             el.repair.textContent = t(repairing ? 'voiceIdentity.resourceRepairing' : 'voiceIdentity.resourceRepairButton', repairing ? 'Repairing resources…' : 'Repair resources');
             el.repair.setAttribute('data-i18n', repairing ? 'voiceIdentity.resourceRepairing' : 'voiceIdentity.resourceRepairButton');
@@ -357,9 +357,12 @@
                             ? ['voiceIdentity.wakeNeedsRepair', 'Wake word components are missing or unavailable. Select “Repair resources”.']
                             : wakeModelDownloadable()
                                 ? ['voiceIdentity.wakeNeedsModel', 'Wake word is on. Download the wake-word model.']
-                                : ['voiceIdentity.wakeNeedsResources', 'Wake word is on. Check and load its components.'];
+                                : ['voiceIdentity.wakeNeedsResources', 'Wake word is on. Check resources first.'];
                 const text = !resources ? '' : t(key, fallback);
-                if (wakeSummary.textContent !== text) wakeSummary.textContent = text;
+                if (wakeSummary.textContent !== text) {
+                    wakeSummary.textContent = text;
+                    if (root.NekoUI && typeof root.NekoUI.highlightActionRefs === 'function') root.NekoUI.highlightActionRefs(wakeSummary);
+                }
             }
             const downloadHelp = document.getElementById('voice-identity-download-help');
             if (downloadHelp) {
@@ -457,6 +460,17 @@
             }
             return details.join('\n');
         }
+        function renderResourceList(entries) {
+            el.resources.replaceChildren();
+            Object.entries(entries || {}).forEach(([name, value]) => {
+                const item = document.createElement('li');
+                const status = value && value.state || 'unavailable';
+                item.textContent = resourceText(name, value);
+                if (typeof item.setAttribute === 'function') item.setAttribute('data-state', status);
+                if (value && value.reason && item.classList && typeof item.classList.toggle === 'function') item.classList.toggle('has-reason', true);
+                el.resources.appendChild(item);
+            });
+        }
         async function refreshResources() {
             const at = epoch;
             const sequence = ++resourceSequence;
@@ -477,12 +491,7 @@
                 const ownedResourceAction = pending && resourceFeedback && resourceFeedback.epoch === epoch && !hooks.enrolling();
                 if (!ownedResourceAction) invalidate('voiceIdentity.inputChanged');
             }
-            el.resources.replaceChildren();
-            Object.entries(payload.resources || {}).forEach(([name, value]) => {
-                const item = document.createElement('li');
-                item.textContent = resourceText(name, value);
-                el.resources.appendChild(item);
-            });
+            renderResourceList(payload.resources);
             render();
         }
         async function inactiveTicket(id, at) {
@@ -854,8 +863,7 @@
             if (fallbackShown) el['input-notice'].textContent = t('voiceIdentity.inputFallback', 'Selected microphone unavailable. Using the displayed device; repeat the input test.');
             if (currentMessage) message(currentMessage.key, currentMessage.fallback, currentMessage.error);
             if (resources) {
-                el.resources.replaceChildren();
-                Object.entries(resources.resources || {}).forEach(([name, value]) => { const item = document.createElement('li'); item.textContent = resourceText(name, value); el.resources.appendChild(item); });
+                renderResourceList(resources.resources);
             }
             enumerate().catch(() => {}); render();
         });
