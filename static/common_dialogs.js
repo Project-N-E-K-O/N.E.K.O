@@ -46,6 +46,16 @@
         window.renderMiniMarkdown = renderMiniMarkdown;
     }
 
+    // 这一页的共用弹窗是不是晴窗 / 星辉的样子（规则在 static/css/neko-ui.css 的「共用弹窗」一节）：
+    // 独立窗口页面（body.nk-standalone-page）、首页和聊天窗（body.nk-dialogs）。别的页面是旧样子，
+    // 点确认后不等点亮动效，直接关。
+    const STELLAR_DIALOG_BODY_CLASSES = ['nk-standalone-page', 'nk-dialogs'];
+    function usesStellarDialogs() {
+        const classList = document.body && document.body.classList;
+        if (!classList || typeof classList.contains !== 'function') return false;
+        return STELLAR_DIALOG_BODY_CLASSES.some((name) => classList.contains(name));
+    }
+
     function applyModalTextContent(node, text, format) {
         if (!node) {
             return;
@@ -1193,15 +1203,9 @@
                         resolve(value);
                     }, 200);
                 };
-                const isStandalonePage = !!(
-                    document.body
-                    && document.body.classList
-                    && typeof document.body.classList.contains === 'function'
-                    && document.body.classList.contains('nk-standalone-page')
-                );
                 const isMultiButtonDialog = footer.querySelectorAll('.modal-btn').length > 1;
                 if (
-                    isStandalonePage
+                    usesStellarDialogs()
                     && isMultiButtonDialog
                     && modalConfig.type !== 'alert'
                     && triggerBtn
@@ -1239,7 +1243,8 @@
                 footer.appendChild(okBtn);
             } else if (modalConfig.type === 'confirm') {
                 const cancelBtn = document.createElement('button');
-                cancelBtn.className = 'modal-btn modal-btn-secondary';
+                // 取消是退出的动作：晴窗 / 星辉里只有字（modal-btn-ghost）；旧样子的页面不认识这个类，照旧是次按钮
+                cancelBtn.className = 'modal-btn modal-btn-secondary modal-btn-ghost';
                 let cancelText = modalConfig.cancelText;
                 if (!cancelText) {
                     cancelText = safeT('common.cancel', '取消');
@@ -1263,7 +1268,8 @@
                 footer.appendChild(okBtn);
             } else if (modalConfig.type === 'prompt') {
                 const cancelBtn = document.createElement('button');
-                cancelBtn.className = 'modal-btn modal-btn-secondary';
+                // 取消是退出的动作：晴窗 / 星辉里只有字（modal-btn-ghost）；旧样子的页面不认识这个类，照旧是次按钮
+                cancelBtn.className = 'modal-btn modal-btn-secondary modal-btn-ghost';
                 cancelBtn.textContent = modalConfig.cancelText || safeT('common.cancel', '取消');
                 cancelBtn.onclick = () => {
                     finish(null);

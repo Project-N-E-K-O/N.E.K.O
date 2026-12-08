@@ -1571,6 +1571,322 @@ body.nk-standalone-page,
 .nk-dialog { width: min(480px, calc(100vw - 32px)); padding: var(--nk-s-6); }
 .nk-dialog__actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: var(--nk-s-6); }
 
+/* ---------- 共用弹窗（static/common_dialogs.js：showAlert / showConfirm / showPrompt / showDecisionPrompt） ----------
+   弹窗的结构和旧样子写在 common_dialogs.js 里，哪个页面都能用；这里把它画成晴窗 / 星辉的样子。
+   只在两种页面生效：独立窗口页面（body.nk-standalone-page）、首页和聊天窗（body.nk-dialogs）。
+   没加载这份样式库的页面，或者 body 上没有这两个类的页面，弹窗保持旧样子。
+   保留 Theme Studio 的 --nts-* 覆盖点和原来最高的层级。
+   夜间的 dark-mode.css 里有一批针对 .modal-* 的规则，悬停那几条比这里的常态写得重：悬停、按下里要把底色再写一遍。 */
+/* 遮罩：只管里面真有共用弹窗的（版本问卷只借了 .modal-overlay 这个类名，样子是它自己的） */
+body:is(.nk-standalone-page, .nk-dialogs) .modal-overlay:where(:has(> .modal-dialog)) {
+  background: var(--nts-overlay-bg, var(--nk-scrim));
+  -webkit-backdrop-filter: blur(6px);
+          backdrop-filter: blur(6px);
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog {
+  box-sizing: border-box;   /* 宽度、按钮的高度都按连边算。独立页、首页、聊天窗各自有一条全局规则让它们本来就是这样，这里写明，不靠别的样式表 */
+  width: min(460px, calc(100vw - 32px));
+  max-width: 100%;
+  border-radius: var(--nts-modal-radius, var(--nk-r-panel));
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  background: var(--nts-modal-bg, var(--nk-surface-solid));
+  color: var(--nts-modal-text, var(--nk-ink));
+  box-shadow: var(--nk-shadow-2);
+  font-family: var(--nk-font);
+  animation: nk-rise var(--nk-t-base) var(--nk-ease) backwards;
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-header {
+  padding: var(--nk-s-5) var(--nk-s-6) var(--nk-s-3);
+  border-bottom: 1px solid var(--nk-line);
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-title {
+  margin: 0;
+  color: var(--nts-modal-text, var(--nk-ink));
+  font: var(--nk-type-card);
+  letter-spacing: var(--nk-type-card-track);
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-body {
+  padding: var(--nk-s-5) var(--nk-s-6);
+  color: var(--nts-modal-text, var(--nk-ink-2));
+  font: var(--nk-fw-text) var(--nk-fs-md)/1.65 var(--nk-font);
+  letter-spacing: var(--nk-track);
+}
+
+/* 正文下面的小字说明：脚本给它写了内联的颜色，只能这样盖 */
+body:is(.nk-standalone-page, .nk-dialogs) .modal-note {
+  color: var(--nk-ink-3) !important;
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-input {
+  border-radius: var(--nk-r-ctl);
+  border: var(--nk-stroke) solid var(--nk-edge);
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink);
+  font: var(--nk-fw-text) var(--nk-fs-md)/1.4 var(--nk-font);
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-input:focus {
+  border-color: var(--nk-primary);
+  box-shadow: 0 0 0 4px var(--nk-primary-soft);
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-footer {
+  padding: var(--nk-s-3) var(--nk-s-6) var(--nk-s-5);
+  gap: var(--nk-s-3);
+  border-top: 1px solid var(--nk-line);
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-btn {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 96px;
+  height: 40px;
+  padding: 0 20px;
+  border-radius: var(--nk-r-pill);
+  border: var(--nk-stroke) solid transparent;
+  font: 500 var(--nk-fs-md)/1 var(--nk-font);
+  letter-spacing: calc(var(--nk-ls, 1) * .12em);
+  text-indent: calc(var(--nk-ls, 1) * .06em);
+  transition: transform var(--nk-t-fast) var(--nk-ease), filter var(--nk-t-base) var(--nk-ease),
+    background-color var(--nk-t-base) ease, border-color var(--nk-t-base) ease, box-shadow var(--nk-t-base) ease;
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-btn:active {
+  transform: scale(var(--nk-press));
+}
+
+/* 确认：主按钮，点亮的底，右上角一颗星 */
+body:is(.nk-standalone-page, .nk-dialogs) .modal-btn-primary {
+  position: relative;
+  border-top-right-radius: 0;
+  background: var(--nk-lit) border-box;
+  color: var(--nk-on-lit);
+  box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-btn-primary::after {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  top: calc(-9px - var(--nk-stroke));
+  right: calc(-9px - var(--nk-stroke));
+  width: 18px;
+  height: 18px;
+  background: var(--nk-star-corner);
+  scale: var(--nk-star-scale);
+  -webkit-mask: var(--nk-star-mask) center / contain no-repeat;
+          mask: var(--nk-star-mask) center / contain no-repeat;
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-btn-primary:hover {
+  background: var(--nk-lit) border-box;
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring), var(--nk-lit-shadow), var(--nk-lit-glow);
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-btn-primary.is-just-lit::after {
+  animation: var(--nk-star-fx, nk-twinkle) var(--nk-t-glow) var(--nk-ease) both;
+}
+
+/* 几个选项里不是主按钮的那些：次按钮 */
+body:is(.nk-standalone-page, .nk-dialogs) .modal-btn-secondary {
+  background: var(--nk-surface-2);
+  color: var(--nk-primary-ink-base);
+  border-color: var(--nk-edge);
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-btn-secondary:hover {
+  background: var(--nk-surface-2);
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring);
+}
+
+/* 取消、关闭这类退出的动作：只有字（总纲 4.2）。写在次按钮后面：这颗按钮同时带着 modal-btn-secondary，旧样子的页面靠它 */
+body:is(.nk-standalone-page, .nk-dialogs) :is(.modal-btn-ghost, .modal-btn-link) {
+  background: transparent;
+  color: var(--nk-ink-2);
+  border-color: transparent;
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) :is(.modal-btn-ghost, .modal-btn-link):hover {
+  background: var(--nk-primary-soft);
+  filter: none;
+  box-shadow: none;
+}
+
+/* 删了找不回来的动作：危险按钮 */
+body:is(.nk-standalone-page, .nk-dialogs) .modal-btn-danger {
+  background: var(--nk-danger-soft);
+  color: var(--nk-danger);
+  border-color: transparent;
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-btn-danger:hover {
+  background: var(--nk-danger-hover-bg);
+  color: var(--nk-danger-hover-ink, var(--nk-danger));
+  filter: var(--nk-danger-hover-filter, var(--nk-hover));
+  box-shadow: var(--nk-hover-ring);
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-btn-danger:active {
+  background: var(--nk-danger-active-bg);
+  color: var(--nk-danger-active-ink, var(--nk-danger));
+  filter: var(--nk-danger-active-filter, var(--nk-hover));
+}
+
+/* 键盘焦点框跟主题走。common_dialogs.js 自带的 .modal-btn:focus 是一圈写死的蓝色光晕，
+   夜间那条全局规则（dark-mode.css）还会把聚焦的按钮和输入框画成天蓝；前面的 :root 是为了盖过它。
+   输入框的焦点已经画在描边和外面那一圈上（上面的 .modal-input:focus），不再另画轮廓 */
+:root body:is(.nk-standalone-page, .nk-dialogs) .modal-btn:not(.modal-btn-primary):focus:not(:hover) {
+  box-shadow: none;
+}
+
+:root body:is(.nk-standalone-page, .nk-dialogs) :is(.modal-btn, .modal-dialog):focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+}
+
+:root body:is(.nk-standalone-page, .nk-dialogs) .modal-btn-primary:focus-visible {
+  box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
+}
+
+:root body:is(.nk-standalone-page, .nk-dialogs) .modal-input:focus-visible {
+  outline: 0;
+}
+
+/* 带皮肤的两种，只写和通用弹窗不一样的地方 */
+/* 串门自我介绍的页内面板（新窗口被拦下时才出现）：照旧不铺遮罩（遮罩不接鼠标，见 index.css），比通用的宽一点；
+   提示的字用主题自己的警示色（原来写死的橙色在星辉里看不清） */
+body:is(.nk-standalone-page, .nk-dialogs) .modal-overlay.visit-persona-overlay {
+  background: transparent;
+  -webkit-backdrop-filter: none;
+          backdrop-filter: none;
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog.visit-persona {
+  width: min(500px, calc(100vw - 32px));
+  max-width: min(500px, calc(100vw - 32px));
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .visit-persona .visit-dialog-line.is-warning { color: var(--nk-warn); }
+body:is(.nk-standalone-page, .nk-dialogs) .visit-persona .visit-dialog-line.is-success { color: var(--nk-ok); }
+body:is(.nk-standalone-page, .nk-dialogs) .visit-persona .visit-dialog-line.is-muted { color: var(--nk-ink-3); }
+
+/* 开机自启的询问（autostart-retention 皮肤）：小猫和排版是它自己的（居中、大按钮、右下角一行小字），
+   这里把被通用规则改掉的排版写回来；底、字、按钮跟通用弹窗走。皮肤自己的夜间规则比通用规则写得重，颜色要在这里再点一遍 */
+body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog.modal-dialog-autostart-retention {
+  width: min(620px, calc(100vw - 72px));
+  max-width: min(620px, calc(100vw - 72px));
+  -webkit-backdrop-filter: none;
+          backdrop-filter: none;
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .modal-header {
+  padding: 22px 0 0;
+  border-bottom: 0;
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .modal-title {
+  margin: 0 0 10px;
+  color: var(--nk-ink);
+  font: var(--nk-type-page-title);
+  letter-spacing: var(--nk-type-page-title-track);
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .modal-body {
+  padding: 0;
+  color: var(--nk-ink-2);
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .modal-note {
+  color: var(--nk-ink-3) !important;
+  font: var(--nk-type-hint);
+  opacity: 1;
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .modal-footer {
+  padding: 38px 0 34px;
+  gap: 22px;
+  border-top: 0;
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .modal-btn:not(.modal-btn-link) {
+  min-width: 168px;
+  height: 48px;
+  padding: 0 28px;
+  font-size: var(--nk-fs-lg);
+  overflow: visible;
+}
+
+/* 皮肤原来的悬停是往上抬一下；这里和别的按钮一样，只变亮、不位移 */
+body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .modal-btn:not(.modal-btn-link):is(:hover, :focus-visible) {
+  transform: none;
+  filter: var(--nk-hover);
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .modal-btn:not(.modal-btn-link):active {
+  transform: scale(var(--nk-press));
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .modal-btn-secondary {
+  background: var(--nk-surface-2);
+  color: var(--nk-primary-ink-base);
+  border-color: var(--nk-edge);
+  box-shadow: none;
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .modal-btn-secondary:hover {
+  box-shadow: var(--nk-hover-ring);
+}
+
+/* 右下角那一行小字（「不再提示」）：只有字 */
+body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .modal-btn-link {
+  min-width: 0;
+  height: auto;
+  padding: 4px 2px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+  text-indent: 0;
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .modal-btn-link:is(:hover, :focus-visible) {
+  background: none;
+  color: var(--nk-ink);
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .modal-btn-link:active {
+  transform: none;
+}
+
+@media (max-width: 560px) {
+  body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .modal-btn:not(.modal-btn-link) {
+    width: 100%;
+    min-width: 0;
+  }
+
+  /* 窄窗口里这行小字是靠位移居中的，按下时不能把位移丢掉 */
+  body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .modal-btn-link:active {
+    transform: translateX(50%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog {
+    animation: none !important;
+  }
+}
+
 .nk-tip {
   display: inline-block; padding: 6px 10px; border-radius: 10px;
   background: var(--nk-ink); color: var(--nk-ink-inverse); font-size: var(--nk-fs-xs); font-weight: 600;
@@ -1822,7 +2138,7 @@ body.nk-standalone-page,
 /* 已经处于点亮态的主按钮被点击时，保留底层完整 --nk-lit 渐变（避免白字短暂落在空白底上），
    由同源 nk-wash 的 90deg 水平柔光完整漫过按钮表面，星辉则照常走 nk-flare + 迸星芒 + 散开星点。 */
 :root .nk-btn--primary.is-just-lit,
-body.nk-standalone-page .modal-btn-primary.is-just-lit {
+body:is(.nk-standalone-page, .nk-dialogs) .modal-btn-primary.is-just-lit {
   background-size: calc(var(--nk-wash-front-w) * 1.6) 100%, 100% 100% !important;
   background-position: calc(var(--nk-wash) * 100% + (var(--nk-wash) - .5) * var(--nk-wash-front-w) * 1.6) 0, 0 0 !important;
   transition: opacity var(--nk-t-base) var(--nk-ease), transform var(--nk-t-fast) var(--nk-ease) !important;

@@ -280,12 +280,12 @@
                 if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(() => window.requestAnimationFrame(verifySeg));
                 else setTimeout(verifySeg, 40);
             } else {
-                const isStandalonePage = !!(
-                    document.body
-                    && document.body.classList
-                    && document.body.classList.contains('nk-standalone-page')
-                );
-                const primarySelector = isStandalonePage
+                // 共用弹窗（common_dialogs.js）的主按钮：只有弹窗是晴窗 / 星辉样子的页面才点亮，
+                // 也就是独立窗口页面（nk-standalone-page）、首页和聊天窗（nk-dialogs）；和 common_dialogs.js 里的判断是同一份名单
+                const bodyClasses = document.body && document.body.classList;
+                const stellarDialogs = !!bodyClasses
+                    && (bodyClasses.contains('nk-standalone-page') || bodyClasses.contains('nk-dialogs'));
+                const primarySelector = stellarDialogs
                     ? '.nk-btn--primary, .nk-starcorner, .modal-btn-primary'
                     : '.nk-btn--primary, .nk-starcorner';
                 const btn = target.closest(primarySelector);
