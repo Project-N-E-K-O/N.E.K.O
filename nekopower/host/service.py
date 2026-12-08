@@ -120,6 +120,7 @@ from nekopower.host.usage_limit import UsageLimitStore
 from nekopower.host.wakes import SessionWakes
 
 logger = logging.getLogger(__name__)
+_PR_WORKTREE_SHUTDOWN_WAIT_SECONDS = 5.0
 
 
 async def configured_task_agent_model() -> dict[str, Any] | None:
@@ -685,9 +686,16 @@ class NekoPowerHost:
 
     async def _stop_pr_worktree_watch(self) -> None:
         task = self._pr_worktree_watch
-        if task is not None:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+        if task is None:
+            return
+        task.cancel()
+        done, _ = await asyncio.wait({task}, timeout=_PR_WORKTREE_SHUTDOWN_WAIT_SECONDS)
+        if not done:
+            # Cancellation leaves any file operation holding its worktree reservation until it returns.
+            logger.warning("PR worktree watch is still finishing after the host shutdown wait")
+            return
+        if not task.cancelled():
+            task.result()
 
     async def _look_at_trees_left(self) -> None:
         try:

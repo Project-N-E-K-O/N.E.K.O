@@ -8342,8 +8342,10 @@ class TaskAgentManager(
         async def fail_queued() -> None:
             for commission_id in queued:
                 self._resume.pop(commission_id, None)
-                # Refused for one that was stopped meanwhile, and rightly so.
-                await self._ledger.transition(commission_id, "failed", reason=_SHUT_DOWN_REASON)
+                # PR recovery can park a queued commission before this list is drained.
+                await self._ledger.transition(
+                    commission_id, "failed", reason=_SHUT_DOWN_REASON, only_from=("queued",),
+                )
 
         async def fail_open(commission_id: str) -> None:
             commission = await self._ledger.get(commission_id)

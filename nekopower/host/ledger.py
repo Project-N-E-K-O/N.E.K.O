@@ -3033,6 +3033,7 @@ class Ledger:
         *,
         unless_waiting_in_tree: bool = False,
         reviewed_pr_tree: str | None = None,
+        waiting_for_project_pr: bool = False,
     ) -> Transition:
         if status not in STATUSES:
             raise ValueError(f"unknown status {status!r}")
@@ -3047,7 +3048,7 @@ class Ledger:
         if only_from is not None and current.status not in only_from:
             return Transition(False, current, current.status, f"{current.status}, not {sorted(only_from)}")
         if (
-            status in ("queued", "working") and current.status in ("blocked", "failed")
+            status in ("queued", "working") and current.status in ("blocked", "failed", "queued")
             and self._awaits_project_pr(conn, commission_id, current.workdir)
         ):
             return Transition(False, current, current.status, "its project pull request is still under review")
@@ -3063,13 +3064,14 @@ class Ledger:
         if reviewed_pr_tree is not None:
             tree = _tree(conn.execute("SELECT * FROM worktrees WHERE id = ?", (reviewed_pr_tree,)).fetchone())
             closes_pr = (
-                current.status == "blocked" and status in ("done", "cancelled")
+                current.status in ("blocked", "failed") and status in ("done", "cancelled")
                 and tree is not None and tree.state == TREE_WAITING_FOR_PR and bool(tree.pr_url)
                 and tree.commission_id == commission_id and same_directory(current.workdir, tree.workdir)
             )
             if not closes_pr:
                 return Transition(False, current, current.status, "commission no longer waits for this pull request")
-        if status not in ALLOWED_TRANSITIONS[current.status] and not closes_pr:
+        waits_for_pr = waiting_for_project_pr and status == "blocked" and current.status in ("failed", "queued")
+        if status not in ALLOWED_TRANSITIONS[current.status] and not (closes_pr or waits_for_pr):
             refusal = f"{current.status} cannot become {status}"
             self._event(conn, commission_id, "transition_refused", {"from": current.status, "to": status, "reason": reason})
             return Transition(False, current, current.status, refusal)
@@ -3244,7 +3246,7 @@ class Ledger:
         work in it, and does not wait for the user. Neither refusal is
         noted as an event.
 
-        With ``reviewed_pr_tree``, the move settles only a blocked commission
+        With ``reviewed_pr_tree``, the move settles only a blocked or failed commission
         whose own worktree still awaits the pull request's outcome.
         ``keep_reviewed_pr`` transfers that worktree to the user in the same
         transaction as the commission's settlement.
@@ -4258,6 +4260,25 @@ class Ledger:
             return _tree(conn.execute("SELECT * FROM worktrees WHERE id = ?", (tree_id,)).fetchone())
 
         return await self.run(work)
+
+    async def record_project_pr(self, tree: Tree, pr_url: str) -> None:
+        """Track a delivered project PR and park its interrupted task in the same transaction."""
+        def work(conn: sqlite3.Connection) -> None:
+            saved = conn.execute(
+                "UPDATE worktrees SET state = ?, reason = '', pr_url = ?, updated_at = ? "
+                "WHERE id = ? AND state = ? AND updated_at = ? AND pr_repository <> ''",
+                (TREE_WAITING_FOR_PR, pr_url, self._clock(), tree.id, tree.state, tree.updated_at),
+            )
+            if not saved.rowcount or tree.commission_id is None:
+                return
+            current = conn.execute("SELECT workdir FROM commissions WHERE id = ?", (tree.commission_id,)).fetchone()
+            if current is not None and same_directory(current["workdir"], tree.workdir):
+                self._transition(
+                    conn, tree.commission_id, "blocked", "its project pull request is under review",
+                    {}, only_from=frozenset({"failed", "queued"}), waiting_for_project_pr=True,
+                )
+
+        await self.run(work)
 
     async def drop_tree(self, tree_id: str) -> bool:
         """Take a git worktree off the record; returns whether it was there."""

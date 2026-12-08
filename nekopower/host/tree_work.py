@@ -2861,9 +2861,7 @@ class TreeWork:
                 )
                 await self._capture_landed_diff(row, handle, commission, result)
             if row.pr_repository and result.pr_url:
-                await self._ledger.update_tree(
-                    row.id, state=TREE_WAITING_FOR_PR, reason="", pr_url=result.pr_url,
-                )
+                await self._ledger.record_project_pr(row, result.pr_url)
                 return answer
             pending_detail = await self._pending_delivery_detail(row, handle)
             if pending_detail is not None:
@@ -3745,14 +3743,14 @@ class TreeWork:
             return True
         if commission.status in UNDER_WAY_STATUSES:
             return False
-        if commission.status == "blocked":
+        if commission.status in ("blocked", "failed"):
             text = await self._pr_outcome_text(row, outcome)
             stopped = outcome == "stopped"
             reason = "the user stopped tracking its pull request" if stopped else f"its pull request was {outcome}"
             settled = await self._end(
                 commission.id, "done" if outcome == "merged" else "cancelled",
                 reason=reason, text=text, quiet=True, report_cancelled=outcome == "closed",
-                result_summary=self._summary(text), only_from=("blocked",),
+                result_summary=self._summary(text), only_from=("blocked", "failed"),
                 reviewed_pr_tree=row.id, keep_reviewed_pr=stopped,
             )
             if not settled:
@@ -3814,13 +3812,13 @@ class TreeWork:
     async def _restore_reviewing_tree(self, row: Tree, handle: Any) -> bool:
         """Recover the PR's URL if Git recorded delivery before the host could record it."""
         pr_url = await self.worktrees.delivered_pr_url(handle)
-        if not pr_url or pr_url == row.pr_url:
+        if not pr_url or (pr_url == row.pr_url and row.state != "landing"):
             return False
         if not await self._tree_pr_delivery(row, pr_url):
             await self._note_tree_event(
                 row.commission_id, "landed", {"tree": row.id, "pr_url": pr_url, "by": "user"},
             )
-        await self._ledger.update_tree(row.id, state=TREE_WAITING_FOR_PR, reason="", pr_url=pr_url)
+        await self._ledger.record_project_pr(row, pr_url)
         return True
 
     async def _tree_pr_delivery(self, row: Tree, pr_url: str) -> dict[str, Any]:
