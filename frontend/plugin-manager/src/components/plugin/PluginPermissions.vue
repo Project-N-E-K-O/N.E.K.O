@@ -8,7 +8,7 @@
     </div>
     <template v-else>
       <header v-if="!noPermission" class="perm-summary" data-test="summary">
-        <strong>
+        <strong class="perm-summary__text nk-capbox">
           <span>{{ t('pluginConsent.tab.summary.granted') }}</span>
           <span class="perm-summary__count">{{ panel.counts.granted }} / {{ panel.counts.total }}</span>
           <template v-if="panel.counts.undecided">
@@ -983,6 +983,11 @@ const RowFacts = defineComponent({
   width: 3px;
   background: var(--nk-warn);
   pointer-events: none;
+}
+.perm-summary__text {
+  min-width: 0;
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-type-row-track);
 }
 .perm-summary__count {
   margin-left: var(--nk-s-1);

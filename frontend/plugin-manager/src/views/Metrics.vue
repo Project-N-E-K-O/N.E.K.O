@@ -113,7 +113,8 @@ onUnmounted(() => {
 
 <style scoped>
 .metrics-page {
-  padding: 0;
+  padding: var(--content-padding);
+  box-sizing: border-box;
 }
 
 .card-header {
@@ -126,5 +127,11 @@ onUnmounted(() => {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(400px, 1fr));
   gap: 16px;
+}
+
+@media (max-width: 640px) {
+  .metrics-page {
+    padding: var(--content-padding-compact);
+  }
 }
 </style>
