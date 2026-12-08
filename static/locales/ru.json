@@ -4588,7 +4588,7 @@
             "frameRateLow": "30fps",
             "frameRateMedium": "45fps",
             "frameRateHigh": "60fps",
-            "frameRateUnlimited": "Без ограничений(VSync)",
+            "frameRateUnlimited": "Без ограничений (VSync)",
             "mouseTracking": "Отслеживание мыши",
             "fullscreenTracking": "Полноэкранное отслеживание",
             "localTracking": "Локальное отслеживание",
