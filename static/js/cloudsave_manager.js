@@ -17,12 +17,16 @@
 
     const WARNING_MESSAGES = {
         local_resource_missing_on_this_device: {
+            titleKey: 'cloudsave.scopePrefix.localMissing',
+            titleFallback: 'Local resources are missing',
             key: 'cloudsave.warning.local_resource_missing_on_this_device',
-            fallback: 'Local resources are already missing on this device. Restore them using the source guidance above.',
+            fallback: 'Model files are missing on this device; follow the notes below to restore',
         },
         cloud_resource_may_be_missing_after_download: {
+            titleKey: 'cloudsave.scopePrefix.cloudAfterDownload',
+            titleFallback: 'When applying snapshot',
             key: 'cloudsave.warning.cloud_resource_may_be_missing_after_download',
-            fallback: 'Resources may still be missing after download. Restore the model manually based on the recorded source if needed.',
+            fallback: 'Restore model files according to their source after applying',
         },
     };
 
@@ -418,6 +422,14 @@
         } catch (error) {
             console.warn('Failed to broadcast cloud save sync:', error);
         }
+    }
+
+    function summarizeWarningTitle(code) {
+        const entry = WARNING_MESSAGES[code];
+        if (entry && entry.titleKey) {
+            return translate(entry.titleKey, entry.titleFallback);
+        }
+        return translate('common.warning', 'Warning');
     }
 
     function summarizeWarning(code) {
@@ -944,17 +956,17 @@
             });
         }
 
-        if (shouldShowLocalManualSourceGuidance(item) && !isSourceDiverged && !hasLocalImportRequired) {
+        if (shouldShowLocalManualSourceGuidance(item) && !isSourceDiverged) {
             pushGuidanceItem(guidanceItems, {
                 key: 'local-manual-source',
                 tone: 'caution',
                 title: translate(
                     'cloudsave.guidance.localManualSource.title',
-                    'This character currently uses a local or manual model',
+                    'Uses a manual model',
                 ),
                 body: translate(
                     'cloudsave.guidance.localManualSource.body',
-                    'Cloud save only syncs the character data. The current local or external model files are not included and must still be prepared manually on other devices.',
+                    'Cloud save only syncs character data, not appearance models',
                 ),
             });
         }
@@ -972,17 +984,17 @@
                     'If you replaced a model that used to be recoverable from Workshop, it now behaves like a manually imported model. After upload, other devices will still need the model files to be restored manually.',
                 ),
             });
-        } else if (shouldShowCloudManualSourceGuidance(item) && !hasCloudImportRequired) {
+        } else if (shouldShowCloudManualSourceGuidance(item)) {
             pushGuidanceItem(guidanceItems, {
                 key: 'cloud-manual-source',
                 tone: 'strong',
                 title: translate(
                     'cloudsave.guidance.cloudManualSource.title',
-                    'This cloud character currently records a local or manual model',
+                    'Cloud uses a manual model',
                 ),
                 body: translate(
                     'cloudsave.guidance.cloudManualSource.body',
-                    'Downloading this cloud character restores the character data only. The recorded local or external model files are still not included and must be prepared manually on this device.',
+                    'Cloud save only syncs character data, not appearance models',
                 ),
             });
         }
@@ -1598,7 +1610,18 @@
             visibleWarnings.forEach(code => {
                 const warning = document.createElement('div');
                 warning.className = 'cloudsave-warning';
-                warning.textContent = summarizeWarning(code);
+                warning.setAttribute('role', 'note');
+
+                const warningTitle = document.createElement('span');
+                warningTitle.className = 'cloudsave-warning-title';
+                warningTitle.textContent = summarizeWarningTitle(code);
+
+                const warningBody = document.createElement('span');
+                warningBody.className = 'cloudsave-warning-body';
+                warningBody.textContent = summarizeWarning(code);
+
+                warning.appendChild(warningTitle);
+                warning.appendChild(warningBody);
                 warnings.appendChild(warning);
             });
             details.appendChild(warnings);
@@ -1829,6 +1852,9 @@
                 'Current character: Not set',
             );
         }
+        if (currentCharacter) {
+            currentCharacter.title = currentCharacter.textContent || '';
+        }
 
         list.innerHTML = '';
         const sourceItems = Array.isArray(summary.items) ? summary.items : [];
@@ -1860,7 +1886,7 @@
                 ),
                 subtitle: translate(
                     'cloudsave.group.otherDescription',
-                    'Characters here use local imports, built-in resources, or other non-Workshop asset sources.',
+                    'Custom or non-Steam Workshop characters; model source is shown in details',
                 ),
                 items: getLocallyUpdatedItems(otherItems),
             }));
@@ -1875,7 +1901,7 @@
                 ),
                 subtitle: translate(
                     'cloudsave.group.workshopDescription',
-                    'Characters here are currently related to Steam Workshop assets on either the local side or the cloud side.',
+                    'Characters originating from Steam Workshop (model-only swaps stay in My characters)',
                 ),
                 items: getOrderedItems(workshopItems),
             }));

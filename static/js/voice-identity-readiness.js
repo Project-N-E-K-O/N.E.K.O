@@ -44,6 +44,74 @@
         if (el.gain && root.NekoUI && typeof root.NekoUI.enhanceSlider === 'function') {
             root.NekoUI.enhanceSlider(el.gain);
         }
+        let micSelectControl = null;
+        let micSelectOptionsKey = '';
+        function readMicSelectOptions() {
+            const raw = Array.from(el.microphone.options || el.microphone.children || []);
+            if (raw.length > 0) {
+                return raw.map(opt => ({ value: opt.value, label: opt.textContent || '' }));
+            }
+            return [{ value: '', label: t('voiceIdentity.inputDefault', 'System default') }];
+        }
+        function syncMicSelect({ forceOptions = false } = {}) {
+            if (!micSelectControl) return;
+            const options = readMicSelectOptions();
+            const key = JSON.stringify(options);
+            if (forceOptions || key !== micSelectOptionsKey) {
+                micSelectOptionsKey = key;
+                micSelectControl.setOptions(options);
+            }
+            const nextValue = el.microphone.value || '';
+            micSelectControl.setValue(nextValue);
+            micSelectControl.element.value = nextValue;
+            micSelectControl.setDisabled(Boolean(el.microphone.disabled));
+            if (typeof micSelectControl.element.setAttribute === 'function') {
+                micSelectControl.element.setAttribute('aria-label', t('voiceIdentity.inputSelect', '麦克风'));
+            }
+        }
+        if (el.microphone && root.NekoUI && typeof root.NekoUI.createSelect === 'function'
+            && el.microphone.parentNode && typeof el.microphone.parentNode.insertBefore === 'function') {
+            const micId = el.microphone.id || 'voice-identity-microphone';
+            const wrap = document.createElement('div');
+            wrap.className = 'mic-select-wrap';
+            el.microphone.parentNode.insertBefore(wrap, el.microphone);
+            wrap.appendChild(el.microphone);
+            el.microphone.id = micId + '-native';
+            if (el.microphone.classList && typeof el.microphone.classList.toggle === 'function') {
+                el.microphone.classList.toggle('mic-select-native', true);
+            }
+            el.microphone.tabIndex = -1;
+            el.microphone.setAttribute('aria-hidden', 'true');
+            const initialOptions = readMicSelectOptions();
+            micSelectOptionsKey = JSON.stringify(initialOptions);
+            micSelectControl = root.NekoUI.createSelect({
+                options: initialOptions,
+                value: el.microphone.value || '',
+                placeholderKey: 'voiceIdentity.inputDefault',
+                placeholder: t('voiceIdentity.inputDefault', 'System default'),
+                ariaLabelKey: 'voiceIdentity.inputSelect',
+                ariaLabel: t('voiceIdentity.inputSelect', '麦克风'),
+                disabled: Boolean(el.microphone.disabled),
+                className: 'mic-select-trigger',
+                onChange(nextValue) {
+                    if (el.microphone.disabled) return;
+                    if (el.microphone.value !== nextValue) {
+                        el.microphone.value = nextValue;
+                        if (typeof el.microphone.dispatchEvent === 'function' && typeof Event === 'function') {
+                            el.microphone.dispatchEvent(new Event('change', { bubbles: true }));
+                        } else {
+                            selectedId = nextValue;
+                            try { localStorage.setItem('neko_selected_microphone', selectedId); } catch (_) {}
+                            invalidate('voiceIdentity.inputChanged');
+                        }
+                    }
+                    syncMicSelect();
+                }
+            });
+            micSelectControl.element.id = micId;
+            micSelectControl.element.value = el.microphone.value || '';
+            wrap.appendChild(micSelectControl.element);
+        }
         const completeDialog = document.getElementById('voice-identity-resource-complete');
         const completeClose = document.getElementById('voice-identity-resource-complete-close');
         let completeNoticeTimer = null;
@@ -103,7 +171,7 @@
                     ? 'voiceIdentity.resourcesReadyForInput'
                     : resourcesKey;
             help.setAttribute('data-i18n', helpKey);
-            help.textContent = t(helpKey, RESOURCE_HINT_FALLBACKS[helpKey] || (needsAttention ? 'Check the resource status and repair the unavailable components.' : 'Resources are ready. Select your microphone and complete the input test below.'));
+            help.textContent = t(helpKey, RESOURCE_HINT_FALLBACKS[helpKey] || (needsAttention ? 'Check the resource status and repair the unavailable components' : 'Resources are ready. Select your microphone and complete the input test below'));
             const unresolved = needsAttention && repairDetails();
             if (unresolved) {
                 help.removeAttribute('data-i18n');
@@ -171,11 +239,11 @@
         try { selectedId = localStorage.getItem('neko_selected_microphone') || ''; gainDb = root.nekoMicrophoneInput.gain(localStorage.getItem('neko_mic_gain_db')); } catch (_) {}
         el.gain.value = String(gainDb);
         const RESOURCE_HINT_FALLBACKS = {
-            'voiceIdentity.resourcesChecking': 'Enrollment resources are not confirmed. Check and load them.',
+            'voiceIdentity.resourcesChecking': 'Enrollment resources are not confirmed — check and load them',
             'voiceIdentity.resourcesReady': 'Voice enrollment resources are ready',
-            'voiceIdentity.resourcesReadyWakeRepair': 'Voice enrollment resources are ready. Wake word components need repair: select “Repair resources”.',
-            'voiceIdentity.resourcesNeeded': 'Enrollment resources are not ready. Check and load resources.',
-            'voiceIdentity.resourcesNeedRepair': 'Required enrollment resources are missing or unavailable. Select “Repair resources”.'
+            'voiceIdentity.resourcesReadyWakeRepair': 'Voice enrollment resources are ready; wake word components need repair — select “Repair resources”',
+            'voiceIdentity.resourcesNeeded': 'Enrollment resources are not ready — check and load resources',
+            'voiceIdentity.resourcesNeedRepair': 'Required enrollment resources are missing or unavailable — select “Repair resources”'
         };
         // A missing or corrupt cache-managed wake model is fixed by downloading
         // a fresh bundle. A configured model directory takes precedence over
@@ -315,6 +383,13 @@
             const inputSummary = inputReady ? t('voiceIdentity.inputPassed', 'Input test passed.') + ' ' + actualLabel : '';
             if (el['input-summary'].textContent !== inputSummary) el['input-summary'].textContent = inputSummary;
             el.microphone.disabled = el.gain.disabled = !trialActive && (pending || !!operation);
+            if (micSelectControl) {
+                if (!inputSetupVisible && typeof micSelectControl.element.getAttribute === 'function'
+                    && micSelectControl.element.getAttribute('aria-expanded') === 'true') {
+                    micSelectControl.setDisabled(true);
+                }
+                syncMicSelect();
+            }
             el.test.disabled = pending || hooks.enrolling();
             el['test-cancel'].hidden = !trialActive;
             el.prepare.disabled = pending || !!operation || hooks.enrolling();
@@ -341,7 +416,7 @@
                 const text = resourceBusy
                     ? t(repairing ? 'voiceIdentity.resourceRepairing' : preparing ? 'voiceIdentity.resourcePreparing' : 'voiceIdentity.resourceOperation_running', 'Preparing resources…')
                     : guideInputNext
-                        ? t('voiceIdentity.resourcesReadyForInput', 'Resources are ready. Select your microphone and complete the input test below.')
+                        ? t('voiceIdentity.resourcesReadyForInput', 'Resources are ready. Select your microphone and complete the input test below')
                         : t(resourcesKey, RESOURCE_HINT_FALLBACKS[resourcesKey]);
                 if (summary.textContent !== text) {
                     summary.textContent = text;
@@ -401,14 +476,14 @@
                 const wakeState = name => resources && resources.resources && resources.resources[name] && resources.resources[name].state;
                 const wakeReady = wakeState('wake_model') === 'ready' && wakeState('wake_runtime') === 'ready';
                 const [key, fallback] = !resources || !resources.wake_enabled
-                    ? ['voiceIdentity.wakeOptional', 'Wake word is off. This does not block voice enrollment.']
+                    ? ['voiceIdentity.wakeOptional', 'Wake word is off; this does not block voice enrollment']
                     : wakeReady
-                        ? ['voiceIdentity.wakeReady', 'Wake word components are ready.']
+                        ? ['voiceIdentity.wakeReady', 'Wake word components are ready']
                         : wakeNeedsRepair()
-                            ? ['voiceIdentity.wakeNeedsRepair', 'Wake word components are missing or unavailable. Select “Repair resources”.']
+                            ? ['voiceIdentity.wakeNeedsRepair', 'Wake-word components are missing or unavailable and will work once repaired']
                             : wakeModelDownloadable()
-                                ? ['voiceIdentity.wakeNeedsModel', 'Wake word is on. Download the wake-word model.']
-                                : ['voiceIdentity.wakeNeedsResources', 'Wake word is on. Check resources first.'];
+                                ? ['voiceIdentity.wakeNeedsModel', 'Wake word is on — download the wake-word model']
+                                : ['voiceIdentity.wakeNeedsResources', 'Wake word is on — click “Check resources” first'];
                 const text = !resources ? '' : t(key, fallback);
                 if (wakeSummary.textContent !== text) {
                     wakeSummary.textContent = text;
@@ -474,6 +549,7 @@
                 el.microphone.appendChild(option);
             });
             el.microphone.value = selectedId;
+            syncMicSelect();
         }
         function receivedStream(info) {
             const newSnapshot = JSON.stringify({ device: info.deviceId || selectedId, gain: gainDb });
@@ -507,7 +583,7 @@
                 .filter(([name, value]) => needsRepair(name, value));
             const details = unresolved.map(([name, value]) => resourceText(name, value));
             if (unresolved.some(([name, value]) => ['campp', 'silero', 'noise_reduction'].includes(name) && value.repair_action === 'app_repair')) {
-                details.push(t('voiceIdentity.resourceAppRepairHelp', 'Check for updates in desktop Settings → About, or reinstall the application running the backend. For remote deployments, contact the service administrator.'));
+                details.push(t('voiceIdentity.resourceAppRepairHelp', 'This page cannot restore packaged CAM++, Silero, or RNNoise. Check for updates in desktop Settings → About, or reinstall N.E.K.O.; if it runs on another computer, contact the person maintaining it.'));
             }
             return details.join('\n');
         }
@@ -874,8 +950,9 @@
             inputSetupDismissed = false;
             inputSetupRequested = true;
             render();
-            el.microphone.focus({ preventScroll: true });
-            revealFocusedControlAfterExpand(el.microphone);
+            const micFocusTarget = micSelectControl ? micSelectControl.element : el.microphone;
+            micFocusTarget.focus({ preventScroll: true });
+            revealFocusedControlAfterExpand(micFocusTarget);
         });
         el['input-close'].addEventListener('click', () => {
             if (pending || operation || trialActive || hooks.enrolling()) return;
@@ -903,7 +980,7 @@
             catch (error) { if (at === epoch) { resourceFeedbackIssue = true; setResourceMessage(hooks.error(error)); } }
             finally { if (at === epoch) { pending = false; requestAbort = null; render(); } }
         });
-        el.microphone.addEventListener('change', () => { selectedId = el.microphone.value; try { localStorage.setItem('neko_selected_microphone', selectedId); } catch (_) {} invalidate('voiceIdentity.inputChanged'); });
+        el.microphone.addEventListener('change', () => { selectedId = el.microphone.value; try { localStorage.setItem('neko_selected_microphone', selectedId); } catch (_) {} syncMicSelect(); invalidate('voiceIdentity.inputChanged'); });
         el.gain.addEventListener('input', () => {
             if (el['gain-value']) el['gain-value'].textContent = displayedGainDb() + ' dB';
         });
@@ -911,6 +988,8 @@
         root.addEventListener('storage', event => {
             if (!['neko_selected_microphone', 'neko_mic_gain_db', 'neko_noise_reduction'].includes(event.key)) return;
             try { selectedId = localStorage.getItem('neko_selected_microphone') || ''; gainDb = root.nekoMicrophoneInput.gain(localStorage.getItem('neko_mic_gain_db')); } catch (_) {}
+            el.microphone.value = selectedId;
+            syncMicSelect();
             el.gain.value = String(gainDb);
             if (hooks.enrolling()) {
                 enumerate().catch(() => {});
@@ -934,6 +1013,7 @@
             if (resources) {
                 renderResourceList(resources.resources);
             }
+            syncMicSelect({ forceOptions: true });
             enumerate().catch(() => {}); render();
         });
         if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) navigator.mediaDevices.addEventListener('devicechange', async () => {

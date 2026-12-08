@@ -1034,3 +1034,73 @@ test('collapsing voice clone form rows sync inert with display:none', () => {
     assert.equal(els.vllmRefTextRow.style.display, '');
     assert.equal(els.vllmRefTextRow.inert, false);
 });
+
+test('remote voice rows preserve full ID with middle-ellipsis tail, atomic date/time spans, and clamped status span', async () => {
+    const h = harness();
+    h.window.RemoteVoiceManager.openImport();
+    h.resolve(0, h.ctx);
+    await tick();
+    h.resolve(1, {
+        success: true,
+        voices: [
+            {
+                voice_id: 'cosyvoice-v2-demo-01',
+                name: '晓涵',
+                created_at: '2026-04-01T14:30:00Z',
+                status: 'ready',
+            },
+            {
+                voice_id: 'cosyvoice-v3-plus-prod-account-2026-demo-02',
+                name: '星河音色',
+                created_at: '2026-04-01T21:45:00Z',
+                status: 'processing',
+            },
+            {
+                voice_id: 'S_xeC2CDp72',
+                name: '豆包音色',
+                created_at: null,
+                status: 'unavailable',
+            },
+        ],
+    });
+    await tick();
+
+    const rows = h.panel().querySelectorAll('tbody')[0].children;
+    assert.equal(rows.length, 3);
+
+    // Row 0: common ID splits at '-demo-01' while keeping exact textContent and title
+    const id0 = rows[0].children[2];
+    assert.equal(id0.textContent, 'cosyvoice-v2-demo-01');
+    assert.equal(id0.title, 'cosyvoice-v2-demo-01');
+    assert.equal(id0.querySelector('.remote-voice-id-head').textContent, 'cosyvoice-v2');
+    assert.equal(id0.querySelector('.remote-voice-id-tail').textContent, '-demo-01');
+
+    // Row 1: very long ID keeps distinguishing '-demo-02' tail and full textContent/title
+    const id1 = rows[1].children[2];
+    assert.equal(id1.textContent, 'cosyvoice-v3-plus-prod-account-2026-demo-02');
+    assert.equal(id1.title, 'cosyvoice-v3-plus-prod-account-2026-demo-02');
+    assert.equal(id1.querySelector('.remote-voice-id-tail').textContent, '-demo-02');
+
+    // Row 2: short ID (<= 12 chars) renders flat without split spans
+    const id2 = rows[2].children[2];
+    assert.equal(id2.textContent, 'S_xeC2CDp72');
+    assert.equal(id2.querySelector('.remote-voice-id-tail'), null);
+
+    // Created At splits valid timestamps into atomic date + time spans (keeping AM/PM glued with NBSP)
+    const created0 = rows[0].children[3];
+    const dateSpan = created0.querySelector('.remote-voice-created-date');
+    const timeSpan = created0.querySelector('.remote-voice-created-time');
+    assert.ok(dateSpan && dateSpan.textContent.length > 0);
+    assert.ok(timeSpan && timeSpan.textContent.length > 0);
+    assert.ok(!/\s+(AM|PM)$/i.test(timeSpan.textContent) || /\u00A0(AM|PM)$/i.test(timeSpan.textContent));
+    assert.equal(rows[2].children[3].textContent, 'voice.remote.unknown');
+
+    // Status renders inside .remote-voice-status-text wrapper with full title preserved
+    const status1 = rows[1].children[4];
+    const statusText1 = status1.querySelector('.remote-voice-status-text');
+    assert.ok(statusText1);
+    assert.equal(statusText1.textContent, 'voice.remote.processing');
+    assert.equal(status1.title, 'voice.remote.processing');
+
+    h.window.RemoteVoiceManager.close();
+});

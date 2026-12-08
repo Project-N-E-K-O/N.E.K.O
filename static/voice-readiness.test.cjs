@@ -2285,3 +2285,142 @@ test('collapsing microphone setup before trial moves guidance to Microphone sett
     assert.equal(settingsBtn.classList.contains('nk-btn--secondary'), true);
     assert.equal(settingsBtn.classList.contains('nk-nudge'), false);
 });
+
+test('NekoUI.createSelect upgrades microphone selector while syncing options, change, disabled state, locale, and focus id', async () => {
+    const elements = new Map();
+    const events = new Map();
+    const storage = new Map();
+    let lang = 'zh-CN';
+    let devices = [
+        { kind: 'audioinput', deviceId: 'usb-mic', label: 'USB Studio Mic' },
+        { kind: 'audioinput', deviceId: 'unnamed-mic', label: '' }
+    ];
+    const nativeMic = element();
+    nativeMic.id = 'voice-identity-microphone';
+    const fieldParent = {
+        children: [nativeMic],
+        insertBefore(node, ref) {
+            const idx = this.children.indexOf(ref);
+            if (idx >= 0) this.children.splice(idx, 0, node);
+            else this.children.push(node);
+            node.parentNode = this;
+        }
+    };
+    nativeMic.parentNode = fieldParent;
+    nativeMic.dispatchEvent = event => { nativeMic.emit(event.type, event); return true; };
+    elements.set('voice-identity-microphone', nativeMic);
+
+    let selectOpts = null;
+    const selectTrigger = element();
+    let selectOptions = [];
+    let selectValue = '';
+    let setOptionsCalls = 0;
+    const root = {
+        crypto,
+        location: { origin: 'http://localhost:48911' },
+        opener: null,
+        nekoMicrophoneInput: input,
+        NekoUI: {
+            createSelect(opts) {
+                selectOpts = opts;
+                selectOptions = opts.options.slice();
+                selectValue = opts.value;
+                selectTrigger.disabled = Boolean(opts.disabled);
+                return {
+                    element: selectTrigger,
+                    getValue: () => selectValue,
+                    setValue(value) { selectValue = value; },
+                    setOptions(next) { setOptionsCalls++; selectOptions = next.slice(); },
+                    setDisabled(disabled) { selectTrigger.disabled = Boolean(disabled); }
+                };
+            }
+        },
+        addEventListener(name, fn) { events.set(name, fn); },
+        removeEventListener(name, fn) { if (events.get(name) === fn) events.delete(name); },
+        setTimeout,
+        clearTimeout
+    };
+    const document = {
+        documentElement: { lang },
+        getElementById(id) {
+            if (!elements.has(id)) elements.set(id, element());
+            return elements.get(id);
+        },
+        createElement: element
+    };
+    const hooks = {
+        translate: (key, fallback, values = {}) => {
+            const table = lang === 'zh-CN'
+                ? { 'voiceIdentity.inputDefault': '系统默认', 'voiceIdentity.inputUnnamed': '麦克风 {{index}}', 'voiceIdentity.inputSelect': '麦克风' }
+                : { 'voiceIdentity.inputDefault': 'System default', 'voiceIdentity.inputUnnamed': 'Microphone {{index}}', 'voiceIdentity.inputSelect': 'Microphone' };
+            const raw = table[key] || fallback;
+            return Object.entries(values).reduce((text, [name, value]) => text.replaceAll('{{' + name + '}}', String(value)), raw);
+        },
+        render() {},
+        error: error => error.message,
+        enrolling: () => false,
+        stream: () => null,
+        async microphone() {},
+        async capture() { return new ArrayBuffer(288000); },
+        pause() {},
+        stop() {},
+        cancel() {},
+        status: async () => {},
+        async request(url) {
+            if (url === '/resources') return { can_enroll: true, wake_enabled: false, resources: { campp: { state: 'ready', required: true } } };
+            if (url === '/resources/operations') return { operation_id: 'sel-op' };
+            if (url.endsWith('/sel-op')) return { state: 'succeeded', progress: 1 };
+            return {};
+        }
+    };
+    vm.runInNewContext(readinessSource, {
+        window: root,
+        document,
+        Event: class { constructor(type) { this.type = type; } },
+        navigator: { mediaDevices: { enumerateDevices: async () => devices, addEventListener() {} } },
+        localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
+        crypto, AbortController, Uint8Array, Date, Math, Promise
+    }, { filename: path.join(__dirname, 'js/voice-identity-readiness.js') });
+
+    const controller = root.createVoiceIdentityReadiness(hooks);
+    assert.ok(selectOpts);
+    assert.equal(selectTrigger.id, 'voice-identity-microphone', 'visible nk-select trigger owns the canonical focus/label id');
+    assert.equal(nativeMic.id, 'voice-identity-microphone-native');
+    assert.equal(nativeMic.classList.contains('mic-select-native'), true);
+    assert.equal(nativeMic.tabIndex, -1);
+    assert.equal(nativeMic.getAttribute('aria-hidden'), 'true');
+    assert.equal(selectOptions[0].label, '系统默认');
+
+    await controller.refreshResources();
+    await new Promise(setImmediate);
+    assert.deepEqual(JSON.parse(JSON.stringify(selectOptions)), [
+        { value: '', label: '系统默认' },
+        { value: 'usb-mic', label: 'USB Studio Mic' },
+        { value: 'unnamed-mic', label: '麦克风 1' }
+    ]);
+    const callsAfterEnum = setOptionsCalls;
+    controller.controls();
+    assert.equal(setOptionsCalls, callsAfterEnum, 'unrelated render must not rebuild options or close an open menu');
+
+    selectOpts.onChange('usb-mic');
+    assert.equal(nativeMic.value, 'usb-mic');
+    assert.equal(selectValue, 'usb-mic');
+    assert.equal(selectTrigger.value, 'usb-mic');
+    assert.equal(storage.get('neko_selected_microphone'), 'usb-mic');
+
+    lang = 'en';
+    events.get('localechange')();
+    await new Promise(setImmediate);
+    assert.deepEqual(JSON.parse(JSON.stringify(selectOptions)), [
+        { value: '', label: 'System default' },
+        { value: 'usb-mic', label: 'USB Studio Mic' },
+        { value: 'unnamed-mic', label: 'Microphone 1' }
+    ]);
+    assert.equal(selectTrigger.getAttribute('aria-label'), 'Microphone');
+
+    await elements.get('voice-identity-prepare').emit('click');
+    elements.get('voice-identity-input-close').emit('click');
+    selectTrigger.focused = false;
+    elements.get('voice-identity-input-settings').emit('click');
+    assert.equal(selectTrigger.focused, true, 'reopening microphone settings focuses the visible nk-select trigger');
+});

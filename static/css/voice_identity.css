@@ -246,7 +246,7 @@ select {
   letter-spacing: var(--nk-type-hint-track);
 }
 
-/* 使用说明按钮采用标准 .nk-btn.nk-btn--ghost.nk-btn--sm，这里仅定位置 */
+/* 使用说明按钮采用标准 .nk-btn.nk-btn--secondary.nk-btn--sm，这里仅定位置 */
 .voice-identity-guide-trigger {
   flex-shrink: 0;
   margin-inline-start: auto;
@@ -923,7 +923,40 @@ select {
   letter-spacing: var(--nk-type-row-track);
 }
 
-/* 原生 <select> 对齐 .nk-select */
+/* 麦克风下拉：优先使用 NekoUI.createSelect，保留原生 <select> 作为无 JS / 同步层 */
+.input-device-field {
+  min-width: 0;
+}
+
+.mic-select-wrap {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+}
+
+.readiness-card select.mic-select-native {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.mic-select-wrap .nk-select {
+  --nk-select-width: 100%;
+  width: 100%;
+  min-width: 0;
+  height: 40px;
+  padding: 0 12px 0 14px;
+}
+
+/* 原生 <select> 对齐 .nk-select（无 JS 回退） */
 .readiness-card select {
   appearance: none;
   -webkit-appearance: none;

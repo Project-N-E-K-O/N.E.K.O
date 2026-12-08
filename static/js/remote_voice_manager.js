@@ -273,6 +273,60 @@
         }
     }
 
+    function splitVoiceIdParts(value) {
+        const text = String(value || '');
+        if (text.length <= 12) return { head: text, tail: '' };
+        let splitAt = -1;
+        for (let len = 8; len >= 4; len--) {
+            const idx = text.length - len;
+            if (idx > 4 && (text[idx] === '-' || text[idx] === '_')) {
+                splitAt = idx;
+                break;
+            }
+        }
+        if (splitAt < 0) splitAt = text.length - 6;
+        return { head: text.slice(0, splitAt), tail: text.slice(splitAt) };
+    }
+
+    function createVoiceIdCell(voiceId) {
+        const raw = String(voiceId || '');
+        const idCell = node('td', 'remote-voice-id');
+        idCell.title = raw;
+        const { head, tail } = splitVoiceIdParts(raw);
+        if (!tail) {
+            idCell.textContent = head;
+            return idCell;
+        }
+        const inner = node('span', 'remote-voice-id-inner');
+        inner.append(
+            node('span', 'remote-voice-id-head', head),
+            node('span', 'remote-voice-id-tail', tail)
+        );
+        idCell.append(inner);
+        return idCell;
+    }
+
+    function createCreatedAtCell(createdAt) {
+        const date = createdAt ? new Date(createdAt) : null;
+        if (!date || Number.isNaN(date.getTime())) {
+            const fallback = t('unknown');
+            const unknownCell = node('td', 'remote-voice-created', fallback);
+            unknownCell.title = fallback;
+            return unknownCell;
+        }
+        const fullText = date.toLocaleString();
+        const datePart = date.toLocaleDateString();
+        const timePart = date.toLocaleTimeString().replace(/\s+(AM|PM)$/i, '\u00A0$1');
+        const dateCell = node('td', 'remote-voice-created');
+        dateCell.title = fullText;
+        dateCell.append(
+            node('span', 'remote-voice-created-date', datePart),
+            node('span', 'remote-voice-created-sep', ' '),
+            node('span', 'remote-voice-created-time', timePart)
+        );
+        return dateCell;
+    }
+
     function createVoiceRow(state, voice) {
         const row = node('tr');
         const cell = node('td');
@@ -286,18 +340,14 @@
         const nameText = voice.name || voice.voice_id;
         const nameCell = node('td', 'remote-voice-name', nameText);
         nameCell.title = nameText;
-        const idCell = node('td', 'remote-voice-id', voice.voice_id);
-        idCell.title = voice.voice_id;
+        const idCell = createVoiceIdCell(voice.voice_id);
         row.append(nameCell, idCell);
-        const date = voice.created_at ? new Date(voice.created_at) : null;
-        const dateText = date && !Number.isNaN(date.getTime()) ? date.toLocaleString() : t('unknown');
-        const dateCell = node('td', 'remote-voice-created', dateText);
-        dateCell.title = dateText;
-        row.append(dateCell);
+        row.append(createCreatedAtCell(voice.created_at));
         const statusKey = voice.imported ? 'alreadyImported' : voice.status === 'ready' ? 'ready' : voice.status === 'processing' ? 'processing' : voice.status === 'failed' ? 'failed' : voice.status === 'unavailable' ? 'unavailable' : 'unverified';
         const statusText = t(statusKey);
-        const statusCell = node('td', 'remote-voice-status-cell', statusText);
+        const statusCell = node('td', 'remote-voice-status-cell');
         statusCell.title = statusText;
+        statusCell.append(node('span', 'remote-voice-status-text', statusText));
         row.append(statusCell);
         return row;
     }

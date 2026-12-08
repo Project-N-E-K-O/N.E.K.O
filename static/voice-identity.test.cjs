@@ -2861,7 +2861,7 @@ test('filter switch upgrades via NekoUI.createSwitch while preserving ARIA attri
     assert.match(template, /class="brand-star nk-star nk-star--mark nk-star--idle"/);
     assert.equal(template.includes('brand-cat-paw'), false);
     assert.equal(template.includes('card-cat-paw'), false);
-    assert.match(template, /nk-btn--ghost nk-btn--sm" id="voice-identity-guide-open"/);
+    assert.match(template, /nk-btn--secondary nk-btn--sm" id="voice-identity-guide-open"/);
     assert.match(template, /nk-btn--secondary nk-btn--sm" id="voice-identity-input-settings"/);
     assert.equal(stylesheet.includes('nk-status-pulse'), false);
 });

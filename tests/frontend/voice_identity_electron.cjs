@@ -96,15 +96,74 @@ async function verifyInputLayout(noticeVisible) {
             document.documentElement.setAttribute('data-theme', ${JSON.stringify(theme)});
         })`);
         await resizeViewport(width, 900);
-        const layout = await win.webContents.executeJavaScript(`(async () => {
-            const rect = selector => document.querySelector(selector).getBoundingClientRect().toJSON();
-            return { device: rect('.input-device-field'), level: rect('.input-level-panel'),
-                notice: rect('#voice-identity-input-notice'), help: rect('.input-test-help'),
-                width: document.documentElement.scrollWidth, viewport: innerWidth,
-                gridRows: getComputedStyle(document.querySelector('.readiness-card')).gridTemplateRows,
-                levelRow: getComputedStyle(document.querySelector('.input-level-panel')).gridRow,
-                levelMargin: getComputedStyle(document.querySelector('.input-level-panel')).marginTop };
-        })()`);
+        // Wait for finite animations/transitions on #voice-identity-input-notice (and .readiness-card)
+        // plus 2 consecutive frames of stable bounding rect before measuring notice geometry.
+        const layout = await win.webContents.executeJavaScript(`new Promise((resolve, reject) => {
+            const card = document.querySelector('.readiness-card');
+            const notice = document.getElementById('voice-identity-input-notice');
+            const expectNotice = ${JSON.stringify(Boolean(noticeVisible))};
+            const rectOf = selector => document.querySelector(selector).getBoundingClientRect().toJSON();
+            const activeFiniteAnims = (el) => {
+                if (!el || typeof el.getAnimations !== 'function') return [];
+                return el.getAnimations({ subtree: true }).filter((a) => {
+                    if (a.playState !== 'running' && a.playState !== 'pending') return false;
+                    const timing = a.effect && typeof a.effect.getComputedTiming === 'function'
+                        ? a.effect.getComputedTiming()
+                        : null;
+                    return Boolean(timing && Number.isFinite(timing.endTime));
+                });
+            };
+            let rafId = 0;
+            let settled = false;
+            const timer = setTimeout(() => {
+                if (settled) return;
+                settled = true;
+                cancelAnimationFrame(rafId);
+                reject(new Error('verifyInputLayout timed out waiting for #voice-identity-input-notice to settle: ' + JSON.stringify({
+                    expectNotice,
+                    noticeText: notice ? notice.textContent : '',
+                    noticeRect: notice ? notice.getBoundingClientRect().toJSON() : null,
+                    activeAnims: activeFiniteAnims(notice).length,
+                })));
+            }, 12000);
+            let prev = null;
+            let stableFrames = 0;
+            const sample = () => {
+                if (settled) return;
+                const anims = activeFiniteAnims(notice).concat(activeFiniteAnims(card));
+                const nr = notice ? notice.getBoundingClientRect() : { top: 0, bottom: 0, height: 0, width: 0 };
+                const noticeReady = expectNotice ? nr.height > 0 : nr.height === 0;
+                if (anims.length === 0 && noticeReady) {
+                    const same = prev
+                        && Math.abs(nr.height - prev.height) < 0.5
+                        && Math.abs(nr.top - prev.top) < 0.5
+                        && Math.abs(nr.bottom - prev.bottom) < 0.5;
+                    stableFrames = same ? stableFrames + 1 : 1;
+                    prev = { height: nr.height, top: nr.top, bottom: nr.bottom };
+                    if (stableFrames >= 2) {
+                        settled = true;
+                        clearTimeout(timer);
+                        resolve({
+                            device: rectOf('.input-device-field'),
+                            level: rectOf('.input-level-panel'),
+                            notice: rectOf('#voice-identity-input-notice'),
+                            help: rectOf('.input-test-help'),
+                            width: document.documentElement.scrollWidth,
+                            viewport: innerWidth,
+                            gridRows: getComputedStyle(card).gridTemplateRows,
+                            levelRow: getComputedStyle(document.querySelector('.input-level-panel')).gridRow,
+                            levelMargin: getComputedStyle(document.querySelector('.input-level-panel')).marginTop,
+                        });
+                        return;
+                    }
+                } else {
+                    prev = null;
+                    stableFrames = 0;
+                }
+                rafId = requestAnimationFrame(sample);
+            };
+            rafId = requestAnimationFrame(sample);
+        })`);
         const label = `${width}px ${theme} ${language}, notice=${noticeVisible}: ${JSON.stringify(layout)}`;
         assert.equal(layout.viewport, width, label);
         assert.equal(layout.width, layout.viewport, `${label}: no horizontal overflow`);

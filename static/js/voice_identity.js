@@ -66,12 +66,12 @@
     });
 
     const READINESS_HINT_FALLBACKS = Object.freeze({
-        'voiceIdentity.setupBusy': '正在准备或检查，请稍候。',
-        'voiceIdentity.resourcesChecking': '录入资源尚未确认，请检查并加载。',
-        'voiceIdentity.resourcesNeeded': '录入资源未就绪，请检查并加载资源。',
-        'voiceIdentity.resourcesNeedRepair': '录入所需资源缺失或不可用，请点击「修复资源」。',
-        'voiceIdentity.inputTestRequired': '请先完成试录，再开始录入。',
-        'voiceIdentity.enrollmentReady': '试录与资源检查已通过，可以开始录入。'
+        'voiceIdentity.setupBusy': '正在准备或检查，请稍候',
+        'voiceIdentity.resourcesChecking': '录入资源尚未确认，请点击「检查资源」',
+        'voiceIdentity.resourcesNeeded': '录入资源未就绪，请点击「检查资源」',
+        'voiceIdentity.resourcesNeedRepair': '录入所需资源缺失或不可用，请点击「修复资源」',
+        'voiceIdentity.inputTestRequired': '请先完成试录，再开始录入',
+        'voiceIdentity.enrollmentReady': '试录与资源检查已通过，可以开始录入'
     });
 
     const state = {
@@ -690,7 +690,7 @@
             if (!hint) continue;
             hint.hidden = hidden;
             let text = '';
-            if (state.initializationError) text = translate('voiceIdentity.setupConnectionFailed', '连接失败，请点击“重试连接”。');
+            if (state.initializationError) text = translate('voiceIdentity.setupConnectionFailed', '连接失败，请点击「重试连接」');
             else if (enrollmentUnavailable) text = state.runtimeDisabled
                 ? reasonMessage() : enrollmentErrorMessage(new Error(state.effectiveReason));
             else if (pending) text = translate('voiceIdentity.setupBusy', '正在准备或检查，请稍候。');

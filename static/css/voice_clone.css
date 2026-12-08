@@ -1741,7 +1741,7 @@ body {
 .remote-voice-table td,
 .remote-voice-table--ghost th,
 .remote-voice-table--ghost td {
-  padding: 8px;
+  padding: 8px 6px;
   border-bottom: 1px solid var(--nk-line);
   vertical-align: middle;
 }
@@ -1750,8 +1750,8 @@ body {
 .remote-voice-table td:first-child,
 .remote-voice-table--ghost th:first-child,
 .remote-voice-table--ghost td:first-child {
-  width: 50px;
-  padding-inline: 6px;
+  width: 44px;
+  padding-inline: 4px;
   text-align: center;
   white-space: nowrap;
 }
@@ -1760,14 +1760,14 @@ body {
 :lang(en) .remote-voice-table td:first-child,
 :lang(en) .remote-voice-table--ghost th:first-child,
 :lang(en) .remote-voice-table--ghost td:first-child {
-  width: 64px;
+  width: 54px;
 }
 
 :lang(ru) .remote-voice-table th:first-child,
 :lang(ru) .remote-voice-table td:first-child,
 :lang(ru) .remote-voice-table--ghost th:first-child,
 :lang(ru) .remote-voice-table--ghost td:first-child {
-  width: 76px;
+  width: 68px;
 }
 
 :lang(es) .remote-voice-table th:first-child,
@@ -1778,28 +1778,42 @@ body {
 :lang(pt) .remote-voice-table td:first-child,
 :lang(pt) .remote-voice-table--ghost th:first-child,
 :lang(pt) .remote-voice-table--ghost td:first-child {
-  width: 90px;
+  width: 86px;
 }
 
 .remote-voice-table th:nth-child(2),
 .remote-voice-table td:nth-child(2),
 .remote-voice-table--ghost th:nth-child(2),
 .remote-voice-table--ghost td:nth-child(2) {
-  width: 22%;
+  width: 17%;
 }
 
 .remote-voice-table th:nth-child(3),
 .remote-voice-table td:nth-child(3),
 .remote-voice-table--ghost th:nth-child(3),
 .remote-voice-table--ghost td:nth-child(3) {
-  width: 26%;
+  width: 32%;
 }
 
 .remote-voice-table th:nth-child(4),
 .remote-voice-table td:nth-child(4),
 .remote-voice-table--ghost th:nth-child(4),
 .remote-voice-table--ghost td:nth-child(4) {
-  width: 21%;
+  width: 16%;
+}
+
+:lang(ru) .remote-voice-table th:nth-child(2),
+:lang(ru) .remote-voice-table td:nth-child(2),
+:lang(ru) .remote-voice-table--ghost th:nth-child(2),
+:lang(ru) .remote-voice-table--ghost td:nth-child(2) {
+  width: 16%;
+}
+
+:lang(ru) .remote-voice-table th:nth-child(3),
+:lang(ru) .remote-voice-table td:nth-child(3),
+:lang(ru) .remote-voice-table--ghost th:nth-child(3),
+:lang(ru) .remote-voice-table--ghost td:nth-child(3) {
+  width: 31%;
 }
 
 :lang(es) .remote-voice-table th:nth-child(2),
@@ -1810,7 +1824,7 @@ body {
 :lang(pt) .remote-voice-table td:nth-child(2),
 :lang(pt) .remote-voice-table--ghost th:nth-child(2),
 :lang(pt) .remote-voice-table--ghost td:nth-child(2) {
-  width: 21%;
+  width: 15%;
 }
 
 :lang(es) .remote-voice-table th:nth-child(3),
@@ -1821,26 +1835,15 @@ body {
 :lang(pt) .remote-voice-table td:nth-child(3),
 :lang(pt) .remote-voice-table--ghost th:nth-child(3),
 :lang(pt) .remote-voice-table--ghost td:nth-child(3) {
-  width: 24%;
-}
-
-:lang(es) .remote-voice-table th:nth-child(4),
-:lang(es) .remote-voice-table td:nth-child(4),
-:lang(es) .remote-voice-table--ghost th:nth-child(4),
-:lang(es) .remote-voice-table--ghost td:nth-child(4),
-:lang(pt) .remote-voice-table th:nth-child(4),
-:lang(pt) .remote-voice-table td:nth-child(4),
-:lang(pt) .remote-voice-table--ghost th:nth-child(4),
-:lang(pt) .remote-voice-table--ghost td:nth-child(4) {
-  width: 20%;
+  width: 31%;
 }
 
 .remote-voice-table th:last-child,
 .remote-voice-table td:last-child,
 .remote-voice-table--ghost th:last-child,
 .remote-voice-table--ghost td:last-child {
-  padding-inline: 8px 10px;
-  text-align: right;
+  padding-inline: 6px 8px;
+  text-align: left;
 }
 
 .remote-voice-table td:last-child,
@@ -1848,7 +1851,18 @@ body {
   white-space: normal;
   overflow-wrap: break-word;
   font-size: var(--nk-fs-xs);
+  letter-spacing: 0;
   line-height: 1.35;
+}
+
+.remote-voice-status-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  overflow-wrap: break-word;
 }
 
 .remote-voice-table .remote-voice-name,
@@ -1864,8 +1878,18 @@ body {
   font-variant-numeric: tabular-nums;
   letter-spacing: 0;
   line-height: 1.35;
-  overflow-wrap: break-word;
+  overflow: hidden;
   color: var(--nk-ink-2);
+}
+
+.remote-voice-created-date,
+.remote-voice-created-time {
+  display: inline-block;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: top;
 }
 
 .remote-voice-overlay--ghost .remote-voice-table-scroll,
@@ -1906,6 +1930,26 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   overflow-wrap: normal;
+}
+
+.remote-voice-id-inner {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.remote-voice-id-head {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.remote-voice-id-tail {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .remote-voice-table input[type="radio"],
