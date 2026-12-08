@@ -767,6 +767,7 @@ export default {
     layoutDouble: '双排',
     layoutCompact: '紧凑',
     openPackageManager: '插件打包',
+    closePackageManager: '关闭插件打包',
     openMirrorSource: '镜像源',
     packageManagerOpened: '插件打包已展开',
     packageManagerSyncHint: '当前筛选和多选结果会直接同步到右侧插件打包面板',

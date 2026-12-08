@@ -767,6 +767,7 @@ export default {
     layoutDouble: 'Double',
     layoutCompact: 'Compact',
     openPackageManager: 'Plugin Packaging',
+    closePackageManager: 'Close plugin packaging',
     openMirrorSource: 'Mirror Source',
     packageManagerOpened: 'Plugin packaging open',
     packageManagerSyncHint: 'Current filters and selected plugins sync directly to the plugin packaging panel',

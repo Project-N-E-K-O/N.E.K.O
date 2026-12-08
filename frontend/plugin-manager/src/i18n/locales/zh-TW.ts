@@ -767,6 +767,7 @@ export default {
     layoutDouble: '雙排',
     layoutCompact: '緊湊',
     openPackageManager: '外掛打包',
+    closePackageManager: '關閉外掛打包',
     openMirrorSource: '鏡像來源',
     packageManagerOpened: '外掛打包已展開',
     packageManagerSyncHint: '目前的篩選與多選結果會直接同步到右側外掛打包面板',

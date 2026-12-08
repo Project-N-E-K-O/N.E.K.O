@@ -767,6 +767,7 @@ export default {
     layoutDouble: 'Duas colunas',
     layoutCompact: 'Compacto',
     openPackageManager: 'Empacotamento de plugins',
+    closePackageManager: 'Fechar empacotamento de plugins',
     openMirrorSource: 'Fonte espelho',
     packageManagerOpened: 'Empacotamento de plugins aberto',
     packageManagerSyncHint: 'Filtros e plugins selecionados são sincronizados com o painel de empacotamento',

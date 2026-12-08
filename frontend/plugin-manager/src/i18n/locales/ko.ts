@@ -767,6 +767,7 @@ export default {
     layoutDouble: '2열',
     layoutCompact: '컴팩트',
     openPackageManager: '플러그인 패키징',
+    closePackageManager: '플러그인 패키징 닫기',
     openMirrorSource: '미러 소스',
     packageManagerOpened: '플러그인 패키징이 열려 있음',
     packageManagerSyncHint: '현재 필터와 선택 상태가 오른쪽 플러그인 패키징 패널에 그대로 동기화됩니다',

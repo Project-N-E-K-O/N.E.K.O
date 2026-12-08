@@ -767,6 +767,7 @@ export default {
     layoutDouble: '2列',
     layoutCompact: 'コンパクト',
     openPackageManager: 'パッケージ作成',
+    closePackageManager: 'パッケージ作成を閉じる',
     openMirrorSource: 'ミラーソース',
     packageManagerOpened: 'パッケージ作成を表示中',
     packageManagerSyncHint: '現在のフィルターと選択状態は右側のパッケージ作成パネルにそのまま同期されます',

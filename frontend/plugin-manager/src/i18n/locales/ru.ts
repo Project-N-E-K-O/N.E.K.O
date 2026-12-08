@@ -767,6 +767,7 @@ export default {
     layoutDouble: 'Два столбца',
     layoutCompact: 'Компактно',
     openPackageManager: 'Упаковка плагинов',
+    closePackageManager: 'Закрыть упаковку плагинов',
     openMirrorSource: 'Источник зеркала',
     packageManagerOpened: 'Упаковка плагинов открыта',
     packageManagerSyncHint: 'Текущие фильтры и выбранные плагины синхронизируются с панелью упаковки справа',
