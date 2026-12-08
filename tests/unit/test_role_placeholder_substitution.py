@@ -286,26 +286,38 @@ async def test_legacy_reply_flag_keeps_model_and_display_delivery_independent(
 
 @pytest.mark.unit
 @pytest.mark.parametrize("facts", [{}, {"summary": " \t", "detail": "\n"}])
-async def test_only_legacy_text_events_use_display_text_as_callback_facts(monkeypatch, facts):
+@pytest.mark.parametrize("visibility", [["chat"], ["hud"], ["chat", "hud"], []])
+async def test_only_legacy_text_events_use_display_text_as_callback_facts(
+    monkeypatch, facts, visibility,
+):
     from app import main_server
 
     mgr = _mgr_for_main_server()
     _patch_main_server(monkeypatch, mgr)
-    display_text = "Full build log for chat"
+    display_text = "Full build log for {MASTER_NAME}"
     await main_server._handle_agent_event({
         "event_type": "proactive_message",
         "lanlan_name": "兰兰",
         "task_id": "t-display",
         "channel": "plugin:demo",
         "text": display_text,
-        "visibility": ["chat"],
+        "visibility": visibility,
         **facts,
     })
 
-    mgr.render_chat_blocks.assert_awaited_once_with(
-        [{"type": "text", "text": display_text}],
-        request_id="t-display", source="plugin", source_name="demo",
-    )
+    expected_display = "Full build log for 小明"
+    if "chat" in visibility:
+        mgr.render_chat_blocks.assert_awaited_once_with(
+            [{"type": "text", "text": expected_display}],
+            request_id="t-display", source="plugin", source_name="demo",
+        )
+    else:
+        mgr.render_chat_blocks.assert_not_awaited()
+    hud = [
+        call.args[0]["text"] for call in mgr.websocket.send_json.await_args_list
+        if call.args[0]["type"] == "agent_notification"
+    ]
+    assert hud == ([expected_display] if "hud" in visibility else [])
     if facts:
         mgr.submit_proactive_callback.assert_not_called()
     else:

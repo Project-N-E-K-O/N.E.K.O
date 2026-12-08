@@ -307,7 +307,7 @@ Give the character facts to work from through `finish(data={"summary": ..., "det
 
 When the user needs more detail than the character, send it with `visibility=["chat", "hud"]` and `ai_behavior="blind"`. If a character reply is needed, send a separate short factual update with `visibility=[]` and `ai_behavior="respond"`.
 
-With any `ai_behavior`, chat and HUD text expand `{MASTER_NAME}` and `{LANLAN_NAME}` when the corresponding names are set. The SDK provides no escape for displaying those tokens literally. Chat messages can interpret Markdown and collapse whitespace. The HUD uses combined, normalized text. If whitespace matters, put escaped text inside `<pre><code>…</code></pre>` in an HTML card. The `<code>` wrapper preserves a newline at the start of the text, which HTML would strip immediately after `<pre>`.
+With any `ai_behavior`, `push_message()` text shown in chat or HUD toasts expands `{MASTER_NAME}` and `{LANLAN_NAME}` when the corresponding names are set. Task HUD summaries and card highlights derived from `finish()` can show the literal tokens. The SDK provides no escape for displaying those tokens literally. Chat messages can interpret Markdown and collapse whitespace. The HUD uses combined, normalized text. If whitespace matters, put escaped text inside `<pre><code>…</code></pre>` in an HTML card. The `<code>` wrapper preserves a newline at the start of the text, which HTML would strip immediately after `<pre>`.
 
 ## Role-aware text: `{MASTER_NAME}` / `{LANLAN_NAME}`
 

@@ -307,7 +307,7 @@ return await self.finish(
 
 当用户需要看到比角色更多的细节时，可用 `visibility=["chat", "hud"]` 和 `ai_behavior="blind"` 展示详情。有必要让角色回应时，再用 `visibility=[]` 和 `ai_behavior="respond"` 单独发送简短的事实摘要。
 
-无论 `ai_behavior` 如何设置，聊天和 HUD 都会在对应名称已设置时展开 `{MASTER_NAME}` 和 `{LANLAN_NAME}`。SDK 没有保留这些占位符字面量的转义方式。聊天消息可能解析 Markdown 并折叠空白，HUD 使用合并、归一化后的文本。需要保留空白时，可在 HTML 卡片中将转义后的文本放进 `<pre><code>…</code></pre>`。如果文本以换行符开头，用 `<code>` 包住文本可以保留它，因为 HTML 会忽略紧跟 `<pre>` 开始标签的第一个换行符。
+无论 `ai_behavior` 如何设置，`push_message()` 在聊天和 HUD 弹出通知里展示的文本都会在对应名称已设置时展开 `{MASTER_NAME}` 和 `{LANLAN_NAME}`。从 `finish()` 结果生成的任务 HUD 简报和卡片高亮可能显示占位符原文。SDK 没有保留这些占位符字面量的转义方式。聊天消息可能解析 Markdown 并折叠空白，HUD 使用合并、归一化后的文本。需要保留空白时，可在 HTML 卡片中将转义后的文本放进 `<pre><code>…</code></pre>`。如果文本以换行符开头，用 `<code>` 包住文本可以保留它，因为 HTML 会忽略紧跟 `<pre>` 开始标签的第一个换行符。
 
 ## 角色感知文本：`{MASTER_NAME}` / `{LANLAN_NAME}`
 

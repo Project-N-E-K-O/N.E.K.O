@@ -415,10 +415,9 @@ class NekoPluginBase(_SharedNekoPluginBase):
     async def finish(self, **kwargs: Any) -> Any:
         """Mark the current task done and hand a summary back to the host.
 
-        Role-aware text contract: ``summary`` / ``detail`` (and any text in
-        ``parts``) MAY contain ``{MASTER_NAME}`` / ``{LANLAN_NAME}``
-        placeholders. The host substitutes the current session's names
-        before displaying text in chat or the HUD and before giving facts to the model.
+        ``summary`` and ``detail`` may contain ``{MASTER_NAME}`` and
+        ``{LANLAN_NAME}``. The host expands them when rendering facts for the
+        model. Task HUD summaries and card highlights can show the literal tokens.
 
         Use this for character-aware text like
         ``\"{MASTER_NAME}'s screen recording ended and saved two clips.\"`` instead of hardcoded

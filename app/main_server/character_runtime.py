@@ -2330,98 +2330,6 @@ async def _handle_agent_event(event: dict):
                         "[EventBus] %s delivery=silent: skipping LLM channel (frontend HUD still fires)",
                         event_type,
                     )
-
-                # Visibility, read once for the HUD gate below. Chat
-                # rendering of the plugin's own parts already happened
-                # further up, for every ai_behavior; what is left here is the
-                # orthogonal question of whether a HUD toast also fires, so
-                # visibility=["chat","hud"] lights both sinks and
-                # visibility=["chat"] only the chat one.
-                #
-                # ai_behavior is deliberately NOT read here. It used to be:
-                # a local `_ai_behavior` fed a chat branch gated on
-                # visibility=="chat" AND ai_behavior=="blind", which #2835
-                # removed when chat rendering moved above and stopped caring
-                # about ai_behavior. The variable outlived that branch as a
-                # dead assignment and is now gone. If you find yourself adding
-                # it back, check first whether the thing you want actually
-                # belongs in the chat-render block above -- the HUD gate is
-                # visibility-only by design, and reintroducing an ai_behavior
-                # read here would silently re-couple two axes the v2 schema
-                # defines as orthogonal.
-                _vis_raw = event.get("visibility")
-                _vis_present = isinstance(_vis_raw, list)
-                _vis = _vis_raw if _vis_present else []
-                # Plugin chat output is rendered above, as a system message,
-                # for every ai_behavior. It used to go through
-                # passthrough_to_chat_bubble here, which wore the assistant's
-                # identity AND opened an assistant turn -- hence the turn-end
-                # that used to follow. A system bubble opens no turn, so there
-                # is none to close.
-
-                # v2 visibility contract: HUD agent_notification fires only
-                # when "hud" is in visibility. Why: visibility=["chat"] must
-                # not double-render as both chat bubble AND HUD toast.
-                # Legacy emitters that omit the visibility field entirely
-                # (no v2 plumbing) keep the pre-v2 behavior of firing HUD
-                # by default — checked via _vis_present, not via _vis truthiness,
-                # so an explicit visibility=[] (v2 "no verbatim render") suppresses HUD.
-                _hud_allowed = ("hud" in _vis) if _vis_present else True
-                ws = getattr(mgr, "websocket", None)
-                if not _hud_allowed:
-                    logger.info(
-                        "[EventBus] agent_notification suppressed by visibility=%s (no 'hud') for lanlan=%s",
-                        _vis,
-                        lanlan,
-                    )
-                elif not text:
-                    # A model-only callback can carry facts, images, or both.
-                    logger.debug("[EventBus] agent_notification skipped: no display text")
-                elif _is_websocket_connected(ws):
-                    try:
-                        # HUD agent_notification renders verbatim to the user;
-                        # expand role placeholders so plugin authors can write
-                        # ``"Notify {MASTER_NAME}..."`` without the literal token
-                        # showing up in the toast.
-                        notif_text = core.apply_role_placeholders(
-                            text,
-                            lanlan_name=getattr(mgr, "lanlan_name", "") or "",
-                            master_name=getattr(mgr, "master_name", "") or "",
-                        )
-                        notif = {
-                            "type": "agent_notification",
-                            "text": notif_text,
-                            "source": "brain",
-                            "status": cb_status,
-                        }
-                        if event.get("task_id"):
-                            notif["task_id"] = str(event["task_id"])
-                        if isinstance(event.get("ui_notice"), dict) and event["ui_notice"]:
-                            notif["ui_notice"] = _apply_role_placeholders_to_ui_notice(
-                                event["ui_notice"],
-                                lanlan_name=getattr(mgr, "lanlan_name", "") or "",
-                                master_name=getattr(mgr, "master_name", "") or "",
-                            )
-                        err_msg = event.get("error_message") or ""
-                        if err_msg:
-                            notif["error_message"] = err_msg[
-                                :USER_NOTIFICATION_ERROR_MAX_CHARS
-                            ]
-                        await ws.send_json(notif)
-                        # text is the frontend notification body; do not write it to logger.
-                        logger.info(
-                            "[EventBus] agent_notification sent to frontend (text_len=%d)",
-                            len(text),
-                        )
-                    except Exception as e:
-                        logger.warning(
-                            "[EventBus] agent_notification WS send failed: %s", e
-                        )
-                else:
-                    logger.warning(
-                        "[EventBus] agent_notification: WebSocket not connected for lanlan=%s",
-                        lanlan,
-                    )
             elif (
                 outcome_block is not None
                 and not outcome_already_committed
@@ -2504,6 +2412,56 @@ async def _handle_agent_event(event: dict):
                             "[EventBus] stale empty-text task_result card withdraw failed: %s",
                             e,
                         )
+            # HUD delivery uses display text and visibility, independently of the callback.
+            # Legacy events without a visibility list show a HUD notification by default.
+            hud_allowed = not isinstance(visibility, list) or "hud" in visibility
+            if text and hud_allowed:
+                ws = getattr(mgr, "websocket", None)
+                if _is_websocket_connected(ws):
+                    try:
+                        # HUD agent_notification renders verbatim to the user;
+                        # expand role placeholders so plugin authors can write
+                        # ``"Notify {MASTER_NAME}..."`` without the literal token
+                        # showing up in the toast.
+                        notif_text = core.apply_role_placeholders(
+                            text,
+                            lanlan_name=getattr(mgr, "lanlan_name", "") or "",
+                            master_name=getattr(mgr, "master_name", "") or "",
+                        )
+                        notif = {
+                            "type": "agent_notification",
+                            "text": notif_text,
+                            "source": "brain",
+                            "status": cb_status,
+                        }
+                        if event.get("task_id"):
+                            notif["task_id"] = str(event["task_id"])
+                        if isinstance(event.get("ui_notice"), dict) and event["ui_notice"]:
+                            notif["ui_notice"] = _apply_role_placeholders_to_ui_notice(
+                                event["ui_notice"],
+                                lanlan_name=getattr(mgr, "lanlan_name", "") or "",
+                                master_name=getattr(mgr, "master_name", "") or "",
+                            )
+                        err_msg = event.get("error_message") or ""
+                        if err_msg:
+                            notif["error_message"] = err_msg[
+                                :USER_NOTIFICATION_ERROR_MAX_CHARS
+                            ]
+                        await ws.send_json(notif)
+                        # text is the frontend notification body; do not write it to logger.
+                        logger.info(
+                            "[EventBus] agent_notification sent to frontend (text_len=%d)",
+                            len(text),
+                        )
+                    except Exception as e:
+                        logger.warning(
+                            "[EventBus] agent_notification WS send failed: %s", e
+                        )
+                else:
+                    logger.warning(
+                        "[EventBus] agent_notification: WebSocket not connected for lanlan=%s",
+                        lanlan,
+                    )
         elif event_type == "agent_notification":
             ws = getattr(mgr, "websocket", None)
             if _is_websocket_connected(ws):

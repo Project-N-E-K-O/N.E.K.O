@@ -468,11 +468,10 @@ class SdkContext:
         ``reply`` is the deprecated bool alias (``True``→proactive,
         ``False``→silent). When both are provided ``delivery`` wins.
 
-        Role-aware text contract: ``data['summary']`` / ``data['detail']``
-        (and any text field that flows into the dialog channel) MAY contain
-        ``{MASTER_NAME}`` / ``{LANLAN_NAME}`` placeholders. The host
-        substitutes the current session's names before displaying text in
-        chat or the HUD and before giving facts to the model. Prefer
+        ``data['summary']`` and ``data['detail']`` may contain
+        ``{MASTER_NAME}`` and ``{LANLAN_NAME}``. The host expands them when
+        rendering facts for the model. Task HUD summaries and card highlights
+        can show the literal tokens. In model facts, prefer
         the placeholders over hardcoded ``\"用户\"`` / ``\"master\"`` /
         ``\"主人\"``. See docs/plugins/push-message.md (\"Role-aware
         text\") for details.
