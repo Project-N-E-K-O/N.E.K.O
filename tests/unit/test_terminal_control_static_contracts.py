@@ -320,3 +320,20 @@ def test_card_reads_the_chat_bar_through_the_host_public_api() -> None:
     control = _read("static/app/app-terminal-control.js")
     assert "__appReactChatWindowParts" not in control
     assert "var host = window.reactChatWindowHost;" in control
+
+
+# ---- The floating mic button asks for control in one click -----------------
+
+
+def test_floating_mic_button_id_still_matches_the_input_selector() -> None:
+    # On a read-only page the floating mic button (on the model, also in the
+    # desktop pet window) asks for control in one click; other locked clicks
+    # there take two. Both modules find it by its id suffix, which comes from
+    # the avatar button factory: a renamed id would silently make it a
+    # two-click button in the pet window.
+    buttons = _read("static/avatar/avatar-ui-buttons/methods-buttons.js")
+    assert "btn.id = `${prefix}-btn-${config.id}`;" in buttons
+    assert re.search(r"\n\s+id: 'mic',", buttons)
+    selector = '[id$="-btn-mic"]'
+    assert selector in _read("static/app/app-readonly-lock.js")
+    assert selector in _read("static/app/app-terminal-control.js")

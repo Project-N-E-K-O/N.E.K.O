@@ -563,44 +563,97 @@ test('the locked card is an island of the desktop chat window and not shown in i
   }
 });
 
-test('a blocked click in the desktop pet window shows the lock toast instead of the card', () => {
-  // The pet window shows no card, so the page lock falls back to its toast.
+// A read-only page with the page lock in front of the control module, as
+// loaded on the home page. `multiWindow` true: the desktop pet window.
+function lockedPage(multiWindow) {
   const LOCK_SOURCE = fs.readFileSync(path.join(ROOT, 'static', 'app', 'app-readonly-lock.js'), 'utf8');
-  for (const [multiWindow, petWindow] of [[true, true], [false, false]]) {
-    const { byId, doc } = cardDocument();
-    doc.documentElement = { classList: { add() {}, remove() {} } };
-    const listeners = [];
-    const toasts = [];
-    const { control, stop } = loadModule([], {
-      preload: [[LOCK_SOURCE, 'app-readonly-lock.js']],
-      window: {
-        __NEKO_MULTI_WINDOW__: multiWindow,
-        addEventListener: (type, fn) => listeners.push([type, fn]),
-        dispatchEvent() {},
-        showStatusToast: (text) => toasts.push(text),
-      },
-      globals: {
-        document: doc,
-        navigator: {},
-        CustomEvent: class { constructor(type) { this.type = type; } },
-      },
-    });
-    control.receive({ event: 'role', role: 'readonly' });
-    toasts.length = 0; // the toast for losing control itself
-    const model = { nodeType: 1, closest: () => null };
-    const click = { type: 'click', cancelable: true, target: model, preventDefault() {}, stopImmediatePropagation() {} };
-    listeners.filter(([type]) => type === 'click').forEach(([, fn]) => fn(click));
-    const card = byId.get('neko-terminal-queue-card');
-    const label = `multiWindow=${multiWindow}`;
-    if (petWindow) {
-      assert.equal(card, undefined, label);
-      assert.deepEqual(toasts, ['可通过语音按钮或聊天栏获取焦点'], label);
-    } else {
-      assert.equal(card.hidden, false, label);
-      assert.deepEqual(toasts, [], label);
-    }
-    stop();
-  }
+  const { byId, doc } = cardDocument();
+  doc.documentElement = { classList: { add() {}, remove() {} } };
+  const listeners = [];
+  const toasts = [];
+  const clock = { now: 1000000 };
+  const env = loadModule([], {
+    preload: [[LOCK_SOURCE, 'app-readonly-lock.js']],
+    window: {
+      __NEKO_MULTI_WINDOW__: multiWindow,
+      addEventListener: (type, fn) => listeners.push([type, fn]),
+      dispatchEvent() {},
+      showStatusToast: (text) => toasts.push(text),
+    },
+    globals: {
+      document: doc,
+      navigator: {},
+      Date: { now: () => clock.now },
+      CustomEvent: class { constructor(type) { this.type = type; } },
+    },
+  });
+  env.control.receive({ event: 'role', role: 'readonly' });
+  toasts.length = 0; // the toast for losing control itself
+  // An action on the model (or any other locked element), through the lock.
+  const act = (type, extra = {}) => {
+    const event = {
+      type, cancelable: true, target: { nodeType: 1, closest: () => null },
+      preventDefault() {}, stopImmediatePropagation() {}, ...extra,
+    };
+    listeners.filter(([t]) => t === type).forEach(([, fn]) => fn(event));
+  };
+  const requests = () => env.sent.filter((m) => m.op === 'request' || m.op === 'take_now');
+  return { ...env, byId, toasts, clock, act, requests };
+}
+
+const CLICK_AGAIN = '焦点在其他终端，再点一次获取焦点';
+
+test('in the desktop pet window a click on something locked says so, and a second one asks for control', () => {
+  // The pet window shows no card (its shell only takes clicks on the model,
+  // its buttons and elements it lists): the second click is the button.
+  const { act, toasts, requests, byId, stop } = lockedPage(true);
+  act('click');
+  assert.deepEqual(toasts, [CLICK_AGAIN]);
+  assert.equal(requests().length, 0, 'one stray click must not take control');
+  act('click');
+  assert.deepEqual(requests().map((m) => m.op), ['request']);
+  assert.equal(byId.get('neko-terminal-queue-card'), undefined);
+  act('click'); // waiting for the answer: not asked again
+  assert.equal(requests().length, 1);
+  stop();
+});
+
+test('a browser page still answers a click on something locked with the card', () => {
+  const { act, toasts, requests, byId, stop } = lockedPage(false);
+  act('click');
+  assert.equal(byId.get('neko-terminal-queue-card').hidden, false);
+  act('click');
+  assert.deepEqual(toasts, []);
+  assert.equal(requests().length, 0);
+  stop();
+});
+
+test('in the desktop pet window a second click after the hint is gone starts over', () => {
+  const { act, toasts, requests, clock, stop } = lockedPage(true);
+  act('click');
+  clock.now += 3000;
+  act('click');
+  assert.deepEqual(toasts, [CLICK_AGAIN, CLICK_AGAIN]);
+  assert.equal(requests().length, 0);
+  clock.now += 2999;
+  act('click');
+  assert.equal(requests().length, 1);
+  stop();
+});
+
+test('in the desktop pet window a tap counts once and a key is not a click', () => {
+  const { act, toasts, requests, stop } = lockedPage(true);
+  act('touchstart');
+  act('click'); // the tap's own click
+  assert.deepEqual(toasts, [CLICK_AGAIN]);
+  assert.equal(requests().length, 0);
+  act('keydown', { key: 'a' });
+  assert.equal(requests().length, 0);
+  assert.equal(toasts[1], '可通过语音按钮或聊天栏获取焦点');
+  act('touchstart');
+  act('click');
+  assert.equal(requests().length, 1);
+  stop();
 });
 
 test('a shown card that changes its content asks the desktop chat window to recount', () => {

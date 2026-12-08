@@ -8452,6 +8452,7 @@
   },
     "terminalControl": {
         "lockedHint": "可通过语音按钮或聊天栏获取焦点",
+        "clickAgainToRequest": "焦点在其他终端，再点一次获取焦点",
         "requestControl": "获取焦点",
         "queued": "排队中，对方说完这一轮就交给你",
         "confirming": "等待对方确认（对方有未保存的修改，需要对方处理后才能交接）",

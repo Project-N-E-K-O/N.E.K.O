@@ -430,17 +430,37 @@
 
     // Shown by the page lock when a blocked action is tried: the input-area
     // buttons look unchanged, so the hint itself carries the way out.
-    // Returns false when no card can be shown here (the desktop pet window):
-    // the page lock then shows its toast instead.
-    function showLockedPrompt() {
+    // Returns false when this page leaves the hint to the page lock's toast.
+    function showLockedPrompt(eventType) {
         if (role !== 'readonly') return;
         if (queueState === 'queued' || queueState === 'confirming') {
             showQueueCard(queueState);
             return;
         }
         if (queueState === 'requesting') return;
-        if (!cardShownHere()) return false;
+        if (!cardShownHere()) return confirmInPetWindow(eventType);
         fillCard('locked', tr('becameReadonly', '焦点在其他终端，此终端只读'), tr('requestControl', '获取焦点'));
+    }
+
+    // The desktop pet window shows no card: its shell takes clicks only on the
+    // model, its own buttons and elements it lists. A blocked click there says
+    // so, and a second one while that is shown asks for control. Two clicks,
+    // because an idle controller hands over at once: a stray click on the
+    // model must not take control from the terminal being used.
+    var PET_CONFIRM_MS = 3000;
+    var petHintAt = 0;
+
+    function confirmInPetWindow(eventType) {
+        if (eventType === 'touchstart') return; // the tap's click is the one counted
+        if (eventType !== 'click') return false;
+        var now = Date.now();
+        if (petHintAt && now - petHintAt < PET_CONFIRM_MS) {
+            petHintAt = 0;
+            requestControl(false);
+            return;
+        }
+        petHintAt = now;
+        toast('clickAgainToRequest', '焦点在其他终端，再点一次获取焦点', PET_CONFIRM_MS);
     }
 
     function hideQueueCard() {

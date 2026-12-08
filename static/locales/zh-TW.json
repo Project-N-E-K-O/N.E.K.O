@@ -8452,6 +8452,7 @@
   },
     "terminalControl": {
         "lockedHint": "可透過語音按鈕或聊天欄取得焦點",
+        "clickAgainToRequest": "焦點在其他終端，再點一次取得焦點",
         "requestControl": "取得焦點",
         "queued": "排隊中，對方說完這一輪就交給你",
         "confirming": "等待對方確認（對方有未儲存的修改，需要對方處理後才能交接）",

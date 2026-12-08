@@ -68,6 +68,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
     {
         # Both sides of the 2026-12-07 terminal-control main merge, and the
         # terminal-control values before it.
+        "2026-12-07-terminal-control-persona-v2-merge",
         "2026-12-07-terminal-control-locked-hint",
         "2026-12-07-persona-v2-upgrade-main-merge",
         "2026-12-06-terminal-control-api-protocol-merge",
@@ -823,7 +824,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "16827b2ce2e2f7b9ece823964e71ac2af0ef1551e910dea80dd0ee3307a4c988"
+LOCALE_KEY_SIGNATURE = "9c1d4e9c7006a00b3ca18ce9c48deb1b41f7ed47beccbfb03f42a5a5e27bdff9"
 
 
 _BUMP_INSTRUCTIONS = (

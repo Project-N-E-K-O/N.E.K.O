@@ -29,8 +29,8 @@
     const SUPPORTED_LANGUAGES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'ru', 'es', 'pt'];
 
     // locale 资源版本（用于 cache-busting，避免客户端长期缓存旧语言包导致新增 key 不生效）
-    // Refresh caches after merging the terminal-control locale keys with main's persona v2 upgrade.
-    const LOCALE_VERSION = '2026-12-07-terminal-control-persona-v2-merge';
+    // Refresh caches for the terminal-control click-again hint (desktop pet window).
+    const LOCALE_VERSION = '2026-12-07-terminal-control-pet-click-again';
     function initDecorativeImageDragGuard() {
         const markImage = (img) => {
             if (!(img instanceof HTMLImageElement)) return;

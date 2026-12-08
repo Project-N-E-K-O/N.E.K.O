@@ -8452,6 +8452,7 @@
   },
     "terminalControl": {
         "lockedHint": "Usa el botón de voz o la barra de chat para tomar el control",
+        "clickAgainToRequest": "Otro terminal tiene el control. Haz clic de nuevo para tomarlo",
         "requestControl": "Tomar el control",
         "queued": "En cola: tendrás el control cuando el otro terminal termine este turno",
         "confirming": "Esperando la confirmación del otro terminal (tiene cambios sin guardar que debe resolver primero)",

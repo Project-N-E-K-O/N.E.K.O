@@ -70,12 +70,13 @@
         return false;
     }
 
-    function showLockedHint() {
-        // The terminal-control module shows a card with a "get control" button.
+    function showLockedHint(eventType) {
+        // The terminal-control module shows a card with a "get control" button
+        // (in the desktop pet window: a hint, and a second click asks).
         var control = window.nekoTerminalControl;
         if (control && typeof control.showLockedPrompt === 'function') {
-            // false: no card in this window (the desktop pet window).
-            try { if (control.showLockedPrompt() !== false) return; } catch (_) { /* fall back to the toast */ }
+            // false: left to this toast.
+            try { if (control.showLockedPrompt(eventType) !== false) return; } catch (_) { /* fall back to the toast */ }
         }
         var now = Date.now();
         if (now - lastToastAt < TOAST_INTERVAL_MS) return;
@@ -97,7 +98,7 @@
         if (event.cancelable) event.preventDefault();
         event.stopImmediatePropagation();
         if (event.type === 'click' || event.type === 'keydown' || event.type === 'touchstart') {
-            showLockedHint();
+            showLockedHint(event.type);
         }
     }
 
