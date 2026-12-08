@@ -934,8 +934,15 @@
 .nk-setrow--track { gap: 8px 18px !important; }
 .nk-setrow__text { flex: 1 1 180px; min-width: 0; display: grid; gap: 2px; }
 .nk-setrow--track > .nk-setrow__ctl { margin-left: auto; max-width: 100%; }
-/* 档位线往右挪一点，让最后一档对着上下几行开关的滑钮那一列（最多挪到卡的内边距里，长名字的语言不会顶出卡外） */
-.nk-setrow--track .nk-track { transform: translateX(min(calc(50% / var(--nk-track-n, 3) - 12px), 20px)); }
+/* 档位线往右挪一点，让最后一档的圆点落在控件右缘往里 32px（最窄的一档 64px 的正中），同一张卡里几行档位的右端在同一列上。
+   挪多少按这一条每档的宽度算，不封顶：封顶的话档位宽的那一行（名字长、档位多）最后一档会缩回去，和别的档位行对不齐。
+   不对着开关的滑钮（控件右缘往里约 12px）：那样最后一档的名字只有 24px 宽能对着圆点居中，「无限制 (VSync)」这类名字会偏左一大截，
+   俄文、英文里还会压到前一档的名字上。
+   挪出去的只是最后一档按钮右边空着的那半截（名字在 neko-ui.css 里收回到控件右缘以内）。控件这一格裁在外扩 20px（卡的内边距）的范围里，
+   这半截不会把设置窗口的内容撑宽、按 Tab 聚焦时也不会把内容横着卷走。外扩的 20px 盖得住选中那一档的光圈和小光点（往下最多约 17px），
+   overflow-clip-margin 只在两个方向都是 clip 时才生效，所以竖着也是 clip */
+.nk-setrow--track .nk-track { transform: translateX(calc(50% / var(--nk-track-n, 3) - 32px)); }
+.nk-setrow--track > .nk-setrow__ctl { overflow: clip; overflow-clip-margin: 20px; }
 
 /* 话题：几列文字，开着的前面是一个肉垫，没开的是一个小圆圈；没有框（原来是一排带勾的小胶囊）。
    每一格还是旧的勾选项，读写是它自己的，这里只换外观；记号用样式库的 .nk-pawmark。 */
