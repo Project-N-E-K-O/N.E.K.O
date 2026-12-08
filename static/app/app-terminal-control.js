@@ -70,10 +70,18 @@
     var tid = loadTid();
     var pid = newId();
 
+    // The tid in the socket URL. A new tid from the backend (a duplicated tab)
+    // is used from the next connection on: while the socket is open, a stale
+    // reconnect must build the same URL, or app-websocket.js's same-URL check
+    // opens a second socket beside it.
+    var urlTid = tid;
+
     function urlQuery() {
+        var socket = appState().socket;
+        if (!socket || socket.readyState !== WebSocket.OPEN) urlTid = tid;
         // Query parameters without the leading '?': the socket URL already
         // carries its own (caps=...), these are appended with '&'.
-        return 'tid=' + tid + '&pid=' + pid;
+        return 'tid=' + urlTid + '&pid=' + pid;
     }
 
     // ---- State -------------------------------------------------------------

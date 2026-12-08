@@ -997,6 +997,29 @@ function queuedPage() {
   return { ...env, card, requests, fire, toasts };
 }
 
+test('a new tid from the backend is used from the next connection on', () => {
+  // A duplicated tab gets a new tid. While its socket is open a stale
+  // reconnect must build the same URL (app-websocket.js then keeps the open
+  // socket instead of opening a second one); the next real connection and the
+  // next page load use the new tid.
+  const stored = new Map();
+  const state = { socket: { readyState: 1, send() {} } };
+  const { control, stop } = loadModule([], {
+    window: {
+      appState: state,
+      sessionStorage: { getItem: (key) => stored.get(key) || null, setItem: (key, value) => stored.set(key, value) },
+    },
+  });
+  const first = control.urlQuery();
+  assert.ok(!first.includes('tid-new'));
+  control.receive({ event: 'role', role: 'readonly', tid: 'tid-new' });
+  assert.equal(control.urlQuery(), first);
+  assert.equal(stored.get('neko_terminal_tid'), 'tid-new');
+  state.socket.readyState = 3; // closed: the reconnect is a new connection
+  assert.ok(control.urlQuery().startsWith('tid=tid-new&'));
+  stop();
+});
+
 test('a refusal already on its way to a withdrawn request says nothing', () => {
   const { control, stop, card, toasts } = queuedPage();
   card.querySelector('.neko-tq-cancel').click();
