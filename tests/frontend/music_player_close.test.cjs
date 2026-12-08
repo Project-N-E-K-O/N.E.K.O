@@ -1581,6 +1581,26 @@ test('local snapshot is audible only while actually sounding, and change events 
     assert.equal(changes, afterPlay + 4);
 });
 
+test('the snapshot tells a muted player apart, and only the mute flip is a change', async t => {
+    const r = receiptSurface(t);
+    let changes = 0;
+    r.s.w.addEventListener('neko-music-playback-change', () => changes++);
+    const player = await r.play({ url: '/api/music/play/netease/77' });
+    assert.equal(r.s.w.getMusicPlaybackSnapshot().muted, false);
+    assert.equal(r.s.w.getMusicPlaybackSnapshot().volume, 0.2);
+    const before = changes;
+    player.volume(0.5); player.emit('volumechange');
+    assert.equal(changes, before, 'dragging the volume is not a playback change');
+    player.volume(0); player.emit('volumechange');
+    const muted = r.s.w.getMusicPlaybackSnapshot();
+    assert.equal(muted.muted, true);
+    assert.equal(muted.audible, true, 'audible keeps meaning "playing" for its other readers');
+    assert.equal(changes, before + 1);
+    player.volume(0.3); player.emit('volumechange');
+    assert.equal(r.s.w.getMusicPlaybackSnapshot().muted, false);
+    assert.equal(changes, before + 2);
+});
+
 test('mirror snapshot follows the owner and stops being audible when the owner goes quiet', async t => {
     const { owner, follower } = pair(t);
     owner.w.appState = { socket: null };

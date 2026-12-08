@@ -571,6 +571,10 @@ class _Lane:
             # Hand over straight to another player that was playing at the last
             # scan, instead of going idle and fading back in a second later.
             nxt = self.best if self.best and self.best["pid"] != self.current["pid"] else None
+            # The candidate is from the last scan: make sure it still plays,
+            # so a player that stopped meanwhile does not get a fresh hold.
+            if nxt is not None and (meters.read_peak(nxt["pid"]) or 0.0) < MIN_AUDIBLE_PEAK:
+                nxt = None
             self.reset()
             if nxt is None:
                 return MusicGrooveMonitor._idle_snapshot()
