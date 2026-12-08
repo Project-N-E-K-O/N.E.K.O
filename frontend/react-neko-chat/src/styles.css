@@ -12127,3 +12127,86 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   background: rgba(240, 114, 126, 0.12);
   color: #f7c3c8;
 }
+
+/* 聊天栏打字特效（typingEffect.ts）：挂在 body 下的全屏透明层，不接收鼠标，也不占输入框的布局。
+   日夜按设计语言分开：晴窗是「漫」（铺过去、慢慢淡），星辉是「点」（一下点亮、余辉慢慢收）。
+   颜色只用样式库的变量（--nk-lit 等，neko-ui.css），换配色时跟着换；括号里是样式库没加载时的兜底。 */
+.neko-typing-effect-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483646;
+  overflow: hidden;
+  pointer-events: none;
+  contain: strict;
+}
+
+.neko-typing-fx {
+  position: absolute;
+  top: 0;
+  left: 0;
+  translate: var(--fx-x, 0px) var(--fx-y, 0px);
+  will-change: transform, opacity;
+}
+
+/* 字光：刚打出的字下面那道光。晴窗从左往右铺过去，停一下再淡掉 */
+.neko-typing-fx--line {
+  width: var(--fx-w, 8px);
+  height: 2px;
+  margin-top: -1px;
+  border-radius: 2px;
+  background: var(--nk-lit, linear-gradient(90deg, #40c5f1, #d9b6d8));
+  transform-origin: left center;
+  animation: neko-typing-line-wash 1100ms cubic-bezier(0.45, 0.05, 0.25, 1) forwards;
+}
+
+/* 打完一个词，光的末尾落一颗小四芒星。晴窗轻轻转四分之一圈 */
+.neko-typing-fx--tip {
+  width: 9px;
+  height: 9px;
+  margin: -4.5px 0 0 -4.5px;
+  background: var(--nk-lit, linear-gradient(90deg, #40c5f1, #d9b6d8));
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 0C12.9 7.6 16.4 11.1 24 12 16.4 12.9 12.9 16.4 12 24 11.1 16.4 7.6 12.9 0 12 7.6 11.1 11.1 7.6 12 0Z'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 0C12.9 7.6 16.4 11.1 24 12 16.4 12.9 12.9 16.4 12 24 11.1 16.4 7.6 12.9 0 12 7.6 11.1 11.1 7.6 12 0Z'/%3E%3C/svg%3E") center / contain no-repeat;
+  animation: neko-typing-tip-twinkle 900ms cubic-bezier(0.45, 0.05, 0.25, 1) forwards;
+}
+
+/* 星辉：金线一下点亮（过曝一下），带一圈金光，余辉慢慢收；星迸一下星芒再落回 */
+[data-theme="dark"] .neko-typing-fx--line {
+  box-shadow: 0 0 8px var(--nk-lit-a, #ffd074);
+  animation: neko-typing-line-ignite 1100ms cubic-bezier(0.1, 0.8, 0.2, 1) forwards;
+}
+
+[data-theme="dark"] .neko-typing-fx--tip {
+  animation: neko-typing-tip-burst 800ms cubic-bezier(0.1, 0.8, 0.2, 1) forwards;
+}
+
+@keyframes neko-typing-line-wash {
+  0% { opacity: 0; transform: scaleX(0); }
+  30% { opacity: 1; transform: scaleX(1); }
+  100% { opacity: 0; transform: scaleX(1); }
+}
+
+/* 前三成是那一下点亮（过曝很快落回），后面是余辉：亮度稳住，透明度均匀地收 */
+@keyframes neko-typing-line-ignite {
+  0% { opacity: 1; filter: brightness(2.2); }
+  30% { opacity: 1; filter: brightness(1.15); animation-timing-function: cubic-bezier(0.4, 0, 0.6, 1); }
+  100% { opacity: 0; filter: brightness(1); }
+}
+
+@keyframes neko-typing-tip-twinkle {
+  0% { opacity: 0; transform: translateY(0) rotate(-90deg) scale(0.4); }
+  35% { opacity: 1; transform: translateY(-6px) rotate(0deg) scale(1); }
+  100% { opacity: 0; transform: translateY(-16px) rotate(0deg) scale(0.85); }
+}
+
+@keyframes neko-typing-tip-burst {
+  0% { opacity: 1; transform: scale(1.9); filter: brightness(2.2) drop-shadow(0 0 8px var(--nk-lit-a, #ffd074)); }
+  25% { transform: translateY(-4px) scale(1.1); filter: brightness(1.4) drop-shadow(0 0 6px var(--nk-lit-a, #ffd074)); animation-timing-function: cubic-bezier(0.4, 0, 0.6, 1); }
+  100% { opacity: 0; transform: translateY(-12px) scale(0.7); filter: brightness(1) drop-shadow(0 0 0 transparent); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .neko-typing-effect-layer {
+    display: none;
+  }
+}

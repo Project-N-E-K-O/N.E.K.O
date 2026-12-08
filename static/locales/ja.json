@@ -8598,6 +8598,10 @@
                 "chatFont": "チャットフォント",
                 "chatFontDefault": "デフォルト",
                 "chatFontHandwritten": "手書き",
+                "typingEffect": "タイピングエフェクト",
+                "typingEffectHint": "入力したばかりの文字の下に光がともります",
+                "typingEffectStyle": "エフェクトの種類",
+                "typingEffectGlowLine": "光のライン",
                 "language": "表示言語",
                 "languageHint": "変更すると、彼女が話す言語も切り替わります"
             },

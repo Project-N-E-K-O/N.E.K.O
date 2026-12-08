@@ -8598,6 +8598,10 @@
                 "chatFont": "Шрифт чата",
                 "chatFontDefault": "Обычный",
                 "chatFontHandwritten": "Рукописный",
+                "typingEffect": "Эффект печати",
+                "typingEffectHint": "Под только что набранным текстом загорается полоска света",
+                "typingEffectStyle": "Стиль эффекта",
+                "typingEffectGlowLine": "Световая линия",
                 "language": "Язык интерфейса",
                 "languageHint": "Она тоже начнёт говорить на этом языке"
             },

@@ -8598,6 +8598,10 @@
                 "chatFont": "聊天框字体",
                 "chatFontDefault": "默认",
                 "chatFontHandwritten": "手写",
+                "typingEffect": "打字特效",
+                "typingEffectHint": "打字时，刚打出的字下面亮起一道光",
+                "typingEffectStyle": "特效样式",
+                "typingEffectGlowLine": "字光",
                 "language": "界面语言",
                 "languageHint": "换了以后，她说话的语言也跟着换"
             },

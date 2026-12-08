@@ -51,6 +51,7 @@ import {
   resolveCompactToolWheelPointerHit,
 } from './compactToolWheelGeometry';
 import { useFocusGlow } from './useFocusGlow';
+import { useTypingEffect } from './typingEffect';
 import { useGuideChatButtonLock } from './useGuideChatButtonLock';
 import { claimOrdinaryDraftRestore } from './theaterDraftRestore';
 import CompactExportHistoryPanel, {
@@ -2373,6 +2374,7 @@ function CompactChatApp({
 
   // Focus 凝神 edge glow: charge-driven, scaled on the app-shell via CSS vars.
   useFocusGlow(appShellRef);
+  useTypingEffect(appShellRef);
 
   useEffect(() => {
     if (compactMessagePreview?.isAssistant && compactMessagePreview.isStreaming) {

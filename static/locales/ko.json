@@ -8598,6 +8598,10 @@
                 "chatFont": "채팅 글꼴",
                 "chatFontDefault": "기본",
                 "chatFontHandwritten": "손글씨",
+                "typingEffect": "타이핑 효과",
+                "typingEffectHint": "방금 입력한 글자 아래에 빛이 켜져요",
+                "typingEffectStyle": "효과 스타일",
+                "typingEffectGlowLine": "빛줄기",
                 "language": "인터페이스 언어",
                 "languageHint": "바꾸면 그녀가 말하는 언어도 함께 바뀌어요"
             },

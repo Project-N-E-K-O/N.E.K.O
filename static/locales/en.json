@@ -8598,6 +8598,10 @@
                 "chatFont": "Chat font",
                 "chatFontDefault": "Default",
                 "chatFontHandwritten": "Handwritten",
+                "typingEffect": "Typing sparkles",
+                "typingEffectHint": "A soft light glows under the words you just typed",
+                "typingEffectStyle": "Effect style",
+                "typingEffectGlowLine": "Glow line",
                 "language": "Interface language",
                 "languageHint": "She will also switch to speaking this language"
             },
