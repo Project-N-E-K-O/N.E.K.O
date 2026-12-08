@@ -17,5 +17,8 @@
   :root .el-radio__input.is-checked .el-radio__inner::after { background: CanvasText; }
 }
 @media (prefers-reduced-motion: reduce) {
-  :root :is(.el-radio__inner, .el-radio__inner::after) { transition: none !important; animation: none !important; }
+  :root .el-radio__inner,
+  :root .el-radio__inner.is-just-lit,
+  :root .el-radio__inner::after,
+  :root .el-radio__inner.is-just-lit::after { transition: none !important; animation: none !important; }
 }

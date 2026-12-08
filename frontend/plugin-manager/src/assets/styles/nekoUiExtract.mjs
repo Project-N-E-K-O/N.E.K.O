@@ -117,6 +117,7 @@ export const REQUIRED_CONTRACT_TOKENS = [
   '@property --nk-wash',
   '@keyframes nk-wash',
   '@keyframes nk-flare',
+  '@keyframes nk-bloom',
   '@keyframes nk-star-blink',
   '.nk-surface-enter',
   ':lang(en), :lang(ru), :lang(es), :lang(pt)',
@@ -147,7 +148,7 @@ const PRUNED_MAIN_WINDOW_TOKEN_RES = [
   /^\s*--nk-gold(?:-[a-z]+)?:\s*[^;\n]+;?/gm,
   /^\s*--nk-on-gold:[^\n]+$/gm,
   /--nk-(?:orb-edge|noise|boost|badge|bg-grad|highlight|on-primary|ease-bounce|ease-glint|t-shell|shell-fx|sheen-a|sheen-w|ears-fill|scrollhint-bg|glass-raise|card-raise|surface-1|fw-thin|track-wide|type-label(?:-track)?|r-panel|lit-stroke|z-dock|ink-inverse):\s*[^;\n]+;/g,
-  /^@keyframes nk-(?:sheen|bloom)\s*\{[^\n]*$/gm,
+  /^@keyframes nk-sheen\s*\{[^\n]*$/gm,
   /@keyframes nk-edge-ignite\s*\{[\s\S]*?\n\}/g,
 ]
 

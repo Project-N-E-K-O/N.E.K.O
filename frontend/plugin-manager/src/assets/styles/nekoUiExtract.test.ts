@@ -49,6 +49,8 @@ describe('extractNekoUiCore', () => {
     expect(extracted).not.toContain('.nk-orb {')
     expect(extracted).not.toContain('.nk-slider::-webkit-slider-thumb')
     expect(extracted).not.toContain('.nk-rail {')
+    expect(extracted).not.toContain('@keyframes nk-sheen')
+    expect(extracted).toContain('@keyframes nk-bloom')
   })
 
   it('throws fail-fast if a required upstream section anchor is removed', () => {
