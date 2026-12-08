@@ -48,9 +48,10 @@ class OwnerTextBody(PlatformContentBody):
     text: str = Field(min_length=1, max_length=settings.PLATFORM_CORE_MAX_TEXT_CHARS)
     memory_text: str | None = Field(default=None, max_length=settings.PLATFORM_CORE_MAX_TEXT_CHARS)
     recover_only: bool = False
+    message_ids: list[int] = Field(default_factory=list, max_length=settings.PLATFORM_MEDIA_MAX_MESSAGES)
 
 
-async def _authorize(body):
+async def _authorize(body, *, speech=None):
     try:
         from utils.instance_access import internal_service_proof, INTERNAL_SERVICE_HEADER
         key = await asyncio.to_thread(instance_key)
@@ -59,7 +60,8 @@ async def _authorize(body):
         response = await get_internal_http_client().post(
             f"http://127.0.0.1:{TOOL_SERVER_PORT}{path}",
             json={"character": body.character, "platform": body.platform,
-                  "sender_id": body.sender_id, "chat_id": body.chat_id},
+                  "sender_id": body.sender_id, "chat_id": body.chat_id,
+                  **({"speech": speech} if speech else {})},
             headers={INTERNAL_SERVICE_HEADER: proof}, timeout=5.0,
         )
         response.raise_for_status()
@@ -69,6 +71,18 @@ async def _authorize(body):
     except Exception:
         # Unavailable is not revoked; the caller may safely retry before ingress.
         return None
+
+
+async def _persist_speech(body, transcriptions):
+    from utils.platform_content import platform_content_fingerprint
+
+    if len(body.message_ids) != len(body.contents) or len(transcriptions) != len(body.contents):
+        return False
+    speech = [{"message_id": mid, "content_hash": platform_content_fingerprint(content),
+               "transcripts": recognized}
+              for mid, content, recognized in zip(body.message_ids, body.contents, transcriptions)
+              if recognized]
+    return await _authorize(body, speech=speech)
 
 
 @router.post("/dialogue")
@@ -81,7 +95,7 @@ async def owner_dialogue(request: Request, body: OwnerTextBody):
         raise HTTPException(status_code=403, detail="internal_service_required")
     gateway = getattr(request.app.state, "platform_dialogue_gateway", None)
     if gateway is None:
-        gateway = OwnerDialogueGateway(get_session_manager, _authorize, resolve_media=_media_service(request).resolve)
+        gateway = OwnerDialogueGateway(get_session_manager, _authorize, resolve_media=_media_service(request).resolve, persist_speech=_persist_speech)
         request.app.state.platform_dialogue_gateway = gateway
     return await gateway.submit(OwnerDialogueRequest(**body.model_dump()))
 

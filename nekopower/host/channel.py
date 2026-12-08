@@ -663,7 +663,7 @@ class ChannelService:
                         "reason": "agent_dismissed",
                     }
 
-        return await self._task_agents.dialogue_model_capabilities(bound)
+        return await self._task_agents.dialogue_model_capabilities(bound, channel_kind=clean_channel)
 
     async def run_dialogue_turn(
         self,

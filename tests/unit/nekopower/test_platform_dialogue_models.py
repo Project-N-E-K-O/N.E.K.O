@@ -435,3 +435,41 @@ async def test_character_protocol_reaches_runtime_client(tmp_path, monkeypatch, 
             assert "api_protocol" not in factory.await_args.kwargs
     finally:
         await host.shutdown()
+
+
+@pytest.mark.parametrize("kind", ["group", "dm"])
+@pytest.mark.parametrize("vision", [True, False])
+async def test_first_native_media_capability_uses_character_without_creating_session(tmp_path, kind, vision):
+    provider = AsyncMock(return_value={**MAIN, "supports_images": vision})
+    agent = AsyncMock(return_value={**AGENT, "supports_images": not vision})
+    host = make_host(tmp_path, character_model_provider=provider, task_agent_model=agent)
+    try:
+        await host.channel_adapter.bind_plugin_platform("@host:qq_official", "qq_official")
+        host.task_agents._sees_images = AsyncMock(return_value=True)
+        args = dict(lanlan_name="Neko", channel_kind=f"ext_qq_official_{kind}", session_key="room")
+        first = await host.channels.capabilities(**args)
+        assert first["ready"] is True
+        assert first["supports_images"] is vision
+        assert await host.ledger.get_channel_binding("Neko", args["channel_kind"], "room") is None
+        await bind(host, kind=kind)
+        assert await host.channels.capabilities(**args) == first
+        agent.assert_not_awaited()
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.parametrize("owner,enabled,native", [("@host:qq_official", True, True),
+    ("@host:qq_official", False, False), ("plugin", True, False)])
+async def test_first_native_capability_needs_real_binding_not_task_model(tmp_path, owner, enabled, native):
+    provider = AsyncMock(return_value={**MAIN, "supports_images": True})
+    host = make_host(tmp_path, character_model_provider=provider, task_agent_model=AsyncMock(return_value=None))
+    try:
+        host.task_agents._sees_images = AsyncMock(return_value=True)
+        await host.channel_adapter.bind_plugin_platform(owner, "qq_official", enabled=enabled)
+        caps = await host.channels.capabilities(lanlan_name="Neko", channel_kind="ext_qq_official_group", session_key="room")
+        assert caps["ready"] is native and caps["supports_images"] is native
+        if not native:
+            provider.assert_not_awaited()
+        assert await host.ledger.get_channel_binding("Neko", "ext_qq_official_group", "room") is None
+    finally:
+        await host.shutdown()

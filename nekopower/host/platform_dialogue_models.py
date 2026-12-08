@@ -55,11 +55,14 @@ class PlatformDialogueModels:
         # PROMPT-INTEGRATION: core.model. Source and model choice are host-owned;
         # persona/context continue to be assembled by core.character + scoped policy.
         binding = await self._ledger.get_channel_binding_by_session(session.id)
-        source = (
-            self._registry.source_for_channel_kind(binding.channel_kind)
-            if binding
-            else None
-        )
+        choice = await self.choice_for_channel(binding.channel_kind if binding else "")
+        if choice is None and session.model_tier == CHARACTER_MODEL_TIER:
+            return unavailable_character_model()
+        return choice
+
+    async def choice_for_channel(self, channel_kind: str) -> Choice | None:
+        """Probe the same host-owned route before a dialogue session exists."""
+        source = self._registry.source_for_channel_kind(channel_kind)
         native = False
         if source is not None:
 
@@ -75,11 +78,7 @@ class PlatformDialogueModels:
 
             native = await self._ledger.run(owned)
         if not native:
-            return (
-                unavailable_character_model()
-                if session.model_tier == CHARACTER_MODEL_TIER
-                else None
-            )
+            return None
         try:
             raw = await self._provider()
             if (

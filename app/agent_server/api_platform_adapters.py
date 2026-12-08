@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from config import nekopower_settings as settings
 from utils.instance_access import instance_key, _internal_service_identity
 
 
@@ -43,12 +45,38 @@ def register_platform_adapter_routes(router: APIRouter, get_host: Any) -> None:
         return await control(adapter_id, "stop")
 
 
+class PlatformSpeechBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    message_id: int = Field(gt=0, strict=True)
+    content_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    transcripts: dict[str, str] = Field(min_length=1, max_length=settings.PLATFORM_INPUT_MAX_ATTACHMENTS)
+
+    @field_validator("transcripts")
+    @classmethod
+    def bound_transcripts(cls, value):
+        for index, text in value.items():
+            if (not index.isascii() or not index.isdigit() or len(index) > 3
+                    or str(int(index)) != index
+                    or not 0 <= int(index) < settings.PLATFORM_INPUT_MAX_ATTACHMENTS
+                    or not text.strip() or len(text) > settings.PLATFORM_CORE_MAX_TEXT_CHARS):
+                raise ValueError("invalid_speech")
+        return value
+
+
 class PlatformAdmissionBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     character: str = Field(min_length=1, max_length=128)
     platform: str = Field(min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9_]*$")
     sender_id: str = Field(min_length=1, max_length=256)
     chat_id: str = Field(min_length=1, max_length=256)
+    speech: list[PlatformSpeechBody] = Field(default_factory=list, max_length=settings.PLATFORM_MEDIA_MAX_MESSAGES)
+
+    @field_validator("speech")
+    @classmethod
+    def bound_speech(cls, value):
+        if len(json.dumps([item.model_dump() for item in value])) > settings.PLATFORM_MEDIA_WIRE_CHARS:
+            raise ValueError("speech_too_large")
+        return value
 
 
 def build_platform_internal_router(get_host: Any) -> APIRouter:

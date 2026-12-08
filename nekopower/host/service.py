@@ -454,6 +454,7 @@ class NekoPowerHost:
 
         # External messaging channel bridge (ZMQ plugins, outbox, notes, seen-state).
         self.channel_adapter = ExternalChannelAdapter(
+            enabled=enabled,
             owner_core_turn=owner_core_turn,
             ledger=self.ledger,
             paths=self.paths,

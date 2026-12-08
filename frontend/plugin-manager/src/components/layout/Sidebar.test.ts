@@ -6,6 +6,9 @@ import { getByRole, queryByRole } from '@testing-library/dom'
 import { createPinia, setActivePinia } from 'pinia'
 import Sidebar from './Sidebar.vue'
 import { usePluginStore } from '@/stores/plugin'
+import { nkFlash } from '@/motion/nkFlash'
+
+vi.mock('@/motion/nkFlash', () => ({ nkFlash: vi.fn() }))
 
 /** Platform navigation stays bounded; individual adapters live on the catalog page. */
 
@@ -52,7 +55,7 @@ async function mountSidebar(): Promise<{ container: HTMLDivElement; unmount: () 
           h(
             'div',
             { 'data-to': String(props.to) },
-            slots.default?.({ isActive: false, isExactActive: false, navigate: () => {} }),
+            slots.default?.({ isActive: false, isExactActive: false, navigate: async () => { routeState.path = String(props.to) } }),
           )
       },
     }),
@@ -70,6 +73,7 @@ describe('Sidebar navigation', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     routeState.path = '/'
+    vi.mocked(nkFlash).mockClear()
     const saved = new Map<string, string>()
     vi.stubGlobal('localStorage', {
       getItem: (key: string) => saved.get(key) ?? null,
@@ -216,7 +220,21 @@ describe('Sidebar navigation', () => {
     mounted.unmount()
   })
 
-  it('非 adapter 类型的插件不进适配器分组', async () => {
+  it.each([
+    ['nav.platformAdapters', '/adapters'],
+    ['MCP 适配器', '/adapter/mcp_adapter/ui'],
+  ])('adapter click %s uses its actual target for navigation feedback', async (label, path) => {
+    routeState.path = '/plugins'
+    const mounted = await mountSidebar()
+    const button = getByRole(mounted.container, 'button', { name: label })
+    button.click()
+    await nextTick()
+    expect(routeState.path).toBe(path)
+    expect(nkFlash).toHaveBeenCalledWith(button)
+    mounted.unmount()
+  })
+
+  it('非 adapter 类型的插件不进适配器分组' , async () => {
     const mounted = await mountSidebar()
 
     expect(linkTo(mounted.container, '普通插件')).toBeNull()

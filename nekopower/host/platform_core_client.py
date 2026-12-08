@@ -40,6 +40,9 @@ async def run_owner_core_turn(*, character, platform, sender_id, chat_id, batch)
         logger.warning("[PlatformCore] signing failed: %s", type(exc).__name__)
         return DialogueTurnResult(ok=False, fallback=False, reason="session_busy")
     contents = [item.get("content") or {"text": str(item.get("text") or "")} for item in batch]
+    # Keep the Core request fingerprint stable after durable ASR writeback.
+    contents = [{k: v for k, v in content.items() if k != "host_audio_transcripts"}
+                for content in contents]
     memory_text = canonical_platform_words(contents)
     if len(memory_text) > settings.PLATFORM_CORE_MAX_TEXT_CHARS:
         return DialogueTurnResult(ok=False, fallback=False, reason="invalid_core_input")
@@ -48,7 +51,7 @@ async def run_owner_core_turn(*, character, platform, sender_id, chat_id, batch)
                   and len(json.dumps(contents, ensure_ascii=False)) <= settings.PLATFORM_MEDIA_WIRE_CHARS)
     # Oversized structured batches use the honest metadata-only prompt rather
     # than a 422 which could otherwise be mistaken for uncertain delivery.
-    media_payload = {"contents": contents} if has_media and media_fits else {}
+    media_payload = {"contents": contents, "message_ids": [item["id"] for item in batch]} if has_media and media_fits else {}
     started_at = time.monotonic()
     try:
         response = await get_internal_http_client().post(

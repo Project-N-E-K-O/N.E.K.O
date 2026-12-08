@@ -411,7 +411,7 @@ class ChannelConsolidator:
             pending_memo_text = str(cur_row["pending_memo_text"] or "") if cur_row is not None else ""
             rows = conn.execute(
                 "SELECT id, platform, external_chat_id, chat_type, lanlan_name, direction, "
-                "sender_id, sender_name, text, content_json, created_at, plugin_id, trust_tier, is_owner "
+                "sender_id, sender_name, text, content_json, created_at, plugin_id, trust_tier, is_owner, status "
                 "FROM channel_messages "
                 "WHERE channel_slug = ? AND id > ? AND direction IN ('in', 'out') "
                 "ORDER BY id ASC LIMIT 500",
@@ -609,6 +609,15 @@ class ChannelConsolidator:
                     # memo boundary so newly arrived messages cannot alter ``idem_key`` and
                     # trigger overlapping duplicate memo writes.
                     break
+                content = restore_content(row.get("content_json", ""))
+                if (native_platform and is_verified_owner_dm and row.get("direction") == "in"
+                        and row.get("is_owner") == 1 and row.get("trust_tier") == "T1"
+                        and row.get("status", "done") != "done"
+                        and any(a.get("type") == "audio" and not a.get("transcript")
+                                for a in content.get("attachments", []))):
+                    # Dispatch may still be transcribing. Never advance beyond
+                    # a voice message before its durable ASR outcome is settled.
+                    break
                 row_text = str(row.get("text") or "").strip()
                 if not row_text:
                     selected_rows.append(row)
@@ -653,7 +662,7 @@ class ChannelConsolidator:
                     # Quoted third-party text and attachment annotations are reply
                     # context, NOT evidence of facts spoken by this owner.
                     content = restore_content(row.get("content_json", ""))
-                    owner_text = (canonical_platform_words([content]) if content else row_text).strip()
+                    owner_text = (canonical_platform_words([content], include_host_transcripts=native_platform) if content else row_text).strip()
                     if owner_text:
                         owner_msgs.append((int(row["id"]), owner_text, ts_val))
             last_id = int(selected_rows[-1]["id"]) if selected_rows else cursor_id

@@ -1007,6 +1007,7 @@ class ExternalChannelAdapter:
         governance: Any = None,
         shared_artifacts: Any = None,
         owner_core_turn: Any = None,
+        enabled: Callable[[], bool] | None = None,
     ) -> None:
         self._ledger = ledger
         self._paths = paths
@@ -1025,6 +1026,7 @@ class ExternalChannelAdapter:
         self._governance = governance
         self._shared_artifacts = shared_artifacts
         self._owner_core_turn = owner_core_turn
+        self._enabled = enabled
         self._last_trust_unavailable_warn_at: float = 0.0
         self._rate_windows: dict[str, deque[float]] = defaultdict(deque)
         self._pairing_fail_windows: dict[str, deque[float]] = defaultdict(deque)
@@ -3978,9 +3980,17 @@ class ExternalChannelAdapter:
 
         return tools
 
-    async def authorize_owner_core(self, *, character, platform, sender_id, chat_id):
-        """Check native binding, owner DM policy and character immediately before Core."""
+    def _owner_core_enabled(self) -> bool:
         if self._closed:
+            return False
+        try:
+            return self._enabled is None or bool(self._enabled())
+        except Exception:
+            return False
+
+    async def authorize_owner_core(self, *, character, platform, sender_id, chat_id, speech=None):
+        """Check native binding, owner DM policy and character immediately before Core."""
+        if not self._owner_core_enabled():
             return False
         default = ""
         if self._default_lanlan_provider is not None:
@@ -3991,7 +4001,7 @@ class ExternalChannelAdapter:
         epoch_key = (platform, sender_id)
         epoch = self._owner_unbind_epoch.get(epoch_key, 0)
         owner, loaded = await self._live_owner_status(platform, sender_id)
-        if self._closed or self._owner_unbind_epoch.get(epoch_key, 0) != epoch:
+        if not self._owner_core_enabled() or self._owner_unbind_epoch.get(epoch_key, 0) != epoch:
             return False
         if not loaded:
             return None
@@ -4008,14 +4018,20 @@ class ExternalChannelAdapter:
                 "WHERE b.plugin_id = ? AND b.platform = ? AND b.enabled = 1",
                 (chat_id, f"@host:{platform}", platform),
             ).fetchone()
-            if self._closed or row is None:
+            if not self._owner_core_enabled() or row is None:
                 return False
             if row["chat_type"] is not None and (row["chat_type"] != "dm" or not row["authorized"]):
                 return False
-            return (str(row["lanlan_name"] or "") or default) == character
+            if (str(row["lanlan_name"] or "") or default) != character:
+                return False
+            if speech:
+                from nekopower.host.platform_speech import persist_owner_speech_conn
+                return persist_owner_speech_conn(conn, speech, character=character,
+                    platform=platform, sender_id=sender_id, chat_id=chat_id)
+            return True
 
         authorized = await self._ledger.run(work)
-        return (authorized and not self._closed
+        return (authorized and self._owner_core_enabled()
                 and self._owner_unbind_epoch.get(epoch_key, 0) == epoch)
 
     async def _channel_is_currently_authorized(

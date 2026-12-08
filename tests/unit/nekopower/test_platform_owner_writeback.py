@@ -536,3 +536,40 @@ async def test_owner_voice_correction_enters_facts_without_quoted_evidence(tmp_p
         assert (await s.cursor())["last_message_id"] == last
         assert (await s.run())["status"] == "empty"
         assert len(s.memory.extract_calls) == 1
+
+
+async def test_host_asr_enters_owner_facts_once_with_original_provenance(tmp_path):
+    from nekopower.host.platform_input import render_content
+    async with setup(tmp_path) as s:
+        content = {"version": 1, "text": "Correction:", "attachments": [
+            {"type": "audio", "name": "voice.wav"},
+            {"type": "file", "name": "note.txt"},
+            {"type": "audio", "transcript": "supplied speech"}],
+            "host_audio_transcripts": {"0": "I prefer coffee.", "1": "not owner words", "2": "not replacement"}}
+        mid = await s.seed(render_content(content["text"], content))
+        await s.ledger.run(lambda c: c.execute("UPDATE channel_messages SET content_json=? WHERE id=?",
+            (json.dumps(content), mid)))
+        assert (await s.run())["status"] == "consolidated"
+        call = s.memory.extract_calls[0]
+        assert call["messages"] == ["Correction:\nI prefer coffee.\nsupplied speech"]
+        assert call["message_provenance"][0]["source_id"] == f"owner_dm:{s.slug}:M{mid}"
+        assert (await s.run())["status"] == "empty"
+        assert len(s.memory.extract_calls) == 1
+
+
+@pytest.mark.parametrize("status", ["pending", "running", "awaiting_approval"])
+async def test_owner_asr_pending_holds_fact_cursor_before_later_messages(tmp_path, status):
+    from nekopower.host.platform_input import render_content
+    async with setup(tmp_path) as s:
+        content = {"version": 1, "text": "", "attachments": [{"type": "audio", "name": "voice.wav"}]}
+        mid = await s.seed(render_content("", content))
+        await s.ledger.run(lambda c: c.execute("UPDATE channel_messages SET content_json=?, status=? WHERE id=?",
+            (json.dumps(content), status, mid)))
+        await s.seed("Later correction")
+        assert (await s.run())["status"] == "empty"
+        assert not s.memory.extract_calls
+        content["host_audio_transcripts"] = {"0": "I like tea."}
+        await s.ledger.run(lambda c: c.execute("UPDATE channel_messages SET content_json=?, status='done' WHERE id=?",
+            (json.dumps(content), mid)))
+        assert (await s.run())["status"] == "consolidated"
+        assert s.memory.extract_calls[0]["messages"] == ["I like tea.", "Later correction"]

@@ -159,3 +159,20 @@ async def test_full_owner_media_http_hop_uses_shared_resolver(monkeypatch):
     assert "image_attached" in received[0]["data"] and "secret" not in received[0]["data"]
     assert "NOT been downloaded" not in received[0]["data"]
     assert received[0]["source"] == "platform_owner"
+
+
+async def test_host_asr_writeback_does_not_change_core_retry_payload(monkeypatch):
+    post = AsyncMock(return_value=httpx.Response(200,
+        json={"ok": True, "started": True, "text": "reply", "reason": ""},
+        request=httpx.Request("POST", "http://test/internal/platform/dialogue")))
+    monkeypatch.setattr(bridge, "get_internal_http_client", lambda: SimpleNamespace(post=post))
+    args = inputs()
+    content = {"version": 1, "text": "", "attachments": [{"type": "audio", "url": "https://example.com/voice.wav"}]}
+    args["batch"][0]["content"] = content
+    assert (await bridge.run_owner_core_turn(**args)).ok
+    first = post.call_args.kwargs["json"]
+    content["host_audio_transcripts"] = {"0": "I prefer coffee."}
+    assert (await bridge.run_owner_core_turn(**args)).ok
+    assert post.call_args.kwargs["json"] == first
+    assert first["message_ids"] == [1]
+    assert "host_audio_transcripts" not in first["contents"][0]

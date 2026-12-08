@@ -22,6 +22,7 @@ class OwnerDialogueRequest:
     contents: list[dict] = field(default_factory=list)
     memory_text: str | None = None
     recover_only: bool = False
+    message_ids: list[int] = field(default_factory=list)
 
 
 def outcome(reason="", *, text="", started=False):
@@ -29,11 +30,12 @@ def outcome(reason="", *, text="", started=False):
 
 
 class OwnerDialogueGateway:
-    def __init__(self, managers, authorize, *, resolve_media=None):
+    def __init__(self, managers, authorize, *, resolve_media=None, persist_speech=None):
         self.managers = managers
         self.authorize = authorize
         self.entries = {}
         self.resolve_media = resolve_media
+        self.persist_speech = persist_speech
 
     async def submit(self, request: OwnerDialogueRequest):
         # Recheck even a cached response: an unbound owner cannot collect it.
@@ -41,7 +43,7 @@ class OwnerDialogueGateway:
         if authorized is not True:
             return outcome("session_busy" if authorized is None else "owner_not_authorized")
         key = (request.character, request.platform, request.sender_id, request.chat_id, request.request_id)
-        fingerprint = hashlib.sha256(json.dumps([request.text, request.contents, request.memory_text],
+        fingerprint = hashlib.sha256(json.dumps([request.text, request.contents, request.memory_text, request.message_ids],
             ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
         now = time.monotonic()
         for old_key, (_, task, created) in list(self.entries.items()):
@@ -139,6 +141,16 @@ class OwnerDialogueGateway:
                         return outcome("media_unavailable")
                     try:
                         media = await self.resolve_media(request.character, request.contents)
+                        recognized = media.get("transcriptions", [])
+                        # Write successful ASR before input rejection or Core can
+                        # start. A failed write is retryable, never metadata fallback.
+                        if any(recognized) and self.persist_speech is not None:
+                            try:
+                                persisted = await self.persist_speech(request, recognized)
+                            except Exception:
+                                return outcome("session_busy")
+                            if persisted is not True:
+                                return outcome("session_busy")
                         from utils.tokenize import truncate_to_tokens
                         if len(media["transcripts"]) != len(request.contents):
                             raise ValueError("invalid_media_transcript_count")

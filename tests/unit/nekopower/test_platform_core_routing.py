@@ -333,3 +333,54 @@ async def test_account_replacement_retires_approval_waiters(tmp_path, monkeypatc
         else:
             assert resumed == [row["id"]]
             assert row["status"] == "pending" and row["turn_approved_by"] == "old-card"
+
+
+@pytest.mark.parametrize("stage", ["initial", "default", "trust", "sql", "error"])
+async def test_owner_core_admission_rechecks_live_master_switch(tmp_path, monkeypatch, stage):
+    state = {"on": stage != "initial"}
+    def enabled():
+        if stage == "error":
+            raise RuntimeError("switch unavailable")
+        return state["on"]
+    async with setup(tmp_path, enabled=enabled) as (host, memory, source):
+        adapter = host.channel_adapter
+        async def default():
+            if stage == "default":
+                state["on"] = False
+            return "Neko"
+        adapter._default_lanlan_provider = default
+        original_status = adapter._live_owner_status
+        async def status(*args):
+            result = await original_status(*args)
+            if stage == "trust":
+                state["on"] = False
+            return result
+        monkeypatch.setattr(adapter, "_live_owner_status", status)
+        original_run = host.ledger.run
+        async def run(work, *args, **kwargs):
+            result = await original_run(work, *args, **kwargs)
+            if stage == "sql" and work.__name__ == "work":
+                state["on"] = False
+            return result
+        monkeypatch.setattr(host.ledger, "run", run)
+        assert await adapter.authorize_owner_core(character="Neko", platform=source.platform,
+            sender_id="owner", chat_id="owner") is False
+
+
+async def test_switch_off_during_media_denies_real_gateway_admission(tmp_path):
+    from main_logic.platform_gateway import OwnerDialogueGateway, OwnerDialogueRequest
+    from tests.unit.test_platform_core_gateway import Manager
+    state = {"on": True}
+    async with setup(tmp_path, enabled=lambda: state["on"]) as (host, memory, source):
+        manager = Manager()
+        async def authorize(req):
+            return await host.channel_adapter.authorize_owner_core(character=req.character,
+                platform=req.platform, sender_id=req.sender_id, chat_id=req.chat_id)
+        async def resolve(*args):
+            state["on"] = False
+            return {"transcripts": [[]], "media_texts": [""], "guidance": "", "images": []}
+        gateway = OwnerDialogueGateway(lambda: {"Neko": manager}, authorize, resolve_media=resolve)
+        result = await gateway.submit(OwnerDialogueRequest("Neko", source.platform, "owner", "owner",
+            "event", "media", contents=[{"attachments": [{"type": "image"}]}]))
+        assert result["reason"] == "owner_not_authorized" and result["started"] is False
+        assert manager.calls == 0
