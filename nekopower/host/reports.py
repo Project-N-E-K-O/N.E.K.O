@@ -629,15 +629,13 @@ class Reporter:
             "channel": channel,
             "status": status,
             "success": success,
-            # Never empty where the summary is not: the main server hands her
-            # nothing of a report without text.
+            # The HUD uses the summary when no separate display text was supplied.
             "text": truncate_to_tokens(raw_shown, TASK_SUMMARY_MAX_TOKENS) if raw_shown else summary,
             "summary": summary,
             "detail": truncate_to_tokens(detail, TASK_LARGE_DETAIL_MAX_TOKENS) if detail else "",
             "outcome_brief": resolved_outcome_brief,
             "commission_ref": resolved_ref,
             "error_message": truncate_to_tokens(raw_error, TASK_ERROR_MAX_TOKENS) if raw_error else "",
-            "direct_reply": False,
             "source_kind": source_kind,
             "source_name": source_name,
             "delivery_mode": delivery_mode,
