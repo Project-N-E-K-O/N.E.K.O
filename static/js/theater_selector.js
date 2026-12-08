@@ -482,13 +482,12 @@
         } finally { setBusy(false); }
     }
     var memoryArchivesRequestEpoch = 0;
-    async function loadMemoryArchives(storyId, expectedCharacterEpoch, expectedSelectionEpoch) {
+    var storyArchiveScopeEpoch = 0;
+    async function loadMemoryArchives(storyId, expectedCharacterEpoch, _legacySelectionEpoch) {
         var loadCharacterEpoch = expectedCharacterEpoch === undefined
             ? characterEpoch
             : expectedCharacterEpoch;
-        var loadSelectionEpoch = expectedSelectionEpoch === undefined
-            ? storySelectionEpoch
-            : expectedSelectionEpoch;
+        var archiveScopeEpoch = storyArchiveScopeEpoch;
         var archiveRequestEpoch = ++memoryArchivesRequestEpoch;
         var result;
         try {
@@ -496,17 +495,17 @@
         } catch (error) {
             if (
                 archiveRequestEpoch !== memoryArchivesRequestEpoch
+                || archiveScopeEpoch !== storyArchiveScopeEpoch
                 || state.storyId !== storyId
                 || loadCharacterEpoch !== characterEpoch
-                || loadSelectionEpoch !== storySelectionEpoch
             ) return;
             throw error;
         }
         if (
             archiveRequestEpoch !== memoryArchivesRequestEpoch
+            || archiveScopeEpoch !== storyArchiveScopeEpoch
             || state.storyId !== storyId
             || loadCharacterEpoch !== characterEpoch
-            || loadSelectionEpoch !== storySelectionEpoch
         ) return;
         // 后端读取失败不能伪装成空归档；交给 selectStory 的错误链路显示可重试反馈。
         if (!result.ok || !Array.isArray(result.archives)) throw new Error('archive_list_load_failed');
@@ -555,6 +554,8 @@
             return pendingStorySelection.promise;
         }
         var selectionEpoch = ++storySelectionEpoch;
+        storyArchiveScopeEpoch += 1;
+        memoryArchivesRequestEpoch += 1;
         var selectionCharacterEpoch = characterEpoch;
         var run = (async function () {
             var detailEl = $('theater-detail-content');
@@ -1136,6 +1137,7 @@
             });
             if (targetCharacterEpoch !== characterEpoch || state.storyId !== targetStoryId) return;
             if (!result.ok) throw new Error('forget_failed');
+            memoryArchivesRequestEpoch += 1;
             state.archives = [];
             state.pendingEnd = null;
             await loadStories(targetStoryId);
@@ -1294,6 +1296,7 @@
             state.characterId = '';
             state.pendingEnd = null;
             state.session = null;
+            memoryArchivesRequestEpoch += 1;
             state.archives = [];
             modalQueue.splice(0).forEach(function (request) { request.resolve(false); });
             hideModal();

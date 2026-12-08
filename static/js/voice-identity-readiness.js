@@ -639,15 +639,18 @@
             resourceFeedbackIssue = false;
             if (resourceOverviewHidden && resourceDetails) resourceDetails.open = true;
             resourceOverviewHidden = false;
-            if (kind === 'prepare' || kind === 'repair') { inputSetupStarted = true; inputSetupRequested = true; inputSetupDismissed = false; }
+            const enrollmentAllowed = isEnrollmentAllowed();
+            if ((kind === 'prepare' || kind === 'repair') && enrollmentAllowed) { inputSetupStarted = true; inputSetupRequested = true; inputSetupDismissed = false; }
             const at = ++epoch;
             discardTestForResources(); pending = true;
             resourceFeedback = { epoch: at, kind, phase: 'submitting', progress: null };
             el['resource-message'].textContent = kind === 'repair'
                 ? t('voiceIdentity.resourceRepairingHelp', 'Downloading and verifying missing voice models, then checking whether they can load. Verified downloads are kept if cancelled.')
-                : t('voiceIdentity.resourcePreparingHelp', 'Preparing voice resources. Test your microphone below when loading finishes. The first load may take a little time.');
+                : enrollmentAllowed
+                    ? t('voiceIdentity.resourcePreparingHelp', 'Preparing voice resources. Test your microphone below when loading finishes. The first load may take a little time.')
+                    : t('voiceIdentity.resourcePreparing', 'Checking and loading…');
             requestAbort = new AbortController(); render();
-            if (kind === 'prepare') {
+            if (kind === 'prepare' && enrollmentAllowed) {
                 const inputTitle = document.getElementById('voice-input-title');
                 inputTitle?.focus?.({ preventScroll: true });
                 revealFocusedControlAfterExpand(inputTitle);

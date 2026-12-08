@@ -3057,6 +3057,16 @@ def test_voice_identity_runtime_off_does_not_guide_trial_setup(page: Page) -> No
             body=json.dumps({"state": "succeeded", "progress": 1}),
         ),
     )
+    page.evaluate(
+        """() => {
+            window.__diagMessages = [];
+            const msgEl = document.getElementById('voice-identity-resource-message');
+            const obs = new MutationObserver(() => {
+                window.__diagMessages.push(msgEl.textContent.trim());
+            });
+            obs.observe(msgEl, { childList: true, characterData: true, subtree: true });
+        }"""
+    )
     page.locator("#voice-identity-prepare").click()
     page.wait_for_function(
         "() => Boolean(document.getElementById('voice-identity-resource-complete')?.open)",
@@ -3067,6 +3077,7 @@ def test_voice_identity_runtime_off_does_not_guide_trial_setup(page: Page) -> No
             const summary = document.getElementById('voice-identity-resource-summary');
             const help = document.getElementById('voice-identity-resource-complete-help');
             const card = document.getElementById('voice-identity-resource-card');
+            const inputSetup = document.getElementById('voice-identity-input-setup');
             return {
                 helpKey: help.getAttribute('data-i18n'),
                 helpText: help.textContent.trim(),
@@ -3074,6 +3085,9 @@ def test_voice_identity_runtime_off_does_not_guide_trial_setup(page: Page) -> No
                 summaryNext: summary.classList.contains('is-next'),
                 summaryText: summary.textContent.trim(),
                 nextAction: card.getAttribute('data-next-action'),
+                inputSetupHidden: Boolean(inputSetup && inputSetup.hidden),
+                activeElementId: document.activeElement ? document.activeElement.id : '',
+                diagMessages: window.__diagMessages.slice(),
             };
         }"""
     )
@@ -3081,8 +3095,14 @@ def test_voice_identity_runtime_off_does_not_guide_trial_setup(page: Page) -> No
     assert after_diag["summaryReady"] is True
     assert after_diag["summaryNext"] is False
     assert after_diag["nextAction"] == "none"
+    assert after_diag["inputSetupHidden"] is True
+    assert after_diag["activeElementId"] != "voice-input-title"
     assert "试录" not in after_diag["helpText"] and "input test" not in after_diag["helpText"].lower()
     assert "试录" not in after_diag["summaryText"] and "input test" not in after_diag["summaryText"].lower()
+    assert all(
+        "测试麦克风" not in msg and "test your microphone" not in msg.lower()
+        for msg in after_diag["diagMessages"]
+    )
 
 
 @pytest.mark.frontend
