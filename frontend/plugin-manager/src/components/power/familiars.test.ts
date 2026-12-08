@@ -216,6 +216,23 @@ describe('a familiar up close', () => {
     expect(byTest('familiar-pull-request')).toBeNull()
   })
 
+  it('loads and refreshes the GitHub PR for a familiar off the board', async () => {
+    const url = 'https://github.com/org/repo/pull/76'
+    const delivered = { url, number: 76, state: 'draft', checks: null, review: null }
+    api.getProjectBoard.mockResolvedValue(boardOf([card()]))
+    api.getTranscript.mockResolvedValue({ readable: true, before: null, entries: [] })
+    api.getFamiliarPullRequest
+      .mockResolvedValueOnce({ pull_request: delivered })
+      .mockResolvedValueOnce({ pull_request: { ...delivered, state: 'open' } })
+    await mount(FamiliarsPane, { project: 'Ledger tool', selectedId: 's7' })
+    const panel = byTest('familiar-past')?.querySelector('[data-testid="familiar-pull-request"]')
+    expect(panel?.querySelector('a')?.getAttribute('href')).toBe(url)
+    expect(panel?.textContent).toContain(words.trees.pullRequest.draft)
+    await click(panel?.querySelector('button'))
+    expect(api.getFamiliarPullRequest.mock.calls).toEqual([['s7'], ['s7']])
+    expect(panel?.textContent).toContain(words.trees.pullRequest.open)
+  })
+
   const selected = vi.fn()
   const show = (members: BoardCard[], selectedId = 's1') => {
     api.getProjectBoard.mockResolvedValue(boardOf(members))

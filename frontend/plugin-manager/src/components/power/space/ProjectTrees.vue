@@ -19,7 +19,7 @@
       :key="item.id"
       :tree="item"
       :title="[item.session_name, item.title].filter(Boolean).join(' · ')"
-      @changed="changed"
+      @changed="(tree, what, prUrl) => changed(item.session_id, tree, what, prUrl)"
       @delivering="onDelivering"
     />
   </section>
@@ -43,6 +43,7 @@ const props = defineProps<{
   /** Changes whenever the board moved: read again then. */
   refresh?: string
 }>()
+const emit = defineEmits<{ prDelivered: [sessionId: string] }>()
 const { t, te } = useI18n()
 const trees = ref<Worktree[]>([])
 const error = ref('')
@@ -89,8 +90,9 @@ function onDelivering(tree: string, active: boolean) {
   }
 }
 
-function changed(tree: string, what: string, prUrl = '') {
+function changed(sessionId: string | null, tree: string, what: string, prUrl = '') {
   last.value = { tree, said: what, prUrl }
+  if (sessionId && prUrl) emit('prDelivered', sessionId)
   void load()
 }
 
