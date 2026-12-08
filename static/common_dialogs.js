@@ -1149,48 +1149,72 @@
             const footer = document.createElement('div');
             footer.className = 'modal-footer';
 
-            function finish(value) {
+            function finish(value, triggerBtn) {
                 if (settled) return;
                 settled = true;
-                if (typeof modalConfig.onResolve === 'function') {
-                    try {
-                        modalConfig.onResolve(value, {
-                            overlay: overlay,
-                            dialog: dialog,
-                        });
-                    } catch (error) {
-                        console.warn('[Dialog] onResolve failed:', error);
-                    }
-                }
-                document.removeEventListener('keydown', escHandler);
-                // 动画与 DOM 清理均为 200ms；保持末帧，避免两者调度错开时闪回可见状态。
-                overlay.style.animation = 'fadeOut 0.2s ease-out forwards';
-                setTimeout(() => {
-                    const active = document.activeElement;
-                    const shouldRestoreFocus = !active || active === document.body
-                        || (typeof dialog.contains === 'function' && dialog.contains(active))
-                        || modalFocusables().includes(active);
-                    if (overlay.parentNode) {
-                        overlay.parentNode.removeChild(overlay);
-                    }
-                    if (isTheaterSkin) refreshCompactInteractionGeometry();
-                    if (isDecisionPrompt) {
-                        emitDecisionPromptLifecycleEvent('neko:decision-prompt-closed', {
-                            skin: modalConfig.skin || '',
-                            type: modalConfig.type || ''
-                        });
-                    }
-                    restoreObscuredUi();
-                    if (shouldRestoreFocus && returnFocus && typeof returnFocus.focus === 'function'
-                        && (returnFocus.isConnected === undefined || returnFocus.isConnected)) {
+                const commitClose = () => {
+                    if (typeof modalConfig.onResolve === 'function') {
                         try {
-                            returnFocus.focus({ preventScroll: true });
+                            modalConfig.onResolve(value, {
+                                overlay: overlay,
+                                dialog: dialog,
+                            });
                         } catch (error) {
-                            // The opener may have been removed while the modal was open.
+                            console.warn('[Dialog] onResolve failed:', error);
                         }
                     }
-                    resolve(value);
-                }, 200);
+                    document.removeEventListener('keydown', escHandler);
+                    // 动画与 DOM 清理均为 200ms；保持末帧，避免两者调度错开时闪回可见状态。
+                    overlay.style.animation = 'fadeOut 0.2s ease-out forwards';
+                    setTimeout(() => {
+                        const active = document.activeElement;
+                        const shouldRestoreFocus = !active || active === document.body
+                            || (typeof dialog.contains === 'function' && dialog.contains(active))
+                            || modalFocusables().includes(active);
+                        if (overlay.parentNode) {
+                            overlay.parentNode.removeChild(overlay);
+                        }
+                        if (isTheaterSkin) refreshCompactInteractionGeometry();
+                        if (isDecisionPrompt) {
+                            emitDecisionPromptLifecycleEvent('neko:decision-prompt-closed', {
+                                skin: modalConfig.skin || '',
+                                type: modalConfig.type || ''
+                            });
+                        }
+                        restoreObscuredUi();
+                        if (shouldRestoreFocus && returnFocus && typeof returnFocus.focus === 'function'
+                            && (returnFocus.isConnected === undefined || returnFocus.isConnected)) {
+                            try {
+                                returnFocus.focus({ preventScroll: true });
+                            } catch (error) {
+                                // The opener may have been removed while the modal was open.
+                            }
+                        }
+                        resolve(value);
+                    }, 200);
+                };
+                const isStandalonePage = !!(
+                    document.body
+                    && document.body.classList
+                    && typeof document.body.classList.contains === 'function'
+                    && document.body.classList.contains('nk-standalone-page')
+                );
+                const isMultiButtonDialog = footer.querySelectorAll('.modal-btn').length > 1;
+                if (
+                    isStandalonePage
+                    && isMultiButtonDialog
+                    && modalConfig.type !== 'alert'
+                    && triggerBtn
+                    && window.NekoUI
+                    && typeof window.NekoUI.waitFlash === 'function'
+                ) {
+                    if (typeof triggerBtn.setAttribute === 'function') {
+                        triggerBtn.setAttribute('aria-disabled', 'true');
+                    }
+                    window.NekoUI.waitFlash(triggerBtn).then(commitClose, commitClose);
+                } else {
+                    commitClose();
+                }
             }
 
             function dismissIfAllowed() {
@@ -1234,7 +1258,7 @@
                 }
                 okBtn.textContent = okText;
                 okBtn.onclick = () => {
-                    finish(true);
+                    finish(true, modalConfig.danger ? null : okBtn);
                 };
                 footer.appendChild(okBtn);
             } else if (modalConfig.type === 'prompt') {
@@ -1264,7 +1288,7 @@
                         }
                     }
                     input.setCustomValidity('');
-                    finish(input.value);
+                    finish(input.value, okBtn);
                 };
                 footer.appendChild(okBtn);
 
@@ -1316,7 +1340,7 @@
                         }
                     }
                     button.onclick = () => {
-                        finish(buttonConfig.value);
+                        finish(buttonConfig.value, buttons.length > 1 && variant === 'modal-btn-primary' ? button : null);
                     };
                     footer.appendChild(button);
                 });

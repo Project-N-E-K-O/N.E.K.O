@@ -96,15 +96,85 @@ async function verifyInputLayout(noticeVisible) {
             document.documentElement.setAttribute('data-theme', ${JSON.stringify(theme)});
         })`);
         await resizeViewport(width, 900);
-        const layout = await win.webContents.executeJavaScript(`(async () => {
-            const rect = selector => document.querySelector(selector).getBoundingClientRect().toJSON();
-            return { device: rect('.input-device-field'), level: rect('.input-level-panel'),
-                notice: rect('#voice-identity-input-notice'), help: rect('.input-test-help'),
-                width: document.documentElement.scrollWidth, viewport: innerWidth,
-                gridRows: getComputedStyle(document.querySelector('.readiness-card')).gridTemplateRows,
-                levelRow: getComputedStyle(document.querySelector('.input-level-panel')).gridRow,
-                levelMargin: getComputedStyle(document.querySelector('.input-level-panel')).marginTop };
-        })()`);
+        // Wait for finite animations/transitions on #voice-identity-input-notice itself (not the entire
+        // .readiness-card subtree, whose theme transitions run on every iteration) plus 2 consecutive
+        // stable samples (using setTimeout rather than requestAnimationFrame, which hidden BrowserWindows
+        // throttle even with backgroundThrottling: false).
+        const layout = await win.webContents.executeJavaScript(`new Promise((resolve, reject) => {
+            const card = document.querySelector('.readiness-card');
+            const notice = document.getElementById('voice-identity-input-notice');
+            const expectNotice = ${JSON.stringify(Boolean(noticeVisible))};
+            const rectOf = selector => document.querySelector(selector).getBoundingClientRect().toJSON();
+            const activeFiniteNoticeAnims = () => {
+                if (!notice || typeof notice.getAnimations !== 'function') return [];
+                return notice.getAnimations({ subtree: true }).filter((a) => {
+                    if (a.playState !== 'running' && a.playState !== 'pending') return false;
+                    const timing = a.effect && typeof a.effect.getComputedTiming === 'function'
+                        ? a.effect.getComputedTiming()
+                        : null;
+                    return Boolean(timing && Number.isFinite(timing.endTime));
+                });
+            };
+            let pollTimer = 0;
+            let settled = false;
+            const timer = setTimeout(() => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(pollTimer);
+                reject(new Error('verifyInputLayout timed out waiting for #voice-identity-input-notice to settle: ' + JSON.stringify({
+                    expectNotice,
+                    noticeText: notice ? notice.textContent : '',
+                    noticeRect: notice ? notice.getBoundingClientRect().toJSON() : null,
+                    activeAnims: activeFiniteNoticeAnims().length,
+                })));
+            }, 12000);
+            let prev = null;
+            let stableSamples = 0;
+            const sample = () => {
+                if (settled) return;
+                const anims = activeFiniteNoticeAnims();
+                if (anims.length > 0) {
+                    prev = null;
+                    stableSamples = 0;
+                    Promise.allSettled(anims.map((a) => a.finished)).then(() => {
+                        if (!settled) pollTimer = setTimeout(sample, 20);
+                    });
+                    return;
+                }
+                const nr = notice ? notice.getBoundingClientRect() : { top: 0, bottom: 0, height: 0, width: 0 };
+                const noticeReady = expectNotice ? nr.height > 0 : nr.height === 0;
+                if (noticeReady) {
+                    const same = prev
+                        && Math.abs(nr.height - prev.height) < 0.5
+                        && Math.abs(nr.top - prev.top) < 0.5
+                        && Math.abs(nr.bottom - prev.bottom) < 0.5;
+                    stableSamples = same ? stableSamples + 1 : 1;
+                    prev = { height: nr.height, top: nr.top, bottom: nr.bottom };
+                    if (stableSamples >= 2) {
+                        settled = true;
+                        clearTimeout(timer);
+                        clearTimeout(pollTimer);
+                        resolve({
+                            device: rectOf('.input-device-field'),
+                            level: rectOf('.input-level-panel'),
+                            notice: rectOf('#voice-identity-input-notice'),
+                            help: rectOf('.input-test-help'),
+                            width: document.documentElement.scrollWidth,
+                            viewport: innerWidth,
+                            gridRows: getComputedStyle(card).gridTemplateRows,
+                            levelRow: getComputedStyle(document.querySelector('.input-level-panel')).gridRow,
+                            levelMargin: getComputedStyle(document.querySelector('.input-level-panel')).marginTop,
+                        });
+                        return;
+                    }
+                } else {
+                    prev = null;
+                    stableSamples = 0;
+                }
+                pollTimer = setTimeout(sample, 20);
+            };
+            sample();
+        })`);
         const label = `${width}px ${theme} ${language}, notice=${noticeVisible}: ${JSON.stringify(layout)}`;
         assert.equal(layout.viewport, width, label);
         assert.equal(layout.width, layout.viewport, `${label}: no horizontal overflow`);
@@ -212,7 +282,7 @@ app.whenReady().then(async () => {
     assert.equal(usageGuide.notesInDialog, 2);
     assert.equal(usageGuide.inlineNotes, 0);
     assert.equal(usageGuide.idleRecordingHelpHidden, true);
-    assert.match(usageGuide.firstStep, /首次使用.*检查并加载资源/);
+    assert.match(usageGuide.firstStep, /首次使用.*检查资源/);
     await win.webContents.executeJavaScript("document.getElementById('voice-identity-guide-confirm').click(); true;");
     await waitFor("!document.getElementById('voice-identity-guide').open && document.activeElement.id === 'voice-identity-guide-open'");
     await win.webContents.executeJavaScript("document.getElementById('voice-identity-guide-open').click(); true;");
@@ -220,6 +290,73 @@ app.whenReady().then(async () => {
     let guideLayout;
     try {
         await resizeViewport(320, 360);
+        const notesBeforeExpand = await win.webContents.executeJavaScript(`(() => {
+            const dialog = document.getElementById('voice-identity-guide');
+            const notesDetails = dialog.querySelector('details.voice-identity-guide-notes');
+            const summary = notesDetails ? notesDetails.querySelector('summary') : null;
+            return {
+                exists: Boolean(notesDetails && summary),
+                collapsedByDefault: Boolean(notesDetails && !notesDetails.open),
+            };
+        })()`);
+        assert.equal(notesBeforeExpand.exists, true, '320x360 usage guide: notes details and summary must exist');
+        assert.equal(notesBeforeExpand.collapsedByDefault, true, '320x360 usage guide: notes details must be collapsed by default');
+        await win.webContents.executeJavaScript("document.querySelector('#voice-identity-guide details.voice-identity-guide-notes > summary').click(); true;");
+        await waitFor("Boolean(document.querySelector('#voice-identity-guide details.voice-identity-guide-notes')?.open)");
+        // Wait for the ::details-content expand transition (and any finite dialog open animation)
+        // to settle before measuring scrollHeight and finalRule geometry.
+        await win.webContents.executeJavaScript(`new Promise((resolve, reject) => {
+            const dialog = document.getElementById('voice-identity-guide');
+            const notes = dialog.querySelector('details.voice-identity-guide-notes');
+            const body = dialog.querySelector('.voice-identity-guide-body');
+            const rule = document.getElementById('voice-identity-rule-note');
+            let pollTimer = 0;
+            let settled = false;
+            const timer = setTimeout(() => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(pollTimer);
+                reject(new Error('320x360 usage guide details expand transition timed out'));
+            }, 12000);
+            let startedSamples = 0;
+            let stableSamples = 0;
+            let prevKey = '';
+            const isFiniteRunning = (animation) => {
+                if (animation.playState !== 'running' && animation.playState !== 'pending') return false;
+                const timing = animation.effect && animation.effect.getComputedTiming ? animation.effect.getComputedTiming() : null;
+                return !timing || Number.isFinite(timing.endTime);
+            };
+            const check = () => {
+                if (settled) return;
+                startedSamples += 1;
+                const running = dialog.getAnimations ? dialog.getAnimations({ subtree: true }).filter(isFiniteRunning) : [];
+                const detailsOverflow = getComputedStyle(notes, '::details-content').overflow;
+                const key = [
+                    Math.round(body.scrollHeight),
+                    Math.round(notes.getBoundingClientRect().height),
+                    Math.round(rule.getBoundingClientRect().bottom),
+                ].join(':');
+                if (startedSamples >= 2 && running.length === 0 && detailsOverflow !== 'clip') {
+                    if (key === prevKey) {
+                        stableSamples += 1;
+                        if (stableSamples >= 2) {
+                            settled = true;
+                            clearTimeout(timer);
+                            clearTimeout(pollTimer);
+                            resolve(true);
+                            return;
+                        }
+                    } else {
+                        stableSamples = 0;
+                    }
+                } else {
+                    stableSamples = 0;
+                }
+                prevKey = key;
+                pollTimer = setTimeout(check, 25);
+            };
+            pollTimer = setTimeout(check, 25);
+        })`);
         guideLayout = await win.webContents.executeJavaScript(`(() => {
             const dialog = document.getElementById('voice-identity-guide');
             const body = dialog.querySelector('.voice-identity-guide-body');
@@ -231,6 +368,7 @@ app.whenReady().then(async () => {
             const x = Math.floor(confirmRect.left + confirmRect.width / 2);
             const y = Math.floor(confirmRect.top + confirmRect.height / 2);
             return {
+                notesCollapsedByDefault: true,
                 viewport: { width: innerWidth, height: innerHeight },
                 dialog: dialog.getBoundingClientRect().toJSON(),
                 body: body.getBoundingClientRect().toJSON(),
@@ -379,13 +517,35 @@ app.whenReady().then(async () => {
     await waitFor("document.getElementById('voice-identity-enrollment').hidden && !document.getElementById('voice-identity-profile-controls').hidden && !document.getElementById('voice-identity-test').disabled");
     const profileLayout = await win.webContents.executeJavaScript("({ inputHidden: document.getElementById('voice-identity-input-setup').hidden, profile: document.querySelector('.profile-card').getBoundingClientRect().toJSON(), resources: document.querySelector('.resource-card').getBoundingClientRect().toJSON(), hint: document.getElementById('voice-identity-reenroll-hint').textContent })");
     assert.equal(profileLayout.inputHidden, true);
-    // Resources come first: loading them later would discard a passed input test.
-    assert.ok(profileLayout.resources.bottom <= profileLayout.profile.top);
+    // Enrolled state promotes the daily profile switch card above maintenance/resource controls
+    // in both DOM/Tab order and visual layout.
+    assert.ok(profileLayout.profile.bottom <= profileLayout.resources.top);
     assert.match(profileLayout.hint, /请先完成试录/);
     await resizeViewport(390, 844);
-    const mobileProfile = await win.webContents.executeJavaScript("({ profile: document.querySelector('.profile-card').getBoundingClientRect().toJSON(), resources: document.querySelector('.resource-card').getBoundingClientRect().toJSON(), width: document.documentElement.scrollWidth, viewport: innerWidth })");
+    const mobileProfile = await win.webContents.executeJavaScript(`(() => {
+        const profileEl = document.querySelector('.profile-card');
+        const resourcesEl = document.querySelector('.resource-card');
+        const isVisible = (el) => Boolean(
+            el
+            && !el.hidden
+            && getComputedStyle(el).display !== 'none'
+            && getComputedStyle(el).visibility !== 'hidden'
+        );
+        return {
+            profileVisible: isVisible(profileEl),
+            resourcesVisible: isVisible(resourcesEl),
+            profile: profileEl ? profileEl.getBoundingClientRect().toJSON() : null,
+            resources: resourcesEl ? resourcesEl.getBoundingClientRect().toJSON() : null,
+            width: document.documentElement.scrollWidth,
+            viewport: innerWidth,
+        };
+    })()`);
     assert.equal(mobileProfile.viewport, 390);
-    assert.ok(mobileProfile.profile.top >= mobileProfile.resources.bottom);
+    assert.equal(mobileProfile.profileVisible, true);
+    assert.equal(mobileProfile.resourcesVisible, true);
+    assert.ok(mobileProfile.profile.width > 0 && mobileProfile.profile.height > 0);
+    assert.ok(mobileProfile.resources.width > 0 && mobileProfile.resources.height > 0);
+    assert.ok(mobileProfile.resources.top >= mobileProfile.profile.bottom);
     assert.equal(mobileProfile.width, mobileProfile.viewport);
     await resizeViewport(960, 900);
     const deletesBefore = requests.filter(r => r.path === '/api/voice-identity/profile' && r.method === 'DELETE').length;
@@ -397,7 +557,7 @@ app.whenReady().then(async () => {
     await waitFor("!document.getElementById('voice-identity-delete').disabled && !document.getElementById('voice-identity-profile-controls').hidden");
     assert.equal(hasProfile, true);
     assert.equal(requests.filter(r => r.path === '/api/voice-identity/profile' && r.method === 'DELETE').length, deletesBefore);
-    assert.equal(await win.webContents.executeJavaScript("document.querySelector('.profile-card').getBoundingClientRect().top >= document.querySelector('.resource-card').getBoundingClientRect().bottom"), true);
+    assert.equal(await win.webContents.executeJavaScript("document.querySelector('.resource-card').getBoundingClientRect().top >= document.querySelector('.profile-card').getBoundingClientRect().bottom"), true);
     await win.webContents.executeJavaScript("window.showConfirm=async()=>true;document.getElementById('voice-identity-delete').click();true;");
     await waitFor("!document.getElementById('voice-identity-enrollment').hidden && document.getElementById('voice-identity-profile-controls').hidden && !document.getElementById('voice-identity-test').disabled");
     assert.equal(hasProfile, false);

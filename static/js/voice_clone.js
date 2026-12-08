@@ -107,8 +107,10 @@ function notifyApiSettingsKeyBookFocus(win) {
 }
 
 // 打开API设置页（带弹窗拦截回退）
+let noApiModalHideEpoch = 0;
 function openApiSettings(options = {}) {
     const focusKeyBook = !!(options && options.focusKeyBook);
+    const triggerButton = options && options.triggerButton ? options.triggerButton : null;
     const url = focusKeyBook ? '/api_key?focus=key_book' : '/api_key';
     const windowName = 'neko_api_key';
     const features = typeof window.buildApiKeySettingsWindowFeatures === 'function'
@@ -119,7 +121,21 @@ function openApiSettings(options = {}) {
         : window.open(url, windowName, features);
     if (win) {
         const modal = document.getElementById('noApiModal');
-        if (modal) modal.style.display = 'none';
+        if (modal && modal.style.display !== 'none') {
+            const hideEpoch = ++noApiModalHideEpoch;
+            const modalPrimaryBtn = triggerButton && modal.contains(triggerButton)
+                ? triggerButton
+                : modal.querySelector('.no-api-modal-btn.is-just-lit');
+            const hideModalNow = () => {
+                if (hideEpoch !== noApiModalHideEpoch) return;
+                modal.style.display = 'none';
+            };
+            if (modalPrimaryBtn && window.NekoUI && typeof window.NekoUI.waitFlash === 'function') {
+                window.NekoUI.waitFlash(modalPrimaryBtn).then(hideModalNow, hideModalNow);
+            } else {
+                hideModalNow();
+            }
+        }
         if (typeof win.focus === 'function') {
             try {
                 win.focus();
@@ -757,7 +773,7 @@ function applyVoiceCloneProviderRestrictions(providerSelect) {
     return providerSelect.value !== previousValue;
 }
 
-let voiceCloneDropdownHandlersBound = false;
+const voiceCloneSelectControls = new WeakMap();
 
 function getVoiceCloneDropdownPlaceholder(select) {
     const fallbackText = window.t ? window.t('api.providerSelectPlaceholder') : '请选择服务商';
@@ -768,14 +784,70 @@ function getVoiceCloneDropdownPlaceholder(select) {
     return labelText || fallbackText;
 }
 
+function isVoiceCloneDropdownOptionVisible(option) {
+    return !!option && !option.hidden && option.style.display !== 'none';
+}
+
+function getVoiceCloneDropdownOptions(select) {
+    if (!select) return [];
+    return Array.from(select.options)
+        .filter(isVoiceCloneDropdownOptionVisible)
+        .map(option => ({
+            value: option.value,
+            label: option.textContent,
+            disabled: !!option.disabled,
+        }));
+}
+
+function decorateVoiceCloneSelectMenu(entry) {
+    if (!entry) return;
+    const { select, wrapper, trigger } = entry;
+    const menus = Array.from(wrapper.querySelectorAll('.nk-select__menu'));
+    let openMenu = null;
+    const visibleOptions = getVoiceCloneDropdownOptions(select);
+
+    menus.forEach(menuEl => {
+        const isLeaving = !!menuEl.inert || menuEl.classList.contains('nk-surface-leave');
+        if (isLeaving) {
+            if (select.id && menuEl.id === `${select.id}-menu`) {
+                menuEl.removeAttribute('id');
+            }
+            menuEl.classList.remove('api-provider-dropdown-menu');
+            return;
+        }
+        openMenu = menuEl;
+        menuEl.classList.add('api-provider-dropdown-menu');
+        if (select.id) {
+            menuEl.id = `${select.id}-menu`;
+        }
+        const optionButtons = Array.from(menuEl.querySelectorAll('.nk-select__option'));
+        optionButtons.forEach((btn, index) => {
+            const item = visibleOptions[index];
+            btn.classList.add('api-provider-dropdown-option');
+            if (item) {
+                btn.dataset.value = item.value;
+                const isSelected = item.value === select.value;
+                btn.classList.toggle('selected', isSelected);
+                btn.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+                if (item.disabled) {
+                    btn.disabled = true;
+                    btn.setAttribute('aria-disabled', 'true');
+                }
+            }
+        });
+    });
+
+    const isOpen = !!openMenu && trigger.getAttribute('aria-expanded') === 'true';
+    wrapper.classList.toggle('open', isOpen);
+}
+
 function closeVoiceCloneSelectDropdown(wrapper) {
     if (!wrapper) return;
-
-    wrapper.classList.remove('open');
-
     const trigger = wrapper.querySelector('.api-provider-dropdown-trigger');
-    if (trigger) {
-        trigger.setAttribute('aria-expanded', 'false');
+    if (trigger && trigger.getAttribute('aria-expanded') === 'true') {
+        trigger.click();
+    } else {
+        wrapper.classList.remove('open');
     }
 }
 
@@ -787,71 +859,6 @@ function closeAllVoiceCloneSelectDropdowns(exceptWrapper = null) {
     });
 }
 
-function openVoiceCloneSelectDropdown(wrapper) {
-    if (!wrapper || wrapper.classList.contains('disabled')) return;
-
-    closeAllVoiceCloneSelectDropdowns(wrapper);
-    wrapper.classList.add('open');
-
-    const trigger = wrapper.querySelector('.api-provider-dropdown-trigger');
-    if (trigger) {
-        trigger.setAttribute('aria-expanded', 'true');
-    }
-}
-
-function isVoiceCloneDropdownOptionVisible(option) {
-    return !!option && !option.hidden && option.style.display !== 'none';
-}
-
-function buildVoiceCloneSelectDropdownMenu(select) {
-    if (!select) return;
-
-    const wrapper = select.closest('.api-provider-dropdown');
-    const menu = wrapper ? wrapper.querySelector('.api-provider-dropdown-menu') : null;
-    const menuScroll = menu ? menu.querySelector('.api-provider-dropdown-menu-scroll') : null;
-    if (!wrapper || !menu || !menuScroll) return;
-
-    menuScroll.innerHTML = '';
-
-    const options = Array.from(select.options).filter(isVoiceCloneDropdownOptionVisible);
-    if (options.length === 0) {
-        const emptyState = document.createElement('div');
-        emptyState.className = 'api-provider-dropdown-empty';
-        emptyState.textContent = window.t ? window.t('api.noOptionsAvailable') : '暂无可选项';
-        menuScroll.appendChild(emptyState);
-        return;
-    }
-
-    options.forEach(option => {
-        const item = document.createElement('button');
-        item.type = 'button';
-        item.className = 'api-provider-dropdown-option';
-        item.setAttribute('role', 'option');
-        item.dataset.value = option.value;
-        item.textContent = option.textContent;
-
-        if (option.disabled) {
-            item.disabled = true;
-            item.setAttribute('aria-disabled', 'true');
-        }
-
-        item.addEventListener('click', event => {
-            event.preventDefault();
-
-            if (option.disabled || select.disabled || !isVoiceCloneDropdownOptionVisible(option)) {
-                return;
-            }
-
-            select.value = option.value;
-            syncVoiceCloneSelectDropdowns(select);
-            select.dispatchEvent(new Event('change', { bubbles: true }));
-            closeVoiceCloneSelectDropdown(wrapper);
-        });
-
-        menuScroll.appendChild(item);
-    });
-}
-
 function syncVoiceCloneSelectDropdowns(targetSelect = null, { rebuild = false } = {}) {
     const selects = targetSelect
         ? [targetSelect]
@@ -859,117 +866,113 @@ function syncVoiceCloneSelectDropdowns(targetSelect = null, { rebuild = false } 
 
     selects.forEach(select => {
         if (!select) return;
+        const entry = voiceCloneSelectControls.get(select);
+        if (!entry) return;
 
-        const wrapper = select.closest('.api-provider-dropdown');
-        const trigger = wrapper ? wrapper.querySelector('.api-provider-dropdown-trigger') : null;
-        const current = wrapper ? wrapper.querySelector('.api-provider-dropdown-current') : null;
-        const menu = wrapper ? wrapper.querySelector('.api-provider-dropdown-menu') : null;
+        const { wrapper, trigger, valueEl, control } = entry;
+        const placeholder = getVoiceCloneDropdownPlaceholder(select);
+        trigger.setAttribute('aria-label', placeholder);
 
-        if (!wrapper || !trigger || !current || !menu) return;
-
-        if (rebuild) {
-            buildVoiceCloneSelectDropdownMenu(select);
+        const nextOptions = getVoiceCloneDropdownOptions(select);
+        const nextOptionsKey = JSON.stringify(nextOptions);
+        if (rebuild && nextOptionsKey !== entry.optionsKey) {
+            entry.optionsKey = nextOptionsKey;
+            control.setOptions(nextOptions);
         }
 
         const selectedOption = select.options[select.selectedIndex] || null;
-        const placeholder = getVoiceCloneDropdownPlaceholder(select);
+        const hasVisibleSelected = Boolean(selectedOption && isVoiceCloneDropdownOptionVisible(selectedOption));
+        control.setValue(hasVisibleSelected ? select.value : '');
+        if (!hasVisibleSelected && valueEl) {
+            valueEl.textContent = placeholder;
+        }
+        if (valueEl) {
+            valueEl.classList.toggle('placeholder', !hasVisibleSelected);
+        }
 
-        current.textContent = selectedOption && isVoiceCloneDropdownOptionVisible(selectedOption)
-            ? selectedOption.textContent
-            : placeholder;
-        current.classList.toggle('placeholder', !selectedOption || !isVoiceCloneDropdownOptionVisible(selectedOption));
-
-        trigger.disabled = !!select.disabled;
+        control.setDisabled(!!select.disabled);
         wrapper.classList.toggle('disabled', !!select.disabled);
-
-        menu.querySelectorAll('.api-provider-dropdown-option').forEach(item => {
-            const isSelected = item.dataset.value === select.value;
-            item.classList.toggle('selected', isSelected);
-            item.setAttribute('aria-selected', isSelected ? 'true' : 'false');
-        });
-
-        if (select.disabled) {
-            closeVoiceCloneSelectDropdown(wrapper);
-        }
+        decorateVoiceCloneSelectMenu(entry);
     });
-}
-
-function bindVoiceCloneDropdownGlobalHandlers() {
-    if (voiceCloneDropdownHandlersBound) return;
-
-    document.addEventListener('click', event => {
-        if (!event.target.closest('.api-provider-dropdown')) {
-            closeAllVoiceCloneSelectDropdowns();
-        }
-    });
-
-    document.addEventListener('keydown', event => {
-        if (event.key === 'Escape') {
-            closeAllVoiceCloneSelectDropdowns();
-        }
-    });
-
-    window.addEventListener('resize', () => closeAllVoiceCloneSelectDropdowns());
-
-    voiceCloneDropdownHandlersBound = true;
 }
 
 function initVoiceCloneSelectDropdown(select) {
     if (!select || select.dataset.dropdownEnhanced === 'true' || !select.parentNode) return;
-
-    bindVoiceCloneDropdownGlobalHandlers();
+    if (!window.NekoUI || typeof window.NekoUI.createSelect !== 'function') return;
 
     const wrapper = document.createElement('div');
     wrapper.className = 'api-provider-dropdown';
+    wrapper.setAttribute('data-nk-menu-host', '');
 
     select.parentNode.insertBefore(wrapper, select);
     wrapper.appendChild(select);
 
-    const trigger = document.createElement('button');
-    trigger.type = 'button';
-    trigger.className = 'api-provider-dropdown-trigger';
-    trigger.setAttribute('aria-haspopup', 'listbox');
-    trigger.setAttribute('aria-expanded', 'false');
-    trigger.setAttribute('aria-label', getVoiceCloneDropdownPlaceholder(select));
-    trigger.innerHTML = '<span class="api-provider-dropdown-current"></span><span class="api-provider-dropdown-arrow" aria-hidden="true"></span>';
-
-    const menu = document.createElement('div');
-    menu.className = 'api-provider-dropdown-menu';
-    menu.setAttribute('role', 'listbox');
-
-    const menuScroll = document.createElement('div');
-    menuScroll.className = 'api-provider-dropdown-menu-scroll';
-
-    if (select.id) {
-        menu.id = `${select.id}-menu`;
-        trigger.id = `${select.id}-dropdown-trigger`;
-        trigger.setAttribute('aria-controls', menu.id);
-    }
-
-    menu.appendChild(menuScroll);
-    wrapper.appendChild(trigger);
-    wrapper.appendChild(menu);
-
-    select.classList.add('is-enhanced');
-    select.dataset.dropdownEnhanced = 'true';
-
-    trigger.addEventListener('click', event => {
-        event.preventDefault();
-
-        if (wrapper.classList.contains('open')) {
-            closeVoiceCloneSelectDropdown(wrapper);
-        } else {
-            openVoiceCloneSelectDropdown(wrapper);
+    const initialOptions = getVoiceCloneDropdownOptions(select);
+    const placeholder = getVoiceCloneDropdownPlaceholder(select);
+    const control = window.NekoUI.createSelect({
+        options: initialOptions,
+        value: select.value,
+        placeholder,
+        ariaLabel: placeholder,
+        disabled: !!select.disabled,
+        className: 'api-provider-dropdown-trigger',
+        onChange(nextValue) {
+            if (select.disabled) return;
+            const matched = Array.from(select.options).find(option => option.value === nextValue);
+            if (!matched || matched.disabled || !isVoiceCloneDropdownOptionVisible(matched)) return;
+            if (select.value !== nextValue) {
+                select.value = nextValue;
+                select.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+            syncVoiceCloneSelectDropdowns(select);
         }
     });
 
-    select.addEventListener('change', () => syncVoiceCloneSelectDropdowns(select));
+    const trigger = control.element;
+    const valueEl = trigger.querySelector('.nk-select__value');
+    const arrowEl = trigger.querySelector('.nk-select__arrow');
+    if (valueEl) valueEl.classList.add('api-provider-dropdown-current');
+    if (arrowEl) arrowEl.classList.add('api-provider-dropdown-arrow');
+    if (select.id) {
+        trigger.id = `${select.id}-dropdown-trigger`;
+        trigger.setAttribute('aria-controls', `${select.id}-menu`);
+    }
 
-    const observer = new MutationObserver(() => {
-        syncVoiceCloneSelectDropdowns(select, { rebuild: true });
+    wrapper.appendChild(trigger);
+    select.classList.add('is-enhanced');
+    select.dataset.dropdownEnhanced = 'true';
+
+    const entry = {
+        select,
+        wrapper,
+        trigger,
+        valueEl,
+        control,
+        optionsKey: JSON.stringify(initialOptions),
+    };
+    voiceCloneSelectControls.set(select, entry);
+
+    wrapper.addEventListener('click', () => {
+        closeAllVoiceCloneSelectDropdowns(wrapper);
+    }, true);
+
+    trigger.addEventListener('click', () => decorateVoiceCloneSelectMenu(entry));
+    trigger.addEventListener('keydown', event => {
+        if (event.key === 'ArrowDown') {
+            decorateVoiceCloneSelectMenu(entry);
+        }
     });
 
-    observer.observe(select, {
+    const wrapperObserver = new MutationObserver(() => decorateVoiceCloneSelectMenu(entry));
+    wrapperObserver.observe(wrapper, { childList: true });
+    wrapperObserver.observe(trigger, { attributes: true, attributeFilter: ['aria-expanded'] });
+
+    select.addEventListener('change', () => syncVoiceCloneSelectDropdowns(select));
+
+    const selectObserver = new MutationObserver(() => {
+        syncVoiceCloneSelectDropdowns(select, { rebuild: true });
+    });
+    selectObserver.observe(select, {
         childList: true,
         subtree: true,
         characterData: true,
@@ -1064,13 +1067,74 @@ async function refreshVoiceCloneProviderNotice(providerSelect, noticeDiv) {
     noticeDiv.style.display = hasVoiceCloneProviderApi(provider) ? 'none' : '';
 }
 
+let prefixErrorTimer = null;
+
+function setPrefixFieldErrorState(prefixInput, invalid, options = {}) {
+    if (!prefixInput) return;
+    const prefixHint = document.getElementById('prefixHint');
+    if (prefixErrorTimer) {
+        clearTimeout(prefixErrorTimer);
+        prefixErrorTimer = null;
+    }
+    const wasInvalid = prefixInput.classList.contains('is-error');
+    prefixInput.classList.toggle('is-error', Boolean(invalid));
+    prefixInput.setAttribute('aria-invalid', invalid ? 'true' : 'false');
+    if (prefixHint) {
+        prefixHint.classList.toggle('is-error', Boolean(invalid));
+    }
+    if (invalid && (options.flash || !wasInvalid)) {
+        prefixInput.classList.remove('input-error-flash');
+        void prefixInput.offsetWidth;
+        prefixInput.classList.add('input-error-flash');
+    } else if (!invalid) {
+        prefixInput.classList.remove('input-error-flash');
+    }
+    if (invalid && options.temporaryMs > 0) {
+        prefixErrorTimer = setTimeout(() => {
+            prefixInput.classList.remove('is-error', 'input-error-flash');
+            prefixInput.setAttribute('aria-invalid', 'false');
+            if (prefixHint) prefixHint.classList.remove('is-error');
+            prefixErrorTimer = null;
+        }, options.temporaryMs);
+    }
+}
+
 function sanitizeMiniMaxPrefix(prefix) {
     return String(prefix || '')
         .replace(/[^0-9a-z]/gi, '')
         .slice(0, MINIMAX_PREFIX_MAX_LENGTH);
 }
 
-function normalizePrefixInputForProvider() {
+function isCosyVoiceProvider(provider) {
+    return provider === 'cosyvoice' || provider === 'cosyvoice_intl';
+}
+
+function isCosyVoicePrefixInvalid(provider, trimmedValue) {
+    if (!trimmedValue || !isCosyVoiceProvider(provider)) return false;
+    return !/^[0-9a-zA-Z]{1,10}$/.test(trimmedValue);
+}
+
+function isVoiceDesignPrefixInvalid(provider, trimmedValue) {
+    if (!trimmedValue) return false;
+    const designConstraints = getVoiceDesignMetadata(provider);
+    const prefixMax = Number(designConstraints.prefix_max);
+    const prefixPattern = String(designConstraints.prefix_pattern || '');
+    if (prefixMax > 0 && trimmedValue.length > prefixMax) {
+        return true;
+    }
+    if (prefixPattern) {
+        try {
+            if (!new RegExp(prefixPattern).test(trimmedValue)) {
+                return true;
+            }
+        } catch (error) {
+            console.warn('Invalid Voice Design prefix pattern in provider metadata:', error);
+        }
+    }
+    return false;
+}
+
+function normalizePrefixInputForProvider(options = {}) {
     const prefixInput = document.getElementById('prefix');
     const provider = (document.getElementById('voiceProvider') || {}).value || 'cosyvoice';
     if (!prefixInput) {
@@ -1078,22 +1142,54 @@ function normalizePrefixInputForProvider() {
     }
 
     updatePrefixFieldForProvider(provider);
+    const rawValue = prefixInput.value;
+    const trimmedValue = rawValue.trim();
+
+    if (isMiniMaxProvider(provider)) {
+        prefixInput.maxLength = MINIMAX_PREFIX_MAX_LENGTH;
+        const sanitized = sanitizeMiniMaxPrefix(trimmedValue);
+        const hadInvalidChars = rawValue.length > 0 && rawValue !== sanitized;
+        if (trimmedValue !== sanitized || prefixInput.value !== sanitized) {
+            prefixInput.value = sanitized;
+        }
+        if (hadInvalidChars && options.fromInput) {
+            setPrefixFieldErrorState(prefixInput, true, { flash: true, temporaryMs: 1800 });
+        } else {
+            setPrefixFieldErrorState(prefixInput, false);
+        }
+        return sanitized;
+    }
+
+    prefixInput.removeAttribute('maxlength');
+
+    if (currentVoiceSource === 'design') {
+        const invalid = isVoiceDesignPrefixInvalid(provider, trimmedValue);
+        if (options.fromInput) {
+            if (!invalid) setPrefixFieldErrorState(prefixInput, false);
+        } else {
+            setPrefixFieldErrorState(prefixInput, invalid, { flash: Boolean(options.fromBlur && invalid) });
+        }
+        return trimmedValue;
+    }
+
     if (isDoubaoTtsProvider(provider)) {
-        return prefixInput.value.trim();
+        const invalid = trimmedValue.length > 0 && !isDoubaoSpeakerId(trimmedValue);
+        if (options.fromInput) {
+            if (!invalid) setPrefixFieldErrorState(prefixInput, false);
+        } else {
+            setPrefixFieldErrorState(prefixInput, invalid, { flash: Boolean(options.fromBlur && invalid) });
+        }
+        return trimmedValue;
     }
 
-    if (!isMiniMaxProvider(provider)) {
-        prefixInput.removeAttribute('maxlength');
-        return prefixInput.value.trim();
+    if (isCosyVoiceProvider(provider)) {
+        const invalid = isCosyVoicePrefixInvalid(provider, trimmedValue);
+        setPrefixFieldErrorState(prefixInput, invalid, { flash: Boolean((options.fromInput || options.fromBlur) && invalid) });
+        return trimmedValue;
     }
 
-    prefixInput.maxLength = MINIMAX_PREFIX_MAX_LENGTH;
-    const trimmedValue = prefixInput.value.trim();
-    const sanitized = sanitizeMiniMaxPrefix(trimmedValue);
-    if (trimmedValue !== sanitized || prefixInput.value !== sanitized) {
-        prefixInput.value = sanitized;
-    }
-    return sanitized;
+    setPrefixFieldErrorState(prefixInput, false);
+    return trimmedValue;
 }
 
 function setI18nText(element, key, fallback) {
@@ -1122,18 +1218,24 @@ function updatePrefixFieldForProvider(provider) {
         prefixHint.className = 'hint';
         row.insertBefore(prefixHint, prefixInput);
     }
+    if (prefixHint) {
+        prefixInput.setAttribute('aria-describedby', 'prefixHint');
+    }
 
+    const doubaoGuideBtn = document.getElementById('doubaoGuideTrigger');
     if (isDoubaoTtsProvider(provider)) {
         prefixInput.removeAttribute('maxlength');
-        setI18nText(prefixLabel, 'voice.doubaoSpeakerIdLabel', 'Doubao Speaker ID (overwrite existing S_ voice, required)');
-        setI18nText(prefixHint, 'voice.doubaoSpeakerIdNote', 'Clone the voice in the Doubao Speech console first and copy its S_ Speaker ID here; NEKO will overwrite that existing voice and will not create a new Doubao voice ID, e.g. S_xeC2CDp72');
-        setI18nPlaceholder(prefixInput, 'voice.doubaoSpeakerIdPlaceholder', 'e.g. S_xeC2CDp72');
+        setI18nText(prefixLabel, 'voice.doubaoSpeakerIdLabel', '豆包 Speaker ID（必填）');
+        setI18nText(prefixHint, 'voice.doubaoSpeakerIdNote', '覆盖已有 S_ 音色');
+        setI18nPlaceholder(prefixInput, 'voice.doubaoSpeakerIdPlaceholder', '例如：S_xeC2CDp72');
+        if (doubaoGuideBtn) doubaoGuideBtn.hidden = false;
         return;
     }
 
-    setI18nText(prefixLabel, 'voice.customPrefix', '自定义前缀（必填，用于区分音色）');
-    setI18nText(prefixHint, 'voice.customPrefixNote', '不超过10个字符，只支持数字和英文字母');
-    setI18nPlaceholder(prefixInput, 'voice.voiceIdPlaceholder', '不超过10个字符，只支持数字和英文字母');
+    if (doubaoGuideBtn) doubaoGuideBtn.hidden = true;
+    setI18nText(prefixLabel, 'voice.customPrefix', '自定义前缀（必填）');
+    setI18nText(prefixHint, 'voice.customPrefixNote', '只能包含英文字母和数字，不能包含空格等符号');
+    setI18nPlaceholder(prefixInput, 'voice.voiceIdPlaceholder', '1-10 个字符，仅限英文字母和数字');
     setI18nText(registerText, 'voice.register', 'Register Voice');
 }
 
@@ -1262,6 +1364,7 @@ if (window.i18n) {
     window.i18n.on('languageChanged', function () {
         updateFileButtonText();
         updateRegisterButtonText();
+        syncVoiceCloneSelectDropdowns(null, { rebuild: true });
     });
     // 监听所有翻译更新
     const originalChangeLanguage = window.i18n.changeLanguage;
@@ -1408,7 +1511,10 @@ if (window.i18n && window.i18n.isInitialized) {
         }
         if (!hasCloneApi) {
             const modal = document.getElementById('noApiModal');
-            if (modal) modal.style.display = 'flex';
+            if (modal) {
+                noApiModalHideEpoch += 1;
+                modal.style.display = 'flex';
+            }
         }
         await refreshVoiceCloneProviderNotice(
             document.getElementById('voiceProvider'),
@@ -1449,7 +1555,10 @@ document.addEventListener('DOMContentLoaded', function initProviderSwitch() {
     });
     if (prefixInput) {
         prefixInput.addEventListener('input', () => {
-            normalizePrefixInputForProvider();
+            normalizePrefixInputForProvider({ fromInput: true });
+        });
+        prefixInput.addEventListener('blur', () => {
+            normalizePrefixInputForProvider({ fromBlur: true });
         });
     }
     refreshVoiceCloneProviderNotice(providerSelect, noticeDiv);
@@ -1504,14 +1613,18 @@ function updateRefLanguageForVoiceSource(provider) {
     const designLanguageMode = currentVoiceSource === 'design' && isVoiceDesignLanguageSupportedProvider(provider);
     if (currentVoiceSource === 'design' && !designLanguageMode) {
         row.style.display = 'none';
+        row.inert = true;
         return;
     }
 
+    const warnTip = document.getElementById('refLanguageWarnTip');
     row.style.display = '';
+    row.inert = false;
     if (designLanguageMode) {
         const languageHints = getVoiceDesignMetadata(provider).language_hints;
-        setVoiceCloneI18nText(label, 'voice.designLanguage', 'Voice language hint');
-        setVoiceCloneI18nText(hint, 'voice.designLanguageNote', 'Only Chinese and English hints are supported for CosyVoice Voice Design.');
+        setVoiceCloneI18nText(label, 'voice.designLanguage', '音色语言倾向');
+        setVoiceCloneI18nText(hint, 'voice.designLanguageNote', '目前支持中文和英文。');
+        if (warnTip) warnTip.hidden = true;
         Array.from(select.options).forEach(option => {
             const allowed = languageHints.includes(option.value);
             option.hidden = !allowed;
@@ -1525,8 +1638,9 @@ function updateRefLanguageForVoiceSource(provider) {
             syncVoiceCloneSelectDropdowns(select, { rebuild: true });
         }
     } else {
-        setVoiceCloneI18nText(label, 'voice.refLanguage', 'Reference audio language');
-        setVoiceCloneI18nText(hint, 'voice.refLanguageNote', 'Select the language spoken in the uploaded reference audio.');
+        setVoiceCloneI18nText(label, 'voice.refLanguage', '参考音频语言');
+        setVoiceCloneI18nText(hint, 'voice.refLanguageNote', '选择上传音频的语种');
+        if (warnTip) warnTip.hidden = false;
         Array.from(select.options).forEach(option => {
             option.hidden = false;
             option.disabled = false;
@@ -1626,15 +1740,16 @@ function switchVoiceSource(source) {
     }
 
     if (currentVoiceSource === 'design') {
-        if (cloneMethodRow) cloneMethodRow.style.display = 'none';
-        if (fileCloneSection) fileCloneSection.style.display = 'none';
-        if (directLinkCloneSection) directLinkCloneSection.style.display = 'none';
-        if (voiceDesignSection) voiceDesignSection.style.display = 'block';
+        if (cloneMethodRow) { cloneMethodRow.style.display = 'none'; cloneMethodRow.inert = true; }
+        if (fileCloneSection) { fileCloneSection.style.display = 'none'; fileCloneSection.inert = true; }
+        if (directLinkCloneSection) { directLinkCloneSection.style.display = 'none'; directLinkCloneSection.inert = true; }
+        if (voiceDesignSection) { voiceDesignSection.style.display = 'block'; voiceDesignSection.inert = false; }
     } else {
-        if (cloneMethodRow) cloneMethodRow.style.display = '';
-        if (voiceDesignSection) voiceDesignSection.style.display = 'none';
+        if (cloneMethodRow) { cloneMethodRow.style.display = ''; cloneMethodRow.inert = false; }
+        if (voiceDesignSection) { voiceDesignSection.style.display = 'none'; voiceDesignSection.inert = true; }
         switchCloneMethod(currentCloneMethod);
     }
+    normalizePrefixInputForProvider();
     updateRegisterButtonForVoiceSource();
     updateRefLanguageForVoiceSource(provider);
     updateVoiceDesignHint(provider);
@@ -1644,7 +1759,10 @@ function updateVoiceSourceForProvider(provider) {
     const sourceRow = document.getElementById('voiceSourceRow');
     const btnDesign = document.getElementById('btnVoiceSourceDesign');
     const supported = isVoiceDesignSupportedProvider(provider);
-    if (sourceRow) sourceRow.style.display = supported ? '' : 'none';
+    if (sourceRow) {
+        sourceRow.style.display = supported ? '' : 'none';
+        sourceRow.inert = !supported;
+    }
     if (btnDesign) {
         btnDesign.disabled = !supported;
         btnDesign.hidden = !supported;
@@ -1661,7 +1779,9 @@ function updateVoiceSourceForProvider(provider) {
 function updateRefTextRowForProvider(provider) {
     const refTextRow = document.getElementById('vllmRefTextRow');
     if (refTextRow) {
-        refTextRow.style.display = (provider === 'vllm_omni') ? '' : 'none';
+        const showRefText = provider === 'vllm_omni';
+        refTextRow.style.display = showRefText ? '' : 'none';
+        refTextRow.inert = !showRefText;
     }
 }
 
@@ -1687,7 +1807,9 @@ function switchCloneMethod(method) {
 
     if (currentVoiceSource === 'design') {
         fileCloneSection.style.display = 'none';
+        fileCloneSection.inert = true;
         directLinkCloneSection.style.display = 'none';
+        directLinkCloneSection.inert = true;
         return;
     }
 
@@ -1699,7 +1821,9 @@ function switchCloneMethod(method) {
         btnDirectLinkClone.setAttribute('aria-selected', 'false');
         btnDirectLinkClone.setAttribute('tabindex', '-1');
         fileCloneSection.style.display = 'block';
+        fileCloneSection.inert = false;
         directLinkCloneSection.style.display = 'none';
+        directLinkCloneSection.inert = true;
     } else {
         btnFileClone.classList.remove('active');
         btnFileClone.setAttribute('aria-selected', 'false');
@@ -1708,7 +1832,9 @@ function switchCloneMethod(method) {
         btnDirectLinkClone.setAttribute('aria-selected', 'true');
         btnDirectLinkClone.setAttribute('tabindex', '0');
         fileCloneSection.style.display = 'none';
+        fileCloneSection.inert = true;
         directLinkCloneSection.style.display = 'block';
+        directLinkCloneSection.inert = false;
     }
 }
 
@@ -1854,6 +1980,16 @@ async function registerVoice() {
         resultDiv.className = 'result error';
         return true;
     };
+    const validateCosyVoicePrefix = () => {
+        if (!isCosyVoicePrefixInvalid(provider, prefix)) return false;
+        const prefixInput = document.getElementById('prefix');
+        setPrefixFieldErrorState(prefixInput, true, { flash: true });
+        resultDiv.textContent = window.t
+            ? window.t('voice.prefixFormatError')
+            : '前缀格式错误：请使用 1-10 个英文字母或数字，不能包含下划线或空格';
+        resultDiv.className = 'result error';
+        return true;
+    };
 
     // 根据克隆方式验证输入
     if (currentVoiceSource === 'design') {
@@ -1869,16 +2005,7 @@ async function registerVoice() {
         }
         const designConstraints = getVoiceDesignMetadata(provider);
         const prefixMax = Number(designConstraints.prefix_max);
-        const prefixPattern = String(designConstraints.prefix_pattern || '');
-        let prefixMatches = true;
-        if (prefixPattern) {
-            try {
-                prefixMatches = new RegExp(prefixPattern).test(prefix);
-            } catch (error) {
-                console.warn('Invalid Voice Design prefix pattern in provider metadata:', error);
-            }
-        }
-        if ((prefixMax > 0 && prefix.length > prefixMax) || !prefixMatches) {
+        if (isVoiceDesignPrefixInvalid(provider, prefix)) {
             resultDiv.textContent = window.t
                 ? window.t('voice.designPrefixInvalid', { max: prefixMax })
                 : `The prefix must be 1-${prefixMax} characters using only English letters and numbers, with no underscores or spaces.`;
@@ -1928,6 +2055,9 @@ async function registerVoice() {
         if (validateDoubaoSpeakerId()) {
             return;
         }
+        if (validateCosyVoicePrefix()) {
+            return;
+        }
         // vLLM-Omni 必须填写参考音频原文
         if (provider === 'vllm_omni') {
             const refTextEl = document.getElementById('vllmRefText');
@@ -1959,6 +2089,9 @@ async function registerVoice() {
             return;
         }
         if (validateDoubaoSpeakerId()) {
+            return;
+        }
+        if (validateCosyVoicePrefix()) {
             return;
         }
         // 验证URL格式
@@ -2180,7 +2313,10 @@ window.addEventListener('message', function (event) {
     }
 });
 
-function showVoicePreviewErrorNotice(message) {
+function showVoicePreviewErrorNotice(message, options = {}) {
+    const returnButton = options && options.triggerButton ? options.triggerButton
+        : (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    const returnVoiceId = options && options.voiceId ? String(options.voiceId) : '';
     if (activeVoicePreviewNotice) {
         activeVoicePreviewNotice.dispose();
     }
@@ -2220,7 +2356,7 @@ function showVoicePreviewErrorNotice(message) {
 
     const okButton = document.createElement('button');
     okButton.type = 'button';
-    okButton.className = 'voice-preview-notice-ok';
+    okButton.className = 'voice-preview-notice-ok nk-btn nk-btn--primary';
     okButton.textContent = window.t ? window.t('common.ok') : 'OK';
 
     header.appendChild(mark);
@@ -2235,7 +2371,66 @@ function showVoicePreviewErrorNotice(message) {
     let closed = false;
     let cleaned = false;
 
-    function cleanup() {
+    function restorePreviewNoticeFocus() {
+        const canFocus = (el) => Boolean(
+            el && el.isConnected && !el.disabled && !el.hidden
+            && typeof el.focus === 'function'
+            && (!el.closest || !el.closest('[inert]'))
+        );
+        if (canFocus(returnButton)) {
+            returnButton.focus();
+            return;
+        }
+        if (returnVoiceId) {
+            const list = document.getElementById('voice-list-container');
+            if (list && typeof list.querySelectorAll === 'function') {
+                const items = Array.from(list.querySelectorAll('.voice-list-item'));
+                const matched = items.find(node => node.dataset && node.dataset.voiceId === returnVoiceId);
+                if (matched) {
+                    const replacementBtn = matched.querySelector('.voice-preview-btn');
+                    if (canFocus(replacementBtn)) {
+                        replacementBtn.focus();
+                        return;
+                    }
+                    if (canFocus(matched)) {
+                        matched.focus();
+                        return;
+                    }
+                }
+            }
+        }
+        const listHeading = document.getElementById('voice-list-heading')
+            || (typeof document.querySelector === 'function' ? document.querySelector('.voice-list-header-title') : null);
+        if (listHeading && typeof listHeading.getAttribute === 'function'
+            && listHeading.getAttribute('tabindex') === null
+            && typeof listHeading.setAttribute === 'function') {
+            listHeading.setAttribute('tabindex', '-1');
+        }
+        const previewBtns = typeof document.querySelectorAll === 'function'
+            ? Array.from(document.querySelectorAll('#voice-list-container .voice-preview-btn:not(:disabled)'))
+            : (typeof document.querySelector === 'function'
+                ? [document.querySelector('#voice-list-container .voice-preview-btn:not(:disabled)')]
+                : []);
+        const listItems = typeof document.querySelectorAll === 'function'
+            ? Array.from(document.querySelectorAll('#voice-list-container .voice-list-item'))
+            : (typeof document.querySelector === 'function'
+                ? [document.querySelector('#voice-list-container .voice-list-item')]
+                : []);
+        const fallbacks = [
+            ...previewBtns,
+            ...listItems,
+            document.getElementById('refresh-voices-btn'),
+            listHeading,
+        ];
+        for (const candidate of fallbacks) {
+            if (canFocus(candidate)) {
+                candidate.focus();
+                return;
+            }
+        }
+    }
+
+    function cleanup(shouldRestoreFocus = true) {
         if (cleaned) return;
         cleaned = true;
         document.removeEventListener('keydown', onKeydown, true);
@@ -2245,18 +2440,65 @@ function showVoicePreviewErrorNotice(message) {
         if (activeVoicePreviewNotice && activeVoicePreviewNotice.backdrop === backdrop) {
             activeVoicePreviewNotice = null;
         }
+        if (shouldRestoreFocus) {
+            restorePreviewNoticeFocus();
+        }
     }
 
-    function close() {
+    async function close(triggerButton) {
         if (closed) return;
         closed = true;
+        if (triggerButton && window.NekoUI && typeof window.NekoUI.waitFlash === 'function') {
+            await window.NekoUI.waitFlash(triggerButton);
+        }
+        if (cleaned) return;
+        const reducedMotion = typeof window.matchMedia === 'function'
+            && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        if (reducedMotion || !backdrop.isConnected) {
+            cleanup();
+            return;
+        }
         backdrop.classList.add('is-closing');
-        window.setTimeout(cleanup, 160);
+        let hasLeaveAnimation = false;
+        try {
+            const style = window.getComputedStyle(backdrop);
+            const names = String(style.animationName || '')
+                .split(',')
+                .map(part => part.trim())
+                .filter(part => part && part !== 'none');
+            const durations = String(style.animationDuration || '')
+                .split(',')
+                .map(part => {
+                    const value = parseFloat(part);
+                    if (!Number.isFinite(value)) return 0;
+                    return /ms\s*$/.test(part.trim()) ? value : value * 1000;
+                });
+            hasLeaveAnimation = names.length > 0 && durations.some(ms => ms > 0);
+        } catch (_) {
+            hasLeaveAnimation = false;
+        }
+        if (!hasLeaveAnimation) {
+            cleanup();
+            return;
+        }
+        if (window.NekoUI && typeof window.NekoUI.playLeave === 'function') {
+            window.NekoUI.playLeave(backdrop, cleanup, { className: 'is-closing' });
+        } else {
+            const onLeaveEnd = event => {
+                if (event.target !== backdrop) return;
+                backdrop.removeEventListener('animationend', onLeaveEnd);
+                backdrop.removeEventListener('animationcancel', onLeaveEnd);
+                cleanup();
+            };
+            backdrop.addEventListener('animationend', onLeaveEnd);
+            backdrop.addEventListener('animationcancel', onLeaveEnd);
+            window.setTimeout(cleanup, 300);
+        }
     }
 
     function dispose() {
         closed = true;
-        cleanup();
+        cleanup(false);
     }
 
     function onKeydown(event) {
@@ -2273,7 +2515,7 @@ function showVoicePreviewErrorNotice(message) {
         }
     }
 
-    okButton.addEventListener('click', close);
+    okButton.addEventListener('click', () => close(okButton));
     backdrop.addEventListener('click', event => {
         if (event.target === backdrop) close();
     });
@@ -2288,26 +2530,46 @@ const voicePreviewOriginalButtonContents = new WeakMap();
 
 function setVoicePreviewButtonState(btn, state) {
     if (!btn) return;
+    const prevState = btn.dataset.previewState || 'idle';
+    const applyState = (mutate) => {
+        if (window.NekoUI && typeof window.NekoUI.smoothInlineSize === 'function') {
+            window.NekoUI.smoothInlineSize(btn, mutate);
+        } else {
+            mutate();
+        }
+    };
 
     if (state === 'idle') {
-        const originalContent = voicePreviewOriginalButtonContents.get(btn);
-        if (originalContent !== undefined) {
-            btn.innerHTML = originalContent;
-            voicePreviewOriginalButtonContents.delete(btn);
+        if (window.NekoUI && typeof window.NekoUI.cancelFlash === 'function') {
+            window.NekoUI.cancelFlash(btn);
+        } else if (btn.classList && typeof btn.classList.remove === 'function') {
+            btn.classList.remove('is-just-lit', 'is-just-unlit');
         }
-        btn.disabled = false;
-        delete btn.dataset.previewState;
+        applyState(() => {
+            const originalContent = voicePreviewOriginalButtonContents.get(btn);
+            if (originalContent !== undefined) {
+                btn.innerHTML = originalContent;
+                voicePreviewOriginalButtonContents.delete(btn);
+            }
+            btn.disabled = false;
+            delete btn.dataset.previewState;
+        });
         return;
     }
 
-    if (!voicePreviewOriginalButtonContents.has(btn)) {
-        voicePreviewOriginalButtonContents.set(btn, btn.innerHTML);
+    applyState(() => {
+        if (!voicePreviewOriginalButtonContents.has(btn)) {
+            voicePreviewOriginalButtonContents.set(btn, btn.innerHTML);
+        }
+        btn.textContent = state === 'playing'
+            ? (window.t ? window.t('voice.previewing') : '正在预览')
+            : (window.t ? window.t('voice.loading') : '...');
+        btn.disabled = true;
+        btn.dataset.previewState = state;
+    });
+    if (state === 'playing' && prevState !== 'playing' && window.NekoUI && typeof window.NekoUI.flash === 'function') {
+        window.NekoUI.flash(btn);
     }
-    btn.textContent = state === 'playing'
-        ? (window.t ? window.t('voice.previewing') : '正在预览')
-        : (window.t ? window.t('voice.loading') : '...');
-    btn.disabled = true;
-    btn.dataset.previewState = state;
 }
 
 function attachVoicePreviewButton(voiceId, btn) {
@@ -2506,7 +2768,8 @@ async function playPreview(voiceId, btn, options = {}) {
                 console.error('Audio play error:', e);
                 const errorMsg = e?.message || e?.toString();
                 showVoicePreviewErrorNotice(
-                    window.t ? window.t('voice.playFailed', { error: errorMsg }) : '播放失败: ' + errorMsg
+                    window.t ? window.t('voice.playFailed', { error: errorMsg }) : '播放失败: ' + errorMsg,
+                    { triggerButton: btn, voiceId: voiceIdKey }
                 );
                 return;
             }
@@ -2520,7 +2783,8 @@ async function playPreview(voiceId, btn, options = {}) {
         console.error('Preview error:', error);
         const errorMsg = error?.message || error?.toString();
         showVoicePreviewErrorNotice(
-            window.t ? window.t('voice.previewFailed', { error: errorMsg }) : '预览失败: ' + errorMsg
+            window.t ? window.t('voice.previewFailed', { error: errorMsg }) : '预览失败: ' + errorMsg,
+            { triggerButton: btn, voiceId: voiceIdKey }
         );
         finishVoicePreviewSession(session);
     }
@@ -2532,24 +2796,62 @@ async function loadVoices() {
     const generation = ++voiceListLoadGeneration;
     const container = document.getElementById('voice-list-container');
     const refreshBtn = document.getElementById('refresh-voices-btn');
+    const externalRefreshStatus = document.getElementById('voice-list-refresh-status');
 
     if (!container) return;
 
-    // 显示加载状态
-    const loadingText = window.t ? window.t('voice.loading') : '加载中...';
-    container.textContent = '';
-    const loadingDiv = document.createElement('div');
-    loadingDiv.style.textAlign = 'center';
-    loadingDiv.style.color = '#999';
-    loadingDiv.style.padding = '20px';
-    loadingDiv.id = 'voice-list-loading';
-    const loadingSpan = document.createElement('span');
-    loadingSpan.textContent = loadingText;
-    loadingDiv.appendChild(loadingSpan);
-    container.appendChild(loadingDiv);
+    const setExternalRefreshStatus = (visible) => {
+        if (!externalRefreshStatus) return;
+        if (visible) {
+            const label = externalRefreshStatus.querySelector('span') || externalRefreshStatus;
+            label.textContent = window.t ? window.t('voice.loading') : '加载中...';
+            externalRefreshStatus.hidden = false;
+        } else {
+            externalRefreshStatus.hidden = true;
+        }
+    };
+
+    const applyVoiceListSwap = (mutate) => {
+        if (window.NekoUI && typeof window.NekoUI.smoothSwap === 'function') {
+            window.NekoUI.smoothSwap(container, mutate, { content: container });
+        } else {
+            mutate();
+        }
+    };
+
+    const hasRenderedItems = Boolean(
+        typeof container.querySelector === 'function'
+        && container.querySelector('.voice-list-item, .voice-list-empty')
+    );
+    const leave = hasRenderedItems && window.NekoUI && typeof window.NekoUI.beginSwapLeave === 'function'
+        ? window.NekoUI.beginSwapLeave(container)
+        : null;
+
+    if (leave) {
+        // 旧列表淡出并锁交互期间，在离场容器之外展示轻柔的加载提示，避免慢接口下长时间面对空白区。
+        setExternalRefreshStatus(true);
+    } else {
+        setExternalRefreshStatus(false);
+        if (window.NekoUI && typeof window.NekoUI.clearSwapLeave === 'function') {
+            window.NekoUI.clearSwapLeave(container);
+        }
+        // 首次空载或无动效环境：显示加载状态
+        const loadingText = window.t ? window.t('voice.loading') : '加载中...';
+        container.textContent = '';
+        const loadingDiv = document.createElement('div');
+        loadingDiv.style.textAlign = 'center';
+        loadingDiv.style.color = 'var(--nk-ink-3)';
+        loadingDiv.style.padding = '20px';
+        loadingDiv.id = 'voice-list-loading';
+        const loadingSpan = document.createElement('span');
+        loadingSpan.textContent = loadingText;
+        loadingDiv.appendChild(loadingSpan);
+        container.appendChild(loadingDiv);
+    }
 
     if (refreshBtn) refreshBtn.disabled = true;
 
+    let swapped = false;
     try {
         const currentVoiceId = await getCurrentCharacterVoiceId().catch(error => {
             console.warn('获取当前角色音色失败:', error);
@@ -2578,21 +2880,30 @@ async function loadVoices() {
             }
         }
 
+        if (leave) {
+            await leave.done;
+            if (generation !== voiceListLoadGeneration) return;
+        }
+
         if ((!data.voices || Object.keys(data.voices).length === 0) &&
             (!data.free_voices || Object.keys(data.free_voices).length === 0) &&
             (!data.pinned_voices || data.pinned_voices.length === 0) &&
             (!data.native_voices || Object.keys(data.native_voices).length === 0)) {
-            const noVoicesText = window.t ? window.t('voice.noVoices') : '暂无已注册音色';
-            container.textContent = '';
-            const emptyDiv = document.createElement('div');
-            emptyDiv.className = 'voice-list-empty';
-            const emptySpan = document.createElement('span');
-            emptySpan.textContent = noVoicesText;
-            emptyDiv.appendChild(emptySpan);
-            container.appendChild(emptyDiv);
+            applyVoiceListSwap(() => {
+                const noVoicesText = window.t ? window.t('voice.noVoices') : '暂无已注册音色';
+                container.textContent = '';
+                const emptyDiv = document.createElement('div');
+                emptyDiv.className = 'voice-list-empty';
+                const emptySpan = document.createElement('span');
+                emptySpan.textContent = noVoicesText;
+                emptyDiv.appendChild(emptySpan);
+                container.appendChild(emptyDiv);
+            });
+            swapped = true;
             return;
         }
 
+        applyVoiceListSwap(() => {
         // 清空容器
         container.textContent = '';
 
@@ -2629,6 +2940,7 @@ async function loadVoices() {
                 voiceActions.className = 'voice-actions';
                 const previewBtn = document.createElement('button');
                 previewBtn.className = 'voice-preview-btn';
+                previewBtn.classList.add('nk-btn', 'nk-btn--tonal', 'nk-btn--sm');
                 const previewText = window.t ? window.t('voice.preview') : '预览';
                 const previewImg = document.createElement('img');
                 previewImg.src = '/static/icons/sound.png';
@@ -2645,7 +2957,10 @@ async function loadVoices() {
                 item.appendChild(infoDiv);
                 item.appendChild(voiceActions);
                 item.setAttribute('aria-label', window.t ? window.t('voice.applyVoiceAria', { name: displayName }) : `应用音色 ${displayName}`);
-                item.addEventListener('click', () => applyVoiceToCurrentCharacter(voiceId, displayName, item));
+                item.addEventListener('click', (event) => {
+                    if (event.target && event.target.closest('.voice-actions')) return;
+                    applyVoiceToCurrentCharacter(voiceId, displayName, item);
+                });
                 item.addEventListener('keydown', (event) => {
                     if (event.target !== item) return;
                     if (event.key === 'Enter' || event.key === ' ') {
@@ -2707,6 +3022,7 @@ async function loadVoices() {
 
             const previewBtn = document.createElement('button');
             previewBtn.className = 'voice-preview-btn';
+            previewBtn.classList.add('nk-btn', 'nk-btn--tonal', 'nk-btn--sm');
             const previewText = window.t ? window.t('voice.preview') : '预览';
             const previewImg = document.createElement('img');
             previewImg.src = '/static/icons/sound.png';
@@ -2725,7 +3041,7 @@ async function loadVoices() {
             };
 
             const deleteBtn = document.createElement('button');
-            deleteBtn.className = 'voice-delete-btn';
+            deleteBtn.className = 'voice-delete-btn nk-btn nk-btn--danger nk-btn--sm';
             const deleteText = window.t ? window.t('voice.delete') : '删除';
             const deleteImg = document.createElement('img');
             deleteImg.src = '/static/icons/delete.png';
@@ -2749,7 +3065,7 @@ async function loadVoices() {
             if (can_overwrite === true && availability === 'available' && !updatePending && window.RemoteVoiceManager) {
                 const overwriteBtn = document.createElement('button');
                 overwriteBtn.type = 'button';
-                overwriteBtn.className = 'voice-preview-btn';
+                overwriteBtn.className = 'voice-preview-btn nk-btn nk-btn--secondary nk-btn--sm';
                 overwriteBtn.textContent = window.t ? window.t('voice.remote.overwrite') : 'Overwrite voice';
                 overwriteBtn.onclick = event => {
                     event.stopPropagation();
@@ -2759,7 +3075,7 @@ async function loadVoices() {
             }
             if (updatePending && availability === 'available' && window.RemoteVoiceManager) {
                 const statusBtn = document.createElement('button');
-                statusBtn.type = 'button'; statusBtn.className = 'voice-preview-btn';
+                statusBtn.type = 'button'; statusBtn.className = 'voice-preview-btn nk-btn nk-btn--secondary nk-btn--sm';
                 statusBtn.textContent = window.t ? window.t('voice.remote.refreshStatus') : 'Refresh update status';
                 statusBtn.onclick = event => {
                     event.stopPropagation();
@@ -2797,7 +3113,10 @@ async function loadVoices() {
 
             item.appendChild(infoDiv);
             item.appendChild(voiceActions);
-            item.addEventListener('click', () => { if (available) applyVoiceToCurrentCharacter(voiceId, displayName, item); });
+            item.addEventListener('click', (event) => {
+                if (event.target && event.target.closest('.voice-actions')) return;
+                if (available) applyVoiceToCurrentCharacter(voiceId, displayName, item);
+            });
             item.addEventListener('keydown', (event) => {
                 if (event.target !== item) return;
                 if (event.key === 'Enter' || event.key === ' ') {
@@ -2854,6 +3173,7 @@ async function loadVoices() {
 
                 const previewBtn = document.createElement('button');
                 previewBtn.className = 'voice-preview-btn';
+                previewBtn.classList.add('nk-btn', 'nk-btn--tonal', 'nk-btn--sm');
                 const previewText = window.t ? window.t('voice.preview') : '预览';
                 const previewImg = document.createElement('img');
                 previewImg.src = '/static/icons/sound.png';
@@ -2870,7 +3190,10 @@ async function loadVoices() {
                 item.appendChild(infoDiv);
                 item.appendChild(voiceActions);
                 item.setAttribute('aria-label', window.t ? window.t('voice.applyVoiceAria', { name: displayName }) : `应用音色 ${displayName}`);
-                item.addEventListener('click', () => applyVoiceToCurrentCharacter(voiceId, displayName, item));
+                item.addEventListener('click', (event) => {
+                    if (event.target && event.target.closest('.voice-actions')) return;
+                    applyVoiceToCurrentCharacter(voiceId, displayName, item);
+                });
                 item.addEventListener('keydown', (event) => {
                     if (event.target !== item) return;
                     if (event.key === 'Enter' || event.key === ' ') {
@@ -2937,6 +3260,7 @@ async function loadVoices() {
 
                     const previewBtn = document.createElement('button');
                     previewBtn.className = 'voice-preview-btn';
+                    previewBtn.classList.add('nk-btn', 'nk-btn--tonal', 'nk-btn--sm');
                     const previewText = window.t ? window.t('voice.preview') : '预览';
                     const previewImg = document.createElement('img');
                     previewImg.src = '/static/icons/sound.png';
@@ -2953,7 +3277,10 @@ async function loadVoices() {
                     item.appendChild(infoDiv);
                     item.appendChild(voiceActions);
                     item.setAttribute('aria-label', window.t ? window.t('voice.applyVoiceAria', { name: displayName }) : `应用音色 ${displayName}`);
-                    item.addEventListener('click', () => applyVoiceToCurrentCharacter(voiceId, displayName, item));
+                    item.addEventListener('click', (event) => {
+                        if (event.target && event.target.closest('.voice-actions')) return;
+                        applyVoiceToCurrentCharacter(voiceId, displayName, item);
+                    });
                     item.addEventListener('keydown', (event) => {
                         if (event.target !== item) return;
                         if (event.key === 'Enter' || event.key === ' ') {
@@ -2968,20 +3295,38 @@ async function loadVoices() {
                 });
             }
         }
+        });
+        swapped = true;
 
     } catch (error) {
         if (generation !== voiceListLoadGeneration) return;
         console.error('加载音色列表失败:', error);
-        const loadErrorText = window.t ? window.t('voice.loadError') : '加载失败，请稍后重试';
-        container.textContent = '';
-        const errorDiv = document.createElement('div');
-        errorDiv.className = 'voice-list-empty';
-        errorDiv.style.color = '#f44336';
-        const errorSpan = document.createElement('span');
-        errorSpan.textContent = loadErrorText;
-        errorDiv.appendChild(errorSpan);
-        container.appendChild(errorDiv);
+        if (leave) {
+            await leave.done;
+            if (generation !== voiceListLoadGeneration) return;
+        }
+        applyVoiceListSwap(() => {
+            const loadErrorText = window.t ? window.t('voice.loadError') : '加载失败，请稍后重试';
+            container.textContent = '';
+            const errorDiv = document.createElement('div');
+            errorDiv.className = 'voice-list-empty';
+            errorDiv.style.color = 'var(--nk-danger)';
+            const errorSpan = document.createElement('span');
+            errorSpan.textContent = loadErrorText;
+            errorDiv.appendChild(errorSpan);
+            container.appendChild(errorDiv);
+        });
+        swapped = true;
     } finally {
+        if (generation === voiceListLoadGeneration) {
+            setExternalRefreshStatus(false);
+        }
+        if (!swapped && generation === voiceListLoadGeneration) {
+            if (leave) leave.cancel();
+            else if (window.NekoUI && typeof window.NekoUI.clearSwapLeave === 'function') {
+                window.NekoUI.clearSwapLeave(container);
+            }
+        }
         if (refreshBtn && generation === voiceListLoadGeneration) refreshBtn.disabled = false;
     }
 }
@@ -3003,6 +3348,10 @@ async function deleteVoice(voiceId, voiceName) {
 
     // 禁用刷新按钮
     if (refreshBtn) refreshBtn.disabled = true;
+
+    if (window.NekoUI && typeof window.NekoUI.clearSwapLeave === 'function') {
+        window.NekoUI.clearSwapLeave(container);
+    }
 
     // 显示删除中状态
     container.textContent = '';
@@ -3072,6 +3421,121 @@ async function deleteVoice(voiceId, voiceName) {
     }
 }
 
+function setDoubaoGuideLinkStatus(message, href) {
+    const statusEl = document.getElementById('doubaoGuideLinkStatus');
+    if (!statusEl) return;
+    const textEl = statusEl.querySelector('.doubao-guide-link-status-text');
+    const urlEl = statusEl.querySelector('.doubao-guide-link-url');
+    if (!message) {
+        if (textEl) textEl.textContent = '';
+        if (urlEl) urlEl.textContent = '';
+        statusEl.hidden = true;
+        return;
+    }
+    if (textEl) textEl.textContent = message;
+    if (urlEl) urlEl.textContent = href || '';
+    statusEl.hidden = false;
+}
+
+function openDoubaoGuideModal(triggerBtn) {
+    const dialog = document.getElementById('doubaoGuideModal');
+    if (!dialog) return;
+    dialog._openEpoch = (dialog._openEpoch || 0) + 1;
+    dialog._closingWithFlashEpoch = null;
+    dialog._returnFocus = triggerBtn || document.activeElement;
+    setDoubaoGuideLinkStatus('', '');
+    const confirmBtn = document.getElementById('doubaoGuideConfirm');
+    if (confirmBtn && typeof confirmBtn.removeAttribute === 'function') {
+        confirmBtn.removeAttribute('aria-disabled');
+    }
+    if (!dialog._backdropBound) {
+        dialog._backdropBound = true;
+        dialog.addEventListener('click', (event) => {
+            if (event.target === dialog) closeDoubaoGuideModal();
+        });
+        dialog.addEventListener('close', () => {
+            dialog._openEpoch = (dialog._openEpoch || 0) + 1;
+            dialog._closingWithFlashEpoch = null;
+            const btn = document.getElementById('doubaoGuideConfirm');
+            if (btn && typeof btn.removeAttribute === 'function') {
+                btn.removeAttribute('aria-disabled');
+            }
+            const target = dialog._returnFocus;
+            if (target && target.isConnected && typeof target.focus === 'function') {
+                target.focus({ preventScroll: true });
+            }
+        });
+    }
+    if (window.NekoUI && typeof window.NekoUI.highlightActionRefs === 'function') {
+        window.NekoUI.highlightActionRefs(dialog);
+    }
+    if (typeof dialog.showModal === 'function' && !dialog.open) {
+        dialog.showModal();
+    } else {
+        dialog.setAttribute('open', '');
+    }
+}
+
+async function closeDoubaoGuideModal(triggerBtn) {
+    const dialog = document.getElementById('doubaoGuideModal');
+    if (!dialog) return;
+    const openEpoch = dialog._openEpoch || 0;
+    if (triggerBtn && window.NekoUI && typeof window.NekoUI.waitFlash === 'function') {
+        if (dialog._closingWithFlashEpoch === openEpoch) return;
+        dialog._closingWithFlashEpoch = openEpoch;
+        if (typeof triggerBtn.setAttribute === 'function') {
+            triggerBtn.setAttribute('aria-disabled', 'true');
+        }
+        try {
+            await window.NekoUI.waitFlash(triggerBtn);
+        } finally {
+            if (dialog._closingWithFlashEpoch === openEpoch) {
+                dialog._closingWithFlashEpoch = null;
+                if (typeof triggerBtn.removeAttribute === 'function') {
+                    triggerBtn.removeAttribute('aria-disabled');
+                }
+            }
+        }
+        if ((dialog._openEpoch || 0) !== openEpoch) return;
+    }
+    if (typeof dialog.close === 'function' && dialog.open) {
+        dialog.close();
+    } else if (typeof dialog.removeAttribute === 'function') {
+        dialog.removeAttribute('open');
+        dialog._openEpoch = (dialog._openEpoch || 0) + 1;
+        dialog._closingWithFlashEpoch = null;
+    }
+}
+
+function openDoubaoConsoleLink(event, link) {
+    const href = link && link.href ? link.href : 'https://console.volcengine.com/speech';
+    const shell = window.electronShell;
+    if (shell && typeof shell.openExternal === 'function') {
+        if (event) event.preventDefault();
+        const dialog = document.getElementById('doubaoGuideModal');
+        const openEpoch = dialog ? (dialog._openEpoch || 0) : 0;
+        setDoubaoGuideLinkStatus('', '');
+        (async () => {
+            let opened = false;
+            try {
+                const result = await shell.openExternal(href);
+                opened = !(result && result.success === false);
+            } catch (error) {
+                console.warn('Failed to open Doubao console via electronShell:', error);
+                opened = false;
+            }
+            if (opened) return;
+            if (dialog && (dialog._openEpoch || 0) !== openEpoch) return;
+            const message = window.t
+                ? window.t('api.openExternalLinkFailed')
+                : '无法在系统浏览器中打开链接。';
+            setDoubaoGuideLinkStatus(message, href);
+        })();
+        return false;
+    }
+    return true;
+}
+
 // 页面加载时自动加载音色列表
 (async function initVoiceList() {
     // 等待 i18n 初始化完成
@@ -3080,6 +3544,9 @@ async function deleteVoice(voiceId, voiceName) {
             // 确保页面文本已更新
             if (typeof window.updatePageTexts === 'function') {
                 window.updatePageTexts();
+            }
+            if (window.NekoUI && typeof window.NekoUI.highlightActionRefs === 'function') {
+                window.NekoUI.highlightActionRefs(document);
             }
             // 等待页面完全加载后再加载音色列表
             setTimeout(loadVoices, 500);
