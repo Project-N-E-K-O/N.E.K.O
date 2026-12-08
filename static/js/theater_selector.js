@@ -553,6 +553,88 @@
         if (expectedSessionId && String(state.session.session_id || '') !== expectedSessionId) return false;
         return String(state.session.session_id || '') === String(receipt.session_id || '');
     }
+    // 启动/续演请求异常中断时，服务端可能已提交新会话并删除旧回执；弹出持久归档框前先以 /active 回读服务端事实。
+    var pendingMemoryReverify = null;
+    async function reverifyAndPromptPendingMemory(expectedCharacterEpoch, expectedStoryId, expectedSessionId, expectedSelectionEpoch) {
+        if (
+            expectedSelectionEpoch !== storySelectionEpoch
+            || !canPromptPendingMemory(expectedCharacterEpoch, expectedStoryId, expectedSessionId)
+        ) return;
+        if (
+            pendingMemoryReverify
+            && pendingMemoryReverify.characterEpoch === expectedCharacterEpoch
+            && pendingMemoryReverify.storyId === expectedStoryId
+            && pendingMemoryReverify.sessionId === expectedSessionId
+            && pendingMemoryReverify.selectionEpoch === expectedSelectionEpoch
+        ) {
+            return pendingMemoryReverify.promise;
+        }
+        var run = (async function () {
+            var active;
+            try {
+                active = await requestJson(api.active + '?story_id=' + encodeURIComponent(expectedStoryId));
+            } catch (_) {
+                return;
+            }
+            if (
+                expectedCharacterEpoch !== characterEpoch
+                || state.storyId !== expectedStoryId
+                || expectedSelectionEpoch !== storySelectionEpoch
+                || state.busy
+                || state.memoryPromptActive
+            ) return;
+            if (!active.ok && active._status !== 404) return;
+            if (active._status === 404 || !active.session) {
+                state.session = null;
+                if (state.pendingEnd && String(state.pendingEnd.story_id || '') === expectedStoryId) {
+                    state.pendingEnd = null;
+                }
+                renderActions();
+                return;
+            }
+            state.session = active.session;
+            if (
+                active.session.status === 'ended'
+                && active.end_receipt_id
+                && (active.archive_status === 'pending' || active.archive_status === 'writing')
+            ) {
+                var existingArchiveRequestId = (
+                    state.pendingEnd
+                    && state.pendingEnd.end_receipt_id === active.end_receipt_id
+                    && state.pendingEnd.archive_request_id
+                ) ? state.pendingEnd.archive_request_id : '';
+                state.pendingEnd = {
+                    story_id: expectedStoryId,
+                    session_id: active.session.session_id,
+                    revision: active.session.revision,
+                    end_receipt_id: active.end_receipt_id,
+                    archive_request_id: active.archive_request_id || existingArchiveRequestId
+                };
+            } else if (state.pendingEnd && String(state.pendingEnd.story_id || '') === expectedStoryId) {
+                state.pendingEnd = null;
+            }
+            renderActions();
+            if (
+                expectedSelectionEpoch === storySelectionEpoch
+                && canPromptPendingMemory(expectedCharacterEpoch, expectedStoryId, expectedSessionId)
+            ) {
+                await maybePromptMemory();
+            }
+        })();
+        var entry = {
+            characterEpoch: expectedCharacterEpoch,
+            storyId: expectedStoryId,
+            sessionId: expectedSessionId,
+            selectionEpoch: expectedSelectionEpoch,
+            promise: run
+        };
+        pendingMemoryReverify = entry;
+        try {
+            return await run;
+        } finally {
+            if (pendingMemoryReverify === entry) pendingMemoryReverify = null;
+        }
+    }
     function finishDetailTransition(epoch, rendered) {
         if (detailTransitionEpoch !== epoch) return;
         detailTransitionEpoch = 0;
@@ -726,13 +808,13 @@
                     setFeedback(t('theater.sessionLoadFailed', '演绎进度读取失败，请重试。'), true);
                     return false;
                 }
-                // 若仅因续演/开局尝试推进了选择代次且请求已失败，仍需在当前角色、会话与回执匹配时补发待归档询问。
+                // 若仅因续演/开局尝试推进了选择代次且请求已失败，先向 /active 核对服务端事实再决定是否补发待归档询问。
                 if (
                     selectionEpoch !== storySelectionEpoch
                     && selectionArchiveScopeEpoch === storyArchiveScopeEpoch
                     && canPromptPendingMemory(selectionCharacterEpoch, storyId, loadedSessionId)
                 ) {
-                    maybePromptMemory().catch(function () {
+                    reverifyAndPromptPendingMemory(selectionCharacterEpoch, storyId, loadedSessionId, storySelectionEpoch).catch(function () {
                         setFeedback(t('theater.sessionLoadFailed', '演绎进度读取失败，请重试。'), true);
                     });
                 }
@@ -1037,7 +1119,7 @@
                 && startSelectionEpoch === storySelectionEpoch
                 && canPromptPendingMemory(startCharacterEpoch, startStoryId, previousSessionId)
             ) {
-                maybePromptMemory().catch(function () {
+                reverifyAndPromptPendingMemory(startCharacterEpoch, startStoryId, previousSessionId, startSelectionEpoch).catch(function () {
                     setFeedback(t('theater.sessionLoadFailed', '演绎进度读取失败，请重试。'), true);
                 });
             }
@@ -1081,7 +1163,7 @@
                 && continueSelectionEpoch === storySelectionEpoch
                 && canPromptPendingMemory(continueCharacterEpoch, continueStoryId, continueSessionId)
             ) {
-                maybePromptMemory().catch(function () {
+                reverifyAndPromptPendingMemory(continueCharacterEpoch, continueStoryId, continueSessionId, continueSelectionEpoch).catch(function () {
                     setFeedback(t('theater.sessionLoadFailed', '演绎进度读取失败，请重试。'), true);
                 });
             }
