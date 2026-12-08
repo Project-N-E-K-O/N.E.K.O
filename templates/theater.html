@@ -61,8 +61,8 @@
                 <div class="theater-library-heading">
                     <div><p data-i18n="theater.selectorKicker">STORY LIBRARY</p><h1 id="theater-library-title" data-i18n="theater.selectorTitle">选择一个剧本</h1></div>
                     <div class="theater-library-actions">
-                        <button type="button" class="theater-icon-action nk-btn nk-btn--secondary nk-btn--sm" id="theater-market-btn" data-i18n="theater.moreStories">更多剧本</button>
-                        <button type="button" class="theater-icon-action nk-btn nk-btn--secondary nk-btn--sm" id="theater-import-btn" data-i18n="theater.importStory">导入剧本</button>
+                        <button type="button" class="theater-icon-action nk-btn nk-btn--ghost nk-btn--sm" id="theater-market-btn" data-i18n="theater.moreStories">更多剧本</button>
+                        <button type="button" class="theater-icon-action nk-btn nk-btn--ghost nk-btn--sm" id="theater-import-btn" data-i18n="theater.importStory">导入剧本</button>
                     </div>
                     <input id="theater-import-input" type="file" accept="application/json,.json" hidden>
                 </div>
@@ -89,8 +89,8 @@
                             <!-- 演绎统一使用固定预算，旧存档兼容由后端处理。 -->
                             <button type="button" class="theater-primary nk-btn nk-btn--secondary" id="theater-start-btn" data-i18n="theater.start">开始</button>
                             <button type="button" class="theater-primary nk-btn nk-btn--secondary" id="theater-continue-btn" data-i18n="theater.continueSession">继续</button>
-                            <button type="button" class="theater-secondary theater-danger nk-btn nk-btn--danger-quiet" id="theater-end-btn" data-i18n="theater.endPerformance" hidden>结束演绎</button>
-                            <button type="button" class="theater-secondary theater-danger nk-btn nk-btn--danger-quiet nk-btn--sm" id="theater-delete-btn" data-i18n="theater.deleteStory">删除剧本</button>
+                            <button type="button" class="theater-secondary theater-danger nk-btn nk-btn--danger" id="theater-end-btn" data-i18n="theater.endPerformance" hidden>结束演绎</button>
+                            <button type="button" class="theater-secondary theater-danger nk-btn nk-btn--danger nk-btn--sm" id="theater-delete-btn" data-i18n="theater.deleteStory">删除剧本</button>
                         </div>
                     </header>
                     <div class="theater-inline-feedback" id="theater-inline-feedback" role="status" aria-live="polite" hidden></div>
@@ -104,7 +104,7 @@
                     <article class="theater-intro-card theater-memory-card">
                         <div class="theater-memory-heading">
                             <div><h2 data-i18n="theater.savedPerformances">已保存的演绎</h2><p data-i18n="theater.savedPerformancesHint">默认保留最近 5 份完整记录，收藏的记录不会自动清理。</p></div>
-                            <button type="button" class="theater-secondary theater-danger nk-btn nk-btn--danger-quiet nk-btn--sm" id="theater-forget-memory-btn" data-i18n="theater.forgetStoryMemory">忘记该剧本</button>
+                            <button type="button" class="theater-secondary theater-danger nk-btn nk-btn--danger nk-btn--sm" id="theater-forget-memory-btn" data-i18n="theater.forgetStoryMemory">忘记该剧本</button>
                         </div>
                         <div class="theater-memory-list" id="theater-memory-list"></div>
                         <p class="theater-memory-empty" id="theater-memory-empty" data-i18n="theater.noSavedPerformances">暂无已保存的演绎记录。</p>
@@ -118,7 +118,7 @@
     <div class="theater-modal-backdrop" id="theater-modal" hidden>
         <section class="theater-modal" role="dialog" aria-modal="true" aria-labelledby="theater-modal-title" aria-describedby="theater-modal-body" tabindex="-1">
             <h2 id="theater-modal-title"></h2><p id="theater-modal-body"></p><div class="theater-modal-error" id="theater-modal-error" role="alert" hidden></div>
-            <div class="theater-modal-actions"><button type="button" class="theater-secondary nk-btn nk-btn--secondary" id="theater-modal-cancel"></button><button type="button" class="theater-primary nk-btn nk-btn--primary" id="theater-modal-confirm"></button></div>
+            <div class="theater-modal-actions"><button type="button" class="theater-secondary nk-btn nk-btn--ghost" id="theater-modal-cancel"></button><button type="button" class="theater-primary nk-btn nk-btn--primary" id="theater-modal-confirm"></button></div>
         </section>
     </div>
     {% endif %}

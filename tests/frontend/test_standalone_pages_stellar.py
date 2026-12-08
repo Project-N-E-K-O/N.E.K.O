@@ -882,6 +882,7 @@ def test_voice_identity_state_driven_nudge_guides_prepare_repair_and_clears_when
                 nextAction: card.getAttribute('data-next-action'),
                 prepGuided: prep.classList.contains('is-guided-action') && prep.classList.contains('nk-nudge'),
                 prepAnim: getComputedStyle(prep).animationName,
+                prepAfterAnim: getComputedStyle(prep, '::after').animationName,
                 repGuided: rep.classList.contains('is-guided-action') || rep.classList.contains('nk-nudge'),
                 noRemoteJargon: !guideNotes.includes('远程部署') && !guideNotes.includes('后端的主机'),
                 mentionsPrinciple: guideNotes.includes('识别原理'),
@@ -892,7 +893,8 @@ def test_voice_identity_state_driven_nudge_guides_prepare_repair_and_clears_when
     assert unloaded == {
         "nextAction": "prepare",
         "prepGuided": True,
-        "prepAnim": "nk-nudge-day",
+        "prepAnim": "nk-nudge-wash",
+        "prepAfterAnim": "nk-nudge-twinkle",
         "repGuided": False,
         "noRemoteJargon": True,
         "mentionsPrinciple": True,
@@ -924,6 +926,7 @@ def test_voice_identity_state_driven_nudge_guides_prepare_repair_and_clears_when
                 prepGuided: prep.classList.contains('is-guided-action') || prep.classList.contains('nk-nudge'),
                 repGuided: rep.classList.contains('is-guided-action') && rep.classList.contains('nk-nudge'),
                 repAnim: getComputedStyle(rep).animationName,
+                repAfterAnim: getComputedStyle(rep, '::after').animationName,
                 totalNudges: document.querySelectorAll('.nk-nudge').length,
             };
         }"""
@@ -932,8 +935,34 @@ def test_voice_identity_state_driven_nudge_guides_prepare_repair_and_clears_when
         "nextAction": "repair",
         "prepGuided": False,
         "repGuided": True,
-        "repAnim": "nk-nudge-day",
+        "repAnim": "nk-nudge-wash",
+        "repAfterAnim": "nk-nudge-twinkle",
         "totalNudges": 1,
+    }
+
+    # Verify night theme uses distinct Starlight primitives (in-place glow breathe + star blink)
+    # and NekoUI.flash plays real nk-flare + nk-starburst without page-CSS override.
+    page.evaluate("() => document.documentElement.setAttribute('data-theme', 'dark')")
+    page.wait_for_timeout(80)
+    dark_broken = page.evaluate(
+        """() => {
+            const rep = document.getElementById('voice-identity-repair');
+            const nudgeAnim = getComputedStyle(rep).animationName;
+            const nudgeAfter = getComputedStyle(rep, '::after').animationName;
+            window.NekoUI.flash(rep);
+            return {
+                nudgeAnim,
+                nudgeAfter,
+                flashAnim: getComputedStyle(rep).animationName,
+                flashAfter: getComputedStyle(rep, '::after').animationName,
+            };
+        }"""
+    )
+    assert dark_broken == {
+        "nudgeAnim": "nk-nudge-glow",
+        "nudgeAfter": "nk-nudge-blink",
+        "flashAnim": "nk-flare",
+        "flashAfter": "nk-starburst",
     }
 
     # 3. All resources ready and profile enrolled: zero pending nudges remain.
@@ -976,16 +1005,31 @@ def test_voice_clone_provider_dropdown_unfolds_downward_not_upward(page: Page) -
 
 
 @pytest.mark.frontend
-def test_small_buttons_show_real_hover_feedback_in_light_mode(page: Page) -> None:
+def test_small_buttons_follow_canonical_neko_ui_variants_and_hover_feedback(page: Page) -> None:
     cases = [
-        ("cloudsave_manager", ["#refresh-cloudsave-btn"]),
-        ("voice_clone", ["#refresh-voices-btn", ".file-input-label", ".voice-preview-btn", ".voice-delete-btn"]),
-        ("voice_identity", [".voice-identity-guide-trigger"]),
-        ("theater", ["#theater-market-btn", "#theater-delete-btn"]),
+        ("cloudsave_manager", [("#refresh-cloudsave-btn", "ghost")]),
+        (
+            "voice_clone",
+            [
+                ("#refresh-voices-btn", "ghost"),
+                (".file-input-label", "secondary"),
+                (".voice-preview-btn", "tonal"),
+                (".voice-delete-btn", "danger"),
+            ],
+        ),
+        (
+            "voice_identity",
+            [
+                (".voice-identity-guide-trigger", "ghost"),
+                ("#voice-identity-delete", "danger"),
+            ],
+        ),
+        ("theater", [("#theater-market-btn", "ghost"), ("#theater-delete-btn", "danger")]),
     ]
-    for page_key, selectors in cases:
+    for page_key, items in cases:
         _mount_page(page, page_key, theme="light", viewport=(1180, 780))
-        for sel in selectors:
+        assert page.evaluate("() => document.querySelectorAll('.nk-btn--danger-quiet').length") == 0
+        for sel, expected_variant in items:
             loc = page.locator(sel).first
             loc.wait_for(state="visible", timeout=5000)
             page.mouse.move(4, 4)
@@ -993,18 +1037,39 @@ def test_small_buttons_show_real_hover_feedback_in_light_mode(page: Page) -> Non
             rest = loc.evaluate(
                 """(el) => {
                     const cs = getComputedStyle(el);
-                    return [cs.backgroundColor, cs.borderTopColor, cs.boxShadow];
+                    return {
+                        classes: Array.from(el.classList),
+                        bg: cs.backgroundColor,
+                        border: cs.borderTopColor,
+                        shadow: cs.boxShadow,
+                        filter: cs.filter,
+                    };
                 }"""
             )
+            assert f"nk-btn--{expected_variant}" in rest["classes"], f"{page_key} {sel} expected nk-btn--{expected_variant}: {rest['classes']}"
             loc.hover()
             page.wait_for_timeout(260)
             hovered = loc.evaluate(
                 """(el) => {
                     const cs = getComputedStyle(el);
-                    return [cs.backgroundColor, cs.borderTopColor, cs.boxShadow];
+                    return {
+                        bg: cs.backgroundColor,
+                        border: cs.borderTopColor,
+                        shadow: cs.boxShadow,
+                        filter: cs.filter,
+                    };
                 }"""
             )
-            assert hovered != rest, f"{page_key} {sel} showed zero computed hover change in light mode: {rest}"
+            assert hovered != {k: rest[k] for k in ("bg", "border", "shadow", "filter")}, (
+                f"{page_key} {sel} showed zero computed hover change in light mode: {rest}"
+            )
+            # Strict PR #4619 day-theme invariant: no fabricated cyan thin border or outer halo box-shadow on hover.
+            assert hovered["border"] != "rgb(64, 197, 241)", f"{page_key} {sel} leaked forbidden cyan hover border"
+            assert hovered["shadow"] in ("none", "rgba(0, 0, 0, 0) 0px 0px 0px 0px"), (
+                f"{page_key} {sel} leaked forbidden day-theme outer hover ring: {hovered['shadow']}"
+            )
+            if expected_variant == "danger":
+                assert rest["border"] == "rgba(0, 0, 0, 0)", f"{page_key} {sel} danger button must stay borderless"
 
 
 @pytest.mark.frontend
@@ -1108,7 +1173,7 @@ def test_voice_identity_dialog_close_no_explosion_dedup_hint_and_nudge_pauses(pa
 
     # After dialog closes, nudge resumes on repair button and pauses cleanly on hover.
     page.wait_for_timeout(420)
-    assert page.evaluate("() => getComputedStyle(document.getElementById('voice-identity-repair')).animationName") == "nk-nudge-day"
+    assert page.evaluate("() => getComputedStyle(document.getElementById('voice-identity-repair')).animationName") == "nk-nudge-wash"
     page.locator("#voice-identity-repair").hover()
     page.wait_for_timeout(80)
     assert page.evaluate("() => getComputedStyle(document.getElementById('voice-identity-repair')).animationName") == "none"
@@ -1287,9 +1352,9 @@ def test_voice_clone_provider_prefix_validation_and_nk_button_motion(page: Page)
     page.locator("#refresh-voices-btn").click()
     page.wait_for_timeout(50)
     ref_anim = page.evaluate(
-        "() => ({ clicked: document.getElementById('refresh-voices-btn').classList.contains('is-just-clicked'), anim: getComputedStyle(document.getElementById('refresh-voices-btn')).animationName })"
+        "() => ({ isGhost: document.getElementById('refresh-voices-btn').classList.contains('nk-btn--ghost'), anim: getComputedStyle(document.getElementById('refresh-voices-btn')).animationName })"
     )
-    assert ref_anim == {"clicked": True, "anim": "nk-btn-ripple"}
+    assert ref_anim == {"isGhost": True, "anim": "none"}
 
 
 @pytest.mark.frontend
@@ -1384,16 +1449,17 @@ def test_theater_detail_meta_no_clip_and_nk_button_motion_and_focus(page: Page) 
         "startIsPrimary": True,
     }
 
-    # Clicking delete plays button ripple and opens modal with nk-btn--danger confirm button.
+    # Clicking delete keeps native borderless danger styling (no fabricated ripple) and opens danger confirm modal.
     page.locator("#theater-delete-btn").click()
     page.wait_for_selector("#theater-modal:not([hidden])")
     modal_check = page.evaluate(
         """() => ({
-            deleteClicked: document.getElementById('theater-delete-btn').classList.contains('is-just-clicked'),
+            deleteAnim: getComputedStyle(document.getElementById('theater-delete-btn')).animationName,
+            deleteDanger: document.getElementById('theater-delete-btn').classList.contains('nk-btn--danger'),
             confirmDanger: document.getElementById('theater-modal-confirm').classList.contains('nk-btn--danger'),
         })"""
     )
-    assert modal_check == {"deleteClicked": True, "confirmDanger": True}
+    assert modal_check == {"deleteAnim": "none", "deleteDanger": True, "confirmDanger": True}
     page.locator("#theater-modal-cancel").click()
     page.wait_for_selector("#theater-modal[hidden]", state="attached")
 

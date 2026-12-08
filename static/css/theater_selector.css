@@ -338,7 +338,7 @@ min-height:0}
 .theater-selector-shell .theater-story-card:hover:not([aria-selected="true"]) {
   background: var(--nk-primary-soft);
   border-color: var(--nk-line-strong);
-  box-shadow: var(--nk-hover-ring), var(--nk-hover-wash);
+  box-shadow: var(--nk-hover-ring);
 }
 
 .theater-selector-shell .theater-story-card:active {
@@ -760,17 +760,6 @@ min-height:0}
 .theater-memory-view {
   min-height: 32px !important;
   padding: 0 14px !important;
-}
-
-.theater-memory-view {
-  border-color: transparent !important;
-  background: var(--nk-primary-soft) !important;
-  color: var(--nk-primary-ink-base) !important;
-}
-
-.theater-memory-view:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--nk-primary) 28%, transparent) !important;
-  box-shadow: var(--nk-hover-ring), var(--nk-hover-wash) !important;
 }
 
 .theater-memory-pin:active:not(:disabled),

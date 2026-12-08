@@ -332,7 +332,7 @@
             pin.addEventListener('click', function () { toggleArchivePin(archive); });
             var view = document.createElement('button');
             view.type = 'button';
-            view.className = 'theater-memory-view nk-btn nk-btn--secondary nk-btn--sm';
+            view.className = 'theater-memory-view nk-btn nk-btn--ghost nk-btn--sm';
             view.dataset.theaterViewSession = String(archive.session_id || '');
             view.textContent = t('theater.viewPerformance', '查看');
             view.disabled = state.busy;

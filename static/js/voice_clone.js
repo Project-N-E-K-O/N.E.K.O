@@ -2714,7 +2714,8 @@ async function loadVoices() {
                 const voiceActions = document.createElement('div');
                 voiceActions.className = 'voice-actions';
                 const previewBtn = document.createElement('button');
-                previewBtn.className = 'voice-preview-btn nk-btn nk-btn--tonal nk-btn--sm';
+                previewBtn.className = 'voice-preview-btn';
+                previewBtn.classList.add('nk-btn', 'nk-btn--tonal', 'nk-btn--sm');
                 const previewText = window.t ? window.t('voice.preview') : '预览';
                 const previewImg = document.createElement('img');
                 previewImg.src = '/static/icons/sound.png';
@@ -2795,7 +2796,8 @@ async function loadVoices() {
             voiceActions.className = 'voice-actions';
 
             const previewBtn = document.createElement('button');
-            previewBtn.className = 'voice-preview-btn nk-btn nk-btn--tonal nk-btn--sm';
+            previewBtn.className = 'voice-preview-btn';
+            previewBtn.classList.add('nk-btn', 'nk-btn--tonal', 'nk-btn--sm');
             const previewText = window.t ? window.t('voice.preview') : '预览';
             const previewImg = document.createElement('img');
             previewImg.src = '/static/icons/sound.png';
@@ -2945,7 +2947,8 @@ async function loadVoices() {
                 voiceActions.className = 'voice-actions';
 
                 const previewBtn = document.createElement('button');
-                previewBtn.className = 'voice-preview-btn nk-btn nk-btn--tonal nk-btn--sm';
+                previewBtn.className = 'voice-preview-btn';
+                previewBtn.classList.add('nk-btn', 'nk-btn--tonal', 'nk-btn--sm');
                 const previewText = window.t ? window.t('voice.preview') : '预览';
                 const previewImg = document.createElement('img');
                 previewImg.src = '/static/icons/sound.png';
@@ -3031,7 +3034,8 @@ async function loadVoices() {
                     voiceActions.className = 'voice-actions';
 
                     const previewBtn = document.createElement('button');
-                    previewBtn.className = 'voice-preview-btn nk-btn nk-btn--tonal nk-btn--sm';
+                    previewBtn.className = 'voice-preview-btn';
+                    previewBtn.classList.add('nk-btn', 'nk-btn--tonal', 'nk-btn--sm');
                     const previewText = window.t ? window.t('voice.preview') : '预览';
                     const previewImg = document.createElement('img');
                     previewImg.src = '/static/icons/sound.png';

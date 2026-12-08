@@ -47,7 +47,7 @@ body {
   overflow: hidden;
 }
 
-/* 顶栏「前往 API 设置」直接由 .nk-btn.nk-btn--secondary.nk-btn--sm 托管，这里只去掉 <a> 默认下划线 */
+/* 顶栏「前往 API 设置」直接由 .nk-btn.nk-btn--ghost.nk-btn--sm 托管，这里只去掉 <a> 默认下划线 */
 .goto-api-settings-btn,
 .goto-api-settings-btn:hover {
   text-decoration: none;

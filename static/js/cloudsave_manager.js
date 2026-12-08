@@ -1636,7 +1636,7 @@
 
         const downloadButton = document.createElement('button');
         downloadButton.type = 'button';
-        downloadButton.className = 'btn danger nk-btn nk-btn--danger-quiet nk-btn--sm';
+        downloadButton.className = 'btn danger nk-btn nk-btn--danger nk-btn--sm';
         downloadButton.textContent = !providerAvailable
             ? translate('cloudsave.action.downloadDisabledByProvider', 'Apply snapshot unavailable')
             : (canDownload

@@ -346,23 +346,19 @@ body.nk-standalone-page .modal-btn-secondary {
 }
 
 body.nk-standalone-page .modal-btn-secondary:hover {
-  border-color: var(--nk-primary);
-  background: color-mix(in srgb, var(--nk-primary-soft) 55%, var(--nk-surface-2));
   filter: var(--nk-hover);
-  box-shadow: var(--nk-hover-ring), var(--nk-hover-wash);
+  box-shadow: var(--nk-hover-ring);
 }
 
 body.nk-standalone-page .modal-btn-danger {
   background: var(--nk-danger-soft);
   color: var(--nk-danger);
-  border-color: color-mix(in srgb, var(--nk-danger) 35%, transparent);
+  border-color: transparent;
 }
 
 body.nk-standalone-page .modal-btn-danger:hover {
-  border-color: color-mix(in srgb, var(--nk-danger) 50%, transparent);
-  background: color-mix(in srgb, var(--nk-danger) 20%, transparent);
   filter: var(--nk-hover);
-  box-shadow: var(--nk-hover-ring), 0 0 0 3px var(--nk-danger-soft);
+  box-shadow: var(--nk-hover-ring);
 }
 
 @media (prefers-reduced-motion: reduce) {

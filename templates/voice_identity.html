@@ -86,7 +86,7 @@
                                 data-i18n="voiceIdentity.profileMissing">尚未录入 Owner 声纹</p>
                         </div>
                     </div>
-                    <button type="button" class="voice-identity-guide-trigger nk-btn nk-btn--tonal nk-btn--sm" id="voice-identity-guide-open"
+                    <button type="button" class="voice-identity-guide-trigger nk-btn nk-btn--ghost nk-btn--sm" id="voice-identity-guide-open"
                         aria-haspopup="dialog" aria-controls="voice-identity-guide" data-i18n="voiceIdentity.setupGuideTitle">使用说明</button>
                 </section>
 
@@ -110,7 +110,7 @@
                         <button type="button" class="secondary-button nk-btn nk-btn--secondary" id="voice-identity-reenroll"
                             aria-describedby="voice-identity-reenroll-hint"
                             data-i18n="voiceIdentity.reenroll">重新录入</button>
-                        <button type="button" class="danger-button nk-btn nk-btn--danger-quiet" id="voice-identity-delete"
+                        <button type="button" class="danger-button nk-btn nk-btn--danger" id="voice-identity-delete"
                             data-i18n="voiceIdentity.delete">删除声纹</button>
                     </div>
                     <p id="voice-identity-reenroll-hint" class="start-hint" data-nk-highlight-refs role="status" aria-live="polite"></p>
@@ -148,14 +148,14 @@
                     <div class="resource-actions">
                         <button type="button" class="secondary-button nk-btn nk-btn--secondary" id="voice-identity-prepare" aria-controls="voice-identity-input-setup" aria-expanded="false" data-i18n="voiceIdentity.resourcePrepare">检查并加载资源</button>
                         <button type="button" class="secondary-button nk-btn nk-btn--secondary" id="voice-identity-repair" data-i18n="voiceIdentity.resourceRepairButton">修复资源</button>
-                        <button type="button" class="secondary-button nk-btn nk-btn--secondary" id="voice-identity-resource-cancel" data-i18n="voiceIdentity.resourceCancel" hidden>取消资源操作</button>
+                        <button type="button" class="secondary-button nk-btn nk-btn--ghost" id="voice-identity-resource-cancel" data-i18n="voiceIdentity.resourceCancel" hidden>取消资源操作</button>
                     </div>
                     <p id="voice-identity-input-summary" role="status" aria-live="polite" hidden></p>
-                    <button type="button" class="secondary-button nk-btn nk-btn--secondary nk-btn--sm" id="voice-identity-input-settings" aria-controls="voice-identity-input-setup" aria-expanded="false" data-i18n="voiceIdentity.inputSettings" hidden>麦克风设置</button>
+                    <button type="button" class="secondary-button nk-btn nk-btn--ghost nk-btn--sm" id="voice-identity-input-settings" aria-controls="voice-identity-input-setup" aria-expanded="false" data-i18n="voiceIdentity.inputSettings" hidden>麦克风设置</button>
                     <section class="readiness-card" id="voice-identity-input-setup" aria-labelledby="voice-input-title" hidden>
                         <div class="input-card-heading">
                             <h2 id="voice-input-title" tabindex="-1" data-i18n="voiceIdentity.inputSetupTitle">麦克风与试录</h2>
-                            <button type="button" class="secondary-button nk-btn nk-btn--secondary nk-btn--sm" id="voice-identity-input-close" data-i18n="common.collapse" hidden>收起</button>
+                            <button type="button" class="secondary-button nk-btn nk-btn--ghost nk-btn--sm" id="voice-identity-input-close" data-i18n="common.collapse" hidden>收起</button>
                         </div>
                         <div class="input-device-field">
                             <label for="voice-identity-microphone" data-i18n="voiceIdentity.inputSelect">麦克风</label>
@@ -175,7 +175,7 @@
                         <p class="input-test-help" data-i18n="voiceIdentity.inputTestHelp">试录三秒，期间说「喂喂喂喂」或一句短话即可。试录会停止关联会话的麦克风，结束后不会自动恢复。</p>
                         <div class="input-test-actions">
                             <button type="button" class="primary-button nk-btn nk-btn--primary" id="voice-identity-test" data-i18n="voiceIdentity.inputTest">启用麦克风并试录</button>
-                            <button type="button" class="secondary-button nk-btn nk-btn--secondary" id="voice-identity-test-cancel" data-i18n="voiceIdentity.cancel" hidden>取消录入</button>
+                            <button type="button" class="secondary-button nk-btn nk-btn--ghost" id="voice-identity-test-cancel" data-i18n="voiceIdentity.cancel" hidden>取消录入</button>
                         </div>
                         <p id="voice-identity-test-result" role="status" aria-live="polite"></p>
                     </section>
@@ -244,7 +244,7 @@
                             data-i18n="voiceIdentity.finish">说完了，保存</button>
                         <button type="button" class="primary-button nk-btn nk-btn--primary" id="voice-identity-next" hidden
                             data-i18n="voiceIdentity.nextSegment">开始下一段</button>
-                        <button type="button" class="secondary-button nk-btn nk-btn--secondary" id="voice-identity-cancel" hidden
+                        <button type="button" class="secondary-button nk-btn nk-btn--ghost" id="voice-identity-cancel" hidden
                             data-i18n="voiceIdentity.cancel">取消录入</button>
                     </div>
                     <p id="voice-identity-start-hint" class="start-hint" data-nk-highlight-refs role="status" aria-live="polite"></p>

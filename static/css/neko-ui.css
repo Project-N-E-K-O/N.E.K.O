@@ -134,10 +134,10 @@
   --nk-glass-breathe: nk-breathe;   /* 玻璃上的折光图一明一暗。星辉没有折光图，是 none */
   --nk-t-breathe: 4s;          /* 半个来回（一个来回 8 秒） */
   --nk-breathe-depth: .3;      /* 最暗的时候，折光图是最浓时的这么多 */
-  --nk-nudge-fx: nk-nudge-day; /* 单按钮待办引导呼吸：晴窗漫开蓝环加柔光掠面，星辉脉冲金辉 */
-  --nk-t-nudge: 2.4s;
+  --nk-nudge-fx: nk-nudge-wash;        /* 待办主按钮引导：晴窗是「漫」（同源 nk-wash 水平柔光），星辉是「点」（原位暖金柔光呼吸） */
+  --nk-nudge-star-fx: nk-nudge-twinkle; /* 晴窗的星只轻轻转四分之一圈不放大；星辉是 nk-nudge-blink 轻闪星芒 */
+  --nk-t-nudge: 4.2s;
   --nk-drop-shift: -8px;       /* 下拉菜单向下垂落距离（从触发框下沿展开，不反向往上飘） */
-  --nk-hover-wash: 0 0 0 3px color-mix(in srgb, var(--nk-primary) 16%, transparent); /* 浅底小按钮日间悬停柔晕（避免近白底上 brightness 截断无反馈） */
   /* 悬停和按下 */
   --nk-hover: brightness(1.06);            /* 悬停：慢慢变亮一点，不位移。用法 filter: var(--nk-hover) */
   --nk-hover-ring: 0 0 0 0 transparent;    /* 星辉用：悬停时边缘亮起的一圈金线。用法：写在 box-shadow 的最前面 */
@@ -296,10 +296,10 @@
   --nk-glass-breathe: none;    /* 夜里没有折光图 */
   --nk-t-breathe: 2s;          /* 她身边亮着的圆钮的柔光：一个来回 4 秒 */
   --nk-breathe-depth: .3;
-  --nk-nudge-fx: nk-nudge-night;
-  --nk-t-nudge: 2.1s;
+  --nk-nudge-fx: nk-nudge-glow;
+  --nk-nudge-star-fx: nk-nudge-blink;
+  --nk-t-nudge: 4s;
   --nk-drop-shift: -4px;
-  --nk-hover-wash: 0 0 0 0 transparent;    /* 夜间走 --nk-hover-ring 金线，不叠日间蓝晕 */
   --nk-hover: brightness(1.12);            /* 悬停：亮一档 */
   --nk-hover-ring: 0 0 0 1.5px color-mix(in srgb, var(--nk-lit-a) 82%, transparent);   /* 边缘亮起一圈金线 */
   --nk-press: .97;  --nk-press-sm: .92;
@@ -714,7 +714,7 @@
   transition: transform var(--nk-t-fast) var(--nk-ease), filter var(--nk-t-base) var(--nk-ease), background-color var(--nk-t-base), border-color var(--nk-t-base), color var(--nk-t-base), box-shadow var(--nk-t-base);
 }
 :root .nk-btn > span { text-box: trim-both cap alphabetic; }   /* 按钮里图标和字并排：见「同一行里的对齐」 */
-/* 悬停：变亮一点，不位移（晴窗浅底按钮同时染主色边与柔晕，避免近白底上 brightness 截断无反应；夜间边缘亮金线）。按下：缩到 --nk-press，不改圆角 */
+/* 悬停：变亮一点，不位移（夜间是边和字亮一档）。按下：缩到 --nk-press，不改圆角 */
 :root .nk-btn:hover { filter: var(--nk-hover); box-shadow: var(--nk-hover-ring); }
 :root .nk-btn:active { transform: scale(var(--nk-press)); }
 :root .nk-btn--sm:active { transform: scale(var(--nk-press-sm)); }
@@ -738,49 +738,15 @@
   background: var(--nk-surface-2);
   border-color: var(--nk-edge);
 }
-:root .nk-btn--secondary:hover:not(:disabled) {
-  border-color: var(--nk-primary);
-  background: color-mix(in srgb, var(--nk-primary-soft) 55%, var(--nk-surface-2));
-  box-shadow: var(--nk-hover-ring), var(--nk-hover-wash);
-}
 /* 每一行都有的主要动作（列表里的「邀请」「同意」）：主色的浅底，不描边（主色不做细线）。比次要按钮醒目，又不和主按钮抢。
    字按所在的底取 --nk-tonal-ink：卡片、冰晶上是主色的字；直接压在晴空上是晴空正文的字（主色的字在那层浅底上不到 4.5），按钮靠浅底认 */
 :root .nk-btn--tonal {
   color: var(--nk-tonal-ink, var(--nk-primary-ink));
   background: var(--nk-primary-soft);
 }
-:root .nk-btn--tonal:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--nk-primary) 28%, transparent);
-  box-shadow: var(--nk-hover-ring), var(--nk-hover-wash);
-}
 :root .nk-btn--ghost { color: var(--nk-ink-2); }
-:root .nk-btn--ghost:hover { background: var(--nk-primary-soft); color: var(--nk-ink); filter: none; box-shadow: none; }
-:root .nk-btn--danger { color: var(--nk-danger); background: var(--nk-danger-soft); border-color: transparent; --nk-btn-ripple: var(--nk-danger); }
-:root .nk-btn--danger:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--nk-danger) 42%, transparent);
-  background: color-mix(in srgb, var(--nk-danger) 20%, transparent);
-  box-shadow: var(--nk-hover-ring), 0 0 0 3px var(--nk-danger-soft);
-}
-/* 退边破坏性次按钮（删除、忘记、结束演绎）：平时透明底细红边，不与主按钮抢焦点；悬停转柔和警示底 */
-:root .nk-btn--danger-quiet {
-  color: var(--nk-danger);
-  background: transparent;
-  border-color: color-mix(in srgb, var(--nk-danger) 30%, transparent);
-  --nk-btn-ripple: var(--nk-danger);
-}
-:root .nk-btn--danger-quiet:hover:not(:disabled) {
-  background: var(--nk-danger-soft);
-  border-color: color-mix(in srgb, var(--nk-danger) 48%, transparent);
-  box-shadow: var(--nk-hover-ring), 0 0 0 3px var(--nk-danger-soft);
-}
-@keyframes nk-btn-ripple {
-  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--nk-btn-ripple, var(--nk-primary)) 44%, transparent); }
-  55% { box-shadow: 0 0 0 7px color-mix(in srgb, var(--nk-btn-ripple, var(--nk-primary)) 16%, transparent); }
-  100% { box-shadow: 0 0 0 11px color-mix(in srgb, var(--nk-btn-ripple, var(--nk-primary)) 0%, transparent); }
-}
-:root .nk-btn:not(.nk-btn--primary).is-just-clicked {
-  animation: nk-btn-ripple var(--nk-t-base) var(--nk-ease) both;
-}
+:root .nk-btn--ghost:hover { background: var(--nk-primary-soft); filter: none; box-shadow: none; }
+:root .nk-btn--danger { color: var(--nk-danger); background: var(--nk-danger-soft); border-color: transparent; }
 
 /* 圆形图标按钮 */
 :root .nk-iconbtn {
@@ -1644,7 +1610,7 @@
 @property --nk-flare { syntax: "<number>"; inherits: false; initial-value: 0; }
 @property --nk-spark { syntax: "<number>"; inherits: false; initial-value: 0; }
 @property --nk-sheen { syntax: "<number>"; inherits: false; initial-value: 1; }
-@property --nk-nudge-sheen { syntax: "<number>"; inherits: false; initial-value: 0; }
+@property --nk-nudge-wash { syntax: "<number>"; inherits: false; initial-value: 0; }
 @keyframes nk-wash { from { --nk-wash: 0; } to { --nk-wash: 1; } }
 @keyframes nk-bloom { from { scale: .15; opacity: 0; } 50% { opacity: 1; } }
 @keyframes nk-flare { from { --nk-flare: 1; } to { --nk-flare: 0; } }
@@ -1692,79 +1658,52 @@
   block-size: auto;
   opacity: 1;
 }
-/* 单按钮待办引导（.nk-nudge）：当页面明确存在「此刻需要用户点击这一步」的操作按钮时使用（全屏最多一处，
-   可随状态动态交接给准备/修复/试录/开始等真正待办动作，全部就绪后自动熄灭）。
-   - 晴窗是「漫」：外圈柔蓝光环清晰漫出 + 柔和白光缓慢扫过按钮表面（用 @property --nk-nudge-sheen 画在
-     background-image 顶层，既被胶囊圆角自然裁切，又完全不占 ::before 图标/转圈与 ::after 四芒星）。
-   - 星辉是「点」：蜜金柔光脉冲提亮 + 暖金流光轻掠。
-   悬停、聚焦、禁用、加载中及「减少动效」下自动静止。 */
-@keyframes nk-nudge-day {
-  0% {
-    --nk-nudge-sheen: 0;
-    box-shadow: var(--nk-lit-shadow), 0 0 0 0 color-mix(in srgb, var(--nk-primary) 58%, transparent),
-      0 0 0 0 color-mix(in srgb, var(--nk-primary) 26%, transparent);
-  }
-  28% {
-    box-shadow: var(--nk-lit-shadow), 0 0 14px color-mix(in srgb, var(--nk-primary) 38%, transparent),
-      0 0 0 5px color-mix(in srgb, var(--nk-primary) 28%, transparent);
-  }
-  65% {
-    --nk-nudge-sheen: 1;
-    box-shadow: var(--nk-lit-shadow), 0 0 4px color-mix(in srgb, var(--nk-primary) 12%, transparent),
-      0 0 0 12px color-mix(in srgb, var(--nk-primary) 0%, transparent);
-  }
-  100% {
-    --nk-nudge-sheen: 1;
-    box-shadow: var(--nk-lit-shadow), 0 0 0 0 color-mix(in srgb, var(--nk-primary) 0%, transparent),
-      0 0 0 0 color-mix(in srgb, var(--nk-primary) 0%, transparent);
-  }
+/* 单按钮待办引导（.nk-nudge）：仅用于页面当前唯一需要用户执行的主按钮（.nk-btn--primary），
+   严格遵守「两个主题用不同种类的动作」：
+   - 晴窗是「漫」：零外环、零发光（守死「晴窗不发光」）、不用旧斜扫光；平时安静停留，周期性地让与 nk-wash 同源的
+     90deg 水平柔光带从左到右轻轻漫过点亮渐变面，右上角四芒星同步按 nk-twinkle 轻轻转四分之一圈（不放大、不发光）。
+   - 星辉是「点」：零漫光、零外扩环；按钮自带的暖金柔光 --nk-lit-glow 原位柔和呼吸（与亮着圆钮同频 4s），
+     右上角金星静歇后按 nk-star-blink 轻闪一下星芒再落回。
+   悬停、聚焦、禁用、加载中、播 is-just-lit 点亮光效或弹窗打开时自动静止，完全让位于原版交互动效。 */
+@keyframes nk-nudge-wash {
+  0%, 56% { --nk-nudge-wash: 0; }
+  94%, 100% { --nk-nudge-wash: 1; }
 }
-@keyframes nk-nudge-night {
-  0% {
-    --nk-nudge-sheen: 0;
-    box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow),
-      0 0 0 0 color-mix(in srgb, var(--nk-lit-a) 55%, transparent);
-  }
-  24% {
-    box-shadow: var(--nk-lit-shadow), 0 0 26px color-mix(in srgb, var(--nk-lit-a) 72%, transparent),
-      0 0 0 4px color-mix(in srgb, var(--nk-lit-a) 36%, transparent);
-  }
-  62% {
-    --nk-nudge-sheen: 1;
-    box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow),
-      0 0 0 11px color-mix(in srgb, var(--nk-lit-a) 0%, transparent);
-  }
-  100% {
-    --nk-nudge-sheen: 1;
-    box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow),
-      0 0 0 0 color-mix(in srgb, var(--nk-lit-a) 0%, transparent);
-  }
+@keyframes nk-nudge-twinkle {
+  0%, 56% { transform: rotate(0deg) scale(1); filter: drop-shadow(0 0 0 transparent); }
+  88%, 100% { transform: rotate(90deg) scale(1); filter: drop-shadow(0 0 0 transparent); }
 }
-@keyframes nk-nudge-star {
-  0%, 100% { transform: scale(1) rotate(0deg); }
-  30% { transform: scale(1.22) rotate(16deg); }
-  58% { transform: scale(1) rotate(0deg); }
+@keyframes nk-nudge-glow {
+  0%, 100% { box-shadow: var(--nk-lit-shadow), 0 0 10px color-mix(in srgb, var(--nk-lit-a) 26%, transparent); }
+  50% { box-shadow: var(--nk-lit-shadow), 0 0 22px color-mix(in srgb, var(--nk-lit-a) 58%, transparent); }
 }
-:root:not(:has(dialog[open], .modal-overlay.show, .modal-backdrop:not([hidden]))) .nk-nudge:not(:disabled):not([aria-busy="true"]):not(.is-loading):not(.is-just-lit):not(:hover):not(:focus-visible) {
+@keyframes nk-nudge-blink {
+  0%, 74%, 100% { transform: scale(1); filter: drop-shadow(0 0 0 transparent); }
+  82% { transform: scale(1.55); filter: brightness(1.4) drop-shadow(0 0 6px var(--nk-star)); }
+}
+:root:not(:has(dialog[open], .modal-overlay.show, .modal-backdrop:not([hidden]))) .nk-btn--primary.nk-nudge:not(:disabled):not([aria-busy="true"]):not(.is-loading):not(.is-just-lit):not(:hover):not(:focus-visible) {
   background-image:
     linear-gradient(
-      110deg,
-      transparent 28%,
-      color-mix(in srgb, #fff 48%, transparent) 48%,
-      transparent 68%
+      90deg,
+      transparent,
+      color-mix(in srgb, #fff calc(min(1, var(--nk-nudge-wash) * 6, (1 - var(--nk-nudge-wash)) * 4) * var(--nk-wash-front-a) * 75%), transparent),
+      transparent
     ),
     var(--nk-lit);
-  background-size: 56% 100%, 100% 100%;
-  background-position: calc(var(--nk-nudge-sheen) * 240% - 70%) 0, 0 0;
+  background-size: calc(var(--nk-wash-front-w) * 1.6) 100%, 100% 100%;
+  background-position: calc(var(--nk-nudge-wash) * 100% + (var(--nk-nudge-wash) - .5) * var(--nk-wash-front-w) * 1.6) 0, 0 0;
   background-repeat: no-repeat;
   background-origin: border-box;
-  animation-name: var(--nk-nudge-fx, nk-nudge-day);
-  animation-duration: var(--nk-t-nudge, 2.4s);
+  animation-name: var(--nk-nudge-fx, nk-nudge-wash);
+  animation-duration: var(--nk-t-nudge, 4.2s);
   animation-timing-function: var(--nk-ease);
   animation-iteration-count: infinite;
 }
-:root:not(:has(dialog[open], .modal-overlay.show, .modal-backdrop:not([hidden]))) .nk-nudge:not(:disabled):not([aria-busy="true"]):not(.is-loading):not(.is-just-lit):not(:hover):not(:focus-visible)::after {
-  animation: nk-nudge-star var(--nk-t-nudge, 2.4s) var(--nk-ease) infinite;
+:root:not(:has(dialog[open], .modal-overlay.show, .modal-backdrop:not([hidden]))) .nk-btn--primary.nk-nudge:not(:disabled):not([aria-busy="true"]):not(.is-loading):not(.is-just-lit):not(:hover):not(:focus-visible)::after {
+  animation-name: var(--nk-nudge-star-fx, nk-nudge-twinkle);
+  animation-duration: var(--nk-t-nudge, 4.2s);
+  animation-timing-function: var(--nk-ease);
+  animation-iteration-count: infinite;
 }
 .nk-nudge:hover,
 .nk-nudge:focus-visible,
@@ -1777,7 +1716,7 @@
 .nk-nudge:hover::after,
 .nk-nudge:focus-visible::after,
 :root:has(dialog[open], .modal-overlay.show, .modal-backdrop:not([hidden])) .nk-nudge::after {
-  animation: none;
+  animation-name: none;
 }
 /* 旧名字，别处还在引用：原来是「弹一下」，现在不回弹，只是轻轻落定 */
 @keyframes nk-pop { from { transform: scale(.97); } }
@@ -1891,7 +1830,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .nk-surface-enter, .nk-surface-leave { animation-duration: 0.01ms !important; }
-  .is-just-lit, .is-just-lit::before, .is-just-lit::after, .is-just-unlit, .is-just-unlit::before, .is-just-unlit::after, .is-just-clicked, .nk-glass--breathe::before,
+  .is-just-lit, .is-just-lit::before, .is-just-lit::after, .is-just-unlit, .is-just-unlit::before, .is-just-unlit::after, .nk-glass--breathe::before,
   .nk-shell-enter::after, .nk-streak-enter::after, .nk-titlebar__title .nk-star, .nk-star--idle, .nk-nudge, .nk-nudge::after, .nk-status-dot--ok { animation: none !important; }
   .nk details::details-content { transition-duration: 0.01ms !important; }
   .nk *, .nk *::before, .nk *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }

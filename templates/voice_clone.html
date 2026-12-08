@@ -24,7 +24,7 @@
         <div class="container-header page-title-bar nk-page-header">
             <h2 class="nk-page-header__title" data-i18n="voice.title" data-text="Voice Registration">音色注册</h2>
             <div class="neko-window-actions">
-                <a href="javascript:void(0)" onclick="openApiSettings()" class="goto-api-settings-btn nk-btn nk-btn--secondary nk-btn--sm" data-i18n="voice.gotoApiSettings">前往API设置</a>
+                <a href="javascript:void(0)" onclick="openApiSettings()" class="goto-api-settings-btn nk-btn nk-btn--ghost nk-btn--sm" data-i18n="voice.gotoApiSettings">前往API设置</a>
                 <div class="neko-window-controls">
                     <button type="button" class="neko-window-control-btn" data-neko-window-control="pin" hidden data-i18n-title="common.pinWindow" data-i18n-aria="common.pinWindow" title="置顶窗口" aria-label="置顶窗口" aria-pressed="false">
                         <span class="neko-window-pin-icon" aria-hidden="true"></span>
@@ -191,7 +191,7 @@
                         <img src="/static/icons/key.png" alt="" class="section-icon">
                         <span data-i18n="voice.registeredVoices" class="voice-list-header-title">已注册音色</span>
                     </label>
-                    <button class="btn sm nk-btn nk-btn--secondary nk-btn--sm" onclick="loadVoices()" id="refresh-voices-btn">
+                    <button class="btn sm nk-btn nk-btn--ghost nk-btn--sm" onclick="loadVoices()" id="refresh-voices-btn">
                         <span data-i18n="voice.refresh">刷新</span>
                     </button>
                 </div>
@@ -266,7 +266,7 @@
                         <span data-i18n="voice.silenceModal.trimSuccess">✅ 裁剪完成！</span>
                         <span id="silenceMd5" class="silence-md5"></span>
                     </div>
-                    <button class="silence-download-btn nk-btn nk-btn--tonal nk-btn--sm" id="silenceDownloadBtn" onclick="downloadTrimmedAudio()">
+                    <button class="silence-download-btn nk-btn nk-btn--secondary nk-btn--sm" id="silenceDownloadBtn" onclick="downloadTrimmedAudio()">
                         <span data-i18n="voice.silenceModal.downloadTrimmed">下载已处理音频</span>
                     </button>
                 </div>
@@ -278,7 +278,7 @@
                 <button class="silence-btn-original nk-btn nk-btn--secondary" id="silenceBtnOriginal" onclick="useOriginalAudio()">
                     <span data-i18n="voice.silenceModal.useOriginal">上传原音频</span>
                 </button>
-                <button class="silence-btn-cancel nk-btn nk-btn--danger-quiet" id="silenceBtnCancel" onclick="cancelTrimTask()" style="display: none;">
+                <button class="silence-btn-cancel nk-btn nk-btn--danger" id="silenceBtnCancel" onclick="cancelTrimTask()" style="display: none;">
                     <span data-i18n="voice.silenceModal.cancel">取消</span>
                 </button>
             </div>
