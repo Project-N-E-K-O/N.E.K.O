@@ -491,6 +491,7 @@ nekoTheme.palettes.register({ id, base, labelKey, label, released })
 - **共用弹窗（`static/common_dialogs.js` 的 `showAlert` / `showConfirm` / `showPrompt` / `showDecisionPrompt`）**：结构和旧样子写在脚本里，哪个页面都能调；晴窗 / 星辉的样子写在 `static/css/neko-ui.css` 的「共用弹窗」一节，只在两种页面生效：独立窗口页面（`body.nk-standalone-page`）、首页和聊天窗（`body.nk-dialogs`）。别的页面要用这套样子，加载样式库并给 `body` 加 `nk-dialogs`；没加载样式库或没有这两个类的页面保持旧样子。
   - 样子：纸面的底（`--nk-surface-solid`）、面板的描边和圆角，标题和正文靠左、按钮靠右；遮罩是 `--nk-scrim` 加一点模糊。保留 Theme Studio 的 `--nts-*` 覆盖点。
   - 按钮照上面五种的用法：确认是主按钮；取消、关闭只有字（脚本给这颗按钮加 `modal-btn-ghost`）；几个选项里其余的是次按钮；`danger: true` 的确认是危险按钮。一张弹窗里只亮一颗。
+  - 按钮上的字是八种语言的文案，长短不定，弹窗又是定宽的：一行放不下的按钮换到下一行（仍然靠右）；单颗按钮比弹窗还宽时，字在按钮里折行、按钮跟着长高。所以这里的按钮只定最小高度（40px），不写死高度。迁移带按钮的弹层时拿最长的那种语言试一遍。
   - 键盘焦点框跟主题走（`--nk-primary-ink`）。夜间的 `dark-mode.css` 会把聚焦的按钮画成天蓝，样式库里那几条带 `:root` 的规则就是为了盖过它。
   - 带皮肤的三种只写和通用弹窗不一样的地方：小剧场（`skin: 'theater'`）样子和通用的一样，只是不铺遮罩；开机自启的询问（`skin: 'autostart-retention'`）保留小猫和自己居中的排版，底、字、按钮跟通用的走；串门自我介绍的页内面板不铺遮罩。
   - 版本问卷只借了遮罩的类名（`.modal-overlay`），里面是自己写的样式，还没迁移；遮罩那条规则只认里面真有 `.modal-dialog` 的。

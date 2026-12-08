@@ -76,6 +76,15 @@
         if (typeof element._nekoFlashDone === 'function') element._nekoFlashDone();
         element.classList.remove(FLASH_CLASS, UNFLASH_CLASS);
     }
+    // 这一页的共用弹窗（static/common_dialogs.js）是不是晴窗 / 星辉的样子：body 上带这两个类之一。
+    // 独立窗口页面带 nk-standalone-page，首页和聊天窗带 nk-dialogs。脚本里只有这一份名单，common_dialogs.js 也问这里；
+    // 样式那边是 neko-ui.css「共用弹窗」一节的 body:is(…)，加页面种类时两处一起改。
+    const STELLAR_DIALOG_BODY_CLASSES = ['nk-standalone-page', 'nk-dialogs'];
+    function usesStellarDialogs() {
+        const classList = typeof document !== 'undefined' && document.body ? document.body.classList : null;
+        if (!classList || typeof classList.contains !== 'function') return false;
+        return STELLAR_DIALOG_BODY_CLASSES.some((name) => classList.contains(name));
+    }
     function playMoment(element, className) {
         if (!element || !element.classList || !element.isConnected) return;
         if (typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
@@ -280,12 +289,8 @@
                 if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(() => window.requestAnimationFrame(verifySeg));
                 else setTimeout(verifySeg, 40);
             } else {
-                // 共用弹窗（common_dialogs.js）的主按钮：只有弹窗是晴窗 / 星辉样子的页面才点亮，
-                // 也就是独立窗口页面（nk-standalone-page）、首页和聊天窗（nk-dialogs）；和 common_dialogs.js 里的判断是同一份名单
-                const bodyClasses = document.body && document.body.classList;
-                const stellarDialogs = !!bodyClasses
-                    && (bodyClasses.contains('nk-standalone-page') || bodyClasses.contains('nk-dialogs'));
-                const primarySelector = stellarDialogs
+                // 共用弹窗（common_dialogs.js）的主按钮：只有弹窗是晴窗 / 星辉样子的页面才点亮
+                const primarySelector = usesStellarDialogs()
                     ? '.nk-btn--primary, .nk-starcorner, .modal-btn-primary'
                     : '.nk-btn--primary, .nk-starcorner';
                 const btn = target.closest(primarySelector);
@@ -2046,6 +2051,7 @@
     }
 
     window.NekoUI = {
+        usesStellarDialogs,
         icon,
         createSwitch,
         createCheck,

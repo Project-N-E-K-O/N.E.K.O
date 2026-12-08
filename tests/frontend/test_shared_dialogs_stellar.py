@@ -9,6 +9,7 @@ or nk-dialogs. These tests mount small host pages through Playwright routes (no 
 
 from __future__ import annotations
 
+import json
 import mimetypes
 import re
 from pathlib import Path
@@ -137,11 +138,13 @@ def test_home_and_chat_opt_in_and_the_rules_exist_once() -> None:
         assert "neko-ui.css" not in template
         assert "nk-dialogs" not in template and "nk-standalone-page" not in template
 
-    # The script side reads the same two classes in both places.
+    # The script side keeps one list of those classes, in the library; common_dialogs.js asks the library.
     dialogs_js = (ROOT / "static/common_dialogs.js").read_text(encoding="utf-8")
     library_js = (ROOT / "static/neko-ui.js").read_text(encoding="utf-8")
-    assert "['nk-standalone-page', 'nk-dialogs']" in dialogs_js
-    assert "bodyClasses.contains('nk-standalone-page') || bodyClasses.contains('nk-dialogs')" in library_js
+    assert library_js.count("['nk-standalone-page', 'nk-dialogs']") == 1
+    assert re.search(r"window\.NekoUI = \{\s*usesStellarDialogs,", library_js)
+    assert "ui.usesStellarDialogs()" in dialogs_js
+    assert "nk-dialogs" not in dialogs_js and "nk-standalone-page" not in dialogs_js
 
 
 @pytest.mark.frontend
@@ -399,6 +402,123 @@ def test_home_confirm_waits_for_the_lit_flash_capped_by_theme_tempo(page: Page) 
         assert result["elapsed"] <= base_ms + 200 + 250
         measured[theme] = result["elapsed"]
     assert measured["dark"] < measured["light"]
+
+
+MEASURE_BUTTONS = """() => {
+    const dialog = document.querySelector('.modal-dialog').getBoundingClientRect();
+    return Array.from(document.querySelectorAll('.modal-dialog .modal-btn')).map((b) => {
+        const r = b.getBoundingClientRect();
+        // Where the label's glyph boxes are, measured on the text itself: scrollWidth would also count
+        // the primary button's corner star, which sits outside the button on purpose.
+        const range = document.createRange();
+        range.selectNodeContents(b);
+        const t = range.getBoundingClientRect();
+        return {
+            text: b.textContent, link: b.classList.contains('modal-btn-link'),
+            top: Math.round(r.top), height: Math.round(r.height),
+            spill: Math.max(r.top - t.top, t.bottom - r.bottom, r.left - t.left, t.right - r.right),
+            roomY: Math.min(t.top - r.top, r.bottom - t.bottom),
+            inside: r.left >= dialog.left - 0.5 && r.right <= dialog.right + 0.5 && r.bottom <= dialog.bottom + 0.5,
+        };
+    });
+}"""
+
+
+def _assert_label_fits(button: dict, where: tuple) -> None:
+    assert button["spill"] <= 0.5, (where, button)
+    assert button["inside"], (where, button)
+    if not button["link"]:
+        # not merely inside: the text keeps clear of the button's edge
+        assert button["roomY"] >= 3, (where, button)
+
+
+def _locale(name: str) -> dict:
+    return json.loads((ROOT / "static/locales" / f"{name}.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.frontend
+def test_button_labels_in_every_language_stay_inside_their_buttons(page: Page) -> None:
+    """Button copy comes from eight locales and the dialog has a fixed width: buttons that do not fit one
+    row move to the next row, and a label never spills out of its button."""
+    _mount(page, "/home_host", "light")
+    locales = sorted(path.stem for path in (ROOT / "static/locales").glob("*.json"))
+    assert len(locales) == 8
+    rows_seen: dict[str, int] = {}
+    for name in locales:
+        strings = _locale(name)
+        prompt = strings["contextPrompt"]
+        for context in ("work", "play"):
+            labels = [prompt["never"], prompt[context]["decline"], prompt[context]["accept"]]
+            page.evaluate(
+                """([title, message, labels]) => { window.showDecisionPrompt({ title, message, dismissValue: 'decline',
+                    buttons: [{ value: 'never', text: labels[0], variant: 'secondary' },
+                              { value: 'decline', text: labels[1], variant: 'secondary' },
+                              { value: 'accept', text: labels[2], variant: 'primary' }] }); }""",
+                [prompt[context]["title"], prompt[context]["message"], labels],
+            )
+            _settle(page)
+            buttons = page.evaluate(MEASURE_BUTTONS)
+            assert [b["text"] for b in buttons] == labels
+            for button in buttons:
+                _assert_label_fits(button, (name, context))
+                assert button["height"] >= 40, (name, context, button)
+            rows_seen[f"{name}.{context}"] = len({b["top"] for b in buttons})
+            _close_all(page)
+
+        # The autostart prompt keeps its own centred layout; its copy must fit its buttons too.
+        auto = strings["autostartPrompt"]
+        page.evaluate(
+            """([title, message, labels]) => { window.showDecisionPrompt({ skin: 'autostart-retention', title, message,
+                dismissValue: null, closeOnClickOutside: false, closeOnEscape: false,
+                buttons: [{ value: 'later', text: labels[0], variant: 'secondary' },
+                          { value: 'accept', text: labels[1], variant: 'primary' },
+                          { value: 'never', text: labels[2], variant: 'link' }] }); }""",
+            [auto["title"], auto["message"], [auto["later"], auto["startNow"], auto["never"]]],
+        )
+        _settle(page)
+        autostart_buttons = page.evaluate(MEASURE_BUTTONS)
+        for button in autostart_buttons:
+            _assert_label_fits(button, (name, "autostart"))
+        # the small "never" line stays below the two buttons in every language
+        link = [b for b in autostart_buttons if b["link"]][0]
+        assert all(link["top"] >= b["top"] + b["height"] for b in autostart_buttons if not b["link"]), (name, autostart_buttons)
+        _close_all(page)
+
+    # Portuguese "focused on work": the primary label alone nearly fills a 460px dialog, so the three
+    # buttons cannot share a row. They take more rows; they are not squeezed into one.
+    assert rows_seen["pt.work"] >= 2, rows_seen
+    # Short copy still sits on one row.
+    assert rows_seen["zh-CN.play"] == 1, rows_seen
+
+    # A single label wider than the dialog wraps inside its button, and the button grows with it.
+    long_label = "Sim, pode desligar agora mesmo o compartilhamento de tela e não me pergunte de novo hoje"
+    page.evaluate("(text) => { window.showConfirm('?', 'Confirm', { okText: text }); }", long_label)
+    _settle(page)
+    tall = [b for b in page.evaluate(MEASURE_BUTTONS) if b["text"] == long_label][0]
+    assert tall["height"] > 40
+    _assert_label_fits(tall, ("long label",))
+    _close_all(page)
+
+
+@pytest.mark.frontend
+def test_on_resolve_fires_at_the_click_before_the_lit_wait(page: Page) -> None:
+    """Callers use onResolve to act inside the click or to record "answered"; waiting for the button to
+    light only delays closing the dialog and settling the promise."""
+    _mount(page, "/home_host", "light")
+    result = page.evaluate(
+        """() => new Promise((resolve) => {
+            const seen = [];
+            window.showConfirm('Restore the defaults?', 'Confirm', { onResolve: (value) => seen.push(value) })
+                .then((value) => resolve({ value, atClick, waitingAtClick, seen }));
+            const overlay = document.querySelector('.modal-overlay');
+            overlay.querySelector('.modal-btn-primary').click();
+            const atClick = seen.slice();
+            const waitingAtClick = !overlay.style.animation.includes('fadeOut');
+        })"""
+    )
+    assert result["atClick"] == [True]
+    assert result["waitingAtClick"] is True
+    assert result["seen"] == [True] and result["value"] is True
 
 
 @pytest.mark.frontend

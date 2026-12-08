@@ -46,14 +46,12 @@
         window.renderMiniMarkdown = renderMiniMarkdown;
     }
 
-    // 这一页的共用弹窗是不是晴窗 / 星辉的样子（规则在 static/css/neko-ui.css 的「共用弹窗」一节）：
-    // 独立窗口页面（body.nk-standalone-page）、首页和聊天窗（body.nk-dialogs）。别的页面是旧样子，
+    // 这一页的共用弹窗是不是晴窗 / 星辉的样子（规则在 static/css/neko-ui.css 的「共用弹窗」一节）。
+    // 哪些页面算，名单只在样式库的脚本里有一份（NekoUI.usesStellarDialogs）；没加载样式库的页面一定是旧样子，
     // 点确认后不等点亮动效，直接关。
-    const STELLAR_DIALOG_BODY_CLASSES = ['nk-standalone-page', 'nk-dialogs'];
     function usesStellarDialogs() {
-        const classList = document.body && document.body.classList;
-        if (!classList || typeof classList.contains !== 'function') return false;
-        return STELLAR_DIALOG_BODY_CLASSES.some((name) => classList.contains(name));
+        const ui = window.NekoUI;
+        return !!(ui && typeof ui.usesStellarDialogs === 'function' && ui.usesStellarDialogs());
     }
 
     function applyModalTextContent(node, text, format) {
@@ -1162,17 +1160,20 @@
             function finish(value, triggerBtn) {
                 if (settled) return;
                 settled = true;
-                const commitClose = () => {
-                    if (typeof modalConfig.onResolve === 'function') {
-                        try {
-                            modalConfig.onResolve(value, {
-                                overlay: overlay,
-                                dialog: dialog,
-                            });
-                        } catch (error) {
-                            console.warn('[Dialog] onResolve failed:', error);
-                        }
+                // 决定在点下去的这一刻就交给调用方：有的调用方要在这一下点击里做事（小剧场结束时开选剧页），
+                // 有的靠它记下「已经答过了」（首页的情境提示）。后面等点亮、淡出只是收起弹窗的过程，
+                // 不能让调用方晚知道；Promise 仍然等弹窗收完才给结果。
+                if (typeof modalConfig.onResolve === 'function') {
+                    try {
+                        modalConfig.onResolve(value, {
+                            overlay: overlay,
+                            dialog: dialog,
+                        });
+                    } catch (error) {
+                        console.warn('[Dialog] onResolve failed:', error);
                     }
+                }
+                const commitClose = () => {
                     document.removeEventListener('keydown', escHandler);
                     // 动画与 DOM 清理均为 200ms；保持末帧，避免两者调度错开时闪回可见状态。
                     overlay.style.animation = 'fadeOut 0.2s ease-out forwards';

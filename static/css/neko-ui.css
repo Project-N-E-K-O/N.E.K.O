@@ -1634,7 +1634,10 @@ body:is(.nk-standalone-page, .nk-dialogs) .modal-input:focus {
   box-shadow: 0 0 0 4px var(--nk-primary-soft);
 }
 
+/* 按钮上的字是各种语言的文案，长短不定，弹窗又是定宽的：一行放不下的按钮换到下一行（仍然靠右），
+   单颗按钮比弹窗还宽时字在按钮里折行、按钮跟着长高。所以按钮只定最小高度，不写死高度 */
 body:is(.nk-standalone-page, .nk-dialogs) .modal-footer {
+  flex-wrap: wrap;
   padding: var(--nk-s-3) var(--nk-s-6) var(--nk-s-5);
   gap: var(--nk-s-3);
   border-top: 1px solid var(--nk-line);
@@ -1646,11 +1649,13 @@ body:is(.nk-standalone-page, .nk-dialogs) .modal-btn {
   align-items: center;
   justify-content: center;
   min-width: 96px;
-  height: 40px;
-  padding: 0 20px;
+  max-width: 100%;
+  min-height: 40px;
+  padding: 6px 20px;
   border-radius: var(--nk-r-pill);
   border: var(--nk-stroke) solid transparent;
-  font: 500 var(--nk-fs-md)/1 var(--nk-font);
+  font: 500 var(--nk-fs-md)/1.25 var(--nk-font);
+  text-align: center;
   letter-spacing: calc(var(--nk-ls, 1) * .12em);
   text-indent: calc(var(--nk-ls, 1) * .06em);
   transition: transform var(--nk-t-fast) var(--nk-ease), filter var(--nk-t-base) var(--nk-ease),
@@ -1819,8 +1824,8 @@ body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .mod
 
 body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .modal-btn:not(.modal-btn-link) {
   min-width: 168px;
-  height: 48px;
-  padding: 0 28px;
+  min-height: 48px;
+  padding: 6px 28px;
   font-size: var(--nk-fs-lg);
   overflow: visible;
 }
@@ -1849,6 +1854,7 @@ body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .mod
 /* 右下角那一行小字（「不再提示」）：只有字 */
 body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .modal-btn-link {
   min-width: 0;
+  min-height: 0;
   height: auto;
   padding: 4px 2px;
   border: 0;
