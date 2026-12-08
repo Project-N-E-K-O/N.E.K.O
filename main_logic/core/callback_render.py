@@ -22,6 +22,7 @@ voice-mode ``pending_extra_replies`` into LLM prompt strings. The package
 """
 import inspect
 import re
+from functools import cache
 
 from config.prompts.prompts_sys import (
     _loc,
@@ -55,10 +56,6 @@ _STATUS_EMOJI = {
 # Fallback wait window before a voice-injected task_outcome card degrades from
 # pending turn-attach to standalone when no AI text/transcript frame arrives.
 _VOICE_OUTCOME_ATTACH_WAIT_S = 5.0
-
-# One localized guidance line per batch containing plugin callbacks.
-_PLUGIN_CALLBACK_GUIDANCE_MAX_TOKENS = 72
-
 
 def _format_callback_source(cb: dict, lang: str) -> str:
     """Render an agent_task_callback's source as user-facing text in ``lang``.
@@ -342,6 +339,14 @@ def _render_callback_inner_item(
     if output_hint:
         line += f"\n{output_hint}"
     return line
+
+
+@cache
+def _plugin_callback_guidance_token_budget() -> int:
+    # The shared tokenizer caches its encoder or fallback for this process.
+    from utils.tokenize import count_tokens
+
+    return max(count_tokens(line + "\n\n") for line in PLUGIN_CALLBACK_GUIDANCE.values())
 
 
 def _plugin_callback_guidance(callbacks: list, lang: str) -> str:
@@ -732,7 +737,7 @@ def _select_callbacks_within_token_budget(
                 + _ITEM_OVERHEAD_TOKENS
             )
             if not has_plugin_guidance and cb.get("source_kind") == "plugin":
-                t += _PLUGIN_CALLBACK_GUIDANCE_MAX_TOKENS
+                t += _plugin_callback_guidance_token_budget()
                 has_plugin_guidance = True
         else:
             t = count_tokens(_expand(str(cb))) + _ITEM_OVERHEAD_TOKENS

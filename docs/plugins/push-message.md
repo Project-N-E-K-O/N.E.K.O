@@ -49,7 +49,7 @@ Results never expose internal transport names and never echo the message body or
 
 ### The two axes
 
-**`visibility`** — where the plugin's parts are rendered verbatim to the user (**independent of the AI**). Values can be combined, e.g. `["chat", "hud"]`:
+**`visibility`** — where the plugin's parts are displayed to the user (**independent of the AI**). Values can be combined, e.g. `["chat", "hud"]`:
 
 | Value | Meaning |
 |---|---|
@@ -305,7 +305,9 @@ Resolution order is runtime `meta.agent` > static entry `metadata` > default `ta
 
 Give the character facts to work from through `finish(data={"summary": ..., "detail": ...})` or `push_message(ai_behavior="respond", ...)`. The character composes any reply in its own voice. Use source-labeled plugin output in chat, HUD notifications, or a card for text that must keep its exact wording, such as paths, numbers, and button labels.
 
-When the user needs more detail than the character, send the exact text with `visibility=["chat", "hud"]` and `ai_behavior="blind"`, then send a separate short factual update with `visibility=[]` and `ai_behavior="respond"` if a character reply is needed.
+When the user needs more detail than the character, send it with `visibility=["chat", "hud"]` and `ai_behavior="blind"`. If a character reply is needed, send a separate short factual update with `visibility=[]` and `ai_behavior="respond"`.
+
+With any `ai_behavior`, chat and HUD text expand `{MASTER_NAME}` and `{LANLAN_NAME}` when the corresponding names are set. The SDK provides no escape for displaying those tokens literally. For exact wording, use a chat message or card and avoid those placeholders. The HUD uses the combined, normalized text.
 
 ## Role-aware text: `{MASTER_NAME}` / `{LANLAN_NAME}`
 

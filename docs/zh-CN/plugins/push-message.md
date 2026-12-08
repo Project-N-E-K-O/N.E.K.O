@@ -305,7 +305,9 @@ return await self.finish(
 
 用 `finish(data={"summary": ..., "detail": ...})` 或 `push_message(ai_behavior="respond", ...)` 提供事实，让角色用自己的口吻回应。路径、数字、按钮名称等需要精确保留的内容，请放在带插件来源的聊天消息、HUD 通知或卡片里。
 
-当用户需要看到比角色更多的细节时，可用 `visibility=["chat", "hud"]` 和 `ai_behavior="blind"` 展示原文。有必要让角色回应时，再用 `visibility=[]` 和 `ai_behavior="respond"` 单独发送简短的事实摘要。
+当用户需要看到比角色更多的细节时，可用 `visibility=["chat", "hud"]` 和 `ai_behavior="blind"` 展示详情。有必要让角色回应时，再用 `visibility=[]` 和 `ai_behavior="respond"` 单独发送简短的事实摘要。
+
+无论 `ai_behavior` 如何设置，聊天和 HUD 都会在对应名称已设置时展开 `{MASTER_NAME}` 和 `{LANLAN_NAME}`。SDK 没有保留这些占位符字面量的转义方式。需要保留准确措辞时，请使用聊天消息或卡片，并避开这两个占位符。HUD 使用合并、归一化后的文本。
 
 ## 角色感知文本：`{MASTER_NAME}` / `{LANLAN_NAME}`
 

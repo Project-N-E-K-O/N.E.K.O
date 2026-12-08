@@ -421,7 +421,7 @@ class NekoPluginBase(_SharedNekoPluginBase):
         for the session selected by visibility filtering.
 
         Use this for character-aware text like
-        ``\"Immediately describe the latest screen to {MASTER_NAME}...\"`` instead of hardcoded
+        ``\"{MASTER_NAME}'s screen recording ended and saved two clips.\"`` instead of hardcoded
         ``\"user\"`` / ``\"master\"`` / ``\"owner\"``, which feel generic and
         misbehave on multi-character setups. See docs/plugins/push-message.md
         ("Role-aware text") for details.

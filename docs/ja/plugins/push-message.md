@@ -305,7 +305,9 @@ return await self.finish(
 
 `finish(data={"summary": ..., "detail": ...})` や `push_message(ai_behavior="respond", ...)` で事実を伝えると、キャラクターは自分の口調で返答します。パス、数値、ボタン名など正確な表記が必要な情報は、プラグインが送信元として表示されるチャットメッセージ、HUD 通知、カードに載せてください。
 
-ユーザーに詳しい内容を見せたい場合は、`visibility=["chat", "hud"]` と `ai_behavior="blind"` を指定して原文を表示できます。キャラクターの返答も必要なら、`visibility=[]` と `ai_behavior="respond"` を指定して、要点を事実として別に送ってください。
+ユーザーに詳しい内容を見せたい場合は、`visibility=["chat", "hud"]` と `ai_behavior="blind"` を指定してください。キャラクターの返答も必要なら、`visibility=[]` と `ai_behavior="respond"` を指定して、要点を事実として別に送ってください。
+
+`ai_behavior` の値にかかわらず、対応する名前が設定されていると、チャットと HUD のテキストでは `{MASTER_NAME}` と `{LANLAN_NAME}` が展開されます。SDK にはこの二つを文字どおり表示するためのエスケープ方法がありません。表記を正確に保つ必要がある場合は、これらのプレースホルダーを避け、チャットメッセージまたはカードを使ってください。HUD には結合・正規化されたテキストが表示されます。
 
 ## ロールを意識したテキスト：`{MASTER_NAME}` / `{LANLAN_NAME}`
 

@@ -555,8 +555,8 @@ def test_voice_swap_empty_input_returns_empty_string():
 def test_plugin_guidance_precedes_facts_in_every_callback_prompt(origin, lang):
     from config.prompts.prompts_sys import PLUGIN_CALLBACK_GUIDANCE
     from main_logic.core.callback_render import (
-        _PLUGIN_CALLBACK_GUIDANCE_MAX_TOKENS,
         _build_callback_instruction,
+        _plugin_callback_guidance_token_budget,
         _render_pending_extra_replies_by_origin,
     )
     from utils.tokenize import count_tokens
@@ -567,7 +567,7 @@ def test_plugin_guidance_precedes_facts_in_every_callback_prompt(origin, lang):
     )
     settings = {"lang": lang, "lanlan_name": "Yui", "master_name": "Alex"}
     guidance = PLUGIN_CALLBACK_GUIDANCE[lang]
-    assert count_tokens(guidance + "\n\n") <= _PLUGIN_CALLBACK_GUIDANCE_MAX_TOKENS
+    assert count_tokens(guidance + "\n\n") <= _plugin_callback_guidance_token_budget()
 
     prompts = [
         _build_callback_instruction([cb], **settings),
@@ -582,3 +582,24 @@ def test_plugin_guidance_precedes_facts_in_every_callback_prompt(origin, lang):
     host_cb = {**cb, "source_kind": "system"}
     assert guidance not in _build_callback_instruction([host_cb], **settings)
     assert guidance not in _render_pending_extra_replies_by_origin([host_cb], **settings)
+
+
+def test_plugin_guidance_budget_uses_active_tokenizer_fallback(monkeypatch):
+    from config.prompts.prompts_sys import PLUGIN_CALLBACK_GUIDANCE
+    from main_logic.core.callback_render import (
+        _plugin_callback_guidance_token_budget,
+        _select_callbacks_within_token_budget,
+    )
+    from utils import tokenize
+
+    monkeypatch.setattr(tokenize, "_get_encoder", lambda encoding: None)
+    _plugin_callback_guidance_token_budget.cache_clear()
+    try:
+        rows = [_voice_entry("event", summary=text) for text in ("A", "B")]
+        guidance_cost = max(len((line + "\n\n").encode("utf-8")) for line in PLUGIN_CALLBACK_GUIDANCE.values())
+        # Each body costs one byte plus the existing 48-token per-item estimate.
+        exact_budget = guidance_cost + 2 * (1 + 48)
+        assert _select_callbacks_within_token_budget(rows, exact_budget - 1) == (rows[:1], rows[1:])
+        assert _select_callbacks_within_token_budget(rows, exact_budget) == (rows, [])
+    finally:
+        _plugin_callback_guidance_token_budget.cache_clear()
