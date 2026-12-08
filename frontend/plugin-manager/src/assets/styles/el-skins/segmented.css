@@ -13,14 +13,18 @@
 /* 无外框底线页签（WorkbenchGroupFilter） */
 .wb-group-tabs { display: inline-flex; flex-wrap: wrap; align-items: stretch; gap: 4px; padding: 0; background: transparent; border: 0; border-radius: 0; }
 .wb-group-tabs :is(.el-radio-button, .el-checkbox-button) { --el-radio-button-checked-bg-color: transparent; --el-radio-button-checked-border-color: transparent; --el-radio-button-checked-text-color: var(--nk-primary-ink); --el-checkbox-button-checked-bg-color: transparent; --el-checkbox-button-checked-border-color: transparent; --el-checkbox-button-checked-text-color: var(--nk-primary-ink); }
+.wb-group-tabs--all-selected .el-checkbox-button { --el-checkbox-button-checked-text-color: var(--nk-ink-2); }
 :root .wb-group-tabs :is(.el-radio-button, .el-checkbox-button) :is(.el-radio-button__inner, .el-checkbox-button__inner),
 :root .wb-group-tabs :is(.el-radio-button, .el-checkbox-button):is(:first-child, :last-child) :is(.el-radio-button__inner, .el-checkbox-button__inner),
 :root .wb-group-tabs :is(.el-radio-button, .el-checkbox-button):first-child:last-child :is(.el-radio-button__inner, .el-checkbox-button__inner) { position: relative; display: inline-flex; align-items: center; gap: 6px; padding: 8px 10px 10px; border: 0; border-radius: var(--nk-r-row) var(--nk-r-row) 0 0; outline: none; box-shadow: none !important; background: transparent; color: var(--nk-ink-3); font: 500 var(--nk-fs-sm) / 1.2 var(--nk-font); letter-spacing: calc(var(--nk-ls, 1) * .08em); white-space: nowrap; transition: background-color var(--nk-t-base) var(--nk-ease), color var(--nk-t-base) var(--nk-ease); }
 :root .wb-group-tabs :is(.el-radio-button__inner, .el-checkbox-button__inner)::after { content: ""; position: absolute; left: 8px; right: 8px; bottom: 0; height: 2.5px; border-radius: 2px 2px 0 0; background: var(--nk-primary); opacity: 0; transform: scaleX(.5); transition: opacity var(--nk-t-base) var(--nk-ease), transform var(--nk-t-base) var(--nk-ease); }
 :root .wb-group-tabs :is(.el-radio-button__inner, .el-checkbox-button__inner):hover { color: var(--nk-ink); background: var(--nk-primary-soft); }
-:root .wb-group-tabs :is(.el-radio-button.is-active .el-radio-button__original-radio:not(:disabled) + .el-radio-button__inner, .el-checkbox-button.is-checked > .el-checkbox-button__inner) { background: transparent; color: var(--nk-primary-ink); font-weight: 500; }
-:root .wb-group-tabs :is(.el-radio-button.is-active .el-radio-button__original-radio:not(:disabled) + .el-radio-button__inner, .el-checkbox-button.is-checked > .el-checkbox-button__inner):hover { background: var(--nk-primary-soft); color: var(--nk-primary-ink); }
-:root .wb-group-tabs :is(.el-radio-button.is-active .el-radio-button__original-radio:not(:disabled) + .el-radio-button__inner, .el-checkbox-button.is-checked > .el-checkbox-button__inner)::after { opacity: 1; transform: scaleX(1); }
+:root .wb-group-tabs .el-radio-button.is-active .el-radio-button__original-radio:not(:disabled) + .el-radio-button__inner,
+:root .wb-group-tabs:not(.wb-group-tabs--all-selected) .el-checkbox-button.is-checked > .el-checkbox-button__inner { background: transparent; color: var(--nk-primary-ink); font-weight: 500; }
+:root .wb-group-tabs .el-radio-button.is-active .el-radio-button__original-radio:not(:disabled) + .el-radio-button__inner:hover,
+:root .wb-group-tabs:not(.wb-group-tabs--all-selected) .el-checkbox-button.is-checked > .el-checkbox-button__inner:hover { background: var(--nk-primary-soft); color: var(--nk-primary-ink); }
+:root .wb-group-tabs .el-radio-button.is-active .el-radio-button__original-radio:not(:disabled) + .el-radio-button__inner::after,
+:root .wb-group-tabs:not(.wb-group-tabs--all-selected) .el-checkbox-button.is-checked > .el-checkbox-button__inner::after { opacity: 1; transform: scaleX(1); }
 :root .wb-group-tabs.wb-group-tabs--all-selected .el-checkbox-button.is-checked > .el-checkbox-button__inner { color: var(--nk-ink-2); }
 :root .wb-group-tabs.wb-group-tabs--all-selected .el-checkbox-button.is-checked > .el-checkbox-button__inner:hover { color: var(--nk-ink); background: var(--nk-primary-soft); }
 :root .wb-group-tabs.wb-group-tabs--all-selected .el-checkbox-button.is-checked > .el-checkbox-button__inner::after { opacity: 0; transform: scaleX(.5); }
