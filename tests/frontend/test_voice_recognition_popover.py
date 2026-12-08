@@ -4,9 +4,12 @@ from playwright.sync_api import Page
 from tests.frontend.voice_popover_harness import (
     APP_SCREEN,
     DESKTOP_CAPTURE_PROVIDER,
+    NEKO_UI,
     ROOT,
     VOICE_POPOVER_GLOBAL_LISTENERS,
+    VOICE_POPOVER_RETIRED_LISTENERS,
     extract_device_change_source,
+    extract_voice_settings_pending_source,
     install_voice_popover_harness,
 )
 
@@ -30,16 +33,16 @@ def test_overlapping_voice_popover_renders_keep_one_owned_instance(
             const afterOverlap = {
                 renderResults,
                 panels: window.__voicePopoverTest.panels(),
-                voiceActions: document.querySelectorAll(
-                    '[data-neko-mic-main-action="voice-recognition"]'
+                deviceActions: document.querySelectorAll(
+                    '[data-neko-mic-main-action="device"]'
                 ).length,
                 capturedErrors: [...window.__voicePopoverTest.capturedErrors],
                 listenerBalance: { ...window.__voicePopoverTest.listenerBalance },
             };
             const third = await window.renderFloatingMicList(popup);
-            window.__voicePopoverTest.voiceAction().click();
-            await Promise.resolve();
-            const panel = window.__voicePopoverTest.panel();
+            window.__voicePopoverTest.action('device').click();
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            const panel = window.__voicePopoverTest.panel('device');
             return {
                 afterOverlap,
                 third,
@@ -57,12 +60,12 @@ def test_overlapping_voice_popover_renders_keep_one_owned_instance(
     assert result["afterOverlap"]["renderResults"] == [False, True]
     assert not result["afterOverlap"]["capturedErrors"]
     assert result["afterOverlap"]["panels"] == 0
-    assert result["afterOverlap"]["voiceActions"] == 1
+    assert result["afterOverlap"]["deviceActions"] == 1
     assert result["third"] is True
     assert result["panelsAfterRerender"] == 1
     assert result["panelOwner"] == "live2d-popup-mic"
     assert result["panelIsSidePanel"] is True
-    assert result["panelActionKey"] == "voice-recognition"
+    assert result["panelActionKey"] == "device"
 
     expected_global_listeners = {
         key: 1 for key in VOICE_POPOVER_GLOBAL_LISTENERS
@@ -77,6 +80,14 @@ def test_overlapping_voice_popover_renders_keep_one_owned_instance(
         for key, value in result["listenerBalanceAfterRerender"].items()
         if value
     } == expected_global_listeners
+    # The former speech-recognition row's listeners are gone with the row.
+    for snapshot in (
+        result["afterOverlap"]["listenerBalance"],
+        result["listenerBalanceAfterRerender"],
+    ):
+        assert all(
+            not snapshot.get(key) for key in VOICE_POPOVER_RETIRED_LISTENERS
+        )
 
 
 @pytest.mark.frontend
@@ -122,15 +133,20 @@ def test_hung_core_capability_refresh_does_not_block_microphone_popup(
     result = page.evaluate(
         """async () => {
             window.__voicePopoverTest.state.coreApiSupportsIndependentAsr = null;
-            window.refreshCoreApiCapability = () => new Promise(() => {});
+            const refreshCalls = [];
+            window.refreshCoreApiCapability = (options) => {
+                refreshCalls.push(options);
+                return new Promise(() => {});
+            };
             const popup = window.__voicePopoverTest.popup();
             return Promise.race([
                 window.renderFloatingMicList(popup).then(async (rendered) => {
                     const panelsBeforeOpen = window.__voicePopoverTest.panels();
-                    window.__voicePopoverTest.voiceAction().click();
-                    await Promise.resolve();
+                    window.__voicePopoverTest.action('device').click();
+                    await new Promise((resolve) => setTimeout(resolve, 0));
                     return {
                         rendered,
+                        refreshCalls,
                         panelsBeforeOpen,
                         panelsAfterOpen: window.__voicePopoverTest.panels(),
                     };
@@ -143,8 +159,11 @@ def test_hung_core_capability_refresh_does_not_block_microphone_popup(
         }"""
     )
 
+    # The render still kicks off one background capability refresh, and a hung
+    # refresh neither blocks the render nor opening a subwindow.
     assert result == {
         "rendered": True,
+        "refreshCalls": [{"force": True}],
         "panelsBeforeOpen": 0,
         "panelsAfterOpen": 1,
     }
@@ -189,8 +208,10 @@ def test_voice_popover_setup_failure_disposes_registered_listeners(
     result = page.evaluate(
         """async () => {
             const popup = window.__voicePopoverTest.popup();
+            // The last listener the panel registers: by then the earlier ones
+            // (screen-source-changed, ...) are in place and must be undone.
             window.__voicePopoverTest.failVoiceControlsSetupOn(
-                'neko:voice-settings-pending-changed'
+                'neko:speaker-device-changed'
             );
             const rendered = await window.renderFloatingMicList(popup);
             return {
@@ -222,8 +243,8 @@ def test_voice_popover_disposes_when_popup_host_is_removed(page: Page) -> None:
         """async () => {
             const popup = window.__voicePopoverTest.popup();
             await window.renderFloatingMicList(popup);
-            window.__voicePopoverTest.voiceAction().click();
-            await Promise.resolve();
+            window.__voicePopoverTest.action('device').click();
+            await new Promise((resolve) => setTimeout(resolve, 0));
             const panelsBeforeRemoval = window.__voicePopoverTest.panels();
             popup.remove();
             await Promise.resolve();
@@ -243,339 +264,6 @@ def test_voice_popover_disposes_when_popup_host_is_removed(page: Page) -> None:
         for key, value in result["listenerBalance"].items()
         if value
     }
-
-
-@pytest.mark.frontend
-def test_voice_popover_toggles_have_accessible_names_and_hints(
-    page: Page,
-) -> None:
-    install_voice_popover_harness(page, deferred_permission=False)
-
-    result = page.evaluate(
-        """async () => {
-            const popup = window.__voicePopoverTest.popup();
-            await window.renderFloatingMicList(popup);
-            window.__voicePopoverTest.voiceAction().click();
-            await Promise.resolve();
-            return Array.from(
-                window.__voicePopoverTest.panel().querySelectorAll(
-                    'input[type="checkbox"]'
-                )
-            ).map((input) => {
-                const labelId = input.getAttribute('aria-labelledby');
-                const hintId = input.getAttribute('aria-describedby');
-                return {
-                    labelId,
-                    hintId,
-                    labelText: labelId
-                        ? document.getElementById(labelId)?.textContent
-                        : null,
-                    hintText: hintId
-                        ? document.getElementById(hintId)?.textContent
-                        : null,
-                };
-            });
-        }"""
-    )
-
-    # noise reduction, resource optimization, local speech recognition
-    assert len(result) == 3
-    assert all(item["labelId"] and item["labelText"] for item in result)
-    assert all(item["hintId"] and item["hintText"] for item in result)
-
-
-@pytest.mark.frontend
-@pytest.mark.parametrize(
-    ("available", "preference", "expected_inputs"),
-    [
-        # Packaged build without faster-whisper: the option is not offered.
-        (False, "auto", 2),
-        (None, "auto", 2),
-        # Installed earlier and since removed: stay visible so it can be undone.
-        (False, "faster_whisper", 3),
-        (True, "auto", 3),
-    ],
-)
-def test_local_asr_toggle_is_offered_only_when_available_or_already_on(
-    page: Page,
-    available,
-    preference: str,
-    expected_inputs: int,
-) -> None:
-    install_voice_popover_harness(page, deferred_permission=False)
-
-    result = page.evaluate(
-        """async ([available, preference]) => {
-            const test = window.__voicePopoverTest;
-            test.state.localAsrAvailable = available;
-            test.state.independentAsrProviderPreference = preference;
-            await window.renderFloatingMicList(test.popup());
-            test.voiceAction().click();
-            await Promise.resolve();
-            const panel = test.panel();
-            const inputs = panel.querySelectorAll('input[type="checkbox"]');
-            const labels = Array.from(
-                panel.querySelectorAll('[data-i18n]')
-            ).map((node) => node.getAttribute('data-i18n'));
-            const status = panel.querySelector(
-                '.neko-voice-recognition-status'
-            ).textContent;
-            return {
-                count: inputs.length,
-                hasLocal: labels.indexOf('microphone.localAsr') !== -1,
-                localChecked: inputs.length > 2 ? inputs[2].checked : null,
-                status,
-            };
-        }""",
-        [available, preference],
-    )
-
-    assert result["count"] == expected_inputs
-    assert result["hasLocal"] is (expected_inputs == 3)
-    if expected_inputs == 3:
-        assert result["localChecked"] is (preference == "faster_whisper")
-    # The rest of the panel still renders its status without the toggle.
-    assert result["status"]
-
-
-@pytest.mark.frontend
-def test_local_asr_toggle_follows_availability_that_arrives_while_open(
-    page: Page,
-) -> None:
-    install_voice_popover_harness(page, deferred_permission=False)
-
-    result = page.evaluate(
-        """async () => {
-            const test = window.__voicePopoverTest;
-            const state = test.state;
-            state.localAsrAvailable = null;
-            state.independentAsrProviderPreference = 'auto';
-            await window.renderFloatingMicList(test.popup());
-            test.voiceAction().click();
-            await Promise.resolve();
-            const panel = test.panel();
-            function snapshot() {
-                const inputs = panel.querySelectorAll('input[type="checkbox"]');
-                const order = Array.from(
-                    panel.querySelectorAll(
-                        '[data-i18n], .neko-voice-recognition-status'
-                    )
-                ).map((node) => node.getAttribute('data-i18n') || 'status');
-                return { count: inputs.length, order };
-            }
-            const beforeRefresh = snapshot();
-
-            // The capability refresh resolves after the panel opened.
-            state.localAsrAvailable = true;
-            window.dispatchEvent(new CustomEvent('neko:core-api-capability-changed'));
-            const afterAvailable = snapshot();
-            const inputs = panel.querySelectorAll('input[type="checkbox"]');
-            const lateInput = inputs[2];
-            lateInput.checked = true;
-            lateInput.dispatchEvent(new Event('change', { bubbles: true }));
-            const preferenceAfterLateToggle = state.independentAsrProviderPreference;
-
-            // Unavailable again, but the preference is on: keep it so it can
-            // be turned off.
-            state.localAsrAvailable = false;
-            window.dispatchEvent(new CustomEvent('neko:core-api-capability-changed'));
-            const keptWhileOn = snapshot();
-
-            // Unavailable and the preference is off: drop the option.
-            state.independentAsrProviderPreference = 'auto';
-            window.dispatchEvent(new CustomEvent('neko:core-api-capability-changed'));
-            const afterUnavailable = snapshot();
-            return {
-                beforeRefresh,
-                afterAvailable,
-                preferenceAfterLateToggle,
-                keptWhileOn,
-                afterUnavailable,
-            };
-        }"""
-    )
-
-    assert result["beforeRefresh"]["count"] == 2
-    assert result["afterAvailable"]["count"] == 3
-    order = result["afterAvailable"]["order"]
-    # Same place as when created up front: after resource optimization and
-    # before the status line.
-    assert order.index("microphone.localAsr") > order.index(
-        "microphone.voiceResourceOptimizationHintOn"
-    )
-    assert order.index("microphone.localAsr") < order.index("status")
-    assert order[-1] == "status"
-    assert result["preferenceAfterLateToggle"] == "faster_whisper"
-    assert result["keptWhileOn"]["count"] == 3
-    assert result["afterUnavailable"]["count"] == 2
-    assert "microphone.localAsr" not in result["afterUnavailable"]["order"]
-
-
-@pytest.mark.frontend
-def test_late_local_asr_toggle_is_disabled_while_the_master_switch_is_off(
-    page: Page,
-) -> None:
-    install_voice_popover_harness(page, deferred_permission=False)
-
-    result = page.evaluate(
-        """async () => {
-            const test = window.__voicePopoverTest;
-            const state = test.state;
-            state.localAsrAvailable = null;
-            state.independentAsrEnabled = false;
-            state.independentAsrProviderPreference = 'auto';
-            await window.renderFloatingMicList(test.popup());
-            test.voiceAction().click();
-            await Promise.resolve();
-            const panel = test.panel();
-
-            state.localAsrAvailable = true;
-            window.dispatchEvent(new CustomEvent('neko:core-api-capability-changed'));
-            const lateInput = panel.querySelectorAll('input[type="checkbox"]')[2];
-            const disabled = lateInput.disabled;
-            lateInput.checked = true;
-            lateInput.dispatchEvent(new Event('change', { bubbles: true }));
-            return {
-                disabled,
-                preference: state.independentAsrProviderPreference,
-            };
-        }"""
-    )
-
-    assert result["disabled"] is True
-    assert result["preference"] == "auto"
-
-
-@pytest.mark.frontend
-def test_local_asr_toggle_follows_the_preference_hydrated_while_open(
-    page: Page,
-) -> None:
-    # Local ASR is known to be unavailable, the panel opens before the settings
-    # GET lands, then the persisted preference turns out to be faster_whisper:
-    # the switch must appear so the user can turn it off.
-    install_voice_popover_harness(page, deferred_permission=False)
-
-    result = page.evaluate(
-        """async () => {
-            const test = window.__voicePopoverTest;
-            const state = test.state;
-            state.localAsrAvailable = false;
-            state.independentAsrProviderPreference = 'auto';
-            await window.renderFloatingMicList(test.popup());
-            test.voiceAction().click();
-            await Promise.resolve();
-            const panel = test.panel();
-            const count = () => panel.querySelectorAll('input[type="checkbox"]').length;
-            const before = count();
-
-            state.independentAsrProviderPreference = 'faster_whisper';
-            window.dispatchEvent(new CustomEvent('neko:conversation-settings-hydrated'));
-            const afterHydration = count();
-
-            // Turning it off while unavailable folds the switch away at once.
-            const inputs = panel.querySelectorAll('input[type="checkbox"]');
-            const localInput = inputs[inputs.length - 1];
-            localInput.checked = false;
-            localInput.dispatchEvent(new Event('change', { bubbles: true }));
-            return {
-                before,
-                afterHydration,
-                afterTurnOff: count(),
-                preference: state.independentAsrProviderPreference,
-            };
-        }"""
-    )
-
-    assert result["before"] == 2
-    assert result["afterHydration"] == 3
-    assert result["afterTurnOff"] == 2
-    assert result["preference"] == "auto"
-
-
-@pytest.mark.frontend
-def test_local_asr_toggle_persists_provider_preference_behind_asr_gates(
-    page: Page,
-) -> None:
-    install_voice_popover_harness(page, deferred_permission=False)
-
-    result = page.evaluate(
-        """async () => {
-            const test = window.__voicePopoverTest;
-            const state = test.state;
-            state.independentAsrProviderPreference = 'auto';
-            await window.renderFloatingMicList(test.popup());
-            test.voiceAction().click();
-            await Promise.resolve();
-            const panel = test.panel();
-            const localInput = panel.querySelectorAll('input[type="checkbox"]')[2];
-            const initial = {
-                checked: localInput.checked,
-                disabled: localInput.disabled,
-            };
-
-            localInput.checked = true;
-            localInput.dispatchEvent(new Event('change', { bubbles: true }));
-            const afterEnable = {
-                preference: state.independentAsrProviderPreference,
-                saveCalls: window.__saveCalls,
-                pendingEpoch: state.voiceSettingsPendingUntilEpoch,
-            };
-
-            localInput.checked = false;
-            localInput.dispatchEvent(new Event('change', { bubbles: true }));
-            const afterDisable = state.independentAsrProviderPreference;
-
-            // Master switch off: the provider choice cannot be edited.
-            const asrInput = test.voiceToggle();
-            asrInput.checked = false;
-            asrInput.dispatchEvent(new Event('change', { bubbles: true }));
-            const masterOffDisabled = localInput.disabled;
-            asrInput.checked = true;
-            asrInput.dispatchEvent(new Event('change', { bubbles: true }));
-
-            // Free Core: the saved choice stays visible and can be switched
-            // off, but not back on while the Core cannot use it.
-            state.independentAsrProviderPreference = 'faster_whisper';
-            state.coreApiSupportsIndependentAsr = false;
-            window.dispatchEvent(new CustomEvent('neko:core-api-capability-changed'));
-            const freeView = {
-                checked: localInput.checked,
-                disabled: localInput.disabled,
-            };
-            const saveCallsBefore = window.__saveCalls;
-            localInput.checked = false;
-            localInput.dispatchEvent(new Event('change', { bubbles: true }));
-            const freeAfterChange = {
-                preference: state.independentAsrProviderPreference,
-                saveCalls: window.__saveCalls - saveCallsBefore,
-                disabled: localInput.disabled,
-            };
-            localInput.checked = true;
-            localInput.dispatchEvent(new Event('change', { bubbles: true }));
-            const freeReenable = state.independentAsrProviderPreference;
-            return {
-                initial,
-                afterEnable,
-                afterDisable,
-                masterOffDisabled,
-                freeView,
-                freeAfterChange,
-                freeReenable,
-            };
-        }"""
-    )
-
-    assert result["initial"] == {"checked": False, "disabled": False}
-    assert result["afterEnable"]["preference"] == "faster_whisper"
-    assert result["afterEnable"]["saveCalls"] >= 1
-    assert result["afterEnable"]["pendingEpoch"] == 11
-    assert result["afterDisable"] == "auto"
-    assert result["masterOffDisabled"] is True
-    assert result["freeView"] == {"checked": True, "disabled": False}
-    assert result["freeAfterChange"]["preference"] == "auto"
-    assert result["freeAfterChange"]["saveCalls"] >= 1
-    assert result["freeAfterChange"]["disabled"] is True
-    assert result["freeReenable"] == "auto"
 
 
 @pytest.mark.frontend
@@ -605,27 +293,29 @@ def test_voice_device_and_screen_actions_share_one_owned_subwindow(
                 };
             }
 
-            const voice = await openAndSnapshot('voice-recognition');
             const device = await openAndSnapshot('device');
             const speaker = await openAndSnapshot('speaker-device');
             const screen = await openAndSnapshot('screen');
+            // Back from the screen panel (which is cached, not removed) to a
+            // light panel: still exactly one owned subwindow.
+            const deviceAgain = await openAndSnapshot('device');
             const closeButton = test.ownedPanels()[0].querySelector(
                 'button[aria-label="Close"]'
             );
             closeButton.click();
             return {
-                voice,
                 device,
                 speaker,
                 screen,
+                deviceAgain,
                 panelsAfterClose: test.ownedPanels().length,
             };
         }"""
     )
 
-    assert result["voice"] == {
+    assert result["deviceAgain"] == {
         "count": 1,
-        "actionKey": "voice-recognition",
+        "actionKey": "device",
         "owner": "live2d-popup-mic",
         "sidePanel": True,
     }
@@ -794,6 +484,7 @@ def test_legacy_provider_hover_runs_real_source_enumeration(
         }""",
         platform,
     )
+    page.add_script_tag(path=str(NEKO_UI))
     page.add_script_tag(path=str(DESKTOP_CAPTURE_PROVIDER))
     page.add_script_tag(path=str(APP_SCREEN))
     page.evaluate(
@@ -881,22 +572,47 @@ def test_screen_row_summary_follows_selected_source_label(page: Page) -> None:
             const changed = snapshot();
             window.__screenLabel = '';
             window.dispatchEvent(new CustomEvent('neko:screen-source-changed'));
+            const cleared = snapshot();
+            // Sharing starts: the toggle reports it and the line says what is being shared.
+            window.__screenActive = true;
+            test.screenToggle().dispatchEvent(new CustomEvent('neko-share-active-change'));
+            const sharingUnnamed = snapshot();
+            window.__screenLabel = 'Editor';
+            window.dispatchEvent(new CustomEvent('neko:screen-source-changed'));
+            const sharingNamed = snapshot();
+            window.__screenActive = false;
+            test.screenToggle().dispatchEvent(new CustomEvent('neko-share-active-change'));
             return {
                 initial,
                 changed,
-                cleared: snapshot(),
+                cleared,
+                sharingUnnamed,
+                sharingNamed,
+                stopped: snapshot(),
                 live: summary().getAttribute('aria-live'),
             };
         }"""
     )
 
+    # The harness t() echoes keys, so each line reads "<prefix key><source name>".
+    selected = "app.screenSource.selectedPrefix"
+    sharing = "app.screenSource.sharingPrefix"
     assert result == {
-        "initial": {"text": "Editor", "title": "Editor"},
-        "changed": {"text": "Screen 2", "title": "Screen 2"},
+        # Not sharing, a source is picked: say which one.
+        "initial": {"text": selected + "Editor", "title": selected + "Editor"},
+        "changed": {"text": selected + "Screen 2", "title": selected + "Screen 2"},
+        # Not sharing, nothing picked: a prompt, not a bare "Screen".
         "cleared": {
-            "text": "app.screenSource.genericScreen",
-            "title": "app.screenSource.genericScreen",
+            "text": "app.screenSource.choosePrompt",
+            "title": "app.screenSource.choosePrompt",
         },
+        # Sharing: what is being shared (the browser's own picker gives no name).
+        "sharingUnnamed": {
+            "text": sharing + "app.screenSource.genericScreen",
+            "title": sharing + "app.screenSource.genericScreen",
+        },
+        "sharingNamed": {"text": sharing + "Editor", "title": sharing + "Editor"},
+        "stopped": {"text": selected + "Editor", "title": selected + "Editor"},
         "live": "polite",
     }
 
@@ -2178,10 +1894,11 @@ def test_playback_device_action_position_and_pseudo_device_filtering(
         }"""
     )
 
-    assert result["order"][:5] == [
+    # Top to bottom: screen sharing, the two device pickers, then the volume block. Independent
+    # speech recognition no longer has a row here (it lives in the settings window).
+    assert result["order"] == [
         "screen",
         "device",
-        "voice-recognition",
         "speaker-device",
         "speaker-volume",
     ]
@@ -2678,11 +2395,11 @@ def test_voice_action_uses_shared_260ms_hover_collapse(page: Page) -> None:
     )
 
     page.locator(
-        '[data-neko-mic-main-action="voice-recognition"]'
+        '[data-neko-mic-main-action="device"]'
     ).hover()
     page.wait_for_function("window.__voicePopoverTest.panels() === 1")
     page.locator(
-        '.neko-mic-subwindow[data-neko-mic-action-key="voice-recognition"]'
+        '.neko-mic-subwindow[data-neko-mic-action-key="device"]'
     ).hover()
     page.wait_for_timeout(320)
     assert page.evaluate("window.__voicePopoverTest.panels()") == 1
@@ -2709,7 +2426,7 @@ def test_voice_action_rerender_clears_the_previous_hover_timer(
     )
 
     page.locator(
-        '[data-neko-mic-main-action="voice-recognition"]'
+        '[data-neko-mic-main-action="device"]'
     ).hover()
     page.wait_for_function("window.__voicePopoverTest.panels() === 1")
     page.locator("#outside-target").hover()
@@ -2719,12 +2436,13 @@ def test_voice_action_rerender_clears_the_previous_hover_timer(
         """async () => {
             const test = window.__voicePopoverTest;
             await window.renderFloatingMicList(test.popup());
-            test.voiceAction().click();
-            await Promise.resolve();
+            test.action('device').click();
+            await new Promise((resolve) => setTimeout(resolve, 0));
         }"""
     )
     page.wait_for_timeout(320)
     assert page.evaluate("window.__voicePopoverTest.panels()") == 1
+    assert page.evaluate("!!window.__voicePopoverTest.panel('device')") is True
 
 
 @pytest.mark.frontend
@@ -2744,12 +2462,12 @@ def test_stale_screen_open_cannot_relabel_a_new_voice_subwindow(
             }
 
             await window.renderFloatingMicList(popup);
-            test.voiceAction().click();
-            await Promise.resolve();
-            const newVoicePanel = test.panel();
+            test.action('device').click();
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            const newDevicePanel = test.panel('device');
             const beforeResolve = {
                 count: test.ownedPanels().length,
-                actionKey: newVoicePanel?.getAttribute(
+                actionKey: newDevicePanel?.getAttribute(
                     'data-neko-mic-action-key'
                 ),
             };
@@ -2761,7 +2479,7 @@ def test_stale_screen_open_cannot_relabel_a_new_voice_subwindow(
                 beforeResolve,
                 afterResolve: {
                     count: test.ownedPanels().length,
-                    samePanel: currentPanel === newVoicePanel,
+                    samePanel: currentPanel === newDevicePanel,
                     actionKey: currentPanel?.getAttribute(
                         'data-neko-mic-action-key'
                     ),
@@ -2770,7 +2488,7 @@ def test_stale_screen_open_cannot_relabel_a_new_voice_subwindow(
         }"""
     )
 
-    expected = {"count": 1, "actionKey": "voice-recognition"}
+    expected = {"count": 1, "actionKey": "device"}
     assert result["beforeResolve"] == expected
     assert result["afterResolve"] == {
         **expected,
@@ -2792,33 +2510,49 @@ def test_action_row_controls_are_siblings_and_do_not_cross_trigger(page: Page) -
     structure = page.evaluate(
         """() => {
             const test = window.__voicePopoverTest;
-            const voiceAction = test.voiceAction();
-            const voiceToggle = test.voiceToggle();
-            const voiceRow = test.actionRow('voice-recognition');
             const screenAction = test.action('screen');
             const screenToggle = test.screenToggle();
             const screenRow = test.actionRow('screen');
+            const deviceRow = test.actionRow('device');
+            const speakerRow = test.actionRow('speaker-device');
+            const spatialInput = document.querySelector(
+                '.neko-voice-check-block .neko-voice-setting-toggle-input'
+            );
             return {
-                voiceRowTag: voiceRow?.tagName,
-                voiceSiblings: voiceAction?.parentElement === voiceRow
-                    && voiceToggle?.closest('label')?.parentElement === voiceRow,
-                voiceNested: voiceAction?.contains(voiceToggle),
-                checkboxInsideButton: voiceToggle?.closest('button') !== null,
+                screenRowTag: screenRow?.tagName,
                 screenToggleTag: screenToggle?.tagName,
                 screenSiblings: screenAction?.parentElement === screenRow
                     && screenToggle?.parentElement === screenRow,
                 screenNested: screenAction?.contains(screenToggle),
+                // Rows without a control of their own hold just the action.
+                deviceRowChildren: Array.from(deviceRow?.children || []).map(
+                    (node) => node.dataset.nekoMicMainAction || node.tagName
+                ),
+                speakerRowChildren: Array.from(speakerRow?.children || []).map(
+                    (node) => node.dataset.nekoMicMainAction || node.tagName
+                ),
+                inputsInsideActionButtons: document.querySelectorAll(
+                    '[data-neko-mic-main-action] input'
+                ).length,
+                // The spatial audio check cell is a standalone block, not part
+                // of any action row or button.
+                spatialInRow: spatialInput?.closest(
+                    '[data-neko-mic-main-action-row]'
+                ) !== null,
+                spatialInButton: spatialInput?.closest('button') !== null,
             };
         }"""
     )
     assert structure == {
-        "voiceRowTag": "DIV",
-        "voiceSiblings": True,
-        "voiceNested": False,
-        "checkboxInsideButton": False,
+        "screenRowTag": "DIV",
         "screenToggleTag": "BUTTON",
         "screenSiblings": True,
         "screenNested": False,
+        "deviceRowChildren": ["device"],
+        "speakerRowChildren": ["speaker-device"],
+        "inputsInsideActionButtons": 0,
+        "spatialInRow": False,
+        "spatialInButton": False,
     }
 
     screen_toggle = page.locator(
@@ -2830,153 +2564,66 @@ def test_action_row_controls_are_siblings_and_do_not_cross_trigger(page: Page) -
     assert page.evaluate("window.__screenToggleCalls") == 1
     assert page.evaluate("window.__voicePopoverTest.panels()") == 0
 
-    asr_input = page.locator(
-        '[data-neko-mic-main-action-row="voice-recognition"] '
-        '.neko-voice-setting-toggle-input'
-    )
-    asr_input.hover()
+    # Hovering the sibling control does not open the row's subwindow.
+    screen_toggle.hover()
     page.wait_for_timeout(50)
     assert page.evaluate("window.__voicePopoverTest.panels()") == 0
 
-    asr_input.click()
+    screen_toggle.click()
     page.wait_for_timeout(50)
-    result = page.evaluate(
+    assert page.evaluate(
         """() => ({
             panels: window.__voicePopoverTest.panels(),
-            preference: window.__voicePopoverTest.state.independentAsrEnabled,
-            saveCalls: window.__saveCalls,
+            toggleCalls: window.__screenToggleCalls,
         })"""
-    )
-    assert result == {"panels": 0, "preference": False, "saveCalls": 1}
+    ) == {"panels": 0, "toggleCalls": 2}
 
-    asr_input.focus()
+    # A check cell in the panel toggles its own setting and opens nothing.
+    spatial_input = page.locator(
+        ".neko-voice-check-block .neko-voice-setting-toggle-input"
+    )
+    spatial_input.click()
+    page.wait_for_timeout(50)
+    assert page.evaluate(
+        """() => ({
+            panels: window.__voicePopoverTest.panels(),
+            spatial: window.__voicePopoverTest.state.spatialAudioEnabled,
+            toggleCalls: window.__screenToggleCalls,
+        })"""
+    ) == {"panels": 0, "spatial": False, "toggleCalls": 2}
+    spatial_input.focus()
     page.keyboard.press("Space")
-    result = page.evaluate(
+    assert page.evaluate(
         """() => ({
             panels: window.__voicePopoverTest.panels(),
-            preference: window.__voicePopoverTest.state.independentAsrEnabled,
-            saveCalls: window.__saveCalls,
+            spatial: window.__voicePopoverTest.state.spatialAudioEnabled,
         })"""
-    )
-    assert result == {"panels": 0, "preference": True, "saveCalls": 2}
+    ) == {"panels": 0, "spatial": True}
 
-    voice_action = page.locator(
-        '[data-neko-mic-main-action="voice-recognition"]'
-    )
-    voice_action.focus()
+    # Open the row's subwindow from the keyboard, then rest on the sibling
+    # toggle: the row owns the whole hover surface, so the subwindow stays and
+    # the toggle is not triggered.
+    screen_toggle.hover()
+    screen_action = page.locator('[data-neko-mic-main-action="screen"]')
+    screen_action.focus()
     page.keyboard.press("Enter")
     page.wait_for_function("window.__voicePopoverTest.panels() === 1")
-    asr_input.hover()
+    screen_toggle.hover()
     page.wait_for_timeout(320)
-    result = page.evaluate(
+    assert page.evaluate(
         """() => ({
             panels: window.__voicePopoverTest.panels(),
-            preference: window.__voicePopoverTest.state.independentAsrEnabled,
-            checked: window.__voicePopoverTest.voiceToggle().checked,
-            saveCalls: window.__saveCalls,
+            actionKey: window.__voicePopoverTest.ownedPanels()[0]
+                ?.getAttribute('data-neko-mic-action-key'),
+            toggleCalls: window.__screenToggleCalls,
         })"""
-    )
-    assert result == {
-        "panels": 1,
-        "preference": True,
-        "checked": True,
-        "saveCalls": 2,
-    }
-    page.locator("#outside-target").hover()
+    ) == {"panels": 1, "actionKey": "screen", "toggleCalls": 2}
+    # The screen subwindow ignores plain leaves; it closes once the pointer has
+    # been in it and then returns to the menu's non-action area.
+    page.locator('.neko-mic-subwindow[data-neko-mic-action-key="screen"]').hover()
+    page.wait_for_timeout(100)
+    page.locator(".mic-gain-container").hover()
     page.wait_for_function("window.__voicePopoverTest.panels() === 0")
-
-
-@pytest.mark.frontend
-def test_core_without_independent_asr_shows_native_effective_view_and_keeps_preference(
-    page: Page,
-) -> None:
-    install_voice_popover_harness(page, deferred_permission=False)
-
-    result = page.evaluate(
-        """async () => {
-            const test = window.__voicePopoverTest;
-            const state = test.state;
-            state.coreApiSupportsIndependentAsr = false;
-            const popup = test.popup();
-            await window.renderFloatingMicList(popup);
-            const container = test.voiceAction();
-            container.click();
-            await Promise.resolve();
-
-            const panel = test.panel();
-            const asrInput = test.voiceToggle();
-            const panelInputs = panel.querySelectorAll('input[type="checkbox"]');
-            const noiseInput = panelInputs[0];
-            const optimizationInput = panelInputs[1];
-            const summary = () => container.querySelector(
-                '.neko-mic-action-sub-label'
-            ).textContent;
-            const status = () => panel.querySelector(
-                '.neko-voice-recognition-status'
-            ).textContent;
-
-            const nativeView = {
-                preference: state.independentAsrEnabled,
-                asrChecked: asrInput.checked,
-                asrDisabled: asrInput.disabled,
-                optimizationChecked: optimizationInput.checked,
-                optimizationDisabled: optimizationInput.disabled,
-                noiseDisabled: noiseInput.disabled,
-                summary: summary(),
-                status: status(),
-            };
-
-            // Even a synthetic change event must not mutate or persist the
-            // preference while the effective control is disabled.
-            asrInput.checked = true;
-            asrInput.dispatchEvent(new Event('change', { bubbles: true }));
-            const afterDisabledChange = {
-                preference: state.independentAsrEnabled,
-                checked: asrInput.checked,
-                saveCalls: window.__saveCalls,
-            };
-
-            state.coreApiSupportsIndependentAsr = true;
-            window.dispatchEvent(new CustomEvent(
-                'neko:core-api-capability-changed'
-            ));
-            const restoredView = {
-                preference: state.independentAsrEnabled,
-                asrChecked: asrInput.checked,
-                asrDisabled: asrInput.disabled,
-                optimizationChecked: optimizationInput.checked,
-                optimizationDisabled: optimizationInput.disabled,
-                summary: summary(),
-                status: status(),
-            };
-            return { nativeView, afterDisabledChange, restoredView };
-        }"""
-    )
-
-    assert result["nativeView"] == {
-        "preference": True,
-        "asrChecked": False,
-        "asrDisabled": True,
-        "optimizationChecked": False,
-        "optimizationDisabled": True,
-        "noiseDisabled": False,
-        "summary": "microphone.voiceRecognitionDisabled",
-        "status": "microphone.voiceRecognitionNativeCoreHint",
-    }
-    assert result["afterDisabledChange"] == {
-        "preference": True,
-        "checked": False,
-        "saveCalls": 0,
-    }
-    assert result["restoredView"] == {
-        "preference": True,
-        "asrChecked": True,
-        "asrDisabled": False,
-        "optimizationChecked": True,
-        "optimizationDisabled": False,
-        "summary": "microphone.independentAsrSummary",
-        "status": "microphone.voiceRecognitionStatusReady",
-    }
 
 
 @pytest.mark.frontend
@@ -2984,125 +2631,134 @@ def test_voice_settings_pending_clears_only_after_target_session(
     page: Page,
 ) -> None:
     install_voice_popover_harness(page, deferred_permission=False)
+    page.evaluate(
+        "(source) => { new Function('S', source)(window.appState); }",
+        extract_voice_settings_pending_source(),
+    )
 
     result = page.evaluate(
         """async () => {
-            const popup = window.__voicePopoverTest.popup();
-            await window.renderFloatingMicList(popup);
-            window.__voicePopoverTest.voiceAction().click();
-            await Promise.resolve();
-            const firstPanel = window.__voicePopoverTest.panel();
-            const firstStatus = firstPanel.querySelector(
-                '.neko-voice-recognition-status'
-            );
-            const optimizationInput = firstPanel.querySelectorAll(
-                'input[type="checkbox"]'
-            )[1];
-            optimizationInput.checked = false;
-            optimizationInput.dispatchEvent(new Event('change', { bubbles: true }));
-            const pending = firstStatus.textContent;
+            const test = window.__voicePopoverTest;
+            const state = test.state;
+            let pendingChangedEvents = 0;
+            window.addEventListener('neko:voice-settings-pending-changed', () => {
+                pendingChangedEvents += 1;
+            });
+            const snapshot = () => ({
+                until: state.voiceSettingsPendingUntilEpoch,
+                route: state.pendingVoiceRouteIndependentAsr,
+                events: pendingChangedEvents,
+            });
 
-            window.dispatchEvent(new CustomEvent('voice-input-lifecycle-changed', {
-                detail: { state: 'warm_idle' },
-            }));
-            const afterLifecycleOnly = firstStatus.textContent;
+            state.voiceSessionStartEpoch = 10;
+            window.markVoiceSettingsPending();
+            const marked = snapshot();
 
+            const settleBeforeTarget = window.settleVoiceSettingsPending();
+            const afterEarlySettle = snapshot();
+
+            // A session that started at the current epoch is not the target.
             window.dispatchEvent(new CustomEvent('neko:voice-session-started'));
-            const afterCurrentEpochStart = firstStatus.textContent;
+            const afterCurrentEpochStart = snapshot();
 
-            window.__voicePopoverTest.state.voiceSessionStartEpoch = 11;
+            state.voiceSessionStartEpoch = 11;
             window.dispatchEvent(new CustomEvent('neko:voice-session-started'));
-            const afterReadySession = firstStatus.textContent;
+            const afterTargetSession = snapshot();
 
-            optimizationInput.checked = true;
-            optimizationInput.dispatchEvent(new Event('change', { bubbles: true }));
-            window.__voicePopoverTest.state.voiceInputLifecycleState = 'blocked';
-            window.dispatchEvent(new CustomEvent('voice-input-lifecycle-changed', {
-                detail: { state: 'blocked' },
-            }));
-            const afterFailedStart = firstStatus.textContent;
-
-            window.__voicePopoverTest.state.voiceSessionStartEpoch = 12;
+            // Nothing left to clear: no further change event.
             window.dispatchEvent(new CustomEvent('neko:voice-session-started'));
-            const afterBlockedSession = firstStatus.textContent;
+            const afterRepeatStart = snapshot();
 
-            const asrInput = window.__voicePopoverTest.voiceToggle();
-            asrInput.checked = false;
-            asrInput.dispatchEvent(new Event('change', { bubbles: true }));
-            window.__voicePopoverTest.state.voiceSessionStartEpoch = 13;
-            window.dispatchEvent(new CustomEvent('neko:voice-session-started'));
-            const afterNativeSession = firstStatus.textContent;
+            // Changed during a call: remember the route that call is really
+            // on, and keep the first snapshot for the same target session.
+            window.markVoiceSettingsPending(true);
+            const routeMarked = snapshot();
+            window.markVoiceSettingsPending(false);
+            const routeKept = snapshot();
 
-            asrInput.checked = true;
-            asrInput.dispatchEvent(new Event('change', { bubbles: true }));
-            const beforeDispose = firstStatus.textContent;
-            await window.renderFloatingMicList(popup);
-            const oldStatusAfterDispose = firstStatus.textContent;
-            window.__voicePopoverTest.state.voiceSessionStartEpoch = 14;
-            window.dispatchEvent(new CustomEvent('neko:voice-session-started'));
+            // The panel itself no longer listens for session starts.
+            await window.renderFloatingMicList(test.popup());
+            const sessionListenersWithPanel = test.listenerBalance[
+                'window:neko:voice-session-started'
+            ];
+
+            state.voiceSessionStartEpoch = 13;
+            const settleAfterTarget = window.settleVoiceSettingsPending();
+            const afterLateSettle = snapshot();
+
+            const saveArgs = [];
+            const syncArgs = [];
+            let finishSync;
+            window.appSettings = {
+                saveSettings: (options) => { saveArgs.push(options); },
+                syncSettingsToServer: (options) => {
+                    syncArgs.push(options);
+                    return new Promise((resolve) => { finishSync = resolve; });
+                },
+            };
+            window.persistVoiceSettingChange();
+            const syncPromise = state.pendingSettingsSyncPromise;
+            const pendingWhileSyncing = syncPromise instanceof Promise;
+            finishSync();
+            await syncPromise;
 
             return {
-                pending,
-                afterLifecycleOnly,
+                marked,
+                settleBeforeTarget,
+                afterEarlySettle,
                 afterCurrentEpochStart,
-                afterReadySession,
-                afterFailedStart,
-                afterBlockedSession,
-                afterNativeSession,
-                beforeDispose,
-                oldStatusAfterDispose,
-                oldStatusAfterEvent: firstStatus.textContent,
-                oldPanelConnected: firstPanel.isConnected,
-                panels: window.__voicePopoverTest.panels(),
-                listenerBalance: { ...window.__voicePopoverTest.listenerBalance },
+                afterTargetSession,
+                afterRepeatStart,
+                routeMarked,
+                routeKept,
+                sessionListenersWithPanel,
+                settleAfterTarget,
+                afterLateSettle,
+                saveArgs,
+                syncArgs,
+                pendingWhileSyncing,
+                pendingAfterSync: state.pendingSettingsSyncPromise,
             };
         }"""
     )
 
-    pending_key = "microphone.voiceRecognitionSettingsPending"
-    assert result["pending"] == pending_key
-    assert result["afterLifecycleOnly"] == pending_key
-    assert result["afterCurrentEpochStart"] == pending_key
-    assert result["afterReadySession"] == "microphone.voiceRecognitionStatusReady"
-    assert result["afterFailedStart"] == pending_key
-    assert result["afterBlockedSession"] == "microphone.voiceRecognitionUnavailable"
-    assert result["afterNativeSession"] == "microphone.voiceRecognitionDisabledHint"
-    assert result["beforeDispose"] == pending_key
-    assert result["oldStatusAfterDispose"] == pending_key
-    assert result["oldStatusAfterEvent"] == pending_key
-    assert result["oldPanelConnected"] is False
-    assert result["panels"] == 0
-    assert result["listenerBalance"]["window:neko:voice-session-started"] == 1
-    assert (
-        result["listenerBalance"]["window:neko:voice-settings-pending-changed"]
-        == 1
-    )
+    assert result["marked"] == {"until": 11, "route": None, "events": 0}
+    assert result["settleBeforeTarget"] is False
+    assert result["afterEarlySettle"] == {"until": 11, "route": None, "events": 0}
+    assert result["afterCurrentEpochStart"] == {
+        "until": 11,
+        "route": None,
+        "events": 0,
+    }
+    assert result["afterTargetSession"] == {
+        "until": None,
+        "route": None,
+        "events": 1,
+    }
+    assert result["afterRepeatStart"] == {"until": None, "route": None, "events": 1}
+    assert result["routeMarked"] == {"until": 12, "route": True, "events": 1}
+    assert result["routeKept"] == {"until": 12, "route": True, "events": 1}
+    # Only the module-level listener: rendering the panel adds none.
+    assert result["sessionListenersWithPanel"] == 1
+    assert result["settleAfterTarget"] is True
+    assert result["afterLateSettle"] == {"until": None, "route": None, "events": 1}
+    assert result["saveArgs"] == [{"skipServerSync": True}]
+    assert result["syncArgs"] == [{"userInitiated": True}]
+    assert result["pendingWhileSyncing"] is True
+    assert result["pendingAfterSync"] is None
 
 
 @pytest.mark.frontend
-def test_voice_popover_keeps_active_route_and_keyboard_access(
-    page: Page,
-) -> None:
+def test_voice_popover_keeps_keyboard_access(page: Page) -> None:
     install_voice_popover_harness(page, deferred_permission=False)
 
     before_open = page.evaluate(
         """async () => {
             const popup = window.__voicePopoverTest.popup();
             await window.renderFloatingMicList(popup);
-            const container = window.__voicePopoverTest.voiceAction();
-            const asrInput = window.__voicePopoverTest.voiceToggle();
-
-            window.__voicePopoverTest.state.voiceChatActive = true;
-            window.__voicePopoverTest.state.independentAsrActive = true;
-            asrInput.checked = false;
-            asrInput.dispatchEvent(new Event('change', { bubbles: true }));
-
-            const summary = container.querySelector(
-                '.neko-mic-action-sub-label'
-            ).textContent;
+            const container = window.__voicePopoverTest.action('device');
             container.focus();
             return {
-                summary,
                 actionTag: container.tagName,
                 actionFocused: document.activeElement === container,
                 panelsBeforeEnter: window.__voicePopoverTest.panels(),
@@ -3110,31 +2766,26 @@ def test_voice_popover_keeps_active_route_and_keyboard_access(
         }"""
     )
     page.keyboard.press("Enter")
+    page.wait_for_function("window.__voicePopoverTest.panels() === 1")
     after_open = page.evaluate(
         """() => {
-            const panel = window.__voicePopoverTest.panel();
-            const panelInputs = panel.querySelectorAll('input[type="checkbox"]');
+            const panel = window.__voicePopoverTest.panel('device');
             return {
                 panels: window.__voicePopoverTest.panels(),
-                noiseDisabled: panelInputs[0].disabled,
-                optimizationDisabled: panelInputs[1].disabled,
-                actionKey: panel.getAttribute('data-neko-mic-action-key'),
+                actionKey: panel?.getAttribute('data-neko-mic-action-key'),
+                options: panel ? panel.querySelectorAll('.mic-option').length : 0,
             };
         }"""
     )
 
     assert before_open == {
-        "summary": "microphone.independentAsrSummary",
         "actionTag": "BUTTON",
         "actionFocused": True,
         "panelsBeforeEnter": 0,
     }
-    assert after_open == {
-        "panels": 1,
-        "noiseDisabled": False,
-        "optimizationDisabled": True,
-        "actionKey": "voice-recognition",
-    }
+    assert after_open["panels"] == 1
+    assert after_open["actionKey"] == "device"
+    assert after_open["options"] >= 1
 
 
 @pytest.mark.frontend
@@ -3158,26 +2809,21 @@ def test_voice_popover_preserves_cross_window_active_route_across_rerender(
             state.pendingVoiceRouteIndependentAsr = true;
             state.voiceSettingsPendingUntilEpoch = 11;
             state.independentAsrEnabled = false;
-            await window.renderFloatingMicList(popup);
-            const container = window.__voicePopoverTest.voiceAction();
-            container.click();
-            await Promise.resolve();
-
-            const panel = window.__voicePopoverTest.panel();
+            const rendered = await window.renderFloatingMicList(popup);
             return {
-                summary: container.querySelector(
-                    '.neko-mic-action-sub-label'
-                ).textContent,
-                status: panel.querySelector(
-                    '.neko-voice-recognition-status'
-                ).textContent,
+                rendered,
+                route: state.pendingVoiceRouteIndependentAsr,
+                until: state.voiceSettingsPendingUntilEpoch,
+                preference: state.independentAsrEnabled,
             };
         }"""
     )
 
     assert result == {
-        "summary": "microphone.independentAsrSummary",
-        "status": "microphone.voiceRecognitionSettingsPending",
+        "rendered": True,
+        "route": True,
+        "until": 11,
+        "preference": False,
     }
 
 
@@ -3188,27 +2834,41 @@ def test_voice_popover_keyboard_focus_ring_is_visible(page: Page) -> None:
         """async () => {
             const popup = window.__voicePopoverTest.popup();
             await window.renderFloatingMicList(popup);
-            const container = window.__voicePopoverTest.voiceAction();
+            const container = window.__voicePopoverTest.action('screen');
             container.focus();
         }"""
     )
 
     page.keyboard.press("Enter")
+    page.wait_for_selector(
+        '.neko-mic-subwindow[data-neko-mic-action-key="screen"] '
+        ".neko-screen-source-title-match-toggle",
+        state="attached",
+    )
 
     result = page.evaluate(
         """() => {
-            const panel = window.__voicePopoverTest.panel();
-            const input = panel.querySelector('input[type="checkbox"]');
+            const panel = window.__voicePopoverTest.panel('screen');
+            const input = panel.querySelector(
+                '.neko-screen-source-title-match-toggle'
+            );
             input.focus();
-            const slider = input.nextElementSibling;
+            // Small settings in the subwindows are shared check cells (NekoUI.createCheck): the real
+            // checkbox is invisible and covers the cell, so the focus ring is drawn as an outline on the cell.
+            const cell = input.closest('.nk-check');
+            const style = getComputedStyle(cell);
             return {
                 focused: document.activeElement === input,
-                boxShadow: getComputedStyle(slider).boxShadow,
+                isCheckCell: !!cell && cell.querySelector('.nk-pawmark') !== null,
+                outlineStyle: style.outlineStyle,
+                outlineWidth: parseFloat(style.outlineWidth),
             };
         }"""
     )
     assert result["focused"] is True
-    assert result["boxShadow"] != "none"
+    assert result["isCheckCell"] is True
+    assert result["outlineStyle"] != "none"
+    assert result["outlineWidth"] >= 2
 
 
 @pytest.mark.frontend

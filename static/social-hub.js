@@ -170,6 +170,13 @@
   function button(label, className, handler) {
     var node = el('button', className, label);
     node.type = 'button';
+    // 样子用通用按钮组件（类名在 static/css/neko-ui.css）：整个面板唯一的主按钮（登录、重试）是金色主按钮；
+    // 每一行都有的主要动作（邀请、同意）用主色浅底；其余是次要按钮。
+    if (node.classList.contains('neko-social-hub-button')) {
+      var variant = node.classList.contains('neko-social-hub-empty-action') ? 'nk-btn--primary'
+        : (node.classList.contains('primary') ? 'nk-btn--tonal' : 'nk-btn--secondary');
+      node.classList.add('nk-btn', 'nk-btn--sm', variant);
+    }
     node.addEventListener('click', handler);
     return node;
   }
@@ -1529,8 +1536,15 @@
       var rect = getPanelPlacementRect(anchor, viewport);
       var rightCandidate = rect.right + gap;
       var leftCandidate = rect.left - width - gap;
-      if (rightCandidate + width <= rightEdge) left = rightCandidate;
-      else if (leftCandidate >= leftEdge) left = leftCandidate;
+      // 圆钮栏站在她的哪一侧，面板就朝外侧（背着她的那一侧）开，不压在她身上；那一侧放不下才换另一侧。
+      // 栏上没有标出站位时（旧界面、预览页）照旧先试右边。
+      var toolbar = anchor.closest ? anchor.closest('[id$="-floating-buttons"]') : null;
+      var preferLeft = !!(toolbar && toolbar.dataset && toolbar.dataset.nkSide === 'left');
+      var fitsRight = rightCandidate + width <= rightEdge;
+      var fitsLeft = leftCandidate >= leftEdge;
+      if (preferLeft && fitsLeft) left = leftCandidate;
+      else if (fitsRight) left = rightCandidate;
+      else if (fitsLeft) left = leftCandidate;
       else left = clamp(rightCandidate, leftEdge, rightEdge - width);
       panel.style.transformOrigin = left >= rect.right ? 'left top' : 'right top';
       // 顶部仍优先和按钮对齐；一旦底部会越过工作区（例如被 macOS Dock 遮住），
@@ -1558,9 +1572,21 @@
       document.body.appendChild(layer);
     }
   }
+  // 面板开着时，打开它的那颗圆钮要亮起，别的圆钮不再出悬停标签（和设置、语音面板一致）
+  function markSocialButtons(active) {
+    if (standalone) return;
+    document.querySelectorAll('[id$="-btn-social"]').forEach(function (socialButton) {
+      socialButton.dataset.active = active ? 'true' : 'false';
+      var toolbar = socialButton.closest ? socialButton.closest('[id$="-floating-buttons"]') : null;
+      if (!toolbar) return;
+      if (active) toolbar.dataset.nkOpen = 'social';
+      else if (toolbar.dataset.nkOpen === 'social') delete toolbar.dataset.nkOpen;
+    });
+  }
   function revealOpenPanel(generation) {
     if (!state.open || generation !== openGeneration) return;
     if (layer) layer.hidden = false;
+    markSocialButtons(true);
     notifyOverlayVisibilityChanged();
     render();
     requestAnimationFrame(function () {
@@ -1611,7 +1637,12 @@
     if (!layer) return;
     openGeneration += 1;
     state.open = false;
+    // 收起要有过渡：面板照旧马上隐藏，原地留一个只给人看的替身淡出（通用组件，没加载时直接隐藏）
+    if (!layer.hidden && panel && window.NekoUI && typeof window.NekoUI.leaveGhost === 'function') {
+      window.NekoUI.leaveGhost(panel);
+    }
     layer.hidden = true;
+    markSocialButtons(false);
     notifyOverlayVisibilityChanged();
     if (previousFocus && typeof previousFocus.focus === 'function') previousFocus.focus();
   }

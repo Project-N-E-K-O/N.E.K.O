@@ -293,9 +293,17 @@ function _fadeOutNekoIdleSoundAudio(state, durationMs, { stopAtEnd = true } = {}
     };
 }
 
+// 系统音效音量（设置 › 语音）：0–1 的倍数，静音时是 0，这时和关了猫猫音效一样不播。
+// 没有播放模块的页面（模型管理等预览页）没有这个入口，按原音量播
+function _readNekoIdleSfxGain() {
+    const sfxGain = typeof window.getSfxGain === 'function' ? Number(window.getSfxGain()) : 1;
+    return Number.isFinite(sfxGain) ? Math.max(0, Math.min(1, sfxGain)) : 1;
+}
+
 function _prepareNekoIdleSound(state, src, volume) {
     if (!state || !src) return null;
-    if (!isNekoIdleCatAudioEnabled()) {
+    const sfxGain = _readNekoIdleSfxGain();
+    if (!isNekoIdleCatAudioEnabled() || sfxGain <= 0) {
         _stopNekoIdleSoundAudio(state);
         return null;
     }
@@ -304,7 +312,8 @@ function _prepareNekoIdleSound(state, src, volume) {
     try {
         const audio = new window.Audio(_buildNekoIdleSoundUrl(src));
         audio.preload = 'auto';
-        audio.volume = Math.max(0, Math.min(1, Number(volume) || 0.2));
+        audio.__nekoIdleBaseVolume = Math.max(0, Math.min(1, Number(volume) || 0.2));
+        audio.volume = audio.__nekoIdleBaseVolume * sfxGain;
         state.audio = audio;
         audio.addEventListener('ended', () => {
             if (state.audio === audio) {
@@ -320,6 +329,13 @@ function _prepareNekoIdleSound(state, src, volume) {
 
 function _startNekoIdleSound(state, audio) {
     if (!audio || state.audio !== audio) return null;
+    // 准备和真正开播之间可能隔了一会儿（动作先摆姿势再出声），这期间音效音量可能改过：按现在的算
+    const sfxGain = _readNekoIdleSfxGain();
+    if (sfxGain <= 0) {
+        _stopNekoIdleSoundAudio(state);
+        return null;
+    }
+    if (typeof audio.__nekoIdleBaseVolume === 'number') audio.volume = audio.__nekoIdleBaseVolume * sfxGain;
     try {
         const playResult = audio.play();
         if (playResult && typeof playResult.then === 'function') {

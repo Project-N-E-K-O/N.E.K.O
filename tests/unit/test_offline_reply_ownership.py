@@ -65,8 +65,11 @@ def _bind_like_lifecycle(mgr, client):
 
 
 def _turn_ends(mgr):
+    # Which user turn a turn end belongs to (``user_turn_serial``, for the
+    # builtin post-turn check) is covered in test_toolkit_turn_check.py.
     return [
-        m for m in mgr.sync_message_queue.messages
+        {k: v for k, v in m.items() if k != "user_turn_serial"}
+        for m in mgr.sync_message_queue.messages
         if isinstance(m, dict) and str(m.get("data", "")).startswith("turn end")
     ]
 

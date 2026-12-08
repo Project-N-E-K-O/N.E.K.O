@@ -195,6 +195,7 @@ test('authoritative tutorial migration refreshes an already-rendered social butt
         style: {},
         setAttribute(name, value) { this[name] = value; },
         removeAttribute(name) { delete this[name]; },
+        querySelector() { return null; },
         querySelectorAll() { return []; }
     };
 
@@ -260,6 +261,7 @@ test('refreshButtons updates registered buttons after the unlock date', () => {
         style: {},
         setAttribute(name, value) { this[name] = value; },
         removeAttribute(name) { delete this[name]; },
+        querySelector() { return null; },
         querySelectorAll() { return []; }
     };
 

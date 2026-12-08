@@ -249,6 +249,7 @@ jobs:
           node --test tests/frontend/voice_preview.test.cjs
           node --test tests/frontend/voice_recovery.test.cjs
           node --test tests/frontend/computer_use_capture_lifecycle.test.cjs
+          node --test tests/frontend/settings_store.test.cjs tests/frontend/settings_desktop_keys.test.cjs tests/frontend/settings_shell_provider.test.cjs tests/frontend/tts_mute_sync.test.cjs tests/frontend/theme_palettes.test.cjs
           node --test tests/frontend/test_game_voice_control_runtime.js
           node tests/frontend/test_storage_error_messages_runtime.js
           node --test tests/frontend/vrm_guided_facing.test.cjs
@@ -256,7 +257,7 @@ jobs:
           node --test tests/frontend/vrm_animation_translation.test.cjs
           node --test tests/frontend/vrm_preferences_persistence.test.cjs
           node --test tests/frontend/vrm_shadow_bounds.test.cjs
-          node --test tests/frontend/avatar_music_listening.test.cjs
+          node --test tests/frontend/avatar_music_listening.test.cjs tests/frontend/avatar_music_groove.test.cjs
           node --test tests/frontend/three_host_model_drag_ownership.test.cjs
           node --test tests/frontend/live2d_lipsync_ownership.test.cjs tests/frontend/live2d_expression_lipsync.test.cjs tests/frontend/live2d_audio_ownership.test.cjs tests/frontend/live2d_guide_lipsync.test.cjs
           # tests/unit/*.test.js 是 pytest 永不收集的 node:test 文件；用 glob

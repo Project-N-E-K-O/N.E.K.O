@@ -1,0 +1,381 @@
+[
+ {
+  "name": "home-live2d",
+  "url": "/test",
+  "injectCompact": true,
+  "wait": 13000,
+  "steps": [
+   {
+    "shot": "h01-default"
+   },
+   {
+    "click": ".compact-chat-capsule-button"
+   },
+   {
+    "wait": 700
+   },
+   {
+    "shot": "h02-compact-input"
+   },
+   {
+    "key": "Escape"
+   },
+   {
+    "mouse": [
+     300,
+     300
+    ]
+   },
+   {
+    "wait": 500
+   },
+   {
+    "click": ".compact-input-tool-toggle"
+   },
+   {
+    "wait": 900
+   },
+   {
+    "shot": "h03-compact-toolfan"
+   },
+   {
+    "click": ".compact-input-tool-toggle"
+   },
+   {
+    "wait": 500
+   },
+   {
+    "mouse": [
+     300,
+     300
+    ]
+   },
+   {
+    "wait": 300
+   },
+   {
+    "click": ".compact-history-visibility-handle",
+    "force": true
+   },
+   {
+    "wait": 900
+   },
+   {
+    "shot": "h04-compact-history"
+   },
+   {
+    "click": ".compact-history-visibility-handle",
+    "force": true
+   },
+   {
+    "wait": 500
+   },
+   {
+    "click": "#live2d-btn-settings"
+   },
+   {
+    "wait": 700
+   },
+   {
+    "shot": "h05-settings"
+   },
+   {
+    "hover": "#live2d-popup-settings > .live2d-settings-menu-item:nth-child(1)"
+   },
+   {
+    "wait": 800
+   },
+   {
+    "shot": "h06-settings-chat"
+   },
+   {
+    "hover": "#live2d-popup-settings > .live2d-settings-menu-item:nth-child(2)"
+   },
+   {
+    "wait": 800
+   },
+   {
+    "shot": "h07-settings-anim"
+   },
+   {
+    "hover": "#live2d-popup-settings > .live2d-settings-menu-item:nth-child(3)"
+   },
+   {
+    "wait": 800
+   },
+   {
+    "shot": "h08-settings-cat"
+   },
+   {
+    "hover": "#live2d-menu-character"
+   },
+   {
+    "wait": 800
+   },
+   {
+    "shot": "h09-settings-character"
+   },
+   {
+    "mouse": [
+     300,
+     300
+    ]
+   },
+   {
+    "wait": 400
+   },
+   {
+    "eval": "(()=>{const pp=document.getElementById('live2d-popup-settings'); return pp ? getComputedStyle(pp).display : 'none';})()",
+    "print": true
+   },
+   {
+    "click": "#live2d-btn-agent"
+   },
+   {
+    "wait": 900
+   },
+   {
+    "shot": "h10-agent"
+   },
+   {
+    "mouse": [
+     300,
+     300
+    ]
+   },
+   {
+    "wait": 400
+   },
+   {
+    "click": "#live2d-floating-buttons > div:first-child > div:last-child",
+    "force": true
+   },
+   {
+    "wait": 900
+   },
+   {
+    "shot": "h11-mic-popup"
+   },
+   {
+    "mouse": [
+     300,
+     300
+    ]
+   },
+   {
+    "wait": 400
+   },
+   {
+    "click": ".compact-chat-minimize-ball"
+   },
+   {
+    "wait": 1500
+   },
+   {
+    "shot": "h12-minimized"
+   }
+  ]
+ },
+ {
+  "name": "home-pngtuber",
+  "url": "/web_chat_compact",
+  "wait": 10000,
+  "steps": [
+   {
+    "shot": "h01-default"
+   },
+   {
+    "click": ".compact-chat-capsule-button"
+   },
+   {
+    "wait": 700
+   },
+   {
+    "shot": "h02-compact-input"
+   },
+   {
+    "key": "Escape"
+   },
+   {
+    "mouse": [
+     300,
+     300
+    ]
+   },
+   {
+    "wait": 500
+   },
+   {
+    "click": ".compact-input-tool-toggle"
+   },
+   {
+    "wait": 900
+   },
+   {
+    "shot": "h03-compact-toolfan"
+   },
+   {
+    "click": ".compact-input-tool-toggle"
+   },
+   {
+    "wait": 500
+   },
+   {
+    "mouse": [
+     300,
+     300
+    ]
+   },
+   {
+    "wait": 300
+   },
+   {
+    "click": ".compact-history-visibility-handle",
+    "force": true
+   },
+   {
+    "wait": 900
+   },
+   {
+    "shot": "h04-compact-history"
+   },
+   {
+    "click": ".compact-history-visibility-handle",
+    "force": true
+   },
+   {
+    "wait": 500
+   },
+   {
+    "click": "#pngtuber-btn-settings"
+   },
+   {
+    "wait": 700
+   },
+   {
+    "shot": "h05-settings"
+   },
+   {
+    "hover": "#pngtuber-popup-settings > .pngtuber-settings-menu-item:nth-child(1)"
+   },
+   {
+    "wait": 800
+   },
+   {
+    "shot": "h06-settings-chat"
+   },
+   {
+    "hover": "#pngtuber-popup-settings > .pngtuber-settings-menu-item:nth-child(2)"
+   },
+   {
+    "wait": 800
+   },
+   {
+    "shot": "h07-settings-anim"
+   },
+   {
+    "hover": "#pngtuber-popup-settings > .pngtuber-settings-menu-item:nth-child(3)"
+   },
+   {
+    "wait": 800
+   },
+   {
+    "shot": "h08-settings-cat"
+   },
+   {
+    "hover": "#pngtuber-menu-character"
+   },
+   {
+    "wait": 800
+   },
+   {
+    "shot": "h09-settings-character"
+   },
+   {
+    "mouse": [
+     300,
+     300
+    ]
+   },
+   {
+    "wait": 400
+   },
+   {
+    "eval": "(()=>{const pp=document.getElementById('pngtuber-popup-settings'); return pp ? getComputedStyle(pp).display : 'none';})()",
+    "print": true
+   },
+   {
+    "click": "#pngtuber-btn-agent"
+   },
+   {
+    "wait": 900
+   },
+   {
+    "shot": "h10-agent"
+   },
+   {
+    "mouse": [
+     300,
+     300
+    ]
+   },
+   {
+    "wait": 400
+   },
+   {
+    "click": "#pngtuber-floating-buttons > div:first-child > div:last-child",
+    "force": true
+   },
+   {
+    "wait": 900
+   },
+   {
+    "shot": "h11-mic-popup"
+   },
+   {
+    "mouse": [
+     300,
+     300
+    ]
+   },
+   {
+    "wait": 400
+   },
+   {
+    "click": ".compact-chat-minimize-ball"
+   },
+   {
+    "wait": 1500
+   },
+   {
+    "shot": "h12-minimized"
+   }
+  ]
+ },
+ {
+  "name": "home-pngtuber-narrow",
+  "url": "/web_chat_compact",
+  "wait": 10000,
+  "viewport": [
+   420,
+   860
+  ],
+  "themes": [
+   "light"
+  ],
+  "steps": [
+   {
+    "shot": "n01-default"
+   },
+   {
+    "click": "#pngtuber-btn-settings"
+   },
+   {
+    "wait": 700
+   },
+   {
+    "shot": "n02-settings"
+   }
+  ]
+ }
+]

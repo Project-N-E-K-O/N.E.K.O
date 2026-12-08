@@ -874,8 +874,8 @@ def test_the_epoch_has_two_consumers_outside_the_start_flows():
     with no voice start involved -- the same early-consumption bug the epoch's
     voice-only rule exists to prevent, arrived from the other side.
 
-    Mutation-verified: drop the epoch comparison from either clear's condition
-    and this reddens naming that function.
+    Mutation-verified: drop the epoch comparison from the release helper's
+    condition and this reddens naming that function.
     """
     predict = "targetEpoch = (Number(S.voiceSessionStartEpoch) || 0) + 1;"
     for path in (APP_AUDIO_CAPTURE_PATH, APP_SETTINGS_PATH):
@@ -889,11 +889,16 @@ def test_the_epoch_has_two_consumers_outside_the_start_flows():
     source = APP_AUDIO_CAPTURE_PATH.read_text(encoding="utf-8")
     clear = "S.voiceSettingsPendingUntilEpoch = null;"
     sites = [i for i in range(len(source)) if source.startswith(clear, i)]
-    assert len(sites) == 2, (
+    # Release is funnelled through settleVoiceSettingsPending(); the voice
+    # panel no longer clears the state on its own refresh.
+    assert len(sites) == 1, (
         "app-audio-capture.js: expected the pending voice-settings state to be released in "
-        f"exactly the two places that read the epoch against it, found {len(sites)}. A new "
+        f"exactly one place (settleVoiceSettingsPending), found {len(sites)}. A new "
         "release site needs its own guard checked here."
     )
+    assert source[source.rfind("function ", 0, sites[0]):].startswith(
+        "function settleVoiceSettingsPending("
+    ), "app-audio-capture.js: the pending voice-settings release moved out of its helper"
     for at in sites:
         start = source.rfind("function ", 0, at)
         assert start != -1, "app-audio-capture.js: a release site sits outside any function"
