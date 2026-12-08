@@ -79,7 +79,7 @@ CI 守门：
 - 改动或新建任何前端页面、独立窗口或弹窗前，先读权威设计规范 `docs/design/ui-overhaul/00-design-language.md` 与执行清单 `.agent/skills/ui-system-refactor/SKILL.md`（细节以这两份文档为准，不在此重复展开）。
 - 严格复用 `static/css/neko-ui.css` 与 `static/neko-ui.js` 的现成控件和 `--nk-*` 变量，五种 `.nk-btn` 分工以规范 §4.2 为准，不手写孤立按钮或硬编码色值。
 - 改完必须在浏览器里实际走完关键交互路径（日夜双主题、关键状态与窄屏）并跑齐对应自检（`design-lint.cjs`、`palette-check.cjs` 及独立页本地合同测试），不要只看代码或只拍首屏静图交差。
-- **总纲不能顺手改**：要改 `00-design-language.md`，在 PR 描述里写明改了哪几节和理由，等项目负责人看过后由他打 `design-language-approved` 标签（CI 检查 `.github/workflows/design-language-guard.yml` 在那之前一直红）。代理不许自己建或者打这个标签。流程见 `docs/contributing/ui-changes.md`，踩过的坑和怎么评审见 `.agent/skills/ui-system-refactor/references/`。
+- **总纲不能顺手改**：要改 `00-design-language.md`，在 PR 描述里写明改了哪几节和理由，等项目负责人看过后由他打 `design-language-approved` 标签（CI 检查 `.github/workflows/design-language-guard.yml` 在那之前一直红；它只对目标分支是 `main` 的 PR 运行）。代理不许自己建或者打这个标签。流程见 `docs/contributing/ui-changes.md`，踩过的坑和怎么评审见 `.agent/skills/ui-system-refactor/references/`。
 
 ## 架构：跨模块 prompt 不能写死特定游戏 / 功能
 

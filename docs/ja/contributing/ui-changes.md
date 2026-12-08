@@ -17,7 +17,7 @@ UI は一つのデザイン言語に従います。昼は「晴窗」、夜は�
 
 - 変更前後のスクリーンショットまたは録画。昼と夜の両方のテーマ。
 - 仕様の第 5 節にあるセルフチェックのうち実行したもの。コミット、コマンド、結果を書きます。`design-lint.cjs` は PR の CI で実行され、ほかの多くはローカルで実行します。
-- `.github/workflows/unit-test-shards.yml` の実ページのジョブは PR ではスキップされ、マージ後にだけ実行されます。単独ページやデスクトップのウィンドウに関わる変更では、`gh workflow run unit-test-shards.yml --ref 作業ブランチ` でブランチ上で手動実行し、その実行へのリンクを PR に書きます。
+- `.github/workflows/unit-test-shards.yml` の実ページのジョブは PR ではスキップされ、マージ後にだけ実行されます。単独ページやデスクトップのウィンドウに関わる変更では、ブランチ上で一度手動実行し、その実行へのリンクを PR に書きます。このリポジトリのブランチなら `gh workflow run unit-test-shards.yml --ref 作業ブランチ` を使います。fork のブランチなら、fork で Actions を有効にしてから `-R 自分のアカウント/N.E.K.O` を付けます。どちらもできない場合は、PR でメンテナーに実行を頼んでください。
 - 「未検証」の一覧。たとえばデスクトップアプリ、ほかの配色、8 つの UI 言語、ウィンドウがバックグラウンドにあるとき。実行していないチェックを実行したと書かないでください。
 
 ## デザイン仕様を変更する
@@ -25,7 +25,7 @@ UI は一つのデザイン言語に従います。昼は「晴窗」、夜は�
 機能の PR のついでに仕様を変更しないでください。変更にどうしても別のルールが必要なときは、次のようにします。
 
 1. PR の説明に、変更する節、理由、新しいルールが影響する既存の画面を書きます。
-2. チェック **Design spec change needs owner approval label**（`.github/workflows/design-language-guard.yml`）は、PR が `docs/design/ui-overhaul/00-design-language.md` を編集、削除、改名したときに失敗します。ログには差分が触れた節が並びます。
+2. チェック **Design spec change needs owner approval label**（`.github/workflows/design-language-guard.yml`）は、`main` 向けの PR が `docs/design/ui-overhaul/00-design-language.md` を編集、削除、改名したときに失敗します。ログには差分が触れた節が並びます。別のブランチに積み重ねた PR では実行されず、ベースを `main` に変えて再度プッシュしたときに実行されます。
 3. プロジェクト責任者が変更を読み、PR に `design-language-approved` ラベルを付けると、チェックは通ります。**貢献者は、AI エージェントも含め、このラベルを自分で作成したり付けたりしません。**
 4. 仕様の「設計上の決定」には、実際に起きたことだけを書きます。自分のコードを通すためにルールへ例外を足さず、コードの方を直します。
 

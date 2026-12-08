@@ -293,3 +293,17 @@ def test_workflow_is_read_only_and_reads_labels_live():
     assert "github.event.pull_request.labels" not in run
     assert 'git show "origin/${BASE_REF}:scripts/check_design_language_guard.py"' in run
     assert 'python -I "$guard_script" --base "origin/${BASE_REF}"' in run
+
+
+def test_workflow_falls_back_to_the_pr_script_only_when_the_base_lacks_it():
+    # A failed read of an existing base copy (e.g. a blob fetch error in the
+    # blob:none checkout) must fail the step, not silently run the PR's copy.
+    run = next(s for s in _workflow()["jobs"]["design-language-guard"]["steps"] if "run" in s)["run"]
+    assert "set -euo pipefail" in run
+    assert (
+        'base_entry="$(git ls-tree --name-only "origin/${BASE_REF}" '
+        '-- scripts/check_design_language_guard.py)"'
+    ) in run
+    assert 'if [ -n "$base_entry" ]; then' in run
+    assert "if git show" not in run
+    assert "2>/dev/null" not in run

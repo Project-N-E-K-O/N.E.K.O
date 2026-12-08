@@ -17,7 +17,7 @@ Other documents link to the spec instead of copying its rules. Copies drift apar
 
 - Before-and-after screenshots or a recording, for both the day and the night theme.
 - The self-checks from section 5 of the spec that you ran, with the commit, the command, and the result. `design-lint.cjs` runs in PR CI; most other checks run locally.
-- The real-page jobs in `.github/workflows/unit-test-shards.yml` are skipped on pull requests and only run after merge. If your change touches standalone pages or desktop windows, trigger them on your branch with `gh workflow run unit-test-shards.yml --ref your-branch` and link the run.
+- The real-page jobs in `.github/workflows/unit-test-shards.yml` are skipped on pull requests and only run after merge. If your change touches standalone pages or desktop windows, run them once on your branch and link the run. For a branch in this repository: `gh workflow run unit-test-shards.yml --ref your-branch`. For a branch in your fork: enable Actions in the fork, then add `-R your-account/N.E.K.O`. If neither works for you, ask a maintainer in the pull request.
 - A "not verified" list: for example the desktop app, other palettes, all eight UI languages, or the window running in the background. Do not report checks you did not run.
 
 ## Changing the design-language spec
@@ -25,7 +25,7 @@ Other documents link to the spec instead of copying its rules. Copies drift apar
 Do not edit the spec in passing inside a feature pull request. When your change really needs a different rule:
 
 1. In the pull request description, list the sections you change and why, and which existing screens the new rule affects.
-2. The check **Design spec change needs owner approval label** (`.github/workflows/design-language-guard.yml`) fails on any pull request that edits, deletes, or renames `docs/design/ui-overhaul/00-design-language.md`. Its log lists the sections the diff touches.
+2. The check **Design spec change needs owner approval label** (`.github/workflows/design-language-guard.yml`) fails on any pull request to `main` that edits, deletes, or renames `docs/design/ui-overhaul/00-design-language.md`. Its log lists the sections the diff touches. Pull requests stacked on another branch do not run it until their base is changed to `main` and they are pushed again.
 3. The check passes once the project owner has read the change and applied the `design-language-approved` label. **Contributors, including AI agents, never create or apply this label.**
 4. In the "design decisions" part of the spec, record only what actually happened. Do not add an exception to a rule so that your own code passes; change the code instead.
 

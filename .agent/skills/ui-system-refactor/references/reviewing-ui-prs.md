@@ -9,7 +9,7 @@
 ## 一、把页面真的跑起来看
 
 - 改动前、改动后各检出一份：`git worktree add --detach <目录> <提交>`，改动前取 PR 和 main 的分叉点（`git merge-base origin/main <PR 的头>`）。同一个操作脚本在两边各跑一遍，才分得清是 PR 改坏的还是原来就这样。
-- 独立页不用起后端：`tests/frontend/test_standalone_pages_stellar.py` 里的挂页办法（渲染模板、Playwright 发静态文件、接口用假数据应答）可以照抄一份，改成能指向两份检出。首页一圈的面板用 `docs/design/ui-overhaul/tools/probe.cjs`。
+- 独立页不用起后端：`tests/frontend/test_standalone_pages_stellar.py` 里的挂页办法（渲染模板、Playwright 发静态文件、接口用假数据应答）可以照抄一份，改成能指向两份检出。首页一圈的面板用 `docs/design/ui-overhaul/tools/probe.cjs`：它固定连本机 48911 端口的后端，拍改动前和改动后之间要把后端换成从对应那份检出起的，否则两组截图来自同一个版本。
 - 要试的操作：接口报错、很慢、不回；连点、双击；只用键盘走一遍；八种语言乘实际窗口尺寸；窗口在后台或被遮住时（动画帧和过渡结束事件不来）。
 - 改了全局的样式库（`static/css/neko-ui.css`）或工厂（`static/neko-ui.js`）、`static/common_dialogs.js` 这类共用文件的，要在没迁移的页面（首页、聊天窗）上单独试，不只看 PR 自己的页面。
 - 日夜都要量：夜间的 `static/css/dark-mode.css` 有针对所有按钮、滑条、滚动条的全局规则，日间对了不等于夜间对。黑金这类未启用的配色也看一眼。

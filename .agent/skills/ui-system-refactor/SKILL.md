@@ -9,7 +9,7 @@ Project N.E.K.O. 的权威界面规范是仓库文档 [`docs/design/ui-overhaul/
 
 > 旧版 V1.0 的「胶囊 50px + 20 层 text-shadow 描边 + 写死品牌蓝」规范已过时，**不要再套用**。
 
-**总纲不能顺手改。** 要改 `00-design-language.md`，在 PR 描述里写明改了哪几节、为什么改，等项目负责人看过后由他给 PR 打 `design-language-approved` 标签；在那之前 CI 的「Design spec change needs owner approval label」一直是红的。代理不许自己建或者打这个标签。流程见贡献文档「界面改动」一页（`docs/contributing/ui-changes.md`）。
+**总纲不能顺手改。** 要改 `00-design-language.md`，在 PR 描述里写明改了哪几节、为什么改，等项目负责人看过后由他给 PR 打 `design-language-approved` 标签；在那之前 CI 的「Design spec change needs owner approval label」一直是红的（这个检查只对目标分支是 `main` 的 PR 运行）。代理不许自己建或者打这个标签。流程见贡献文档「界面改动」一页（`docs/contributing/ui-changes.md`）。
 
 动手前先看 [界面 PR 里踩过的坑](references/pr-pitfalls.md)：#4619、#4629 实际出过的问题，#4629 把 #4619 的坑又踩了一遍。评审别人的界面 PR 照 [界面 PR 怎么评审](references/reviewing-ui-prs.md) 做。
 
@@ -67,7 +67,7 @@ Project N.E.K.O. 的权威界面规范是仓库文档 [`docs/design/ui-overhaul/
 - **玻璃层级**：一块面板最多一种晴空（`.nk-glass--sky`）；独立页面用 `.nk-glass--ice` 做画布，晴空只留在页头或侧栏，卡片用 `.nk-card`。
 - **通用弹窗兼容 Theme Studio**：改 `.modal-overlay` / `.modal-dialog` 样式时，必须保留 `--nts-overlay-bg` / `--nts-modal-radius` / `--nts-modal-bg` / `--nts-modal-text` 优先回退到 `--nk-*`，且**不要覆写** `.modal-overlay` 的顶层 `z-index`（避免被 driver.js 新手引导层遮住）。
 - **动画与层叠陷阱**：含自定义下拉菜单的卡片用 `animation-fill-mode: backwards`（不要用 `both` / `forwards` 残留 `transform` 制造低层 stacking context 挡住菜单）；全屏遮罩只淡入不做 `nk-rise` 位移（避免顶部露缝），只让内部卡片做 `nk-rise`。
-- **字体与高对比度**：字重仅用 `300 / 400 / 500`（24px 以上大字可用 `300`，24px 以下界面文字用 `400`，需要强调的小字用 `500`，严禁 `>= 600`）；字号仅用七档（`12 / 13 / 15 / 17 / 22 / 30 / 42`）；字距统一乘 `var(--nk-ls, 1)`，等宽 ID 设 `letter-spacing: 0`；自定义滑块/控件必须补 `@media (forced-colors: active)` 规则。
+- **字体与高对比度**：字体、字号、字重、字距按总纲 2.6，这里不另抄。总纲里没有的两条：等宽的 ID 设 `letter-spacing: 0`；自定义滑块/控件要补 `@media (forced-colors: active)` 规则。
 
 ## 四、提交前必跑自检与交互态视觉验收
 

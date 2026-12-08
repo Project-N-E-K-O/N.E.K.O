@@ -70,9 +70,15 @@ jobs:
           # the check it is judged by. It lives inside scripts/ so REPO_ROOT
           # stays the checkout root. The PR that first adds the script has
           # no base copy yet and runs its own.
+          # Existence is decided from the tree alone (trees are in the
+          # blob:none checkout; blobs are fetched on demand). When the base
+          # has the script, failing to read it fails the step instead of
+          # falling back to the PR's copy.
           tmp_guard_script="scripts/.base_check_design_language_guard.$$.py"
           trap 'rm -f "$tmp_guard_script"' EXIT
-          if git show "origin/${BASE_REF}:scripts/check_design_language_guard.py" > "$tmp_guard_script" 2>/dev/null; then
+          base_entry="$(git ls-tree --name-only "origin/${BASE_REF}" -- scripts/check_design_language_guard.py)"
+          if [ -n "$base_entry" ]; then
+            git show "origin/${BASE_REF}:scripts/check_design_language_guard.py" > "$tmp_guard_script"
             guard_script="$tmp_guard_script"
           fi
           python -I "$guard_script" --base "origin/${BASE_REF}"

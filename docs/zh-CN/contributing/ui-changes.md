@@ -17,7 +17,7 @@
 
 - 改动前后的截图或录屏，日间、夜间都要有。
 - 跑了总纲第五节里的哪些自查：在哪个提交上、什么命令、结果。`design-lint.cjs` 在 PR 的 CI 里跑，其余大多在本地跑。
-- `.github/workflows/unit-test-shards.yml` 里的真页面任务在 PR 上是跳过的，合并后才跑。改到独立页或桌面端窗口的，用 `gh workflow run unit-test-shards.yml --ref 你的分支` 在分支上手动跑一次，把运行链接写进描述。
+- `.github/workflows/unit-test-shards.yml` 里的真页面任务在 PR 上是跳过的，合并后才跑。改到独立页或桌面端窗口的，在分支上手动跑一次，把运行链接写进描述。分支在本仓库里的：`gh workflow run unit-test-shards.yml --ref 你的分支`。分支在你的 fork 里的：先在 fork 里启用 Actions，再加上 `-R 你的账号/N.E.K.O`。两样都做不到的，在 PR 里请维护者跑。
 - 「没验证的」一节：比如没在桌面端试、没看别的配色、没过八种语言、没试窗口在后台。没跑过的检查不要写成跑过。
 
 ## 改设计总纲
@@ -25,7 +25,7 @@
 不在功能 PR 里顺手改总纲。改动确实需要换一条规矩时：
 
 1. 在 PR 描述里写明改了总纲的哪几节、为什么改、会影响到哪些现有界面。
-2. 检查 **Design spec change needs owner approval label**（`.github/workflows/design-language-guard.yml`）在 PR 改动、删除或改名 `docs/design/ui-overhaul/00-design-language.md` 时变红，日志里列出改到的小节。
+2. 检查 **Design spec change needs owner approval label**（`.github/workflows/design-language-guard.yml`）在目标分支是 `main` 的 PR 改动、删除或改名 `docs/design/ui-overhaul/00-design-language.md` 时变红，日志里列出改到的小节。叠在别的分支上的 PR 不跑它，要等目标分支改回 `main`、再推一次才会跑。
 3. 项目负责人看过这处改动、给 PR 打上 `design-language-approved` 标签后，检查变绿。**提交者，包括 AI 代理，不许自己建或者打这个标签。**
 4. 总纲的「设计决定」里只写真的发生过的事。不为了让自己的代码合规去给规矩开例外，要改的是代码。
 

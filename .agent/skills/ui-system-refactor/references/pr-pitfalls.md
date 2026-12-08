@@ -181,7 +181,7 @@
 **把总纲夹在功能 PR 里改**
 - 现象：#4629 是 44 个文件的功能 PR，里面顺手改了总纲：加了一节、加了三条「设计决定」，改动是评审专门去比对才发现的。
 - 为什么错：总纲是全产品共用的一份规矩，改它的影响比一个页面大得多，要项目负责人单独看过。
-- 正确做法：功能 PR 不顺手改总纲。必须改的，在 PR 描述里写明改了哪几节、为什么，等项目负责人看过后由他打 `design-language-approved` 标签；CI 的检查「Design spec change needs owner approval label」会一直红到标签打上。代理不许自己建或者打这个标签。流程见贡献文档「界面改动」一页（`docs/contributing/ui-changes.md`）。
+- 正确做法：功能 PR 不顺手改总纲。必须改的，在 PR 描述里写明改了哪几节、为什么，等项目负责人看过后由他打 `design-language-approved` 标签；CI 的检查「Design spec change needs owner approval label」会一直红到标签打上（只对目标分支是 `main` 的 PR 运行）。代理不许自己建或者打这个标签。流程见贡献文档「界面改动」一页（`docs/contributing/ui-changes.md`）。
 
 **「设计决定」里写了没发生过的事**
 - 现象：「设计决定」里写了「多轮真机验收」，PR 描述里却写着没在桌面端跑过。
