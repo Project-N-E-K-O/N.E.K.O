@@ -246,6 +246,7 @@ def _mount_page(
     cloudsave_summary: dict | None = None,
     api_providers: dict | None = None,
     keep_voice_guide_open: bool = False,
+    theater_active_session: dict | None = None,
 ) -> None:
     spec = PAGE_SPECS[page_key]
     html = TEMPLATES.get_template(spec["template"]).render(**spec["context"])
@@ -271,12 +272,17 @@ def _mount_page(
         if path == "/api/theater-numeric/stories":
             payload = THEATER_STORIES
         elif path == "/api/theater-numeric/session/active":
-            route.fulfill(
-                status=404,
-                content_type="application/json",
-                body=json.dumps({"ok": False, "reason": "numeric_session_not_found"}),
-            )
-            return
+            if theater_active_session is not None:
+                payload = {"ok": True, "resumed": True, "session": theater_active_session}
+            else:
+                route.fulfill(
+                    status=404,
+                    content_type="application/json",
+                    body=json.dumps({"ok": False, "reason": "numeric_session_not_found"}),
+                )
+                return
+        elif theater_active_session is not None and path.startswith("/api/theater-numeric/session/"):
+            payload = {"ok": True, "session": theater_active_session}
         elif path == "/api/theater-numeric/memory/archives":
             payload = THEATER_MEMORIES
         elif path == "/api/cloudsave/summary":
@@ -1032,14 +1038,44 @@ def test_voice_identity_state_driven_nudge_guides_prepare_repair_and_clears_when
         "nudges": ["voice-identity-retry"],
     }
 
-    # 5. Open <details> releases ::details-content overflow after transition settles so focus rings
-    #    are not clipped, and Korean single curly quotes highlight cleanly + ko.json matches its button label.
-    page.evaluate("() => { document.getElementById('voice-identity-resource-details').open = true; }")
-    page.wait_for_timeout(420)
+    # 5. <details> ::details-content stays clipped throughout open/close size transitions and
+    #    releases overflow: visible once open settles so focus rings are not clipped;
+    #    Korean single curly quotes highlight cleanly + ko.json matches its button label;
+    #    voice_identity.js render() updates readiness.controls() before renderProfile().
+    details_open_mid = page.evaluate(
+        """async () => {
+            const details = document.getElementById('voice-identity-resource-details');
+            details.open = true;
+            await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+            const anims = details.getAnimations({ subtree: true }).filter((a) => a.transitionProperty);
+            anims.forEach((a) => {
+                a.pause();
+                const dur = Number(a.effect && a.effect.getComputedTiming().duration) || 360;
+                a.currentTime = dur * 0.5;
+            });
+            const overflowMidOpen = getComputedStyle(details, '::details-content').overflow;
+            anims.forEach((a) => a.play());
+            return overflowMidOpen;
+        }"""
+    )
+    assert details_open_mid == "clip"
+    page.wait_for_function(
+        "() => getComputedStyle(document.getElementById('voice-identity-resource-details'), '::details-content').overflow === 'visible'"
+    )
     details_and_ko = page.evaluate(
-        """() => {
+        """async () => {
             const details = document.getElementById('voice-identity-resource-details');
             const overflowOpen = getComputedStyle(details, '::details-content').overflow;
+            details.open = false;
+            await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+            const closeAnims = details.getAnimations({ subtree: true }).filter((a) => a.transitionProperty);
+            closeAnims.forEach((a) => {
+                a.pause();
+                const dur = Number(a.effect && a.effect.getComputedTiming().duration) || 360;
+                a.currentTime = dur * 0.5;
+            });
+            const overflowMidClose = getComputedStyle(details, '::details-content').overflow;
+            closeAnims.forEach((a) => a.play());
             const probe = document.createElement('p');
             probe.setAttribute('data-nk-highlight-refs', '');
             probe.textContent = '리소스가 없습니다. ‘리소스 복구’를 선택하세요.';
@@ -1049,16 +1085,20 @@ def test_voice_identity_state_driven_nudge_guides_prepare_repair_and_clears_when
             const koRefText = koRef ? koRef.textContent : '';
             const koPreserved = probe.textContent === '리소스가 없습니다. ‘리소스 복구’를 선택하세요.';
             probe.remove();
-            return { overflowOpen, koRefText, koPreserved };
+            return { overflowOpen, overflowMidClose, koRefText, koPreserved };
         }"""
     )
     assert details_and_ko == {
         "overflowOpen": "visible",
+        "overflowMidClose": "clip",
         "koRefText": "‘리소스 복구’",
         "koPreserved": True,
     }
     ko_locale = json.loads((ROOT / "static" / "locales" / "ko.json").read_text(encoding="utf-8"))["voiceIdentity"]
     assert ko_locale["resourcePrepare"] in ko_locale["setupGuideResources"]
+    vi_src = (ROOT / "static" / "js" / "voice_identity.js").read_text(encoding="utf-8")
+    render_block = vi_src.split("function render() {", 1)[1].split("}", 1)[0]
+    assert render_block.index("readiness.controls()") < render_block.index("renderProfile()")
 
 
 @pytest.mark.frontend
@@ -1509,28 +1549,71 @@ def test_cloudsave_groupcard_alignment_and_empty_local_vs_workshop_conflict(page
     assert metrics["kvRowCount"] >= 6
     assert metrics["allActionsUseNkBtn"] is True
 
-    # Collapsing an expanded character row must animate smoothly (no 0ms snap-shut).
-    page.wait_for_timeout(420)
-    open_h = page.evaluate("() => Math.round(document.querySelector('.cloudsave-item-details').getBoundingClientRect().height)")
-    page.locator(".cloudsave-item-header").first.click()
-    page.wait_for_timeout(120)
-    mid_collapse = page.evaluate(
+    # Collapsing and reopening a character row must animate smoothly with deterministic Web Animations
+    # sampling (no fixed timeout races) and keep overflow: clip throughout the size transition while
+    # restoring overflow: visible once open finishes.
+    page.wait_for_function(
         """() => {
             const d = document.querySelector('.cloudsave-item-details');
-            return {
-                hidden: d.hidden,
-                disp: getComputedStyle(d).display,
-                h: Math.round(d.getBoundingClientRect().height),
-                op: parseFloat(getComputedStyle(d).opacity),
-            };
+            return d && !d.hidden && getComputedStyle(d).overflow === 'visible'
+                && d.getAnimations().filter((a) => a.transitionProperty).length === 0;
         }"""
     )
+    open_h = page.evaluate(
+        "() => Math.round(document.querySelector('.cloudsave-item-details').getBoundingClientRect().height)"
+    )
+    mid_collapse = page.evaluate(
+        """async () => {
+            const header = document.querySelector('.cloudsave-item-header');
+            const d = document.querySelector('.cloudsave-item-details');
+            header.click();
+            await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+            const anims = d.getAnimations().filter((a) => a.transitionProperty);
+            anims.forEach((a) => {
+                a.pause();
+                const dur = Number(a.effect && a.effect.getComputedTiming().duration) || 360;
+                a.currentTime = dur * 0.5;
+            });
+            const cs = getComputedStyle(d);
+            const snap = {
+                hidden: d.hidden,
+                disp: cs.display,
+                h: Math.round(d.getBoundingClientRect().height),
+                op: parseFloat(cs.opacity),
+                ov: cs.overflow,
+                animCount: anims.length,
+            };
+            anims.forEach((a) => a.play());
+            return snap;
+        }"""
+    )
+    assert mid_collapse["animCount"] >= 2
     assert mid_collapse["hidden"] is True
     assert mid_collapse["disp"] == "block"
     assert 0 < mid_collapse["h"] < open_h
     assert 0 < mid_collapse["op"] < 1
-    page.wait_for_timeout(320)
-    assert page.evaluate("() => getComputedStyle(document.querySelector('.cloudsave-item-details')).display") == "none"
+    assert mid_collapse["ov"] == "clip"
+    page.wait_for_function("() => getComputedStyle(document.querySelector('.cloudsave-item-details')).display === 'none'")
+
+    mid_reopen_ov = page.evaluate(
+        """async () => {
+            const header = document.querySelector('.cloudsave-item-header');
+            const d = document.querySelector('.cloudsave-item-details');
+            header.click();
+            await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+            const anims = d.getAnimations().filter((a) => a.transitionProperty);
+            anims.forEach((a) => {
+                a.pause();
+                const dur = Number(a.effect && a.effect.getComputedTiming().duration) || 360;
+                a.currentTime = dur * 0.5;
+            });
+            const ov = getComputedStyle(d).overflow;
+            anims.forEach((a) => a.play());
+            return ov;
+        }"""
+    )
+    assert mid_reopen_ov == "clip"
+    page.wait_for_function("() => getComputedStyle(document.querySelector('.cloudsave-item-details')).overflow === 'visible'")
 
     # Two distinct Steam Workshop items sharing the same character name must also show the conflict note.
     workshop_id_conflict = {
@@ -1612,5 +1695,52 @@ def test_theater_detail_meta_no_clip_and_nk_button_motion_and_focus(page: Page) 
     assert modal_check == {"deleteAnim": "none", "deleteDanger": True, "confirmDanger": True}
     page.locator("#theater-modal-cancel").click()
     page.wait_for_selector("#theater-modal[hidden]", state="attached")
+
+    # Active session: End button deepens soft danger fill on hover in light theme (no white washout),
+    # and Continue keeps its lit gradient intact + stays visibly bright during its click wash even while busy/disabled.
+    _mount_page(
+        page,
+        "theater",
+        theme="light",
+        viewport=(1180, 780),
+        theater_active_session={
+            "session_id": "sess-active-1",
+            "story_package_id": "story-1",
+            "revision": 1,
+            "lifecycle_revision": 1,
+            "status": "active",
+            "continuation_allowed": True,
+        },
+        ready_selector="#theater-end-btn:not([hidden])",
+    )
+    end_idle_bg = page.evaluate("() => getComputedStyle(document.getElementById('theater-end-btn')).backgroundColor")
+    page.locator("#theater-end-btn").hover()
+    page.wait_for_function(
+        "(idleBg) => getComputedStyle(document.getElementById('theater-end-btn')).backgroundColor !== idleBg",
+        arg=end_idle_bg,
+    )
+    page.locator("#theater-continue-btn").click()
+    continue_click = page.evaluate(
+        """() => {
+            const btn = document.getElementById('theater-continue-btn');
+            const cs = getComputedStyle(btn);
+            return {
+                isJustLit: btn.classList.contains('is-just-lit'),
+                disabled: btn.disabled,
+                opacity: parseFloat(cs.opacity),
+                anim: cs.animationName,
+                afterAnim: getComputedStyle(btn, '::after').animationName,
+                bgSize: cs.backgroundSize,
+                statusKey: document.getElementById('theater-selector-status').getAttribute('data-i18n'),
+            };
+        }"""
+    )
+    assert continue_click["isJustLit"] is True
+    assert continue_click["disabled"] is True
+    assert continue_click["opacity"] >= 0.8
+    assert continue_click["anim"] == "nk-wash"
+    assert continue_click["afterAnim"] == "nk-twinkle"
+    assert continue_click["bgSize"].endswith("100% 100%")
+    assert continue_click["statusKey"] == "theater.loading"
 
 

@@ -734,7 +734,8 @@
         var continueCharacterEpoch = characterEpoch;
         var continueStoryId = state.storyId;
         var continueSelectionEpoch = ++storySelectionEpoch;
-        setBusy(true);
+        setBusy(true); setFeedback('');
+        setStatus('theater.loading', '正在准备舞台...');
         try {
             var result = kind === 'paused'
                 ? await requestJson(api.resume + '?claim_activity=false', { method: 'POST', body: {
@@ -752,6 +753,7 @@
         } catch (_) {
             if (continueCharacterEpoch !== characterEpoch || continueStoryId !== state.storyId || continueSelectionEpoch !== storySelectionEpoch) return;
             setFeedback(t('theater.continueFailed', '继续演出失败，请重试。'), true);
+            setStatus('theater.failed', '出错了');
         }
         finally { setBusy(false); }
     }

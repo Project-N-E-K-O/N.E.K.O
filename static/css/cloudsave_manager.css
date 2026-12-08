@@ -474,7 +474,7 @@ body.nk-standalone-page .cloudsave-name-note-summary:focus-visible {
     opacity var(--nk-t-base) var(--nk-ease),
     padding-top var(--nk-t-base) var(--nk-ease),
     border-top-color var(--nk-t-base) var(--nk-ease),
-    overflow var(--nk-t-base) allow-discrete,
+    overflow 0s var(--nk-t-base) allow-discrete,
     display var(--nk-t-base) allow-discrete;
 }
 
@@ -496,6 +496,12 @@ body.nk-standalone-page .cloudsave-name-note-summary:focus-visible {
   border-top-color: transparent;
   overflow: clip;
   pointer-events: none;
+  transition: block-size var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-base) var(--nk-ease),
+    padding-top var(--nk-t-base) var(--nk-ease),
+    border-top-color var(--nk-t-base) var(--nk-ease),
+    overflow 0s allow-discrete,
+    display var(--nk-t-base) allow-discrete;
 }
 
 /* ---------- 展开详情双栏本地 / 云端状态：单一整合面板 + .nk-kv 细线键值行 ---------- */
@@ -685,5 +691,10 @@ body.nk-standalone-page .cloudsave-name-note-summary:focus-visible {
   .cloudsave-group,
   .cloudsave-item-details:not([hidden]) {
     animation: none !important;
+  }
+
+  .cloudsave-item-details,
+  .cloudsave-item-details[hidden] {
+    transition: none !important;
   }
 }

@@ -588,6 +588,10 @@ min-height:0}
   padding: 0 26px;
 }
 
+.theater-detail-actions #theater-end-btn:not([hidden]) {
+  animation: nk-content-swap var(--nk-t-base) var(--nk-ease) backwards;
+}
+
 .theater-detail-actions #theater-delete-btn {
   margin-inline-start: auto;
 }
@@ -963,6 +967,7 @@ min-height:0}
   .theater-detail-content.is-switching .theater-hero,
   .theater-detail-content.is-switching .theater-dossier-card,
   .theater-detail-content.is-switching .theater-memory-card,
+  .theater-detail-actions #theater-end-btn:not([hidden]),
   .theater-story-card.is-just-lit,
   .theater-story-card.is-just-lit::before,
   .theater-story-card.is-just-lit::after,

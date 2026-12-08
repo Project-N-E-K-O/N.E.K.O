@@ -711,7 +711,7 @@
   border: var(--nk-stroke) solid transparent;
   font: 500 var(--nk-fs-md)/1 var(--nk-font); letter-spacing: calc(var(--nk-ls, 1) * .12em); text-indent: calc(var(--nk-ls, 1) * .06em);
   white-space: nowrap; user-select: none;
-  transition: transform var(--nk-t-fast) var(--nk-ease), filter var(--nk-t-base) var(--nk-ease), background-color var(--nk-t-base), border-color var(--nk-t-base), color var(--nk-t-base), box-shadow var(--nk-t-base);
+  transition: transform var(--nk-t-fast) var(--nk-ease), filter var(--nk-t-base) var(--nk-ease), opacity var(--nk-t-base) var(--nk-ease), background-color var(--nk-t-base), border-color var(--nk-t-base), color var(--nk-t-base), box-shadow var(--nk-t-base);
 }
 :root .nk-btn > span { text-box: trim-both cap alphabetic; }   /* 按钮里图标和字并排：见「同一行里的对齐」 */
 /* 悬停：变亮一点，不位移（夜间是边和字亮一档）。按下：缩到 --nk-press，不改圆角 */
@@ -721,6 +721,7 @@
 :root .nk-btn--primary:hover { box-shadow: var(--nk-hover-ring), var(--nk-lit-shadow), var(--nk-lit-glow); }
 :root .nk-btn--primary:active { box-shadow: var(--nk-press-glow), var(--nk-lit-shadow), var(--nk-lit-glow); }
 :root .nk-btn[disabled] { opacity: .45; pointer-events: none; }
+:root .nk-btn--primary.is-just-lit[disabled] { opacity: .88; }
 :root .nk-btn--sm { height: 32px; padding: 0 14px; font-size: var(--nk-fs-sm); --nk-btn-r: 16px; }
 :root .nk-btn--lg { height: 48px; padding: 0 28px; font-size: var(--nk-fs-lg); --nk-btn-r: 24px; }
 :root .nk-btn--block { display: flex; width: 100%; }
@@ -744,9 +745,13 @@
   color: var(--nk-tonal-ink, var(--nk-primary-ink));
   background: var(--nk-primary-soft);
 }
+:root .nk-btn--tonal:hover { background: color-mix(in srgb, var(--nk-primary) 28%, transparent); filter: none; }
+:root .nk-btn--tonal:active { background: color-mix(in srgb, var(--nk-primary) 34%, transparent); filter: none; }
 :root .nk-btn--ghost { color: var(--nk-ink-2); }
 :root .nk-btn--ghost:hover { background: var(--nk-primary-soft); filter: none; box-shadow: none; }
 :root .nk-btn--danger { color: var(--nk-danger); background: var(--nk-danger-soft); border-color: transparent; }
+:root .nk-btn--danger:hover { background: color-mix(in srgb, var(--nk-danger) 20%, transparent); filter: none; }
+:root .nk-btn--danger:active { background: color-mix(in srgb, var(--nk-danger) 26%, transparent); filter: none; }
 
 /* 圆形图标按钮 */
 :root .nk-iconbtn {
@@ -1645,20 +1650,26 @@
   0%, 91%, 100% { transform: scale(1); filter: drop-shadow(0 0 .7px var(--nk-star-rim)) drop-shadow(0 0 .7px var(--nk-star-rim)) drop-shadow(0 0 0 transparent); }
   95% { transform: scale(1.7); filter: drop-shadow(0 0 .7px var(--nk-star-rim)) drop-shadow(0 0 .7px var(--nk-star-rim)) drop-shadow(0 0 6px var(--nk-star)); }
 }
-/* 原生 <details> 平滑展开收起（Chromium 131+ ::details-content + 内容淡入兜底），全站 .nk 容器自动收益 */
+/* 原生 <details> 平滑展开收起（Chromium 131+ ::details-content），全站 .nk 容器自动收益。
+   收起目标立即裁剪（overflow 0s），展开目标在尺寸过渡结束后再放开 overflow: visible，
+   避免收起或展开途中内容溢出覆盖后续兄弟元素，同时保证完全展开后的按钮焦点环不被裁切。 */
 .nk details::details-content {
   block-size: 0;
   opacity: 0;
   overflow: clip;
   transition: block-size var(--nk-t-base) var(--nk-ease),
     opacity var(--nk-t-fast) var(--nk-ease),
-    overflow var(--nk-t-base) allow-discrete,
+    overflow 0s allow-discrete,
     content-visibility var(--nk-t-base) allow-discrete;
 }
 .nk details[open]::details-content {
   block-size: auto;
   opacity: 1;
   overflow: visible;
+  transition: block-size var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-fast) var(--nk-ease),
+    overflow 0s var(--nk-t-base) allow-discrete,
+    content-visibility var(--nk-t-base) allow-discrete;
 }
 /* 单按钮待办引导（.nk-nudge）：仅用于页面当前唯一需要用户执行的主按钮（.nk-btn--primary），
    严格遵守「两个主题用不同种类的动作」：
@@ -1739,6 +1750,13 @@
   /* 这一下期间只留字色的过渡，而且晚一点开始：晴窗里渐变是从左边铺过来的，字要等它铺到了再变白，不然白字先落在还没点亮的底上看不见
      （星辉里 --nk-t-lit 只有 90 毫秒，等于立刻）。亮度、柔光不做过渡：它们是跟着 --nk-flare 逐帧算出来的，再套一层过渡会慢半拍 */
   transition: color calc(var(--nk-t-lit) * .3) ease calc(var(--nk-t-lit) * .4), transform var(--nk-t-fast) var(--nk-ease) !important;
+}
+/* 已经处于点亮态的主按钮被点击时，保留底层完整 --nk-lit 渐变（避免白字短暂落在空白底上），
+   由同源 nk-wash 的 90deg 水平柔光完整漫过按钮表面，星辉则照常走 nk-flare + 迸星芒 + 散开星点。 */
+:root :is(.nk-btn--primary, .modal-btn-primary).is-just-lit {
+  background-size: calc(var(--nk-wash-front-w) * 1.6) 100%, 100% 100% !important;
+  background-position: calc(var(--nk-wash) * 100% + (var(--nk-wash) - .5) * var(--nk-wash-front-w) * 1.6) 0, 0 0 !important;
+  transition: opacity var(--nk-t-base) var(--nk-ease), transform var(--nk-t-fast) var(--nk-ease) !important;
 }
 
 /* 面板的外壳出现时的那一层：盖在面板上面、不接鼠标，播完就看不见了。
@@ -1834,7 +1852,8 @@
   .nk-surface-enter, .nk-surface-leave { animation-duration: 0.01ms !important; }
   .is-just-lit, .is-just-lit::before, .is-just-lit::after, .is-just-unlit, .is-just-unlit::before, .is-just-unlit::after, .nk-glass--breathe::before,
   .nk-shell-enter::after, .nk-streak-enter::after, .nk-titlebar__title .nk-star, .nk-star--idle, .nk-nudge, .nk-nudge::after, .nk-status-dot--ok { animation: none !important; }
-  .nk details::details-content { transition-duration: 0.01ms !important; }
+  .nk details::details-content,
+  .nk details[open]::details-content { transition-duration: 0.01ms !important; transition-delay: 0s !important; }
   .nk *, .nk *::before, .nk *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
   .nk-switch, .nk-switch::before, .nk-switch::after, .nk-slider, .nk-mutebtn, .nk-volume__value, .nk-btn, .nk-btn::after, .nk-starcorner::after, .nk-tile, .nk-seg > button, .nk-track::after, .nk-track > button, .nk-track > button::before, .nk-track > button::after, .nk-pawmark, .nk-pawmark::after, .nk-check, .nk-scrollhint__fade, .nk-scrollhint__arrow, .nk-scrollhint__more {
     transition-duration: 0.01ms !important; animation: none !important;

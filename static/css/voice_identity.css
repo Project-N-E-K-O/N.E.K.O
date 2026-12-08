@@ -624,8 +624,7 @@ select {
     margin-top var(--nk-t-base) var(--nk-ease),
     padding-top var(--nk-t-base) var(--nk-ease),
     border-top-color var(--nk-t-base) var(--nk-ease),
-    overflow var(--nk-t-base) allow-discrete,
-    display var(--nk-t-base) allow-discrete;
+    overflow 0s var(--nk-t-base) allow-discrete;
 }
 
 .resource-card > .readiness-card {
@@ -659,6 +658,13 @@ select {
   border-top-color: transparent;
   overflow: clip;
   pointer-events: none;
+  transition: block-size var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-base) var(--nk-ease),
+    margin-top var(--nk-t-base) var(--nk-ease),
+    padding-top var(--nk-t-base) var(--nk-ease),
+    border-top-color var(--nk-t-base) var(--nk-ease),
+    overflow 0s allow-discrete,
+    display var(--nk-t-base) allow-discrete;
 }
 
 .input-card-heading,
@@ -2002,6 +2008,8 @@ body.nk-standalone-page .voice-identity-guide-notes > summary:focus-visible {
   .voice-identity-guide-dialog::backdrop,
   .resource-complete-dialog,
   .resource-complete-dialog::backdrop,
+  .readiness-card,
+  .resource-card > .readiness-card[hidden],
   .status-dot,
   .resource-card,
   .resource-summary,

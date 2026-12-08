@@ -829,9 +829,9 @@
     }
 
     function render() {
+        if (readiness) readiness.controls();
         renderProfile();
         renderEnrollment();
-        if (readiness) readiness.controls();
     }
 
     async function ensureMicrophone() {
