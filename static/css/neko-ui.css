@@ -173,8 +173,8 @@
 
   /* 主色（实色）：给细线和字。组件只引用 --nk-primary*，不直接写蓝或金 */
   --nk-primary: #40c5f1;                   /* 档位走过的一段、焦点光圈 */
-  --nk-primary-ink: #2a74b4;               /* 调：主色的字（美术是 #3a86c5 / #427fb8）。按次按钮的浅底量到 4.5 以上 */
-  --nk-primary-ink-base: #2a74b4;          /* 同上。晴空玻璃里会把 --nk-primary-ink 换成图标色，卡片再用这个换回来 */
+  --nk-primary-ink: #215f97;               /* 调：主色的字（美术是 #3a86c5 / #427fb8）。按浅底按钮在内容卡、冰晶上的底量到 4.5 以上 */
+  --nk-primary-ink-base: #215f97;       /* 同上。晴空玻璃里会把 --nk-primary-ink 换成图标色，卡片再用这个换回来 */
   --nk-icon: #3a86c5;                      /* 美术：晴空玻璃上的图标、圆钮里的图标（不是文字，3:1 就够） */
   --nk-primary-soft: rgb(64 197 241 / .18);
   --nk-on-primary: var(--nk-on-lit);       /* 旧名字：现在点亮的东西上面都用 --nk-on-lit */
@@ -241,7 +241,7 @@
 
   --nk-ok: #0f7550;      --nk-ok-soft: rgb(31 158 110 / .14);
   --nk-warn: #8f5606;    --nk-warn-soft: rgb(230 160 40 / .18);
-  --nk-danger: #c22946;  --nk-danger-soft: rgb(214 58 87 / .12);
+  --nk-danger: #b02240;  --nk-danger-soft: rgb(214 58 87 / .12);   /* 调：危险按钮的字压在自己的浅底上，按晴空、冰晶、内容卡量到 4.5 以上 */
   --nk-badge: #ff4d70;
   /* 状态点（头像角上的小圆点）：在线、等待或离开、离线。日夜同一组 */
   --nk-dot-ok: #32c777;  --nk-dot-warn: #f4b53d;  --nk-dot-off: #aab4c7;
@@ -735,6 +735,17 @@
 :root .nk-btn--ghost { color: var(--nk-ink-2); }
 :root .nk-btn--ghost:hover { background: var(--nk-primary-soft); filter: none; box-shadow: none; }
 :root .nk-btn--danger { color: var(--nk-danger); background: var(--nk-danger-soft); border-color: transparent; }
+/* 禁用的主按钮不点亮：点亮是「开着、可用、本屏最重要的那一个」，点不了的东西不该亮着。和禁用的次要按钮一个样子
+   （抬起一层的底、细边、主色的字、整颗 .45），角上没有星，右上角恢复圆角。正在执行中的（刚被点亮、aria-busy、is-loading）不算，保持点亮。
+   选择器带 :root：要压过上面右上角直角的 !important，夜间还要压过 dark-mode.css 里给所有按钮的规则 */
+:root .nk-btn--primary[disabled]:not(.is-just-lit):not([aria-busy="true"]):not(.is-loading) {
+  background: var(--nk-surface-2);
+  color: var(--nk-primary-ink-base);
+  border-color: var(--nk-edge);
+  box-shadow: none;
+  border-top-right-radius: var(--nk-btn-r) !important;
+}
+:root .nk-btn--primary[disabled]:not(.is-just-lit):not([aria-busy="true"]):not(.is-loading)::after { display: none; }
 
 /* 圆形图标按钮 */
 :root .nk-iconbtn {
