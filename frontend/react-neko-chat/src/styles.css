@@ -4426,7 +4426,8 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   height: var(--compact-frame-h);
   box-sizing: border-box;
   isolation: isolate;
-  border: var(--nk-stroke) solid var(--chat-theme-composer-edge, var(--nk-line-strong));
+  /* 描边粗细带兜底：没加载样式库的页面（主题包预览）里整条 border 也不能失效，主题包的描边色要落得上 */
+  border: var(--nk-stroke, 1px) solid var(--chat-theme-composer-edge, var(--nk-line-strong));
   border-radius: var(--compact-radius);
   corner-shape: var(--chat-theme-corner-shape, round);
   background: none;
@@ -4520,12 +4521,15 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   outline-offset: 5px;
 }
 
-/* 被裁在玻璃圆角里的一层：附件、抽屉、打字框 */
+/* 被裁在玻璃圆角里的一层：附件、抽屉、打字框。
+   用 clip 不用 hidden：hidden 的盒子还能被浏览器滚动，条贴着窗口下沿时打字框一长高，
+   浏览器为了露出光标会把这一层往上滚（实测 68px），玻璃长好以后也不滚回来，字就错开一行 */
 .compact-chat-surface-clip {
   position: absolute;
   inset: 0;
   border-radius: inherit;
   overflow: hidden;
+  overflow: clip;
 }
 
 /* 毛线球右边那道细竖线 */
@@ -4666,9 +4670,10 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   display: none;
 }
 
-/* 「回车发送，Shift+回车换行」不再占着这一行（挪到右边圆钮的悬停提示里）；她的话留在底下当底 */
+/* 「回车发送，Shift+回车换行」不再占着这一行（挪到右边圆钮的悬停提示里）；她的话留在底下当底。
+   templates/chat.html 用 !important 给所有输入框的提示文字上了色，这里也得 !important 才压得住 */
 .compact-chat-surface-shell > .compact-chat-surface-frame .composer-input::placeholder {
-  color: transparent;
+  color: transparent !important;
 }
 
 .compact-chat-surface-shell > .compact-chat-surface-frame .composer-input[data-scroll-top] {
@@ -4968,12 +4973,13 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   position: absolute;
   inset: 0;
   border-radius: 50%;
+  /* 铺过去的几个变量带兜底（和样式库 @property 的初始值一致）：没加载样式库的页面里整条也不能失效 */
   background-image:
-    linear-gradient(90deg, transparent, color-mix(in srgb, #fff calc(min(1, var(--nk-wash) * 6, (1 - var(--nk-wash)) * 4) * var(--nk-wash-front-a) * 100%), transparent), transparent),
+    linear-gradient(90deg, transparent, color-mix(in srgb, #fff calc(min(1, var(--nk-wash, 1) * 6, (1 - var(--nk-wash, 1)) * 4) * var(--nk-wash-front-a, 0) * 100%), transparent), transparent),
     var(--compact-send-fill, var(--nk-lit));
   background-repeat: no-repeat;
-  background-size: var(--nk-wash-front-w) 100%, calc(var(--nk-wash) * 100%) 100%;
-  background-position: calc(var(--nk-wash) * 100% + (var(--nk-wash) - .5) * var(--nk-wash-front-w)) 0, 0 0;
+  background-size: var(--nk-wash-front-w, 40px) 100%, calc(var(--nk-wash, 1) * 100%) 100%;
+  background-position: calc(var(--nk-wash, 1) * 100% + (var(--nk-wash, 1) - .5) * var(--nk-wash-front-w, 40px)) 0, 0 0;
 }
 
 .compact-orb-glow {
@@ -5415,7 +5421,8 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   background: none;
   border: 0;
   box-shadow: none;
-  transition: bottom var(--nk-t-base) var(--compact-ease);
+  /* bottom 不加过渡：--compact-down 自己在动，这里每帧跟着它算就是「相对锚线不动」；
+     再给 bottom 加过渡会一直追一个在动的目标，落在玻璃外面要晚三百多毫秒才滑回来 */
 }
 
 .compact-chat-surface-frame .composer-attachment-viewport-compact .composer-attachments {
@@ -5523,7 +5530,8 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   right: 0;
   bottom: calc(var(--compact-down) + var(--compact-drawer-y, 0px));
   height: var(--compact-drawer-h, 0px);
-  transition: bottom var(--nk-t-base) var(--compact-ease);
+  /* bottom 不加过渡：--compact-down 自己在动，这里每帧跟着它算就是「相对锚线不动」；
+     再给 bottom 加过渡会一直追一个在动的目标，落在玻璃外面要晚三百多毫秒才滑回来 */
 }
 
 .compact-input-tool-drawer-page {

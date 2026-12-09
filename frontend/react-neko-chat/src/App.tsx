@@ -4110,21 +4110,29 @@ function CompactChatApp({
 
   // ── 中间那一行：你在写显示你写的，没在写显示她说的 ──────────────────────
   const compactSpeechDots = !!compactAwaitingReply && !compactAfterSend;
-  const compactSpeechSpeaking = compactSpeechDots || (compactPreviewIsStreaming && !compactAwaitingReply);
+  // 「她正在说」：三个点，或者这句的字还在流、还没按语音的节奏露完。
+  // compactPreviewIsStreaming 是「留着她最后那句」的模式，说完以后也一直为真，单拿它当「正在说」的话，
+  // 你打字时上沿那行小字永远不淡出。
+  const compactSpeechRevealPending = compactPreviewIsStreaming
+    && compactSpeechVisibleLength < compactPreviewText.length;
+  const compactSpeechSpeaking = compactSpeechDots || (
+    compactPreviewIsStreaming
+    && !compactAwaitingReply
+    && (!!compactMessagePreview?.isStreaming || compactSpeechRevealPending)
+  );
+  // 说完以后停 3 秒。「刚说完」要在说完的同一次渲染里就算上（渲染时比对上一次），
+  // 放到 effect 里补的话中间会有一帧既不在说也不在停，上沿的小字当场就淡掉了
   const [compactSpeechLingering, setCompactSpeechLingering] = useState(false);
-  const previousCompactSpeechSpeakingRef = useRef(compactSpeechSpeaking);
+  const [compactSpeechWasSpeaking, setCompactSpeechWasSpeaking] = useState(compactSpeechSpeaking);
+  if (compactSpeechWasSpeaking !== compactSpeechSpeaking) {
+    setCompactSpeechWasSpeaking(compactSpeechSpeaking);
+    setCompactSpeechLingering(!compactSpeechSpeaking);
+  }
   useEffect(() => {
-    const wasSpeaking = previousCompactSpeechSpeakingRef.current;
-    previousCompactSpeechSpeakingRef.current = compactSpeechSpeaking;
-    if (compactSpeechSpeaking) {
-      setCompactSpeechLingering(false);
-      return undefined;
-    }
-    if (!wasSpeaking) return undefined;
-    setCompactSpeechLingering(true);
+    if (!compactSpeechLingering) return undefined;
     const timer = window.setTimeout(() => setCompactSpeechLingering(false), COMPACT_SPEECH_TICKER_LINGER_MS);
     return () => window.clearTimeout(timer);
-  }, [compactSpeechSpeaking]);
+  }, [compactSpeechLingering]);
   const compactSpeechLive = compactSpeechSpeaking || compactSpeechLingering;
   const compactUserTyping = compactTextInputVisible && visibleDraft.length > 0;
   const compactSpeechShowsEmptyState = !compactSpeechDots
@@ -4163,8 +4171,11 @@ function CompactChatApp({
   const compactSpeechTone = compactSpeechShowsEmptyState
     ? 'empty'
     : (compactInputFocused && !compactSpeechLive ? 'dim' : 'normal');
-  // 逐字出来的时候（她在说，或者新手引导的台词）单行那一层显示句尾，新出来的字看得见
-  const compactSpeechView = (compactSpeechLive || compactPreviewAllowsScroll) && !compactSpeechDots ? 'tail' : 'head';
+  // 逐字出来的时候（她在说，或者新手引导的台词）单行那一层显示句尾，新出来的字看得见；
+  // 她说完（停的那 3 秒过去）以后回到句首，和体验页一样
+  const compactSpeechView = !compactSpeechDots && (compactSpeechLive || !!compactMessagePreview?.isGuide)
+    ? 'tail'
+    : 'head';
   const compactSpeechExpandable = isCompactSurface
     && !compactSpeechBlocked
     && !compactSpeechDots

@@ -6706,12 +6706,31 @@ describe('App', () => {
     );
   });
 
+  it('keeps the clipped glass layer from being scrolled when the input grows near the window bottom', () => {
+    // hidden 的盒子还能被浏览器滚动：条贴着窗口下沿时打字框长高，浏览器为了露出光标会把这一层往上滚，字错开一行
+    const clipRule = compactChatStyles.match(/\n\.compact-chat-surface-clip\s*\{[\s\S]*?\n\}/)?.[0] ?? '';
+    expect(clipRule).not.toBe('');
+    expect(clipRule).toMatch(/overflow: clip;\s*\}$/);
+  });
+
+  it('keeps the drawer and attachments still relative to the anchor line while the glass grows', () => {
+    // 它们的 bottom 跟着正在过渡的 --compact-down 每帧算；bottom 自己再加过渡就会追着目标跑，抽屉落在玻璃外面晚三百多毫秒才出来
+    const drawerRule = compactChatStyles.match(/\n\.compact-input-tool-drawer\s*\{[\s\S]*?\n\}/)?.[0] ?? '';
+    const attachmentRule = compactChatStyles.match(
+      /\n\.compact-chat-surface-frame \.composer-attachment-viewport\.composer-attachment-viewport-compact\s*\{[\s\S]*?\n\}/,
+    )?.[0] ?? '';
+    for (const rule of [drawerRule, attachmentRule]) {
+      expect(rule).toContain('bottom: calc(var(--compact-down) + ');
+      expect(rule).not.toMatch(/transition:[^;]*\bbottom\b/);
+    }
+  });
+
   it('draws the compact surface as a 晴空 glass with theme-package hooks in front', () => {
     const frameRule = compactChatStyles.match(/\n\.compact-chat-surface-frame\s*\{[\s\S]*?\n\}/)?.[0] ?? '';
     expect(frameRule).not.toBe('');
     // 主题包的阴影、描边、模糊排在前面，没有主题包时是样式库的变量；桌面端模糊不到桌面，默认不 blur
     expect(frameRule).toContain('box-shadow: var(--nts-shadow, var(--nk-shadow-1), var(--nk-shadow-2));');
-    expect(frameRule).toContain('border: var(--nk-stroke) solid var(--chat-theme-composer-edge, var(--nk-line-strong));');
+    expect(frameRule).toContain('border: var(--nk-stroke, 1px) solid var(--chat-theme-composer-edge, var(--nk-line-strong));');
     expect(frameRule).toContain('backdrop-filter: var(--nts-glass-filter, var(--nts-chat-blur, none));');
     expect(frameRule).toContain('border-radius: var(--compact-radius);');
     expect(frameRule).not.toContain('clip-path:');
@@ -6852,7 +6871,7 @@ describe('App', () => {
     expect(inputRule).toContain('line-height: var(--compact-line);');
     // 「回车发送，Shift+回车换行」不占这一行（挪到圆钮的悬停提示里），她的话留在底下当底
     expect(compactChatStyles).toMatch(
-      /\.compact-chat-surface-shell > \.compact-chat-surface-frame \.composer-input::placeholder\s*\{\s*color: transparent;/,
+      /\.compact-chat-surface-shell > \.compact-chat-surface-frame \.composer-input::placeholder\s*\{\s*color: transparent !important;/,
     );
     // 聊天条的字跟着晴空玻璃那一组墨色（夜里同一个变量变成星辉的颜色）
     expect(compactChatStyles).toMatch(
@@ -9184,6 +9203,53 @@ describe('compact composer behaviors kept from the design review', () => {
     }
     expect(speech).toHaveAttribute('data-speech-position', 'inline');
     expect(speech).toHaveAttribute('data-speech-content', 'dots');
+  });
+
+  it('keeps her line on the top edge only while she is still speaking, then lets it fade', async () => {
+    vi.useFakeTimers();
+    // 露字靠 requestAnimationFrame 一帧一帧走（没有语音时按兜底速度），接到假时钟上
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(
+      callback => window.setTimeout(() => callback(Date.now()), 16) as unknown as number,
+    );
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(handle => window.clearTimeout(handle));
+    const said = (status: 'streaming' | 'sent') => parseChatMessage({
+      id: 'assistant-compact-ticker-line',
+      role: 'assistant',
+      author: 'Neko',
+      time: '10:00',
+      createdAt: 1,
+      turnId: 'turn-ticker-line',
+      blocks: [{ type: 'text', text: '今天天气不错，窗边晒着很舒服。' }],
+      status,
+    });
+    const { container, rerender } = render(
+      <App chatSurfaceMode="compact" compactChatState="input" messages={[said('streaming')]} />,
+    );
+    const speech = container.querySelector('.compact-chat-speech') as HTMLElement;
+    fireEvent.change(screen.getByPlaceholderText('Type a message...'), { target: { value: 'hi' } });
+    await advance(0);
+    // 她还在说：缩成上沿那行小字接着更新
+    expect(speech).toHaveAttribute('data-speech-position', 'ticker');
+    expect(speech).toHaveAttribute('data-speech-view', 'tail');
+    // 字露完了、这句还没收尾，也还算在说
+    await advance(4000);
+    expect(speech).toHaveAttribute('data-speech-position', 'ticker');
+
+    rerender(<App chatSurfaceMode="compact" compactChatState="input" messages={[said('sent')]} />);
+    // 说完（字也露完）以后停约 3 秒再淡出：不会一说完就没，也不会一直挂在上沿
+    const fullText = '今天天气不错，窗边晒着很舒服。';
+    let revealedAt = -1;
+    let leftTickerAt = -1;
+    for (let elapsed = 0; elapsed <= 10000; elapsed += 100) {
+      if (revealedAt < 0 && speech.querySelector('.compact-chat-capsule-text')?.textContent === fullText) revealedAt = elapsed;
+      if (leftTickerAt < 0 && speech.getAttribute('data-speech-position') !== 'ticker') leftTickerAt = elapsed;
+      await advance(100);
+    }
+    expect(revealedAt).toBeGreaterThanOrEqual(0);
+    expect(leftTickerAt - revealedAt).toBeGreaterThanOrEqual(2500);
+    expect(speech).toHaveAttribute('data-speech-position', 'tickerGone');
+    // 说完以后条里那一行回到句首（说的时候显示句尾，新出来的字看得见）
+    expect(speech).toHaveAttribute('data-speech-view', 'head');
   });
 
   it('keeps the paw on the orb through the stamp (a second click mid-stamp does nothing), then goes back to the plus', async () => {
