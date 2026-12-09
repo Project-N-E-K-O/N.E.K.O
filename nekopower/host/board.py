@@ -92,6 +92,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import stat as stat_module
 import time
 from collections.abc import Awaitable, Callable
@@ -558,13 +559,79 @@ def tree_of(trees: list[Tree], commission: Commission | None) -> Tree | None:
 
 
 # What the host keeps on a task of a team's list about the member whose part it is (``team_board.py``):
-# the commission of that member, how its part stands, and why what it changed was not merged. The only
-# keys of a task's metadata a page is given, and only as strings this long at most (ids and names).
-TEAM_TASK_METADATA_KEYS: tuple[str, ...] = ("team_member", "team_state", "team_reason")
+# the commission of that member. The only key of a task's metadata a page is given, and only as a string
+# this long at most (an id). How that part stands is read from the ledger (``member_states``), never
+# from the file.
+TEAM_TASK_METADATA_KEYS: tuple[str, ...] = ("team_member",)
 _TEAM_TASK_METADATA_MAX_CHARS = 128
 
 
-def read_team_tasks(path: Path, known_revision: str | None = None) -> dict[str, Any]:
+def member_state(status: str, trees: list[tuple[str, str]], landed: bool) -> tuple[str, str | None]:
+    """Return how a member's part of a team stands, and why it was not merged where it was not.
+
+    ``status`` is its commission's; ``trees`` the ``(state, reason)`` of each
+    git worktree made for that commission, the oldest first; ``landed``
+    whether what it changed was merged (a ``landed`` event). One of
+    ``working`` / ``handed_back`` (done, and what it changed being checked
+    or merged: a worktree of it is ``landing``) / ``landed`` / ``done`` (it
+    changed nothing to merge) / ``not_landed`` (with why: the reason of the
+    worktree left for the user) / ``blocked`` / ``failed`` / ``stopped``.
+    """
+    if status == "done":
+        # Merged but for files that are never carried over (too large, or a repository of their own):
+        # those wait in its worktree, and the part is not all in the project.
+        if any(state in ("unlanded", "kept") and reason == "skipped" for state, reason in trees):
+            return "not_landed", "skipped"
+        return ("landed" if landed else "done"), None
+    if status == "cancelled":
+        return "stopped", None
+    if status == "failed":
+        return "failed", None
+    if status == "blocked":
+        # Stuck by its landing: what it changed waits in its worktree for the user. A worktree kept
+        # as ``stopped`` was kept after the commission ended otherwise: it is stuck by its own word.
+        kept = [reason for state, reason in trees if state in ("unlanded", "held") and reason != "stopped"]
+        if kept:
+            return "not_landed", kept[-1] or None
+        return "blocked", None
+    if status == "working" and any(state == "landing" for state, _reason in trees):
+        return "handed_back", None
+    return "working", None
+
+
+def member_states(conn: sqlite3.Connection, commission_ids: list[str]) -> dict[str, tuple[str, str | None]]:
+    """Return how the members of a team stand, by their commissions; see ``member_state``. On the ledger's thread.
+
+    Three reads for all of them together, whatever their number: their
+    commissions, the worktrees made for those, and which were merged. A
+    commission that is not on record is not in the answer.
+    """
+    wanted = sorted({item for item in commission_ids if item})
+    if not wanted:
+        return {}
+    marks = ", ".join("?" for _ in wanted)
+    statuses = {
+        str(row[0]): str(row[1]) for row in conn.execute(f"SELECT id, status FROM commissions WHERE id IN ({marks})", wanted)
+    }
+    trees: dict[str, list[tuple[str, str]]] = {}
+    for commission_id, state, reason in conn.execute(
+        f"SELECT commission_id, state, reason FROM worktrees WHERE commission_id IN ({marks}) ORDER BY created_at, rowid",
+        wanted,
+    ):
+        trees.setdefault(str(commission_id), []).append((str(state), str(reason or "")))
+    landed = {
+        str(row[0])
+        for row in conn.execute(
+            f"SELECT DISTINCT commission_id FROM events WHERE type = 'landed' AND commission_id IN ({marks})", wanted
+        )
+    }
+    return {
+        commission_id: member_state(status, trees.get(commission_id, []), commission_id in landed)
+        for commission_id, status in statuses.items()
+    }
+
+
+def read_team_tasks(path: Path, known_revision: str | None = None, mark: str = "") -> dict[str, Any]:
     """Return the task list a leader shares with its team, as the file ``path`` has it now. Blocking.
 
     ``path`` is the ``tasks.json`` in the leader's session directory, which
@@ -578,15 +645,18 @@ def read_team_tasks(path: Path, known_revision: str | None = None) -> dict[str, 
     task ``{"id", "subject", "status", "owner", "blocked_by", "blocks",
     "description", "description_cut", "metadata"}`` in the order of their
     ids. Of the metadata only what the host keeps of a team's member there
-    is given (``TEAM_TASK_METADATA_KEYS``: whose part it is, how it stands,
-    why it was not merged), each a short string; nothing else of it. At most
+    is given (``TEAM_TASK_METADATA_KEYS``: whose part it is, a short
+    string); nothing else of it. How that part stands is not read here
+    (``member_states``, ``NekoPowerHost.team_tasks``). At most
     ``TEAM_TASKS_MAX_ROWS`` are given, ``more`` counting those left out.
     The subject and the description are cut to ``TEAM_TASKS_SUBJECT_MAX_TOKENS``
     and ``TEAM_TASKS_DESCRIPTION_MAX_TOKENS``; ``description_cut`` says the
     description was. ``updated_at`` is when the file was last written.
 
     ``revision`` stands for the file as it was read (which file it is,
-    when it was last written, and how large it is). A page that shows the list asks again
+    when it was last written, and how large it is), and for ``mark``,
+    what else the answer is put together from (the ledger, for how each
+    part stands). A page that shows the list asks again
     every few seconds with the revision it has (``known_revision``) and is
     told ``{"revision", "unchanged": True}`` while the file is the same:
     nothing of it is read or put together again then.
@@ -620,7 +690,7 @@ def read_team_tasks(path: Path, known_revision: str | None = None) -> dict[str, 
             if stat.st_size > most_bytes:
                 return nothing
             # The file is replaced whole on each write: which file it is tells a write apart where the time and the size do not.
-            revision = f"{stat.st_dev}.{stat.st_ino}.{stat.st_mtime_ns}.{stat.st_size}"
+            revision = f"{stat.st_dev}.{stat.st_ino}.{stat.st_mtime_ns}.{stat.st_size}" + (f"|{mark}" if mark else "")
             if known_revision is not None and known_revision == revision:
                 return {"revision": revision, "unchanged": True}
             chunks: list[bytes] = []

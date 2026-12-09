@@ -825,9 +825,11 @@ export interface TeamTask {
   /** True when the description is longer than the host gives: only its beginning is here. */
   description_cut: boolean
   /**
-   * What the host keeps of the member whose part a task is, on the tasks it put there when the team was
-   * formed: that member's commission, how its part stands (finer than `status`: handed back, merged, not
-   * merged, stuck, failed, stopped), and why it was not merged. Absent on tasks the leader or a member wrote.
+   * Of the member whose part a task is, on the tasks the host put there when the team was formed: that
+   * member's commission (kept on the list), and how its part stands (finer than `status`: handed back,
+   * merged, not merged, stuck, failed, stopped) and why it was not merged, both read from the ledger as
+   * the list is asked for. Absent on tasks the leader or a member wrote, and the last two where the
+   * member's commission is not on record.
    */
   metadata?: { team_member?: string; team_state?: string; team_reason?: string }
 }

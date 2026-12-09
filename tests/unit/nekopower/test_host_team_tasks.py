@@ -76,7 +76,7 @@ def test_the_tasks_come_in_the_order_of_their_ids_with_what_a_page_shows_of_each
     assert first["metadata"] == {} and "active_form" not in first
 
 
-def test_of_the_metadata_only_what_the_host_keeps_of_a_member_is_given(tmp_path):
+def test_of_the_metadata_only_whose_part_it_is_is_given_and_never_how_the_file_says_it_stands(tmp_path):
     path = tmp_path / TASKS_FILENAME
     store = _board(path)
     store.create(
@@ -92,10 +92,32 @@ def test_of_the_metadata_only_what_the_host_keeps_of_a_member_is_given(tmp_path)
 
     hosted, odd, own = read_team_tasks(path)["tasks"]
 
-    assert hosted["metadata"] == {"team_member": "c-parser", "team_state": "not_landed", "team_reason": "conflict"}
-    # Not a string, empty, or longer than an id or a name is: left out.
+    # How it stands is read from the ledger, never from the file (``member_states``).
+    assert hosted["metadata"] == {"team_member": "c-parser"}
+    # Not a string, empty, or longer than an id is: left out.
     assert odd["metadata"] == {}
     assert own["metadata"] == {}
+
+
+def test_how_a_member_stands_is_told_by_its_commission_and_by_why_its_changes_were_not_landed():
+    from nekopower.host.board import member_state
+
+    held, left = ("held", "ask"), ("unlanded", "stopped")
+    assert member_state("working", [], False) == ("working", None)
+    # Done and handed back: what it changed is being checked or merged in its worktree.
+    assert member_state("working", [("active", ""), ("landing", "")], False) == ("handed_back", None)
+    assert member_state("queued", [("landing", "")], False) == ("working", None)
+    assert member_state("done", [], True) == ("landed", None)
+    assert member_state("done", [], False) == ("done", None)
+    # Merged but for files never carried over, whether the user has yet to see to them or kept them.
+    for state in ("unlanded", "kept"):
+        assert member_state("done", [(state, "skipped")], True) == ("not_landed", "skipped")
+    assert member_state("blocked", [held], False) == ("not_landed", "ask")
+    assert member_state("blocked", [("unlanded", "conflict"), ("held", "inspection")], False) == ("not_landed", "inspection")
+    # Kept after it reported it could not go on, which its landing did not do: it is stuck by its own word.
+    assert member_state("blocked", [left], False) == ("blocked", None)
+    assert member_state("cancelled", [left], False) == ("stopped", None)
+    assert member_state("failed", [], False) == ("failed", None)
 
 
 def test_a_list_that_did_not_change_since_the_revision_asked_with_is_not_read_again(tmp_path, monkeypatch):
@@ -421,6 +443,109 @@ async def test_a_leader_is_read_where_its_session_is_now_not_where_the_record_ha
     answer = await client.get(f"/console/familiars/{lead.id}/team-tasks", headers=HEADERS)
 
     assert [task["id"] for task in answer.json()["tasks"]] == ["1", "2", "3"]
+
+
+async def _member(host: Any, lead: Any, name: str, *moves: str) -> Any:
+    """A member's commission of the leader's team, moved through ``moves`` (statuses, in order)."""
+    leading = await host.ledger.run(
+        lambda conn: conn.execute("SELECT id FROM commissions WHERE session_id = ? AND parent_id IS NULL", (lead.id,)).fetchone()[0]
+    )
+    part = await _commission(host, name, parent_id=leading, project="Budget app", name=name, source="task_agent")
+    for status in moves:
+        moved = await host.ledger.transition(part.id, status, reason="test")
+        assert moved.applied, moved.refusal
+    return part
+
+
+def _count_member_reads(monkeypatch: Any) -> list[list[str]]:
+    """Record the commissions each read of how members stand was asked for."""
+    from nekopower.host import board
+
+    reads: list[list[str]] = []
+    real = board.member_states
+
+    def counted(conn: Any, commission_ids: list[str]) -> Any:
+        reads.append(list(commission_ids))
+        return real(conn, commission_ids)
+
+    monkeypatch.setattr(board, "member_states", counted)
+    return reads
+
+
+async def _tree(host: Any, tmp_path: Path, commission: Any, state: str, reason: str = "") -> None:
+    where = tmp_path / "trees" / commission.id
+    where.mkdir(parents=True, exist_ok=True)
+    await host.ledger.add_tree(
+        id=f"tree-{commission.id}", project="Budget app", project_dir=str(tmp_path), repo_root=str(tmp_path),
+        path=str(where), workdir=str(where), token=f"tok-{commission.id}", state=state, reason=reason,
+        commission_id=commission.id,
+    )
+
+
+async def test_how_each_part_stands_is_read_from_the_ledger_in_one_read_for_all(console, monkeypatch, tmp_path):
+    client, host = console
+    lead, _member_session = await _leader_and_member(host)
+    at_work = await _member(host, lead, "parser", "working")
+    handed = await _member(host, lead, "chart", "working")
+    await _tree(host, tmp_path, handed, "landing")
+    landed = await _member(host, lead, "index", "working", "done")
+    await host.ledger.append_event(landed.id, "landed", {"files": []})
+    read_only = await _member(host, lead, "survey", "working", "done")
+    skipped = await _member(host, lead, "docs", "working", "done")
+    await host.ledger.append_event(skipped.id, "landed", {"files": []})
+    await _tree(host, tmp_path, skipped, "unlanded", "skipped")
+    clashed = await _member(host, lead, "migrate", "working", "blocked")
+    await _tree(host, tmp_path, clashed, "unlanded", "conflict")
+    stopped = await _member(host, lead, "check", "working", "cancelled")
+    path = Path(host.task_agents.session_dir_of(lead)) / TASKS_FILENAME
+    store = _board(path)
+    for part in (at_work, handed, landed, read_only, skipped, clashed, stopped):
+        # Written as the file had it before the ledger was asked: none of it is taken from there.
+        store.create(subject=part.title, owner=part.name, metadata={"team_member": part.id, "team_state": "working"})
+    store.create(subject="Somebody else's", metadata={"team_member": "c-not-on-record"})
+    store.create(subject="The leader's own")
+    reads = _count_member_reads(monkeypatch)
+
+    body = (await client.get(f"/console/familiars/{lead.id}/team-tasks", headers=HEADERS)).json()
+
+    stands = [(task["metadata"].get("team_state"), task["metadata"].get("team_reason")) for task in body["tasks"]]
+    assert stands == [
+        ("working", None), ("handed_back", None), ("landed", None), ("done", None), ("not_landed", "skipped"),
+        ("not_landed", "conflict"), ("stopped", None),
+        # Not on record, and nobody's: as the file has it, by its status.
+        (None, None), (None, None),
+    ]
+    # One read for all of them: their commissions, worktrees and merges, three queries on the ledger's thread.
+    assert len(reads) == 1 and len(reads[0]) == 8
+
+
+async def test_a_list_without_members_parts_asks_the_ledger_nothing_more(console, monkeypatch):
+    client, host = console
+    lead, _member_session = await _leader_and_member(host)
+    _three(Path(host.task_agents.session_dir_of(lead)) / TASKS_FILENAME)
+    reads = _count_member_reads(monkeypatch)
+    answer = await client.get(f"/console/familiars/{lead.id}/team-tasks", headers=HEADERS)
+
+    assert len(answer.json()["tasks"]) == 3 and reads == []
+
+
+async def test_a_part_that_moved_on_is_not_taken_as_unchanged_though_the_file_is(console):
+    client, host = console
+    lead, _member_session = await _leader_and_member(host)
+    part = await _member(host, lead, "parser", "working")
+    _board(Path(host.task_agents.session_dir_of(lead)) / TASKS_FILENAME).create(
+        subject="Parse it", owner="parser", metadata={"team_member": part.id},
+    )
+    route = f"/console/familiars/{lead.id}/team-tasks"
+    first = (await client.get(route, headers=HEADERS)).json()
+    assert first["tasks"][0]["metadata"]["team_state"] == "working"
+    assert (await client.get(route, params={"known_revision": first["revision"]}, headers=HEADERS)).json()["unchanged"] is True
+
+    moved = await host.ledger.transition(part.id, "failed", reason="test")
+    assert moved.applied
+    again = (await client.get(route, params={"known_revision": first["revision"]}, headers=HEADERS)).json()
+
+    assert "unchanged" not in again and again["tasks"][0]["metadata"]["team_state"] == "failed"
 
 
 async def test_a_leader_whose_team_wrote_no_list_yet_has_an_empty_one(console):

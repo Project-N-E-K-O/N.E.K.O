@@ -166,6 +166,10 @@ describe('what the pages work out of a team and its list', () => {
     expect(at('blocked')).toMatchObject({ word: 'teamTasks.states.blocked', kind: 'stuck', tag: 'warning' })
     expect(at('failed')).toMatchObject({ word: 'teamTasks.states.failed', kind: 'stuck', tag: 'danger' })
     expect(at('stopped')).toMatchObject({ word: 'teamTasks.states.stopped', kind: 'stuck', tag: 'info' })
+    // Merged but for files never carried over: the file says completed, the ledger says not merged; the ledger wins.
+    const skipped = task({ status: 'completed', metadata: { team_member: 'k1', team_state: 'not_landed', team_reason: 'skipped' } })
+    expect(standingOf(skipped)).toMatchObject({ kind: 'stuck', tag: 'warning' })
+    expect(tally([skipped])).toEqual({ count: 1, doing: 0, done: 0, stuck: 1 })
     // A state this page has no words for: by the status.
     expect(at('rehearsing')).toMatchObject({ word: 'teamTasks.statuses.in_progress', kind: 'doing' })
     expect(standingOf(task())).toMatchObject({ word: 'teamTasks.statuses.pending', kind: 'pending' })

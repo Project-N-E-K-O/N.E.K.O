@@ -5,11 +5,12 @@
  * earlier state of it, so a page never shows it as how it stood at a moment of the past. Only
  * the components that are loaded when the list is opened use this module.
  *
- * The host puts a task on it for each member of a team as the team is formed, and keeps it up
- * to date (`metadata`): whose part it is (`team_member`, that member's commission), how the part
- * stands (`team_state`, finer than `status`, which is `in_progress` for every part that is not
- * through), and why it was not merged (`team_reason`). The list outlives a team while the leader's
- * session stays open: a member's tasks are told by its commission, never by a name alone.
+ * The host puts a task on it for each member of a team as the team is formed, with whose part it
+ * is (`metadata.team_member`, that member's commission). How the part stands (`team_state`, finer
+ * than `status`, which is `completed` only once the part is through) and why it was not merged
+ * (`team_reason`) are read from the ledger when the list is asked for, and go before `status`. The
+ * list outlives a team while the leader's session stays open: a member's tasks are told by its
+ * commission, never by a name alone.
  */
 import type { BoardCard, TeamTask, TeamTaskList } from '@/api/console'
 
