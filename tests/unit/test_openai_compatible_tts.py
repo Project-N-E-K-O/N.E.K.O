@@ -528,6 +528,37 @@ def test_vllm_selection_respects_explicit_empty_snapshot_provider():
     assert cm.load_count == 0
 
 
+@pytest.mark.parametrize(
+    ("voice_meta", "selected"),
+    [(None, False), ({"provider": "vllm_omni", "source": "clone"}, True)],
+    ids=["no-clone", "vllm-clone"],
+)
+def test_vllm_selection_survives_unreadable_core_config(voice_meta, selected):
+    """A config read failure selects nothing by config but still routes a vLLM-Omni clone.
+
+    The snapshot lacks ``ttsModelProvider``, so selection reads core_config.json;
+    when that read raises, the predicate used to hit an unbound
+    ``configured_provider`` and skip the clone check below it.
+    """
+
+    class _UnreadableConfigManager(_CustomTtsConfigManager):
+        def load_json_config(self, _name, _default):
+            self.load_count += 1
+            raise OSError("core_config.json is locked")
+
+    cm = _UnreadableConfigManager()
+    ctx = provider_registry.DispatchContext(
+        core_config={"ENABLE_CUSTOM_API": True},
+        cm=cm,
+        voice_id="cloned-voice",
+        has_custom_voice=True,
+        voice_meta_loader=lambda: voice_meta,
+    )
+
+    assert vllm_worker_module._vllm_omni_is_selected(ctx) is selected
+    assert cm.load_count == 1
+
+
 def test_configured_custom_voice_is_saveable_for_character():
     cm = _CustomTtsConfigManager()
 

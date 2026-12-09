@@ -669,6 +669,8 @@ def _vllm_omni_is_selected(ctx) -> bool:
                 # Selection errors use the same redacted diagnostic contract.
                 # Selection failures must never expose original config exception text in backend logs.
                 log_configured_tts_failure("vllm_omni", "selection")
+                # An unreadable config selects nothing; the clone check below still runs.
+                configured_provider = ''
         if configured_provider == 'vllm_omni':
             return True
     # Clone selection routes by voice_meta.provider lazily, loading nothing when earlier config-selected
