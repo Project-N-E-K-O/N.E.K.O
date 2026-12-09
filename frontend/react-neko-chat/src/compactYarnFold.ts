@@ -187,6 +187,8 @@ export class CompactYarnFold {
       if (Math.hypot(dx, dy) > 2) this.travelStart = [dx, dy];
     }
     this.travel = [...this.travelStart] as Point;
+    // 刚挂上来的条：字和把手直接藏着，不从「看得见」淡下去（不然放线的头一下能看到一层淡淡的字）
+    els?.shell.setAttribute('data-compact-yarn-from-ball', '');
     this.setContentHidden(true);
     this.unfoldPaintPending = true;
     this.run(0);
@@ -230,6 +232,7 @@ export class CompactYarnFold {
     this.contentHidden = hidden;
     const els = this.opts.getElements();
     els?.shell.toggleAttribute('data-compact-yarn-folded', hidden);
+    if (!hidden) els?.shell.removeAttribute('data-compact-yarn-from-ball');
     this.opts.onContentHidden(hidden);
   }
 

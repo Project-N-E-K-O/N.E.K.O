@@ -7132,6 +7132,10 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
   pointer-events: none !important;
 }
 
+.compact-chat-surface-shell[data-compact-yarn-folded][data-compact-yarn-from-ball] :is(.compact-chat-surface-clip, .compact-chat-ball-divider, .compact-chat-speech, .audio-message-composer, .compact-voice-listen, .compact-chat-resize-handle) {
+  transition: none !important;
+}
+
 .compact-chat-surface-shell[data-compact-yarn-folded]:not([data-compact-yarn-rolling]) .compact-input-tool-plus,
 .compact-chat-surface-shell[data-compact-yarn-folded]:not([data-compact-yarn-rolling]) .compact-input-tool-toggle {
   opacity: 0 !important;
