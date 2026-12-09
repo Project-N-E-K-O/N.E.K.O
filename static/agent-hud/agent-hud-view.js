@@ -478,7 +478,10 @@
                 shown = asks.concat(others).slice(0, keepN);
                 rest = asks.concat(others).slice(keepN);
             }
-            // 窗台
+            // 窗台。键盘选中的那只猫：整排重建后按它是哪只重新选中（差事推送频繁时焦点不掉回页面）
+            const had = document.activeElement;
+            const hadSeat = had && sill.contains(had) && had.closest ? had.closest('.nkm-seat') : null;
+            const focusKey = hadSeat ? seatKeyOf(seats[Number(hadSeat.dataset.seat)]) : null;
             sill.replaceChildren();
             seats = shown.map((u, i) => {
                 const first = u.tasks[0];
@@ -522,6 +525,10 @@
                 el.setAttribute('aria-label', el.title);
                 sill.appendChild(el);
                 seats.push({ el, perch: p, unit: null, more: rest, i });
+            }
+            if (focusKey) {
+                const again = seatByKey(focusKey);
+                if (again) { try { again.el.focus({ preventScroll: true }); } catch (_) { again.el.focus(); } }
             }
             buildPanel(us, o.keep);
             const wasHidden = root.hidden;
@@ -1438,6 +1445,8 @@
             if (standalone || destroyed) return;
             // 刚点了回答、按钮还在亮：不再等它亮完。请求已经回来就直接生效；还没回来就先展开 / 收起，问话那一块跟着挪
             if (pend) { pend.lit = true; settlePend(pend); }
+            // 最后一件差事刚走、正在收起退场：没有可展开的东西，点星不把空面板打开（收起、退场照常播完）
+            if (st.bye && !st.tasks.length && !st.present) return;
             if (M) { M.toggle = true; M.hurry(); return; }   // 差事变了的那一下赶快播完，接着展开 / 收起
             if (tr) { reverse(); return; }
             go(st.open ? 'close' : 'open');

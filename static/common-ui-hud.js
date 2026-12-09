@@ -582,11 +582,12 @@ window.AgentHUD._notifyTaskSnapshotChanged = function (tasks) {
 window.AgentHUD.dismissTerminalTask = function (taskId) {
     if (!taskId) return false;
     const id = String(taskId);
-    // 收走的这一件记一分钟：后端的终态推送可能比「停下」请求的回复晚到，晚到的那条不再把它加回来（app-websocket.js 认这张表）
+    // 收走的这一件记一分钟：后端的终态推送、收走前就发出的进度和快照可能比「停下」请求的回复晚到，
+    // 晚到的那些不再把它加回来（app-websocket.js 的 isLateWordOfDismissedTask 认这张表）
     const now = Date.now();
     if (!window._agentDismissedTaskIds) window._agentDismissedTaskIds = new Map();
-    window._agentDismissedTaskIds.forEach((until, key) => { if (until <= now) window._agentDismissedTaskIds.delete(key); });
-    window._agentDismissedTaskIds.set(id, now + 60000);
+    window._agentDismissedTaskIds.forEach((entry, key) => { if (!(entry && entry.until > now)) window._agentDismissedTaskIds.delete(key); });
+    window._agentDismissedTaskIds.set(id, { at: now, until: now + 60000 });
     if (window._agentTaskRemoveTimers && window._agentTaskRemoveTimers.has(id)) {
         clearTimeout(window._agentTaskRemoveTimers.get(id));
         window._agentTaskRemoveTimers.delete(id);
@@ -1364,6 +1365,8 @@ window.AgentHUD.createAgentTaskHUD = function () {
     const existing = document.getElementById('agent-task-hud');
     if (existing) {
         if (!this._view && window.NekoHudView && typeof window.NekoHudView.create === 'function' && window.NekoUI) {
+            // 上次建到一半出错时，外框里可能已经挂上了半个画面：先清掉，不留两份
+            existing.replaceChildren();
             try {
                 this._view = window.NekoHudView.create(existing, this._hudViewOptions());
             } catch (error) {

@@ -562,6 +562,21 @@ def test_a_task_coming_while_it_closes_to_go_away_finds_it_open_as_the_user_left
 
 
 @pytest.mark.frontend
+def test_a_press_on_the_star_while_it_closes_to_go_away_does_not_open_an_empty_panel(page: Page):
+    # The last task left and the HUD closes on its way out: a press on the star then has nothing to open,
+    # and the HUD goes as it would have.
+    _open_harness(page, collapsed=False)
+    _feed(page, [RUN_A])
+    page.evaluate("() => { window._agentTaskMap = new Map(); window.AgentHUD.updateAgentTaskHUD({ success: true, tasks: [] }); }")
+    page.wait_for_function("() => window.AgentHUD._view.isMoving()", timeout=3000)
+    page.click(".nkm-star")
+    page.wait_for_function("() => document.getElementById('agent-task-hud').style.display === 'none'", timeout=6000)
+    assert page.evaluate("() => localStorage.getItem('agent-task-hud-collapsed-v2')") == "false"
+    _feed(page, [RUN_B])
+    assert page.evaluate("() => window.AgentHUD._view.isOpen()") is True
+
+
+@pytest.mark.frontend
 def test_resizing_ends_when_the_window_loses_focus_mid_drag(page: Page):
     # The mouse let go in another window: the resize ends there, and the desktop shell's "dragging" mark goes.
     _open_harness(page, collapsed=False)

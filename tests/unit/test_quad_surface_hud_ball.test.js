@@ -1695,6 +1695,7 @@ test('app-websocket.js agent_task_update clears stale ui_notice when a failed ta
         AGENT_TASK_TERMINAL_LINGER_MS: 25000,
         isStickyTerminalAgentTask: () => true,
         isGoodbyeUiSuppressed: () => false,
+        isLateWordOfDismissedTask: () => false,
         emitAgentTasksUpdated: () => {},
         scheduleAgentTaskReconciliation: () => {},
     });

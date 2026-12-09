@@ -20,12 +20,18 @@ const socketSource = read('static/app/app-websocket.js');
 const reconcileStart = socketSource.indexOf('    let _agentTaskReconcileTimer = null;');
 const reconcileEnd = socketSource.indexOf('}, 5000);', reconcileStart);
 const reconcileSource = socketSource.slice(reconcileStart, socketSource.indexOf('}', reconcileEnd + 9) + 1);
+// The page's helpers for the tasks it keeps (in `app-websocket.js`), cut out of its file: from the time an ended
+// task stays shown to the check of the tasks against the server.
+const helpersStart = socketSource.indexOf('    const AGENT_TASK_TERMINAL_LINGER_MS = 25000;');
+const helpersSource = socketSource.slice(helpersStart, socketSource.indexOf('    function scheduleAgentTaskReconciliation()', helpersStart));
+const taskHelpers = () => new Function(`${helpersSource}
+ return { isLateWordOfDismissedTask, mergeActiveTasksSnapshot };`)();
 // The page's handling of one `agent_task_update` push (in `app-websocket.js`), cut out of its file: from the task
 // it brings to where the HUD is told about all the tasks.
 const updateStart = socketSource.indexOf('                        var task = response.task || {};');
 const updateSource = socketSource.slice(updateStart, socketSource.indexOf('                        var tasks3 = Array.from(window._agentTaskMap.values());', updateStart));
-const onTaskUpdate = (pushed) => new Function('response', 'isStickyTerminalAgentTask', 'AGENT_TASK_TERMINAL_LINGER_MS', 'emitAgentTasksUpdated', updateSource)(
-  { type: 'agent_task_update', task: pushed }, () => false, 25000, () => {});
+const onTaskUpdate = (pushed) => new Function('response', 'isStickyTerminalAgentTask', 'AGENT_TASK_TERMINAL_LINGER_MS', 'emitAgentTasksUpdated', 'isLateWordOfDismissedTask', updateSource)(
+  { type: 'agent_task_update', task: pushed }, () => false, 25000, () => {}, taskHelpers().isLateWordOfDismissedTask);
 
 const permission = (id = 'q1', command = 'npm test') => ({
   kind: 'permission', id, category: 'run_command', options: ['always', 'session', 'once', 'deny'],
@@ -330,17 +336,25 @@ describe('the task HUD and what a task asks', () => {
     expect(card('c1').querySelector('[data-choice="once"]').disabled).toBe(false);
   });
 
-  it('does not bring back a task stopped from its row when the word that it stopped comes after the stop', async () => {
+  it('does not bring back a task stopped from its row when word of it sent before the stop comes after it', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ success: true }) })));
     try {
       window._agentTaskMap = new Map([['c1', task('c1')]]);
       show([task('c1')]);
       expect(await hud._stopHudTask({ id: 'c1', status: 'running' })).toBe(true);
       expect(window._agentTaskMap.has('c1')).toBe(false);
-      // The backend's push that it was cancelled, a moment after the reply to the stop: not drawn again.
+      // Its progress, sent before the stop and coming a moment after the reply to it: not drawn again.
+      onTaskUpdate({ id: 'c1', status: 'running' });
+      expect(window._agentTaskMap.has('c1')).toBe(false);
+      // Nor by a snapshot of the tasks under way sent before the stop.
+      taskHelpers().mergeActiveTasksSnapshot([task('c1')], 'Lan');
+      expect(window._agentTaskMap.has('c1')).toBe(false);
+      // The backend's push that it was cancelled, after that: not drawn again either.
       onTaskUpdate({ id: 'c1', status: 'cancelled' });
       expect(window._agentTaskMap.has('c1')).toBe(false);
-      // At work again (not an end): shown as any other.
+      // At work again a while after the stop (taken up again, not an end): shown as any other.
+      vi.setSystemTime(Date.now() + 6000);
       onTaskUpdate({ id: 'c1', status: 'running' });
       expect(window._agentTaskMap.has('c1')).toBe(true);
     } finally {
@@ -978,6 +992,70 @@ describe('the task HUD around its edges', () => {
     } finally {
       vi.unstubAllGlobals();
       delete window._agentDismissedTaskIds;
+    }
+  });
+
+  it('keeps the keyboard on the cat it was on when the tasks are drawn anew', () => {
+    const seatOf = id => [...document.querySelectorAll('.nkm-seat')].find(el => (el.getAttribute('aria-label') || '').includes(`task ${id}`));
+    show([task('c1'), task('c2')]);
+    seatOf('c2').focus();
+    expect(document.activeElement).toBe(seatOf('c2'));
+    // A word of progress on each: the row of cats is made anew, and the keyboard stays with the same cat.
+    show([task('c1', { doing: 'one step' }), task('c2', { doing: 'another step' })]);
+    expect(document.activeElement).toBe(seatOf('c2'));
+  });
+
+  it('leaves one drawing in its frame when it sets one up again after a try that broke halfway', () => {
+    const view = window.NekoHudView;
+    const said = vi.spyOn(console, 'error').mockImplementation(() => {});
+    window.NekoHudView = {
+      ...view,
+      create(host) {
+        const half = document.createElement('div');
+        half.id = 'agent-task-list';
+        host.appendChild(half);
+        throw new Error('broke halfway');
+      },
+    };
+    try {
+      show([task('c1')]);
+      expect(hud._view).toBeFalsy();
+      window.NekoHudView = view;
+      show([task('c1')]);
+      expect(hud._view).toBeTruthy();
+      expect(document.querySelectorAll('#agent-task-list').length).toBe(1);
+      expect(card('c1')).not.toBeNull();
+    } finally {
+      window.NekoHudView = view;
+      said.mockRestore();
+    }
+  });
+
+  it('gives up on an answer whose token never comes, and does not send it when the token comes at last', async () => {
+    vi.useFakeTimers();
+    const urls = [];
+    let giveToken;
+    window.nekoLocalMutationSecurity = {
+      getMutationHeaders: () => new Promise(done => { giveToken = () => done({ 'X-Neko-Token': 'test' }); }),
+    };
+    vi.stubGlobal('fetch', vi.fn((url, init) => {
+      // As a browser does: a request whose signal was cut off already is not sent.
+      if (init && init.signal && init.signal.aborted) return Promise.reject(new Error('aborted'));
+      urls.push(String(url));
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({ questions: [] }) });
+    }));
+    try {
+      show([task('c1', { status: 'waiting_user', question: permission() })]);
+      card('c1').querySelector('[data-choice="once"]').click();
+      await vi.advanceTimersByTimeAsync(window.NekoPowerAsk.ANSWER_MS + 50);
+      // Given up within the time an answer has, and looked into (what waits is read).
+      expect(urls.some(url => url.includes('/api/agent/questions'))).toBe(true);
+      giveToken();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(urls.filter(url => url.includes('/c1/answer')).length).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+      delete window.nekoLocalMutationSecurity;
     }
   });
 

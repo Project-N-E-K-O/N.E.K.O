@@ -601,18 +601,30 @@
             if (given.selected[key] && given.selected[key].length) selected[key] = given.selected[key];
         });
         if (Object.keys(selected).length) body.selected = selected;
+        // At most ANSWER_MS in all, the token (asked for anew, maybe) included: one that never
+        // comes does not keep the answer waiting either. Given up, the request is cut off, and
+        // one not sent yet is not sent later.
         var send = async function (anew) {
             var gate = typeof AbortController === 'function' ? new AbortController() : null;
-            var timer = gate ? setTimeout(function () { gate.abort(); }, ANSWER_MS) : null;
-            try {
+            var timer = null;
+            var late = new Promise(function (_, fail) {
+                timer = setTimeout(function () {
+                    if (gate) gate.abort();
+                    fail(new Error('no reply to the answer in time'));
+                }, ANSWER_MS);
+            });
+            var work = (async function () {
                 var init = { method: 'POST', headers: await mutationHeaders(anew), body: JSON.stringify(body) };
                 if (gate) init.signal = gate.signal;
                 var sent = await fetch('/api/agent/commissions/' + encodeURIComponent(taskId) + '/answer', init);
                 var said = null;
                 try { said = await sent.json(); } catch (_) { said = null; }
                 return { response: sent, result: said };
+            })();
+            try {
+                return await Promise.race([work, late]);
             } finally {
-                if (timer) clearTimeout(timer);
+                clearTimeout(timer);
             }
         };
         try {
