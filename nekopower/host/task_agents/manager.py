@@ -2936,8 +2936,12 @@ class TaskAgentManager(
                 # as it was. What it was to be told goes with the stop.
                 if outcome is not None:
                     outcome[:] = ["unwanted"]
-                if commission.status == "queued" or (commission.source == "cron" and commission.status not in ENDED_STATUSES):
+                if commission.source == "cron" and commission.status not in ENDED_STATUSES:
                     await abandon_unwanted_start()
+                elif commission.status == "queued":
+                    # A PR repair has a worktree reservation to give back. Other
+                    # commissions keep their status so a newer message can take over.
+                    await self._restore_unstarted_pr_repair(commission, detach=True)
                 self._notes.pop(commission.id, None)
                 self._discard(commission.id)
                 await self._tree_not_started(commission.id)
@@ -7385,7 +7389,7 @@ class TaskAgentManager(
                 self._settle_hold_of(commission_id)
             return False
         self._resume[commission_id] = text
-        if still_wanted is not None:
+        if still_wanted is not None and commission_id in self._pr_repair_starts:
             self._queued_wanted[commission_id] = still_wanted
         if commission_id not in self._queue:
             self._queue.append(commission_id)
