@@ -2600,11 +2600,11 @@ class TreeWork:
             self._stall_watches[commission.parent_id] = self._tree_task(self._watch_stall(commission.parent_id))
         if commission.id in self._tree_of and commission.id not in self._landing_ends:
             self._tree_task(self._tree_left(commission))
-        elif previous == "queued" and commission.status == "cancelled":
-            self._tree_task(self._restore_stopped_pr_repair(commission))
+        elif previous == "queued" and commission.status in ("cancelled", "failed"):
+            self._tree_task(self._restore_unstarted_pr_repair(commission))
 
-    async def _restore_stopped_pr_repair(self, commission: Commission) -> None:
-        """Give a stopped, unstarted PR repair back to the PR tracker."""
+    async def _restore_unstarted_pr_repair(self, commission: Commission) -> None:
+        """Give a PR repair that ended before work began back to the PR tracker."""
         for row in await self._ledger.trees(commission_id=commission.id, states=("active",)):
             if row.pr_url and self._stuck_over(row, commission) and commission.id not in self._tree_of:
                 await self._ledger.record_project_pr(row, row.pr_url)

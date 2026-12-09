@@ -2980,7 +2980,11 @@ class WorktreeManager:
                     "remote": str(delivery.get("remote") or remote_name) if same_branch else remote_name,
                     "push_target": str(delivery.get("push_target") or push_target) if same_branch else push_target,
                     "pushed": bool(delivery.get("pushed")) if same_branch else False,
-                    "pushed_commit": str(delivery.get("pushed_commit") or "") if same_branch else "",
+                    "pushed_commit": (
+                        existing_tip
+                        if expected_pr_head and already_pushed_here
+                        else (str(delivery.get("pushed_commit") or "") if same_branch else "")
+                    ),
                     "pushed_targets": dict(pushed_targets) if same_branch else {},
                     "base_branch": str(base_branch or (delivery.get("base_branch") if same_branch else "") or ""),
                     "pr_pending": (
