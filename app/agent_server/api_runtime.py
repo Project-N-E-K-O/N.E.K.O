@@ -1068,6 +1068,7 @@ async def nekopower_dispatch(payload: Dict[str, Any]):
         source_message_ref=payload.get("source_message_ref"),
         lang=lang,
         source="dispatch",
+        verify_user_request=True,
         input_mode=input_mode if isinstance(input_mode, str) else "",
     )
     logger.info(

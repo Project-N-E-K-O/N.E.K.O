@@ -1587,26 +1587,9 @@ async def _handle_agent_event(event: dict):
             notify_turn_check_ack(str(event.get("event_id") or ""))
             return
 
-        if event_type == "self_settings_turn_check":
-            from main_logic.self_settings.turn_check import handle_self_settings_turn_check_event
-
-            _spawn_self_settings_turn_check_task(
-                handle_self_settings_turn_check_event(
-                    event,
-                    session_manager_getter=_get_session_manager,
-                )
-            )
-            return
-
-        if event_type == "builtin_turn_check":
-            from main_logic.toolkit.turn_check import handle_builtin_turn_check_event
-
-            _spawn_self_settings_turn_check_task(
-                handle_builtin_turn_check_event(
-                    event,
-                    session_manager_getter=_get_session_manager,
-                )
-            )
+        if event_type in ("self_settings_turn_check", "builtin_turn_check"):
+            # A persisted event from an older server may describe an automatic
+            # follow-up, which this version no longer executes.
             return
 
         if event_type == "voice_bridge_result":

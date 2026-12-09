@@ -1275,7 +1275,7 @@ async def run_sync_connector(
 
         async def _runner() -> None:
             try:
-                await _run_local_self_settings_turn_check(
+                outcome = await _run_local_self_settings_turn_check(
                     lanlan_name,
                     user_text=user_text,
                     reply_text=reply_text,
@@ -1287,6 +1287,21 @@ async def run_sync_connector(
                     # Only when the builtin gate alone let the turn in.
                     **({} if settings_candidate else {"settings_gate": False}),
                 )
+                if getattr(outcome, "reason", None) == "noticed":
+                    from app.main_server.character_runtime import _handle_agent_event
+                    from config.prompts._locale import normalize_prompt_locale
+                    from config.prompts.prompts_nekopower_brain import TURN_CHECK_MISSED_NOTICE
+
+                    text = TURN_CHECK_MISSED_NOTICE[normalize_prompt_locale(language)]
+                    await _handle_agent_event({
+                        "event_type": "proactive_message",
+                        "lanlan_name": lanlan_name,
+                        "text": text,
+                        "channel": "nekopower",
+                        "source_kind": "system",
+                        "visibility": ["hud"],
+                        "delivery_mode": "silent",
+                    })
             except asyncio.CancelledError:
                 raise
             except Exception as exc:

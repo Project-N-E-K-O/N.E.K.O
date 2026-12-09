@@ -1627,10 +1627,7 @@ async def test_what_a_stop_cannot_end_is_handed_back_and_the_rest_is_ended_all_t
 
 def test_a_stop_that_failed_is_acted_on():
     from nekopower.host.reports import QUIET_RECEIPTS
-    from nekopower.host.task_brain import _RECEIPTS_TO_ACT_ON
-
-    # She is woken for it, and a turn that promised the stop counts as failed.
-    assert "stop_failed" in _RECEIPTS_TO_ACT_ON and "stop_failed" not in QUIET_RECEIPTS
+    assert "stop_failed" not in QUIET_RECEIPTS
 
 
 async def test_what_was_read_as_waiting_is_answered_as_it_was_read(server, hosts, tmp_path, monkeypatch):

@@ -858,7 +858,7 @@ async def test_turn_check_routing_logs_never_leak_raw_user_or_reply_text(env, mo
 
 
 @pytest.mark.asyncio
-async def test_real_zmq_roundtrip_turn_check_settings_fallback_to_external(
+async def test_real_zmq_roundtrip_turn_check_only_shows_a_hud_notice(
     env, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Real TCP ZMQ round-trip over ephemeral localhost ports:
@@ -982,19 +982,18 @@ async def test_real_zmq_roundtrip_turn_check_settings_fallback_to_external(
         assert acked is True
 
         await wait_until(
-            lambda: any(ev.get("event_type") == "task_result" for ev in main_received),
+            lambda: any(ev.get("event_type") == "proactive_message" for ev in main_received),
             timeout=5.0,
-            what="external fallback task_result over real ZMQ",
+            what="display-only turn check notice over real ZMQ",
         )
-        assert any(ev.get("event_type") == "self_settings_turn_check" for ev in main_received)
+        (notice,) = [ev for ev in main_received if ev.get("event_type") == "proactive_message"]
+        assert notice["delivery_mode"] == "silent"
+        assert notice["visibility"] == ["hud"]
+        assert not any(ev.get("event_type") in {"task_result", "self_settings_turn_check", "builtin_turn_check"}
+                       for ev in main_received)
         acks = [ev["event_id"] for ev in main_received if ev.get("event_type") == "turn_check_ack"]
-        assert len(acks) >= 2  # initial turn_check_request ack + turn_check_external_fallback ack
-        assert any(eid.startswith("fb-") for eid in acks)
-        task_results = [ev for ev in main_received if ev.get("event_type") == "task_result"]
-        assert len(task_results) == 1
-        assert task_results[0]["summary"] == "sunny in Shanghai"
-        # Judge ran strictly ONCE (no re-judge loop on fallback), then fine selection ran once.
-        assert llm.tiers() == ["turn_check", "fine"]
+        assert len(acks) == 1
+        assert llm.tiers() == ["turn_check"]
     finally:
         if bg_tasks:
             await asyncio.gather(*list(bg_tasks), return_exceptions=True)
@@ -1478,7 +1477,7 @@ async def test_a_builtin_verdict_is_left_alone_with_nekopower_off(env) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("settings_gate", [True, False])
-async def test_a_gated_builtin_verdict_wakes_her_with_nekopower_off(env, settings_gate) -> None:
+async def test_a_gated_builtin_verdict_only_notices_with_nekopower_off(env, settings_gate) -> None:
     # The builtin keyword gate let the turn in (cross_server passes its user
     # turn serial); with the settings gate or without it (only the builtin
     # gate let it in), a builtin verdict is followed up.
@@ -1499,12 +1498,9 @@ async def test_a_gated_builtin_verdict_wakes_her_with_nekopower_off(env, setting
         builtin_turn_serial=4,
         **({} if settings_gate else {"settings_gate": False}),
     )
-    assert out.reason == "builtin_can_do"
-    ((callback, kwargs),) = env.mgr.proactive_callbacks
-    assert callback["channel"] == "toolkit" and callback["delivery_mode"] == "proactive"
-    assert "放一首晴天" not in callback["summary"]
-    assert env.mgr._toolkit_followup_grant[0] == 4
-    # No settings were touched.
+    assert out.reason == "noticed"
+    assert env.mgr.proactive_callbacks == []
+    assert env.mgr._toolkit_followup_grant is None
     assert env.mgr.passive_callbacks == []
 
 
@@ -2550,21 +2546,19 @@ async def test_r5_2_local_turn_check_snapshots_conversation_id_before_judge_awai
     assert anon_mgr_unavail.proactive_callbacks == []
     assert anon_mgr_unavail.passive_callbacks == []
 
-    # 1c. Manager stays "" during judge_turn_with_llm, then enters "conv-B" DURING extractor await
-    # (unavailable extractor) -> _abort_if_stale() catches "" -> "conv-B", 0 proactive notices into "conv-B".
+    # 1c. Notice-only checks never call the settings extractor.
     anon_mgr_mid = _FakeManager(lanlan_name="Lan", conversation_id="")
     env.managers["Lan"] = anon_mgr_mid
 
     async def _judge_keeps_empty(*args: Any, **kwargs: Any) -> TurnVerdict:
         return TurnVerdict(kind="promised", task="打开字幕", model_calls=1, scope="settings", raw_scope="settings")
 
-    async def _extract_switches_to_conv_b(**kwargs: Any):
-        anon_mgr_mid.conversation_id = "conv-B"
-        return None, "llm_call_failed", False, str(kwargs.get("raw_user_text") or "")
+    async def _extract_must_not_be_called(**kwargs: Any):
+        pytest.fail("notice-only checks must never run the settings extractor")
 
     with monkeypatch.context() as patch:
         patch.setattr(ss_turn_check, "judge_turn_with_llm", _judge_keeps_empty)
-        patch.setattr(extractor, "_call_extractor_llm", _extract_switches_to_conv_b)
+        patch.setattr(extractor, "_call_extractor_llm", _extract_must_not_be_called)
         out_mid = await ss_turn_check.run_local_self_settings_turn_check(
             lanlan_name="Lan",
             user_text="帮我打开字幕",
@@ -2576,8 +2570,9 @@ async def test_r5_2_local_turn_check_snapshots_conversation_id_before_judge_awai
             ledger=env.ledger,
             config_manager=env.cm,
         )
-    assert out_mid.aborted_stale is True
-    assert out_mid.reason == "stale"
+    assert not out_mid.aborted_stale
+    assert out_mid.reason == "noticed"
+    assert out_mid.action == ""
     assert anon_mgr_mid.proactive_callbacks == []
     assert anon_mgr_mid.passive_callbacks == []
 

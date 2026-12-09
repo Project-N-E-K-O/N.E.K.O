@@ -122,6 +122,32 @@ TASK_TOOL_QUERY_UNREACHABLE = {
     'pt': 'O sistema de tarefas não respondeu; agora não dá para consultar.',
 }
 
+# A fixed command that the user can send when semantic verification is
+# unavailable or unsure. The assistant's tool arguments never count as this command.
+TASK_TOOL_CONFIRM_COMMANDS = {
+    "zh": ("确认派发", "确认停止"),
+    "zh-TW": ("確認派發", "確認停止"),
+    "en": ("Confirm dispatch", "Confirm stop"),
+    "ja": ("依頼を確認", "停止を確認"),
+    "ko": ("작업 확인", "중지 확인"),
+    "ru": ("Подтверждаю запуск", "Подтверждаю остановку"),
+    "es": ("Confirmo encargar", "Confirmo detener"),
+    "pt": ("Confirmo despachar", "Confirmo parar"),
+}
+
+
+TASK_TOOL_NEEDS_CONFIRMATION = {
+    "zh": "还没有执行。请用户明确回复「确认派发：要办的事和目标」或「确认停止：任务编号」。",
+    "zh-TW": "還沒有執行。請使用者明確回覆「確認派發：要辦的事和目標」或「確認停止：任務編號」。",
+    "en": "Nothing was executed. Ask the user to reply with ‘Confirm dispatch: action and target’ or ‘Confirm stop: task ID’.",
+    "ja": "まだ実行していません。ユーザーに「依頼を確認：操作と対象」または「停止を確認：タスクID」と返信するよう伝えてください。",
+    "ko": "아직 실행하지 않았습니다. 사용자에게 ‘작업 확인: 작업 및 대상’ 또는 ‘중지 확인: 작업 ID’로 답해 달라고 하세요.",
+    "ru": "Действие не выполнено. Попросите ответить «Подтверждаю запуск: действие и цель» или «Подтверждаю остановку: ID задачи».",
+    "es": "Todavía no se ha ejecutado nada. Pide que responda «Confirmo encargar: acción y objetivo» o «Confirmo detener: ID de tarea».",
+    "pt": "Nada foi executado. Peça para responder «Confirmo despachar: ação e alvo» ou «Confirmo parar: ID da tarefa».",
+}
+
+
 TASK_TOOL_EMPTY = {
     'zh': '没有说要办什么。',
     'zh-TW': '沒有說要辦什麼。',

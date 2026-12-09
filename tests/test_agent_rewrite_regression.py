@@ -3489,7 +3489,7 @@ def test_pr4_unified_turn_check_server_wiring_contracts():
     assert drain_call is not None
     assert llm_close_call is not None
     assert drain_call.start() < llm_close_call.start() < defer_guard_pos
-    assert 'event_type == "self_settings_turn_check"' in char_rt_src
+    assert 'event_type in ("self_settings_turn_check", "builtin_turn_check")' in char_rt_src
     assert "agent_enabled_provider=" in char_rt_src
     assert "conversation_id_provider=" in char_rt_src
     assert 'event_type == "turn_check_external_fallback"' in agent_rt_src

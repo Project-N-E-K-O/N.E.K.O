@@ -67,15 +67,11 @@ from nekopower.host.decision import (
     DecisionRequest,
     Selection,
     Triage,
-    bound_turn_check_stop_text,
     can_be_repeated,
     commission_text,
     find_duplicate,
-    forbids_turn_check_dispatch,
     is_capability_question,
-    is_turn_check_lookup_only,
     looks_like_a_task,
-    has_turn_check_stop_cue,
 
     quote_data,
 )
@@ -106,7 +102,8 @@ class Receipt:
     """What a dispatch is answered with."""
 
     # "accepted", "received", "duplicate", "no_capability", "stopped", "told",
-    # "answered", "ambiguous", "nothing_active", "unclear_answer" or "stop_failed".
+    # "answered", "ambiguous", "nothing_active", "unclear_answer", "stop_failed",
+    # or "needs_confirmation".
     kind: str
     commissions: list[Commission] = field(default_factory=list)
     # For "no_capability": disabled, not_installed, not_enabled, denied or no_match.
@@ -155,6 +152,10 @@ class Receipt:
 
     def text(self, lang: str = "en") -> str:
         """Return the receipt as the line the main dialogue model reads."""
+        if self.kind == "needs_confirmation":
+            from config.prompts.prompts_task_tools import TASK_TOOL_NEEDS_CONFIRMATION
+
+            return _texts(TASK_TOOL_NEEDS_CONFIRMATION, lang)
         return render_receipt(self, lang)
 
 
@@ -179,18 +180,9 @@ class TurnCheck:
     # "skipped" when the turn was not checked, else the verdict: "none",
     # "unable", "promised" or "claimed_done".
     verdict: str
-    # Why a turn was not checked: "disabled", "empty", "no_capability" or
-    # "gate". Or why nothing followed its verdict: "stopped", when everything
-    # was stopped while the turn was being judged; "builtin", when it was
-    # something she can do herself but main_server sent no turn to hold it
-    # against (never dispatched to an agent).
+    # Why the check or the notice was skipped.
     skipped: str = ""
-    # What followed: "" (nothing), "corrected" (she was told and puts it right),
-    # "asked" (she said something is done right after being told what is:
-    # she is asked to put it right if she meant something else),
-    # "dispatched" (filed for her), "handoff_settings" (handed to
-    # main_server's self_settings turn check), or "handoff_builtin" (a
-    # "builtin" verdict handed back to main_server).
+    # "noticed" means a display-only HUD note was queued.
     action: str = ""
     task: str = ""
     receipt: Receipt | None = None
@@ -199,9 +191,6 @@ class TurnCheck:
     raw_scope: str = ""
     promoted_by_guard: bool = False
 
-
-# Receipts of a dispatch made for her that she has to act on at once.
-_RECEIPTS_TO_ACT_ON = frozenset({"no_capability", "ambiguous", "unclear_answer", "stop_failed"})
 
 # Told about a direct plugin call's progress: ``(commission, update)``.
 ProgressListener = Callable[[Commission, dict[str, Any]], None]
@@ -677,16 +666,12 @@ class TaskBrain:
         generation: int | None = None,
         source_message_ref: str | None = None,
         input_mode: str = "",
-        stop_only: bool = False,
+        verify_user_request: bool = False,
     ) -> Receipt:
         """Take one sentence from her and return the receipt of the first round.
 
         The user's original words can authorize the task agent to publish a PR.
         Choosing to publish belongs to the task agent.
-
-        ``source`` is ``dispatch`` when she called the tool herself and
-        ``promised`` when the sentence is filed for her after she agreed to do
-        something out loud.
 
         ``generation`` is the count of "everything was stopped" the caller
         saw when what led to this dispatch began; left out, it is read here.
@@ -711,22 +696,18 @@ class TaskBrain:
             return Receipt(kind="no_capability", reason="disabled")
         raw_dispatch_text = str(text)
         raw_user_text = str(user_text or "")
-        trim = bound_turn_check_stop_text if stop_only else truncate_to_tokens
-        dispatch_input = raw_dispatch_text if stop_only else " ".join(raw_dispatch_text.split())
-        text = trim(dispatch_input, DISPATCH_TEXT_MAX_TOKENS)
-        user_text = trim(raw_user_text.strip(), DISPATCH_USER_TEXT_MAX_TOKENS)
-        if stop_only and not text and raw_dispatch_text.strip():
-            return Receipt(kind="nothing_active", reason="stop_text_too_long")
+        text = truncate_to_tokens(" ".join(raw_dispatch_text.split()), DISPATCH_TEXT_MAX_TOKENS)
+        user_text = truncate_to_tokens(raw_user_text.strip(), DISPATCH_USER_TEXT_MAX_TOKENS)
         if not text:
             return Receipt(kind="nothing_active")
 
         first_kwargs: dict[str, Any] = {}
-        if stop_only:
-            first_kwargs["stop_only"] = True
         if input_mode:
             first_kwargs["input_mode"] = input_mode
         if raw_user_text:
             first_kwargs["raw_user_text"] = raw_user_text
+        if verify_user_request:
+            first_kwargs["verify_user_request"] = True
         first = self._spawn(
             self._first_round(
                 text,
@@ -763,8 +744,6 @@ class TaskBrain:
                 # Looked at when it is written (a stop of everything may come
                 # between this callback and then).
                 said = receipt
-                if receipt.reason == "no_dispatch_requested":
-                    return
                 if generation != self._dispatch_generation:
                     if receipt.kind != "stop_failed":
                         # Everything was stopped since: what this round came
@@ -819,22 +798,44 @@ class TaskBrain:
         *,
         input_mode: str = "",
         raw_user_text: str = "",
-        stop_only: bool = False,
+        verify_user_request: bool = False,
     ) -> Receipt:
         from config.nekopower_settings import DISPATCH_USER_TEXT_MAX_TOKENS
 
         if generation is None:
             generation = self._dispatch_generation
 
+        verification_calls = 0
+        if verify_user_request:
+            from config.nekopower_settings import DISPATCH_TEXT_MAX_TOKENS
+            from utils.tokenize import count_tokens
+
+            authorization = self._confirmed_chat_command(raw_user_text)
+            if authorization is None:
+                authorization = await self._decision.verify_chat_task(raw_user_text, text)
+                verification_calls = int(authorization is not None)
+            if authorization is None:
+                return Receipt(kind="needs_confirmation")
+            action, quote, target = authorization
+            if count_tokens(quote) > DISPATCH_TEXT_MAX_TOKENS:
+                return Receipt(kind="needs_confirmation", model_calls=verification_calls)
+            if not self._is_enabled() or generation != self._dispatch_generation:
+                return Receipt(kind="nothing_active", model_calls=verification_calls)
+            if action == "stop":
+                return await self._stop_verified_chat_task(lanlan_name, source, target, generation, verification_calls)
+            # Execute the user's words, with their scope and constraints intact.
+            text = " ".join(quote.split())
+            user_text = raw_user_text = quote
+
         await self.expire_deferred()
         request = await self._request(text, user_text, lanlan_name, lang)
         if raw_user_text and not request.raw_user_text:
             request = replace(request, raw_user_text=raw_user_text)
         triage = await self._decision.triage(request)
-        if stop_only and triage.kind not in ("stop", "ambiguous", "nothing_active"):
-            # A stop under an explicit ban on new work must never fall through
-            # to creating or continuing a commission.
-            return Receipt(kind="nothing_active", reason="no_dispatch_requested", model_calls=triage.model_calls)
+        if verify_user_request:
+            triage.model_calls += verification_calls
+            if triage.kind in ("stop", "answer"):
+                return Receipt(kind="needs_confirmation", model_calls=triage.model_calls)
         # What was read is acted on as it was read. One that ended while the
         # lists were read is among those under way and those that ended: an
         # answer goes to it as it waited (with that question), and what goes
@@ -1180,6 +1181,49 @@ class TaskBrain:
         self._spawn(self._second_round(commission, request, triage, follows=follows or {}), commission_id=commission.id)
         return Receipt(kind="accepted", commissions=[commission], model_calls=calls, unread=triage.unread)
 
+    @staticmethod
+    def _confirmed_chat_command(user_text: str) -> tuple[str, str, str] | None:
+        from config.prompts.prompts_task_tools import TASK_TOOL_CONFIRM_COMMANDS
+
+        # Read the command separator only; punctuation inside the task is data.
+        message = user_text.strip()
+        label, sep, value = message.partition(":")
+        if not sep or "：" in label:
+            label, sep, value = message.partition("：")
+        body = value.strip()
+        if not sep or not body:
+            return None
+        command = label.strip().casefold()
+        for dispatch, stop in TASK_TOOL_CONFIRM_COMMANDS.values():
+            if command == dispatch.casefold():
+                return "dispatch", body, body
+            if command == stop.casefold():
+                return "stop", body, body
+        return None
+
+    async def _stop_verified_chat_task(
+        self, lanlan_name: str, source: str, target: str, generation: int, model_calls: int,
+    ) -> Receipt:
+        active = await self._ledger.select(lanlan_name=lanlan_name, statuses=ACTIVE_STATUSES)
+        active = [item for item in active if item.parent_id is None]
+        if not self._is_enabled() or generation != self._dispatch_generation:
+            return Receipt(kind="nothing_active", model_calls=model_calls)
+        needle = target.casefold()
+        matches = [item for item in active if item.id.casefold() == needle]
+        if not matches:
+            matches = [
+                item for item in active
+                if item.title.strip().casefold() == needle
+                or (len(needle) >= _MIN_SHORT_ID_LEN and item.id.casefold().startswith(needle))
+            ]
+        if len(matches) != 1:
+            return Receipt(kind="needs_confirmation", model_calls=model_calls)
+        item = matches[0]
+        return await self._execute_stop_triage(
+            source=source, triage=Triage(kind="stop", targets=[item.id]), targets=matches,
+            by_id={row.id: row for row in active}, lanlan_name=lanlan_name, calls=model_calls,
+        )
+
     async def _execute_stop_triage(
         self,
         *,
@@ -1191,10 +1235,6 @@ class TaskBrain:
         calls: int,
     ) -> Receipt:
         """Stop every targeted commission and build the resulting stop/ambiguous receipt."""
-        if source == "promised" and len(targets) > 1:
-            # A reply's promise cannot widen a stop to several tasks. Direct
-            # dispatch still handles an explicitly authorized multi-task stop.
-            return Receipt(kind="ambiguous", commissions=targets, model_calls=calls)
         # Every one it means: "stop everything on the shop site" may be several.
         # Each is stopped on its own: one that cannot be does not keep the
         # others going. Only what this stop ends is said to be stopped (not
@@ -2532,123 +2572,6 @@ class TaskBrain:
 
     # -- turn check -------------------------------------------------------
 
-    async def _run_external_turn_check_action(
-        self,
-        *,
-        verdict_kind: str,
-        task: str,
-        user_text: str,
-        dispatch_forbidden: bool,
-        full_user_text: str,
-        lanlan_name: str,
-        lang: str,
-        request: DecisionRequest,
-        conversation_id: str | None,
-        source_message_ref: str | None,
-        generation: int,
-        looked_up_status: bool,
-        result: TurnCheck,
-        created_at: float | None = None,
-    ) -> TurnCheck:
-        """Execute the external-task branch for ``unable``, ``claimed_done``, or ``promised``."""
-        from config.nekopower_settings import SELF_SETTINGS_TURN_CHECK_TTL_SECONDS, TURN_CHECK_ENABLED
-        from config.prompts.prompts_nekopower_brain import TURN_CHECK_TEXTS
-
-        if dispatch_forbidden and (
-            verdict_kind == "unable"
-            or (
-                verdict_kind == "promised"
-                and not (has_turn_check_stop_cue(full_user_text) and has_turn_check_stop_cue(task))
-            )
-        ):
-            result.skipped = "no_dispatch_requested"
-            return result
-
-        words = _texts(TURN_CHECK_TEXTS, lang)
-        if verdict_kind == "unable":
-            request.dispatch_text, request.user_text = task, user_text
-            # Local matching only, as a query does: no second model call.
-            probe_res = await self._decision.probe(request, ask_model=False)
-            if not TURN_CHECK_ENABLED or not self._is_enabled():
-                result.skipped = "disabled"
-                return result
-            if generation != self._dispatch_generation:
-                result.skipped = "stopped"
-                return result
-            if (
-                created_at is not None
-                and self._ledger._clock() - float(created_at) > SELF_SETTINGS_TURN_CHECK_TTL_SECONDS
-            ):
-                result.skipped = "expired"
-                return result
-            if probe_res.kind == "new":
-                await self._reporter.turn_notice(lanlan_name, reason="can_do", text=words["can_do"].format(task=task))
-                result.action = "corrected"
-        elif verdict_kind == "claimed_done":
-            record_state = await self._match_record_status(lanlan_name, f"{task} {user_text}")
-            if not TURN_CHECK_ENABLED or not self._is_enabled():
-                result.skipped = "disabled"
-                return result
-            if generation != self._dispatch_generation:
-                result.skipped = "stopped"
-                return result
-            if (
-                created_at is not None
-                and self._ledger._clock() - float(created_at) > SELF_SETTINGS_TURN_CHECK_TTL_SECONDS
-            ):
-                result.skipped = "expired"
-                return result
-            if record_state != "done":
-                reason = "looked_up" if looked_up_status else (record_state or "no_record")
-                await self._reporter.turn_notice(
-                    lanlan_name,
-                    reason=reason,
-                    text=words[reason].format(task=task),
-                    delivery_mode="passive" if looked_up_status else "proactive",
-                )
-                result.action = "asked" if looked_up_status else "corrected"
-        elif verdict_kind == "promised":
-            if generation != self._dispatch_generation:
-                # Everything was stopped while this turn was being judged. A
-                # promise from before the stop is not made into work after it.
-                result.skipped = "stopped"
-                return result
-            # Her promise triggers the check. Under a ban, only the original
-            # user instruction may tell the existing-task reader what to stop.
-            receipt = await self.dispatch(
-                full_user_text if dispatch_forbidden else task,
-                lanlan_name=lanlan_name,
-                user_text=full_user_text if dispatch_forbidden else user_text,
-                conversation_id=conversation_id,
-                lang=lang,
-                source="promised",
-                source_message_ref=source_message_ref,
-                generation=generation,
-                **({"stop_only": True} if dispatch_forbidden else {}),
-            )
-            result.model_calls += receipt.model_calls
-            if receipt.reason in ("no_dispatch_requested", "stop_text_too_long"):
-                result.skipped = receipt.reason
-                return result
-            result.receipt = receipt
-            if dispatch_forbidden and receipt.kind == "received":
-                # dispatch() reports the eventual stop outcome. A pending
-                # stop-only triage may still reject the requested action.
-                return result
-            result.action = "dispatched"
-            failed = receipt.kind in _RECEIPTS_TO_ACT_ON
-            reason = "promised_failed" if failed else "filed"
-            await self._reporter.turn_notice(
-                lanlan_name,
-                reason=reason,
-                text=words[reason].format(receipt=receipt.text(lang)),
-                # So a stop that left some of a project's work going on: the
-                # user is not to take it all for stopped meanwhile.
-                delivery_mode="proactive" if failed or receipt.left_running else "passive",
-                commission=receipt.first,
-            )
-        return result
-
     async def check_turn(
         self,
         *,
@@ -2665,51 +2588,27 @@ class TaskBrain:
         builtin_toolkit: bool = True,
         task_queries: list[dict[str, str]] | None = None,
     ) -> TurnCheck:
-        """Check a finished turn in which she called no task tool.
-
-        ``external_intent`` is the score the input-time model gave the user's
-        sentence, or None when there is none. See the module docstring.
-        """
+        """Look for missed work and show a notice without executing anything."""
         from config.nekopower_settings import (
             SELF_SETTINGS_TURN_CHECK_TTL_SECONDS,
             TURN_CHECK_ENABLED,
             TURN_CHECK_REPLY_MAX_TOKENS,
-            TURN_CHECK_STATUS_ANSWER_SECONDS,
             TURN_CHECK_USER_TEXT_MAX_TOKENS,
         )
+        from config.prompts.prompts_nekopower_brain import TURN_CHECK_MISSED_NOTICE
         from utils.tokenize import truncate_to_tokens
-        from utils.turn_check import (
-            bounded_task_queries,
-            looks_like_builtin_request,
-            looks_like_settings_request,
-            looks_like_strict_neko_setting,
-        )
+        from utils.turn_check import bounded_task_queries, looks_like_builtin_request, looks_like_settings_request
 
         lang = prompt_language(lang)
-        # Anchor TTL at check_turn() entry BEFORE awaiting _request() or judge_turn().
-        check_started_at = self._ledger._clock()
-        # Only this turn's check may lean on an answer given in it.
-        answered_at = self._status_answered_at.pop(lanlan_name, None)
+        started_at = self._ledger._clock()
+        self._status_answered_at.pop(lanlan_name, None)
         if not TURN_CHECK_ENABLED or not self._is_enabled():
             return TurnCheck("skipped", skipped="disabled")
-        # As of the turn that is being checked; see the "promised" verdict below.
         generation = self._dispatch_generation
-        full_user_text = str(user_text or "")
-        lookup_only = is_turn_check_lookup_only(full_user_text)
-        dispatch_forbidden = forbids_turn_check_dispatch(full_user_text)
-        possible_stop = dispatch_forbidden and has_turn_check_stop_cue(full_user_text)
-        trim_user = bound_turn_check_stop_text if possible_stop else truncate_to_tokens
-        user_input = full_user_text if possible_stop else " ".join(full_user_text.split())
-        user_text = trim_user(user_input, TURN_CHECK_USER_TEXT_MAX_TOKENS)
-        if possible_stop and not user_text:
-            return TurnCheck("skipped", skipped="stop_text_too_long")
+        user_text = truncate_to_tokens(" ".join(str(user_text or "").split()), TURN_CHECK_USER_TEXT_MAX_TOKENS)
         reply_text = truncate_to_tokens(" ".join(str(reply_text or "").split()), TURN_CHECK_REPLY_MAX_TOKENS)
         if not user_text or not reply_text:
             return TurnCheck("skipped", skipped="empty")
-        if lookup_only:
-            # A read-only turn bypasses judging, including completion checks:
-            # correct progress reports can otherwise be mistaken for claims of completion.
-            return TurnCheck("skipped", skipped="lookup_only")
         request = await self._request(user_text, "", lanlan_name, lang)
         has_external_cap = bool(request.plugins or request.task_agent_available)
         external_gate_passed = has_external_cap and looks_like_a_task(
@@ -2738,201 +2637,29 @@ class TaskBrain:
         if verdict.kind == "none":
             return TurnCheck("none", task="", model_calls=verdict.model_calls, scope="", raw_scope="")
 
-        task = verdict.task or user_text
-        raw_scope = verdict.raw_scope
-        effective_scope = verdict.scope or "external"
-        # Without the built-in toolkit (disabled, or a plugin holds its name)
-        # nothing of hers runs a "builtin" request: an agent may.
-        if effective_scope == "builtin" and not builtin_toolkit:
-            effective_scope = "external"
-        promoted_by_guard = False
-        if effective_scope == "external" and looks_like_strict_neko_setting(user_text, task):
-            effective_scope = "settings"
-            promoted_by_guard = True
-
         result = TurnCheck(
-            verdict.kind,
-            task=task,
-            model_calls=verdict.model_calls,
-            scope=effective_scope,
-            raw_scope=raw_scope,
-            promoted_by_guard=promoted_by_guard,
+            verdict.kind, task=verdict.task, model_calls=verdict.model_calls,
+            scope=verdict.scope or "external", raw_scope=verdict.raw_scope,
         )
-        looked_up_status = (
-            answered_at is not None
-            and self._ledger._clock() - answered_at <= TURN_CHECK_STATUS_ANSWER_SECONDS
-        )
-        resolved_event_id = str(event_id or "").strip() or uuid.uuid4().hex
-        gate_label = (
-            "settings_only"
-            if not has_external_cap
-            else ("settings_cue" if (settings_candidate and not external_gate_passed) else "external")
-        )
-
-        if effective_scope == "builtin":
-            # Something she can do herself through her toolkit: never filed
-            # for an agent. What follows is main_server's to do, which knows
-            # the toolkit calls of the turn (main_logic.toolkit.turn_check).
-            from config.nekopower_settings import TOOLKIT_TURN_CHECK_TTL_SECONDS
-
-            if self._ledger._clock() - check_started_at > TOOLKIT_TURN_CHECK_TTL_SECONDS:
-                result.skipped = "expired"
-            elif not builtin_candidate:
-                # External intent can let a turn reach the judge, but is not
-                # evidence for a builtin handoff or for an attributable turn.
-                result.skipped = "builtin"
-            else:
-                await self._reporter.builtin_turn_check(
-                    lanlan_name,
-                    event_id=resolved_event_id,
-                    verdict=verdict.kind,
-                    lang=lang,
-                    user_turn_serial=user_turn_serial,
-                    created_at=check_started_at,
-                )
-                result.action = "handoff_builtin"
-        elif (
-            effective_scope in ("settings", "both")
-            and not settings_candidate
-            and not external_gate_passed
-        ):
-            # Only the builtin gate let this turn in: a settings verdict is
-            # skipped as it was before that gate existed.
-            result.skipped = "no_capability" if not has_external_cap else "gate"
-        elif effective_scope == "external":
-            if not has_external_cap:
-                result.skipped = "no_capability"
-            elif not external_gate_passed:
-                result.skipped = "gate"
-            else:
-                await self._run_external_turn_check_action(
-                    verdict_kind=verdict.kind,
-                    task=task,
-                    user_text=user_text,
-                    dispatch_forbidden=dispatch_forbidden,
-                    full_user_text=full_user_text,
-                    lanlan_name=lanlan_name,
-                    lang=lang,
-                    request=request,
-                    conversation_id=conversation_id,
-                    source_message_ref=source_message_ref,
-                    generation=generation,
-                    looked_up_status=looked_up_status,
-                    result=result,
-                )
-        elif effective_scope == "settings":
-            if verdict.kind == "promised" and generation != self._dispatch_generation:
-                result.skipped = "stopped"
-            elif self._ledger._clock() - check_started_at > SELF_SETTINGS_TURN_CHECK_TTL_SECONDS:
-                result.skipped = "expired"
-            else:
-                await self._reporter.self_settings_turn_check(
-                    lanlan_name,
-                    event_id=resolved_event_id,
-                    verdict=verdict.kind,
-                    task=task,
-                    user_text=user_text,
-                    reply_text=reply_text,
-                    conversation_id=conversation_id,
-                    source_message_ref=source_message_ref,
-                    lang=lang,
-                    dispatch_generation=generation,
-                    looked_up_status=looked_up_status,
-                    # The event carries a truncated copy of the input.
-                    allow_external_fallback=external_gate_passed and (
-                        not dispatch_forbidden or verdict.kind == "claimed_done"
-                    ),
-                    raw_scope=raw_scope,
-                    effective_scope=effective_scope,
-                    promoted_by_guard=promoted_by_guard,
-                    created_at=check_started_at,
-                    settings_write_generation=settings_write_generation,
-                )
-                result.action = "handoff_settings"
+        if not result.task:
+            result.skipped = "unclear_target"
+        elif not TURN_CHECK_ENABLED or not self._is_enabled():
+            result.skipped = "disabled"
+        elif generation != self._dispatch_generation:
+            result.skipped = "stopped"
+        elif self._ledger._clock() - started_at > SELF_SETTINGS_TURN_CHECK_TTL_SECONDS:
+            result.skipped = "expired"
+        elif result.scope == "builtin" and not builtin_candidate:
+            result.skipped = "gate"
+        elif result.scope in ("settings", "both") and not (settings_candidate or external_gate_passed):
+            result.skipped = "gate"
+        elif result.scope == "external" and not external_gate_passed:
+            result.skipped = "gate"
         else:
-            # effective_scope == "both": run external side (when external gate passed) AND
-            # hand off the settings side with allow_external_fallback=False so
-            # external work is never dispatched twice.
-            if verdict.kind == "promised" and generation != self._dispatch_generation:
-                result.skipped = "stopped"
-            else:
-                if external_gate_passed:
-                    try:
-                        await self._run_external_turn_check_action(
-                            verdict_kind=verdict.kind,
-                            task=task,
-                            user_text=user_text,
-                            dispatch_forbidden=dispatch_forbidden,
-                            full_user_text=full_user_text,
-                            lanlan_name=lanlan_name,
-                            lang=lang,
-                            request=request,
-                            conversation_id=conversation_id,
-                            source_message_ref=source_message_ref,
-                            generation=generation,
-                            looked_up_status=looked_up_status,
-                            result=result,
-                        )
-                    except Exception as exc:
-                        logger.warning(
-                            "[TurnCheckRoute] external action failed in scope=both "
-                            "(lanlan=%s verdict=%s exc_type=%s); continuing settings handoff",
-                            lanlan_name,
-                            verdict.kind,
-                            type(exc).__name__,
-                        )
-                if (
-                    result.skipped != "stopped"
-                    and not (verdict.kind == "promised" and generation != self._dispatch_generation)
-                ):
-                    if self._ledger._clock() - check_started_at > SELF_SETTINGS_TURN_CHECK_TTL_SECONDS:
-                        if not result.action:
-                            result.skipped = "expired"
-                    else:
-                        await self._reporter.self_settings_turn_check(
-                            lanlan_name,
-                            event_id=resolved_event_id,
-                            verdict=verdict.kind,
-                            task=task,
-                            user_text=user_text,
-                            reply_text=reply_text,
-                            conversation_id=conversation_id,
-                            source_message_ref=source_message_ref,
-                            lang=lang,
-                            dispatch_generation=generation,
-                            looked_up_status=looked_up_status,
-                            allow_external_fallback=False,
-                            raw_scope=raw_scope,
-                            effective_scope=effective_scope,
-                            promoted_by_guard=promoted_by_guard,
-                            created_at=check_started_at,
-                            settings_write_generation=settings_write_generation,
-                        )
-                        if not result.action:
-                            result.action = "handoff_settings"
-                elif (
-                    result.skipped != "stopped"
-                    and verdict.kind == "promised"
-                    and generation != self._dispatch_generation
-                    and not result.action
-                ):
-                    result.skipped = "stopped"
-
-        logger.info(
-            "[TurnCheckRoute] path=nekopower_on lanlan=%s gate=%s verdict=%s "
-            "raw_scope=%s effective_scope=%s promoted_by_guard=%s "
-            "allow_fallback=%s skipped=%s action=%s model_calls=%d",
-            lanlan_name,
-            gate_label,
-            result.verdict,
-            raw_scope or "-",
-            effective_scope or "-",
-            promoted_by_guard,
-            bool(effective_scope == "settings" and external_gate_passed),
-            result.skipped or "-",
-            result.action or "-",
-            result.model_calls,
-        )
+            await self._reporter.note(
+                lanlan_name, about="turn_check_missed", text=_texts(TURN_CHECK_MISSED_NOTICE, lang),
+            )
+            result.action = "noticed"
         return result
 
     async def complete_external_turn_check(
@@ -2950,107 +2677,8 @@ class TaskBrain:
         looked_up_status: bool = False,
         created_at: float | None = None,
     ) -> TurnCheck:
-        """Complete a one-way external fallback bounced back from ``main_server``.
-
-        Enforces the 60s wall-clock TTL and ``_dispatch_generation`` stop fence,
-        preserves ``looked_up_status``, and NEVER re-calls ``judge_turn`` or
-        bounces back to ``main_server``.
-        """
-        from config.nekopower_settings import (
-            SELF_SETTINGS_TURN_CHECK_TTL_SECONDS,
-            TURN_CHECK_ENABLED,
-            TURN_CHECK_TASK_MAX_TOKENS,
-            TURN_CHECK_USER_TEXT_MAX_TOKENS,
-        )
-        from utils.tokenize import truncate_to_tokens
-
-        del reply_text
-        lang = prompt_language(lang)
-        if not TURN_CHECK_ENABLED or not self._is_enabled():
-            return TurnCheck("skipped", skipped="disabled", scope="external")
-        if verdict not in ("unable", "promised", "claimed_done"):
-            return TurnCheck("skipped", skipped="invalid_verdict", scope="external")
-        if created_at is not None:
-            if self._ledger._clock() - float(created_at) > SELF_SETTINGS_TURN_CHECK_TTL_SECONDS:
-                return TurnCheck(verdict, skipped="expired", task=task, scope="external")
-        if dispatch_generation is not None and int(dispatch_generation) != self._dispatch_generation:
-            return TurnCheck(verdict, skipped="stopped", task=task, scope="external")
-
-        full_user_text = str(user_text or "")
-        bounded_user = truncate_to_tokens(" ".join(full_user_text.split()), TURN_CHECK_USER_TEXT_MAX_TOKENS)
-        bounded_task = truncate_to_tokens(" ".join(str(task or "").split()), TURN_CHECK_TASK_MAX_TOKENS) or bounded_user
-        if not bounded_user and not bounded_task:
-            return TurnCheck("skipped", skipped="empty", scope="external")
-
-        request = await self._request(bounded_user or bounded_task, "", lanlan_name, lang)
-        if not TURN_CHECK_ENABLED or not self._is_enabled():
-            return TurnCheck(verdict, skipped="disabled", task=bounded_task, scope="external")
-        if created_at is not None:
-            if self._ledger._clock() - float(created_at) > SELF_SETTINGS_TURN_CHECK_TTL_SECONDS:
-                return TurnCheck(verdict, skipped="expired", task=bounded_task, scope="external")
-        if dispatch_generation is not None and int(dispatch_generation) != self._dispatch_generation:
-            return TurnCheck(verdict, skipped="stopped", task=bounded_task, scope="external")
-        if not request.plugins and not request.task_agent_available:
-            return TurnCheck(verdict, skipped="no_capability", task=bounded_task, scope="external")
-
-        if is_turn_check_lookup_only(full_user_text):
-            return TurnCheck(verdict, skipped="lookup_only", task=bounded_task, scope="external")
-        dispatch_forbidden = forbids_turn_check_dispatch(full_user_text)
-        effective_gen = int(dispatch_generation) if dispatch_generation is not None else self._dispatch_generation
-        result = TurnCheck(verdict, task=bounded_task, model_calls=0, scope="external")
-        await self._run_external_turn_check_action(
-            verdict_kind=verdict,
-            task=bounded_task,
-            user_text=bounded_user,
-            dispatch_forbidden=dispatch_forbidden,
-            full_user_text=full_user_text,
-            lanlan_name=lanlan_name,
-            lang=lang,
-            request=request,
-            conversation_id=conversation_id,
-            source_message_ref=source_message_ref,
-            generation=effective_gen,
-            looked_up_status=bool(looked_up_status),
-            result=result,
-            created_at=created_at,
-        )
-        logger.info(
-            "[TurnCheckRoute] path=external_fallback lanlan=%s verdict=%s "
-            "skipped=%s action=%s model_calls=%d",
-            lanlan_name,
-            result.verdict,
-            result.skipped or "-",
-            result.action or "-",
-            result.model_calls,
-        )
-        return result
-
-    async def _match_record_status(self, lanlan_name: str, text: str) -> str:
-        """Classify matching commissions of hers as ``done``, ``still_under_way``, ``not_done``, or ``""``."""
-        from config.nekopower_settings import QUERY_RECENT_SECONDS, SUPPLEMENT_MIN_OVERLAP
-
-        rows = await self._ledger.select(lanlan_name=lanlan_name, statuses=ACTIVE_STATUSES)
-        rows += await self._ledger.select(
-            lanlan_name=lanlan_name,
-            statuses=ENDED_STATUSES,
-            updated_since=self._ledger._clock() - QUERY_RECENT_SECONDS,
-        )
-        # Later reading wins when one commission transitions between the two selects.
-        by_id = {item.id: item for item in rows if item.parent_id is None}
-        statuses = {
-            item.status
-            for item in by_id.values()
-            if similarity(text, f"{commission_text(item)} {item.result_summary or ''}") >= SUPPLEMENT_MIN_OVERLAP
-        }
-        if "done" in statuses:
-            return "done"
-        if statuses & UNDER_WAY_STATUSES:
-            return "still_under_way"
-        if statuses & {"failed", "blocked", "cancelled"}:
-            return "not_done"
-        return ""
-
-    # -- shutdown ---------------------------------------------------------
+        """Acknowledge an in-flight fallback from an older main server."""
+        return TurnCheck(verdict, skipped="notice_only", scope="external")
 
     async def close(self) -> None:
         """Stop the background work. Commissions keep the status they have."""

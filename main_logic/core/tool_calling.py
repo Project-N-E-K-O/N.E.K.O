@@ -1282,6 +1282,8 @@ class ToolCallingMixin:
         user_text = getattr(owner, "user_input_text", None)
         if user_text is None:
             user_text = getattr(self, "_latest_user_utterance", "") if dispatch_turn == current_turn else ""
+        if getattr(owner, "observation_origin", None) or self._toolkit_turn_owner(dispatch_turn) != "user":
+            user_text = ""
         input_mode = str(getattr(self, "input_mode", "") or "").strip().lower()
         data, may_have_arrived = await self._post_to_task_system(
             "/nekopower/dispatch",

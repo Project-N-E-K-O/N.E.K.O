@@ -365,6 +365,7 @@ async def judge_turn_with_llm(
     from config.prompts._locale import normalize_prompt_locale
     from config.prompts.prompts_nekopower_brain import (
         TURN_CHECK_INPUT_TEMPLATE,
+        TURN_CHECK_NOTICE_CONTEXT,
         TURN_CHECK_PROMPT,
         TURN_CHECK_TASK_QUERY_CONTEXT,
         TURN_CHECK_VERDICTS,
@@ -381,7 +382,7 @@ async def judge_turn_with_llm(
             task_queries, ensure_ascii=False,
         )
     messages = [
-        {"role": "system", "content": _loc(TURN_CHECK_PROMPT, norm_lang)},
+        {"role": "system", "content": _loc(TURN_CHECK_PROMPT, norm_lang) + "\n\n" + _loc(TURN_CHECK_NOTICE_CONTEXT, norm_lang)},
         {"role": "user", "content": turn},
     ]
     try:

@@ -62,7 +62,7 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 
@@ -272,6 +272,9 @@ class DecisionLLM(Protocol):
 class DecisionModel(Protocol):
     """The replaceable interface; see the module docstring."""
 
+    async def verify_chat_task(self, user_text: str, proposed_task: str) -> tuple[str, str, str] | None:
+        """Return the action and a verbatim, current-turn request and target."""
+
     async def triage(self, request: DecisionRequest) -> Triage:
         """Run the first round."""
 
@@ -480,13 +483,6 @@ class _Cues:
                 "supplement": _patterns(texts.SUPPLEMENT_CUE_PATTERNS),
                 "stop_words": _patterns(texts.UNDER_WAY_STOP_WORD_PATTERNS),
                 "capability_question": _patterns(texts.CAPABILITY_QUESTION_PATTERNS),
-                "turn_check_lookup_only": _patterns(texts.TURN_CHECK_LOOKUP_ONLY_PATTERNS),
-                "turn_check_no_dispatch": _patterns(texts.TURN_CHECK_NO_DISPATCH_PATTERNS),
-                "turn_check_clause_break": _patterns(texts.TURN_CHECK_CLAUSE_BREAK_PATTERNS),
-                "turn_check_lookup_coordinator": _patterns(texts.TURN_CHECK_LOOKUP_COORDINATORS),
-                "turn_check_capability_scope": _patterns(texts.TURN_CHECK_CAPABILITY_SCOPE_PATTERNS),
-                "turn_check_read_only_clause": _patterns(texts.TURN_CHECK_READ_ONLY_CLAUSE_PATTERNS),
-                "turn_check_stop": _patterns(texts.TURN_CHECK_STOP_CUE_PATTERNS),
             }
         return cls._loaded[name]
 
@@ -529,100 +525,6 @@ def looks_like_a_task(external_intent: float | None, user_text: str, plugins: Se
 def is_capability_question(text: str) -> bool:
     """Return whether a query asks if something can be done."""
     return has_cue("capability_question", text)
-
-
-_TURN_CHECK_CLAUSE_SEPARATOR = re.compile(r"[\n\r。！？；，!?;,]+|(?<!\d)\.(?=\s|$)")
-
-
-def _turn_check_clauses(text: str) -> list[str]:
-    for pattern in _Cues.get("turn_check_clause_break"):
-        text = pattern.sub("\n", text)
-    return [part for clause in _TURN_CHECK_CLAUSE_SEPARATOR.split(text) if (part := clause.strip())]
-
-
-def is_turn_check_lookup_only(text: str) -> bool:
-    """Skip judging only when each clause is identifiable as read-only."""
-    if not has_cue("turn_check_lookup_only", text):
-        return False
-    read_only_cues = (
-        *_Cues.get("turn_check_lookup_only"),
-        *_Cues.get("turn_check_read_only_clause"),
-        *_Cues.get("turn_check_no_dispatch"),
-    )
-    for clause in _turn_check_clauses(text):
-        if not has_cue("turn_check_capability_scope", clause):
-            # Outside an explicit modal question, a coordinated phrase can
-            # be an independent request. Let the judge handle uncertain parts.
-            for coordinator in _Cues.get("turn_check_lookup_coordinator"):
-                clause = coordinator.sub("\n", clause)
-        parts = (fragment.strip() for fragment in clause.splitlines())
-        if not all(any(cue.fullmatch(part) for cue in read_only_cues) for part in parts if part):
-            return False
-    return True
-
-
-def _turn_check_dispatch_clauses(text: str) -> Iterator[str]:
-    """Separate a follow-up joined directly to an explicit dispatch ban."""
-    for clause in _turn_check_clauses(text):
-        ban, *followup = re.split(r"(?:再|[並并])(?=幫我|帮我)", clause, maxsplit=1)
-        if followup and any(cue.fullmatch(ban.rstrip()) for cue in _Cues.get("turn_check_no_dispatch")):
-            yield ban.rstrip()
-            yield followup[0]
-        else:
-            yield clause
-
-
-def forbids_turn_check_dispatch(text: str) -> bool:
-    """An explicit restriction on starting work, independent of clause connectors."""
-    return any(has_cue("turn_check_no_dispatch", clause) for clause in _turn_check_dispatch_clauses(text))
-
-
-def has_turn_check_stop_cue(text: str) -> bool:
-    """Allow the existing-task reader to consider a possible stop."""
-    return has_cue("turn_check_stop", text)
-
-
-def bound_turn_check_stop_text(text: str, max_tokens: int) -> str:
-    """Keep the original stop and prohibition clauses together within the budget."""
-    from utils.tokenize import count_tokens
-
-    normalized = " ".join(text.split())
-    if count_tokens(normalized) <= max_tokens:
-        return normalized
-    boundaries = [0, *(match.end() for match in _TURN_CHECK_CLAUSE_SEPARATOR.finditer(text)), len(text)]
-    clauses = [text[start:end] for start, end in zip(boundaries, boundaries[1:]) if start < end]
-    required = [
-        idx for idx, clause in enumerate(clauses)
-        if has_turn_check_stop_cue(clause) or forbids_turn_check_dispatch(clause)
-    ]
-    if not required:
-        return ""
-
-    def render(indices: set[int]) -> str:
-        fragments = []
-        previous = -1
-        for idx in sorted(indices):
-            if idx > previous + 1:
-                fragments.append(" … ")
-            fragments.append(clauses[idx])
-            previous = idx
-        if previous < len(clauses) - 1:
-            fragments.append(" …")
-        return " ".join("".join(fragments).split())
-
-    selected = set(required)
-    bounded = render(selected)
-    if count_tokens(bounded) > max_tokens:
-        # Sending only some of several stop clauses could change the target.
-        return ""
-    context = [0, *(idx + offset for idx in required for offset in (-1, 1)), len(clauses) - 1]
-    for idx in dict.fromkeys(context):
-        if 0 <= idx < len(clauses) and idx not in selected:
-            candidate = render(selected | {idx})
-            if count_tokens(candidate) <= max_tokens:
-                selected.add(idx)
-                bounded = candidate
-    return bounded
 
 
 def commission_text(commission: Commission) -> str:
@@ -1937,6 +1839,42 @@ class LexicalDecisionModel:
         except Exception as exc:  # noqa: BLE001 - keyword and BM25 matches still stand
             logger.warning("coarse screen failed: %s", type(exc).__name__)
         return [], calls
+
+    async def verify_chat_task(self, user_text: str, proposed_task: str) -> tuple[str, str, str] | None:
+        """Require a clear request from the user before acting on a chat tool call."""
+        from config.nekopower_settings import DISPATCH_TEXT_MAX_TOKENS, DISPATCH_USER_TEXT_MAX_TOKENS
+        from config.prompts.prompts_nekopower_brain import CHAT_TASK_VERIFICATION_PROMPT
+        from utils.tokenize import count_tokens
+
+        if (
+            not user_text.strip() or not proposed_task.strip()
+            or count_tokens(user_text) > DISPATCH_USER_TEXT_MAX_TOKENS
+            or count_tokens(proposed_task) > DISPATCH_TEXT_MAX_TOKENS
+        ):
+            return None
+        messages = [
+            {"role": "system", "content": CHAT_TASK_VERIFICATION_PROMPT},
+            {"role": "user", "content": json.dumps(
+                {"user_request": user_text, "proposed_task": proposed_task}, ensure_ascii=False,
+            )},
+        ]
+        try:
+            raw = await self._llm.complete(TIER_TURN_CHECK, messages)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - an unverifiable request must do nothing
+            logger.info("Chat task verification unavailable: %s", type(exc).__name__)
+            return None
+        answer = parse_json_object(raw) or {}
+        action, quote, target = (answer.get(key) for key in ("action", "request", "target"))
+        if action not in ("dispatch", "stop") or not isinstance(quote, str) or not isinstance(target, str):
+            return None
+        quote, target = quote.strip(), target.strip()
+        if not quote or quote not in user_text or not target or target not in quote:
+            return None
+        if count_tokens(quote) > DISPATCH_TEXT_MAX_TOKENS:
+            return None
+        return action, quote, target
 
     # -- turn check -------------------------------------------------------
 

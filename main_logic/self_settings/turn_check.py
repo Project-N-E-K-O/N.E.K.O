@@ -1311,16 +1311,7 @@ async def run_local_self_settings_turn_check(
     builtin_turn_serial: int | None = None,
     settings_gate: bool = True,
 ) -> SelfSettingsTurnCheckOutcome:
-    """In-process NekoPower-OFF turn check reusing ``utils.turn_check.judge_turn_with_llm``.
-
-    Always sets ``allow_external_fallback=False`` because NekoPower is disabled.
-    ``builtin_turn_serial`` is the user turn being checked when the builtin
-    keyword gate let it in (she called no toolkit in it); a ``builtin``
-    verdict is then followed up by ``main_logic.toolkit.turn_check``, and is
-    left alone otherwise. ``settings_gate`` is False when only that builtin
-    gate let the turn in: a settings verdict is then left alone, as before
-    the builtin gate existed.
-    """
+    """Check a finished turn with NekoPower off and return a notice decision."""
     from config.nekopower_settings import (
         TURN_CHECK_ENABLED,
         TURN_CHECK_REPLY_MAX_TOKENS,
@@ -1386,80 +1377,28 @@ async def run_local_self_settings_turn_check(
         effective_scope = "settings"
         promoted_by_guard = True
 
-    if effective_scope == "builtin" and builtin_turn_serial is not None:
-        from main_logic.toolkit.turn_check import deliver_builtin_followup
+    if not verdict.task:
+        reason = "unclear_target"
+    elif get_live_conversation_id(resolve_mgr(lanlan_name)) != (start_cid or None):
+        reason = "superseded_conversation"
+    elif service.get_settings_write_generation(lanlan_name) != gen0:
+        reason = "stale"
+    elif float(clock()) - started_at > SELF_SETTINGS_TURN_CHECK_TTL_SECONDS:
+        reason = "expired"
+    elif effective_scope == "builtin":
+        reason = "noticed" if builtin_turn_serial is not None else "builtin_ignored_off"
+    elif effective_scope in ("settings", "both"):
+        reason = "noticed" if settings_gate else "settings_not_gated"
+    else:
+        reason = "external_ignored_off"
 
-        followed = deliver_builtin_followup(
-            resolve_mgr(lanlan_name),
-            verdict=verdict.kind,
-            lang=norm_lang,
-            user_turn_serial=builtin_turn_serial,
-            created_at=started_at,
-            clock=clock,
-        )
-        outcome = SelfSettingsTurnCheckOutcome(
-            verdict=verdict.kind,
-            reason=f"builtin_{followed}",
-            model_calls=verdict.model_calls,
-        )
-        _log_route(
-            path="nekopower_off",
-            lanlan_name=lanlan_name,
-            verdict=verdict.kind,
-            raw_scope=raw_scope,
-            effective_scope=effective_scope,
-            promoted_by_guard=promoted_by_guard,
-            outcome=outcome,
-        )
-        return outcome
-
-    if effective_scope not in ("settings", "both") or not settings_gate:
-        if not settings_gate and effective_scope in ("settings", "both"):
-            reason = "settings_not_gated"
-        elif effective_scope == "builtin":
-            reason = "builtin_ignored_off"
-        else:
-            reason = "external_ignored_off"
-        outcome = SelfSettingsTurnCheckOutcome(
-            verdict=verdict.kind,
-            reason=reason,
-            model_calls=verdict.model_calls,
-        )
-        _log_route(
-            path="nekopower_off",
-            lanlan_name=lanlan_name,
-            verdict=verdict.kind,
-            raw_scope=raw_scope,
-            effective_scope=effective_scope,
-            promoted_by_guard=promoted_by_guard,
-            outcome=outcome,
-        )
-        return outcome
-
-    outcome = await handle_self_settings_turn_check(
-        lanlan_name=lanlan_name,
-        verdict=verdict.kind,
-        task=task,
-        user_text=bounded_user,
-        reply_text=bounded_reply,
-        lang=norm_lang,
-        event_id=uuid.uuid4().hex,
-        conversation_id=start_cid,
-        source_message_ref=source_message_ref,
-        dispatch_generation=0,
-        looked_up_status=False,
-        allow_external_fallback=False,
-        created_at=started_at,
-        raw_scope=raw_scope,
-        effective_scope=effective_scope,
-        promoted_by_guard=promoted_by_guard,
-        path="nekopower_off",
-        session_manager_getter=session_manager_getter,
-        ledger=ledger,
-        config_manager=config_manager,
-        clock=clock,
-        initial_write_generation=gen0,
-        bind_live_conversation_if_missing=False,
+    outcome = SelfSettingsTurnCheckOutcome(
+        verdict=verdict.kind, reason=reason, model_calls=verdict.model_calls,
+        aborted_stale=reason in ("stale", "superseded_conversation"),
     )
-    outcome.model_calls += verdict.model_calls
+    _log_route(
+        path="nekopower_off", lanlan_name=lanlan_name, verdict=verdict.kind,
+        raw_scope=raw_scope, effective_scope=effective_scope,
+        promoted_by_guard=promoted_by_guard, outcome=outcome,
+    )
     return outcome
