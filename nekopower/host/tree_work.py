@@ -2591,6 +2591,9 @@ class TreeWork:
 
     def _tree_commission_changed(self, commission: Commission, previous: str | None) -> None:
         """A ledger listener: what follows, for worktrees and teams, from a commission's status changing."""
+        if commission.status == "done" and commission.parent_id is not None and commission.id not in self._inspections:
+            # One of a team: its entry on the team's board is completed. (Of none, nothing is written.)
+            self._team_board_done(commission.id)
         if commission.status not in ENDED_STATUSES or previous in ENDED_STATUSES or self._closed:
             return
         self._team_allowed.discard(commission.id)
@@ -4467,7 +4470,7 @@ class TreeWork:
             parts.append(
                 {
                     "name": part.get("name"), "description": description, "brief": brief, "preset": preset,
-                    "writes": bool(template.changes_files),
+                    "writes": bool(template.changes_files), "said": str(part.get("brief") or ""),
                 }
             )
         working = len(await self._ledger.select(parent_id=commission_id, statuses=_STILL_WORKING))
@@ -4537,6 +4540,7 @@ class TreeWork:
         team_board_path = str(Path(leader_dir) / TASKS_FILENAME) if leader_dir else None
         taken: list[dict[str, Any]] = []
         refused: list[tuple[str, str]] = []
+        part_of: dict[str, dict[str, Any]] = {}
         # Stagger sibling members of the same preset behind the first member's
         # initial provider response so they reuse the warmed prompt cache
         # instead of racing N cold cache writes simultaneously.
@@ -4568,6 +4572,7 @@ class TreeWork:
                 continue
             first_by_preset.setdefault(preset, child.id)
             taken.append({"name": name, "preset": preset, "commission_id": child.id, "writes": part["writes"]})
+            part_of[child.id] = part
         # Taken is not started: one for which no worktree could be made after all is not one of the team.
         without = await self._got_no_tree(
             [item["commission_id"] for item in taken if item["writes"]], settings.TEAM_START_WAIT_SECONDS
@@ -4576,6 +4581,9 @@ class TreeWork:
         refused.extend((item["name"], without[item["commission_id"]]) for item in taken if item["commission_id"] in without)
         if started:
             await self._note_tree_event(commission_id, "team_formed", {"members": started, "inspect": inspect})
+            if team_board_path:
+                # Before the leader is answered: its next request shows it the board with them.
+                await self._team_board_put(team_board_path, [(item, part_of[item["commission_id"]]) for item in started])
         if not started:
             raise RuntimeError("; ".join(f"{name}: {why}" for name, why in refused) or "no task agent was started")
         message = texts.START_TEAM_DONE.format(names=", ".join(item["name"] for item in started))
@@ -4584,6 +4592,55 @@ class TreeWork:
                 names=", ".join(name for name, _why in refused), reason=refused[0][1]
             )
         return {"message": message, "started": [item["name"] for item in started]}
+
+    async def _team_board_put(self, path: str, members: list[tuple[dict[str, Any], dict[str, Any]]]) -> None:
+        """Put the parts of a team that were started on the board the leader shares with them (``team_board``).
+
+        Each by its line, its member and the brief that member was handed.
+        """
+        from config import nekopower_settings as settings
+        from nekopower.host import team_board
+        from utils.tokenize import truncate_to_tokens_at_boundary
+
+        parts = [
+            team_board.Part(
+                name=item["name"],
+                commission_id=item["commission_id"],
+                subject=part["description"],
+                description=truncate_to_tokens_at_boundary(part["said"].strip(), settings.TEAM_PART_BRIEF_MAX_TOKENS),
+            )
+            for item, part in members
+        ]
+        try:
+            await asyncio.to_thread(team_board.put_on_board, Path(path), parts)
+        except Exception:  # noqa: BLE001 - the team is started: the leader is told so all the same
+            logger.warning("putting a team on its board %s failed", path, exc_info=True)
+            return
+        for part in parts:
+            # One may be done already, before its entry was there.
+            self._team_board_done(part.commission_id)
+
+    def _team_board_done(self, commission_id: str) -> None:
+        """Have the entry on a team's board kept for a member of it completed, once its commission is done; nothing for any other."""
+        if not self._closed:
+            self._tree_task(self._team_board_mark_done(commission_id))
+
+    async def _team_board_mark_done(self, commission_id: str) -> None:
+        from nekopower.host import team_board
+
+        try:
+            commission = await self._ledger.get(commission_id)
+            if commission is None or commission.status != "done" or commission.parent_id is None:
+                return
+            chosen = await self._chosen(commission_id)
+            path = chosen.get("task_board_path")
+            if not chosen.get("team") or not isinstance(path, str) or not path.strip():
+                return
+            await asyncio.to_thread(team_board.mark_done, Path(path), commission_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - the board is for being seen; the team goes on all the same
+            logger.warning("marking the board entry of team member %s done failed", commission_id, exc_info=True)
 
     async def _got_no_tree(self, commission_ids: list[str], seconds: float) -> dict[str, str]:
         """Wait until each of a team's task agents that change files has its worktree or is over; return why, for those that got none.
