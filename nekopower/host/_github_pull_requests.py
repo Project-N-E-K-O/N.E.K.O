@@ -6,7 +6,7 @@ import json
 import re
 from collections.abc import Awaitable, Callable
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 _PR_PATH = re.compile(r"/([\w.-]+/[\w.-]+)/pull/([1-9][0-9]{0,14})/?", re.ASCII)
 _STATUS_FIELDS = "state,isDraft,reviewDecision,statusCheckRollup,headRefOid,headRefName,baseRefName,isCrossRepository"
@@ -19,6 +19,50 @@ _REVIEW_STATES = {
 _PASSED = {"SUCCESS", "NEUTRAL", "SKIPPED"}
 _FAILED = {"FAILURE", "ERROR", "ACTION_REQUIRED", "CANCELLED", "STARTUP_FAILURE", "STALE", "TIMED_OUT"}
 _PENDING = {"PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "REQUESTED", "WAITING"}
+_REVIEW_FRAGMENT = re.compile(r"(?:discussion_r|pullrequestreview-)[1-9][0-9]*", re.ASCII)
+_PUBLISHED_REVIEW = {"APPROVED", "CHANGES_REQUESTED", "COMMENTED"}
+_MAX_FEEDBACK_LINKS = 8
+_REVIEW_COMMENT_FIELDS = """
+fragment ReviewThreadComments on PullRequestReviewCommentConnection {
+  pageInfo { hasPreviousPage startCursor }
+  nodes {
+    url author { login } replyTo { id }
+    pullRequestReview { state submittedAt commit { oid } }
+  }
+}
+"""
+_REVIEW_QUERY = """
+query($owner: String!, $repo: String!, $number: Int!,
+      $reviews: Boolean!, $threads: Boolean!, $reviewBefore: String, $threadBefore: String) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      state isCrossRepository headRefOid author { login }
+      latestOpinionatedReviews(last: 50, before: $reviewBefore) @include(if: $reviews) {
+        pageInfo { hasPreviousPage startCursor }
+        nodes { state url commit { oid } }
+      }
+      reviewThreads(last: 50, before: $threadBefore) @include(if: $threads) {
+        pageInfo { hasPreviousPage startCursor }
+        nodes { id isResolved isOutdated comments(last: 10) { ...ReviewThreadComments } }
+      }
+    }
+  }
+}
+""" + _REVIEW_COMMENT_FIELDS
+_THREAD_QUERY = """
+query($owner: String!, $repo: String!, $number: Int!, $thread: ID!, $before: String!) {
+  repository(owner: $owner, name: $repo) { pullRequest(number: $number) { state isCrossRepository headRefOid } }
+  node(id: $thread) {
+    ... on PullRequestReviewThread {
+      isResolved isOutdated comments(last: 30, before: $before) { ...ReviewThreadComments }
+    }
+  }
+}
+""" + _REVIEW_COMMENT_FIELDS
+
+
+class ReviewHeadChanged(Exception):
+    """Feedback no longer belongs to the open PR head being checked."""
 
 
 def _check_status(checks: Any) -> str | None:
@@ -40,10 +84,7 @@ def _check_status(checks: Any) -> str | None:
     return "checksPassed" if states <= _PASSED else None
 
 
-async def read_status(
-    url: str, run: Callable[[list[str]], Awaitable[tuple[int, bytes, bytes]]]
-) -> dict[str, Any] | None:
-    """Keep the PR link and query GitHub.com through the supplied gh runner."""
+def _parse_pr_url(url: str) -> tuple[SplitResult, str, int] | None:
     if not url.isprintable() or " " in url or "\\" in url:
         return None
     try:
@@ -58,11 +99,22 @@ async def read_status(
     repo, number = match.groups()
     if any(part in (".", "..") for part in repo.split("/")):
         return None
-    result = {"url": url, "number": int(number), "state": "unavailable", "checks": None, "review": None}
+    return target, repo, int(number)
+
+
+async def read_status(
+    url: str, run: Callable[[list[str]], Awaitable[tuple[int, bytes, bytes]]]
+) -> dict[str, Any] | None:
+    """Keep the PR link and query GitHub.com through the supplied gh runner."""
+    parsed = _parse_pr_url(url)
+    if parsed is None:
+        return None
+    target, repo, number = parsed
+    result = {"url": url, "number": number, "state": "unavailable", "checks": None, "review": None}
     if target.scheme != "https" or target.netloc.lower() != "github.com":
         return result
     returncode, stdout, _ = await run([
-        "pr", "view", number, "--repo", f"github.com/{repo}", "--json", _STATUS_FIELDS,
+        "pr", "view", str(number), "--repo", f"github.com/{repo}", "--json", _STATUS_FIELDS,
     ])
     if returncode != 0:
         return result
@@ -96,6 +148,129 @@ async def read_status(
         "review": _REVIEW_STATES.get(review) if isinstance(review, str) else None,
         **({"head": head} if head is not None else {}),
     }
+
+
+def _feedback_link(url: Any, base_url: str) -> str | None:
+    if isinstance(url, str):
+        page, _, fragment = url.partition("#")
+        if page.casefold() == base_url.casefold() and _REVIEW_FRAGMENT.fullmatch(fragment):
+            return f"{base_url}#{fragment}"
+    return None
+
+
+def _previous_page(connection: dict[str, Any], seen: set[str]) -> str | None:
+    page = connection["pageInfo"]
+    if not page["hasPreviousPage"]:
+        return None
+    cursor = page["startCursor"]
+    if not isinstance(cursor, str) or not cursor or cursor in seen:
+        raise ValueError("invalid GitHub review cursor")
+    seen.add(cursor)
+    return cursor
+
+
+def _thread_feedback(thread: dict[str, Any], head: str, author: str, base_url: str) -> str | None:
+    for comment in reversed(thread["comments"]["nodes"]):
+        review = comment["pullRequestReview"]
+        if (
+            not review or review["state"] not in _PUBLISHED_REVIEW or not review["submittedAt"]
+            or (review["commit"] or {}).get("oid") != head
+        ):
+            continue
+        # An author may submit an automated review as themselves. Their reply inside a
+        # thread is usually an acknowledgement and must not renew that review.
+        login = ((comment["author"] or {}).get("login") or "").casefold()
+        if comment["replyTo"] is not None and (not login or login == author):
+            continue
+        link = _feedback_link(comment["url"], base_url)
+        if link is not None:
+            return link
+    return None
+
+
+async def read_review_feedback(
+    url: str, head: str, run: Callable[[list[str]], Awaitable[tuple[int, bytes, bytes]]],
+) -> tuple[str, ...] | None:
+    """Read explicit change requests and unresolved discussions, without review text.
+
+    None means the feedback could not be determined. A confirmed change to the
+    open PR head raises ReviewHeadChanged, including when it closes during pagination.
+    """
+    parsed = _parse_pr_url(url)
+    if parsed is None:
+        return ()
+    target, repo, number = parsed
+    if target.scheme != "https" or target.netloc.lower() != "github.com":
+        return ()
+    owner, name = repo.split("/")
+    base_url = f"https://github.com/{repo}/pull/{number}"
+    args = [
+        "api", "--hostname", "github.com", "graphql", "-f", f"owner={owner}", "-f", f"repo={name}", "-F", f"number={number}",
+    ]
+
+    async def load(query: str, fields: list[str]) -> dict[str, Any]:
+        returncode, stdout, _ = await run([*args, "-f", f"query={query}", *fields])
+        if returncode != 0:
+            raise ValueError("GitHub review lookup failed")
+        result = json.loads(stdout)
+        if result.get("errors"):
+            raise ValueError("GitHub review query returned errors")
+        data = result["data"]
+        pr = data["repository"]["pullRequest"]
+        if pr["state"] != "OPEN" or pr["isCrossRepository"] is not False or pr["headRefOid"] != head:
+            raise ReviewHeadChanged
+        return data
+
+    async def thread_link(thread: dict[str, Any], author: str) -> str | None:
+        thread_id = thread["id"]
+        seen: set[str] = set()
+        while thread and thread["isResolved"] is False and thread["isOutdated"] is False:
+            link = _thread_feedback(thread, head, author, base_url)
+            if link is not None:
+                return link
+            before = _previous_page(thread["comments"], seen)
+            if before is None:
+                break
+            data = await load(_THREAD_QUERY, ["-f", f"thread={thread_id}", "-f", f"before={before}"])
+            thread = data["node"]
+        return None
+
+    links: dict[str, None] = {}
+    pending: dict[str, str | None] = {"reviewBefore": None, "threadBefore": None}
+    seen: dict[str, set[str]] = {name: set() for name in pending}
+    try:
+        while pending and len(links) < _MAX_FEEDBACK_LINKS:
+            fields = [
+                "-F", f"reviews={'true' if 'reviewBefore' in pending else 'false'}",
+                "-F", f"threads={'true' if 'threadBefore' in pending else 'false'}",
+            ]
+            for key, cursor in pending.items():
+                if cursor:
+                    fields.extend(("-f", f"{key}={cursor}"))
+            data = await load(_REVIEW_QUERY, fields)
+            pr = data["repository"]["pullRequest"]
+            if "reviewBefore" in pending:
+                reviews = pr["latestOpinionatedReviews"]
+                for review in reviews["nodes"]:
+                    if review["state"] == "CHANGES_REQUESTED" and (review["commit"] or {}).get("oid") == head:
+                        link = _feedback_link(review["url"], base_url)
+                        if link is not None:
+                            links[link] = None
+                pending["reviewBefore"] = _previous_page(reviews, seen["reviewBefore"])
+            if "threadBefore" in pending:
+                threads = pr["reviewThreads"]
+                author = ((pr["author"] or {}).get("login") or "").casefold()
+                for thread in threads["nodes"]:
+                    if len(links) >= _MAX_FEEDBACK_LINKS:
+                        break
+                    link = await thread_link(thread, author)
+                    if link is not None:
+                        links[link] = None
+                pending["threadBefore"] = _previous_page(threads, seen["threadBefore"])
+            pending = {name: cursor for name, cursor in pending.items() if cursor is not None}
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+    return tuple(links)[:_MAX_FEEDBACK_LINKS]
 
 
 def open_pr_head(status: dict[str, Any] | None, *, repository: str, branch: str, base_branch: str) -> str:

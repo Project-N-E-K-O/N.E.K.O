@@ -275,6 +275,94 @@ async def test_the_last_github_delivery_still_has_a_status_after_the_worktree_is
     }
 
 
+@pytest.mark.parametrize("result", ["complete", "head_changed", "unavailable"])
+async def test_github_review_feedback_pages_both_connections_and_replies(result):
+    from nekopower.host._github_pull_requests import ReviewHeadChanged, read_review_feedback
+
+    url = "https://github.com/org/repo/pull/42"
+    head = "a" * 40
+    older = "b" * 40
+
+    def connection(nodes, cursor=None):
+        return {"nodes": nodes, "pageInfo": {"hasPreviousPage": cursor is not None, "startCursor": cursor}}
+
+    def comment(number, *, commit=head, state="COMMENTED", login="reviewer", reply=False, link=None):
+        return {
+            "url": link or f"{url}#discussion_r{number}", "author": {"login": login},
+            "replyTo": {"id": "old-comment"} if reply else None,
+            "pullRequestReview": {
+                "state": state,
+                "submittedAt": None if state == "PENDING" else "2026-12-09T01:00:00Z",
+                "commit": {"oid": commit},
+            },
+        }
+
+    def thread(number, comments, *, cursor=None, resolved=False, outdated=False):
+        return {
+            "id": f"thread-{number}", "isResolved": resolved, "isOutdated": outdated,
+            "comments": connection(comments, cursor),
+        }
+
+    def response(*, reviews=None, threads=None, node=None, live_head=head):
+        pr = {
+            "headRefOid": live_head, "state": "OPEN", "isCrossRepository": False,
+            "author": {"login": "author"},
+        }
+        if reviews is not None:
+            pr["latestOpinionatedReviews"] = reviews
+        if threads is not None:
+            pr["reviewThreads"] = threads
+        return {"data": {"repository": {"pullRequest": pr}, "node": node}}
+
+    pages = iter([
+        response(
+            reviews=connection([
+                {"state": "APPROVED", "url": f"{url}#pullrequestreview-23", "commit": {"oid": head}},
+                {"state": "CHANGES_REQUESTED", "url": f"{url}#pullrequestreview-24", "commit": {"oid": older}},
+            ], "earlier-reviews"),
+            threads=connection([
+                thread(1, [comment(1)]), thread(2, [comment(2)], resolved=True),
+                thread(3, [comment(3)], outdated=True), thread(4, [comment(4, commit=older)]),
+                thread(5, [comment(5, state="PENDING")]),
+                thread(6, [comment(6, link="https://github.com/org/elsewhere/pull/42#discussion_r6")]),
+                thread(7, [comment(7, reply=True, login="author")], cursor="earlier-replies"),
+            ], "earlier-threads"),
+        ),
+        response(node=thread(7, [comment(8, commit=older), comment(9, reply=True)])),
+        response(
+            reviews=connection([], "oldest-reviews"),
+            threads=connection([thread(10, [comment(1)])]),
+        ),
+        response(
+            reviews=connection([
+                {"state": "CHANGES_REQUESTED", "url": f"{url}#pullrequestreview-22", "commit": {"oid": head}},
+            ]),
+            live_head=older if result == "head_changed" else head,
+        ),
+    ])
+    queries = []
+
+    async def run(args):
+        queries.append(args)
+        assert args[:4] == ["api", "--hostname", "github.com", "graphql"]
+        assert all("body" not in arg for arg in args if arg.startswith("query="))
+        if len(queries) == 4 and result == "unavailable":
+            return 1, b"", b"temporary network failure"
+        return 0, json.dumps(next(pages)).encode(), b""
+
+    if result == "head_changed":
+        with pytest.raises(ReviewHeadChanged):
+            await read_review_feedback(url, head, run)
+    else:
+        observed = await read_review_feedback(url, head, run)
+        expected = (f"{url}#discussion_r1", f"{url}#discussion_r9", f"{url}#pullrequestreview-22")
+        assert observed == (expected if result == "complete" else None)
+    assert len(queries) == 4
+    assert "before=earlier-replies" in queries[1] and "thread=thread-7" in queries[1]
+    assert "reviewBefore=earlier-reviews" in queries[2] and "threadBefore=earlier-threads" in queries[2]
+    assert "reviewBefore=oldest-reviews" in queries[3] and "threads=false" in queries[3]
+
+
 async def test_an_enterprise_pr_keeps_its_link_without_a_status_query(consoles, tmp_path, monkeypatch):
     console = consoles(tmp_path)
     session = await _project(console)

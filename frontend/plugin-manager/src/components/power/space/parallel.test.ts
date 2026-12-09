@@ -326,10 +326,14 @@ describe('the worktrees of a project that wait for the user', () => {
     expect(api.listWorktrees).toHaveBeenCalledTimes(2)
   })
 
-  it.each(['landed', 'unchanged'] as const)('continues a failing PR with a confirmed %s update', async status => {
+  it.each([
+    ['pr_checks_failed', 'landed'],
+    ['pr_checks_failed', 'unchanged'],
+    ['pr_review_feedback', 'landed'],
+  ] as const)('continues a PR with %s and a confirmed %s update', async (reason, status) => {
     const prUrl = 'https://github.com/example/app/pull/9'
     const prTarget = { remote: 'origin', base_branch: 'main', repository: 'github.com/example/app' }
-    const reviewing = tree({ state: 'pr_open', reason: 'pr_checks_failed', pr_url: prUrl, pr_target: prTarget })
+    const reviewing = tree({ state: 'pr_open', reason, pr_url: prUrl, pr_target: prTarget })
     const ready = { ...reviewing, state: 'held', reason: 'pr_approval' }
     api.listWorktrees.mockResolvedValueOnce({ worktrees: [reviewing] }).mockResolvedValueOnce({ worktrees: [ready] })
       .mockResolvedValue({ worktrees: [{ ...reviewing, reason: '' }] })
@@ -341,6 +345,8 @@ describe('the worktrees of a project that wait for the user', () => {
 
     await mount(ProjectTrees, { project: 'App' })
 
+    const signal = reason === 'pr_review_feedback' ? words.trees.reasons.pr_review_feedback : words.trees.pullRequest.checksFailed
+    expect(byTest('tree-actions')?.textContent).toContain(signal)
     expect(byTest('tree-repair-pr')?.textContent).toContain(words.trees.repairPr)
     await click(byTest('tree-repair-pr'))
     expect(api.repairWorktreePr).toHaveBeenCalledWith(reviewing.id)

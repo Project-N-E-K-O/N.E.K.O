@@ -6,7 +6,8 @@ const messages: PowerMessages = {
   errors: {
     bad_pr_delivery: 'Informe um remoto Git e uma branch base válidos.',
     pr_delivery_needs_workdir: 'Defina a pasta do projeto antes de ativar a entrega por PR.',
-    pr_repair_unavailable: 'O PR original precisa estar aberto e o commit enviado precisa ter verificações com falha.',
+    pr_review_feedback_unavailable: 'Os comentários de revisão do GitHub estão temporariamente indisponíveis. Tente novamente em instantes.',
+    pr_repair_unavailable: 'O PR original precisa estar aberto e o commit enviado deve ter verificações com falha ou comentários de revisão pendentes.',
     pr_update_closed: 'O PR original foi fechado. Se houver alterações locais, abra a árvore de trabalho preservada para revisá-las.',
     pr_update_merged: 'O PR original foi incorporado. Se houver alterações locais, abra a árvore de trabalho preservada para revisá-las.',
     pr_update_confirmation_required: 'Confirme o envio ao PR existente no cartão da árvore de trabalho.',
@@ -1161,6 +1162,8 @@ const messages: PowerMessages = {
       pr_open: 'Aguardando a mesclagem ou o fechamento do PR',
     },
     reasons: {
+      pr_checks_failed: '@:power.trees.pullRequest.checksFailed',
+      pr_review_feedback: 'Comentários de revisão pendentes',
       pr_approval: 'Concluído, aguardando confirmação para criar um PR como rascunho',
       conflict: 'continuou em conflito', failed: 'não pôde ser gravado na pasta do projeto', inspection: 'não passou na revisão',
       ask: 'pergunta antes', stopped: 'parou antes de terminar', restart: 'não integrado ao reiniciar',
