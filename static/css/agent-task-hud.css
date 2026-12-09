@@ -605,7 +605,7 @@ body.agent-hud-standalone-page #agent-task-hud { inset: 0 !important; width: aut
 .nkm[data-standalone="true"] .nkh-head { cursor: default; -webkit-app-region: drag; }
 .nkm[data-standalone="true"] .nkh-head button { -webkit-app-region: no-drag; }
 
+/* 系统开了「减少动效」：全部直接到位（脚本那边不播过渡，这里把悬停、淡入淡出这些 CSS 过渡和点亮那一下也收掉） */
 @media (prefers-reduced-motion: reduce) {
-  .nkm .nkm-star.is-just-lit::after, .nkm .nkm-star.is-just-lit::before { animation: none !important; }
-  #agent-task-hud { transition: none; }
+  #agent-task-hud, #agent-task-hud *, #agent-task-hud *::before, #agent-task-hud *::after { transition: none !important; animation: none !important; }
 }
