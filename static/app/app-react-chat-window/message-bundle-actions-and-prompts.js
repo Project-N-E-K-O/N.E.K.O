@@ -356,6 +356,7 @@
         }
     }
 
+    // 返回值交回 React：false（或兑现为 false 的 Promise）表示没发出去，紧凑条据此不再等她回复
     I.handleComposerSubmit = function handleComposerSubmit(payload) {
         if (
             I.state.homeTutorialInteractionLocked
@@ -363,7 +364,7 @@
             || I.isHomeTutorialInteractionLocked()
             || I.getEffectiveComposerHidden()
         ) {
-            return;
+            return false;
         }
         var requestId = payload && typeof payload.requestId === 'string' && payload.requestId
             ? payload.requestId
@@ -416,8 +417,9 @@
         if (typeof I.isVisitChatActive === 'function' && I.isVisitChatActive()) {
             if (typeof I.submitVisitChatText === 'function' && I.submitVisitChatText(detail)) {
                 requestAutoCollapseAfterAcceptedEnter(detail);
+                return true;
             }
-            return;
+            return false;
         }
 
         if (I.state.choicePrompt && I.state.choicePrompt.source === 'new_user_icebreaker') {
@@ -448,14 +450,16 @@
             return;
         }
 
+        var submitResult;
         if (typeof I.state.onComposerSubmit === 'function') {
             try {
-                I.state.onComposerSubmit(detail);
+                submitResult = I.state.onComposerSubmit(detail);
             } catch (error) {
                 console.error('[ReactChatWindow] onComposerSubmit failed:', error);
+                submitResult = false;
             }
         } else if (window.appButtons && typeof window.appButtons.sendTextPayload === 'function') {
-            window.appButtons.sendTextPayload(detail.text, {
+            submitResult = window.appButtons.sendTextPayload(detail.text, {
                 source: 'react-chat-window',
                 requestId: detail.requestId,
                 submitMethod: detail.submitMethod
@@ -472,6 +476,7 @@
         }
 
         I.dispatchHostEvent('submit', detail);
+        return submitResult;
     }
 
     I.prepareCompactHistoryDropSubmit = function prepareCompactHistoryDropSubmit(payload) {

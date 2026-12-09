@@ -5353,6 +5353,8 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   opacity: 1;
   pointer-events: auto;
   translate: 0 0;
+  /* 条拖窄时上面那几条 @container audio-composer 规则（发送只留图标、间距收紧）要按这一格的宽度生效 */
+  container: audio-composer / inline-size;
 }
 
 .compact-chat-surface-frame > .audio-message-composer[data-audio-message-active="true"] .audio-message-strip {
@@ -5362,6 +5364,19 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   border: 0;
   background: transparent;
   color: var(--nk-ink);
+}
+
+/* 条拖窄时间距跟着上面那两档 @container audio-composer 收紧：这里的选择器更具体，不跟着写会把它们的间距盖掉 */
+@container audio-composer (max-width: 190px) {
+  .compact-chat-surface-frame > .audio-message-composer[data-audio-message-active="true"] .audio-message-strip {
+    gap: 4px;
+  }
+}
+
+@container audio-composer (max-width: 140px) {
+  .compact-chat-surface-frame > .audio-message-composer[data-audio-message-active="true"] .audio-message-strip {
+    gap: 3px;
+  }
 }
 
 .compact-chat-surface-frame[data-audio-message-active="true"] :is(.compact-chat-capsule-button, .composer-input) {

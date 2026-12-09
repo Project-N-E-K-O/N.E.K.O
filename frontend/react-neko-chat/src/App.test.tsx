@@ -14,6 +14,21 @@ import { getChatCompanionEmptyStateFallback, getChatEmptyStateFallback } from '.
 import { parseChatMessage, parseChatWindowProps, type CompactChatState } from './message-schema';
 import compactChatStyles from './styles.css?raw';
 
+// 受控的紧凑条：宿主收到「换状态」就真的换过去，测试看到的是换过去以后的界面
+function ControlledCompactApp({ onCompactChatStateChange }: { onCompactChatStateChange: (next: CompactChatState) => void }) {
+  const [compactChatState, setCompactChatState] = useState<CompactChatState>('input');
+  return (
+    <App
+      chatSurfaceMode="compact"
+      compactChatState={compactChatState}
+      onCompactChatStateChange={(next) => {
+        onCompactChatStateChange(next);
+        setCompactChatState(next);
+      }}
+    />
+  );
+}
+
 describe('App', () => {
   const COMPACT_EXPORT_HISTORY_OPEN_STORAGE_KEY = 'neko.reactChatWindow.compactExportHistoryOpen';
   const COMPACT_HISTORY_HEIGHT_STORAGE_KEY = 'neko.reactChatWindow.compactHistorySlotHeight';
@@ -7767,19 +7782,14 @@ describe('App', () => {
 
   it('returns empty compact input to subtitle state when desktop pointer leaves native hit regions but keeps the drawer', () => {
     const onCompactChatStateChange = vi.fn();
-    render(
-      <App
-        chatSurfaceMode="compact"
-        compactChatState="input"
-        onCompactChatStateChange={onCompactChatStateChange}
-      />,
-    );
+    const { container } = render(<ControlledCompactApp onCompactChatStateChange={onCompactChatStateChange} />);
 
     fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
     fireEvent(window, new CustomEvent('neko:desktop-compact-pointer-outside'));
 
-    // 空着的输入态照旧收回；抽屉是聊天条的一部分，点外面不收
+    // 空着的输入态照旧收回（界面真的回到字幕态）；抽屉是聊天条的一部分，点外面不收
     expect(onCompactChatStateChange).toHaveBeenCalledWith('default');
+    expect(container.querySelector('.app-shell')).toHaveAttribute('data-compact-chat-state', 'default');
     expect(document.body.querySelector('.compact-input-tool-drawer')).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
   });
 
@@ -7939,8 +7949,7 @@ describe('App', () => {
     layer.style.visibility = 'hidden';
     document.body.appendChild(layer);
     try {
-      render(<App chatSurfaceMode="compact" compactChatState="input"
-        onCompactChatStateChange={onCompactChatStateChange} />);
+      const { container } = render(<ControlledCompactApp onCompactChatStateChange={onCompactChatStateChange} />);
       const input = screen.getByPlaceholderText('Type a message...');
       input.focus();
       if (drawerOpen) fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
@@ -7956,6 +7965,7 @@ describe('App', () => {
       fireEvent(window, new CustomEvent('neko:desktop-compact-pointer-outside'));
       await act(async () => { await vi.advanceTimersByTimeAsync(800); });
       expect(onCompactChatStateChange).toHaveBeenCalledWith('default');
+      expect(container.querySelector('.app-shell')).toHaveAttribute('data-compact-chat-state', 'default');
       // 抽屉是聊天条的一部分：点外面不收（输入态照旧收回）
       expect(document.body.querySelector('.compact-input-tool-drawer')).toHaveAttribute('data-compact-input-tool-drawer-open', String(drawerOpen));
     } finally {
@@ -9315,6 +9325,8 @@ describe('compact composer behaviors kept from the design review', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    // 有的用例换了全局的 ResizeObserver，restoreAllMocks 管不到
+    vi.unstubAllGlobals();
     vi.useRealTimers();
     Reflect.deleteProperty(document, 'elementFromPoint');
   });
@@ -9411,6 +9423,113 @@ describe('compact composer behaviors kept from the design review', () => {
     expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'up');
   });
 
+  it('lets the narrow-bar recording rules size against the compact recording strip', () => {
+    // 那几条 @container audio-composer 规则（窄了发送只留图标、间距收紧）只认声明了这个名字的容器：紧凑条的录音区自己就是
+    const rule = compactChatStyles.match(
+      /\n\.compact-chat-surface-frame > \.audio-message-composer\[data-audio-message-active="true"\]\s*\{[\s\S]*?\n\}/,
+    )?.[0] ?? '';
+    expect(rule).toContain('left: 60px;');
+    expect(rule).toContain('container: audio-composer / inline-size;');
+    // 录音条自己的间距规则更具体，窄的两档要用同样的选择器跟着收，不然 180 宽时停止键挤出条外
+    const containerBlocks = (maxWidth: number) => compactChatStyles
+      .split(`@container audio-composer (max-width: ${maxWidth}px) {`)
+      .slice(1)
+      .map(rest => rest.split('\n}\n')[0]);
+    const activeStrip = '.compact-chat-surface-frame > .audio-message-composer[data-audio-message-active="true"] .audio-message-strip {';
+    expect(containerBlocks(190).some(block => block.includes(activeStrip) && block.includes('gap: 4px;'))).toBe(true);
+    expect(containerBlocks(140).some(block => block.includes(activeStrip) && block.includes('gap: 3px;'))).toBe(true);
+  });
+
+  describe('keyboard focus around the tool drawer', () => {
+    const firstEnabledTool = () => getDrawer().querySelector<HTMLButtonElement>(
+      '.compact-input-tool-drawer-page-tools button:not(:disabled)',
+    );
+
+    it('moves focus into the drawer when opened from the keyboard, and back to the toggle on Esc', () => {
+      render(<App chatSurfaceMode="compact" compactChatState="input" />);
+      const toggle = screen.getByRole('button', { name: '更多工具' });
+      toggle.focus();
+      // Enter / 空格触发的 click 不带点击次数
+      fireEvent.click(toggle, { detail: 0 });
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+      expect(firstEnabledTool()).not.toBeNull();
+      expect(document.activeElement).toBe(firstEnabledTool());
+
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
+      expect(document.activeElement).toBe(toggle);
+    });
+
+    it('keeps focus in the input when the drawer is opened with the mouse', () => {
+      render(<App chatSurfaceMode="compact" compactChatState="input" />);
+      const input = screen.getByPlaceholderText('Type a message...');
+      input.focus();
+      fireEvent.click(screen.getByRole('button', { name: '更多工具' }), { detail: 1 });
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+      expect(document.activeElement).toBe(input);
+    });
+
+    it('hands focus back to the small plus when that is the toggle showing', () => {
+      const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+      fireEvent.change(screen.getByPlaceholderText('Type a message...'), { target: { value: 'hi' } });
+      const plus = container.querySelector('.compact-input-tool-plus[data-out="true"]') as HTMLButtonElement;
+      expect(plus).not.toBeNull();
+      plus.focus();
+      fireEvent.click(plus, { detail: 0 });
+      expect(document.activeElement).toBe(firstEnabledTool());
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
+      expect(document.activeElement).toBe(plus);
+    });
+  });
+
+  describe('narrowing the bar while the drawer is open', () => {
+    const openThenNarrow = (spaceBelow: number) => {
+      const observers: Array<{ callback: ResizeObserverCallback; targets: Element[] }> = [];
+      vi.stubGlobal('ResizeObserver', class {
+        callback: ResizeObserverCallback;
+        targets: Element[] = [];
+        constructor(callback: ResizeObserverCallback) {
+          this.callback = callback;
+          observers.push(this);
+        }
+        observe(target: Element) { this.targets.push(target); }
+        unobserve() {}
+        disconnect() {}
+      });
+      const bottom = window.innerHeight - 8 - spaceBelow;
+      const shellRect = { left: 0, top: bottom - 54, width: 430, height: 54 };
+      stubRectsByClass({ 'compact-chat-surface-shell': shellRect });
+      const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+      fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'down');
+      // 开着把条拖到 180 宽：工具折成好几行
+      const shell = container.querySelector('.compact-chat-surface-shell') as HTMLElement;
+      shellRect.width = 180;
+      act(() => {
+        for (const observer of observers.filter(entry => entry.targets.includes(shell))) {
+          observer.callback(
+            [{ target: shell, contentRect: { width: shellRect.width } } as unknown as ResizeObserverEntry],
+            observer as unknown as ResizeObserver,
+          );
+        }
+      });
+      // 一行是 68px（上 2、下 10），多折出几行就更高
+      expect(parseFloat(shell.style.getPropertyValue('--compact-drawer-h'))).toBeGreaterThan(68);
+    };
+
+    it('flips the drawer up once the extra rows no longer fit below', () => {
+      // 条底边离窗口下沿 100px：430 宽时一行（68）往下放得下，折成几行以后放不下
+      openThenNarrow(100);
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'up');
+    });
+
+    it('keeps the drawer below while the extra rows still fit there', () => {
+      openThenNarrow(400);
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'down');
+    });
+  });
+
   it('keeps her old line away after sending: it lifts out, then the bar shows waiting dots, never the old line', async () => {
     vi.useFakeTimers();
     const onComposerSubmit = vi.fn();
@@ -9450,6 +9569,52 @@ describe('compact composer behaviors kept from the design review', () => {
     )?.[0] ?? '';
     expect(dotsHidesText).toContain('opacity: 0;');
     expect(dotsHidesText).toContain('transition: none;');
+  });
+
+  describe('waiting dots follow what the host says about the send', () => {
+    const sendAndSettle = async (onComposerSubmit: (payload: unknown) => unknown) => {
+      vi.useFakeTimers();
+      const { container } = render(
+        <App chatSurfaceMode="compact" compactChatState="input" onComposerSubmit={onComposerSubmit} />,
+      );
+      const input = screen.getByPlaceholderText('Type a message...');
+      fireEvent.change(input, { target: { value: 'hi' } });
+      await advance(0);
+      fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' });
+      fireEvent.keyUp(input, { key: 'Enter', code: 'Enter' });
+      expect(onComposerSubmit).toHaveBeenCalledTimes(1);
+      // 字飞走的那一小段过去以后再看
+      await advance(1200);
+      return container.querySelector('.compact-chat-speech') as HTMLElement;
+    };
+
+    it('shows no dots when the host refuses the send on the spot', async () => {
+      const speech = await sendAndSettle(vi.fn(() => false));
+      expect(speech).not.toHaveAttribute('data-speech-content', 'dots');
+    });
+
+    it('drops the dots when the host later reports the send failed', async () => {
+      // 只发图片、图片处理失败这类：宿主异步才知道没发出去
+      let settle: (sent: boolean) => void = () => {};
+      const speech = await sendAndSettle(vi.fn(() => new Promise<boolean>(resolve => { settle = resolve; })));
+      expect(speech).toHaveAttribute('data-speech-content', 'dots');
+      await act(async () => {
+        settle(false);
+        await Promise.resolve();
+      });
+      expect(speech).not.toHaveAttribute('data-speech-content', 'dots');
+    });
+
+    it('keeps the dots when the host confirms the send', async () => {
+      let settle: (sent: boolean) => void = () => {};
+      const speech = await sendAndSettle(vi.fn(() => new Promise<boolean>(resolve => { settle = resolve; })));
+      expect(speech).toHaveAttribute('data-speech-content', 'dots');
+      await act(async () => {
+        settle(true);
+        await Promise.resolve();
+      });
+      expect(speech).toHaveAttribute('data-speech-content', 'dots');
+    });
   });
 
   it('keeps her line on the top edge only while she is still speaking, then lets it fade', async () => {
@@ -9598,6 +9763,34 @@ describe('compact composer behaviors kept from the design review', () => {
     rerender(<App chatSurfaceMode="compact" compactChatState="input" galgameModeEnabled galgameOptions={options} />);
     await advance(1200);
     expect(document.body.querySelector('.compact-pointer-shield.is-on')).toBeNull();
+  });
+
+  it('shields real options that replace the loading placeholders under a still mouse', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(
+      callback => window.setTimeout(() => callback(Date.now()), 16) as unknown as number,
+    );
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(handle => window.clearTimeout(handle));
+    stubRectsByClass({
+      'compact-chat-surface-shell': { left: 0, top: 100, width: 430, height: 54 },
+      'compact-chat-surface-frame': { left: 0, top: 100, width: 430, height: 54 },
+      'compact-chat-choice-anchor': { left: 60, top: 160, width: 300, height: 80 },
+      'composer-galgame-option': { left: 60, top: 170, width: 300, height: 36 },
+    });
+    // 先是灰的加载占位：点不了，停在上面不挡
+    const { rerender } = render(
+      <App chatSurfaceMode="compact" compactChatState="input" galgameModeEnabled galgameOptionsLoading />,
+    );
+    fireEvent.pointerMove(document.body, { clientX: 120, clientY: 190, pointerType: 'mouse' });
+    await advance(1200);
+    expect(document.body.querySelector('.compact-chat-choice-anchor .is-placeholder')).not.toBeNull();
+    expect(document.body.querySelector('.compact-pointer-shield.is-on')).toBeNull();
+
+    // 过了好一会儿真选项才回来，换到同一个位置：鼠标没动之前点不到
+    const options = [{ label: 'A', text: '那我们去公园走走吧' }, { label: 'B', text: '还是在家看部电影' }];
+    rerender(<App chatSurfaceMode="compact" compactChatState="input" galgameModeEnabled galgameOptions={options} />);
+    await advance(200);
+    expect(document.body.querySelector('.compact-pointer-shield.is-on')).not.toBeNull();
   });
 
   it('shields an in-place second click after a one-shot tool closes the drawer, until the mouse really moves', async () => {

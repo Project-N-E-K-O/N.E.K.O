@@ -489,7 +489,8 @@ export const chatWindowPropsSchema = z.object({
   // 每点一次截图就往 window 抛一个未捕获错误（debug-health.js 的全局 error 计数会跟着涨）。
   onComposerScreenshot: hostCallback([], z.unknown()).optional(),
   onComposerRemoveAttachment: hostCallback([z.string()]).optional(),
-  onComposerSubmit: hostCallback([composerSubmitSchema]).optional(),
+  // 宿主把发送结果交回来：false（或兑现为 false 的 Promise）表示没发出去
+  onComposerSubmit: hostCallback([composerSubmitSchema], z.unknown()).optional(),
   onAvatarInteraction: hostCallback([avatarInteractionPayloadSchema]).optional(),
   onAvatarToolStateChange: hostCallback([avatarToolStatePayloadSchema]).optional(),
   onJukeboxClick: hostCallback([]).optional(),
