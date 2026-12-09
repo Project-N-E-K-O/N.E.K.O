@@ -206,12 +206,11 @@ def parse_plugin_result(
 
 # ── Push Message ───────────────────────────────────────────────────────
 
-def parse_push_message_content(content: Any, *, lang: str | None = None) -> str:
-    """Parse model-facing push text within the per-callback input budget."""
-    from config.agent_settings import AGENT_CALLBACK_TEXT_MAX_TOKENS
-
+def parse_push_message_content(
+    content: Any, *, lang: str | None = None, limit: int | None = None
+) -> str:
+    """Clean and bound push text for its consumer."""
     lang = _get_lang(lang)
-    limit = AGENT_CALLBACK_TEXT_MAX_TOKENS
 
     if content is None:
         return ""

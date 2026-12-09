@@ -99,7 +99,7 @@ inline `data: bytes` 由 SDK 自动 base64 编码后随 payload 传出。需要�
 
 ### 大小限制
 
-单条推送给角色的文本最多使用 1,000 个模型 token。一次合并的回调提示共用 3,000 token 上限。插件展示继续使用原始 parts。
+单条推送给角色的文本最多使用 1,000 个模型 token。一次合并的回调提示共用 3,000 token 上限。HUD 预览独立使用 200 token 上限，插件聊天和卡片继续使用原始 parts。
 
 
 inline part 通过 message_plane 走 ZMQ，整条 payload 上限是 `MESSAGE_PLANE_PAYLOAD_MAX_BYTES` = 524288（512 **KiB** = 512*1024，不是十进制的 512 KB）。这是出厂默认值，部署方可以用环境变量 `NEKO_MESSAGE_PLANE_PAYLOAD_MAX_BYTES` 覆盖，下文所有数字都按默认值算。这个数字量的是**打包后**的信封，不是原图字节数——inline 图片以 base64 放在 `parts[].binary_base64` 里，是原始字节的 4/3（+33%）。所以一张 inline 图的原始字节上限是 512 KiB × 3/4 = **约 384 KiB**，再减掉几百字节的信封开销和同一条消息里的 text part。实测：一张 256 KiB 的图加一句短文字打包出来是 341.8 KiB，离上限还有约 170 KiB 余量；恰好卡满 524288 字节的原始图片大小约为 383.6 KiB。本地检查（见下）还会再预留 227 字节余量，所以同样形状的消息实际在本地被拦的位置要再低约 0.2 KiB——按大约 383 KiB 留量，不要压着最后一位小数。

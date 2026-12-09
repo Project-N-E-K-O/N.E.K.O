@@ -475,30 +475,37 @@ class ProactiveBridge:
                 )
 
         # ---- text + media parts → proactive_message (or HUD-only) ----
-        text = _aggregate_text_parts(parts)
-        # Keep the historical aggregate-once cleanup for the model/callback
-        # text. Canonical parts remain untouched for verbatim chat rendering.
-        if text:
+        raw_text = _aggregate_text_parts(parts)
+        display_text = callback_text = raw_text
+        # The HUD preview and the character have separate text budgets.
+        # Chat and cards still receive the original parts.
+        if raw_text:
             try:
+                from config.agent_settings import AGENT_CALLBACK_TEXT_MAX_TOKENS
                 from utils.result_parser import parse_push_message_content
 
-                text = parse_push_message_content(text)
+                display_text = parse_push_message_content(raw_text)
+                callback_text = (
+                    display_text
+                    if ai_behavior == "blind"
+                    else parse_push_message_content(raw_text, limit=AGENT_CALLBACK_TEXT_MAX_TOKENS)
+                )
             except Exception as exc:
                 logger.debug(
                     "parse_push_message_content failed (fallback to raw): {}",
                     exc,
                 )
         media = _media_parts(parts)
-        has_ai_payload = bool(text) or bool(media)
+        has_ai_payload = bool(callback_text) or bool(media)
 
         if has_ai_payload or "hud" in visibility:
             delivery_mode = _resolve_delivery_mode(visibility, ai_behavior)
             proactive_event: dict[str, Any] = {
                 "event_type": "proactive_message",
                 "lanlan_name": target_lanlan,
-                "text": text or "",
-                "summary": text or "",
-                "detail": text or "",
+                "text": display_text,
+                "summary": callback_text,
+                "detail": callback_text,
                 "channel": f"plugin:{plugin_id}" if plugin_id else "plugin",
                 "task_id": metadata.get("task_id", ""),
                 "success": True,

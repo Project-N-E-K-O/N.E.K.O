@@ -38,7 +38,7 @@ TASK_ERROR_MAX_TOKENS = 350
 
 AGENT_CALLBACK_TEXT_MAX_TOKENS = 1000
 """Per-item token ceiling for agent callback summary/detail injected into the LLM.
-- Purpose: the plugin bridge caps aggregated push text before sending it to the
+- Purpose: the plugin bridge caps model-facing push text before sending it to the
   main server; `Core.enqueue_agent_callback` uses the same ceiling for summary/detail.
   Task results also follow their separate TASK_*_MAX_TOKENS report limits.
 - Upstream: plugin SDK push_message() text parts / external notifications."""

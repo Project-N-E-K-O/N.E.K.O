@@ -99,7 +99,7 @@ Inline `data: bytes` is base64-encoded by the SDK. To extend push_message, add a
 
 ### Size limits
 
-The text sent from a push to the character is capped at 1,000 model tokens per callback. Batched callback instructions have a shared 3,000-token cap. Plugin display uses the original parts.
+The text sent from a push to the character is capped at 1,000 model tokens per callback. Batched callback instructions have a shared 3,000-token cap. HUD previews use a separate 200-token limit. Chat and cards keep their original parts.
 
 Inline parts travel over ZMQ through the message plane. The whole payload is capped by `MESSAGE_PLANE_PAYLOAD_MAX_BYTES` = 524288 (512 **KiB** = 512×1024, not decimal 512 KB). That is the shipped default; a deployment can override it with the `NEKO_MESSAGE_PLANE_PAYLOAD_MAX_BYTES` environment variable, and every figure below assumes the default. The limit applies to the **packed** envelope, not the raw image: inline images are base64 in `parts[].binary_base64`, i.e. 4/3 of the raw bytes (+33%). The raw ceiling for one inline image is therefore 512 KiB × 3/4 ≈ **384 KiB**, minus a few hundred bytes of envelope and any text parts. Measured: a 256 KiB image plus a short sentence packs to 341.8 KiB, leaving about 170 KiB of headroom; the raw size that exactly fills the 524288-byte cap is about 383.6 KiB. The local check (below) holds back a further 227 bytes of headroom, so the practical cutoff for that shape sits about 0.2 KiB lower — size against roughly 383 KiB, not the last decimal.
 
