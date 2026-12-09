@@ -676,9 +676,9 @@ class TaskBrain:
     ) -> Receipt:
         """Take one sentence from her and return the receipt of the first round.
 
-        The dispatch agent selects PR delivery with pr_delivery. The host
-        requires a PR mention in this turn's own user text. Callers without
-        a selection use the task brain's semantic reading when PR is mentioned.
+        The dispatch agent decides whether the PR request belongs to this task.
+        The host checks for a PR mention in the user's own turn. For callers
+        without a selection, the task brain reads the delivery intent for new work.
 
         ``source`` is ``dispatch`` when she called the tool herself and
         ``promised`` when the sentence is filed for her after she agreed to do

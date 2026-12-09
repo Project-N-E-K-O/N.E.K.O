@@ -8034,6 +8034,9 @@ async def test_pr_delivery_intent_keeps_a_different_task_on_its_normal_route(ser
 @pytest.mark.parametrize(("user_text", "decision", "expected", "model_calls"), [
     ("修好 Demo 的登录", {"delivery": "pull_request"}, "ordinary", 0),
     ("Deliver the login fixes as PRs", {"delivery": "pull_request"}, "pull_request", 1),
+    ("Demo のログインを直してＰＲで納品して", {"delivery": "pull_request"}, "pull_request", 1),
+    ("Исправь вход и сделай пулл-реквест", {"delivery": "pull_request"}, "pull_request", 1),
+    ("Исправь вход и открой пулреквест", {"delivery": "pull_request"}, "pull_request", 1),
     ("Fix reports under prs_test", {"delivery": "pull_request"}, "ordinary", 0),
     ("请看示例：用「给我交个 PR」举例", {"delivery": "ordinary"}, "ordinary", 1),
     ("不用通过 PR 提交 Demo 的修改", {"delivery": "ordinary"}, "ordinary", 1),
