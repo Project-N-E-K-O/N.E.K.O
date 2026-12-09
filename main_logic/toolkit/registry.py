@@ -76,6 +76,9 @@ class ComponentSpec:
     params: tuple[ParamSpec, ...] = ()
     # Whether the component is offered for this manager at all.
     available: Callable[[Any], bool] = field(default=lambda manager: True)
+    # Offline-only components (e.g. ``screen``) require the offline client's
+    # multimodal tool-loop lifecycle and are omitted from realtime voice schemas.
+    offline_only: bool = False
 
     def action(self, name: str) -> Optional[ActionSpec]:
         return next((a for a in self.actions if a.name == name), None)
@@ -95,17 +98,21 @@ class ActionOutcome:
     definitive: bool = False
     values: dict = field(default_factory=dict)
     output: Any = None
+    is_error: bool = False
+    images: list = field(default_factory=list)
 
 
 def _component_specs() -> tuple[ComponentSpec, ...]:
-    from main_logic.toolkit import music
+    from main_logic.toolkit import music, screen
 
-    return (music.COMPONENT,)
+    return (music.COMPONENT, screen.COMPONENT)
 
 
-def components(manager: Any = None) -> tuple[ComponentSpec, ...]:
+def components(manager: Any = None, *, include_offline_only: bool = True) -> tuple[ComponentSpec, ...]:
     """The registered components offered for ``manager`` (all when None)."""
     specs = _component_specs()
+    if not include_offline_only:
+        specs = tuple(spec for spec in specs if not spec.offline_only)
     if manager is None:
         return specs
     offered = []
@@ -118,8 +125,17 @@ def components(manager: Any = None) -> tuple[ComponentSpec, ...]:
     return tuple(offered)
 
 
-def find_action(component: str, action: str, manager: Any = None) -> Optional[ActionSpec]:
-    spec = next((c for c in components(manager) if c.name == component), None)
+def find_action(
+    component: str,
+    action: str,
+    manager: Any = None,
+    *,
+    include_offline_only: bool = True,
+) -> Optional[ActionSpec]:
+    spec = next(
+        (c for c in components(manager, include_offline_only=include_offline_only) if c.name == component),
+        None,
+    )
     return spec.action(action) if spec is not None else None
 
 
@@ -129,18 +145,20 @@ def action_acts(component: str, action: str) -> bool:
     return bool(spec and spec.acts)
 
 
-def valid_combinations(manager: Any = None) -> str:
+def valid_combinations(manager: Any = None, *, include_offline_only: bool = True) -> str:
     return ", ".join(
-        f"{c.name}.{a.name}" for c in components(manager) for a in c.actions
+        f"{c.name}.{a.name}"
+        for c in components(manager, include_offline_only=include_offline_only)
+        for a in c.actions
     )
 
 
-def build_parameters(language: Any, manager: Any = None) -> dict:
+def build_parameters(language: Any, manager: Any = None, *, include_offline_only: bool = True) -> dict:
     """The flat JSON schema of the registered components."""
     from config.prompts.prompts_toolkit import TOOLKIT_PARAM_DESCRIPTIONS, toolkit_prompt_locale
 
     lang = toolkit_prompt_locale(language)
-    specs = components(manager)
+    specs = components(manager, include_offline_only=include_offline_only)
     actions: list[str] = []
     for spec in specs:
         for action in spec.actions:
@@ -162,7 +180,7 @@ def build_parameters(language: Any, manager: Any = None) -> dict:
     return {"type": "object", "properties": properties, "required": ["component", "action"]}
 
 
-def build_description(language: Any, manager: Any = None) -> str:
+def build_description(language: Any, manager: Any = None, *, include_offline_only: bool = True) -> str:
     from config.prompts.prompts_toolkit import (
         TOOLKIT_COMPONENT_SECTIONS,
         TOOLKIT_PREAMBLE,
@@ -171,7 +189,7 @@ def build_description(language: Any, manager: Any = None) -> str:
 
     lang = toolkit_prompt_locale(language)
     sections = [TOOLKIT_PREAMBLE[lang]]
-    for spec in components(manager):
+    for spec in components(manager, include_offline_only=include_offline_only):
         section = TOOLKIT_COMPONENT_SECTIONS.get(spec.name, {}).get(lang)
         if section:
             sections.append(section)
@@ -190,7 +208,12 @@ def clean_arguments(arguments: Any) -> dict:
     return {k: v for k, v in cleaned.items() if v != ""}
 
 
-def resolve_call(arguments: dict, manager: Any = None) -> tuple[Optional[ComponentSpec], Optional[ActionSpec], dict]:
+def resolve_call(
+    arguments: dict,
+    manager: Any = None,
+    *,
+    include_offline_only: bool = True,
+) -> tuple[Optional[ComponentSpec], Optional[ActionSpec], dict]:
     """Validate ``arguments`` against the registered table.
 
     Returns ``(component, action, params)``; ``action`` is None when the
@@ -200,7 +223,10 @@ def resolve_call(arguments: dict, manager: Any = None) -> tuple[Optional[Compone
     """
     component_name = str(arguments.get("component") or "").strip().lower()
     action_name = str(arguments.get("action") or "").strip().lower()
-    component = next((c for c in components(manager) if c.name == component_name), None)
+    component = next(
+        (c for c in components(manager, include_offline_only=include_offline_only) if c.name == component_name),
+        None,
+    )
     if component is None:
         return None, None, {}
     action = component.action(action_name)

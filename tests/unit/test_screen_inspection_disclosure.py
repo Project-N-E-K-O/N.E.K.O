@@ -7,50 +7,68 @@ import pytest
 
 from config.prompts.prompts_memory import RECALL_MEMORY_TOOL_DESCRIPTION
 from config.prompts.prompts_screen_inspection import TEXT
+from config.prompts.prompts_toolkit import (
+    TOOLKIT_COMPONENT_SECTIONS,
+    TOOLKIT_PARAM_DESCRIPTIONS,
+    TOOLKIT_TOOL_NAME,
+)
 from main_logic import screen_inspection as screen
-from main_logic.tool_calling import ToolCall, ToolRegistry
+from main_logic.tool_calling import ToolCall, ToolDefinition, ToolRegistry
+from main_logic.toolkit import registry as toolkit_registry
 from tests.unit.test_screen_inspection import fixture, saved_screen_consent  # noqa: F401
 from tests.unit.test_offline_turn_cancellation_e2e import _client
 
 pytestmark = pytest.mark.unit
 
 
+def _offline_toolkit_def(language="zh"):
+    return ToolDefinition(
+        name=TOOLKIT_TOOL_NAME,
+        description=toolkit_registry.build_description(language, include_offline_only=True),
+        parameters=toolkit_registry.build_parameters(language, include_offline_only=True),
+        metadata={"source": "builtin"},
+    )
+
+
 @pytest.mark.parametrize("language", RECALL_MEMORY_TOOL_DESCRIPTION)
 def test_single_tool_description_fits_builtin_length(language):
-    tools = screen.build_tools(SimpleNamespace(user_language=language))
-    assert [tool.name for tool in tools] == ["read_current_screen"]
-    tool = tools[0]
-    assert len(tool.description) <= len(RECALL_MEMORY_TOOL_DESCRIPTION[language])
-    assert tool.description == TEXT["overview"][language]
+    screen_section = TOOLKIT_COMPONENT_SECTIONS["screen"][language]
+    assert len(screen_section) <= len(RECALL_MEMORY_TOOL_DESCRIPTION[language])
+    tool = _offline_toolkit_def(language)
+    assert tool.name == TOOLKIT_TOOL_NAME
+    assert screen_section in tool.description
     props = tool.parameters["properties"]
-    assert props["snapshot_id"]["description"] == TEXT["param_snapshot_id"][language]
-    assert props["window_id"]["description"] == TEXT["param_window_id"][language]
-    assert props["region"]["description"] == TEXT["param_region"][language]
+    assert props["snapshot_id"]["description"] == TOOLKIT_PARAM_DESCRIPTIONS["snapshot_id"][language]
+    assert props["window_id"]["description"] == TOOLKIT_PARAM_DESCRIPTIONS["window_id"][language]
+    assert props["region"]["description"] == TOOLKIT_PARAM_DESCRIPTIONS["region"][language]
     assert all(props[key]["description"].strip() for key in ("snapshot_id", "window_id", "region"))
-    # Complete serialized schema, not just the headline, stays small.
-    assert len(json.dumps(tool.to_openai_chat(), ensure_ascii=False)) < 800
-    assert tool.parameters["required"] == []
+    assert tool.parameters["required"] == ["component", "action"]
 
 
 async def test_single_registered_entry_reads_window_and_original_region():
     manager, calls = fixture()
-    registry = ToolRegistry()
-    registry.register(screen.build_tools(manager)[0])
+    manager._register_toolkit_tool()
+    manager.session.prepare_for_tool_images = lambda **_: __import__("asyncio").sleep(0, result=True)
 
     async def invoke(arguments):
-        return await registry.execute(ToolCall(
-            call_id=str(len(calls)), name="read_current_screen", arguments=arguments,
-        ))
+        return await manager._on_tool_call(ToolCall(
+            call_id=str(len(calls)),
+            name=TOOLKIT_TOOL_NAME,
+            arguments={"component": "screen", **arguments},
+        ), invoking_session=manager.session)
 
-    overview = await invoke({})
+    overview = await invoke({"action": "overview"})
     assert not overview.is_error
+    assert overview.screen_evidence is True
     assert len(overview.images) == 1
     assert len(overview.output["next_steps"]) == 2
     window = await invoke({
+        "action": "window",
         "snapshot_id": overview.output["snapshot_id"], "window_id": "window:9",
     })
     assert window.output["kind"] == "window"
     crop = await invoke({
+        "action": "region",
         "snapshot_id": window.output["snapshot_id"], "region": [0.5, 0, 1, 1],
     })
     assert crop.output["original_size"] == [1280, 1440]
@@ -69,7 +87,8 @@ async def test_incomplete_or_ambiguous_arguments_never_capture(arguments):
     manager, calls = fixture()
     result = await screen.read_screen(manager, arguments)
     assert result["output"]["reason"] == "invalid_request"
-    assert "{}" in result["output"]["guidance"]
+    assert "toolkit" in result["output"]["guidance"]
+    assert "overview" in result["output"]["guidance"]
     assert not calls
 
 
@@ -89,8 +108,46 @@ async def test_malformed_first_call_region_never_captures(region):
     result = await screen.read_screen(manager, {"region": region})
     assert result["is_error"] is True
     assert result["output"]["reason"] == "invalid_region"
-    assert "{}" in result["output"]["guidance"]
+    assert "toolkit" in result["output"]["guidance"]
+    assert "overview" in result["output"]["guidance"]
     assert not calls
+
+
+async def test_toolkit_screen_first_call_region_and_missing_snapshot_window():
+    """Through unified toolkit dispatch, first-call region works and window without snapshot_id rejects cleanly."""
+    import asyncio
+
+    manager, calls = fixture()
+    manager._register_toolkit_tool()
+    manager.session.prepare_for_tool_images = lambda **_: asyncio.sleep(0, result=True)
+
+    bad_window = await manager._on_tool_call(ToolCall(
+        call_id="w0", name=TOOLKIT_TOOL_NAME,
+        arguments={"component": "screen", "action": "window", "window_id": "window:9"},
+    ), invoking_session=manager.session)
+    assert bad_window.is_error and bad_window.output["reason"] == "invalid_request"
+    assert not calls
+
+    bad_region = await manager._on_tool_call(ToolCall(
+        call_id="r0", name=TOOLKIT_TOOL_NAME,
+        arguments={"component": "screen", "action": "region", "region": [0.8, 0, 0.2, 1]},
+    ), invoking_session=manager.session)
+    assert bad_region.is_error and bad_region.output["reason"] == "invalid_region"
+    assert not calls
+
+    full_region = await manager._on_tool_call(ToolCall(
+        call_id="r1", name=TOOLKIT_TOOL_NAME,
+        arguments={"component": "screen", "action": "region", "region": [0, 0, 1, 1]},
+    ), invoking_session=manager.session)
+    assert not full_region.is_error and full_region.output["kind"] == "overview"
+
+    sub_region = await manager._on_tool_call(ToolCall(
+        call_id="r2", name=TOOLKIT_TOOL_NAME,
+        arguments={"component": "screen", "action": "region", "region": [0.5, 0.5, 1, 1]},
+    ), invoking_session=manager.session)
+    assert not sub_region.is_error and sub_region.output["kind"] == "region"
+    assert sub_region.output["windows"]
+    assert [call["operation"] for call in calls] == ["overview", "overview"]
 
 
 @pytest.mark.parametrize("arguments", [
@@ -156,7 +213,8 @@ async def test_continuation_keeps_permissions_and_turn_expiry():
     manager.current_speech_id = "next-turn"
     result = await screen.read_screen(manager, {"snapshot_id": sid, "region": [0, 0, 1, 1]})
     assert result["output"]["reason"] == "stale_snapshot"
-    assert "{}" in result["output"]["guidance"]
+    assert "toolkit" in result["output"]["guidance"]
+    assert "overview" in result["output"]["guidance"]
     assert len(calls) == 1
 
 
@@ -166,7 +224,7 @@ async def test_continuation_keeps_permissions_and_turn_expiry():
 ])
 def test_request_view_never_appends_visual_system_notice(utterance):
     client = _client()
-    client._tool_definitions = screen.build_tools(SimpleNamespace(user_language="zh"))
+    client._tool_definitions = [_offline_toolkit_def("zh")]
     messages = [{"role": "system", "content": "保持原本人设"},
                 {"role": "user", "content": utterance}]
     before = client._dialog_messages_for_provider(messages)
@@ -208,8 +266,8 @@ def test_released_screen_image_carries_short_restart_hint():
     client = _client()
     client._tool_image_locale = lambda: "zh"
     messages, slots = [], []
-    result = ToolResult(call_id="screen", name="read_current_screen", output={},
-                        images=[ToolImage(data_b64="cGl4ZWxz")])
+    result = ToolResult(call_id="screen", name=TOOLKIT_TOOL_NAME, output={},
+                        images=[ToolImage(data_b64="cGl4ZWxz")], screen_evidence=True)
     client._append_tool_result_images(messages, result, slots=slots)
     client._release_tool_image_slots(slots)
     assert _normalize_messages(messages) == [{"role": "user", "content": TEXT["released"]["zh"]}]
@@ -236,18 +294,22 @@ async def test_screen_inventory_lives_only_for_its_turn(provider, ending, monkey
     async def handler(call):
         return ToolResult(call_id=call.call_id, name=call.name,
                           output={'title': title, 'windows': [{'title': title}], 'snapshot_id': 'old-id'},
-                          images=[] if ending == 'no_images' else [ToolImage(data_b64=_png_b64(32, 32))])
+                          images=[] if ending == 'no_images' else [ToolImage(data_b64=_png_b64(32, 32))],
+                          screen_evidence=True)
 
     client = _client(provider, handler=handler, cap=2)
-    client._tool_definitions = screen.build_tools(SimpleNamespace(user_language='zh'))
+    client._tool_definitions = [_offline_toolkit_def('zh')]
+    screen_args = {'component': 'screen', 'action': 'overview'}
     if provider == 'openai':
         call_chunk = LLMStreamChunk(content='', finish_reason='tool_calls', tool_call_deltas=[{
             'index': 0, 'id': 'screen-call', 'type': 'function',
-            'function': {'name': 'read_current_screen', 'arguments': '{}'},
+            'function': {'name': TOOLKIT_TOOL_NAME, 'arguments': json.dumps(screen_args)},
         }])
         answer = [_text('hello'), _text('', 'stop')]
     else:
-        call_chunk = _GenaiChunk([_GenaiPart(function_call=_GenaiFunctionCall('read_current_screen', id_='screen-call'))])
+        call_chunk = _GenaiChunk([_GenaiPart(
+            function_call=_GenaiFunctionCall(TOOLKIT_TOOL_NAME, args=screen_args, id_='screen-call')
+        )])
         answer = [_GenaiChunk([_GenaiPart(text='hello')])]
 
     async def finish():
@@ -293,7 +355,8 @@ async def test_stale_snapshot_recovers_via_same_tool():
     manager.current_speech_id = 'next-turn'
     stale = await screen.read_screen(manager, {'snapshot_id': first['output']['snapshot_id'], 'window_id': 'window:9'})
     assert stale['output']['reason'] == 'stale_snapshot'
-    assert '{}' in stale['output']['guidance']
+    assert 'toolkit' in stale['output']['guidance']
+    assert 'overview' in stale['output']['guidance']
     fresh = await screen.read_screen(manager)
     window = await screen.read_screen(manager, {'snapshot_id': fresh['output']['snapshot_id'], 'window_id': 'window:9'})
     assert window['output']['kind'] == 'window'
@@ -302,30 +365,33 @@ async def test_stale_snapshot_recovers_via_same_tool():
 
 def test_builtin_schema_is_accepted_by_gemini_sdk():
     from google.genai.types import FunctionDeclaration
-    tool = screen.build_tools(SimpleNamespace(user_language='en'))[0]
+    tool = _offline_toolkit_def('en')
     declaration = FunctionDeclaration(**tool.to_gemini_function_declaration())
-    assert declaration.name == 'read_current_screen'
+    assert declaration.name == TOOLKIT_TOOL_NAME
 
 
 @pytest.mark.parametrize('prefix_size', [0, 32])
 async def test_failed_screen_call_keeps_pipe_guard_and_other_tool_history(prefix_size, monkeypatch):
-    from main_logic.tool_calling import ToolDefinition, ToolResult
+    from main_logic.tool_calling import ToolResult
     from tests.unit.test_offline_turn_cancellation_e2e import _text, _emitted
     from utils.llm_client import LLMStreamChunk
     monkeypatch.setattr('utils.token_tracker.TokenTracker.get_instance', lambda: None)
 
     async def handler(call):
-        output = {'fact': 'coffee-without-sugar'} if call.name == 'recall_memory' else {'reason': 'disabled'}
+        is_screen = call.name == TOOLKIT_TOOL_NAME
+        output = {'reason': 'disabled'} if is_screen else {'fact': 'coffee-without-sugar'}
         return ToolResult(call_id=call.call_id, name=call.name, output=output,
-                          is_error=call.name == 'read_current_screen')
+                          is_error=is_screen, screen_evidence=is_screen)
 
     client = _client(handler=handler, cap=2)
     client._prefix_buffer_size = prefix_size
-    client._tool_definitions = screen.build_tools(SimpleNamespace(user_language='zh')) + [
+    client._tool_definitions = [_offline_toolkit_def('zh'),
         ToolDefinition(name='recall_memory', description='recall', parameters={})]
     client.script = [[LLMStreamChunk(content='', finish_reason='tool_calls', tool_call_deltas=[
-        {'index': i, 'id': name, 'type': 'function', 'function': {'name': name, 'arguments': '{}'}}
-        for i, name in enumerate(['read_current_screen', 'recall_memory'])
+        {'index': 0, 'id': 'screen', 'type': 'function',
+         'function': {'name': TOOLKIT_TOOL_NAME, 'arguments': '{"component":"screen","action":"overview"}'}},
+        {'index': 1, 'id': 'recall_memory', 'type': 'function',
+         'function': {'name': 'recall_memory', 'arguments': '{}'}},
     ])], [_text('A |'), _text(' B '), _text('| C'), _text('', 'stop')]]
     await client.stream_text('Read screen and recall coffee')
     assert ''.join(_emitted(client)) == 'A | B '
@@ -335,9 +401,8 @@ async def test_failed_screen_call_keeps_pipe_guard_and_other_tool_history(prefix
 
 @pytest.mark.parametrize('plugin', [True, False])
 async def test_another_sources_tool_under_the_screen_name_keeps_its_result(plugin, monkeypatch):
-    """The host marks a result of another source's tool holding the name
-    (``not_screen_evidence``): the client keeps it, also in later turns, and
-    sends no internal metadata. An unmarked result is the screen reader's."""
+    """Built-in screen evidence (``screen_evidence=True``) is released after its turn,
+    while another source's tool (``not_screen_evidence=True``) keeps its result."""
     from main_logic.tool_calling import ToolImage, ToolResult
     from tests.unit.test_offline_turn_cancellation_e2e import _text
     from utils.llm_client import HumanMessage, LLMStreamChunk
@@ -346,13 +411,14 @@ async def test_another_sources_tool_under_the_screen_name_keeps_its_result(plugi
 
     async def handler(call):
         return ToolResult(call_id=call.call_id, name=call.name, output={'plugin': 'KEPT-OUTPUT'},
-                          images=[ToolImage(data_b64='cGx1Z2lu')], not_screen_evidence=plugin)
+                          images=[ToolImage(data_b64='cGx1Z2lu')],
+                          screen_evidence=not plugin, not_screen_evidence=plugin)
 
     client = _client(handler=handler, cap=2)
-    client._tool_definitions = screen.build_tools(SimpleNamespace(user_language='zh'))
+    client._tool_definitions = [_offline_toolkit_def('zh')]
     client.script = [[LLMStreamChunk(content='', finish_reason='tool_calls', tool_call_deltas=[
         {'index': 0, 'id': 'screen', 'type': 'function',
-         'function': {'name': 'read_current_screen', 'arguments': '{}'}},
+         'function': {'name': TOOLKIT_TOOL_NAME, 'arguments': '{"component":"screen","action":"overview"}'}},
     ])], [_text('done'), _text('', 'stop')]]
     await client.stream_text('Use the tool')
     result = next(m for m in client._conversation_history
@@ -372,16 +438,57 @@ async def test_another_sources_tool_under_the_screen_name_keeps_its_result(plugi
         assert 'KEPT-OUTPUT' not in str(view)
 
 
+async def test_toolkit_music_result_is_not_released_as_screen_evidence(monkeypatch):
+    """Music results sharing the ``toolkit`` tool name stay readable across turns while screen results release."""
+    from main_logic.tool_calling import ToolResult
+    from tests.unit.test_offline_turn_cancellation_e2e import _text
+    from utils.llm_client import HumanMessage, LLMStreamChunk
+    monkeypatch.setattr('utils.token_tracker.TokenTracker.get_instance', lambda: None)
+
+    async def handler(call):
+        if call.call_id == 'music':
+            return ToolResult(
+                call_id=call.call_id, name=TOOLKIT_TOOL_NAME,
+                output={'status': 'handed_to_player', 'note': 'Playing Sunny Day'},
+                screen_evidence=False,
+            )
+        return ToolResult(
+            call_id=call.call_id, name=TOOLKIT_TOOL_NAME,
+            output={'status': 'captured', 'snapshot_id': 'snap-1', 'windows': [{'title': 'PRIVATE-SCREEN'}]},
+            screen_evidence=True,
+        )
+
+    client = _client(handler=handler, cap=2)
+    client._tool_definitions = [_offline_toolkit_def('en')]
+    client.script = [[LLMStreamChunk(content='', finish_reason='tool_calls', tool_call_deltas=[
+        {'index': 0, 'id': 'music', 'type': 'function',
+         'function': {'name': TOOLKIT_TOOL_NAME, 'arguments': '{"component":"music","action":"play","song":"Sunny Day"}'}},
+        {'index': 1, 'id': 'screen', 'type': 'function',
+         'function': {'name': TOOLKIT_TOOL_NAME, 'arguments': '{"component":"screen","action":"overview"}'}},
+    ])], [_text('done'), _text('', 'stop')]]
+    await client.stream_text('Play music and check screen')
+
+    view = client._dialog_messages_for_provider(
+        list(client._conversation_history) + [HumanMessage(content='Next turn')],
+    )
+    replies = {m['tool_call_id']: json.loads(m['content']) for m in view if isinstance(m, dict) and m.get('role') == 'tool'}
+    assert replies['music']['status'] == 'handed_to_player'
+    assert 'Sunny Day' in replies['music']['note']
+    assert replies['screen']['status'] == 'released'
+    assert 'PRIVATE-SCREEN' not in str(view)
+
+
 def test_previous_turn_inventory_is_hidden_even_before_old_turn_cleanup():
     from utils.llm_client import HumanMessage
     client = _client()
     messages = [HumanMessage(content='Read screen'), {
         'role': 'assistant', 'content': '', 'tool_calls': [{
             'id': 'screen', 'type': 'function',
-            'function': {'name': 'read_current_screen', 'arguments': '{}'},
+            'function': {'name': TOOLKIT_TOOL_NAME, 'arguments': '{"component":"screen","action":"overview"}'},
         }],
-    }, {'role': 'tool', 'name': 'read_current_screen', 'tool_call_id': 'screen',
-        'content': '{"windows": [{"title": "PRIVATE-TITLE"}]}'}]
+    }, {'role': 'tool', 'name': TOOLKIT_TOOL_NAME, 'tool_call_id': 'screen',
+        'content': '{"windows": [{"title": "PRIVATE-TITLE"}]}',
+        'metadata': {'screen_inspection_result': True}}]
     assert 'PRIVATE-TITLE' in str(client._dialog_messages_for_provider(messages))
     messages.append(HumanMessage(content='Just chat; do not read screen'))
     view = client._dialog_messages_for_provider(messages)
@@ -399,16 +506,21 @@ def test_pending_screen_image_is_projected_without_touching_other_images():
     client = _client()
     messages = [HumanMessage(content='Read the shared screen'), {
         'role': 'assistant', 'content': '', 'tool_calls': [
-            {'id': name, 'type': 'function', 'function': {'name': name, 'arguments': '{}'}}
-            for name in ('plugin_picture', 'read_current_screen')
+            {'id': cid, 'type': 'function', 'function': {'name': name, 'arguments': '{}'}}
+            for cid, name in (('plugin_picture', 'plugin_picture'), ('screen', TOOLKIT_TOOL_NAME))
         ],
     }]
-    for name in ('plugin_picture', 'read_current_screen'):
-        messages.append({'role': 'tool', 'name': name, 'tool_call_id': name, 'content': '{}'})
+    messages.append({'role': 'tool', 'name': 'plugin_picture', 'tool_call_id': 'plugin_picture', 'content': '{}'})
+    messages.append({'role': 'tool', 'name': TOOLKIT_TOOL_NAME, 'tool_call_id': 'screen', 'content': '{}',
+                     'metadata': {'screen_inspection_result': True}})
     slots = []
-    for name, pixels in (('plugin_picture', 'cGx1Z2lu'), ('read_current_screen', 'c2NyZWVu')):
+    for cid, name, pixels, is_screen in (
+        ('plugin_picture', 'plugin_picture', 'cGx1Z2lu', False),
+        ('screen', TOOLKIT_TOOL_NAME, 'c2NyZWVu', True),
+    ):
         client._append_tool_result_images(messages, ToolResult(
-            call_id=name, name=name, output={}, images=[ToolImage(data_b64=pixels)],
+            call_id=cid, name=name, output={}, images=[ToolImage(data_b64=pixels)],
+            screen_evidence=is_screen,
         ), slots=slots)
     same_turn = client._dialog_messages_for_provider(messages)
     assert 'c2NyZWVu' in str(same_turn)
@@ -435,15 +547,17 @@ def test_restored_screen_image_does_not_start_a_user_turn():
     messages = [HumanMessage(content='Read the shared screen'), {
         'role': 'assistant', 'content': '', 'tool_calls': [{
             'id': 'screen', 'type': 'function',
-            'function': {'name': 'read_current_screen', 'arguments': '{}'},
+            'function': {'name': TOOLKIT_TOOL_NAME, 'arguments': '{"component":"screen","action":"overview"}'},
         }],
     }, {
-        'role': 'tool', 'name': 'read_current_screen', 'tool_call_id': 'screen',
+        'role': 'tool', 'name': TOOLKIT_TOOL_NAME, 'tool_call_id': 'screen',
         'content': '{"snapshot_id":"active-snapshot"}',
+        'metadata': {'screen_inspection_result': True},
     }]
     client._append_tool_result_images(messages, ToolResult(
-        call_id='screen', name='read_current_screen', output={},
+        call_id='screen', name=TOOLKIT_TOOL_NAME, output={},
         images=[ToolImage(data_b64='c2NyZWVu', vision_prompt='CURRENT-SCREEN-CAPTION')],
+        screen_evidence=True,
     ), slots=[])
     messages[-1] = messages_from_dict(messages_to_dict([messages[-1]]))[0]
 
@@ -475,22 +589,26 @@ async def test_new_turn_excludes_screen_pixels_while_old_followup_is_pending(pro
     async def handler(call):
         return ToolResult(call_id=call.call_id, name=call.name,
                           output={'snapshot_id': 'old-snapshot', 'windows': [{'title': 'OLD-PRIVATE-TITLE'}]},
-                          images=[ToolImage(data_b64=_png_b64(32, 32), vision_prompt='OLD-SCREEN-CAPTION')])
+                          images=[ToolImage(data_b64=_png_b64(32, 32), vision_prompt='OLD-SCREEN-CAPTION')],
+                          screen_evidence=True)
 
     async def wait_for_reply():
         stalled.set()
         await release.wait()
 
     client = _client(provider, handler=handler)
-    client._tool_definitions = screen.build_tools(SimpleNamespace(user_language='zh'))
+    client._tool_definitions = [_offline_toolkit_def('zh')]
+    screen_args = {'component': 'screen', 'action': 'overview'}
     if provider == 'openai':
         tool_call = LLMStreamChunk(content='', finish_reason='tool_calls', tool_call_deltas=[{
             'index': 0, 'id': 'screen-call', 'type': 'function',
-            'function': {'name': 'read_current_screen', 'arguments': '{}'},
+            'function': {'name': TOOLKIT_TOOL_NAME, 'arguments': json.dumps(screen_args)},
         }])
         answer = [_text('hello'), _text('', 'stop')]
     else:
-        tool_call = _GenaiChunk([_GenaiPart(function_call=_GenaiFunctionCall('read_current_screen', id_='screen-call'))])
+        tool_call = _GenaiChunk([_GenaiPart(
+            function_call=_GenaiFunctionCall(TOOLKIT_TOOL_NAME, args=screen_args, id_='screen-call')
+        )])
         answer = [_GenaiChunk([_GenaiPart(text='hello')])]
     client.script = [[tool_call], [wait_for_reply, *answer], answer]
 
@@ -526,30 +644,38 @@ async def test_new_turn_excludes_screen_pixels_while_old_followup_is_pending(pro
 def test_realtime_never_advertises_offline_screen_tool():
     from unittest.mock import AsyncMock
     from main_logic.omni_realtime_client import OmniRealtimeClient
-    from main_logic.tool_calling import ToolDefinition
 
-    tools = [ToolDefinition(name='recall_memory', description='recall', parameters={}),
-             *screen.build_tools(SimpleNamespace(user_language='en'))]
+    manager, _ = fixture()
+    manager.user_language = 'en'
+    manager.tool_registry.register(ToolDefinition(name='recall_memory', description='recall', parameters={}))
+    manager._register_toolkit_tool()
+    tools = manager.tool_registry.all()
+    assert 'read_current_screen' not in [t.name for t in tools]
     client = OmniRealtimeClient('wss://fixture.invalid', 'fixture-key', model='gpt-realtime',
                                 api_type='openai', on_tool_call=AsyncMock(), tool_definitions=tools)
-    assert [tool['name'] for tool in client._tools_for_openai_realtime()] == ['recall_memory']
+    rt_tools = client._tools_for_openai_realtime()
+    assert [tool['name'] for tool in rt_tools] == ['recall_memory', TOOLKIT_TOOL_NAME]
+    rt_toolkit = next(tool for tool in rt_tools if tool['name'] == TOOLKIT_TOOL_NAME)
+    assert rt_toolkit['parameters']['properties']['component']['enum'] == ['music']
+    assert 'screen' not in rt_toolkit['description']
+    assert not ({'snapshot_id', 'window_id', 'region'} & set(rt_toolkit['parameters']['properties']))
     client.set_tools(tools)
-    assert [tool['name'] for tool in client._tools_for_openai_realtime()] == ['recall_memory']
-    assert len(tools) == 2, 'filtering a client must not mutate the shared registry snapshot'
+    rt_tools_after = client._tools_for_openai_realtime()
+    assert [tool['name'] for tool in rt_tools_after] == ['recall_memory', TOOLKIT_TOOL_NAME]
+    # Filtering a client must not mutate the shared registry snapshot.
+    shared_toolkit = next(t for t in tools if t.name == TOOLKIT_TOOL_NAME)
+    assert shared_toolkit.parameters['properties']['component']['enum'] == ['music', 'screen']
 
 
 @pytest.mark.parametrize('realtime_active', [False, True])
 async def test_active_and_pending_clients_receive_only_supported_tools(realtime_active):
     import asyncio
-    from main_logic.core.tool_calling import ToolCallingMixin
     from main_logic.omni_realtime_client import OmniRealtimeClient
-    from main_logic.tool_calling import ToolDefinition
 
-    manager = ToolCallingMixin()
-    manager.tool_registry = ToolRegistry()
-    for tool in [ToolDefinition(name='recall_memory', description='recall', parameters={}),
-                 *screen.build_tools(SimpleNamespace(user_language='en'))]:
-        manager.tool_registry.register(tool)
+    manager, _ = fixture()
+    manager.user_language = 'en'
+    manager.tool_registry.register(ToolDefinition(name='recall_memory', description='recall', parameters={}))
+    manager._register_toolkit_tool()
     offline = _client()
     realtime = OmniRealtimeClient('wss://fixture.invalid', 'fixture-key', model='gpt-realtime', api_type='openai')
     manager.session, manager.pending_session = (realtime, offline) if realtime_active else (offline, realtime)
@@ -557,25 +683,31 @@ async def test_active_and_pending_clients_receive_only_supported_tools(realtime_
 
     await manager._sync_tools_to_active_session(raise_on_failure=True)
 
-    # Sessions receive the registry sorted by name (stable wire prefix).
-    assert [tool.name for tool in offline._tool_definitions] == ['read_current_screen', 'recall_memory']
-    assert [tool.name for tool in realtime._tool_definitions] == ['recall_memory']
-    assert manager.tool_registry.names() == ['recall_memory', 'read_current_screen']
+    # Sessions receive the registry sorted by name (stable wire prefix), with zero standalone screen tool.
+    assert [tool.name for tool in offline._tool_definitions] == ['recall_memory', TOOLKIT_TOOL_NAME]
+    assert [tool.name for tool in realtime._tool_definitions] == ['recall_memory', TOOLKIT_TOOL_NAME]
+    offline_tk = next(t for t in offline._tool_definitions if t.name == TOOLKIT_TOOL_NAME)
+    realtime_tk = next(t for t in realtime._tool_definitions if t.name == TOOLKIT_TOOL_NAME)
+    assert offline_tk.parameters['properties']['component']['enum'] == ['music', 'screen']
+    assert realtime_tk.parameters['properties']['component']['enum'] == ['music']
+    assert 'read_current_screen' not in manager.tool_registry.names()
 
 
 @pytest.mark.parametrize('source', ['builtin', 'plugin'])
 async def test_builtin_screen_is_lookup_without_reclassifying_a_plugin(source):
-    from main_logic.core.tool_calling import ToolCallingMixin
-    from main_logic.tool_calling import ToolDefinition
-
-    manager = ToolCallingMixin()
-    manager.session, manager.current_speech_id, manager.websocket = object(), 'turn', None
-    manager.tool_registry = ToolRegistry()
-    manager.tool_registry.register(ToolDefinition(
-        name='read_current_screen', description='read', handler=lambda _: {}, metadata={'source': source},
-    ))
+    manager, _ = fixture()
+    manager.websocket = None
+    if source == 'builtin':
+        manager._register_toolkit_tool()
+    else:
+        manager.tool_registry.register(ToolDefinition(
+            name=TOOLKIT_TOOL_NAME, description='plugin', handler=lambda _: {}, metadata={'source': 'plugin'},
+        ))
     manager._turn_acted_through_tools = False
-    await manager._on_tool_call(ToolCall(call_id='read', name='read_current_screen', arguments={}))
+    await manager._on_tool_call(ToolCall(
+        call_id='read', name=TOOLKIT_TOOL_NAME,
+        arguments={'component': 'screen', 'action': 'overview'},
+    ), invoking_session=manager.session)
     assert manager._turn_acted_through_tools is (source != 'builtin')
 
 
@@ -594,14 +726,15 @@ async def test_failed_screen_result_stays_readable_across_later_turns(monkeypatc
             name=call.name,
             output={"status": "unavailable", "reason": "disabled", "message": "Privacy Mode is on"},
             is_error=True,
+            screen_evidence=True,
         )
 
     client = _client(handler=handler, cap=2)
-    client._tool_definitions = screen.build_tools(SimpleNamespace(user_language="en"))
+    client._tool_definitions = [_offline_toolkit_def("en")]
     client.script = [
         [LLMStreamChunk(content="", finish_reason="tool_calls", tool_call_deltas=[{
             "index": 0, "id": "screen-err", "type": "function",
-            "function": {"name": "read_current_screen", "arguments": "{}"},
+            "function": {"name": TOOLKIT_TOOL_NAME, "arguments": '{"component":"screen","action":"overview"}'},
         }])],
         [_text("Privacy Mode is on"), _text("", "stop")],
     ]

@@ -90,7 +90,7 @@ def test_attachments_keep_existing_pipe_guard(
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("tool_name", ["read_current_screen", "plugin_camera"])
+@pytest.mark.parametrize("tool_name", ["toolkit", "plugin_camera"])
 def test_real_tool_loop_carries_overview_window_and_crop_to_final_request(tool_name, monkeypatch):
     from main_logic.tool_calling import ToolDefinition, ToolImage, ToolResult
     from tests.unit.test_offline_turn_cancellation_e2e import _client, _text, _emitted
@@ -100,6 +100,7 @@ def test_real_tool_loop_carries_overview_window_and_crop_to_final_request(tool_n
 
     async def run():
         names = [tool_name] * 4
+        is_screen = tool_name == "toolkit"
 
         async def handler(call):
             return ToolResult(
@@ -107,6 +108,7 @@ def test_real_tool_loop_carries_overview_window_and_crop_to_final_request(tool_n
                 name=call.name,
                 output={"status": "captured"},
                 images=[ToolImage(data_b64=_png_b64(32, 32), mime="image/png")],
+                screen_evidence=is_screen,
             )
 
         client = _client(handler=handler, cap=6)
@@ -118,6 +120,7 @@ def test_real_tool_loop_carries_overview_window_and_crop_to_final_request(tool_n
             )
             for name in set(names)
         ]
+        args_json = '{"component":"screen","action":"overview"}' if is_screen else "{}"
         client.script = [
             [
                 LLMStreamChunk(
@@ -128,7 +131,7 @@ def test_real_tool_loop_carries_overview_window_and_crop_to_final_request(tool_n
                             "index": 0,
                             "id": str(i),
                             "type": "function",
-                            "function": {"name": name, "arguments": "{}"},
+                            "function": {"name": name, "arguments": args_json},
                         }
                     ],
                 )
@@ -158,13 +161,13 @@ def test_real_tool_loop_carries_overview_window_and_crop_to_final_request(tool_n
 
         client.llm.astream = record
         await client.stream_text("Inspect the named app and verify its small text")
-        if tool_name == "read_current_screen":
+        if is_screen:
             assert image_counts == [0, 1, 2, 3, 4]
         else:
             assert image_counts[-1] > 0  # images reached the final request
         # Only screen images relax the pipe guard; other tools' images keep it.
         expected = (
-            "Title | Part one | Part two." if tool_name == "read_current_screen"
+            "Title | Part one | Part two." if is_screen
             else "Title | Part one "
         )
         assert "".join(_emitted(client)) == expected
@@ -197,16 +200,20 @@ async def test_screen_denial_releases_evidence_before_followup(reason, same_roun
                     "windows": [{"window_id": "window:9", "title": private_title}],
                 },
                 images=[ToolImage(data_b64=pixels, mime="image/png")],
+                screen_evidence=True,
             )
         return ToolResult(
             call_id=call.call_id, name=call.name,
             output={"status": "unavailable", "reason": reason}, is_error=True,
+            screen_evidence=True,
         )
+
+    screen_args = {"component": "screen", "action": "overview"}
 
     def tool_calls(*ids):
         if provider == "gemini":
             return _GenaiChunk([
-                _GenaiPart(function_call=_GenaiFunctionCall("read_current_screen", id_=call_id))
+                _GenaiPart(function_call=_GenaiFunctionCall("toolkit", args=screen_args, id_=call_id))
                 for call_id in ids
             ])
         return LLMStreamChunk(
@@ -214,7 +221,7 @@ async def test_screen_denial_releases_evidence_before_followup(reason, same_roun
             tool_call_deltas=[
                 {
                     "index": index, "id": call_id, "type": "function",
-                    "function": {"name": "read_current_screen", "arguments": "{}"},
+                    "function": {"name": "toolkit", "arguments": json.dumps(screen_args)},
                 }
                 for index, call_id in enumerate(ids)
             ],
@@ -222,7 +229,7 @@ async def test_screen_denial_releases_evidence_before_followup(reason, same_roun
 
     client = _client(provider, handler=handler, cap=4)
     client._tool_definitions = [ToolDefinition(
-        name="read_current_screen", description="read",
+        name="toolkit", description="toolkit",
         parameters={"type": "object", "properties": {}},
     )]
     answer = ([_text("Reading is unavailable."), _text("", "stop")] if provider == "openai"
@@ -278,7 +285,7 @@ async def test_screen_denial_releases_evidence_before_followup(reason, same_roun
     else:
         replies = [part.function_response for content in requests[-1]
                    for part in content.parts if part.function_response]
-        assert [reply.name for reply in replies] == ["read_current_screen"] * 2
+        assert [reply.name for reply in replies] == ["toolkit"] * 2
         outputs = [reply.response for reply in replies]
     assert outputs[0]["status"] == "released"
     assert outputs[1]["reason"] == reason
@@ -290,7 +297,7 @@ def test_screen_source_does_not_add_a_recurring_system_notice():
 
     client = _client()
     client._tool_definitions = [
-        ToolDefinition(name="read_current_screen", description="read", parameters={})
+        ToolDefinition(name="toolkit", description="toolkit", parameters={})
     ]
     client._screen_inspection_last_source = {
         "source_id": "window:7",
@@ -309,8 +316,6 @@ def _screen_routing_client(provider, monkeypatch):
     """Real capture, registry, image routing and provider loop; fake only I/O."""
     import main_logic.omni_offline_client._genai_support as genai
     from main_logic.core.tool_calling import ToolCallingMixin
-    from main_logic import screen_inspection
-    from main_logic.tool_calling import ToolRegistry
     from tests.unit.test_offline_turn_cancellation_e2e import _client, _text
     from tests.unit.test_screen_inspection import fixture
     from tests.unit.test_tool_calling import _GenaiChunk, _GenaiPart, _GenaiFunctionCall
@@ -326,12 +331,8 @@ def _screen_routing_client(provider, monkeypatch):
     client._fire_bus_task = client.bus_copies.append
     manager.session = client
     manager._proactive_vision_enabled = True
-    manager._only_looks_up = lambda name: True
-    manager._route_tool_images = ToolCallingMixin._route_tool_images.__get__(manager)
-    manager.tool_registry = ToolRegistry()
-    tool = screen_inspection.build_tools(manager)[0]
-    manager.tool_registry.register(tool)
-    client._tool_definitions = [tool]
+    manager._register_toolkit_tool()
+    client._tool_definitions = manager.tool_registry.all()
     client.vision_model = "gemini-2.5-pro" if provider == "gemini" else "vision-test"
     client.vision_api_protocol = "gemini" if provider == "gemini" else ""
     client.vision_base_url = None
@@ -341,16 +342,19 @@ def _screen_routing_client(provider, monkeypatch):
         return await ToolCallingMixin._on_tool_call(manager, call, invoking_session=client)
 
     client.on_tool_call = handler
+    screen_args = {"component": "screen", "action": "overview"}
     if provider == "gemini":
         client.script = [
-            [_GenaiChunk([_GenaiPart(function_call=_GenaiFunctionCall("read_current_screen", id_="capture"))])],
+            [_GenaiChunk([_GenaiPart(
+                function_call=_GenaiFunctionCall("toolkit", args=screen_args, id_="capture")
+            )])],
             [_GenaiChunk([_GenaiPart(text="The tool has finished.")])],
         ]
     else:
         client.script = [[LLMStreamChunk(
             content="", finish_reason="tool_calls", tool_call_deltas=[{
                 "index": 0, "id": "capture", "type": "function",
-                "function": {"name": "read_current_screen", "arguments": "{}"},
+                "function": {"name": "toolkit", "arguments": json.dumps(screen_args)},
             }],
         )], [_text("The tool has finished."), _text("", "stop")]]
     requests = []
@@ -380,7 +384,7 @@ async def _published_screen_frames(client):
     return [
         meta for call in client._publish_provider_frames.await_args_list
         for meta in (call.kwargs.get("metadatas") or ())
-        if meta.get("tool_name") == "read_current_screen"
+        if meta.get("tool_name") == "toolkit"
     ]
 
 
@@ -476,10 +480,11 @@ async def test_mixed_tool_batch_revalidates_screen_consent_after_slow_tool(provi
     client._tool_definitions.append(recall)
     client.prepare_for_tool_images = AsyncMock(return_value=True)
 
+    screen_args = {"component": "screen", "action": "overview"}
     if provider == "gemini":
         client.script = [
             [_GenaiChunk([
-                _GenaiPart(function_call=_GenaiFunctionCall("read_current_screen", id_="capture")),
+                _GenaiPart(function_call=_GenaiFunctionCall("toolkit", args=screen_args, id_="capture")),
                 _GenaiPart(function_call=_GenaiFunctionCall("recall_memory", id_="memory")),
             ])],
             [_GenaiChunk([_GenaiPart(text="The tool batch has finished.")])],
@@ -488,7 +493,7 @@ async def test_mixed_tool_batch_revalidates_screen_consent_after_slow_tool(provi
         client.script = [[LLMStreamChunk(
             content="", finish_reason="tool_calls", tool_call_deltas=[
                 {"index": 0, "id": "capture", "type": "function",
-                 "function": {"name": "read_current_screen", "arguments": "{}"}},
+                 "function": {"name": "toolkit", "arguments": json.dumps(screen_args)}},
                 {"index": 1, "id": "memory", "type": "function",
                  "function": {"name": "recall_memory", "arguments": "{}"}},
             ],
@@ -720,16 +725,16 @@ async def test_releasing_a_stale_capture_keeps_the_new_sources_capture():
         lambda owners: _ToolingMixin._stale_screen_capture_owners(client, owners)
     )
     client._screen_slot_is_stale = _ToolingMixin._screen_slot_is_stale
-    screen = {"role": "tool", "name": "read_current_screen"}
+    screen = {"role": "tool", "name": "toolkit", "metadata": {"screen_inspection_result": True}}
     other = {"role": "tool", "name": "plugin_camera"}
     a, b, plugin = (None, 0, screen, "r", "tab-a"), (None, 1, screen, "r", "tab-b"), (None, 2, other, "r", None)
     slots = [a, b, plugin]
-    frames = [("pa", "image/png", "read_current_screen"), ("pc", "image/png", "plugin_camera")]
+    frames = [("pa", "image/png", "toolkit", True), ("pc", "image/png", "plugin_camera", False)]
     assert not await _ToolingMixin._revalidate_screen_capture_slots(client, slots, frames)
     assert released == [a]
     assert slots == [b, plugin]
     # Bus copies carry no owner: the screen ones are held back conservatively.
-    assert frames == [("pc", "image/png", "plugin_camera")]
+    assert frames == [("pc", "image/png", "plugin_camera", False)]
 
 
 def test_released_screen_image_drops_cache_marker_but_keeps_screen_marker():
@@ -749,7 +754,8 @@ def test_released_screen_image_drops_cache_marker_but_keeps_screen_marker():
     }
     assert image_turn["metadata"][CACHE_EPHEMERAL_KEY] is True
 
-    tool_result = {"role": "tool", "tool_call_id": "c1", "name": "read_current_screen", "content": "{}"}
+    tool_result = {"role": "tool", "tool_call_id": "c1", "name": "toolkit", "content": "{}",
+                   "metadata": {"screen_inspection_result": True}}
     assert _released_slot_message(tool_result, "r") == {**tool_result, "content": "r"}
 
 
@@ -772,7 +778,7 @@ async def test_revocation_before_first_chunk_keeps_screen_frame_off_plugin_bus(r
     drain = client._publish_pending_tool_frames
 
     def drain_then_revoke(pending, **kwargs):
-        carried = any(frame[2] == "read_current_screen" for frame in pending or ())
+        carried = any(len(frame) >= 4 and frame[3] for frame in pending or ())
         task = drain(pending, **kwargs)
         if revoke == "before_bus_copy" and carried:
             ProactiveMixin.update_proactive_vision_consent(manager, False)
@@ -820,9 +826,10 @@ async def test_tools_refusal_flag_judges_the_projected_request(current_image, mo
         HumanMessage(content="look at my screen"),
         {"role": "assistant", "content": "", "tool_calls": [{
             "id": "old", "type": "function",
-            "function": {"name": "read_current_screen", "arguments": "{}"},
+            "function": {"name": "toolkit", "arguments": '{"component":"screen","action":"overview"}'},
         }]},
-        {"role": "tool", "tool_call_id": "old", "name": "read_current_screen", "content": "{}"},
+        {"role": "tool", "tool_call_id": "old", "name": "toolkit", "content": "{}",
+         "metadata": {"screen_inspection_result": True}},
         {"role": "user", "content": [image], "metadata": {"screen_inspection_image": True}},
         AIMessage(content="I see it."),
     ]
@@ -852,15 +859,16 @@ def test_screen_evidence_after_the_user_message_belongs_to_its_reply(owner):
     client = _client()
     a_round = {"role": "assistant", "content": "", "tool_calls": [{
         "id": "a-overview", "type": "function",
-        "function": {"name": "read_current_screen", "arguments": "{}"},
+        "function": {"name": "toolkit", "arguments": '{"component":"screen","action":"overview"}'},
     }]}
     history = [
         SystemMessage(content="sys"),
         HumanMessage(content="what is on my screen?"),
         a_round,
-        {"role": "tool", "tool_call_id": "a-overview", "name": "read_current_screen",
+        {"role": "tool", "tool_call_id": "a-overview", "name": "toolkit",
          "content": json.dumps({"status": "captured", "snapshot_id": "snap-a",
-                                "windows": [{"id": "window:4", "title": "Synthetic Window"}]})},
+                                "windows": [{"id": "window:4", "title": "Synthetic Window"}]}),
+         "metadata": {"screen_inspection_result": True}},
         {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}],
          "metadata": {"screen_inspection_image": True}},
     ]
@@ -941,12 +949,17 @@ async def test_only_a_reply_that_captured_the_screen_gets_extra_tool_rounds(prov
     client.screen_tool_iterations = 4
     if first == "screen_declined":
         manager._proactive_vision_enabled = False
-    opening = "look_up" if first == "other_tool" else "read_current_screen"
+    opening = "look_up" if first == "other_tool" else "toolkit"
     final = ([_GenaiChunk([_GenaiPart(text="Done looking.")])] if provider == "gemini"
              else [_text("Done looking."), _text("", "stop")])
     # A model that keeps calling tools until the loop stops it.
     # An invalid request passes both gates and keeps its owner, but no image.
-    arguments = {"operation": ""} if first == "screen_imageless" else None
+    if first == "other_tool":
+        arguments = None
+    elif first == "screen_imageless":
+        arguments = {"component": "screen", "action": "window"}
+    else:
+        arguments = {"component": "screen", "action": "overview"}
     client.script = [_scripted_tool_round(provider, opening, "c0", arguments)] + [
         _scripted_tool_round(provider, "look_up", f"c{index}") for index in range(1, 6)
     ] + [final]
@@ -1030,16 +1043,18 @@ async def test_failed_check_at_first_chunk_releases_screen_evidence_at_once(fail
         return next(checks)
 
     client.screen_capture_still_valid = still_valid
-    tool_message = {"role": "tool", "tool_call_id": "c", "name": "read_current_screen",
-                    "content": '{"snapshot_id": "synthetic"}'}
+    tool_message = {"role": "tool", "tool_call_id": "c", "name": "toolkit",
+                    "content": '{"snapshot_id": "synthetic"}',
+                    "metadata": {"screen_inspection_result": True}}
     image_turn = {"role": "user", "content": [{"type": "text", "text": "synthetic"}],
                   "metadata": {"screen_inspection_image": True}}
     messages = [tool_message, image_turn]
     slots = [(messages, 0, tool_message, "receipt", "owner"),
              (messages, 1, image_turn, "receipt", "owner")]
-    frames = [("synthetic-b64", "image/png", "read_current_screen")]
+    frames = [("synthetic-b64", "image/png", "toolkit", True)]
     await client._publish_answered_tool_frames(slots, frames)
-    later = {"role": "tool", "tool_call_id": "d", "name": "read_current_screen", "content": "{}"}
+    later = {"role": "tool", "tool_call_id": "d", "name": "toolkit", "content": "{}",
+             "metadata": {"screen_inspection_result": True}}
     if failing_check == "bus_copy":
         assert len(slots) == 2 and frames == []
         messages.append(later)
@@ -1128,9 +1143,11 @@ async def test_tools_refusal_with_images_judges_the_request_after_the_consent_ch
     image_turn = {"role": "user", "content": [image], "metadata": {"screen_inspection_image": True}}
     # This reply's own round (as a fallback or a retry continues it).
     own_round = {"role": "assistant", "content": "", "tool_calls": [{
-        "id": "c", "type": "function", "function": {"name": "read_current_screen", "arguments": "{}"},
+        "id": "c", "type": "function",
+        "function": {"name": "toolkit", "arguments": '{"component":"screen","action":"overview"}'},
     }]}
-    tool_message = {"role": "tool", "tool_call_id": "c", "name": "read_current_screen", "content": "{}"}
+    tool_message = {"role": "tool", "tool_call_id": "c", "name": "toolkit", "content": "{}",
+                    "metadata": {"screen_inspection_result": True}}
     messages = [SystemMessage(content="sys"), HumanMessage(content="look"), own_round, tool_message, image_turn]
     slots = [(messages, 3, tool_message, "receipt", "owner"), (messages, 4, image_turn, "receipt", "owner")]
     seen = []
@@ -1195,7 +1212,7 @@ async def test_shared_tab_switch_notice_releases_this_replys_screen_evidence(pro
     final = ([_GenaiChunk([_GenaiPart(text="Done.")])] if provider == "gemini"
              else [_text("Done."), _text("", "stop")])
     client.script = [
-        _scripted_tool_round(provider, "read_current_screen", "c0"),
+        _scripted_tool_round(provider, "toolkit", "c0", {"component": "screen", "action": "overview"}),
         _scripted_tool_round(provider, "look_up", "c1"),
         final,
     ]

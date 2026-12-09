@@ -23,13 +23,11 @@ import binascii
 import io
 import math
 import time
-from functools import partial
 from uuid import uuid4
 
 from PIL import Image, UnidentifiedImageError
 
 from config.prompts.prompts_screen_inspection import ERRORS, text
-from main_logic.tool_calling import ToolDefinition
 from utils.logger_config import get_module_logger
 
 logger = get_module_logger(__name__, "Main")
@@ -43,39 +41,6 @@ CAPTURE_TIMEOUT = 10
 
 class InspectionError(ValueError):
     """A stable error code, localized only at the model boundary."""
-
-
-def build_tools(manager):
-    language = getattr(manager, "user_language", None)
-    return [
-        ToolDefinition(
-            name="read_current_screen",
-            description=text("overview", language),
-            parameters={
-                "type": "object",
-                "properties": {
-                    "snapshot_id": {
-                        "type": "string",
-                        "description": text("param_snapshot_id", language),
-                    },
-                    "window_id": {
-                        "type": "string",
-                        "description": text("param_window_id", language),
-                    },
-                    "region": {
-                        "type": "array",
-                        "description": text("param_region", language),
-                        "items": {"type": "number", "minimum": 0, "maximum": 1},
-                        "minItems": 4,
-                        "maxItems": 4,
-                    },
-                },
-                "required": [],
-            },
-            handler=partial(read_screen, manager),
-            metadata={"source": "builtin", "offline_only": True},
-        )
-    ]
 
 
 def _validate_region_values(region):

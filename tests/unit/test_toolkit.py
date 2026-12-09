@@ -30,9 +30,15 @@ pytestmark = pytest.mark.unit
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LOCALES = ("zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt")
-# o200k tokens of the whole tool definition, JSON envelope included; measured
-# 218-267 when music was the only component. Keeps ~20 tokens of headroom.
-_TOOLKIT_MAX_TOKENS = {"zh": 255, "zh-TW": 265, "en": 240, "ja": 290, "ko": 275, "ru": 265, "es": 250, "pt": 245}
+# o200k tokens of the whole tool definition, JSON envelope included.
+# Realtime voice keeps music-only (measured 226-282); offline text adds the
+# read-only screen component (measured 369-437). Both keep ~20 tokens headroom.
+_TOOLKIT_REALTIME_MAX_TOKENS = {
+    "zh": 255, "zh-TW": 265, "en": 240, "ja": 290, "ko": 275, "ru": 265, "es": 250, "pt": 245,
+}
+_TOOLKIT_MAX_TOKENS = {
+    "zh": 415, "zh-TW": 430, "en": 390, "ja": 455, "ko": 435, "ru": 425, "es": 400, "pt": 395,
+}
 
 
 class _FakeWebSocket:
@@ -92,14 +98,34 @@ def _playing(mgr, ws=None):
 
 
 def test_only_registered_components_and_actions_reach_the_schema():
+    from google.genai.types import FunctionDeclaration
+    from main_logic.tool_calling import ToolDefinition
+
     params = registry.build_parameters("en")
     assert params["required"] == ["component", "action"]
-    assert params["properties"]["component"]["enum"] == ["music"]
-    assert params["properties"]["action"]["enum"] == ["play", "stop", "status"]
-    assert set(params["properties"]) == {"component", "action", "song", "artist"}
+    assert params["properties"]["component"]["enum"] == ["music", "screen"]
+    assert params["properties"]["action"]["enum"] == ["play", "stop", "status", "overview", "window", "region"]
+    assert set(params["properties"]) == {
+        "component", "action", "song", "artist", "snapshot_id", "window_id", "region",
+    }
     # Flat schema: nothing a provider without oneOf/anyOf support would reject.
     dumped = json.dumps(params)
     assert "oneOf" not in dumped and "anyOf" not in dumped and "allOf" not in dumped
+
+    # Realtime voice omits offline-only components and their parameters completely.
+    rt_params = registry.build_parameters("en", include_offline_only=False)
+    assert rt_params["required"] == ["component", "action"]
+    assert rt_params["properties"]["component"]["enum"] == ["music"]
+    assert rt_params["properties"]["action"]["enum"] == ["play", "stop", "status"]
+    assert set(rt_params["properties"]) == {"component", "action", "song", "artist"}
+
+    # Full offline toolkit schema is accepted by the native Gemini SDK.
+    decl = FunctionDeclaration(**ToolDefinition(
+        name=TOOLKIT_TOOL_NAME,
+        description=registry.build_description("en"),
+        parameters=params,
+    ).to_gemini_function_declaration())
+    assert decl.name == TOOLKIT_TOOL_NAME
 
 
 @pytest.mark.parametrize("lang", LOCALES)
@@ -107,8 +133,13 @@ def test_every_locale_has_the_description_and_notes(lang):
     description = registry.build_description(lang)
     assert description.startswith(TOOLKIT_PREAMBLE[lang])
     assert TOOLKIT_COMPONENT_SECTIONS["music"][lang] in description
-    for word in ("screen", "search", "meme", "game", "queue", "browse"):
+    assert TOOLKIT_COMPONENT_SECTIONS["screen"][lang] in description
+    for word in ("search", "meme", "game", "queue", "browse"):
         assert word not in description
+    rt_description = registry.build_description(lang, include_offline_only=False)
+    assert TOOLKIT_COMPONENT_SECTIONS["music"][lang] in rt_description
+    assert TOOLKIT_COMPONENT_SECTIONS["screen"][lang] not in rt_description
+    assert "screen" not in rt_description
     for param in TOOLKIT_PARAM_DESCRIPTIONS.values():
         assert param[lang].strip()
     for status, table in TOOLKIT_RESULT_NOTES.items():
@@ -122,7 +153,11 @@ def test_note_placeholders_match_across_locales():
     for status, table in TOOLKIT_RESULT_NOTES.items():
         fields = {lang: {f for _, f, _, _ in string.Formatter().parse(text) if f} for lang, text in table.items()}
         assert len({frozenset(v) for v in fields.values()}) == 1, status
-    for table in (TOOLKIT_PREAMBLE, TOOLKIT_COMPONENT_SECTIONS["music"]):
+    for table in (
+        TOOLKIT_PREAMBLE,
+        TOOLKIT_COMPONENT_SECTIONS["music"],
+        TOOLKIT_COMPONENT_SECTIONS["screen"],
+    ):
         assert set(table) == set(LOCALES)
         assert len(set(table.values())) == len(LOCALES)
 
@@ -131,12 +166,19 @@ def test_note_placeholders_match_across_locales():
 def test_the_resident_definition_stays_small(lang):
     from utils.tokenize import count_tokens
 
-    tool = {"type": "function", "function": {
+    offline_tool = {"type": "function", "function": {
         "name": TOOLKIT_TOOL_NAME,
-        "description": registry.build_description(lang),
-        "parameters": registry.build_parameters(lang),
+        "description": registry.build_description(lang, include_offline_only=True),
+        "parameters": registry.build_parameters(lang, include_offline_only=True),
     }}
-    assert count_tokens(json.dumps(tool, ensure_ascii=False)) <= _TOOLKIT_MAX_TOKENS[lang]
+    assert count_tokens(json.dumps(offline_tool, ensure_ascii=False)) <= _TOOLKIT_MAX_TOKENS[lang]
+
+    realtime_tool = {"type": "function", "function": {
+        "name": TOOLKIT_TOOL_NAME,
+        "description": registry.build_description(lang, include_offline_only=False),
+        "parameters": registry.build_parameters(lang, include_offline_only=False),
+    }}
+    assert count_tokens(json.dumps(realtime_tool, ensure_ascii=False)) <= _TOOLKIT_REALTIME_MAX_TOKENS[lang]
 
 
 def test_resolve_call_validates_against_the_table():
@@ -147,7 +189,21 @@ def test_resolve_call_validates_against_the_table():
     assert registry.resolve_call({"component": "music", "action": "play"})[1] is None
     assert registry.resolve_call({"component": "music", "action": "play", "song": 3})[1] is None
     assert registry.resolve_call({"component": "music", "action": "queue"})[1] is None
-    assert registry.resolve_call({"component": "screen", "action": "overview"})[0] is None
+    assert registry.resolve_call({"component": "search", "action": "web"})[0] is None
+    # Screen component resolves on offline, is excluded on realtime.
+    comp, act, got = registry.resolve_call({"component": "screen", "action": "overview"})
+    assert comp.name == "screen" and act.name == "overview" and got == {}
+    comp, act, got = registry.resolve_call(
+        {"component": "screen", "action": "window", "snapshot_id": "s1", "window_id": "w1"},
+    )
+    assert comp.name == "screen" and act.name == "window" and got == {"snapshot_id": "s1", "window_id": "w1"}
+    assert registry.resolve_call({"component": "screen", "action": "window", "window_id": "w1"})[1] is None
+    comp, act, got = registry.resolve_call({"component": "screen", "action": "region", "region": [0, 0, 1, 1]})
+    assert comp.name == "screen" and act.name == "region" and got == {"region": [0, 0, 1, 1]}
+    assert registry.resolve_call({"component": "screen", "action": "region"})[1] is None
+    assert registry.resolve_call(
+        {"component": "screen", "action": "overview"}, include_offline_only=False,
+    )[0] is None
     # Parameters an action does not take are dropped, not rejected.
     assert registry.resolve_call({"component": "music", "action": "stop", "song": "x"})[2] == {}
 
@@ -158,6 +214,8 @@ def test_acted_classification_comes_from_the_action_table():
     assert registry.action_acts("music", "status") is False
     assert registry.action_acts("music", "nope") is False
     assert registry.action_acts("screen", "overview") is False
+    assert registry.action_acts("screen", "window") is False
+    assert registry.action_acts("screen", "region") is False
 
 
 def test_a_component_can_be_added_without_touching_the_registry(monkeypatch):
@@ -192,17 +250,36 @@ def test_a_component_can_be_added_without_touching_the_registry(monkeypatch):
 
 
 def test_the_builtin_registration_offers_the_toolkit(monkeypatch):
+    from main_logic.tool_calling import ToolDefinition
+
     monkeypatch.delenv("NEKO_DISABLE_BUILTIN_TOOLS", raising=False)
     mgr = _manager("en")
     assert mgr._register_toolkit_tool() is True
     tool = mgr.tool_registry.get(TOOLKIT_TOOL_NAME)
-    assert tool.metadata == {"source": "builtin"}
-    assert tool.parameters["properties"]["component"]["enum"] == ["music"]
+    assert tool.metadata["source"] == "builtin"
+    assert tool.parameters["properties"]["component"]["enum"] == ["music", "screen"]
+    rt_tool = tool.metadata.get("realtime_definition")
+    assert isinstance(rt_tool, ToolDefinition)
+    assert rt_tool.metadata == {"source": "builtin"}
+    assert rt_tool.parameters["properties"]["component"]["enum"] == ["music"]
     assert mgr._register_toolkit_tool() is False  # unchanged
     mgr.user_language = "ja"
     assert mgr._register_toolkit_tool() is True
     monkeypatch.setenv("NEKO_DISABLE_BUILTIN_TOOLS", "1")
     assert _manager()._register_toolkit_tool() is False
+
+
+def test_realtime_session_refuses_offline_only_screen_component():
+    from main_logic.omni_realtime_client import OmniRealtimeClient
+
+    mgr = _manager("en")
+    mgr.session = OmniRealtimeClient.__new__(OmniRealtimeClient)
+    mgr._register_toolkit_tool()
+    result = _call(mgr, {"component": "screen", "action": "overview"})
+    assert result.output["status"] == "invalid_request"
+    assert "music.play, music.stop, music.status" in result.output["note"]
+    assert "screen." not in result.output["note"]
+    assert mgr.websocket.sent == []
 
 
 def test_a_same_name_tool_of_another_source_is_left_alone(monkeypatch):
@@ -1027,11 +1104,13 @@ def test_the_page_no_longer_plays_songs_named_in_text():
 
 def test_the_listening_tools_are_gone():
     import main_logic.music_context as music_context
+    import main_logic.screen_inspection as screen_inspection
     import config.prompts.prompts_music_context as prompts
 
     assert not hasattr(music_context, "music_context_tools")
     assert not hasattr(prompts, "MUSIC_STATE_TOOL_NAME")
     assert not hasattr(prompts, "LISTENING_CONTEXT_TOOL_NAME")
+    assert not hasattr(screen_inspection, "build_tools")
 
 
 # ---------------------------------------------------------------- the judge's builtin scope

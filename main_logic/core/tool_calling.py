@@ -142,7 +142,6 @@ class ToolCallingMixin:
         """
         if tool_name not in (
             "recall_memory", public_knowledge.TOOL_NAME, QUERY_TOOL_NAME,
-            "read_current_screen",
         ):
             return False
         held = self.tool_registry.get(tool_name)
@@ -249,6 +248,15 @@ class ToolCallingMixin:
 
         return _handle
 
+    @staticmethod
+    def _is_screen_toolkit_call(call: ToolCall) -> bool:
+        """Whether ``call`` targets the ``screen`` component of ``toolkit``."""
+        return (
+            call.name == TOOLKIT_TOOL_NAME
+            and isinstance(call.arguments, dict)
+            and str(call.arguments.get("component") or "").strip().lower() == "screen"
+        )
+
     async def _on_tool_call(
         self,
         call: ToolCall,
@@ -259,11 +267,16 @@ class ToolCallingMixin:
         call. Forwards to the registry (process-global, outliving any
         single session), then routes any images the tool returned.
         """
-        # Only the built-in screen reader gets its gates and capture
-        # tracking: a tool of another source registered under the same name
-        # takes the ordinary tool path, as before.
-        builtin_screen_reader = call.name == "read_current_screen" and ToolCallingMixin._held_by_builtin(
-            self.tool_registry, call.name
+        # Only the built-in toolkit's ``screen`` component (on offline sessions)
+        # gets screen-capture gates and tracking: realtime sessions do not offer
+        # ``screen``, and other toolkit components (e.g. ``music``) or a plugin
+        # tool registered under the name take the ordinary path.
+        turn_session = invoking_session if invoking_session is not None else self.session
+        screen_toolkit_call = self._is_screen_toolkit_call(call) and not isinstance(
+            turn_session, OmniRealtimeClient
+        )
+        builtin_screen_reader = screen_toolkit_call and ToolCallingMixin._held_by_builtin(
+            self.tool_registry, TOOLKIT_TOOL_NAME
         )
         if builtin_screen_reader:
             from main_logic.screen_inspection import failure
@@ -274,13 +287,13 @@ class ToolCallingMixin:
             ):
                 rejected = failure(self, "superseded")
                 return ToolResult(call_id=call.call_id, name=call.name,
-                                  output=rejected["output"], is_error=True)
+                                  output=rejected["output"], is_error=True,
+                                  screen_evidence=True)
             # Only a reply to the user's own input may look. Agent-callback,
             # greeting and other proactive replies run through prompt_ephemeral
             # with tools too, and complete as "agent_callback". An avatar
             # interaction (poke / pat) completes as "response" but is not a
             # question about the screen; its reply turn carries that kind.
-            turn_session = invoking_session if invoking_session is not None else self.session
             turn_owner = call.reply_owner if call.reply_owner is not None else getattr(
                 turn_session, "_active_reply_owner", None)
             turn_meta = getattr(turn_owner, "meta", None)
@@ -289,7 +302,8 @@ class ToolCallingMixin:
             ):
                 rejected = failure(self, "not_user_turn")
                 return ToolResult(call_id=call.call_id, name=call.name,
-                                  output=rejected["output"], is_error=True)
+                                  output=rejected["output"], is_error=True,
+                                  screen_evidence=True)
         # Capture the current speech_id BEFORE the first await (light_bubble) so
         # unowned calls (reply_owner=None) still detect a turn switch that happens
         # while the wait-bubble send is in flight.
@@ -318,10 +332,7 @@ class ToolCallingMixin:
         self_marking_names = (self._self_settings_tool_name(), TOOLKIT_TOOL_NAME)
         provisional_entry = None
         if not self._only_looks_up(call.name) and not self._defers_acted_mark(call.name):
-            # Another source's tool under the screen name is provisional too:
-            # the call is void if the built-in retakes the name while the
-            # bubble lights (below), and then it did not act.
-            if call.name in self_marking_names or call.name == "read_current_screen":
+            if call.name in self_marking_names:
                 provisional_entry = object()
                 provisional = getattr(self, "_turn_provisional_acts", None)
                 if not isinstance(provisional, set):
@@ -381,32 +392,23 @@ class ToolCallingMixin:
         # Lighting the bubble can yield to a replacement session or reply.
         # Recheck immediately before capture, with no intervening await.
         capture_owner = None
-        if call.name == "read_current_screen" and ToolCallingMixin._held_by_builtin(
-            self.tool_registry, call.name
+        if screen_toolkit_call and ToolCallingMixin._held_by_builtin(
+            self.tool_registry, TOOLKIT_TOOL_NAME
         ) != builtin_screen_reader:
-            # Another registration took the name meanwhile: the gates applied
-            # (or skipped) above were for the other tool, so this call is void.
+            # Another registration took ``toolkit`` meanwhile: the screen gates
+            # applied (or skipped) above were for the other holder, so this call is void.
             from main_logic.screen_inspection import failure
 
             provisional = getattr(self, "_turn_provisional_acts", None)
             if provisional_entry is not None and isinstance(provisional, set):
                 provisional.discard(provisional_entry)
+            if toolkit_entry is not None and toolkit_entry[1] == PENDING:
+                toolkit_entry[1] = NOT_COUNTED
             rejected = failure(self, "superseded")
             return ToolResult(call_id=call.call_id, name=call.name,
-                              output=rejected["output"], is_error=True)
-        if call.name == "read_current_screen" and provisional_entry is not None:
-            # The same tool runs: its provisional mark becomes the turn's, if
-            # that turn has not closed meanwhile (which cleared the entry) and
-            # is still the current one. A realtime user input only moves
-            # current_speech_id on, so the entry can outlive its turn; the
-            # lineage also follows a reply carried to a new id.
-            provisional = getattr(self, "_turn_provisional_acts", None)
-            if isinstance(provisional, set) and provisional_entry in provisional:
-                provisional.discard(provisional_entry)
-                if fallback_turn_id in self._toolkit_turn_lineage(
-                    str(getattr(self, "current_speech_id", "") or "")
-                ):
-                    self._turn_acted_through_tools = True
+                              output=rejected["output"], is_error=True,
+                              screen_evidence=builtin_screen_reader,
+                              not_screen_evidence=not builtin_screen_reader)
         if builtin_screen_reader:
             from main_logic.screen_inspection import _owner, failure
 
@@ -414,9 +416,12 @@ class ToolCallingMixin:
                 call.reply_owner is not None
                 and call.reply_owner != getattr(self.session, "_active_reply_owner", None)
             ):
+                if toolkit_entry is not None and toolkit_entry[1] == PENDING:
+                    toolkit_entry[1] = NOT_COUNTED
                 rejected = failure(self, "superseded")
                 return ToolResult(call_id=call.call_id, name=call.name,
-                                  output=rejected["output"], is_error=True)
+                                  output=rejected["output"], is_error=True,
+                                  screen_evidence=True)
             capture_owner = _owner(self)
             if isinstance(invoking_session, OmniOfflineClient):
                 async def screen_capture_still_valid(owner):
@@ -500,7 +505,7 @@ class ToolCallingMixin:
                 result.recalled_memory_ids = tuple(recalled_ids)
         else:
             result = await self.tool_registry.execute(call)
-        if call.name == TOOLKIT_TOOL_NAME and builtin_toolkit and self._toolkit_result_expires(call):
+        if call.name == TOOLKIT_TOOL_NAME and builtin_toolkit and not builtin_screen_reader and self._toolkit_result_expires(call):
             result.expires_with_reply = True
         def capture_rejection():
             # Keep the capture's original revocation epoch, even if consent
@@ -514,9 +519,11 @@ class ToolCallingMixin:
                 return "superseded"
             return None
 
-        if call.name == "read_current_screen" and not builtin_screen_reader:
-            # Another source's tool ran under the name (rechecked with no
-            # await before execute): the client keeps its result as is.
+        if builtin_screen_reader:
+            result.screen_evidence = True
+        elif screen_toolkit_call:
+            # Another source's tool ran under ``toolkit`` with component=screen:
+            # the client keeps its result as an ordinary tool result.
             result.not_screen_evidence = True
         # A capture that is already stale must not move the session to the
         # vision model on behalf of a reply that no longer owns it.
@@ -546,7 +553,8 @@ class ToolCallingMixin:
             if reason:
                 rejected = failure(self, reason)
                 return ToolResult(call_id=call.call_id, name=call.name,
-                                  output=rejected["output"], is_error=True)
+                                  output=rejected["output"], is_error=True,
+                                  screen_evidence=True)
             # Only a result that carries capture evidence (frames, snapshot
             # ids, window titles) is tracked for consent; a refusal such as
             # ``disabled`` must reach the model as is.
@@ -658,9 +666,6 @@ class ToolCallingMixin:
             metadata={"source": "builtin"},
         )
         self.tool_registry.register(recall_tool, replace=True)
-        from main_logic.screen_inspection import build_tools as build_screen_tools
-        for tool in build_screen_tools(self):
-            self.tool_registry.register(tool, replace=True)
         self._register_public_knowledge_tool()
         self._register_self_settings_tool()
         self._register_toolkit_tool()
@@ -801,17 +806,36 @@ class ToolCallingMixin:
         current = self.tool_registry.get(TOOLKIT_TOOL_NAME)
         if current is not None and (current.metadata or {}).get("source") != "builtin":
             return False
-        bound = ToolDefinition(
+        realtime_def = ToolDefinition(
             name=TOOLKIT_TOOL_NAME,
-            description=toolkit_registry.build_description(self.user_language, self),
-            parameters=toolkit_registry.build_parameters(self.user_language, self),
+            description=toolkit_registry.build_description(
+                self.user_language, self, include_offline_only=False,
+            ),
+            parameters=toolkit_registry.build_parameters(
+                self.user_language, self, include_offline_only=False,
+            ),
             handler=self._handle_toolkit_call,
             metadata={"source": "builtin"},
         )
+        bound = ToolDefinition(
+            name=TOOLKIT_TOOL_NAME,
+            description=toolkit_registry.build_description(
+                self.user_language, self, include_offline_only=True,
+            ),
+            parameters=toolkit_registry.build_parameters(
+                self.user_language, self, include_offline_only=True,
+            ),
+            handler=self._handle_toolkit_call,
+            metadata={"source": "builtin", "realtime_definition": realtime_def},
+        )
+        current_rt = (current.metadata or {}).get("realtime_definition") if current is not None else None
         if (
             current is not None
             and current.description == bound.description
             and current.parameters == bound.parameters
+            and isinstance(current_rt, ToolDefinition)
+            and current_rt.description == realtime_def.description
+            and current_rt.parameters == realtime_def.parameters
         ):
             return False
         self.tool_registry.register(bound, replace=True)
@@ -946,8 +970,11 @@ class ToolCallingMixin:
     def _toolkit_result_expires(self, call) -> bool:
         from main_logic.toolkit import registry as toolkit_registry
 
+        include_offline_only = not isinstance(getattr(self, "session", None), OmniRealtimeClient)
         _component, action, _params = toolkit_registry.resolve_call(
-            toolkit_registry.clean_arguments(call.arguments), self,
+            toolkit_registry.clean_arguments(call.arguments),
+            self,
+            include_offline_only=include_offline_only,
         )
         return bool(action is not None and action.expires_with_reply)
 
@@ -1004,7 +1031,10 @@ class ToolCallingMixin:
                     outcomes.append(ToolkitCall(choice, status, user_turn_serial_of(self, origin_turn_id)))
 
         args = toolkit_registry.clean_arguments(arguments)
-        component, action, params = toolkit_registry.resolve_call(args, self)
+        include_offline_only = not isinstance(getattr(self, "session", None), OmniRealtimeClient)
+        component, action, params = toolkit_registry.resolve_call(
+            args, self, include_offline_only=include_offline_only,
+        )
         origin_turn_id = self._toolkit_call_turn_id()
 
         def _is_stale() -> bool:
@@ -1016,11 +1046,17 @@ class ToolCallingMixin:
             # use the toolkit at all (as a refused call, _run_toolkit_action).
             counts = self._toolkit_call_is_user_turn(origin_turn_id, owner=owner)
             _record(TOOLKIT_TOOL_NAME, "invalid_request" if counts else NOT_COUNTED)
+            if component is not None and component.name == "screen":
+                from main_logic.screen_inspection import failure
+
+                return failure(self, "invalid_request")
             return {
                 "status": "invalid_request",
                 "note": toolkit_result_note(
                     "invalid_request", language,
-                    actions=toolkit_registry.valid_combinations(self),
+                    actions=toolkit_registry.valid_combinations(
+                        self, include_offline_only=include_offline_only,
+                    ),
                 ),
             }
         choice = f"{component.name}.{action.name}"
@@ -1037,11 +1073,21 @@ class ToolCallingMixin:
             async with lock:
                 outcome = await self._run_toolkit_action(action, params, origin_turn_id, _is_stale, _record, choice)
         if outcome is None:
+            if component.name == "screen":
+                from main_logic.screen_inspection import failure
+
+                return failure(self, "superseded" if _is_stale() else "not_user_turn")
             return {"status": "not_user_turn", "note": toolkit_result_note("not_user_turn", language)}
         logger.info(
             "[%s] toolkit %s.%s -> %s",
             self.lanlan_name, component.name, action.name, outcome.status,
         )
+        if outcome.images or outcome.is_error:
+            return {
+                "output": outcome.output if outcome.output is not None else {"status": outcome.status},
+                "images": outcome.images,
+                "is_error": outcome.is_error,
+            }
         if outcome.output is not None:
             return outcome.output
         output = {"status": outcome.status}

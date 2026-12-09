@@ -364,8 +364,11 @@ class _MediaMixin:
                 metadatas=[{"tool_name": frame[2]} for frame in frames],
             )
 
+        def _is_screen_frame(frame) -> bool:
+            return len(frame) >= 4 and bool(frame[3])
+
         if screen_still_valid is None or not any(
-            frame[2] == "read_current_screen" for frame in drained
+            _is_screen_frame(frame) for frame in drained
         ):
             return self._fire_bus_task(publish_frames(drained))
 
@@ -381,7 +384,7 @@ class _MediaMixin:
             except Exception:
                 valid = False
             if not valid:
-                frames = [frame for frame in frames if frame[2] != "read_current_screen"]
+                frames = [frame for frame in frames if not _is_screen_frame(frame)]
             await publish_frames(frames)
 
         return self._fire_bus_task(publish())

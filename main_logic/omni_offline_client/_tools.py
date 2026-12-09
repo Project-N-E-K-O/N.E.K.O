@@ -104,13 +104,21 @@ def _is_screen_image_message(message):
     return message_metadata(message).get("screen_inspection_image") is True
 
 
+def _is_screen_bus_frame(frame) -> bool:
+    """Whether a staged plugin-bus frame tuple carries built-in screen pixels."""
+    return len(frame) >= 4 and bool(frame[3])
+
+
 def _is_screen_tool_result(result):
     """Whether ``result`` gets the built-in screen reader's handling.
 
-    Another source's tool may hold the name; the host marks its results
-    (``not_screen_evidence``) and they stay ordinary tool results.
+    Built-in screen inspection (``toolkit`` ``screen`` component) marks its
+    results with ``screen_evidence=True``. Another source's tool (or another
+    toolkit component such as ``music``) stays an ordinary tool result.
     """
-    return result.name == "read_current_screen" and not getattr(result, "not_screen_evidence", False)
+    if getattr(result, "not_screen_evidence", False):
+        return False
+    return bool(getattr(result, "screen_evidence", False))
 
 
 def _is_screen_result_message(message):
@@ -120,13 +128,12 @@ def _is_screen_result_message(message):
     window list and remain readable across turns instead of turning into a
     misleading "released" receipt.
     """
+    if not (isinstance(message, dict) and message.get("role") == "tool"):
+        return False
     meta = message_metadata(message)
-    return (
-        isinstance(message, dict) and message.get("role") == "tool"
-        and message.get("name") == "read_current_screen"
-        and meta.get("not_screen_evidence") is not True
-        and meta.get("screen_inspection_error") is not True
-    )
+    if meta.get("not_screen_evidence") is True or meta.get("screen_inspection_error") is True:
+        return False
+    return meta.get("screen_inspection_result") is True
 
 
 class _ToolingMixin(_TurnContextMixin):
@@ -832,7 +839,7 @@ class _ToolingMixin(_TurnContextMixin):
         evidence. Other tools' frames publish as before.
         """
         if tool_image_slots is None or not tool_bus_frames or not any(
-            frame[2] == "read_current_screen" for frame in tool_bus_frames
+            _is_screen_bus_frame(frame) for frame in tool_bus_frames
         ):
             # No slots means no capture owners to check (as before).
             self._publish_pending_tool_frames(tool_bus_frames, turn_id=turn_id)
@@ -912,7 +919,7 @@ class _ToolingMixin(_TurnContextMixin):
             # a still-valid new capture's too: plugins miss that copy, while
             # the model still gets the image. Stricter, never more sent.
             tool_bus_frames[:] = [
-                frame for frame in tool_bus_frames if frame[2] != "read_current_screen"
+                frame for frame in tool_bus_frames if not _is_screen_bus_frame(frame)
             ]
         self._release_tool_image_slots(revoked)
         return False
@@ -995,7 +1002,7 @@ class _ToolingMixin(_TurnContextMixin):
             ]
             if tool_bus_frames is not None:
                 tool_bus_frames[:] = [
-                    frame for frame in tool_bus_frames if frame[2] != "read_current_screen"
+                    frame for frame in tool_bus_frames if not _is_screen_bus_frame(frame)
                 ]
 
         try:
@@ -1043,6 +1050,11 @@ class _ToolingMixin(_TurnContextMixin):
                     # Error results carry no image or window list; keep them
                     # readable in later turns instead of projecting a receipt.
                     tool_result_message.setdefault("metadata", {})["screen_inspection_error"] = True
+                elif screen_result:
+                    # Mark screen evidence explicitly so ``toolkit`` screen
+                    # calls are projected into release receipts across turns
+                    # without affecting other ``toolkit`` components (e.g. music).
+                    tool_result_message.setdefault("metadata", {})["screen_inspection_result"] = True
                 messages.append(tool_result_message)
                 tool_results.append(tool_result_message)
                 if screen_result and tool_image_slots is not None:
@@ -1330,7 +1342,12 @@ class _ToolingMixin(_TurnContextMixin):
             # the bus -- an omitted image was never sent.
             if bus_frames is not None:
                 bus_frames.append(
-                    (img.data_b64, img.mime, str(result.name or "unknown"))
+                    (
+                        img.data_b64,
+                        img.mime,
+                        str(result.name or "unknown"),
+                        _is_screen_tool_result(result),
+                    )
                 )
             # Keep each instruction adjacent to the image it describes.
             # Always caption: several providers reject bare image parts.

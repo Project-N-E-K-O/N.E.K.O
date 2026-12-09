@@ -212,6 +212,10 @@ class ToolResult:
     # Host-only capture ownership; never serialized into the model-facing
     # output. Keyword-only, so positional construction is unchanged.
     screen_capture_owner: Any = field(default=None, repr=False, kw_only=True)
+    # Host-only: the result came from the built-in screen reader (e.g.
+    # ``toolkit`` ``screen`` component) and must receive screen-evidence
+    # handling (turn-scoped release receipts, consent rechecks, image budget).
+    screen_evidence: bool = field(default=False, repr=False, kw_only=True)
     # Host-only: a tool of another source ran under the built-in screen
     # reader's name. The offline client then keeps it an ordinary result (no
     # screen receipt, redaction or image budget). Unset means the built-in's
