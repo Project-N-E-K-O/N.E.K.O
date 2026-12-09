@@ -61,7 +61,8 @@
     // ── 刚刚被点亮 ──────────────────────────────────────────
     // 一个东西被点亮的那一刻（拨开开关、选中一档、勾上一格、切到一个导航项、她身边的圆钮亮起来）动一下：
     // 给元素加 is-just-lit，样式库按主题播各自的动画（晴窗是「漫」：铺过去、从中心漫开、星转四分之一圈；
-    // 星辉是「点」：过曝、金光散开、星迸星芒、小星点散开），播完自己摘掉。见 neko-ui.css 的 8.5 节。
+    // 星辉是「点」：过曝、金光散开、星迸星芒、小星点散开），播完自己摘掉；还没播完它就不亮了的当场摘掉（见下面 watchUnlit）。
+    // 见 neko-ui.css 的 8.5 节。
     // 只在用户操作的那一刻调；程序设值、面板刚打开时不调（不要给已经开着的东西都来一遍）。
     // 元素自己的底得是点亮的（background: var(--nk-lit)）。「减少动效」下什么都不做。
     const FLASH_CLASS = 'is-just-lit';
@@ -76,6 +77,10 @@
         if (typeof element._nekoFlashDone === 'function') element._nekoFlashDone();
         element.classList.remove(FLASH_CLASS, UNFLASH_CLASS);
     }
+    // 只收「点亮」那一下；「取消」那一下（is-just-unlit）照常播完
+    function endLitMoment(element) {
+        if (element && element.classList && element.classList.contains(FLASH_CLASS)) cancelFlash(element);
+    }
     // 这一页的共用弹窗（static/common_dialogs.js）是不是晴窗 / 星辉的样子：body 上带这两个类之一。
     // 独立窗口页面带 nk-standalone-page，首页和聊天窗带 nk-dialogs。脚本里只有这一份名单，common_dialogs.js 也问这里；
     // 样式那边是 neko-ui.css「共用弹窗」一节的 body:is(…)，加页面种类时两处一起改。
@@ -84,6 +89,38 @@
         const classList = typeof document !== 'undefined' && document.body ? document.body.classList : null;
         if (!classList || typeof classList.contains !== 'function') return false;
         return STELLAR_DIALOG_BODY_CLASSES.some((name) => classList.contains(name));
+    }
+    // 「刚刚被点亮」只对还亮着的东西有意义。这一下还没播完它就不亮了（同组的另一颗被选中、导航切到别的分区、开关又被拨回去），
+    // 这一下当场结束：不然类名还挂着，点亮的底照画（晴窗里还接着往右铺），字色却已经是没选中的，等动画播完底色才一下子没了。
+    // 亮不亮看它自己身上的标记：原生勾选框、单选看 checked；别的看下面这几个属性和类名。
+    // 插件管理页的 frontend/plugin-manager/src/motion/nkFlash.ts 有一份一样的，两边一起改
+    const LIT_ATTRIBUTES = ['aria-pressed', 'aria-selected', 'aria-current', 'aria-checked'];
+    const LIT_CLASSES = ['active', 'is-active', 'is-checked'];
+    function isLitNow(node) {
+        if (node.matches('input[type="checkbox"], input[type="radio"]')) return node.checked;
+        return LIT_ATTRIBUTES.some((name) => {
+            const value = node.getAttribute(name);
+            return value !== null && value !== 'false';
+        }) || LIT_CLASSES.some((name) => node.classList.contains(name));
+    }
+    // 看着 node：亮过之后又不亮了，就调 end。开始时还没亮的（框架下一拍才把选中画上去）等它亮起来再算；
+    // 一直不亮的（主按钮这类没有选中状态的）什么都不做。返回停止看的函数
+    function watchUnlit(node, end) {
+        if (typeof MutationObserver !== 'function') return () => {};
+        let seenLit = isLitNow(node);
+        const check = () => {
+            if (isLitNow(node)) seenLit = true;
+            else if (seenLit) end();
+        };
+        const observer = new MutationObserver(check);
+        observer.observe(node, { attributes: true, attributeFilter: ['class'].concat(LIT_ATTRIBUTES) });
+        // checked 不是属性，上面看不到；单选被同组另一个顶掉时自己连 change 都不发，所以在整页上听
+        const doc = node.matches('input') ? node.ownerDocument : null;
+        if (doc) doc.addEventListener('change', check, true);
+        return () => {
+            observer.disconnect();
+            if (doc) doc.removeEventListener('change', check, true);
+        };
     }
     function playMoment(element, className) {
         if (!element || !element.classList || !element.isConnected) return;
@@ -94,15 +131,19 @@
         element.classList.add(className);
         let timer = 0;
         let finished = false;
+        let unwatch = null;
         const done = () => {
             if (finished) return;
             finished = true;
             clearTimeout(timer);
+            if (unwatch) unwatch();
             element.classList.remove(className);
             if (element._nekoFlashDone === done) element._nekoFlashDone = null;
         };
         timer = setTimeout(done, FLASH_TIMEOUT);
         element._nekoFlashDone = done;
+        // 只管「点亮」这一下；「取消」那一下（is-just-unlit，勾选格的肉垫抬起来）本来就是在不亮的时候播的
+        if (className === FLASH_CLASS) unwatch = watchUnlit(element, done);
         // 这一下里有好几个动画（元素自己的、星和小星点在伪元素上的），时长各不相同，而且跟着主题变：
         // 等它们全部播完再摘类名。不会结束的（呼吸那一类）不等
         if (typeof element.getAnimations === 'function') {
@@ -338,8 +379,12 @@
         return {
             element: input,
             input,
-            // 程序改值：不触发 onChange（那是给用户操作用的）
-            setChecked(value) { input.checked = !!value; },
+            // 程序改值：不触发 onChange（那是给用户操作用的）。改成关的时候点亮那一下要当场收掉：
+            // checked 变了既不改属性也不发 change，样式库自己看不到
+            setChecked(value) {
+                input.checked = !!value;
+                if (!input.checked) endLitMoment(input);
+            },
             setDisabled(disabled) { input.disabled = !!disabled; }
         };
     }
@@ -393,8 +438,12 @@
             input,
             title,
             hint,   // 没给说明时是 null
-            // 程序改值：不触发 onChange（那是给用户操作用的）
-            setChecked(value) { input.checked = !!value; },
+            // 程序改值：不触发 onChange（那是给用户操作用的）。改成没勾的时候爪印踩下去那一下当场收掉（同开关）；
+            // 用户刚取消、肉垫正在抬起来的那一下不动（保存后再同步一次状态是常见写法）
+            setChecked(value) {
+                input.checked = !!value;
+                if (!input.checked) endLitMoment(mark);
+            },
             setDisabled
         };
     }
