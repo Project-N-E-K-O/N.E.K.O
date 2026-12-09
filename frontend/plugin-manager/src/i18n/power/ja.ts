@@ -6,7 +6,7 @@ const messages: PowerMessages = {
   errors: {
     bad_pr_delivery: '有効な Git リモートとベースブランチを入力してください。',
     pr_delivery_needs_workdir: 'PR での納品を有効にするには、先にプロジェクトフォルダーを設定してください。',
-    pr_repair_unavailable: '元の PR が開いており、送信済みのコミットでチェックが失敗している必要があります。',
+    pr_repair_unavailable: '元の PR が開いており、送信済みのコミットに失敗したチェックか対応が必要なレビューコメントがあることを確認してください。',
     pr_update_closed: '元の PR はクローズされました。未反映の変更があれば、保持された作業ツリーを開いて確認できます。',
     pr_update_merged: '元の PR はマージされました。未反映の変更があれば、保持された作業ツリーを開いて確認できます。',
     pr_update_confirmation_required: '作業ツリーのカードから元の PR へのプッシュを確認してください。',
@@ -1152,6 +1152,7 @@ const messages: PowerMessages = {
       checksFailed: 'CI 失敗',
       checksPending: 'CI 実行待ち・実行中',
       approved: '承認済み',
+      reviewFeedback: '対応が必要なレビューコメント',
       changesRequested: '変更をリクエスト済み',
       reviewRequired: 'レビューが必要',
     },

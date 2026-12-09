@@ -30,7 +30,7 @@
     </div>
     <div v-else-if="tree.state === 'pr_open'" class="buttons">
       <el-button
-        v-if="tree.reason === 'pr_checks_failed'" type="primary" plain size="small"
+        v-if="canRepair" type="primary" plain size="small"
         :loading="busy === 'repair'" :disabled="busy !== ''" data-testid="tree-repair-pr" @click="repair"
       >{{ t('power.trees.repairPr') }}</el-button>
       <el-button size="small" :loading="busy === 'open'" :disabled="busy !== ''" data-testid="tree-open" @click="open">{{ t('power.trees.open') }}</el-button>
@@ -140,8 +140,10 @@ const decides = computed(() => ['held', 'unlanded', 'kept'].includes(props.tree.
 /** Branch / PR delivery only applies to real git worktrees, not non-git directory copies. */
 const canGitDeliver = computed(() => !skipped.value && props.tree.kind !== 'copy')
 const updatesPr = computed(() => Boolean(props.tree.pr_target && props.tree.pr_url) && props.tree.state !== 'kept')
+const canRepair = computed(() => ['pr_checks_failed', 'pr_review_feedback'].includes(props.tree.reason))
 const stateWords = computed(() => {
   if (props.tree.state === 'pr_open' && props.tree.reason === 'pr_checks_failed') return t('power.trees.pullRequest.checksFailed')
+  if (props.tree.state === 'pr_open' && props.tree.reason === 'pr_review_feedback') return t('power.trees.pullRequest.reviewFeedback')
   if (props.tree.pr_target && props.tree.state === 'held') {
     return t(updatesPr.value ? 'power.trees.confirmPrUpdate' : 'power.trees.reasons.pr_approval')
   }

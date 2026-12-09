@@ -1664,7 +1664,7 @@ def build_console_router(
 
     @router.post("/worktrees/{tree_id}/repair-pr")
     async def repair_worktree_pr(tree_id: str) -> dict[str, Any]:
-        """Resume its existing task in the same worktree after a CI failure."""
+        """Resume its existing task in the same worktree for failing checks or review feedback."""
         host = await get_host()
         try:
             await host.repair_worktree_pr(tree_id)

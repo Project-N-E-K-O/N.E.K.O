@@ -6,7 +6,7 @@ const messages: PowerMessages = {
   errors: {
     bad_pr_delivery: 'Informe um remoto Git e uma branch base válidos.',
     pr_delivery_needs_workdir: 'Defina a pasta do projeto antes de ativar a entrega por PR.',
-    pr_repair_unavailable: 'O PR original precisa estar aberto e o commit enviado precisa ter verificações com falha.',
+    pr_repair_unavailable: 'O PR original precisa estar aberto e o commit enviado deve ter verificações com falha ou comentários de revisão pendentes.',
     pr_update_closed: 'O PR original foi fechado. Se houver alterações locais, abra a árvore de trabalho preservada para revisá-las.',
     pr_update_merged: 'O PR original foi incorporado. Se houver alterações locais, abra a árvore de trabalho preservada para revisá-las.',
     pr_update_confirmation_required: 'Confirme o envio ao PR existente no cartão da árvore de trabalho.',
@@ -1152,6 +1152,7 @@ const messages: PowerMessages = {
       checksFailed: 'CI falhou',
       checksPending: 'CI pendente',
       approved: 'Aprovada',
+      reviewFeedback: 'Comentários de revisão pendentes',
       changesRequested: 'Alterações solicitadas',
       reviewRequired: 'Revisão necessária',
     },

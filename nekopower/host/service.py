@@ -2871,7 +2871,7 @@ class NekoPowerHost:
         return await self.task_agents.land_tree(tree_id, landing=landing)
 
     async def repair_worktree_pr(self, tree_id: str) -> None:
-        """Resume the familiar whose delivered pull request has failing checks."""
+        """Resume the familiar whose delivered PR has failing checks or review feedback."""
         self._first_use()
         def still_wanted() -> bool:
             return (

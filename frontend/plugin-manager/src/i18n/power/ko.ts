@@ -6,7 +6,7 @@ const messages: PowerMessages = {
   errors: {
     bad_pr_delivery: '유효한 Git 원격과 대상 브랜치를 입력하세요.',
     pr_delivery_needs_workdir: 'PR 반영을 사용하려면 먼저 프로젝트 폴더를 설정하세요.',
-    pr_repair_unavailable: '기존 PR이 열려 있고 전달한 커밋의 검사에 실패한 항목이 있어야 합니다.',
+    pr_repair_unavailable: '기존 PR이 열려 있고, 전달한 커밋에 실패한 검사나 대응할 검토 의견이 있어야 합니다.',
     pr_update_closed: '기존 PR이 닫혔습니다. 로컬에 남은 변경 사항은 보관된 작업 트리에서 확인할 수 있습니다.',
     pr_update_merged: '기존 PR이 병합되었습니다. 로컬에 남은 변경 사항은 보관된 작업 트리에서 확인할 수 있습니다.',
     pr_update_confirmation_required: '작업 트리 카드에서 기존 PR로의 푸시를 확인하세요.',
@@ -1152,6 +1152,7 @@ const messages: PowerMessages = {
       checksFailed: 'CI 실패',
       checksPending: 'CI 진행 중',
       approved: '승인됨',
+      reviewFeedback: '대응할 검토 의견이 있음',
       changesRequested: '변경 요청됨',
       reviewRequired: '리뷰 필요',
     },

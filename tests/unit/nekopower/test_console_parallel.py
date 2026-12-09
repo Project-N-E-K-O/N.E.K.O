@@ -275,6 +275,65 @@ async def test_the_last_github_delivery_still_has_a_status_after_the_worktree_is
     }
 
 
+@pytest.mark.parametrize("head_changed", [False, True])
+async def test_github_review_feedback_uses_published_links_on_the_delivered_head(head_changed):
+    from nekopower.host._github_pull_requests import read_review_feedback
+
+    url = "https://github.com/org/repo/pull/42"
+    head = "a" * 40
+    older = "b" * 40
+
+    def discussion(number, *, commit=head, state="COMMENTED", resolved=False, outdated=False, link=None):
+        return {
+            "isResolved": resolved,
+            "isOutdated": outdated,
+            "comments": {"nodes": [{
+                "url": link or f"{url}#discussion_r{number}",
+                "pullRequestReview": {
+                    "state": state,
+                    "submittedAt": None if state == "PENDING" else "2026-12-09T01:00:00Z",
+                    "commit": {"oid": commit},
+                },
+            }]},
+        }
+
+    def response(threads, *, older_page=None, live_head=head):
+        return {"data": {"repository": {"pullRequest": {
+            "headRefOid": live_head, "state": "OPEN", "isCrossRepository": False,
+            "latestOpinionatedReviews": {"nodes": [
+                {"state": "CHANGES_REQUESTED", "url": f"{url}#pullrequestreview-22", "commit": {"oid": head}},
+                {"state": "APPROVED", "url": f"{url}#pullrequestreview-23", "commit": {"oid": head}},
+                {"state": "CHANGES_REQUESTED", "url": f"{url}#pullrequestreview-24", "commit": {"oid": older}},
+            ]},
+            "reviewThreads": {
+                "nodes": threads,
+                "pageInfo": {"hasPreviousPage": older_page is not None, "startCursor": older_page},
+            },
+        }}}}
+
+    pages = iter([
+        response([
+            discussion(1), discussion(2, resolved=True), discussion(3, outdated=True),
+            discussion(4, commit=older), discussion(5, state="PENDING"),
+            discussion(6, link="https://github.com/org/elsewhere/pull/42#discussion_r6"),
+        ], older_page="cursor"),
+        response([discussion(7), discussion(1)], live_head=older if head_changed else head),
+    ])
+    queries = []
+
+    async def run(args):
+        queries.append(args)
+        assert args[:4] == ["api", "--hostname", "github.com", "graphql"]
+        assert "body" not in args[5]
+        return 0, json.dumps(next(pages)).encode(), b""
+
+    observed = await read_review_feedback(url, head, run)
+    assert len(queries) == 2 and "before=cursor" in queries[-1]
+    assert observed == (
+        () if head_changed else (f"{url}#pullrequestreview-22", f"{url}#discussion_r1", f"{url}#discussion_r7")
+    )
+
+
 async def test_an_enterprise_pr_keeps_its_link_without_a_status_query(consoles, tmp_path, monkeypatch):
     console = consoles(tmp_path)
     session = await _project(console)
