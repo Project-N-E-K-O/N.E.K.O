@@ -96,9 +96,6 @@
             this.registerOperation('day6-plugin-sidepanel-flow', (context) => (
                 this.runDay6PluginSidePanelFlow(context.scene, context.narrationStartedAt)
             ));
-            this.registerOperation('rotate-galgame-tool-into-center', (context) => (
-                this.runDay3GalgameWheelDragScene(context.scene, context.primaryTarget)
-            ));
             this.registerOperation((context) => (
                 context.operation.indexOf('show-agent-sidepanel:') === 0
                 && context.scene
@@ -444,10 +441,6 @@
 
         async runDay6PluginSidePanelFlow(scene, narrationStartedAt) {
             return this.director.runDay6PluginSidePanelFlow(scene, narrationStartedAt);
-        }
-
-        async runDay3GalgameWheelDragScene(scene, primaryTarget) {
-            return this.director.runDay3GalgameWheelDragScene(scene, primaryTarget);
         }
 
         async runShowAgentSidePanelAction(scene, operation) {

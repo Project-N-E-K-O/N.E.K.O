@@ -2320,6 +2320,8 @@
         I.renderWindow();
     }
 
+    // 轮盘已换成聊天条里的工具抽屉（七个工具一直全部摆着，不能转）。这两个接口名字留给旧调用方，
+    // 聊天窗收到「转」或「转到第几个」都只当「打开抽屉」；新代码直接用 setCompactToolFanOpen。
     I.rotateCompactToolWheel = function rotateCompactToolWheel(direction, stepCount, options) {
         var normalizedDirection = direction === -1 ? -1 : 1;
         var normalizedStepCount = Number.isFinite(stepCount)

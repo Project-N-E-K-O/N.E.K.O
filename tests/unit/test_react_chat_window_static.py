@@ -1585,7 +1585,7 @@ def test_yui_guide_state_messages_bypass_cross_channel_dedup_but_cursor_deltas_d
     assert "!shouldBypassYuiGuideMessageDedup(event.data.action, event.data)" in script
     assert "case 'yui_guide_set_chat_cursor':" in script
     assert "case 'yui_guide_drag_chat_cursor':" in script
-    assert "case 'yui_guide_arc_chat_cursor':" in script
+    assert "case 'yui_guide_arc_chat_cursor':" not in script
     assert "relayYuiGuideChatCommand(Object.assign({}, event.data," in script
     assert "neko:tutorial-overlay-relay" in script
     assert "__nekoTutorialOverlayRelay" in script

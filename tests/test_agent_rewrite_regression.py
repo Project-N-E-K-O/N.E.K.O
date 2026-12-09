@@ -1732,7 +1732,7 @@ def test_home_yui_guide_avatar_override_does_not_persist_tutorial_model():
     assert "neko-live2d-model-ready" in live2d_model_source
     assert "this._modelLoadState = 'ready';" in live2d_model_source
     operation_run_block = visual_runtime_source.split("async handleOperationRun(event, context) {", 1)[1].split(
-        "async handleCompactToolWheelRotateGalgameIntoCenter",
+        "async handleSettingsTourPlay",
         1,
     )[0]
     assert "let primaryTarget = Object.prototype.hasOwnProperty.call(event, 'primaryTarget')" in operation_run_block

@@ -3,6 +3,8 @@
     const api = root.NekoClickGuide;
     const tools = ['screenshot', 'avatar', 'translate', 'jukebox', 'import', 'export', 'galgame'];
     const find = selector => api.resolveTarget(selector);
+    const drawerOpen = () => document.querySelector('.compact-input-tool-drawer')?.dataset.compactInputToolDrawerOpen === 'true';
+    const chatGlassRect = () => document.querySelector('.compact-chat-surface-frame')?.getBoundingClientRect();
     const t = key => root.t('clickGuide.' + key);
     let revealLock = () => {};
     const avatar = suffix => () => find(['live2d', 'vrm', 'mmd', 'pngtuber'].map(p => `#${p}-${suffix}`).join(','));
@@ -74,8 +76,7 @@
         const snapshot = host.getState();
         const chatWasVisible = document.getElementById('react-chat-window-overlay')?.hidden === false;
         const historyOpen = find('.compact-history-visibility-handle')?.getAttribute('aria-expanded') === 'true';
-        const fanOpen = find('.compact-input-tool-fan')?.dataset.compactInputToolFanOpen === 'true';
-        const wheelIndex = tools.findIndex(tool => document.querySelector(`.compact-input-tool-item-${tool}`)?.dataset.compactToolWheelSlot === '0');
+        const fanOpen = drawerOpen();
         const native = root.nekoChatWindow;
         let nativeSnapshot;
         try {
@@ -104,7 +105,6 @@
             host.setAvatarToolMenuOpen(false, 'click-guide-end');
             host.deactivateAvatarTool();
             host.setCompactToolFanOpen(fanOpen, 'click-guide-end');
-            if (wheelIndex >= 0) host.setCompactToolWheelIndex(wheelIndex, 'click-guide-end');
             host.setCompactHistoryOpen(historyOpen, 'click-guide-end');
             host.setChatSurfaceMode(snapshot.chatSurfaceMode);
             host.setCompactChatState(snapshot.compactChatState);
@@ -116,11 +116,9 @@
         const host = () => root.reactChatWindowHost;
         const history = '.compact-history-visibility-handle';
         const historyOpen = () => find(history)?.getAttribute('aria-expanded') === 'true';
-        const fan = () => find('.compact-input-tool-fan')?.dataset.compactInputToolFanOpen === 'true';
         let skipTools = false;
         const hasDraft = () => !!document.querySelector('.compact-input-tool-toggle[type="submit"]')
             || !!host()?.getState?.()?.composerAttachments?.length;
-        const noDraft = () => !skipTools && !hasDraft();
         const startedWithDraft = hasDraft();
         const inputAvailable = !!document.querySelector('.compact-chat-surface-frame .composer-input:not(:disabled):not([readonly])');
         let reviewedOverview = false;
@@ -168,9 +166,10 @@
                 enter(signal, { backward } = {}) {
                     if (backward) host().setCompactHistoryOpen(true, 'click-guide-back');
                 } },
-            step('tools', () => find(hasDraft() ? '.composer-input' : '.compact-input-tool-toggle[type="button"]'), {
-                advanceOnHover: true, hoverTarget: () => !hasDraft() && find('.compact-input-tool-toggle[type="button"]'), ready: fan,
-                cardAvoid: () => document.querySelector('.compact-input-tool-fan')?.getBoundingClientRect(),
+            step('tools', () => find(hasDraft() ? '.compact-input-tool-plus' : '.compact-input-tool-toggle[type="button"]'), {
+                // 抽屉只能点开（悬停不展开）：点到加号、等抽屉真的开了才往下走
+                advanceOnClick: true, ready: drawerOpen,
+                cardAvoid: chatGlassRect,
                 body: () => t(hasDraft() ? 'toolsDraft.body' : 'tools.body'),
                 enter() {
                     host().setCompactChatState('input');
@@ -179,27 +178,25 @@
                 onAdvance({ by }) {
                     skipTools = by === 'next';
                 },
-                // A draft can hide the tool button. Clearing it is the user's choice.
                 nextLabel: t('skipTools')
             })
         ];
-        tools.forEach((tool, index) => {
+        tools.forEach((tool) => {
             items.push(optional(tool, `.compact-input-tool-item-${tool}`, {
-                when: noDraft,
+                when: () => !skipTools,
                 body: () => t(tool + '.body') + ' ' + t('toolContinueHint'),
                 advanceOnClick: true,
                 consumeTargetClick: true,
-                cardAvoid: () => document.querySelector('.compact-input-tool-fan')?.getBoundingClientRect(),
+                cardAvoid: chatGlassRect,
                 enter() {
                     if (host().getChatSurfaceMode() === 'minimized') host().setChatSurfaceMode('compact');
                     host().setAvatarToolMenuOpen(false, 'click-guide');
                     host().deactivateAvatarTool();
                     if (find(history)?.getAttribute('aria-expanded') === 'true') {
-                        host().setCompactHistoryOpen(false, 'click-guide-wheel');
+                        host().setCompactHistoryOpen(false, 'click-guide-tools');
                     }
-                    // Opening a fan does not alter a draft; the React host keeps it intact.
+                    // 七个工具一直全部摆在抽屉里，打开就能看到，不用转；开抽屉不动草稿。
                     host().setCompactToolFanOpen(true, 'click-guide');
-                    host().setCompactToolWheelIndex(index, 'click-guide');
                 }
             }));
         });

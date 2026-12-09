@@ -5960,7 +5960,6 @@
                 "proactiveChat": "This little button is super important too! With just a gentle click, I'll be able to run over and find you at the perfect moment.",
                 "avatarToolsIntro": "Inside this little button, there are many fun props to interact with me!",
                 "avatarToolsProps": "You can headpat me anytime, or feed me a sweet lollipop! If I accidentally make a mistake sometimes, you can also bonk me with a little toy hammer... but, you must do it gently, don't hit too hard, okay?",
-                "toolWheelRotation": "Oh, and this curved menu can spin too! Give it a gentle turn, and you can bring any little feature hiding at the side right in front of you!",
                 "galgameIntro": "Quick, open up this [Galgame Mode]! Once you're in, it'll feel just like we're on our own exclusive interactive adventure!",
                 "galgameChoices": "Every choice you pick will lead us into a completely unknown, surprising story! I can't wait, come and choose the option that makes your heart flutter most!",
                 "wrapReady": "Whether you want to pet my head or start writing our own story, I'm already fully prepared!"
@@ -7907,15 +7906,15 @@
             "body": "Click the ball again to bring the capsule back and keep chatting."
         },
         "tools": {
-            "title": "Chat tools",
-            "body": "Hover over the button on the right to open the tool wheel."
+            "title": "Open the tools",
+            "body": "Click the plus on the right to lay out all the tools in the chat bar."
         },
         "toolsDraft": {
-            "body": "Text or an attachment turns the right-hand button into Send. To try the tool wheel, clear the text or remove the attachment yourself; or choose Skip tools and keep your draft."
+            "body": "With text or an attachment, the right-hand button is Send and the tools move to the small plus beside it. Click it to open them, or choose Skip tools to continue."
         },
         "screenshot": {
             "title": "Screenshot",
-            "body": "Scroll or drag the wheel to switch tools. A screenshot is added to your message."
+            "body": "Every tool sits in this row with its name under the icon. A screenshot is added to your message."
         },
         "avatar": {
             "title": "Interaction tools",
