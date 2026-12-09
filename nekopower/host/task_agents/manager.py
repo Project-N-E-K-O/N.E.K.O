@@ -2229,7 +2229,6 @@ class TaskAgentManager(
         from config.nekopower_settings import PROJECT_MEMBERS_MAX
         from nekopower.host.orchestrator import WORKING_PRESET
         from nekopower.host.paths import same_directory
-        from nekopower.host.templates import TemplateError
 
         commission = await self._file_under_project(commission)
         if self._space is None or not commission.project or commission.project == DEFAULT_PROJECT:
@@ -2243,12 +2242,15 @@ class TaskAgentManager(
                 member for member in await self._ledger.members(commission.lanlan_name, project.name)
                 if await self._ledger.session_alive(member)
             ]
+            earlier = await self._ledger.get(commission.continues) if commission.continues else None
+            if earlier is not None:
+                members.sort(key=lambda member: member.id != earlier.session_id)
             for member in members:
                 if member.seat != "tree" or not same_directory(member.workdir, project.workdir):
                     continue
                 try:
                     changes = (await self._template_of(member)).changes_files
-                except TemplateError:
+                except RuntimeError:
                     continue
                 if changes:
                     moved = await self._ledger.update(commission.id, session_id=member.id, workdir=project.workdir)

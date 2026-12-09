@@ -602,25 +602,21 @@ class OpeningMixin:
         if back:
             parts.append(texts.TASK_AGENT_COMMISSION_BACK)
         earlier = await self._ledger.get(commission.continues) if commission.continues else None
-        in_copy = ""
+        prior_context = ""
         if earlier is not None:
-            if cleared:
-                result = truncate_to_tokens(
-                    earlier.result_summary or earlier.status_reason or earlier.status,
-                    TASK_AGENT_CONTINUED_RESULT_MAX_TOKENS,
+            result = truncate_to_tokens(
+                earlier.result_summary or earlier.status_reason or earlier.status,
+                TASK_AGENT_CONTINUED_RESULT_MAX_TOKENS,
+            )
+            if commission.pr_delivery_requested and earlier.session_id and earlier.session_id != commission.session_id:
+                prior_context = texts.TASK_AGENT_COMMISSION_CONTINUES_IN_OTHER_SESSION.format(
+                    title=earlier.title, session_id=earlier.session_id, result=result,
                 )
+            elif cleared:
                 parts.append(texts.TASK_AGENT_COMMISSION_CONTINUES_CLEARED.format(title=earlier.title, result=result))
             elif commission.session_id and earlier.session_id and await self._not_above(earlier, commission.session_id):
-                # Worked on in a copy of this session, or of the session this
-                # is a copy of (it was followed up there, and this went to
-                # the session itself): nothing of it is above. Said past the
-                # cap below, whole: it is put on record as told
-                # (``_copies_said``), and is within a cap of its own.
-                result = truncate_to_tokens(
-                    earlier.result_summary or earlier.status_reason or earlier.status,
-                    TASK_AGENT_CONTINUED_RESULT_MAX_TOKENS,
-                )
-                in_copy = texts.TASK_AGENT_COMMISSION_CONTINUES_IN_COPY.format(title=earlier.title, result=result)
+                # The result from a copy is told whole, beyond the overall cap.
+                prior_context = texts.TASK_AGENT_COMMISSION_CONTINUES_IN_COPY.format(title=earlier.title, result=result)
             else:
                 parts.append(texts.TASK_AGENT_COMMISSION_CONTINUES.format(title=earlier.title))
         preferences = await self._preferences.render(f"{commission.dispatch_text}\n{commission.user_text}")
@@ -631,8 +627,8 @@ class OpeningMixin:
         if commission.pr_delivery_requested:
             opening = f"{texts.TASK_AGENT_COMMISSION_PR_DELIVERY}\n\n{opening}"
         # After the cap above, each within a cap of its own.
-        if in_copy:
-            opening += "\n\n" + in_copy
+        if prior_context:
+            opening += "\n\n" + prior_context
         if copies:
             opening += "\n\n" + copies
         if excerpt:

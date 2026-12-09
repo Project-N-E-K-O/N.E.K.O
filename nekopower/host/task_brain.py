@@ -96,8 +96,7 @@ logger = logging.getLogger(__name__)
 _DIRECT_STATUS = {"completed": "done", "blocked": "blocked", "failed": "failed"}
 BIND_TASK_ENTRY = "bind_task"
 
-# A delivery clause in the user's own words, separate from what the task should do.
-# The assistant's dispatch text cannot select this mode by itself.
+# A delivery clause is grounded in the user's turn and kept on the task it belongs to.
 _PR_DELIVERY_CLAUSE = re.compile(
     r"(?:"
     r"(?:(?:然后|然後|最后|最後|完成后|完成後|这次|這次|这单|這單|请|請)\s*)*"
@@ -114,10 +113,16 @@ _PR_DELIVERY_CLAUSE = re.compile(
 )
 
 
-def _requests_pr_delivery(text: str) -> bool:
-    words = text.rstrip().rstrip(".。!！")
-    last_clause = re.split(r"[\n,，;；。]", words)[-1].strip()
-    return _PR_DELIVERY_CLAUSE.fullmatch(last_clause) is not None
+_PR_DELIVERY_SEPARATOR = re.compile(r"[\n,，、;；。]|\.(?=\s)|\s+and\s+", re.IGNORECASE)
+
+
+def _requests_pr_delivery(user_text: str, dispatch_text: str) -> bool:
+    for text in (user_text, dispatch_text):
+        words = text.rstrip().rstrip(".。!！")
+        last_clause = _PR_DELIVERY_SEPARATOR.split(words)[-1].strip()
+        if _PR_DELIVERY_CLAUSE.fullmatch(last_clause) is None:
+            return False
+    return True
 
 
 @dataclass(slots=True)
@@ -1027,7 +1032,7 @@ class TaskBrain:
         follow_up = targets[0] if targets and triage.kind in ("tell", "continue") else None
         if (
             follow_up is not None and follow_up.status not in ("done", "cancelled")
-            and _requests_pr_delivery(request.grounding_user_text)
+            and _requests_pr_delivery(request.grounding_user_text, request.dispatch_text)
         ):
             return Receipt(
                 kind="no_capability", commissions=[follow_up], reason="pr_delivery_new_task_only", model_calls=calls,
@@ -1147,7 +1152,7 @@ class TaskBrain:
         from config.nekopower_settings import COMMISSION_TITLE_MAX_TOKENS
         from utils.tokenize import truncate_to_tokens
 
-        pr_delivery = _requests_pr_delivery(request.grounding_user_text)
+        pr_delivery = _requests_pr_delivery(request.grounding_user_text, request.dispatch_text)
         if pr_delivery and not request.task_agent_available:
             return Receipt(kind="no_capability", reason="pr_delivery_needs_task_agent", model_calls=calls)
         commission, created = await self._ledger.create(

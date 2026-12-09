@@ -2552,6 +2552,12 @@ TASK_AGENT_COMMISSION_CONTINUES_CLEARED = (
     "longer kept; the files it left are where they were. What came of it then: {result}"
 )
 
+TASK_AGENT_COMMISSION_CONTINUES_IN_OTHER_SESSION = (
+    "This follows up the earlier commission \"{title}\", worked on in session {session_id}. "
+    "What came of it: {result}\n"
+    "Use read_session with that session ID if you need its record."
+)
+
 TASK_AGENT_COMMISSION_CANDIDATES_HEADER = (
     "Entries of the host picked for this commission, one per line with its name, what it does and "
     "its arguments. Call one with capability_call, giving its name and arguments that match its schema:"

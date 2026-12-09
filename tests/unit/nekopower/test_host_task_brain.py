@@ -7943,7 +7943,13 @@ def test_split_coordinated_clauses_single_pass_longest_match_quotes_paths_and_ma
     ("修 Demo 的登录。完成后请以 PR 交付。", True),
     ("修好 Demo 的登入，最後開個 PR！", True),
     ("Fix Demo, then open a draft pull request.", True),
+    ("Fix Demo. Open a PR.", True),
+    ("Fix Demo.NET. Open a PR.", True),
+    ("Fix Demo. Do not open a PR.", False),
+    ("Fix Demo and open a PR", True),
+    ("Fix Demo and do not open a PR", False),
     ("Demo を直す。\nPR を作成してください", True),
+    ("Demo の機能を直して、PR を作成してください", True),
     ("Demo 수정, PR을 열어 주세요", True),
     ("Исправь Demo, открой пул-реквест", True),
     ("Arregla Demo, abre un PR", True),
@@ -7957,7 +7963,26 @@ def test_split_coordinated_clauses_single_pass_longest_match_quotes_paths_and_ma
 def test_pr_delivery_needs_an_explicit_user_clause(text, expected):
     from nekopower.host.task_brain import _requests_pr_delivery
 
-    assert _requests_pr_delivery(text) is expected
+    assert _requests_pr_delivery(text, text) is expected
+
+
+async def test_pr_delivery_only_applies_to_the_dispatch_with_the_clause(server, hosts, tmp_path):
+    _weather(server)
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "上海"})]))
+    receipt = await host.dispatch(
+        "查上海天气", user_text="查上海天气；修 Demo 登录，开个 PR", lanlan_name="Lan", lang="zh",
+    )
+
+    done = await wait_status(host, receipt.commission_id, "done")
+    assert (done.route, done.pr_delivery_requested) == ("plugin", 0)
+
+
+def test_pr_delivery_cannot_be_added_by_the_dispatch_tool():
+    from nekopower.host.task_brain import _requests_pr_delivery
+
+    assert not _requests_pr_delivery("Fix Demo", "Fix Demo and open a PR")
+    assert not _requests_pr_delivery("Fix Demo and do not open a PR", "Fix Demo and open a PR")
+    assert _requests_pr_delivery("Check the weather; fix Demo and open a PR", "Fix Demo and open a PR")
 
 
 async def test_explicit_pr_delivery_does_not_retarget_an_active_task(server, hosts, tmp_path, monkeypatch):
@@ -7973,7 +7998,7 @@ async def test_explicit_pr_delivery_does_not_retarget_an_active_task(server, hos
         return Triage(kind="tell", targets=[commission.id])
 
     monkeypatch.setattr(host.brain._decision, "triage", triage)
-    receipt = await host.dispatch("改成交付 PR", user_text="继续修导出，开个 PR", lanlan_name="Lan", lang="zh")
+    receipt = await host.dispatch("继续修导出，开个 PR", user_text="继续修导出，开个 PR", lanlan_name="Lan", lang="zh")
 
     assert (receipt.kind, receipt.reason) == ("no_capability", "pr_delivery_new_task_only")
     active, = await host.ledger.select()

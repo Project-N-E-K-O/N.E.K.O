@@ -756,6 +756,57 @@ async def test_host_non_git_project_runs_team_in_parallel_with_linked_deps(
 
 
 @pytest.mark.parametrize(
+    ("prior_seat", "prior_preset", "has_alternate"),
+    [
+        ("tree", "worker", True),
+        ("", "worker", True),
+        ("tree", "missing-pr-fixture", True),
+        ("tree", "missing-pr-fixture", False),
+    ],
+)
+async def test_one_off_pr_followup_keeps_context(
+    tmp_path: Path, prior_seat: str, prior_preset: str, has_alternate: bool,
+) -> None:
+    host = make_host(tmp_path / "data", None)
+    try:
+        await host.space.touch_project("Demo", workdir=str(tmp_path))
+        prior = await host.ledger.create_session(
+            kind="line", lanlan_name="Lan", name="Original", project="Demo",
+            workdir=str(tmp_path), preset=prior_preset, seat=prior_seat,
+        )
+        earlier, _ = await host.ledger.create(
+            lanlan_name="Lan", title="Investigate login", dispatch_text="Investigate login",
+            source="dispatch", project="Demo", session_id=prior.id,
+        )
+        await host.ledger.transition(earlier.id, "working")
+        await host.ledger.transition(earlier.id, "done", result_summary="The redirect drops a token.")
+        alternate = None
+        if has_alternate:
+            alternate = await host.ledger.create_session(
+                kind="line", lanlan_name="Lan", name="Newer", project="Demo",
+                workdir=str(tmp_path), preset="worker", seat="tree",
+            )
+            assert (await host.ledger.members("Lan", "Demo"))[0].id == alternate.id
+
+        task, _ = await host.ledger.create(
+            lanlan_name="Lan", title="Fix login", dispatch_text="Fix the previous problem",
+            source="dispatch", project="Demo", continues=earlier.id, pr_delivery_requested=1,
+        )
+        placed = await host.task_agents._give_session(task)
+        opening = await host.task_agents._opening(placed, cleared=False)
+        if prior_seat == "tree" and prior_preset == "worker":
+            assert placed.session_id == prior.id
+            assert "worked on above in this conversation" in opening
+        else:
+            assert placed.session_id == (alternate.id if alternate else task.id)
+            assert f"worked on in session {prior.id}" in opening
+            assert "The redirect drops a token." in opening
+            assert "worked on above" not in opening
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.parametrize(
     ("final_pr_state", "repair"),
     [
         ("merged", ""), ("closed", ""), ("stopped", ""), ("merged", "update"),
@@ -905,8 +956,12 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
                 saved = await client.post(setting_url, headers=headers, json={"project": "Demo", "delivery": setting})
                 assert saved.status_code == 200, saved.text
                 assert saved.json()["project"]["pr_delivery"] == setting
-            user_text = "修 Demo 的功能，开个 PR" if one_off else "deliver feature"
-            await host.dispatch("Demo: deliver feature", user_text=user_text, lanlan_name="Lan")
+            if one_off:
+                await host.dispatch(
+                    "Fix Demo and open a PR", user_text="Fix Demo. Open a PR.", lanlan_name="Lan",
+                )
+            else:
+                await host.dispatch("Demo: deliver feature", user_text="deliver feature", lanlan_name="Lan")
             await asyncio.wait_for(worker_started.wait(), timeout=20)
             (tree,) = await host.ledger.trees(project="Demo")
             await wait_status(host, tree.commission_id, "blocked", timeout=30)
