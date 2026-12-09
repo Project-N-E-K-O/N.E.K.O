@@ -652,13 +652,11 @@ def _render_live_audience_messages(
     from . import _get_character_info
 
     char_info = _get_character_info(lanlan_name)
-    # The game-line system prompt already controls how to answer the live audience.
     return _build_callback_instruction(
         callbacks,
         lang=locale,
         lanlan_name=str(char_info.get("lanlan_name") or lanlan_name or ""),
         master_name=str(char_info.get("master_name") or "player"),
-        include_plugin_guidance=False,
     )
 
 
