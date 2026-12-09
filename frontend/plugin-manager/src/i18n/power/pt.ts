@@ -496,6 +496,7 @@ const messages: PowerMessages = {
       hint: 'O trabalho começa na branch base remota. Após sua confirmação, o NekoPower envia as alterações e abre um PR como rascunho.',
       remote: 'Remoto do Git',
       baseBranch: 'Branch base',
+      oneTaskHint: 'Para uma só tarefa, informe o projeto e termine o pedido com “abra um PR”.',
       defaultBranch: 'Branch padrão do remoto',
     },
     title: 'Espaço dos familiares',

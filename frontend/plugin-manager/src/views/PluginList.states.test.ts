@@ -20,8 +20,13 @@ vi.mock('@/composables/useMarketAuth', () => ({ useMarketAuth: () => ({ marketAu
 vi.mock('@/composables/usePluginListContextActions', () => ({ usePluginListContextActions: () => ({ buildActions: vi.fn(), executeAction: vi.fn(), shouldUseHoldConfirm: vi.fn() }) }))
 vi.mock('@/components/plugin/PluginGridSection.vue', () => ({ default: defineComponent({ props: ['items'], setup: props => () => h('div', { 'data-testid': 'visible-plugins' }, props.items.map((item: { name: string }) => item.name).join(',')) }) }))
 vi.mock('@/components/plugin/PluginImportDialog.vue', () => ({ default: defineComponent({
-  emits: ['installed'],
-  setup: (_, { emit }) => () => h('button', { 'data-testid': 'installation-completed', onClick: () => emit('installed') }),
+  props: ['visible'],
+  emits: ['installed', 'busy-change', 'update:visible'],
+  setup: (props, { emit }) => () => h('div', { 'data-testid': 'import-dialog', 'data-visible': String(Boolean(props.visible)) }, [
+    h('button', { 'data-testid': 'installation-completed', onClick: () => emit('installed') }),
+    h('button', { 'data-testid': 'import-busy-start', onClick: () => emit('busy-change', true) }),
+    h('button', { 'data-testid': 'import-busy-end', onClick: () => emit('busy-change', false) }),
+  ]),
 }) }))
 vi.mock('@/components/plugin/PluginContextMenu.vue', () => ({ default: { render: () => null } }))
 vi.mock('@/components/plugin/PluginDangerConfirmDialog.vue', () => ({ default: { render: () => null } }))
@@ -164,5 +169,37 @@ describe('plugin list states through its real store and filter', () => {
     expect(root.textContent).toContain('Demo')
     expect(root.textContent).toContain('messages.refreshPartialFailure')
     expect(root.textContent).not.toContain('plugins.listLoadFailed')
+  })
+  it('keeps only multi-select in header actions and routes import through the more menu', async () => {
+    const { root } = await mount()
+    const headerActions = root.querySelector('[data-testid="plugin-list-header-actions"]')!
+    const directButtons = [...headerActions.children].filter((el) => el.tagName === 'BUTTON')
+    expect(directButtons).toHaveLength(1)
+    expect(directButtons[0]?.getAttribute('data-yui-guide-id')).toBe('plugin-list-multi-select')
+    const iconSvg = directButtons[0]?.querySelector('svg.multi-select-icon')
+    expect(iconSvg).not.toBeNull()
+    expect(iconSvg?.querySelectorAll('rect')).toHaveLength(1)
+    expect(iconSvg?.querySelectorAll('path')).toHaveLength(2)
+
+    const importItem = root.querySelector('.header-more-menu [data-yui-guide-id="plugin-list-import"]') as HTMLButtonElement
+    expect(importItem).not.toBeNull()
+    expect(importItem.disabled).toBe(false)
+    expect(importItem.textContent).toContain('plugins.import')
+
+    const importDialog = root.querySelector('[data-testid="import-dialog"]')!
+    expect(importDialog.getAttribute('data-visible')).toBe('false')
+    importItem.click()
+    await flush()
+    expect(importDialog.getAttribute('data-visible')).toBe('true')
+
+    ;(root.querySelector('[data-testid="import-busy-start"]') as HTMLButtonElement).click()
+    await flush()
+    expect(importItem.disabled).toBe(true)
+    expect(importItem.textContent).toContain('plugins.importing')
+
+    ;(root.querySelector('[data-testid="import-busy-end"]') as HTMLButtonElement).click()
+    await flush()
+    expect(importItem.disabled).toBe(false)
+    expect(importItem.textContent).toContain('plugins.import')
   })
 })

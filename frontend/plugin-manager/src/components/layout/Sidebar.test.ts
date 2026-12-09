@@ -6,6 +6,7 @@ import { getByRole, queryByRole } from '@testing-library/dom'
 import { createPinia, setActivePinia } from 'pinia'
 import Sidebar from './Sidebar.vue'
 import { usePluginStore } from '@/stores/plugin'
+import { acquireSidebarGuideReveal } from '@/composables/useSidebarRuntimeState'
 
 /**
  * 侧栏的适配器子项是进适配器界面页（`adapter/:id/ui`）的唯一入口，所以它的 `to` 必须
@@ -77,6 +78,7 @@ describe('Sidebar navigation', () => {
     vi.stubGlobal('localStorage', {
       getItem: (key: string) => saved.get(key) ?? null,
       setItem: (key: string, value: string) => saved.set(key, value),
+      removeItem: (key: string) => saved.delete(key),
     })
   })
 
@@ -148,9 +150,19 @@ describe('Sidebar navigation', () => {
     mounted.unmount()
   })
 
-  it('保留主入口顺序与路径，折叠后详情页仍标记插件管理为当前页', async () => {
+  it('保留主入口顺序与路径，展开子分组后完整呈现子路由，折叠后详情页仍标记插件管理为当前页', async () => {
     routeState.path = '/plugins/demo'
     const mounted = await mountSidebar()
+    // 默认仅展开当前所在分组（插件管理），其余分组保持收起态
+    expect(Array.from(mounted.container.querySelectorAll('[data-to]')).slice(0, 11).map((element) => element.getAttribute('data-to'))).toEqual([
+      '/', '/familiars/space', '/familiars/runtime',
+      '/plugins', '/plugins/_overview', '/plugins/_privacy', '/plugins/_forge',
+      '/knowledge', '/model-api', '/runs', '/logs/_server',
+    ])
+    // 点击展开其余两组子菜单，验证全部 13 个静态入口保持规范顺序
+    mounted.container.querySelector<HTMLButtonElement>('[data-submenu-toggle="/familiars/space"]')!.click()
+    mounted.container.querySelector<HTMLButtonElement>('[data-submenu-toggle="/familiars/runtime"]')!.click()
+    await nextTick()
     expect(Array.from(mounted.container.querySelectorAll('[data-to]')).slice(0, 13).map((element) => element.getAttribute('data-to'))).toEqual([
       '/', '/familiars/space', '/familiars/commissions', '/familiars/runtime', '/familiars/mcp',
       '/plugins', '/plugins/_overview', '/plugins/_privacy', '/plugins/_forge', '/knowledge', '/model-api', '/runs', '/logs/_server',
@@ -170,6 +182,12 @@ describe('Sidebar navigation', () => {
     expect(getByRole(mounted.container, 'button', { name: 'nav.plugins' }).getAttribute('aria-current')).toBeNull()
     expect(getByRole(mounted.container, 'button', { name: 'authoring.title' }).getAttribute('aria-current')).toBeNull()
     expect(getByRole(mounted.container, 'button', { name: 'power.nav.overview' }).getAttribute('data-yui-guide-id')).toBe('sidebar-dashboard')
+    // 处于子页面时点击父分组折叠箭头也能正常收起并标记父级高亮
+    const overviewParentToggle = mounted.container.querySelector<HTMLButtonElement>('[data-submenu-toggle="/plugins"]')!
+    overviewParentToggle.click()
+    await nextTick()
+    expect(overviewParentToggle.getAttribute('aria-expanded')).toBe('false')
+    expect(getByRole(mounted.container, 'button', { name: 'nav.plugins' }).classList.contains('nav-item--child-active')).toBe(true)
     mounted.unmount()
 
     routeState.path = '/plugins/_privacy'
@@ -193,12 +211,12 @@ describe('Sidebar navigation', () => {
     expect(getByRole(other.container, 'button', { name: 'power.nav.home' }).getAttribute('aria-current')).toBeNull()
     other.unmount()
 
-    // 「委托」「MCP 工具」各是自己的页面：不把上面那一项也标成当前页。
+    // 「委托」「MCP 工具」各是自己的页面：不把上面那一项也标成当前页，且子页自动展开所属父分组。
     routeState.path = '/familiars/mcp'
     const mcp = await mountSidebar()
     expect(getByRole(mcp.container, 'button', { name: 'power.nav.mcp' }).getAttribute('aria-current')).toBe('page')
     expect(getByRole(mcp.container, 'button', { name: 'power.nav.runtime' }).getAttribute('aria-current')).toBeNull()
-    expect(getByRole(mcp.container, 'button', { name: 'power.nav.commissions' }).getAttribute('aria-current')).toBeNull()
+    expect(queryByRole(mcp.container, 'button', { name: 'power.nav.commissions' })).toBeNull()
     mcp.unmount()
   })
 
@@ -217,6 +235,118 @@ describe('Sidebar navigation', () => {
     const mounted = await mountSidebar()
 
     expect(linkTo(mounted.container, '普通插件')).toBeNull()
+    mounted.unmount()
+  })
+
+  it('选项B：二级菜单支持点击展开/收起且绝不隐藏；顶层可排序并收纳进侧栏「更多」，教程与窄屏均直达可用', async () => {
+    const waitForEditor = async (container: HTMLElement) => {
+      await vi.waitFor(() => {
+        expect(container.querySelector('.nav-editor')).toBeTruthy()
+      })
+    }
+
+    routeState.path = '/plugins'
+    let mounted = await mountSidebar()
+
+    // 二级菜单：当前在插件管理，子菜单默认展开；点小箭头可原地收起/再展开
+    const pluginsToggle = mounted.container.querySelector<HTMLButtonElement>('[data-submenu-toggle="/plugins"]')!
+    expect(pluginsToggle.getAttribute('aria-expanded')).toBe('true')
+    expect(mounted.container.querySelector('[data-submenu-for="/plugins"]')).toBeTruthy()
+    pluginsToggle.click()
+    await nextTick()
+    expect(pluginsToggle.getAttribute('aria-expanded')).toBe('false')
+    expect(mounted.container.querySelector('[data-submenu-for="/plugins"]')).toBeNull()
+    pluginsToggle.click()
+    await nextTick()
+    expect(mounted.container.querySelector('[data-submenu-for="/plugins"]')).toBeTruthy()
+
+    // 进入自定义编辑态：仅 8 个顶层模块可改序或收纳至「更多」，不包含任何子菜单隐藏按钮
+    mounted.container.querySelector<HTMLButtonElement>('[data-testid="sidebar-customize-toggle"]')!.click()
+    await waitForEditor(mounted.container)
+
+    const editGroups = () => Array.from(mounted.container.querySelectorAll<HTMLElement>('.nav-edit-group'))
+    expect(editGroups().length).toBe(8)
+    expect(mounted.container.querySelectorAll('[data-child-path]').length).toBe(0)
+
+    // 键盘下移首组（首页与使魔空间互换），再在「运行记录」上连续两次 ↑ 验证焦点保留且连移两格
+    editGroups()[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    await nextTick()
+    expect(editGroups()[1]!.getAttribute('data-group-id')).toBe('/')
+
+    const runsCard = () => mounted.container.querySelector<HTMLElement>('[data-group-id="/runs"]')!
+    runsCard().focus()
+    runsCard().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
+    await nextTick()
+    expect(document.activeElement).toBe(runsCard())
+    runsCard().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
+    await nextTick()
+    expect(document.activeElement).toBe(runsCard())
+    expect(editGroups()[4]!.getAttribute('data-group-id')).toBe('/runs')
+
+    // 将顶层模块「服务器日志」收纳进「更多」并验证焦点交接至相邻模块卡片
+    mounted.container.querySelector<HTMLButtonElement>('[data-group-id="/logs/_server"] .nav-edit-btn--tuck')!.click()
+    await nextTick()
+    expect(editGroups().length).toBe(7)
+    expect(mounted.container.querySelector('[data-more-group-id="/logs/_server"]')).toBeTruthy()
+    expect(document.activeElement?.getAttribute('data-group-id')).toBe('/model-api')
+
+    // 完成编辑后：侧栏直接出现可点开的「更多」分组，无需再进编辑态即可访问「服务器日志」
+    mounted.container.querySelector<HTMLButtonElement>('[data-testid="sidebar-customize-done"]')!.click()
+    await nextTick()
+    const moreToggle = mounted.container.querySelector<HTMLButtonElement>('[data-testid="sidebar-more-toggle"]')!
+    expect(moreToggle.getAttribute('aria-expanded')).toBe('false')
+    moreToggle.click()
+    await nextTick()
+    expect(moreToggle.getAttribute('aria-expanded')).toBe('true')
+    expect(getByRole(mounted.container, 'button', { name: 'nav.serverLogs' })).toBeTruthy()
+    moreToggle.click()
+    await nextTick()
+
+    // 教程引用计数：重叠两次 acquire（含幂等重复 release）与挂载前预触发均保证稳定展开与精确恢复
+    const releaseFirst = acquireSidebarGuideReveal()
+    const releaseSecond = acquireSidebarGuideReveal()
+    await nextTick()
+    expect(moreToggle.getAttribute('aria-expanded')).toBe('true')
+    releaseFirst()
+    releaseFirst()
+    await nextTick()
+    expect(moreToggle.getAttribute('aria-expanded')).toBe('true')
+    releaseSecond()
+    await nextTick()
+    expect(moreToggle.getAttribute('aria-expanded')).toBe('false')
+
+    // 模拟挂载前已存在进行中的教程接管：重挂载后侧栏立即可见展开状态，release 后归位
+    const releasePreMount = acquireSidebarGuideReveal()
+    mounted.unmount()
+    mounted = await mountSidebar()
+    const remountedMoreToggle = mounted.container.querySelector<HTMLButtonElement>('[data-testid="sidebar-more-toggle"]')!
+    expect(remountedMoreToggle.getAttribute('aria-expanded')).toBe('true')
+    releasePreMount()
+    await nextTick()
+    expect(remountedMoreToggle.getAttribute('aria-expanded')).toBe('false')
+
+    mounted.container.querySelector<HTMLButtonElement>('[data-testid="sidebar-customize-toggle"]')!.click()
+    await waitForEditor(mounted.container)
+    mounted.container.querySelector<HTMLButtonElement>('[data-testid="sidebar-customize-reset"]')!.click()
+    await nextTick()
+    expect(mounted.container.querySelectorAll('.nav-edit-group')[0]!.getAttribute('data-group-id')).toBe('/')
+    expect(mounted.container.querySelector('[data-more-group-id="/logs/_server"]')).toBeNull()
+    mounted.container.querySelector<HTMLButtonElement>('[data-testid="sidebar-customize-done"]')!.click()
+    await nextTick()
+
+    // 收起态进入编辑仅临时展宽，点完成后自动恢复用户的收起偏好且不覆写 localStorage
+    getByRole(mounted.container, 'button', { name: 'nav.collapseSidebar' }).click()
+    await nextTick()
+    expect(localStorage.getItem('neko-sidebar-collapsed')).toBe('true')
+    expect(mounted.container.querySelector('.sidebar')!.classList.contains('sidebar--collapsed')).toBe(true)
+    mounted.container.querySelector<HTMLButtonElement>('[data-testid="sidebar-customize-toggle"]')!.click()
+    await waitForEditor(mounted.container)
+    expect(mounted.container.querySelector('.sidebar')!.classList.contains('sidebar--collapsed')).toBe(false)
+    expect(localStorage.getItem('neko-sidebar-collapsed')).toBe('true')
+    mounted.container.querySelector<HTMLButtonElement>('[data-testid="sidebar-customize-done"]')!.click()
+    await nextTick()
+    expect(mounted.container.querySelector('.sidebar')!.classList.contains('sidebar--collapsed')).toBe(true)
+    expect(localStorage.getItem('neko-sidebar-collapsed')).toBe('true')
     mounted.unmount()
   })
 })
