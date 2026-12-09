@@ -9483,6 +9483,65 @@ describe('compact composer behaviors kept from the design review', () => {
     });
   });
 
+  describe('moving the bar or shrinking the window while the drawer is open', () => {
+    const openDownThen = async (change: (shellRect: RectInit) => void, eventName: string) => {
+      vi.useFakeTimers();
+      vi.spyOn(window, 'requestAnimationFrame').mockImplementation(
+        callback => window.setTimeout(() => callback(Date.now()), 16) as unknown as number,
+      );
+      vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(handle => window.clearTimeout(handle));
+      // 条底边离窗口下沿 400px：一行工具（68）往下放得下
+      const shellRect: RectInit = { left: 0, top: window.innerHeight - 8 - 400 - 54, width: 430, height: 54 };
+      stubRectsByClass({ 'compact-chat-surface-shell': shellRect });
+      render(<App chatSurfaceMode="compact" compactChatState="input" />);
+      fireEvent.click(screen.getByRole('button', { name: '更多工具' }), { detail: 1 });
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'down');
+      change(shellRect);
+      fireEvent(window, new Event(eventName));
+      await advance(50);
+    };
+
+    it('flips the drawer up when the bar is moved down to where it no longer fits', async () => {
+      await openDownThen((shellRect) => {
+        // 把条挪到底边只剩 40px
+        shellRect.top = window.innerHeight - 8 - 40 - 54;
+      }, 'neko:compact-surface-layout-change');
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'up');
+    });
+
+    it('flips the drawer up when the window shrinks under it', async () => {
+      const originalHeight = window.innerHeight;
+      try {
+        await openDownThen(() => {
+          // 窗口变矮，条底边下面只剩 40px
+          Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalHeight - 360 });
+        }, 'resize');
+        expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'up');
+      } finally {
+        Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalHeight });
+      }
+    });
+
+    it('keeps the drawer below when the bar moves but it still fits', async () => {
+      await openDownThen((shellRect) => {
+        shellRect.top = window.innerHeight - 8 - 150 - 54;
+      }, 'neko:compact-surface-layout-change');
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'down');
+    });
+
+    it('measures the room below from the anchor line, not from a frame that already wraps the glass', () => {
+      // 桌面端外框包着整块玻璃（往下长的附件、抽屉都在里面）：外框底边贴着窗口下沿，但打字框底边（锚线）下面还有 400px
+      const anchorTop = window.innerHeight - 8 - 400 - 54;
+      stubRectsByClass({
+        'compact-chat-surface-shell': { left: 0, top: anchorTop, width: 430, height: 400 + 54 },
+        'composer-input': { left: 0, top: anchorTop, width: 430, height: 54 },
+      });
+      render(<App chatSurfaceMode="compact" compactChatState="input" />);
+      fireEvent.click(screen.getByRole('button', { name: '更多工具' }), { detail: 1 });
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'down');
+    });
+  });
+
   describe('narrowing the bar while the drawer is open', () => {
     const openThenNarrow = (spaceBelow: number) => {
       const observers: Array<{ callback: ResizeObserverCallback; targets: Element[] }> = [];

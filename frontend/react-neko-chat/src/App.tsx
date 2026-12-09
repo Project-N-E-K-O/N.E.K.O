@@ -3235,8 +3235,11 @@ function CompactChatApp({
   // ── 工具抽屉（取代原来的工具轮盘） ──────────────────────────────────────
   // 点右边的加号（打了字以后是圆钮左边那颗小加号），同一块玻璃往下（下方放不下就往上）长出一行；只能点开，悬停不展开。
   // 抽屉是聊天条的一部分：点外面不收；Esc、再点一次加号、一次性的工具用完才收。
+  // 从锚线量起：打字框的底边钉在锚线上，不跟着玻璃往下长。外框在网页上不含往下长的那一截、桌面端含，
+  // 量外框的话抽屉（或附件）开着时会把它们自己也算成占掉的地方
   const measureCompactSpaceBelow = useCallback(() => {
-    const rect = compactInputShellRef.current?.getBoundingClientRect();
+    const anchorRect = compactFrameRef.current?.querySelector<HTMLElement>('.composer-input')?.getBoundingClientRect();
+    const rect = anchorRect && anchorRect.height > 0 ? anchorRect : compactInputShellRef.current?.getBoundingClientRect();
     if (!rect || !(rect.height > 0)) return Number.POSITIVE_INFINITY;
     const layout = (window as typeof window & {
       __nekoDesktopCompactLayout?: DesktopCompactChoicePlacementLayout | null;
@@ -3292,8 +3295,6 @@ function CompactChatApp({
 
   // 道具页有几格（渲染时更新）：打开抽屉时要按工具页、道具页里较高的那个定方向
   const compactDrawerPropsCountRef = useRef(2);
-  // 打开那一刻条下面还有多少地方：开着时条被拖窄、格子多折几行，按它重新看往下还放不放得下
-  const compactDrawerSpaceBelowAtOpenRef = useRef(Number.POSITIVE_INFINITY);
   const openCompactToolDrawer = useCallback((options?: { ignoreDisabled?: boolean }) => {
     if (!isCompactSurface || composerHidden || catLocalTextOnly || theaterActive) return false;
     if (!options?.ignoreDisabled && composerDisabled) return false;
@@ -3303,9 +3304,7 @@ function CompactChatApp({
     // 往哪边长在点开的那一刻定：已经有附件的话附件和抽屉一起算，放不下就整块往上（附件跟着翻）；
     // 工具页、道具页取较高的那个，开着时翻页不用再换方向
     const width = compactInputShellRef.current?.getBoundingClientRect().width || COMPACT_SURFACE_DEFAULT_WIDTH;
-    const spaceBelow = measureCompactSpaceBelow();
-    compactDrawerSpaceBelowAtOpenRef.current = spaceBelow;
-    setCompactGrowDirection(chooseCompactDrawerGrowDirection(spaceBelow, {
+    setCompactGrowDirection(chooseCompactDrawerGrowDirection(measureCompactSpaceBelow(), {
       attachmentsVisible: composerAttachments.length > 0,
       drawerGrids: [
         getCompactDrawerGrid(width, COMPACT_DRAWER_TOOL_ORDER.length),
@@ -4438,21 +4437,46 @@ function CompactChatApp({
   );
   const compactDrawerGrid = toolMenuOpen ? compactDrawerPropsGrid : compactDrawerToolGrid;
   const compactDrawerOpenHeight = getCompactDrawerHeight(compactDrawerGrid, compactGrowDirection);
-  // 抽屉开着时把条拖窄（或道具变多、加了附件），格子多折出几行：往下已经放不下就整块翻到上面；还放得下就不动
+  // 抽屉往下开着时，条被拖窄（或道具变多、加了附件）格子多折出几行，或者条被挪动、窗口变小：
+  // 往下已经放不下就整块翻到上面；还放得下就不动
   useLayoutEffect(() => {
-    if (!compactToolDrawerOpen || compactGrowDirection !== 'down') return;
-    const next = chooseCompactDrawerGrowDirection(compactDrawerSpaceBelowAtOpenRef.current, {
+    if (!compactToolDrawerOpen || compactGrowDirection !== 'down') return undefined;
+    const fitsBelow = () => chooseCompactDrawerGrowDirection(measureCompactSpaceBelow(), {
       attachmentsVisible: composerAttachments.length > 0,
       drawerGrids: [compactDrawerToolGrid, compactDrawerPropsGrid],
-    });
-    if (next === 'up') setCompactGrowDirection('up');
-    // 只在行数、附件、开合、方向变了时重看；格子对象每次渲染都是新的
+    }) === 'down';
+    if (!fitsBelow()) {
+      setCompactGrowDirection('up');
+      return undefined;
+    }
+    let frameId = 0;
+    const scheduleRecheck = () => {
+      if (frameId) return;
+      frameId = window.requestAnimationFrame(() => {
+        frameId = 0;
+        if (!fitsBelow()) setCompactGrowDirection('up');
+      });
+    };
+    const visualViewport = window.visualViewport;
+    window.addEventListener('resize', scheduleRecheck);
+    window.addEventListener('neko:compact-surface-layout-change', scheduleRecheck);
+    window.addEventListener('neko:desktop-compact-layout-change', scheduleRecheck);
+    visualViewport?.addEventListener('resize', scheduleRecheck);
+    return () => {
+      if (frameId) window.cancelAnimationFrame(frameId);
+      window.removeEventListener('resize', scheduleRecheck);
+      window.removeEventListener('neko:compact-surface-layout-change', scheduleRecheck);
+      window.removeEventListener('neko:desktop-compact-layout-change', scheduleRecheck);
+      visualViewport?.removeEventListener('resize', scheduleRecheck);
+    };
+    // 只在行数、附件、开合、方向变了时重新挂；格子对象每次渲染都是新的
   }, [
     compactDrawerPropsGrid.rows,
     compactDrawerToolGrid.rows,
     compactGrowDirection,
     compactToolDrawerOpen,
     composerAttachments.length,
+    measureCompactSpaceBelow,
   ]);
   const compactDrawerShown = compactToolDrawerOpen && !compactToolDrawerBlocked;
   useEffect(() => {
