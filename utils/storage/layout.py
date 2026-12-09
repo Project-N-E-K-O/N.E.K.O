@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 from typing import Any
@@ -27,6 +28,7 @@ from .policy import (
 )
 
 NEKO_STORAGE_SELECTED_ROOT_ENV = "NEKO_STORAGE_SELECTED_ROOT"
+NEKO_STORAGE_RUNTIME_LAYOUT_ENV = "NEKO_STORAGE_RUNTIME_LAYOUT"
 NEKO_STORAGE_CLOUDSAVE_ROOT_ENV = "NEKO_STORAGE_CLOUDSAVE_ROOT"
 
 
@@ -65,11 +67,39 @@ def export_storage_layout_to_env(
 ) -> dict[str, str]:
     target_env = environ if environ is not None else os.environ
     _set_or_clear_env(target_env, NEKO_STORAGE_SELECTED_ROOT_ENV, layout.get("selected_root"))
-    # Publishing a different state anchor here would redirect the next policy lookup.
-    if "policy_anchor_root" not in layout:
-        _set_or_clear_env(target_env, NEKO_STORAGE_ANCHOR_ROOT_ENV, layout.get("anchor_root"))
+    policy_anchor = layout.get("policy_anchor_root")
+    _set_or_clear_env(target_env, NEKO_STORAGE_ANCHOR_ROOT_ENV, policy_anchor or layout.get("anchor_root"))
+    # Bind the resolved state anchor to the roots this process passed to the child.
+    if policy_anchor:
+        target_env[NEKO_STORAGE_RUNTIME_LAYOUT_ENV] = json.dumps({
+            "selected_root": target_env.get(NEKO_STORAGE_SELECTED_ROOT_ENV),
+            "policy_anchor_root": target_env.get(NEKO_STORAGE_ANCHOR_ROOT_ENV),
+            "anchor_root": str(layout.get("anchor_root") or ""),
+        })
+    else:
+        target_env.pop(NEKO_STORAGE_RUNTIME_LAYOUT_ENV, None)
     _set_or_clear_env(target_env, NEKO_STORAGE_CLOUDSAVE_ROOT_ENV, layout.get("cloudsave_root"))
     return target_env
+
+
+def get_runtime_anchor_override() -> str:
+    """Use the resolved state anchor only for the layout it was exported with."""
+    policy_anchor = os.environ.get(NEKO_STORAGE_ANCHOR_ROOT_ENV, "").strip()
+    selected_root = os.environ.get(NEKO_STORAGE_SELECTED_ROOT_ENV, "").strip()
+    runtime_layout = os.environ.get(NEKO_STORAGE_RUNTIME_LAYOUT_ENV)
+    if runtime_layout and selected_root:
+        try:
+            layout = json.loads(runtime_layout)
+        except ValueError:
+            return policy_anchor
+        if (
+            isinstance(layout, dict)
+            and layout.get("selected_root") == selected_root
+            and layout.get("policy_anchor_root") == policy_anchor
+            and isinstance(layout.get("anchor_root"), str)
+        ):
+            return layout["anchor_root"].strip() or policy_anchor
+    return policy_anchor
 
 
 def clear_storage_layout_env(*, environ: dict[str, str] | None = None) -> dict[str, str]:
@@ -77,6 +107,7 @@ def clear_storage_layout_env(*, environ: dict[str, str] | None = None) -> dict[s
     for key in (
         NEKO_STORAGE_SELECTED_ROOT_ENV,
         NEKO_STORAGE_ANCHOR_ROOT_ENV,
+        NEKO_STORAGE_RUNTIME_LAYOUT_ENV,
         NEKO_STORAGE_CLOUDSAVE_ROOT_ENV,
     ):
         target_env.pop(key, None)
@@ -86,11 +117,12 @@ def clear_storage_layout_env(*, environ: dict[str, str] | None = None) -> dict[s
 def resolve_storage_layout(config_manager) -> dict[str, Any]:
     current_root = normalize_runtime_root(config_manager.app_docs_dir)
     default_anchor_root = resolve_policy_anchor_root(config_manager, current_root=current_root)
+    active_anchor_root = getattr(config_manager, "anchor_root", None) or default_anchor_root
 
     if bool(getattr(config_manager, "recovery_committed_root_unavailable", False)):
         return build_storage_layout(
             selected_root=current_root,
-            anchor_root=getattr(config_manager, "anchor_root", default_anchor_root),
+            anchor_root=active_anchor_root,
             source="recovery_runtime",
             policy_anchor_root=default_anchor_root,
         )
@@ -100,16 +132,18 @@ def resolve_storage_layout(config_manager) -> dict[str, Any]:
     if not isinstance(policy, dict):
         return build_storage_layout(
             selected_root=current_root,
-            anchor_root=default_anchor_root,
+            anchor_root=active_anchor_root,
             source="runtime_default",
+            policy_anchor_root=default_anchor_root,
         )
 
     selected_root_value = str(policy.get("selected_root") or "").strip()
     if not selected_root_value:
         return build_storage_layout(
             selected_root=current_root,
-            anchor_root=default_anchor_root,
+            anchor_root=active_anchor_root,
             source="runtime_default",
+            policy_anchor_root=default_anchor_root,
         )
 
     try:
@@ -117,8 +151,9 @@ def resolve_storage_layout(config_manager) -> dict[str, Any]:
     except Exception:
         return build_storage_layout(
             selected_root=current_root,
-            anchor_root=default_anchor_root,
+            anchor_root=active_anchor_root,
             source="runtime_default",
+            policy_anchor_root=default_anchor_root,
         )
 
     anchor_root_value = str(policy.get("anchor_root") or "").strip()

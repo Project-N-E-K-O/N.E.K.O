@@ -693,20 +693,16 @@ def clean_user_data_dir(tmp_path_factory):
 
     # Also patch the class method for any NEW instances that might be created
     patcher = patch("utils.config_manager.ConfigManager._get_documents_directory", return_value=tmp_path)
-    standard_patcher = patch(
-        "utils.config_manager.ConfigManager._get_standard_data_directory_candidates", return_value=[tmp_path],
-    )
     legacy_patcher = patch("utils.config_manager.ConfigManager.get_legacy_app_root_candidates", return_value=[])
     patcher.start()
-    standard_patcher.start()
     legacy_patcher.start()
     
     try:
-        save_storage_policy(cm, selected_root=cm.app_docs_dir, selection_source="test")
-        yield tmp_path
+        with patch.object(cm, "_get_standard_data_directory_candidates", return_value=[tmp_path]):
+            save_storage_policy(cm, selected_root=cm.app_docs_dir, selection_source="test")
+            yield tmp_path
     finally:
         patcher.stop()
-        standard_patcher.stop()
         legacy_patcher.stop()
         # Restore original state
         cm.docs_dir = original_docs_dir

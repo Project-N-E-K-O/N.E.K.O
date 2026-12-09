@@ -705,7 +705,7 @@ def storage_launch_environment(monkeypatch):
     reset_config_manager_cache()
     # Track the launcher's env writes even for values absent at test entry.
     for name in ("NEKO_RUNTIME_STATE_DIR", "NEKO_STORAGE_SELECTED_ROOT",
-                 "NEKO_STORAGE_ANCHOR_ROOT", "NEKO_STORAGE_CLOUDSAVE_ROOT"):
+                 "NEKO_STORAGE_ANCHOR_ROOT", "NEKO_STORAGE_RUNTIME_LAYOUT", "NEKO_STORAGE_CLOUDSAVE_ROOT"):
         monkeypatch.setenv(name, "")
     try:
         yield

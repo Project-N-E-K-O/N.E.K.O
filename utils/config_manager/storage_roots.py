@@ -110,6 +110,7 @@ class StorageRootsMixin:
         recovery_committed_root_unavailable = False
         default_anchor_root = None
         try:
+            from utils.storage_layout import get_runtime_anchor_override
             from utils.storage_policy import (
                 NEKO_STORAGE_ANCHOR_ROOT_ENV,
                 compute_anchor_root,
@@ -131,7 +132,8 @@ class StorageRootsMixin:
 
             if env_selected_root:
                 resolved_app_docs_dir = normalize_runtime_root(env_selected_root)
-                resolved_anchor_root = normalize_runtime_root(env_anchor_root or default_anchor_root)
+                active_anchor_override = get_runtime_anchor_override()
+                resolved_anchor_root = normalize_runtime_root(active_anchor_override or default_anchor_root)
                 committed_selected_root = resolved_app_docs_dir
                 if isinstance(policy, dict):
                     first_run_completed = bool(policy.get("first_run_completed"))
@@ -139,7 +141,7 @@ class StorageRootsMixin:
                     if selected_root_value:
                         committed_selected_root = normalize_runtime_root(selected_root_value)
                     anchor_root_value = str(policy.get("anchor_root") or "").strip()
-                    if anchor_root_value and not env_anchor_root:
+                    if anchor_root_value and not active_anchor_override:
                         resolved_anchor_root = normalize_runtime_root(anchor_root_value)
                     if (
                         first_run_completed
