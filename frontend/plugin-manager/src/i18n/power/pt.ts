@@ -1153,7 +1153,6 @@ const messages: PowerMessages = {
       checksFailed: 'CI falhou',
       checksPending: 'CI pendente',
       approved: 'Aprovada',
-      reviewFeedback: 'Comentários de revisão pendentes',
       changesRequested: 'Alterações solicitadas',
       reviewRequired: 'Revisão necessária',
     },
@@ -1163,6 +1162,8 @@ const messages: PowerMessages = {
       pr_open: 'Aguardando a mesclagem ou o fechamento do PR',
     },
     reasons: {
+      pr_checks_failed: '@:power.trees.pullRequest.checksFailed',
+      pr_review_feedback: 'Comentários de revisão pendentes',
       pr_approval: 'Concluído, aguardando confirmação para criar um PR como rascunho',
       conflict: 'continuou em conflito', failed: 'não pôde ser gravado na pasta do projeto', inspection: 'não passou na revisão',
       ask: 'pergunta antes', stopped: 'parou antes de terminar', restart: 'não integrado ao reiniciar',

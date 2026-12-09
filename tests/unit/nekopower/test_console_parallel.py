@@ -277,7 +277,7 @@ async def test_the_last_github_delivery_still_has_a_status_after_the_worktree_is
 
 @pytest.mark.parametrize("result", ["complete", "head_changed", "unavailable"])
 async def test_github_review_feedback_pages_both_connections_and_replies(result):
-    from nekopower.host._github_pull_requests import read_review_feedback
+    from nekopower.host._github_pull_requests import ReviewHeadChanged, read_review_feedback
 
     url = "https://github.com/org/repo/pull/42"
     head = "a" * 40
@@ -350,17 +350,17 @@ async def test_github_review_feedback_pages_both_connections_and_replies(result)
             return 1, b"", b"temporary network failure"
         return 0, json.dumps(next(pages)).encode(), b""
 
-    observed = await read_review_feedback(url, head, run)
+    if result == "head_changed":
+        with pytest.raises(ReviewHeadChanged):
+            await read_review_feedback(url, head, run)
+    else:
+        observed = await read_review_feedback(url, head, run)
+        expected = (f"{url}#discussion_r1", f"{url}#discussion_r9", f"{url}#pullrequestreview-22")
+        assert observed == (expected if result == "complete" else None)
     assert len(queries) == 4
     assert "before=earlier-replies" in queries[1] and "thread=thread-7" in queries[1]
     assert "reviewBefore=earlier-reviews" in queries[2] and "threadBefore=earlier-threads" in queries[2]
     assert "reviewBefore=oldest-reviews" in queries[3] and "threads=false" in queries[3]
-    expected = {
-        "complete": (f"{url}#discussion_r1", f"{url}#discussion_r9", f"{url}#pullrequestreview-22"),
-        "head_changed": (),
-        "unavailable": None,
-    }
-    assert observed == expected[result]
 
 
 async def test_an_enterprise_pr_keeps_its_link_without_a_status_query(consoles, tmp_path, monkeypatch):

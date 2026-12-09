@@ -1153,7 +1153,6 @@ const messages: PowerMessages = {
       checksFailed: 'CI 失敗',
       checksPending: 'CI 実行待ち・実行中',
       approved: '承認済み',
-      reviewFeedback: '対応が必要なレビューコメント',
       changesRequested: '変更をリクエスト済み',
       reviewRequired: 'レビューが必要',
     },
@@ -1163,6 +1162,8 @@ const messages: PowerMessages = {
       pr_open: 'PR のマージまたはクローズ待ち',
     },
     reasons: {
+      pr_checks_failed: '@:power.trees.pullRequest.checksFailed',
+      pr_review_feedback: '対応が必要なレビューコメント',
       pr_approval: '作業完了。ドラフト PR 作成の確認待ち',
       conflict: '何度か衝突して反映できず', failed: 'プロジェクトフォルダに書き戻せず', inspection: '検収を通らず',
       ask: '先に確認', stopped: '終わる前に停止', restart: '再起動時に未反映',

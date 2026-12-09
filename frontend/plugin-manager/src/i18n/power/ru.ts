@@ -1153,7 +1153,6 @@ const messages: PowerMessages = {
       checksFailed: 'CI не пройдена',
       checksPending: 'CI ожидается',
       approved: 'Одобрено',
-      reviewFeedback: 'Есть замечания к исправлению',
       changesRequested: 'Запрошены изменения',
       reviewRequired: 'Требуется проверка',
     },
@@ -1163,6 +1162,8 @@ const messages: PowerMessages = {
       pr_open: 'Ожидание слияния или закрытия пул-реквеста',
     },
     reasons: {
+      pr_checks_failed: '@:power.trees.pullRequest.checksFailed',
+      pr_review_feedback: 'Есть замечания к исправлению',
       pr_approval: 'Готово, требуется подтверждение создания черновика пул-реквеста',
       conflict: 'несколько раз конфликтовало', failed: 'не удалось записать в папку проекта', inspection: 'не прошло проверку',
       ask: 'сначала спросить вас', stopped: 'остановилось, не закончив', restart: 'не слито при перезапуске',

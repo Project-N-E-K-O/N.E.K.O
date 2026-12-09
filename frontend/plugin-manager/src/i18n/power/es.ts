@@ -1153,7 +1153,6 @@ const messages: PowerMessages = {
       checksFailed: 'CI fallida',
       checksPending: 'CI pendiente',
       approved: 'Aprobada',
-      reviewFeedback: 'Comentarios de revisión pendientes',
       changesRequested: 'Cambios solicitados',
       reviewRequired: 'Revisión requerida',
     },
@@ -1163,6 +1162,8 @@ const messages: PowerMessages = {
       pr_open: 'Esperando a que se fusione o cierre el PR',
     },
     reasons: {
+      pr_checks_failed: '@:power.trees.pullRequest.checksFailed',
+      pr_review_feedback: 'Comentarios de revisión pendientes',
       pr_approval: 'Listo, a la espera de tu confirmación para crear un PR en borrador',
       conflict: 'siguió chocando', failed: 'no se pudo escribir en la carpeta del proyecto', inspection: 'no pasó la revisión',
       ask: 'te pregunta primero', stopped: 'se detuvo antes de terminar', restart: 'sin integrar al reiniciar',

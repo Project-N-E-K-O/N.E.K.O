@@ -142,8 +142,7 @@ const canGitDeliver = computed(() => !skipped.value && props.tree.kind !== 'copy
 const updatesPr = computed(() => Boolean(props.tree.pr_target && props.tree.pr_url) && props.tree.state !== 'kept')
 const canRepair = computed(() => ['pr_checks_failed', 'pr_review_feedback'].includes(props.tree.reason))
 const stateWords = computed(() => {
-  if (props.tree.state === 'pr_open' && props.tree.reason === 'pr_checks_failed') return t('power.trees.pullRequest.checksFailed')
-  if (props.tree.state === 'pr_open' && props.tree.reason === 'pr_review_feedback') return t('power.trees.pullRequest.reviewFeedback')
+  if (props.tree.state === 'pr_open' && canRepair.value) return t(`power.trees.reasons.${props.tree.reason}`)
   if (props.tree.pr_target && props.tree.state === 'held') {
     return t(updatesPr.value ? 'power.trees.confirmPrUpdate' : 'power.trees.reasons.pr_approval')
   }

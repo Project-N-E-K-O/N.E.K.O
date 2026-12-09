@@ -1153,7 +1153,6 @@ const messages: PowerMessages = {
       checksFailed: 'CI 未通過',
       checksPending: 'CI 等待或執行中',
       approved: '已核准',
-      reviewFeedback: '有待處理的評審意見',
       changesRequested: '有修改請求',
       reviewRequired: '等待審查',
     },
@@ -1163,6 +1162,8 @@ const messages: PowerMessages = {
       pr_open: '等待 PR 合併或關閉',
     },
     reasons: {
+      pr_checks_failed: '@:power.trees.pullRequest.checksFailed',
+      pr_review_feedback: '有待處理的評審意見',
       pr_approval: '已完成，等待你確認建立草稿 PR',
       conflict: '撞了幾輪沒合上', failed: '寫不回專案目錄', inspection: '沒過驗收', ask: '先問你',
       stopped: '沒辦完就停了', restart: '重新啟動時還沒合回',

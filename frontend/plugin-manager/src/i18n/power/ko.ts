@@ -1153,7 +1153,6 @@ const messages: PowerMessages = {
       checksFailed: 'CI 실패',
       checksPending: 'CI 진행 중',
       approved: '승인됨',
-      reviewFeedback: '대응할 검토 의견이 있음',
       changesRequested: '변경 요청됨',
       reviewRequired: '리뷰 필요',
     },
@@ -1163,6 +1162,8 @@ const messages: PowerMessages = {
       pr_open: 'PR 병합 또는 닫기 대기 중',
     },
     reasons: {
+      pr_checks_failed: '@:power.trees.pullRequest.checksFailed',
+      pr_review_feedback: '대응할 검토 의견이 있음',
       pr_approval: '작업 완료, 초안 PR 생성 확인 대기 중',
       conflict: '몇 번 충돌해 병합 못 함', failed: '프로젝트 폴더에 쓰지 못함', inspection: '검수 불통과',
       ask: '먼저 물어봄', stopped: '끝내기 전에 멈춤', restart: '재시작 때 병합 안 됨',

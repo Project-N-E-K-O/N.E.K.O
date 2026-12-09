@@ -61,7 +61,7 @@ query($owner: String!, $repo: String!, $number: Int!, $thread: ID!, $before: Str
 """ + _REVIEW_COMMENT_FIELDS
 
 
-class _ReviewHeadChanged(Exception):
+class ReviewHeadChanged(Exception):
     """Feedback no longer belongs to the open PR head being checked."""
 
 
@@ -191,7 +191,11 @@ def _thread_feedback(thread: dict[str, Any], head: str, author: str, base_url: s
 async def read_review_feedback(
     url: str, head: str, run: Callable[[list[str]], Awaitable[tuple[int, bytes, bytes]]],
 ) -> tuple[str, ...] | None:
-    """Read actionable links. None means the feedback could not be determined."""
+    """Read explicit change requests and unresolved discussions, without review text.
+
+    None means the feedback could not be determined. A confirmed change to the
+    open PR head raises ReviewHeadChanged, including when it closes during pagination.
+    """
     parsed = _parse_pr_url(url)
     if parsed is None:
         return ()
@@ -214,7 +218,7 @@ async def read_review_feedback(
         data = result["data"]
         pr = data["repository"]["pullRequest"]
         if pr["state"] != "OPEN" or pr["isCrossRepository"] is not False or pr["headRefOid"] != head:
-            raise _ReviewHeadChanged
+            raise ReviewHeadChanged
         return data
 
     async def thread_link(thread: dict[str, Any], author: str) -> str | None:
@@ -264,8 +268,6 @@ async def read_review_feedback(
                         links[link] = None
                 pending["threadBefore"] = _previous_page(threads, seen["threadBefore"])
             pending = {name: cursor for name, cursor in pending.items() if cursor is not None}
-    except _ReviewHeadChanged:
-        return ()
     except (AttributeError, KeyError, TypeError, ValueError):
         return None
     return tuple(links)[:_MAX_FEEDBACK_LINKS]

@@ -39,6 +39,7 @@ from fastapi import FastAPI
 import config.nekopower_settings as settings
 from app.agent_server.api_console import TOKEN_HEADER, build_console_router
 from nekopower.host import _copy_trees, worktrees
+from nekopower.host._github_pull_requests import ReviewHeadChanged
 from nekopower.host.space import ProjectPRDelivery
 from nekopower.host.worktrees import (
     DIRECTORY_TOO_LARGE,
@@ -849,6 +850,7 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
     feedback_url = f"{pr_url}#discussion_r123"
     review_open = repair == "review_feedback"
     review_unavailable = False
+    review_head_changed = False
 
     async def read_pr_status(url: str) -> dict[str, Any]:
         assert url == pr_url
@@ -868,6 +870,8 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
         assert url == pr_url
         if review_unavailable:
             return None
+        if review_head_changed:
+            raise ReviewHeadChanged
         return (feedback_url,) if review_open and head == failed_head else ()
 
     monkeypatch.setattr(manager, "pull_request_status", read_pr_status)
@@ -1008,6 +1012,14 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
                     await host.task_agents.refresh_pr_worktrees()
                     assert not (await host.ledger.get_tree(tree.id)).reason
                     review_open = True
+                if repair == "update":
+                    review_head_changed = True
+                    stale = await client.post(repair_url, headers=headers)
+                    assert stale.status_code == 409
+                    assert stale.json()["detail"]["code"] == "pr_repair_unavailable"
+                    assert (await host.ledger.get_tree(tree.id)).state == "pr_open"
+                    assert (await host.ledger.get(tree.commission_id)).status == "blocked"
+                    review_head_changed = False
                 head_override = "a" * 40
                 assert (await client.post(repair_url, headers=headers)).status_code == 409
                 head_override = ""

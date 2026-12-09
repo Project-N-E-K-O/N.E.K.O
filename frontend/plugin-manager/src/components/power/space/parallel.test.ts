@@ -345,7 +345,7 @@ describe('the worktrees of a project that wait for the user', () => {
 
     await mount(ProjectTrees, { project: 'App' })
 
-    const signal = reason === 'pr_review_feedback' ? words.trees.pullRequest.reviewFeedback : words.trees.pullRequest.checksFailed
+    const signal = reason === 'pr_review_feedback' ? words.trees.reasons.pr_review_feedback : words.trees.pullRequest.checksFailed
     expect(byTest('tree-actions')?.textContent).toContain(signal)
     expect(byTest('tree-repair-pr')?.textContent).toContain(words.trees.repairPr)
     await click(byTest('tree-repair-pr'))

@@ -57,7 +57,7 @@ from pathlib import Path
 from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
-from nekopower.host._github_pull_requests import open_pr_head
+from nekopower.host._github_pull_requests import ReviewHeadChanged, open_pr_head
 from nekopower.host.ledger import (
     ACTIVE_STATUSES,
     ENDED_STATUSES,
@@ -2790,7 +2790,10 @@ class TreeWork:
                         f"GitHub reported failing checks at https://{row.pr_repository}/pull/{status['number']}/checks. "
                         "Inspect the failed checks and fix their cause in this worktree."
                     )
-                feedback = await self.worktrees.pull_request_review_feedback(row.pr_url, head)
+                try:
+                    feedback = await self.worktrees.pull_request_review_feedback(row.pr_url, head)
+                except ReviewHeadChanged:
+                    raise ValueError("pr_repair_unavailable") from None
                 if feedback:
                     findings.append(
                         "GitHub has published review feedback for this commit: " + ", ".join(feedback) + ". "
@@ -3835,7 +3838,10 @@ class TreeWork:
                     if status.get("checks") == "checksFailed":
                         reason = PR_CHECKS_FAILED
                     else:
-                        feedback = await self.worktrees.pull_request_review_feedback(row.pr_url, head)
+                        try:
+                            feedback = await self.worktrees.pull_request_review_feedback(row.pr_url, head)
+                        except ReviewHeadChanged:
+                            feedback = ()
                         if feedback or (feedback is None and row.reason == PR_REVIEW_FEEDBACK):
                             reason = PR_REVIEW_FEEDBACK
                     if reason:

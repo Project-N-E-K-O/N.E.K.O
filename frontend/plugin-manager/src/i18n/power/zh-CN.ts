@@ -1153,7 +1153,6 @@ const messages: PowerMessages = {
       checksFailed: 'CI 未通过',
       checksPending: 'CI 等待或运行中',
       approved: '已批准',
-      reviewFeedback: '有待处理的评审意见',
       changesRequested: '有修改请求',
       reviewRequired: '等待评审',
     },
@@ -1163,6 +1162,8 @@ const messages: PowerMessages = {
       pr_open: '等待 PR 合并或关闭',
     },
     reasons: {
+      pr_checks_failed: '@:power.trees.pullRequest.checksFailed',
+      pr_review_feedback: '有待处理的评审意见',
       pr_approval: '已完成，等待你确认创建草稿 PR',
       conflict: '撞了几轮没合上', failed: '写不回项目目录', inspection: '没过验收', ask: '先问你',
       stopped: '没办完就停了', restart: '重启时还没合回',

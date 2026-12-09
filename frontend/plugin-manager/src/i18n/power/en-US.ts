@@ -1160,7 +1160,6 @@ const messages = {
       checksFailed: 'CI failed',
       checksPending: 'CI pending',
       approved: 'Approved',
-      reviewFeedback: 'Review feedback to address',
       changesRequested: 'Changes requested',
       reviewRequired: 'Review required',
     },
@@ -1170,6 +1169,8 @@ const messages = {
       pr_open: 'Waiting for the PR to be merged or closed',
     },
     reasons: {
+      pr_checks_failed: '@:power.trees.pullRequest.checksFailed',
+      pr_review_feedback: 'Review feedback to address',
       pr_approval: 'Done, waiting for your confirmation to create a draft PR',
       conflict: 'kept clashing', failed: 'could not be written into the project folder', inspection: 'did not pass inspection',
       ask: 'asks you first', stopped: 'stopped before it was done', restart: 'not merged when NekoPower restarted',
