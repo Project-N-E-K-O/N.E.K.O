@@ -271,7 +271,8 @@ class ToolCallingMixin:
         # gets screen-capture gates and tracking: realtime sessions do not offer
         # ``screen``, and other toolkit components (e.g. ``music``) or a plugin
         # tool registered under the name take the ordinary path.
-        turn_session = invoking_session if invoking_session is not None else self.session
+        current_session = getattr(self, "session", None)
+        turn_session = invoking_session if invoking_session is not None else current_session
         screen_toolkit_call = self._is_screen_toolkit_call(call) and not isinstance(
             turn_session, OmniRealtimeClient
         )
@@ -281,9 +282,9 @@ class ToolCallingMixin:
         if builtin_screen_reader:
             from main_logic.screen_inspection import failure
 
-            if (invoking_session is not None and invoking_session is not self.session) or (
+            if (invoking_session is not None and invoking_session is not current_session) or (
                 call.reply_owner is not None
-                and call.reply_owner != getattr(self.session, "_active_reply_owner", None)
+                and call.reply_owner != getattr(current_session, "_active_reply_owner", None)
             ):
                 rejected = failure(self, "superseded")
                 return ToolResult(call_id=call.call_id, name=call.name,
@@ -412,9 +413,10 @@ class ToolCallingMixin:
         if builtin_screen_reader:
             from main_logic.screen_inspection import _owner, failure
 
-            if (invoking_session is not None and invoking_session is not self.session) or (
+            current_session = getattr(self, "session", None)
+            if (invoking_session is not None and invoking_session is not current_session) or (
                 call.reply_owner is not None
-                and call.reply_owner != getattr(self.session, "_active_reply_owner", None)
+                and call.reply_owner != getattr(current_session, "_active_reply_owner", None)
             ):
                 if toolkit_entry is not None and toolkit_entry[1] == PENDING:
                     toolkit_entry[1] = NOT_COUNTED
@@ -514,7 +516,7 @@ class ToolCallingMixin:
                 return "disabled"
             if capture_owner != _owner(self) or (
                 call.reply_owner is not None
-                and call.reply_owner != getattr(self.session, "_active_reply_owner", None)
+                and call.reply_owner != getattr(getattr(self, "session", None), "_active_reply_owner", None)
             ):
                 return "superseded"
             return None
@@ -547,7 +549,7 @@ class ToolCallingMixin:
                 result.output.get("reason") in ("disabled", "scope_changed")
             ) and capture_owner[:-1] == _owner(self)[:-1] and (
                 call.reply_owner is None
-                or call.reply_owner == getattr(self.session, "_active_reply_owner", None)
+                or call.reply_owner == getattr(getattr(self, "session", None), "_active_reply_owner", None)
             ):
                 reason = None
             if reason:
@@ -587,7 +589,7 @@ class ToolCallingMixin:
         in ``_image_warnings``. Dropping them silently would be worse than
         either: she would answer as though she had looked.
         """
-        session = invoking_session if invoking_session is not None else self.session
+        session = invoking_session if invoking_session is not None else getattr(self, "session", None)
         if isinstance(session, OmniRealtimeClient):
             reason = "a realtime session can only hand a tool result back as text"
         elif not isinstance(session, OmniOfflineClient):

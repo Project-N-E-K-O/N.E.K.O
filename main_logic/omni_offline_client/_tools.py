@@ -1350,14 +1350,11 @@ class _ToolingMixin(_TurnContextMixin):
             # over ``result.images`` so the turn budget's drops never reach
             # the bus -- an omitted image was never sent.
             if bus_frames is not None:
-                bus_frames.append(
-                    (
-                        img.data_b64,
-                        img.mime,
-                        str(result.name or "unknown"),
-                        _is_screen_tool_result(result),
-                    )
-                )
+                tool_label = str(result.name or "unknown")
+                if _is_screen_tool_result(result):
+                    bus_frames.append((img.data_b64, img.mime, tool_label, True))
+                else:
+                    bus_frames.append((img.data_b64, img.mime, tool_label))
             # Keep each instruction adjacent to the image it describes.
             # Always caption: several providers reject bare image parts.
             instruction = (
