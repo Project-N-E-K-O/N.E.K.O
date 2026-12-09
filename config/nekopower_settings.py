@@ -505,6 +505,13 @@ TEAM_ASK_MEMBERS_MAX_TOKENS = 60
 """Cap on what the user is told of one member of a team that is asked about:
 its preset and what it takes."""
 
+TEAM_BOARD_SUBJECT_MAX_TOKENS = 60
+"""Cap on the title of the entry the host puts on a leader's team board for one
+part (its one line, ``nekopower/host/team_board.py``). Every open entry is one
+line of the board each member is shown (``TASK_DAG_CONTEXT_MAX_TOKENS``): six
+parts at this cap still fit in it. Its description is the part's brief, under
+``TEAM_PART_BRIEF_MAX_TOKENS``, read only by whoever asks for it."""
+
 TEAM_STALL_SECONDS = 120.0
 """How long a leader's commission may stand with every task agent it started
 over, no run of its own under way and nothing asked of the user, before the
