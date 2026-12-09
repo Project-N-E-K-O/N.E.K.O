@@ -3831,7 +3831,9 @@ class WorktreeManager:
 
         return await read_status(url, run)
 
-    async def pull_request_review_feedback(self, url: str, head: str) -> tuple[str, ...] | None:
+    async def pull_request_review_feedback(
+        self, url: str, head: str, *, trusted_only: bool = False,
+    ) -> tuple[str, ...] | None:
         """Read published feedback on a delivered GitHub PR without its comment bodies."""
         from nekopower.host._github_pull_requests import read_review_feedback
 
@@ -3843,7 +3845,7 @@ class WorktreeManager:
 
         try:
             async with asyncio.timeout(24.0):
-                return await read_review_feedback(url, head, run)
+                return await read_review_feedback(url, head, run, trusted_only=trusted_only)
         except TimeoutError:
             return None
 

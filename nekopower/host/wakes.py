@@ -139,6 +139,11 @@ class SessionWakes:
         """Whether everything is being stopped right now (a ``hold`` is not yet released)."""
         return self._holds > 0
 
+    def stop_guard(self) -> Callable[[], bool]:
+        """Capture whether work looked at now can still wake a session when it is ready."""
+        generation = self._generation
+        return lambda: not self._closed and not self.stopping and generation == self._generation
+
     def release(self) -> None:
         """Hand over again, once every ``hold`` was released."""
         self._holds = max(0, self._holds - 1)

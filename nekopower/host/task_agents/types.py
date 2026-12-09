@@ -40,6 +40,7 @@ from nekopower.host.runtimes import RUNTIME_BUILTIN, RUNTIME_DSH
 
 if TYPE_CHECKING:
     from nekopower.host.task_agents.manager import TaskAgentManager
+    from nekopower.host.tree_work import _PRRepairStart
 
 logger = logging.getLogger("nekopower.host.task_agents")
 
@@ -322,6 +323,9 @@ class _Session:
     session_id: str = ""
     pr_repository: str = ""
     pr_permit: Callable[[], bool] | None = None
+    # The automatic PR repair and the input number awaiting runtime acknowledgement.
+    pr_repair: _PRRepairStart | None = None
+    pr_repair_input: int | None = None
     # The message that opens the commission was sent to the session, and no
     # event has yet shown that the session took it.
     opening_sent: bool = False
@@ -671,6 +675,11 @@ def _withdraw(session: _Session, serial: Any) -> list[int]:
         # not taken to know of it by whatever is taken under that number next, and is told
         # with its next start.
         session.started_as = None
+    if session.pr_repair_input is not None:
+        if session.pr_repair_input == number:
+            session.pr_repair_input = None
+        elif session.pr_repair_input > number:
+            session.pr_repair_input -= 1
     told = session.copies_told.pop(number, None)
     if told:
         session.copies_dropped.extend(told)
