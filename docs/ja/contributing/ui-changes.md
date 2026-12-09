@@ -10,7 +10,7 @@ UI は一つのデザイン言語に従います。昼は「晴窗」、夜は�
 
 ## 着手する前に
 
-- 仕様と、`.agent/skills/` の `ui-system-refactor` を読みます。その中の[過去の失敗の一覧](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/.agent/skills/ui-system-refactor/references/pr-pitfalls.md)（中国語）は、#4619 と #4629 で実際に起きた問題をまとめたものです。#4629 は #4619 と同じ失敗をいくつも繰り返しました。教訓がレビューコメントにしか書かれていなかったためです。
+- 仕様と、`.agent/skills/` の `ui-system-refactor` を読みます。その中の[過去の失敗の一覧](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/.agent/skills/ui-system-refactor/references/pr-pitfalls.md)（中国語）は、UI の PR や試作で実際に起きた問題をまとめたものです。#4619 と #4629 から始まり（#4629 は #4619 と同じ失敗をいくつも繰り返しました。教訓がレビューコメントにしか書かれていなかったためです）、その後プラグイン管理画面やタスクのフローティングウィンドウの試作などで起きた問題も加わっています。
 - 既存のコントロールと `--nk-*` 変数を使います。足りないコントロールは、ページの中で自作せず、先にライブラリに追加します。
 
 ## UI の PR に含めるもの

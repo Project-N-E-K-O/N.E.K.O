@@ -10,7 +10,7 @@ Other documents link to the spec instead of copying its rules. Copies drift apar
 
 ## Before you start
 
-- Read the spec and the `ui-system-refactor` skill in `.agent/skills/`. Its [list of past mistakes](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/.agent/skills/ui-system-refactor/references/pr-pitfalls.md) (Chinese) collects the problems that #4619 and #4629 actually shipped with; #4629 repeated several of #4619's because they were only written in review comments.
+- Read the spec and the `ui-system-refactor` skill in `.agent/skills/`. Its [list of past mistakes](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/.agent/skills/ui-system-refactor/references/pr-pitfalls.md) (Chinese) collects problems that UI pull requests and prototypes actually ran into. It started with #4619 and #4629 (#4629 repeated several of #4619's because they were only written in review comments) and has since grown to cover the plugin manager, the task floating window prototype and more.
 - Use the existing controls and `--nk-*` variables. If a control is missing, add it to the library first instead of building it inside one page.
 
 ## What a UI pull request includes

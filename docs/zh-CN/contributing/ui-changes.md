@@ -10,7 +10,7 @@
 
 ## 动手之前
 
-- 读总纲和 `.agent/skills/` 下的 `ui-system-refactor`。其中的[踩过的坑](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/.agent/skills/ui-system-refactor/references/pr-pitfalls.md)记的是 #4619、#4629 实际出过的问题；#4629 把 #4619 的好几个坑又踩了一遍，因为那些教训当时只写在评审留言里。
+- 读总纲和 `.agent/skills/` 下的 `ui-system-refactor`。其中的[踩过的坑](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/.agent/skills/ui-system-refactor/references/pr-pitfalls.md)记的是界面 PR 和体验稿里实际出过的问题：从 #4619、#4629 记起（#4629 把 #4619 的好几个坑又踩了一遍，因为那些教训当时只写在评审留言里），后来补了插件管理页、任务悬浮窗体验稿等处出的问题。
 - 用现成的控件和 `--nk-*` 变量。缺一种控件，先补进样式库和工厂，不在某个页面里自己搭。
 
 ## 界面 PR 里要带什么
