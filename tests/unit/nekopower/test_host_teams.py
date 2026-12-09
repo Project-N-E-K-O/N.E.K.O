@@ -1732,7 +1732,10 @@ async def test_a_part_said_more_to_while_its_changes_are_merged_is_at_work_again
     await wait_until(_states_are(host, receipt.commission_id, ("completed", "landed", None)), what="the part landed")
 
 
-async def test_a_part_landed_but_for_files_that_are_never_carried_over_stays_in_progress_on_the_board(hosts, tmp_path):
+@pytest.mark.parametrize("then", ["landed", "discarded"])
+async def test_a_part_landed_but_for_files_that_are_never_carried_over_stays_in_progress_on_the_board(
+    hosts, tmp_path, then
+):
     from nekopower.host.worktrees import FileChange, MergeResult
 
     lead = TeamLead(PARTS[:1])
@@ -1748,6 +1751,41 @@ async def test_a_part_landed_but_for_files_that_are_never_carried_over_stays_in_
     await wait_until(
         _states_are(host, receipt.commission_id, ("in_progress", "not_landed", "skipped")), what="files left behind",
     )
+    # The user sees to what was left, and the member's commission is done already: it changes no status.
+    (tree,) = await host.ledger.trees()
+    if then == "landed":
+        assert (await host.land_worktree(tree.id))["status"] in ("landed", "unchanged")
+    else:
+        await host.discard_worktree(tree.id)
+    assert await host.ledger.trees() == []
+    await wait_until(_states_are(host, receipt.commission_id, ("completed", "landed", None)), what="nothing left behind")
+
+
+async def test_a_part_whose_end_could_not_be_told_still_shows_the_files_it_left_behind(hosts, tmp_path):
+    from nekopower.host.worktrees import FileChange, MergeResult
+
+    lead = TeamLead(PARTS[:1])
+    host, trees, workdir = await _shop(hosts, tmp_path, _by_role(lead, _team_scripts()))
+    trees.results = [
+        MergeResult("landed", files=(FileChange("links.txt", "added", 1, 0),), lines_added=1, skipped=("video.mp4",)),
+    ]
+    manager = host.task_agents
+    end = manager._end
+    failed: list[str] = []
+
+    async def done_but_not_told(commission_id: str, status: str, **kwargs: Any) -> Any:
+        ended = await end(commission_id, status, **kwargs)
+        if status == "done" and not failed:
+            # Put on record as done, and then what it handed back could not be passed on.
+            failed.append(commission_id)
+            raise RuntimeError("the parent could not be told")
+        return ended
+
+    manager._end = done_but_not_told
+    await _dispatch(host, TEAM)
+    await wait_until(lambda: failed, what="a member's end that could not be told")
+    receipt_id = (await host.ledger.get(failed[0])).parent_id
+    await wait_until(_states_are(host, receipt_id, ("in_progress", "not_landed", "skipped")), what="files left behind")
 
 
 async def test_a_part_whose_line_is_long_is_told_by_all_of_it_and_titled_within_the_cap(hosts, tmp_path):

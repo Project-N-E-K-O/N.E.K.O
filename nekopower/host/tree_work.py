@@ -1623,8 +1623,10 @@ class TreeWork:
                 # then how that came out (at work again, sent back, merging what clashed, landed
                 # or not), what the landing wrote of it included.
                 self._team_board_follow(commission_id)
-                outcome = await self._land_once(commission_id, done)
-                self._team_board_follow(commission_id)
+                try:
+                    outcome = await self._land_once(commission_id, done)
+                finally:
+                    self._team_board_follow(commission_id)
                 if outcome != "again":
                     return
                 # More was said to it meanwhile and it is at work again: landed once that run is over.
@@ -2994,6 +2996,8 @@ class TreeWork:
                 await self._keep_for_skipped(row, result.skipped, kept=was_kept)
             else:
                 await self._remove_tree(row, handle)
+            # (One of a team that is done already, but for what it left here, changes no status now.)
+            self._team_board_follow(row.commission_id)
             # (Read as it is settled: its commission may have gone on in another worktree meanwhile.)
             commission = await self._ledger.get(row.commission_id) if row.commission_id else None
             if commission is not None and commission.status == "blocked" and self._stuck_over(row, commission):
@@ -3299,6 +3303,7 @@ class TreeWork:
                 if workdir_hold is not None and callable(release_workdir_fn):
                     release_workdir_fn(workdir_hold)
             await self._note_tree_event(row.commission_id, "tree_discarded", {"tree": row.id, "path": row.workdir})
+            self._team_board_follow(row.commission_id)
             # (Read as it is settled: its commission may have gone on in another worktree meanwhile.)
             stuck = self._stuck_over(row, await self._ledger.get(row.commission_id) if row.commission_id else None)
             if row.commission_id and stuck:
@@ -4623,7 +4628,7 @@ class TreeWork:
         One update at a time for a member: one asked for while another is
         under way is made after it, by how the member stands then.
         """
-        if self._closed:
+        if self._closed or not commission_id:
             return
         if commission_id in self._board_following:
             self._board_following[commission_id] = True
