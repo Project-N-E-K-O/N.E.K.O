@@ -579,46 +579,6 @@ async def test_builtin_screen_is_lookup_without_reclassifying_a_plugin(source):
     assert manager._turn_acted_through_tools is (source != 'builtin')
 
 
-@pytest.mark.parametrize("provider_type,api_protocol,base_url,expect_builtin_screen", [
-    ("free", "", "https://www.lanlan.tech/text/v1", False),
-    ("", "free", "https://www.lanlan.tech/text/v1", False),
-    ("free", "free", "https://www.lanlan.app/text/v1", True),
-    ("openai", "openai", "https://api.openai.com/v1", True),
-    ("custom", "", "https://www.lanlan.tech/text/v1", True),
-])
-def test_mainland_free_route_withholds_builtin_screen_tool_only(
-    provider_type, api_protocol, base_url, expect_builtin_screen,
-):
-    """Mainland free route omits built-in read_current_screen while keeping other tools and plugins."""
-    from main_logic.tool_calling import ToolDefinition
-
-    client = _client(handler=lambda _call: None)
-    client.provider_type = provider_type
-    client.api_protocol = api_protocol
-    client.base_url = base_url
-    builtin_screen = screen.build_tools(SimpleNamespace(user_language="zh"))[0]
-    recall = ToolDefinition(name="recall_memory", description="recall", parameters={})
-    plugin_screen = ToolDefinition(
-        name="read_current_screen",
-        description="plugin screen",
-        parameters={},
-        metadata={"source": "plugin"},
-    )
-
-    client._tool_definitions = [builtin_screen, recall]
-    names = [t.name for t in client._request_tool_definitions()]
-    assert ("read_current_screen" in names) is expect_builtin_screen
-    assert "recall_memory" in names
-    payload_names = [t["function"]["name"] for t in (client._openai_tools_payload() or [])]
-    assert payload_names == names
-    assert len(client._tool_definitions) == 2
-
-    # A plugin-owned tool sharing the name is never withheld by the builtin filter.
-    client._tool_definitions = [plugin_screen]
-    assert [t.name for t in client._request_tool_definitions()] == ["read_current_screen"]
-    assert client.has_tools() is True
-
-
 async def test_failed_screen_result_stays_readable_across_later_turns(monkeypatch):
     """Historical screen errors (e.g. disabled) are not projected into misleading released receipts."""
     from main_logic.tool_calling import ToolResult

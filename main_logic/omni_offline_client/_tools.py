@@ -477,34 +477,6 @@ class _ToolingMixin(_TurnContextMixin):
         except Exception as e:
             logger.debug("on_tool_round_start callback failed (ignored): %s", e)
 
-    def _request_tool_definitions(self) -> list:
-        """Every tool definition the current request carries.
-
-        The mainland free route currently emits narrated text instead of
-        structured tool calls under a crowded tool surface; withhold the
-        built-in screen reader there so ordinary turns avoid the extra schema
-        tokens and worse narration leakage. Overseas free (Gemini) and all
-        other providers keep it.
-        """
-        tools = super()._request_tool_definitions()
-        if not tools:
-            return tools
-        from utils.free_route import is_free_mainland_route
-
-        is_free = (
-            str(getattr(self, "provider_type", "") or "").strip().lower() == "free"
-            or str(getattr(self, "api_protocol", "") or "").strip().lower() == "free"
-        )
-        if not is_free_mainland_route(is_free, getattr(self, "base_url", None)):
-            return tools
-        return [
-            tool for tool in tools
-            if not (
-                tool.name == "read_current_screen"
-                and (tool.metadata or {}).get("source") == "builtin"
-            )
-        ]
-
     def has_tools(self) -> bool:
         return bool(self._request_tool_definitions())
 
