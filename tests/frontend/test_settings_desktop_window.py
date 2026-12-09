@@ -1523,11 +1523,29 @@ def test_stacked_track_rows_align_every_column_and_keep_form_labels_single_line_
     )
     _open(page, "avatar")
 
+    # Configure custom animated startup media so desktop -> startup media shows both 2-stop and 3-stop tracks.
+    _push(
+        page,
+        {
+            "startup": {
+                "selection": {"source": "custom"},
+                "media": {"asset": "wave.gif", "kind": "image", "width": 640, "height": 480, "animated": True},
+                "layout": {"aspectRatio": "custom"},
+            }
+        },
+    )
+
     for lang in ALL_LOCALES:
         page.evaluate("(lang) => window.__setTestLocale(lang)", lang)
         page.wait_for_timeout(40)
-        for section in ("avatar", "appearance"):
+        for section in ("avatar", "appearance", "desktop"):
             _go(page, section)
+            if section == "desktop":
+                page.evaluate(
+                    "() => document.querySelectorAll('.nk-set__section:not([hidden]) "
+                    ".nk-disclosure__head[aria-expanded=false]').forEach((h) => h.click())"
+                )
+                page.wait_for_timeout(40)
             report = page.evaluate(TRACK_CARD_AUDIT)
             assert report, (lang, section)
             for card in report:
@@ -1544,4 +1562,18 @@ def test_stacked_track_rows_align_every_column_and_keep_form_labels_single_line_
                 for row in form_card["rows"]:
                     for label in row["labels"]:
                         assert label["lines"] == 1, (lang, row["title"], label)
+
+    # Toggling server mode (petAvailable) rebuilds the active avatar section in place; fitTracks must re-run.
+    page.evaluate("() => window.__setTestLocale('en')")
+    _go(page, "avatar")
+    for available in (False, True):
+        _push(page, {"petPrefs": {"available": available}})
+        report = page.evaluate(TRACK_CARD_AUDIT)
+        assert report, available
+        form_card = report[0]
+        for col in form_card["spreads"]:
+            assert col["spread"] <= 1.0, (available, col)
+        for row in form_card["rows"]:
+            for label in row["labels"]:
+                assert label["lines"] == 1, (available, row["title"], label)
     assert errors == []

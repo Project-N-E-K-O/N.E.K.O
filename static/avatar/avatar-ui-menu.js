@@ -2174,7 +2174,10 @@
                 } else {
                     build(manager, prefix, container);
                 }
-                if (window.NekoUI && typeof window.NekoUI.fitChecks === 'function') window.NekoUI.fitChecks(container);
+                if (window.NekoUI) {
+                    if (typeof window.NekoUI.fitChecks === 'function') window.NekoUI.fitChecks(container);
+                    if (typeof window.NekoUI.fitTracks === 'function') window.NekoUI.fitTracks(container);
+                }
             };
             render();
             if (!savailable('petAvailable')) return;

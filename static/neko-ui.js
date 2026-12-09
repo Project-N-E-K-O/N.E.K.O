@@ -573,6 +573,7 @@
             measured.forEach((item) => {
                 item.track.style.setProperty('--nk-track-step', `${cardStep}px`);
                 item.track.style.setProperty('--nk-track-end', `${cardEnd}px`);
+                item.track.setAttribute('data-nk-fitted', 'true');
             });
         });
     }

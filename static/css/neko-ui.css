@@ -936,6 +936,11 @@ body.nk-standalone-page,
   position: relative; flex: 0 1 auto; min-width: 0; max-width: 100%; display: inline-grid; grid-auto-flow: column; grid-auto-columns: minmax(var(--nk-track-step, 64px), 1fr);
   --nk-track-span: calc(100% - 100% / var(--nk-track-n, 3));   /* 第一档中心到最后一档中心的长度 */
 }
+/* 经 fitTracks() 统一算过步距后锁死总宽与等宽列，避免单个超长多词译文（如俄语「Ожидать на чёрном экране」）把 1fr 撑宽、破坏同卡对齐；长词在共享步距内折行 */
+.nk-track[data-nk-fitted="true"] {
+  width: calc(var(--nk-track-n, 3) * var(--nk-track-step, 64px));
+  grid-auto-columns: minmax(0, 1fr);
+}
 .nk-track::before, .nk-track::after { content: ""; position: absolute; left: calc(50% / var(--nk-track-n, 3)); pointer-events: none; }
 /* 没走过的一段是一条线色的细线（美术稿是淡蓝）；走过的一段是主色的实线（细线不用渐变），不细于 3px */
 .nk-track::before { width: var(--nk-track-span); bottom: 8.25px; height: 1.5px; background: var(--nk-line-strong); opacity: .7; }
