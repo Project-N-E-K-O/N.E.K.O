@@ -34,7 +34,11 @@ def _bundled_host() -> PluginHost | None:
     if host is None or not host.is_alive():
         return None
     manifest = BUILTIN_PLUGIN_CONFIG_ROOT.resolve() / "github_pr" / "plugin.toml"
-    return host if Path(host.config_path).resolve() == manifest else None
+    config_path = Path(host.config_path)
+    # The child loads its Python source from the manifest's containing directory.
+    if config_path.parent.resolve() != manifest.parent or config_path.name != manifest.name:
+        return None
+    return host if config_path.resolve() == manifest else None
 
 
 @router.post(GITHUB_PR_PLUGIN_READ_PATH)
