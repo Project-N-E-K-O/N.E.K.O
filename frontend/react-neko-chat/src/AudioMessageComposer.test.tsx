@@ -140,7 +140,7 @@ describe('recording draft submission', () => {
     const view = render(<App {...props} chatSurfaceMode="compact" compactChatState="input" />);
     const microphone = screen.getByRole('button', { name: 'Record a voice message' });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Minimize' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse into a ball' }));
     expect(view.container.querySelector('.compact-chat-surface-shell')).toHaveClass('neko-compact-collapsing');
     expect(screen.getByRole('button', { name: 'Record a voice message' })).toBe(microphone);
 
@@ -161,7 +161,7 @@ describe('recording draft submission', () => {
       const view = render(<App {...props} chatSurfaceMode="compact" />);
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Record a voice message' })); });
       expect(screen.getByRole('button', { name: 'Stop and send' })).toBeVisible();
-      fireEvent.click(screen.getByRole('button', { name: 'Minimize' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Collapse into a ball' }));
       expect(onCompactMinimizeRequest).toHaveBeenCalledOnce();
       view.rerender(<App {...props} chatSurfaceMode="minimized" />);
       expect(screen.queryByRole('button', { name: 'Stop and send' })).toBeNull();
@@ -172,7 +172,7 @@ describe('recording draft submission', () => {
       expect(screen.getByRole('button', { name: 'Stop and send' })).toBeVisible();
       expect(screen.getByText('0:01')).toBeVisible();
 
-      fireEvent.click(screen.getByRole('button', { name: 'Minimize' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Collapse into a ball' }));
       view.rerender(<App {...props} chatSurfaceMode="minimized" />);
       await act(async () => { await vi.advanceTimersByTimeAsync(28_800); });
       expect(stop).toHaveBeenCalledOnce();

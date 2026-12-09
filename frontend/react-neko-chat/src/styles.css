@@ -4378,12 +4378,14 @@ body > .compact-chat-visit-anchor[data-chat-surface-mode="compact"] {
   --compact-held-edge: var(--nk-primary);
   --compact-held-ink: var(--nk-primary-ink-base);
   --compact-star-shadow: drop-shadow(0 0 1.5px var(--nk-star-rim, color-mix(in srgb, var(--nk-primary-ink-base) 40%, transparent)));
+  /* 外框不算进去的那一截：网页上是玻璃往下长的整截（外框底边 = 锚线）；桌面端独立窗口见下面 */
+  --compact-shell-down: var(--compact-down);
   position: relative;
   display: block;
   box-sizing: border-box;
   padding-top: 4px;
   width: var(--compact-surface-active-width);
-  height: calc(var(--compact-frame-h) - var(--compact-down) + 4px);
+  height: calc(var(--compact-frame-h) - var(--compact-shell-down) + 4px);
   overflow: visible;
   z-index: 4;
   margin: 0 auto;
@@ -4399,7 +4401,10 @@ body > .compact-chat-visit-anchor[data-chat-surface-mode="compact"] {
   z-index: 100003;
 }
 
+/* 桌面端独立窗口：窗口大小和可点范围由桌面壳按上报的矩形算。外框包住整块玻璃（和原来附件挂在条下面时一样），
+   不让往下长的那一截落在外框外面，免得壳按玻璃的底边去摆外框时来回推。 */
 body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
+  --compact-shell-down: 0px;
   position: fixed;
   left: var(--desktop-compact-surface-left, var(--compact-surface-left, 0px));
   bottom: calc(100% - var(--desktop-compact-surface-top, var(--compact-surface-top, 0px)) - var(--desktop-compact-surface-height, var(--compact-surface-height, 58px)));
@@ -4415,7 +4420,7 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: calc(var(--compact-down) * -1);
+  bottom: calc(var(--compact-shell-down) * -1);
   z-index: 2;
   display: block;
   height: var(--compact-frame-h);
@@ -4680,7 +4685,7 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
 .compact-chat-speech {
   position: absolute;
   left: var(--compact-text-l);
-  bottom: var(--compact-pad-y);
+  bottom: calc(var(--compact-pad-y) + var(--compact-down) - var(--compact-shell-down));
   z-index: 4;
   max-width: calc(100% - var(--compact-text-l) - var(--compact-text-pr, 58px));
   height: var(--compact-speech-h, 22px);
@@ -4957,12 +4962,15 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
 }
 
 .compact-orb-lit {
+  /* 主题包给的发送钮底色是一个颜色，要包成一层渐变才能和流光叠在 background-image 里；
+     没给的时候这个变量整个无效，就落回样式库的点亮（--nk-lit） */
+  --compact-send-fill: linear-gradient(var(--nts-send-bg), var(--nts-send-bg));
   position: absolute;
   inset: 0;
   border-radius: 50%;
   background-image:
     linear-gradient(90deg, transparent, color-mix(in srgb, #fff calc(min(1, var(--nk-wash) * 6, (1 - var(--nk-wash)) * 4) * var(--nk-wash-front-a) * 100%), transparent), transparent),
-    var(--nts-send-bg, var(--nk-lit));
+    var(--compact-send-fill, var(--nk-lit));
   background-repeat: no-repeat;
   background-size: var(--nk-wash-front-w) 100%, calc(var(--nk-wash) * 100%) 100%;
   background-position: calc(var(--nk-wash) * 100% + (var(--nk-wash) - .5) * var(--nk-wash-front-w)) 0, 0 0;
@@ -5817,13 +5825,16 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
 .compact-pointer-shield {
   position: fixed;
   inset: 0;
-  z-index: var(--nk-z-toast, 2147483000);
+  /* 要盖在所有东西上面：首页的聊天窗、选项层、历史都在 100000 以上（老的层级），样式库的 --nk-z-toast（500）压不住它们 */
+  z-index: 2147483000;
   display: none;
   background: transparent;
 }
 
 .compact-pointer-shield.is-on {
   display: block;
+  /* 首页 body 是点击穿透的（pointer-events: none），挡板自己要接鼠标 */
+  pointer-events: auto;
 }
 
 /* ---------- 被锁住：整条半透明，不响应悬停，光标是禁止 ---------- */
@@ -5843,7 +5854,7 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
 /* ---------- 拉宽：两端靠近时，端头边上显出一小段主色的弧 ---------- */
 .compact-chat-resize-handle {
   position: absolute;
-  bottom: calc(var(--compact-down) * -1);
+  bottom: calc(var(--compact-shell-down) * -1);
   width: 16px;
   height: var(--compact-frame-h);
   border: 0;
@@ -6024,8 +6035,10 @@ body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"] .composer-g
   padding: 4px 0;
 }
 
-body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"][data-compact-choice-placement="above"] .composer-galgame-options {
-  flex-direction: column-reverse;
+/* 选项那一摞自己不限高、不裁（外层锚点按剩余空间限高、可滚） */
+body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"] .composer-galgame-slot {
+  max-height: none;
+  overflow: visible;
 }
 
 body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"] .composer-galgame-option {

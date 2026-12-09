@@ -12916,9 +12916,9 @@ def test_externalized_compact_tool_fan_request_opens_fan_immediately_when_toggle
             window.reactChatWindowHost = {
                 setCompactToolFanOpen: (open, reason) => {
                     window.__hostRequests.push({ open, reason });
-                    const fan = document.querySelector('.compact-input-tool-fan');
-                    if (fan) {
-                        fan.dataset.compactInputToolFanOpen = open ? 'true' : 'false';
+                    const drawer = document.querySelector('.compact-input-tool-drawer');
+                    if (drawer) {
+                        drawer.dataset.compactInputToolDrawerOpen = open ? 'true' : 'false';
                     }
                 },
             };
@@ -12931,8 +12931,8 @@ def test_externalized_compact_tool_fan_request_opens_fan_immediately_when_toggle
                         style="position:absolute; left:100px; top:100px; width:40px; height:40px;"
                     ></button>
                     <div
-                        class="compact-input-tool-fan"
-                        data-compact-input-tool-fan-open="false"
+                        class="compact-input-tool-drawer"
+                        data-compact-input-tool-drawer-open="false"
                     ></div>
                 </div>
             `;
@@ -12955,8 +12955,8 @@ def test_externalized_compact_tool_fan_request_opens_fan_immediately_when_toggle
             await new Promise((resolve) => setTimeout(resolve, 0));
             return {
                 hostRequests: window.__hostRequests,
-                fanOpen: document.querySelector('.compact-input-tool-fan')
-                    .dataset.compactInputToolFanOpen,
+                fanOpen: document.querySelector('.compact-input-tool-drawer')
+                    .dataset.compactInputToolDrawerOpen,
             };
         }
         """

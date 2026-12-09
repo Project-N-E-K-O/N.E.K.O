@@ -177,47 +177,17 @@ def test_ui_opacity_has_all_surface_adapters_and_no_model_popup_controls() -> No
         ":root footer.composer-panel.chat-surface-mode-full::before": ("opacity",),
         ":root footer.composer-panel.chat-surface-mode-full .composer-input-shell": ("background",),
         ":root footer.composer-panel.chat-surface-mode-full .composer-input-shell:focus-within": ("background",),
-        ".compact-chat-surface-frame": (
-            "--compact-chat-surface-bg",
-            "--compact-chat-capsule-surface-bg",
-            "--compact-chat-surface-edge-top",
-            "--compact-chat-surface-edge-right",
-            "--compact-chat-surface-edge-bottom",
-            "--compact-chat-surface-edge-left",
-            "--compact-chat-surface-glow",
-            "--compact-chat-highlight-top",
-            "--compact-chat-highlight-bottom",
-            "--compact-chat-highlight-left",
-            "--compact-chat-highlight-right",
-            "--compact-chat-refraction-blue",
-            "--compact-chat-refraction-violet",
-            "--compact-chat-refraction-rose",
-            "background-color",
-        ),
-        ".compact-chat-surface-frame::after": ("background-image",),
+        # compact 聊天条（晴空玻璃）：玻璃的底、圆钮的底是样式库变量配出来的渐变，两头的颜色都乘不透明度；
+        # 主题包的底色同样乘；折光图整层的透明度（含呼吸的两头）也乘
+        ".compact-chat-surface-shell": ("--compact-glass", "--compact-orb-glass"),
+        ".compact-chat-surface-frame::before": ("--chat-theme-compact-background",),
+        ".compact-chat-surface-refract": ("opacity", "--nk-breathe-lo", "--nk-breathe-hi"),
         '[data-theme="dark"] .window-topbar': ("background",),
         '[data-theme="dark"] .window-topbar::before': ("background",),
         '[data-theme="dark"] .chat-body': ("--chat-body-native-background",),
         '[data-theme="dark"] .composer-panel': ("background",),
         '[data-theme="dark"] .composer-input-shell': ("background",),
         '[data-theme="dark"] .composer-input-shell:focus-within': ("background",),
-        '[data-theme="dark"] .compact-chat-surface-frame': (
-            "--compact-chat-surface-bg",
-            "--compact-chat-capsule-surface-bg",
-            "--compact-chat-surface-edge-top",
-            "--compact-chat-surface-edge-right",
-            "--compact-chat-surface-edge-bottom",
-            "--compact-chat-surface-edge-left",
-            "--compact-chat-surface-glow",
-            "--compact-chat-highlight-top",
-            "--compact-chat-highlight-bottom",
-            "--compact-chat-highlight-left",
-            "--compact-chat-highlight-right",
-            "--compact-chat-refraction-blue",
-            "--compact-chat-refraction-violet",
-            "--compact-chat-refraction-rose",
-            "background",
-        ),
     }
     for selector, properties in chat_surface_properties.items():
         _assert_css_properties_use_opacity(
@@ -226,6 +196,25 @@ def test_ui_opacity_has_all_surface_adapters_and_no_model_popup_controls() -> No
             properties,
             CHAT_OPACITY_FACTOR,
         )
+
+    # compact 聊天条没有按主题另写的夜间规则：夜里换的是样式库变量（星辉），乘不透明度的写法只有一份
+    assert not re.search(r'\[data-theme="dark"\][^{,]*\.compact-chat-surface-frame', chat_styles)
+    # 玻璃的底：主题包的几层在前，最后才是乘过不透明度的 --compact-glass
+    frame_before = _css_rule_body(chat_styles, ".compact-chat-surface-frame::before")
+    assert "var(--chat-theme-compact-background, var(--compact-glass))" in frame_before
+    # 上沿那行小字垫的小签、选项胶囊也是同一块玻璃，跟着不透明度走
+    assert "var(--compact-glass)" in _css_rule_body(chat_styles, ".compact-chat-speech-label")
+    choice_rules = re.findall(
+        r'^body > \.compact-chat-choice-anchor\[data-chat-surface-mode="compact"\] \.composer-galgame-option \{(?P<body>.*?)^\}',
+        chat_styles,
+        flags=re.DOTALL | re.MULTILINE,
+    )
+    choice_backgrounds = [
+        m.group(0) for body in choice_rules
+        for m in [re.search(r"^\s*background\s*:[^;]*;", body, flags=re.DOTALL | re.MULTILINE)] if m
+    ]
+    assert choice_backgrounds, "compact choice capsule must declare its glass background"
+    assert all(CHAT_OPACITY_FACTOR in background for background in choice_backgrounds)
 
     floating_menu_properties = (
         "--neko-popup-bg",

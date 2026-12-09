@@ -55,6 +55,8 @@ def test_theme_package_updates_chat_windows_on_selection_without_polling(page: P
         <link rel="stylesheet" href="/chat.css">
         <link id="neko-theme-package" rel="stylesheet" href="/api/theme-packages/active.css">
         <script defer src="/theme-packages.js"></script>
+        <!-- 样式库（neko-ui.css）里晴空玻璃上的字色；聊天条没有主题包字色时用它 -->
+        <style>:root { --nk-ink-sky: #3d6682; }</style>
         </head><body>
         <div class="chat-window">
           <header class="window-topbar">Chat</header>
@@ -73,8 +75,11 @@ def test_theme_package_updates_chat_windows_on_selection_without_polling(page: P
             </div></div>
             </div>
           </div>
-          <div class="compact-chat-surface-frame" data-compact-chat-state="default">
-            <div class="compact-chat-capsule-text">Compact preview</div>
+          <div class="compact-chat-surface-shell">
+          <div class="compact-chat-surface-frame" data-compact-chat-state="default"></div>
+            <div class="compact-chat-speech"><span class="compact-chat-speech-view"><span class="compact-chat-speech-line">
+              <span class="compact-chat-capsule-text">Compact preview</span>
+            </span></span></div>
           </div>
           <button class="composer-tool-btn composer-overflow-btn">More tools</button>
           <div class="composer-overflow-popover"><button class="composer-tool-btn">Translate</button></div>
@@ -158,7 +163,8 @@ def test_theme_package_updates_chat_windows_on_selection_without_polling(page: P
     for label in (page.get_by_role("columnheader", name="Header", exact=True), page.get_by_text("Python")):
         assert label.evaluate("el => getComputedStyle(el).webkitTextFillColor === getComputedStyle(el).color")
     expect(page.locator(".compact-chat-surface-frame")).to_have_css("backdrop-filter", "blur(8px)")
-    expect(page.locator(".compact-chat-capsule-text")).to_have_css("color", "rgb(52, 83, 108)")
+    # 主题包没给聊天条字色：用样式库晴空玻璃上的字色（主题包给了就用主题包的，见下面夜间那一句）
+    expect(page.locator(".compact-chat-capsule-text")).to_have_css("color", "rgb(61, 102, 130)")
     expect(page.locator(".message-block-markdown")).to_have_css("font-family", '"Courier New", monospace')
     expect(page.locator(".message-block-markdown")).to_have_css("font-size", "18px")
     expect(page.locator(".message-block-markdown")).to_have_css("line-height", "27px")
@@ -487,10 +493,15 @@ def theme_settings_chat_app(theme_settings_app):
             <div class="composer-input-shell"><textarea class="composer-input" placeholder="Full"></textarea></div>
             <button class="composer-tool-btn composer-overflow-btn">Tools</button>
             <div class="composer-overflow-popover">Menu</div>
-            <div class="compact-chat-surface-frame" data-compact-chat-state="input" data-compact-tool-toggle-visible="true">
-              <textarea class="composer-input" placeholder="Compact"></textarea>
-              <button class="send-button-circle" id="compact-send" type="submit"><img alt=""></button>
-              <button class="send-button-circle" id="compact-tools" type="button"><img alt=""></button>
+            <div class="compact-chat-surface-shell">
+              <div class="compact-chat-surface-frame" data-compact-chat-state="input">
+                <textarea class="composer-input" placeholder="Compact"></textarea>
+                <button class="compact-input-tool-plus" id="compact-tools" type="button" data-out="true"></button>
+                <button class="send-button-circle compact-input-tool-toggle" id="compact-send" type="submit" data-face="send">
+                  <span class="compact-orb-disc"><span class="compact-orb-face"></span>
+                    <span class="compact-orb-litbox"><span class="compact-orb-lit"></span></span></span>
+                </button>
+              </div>
             </div>
             <div class="compact-export-history-scroll">Compact history</div>
         """, media_type="text/html")
@@ -720,7 +731,8 @@ def test_host_settings_preview_install_apply_and_reset(
             ) == "color(srgb 0.2 0.4 0.6)"
             for field in (full_input, compact_input):
                 expect(field).to_have_css("color", "rgb(17, 34, 51)")
-                assert field.evaluate("el => getComputedStyle(el, '::placeholder').color") == "rgb(255, 255, 255)"
+            assert full_input.evaluate("el => getComputedStyle(el, '::placeholder').color") == "rgb(255, 255, 255)"
+            assert compact_input.evaluate("el => getComputedStyle(el, '::placeholder').color") == "rgba(0, 0, 0, 0)"
             code = chat.locator(".message-code-block")
             status = chat.locator(".message-block-status")
             panel = chat.locator(".message-list")
@@ -757,9 +769,10 @@ def test_host_settings_preview_install_apply_and_reset(
             }""") == 0
             chat.evaluate("document.documentElement.dataset.theme = 'dark'")
             expect(full_input).to_have_css("color", "rgb(232, 234, 237)")
-            expect(compact_input).to_have_css("color", "rgb(233, 244, 255)")
-            for field in (full_input, compact_input):
-                assert field.evaluate("el => getComputedStyle(el, '::placeholder').color") == "rgb(255, 238, 187)"
+            # 主题包夜间没给输入字色：compact 回到样式库的墨色，不沿用白天主题的字色
+            expect(compact_input).not_to_have_css("color", "rgb(17, 34, 51)")
+            assert full_input.evaluate("el => getComputedStyle(el, '::placeholder').color") == "rgb(255, 238, 187)"
+            assert compact_input.evaluate("el => getComputedStyle(el, '::placeholder').color") == "rgba(0, 0, 0, 0)"
             expect(status).to_have_css("color", "rgb(232, 180, 74)")
             expect(popover).to_have_css("border-top-left-radius", "12px")
             expect(panel).to_have_css("box-shadow", "none")
@@ -823,17 +836,23 @@ def test_host_settings_preview_install_apply_and_reset(
             bubble = chat.locator(".message-bubble-assistant")
             assert "rgb(17, 34, 51) 0px 0px 0px 2px inset" in bubble.evaluate("el => getComputedStyle(el).boxShadow")
             expect(bubble).to_have_css("border-top-width", "0px")
-            for selector in ("#full-send", "#compact-send"):
-                button = chat.locator(selector)
-                expect(button).to_have_css("background-color", "rgb(34, 68, 102)")
-                expect(button.locator("img")).to_be_hidden()
-                assert button.evaluate("el => getComputedStyle(el, '::after').backgroundColor") == "rgb(255, 255, 255)"
-            expect(chat.locator("#compact-tools")).to_have_css("background-color", "rgba(0, 0, 0, 0)")
+            full_send = chat.locator("#full-send")
+            expect(full_send).to_have_css("background-color", "rgb(34, 68, 102)")
+            expect(full_send.locator("img")).to_be_hidden()
+            assert full_send.evaluate("el => getComputedStyle(el, '::after').backgroundColor") == "rgb(255, 255, 255)"
+            compact_send = chat.locator("#compact-send")
+            expect(compact_send).to_have_css("background-color", "rgba(0, 0, 0, 0)")
+            assert compact_send.evaluate("el => getComputedStyle(el, '::after').content") == "none"
+            lit_paint = compact_send.locator(".compact-orb-lit").evaluate(
+                "el => getComputedStyle(el).backgroundImage + ' ' + getComputedStyle(el).backgroundColor"
+            )
+            assert "rgb(34, 68, 102)" in lit_paint
+            expect(chat.locator("#compact-tools")).not_to_have_css("background-color", "rgb(34, 68, 102)")
             chat.evaluate("document.documentElement.dataset.theme = 'dark'")
             expect(chat.locator(".window-topbar")).to_have_css("background-color", "rgba(50, 50, 72, 0.35)")
             expect(chat.get_by_placeholder("Full")).to_have_css("color", "rgb(232, 234, 237)")
             expect(chat.get_by_placeholder("Compact")).to_have_css("color", "rgb(17, 34, 51)")
-            expect(chat.locator("#compact-send img")).to_have_css("display", "block")
+            expect(chat.locator("#compact-send img")).to_have_count(0)
             chat.close()
         elif format_version == 1:
             chat = page.context.new_page()

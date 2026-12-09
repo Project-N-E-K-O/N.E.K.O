@@ -439,7 +439,8 @@ def test_waiting_bubble_and_free_input_hint_follow_the_real_turn(
     hint = mock_page.evaluate("() => window.i18next.t('theater.freeInputHint')")
     if mock_page.locator('.composer-input:visible').count() == 0:
         if not fails:
-            expect(mock_page.locator('.compact-chat-capsule-button')).to_have_text(hint)
+            # 字幕态的字在玻璃里那一行（.compact-chat-capsule-text），整条透明按钮只带读屏名字
+            expect(mock_page.locator('.compact-chat-capsule-text')).to_have_text(hint)
         mock_page.locator('.compact-chat-capsule-button').click()
     if fails:
         expect(text_input).not_to_have_attribute('placeholder', hint)

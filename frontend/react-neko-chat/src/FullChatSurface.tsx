@@ -48,10 +48,7 @@ import {
 } from './avatarTools';
 import { useGuideChatButtonLock } from './useGuideChatButtonLock';
 import { claimOrdinaryDraftRestore } from './theaterDraftRestore';
-import {
-  playCompactToolWheelDetentSound,
-  useCompactToolWheelAudioPreload,
-} from './compactToolWheelAudio';
+import { playCompactToolWheelDetentSound } from './compactToolWheelAudio';
 import {
   createCompactToolWheelForwardedClick,
   resolveCompactToolWheelPointerHit,
@@ -504,7 +501,6 @@ export default function FullChatSurface({
   _rollbackKey,
   _avatarToolDeactivationKey,
 }: ChatWindowProps) {
-  useCompactToolWheelAudioPreload();
   const localAvatarToolCatalog = useLocalAvatarToolCatalog();
   const toolIconItems = localAvatarToolCatalog.registry.items;
 

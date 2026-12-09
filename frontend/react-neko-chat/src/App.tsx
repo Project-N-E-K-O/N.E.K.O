@@ -3638,6 +3638,8 @@ function CompactChatApp({
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
+      // 抽屉开着：这一下先收抽屉（见抽屉那段），不同时把输入态收回
+      if (compactToolDrawerOpenRef.current) return;
       scheduleForcedCompactInputCollapse();
     };
 
@@ -3978,7 +3980,16 @@ function CompactChatApp({
   useEffect(() => {
     const wasOpen = previousCompactChoiceLayerOpenRef.current;
     previousCompactChoiceLayerOpenRef.current = compactChoiceLayerOpen;
-    if (!wasOpen && compactChoiceLayerOpen) guardCompactPointerHard();
+    if (wasOpen || !compactChoiceLayerOpen) return undefined;
+    // 选项层的位置在下一帧才摆好（见上面的 updatePlacement）：等它摆好再看鼠标在不在它上面
+    let second = 0;
+    const first = window.requestAnimationFrame(() => {
+      second = window.requestAnimationFrame(() => guardCompactPointerHard());
+    });
+    return () => {
+      window.cancelAnimationFrame(first);
+      if (second) window.cancelAnimationFrame(second);
+    };
   }, [compactChoiceLayerOpen, guardCompactPointerHard]);
 
   // 最后一张图删掉：附件那一行收起，鼠标底下换了东西
@@ -4152,7 +4163,8 @@ function CompactChatApp({
   const compactSpeechTone = compactSpeechShowsEmptyState
     ? 'empty'
     : (compactInputFocused && !compactSpeechLive ? 'dim' : 'normal');
-  const compactSpeechView = compactSpeechLive && !compactSpeechDots ? 'tail' : 'head';
+  // 逐字出来的时候（她在说，或者新手引导的台词）单行那一层显示句尾，新出来的字看得见
+  const compactSpeechView = (compactSpeechLive || compactPreviewAllowsScroll) && !compactSpeechDots ? 'tail' : 'head';
   const compactSpeechExpandable = isCompactSurface
     && !compactSpeechBlocked
     && !compactSpeechDots
@@ -4180,8 +4192,18 @@ function CompactChatApp({
     if (compactSpeechExpanded) {
       view.style.setProperty('--compact-speech-fade-l', '0px');
       view.style.setProperty('--compact-speech-fade-r', '0px');
+      // 展开着、她还在说：跟着往下长、滚到最新；多出 6 行在里面滚，上下沿渐隐
+      const scroll = node.querySelector<HTMLElement>('.compact-chat-speech-scroll');
+      if (scroll) {
+        if (compactSpeechSpeaking) scroll.scrollTop = scroll.scrollHeight;
+        const over = scroll.scrollHeight - scroll.clientHeight > 1;
+        view.style.setProperty('--compact-speech-fade-t', over && scroll.scrollTop > 1 ? '10px' : '0px');
+        view.style.setProperty('--compact-speech-fade-b', over && scroll.scrollTop + scroll.clientHeight < scroll.scrollHeight - 1 ? '10px' : '0px');
+      }
       return;
     }
+    view.style.setProperty('--compact-speech-fade-t', '0px');
+    view.style.setProperty('--compact-speech-fade-b', '0px');
     const over = line.scrollWidth - view.clientWidth;
     if (over > 1) {
       const tail = compactSpeechView === 'tail';
@@ -4603,8 +4625,8 @@ function CompactChatApp({
       onPointerUp={compactToolToggleSubmits ? undefined : endCompactToolOriginDrag}
       onPointerCancel={compactToolToggleSubmits ? undefined : endCompactToolOriginDrag}
       onMouseDown={(event) => {
-        // 点圆钮不把光标从打字框里抢走
-        if (effectiveCompactChatState === 'input') event.preventDefault();
+        // 用鼠标点圆钮不拿焦点：不把光标从打字框里抢走，没点进去时也不因为焦点落在圆钮上就冒出小麦克风
+        event.preventDefault();
       }}
       onBlur={scheduleCompactInputCollapse}
       onClick={compactToolToggleSubmits ? (event) => {
@@ -4703,6 +4725,7 @@ function CompactChatApp({
           return;
         }
         clearActiveAvatarToolSelection();
+        closeCompactToolDrawer();
         // #3 折叠时若历史区已开，异步触发其收回动画（与折叠并行，不阻塞）。
         // 用 persist:false：只播收回动画、不把「关闭」写进偏好；并记下恢复后重开，
         // 这样 minimize→恢复后历史区按折叠前状态重新打开（不把临时折叠误当偏好变更）。
@@ -4814,7 +4837,17 @@ function CompactChatApp({
             {compactPreviewDisplayContent}
           </span>
         </span>
-        <span className="compact-chat-speech-scroll">
+        <span
+          className="compact-chat-speech-scroll"
+          onScroll={(event) => {
+            const scroll = event.currentTarget;
+            const view = scroll.parentElement;
+            if (!view) return;
+            const over = scroll.scrollHeight - scroll.clientHeight > 1;
+            view.style.setProperty('--compact-speech-fade-t', over && scroll.scrollTop > 1 ? '10px' : '0px');
+            view.style.setProperty('--compact-speech-fade-b', over && scroll.scrollTop + scroll.clientHeight < scroll.scrollHeight - 1 ? '10px' : '0px');
+          }}
+        >
           <span className="compact-chat-speech-wrap" aria-hidden="true">{compactPreviewDisplayText}</span>
         </span>
       </span>
@@ -4923,7 +4956,8 @@ function CompactChatApp({
                     key={`${index}-${option.label}`}
                     type="button"
                     className="composer-galgame-option"
-                    style={{ '--compact-choice-order': index } as CSSProperties}
+                    // 离条最近的先出来：在上方时最下面那个离条最近
+                    style={{ '--compact-choice-order': compactChoiceLayerPlacement === 'above' ? Math.min(3, visibleGalgameStyleOptions.length) - 1 - index : index } as CSSProperties}
                     disabled={composerDisabled || visibleGalgameStyleLoading}
                     tabIndex={compactChoiceLayerOpen && galgameStyleOptionsVisible ? 0 : -1}
                     onMouseEnter={prepareComposerOptionMarquee}
@@ -4960,7 +4994,7 @@ function CompactChatApp({
                       key={label}
                       type="button"
                       className="composer-galgame-option is-placeholder"
-                      style={{ '--compact-choice-order': index } as CSSProperties}
+                      style={{ '--compact-choice-order': compactChoiceLayerPlacement === 'above' ? 2 - index : index } as CSSProperties}
                       disabled
                       tabIndex={-1}
                     >
