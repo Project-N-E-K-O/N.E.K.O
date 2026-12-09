@@ -425,21 +425,26 @@ async def resolve_live2d_model_snapshot(catgirl_name: str, item_id: str, charact
         # Use the same item entry as the by-ID file/config routes, even when the catalog
         # stops at a root-level model and omits the declared nested entry.
         profile = characters.get('猫娘', {}).get(catgirl_name, {})
-        if not item_id and get_reserved(profile, 'avatar', 'asset_source') == 'steam_workshop':
-            item_id = str(get_reserved(profile, 'avatar', 'asset_source_id', default='') or '')
+        lookup_id = item_id
+        if not lookup_id and get_reserved(profile, 'avatar', 'asset_source') == 'steam_workshop':
+            lookup_id = str(get_reserved(profile, 'avatar', 'asset_source_id', default='') or '')
 
-        if item_id:
+        if lookup_id:
             try:
-                logger.debug(f"尝试通过item_id {item_id} 查找模型")
-                canonical = await asyncio.to_thread(find_model_by_workshop_item_id, item_id)
-                all_models = find_models()
-                if canonical and canonical.startswith(f"/workshop/{item_id}/"):
+                canonical = await asyncio.to_thread(find_model_by_workshop_item_id, lookup_id)
+                stored = get_reserved(profile, 'avatar', 'live2d', 'model_path', default='')
+                # A legacy name-only binding may refer to a different model in this item.
+                # Without an explicit by-ID request, preserve its normal by-name fallback.
+                if (canonical and canonical.startswith(f"/workshop/{lookup_id}/") and
+                        (item_id or _normalize_live2d_catalog_path(canonical) == _normalize_live2d_catalog_path(stored))):
+                    all_models = find_models()
                     matching = next((m for m in all_models if m.get('path') == canonical), None)
                     model_info = dict(matching or {'name': _derive_live2d_model_name(canonical),
-                                                   'source': 'steam_workshop', 'item_id': item_id})
+                                                   'source': 'steam_workshop', 'item_id': lookup_id})
                     model_info['path'] = quote(canonical, safe='/')
-                else:
-                    matching = next((m for m in all_models if m.get('item_id') == item_id), None)
+                    saved_item_id = lookup_id
+                elif item_id:
+                    matching = next((m for m in find_models() if m.get('item_id') == item_id), None)
                     model_info = matching.copy() if matching else None
                 if model_info:
                     live2d_model_name = model_info['name']

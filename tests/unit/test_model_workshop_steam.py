@@ -234,7 +234,8 @@ def test_declared_legacy_vrm_path_recovers_only_a_real_candidate(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_snapshot_uses_declared_live2d_even_when_absent_from_catalog(installed, monkeypatch):
+@pytest.mark.parametrize("explicit_id", [ITEM, ""])
+async def test_snapshot_uses_declared_live2d_even_when_absent_from_catalog(installed, monkeypatch, explicit_id):
     from main_routers.characters_router import live2d_models as models
     from utils import frontend_utils
     from urllib.parse import quote
@@ -243,10 +244,15 @@ async def test_snapshot_uses_declared_live2d_even_when_absent_from_catalog(insta
     (folder / "root.model3.json").write_text("{}")
     (folder / "chosen.chara.json").write_text(json.dumps({"live2d": entry}))
     monkeypatch.setattr(frontend_utils, "find_workshop_item_by_id", lambda item: (str(folder), "/workshop"))
-    monkeypatch.setattr(models, "find_models", lambda: [{"name": "root", "item_id": ITEM, "path": f"/workshop/{ITEM}/root.model3.json"}])
+    monkeypatch.setattr(models, "find_models", lambda: [
+        {"name": "root", "item_id": ITEM, "path": f"/workshop/{ITEM}/root.model3.json"},
+        {"name": "测试 model", "path": "/static/测试 model/Avatar.model3.json"},
+    ])
     from main_routers import workshop_router
     monkeypatch.setattr(workshop_router, "get_subscribed_workshop_items", AsyncMock(return_value={}))
-    response = await models.resolve_live2d_model_snapshot(NAME, ITEM, {"猫娘": {NAME: {}}})
+    profile = {"_reserved": {"avatar": {"asset_source": "steam_workshop", "asset_source_id": ITEM,
+                                       "live2d": {"model_path": entry}}}}
+    response = await models.resolve_live2d_model_snapshot(NAME, explicit_id, {"猫娘": {NAME: profile}})
     data = json.loads(response.body)
     assert data["success"] and data["model_info"]["path"] == f"/workshop/{ITEM}/" + quote(entry)
 
