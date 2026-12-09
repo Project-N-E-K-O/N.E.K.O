@@ -5,8 +5,8 @@ rules and run the same samples (tests/fixtures/long_term_merge_cases.json).
 Nothing here reads a clock, a file or a native memory row.
 """
 
-from copy import deepcopy
 import math
+from copy import deepcopy
 
 from utils.long_term_memory_protocol import retired_wording_id
 
@@ -188,7 +188,8 @@ def _merge_field(name, base_local, local, base_remote, remote, local_wins, has_b
 
 def _shared_seed_adjustment(key, base, versions):
     """The initial score is the highest cited user importance. Both writers may have priced the same increase."""
-    from memory._reflection.schema import matches_synthesis_feedback, synthesis_seed, unvoted_synthesis_seed
+    from config import EVIDENCE_REINFORCEMENT_CAP, IGNORED_REINFORCEMENT_DELTA
+    from memory._reflection.schema import matches_synthesis_feedback, matches_synthesis_vote_score, synthesis_seed, unvoted_synthesis_seed
     from utils.long_term_memory_protocol import SUBJECTS
 
     old = versions[0]
@@ -230,13 +231,21 @@ def _shared_seed_adjustment(key, base, versions):
         points = synthesis_seed(members)
         increase = points - before
         score = current.get('reinforcement', 0)
-        if increase <= 0 or score <= meta.get('reinforcement', 0):
+        if increase <= 0:
             return None
-        # Older peers can send upgraded facts with an impression score that still predates the upgrade.
-        start = meta.get('reinforcement', 0) + increase
+        base_score = meta.get('reinforcement', 0)
+        start = min(EVIDENCE_REINFORCEMENT_CAP, base_score + increase)
         if not matches_synthesis_feedback(start, meta, current):
-            return None
-        increases.append(min(increase, score - meta.get('reinforcement', 0)))
+            # A stale peer can carry the upgraded facts before pricing the seed.
+            # Preserve that explanation when the old score already explains its feedback.
+            if matches_synthesis_feedback(base_score, meta, current):
+                return None
+            votes = (meta.get('userFactReinforceCount', 0), current.get('userFactReinforceCount', 0),
+                     current.get('userConfirmCount', 0) - meta.get('userConfirmCount', 0))
+            if not any(matches_synthesis_vote_score(start + ignored * IGNORED_REINFORCEMENT_DELTA, score, *votes)
+                       for ignored in range(1, 1 + math.ceil(EVIDENCE_REINFORCEMENT_CAP / -IGNORED_REINFORCEMENT_DELTA))):
+                return None
+        increases.append(start - base_score)
         final_seed = max(final_seed, points)
     return min(increases), {'ids': seed['ids'], 'points': final_seed}
 

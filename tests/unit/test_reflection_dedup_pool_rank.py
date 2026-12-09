@@ -1559,6 +1559,9 @@ async def test_recovered_siblings_reprice_their_own_sources_once(tmp_path, monke
     first = next(r for r in returned['reflections'] if r['source_fact_ids'] == ['f0'])
     assert first['_synthesis_seed']['points'] == 0.2
     assert projected_seeds[first['entity']][first['id']] == first['_synthesis_seed']
+    unchanged = next(r for r in returned['reflections'] if r['source_fact_ids'] == ['f1'])
+    assert projected_seeds[unchanged['entity']][unchanged['id']] == {'ids': ['f1'], 'points': 0}
+
     # A peer can confirm either before or after receiving the corrected seed.
     from copy import deepcopy
     for remote_points, confirms, supports, expected_seed in [(1.5, 1, 0, 0), (1.7, 1, 0, 0.2),
@@ -1836,7 +1839,7 @@ async def test_new_desktop_recovers_seed_from_another_desktop(tmp_path):
 
 
 @pytest.mark.parametrize('prior_points', [0, 0.2])
-@pytest.mark.parametrize('feedback', ['confirm', 'independent-engagements', 'stale-peer'])
+@pytest.mark.parametrize('feedback', ['confirm', 'independent-engagements', 'stale-peer', 'ignored'])
 def test_shared_synthesis_seed_change_counts_once(tmp_path, prior_points, feedback):
     from copy import deepcopy
     from memory._reflection.schema import mobile_batch_id
@@ -1863,6 +1866,8 @@ def test_shared_synthesis_seed_change_counts_once(tmp_path, prior_points, feedba
         native['reflections'][0].update(reinforcement=prior_points + 0.3, rein_last_signal_at=datetime.now().isoformat())
     local = export_document(native, 102)
     remote = deepcopy(local)
+    if feedback == 'ignored':
+        local['entries'][-1]['metadata'].update(reinforcement=0.4, reinLastSignalAt=103)
     if feedback == 'independent-engagements':
         remote['entries'][-1]['metadata'].update(reinforcement=0.9, reinLastSignalAt=103)
         expected = 1.2
@@ -1870,7 +1875,7 @@ def test_shared_synthesis_seed_change_counts_once(tmp_path, prior_points, feedba
         peer_seed = prior_points if feedback == 'stale-peer' else 0.6
         remote['entries'][-1]['metadata'].update(reinforcement=1.5 + peer_seed, userConfirmCount=1,
                                                status='confirmed', reinLastSignalAt=103)
-        expected = 2.1
+        expected = 1.9 if feedback == 'ignored' else 2.1
     report = {}
     combined = merge_documents(base, local, remote, 104, report=report)
     assert combined['entries'][-1]['metadata']['reinforcement'] == pytest.approx(expected)
@@ -1920,3 +1925,34 @@ async def test_interrupted_partial_batch_carries_the_same_facts_on_a_new_device(
         saved = await restored.aload_facts(CHAR)
         assert {f['id'] for f in saved if f.get('absorbed')} == {cited, 'f4'}
         assert all(f.get(SYNTHESIS_CARRIED_KEY) == topic['synthesis_batch_id'] for f in saved if not f.get('absorbed'))
+
+@pytest.mark.asyncio
+async def test_synthesis_handles_colliding_fact_ids_and_unreadable_cold_shard(tmp_path, monkeypatch):
+    from memory import cold_store
+    facts = _facts()
+    facts.append({**facts[0], 'entity': 'master', 'text': 'Another observation with the same ID'})
+    _write_json(str(tmp_path), 'facts.json', facts)
+    store, _, engine = _install(str(tmp_path))
+    async def broken(*args, **kwargs):
+        raise cold_store.ColdStoreUnreadable('unreadable')
+    monkeypatch.setattr(cold_store, 'astatus', broken)
+    with _llm(_new_reflection_answer('小满每晚喜欢读一本书'), []):
+        result = await engine.synthesize_reflections(CHAR)
+    assert len(result) == 1 and result[0]['id'] != result[0]['synthesis_batch_id']
+    rows = await store.aload_facts(CHAR)
+    assert [(f['id'], f['entity']) for f in rows if not f.get('absorbed')] == [('f0', 'master')]
+
+
+@pytest.mark.asyncio
+async def test_synthesis_rechecks_skipped_target_retired_by_the_same_answer(tmp_path):
+    facts = _correction_facts()
+    _write_json(str(tmp_path), 'facts.json', facts)
+    _write_json(str(tmp_path), 'reflections.json', [_reflection('old', '小满每晚睡前都会说晚安', status='pending')])
+    store, _, engine = _install(str(tmp_path))
+    skip = {'skip': True, 'covered_by': 'reflection.old', 'based_on': [1]}
+    create = {**_superseding_answer('reflection.old'), 'based_on': [2]}
+    with _patch_vectors(_FakeEmbeddingService()), _llm([skip, create], []):
+        result = await engine.synthesize_reflections(CHAR)
+    assert len(result) == 1 and result[0]['_synthesis_coverage'] == []
+    assert result[0]['supersedes'] == ['old']
+    assert {r['id'] for r in await store.aload_facts(CHAR) if r.get('absorbed')} == set(result[0]['source_fact_ids'])

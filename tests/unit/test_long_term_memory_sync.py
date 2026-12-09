@@ -110,6 +110,12 @@ def test_source_projection_uses_original_chronology_without_mutating_full_proof(
     assert restored['facts'][0]['source_message_ids'] == ids
     assert 'source_created_at' not in restored['facts'][0]
     assert export_document(restored, 3000, source_evidence=evidence) == snapshot
+    from memory.long_term_sync import _portable_partial_receipt, matches_mobile_partial_synthesis
+    partial = _portable_partial_receipt(snapshot['entries'])
+    assert matches_mobile_partial_synthesis(restored['facts'], partial, evidence)
+    assert not matches_mobile_partial_synthesis(restored['facts'], partial, {})
+    assert not matches_mobile_partial_synthesis([{**restored['facts'][0], 'importance': 9}], partial, evidence)
+
 
 
 def test_source_projection_refuses_uncommitted_arbitration_handoff():
@@ -3648,3 +3654,8 @@ def test_offline_rewrite_preserves_retired_wording_across_sync_and_restart(swap,
             r for r in merged['entries'] if 'retiredOriginalId' in r['metadata'])
         again = import_document(echoed, restored, merged=True)
         assert sorted((r['id'], r['text']) for r in active(again)) == sorted((r['id'], r['text']) for r in rows.values())
+        rows[old]['permanent_suppression'] = {'reason': 'missing timestamp'}
+        damaged = export_document(restored, 6000)
+        assert rows[old]['id'] not in {r['id'] for r in damaged['entries']}
+        recovered = merge_documents({'document': echoed, 'nativeEntries': echoed['entries']}, damaged, echoed, 7000)
+        assert any(r['metadata'].get('retiredOriginalId') and r['text'] == old for r in recovered['entries'])

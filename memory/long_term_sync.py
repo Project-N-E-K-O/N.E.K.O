@@ -338,6 +338,23 @@ def _cold_list(views, state):
     return listed[-COLD_MAX:]
 
 
+def _project_fact_chats(native, metadata, source_evidence):
+    sources = list(dict.fromkeys(native.get('source_message_ids') or []))
+    if sources:
+        metadata['sourceMessageIds'] = sources
+    if len(sources) > 200:
+        role = 'ai' if native.get('source') == 'ai_disclosure' else 'human'
+        def source_time(key):
+            original = (source_evidence or {}).get(key)
+            return original[1] if original and original[0] == role and type(original[1]) in (int, float) else None
+        # Unknown chronology fills remaining slots; it never displaces newer verified evidence.
+        selected = sorted(sources, key=lambda key: source_time(key) if source_time(key) is not None else float('-inf'))[-200:]
+        metadata['sourceMessageIds'] = selected
+        times = [source_time(key) for key in selected]
+        if all(value is not None for value in times): metadata['sourceCreatedAt'] = max(times)
+        else: metadata.pop('sourceCreatedAt', None)
+
+
 def export_document(views, completed_at, *, source_evidence=None, projected_seeds=None):
     if any(isinstance(row, dict) and private(row) and row.get('entity') in SUBJECTS
            and row.get('_near_dup_pending') for row in views.get('facts', [])):
@@ -362,10 +379,8 @@ def export_document(views, completed_at, *, source_evidence=None, projected_seed
             return
         if kind == 'reflection' and any(fid in waiting_fact_ids for _, fid, _ in synthesis_sources(native)):
             # A peer may take over before local recovery runs. Project the same seed and evidence counts.
-            patch = recovered_synthesis_evidence(native, private_facts)
+            patch = recovered_synthesis_evidence(native, private_facts, projected_seeds=projected_seeds)
             native = {**native, **patch}
-            if projected_seeds is not None and '_synthesis_seed' in patch:
-                projected_seeds.setdefault(subject, {})[_entry_id(subject, native)] = patch['_synthesis_seed']
         key = _entry_id(subject, native)
         metadata = {**deepcopy(native.get('_sync_metadata') or {}), 'sourceSyncId': native.get('source_sync_id') or f'desktop:{key}'[:200],
                     'createdAt': timestamp(native.get('created_at')), 'updatedAt': timestamp(native.get('updated_at') or native.get('created_at'))}
@@ -419,20 +434,7 @@ def export_document(views, completed_at, *, source_evidence=None, projected_seed
         if archived:
             metadata['archived'] = True
         if kind == 'fact':
-            sources = list(dict.fromkeys(native.get('source_message_ids') or []))
-            if sources:
-                metadata['sourceMessageIds'] = sources
-            if len(sources) > 200:
-                role = 'ai' if native.get('source') == 'ai_disclosure' else 'human'
-                def source_time(key):
-                    original = (source_evidence or {}).get(key)
-                    return original[1] if original and original[0] == role and type(original[1]) in (int, float) else None
-                # Unknown chronology fills remaining slots; it never displaces newer verified evidence.
-                selected = sorted(sources, key=lambda key: source_time(key) if source_time(key) is not None else float('-inf'))[-200:]
-                metadata['sourceMessageIds'] = selected
-                times = [source_time(key) for key in selected]
-                if all(value is not None for value in times): metadata['sourceCreatedAt'] = max(times)
-                else: metadata.pop('sourceCreatedAt', None)
+            _project_fact_chats(native, metadata, source_evidence)
             metadata['source'] = (
                 native['source']
                 if native.get('source') in ('user_observation', 'ai_disclosure', 'chat')
@@ -575,6 +577,10 @@ def export_document(views, completed_at, *, source_evidence=None, projected_seed
                         metadata['retiredOriginalId'] = original_id
             if isinstance(marker, dict) and marker.get('merged_into'):
                 metadata['supersededById'] = str(marker['merged_into'])[:200]
+        if original_id is not None and 'retiredOriginalId' not in metadata and key.startswith('retired:'):
+            # A detached wording and its proof travel together. A damaged local marker
+            # cannot occupy the ID needed to merge a verified copy from another device.
+            return
         if 'retiredOriginalId' in metadata:
             metadata = {field: metadata[field] for field in ('status', 'permanentSuppression', 'retiredOriginalId')}
         identity = (kind, subject, key)
@@ -612,7 +618,7 @@ def export_document(views, completed_at, *, source_evidence=None, projected_seed
         judged, proofs = [], []
         for vote in target['_local_fact_votes'].values():
             fact = rows.get(('fact', vote.get('subject') or key[1], vote['id']))
-            if fact and fact['metadata'].get('signalJudged', True) and fact['metadata'].get('source') != 'ai_disclosure':
+            if fact and fact['metadata'].get('source') != 'ai_disclosure':
                 judged.append(vote['id'])
                 if 'sourceMessageIds' in vote:
                     proofs.append({'subject': fact['subject'], 'factId': vote['id'],
@@ -621,6 +627,20 @@ def export_document(views, completed_at, *, source_evidence=None, projected_seed
             meta['signalVotes'] = merge_signal_votes(proofs, meta.get('signalVotes', []))
         if judged:
             meta['signalFactIds'] = list(dict.fromkeys([*meta.get('signalFactIds', []), *judged]))[-1000:]
+    from memory.evidence import legacy_single_chat_votes
+    legacy = legacy_single_chat_votes(
+        ((f['id'], f.get('entity'), f.get('_sync_metadata') or {})
+         for group in ('archive', 'facts') for f in views[group] if isinstance(f, dict) and f.get('id') and private(f)),
+        (fid for kind, _, fid in cold_keys if kind == 'fact'))
+    if legacy:
+        from memory.long_term_merge import merge_signal_votes
+        for row in rows.values():
+            meta = row['metadata']
+            if row['kind'] != 'fact' and meta.get('signalFactIds'):
+                explicit = {v['factId'] for v in meta.get('signalVotes', [])}
+                proofs = [legacy[fid] for fid in meta['signalFactIds'] if fid in legacy and fid not in explicit]
+                if proofs:
+                    meta['signalVotes'] = merge_signal_votes(meta.get('signalVotes', []), proofs)
     # A target may retain a previously shared vote after its source fact becomes scoped.
     scoped = {('fact', row.get('entity'), row.get('id')) for group in
               (views['facts'], views['archive'], (views.get('coldStubs') or {}).get('fact', []))
@@ -730,9 +750,8 @@ def reconcile_fact_votes(current, views, base, remote, *, repriced=None):
     """Remove duplicate votes and price independent supports at their merged ordinal."""
     if not base or not base.get('document') or base['document'].get('lineage', 0) != remote.get('lineage', 0):
         return current
-    published = _judged_ids(base['document'])
+    previously_judged = _judged_ids(base['document'])
     done = _judged_ids(remote)
-    overlaps = done - published
     def keyed(rows):
         return {(r['kind'], r['subject'], r['id']): r['metadata'] for r in rows}
     result = deepcopy(current)
@@ -750,11 +769,17 @@ def reconcile_fact_votes(current, views, base, remote, *, repriced=None):
                    for group in ('archive', 'facts') for row in views.get(group, []) if isinstance(row, dict) and private(row)}
     for key, target in _vote_targets(views):
         votes = target['_local_fact_votes']
-        discarded = {fid for fid, vote in votes.items() if (vote.get('subject') or key[1], vote['id']) in overlaps}
         if key not in mine:
             continue
         old, meta = before.get(key, {}), mine[key]
         prior_target, peer_target = shared.get(key, {}), peer.get(key, {})
+        # A partially processed fact can have an already published target vote. Its
+        # later completion must not subtract that vote from the accepted baseline.
+        published = previously_judged.union((v['subject'], v['factId']) for v in prior_target.get('signalVotes', []))
+        completed = done.union((v['subject'], v['factId']) for v in peer_target.get('signalVotes', []))
+        overlaps = completed - published
+        discarded = {fid for fid, vote in votes.items() if (vote.get('subject') or key[1], vote['id']) in overlaps}
+
         seen = vote_message_ids(peer_target.get('sourceMessageIds', []))
         fresh = seen.difference(vote_message_ids(prior_target.get('sourceMessageIds', [])))
         prior_signals = set(prior_target.get('signalFactIds', []))
@@ -777,7 +802,8 @@ def reconcile_fact_votes(current, views, base, remote, *, repriced=None):
                     seen.update(vote_message_ids(current_sources))
                     fresh.update(vote_message_ids(current_sources))
         # The journal preserves acceptance order when multiple votes share a clock tick.
-        ordered = sorted(votes.items(), key=lambda item: (item[1]['at'], item[1].get('order', 0)))
+        ordered = sorted(votes.items(), key=lambda item: (1, item[1]['order']) if 'order' in item[1]
+                         else (0, item[1]['at']))
         for fid, vote in ordered:
             source = (vote.get('subject') or key[1], vote['id'])
             if source in published:
@@ -798,7 +824,7 @@ def reconcile_fact_votes(current, views, base, remote, *, repriced=None):
         for field, clock in [('reinforcement', 'reinLastSignalAt'), ('disputation', 'dispLastSignalAt')]:
             removed = [v for fid, v in votes.items() if fid in discarded and v['field'] == field]
             if field == 'reinforcement':
-                peer_meta = peer.get(key, {})
+                peer_meta = peer.get(key, old)
                 changed = any(peer_meta.get(name, 0) != shared.get(key, {}).get(name, 0)
                               for name in (field, 'userFactReinforceCount'))
                 if removed or (key in peer and changed):
@@ -845,7 +871,8 @@ def acknowledge_fact_votes(views, remote, repriced=None):
                 for row in remote['entries'] if row['kind'] != 'fact' and row['metadata'].get('signalFactIds')}
     for target_key, target in _vote_targets(views):
         receipts = target['_local_fact_votes']
-        finished = {fid for fid, v in receipts.items() if (v.get('subject') or target_key[1], v['id']) in done}
+        completed = done.union((v['subject'], v['factId']) for v in proofs.get(target_key, []))
+        finished = {fid for fid, v in receipts.items() if (v.get('subject') or target_key[1], v['id']) in completed}
         # An unchanged native row bypasses reconstruction during import. Preserve its acknowledged
         # target references before removing the private receipts that used to project them.
         finished_ids = {receipts[fid]['id'] for fid in finished}
@@ -853,7 +880,7 @@ def acknowledge_fact_votes(views, remote, repriced=None):
         if accepted:
             meta = target.setdefault('_sync_metadata', {})
             meta['signalFactIds'] = list(dict.fromkeys([*meta.get('signalFactIds', []), *accepted]))[-1000:]
-            accepted_proofs = [v for v in proofs.get(target_key, []) if (v['subject'], v['factId']) in done and v['factId'] in accepted]
+            accepted_proofs = [v for v in proofs.get(target_key, []) if v['factId'] in accepted]
             if accepted_proofs:
                 meta['signalVotes'] = merge_signal_votes(meta.get('signalVotes', []), accepted_proofs)
         votes = {fid: v for fid, v in receipts.items() if fid not in finished
@@ -885,7 +912,7 @@ def _partial_receipt_digest(parts):
     return 'partial:v2:' + hashlib.sha256(data).hexdigest()
 
 
-def matches_mobile_partial_synthesis(facts, marker):
+def matches_mobile_partial_synthesis(facts, marker, source_evidence=None):
     """Verify the cited subset against native facts as they stand at commit."""
     parts = []
     for fact in sorted(facts, key=lambda row: row['id']):
@@ -903,9 +930,10 @@ def matches_mobile_partial_synthesis(facts, marker):
         if isinstance(importance, float) and importance.is_integer():
             importance = int(importance)
         event = clock('event_start_at', 'eventAt') if 'eventAt' in meta or not meta else None
+        projected = {'sourceCreatedAt': clock('source_created_at', 'sourceCreatedAt')}
+        _project_fact_chats(fact, projected, source_evidence)
         parts.append([fact['id'], fact.get('entity'), fact['text'], fact.get('source', 'user_observation'),
-                      importance, clock('source_created_at', 'sourceCreatedAt'), event,
-                      sorted(fact.get('source_message_ids') or [])])
+                      importance, projected.get('sourceCreatedAt'), event, sorted(projected.get('sourceMessageIds') or [])])
     return marker == _partial_receipt_digest(parts)
 
 

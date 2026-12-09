@@ -74,6 +74,9 @@ class _ScopedSynthesisHarness(SynthesisMixin):
         self._fact_store.aload_facts = AsyncMock(return_value=facts)
         self.seen: list[MemorySubject] = []
 
+    async def aload_reflections(self, *args, **kwargs):
+        return getattr(self, 'reflections', [])
+
     async def synthesize_reflections(self, lanlan_name, *, subject=None):
         self.seen.append(subject)
         return [{"scope": subject.scope}]
@@ -4004,3 +4007,24 @@ def test_scoped_card_contradiction_log_is_redacted(monkeypatch):
         "Neko", "她不讨厌咖啡", card, stop_names=[],
     )
     assert lines and "她不讨厌咖啡" in lines[-1]
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("partial", [True, False])
+async def test_scoped_scheduler_allows_receipt_recovery_below_synthesis_threshold(partial):
+    from memory._reflection.schema import reflection_id_from_facts
+
+    owner = MemorySubject.group_chat("qq", "paper")
+    row = {"id": "f", "importance": 7, **owner.as_entry_fields()}
+    harness = _ScopedSynthesisHarness([row])
+    assert await harness.synthesize_scoped_reflections("Neko") == []
+    receipt = {"id": reflection_id_from_facts(["f"]), "source_fact_ids": ["f"], **owner.as_entry_fields()}
+    if partial:
+        receipt["_sync_metadata"] = {"synthesisBatchId": "partial:v2:abc", "evidenceReview": "supported"}
+    else:
+        receipt["_synthesis_sources"] = [["master", "f", "digest"]]
+    harness.reflections = [dict(receipt, voided_at="2026-09-01")]
+    assert await harness.synthesize_scoped_reflections("Neko") == []
+    assert harness.seen == []
+    harness.reflections = [receipt]
+    await harness.synthesize_scoped_reflections("Neko")
+    assert harness.seen == [owner]

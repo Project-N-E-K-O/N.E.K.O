@@ -912,7 +912,7 @@ class UserProfileStore:
             db.stat()
             with closing(sqlite3.connect(db.absolute().as_uri() + "?mode=ro", uri=True)) as conn:
                 owners = dict(conn.execute("SELECT character_uid, owner_id FROM sync_bindings "
-                                           "WHERE binding_id IS NOT NULL"))
+                                           "WHERE binding_id IS NOT NULL OR generation > 1"))
         except FileNotFoundError:
             return chars
         except (OSError, sqlite3.Error):
@@ -1078,7 +1078,9 @@ class UserProfileStore:
         discards that character cleanly without leaking partial or mixed-generation
         entries.
         """
-        chars = self._sharing_roster(characters_data)
+        # Maintenance and render callers pass the roster already checked for this snapshot.
+        # Re-reading consent here could turn an unavailable database into an empty corpus.
+        chars = characters_data if characters_data is not None else self._sharing_roster()
         catgirls = chars.get("猫娘") if isinstance(chars, Mapping) else None
         if not isinstance(catgirls, Mapping):
             return [], "", set(), set()
@@ -1280,8 +1282,11 @@ class UserProfileStore:
         characters_data: Mapping[str, Any] | None = None,
     ) -> tuple[list[dict[str, Any]], str]:
         """Collect private-chat user-side evidence across opted-in characters."""
+        chars = self._sharing_roster(characters_data)
+        if chars is None:
+            return [], ""
         evidence, fp, _, _ = self._collect_private_evidence_with_state(
-            characters_data=characters_data,
+            characters_data=chars,
         )
         return evidence, fp
 
@@ -1421,14 +1426,15 @@ class UserProfileStore:
                 counts["rejected"] += 1
                 continue
 
-            ev_ids = _normalize_str_list(raw.get("evidence_ids"), limit=7)
+            ev_ids = _normalize_str_list(raw.get("evidence_ids"), limit=None)
+            if evidence_id_to_source_keys is not None:
+                ev_ids = [eid for eid in ev_ids if eid in evidence_id_to_source_keys]
             if len(ev_ids) > 6:
                 counts["rejected"] += 1
                 continue
             groups: list[list[str]] = []
             resolved_skeys: list[str] = []
             if evidence_id_to_source_keys is not None:
-                ev_ids = [eid for eid in ev_ids if eid in evidence_id_to_source_keys]
                 groups = [evidence_id_to_source_keys[eid] for eid in ev_ids]
                 # Reserve a witness for every cited fact before filling the bounded list with alternatives.
                 required = [group[0] for group in groups if group]

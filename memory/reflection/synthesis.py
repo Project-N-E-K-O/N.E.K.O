@@ -268,6 +268,30 @@ def _from_batch(reflection, batch_id: str, mobile_id: str, sources: list) -> boo
             and (cited - batch_ids).issubset(meta.get('signalFactIds', [])))
 
 
+def _saved_receipts(rows, pending_ids):
+    for row in rows:
+        if row.get('status') in REFLECTION_TERMINAL_STATUSES and row.get('status') != 'promoted':
+            continue
+        meta = row.get('_sync_metadata') or {}
+        marker = meta.get('synthesisBatchId') if isinstance(meta, dict) else None
+        if '_synthesis_sources' not in row and isinstance(marker, str) and marker.startswith('partial:v2:'):
+            ids = row.get('source_fact_ids') or []
+            if meta.get('evidenceReview') == 'supported' and not row.get('voided_at') and not is_permanently_suppressed(row):
+                if 0 < len(ids) <= 20 and pending_ids.intersection(ids):
+                    yield row, ids, marker, None
+                # A partial digest may predate the votes that extended this impression's citations.
+                signals = set(meta.get('signalFactIds', []))
+                original = [fid for fid in ids if fid not in signals]
+                if 0 < len(original) <= 20 and len(original) < len(ids) and pending_ids.intersection(original):
+                    yield row, original, marker, None
+            continue
+        proof = row.get('_synthesis_sources') or row.get('_mobile_batch_sources')
+        if proof:
+            ids = [source[1] for source in proof]
+            if pending_ids.intersection(ids) and _from_batch(row, _reflection_id_from_facts(sorted(ids)), mobile_batch_id(ids), proof):
+                yield row, ids, None, proof
+
+
 class SynthesisMixin:
     @staticmethod
     def _synthesis_locale_text(facts: list[dict]) -> str:
@@ -322,10 +346,16 @@ class SynthesisMixin:
             )
             bucket['facts'].append(fact)
 
-        ready = [
-            bucket for bucket in grouped.values()
-            if _fresh_fact_count(bucket['facts']) >= MIN_FACTS_FOR_REFLECTION
-        ]
+        ready = [bucket for bucket in grouped.values() if _fresh_fact_count(bucket['facts']) >= MIN_FACTS_FOR_REFLECTION]
+        small = {key: {f['id'] for f in bucket['facts']} for key, bucket in grouped.items()
+                 if _fresh_fact_count(bucket['facts']) < MIN_FACTS_FOR_REFLECTION}
+        if small:
+            for row in await self.aload_reflections(lanlan_name, include_archived=True):
+                owner = subject_from_entry(row) if isinstance(row, dict) else None
+                if owner and (key := (owner.key, owner.scope)) in small:
+                    if next(_saved_receipts([row], small[key]), None):
+                        ready.append(grouped[key])
+                        del small[key]
         if not ready:
             return []
         # Round-robin cursor, process-local and reset on restart: begin after the last served subject,
@@ -411,32 +441,9 @@ class SynthesisMixin:
         stored = await self.aload_reflections(lanlan_name, include_archived=True)
         existing_reflections = [row for row in stored if row.get('status') not in REFLECTION_TERMINAL_STATUSES]
         pending_ids = {f['id'] for f in unabsorbed}
-        def saved_receipts(rows):
-            for row in rows:
-                if row.get('status') in REFLECTION_TERMINAL_STATUSES and row.get('status') != 'promoted':
-                    continue
-                meta = row.get('_sync_metadata') or {}
-                marker = meta.get('synthesisBatchId') if isinstance(meta, dict) else None
-                if '_synthesis_sources' not in row and isinstance(marker, str) and marker.startswith('partial:v2:'):
-                    ids = row.get('source_fact_ids') or []
-                    if meta.get('evidenceReview') == 'supported' and not row.get('voided_at') and not is_permanently_suppressed(row):
-                        if 0 < len(ids) <= 20 and pending_ids.intersection(ids):
-                            yield row, ids, marker, None
-                        # A partial digest may predate the votes that extended this impression's citations.
-                        signals = set(meta.get('signalFactIds', []))
-                        original = [fid for fid in ids if fid not in signals]
-                        if 0 < len(original) <= 20 and len(original) < len(ids) and pending_ids.intersection(original):
-                            yield row, original, marker, None
-                    continue
-                proof = row.get('_synthesis_sources') or row.get('_mobile_batch_sources')
-                if proof:
-                    ids = [source[1] for source in proof]
-                    if pending_ids.intersection(ids) and _from_batch(row, _reflection_id_from_facts(sorted(ids)), mobile_batch_id(ids), proof):
-                        yield row, ids, None, proof
-
         async def recover_saved_locked(rows):
             incomplete = incomplete_synthesis_topics(rows)
-            for row, ids, marker, proof in saved_receipts(rows):
+            for row, ids, marker, proof in _saved_receipts(rows, pending_ids):
                 if marker:
                     if await self._fact_store.amark_partial_synthesis_locked(lanlan_name, ids, marker, memory_subject):
                         return True
@@ -458,8 +465,10 @@ class SynthesisMixin:
                     if not await self._fact_store.acheck_synthesis_sources_locked(lanlan_name, proof, memory_subject):
                         continue
                     from memory.scopes import entry_matches_subject
+                    owners = {fid: owner for owner, fid, _ in proof}
                     facts = {f['id']: f for f in await self._fact_store.aload_facts(lanlan_name)
-                             if isinstance(f, dict) and f.get('id') and entry_matches_subject(f, memory_subject)}
+                             if isinstance(f, dict) and f.get('id') and owners.get(f['id']) == (f.get('entity') or '')
+                             and entry_matches_subject(f, memory_subject)}
                     # A leftover already carried by this batch must not block newer batches.
                     if used is not None and not any(
                         (fact := facts.get(fid)) and not fact.get('absorbed')
@@ -487,10 +496,16 @@ class SynthesisMixin:
             return False
 
         # The first read is advisory. Hold both stores in sync order for the live receipt and fact check.
-        if any(saved_receipts(stored)):
+        if any(_saved_receipts(stored, pending_ids)):
             async with self._fact_store._get_persist_alock(lanlan_name), self._get_alock(lanlan_name):
                 if await recover_saved_locked(await self.aload_reflections(lanlan_name, include_archived=True)):
                     return []
+        distinct = {}
+        for fact in unabsorbed:
+            previous = distinct.get(fact['id'])
+            if previous is None or previous.get(SYNTHESIS_CARRIED_KEY) and not fact.get(SYNTHESIS_CARRIED_KEY):
+                distinct[fact['id']] = fact
+        unabsorbed = list(distinct.values())
         if _fresh_fact_count(unabsorbed) < MIN_FACTS_FOR_REFLECTION:
             return []
 
@@ -754,7 +769,7 @@ class SynthesisMixin:
             async with manager._get_alock(lanlan_name) if coverage else nullcontext():
                 if not await batch_still_pending():
                     return False
-                if coverage and not await self._acoverage_valid_locked(lanlan_name, coverage, memory_subject):
+                if coverage and not await self._acoverage_valid_locked(lanlan_name, coverage, memory_subject, updated_reflections):
                     return False
                 if updated_reflections is not None and not await self.asave_reflections(lanlan_name, updated_reflections):
                     return False
@@ -833,10 +848,19 @@ class SynthesisMixin:
             else:
                 # Terminal and cold records still own their IDs, although the active list omits them.
                 occupied = {row['id'] for row in await self._aload_reflections_full(lanlan_name) if isinstance(row.get('id'), str)}
-                cold = await cold_store.astatus(str(Path(self._reflections_path(lanlan_name)).parent), kind='reflection')
-                occupied.update(row['id'] for row in cold if isinstance(row.get('id'), str))
+                try:
+                    cold = await cold_store.astatus(str(Path(self._reflections_path(lanlan_name)).parent), kind='reflection')
+                except cold_store.ColdStoreUnreadable:
+                    cold = None
+                    logger.warning('[Reflection] Cold reflection index unreadable during synthesis; allocating fresh IDs')
+                else:
+                    occupied.update(row['id'] for row in cold if isinstance(row.get('id'), str))
+                retired_ids = set()
                 for reflection, text, restated, restatement_seen, supersedes in built:
                     # A revoked or imported primary still owns its ID even without a local source proof.
+                    if cold is None:
+                        from uuid import uuid4
+                        reflection['id'] = _reflection_id_from_facts([uuid4().hex])
                     while reflection['id'] in occupied:
                         reflection['id'] = _reflection_id_from_facts([reflection['id'], *(row[2] for row in sources)])
                     occupied.add(reflection['id'])
@@ -861,10 +885,20 @@ class SynthesisMixin:
                         and supersedes
                         and not awaits_user_signal(reflection)
                     ):
-                        self._retire_superseded_locked(
+                        retired_ids.update(self._retire_superseded_locked(
                             lanlan_name, reflection, supersedes, reflections,
                             now_iso, subject=memory_subject,
-                        )
+                        ))
+                if retired_ids and coverage:
+                    invalid = {fid for target, cited in coverage if target['kind'] == 'reflection'
+                               and target['id'] in retired_ids for fid in cited}
+                    coverage[:] = [(target, cited) for target, cited in coverage
+                                   if target['kind'] != 'reflection' or target['id'] not in retired_ids]
+                    supported = {fid for row in created for fid in row['source_fact_ids']}
+                    supported.update(fid for _, cited in coverage for fid in cited)
+                    used_ids.difference_update(invalid - supported)
+                    for row in created:
+                        row['_synthesis_used_ids'] = sorted(used_ids)
                 if len(created) > 1:
                     siblings = [[r['entity'], r['id']] for r in created]
                     for r in created:
@@ -1516,11 +1550,12 @@ class SynthesisMixin:
         key = covered_by.strip().strip('[]').strip()
         return key if key in candidates else None
 
-    async def _acoverage_valid_locked(self, lanlan_name, coverage, memory_subject):
+    async def _acoverage_valid_locked(self, lanlan_name, coverage, memory_subject, live=None):
         from memory.scopes import entry_matches_subject
         persona = await self._persona_manager._aensure_persona_locked(lanlan_name)
         hidden = self._persona_manager.retired_persona_hides(persona)
-        live = await self.aload_reflections(lanlan_name)
+        if live is None:
+            live = await self.aload_reflections(lanlan_name)
         for target, cited in coverage:
             if target['kind'] == 'persona':
                 section = persona.get(target['section']) or {}

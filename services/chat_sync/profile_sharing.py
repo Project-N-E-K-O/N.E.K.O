@@ -1,5 +1,5 @@
 """Reconcile role-level user-profile consent separately from static settings and memory."""
-import json
+from services.chat_sync.recent_protocol import canonical
 
 from memory.user_profile import character_profile_sharing_preference
 from utils.character_memory import character_config_mutation_lock
@@ -50,19 +50,23 @@ async def sync_profile_sharing(config, name, binding, request, commit):
     if known and head['revision'] < receipt['revision']:
         return
     edited = desired != (receipt['enabled'] if known else True)
+    wrote = False
     if edited and desired != head['enabled'] and (not desired or known and head['revision'] == receipt['revision']):
         if snapshot(await config.aload_characters()) != original:
             return
-        data = json.dumps({'baseRevision': head['revision'], 'enabled': desired}).encode()
+        data = canonical({'baseRevision': head['revision'], 'enabled': desired})
         head = checked(await request('PUT', path, data))
+        wrote = True
     latest = {'owner': owner, 'uid': uid, 'revision': head['revision'], 'enabled': head['enabled']}
     if (head['enabled'], latest) == original:
         return
     async with character_config_mutation_lock:
         characters = await config.aload_characters()
-        if snapshot(characters) != original:
+        current = snapshot(characters)
+        if current != original and (not wrote or current[1] != receipt):
             return
         role = characters['猫娘'][name]
-        set_reserved(role, 'share_user_profile', head['enabled'])
+        if current == original:
+            set_reserved(role, 'share_user_profile', head['enabled'])
         set_reserved(role, 'profile_sharing_receipt', latest)
         await commit(config.save_characters, characters)

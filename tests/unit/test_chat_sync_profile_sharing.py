@@ -26,6 +26,7 @@ async def test_mobile_disable_survives_restart_and_desktop_can_explicitly_reenab
         assert path.endswith(f'/{uid}/profile-sharing')
         if method == 'PUT':
             update = json.loads(body)
+            assert body == json.dumps(update, sort_keys=True, separators=(',', ':')).encode()
             assert update['baseRevision'] == head['revision']
             writes.append(update['enabled'])
             head.update(enabled=update['enabled'], revision=head['revision'] + 1)
@@ -83,3 +84,29 @@ async def test_import_waits_for_first_receipt_before_using_shared_profile(tmp_pa
     assert render() == ''
     await sync_profile_sharing(config, 'Cat', dict(owner_id='owner', character_uid=uid), request, commit)
     assert ('Shared hobby.' in render()) is enabled
+
+@pytest.mark.asyncio
+async def test_inflight_enable_preserves_newer_opt_out():
+    uid = 'a' * 32
+    head = {'enabled': False, 'revision': 1, 'ownerId': 'owner', 'characterSyncId': uid}
+    data = {'猫娘': {'Cat': {'_reserved': {'character_uid': uid, 'share_user_profile': True,
+            'profile_sharing_receipt': {'uid': uid, 'owner': 'owner', 'enabled': False, 'revision': 1}}}}}
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    config = SimpleNamespace(aload_characters=AsyncMock(side_effect=lambda: copy.deepcopy(data)), save_characters=data.update)
+
+    async def request(method, path, body):
+        if method == 'PUT':
+            enabled = json.loads(body)['enabled']
+            head.update(enabled=enabled, revision=head['revision'] + 1)
+            if enabled:
+                data['猫娘']['Cat']['_reserved']['share_user_profile'] = False
+        return dict(head)
+
+    async def commit(save, value):
+        save(value)
+
+    for _ in range(2):
+        await sync_profile_sharing(config, 'Cat', {'owner_id': 'owner', 'character_uid': uid}, request, commit)
+        assert not is_character_profile_shared(data, 'Cat')
+    assert not head['enabled'] and head['revision'] == 3

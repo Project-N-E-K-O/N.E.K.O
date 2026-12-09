@@ -251,21 +251,27 @@ class RecheckManualMixin:
 
         return await self._acheck_synthesis_facts_locked(name, [s[1] for s in sources], subject, matches,
                                                          mark=mark, require_unabsorbed=require_unabsorbed,
-                                                         used=used, batch_id=batch_id)
+                                                         used=used, batch_id=batch_id, entities={s[1]: s[0] for s in sources})
 
     async def amark_partial_synthesis_locked(self, name, ids, marker, subject):
         from memory.long_term_sync import matches_mobile_partial_synthesis
-        return await self._acheck_synthesis_facts_locked(
-            name, ids, subject, lambda rows: matches_mobile_partial_synthesis(rows, marker), mark=True)
+        def matches(rows):
+            chats = {chat for row in rows if len(row.get('source_message_ids') or ()) > 200
+                     for chat in row['source_message_ids']}
+            evidence = self._time_indexed.get_original_source_evidence(name, chats) if chats and self._time_indexed else None
+            return matches_mobile_partial_synthesis(rows, marker, evidence)
+
+        return await self._acheck_synthesis_facts_locked(name, ids, subject, matches, mark=True)
 
     async def _acheck_synthesis_facts_locked(self, name, source_ids, subject, matches, *, mark, require_unabsorbed=False,
-                                             used=None, batch_id=None):
+                                             used=None, batch_id=None, entities=None):
         ids = set(source_ids)
 
         def check() -> bool:
             with self._get_lock(name):
                 rows = [row for row in self._load_facts_locked(name)
                         if isinstance(row, dict) and _readable_fact_id(row) in ids
+                        and (entities is None or entities[row['id']] == (row.get('entity') or ''))
                         and entry_matches_subject(row, subject)]
                 if (not ids or len(ids) != len(source_ids) or len(rows) != len(ids)
                         or any(not isinstance(row.get('text'), str) or (require_unabsorbed and row.get('absorbed'))

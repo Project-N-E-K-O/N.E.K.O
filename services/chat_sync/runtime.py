@@ -790,6 +790,11 @@ class DesktopChatSyncRuntime:
             await asyncio.to_thread(self._commit_bound, binding, self.scheduler.request_check,
                                     ChatDomain(binding["owner_id"], binding["character_uid"]).key(), "model",
                                     fingerprint=presence)
+        if channel == 'pull' and getattr(self.profiles.adapter, 'config', None) is not None and self.recent_character_name:
+            await asyncio.to_thread(self._commit_bound, binding, self.scheduler.request_check,
+                                    ChatDomain(binding['owner_id'], binding['character_uid']).key(), 'profile_sharing',
+                                    verified_login=(binding['generation'], presence) if login_verified else None,
+                                    fingerprint=presence)
         if channel == 'pull' and self.long_term_memory is not None:
             await asyncio.to_thread(self._commit_bound, binding, self.scheduler.request_check,
                                     ChatDomain(binding['owner_id'], binding['character_uid']).key(), 'long_term',

@@ -149,7 +149,7 @@ def matches_synthesis_vote_score(start, score, old_supports, supports, confirmat
     return math.isclose(min(EVIDENCE_REINFORCEMENT_CAP, low + buttons * step), score, abs_tol=1e-9)
 
 
-def recovered_synthesis_evidence(row, facts):
+def recovered_synthesis_evidence(row, facts, *, projected_seeds=None):
     """Reprice the original seed once; later user signals have their own clocks and counters."""
     from config import EVIDENCE_REINFORCEMENT_CAP
     from memory.evidence import current_fact_source_counts
@@ -176,6 +176,8 @@ def recovered_synthesis_evidence(row, facts):
         return patch  # Old snapshots have no separate baseline to subtract from later votes.
     points = synthesis_seed([facts[fid] for fid in cited], scoped=bool(row.get('subject_kind')))
     before = saved_seed['points'] if saved_seed else row.get('reinforcement', 0)
+    if projected_seeds is not None and row.get('id') and row.get('entity'):
+        projected_seeds.setdefault(row['entity'], {})[row['id']] = {'ids': list(cited), 'points': points}
     if before != points:
         patch['_synthesis_seed'] = {'ids': list(cited), 'points': points}
         patch['reinforcement'] = points if pristine else min(EVIDENCE_REINFORCEMENT_CAP, (row.get('reinforcement') or 0) + (points - before))

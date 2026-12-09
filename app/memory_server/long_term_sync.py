@@ -987,10 +987,12 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
             # so whatever the merge kept from this device still differs from it and
             # the next capture uploads it; so do retirements the remote does not
             # carry as superseded yet.
+            published_seeds = {}
             native_entries = export_document(import_document(
                 remote['document'], existing, merged=True, source_evidence=source_evidence,
                 keep_unpublished_retirements=False, base_document=base_document, base_seeds=base_seeds,
-            ), remote['completedAt'], source_evidence=source_evidence)['entries']
+                merged_seeds=report.get('synthesisSeeds'),
+            ), remote['completedAt'], source_evidence=source_evidence, projected_seeds=published_seeds)['entries']
             from memory.archive_shards import (
                 FACT_ARCHIVE_DIRNAME,
                 MIGRATION_SENTINEL_FILENAME,
@@ -1021,7 +1023,8 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
                 # The mark is saved with the new base: if the process exits before the
                 # capture below is queued, the periodic check still finds it.
                 adapter.write_local(binding, epoch, pending=None, republish=unpublished, base={
-                    'revision': remote['revision'], 'document': remote['document'], 'nativeEntries': native_entries})
+                    'revision': remote['revision'], 'document': remote['document'], 'nativeEntries': native_entries,
+                    **({'synthesisSeeds': published_seeds} if published_seeds else {})})
                 _replace_fact_index(name, views)
                 runtime.fact_store._facts.pop(name, None)
                 runtime.persona_manager._personas.pop(name, None)

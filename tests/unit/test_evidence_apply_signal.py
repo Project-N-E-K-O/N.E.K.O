@@ -659,6 +659,20 @@ async def test_export_records_which_target_processed_a_native_fact_vote(tmp_path
     target['_sync_metadata'] = {'signalFactIds': old_ids}
     # A corroborating message after the decision must not become a second device's vote proof.
     views['facts'][0]['source_message_ids'].append('later')
+    views['facts'][0]['signal_processed'] = False
+    partial_doc = export_document(views, 99)
+    partial = partial_doc['entries']
+    assert not _find_by_id(partial, 'f')['metadata']['signalJudged']
+    assert _find_by_id(partial, 'target')['metadata']['signalVotes'][0]['sourceMessageIds'] == ['m1']
+    from copy import deepcopy
+    saved = deepcopy(views)
+    acknowledge_fact_votes(saved, partial_doc)
+    assert '_local_fact_votes' not in _find_by_id(saved['reflections'], 'target')
+    views['facts'][0]['signal_processed'] = True
+    from memory.long_term_sync import reconcile_fact_votes
+    complete = export_document(views, 100)
+    replay = reconcile_fact_votes(complete, views, {'document': partial_doc, 'nativeEntries': partial}, complete)
+    assert _find_by_id(replay['entries'], 'target')['metadata']['disputation'] == 1
     packet = export_document(views, 100)
     entries = packet['entries']
     assert _find_by_id(entries, 'target')['metadata'].get('signalFactIds') == [*old_ids[1:], 'f']
@@ -673,7 +687,8 @@ async def test_export_records_which_target_processed_a_native_fact_vote(tmp_path
 
 
 @pytest.mark.parametrize('same_time', [False, True])
-def test_reprice_surviving_native_vote_after_replaying_partial_sources_in_order(same_time):
+@pytest.mark.parametrize('rollback', [False, True])
+def test_reprice_surviving_native_vote_after_replaying_partial_sources_in_order(same_time, rollback):
     from memory.long_term_merge import merge_documents
     from memory.long_term_sync import acknowledge_fact_votes, reconcile_fact_votes
 
@@ -692,6 +707,9 @@ def test_reprice_surviving_native_vote_after_replaying_partial_sources_in_order(
     local = snapshot(3, sources)
     votes = {fid: {'id': fid, 'subject': 'master', 'at': at, 'field': 'reinforcement', 'amount': amount}
              for fid, at, amount in [('z-first', 10, 0.5), ('a-later', 10 if same_time else 20, 1)]}
+    if rollback:
+        votes['z-first'].update(order=1, at=50)
+        votes['a-later'].update(order=2, at=10)
     views = {'reflections': [{'id': 'r', 'entity': 'master', '_local_fact_votes': votes}], 'persona': {},
              'facts': [{'id': fid, 'entity': 'master', 'source_message_ids': messages} for fid, messages in sources]}
     repriced = {}
@@ -700,6 +718,23 @@ def test_reprice_surviving_native_vote_after_replaying_partial_sources_in_order(
     assert (meta['reinforcement'], meta['userFactReinforceCount']) == (2, 3)
     acknowledge_fact_votes(views, peer, repriced)
     assert {fid: vote['amount'] for fid, vote in views['reflections'][0]['_local_fact_votes'].items()} == {'z-first': 1}
+
+
+def test_reprice_with_missing_peer_target_uses_native_baseline():
+    from memory.long_term_sync import reconcile_fact_votes
+
+    target = {'kind': 'reflection', 'subject': 'master', 'id': 'r', 'text': 'Music'}
+    before = dict(target, metadata={'reinforcement': 2.75, 'userFactReinforceCount': 3})
+    local = dict(target, metadata={'reinforcement': 3, 'userFactReinforceCount': 5})
+    removed = {'kind': 'fact', 'subject': 'master', 'id': 'a', 'text': 'A', 'metadata': {'signalJudged': True}}
+    base = {'document': {'entries': []}, 'nativeEntries': [before]}
+    votes = {fid: {'id': fid, 'subject': 'master', 'at': i, 'field': 'reinforcement', 'amount': amount}
+             for i, (fid, amount) in enumerate([('a', 0.25), ('b', 0)])}
+    views = {'persona': {}, 'reflections': [{'id': 'r', 'entity': 'master', '_local_fact_votes': votes}]}
+    repriced = {}
+    result = reconcile_fact_votes({'entries': [local]}, views, base, {'entries': [removed]}, repriced=repriced)
+    assert result['entries'][0]['metadata'] == {'reinforcement': 3, 'userFactReinforceCount': 4}
+    assert repriced[(('reflection', 'master', 'r'), 'b')] == 0.25
 
 
 def test_expanding_a_previously_judged_fact_does_not_consume_an_independent_vote():
@@ -865,3 +900,23 @@ async def test_restored_mobile_chat_only_votes_once(tmp_path, next_id, votes):
         final, = await reflections.aload_reflections(role)
         actual = (judge.await_count, final['user_fact_reinforce_count'], final['reinforcement'])
         assert actual == (votes, votes, 1 + votes * 0.5)
+
+@pytest.mark.asyncio
+async def test_edit_at_last_supported_millisecond_preserves_new_wording(tmp_path):
+    _, _, _, engine, _ = _install(str(tmp_path))
+    last = '9999-12-31T23:59:59.999000'
+    await engine.asave_reflections('Neko', [{'id': 'tea', 'entity': 'master', 'status': 'confirmed',
+                                            'text': 'Green tea', 'created_at': last}])
+    await engine.amanual_review_reflection('Neko', 'tea', 'edit', edited_text='Black tea')
+    row = _find_by_id(await engine.aload_reflections('Neko'), 'tea')
+    assert row['text'] == 'Black tea' and row['updated_at'] == last
+
+
+def test_export_freezes_legacy_vote_before_native_evidence_grows_again():
+    from memory.long_term_sync import export_document
+    views = {'facts': [{'id': 'old', 'text': 'Tea', 'entity': 'master',
+                        'source_message_ids': ['first', 'later'], '_sync_metadata': {'sourceMessageIds': ['first']}}],
+             'archive': [], 'reflections': [], 'persona': {'master': {'facts': [
+                 {'id': 'target', 'text': 'Likes tea', '_sync_metadata': {'signalFactIds': ['old']}}]}}}
+    meta = _find_by_id(export_document(views, 100)['entries'], 'target')['metadata']
+    assert meta['signalVotes'] == [{'subject': 'master', 'factId': 'old', 'sourceMessageIds': ['first']}]

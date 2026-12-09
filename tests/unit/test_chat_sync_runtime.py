@@ -2732,5 +2732,10 @@ async def test_idle_peer_observes_contributor_profile_consent_after_upgrade(tmp_
         await runtime.scheduler_tick()
         await runtime._flights["profile_sharing"]
         assert sum(r.url.path.endswith("/profile-sharing") for r in remote.requests) == 1
+        await runtime._hint_check(runtime.state.binding(UID), await runtime.session_presence_provider(),
+                                  runtime.writer.epoch(), "pull", wake=False)
+        await runtime.scheduler_tick()
+        await runtime._flights["profile_sharing"]
+        assert sum(r.url.path.endswith("/profile-sharing") for r in remote.requests) == 2
     finally:
         await runtime.close()

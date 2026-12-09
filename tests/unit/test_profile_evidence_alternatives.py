@@ -182,3 +182,16 @@ async def test_two_independent_reasons_establish_the_same_interest(tmp_path, mon
     # Peer: "Did I tell you that I like woodcuts?"
     assert (next_reason if withdraw_newer else first_reason) not in render()
     assert "Woodcuts" in render()
+
+
+@pytest.mark.parametrize("known_count", [6, 7])
+def test_profile_citation_limit_counts_resolved_evidence(known_count):
+    from memory.user_profile import UserProfileStore, _empty_profile
+    known = {f"ev_{i}": [f"source_{i}"] for i in range(known_count)}
+    op = {"section": "identity", "op": "add", "text": "Makes miniature books.",
+          "evidence_ids": ["unknown", *known]}
+    profile = _empty_profile()
+    counts = UserProfileStore._apply_ops_to_profile(profile, [op], allowed_ops=frozenset({"add"}),
+                                                    evidence_id_to_source_keys=known, now=1)
+    assert counts["added"] == (known_count == 6)
+    assert counts["rejected"] == (known_count > 6)

@@ -450,7 +450,12 @@ class EvidenceFlowMixin:
                 from memory.temporal import _parse_iso_safe, to_naive_local
                 previous = to_naive_local(_parse_iso_safe(entry.get("updated_at") or entry.get("created_at")))
                 # Settings backups order edits at millisecond precision, including after a clock rollback.
-                rewrite_at = max(now, previous + timedelta(milliseconds=1)).isoformat() if previous else now_iso
+                if previous is None:
+                    rewrite_at = now_iso
+                else:
+                    latest = datetime.max.replace(microsecond=999000)
+                    next_version = latest if previous >= latest else previous + timedelta(milliseconds=1)
+                    rewrite_at = max(now, next_version).isoformat()
 
             def _apply_text_edit(target: dict) -> None:
                 if not text_changed or cleaned is None:

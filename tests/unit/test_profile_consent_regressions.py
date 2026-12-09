@@ -41,7 +41,8 @@ async def receipt(roles, runtime, enabled):
 
 
 @pytest.mark.asyncio
-async def test_paused_pre_upgrade_contributor_waits_for_first_read(tmp_path):
+@pytest.mark.parametrize('recover', [False, True])
+async def test_paused_pre_upgrade_contributor_waits_for_first_read(tmp_path, recover):
     roles, store = old_profile(tmp_path)
     runtime, _, _ = setup_runtime(tmp_path)
     render = lambda: store.render_for_dialog("en", character_name="Peer", characters_data=roles)
@@ -54,6 +55,10 @@ async def test_paused_pre_upgrade_contributor_waits_for_first_read(tmp_path):
         await runtime.pause(UID)
         grant = runtime.state.binding(UID)
         assert not grant["enabled"] and grant["binding_id"]
+        if recover:
+            # Writer recovery keeps the owner association and clears the obsolete grant.
+            with runtime.state._connect() as connection:
+                connection.execute("UPDATE sync_bindings SET binding_id=NULL")
         # Peer: "What hobbies have I told you about?"
         before_read = render()
         await receipt(roles, runtime, False)
