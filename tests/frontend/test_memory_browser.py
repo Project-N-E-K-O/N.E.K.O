@@ -8,7 +8,6 @@ from pathlib import Path
 from playwright.sync_api import BrowserContext, Page, expect
 
 from utils.file_utils import atomic_write_json
-from utils.storage_policy import save_storage_policy
 
 
 def test_recent_sync_notification_refreshes_saved_view_and_preserves_dirty_draft(mock_page, running_server, seed_memory_file):
@@ -317,13 +316,6 @@ def _run_and_observe_row_exit(
 def seed_memory_file(clean_user_data_dir, running_server):
     """Create a seed memory file in the test memory directory."""
     app_root = Path(clean_user_data_dir) / "N.E.K.O"
-    save_storage_policy(
-        None,
-        selected_root=app_root,
-        anchor_root=app_root,
-        selection_source="test",
-    )
-
     memory_dir = app_root / "memory"
     memory_dir.mkdir(parents=True, exist_ok=True)
     catgirl_dir = memory_dir / "测试猫娘"
@@ -5243,13 +5235,6 @@ def _write_memo_seed(clean_user_data_dir, divider: str):
     `divider` is the complete separator fragment between the body and older section (including surrounding newlines), so the test
     covers spacing variations an LLM might produce (missing blank lines / extra blank lines / multiple hyphens)."""
     app_root = Path(clean_user_data_dir) / "N.E.K.O"
-    save_storage_policy(
-        None,
-        selected_root=app_root,
-        anchor_root=app_root,
-        selection_source="test",
-    )
-
     memory_dir = app_root / "memory"
     memory_dir.mkdir(parents=True, exist_ok=True)
     catgirl_dir = memory_dir / "测试猫娘"
@@ -5280,6 +5265,17 @@ def _write_memo_seed(clean_user_data_dir, divider: str):
 def seed_memory_file_with_older_divider(clean_user_data_dir, running_server):
     """Seed file: the memo uses the canonical `\\n\\n---\\n\\n` divider (the LLM strictly follows the prompt's format)."""
     return _write_memo_seed(clean_user_data_dir, "\n\n---\n\n")
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("seed_fixture", ["seed_memory_file", "seed_memory_file_with_older_divider"])
+def test_memory_seed_uses_the_ready_browser_policy(clean_user_data_dir, request, seed_fixture):
+    policy_path = Path(clean_user_data_dir) / "N.E.K.O" / "state" / "storage_policy.json"
+    initial_policy = policy_path.read_bytes()
+    assert json.loads(initial_policy)["first_run_completed"] is True
+    memory_file = request.getfixturevalue(seed_fixture)
+    assert memory_file.is_file()
+    assert policy_path.read_bytes() == initial_policy
 
 
 @pytest.mark.frontend
