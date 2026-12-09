@@ -119,6 +119,22 @@ def test_a_list_that_did_not_change_since_the_revision_asked_with_is_not_read_ag
     assert len(read_team_tasks(path, "made-up")["tasks"]) == 3
 
 
+def test_a_list_written_anew_as_large_and_at_the_same_time_is_not_taken_as_unchanged(tmp_path):
+    path = tmp_path / TASKS_FILENAME
+    store = _board(path)
+    store.create(subject="Task A")
+    first = read_team_tasks(path)
+    stamp = path.stat()
+
+    store.update(task_id="1", subject="Task B")
+    # As large as before, and as the clock of a coarse file system would have it, written at the same time.
+    assert path.stat().st_size == stamp.st_size
+    os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+
+    again = read_team_tasks(path, first["revision"])
+    assert "unchanged" not in again and again["tasks"][0]["subject"] == "Task B"
+
+
 def test_a_list_that_is_not_there_or_is_empty_has_no_tasks(tmp_path):
     path = tmp_path / TASKS_FILENAME
     assert read_team_tasks(path) == NOTHING

@@ -585,8 +585,8 @@ def read_team_tasks(path: Path, known_revision: str | None = None) -> dict[str, 
     and ``TEAM_TASKS_DESCRIPTION_MAX_TOKENS``; ``description_cut`` says the
     description was. ``updated_at`` is when the file was last written.
 
-    ``revision`` stands for the file as it was read (when it was last
-    written, and how large it is). A page that shows the list asks again
+    ``revision`` stands for the file as it was read (which file it is,
+    when it was last written, and how large it is). A page that shows the list asks again
     every few seconds with the revision it has (``known_revision``) and is
     told ``{"revision", "unchanged": True}`` while the file is the same:
     nothing of it is read or put together again then.
@@ -619,7 +619,8 @@ def read_team_tasks(path: Path, known_revision: str | None = None) -> dict[str, 
                 return nothing
             if stat.st_size > most_bytes:
                 return nothing
-            revision = f"{stat.st_mtime_ns}.{stat.st_size}"
+            # The file is replaced whole on each write: which file it is tells a write apart where the time and the size do not.
+            revision = f"{stat.st_dev}.{stat.st_ino}.{stat.st_mtime_ns}.{stat.st_size}"
             if known_revision is not None and known_revision == revision:
                 return {"revision": revision, "unchanged": True}
             chunks: list[bytes] = []
