@@ -1879,6 +1879,42 @@ async def test_pr_worktree_shutdown_leaves_reservation_with_pending_cleanup(
         await host.shutdown()
 
 
+async def test_pr_worktree_shutdown_persists_pending_repair_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    host = make_host(tmp_path, decision_llm=FakeDecisionLLM())
+    workdir = tmp_path / "review-worktree"
+    workdir.mkdir()
+    previous_head, head = "a" * 40, "b" * 40
+    try:
+        commission, _ = await host.ledger.create(
+            lanlan_name="Lan", title="Fix CI", dispatch_text="Fix CI", user_text="Fix CI",
+            source="task_agent", route="task_agent", workdir=str(workdir),
+        )
+        tree = await host.ledger.add_tree(
+            id="review-worktree", project_dir=str(tmp_path), path=str(workdir), workdir=str(workdir),
+            commission_id=commission.id, state="pr_open", pr_repository="github.com/acme/demo",
+            pr_url="https://github.com/acme/demo/pull/27", pr_auto_repair=1, pr_last_auto_repair_head=previous_head,
+        )
+
+        async def unavailable_recording(_row: Any, _head: str) -> None:
+            raise sqlite3.OperationalError("test repair marker write failed")
+
+        with monkeypatch.context() as unavailable_ledger:
+            unavailable_ledger.setattr(host.ledger, "record_pr_auto_repair_head", unavailable_recording)
+            await host.task_agents._record_pr_repair_head(tree, head)
+        assert (await host.ledger.get_tree(tree.id)).pr_last_auto_repair_head == previous_head
+    finally:
+        await host.shutdown()
+
+    restarted = make_host(tmp_path, decision_llm=FakeDecisionLLM())
+    try:
+        saved = await restarted.ledger.get_tree(tree.id)
+        assert saved is not None and saved.pr_last_auto_repair_head == head
+    finally:
+        await restarted.shutdown()
+
+
 async def test_console_land_route_supports_branch_and_rejects_bad_strategy(tmp_path: Path) -> None:
     repo = _make_repo(tmp_path / "repo")
     host = make_host(tmp_path / "data", None, task_agent_model=fake_model, decision_llm=FakeDecisionLLM())

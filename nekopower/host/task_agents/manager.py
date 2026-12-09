@@ -8603,6 +8603,8 @@ class TaskAgentManager(
         await self._settle_at_close(TURNS_OWED_CLOSE_WAIT_SECONDS)
         # Likewise what requests used that the ledger did not take.
         await self._settle_usage()
+        # The PR watcher has stopped, and the ledger is still open for a final retry.
+        await self._flush_pr_repair_heads()
 
     def _owe_what_is_left(self) -> None:
         """Keep, as the host shuts down, what the senders of notes are still to be told of.

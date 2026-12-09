@@ -1317,6 +1317,10 @@ class TreeWork:
             if self._pending_pr_repair_heads.get(tree.id) is pending:
                 del self._pending_pr_repair_heads[tree.id]
 
+    async def _flush_pr_repair_heads(self) -> None:
+        for pending in tuple(self._pending_pr_repair_heads.values()):
+            await self._write_pr_repair_head(pending)
+
     async def _waits_in_tree(self) -> set[str]:
         """Return the commissions whose changes wait in a worktree for the user to decide on; empty where that cannot be read."""
         try:
@@ -4038,8 +4042,7 @@ class TreeWork:
 
     async def refresh_pr_worktrees(self, *, guard: PRRepairGuard | None = None) -> None:
         """Refresh PR states and resume one repair per delivered head when allowed."""
-        for pending in tuple(self._pending_pr_repair_heads.values()):
-            await self._write_pr_repair_head(pending)
+        await self._flush_pr_repair_heads()
         for row in await self._ledger.trees(states=(TREE_WAITING_FOR_PR,)):
             try:
                 status = await self.worktrees.pull_request_status(row.pr_url)
