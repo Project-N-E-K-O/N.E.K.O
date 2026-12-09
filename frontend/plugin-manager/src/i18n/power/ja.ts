@@ -6,6 +6,7 @@ const messages: PowerMessages = {
   errors: {
     bad_pr_delivery: '有効な Git リモートとベースブランチを入力してください。',
     pr_delivery_needs_workdir: 'PR での納品を有効にするには、先にプロジェクトフォルダーを設定してください。',
+    pr_review_feedback_unavailable: 'GitHub のレビューコメントを一時的に取得できません。しばらくしてから再試行してください。',
     pr_repair_unavailable: '元の PR が開いており、送信済みのコミットに失敗したチェックか対応が必要なレビューコメントがあることを確認してください。',
     pr_update_closed: '元の PR はクローズされました。未反映の変更があれば、保持された作業ツリーを開いて確認できます。',
     pr_update_merged: '元の PR はマージされました。未反映の変更があれば、保持された作業ツリーを開いて確認できます。',

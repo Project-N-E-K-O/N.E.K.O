@@ -13,6 +13,7 @@ const messages = {
   errors: {
     bad_pr_delivery: 'Enter a valid Git remote and base branch.',
     pr_delivery_needs_workdir: 'Set a project folder before enabling PR delivery.',
+    pr_review_feedback_unavailable: 'GitHub review feedback is temporarily unavailable. Try again shortly.',
     pr_repair_unavailable: 'The original PR must still be open, with failing checks or review feedback on the delivered commit.',
     pr_update_closed: 'The original PR was closed. Open the worktree to review any changes that were kept locally.',
     pr_update_merged: 'The original PR was merged. Open the worktree to review any changes that were kept locally.',

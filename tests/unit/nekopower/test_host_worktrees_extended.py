@@ -848,6 +848,7 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
     head_override = ""
     feedback_url = f"{pr_url}#discussion_r123"
     review_open = repair == "review_feedback"
+    review_unavailable = False
 
     async def read_pr_status(url: str) -> dict[str, Any]:
         assert url == pr_url
@@ -863,8 +864,10 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
     monkeypatch.setattr(manager, "_git", local_transport)
     monkeypatch.setattr(manager, "_find_existing_pr_with_gh", find_pr)
     monkeypatch.setattr(manager, "_create_pr_with_gh", create_pr)
-    async def read_feedback(url: str, head: str) -> tuple[str, ...]:
+    async def read_feedback(url: str, head: str) -> tuple[str, ...] | None:
         assert url == pr_url
+        if review_unavailable:
+            return None
         return (feedback_url,) if review_open and head == failed_head else ()
 
     monkeypatch.setattr(manager, "pull_request_status", read_pr_status)
@@ -993,6 +996,13 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
                 expected_reason = "pr_review_feedback" if review_open else "pr_checks_failed"
                 assert (await host.ledger.get_tree(tree.id)).reason == expected_reason
                 if review_open:
+                    review_unavailable = True
+                    await host.task_agents.refresh_pr_worktrees()
+                    assert (await host.ledger.get_tree(tree.id)).reason == expected_reason
+                    unavailable = await client.post(repair_url, headers=headers)
+                    assert unavailable.status_code == 409
+                    assert unavailable.json()["detail"]["code"] == "pr_review_feedback_unavailable"
+                    review_unavailable = False
                     review_open = False
                     assert (await client.post(repair_url, headers=headers)).status_code == 409
                     await host.task_agents.refresh_pr_worktrees()

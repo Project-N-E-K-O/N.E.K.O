@@ -6,6 +6,7 @@ const messages: PowerMessages = {
   errors: {
     bad_pr_delivery: 'Introduce un remoto de Git y una rama base válidos.',
     pr_delivery_needs_workdir: 'Configura una carpeta de proyecto antes de habilitar la entrega por PR.',
+    pr_review_feedback_unavailable: 'Los comentarios de revisión de GitHub no están disponibles temporalmente. Vuelve a intentarlo en unos instantes.',
     pr_repair_unavailable: 'El PR original debe seguir abierto y el commit enviado debe tener comprobaciones fallidas o comentarios de revisión pendientes.',
     pr_update_closed: 'Se cerró el PR original. Si quedan cambios locales, abre el árbol de trabajo conservado para revisarlos.',
     pr_update_merged: 'Se fusionó el PR original. Si quedan cambios locales, abre el árbol de trabajo conservado para revisarlos.',
