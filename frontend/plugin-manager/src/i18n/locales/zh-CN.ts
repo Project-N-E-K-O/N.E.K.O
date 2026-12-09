@@ -1328,6 +1328,7 @@ export default {
     }
   },
   app: {
+    brand: '喵能力',
     titleSuffix: 'N.E.K.O 喵能力'
   },
   tutorial: {

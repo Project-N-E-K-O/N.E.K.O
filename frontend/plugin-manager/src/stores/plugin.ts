@@ -220,39 +220,43 @@ export const usePluginStore = defineStore('plugin', () => {
     let settled = false
     let request!: Promise<void>
     request = (async () => {
+      let superseded = false
       try {
         const response = await getPluginSummaries(requestLocale, options.preserveMessagesOn404
           ? { preserveMessagesOn404: true }
           : undefined)
         if (seq !== fetchSummariesSeq) {
-          await settleSupersededSummary(seq, request)
-          return
+          superseded = true
+        } else {
+          const nextSummaries = (response.plugins || []).map((plugin) => {
+            const saved = confirmedAutoStart.get(plugin.id)
+            return saved && saved.seq > savesBefore ? withConfirmedAutoStart(plugin, saved.value) : plugin
+          })
+          // Removal also fences reads issued while this summary was in flight.
+          // Live plugins still use the original read ticket below.
+          prunePluginCaches(new Set(nextSummaries.map(plugin => plugin.id)), ++statusReadSequence)
+          nextSummaries.forEach(plugin => recordMetadataStatus(plugin, statusTicket))
+          pluginSummaries.value = reconcilePluginSnapshot(pluginSummaries.value, nextSummaries)
+          pluginSummarySnapshotLoaded.value = true
+          pluginSummaryFetchedAt.value = Date.now()
+          pluginSummaryFetchedLocale.value = requestLocale
+          latestSummariesRefresh = { seq, status: 'applied' }
         }
-        const nextSummaries = (response.plugins || []).map((plugin) => {
-          const saved = confirmedAutoStart.get(plugin.id)
-          return saved && saved.seq > savesBefore ? withConfirmedAutoStart(plugin, saved.value) : plugin
-        })
-        // Removal also fences reads issued while this summary was in flight.
-        // Live plugins still use the original read ticket below.
-        prunePluginCaches(new Set(nextSummaries.map(plugin => plugin.id)), ++statusReadSequence)
-        nextSummaries.forEach(plugin => recordMetadataStatus(plugin, statusTicket))
-        pluginSummaries.value = reconcilePluginSnapshot(pluginSummaries.value, nextSummaries)
-        pluginSummarySnapshotLoaded.value = true
-        pluginSummaryFetchedAt.value = Date.now()
-        pluginSummaryFetchedLocale.value = requestLocale
-        latestSummariesRefresh = { seq, status: 'applied' }
       } catch (err) {
         if (seq === fetchSummariesSeq) {
           latestSummariesRefresh = { seq, status: 'failed', error: err }
           throw err
         }
-        await settleSupersededSummary(seq, request)
+        superseded = true
       } finally {
         settled = true
         if (seq === fetchSummariesSeq) {
           pendingFetchSummaries = null
           pendingFetchSummariesLocale = null
         }
+      }
+      if (superseded) {
+        await settleSupersededSummary(seq, request)
       }
     })()
     if (!settled && seq === fetchSummariesSeq) {

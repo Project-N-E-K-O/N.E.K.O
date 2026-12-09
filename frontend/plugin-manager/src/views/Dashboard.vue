@@ -217,7 +217,7 @@
           </div>
 
           <div
-            v-if="pluginDataError"
+            v-if="pluginDataError && !pluginDataLoading"
             class="health-line health-line--error"
             role="status"
           >
@@ -318,6 +318,7 @@ const serverInfoError = ref(false)
 const initialSnapshotsReady = Boolean(
   pluginStore.pluginSummarySnapshotLoaded && pluginStore.pluginStatusSnapshotLoaded,
 )
+const pluginSummariesLoaded = ref(Boolean(pluginStore.pluginSummarySnapshotLoaded))
 const pluginDataLoaded = ref(initialSnapshotsReady)
 const pluginDataLoading = ref(!initialSnapshotsReady)
 const pluginDataError = ref(false)
@@ -474,6 +475,10 @@ const pluginNameById = computed(() => {
   return map
 })
 
+const summariesReady = computed(
+  () => pluginSummariesLoaded.value || pluginStore.pluginSummarySnapshotLoaded,
+)
+
 const topConsumers = computed(() => {
   const list = Array.isArray(metricsStore.allMetrics) ? metricsStore.allMetrics : []
   return list
@@ -487,7 +492,7 @@ const topConsumers = computed(() => {
     .map((item) => {
       const cpu = sanitizeNonNegative(item.cpu_percent)
       const mem = sanitizeNonNegative(item.memory_mb)
-      const known = pluginNameById.value.has(item.plugin_id)
+      const known = !summariesReady.value || pluginNameById.value.has(item.plugin_id)
       return {
         pluginId: item.plugin_id,
         known,
@@ -536,6 +541,8 @@ async function fetchPluginData(force = false) {
   if (summaryResult.status === 'rejected') {
     summariesOk = false
     console.warn('Dashboard plugin list refresh failed:', summaryResult.reason)
+  } else {
+    pluginSummariesLoaded.value = true
   }
   let statusOk = true
   if (statusResult.status === 'rejected') {
@@ -544,7 +551,19 @@ async function fetchPluginData(force = false) {
   } else if (statusResult.value === 'failed') {
     statusOk = false
   } else if (statusResult.value === 'superseded' && !pluginStore.pluginStatusSnapshotLoaded) {
-    statusOk = false
+    // A concurrent single-plugin mutation clears `pluginStatusSnapshotLoaded` and supersedes
+    // our full snapshot query; issue one forced full retry to recover the complete status map.
+    try {
+      const retryResult = await pluginStore.fetchPluginStatus(undefined, true)
+      if (dashboardDisposed || seq !== pluginLoadSeq) return
+      statusOk =
+        retryResult === 'applied' ||
+        (retryResult === 'superseded' && pluginStore.pluginStatusSnapshotLoaded)
+    } catch (err) {
+      if (dashboardDisposed || seq !== pluginLoadSeq) return
+      statusOk = false
+      console.warn('Dashboard plugin status retry failed:', err)
+    }
   }
   pluginDataLoading.value = false
   if (summariesOk && statusOk) {

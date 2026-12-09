@@ -1328,6 +1328,7 @@ export default {
     }
   },
   app: {
+    brand: '냥파워',
     titleSuffix: 'N.E.K.O 냥파워'
   },
   tutorial: {

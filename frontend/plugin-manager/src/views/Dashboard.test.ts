@@ -314,16 +314,48 @@ describe('Dashboard.vue (4A briefing layout)', () => {
     expect(emptyRoot.querySelector('.health-line--empty')?.textContent).toContain('common.noData')
     expect(emptyRoot.textContent).not.toContain('dashboard.allRunningWell')
 
-    // 2. Failed plugin status load: shows error state instead of green healthy hint
+    // 2. Failed plugin status load: shows error state instead of green healthy hint,
+    // and hides the stale error line while a manual retry is in flight.
     setPlugins([{ id: 'alpha', name: 'Alpha', status: 'running' }])
     pluginStoreState.fetchPluginStatus.mockResolvedValueOnce('failed')
     const failedRoot = await mountDashboard()
     expect(failedRoot.querySelector('.health-line--error')?.textContent).toContain('messages.fetchFailed')
     expect(failedRoot.textContent).not.toContain('dashboard.allRunningWell')
 
-    // 2b. Superseded full status load without an applied full snapshot: does not claim healthy
+    let resolveRetryStatus!: (v: 'applied') => void
+    pluginStoreState.fetchPluginStatus.mockImplementationOnce(
+      () => new Promise<'applied'>((resolve) => { resolveRetryStatus = resolve }),
+    )
+    ;(failedRoot.querySelector('.dashboard-hero__refresh') as HTMLButtonElement).click()
+    await flush()
+    expect(failedRoot.querySelector('.health-line--loading')?.textContent).toContain('common.loading')
+    expect(failedRoot.querySelector('.health-line--error')).toBeNull()
+    resolveRetryStatus('applied')
+    await flush()
+    expect(failedRoot.querySelector('.health-line--error')).toBeNull()
+    expect(failedRoot.querySelector('.health-line__text')?.textContent?.trim()).toBe(
+      'dashboard.allRunningWell',
+    )
+
+    // 2b. Superseded full status load without an applied full snapshot: retries once cleanly
     reactivePluginStore.pluginStatusSnapshotLoaded = false
-    pluginStoreState.fetchPluginStatus.mockResolvedValueOnce('superseded')
+    pluginStoreState.fetchPluginStatus.mockClear()
+    pluginStoreState.fetchPluginStatus
+      .mockResolvedValueOnce('superseded')
+      .mockResolvedValueOnce('applied')
+    const supersededRecoveredRoot = await mountDashboard()
+    expect(pluginStoreState.fetchPluginStatus).toHaveBeenCalledTimes(2)
+    expect(pluginStoreState.fetchPluginStatus).toHaveBeenNthCalledWith(2, undefined, true)
+    expect(supersededRecoveredRoot.querySelector('.health-line--error')).toBeNull()
+    expect(supersededRecoveredRoot.querySelector('.health-line__text')?.textContent?.trim()).toBe(
+      'dashboard.allRunningWell',
+    )
+
+    // 2b-fail. If the forced full retry also fails or stays unloaded, surface error and do not claim healthy
+    reactivePluginStore.pluginStatusSnapshotLoaded = false
+    pluginStoreState.fetchPluginStatus
+      .mockResolvedValueOnce('superseded')
+      .mockResolvedValueOnce('superseded')
     const supersededUnloadedRoot = await mountDashboard()
     expect(supersededUnloadedRoot.querySelector('.health-line--error')?.textContent).toContain(
       'messages.fetchFailed',
@@ -359,10 +391,19 @@ describe('Dashboard.vue (4A briefing layout)', () => {
     expect(faultRows[1]?.textContent).toContain('Missing Source')
     expect(faultRows[1]?.textContent).toContain('status.sourceMissing')
 
-    // 4. Unknown plugin_id in metrics renders non-interactive row without dead link navigation
-    setPlugins([{ id: 'known', name: 'Known Plugin', status: 'running' }])
+    // 4. Unknown plugin_id stays clickable while summaries are pending, then downgrades to static once summaries load
+    setPlugins([])
     reactiveMetricsStore.allMetrics = [makeMetric('orphan-id', 9.9, 128)]
+    let resolveOrphanSummaries!: () => void
+    pluginStoreState.fetchPluginSummaries.mockImplementationOnce(
+      () => new Promise<void>((resolve) => { resolveOrphanSummaries = resolve }),
+    )
     const orphanRoot = await mountDashboard()
+    expect(orphanRoot.querySelector('button.consumer-row')?.textContent).toContain('orphan-id')
+    expect(orphanRoot.querySelector('div.consumer-row--static')).toBeNull()
+    setPlugins([{ id: 'known', name: 'Known Plugin', status: 'running' }])
+    resolveOrphanSummaries()
+    await flush()
     expect(orphanRoot.querySelector('button.consumer-row')).toBeNull()
     expect(orphanRoot.querySelector('div.consumer-row--static')?.textContent).toContain('orphan-id')
 

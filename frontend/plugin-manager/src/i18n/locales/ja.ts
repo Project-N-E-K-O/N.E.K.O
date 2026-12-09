@@ -1328,6 +1328,7 @@ export default {
     }
   },
   app: {
+    brand: 'にゃんパワー',
     titleSuffix: 'N.E.K.O にゃんパワー'
   },
   tutorial: {

@@ -119,6 +119,38 @@ describe('plugin store registry refresh policy', () => {
     expect(store.pluginSummarySnapshotLoaded).toBe(false)
   })
 
+  it('propagates the replacing summary failure directly instead of re-settling against a third refresh', async () => {
+    let completeA!: (value: any) => void
+    let failB!: (reason: Error) => void
+    let completeC!: (value: any) => void
+    vi.mocked(getPluginSummaries)
+      .mockImplementationOnce(() => new Promise(resolve => { completeA = resolve }))
+      .mockImplementationOnce(() => new Promise((_, reject) => { failB = reject }))
+      .mockImplementationOnce(() => new Promise(resolve => { completeC = resolve }))
+    const store = usePluginStore()
+
+    const reqA = store.fetchPluginSummaries()
+    locale.value = 'en-US'
+    const reqB = store.fetchPluginSummaries(true)
+
+    // A settles first and awaits B.
+    completeA({ plugins: [plugin('stale-a')] })
+    await Promise.resolve()
+
+    // B fails while it is still the latest request; once B settles, a third refresh C starts.
+    // A must propagate B's rejection immediately instead of re-entering catch and awaiting C.
+    failB(new Error('b failed'))
+    await Promise.resolve()
+    locale.value = 'ja'
+    const reqC = store.fetchPluginSummaries(true)
+
+    await expect(reqB).rejects.toThrow('b failed')
+    await expect(reqA).rejects.toThrow('b failed')
+
+    completeC({ plugins: [plugin('fresh-c')], message: '' })
+    await expect(reqC).resolves.toBeUndefined()
+  })
+
   it('waits for an in-flight registry sync instead of rejecting superseded summary requests as failed', async () => {
     let completeOld!: (value: any) => void
     let completeLang!: (value: any) => void

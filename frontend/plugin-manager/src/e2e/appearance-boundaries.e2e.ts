@@ -1358,6 +1358,10 @@ for (const locale of ['ru', 'ja'] as const) {
                 )
                 return rightEdge > sidebar.getBoundingClientRect().right + 1
               })(),
+              titlebarBrandTruncated: (() => {
+                const text = document.querySelector('.titlebar-text') as HTMLElement | null
+                return text ? text.scrollWidth > text.clientWidth + 1 : true
+              })(),
             }))
           ).toEqual({
             docOverflow: 0,
@@ -1365,6 +1369,7 @@ for (const locale of ['ru', 'ja'] as const) {
             segmentedOverflow: false,
             cardOverflow: false,
             titlebarSeamOverflow: false,
+            titlebarBrandTruncated: false,
           })
 
           // Switch to List layout and confirm list rows stay inside viewport width.
@@ -1465,6 +1470,44 @@ test.describe('round-2 polish anti-mutation contracts (zh-CN)', () => {
       await page.setViewportSize({ width: 1280, height: 900 })
       await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
       await expect(page.locator('.plugin-card')).toHaveCount(8)
+
+      // Top titlebar: concise brand without N.E.K.O. prefix, zero truncation, and all 6 top-right buttons
+      // conform to the repo-wide ghost `.nk-winbtn` spec (30x30 circles, transparent/borderless at rest, 6px gap).
+      const titlebarAudit = await page.evaluate(() => {
+        const text = document.querySelector('.titlebar-text') as HTMLElement | null
+        const headerActions = document.querySelector('.window-titlebar .header__actions') as HTMLElement | null
+        const controls = document.querySelector('.window-titlebar .titlebar-controls') as HTMLElement | null
+        const buttons = [
+          ...document.querySelectorAll('.window-titlebar .header__actions button, .window-titlebar .titlebar-controls button'),
+        ]
+        return {
+          brandText: text?.textContent?.trim() ?? '',
+          brandTruncated: text ? text.scrollWidth > text.clientWidth + 1 : true,
+          headerGap: headerActions ? getComputedStyle(headerActions).columnGap : '',
+          controlsGap: controls ? getComputedStyle(controls).columnGap : '',
+          buttonCount: buttons.length,
+          allGhostWinbtn: buttons.every((btn) => {
+            const cs = getComputedStyle(btn)
+            const rect = btn.getBoundingClientRect()
+            return (
+              btn.classList.contains('nk-winbtn') &&
+              Math.round(rect.width) === 30 &&
+              Math.round(rect.height) === 30 &&
+              cs.backgroundColor === 'rgba(0, 0, 0, 0)' &&
+              cs.borderTopWidth === '0px' &&
+              parseFloat(cs.borderTopLeftRadius) >= 15
+            )
+          }),
+        }
+      })
+      expect(titlebarAudit).toEqual({
+        brandText: '喵能力',
+        brandTruncated: false,
+        headerGap: '6px',
+        controlsGap: '6px',
+        buttonCount: 6,
+        allGhostWinbtn: true,
+      })
 
       // #1: WorkbenchGroupFilter 与 GridSection 文字与 (count) 基线对齐（误差 <= 1.5px）。
       const baselineDiffs = await page.evaluate(() => {
