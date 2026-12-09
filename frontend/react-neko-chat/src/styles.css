@@ -12399,24 +12399,8 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 }
 
 /* ── 连击 ──
-   光标处的冲击线：一圈八道短线，一下弹开就散（--fx-c 是当前评级 0..1，越高越大）。不在字上停留。
-   晴窗只有冲击线，干净利落；星辉是金色的，带光晕，还会迸出几粒碎屑。 */
-.neko-typing-fx--hit {
-  --fx-h: calc(20px + var(--fx-c, 0) * 14px);
-  width: var(--fx-h);
-  height: var(--fx-h);
-  margin: calc(var(--fx-h) / -2) 0 0 calc(var(--fx-h) / -2);
-  background: repeating-conic-gradient(from var(--fx-rot, 0deg), var(--fx-lit-a) 0 9deg, transparent 9deg 45deg);
-  -webkit-mask: radial-gradient(circle, transparent 40%, #000 42%, #000 68%, transparent 70%);
-  mask: radial-gradient(circle, transparent 40%, #000 42%, #000 68%, transparent 70%);
-  animation: neko-typing-hit 180ms cubic-bezier(0.1, 0.8, 0.3, 1) forwards;
-}
-
-[data-theme="dark"] .neko-typing-fx--hit {
-  background: repeating-conic-gradient(from var(--fx-rot, 0deg), #fff3cf 0 9deg, transparent 9deg 45deg);
-  filter: drop-shadow(0 0 3px var(--fx-lit-a));
-}
-
+   每按一下不画东西（只有输入框震动、计数弹一下）。暴击时光标处才有冲击线（见 --crit）。
+   碎屑只在星辉迸出来，晴窗干净利落，不显示。 */
 .neko-typing-fx--chip {
   display: none;
 }
@@ -12643,11 +12627,6 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 [data-theme="dark"] .neko-typing-fx--combo.neko-typing-fx--record .neko-typing-combo__label {
   color: #1d1730;
   box-shadow: 0 0 10px color-mix(in srgb, var(--combo-c) 70%, transparent);
-}
-
-@keyframes neko-typing-hit {
-  0% { opacity: 1; transform: scale(0.4); }
-  100% { opacity: 0; transform: scale(1.25); }
 }
 
 @keyframes neko-typing-combo-in {

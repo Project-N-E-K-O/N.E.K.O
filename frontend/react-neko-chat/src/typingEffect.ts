@@ -562,30 +562,31 @@ export function createStarburstEffect(): TypingEffectInstance {
 }
 
 // ── 连击 ─────────────────────────────────────────────────────────
-// 有打击感的打字：每按一下，光标处炸开一圈短短的冲击线、输入框震一下；
+// 有打击感的打字：每按一下输入框震一下、计数弹一下，光标处不画东西（每下都炸一圈太花、也没意思）；
 // 连着打不停，输入框右上角外面的连击数一路往上涨，评级 C → B → A → S → SS → SSS 跟着升，
 // 每升一级「砸」一下（震得更狠、评级字放大落回、身后一圈冲击波）。连击数下面一条细条是剩下的时间，
 // 停下来 COMBO_TIMEOUT_MS 没再打，连击就断了：计数往下掉着淡出。删字不加连击，也不续时间。
-// 输入法：组字时输入框里显示的拼音字母还不是字，按键只给手感（冲击线、轻震、续时间），不加连击；
+// 输入法：组字时输入框里显示的拼音字母还不是字，按键只给手感（轻震、续时间），不加连击；
 // 上屏时按上屏了几个字算。
-// 输入法一次上屏一长串（COMBO_CRIT_MIN_CHARS 字起）是「暴击」：按字数翻倍加连击，冲击更大，计数上方跳出「暴击 +N」。
+// 输入法一次上屏一长串（COMBO_CRIT_MIN_CHARS 字起）是「暴击」：按字数翻倍加连击，光标处炸开一圈冲击线，计数上方跳出「暴击 +N」。
 // 回车发出去就结算（见 settle）：输入框往上一顶、扫过一道光，计数定格后往上飘走，破了这一页的最高连击亮「新纪录」。
-// 都不画在字上：冲击线只在光标那一下、很快就散；计数挂在输入框外面。
+// 都不画在字上：暴击的冲击线只在光标那一下、很快就散；计数挂在输入框外面。
 export const COMBO_TIMEOUT_MS = 2000;
 // 连击到这么多才把计数亮出来（零星打一两个字不弹东西）。
 export const COMBO_SHOW_AT = 3;
 // 一次粘贴、拖放最多算几下（一大段只算一小下，不能一下刷上去）。
 const COMBO_MAX_HITS_PER_INSERT = 3;
+// 评级门槛按一条聊天消息的长度定：平时一句十来个字到 B，一段话到 A、S，认真写一大段才上 SS、SSS。
 export const COMBO_GRADES = [
-  { min: 5, grade: 'C' },
-  { min: 15, grade: 'B' },
-  { min: 30, grade: 'A' },
-  { min: 60, grade: 'S' },
-  { min: 100, grade: 'SS' },
-  { min: 160, grade: 'SSS' },
+  { min: 4, grade: 'C' },
+  { min: 8, grade: 'B' },
+  { min: 15, grade: 'A' },
+  { min: 25, grade: 'S' },
+  { min: 40, grade: 'SS' },
+  { min: 60, grade: 'SSS' },
 ] as const;
 // 震动：基础幅度、每升一级加多少、最大幅度（px）。
-const COMBO_SHAKE_BASE_PX = 1;
+const COMBO_SHAKE_BASE_PX = 1.5;
 const COMBO_SHAKE_STEP_PX = 0.5;
 const COMBO_SHAKE_MAX_PX = 4;
 // 升级、暴击时震这么狠。
@@ -730,24 +731,22 @@ export function createComboEffect(): TypingEffectInstance {
     }
   };
 
-  // 光标处的冲击：一圈短冲击线，外加几粒碎屑往外飞（碎屑只在星辉，见 styles.css）。级别越高越大。
-  // 暴击换成更大的一圈（两层冲击线、颜色更烫），碎屑也多。
-  const impact = (textarea: HTMLTextAreaElement, crit: boolean) => {
+  // 暴击时光标处的冲击：十二道细长冲击线往外射，外加几粒碎屑（碎屑只在星辉，见 styles.css）。级别越高越大。
+  const critBurst = (textarea: HTMLTextAreaElement) => {
     const caret = getVisibleCaretBox(textarea, textarea.selectionEnd ?? textarea.value.length);
     if (!caret) return;
     const doc = textarea.ownerDocument;
-    // 圈心放在光标右边一点：冲击线落在空白处，不压刚打的字。暴击的圈大，再往右挪一点。
-    const x = caret.x + (crit ? 12 : 6);
+    // 圈心放在光标右边一点：冲击线落在空白处，不压刚打的字。
+    const x = caret.x + 12;
     const y = caret.top + caret.lineHeight / 2;
     const power = Math.max(0, tier + 1) / COMBO_GRADES.length;
-    placeItem(doc, crit ? 'crit' : 'hit', x, y, {
+    placeItem(doc, 'crit', x, y, {
       '--fx-c': power.toFixed(2),
       '--fx-rot': `${Math.round(Math.random() * 45)}deg`,
     });
-    const chips = crit ? 6 : 2 + Math.round(power * 2);
-    for (let index = 0; index < chips; index += 1) {
+    for (let index = 0; index < 6; index += 1) {
       const angle = Math.random() * Math.PI * 2;
-      const reach = (crit ? 16 : 8) + power * 8 + Math.random() * 6;
+      const reach = 16 + power * 8 + Math.random() * 6;
       placeItem(doc, 'chip', x, y, {
         '--fx-dx': `${(Math.cos(angle) * reach).toFixed(1)}px`,
         '--fx-dy': `${(Math.sin(angle) * reach).toFixed(1)}px`,
@@ -762,7 +761,7 @@ export function createComboEffect(): TypingEffectInstance {
     const nextTier = comboTier(combo);
     const tierUp = nextTier > tier;
     tier = nextTier;
-    impact(textarea, crit);
+    if (crit) critBurst(textarea);
     const hard = tierUp || crit;
     shake(
       textarea,
@@ -778,7 +777,6 @@ export function createComboEffect(): TypingEffectInstance {
   const tap = (textarea: HTMLTextAreaElement) => {
     if (target && target !== textarea) breakCombo();
     target = textarea;
-    impact(textarea, false);
     shake(textarea, COMBO_SHAKE_BASE_PX, 90);
     if (combo === 0) return;
     const bar = part('bar');

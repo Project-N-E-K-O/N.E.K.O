@@ -673,11 +673,14 @@ describe('combo', () => {
   const shown = () => counter()?.querySelector('.neko-typing-combo__count')?.textContent;
   const grade = () => counter()?.querySelector('.neko-typing-combo__grade')?.textContent;
 
-  it('hits at the caret on every key and shows the count once a combo builds up', () => {
+  it('shakes the input on every key without drawing at the caret, and shows the count once a combo builds up', () => {
     useFakeTimers();
-    const { typeText } = setup();
+    const { input, typeText } = setup();
+    const animate = vi.fn();
+    Object.defineProperty(input, 'animate', { configurable: true, value: animate });
     typeText('ab');
-    expect(count('hit')).toBe(2);
+    expect(animate).toHaveBeenCalledTimes(2);
+    expect(document.querySelectorAll(`.${TYPING_EFFECT_ITEM_CLASS}`)).toHaveLength(0);
     expect(counter()).toBeNull();
     typeText('c'.repeat(COMBO_SHOW_AT - 2));
     expect(shown()).toBe(String(COMBO_SHOW_AT));
@@ -781,14 +784,16 @@ describe('combo', () => {
   it('does not count the pinyin shown while composing, but keeps the combo alive', () => {
     useFakeTimers();
     const { input, typeText } = setup();
+    const animate = vi.fn();
+    Object.defineProperty(input, 'animate', { configurable: true, value: animate });
     typeText('abcd');
     fire(input, new CompositionEvent('compositionstart', { bubbles: true, data: '' }));
-    // 打了一长串拼音：每下都有冲击，但连击数不动。
+    // 打了一长串拼音：每下都震一下，但连击数不动。
     for (let i = 1; i <= 8; i += 1) {
       vi.advanceTimersByTime(COMBO_TIMEOUT_MS / 2);
-      const hits = count('hit');
+      const shakes = animate.mock.calls.length;
       fire(input, new CompositionEvent('compositionupdate', { bubbles: true, data: 'nihaoshi'.slice(0, i) }));
-      expect(count('hit')).toBe(hits + 1);
+      expect(animate.mock.calls.length).toBe(shakes + 1);
       expect(shown()).toBe('4');
     }
     // 拼音打了 COMBO_TIMEOUT_MS 的好几倍，连击还没断。
