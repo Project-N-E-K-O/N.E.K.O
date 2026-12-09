@@ -1610,6 +1610,12 @@ async def test_how_a_member_stands_is_told_by_its_commission_and_by_why_its_chan
     assert await team_board.member_state(Ledger([]), member("working"), handed_back=True) == ("handed_back", None)
     assert await team_board.member_state(Ledger([], landed=True), member("done"), handed_back=False) == ("landed", None)
     assert await team_board.member_state(Ledger([]), member("done"), handed_back=False) == ("done", None)
+    # Landed but for files never carried over, whether the user has yet to see to them or kept them.
+    for state in ("unlanded", "kept"):
+        skipped = SimpleNamespace(state=state, reason="skipped")
+        assert await team_board.member_state(Ledger([skipped], landed=True), member("done"), handed_back=False) == (
+            "not_landed", "skipped",
+        )
     assert await team_board.member_state(Ledger([held]), member("blocked"), handed_back=False) == ("not_landed", "ask")
     # Kept after it reported it could not go on, which its landing did not do: it is stuck by its own word.
     assert await team_board.member_state(Ledger([left]), member("blocked"), handed_back=False) == ("blocked", None)
@@ -1661,3 +1667,146 @@ async def test_a_part_whose_landing_gives_way_to_what_the_user_said_is_at_work_a
     more.set()
     await wait_status(host, receipt.commission_id, "done")
     await wait_until(states_are(("completed", "landed", None)), what="the part landed")
+
+
+def _states_are(host: Any, commission_id: str, *wanted: tuple[str, str, str | None]) -> Any:
+    async def now() -> bool:
+        return await _states(host, commission_id) == list(wanted)
+
+    return now
+
+
+async def test_a_part_whose_changes_clash_is_at_work_again_on_the_board_while_it_merges_them(hosts, tmp_path):
+    from nekopower.host.worktrees import MergeResult
+
+    merged = asyncio.Event()
+
+    async def merging() -> None:
+        await merged.wait()
+
+    lead = TeamLead(PARTS[:1])
+    members = {
+        "PART-LINKS": ScriptedLLM([
+            _write("links.txt", "repaired"), _report("links repaired"),
+            [merging, *_write("links.txt", "repaired, merged")], _report("merged what clashed"),
+        ]),
+    }
+    host, trees, workdir = await _shop(hosts, tmp_path, _by_role(lead, members))
+    trees.results = [MergeResult("conflict", conflicts=("links.txt",))]
+
+    receipt = await _dispatch(host, TEAM)
+    await wait_until(lambda: len(members["PART-LINKS"].requests) == 3, what="it being sent to merge what clashed")
+    await wait_until(_states_are(host, receipt.commission_id, ("in_progress", "working", None)), what="at work again")
+    merged.set()
+    await wait_status(host, receipt.commission_id, "done")
+    await wait_until(_states_are(host, receipt.commission_id, ("completed", "landed", None)), what="the part landed")
+
+
+async def test_a_part_said_more_to_while_its_changes_are_merged_is_at_work_again_on_the_board(hosts, tmp_path):
+    more = asyncio.Event()
+
+    async def wait() -> None:
+        await more.wait()
+
+    lead = TeamLead(PARTS[:1])
+    members = {
+        "PART-LINKS": ScriptedLLM([
+            _write("links.txt", "repaired"), _report("links repaired"),
+            [wait, *_write("sitemap.txt", "new")], _report("the sitemap is there as well"),
+        ]),
+    }
+    host, trees, workdir = await _shop(hosts, tmp_path, _by_role(lead, members))
+    trees.gate = asyncio.Event()
+
+    receipt = await _dispatch(host, TEAM)
+    await trees.merging.wait()
+    await wait_until(_states_are(host, receipt.commission_id, ("in_progress", "handed_back", None)), what="handed back")
+    (child,) = await host.ledger.select(parent_id=receipt.commission_id)
+    assert await host.tell(child.id, "write the sitemap anew as well")
+    await wait_until(lambda: len(members["PART-LINKS"].requests) == 3, what="it being at work again")
+    # What it had changed lands; it goes on in its worktree with what was said.
+    trees.gate.set()
+    await wait_until(_states_are(host, receipt.commission_id, ("in_progress", "working", None)), what="at work again")
+    more.set()
+    await wait_status(host, receipt.commission_id, "done")
+    await wait_until(_states_are(host, receipt.commission_id, ("completed", "landed", None)), what="the part landed")
+
+
+async def test_a_part_landed_but_for_files_that_are_never_carried_over_stays_in_progress_on_the_board(hosts, tmp_path):
+    from nekopower.host.worktrees import FileChange, MergeResult
+
+    lead = TeamLead(PARTS[:1])
+    host, trees, workdir = await _shop(hosts, tmp_path, _by_role(lead, _team_scripts()))
+    trees.results = [
+        MergeResult("landed", files=(FileChange("links.txt", "added", 1, 0),), lines_added=1, skipped=("video.mp4",)),
+    ]
+
+    receipt = await _dispatch(host, TEAM)
+    await wait_status(host, receipt.commission_id, "done")
+    (child,) = await host.ledger.select(parent_id=receipt.commission_id)
+    assert (await host.ledger.get(child.id)).status == "done"
+    await wait_until(
+        _states_are(host, receipt.commission_id, ("in_progress", "not_landed", "skipped")), what="files left behind",
+    )
+
+
+async def test_a_part_whose_line_is_long_is_told_by_all_of_it_and_titled_within_the_cap(hosts, tmp_path):
+    from nekopower.runtime.tools.tasks import TaskDagStore
+    from utils.tokenize import count_tokens
+
+    host, _trees, _workdir = await _shop(hosts, tmp_path, ScriptedLLM([]))
+    long_line = "repair every broken link in the footer of each page of the shop site, " * 8
+    path = tmp_path / "tasks.json"
+    TaskDagStore(path, shared=True).create(subject=long_line)
+    started = [
+        ({"name": "links", "commission_id": "c-links"}, {"description": long_line.strip(), "said": "Repair them."}),
+        ({"name": "styles", "commission_id": "c-styles"}, {"description": "tidy " * 200, "said": "Tidy them."}),
+    ]
+
+    # As a team is put on the board: the leader's own entry, whole, is taken for the first; the
+    # second gets one within the cap.
+    await host.task_agents._team_board_put(str(path), started)
+    tasks = json.loads(path.read_text(encoding="utf-8"))["tasks"]
+    assert [task["metadata"].get("team_member") for task in tasks] == ["c-links", "c-styles"]
+    assert tasks[0]["subject"] == long_line.strip() and tasks[0]["owner"] == "links"
+    assert count_tokens(tasks[1]["subject"]) <= settings.TEAM_BOARD_SUBJECT_MAX_TOKENS < count_tokens("tidy " * 200)
+
+
+@pytest.mark.parametrize("meanwhile", ["taken", "deleted"])
+def test_a_part_whose_earlier_entry_is_taken_or_deleted_meanwhile_gets_one_of_its_own(tmp_path, monkeypatch, meanwhile):
+    from nekopower.host import team_board
+    from nekopower.runtime.tools.tasks import TaskDagStore
+
+    path = tmp_path / "tasks.json"
+    store = TaskDagStore(path, shared=True)
+    store.create(subject="repairs the links")
+    store.load()
+    seen = store.snapshot().tasks["1"]
+    # Between the look at the board and the write: another member took it, or the leader deleted it.
+    if meanwhile == "taken":
+        store.update(task_id="1", owner="fonts", status="in_progress")
+    else:
+        store.update(task_id="1", status="deleted")
+    monkeypatch.setattr(team_board, "_made_already", lambda tasks, part: seen)
+
+    assert team_board.put_on_board(path, [team_board.Part("links", "c-links", "repairs the links", "Repair.")]) == {
+        "c-links": "2"
+    }
+    tasks = {task["id"]: task for task in json.loads(path.read_text(encoding="utf-8"))["tasks"]}
+    assert tasks["2"]["owner"] == "links" and tasks["2"]["metadata"]["team_member"] == "c-links"
+    if meanwhile == "taken":
+        assert (tasks["1"]["owner"], tasks["1"]["metadata"]) == ("fonts", {})
+
+
+def test_an_entry_deleted_as_it_is_brought_up_to_date_is_none_any_more(tmp_path, monkeypatch):
+    from nekopower.host import team_board
+    from nekopower.runtime.tools.base import ToolError
+
+    path = tmp_path / "tasks.json"
+    team_board.put_on_board(path, [team_board.Part("links", "c-links", "repairs the links", "Repair.")])
+
+    def gone(self: Any, **_kwargs: Any) -> Any:
+        raise ToolError("task #1 not found")
+
+    monkeypatch.setattr(team_board.TaskDagStore, "update", gone)
+    assert team_board.follow_on_board(path, "c-links", "landed") is False

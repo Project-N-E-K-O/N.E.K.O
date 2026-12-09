@@ -1620,7 +1620,11 @@ class TreeWork:
                 if self._dones.get(commission_id) is not done:
                     # Said anew meanwhile (it reported once more, or went on at the user's word): that one stands.
                     continue
-                if await self._land_once(commission_id, done) != "again":
+                outcome = await self._land_once(commission_id, done)
+                # However it came out (at work again, sent back, merging what clashed, landed or
+                # not), the entry on its team's board says so, what that wrote of it included.
+                self._team_board_follow(commission_id)
+                if outcome != "again":
                     return
                 # More was said to it meanwhile and it is at work again: landed once that run is over.
                 while not self._closed and self._dones.get(commission_id) is done and self._stale(commission_id, done):
@@ -1772,7 +1776,6 @@ class TreeWork:
     async def _at_work_again(self, row: Tree) -> str:
         """Put a worktree whose landing gives way to more the user said back on record as at work in; returns ``again``."""
         await self._ledger.update_tree(row.id, was=("landing",), state="active")
-        self._team_board_follow(row.commission_id)
         return "again"
 
     async def _merge_or_markers(self, row: Tree, handle: Any, *, unless: Any = None, landing: Any = None) -> Any:
@@ -1820,7 +1823,6 @@ class TreeWork:
             )
         )
         await self._say_to(commission_id, text, reason="an inspector found problems with what it changed", external=True)
-        self._team_board_follow(commission_id)
 
     async def _say_to(self, commission_id: str, text: str, *, reason: str, external: bool = False) -> bool:
         """Say something of the host's to a commission that is at work: to its open session, or by taking it up again.
@@ -4600,7 +4602,7 @@ class TreeWork:
             team_board.Part(
                 name=item["name"],
                 commission_id=item["commission_id"],
-                subject=truncate_to_tokens_at_boundary(part["description"], settings.TEAM_BOARD_SUBJECT_MAX_TOKENS),
+                subject=part["description"],
                 description=truncate_to_tokens_at_boundary(part["said"].strip(), settings.TEAM_PART_BRIEF_MAX_TOKENS),
             )
             for item, part in members

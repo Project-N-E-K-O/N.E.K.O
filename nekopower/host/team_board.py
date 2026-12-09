@@ -44,7 +44,8 @@ stands is in the entry's metadata, which no one is shown in a board line:
 ``team_reason``
     Only with ``not_landed``: why, as a worktree records it
     (``Tree.reason``: ``conflict``, ``failed``, ``inspection``, ``ask``,
-    ``pr_approval``, ``stopped``, ``restart``).
+    ``pr_approval``, ``restart``; or ``skipped``: landed but for files
+    that are never carried over, which wait in its worktree).
 
 An entry the leader made for a part itself before it started the team is
 taken over rather than made twice (``_made_already``). One that is gone
@@ -59,7 +60,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from nekopower.runtime.tools.tasks import TEAM_MEMBER_KEY, TaskDagStore, TaskItem
+from nekopower.runtime.tools.base import ToolError
+from nekopower.runtime.tools.tasks import TEAM_MEMBER_KEY, TaskDagStore, TaskItem, _task_sort_key
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +73,12 @@ _DONE_STATES = frozenset({"landed", "done"})
 
 @dataclass(frozen=True, slots=True)
 class Part:
-    """One part of a team that was started: who is at it, and what it was handed."""
+    """One part of a team that was started: who is at it, and what it was handed.
+
+    ``subject`` is the part's line as the leader gave it, whole: an entry
+    the leader made for it is told by that, and one made for it is titled
+    by it within ``TEAM_BOARD_SUBJECT_MAX_TOKENS``.
+    """
 
     name: str
     commission_id: str
@@ -95,7 +102,7 @@ def _made_already(tasks: Mapping[str, TaskItem], part: Part) -> TaskItem | None:
     """
     free = [
         tasks[tid]
-        for tid in sorted(tasks, key=lambda tid: (0, int(tid)) if tid.isdigit() else (1, tid))
+        for tid in sorted(tasks, key=_task_sort_key)
         if tasks[tid].status != "completed" and TEAM_MEMBER_KEY not in tasks[tid].metadata
     ]
     line = _plain(part.subject)
@@ -113,6 +120,9 @@ def put_on_board(path: Path, parts: Sequence[Part]) -> dict[str, str]:
     that cannot be put on it (the board is full or unreadable) is logged
     and left off: the team works all the same.
     """
+    from config.nekopower_settings import TEAM_BOARD_SUBJECT_MAX_TOKENS
+    from utils.tokenize import truncate_to_tokens_at_boundary
+
     store = TaskDagStore(path, shared=True)
     entries: dict[str, str] = {}
     for part in parts:
@@ -120,16 +130,22 @@ def put_on_board(path: Path, parts: Sequence[Part]) -> dict[str, str]:
         try:
             store.load()
             earlier = _made_already(store.snapshot().tasks, part)
-            if earlier is None:
+            item = None
+            if earlier is not None:
+                try:
+                    # The leader's words stay: its subject, and its description where it wrote one. As
+                    # the member (``actor``): one that another member took meanwhile is not taken from it.
+                    item, _unblocked = store.update(
+                        task_id=earlier.id, status="in_progress", owner=part.name, metadata=kept,
+                        description=None if earlier.description.strip() else part.description, actor=part.name,
+                    )
+                except ToolError:
+                    # Deleted or taken by another meanwhile: the part gets an entry of its own.
+                    item = None
+            if item is None:
                 item = store.create(
-                    subject=part.subject, description=part.description, owner=part.name, metadata=kept,
-                    status="in_progress",
-                )
-            else:
-                # The leader's words stay: its subject, and its description where it wrote one.
-                item, _unblocked = store.update(
-                    task_id=earlier.id, status="in_progress", owner=part.name, metadata=kept,
-                    description=None if earlier.description.strip() else part.description,
+                    subject=truncate_to_tokens_at_boundary(part.subject, TEAM_BOARD_SUBJECT_MAX_TOKENS),
+                    description=part.description, owner=part.name, metadata=kept, status="in_progress",
                 )
         except Exception:  # noqa: BLE001 - the board is for being seen; the team goes on without it
             logger.warning("putting part %r of a team on its board %s failed", part.name, path, exc_info=True)
@@ -160,8 +176,12 @@ def follow_on_board(path: Path, commission_id: str, state: str, reason: str | No
         and item.metadata.get(TEAM_REASON_KEY) == reason
     ):
         return False
-    # (A reason of None takes one an earlier state had off.)
-    store.update(task_id=item.id, status=status, metadata={TEAM_STATE_KEY: state, TEAM_REASON_KEY: reason})
+    try:
+        # (A reason of None takes one an earlier state had off.)
+        store.update(task_id=item.id, status=status, metadata={TEAM_STATE_KEY: state, TEAM_REASON_KEY: reason})
+    except ToolError:
+        # Deleted meanwhile: there is none now.
+        return False
     return True
 
 
@@ -173,6 +193,11 @@ async def member_state(ledger: Any, commission: Any, *, handed_back: bool) -> tu
     """
     status = commission.status
     if status == "done":
+        # Landed but for files that are never carried over (too large, or a repository of their
+        # own): those wait in its worktree for the user, and the part is not all in the project.
+        left = await ledger.trees(commission_id=commission.id, states=("unlanded", "kept"))
+        if any(row.reason == "skipped" for row in left):
+            return "not_landed", "skipped"
         return ("landed" if await ledger.has_event(commission.id, "landed") else "done"), None
     if status == "cancelled":
         return "stopped", None
