@@ -23,15 +23,16 @@ def stage_first_read(characters, uid, owner, active):
     return False
 
 
+def bound_profile_role(characters, uid):
+    for role in characters['猫娘'].values():
+        if isinstance(role, dict) and get_character_uid(role) == uid:
+            return role
+    raise ValueError('chat_sync_retry_later')
+
+
 async def sync_profile_sharing(config, binding, request, commit):
     uid, owner = binding['character_uid'], binding['owner_id']
     path = f'/v1/chat-sync/characters/{uid}/profile-sharing'
-
-    def bound_role(characters):
-        for role in characters['猫娘'].values():
-            if isinstance(role, dict) and get_character_uid(role) == uid:
-                return role
-        raise ValueError('chat_sync_retry_later')
 
     def snapshot(role):
         receipt = get_reserved(role, 'profile_sharing_receipt')
@@ -44,7 +45,7 @@ async def sync_profile_sharing(config, binding, request, commit):
             raise ValueError('invalid_profile_sharing_receipt')
         return head
 
-    original = snapshot(bound_role(await config.aload_characters()))
+    original = snapshot(bound_profile_role(await config.aload_characters(), uid))
     desired, receipt = original
     known = (isinstance(receipt, dict) and receipt.get('owner') == owner and receipt.get('uid') == uid
              and type(receipt.get('revision')) is int and 0 <= receipt['revision'] <= 2**53 - 1
@@ -59,7 +60,7 @@ async def sync_profile_sharing(config, binding, request, commit):
     if edited and desired != head['enabled'] and (not desired or known and head['revision'] == receipt['revision']):
         async with character_config_mutation_lock:
             characters = await config.aload_characters()
-            role = bound_role(characters)
+            role = bound_profile_role(characters, uid)
             if snapshot(role) != original:
                 return
             staged = {**(receipt if same_domain else {}), 'owner': owner, 'uid': uid, 'pendingWrite': desired}
@@ -76,7 +77,7 @@ async def sync_profile_sharing(config, binding, request, commit):
         return
     async with character_config_mutation_lock:
         characters = await config.aload_characters()
-        role = bound_role(characters)
+        role = bound_profile_role(characters, uid)
         current = snapshot(role)
         if current != original and (not wrote or current[1] != receipt):
             return

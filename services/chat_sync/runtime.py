@@ -680,7 +680,7 @@ class DesktopChatSyncRuntime:
 
     async def _poll_profile_sharing(self, bindings, presence):
         """A contributing character can withdraw consent while another character is active."""
-        from services.chat_sync.profile_sharing import sync_profile_sharing
+        from services.chat_sync.profile_sharing import bound_profile_role, sync_profile_sharing
         for binding in bindings:
             if not binding["enabled"] or not binding["binding_id"]:
                 continue
@@ -690,8 +690,11 @@ class DesktopChatSyncRuntime:
             if not await asyncio.to_thread(self.scheduler.claim, domain, channel, binding["generation"], presence):
                 continue
             try:
+                config = self.profiles.adapter.config
+                # A role may reappear under a new name. Retry locally until its UID is present.
+                bound_profile_role(await config.aload_characters(), uid)
                 _, request, commit = await self._bound_transport(uid, expected_binding=binding)
-                await sync_profile_sharing(self.profiles.adapter.config, binding, request, commit)
+                await sync_profile_sharing(config, binding, request, commit)
                 await asyncio.to_thread(self.scheduler.success, domain, channel)
             except (ValueError, OSError, sqlite3.Error) as error:
                 await asyncio.to_thread(self.scheduler.failure, domain, channel, binding["generation"], presence, error)

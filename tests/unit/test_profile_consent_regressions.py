@@ -45,7 +45,7 @@ async def receipt(roles, runtime, enabled):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('when', ['before-read', 'after-get', 'temporarily-absent', 'previously-blocked'])
+@pytest.mark.parametrize('when', ['before-read', 'after-get', 'temporarily-absent', 'removed-during-identity', 'previously-blocked'])
 async def test_renamed_contributor_receives_remote_opt_out_in_same_generation(tmp_path, when):
     from services.chat_sync.scheduler import ChatSyncScheduler, PULL_INTERVAL_MS
 
@@ -53,13 +53,14 @@ async def test_renamed_contributor_receives_remote_opt_out_in_same_generation(tm
     other = {'_reserved': {'character_uid': OTHER_UID, 'share_user_profile': True}}
     config = SimpleNamespace(aload_characters=AsyncMock(side_effect=lambda: deepcopy(roles)),
                              save_characters=lambda value: roles.update(deepcopy(value)))
-    runtime, _, _ = setup_runtime(tmp_path)
+    runtime, service, _ = setup_runtime(tmp_path)
     try:
         await runtime.configure('https://sync.test')
         grant = await runtime.enable(UID, 'Neko')
         runtime.profiles.adapter = SimpleNamespace(config=config)
         original = roles['猫娘']['Neko']
         reads = []
+        service.requests.clear()
 
         def rename():
             roles['猫娘']['Neko'] = other
@@ -72,19 +73,33 @@ async def test_renamed_contributor_receives_remote_opt_out_in_same_generation(tm
                 rename()
             return dict(ownerId=OWNER, characterSyncId=UID, enabled=False, revision=2)
 
-        async def commit(save, value):
-            save(value)
+        bound_transport = runtime._bound_transport
 
         async def transport(*args, **kwargs):
+            domain, _, commit = await bound_transport(*args, **kwargs)
             if when == 'before-read':
                 rename()
-            return grant, request, commit
+            return domain, request, commit
 
         runtime._bound_transport = transport
         if when == 'temporarily-absent':
             roles['猫娘']['Neko'] = other
+            for _ in range(2):
+                await runtime._poll_profile_sharing([grant], 'session')
+                assert runtime.scheduler.last_error(DOMAIN.key()) == 'chat_sync_retry_later'
+                assert not service.requests and not reads
+                runtime.test_clock[0] += PULL_INTERVAL_MS + 1
+            rename()
+        if when == 'removed-during-identity':
+            async def disappear(request):
+                assert request.url.path == '/v1/chat-sync/identity'
+                roles['猫娘']['Neko'] = other
+
+            service.on_request = disappear
             await runtime._poll_profile_sharing([grant], 'session')
-            assert not reads
+            assert len(service.requests) == 1 and not reads
+            service.on_request = None
+            service.requests.clear()
             rename()
         if when == 'previously-blocked':
             runtime.scheduler.failure(DOMAIN.key(), 'profile_sharing', grant['generation'], 'session',
@@ -93,6 +108,7 @@ async def test_renamed_contributor_receives_remote_opt_out_in_same_generation(tm
             rename()
         runtime.test_clock[0] += PULL_INTERVAL_MS + 1
         await runtime._poll_profile_sharing([grant], 'session')
+        assert [r.url.path for r in service.requests] == ['/v1/chat-sync/identity']
         assert reads == ['GET']
         assert roles['猫娘']['Renamed']['_reserved']['share_user_profile'] is False
         assert roles['猫娘']['Neko'] == other
