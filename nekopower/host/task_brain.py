@@ -268,6 +268,21 @@ def waiting_row(head: str, commission: Commission, frame: str, lang: str) -> str
 _MIN_SHORT_ID_LEN = 6
 
 
+def _bound_stop_prompt_text(text: str, max_tokens: int) -> str:
+    """Keep opening context and give the closing stop instruction more room."""
+    from utils.tokenize import count_tokens, truncate_head_tail_tokens, truncate_tail_tokens
+
+    head = max_tokens // 3
+    tail = max_tokens - head
+    clipped = truncate_head_tail_tokens(text, head, tail, separator=" … ")
+    excess = count_tokens(clipped) - max_tokens
+    if excess <= 0:
+        return clipped
+    # Re-encoding the joined fragments can add tokens at the separator.
+    clipped = truncate_head_tail_tokens(text, max(0, head - excess - 1), tail, separator=" … ")
+    return truncate_tail_tokens(clipped, max_tokens)
+
+
 def _common_prefix_len(first: str, second: str) -> int:
     """Return the length of the longest common prefix of two strings."""
     limit = min(len(first), len(second))
@@ -710,8 +725,9 @@ class TaskBrain:
             return Receipt(kind="no_capability", reason="disabled")
         raw_dispatch_text = str(text)
         raw_user_text = str(user_text or "")
-        text = truncate_to_tokens(" ".join(raw_dispatch_text.split()), DISPATCH_TEXT_MAX_TOKENS)
-        user_text = truncate_to_tokens(raw_user_text.strip(), DISPATCH_USER_TEXT_MAX_TOKENS)
+        trim = _bound_stop_prompt_text if stop_only else truncate_to_tokens
+        text = trim(" ".join(raw_dispatch_text.split()), DISPATCH_TEXT_MAX_TOKENS)
+        user_text = trim(raw_user_text.strip(), DISPATCH_USER_TEXT_MAX_TOKENS)
         if not text:
             return Receipt(kind="nothing_active")
 
@@ -2692,7 +2708,12 @@ class TaskBrain:
         full_user_text = str(user_text or "")
         lookup_only = is_turn_check_lookup_only(full_user_text)
         dispatch_forbidden = forbids_turn_check_dispatch(full_user_text)
-        user_text = truncate_to_tokens(" ".join(full_user_text.split()), TURN_CHECK_USER_TEXT_MAX_TOKENS)
+        trim_user = (
+            _bound_stop_prompt_text
+            if dispatch_forbidden and has_turn_check_stop_cue(full_user_text)
+            else truncate_to_tokens
+        )
+        user_text = trim_user(" ".join(full_user_text.split()), TURN_CHECK_USER_TEXT_MAX_TOKENS)
         reply_text = truncate_to_tokens(" ".join(str(reply_text or "").split()), TURN_CHECK_REPLY_MAX_TOKENS)
         if not user_text or not reply_text:
             return TurnCheck("skipped", skipped="empty")

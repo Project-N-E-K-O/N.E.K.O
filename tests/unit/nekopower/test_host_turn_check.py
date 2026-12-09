@@ -333,6 +333,11 @@ async def test_negation_in_task_content_does_not_ban_dispatch(server, hosts, tmp
 @pytest.mark.parametrize("user_text", [
     "看看 Willow 最近做了什么，别派新的任务。",
     "看看 Willow 最近做了什么，别派。",
+    "看看 Willow 最近做了什么，这轮不要派新任务。",
+    "看看 Willow 最近做了什麼，這輪不要派新任務。",
+    "看看 Willow 最近做了什么，本轮不要派新任务。",
+    "台帳を見せて。タスクを委任しないで。",
+    "台帳を見せて。新しいタスクを委任しないで。",
     "别派新的任务并帮我看看 Willow 最近做了什么。",
     "看看 Willow 最近做了什麼，別再派了。",
     "看看 Willow 最近做了什么，别派新的任务。另外也不要开工。",
@@ -435,6 +440,43 @@ async def test_no_dispatch_at_the_end_of_long_input_survives_truncation(server, 
         assert await outbox(host) == []
     assert result.receipt is None
     assert await host.ledger.select(lanlan_name="Lan") == []
+
+
+async def test_stop_at_the_end_of_long_input_survives_both_model_budgets(server, hosts, tmp_path):
+    from config.nekopower_settings import (
+        DISPATCH_TEXT_MAX_TOKENS, DISPATCH_USER_TEXT_MAX_TOKENS, TURN_CHECK_USER_TEXT_MAX_TOKENS,
+    )
+    from utils.tokenize import count_tokens
+
+    _weather(server)
+    llm = FakeDecisionLLM(turn=[{"verdict": "promised", "task": "停掉天气任务", "scope": "external"}])
+    llm.under_way = [{"does": "stop", "items": [1], "named": True}]
+    host = _host(hosts, tmp_path, server, llm)
+    item, _ = await host.ledger.create(
+        lanlan_name="Lan", title="查上海明天的天气", dispatch_text="查上海明天的天气", source="dispatch",
+    )
+    await host.ledger.transition(item.id, "working", route="plugin", plugin_id="weather", entry_id="today")
+    opening = "开头的项目背景。"
+    stop_instruction = f"停掉 {item.id[:6]}，这轮不要派新任务。"
+    user_text = opening + "这是跟任务有关的背景材料。" * 220 + stop_instruction
+    assert count_tokens(user_text) > DISPATCH_USER_TEXT_MAX_TOKENS
+
+    result = await _check(host, user_text, "好，我来停。", external_intent=0.9)
+
+    turn_prompt = llm.last("turn_check")[-1]["content"]
+    stop_prompt = llm.under_way_calls[-1][-1]["content"]
+    for prompt, label, budget in (
+        (turn_prompt, "USER: ", TURN_CHECK_USER_TEXT_MAX_TOKENS),
+        (stop_prompt, "REQUEST: ", DISPATCH_TEXT_MAX_TOKENS),
+        (stop_prompt, "WHAT THE USER SAID: ", DISPATCH_USER_TEXT_MAX_TOKENS),
+    ):
+        line = next(line for line in prompt.splitlines() if line.startswith(label))
+        assert opening in line and stop_instruction.rstrip("。") in line
+        assert count_tokens(line[len(label):]) <= budget
+    assert result.receipt.kind == "stopped"
+    assert (await host.ledger.get(item.id)).status == "cancelled"
+    assert [row.id for row in await host.ledger.select(lanlan_name="Lan")] == [item.id]
+    assert server.run_requests == []
 
 
 @pytest.mark.parametrize(("user_text", "promised_stop"), [
