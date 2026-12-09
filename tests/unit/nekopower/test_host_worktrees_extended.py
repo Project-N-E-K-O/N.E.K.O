@@ -754,9 +754,12 @@ async def test_host_non_git_project_runs_team_in_parallel_with_linked_deps(
         await host.shutdown()
 
 
-@pytest.mark.parametrize("final_pr_state", ["merged", "closed", "stopped"])
+@pytest.mark.parametrize(
+    ("final_pr_state", "repair"),
+    [("merged", False), ("closed", False), ("stopped", False), ("merged", True)],
+)
 async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, final_pr_state: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, final_pr_state: str, repair: bool,
 ) -> None:
     monkeypatch.setattr("nekopower.host.tree_work._PR_STATUS_POLL_SECONDS", 0.1)
     monkeypatch.setattr(settings, "TASK_AGENT_FORK_CONTINUE_ENABLED", False)
@@ -829,10 +832,18 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
         return PRInfo(url=pr_url, number=27)
 
     remote_pr_state = "draft"
+    failed_head = ""
+    head_override = ""
 
     async def read_pr_status(url: str) -> dict[str, Any]:
         assert url == pr_url
-        return {"url": url, "number": 27, "state": remote_pr_state, "checks": None, "review": None}
+        branch = created[0][1].branch
+        head = head_override or _git(bare, "rev-parse", f"refs/heads/{branch}").strip()
+        return {
+            "url": url, "number": 27, "state": remote_pr_state,
+            "checks": "checksFailed" if head == failed_head else "checksPending", "review": None,
+            "head": {"repository": "github.com/example/demo", "branch": branch, "base_branch": "develop", "commit": head},
+        }
 
     monkeypatch.setattr(manager, "_git", local_transport)
     monkeypatch.setattr(manager, "_find_existing_pr_with_gh", find_pr)
@@ -952,6 +963,73 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
                 assert (await host.ledger.get_tree(tree.id)).state == "pr_open"
                 assert Path(review.path).is_dir()
                 assert (await host.ledger.get(tree.commission_id)).status == "blocked"
+
+            if repair:
+                repair_url = f"/console/worktrees/{tree.id}/repair-pr"
+                remote_pr_state = "open"
+                assert (await client.post(repair_url, headers=headers)).status_code == 409
+                failed_head = _git(bare, "rev-parse", request.branch).strip()
+                await host.task_agents.refresh_pr_worktrees()
+                assert (await host.ledger.get_tree(tree.id)).reason == "pr_checks_failed"
+                head_override = "a" * 40
+                assert (await client.post(repair_url, headers=headers)).status_code == 409
+                head_override = ""
+
+                worker.turns.extend([
+                    [call("write", {"file_path": "feature.txt", "content": "fixed CI\n"}), finish("tool_calls")],
+                    [call("report", {"status": "ready", "summary": "CI fix is ready"}), finish("tool_calls")],
+                ])
+                resumed = await client.post(repair_url, headers=headers)
+                assert resumed.status_code == 200, resumed.text
+                assert (await client.post(repair_url, headers=headers)).status_code == 409
+
+                async def ready_to_update() -> bool:
+                    current = await host.ledger.get_tree(tree.id)
+                    task = await host.ledger.get(tree.commission_id)
+                    return current is not None and current.state == "held" and task.status == "blocked"
+
+                await wait_until(ready_to_update, what="the original familiar holding the CI fix for confirmation")
+                repaired, = await host.ledger.trees(project="Demo")
+                assert (repaired.id, repaired.path, repaired.commission_id, repaired.session_id) == (
+                    tree.id, tree.path, tree.commission_id, tree.session_id,
+                )
+                assert repaired.to_json()["pr_url"] == pr_url
+                assert (Path(repaired.workdir) / "feature.txt").read_text(encoding="utf-8") == "fixed CI\n"
+                assert len(pushes) == len(created) == 1
+                assert (await client.post(land_url, headers=headers, json=approval)).status_code == 409
+
+                # An interrupted confirmation must not mistake the original delivery for the new push.
+                host.task_agents._trees_mine.discard(tree.id)
+                await host.ledger.update_tree(tree.id, state="landing")
+                assert tree.id in (await host.task_agents.reconcile_trees())["kept"]
+                assert (await host.ledger.get_tree(tree.id)).state == "unlanded"
+
+                update_payload = {"strategy": "update_pr"}
+                remote_pr_state = "closed"
+                closed = await client.post(land_url, headers=headers, json=update_payload)
+                assert closed.json()["status"] == "failed"
+                assert len(pushes) == 1
+                remote_pr_state = "open"
+                head_override = "a" * 40
+                moved = await client.post(land_url, headers=headers, json=update_payload)
+                assert moved.json()["status"] == "failed"
+                assert len(pushes) == 1
+                head_override = ""
+                local_ref = f"refs/heads/{request.branch}"
+                _git(local, "update-ref", local_ref, base)
+                moved_locally = await client.post(land_url, headers=headers, json=update_payload)
+                assert moved_locally.json()["status"] == "failed"
+                assert len(pushes) == 1
+                _git(local, "update-ref", local_ref, failed_head)
+
+                updated = await client.post(land_url, headers=headers, json=update_payload)
+                assert updated.status_code == 200, updated.text
+                assert (updated.json()["status"], updated.json()["pr_url"]) == ("landed", pr_url)
+                assert (await host.ledger.get_tree(tree.id)).state == "pr_open"
+                assert (await host.ledger.get(tree.commission_id)).status == "blocked"
+                assert len(pushes) == 2 and len(created) == 1
+                assert _git(bare, "show", f"{request.branch}:feature.txt") == "fixed CI\n"
+                assert _git(bare, "rev-parse", request.branch + "^").strip() == failed_head
 
             if final_pr_state == "closed":
                 # A recovered PR must still finish if its task was later recorded as failed.

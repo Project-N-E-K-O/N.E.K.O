@@ -5255,7 +5255,7 @@
                 "copies": " Some files in the project folder could not be put back; the originals are in: {{path}}",
                 "choices": " On the familiar's card you can choose: try again, discard, or handle it yourself.",
                 "choices_ask": " On the familiar's card you can choose: merge, or discard.",
-                "pr_approval": "The work is done and awaits your confirmation to create a draft PR.",
+                "pr_approval": "The work is done and awaits your confirmation to deliver it to GitHub.",
                 "choices_pr_approval": " Open the familiar’s card to review the destination and confirm delivery."
             }
         }

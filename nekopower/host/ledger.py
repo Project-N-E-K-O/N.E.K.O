@@ -1780,7 +1780,7 @@ class Tree:
             "created_at": self.created_at,
             "updated_at": self.updated_at,
             **({"pr_target": target} if (target := self.pr_target()) else {}),
-            **({"pr_url": self.pr_url} if self.state == TREE_WAITING_FOR_PR and self.pr_url else {}),
+            **({"pr_url": self.pr_url} if self.state in (TREE_WAITING_FOR_PR, "held", "unlanded") and self.pr_url else {}),
         }
 
 

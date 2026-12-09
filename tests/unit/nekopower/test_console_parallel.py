@@ -251,6 +251,14 @@ async def test_the_last_github_delivery_still_has_a_status_after_the_worktree_is
         "url": url, "number": 42, "state": "draft", "checks": "checksFailed", "review": "changesRequested",
     }
 
+    head = "a" * 40
+    data.update(headRefName="nekopower/copy", headRefOid=head, baseRefName="main", isCrossRepository=False)
+    assert (await console.get(path)).json()["pull_request"]["head"] == {
+        "repository": "github.com/org/repo", "branch": "nekopower/copy", "base_branch": "main", "commit": head,
+    }
+    data["isCrossRepository"] = True
+    assert "head" not in (await console.get(path)).json()["pull_request"]
+
     data.update(state="MERGED", isDraft=False, reviewDecision="APPROVED", statusCheckRollup=[{"state": "SUCCESS"}])
     assert (await console.get(path)).json()["pull_request"] == {
         "url": url, "number": 42, "state": "merged", "checks": "checksPassed", "review": "approved",

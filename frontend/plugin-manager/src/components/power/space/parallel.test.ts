@@ -28,7 +28,7 @@ const api = vi.hoisted(() => ({
   // Nobody is shelved, and nothing is on record, unless a test says so.
   getLibrary: vi.fn(async () => ({ familiars: [], total: 0 })), getResume: vi.fn(async () => null),
   getTranscript: vi.fn(), searchTranscript: vi.fn(), getSessionUsage: vi.fn(),
-  listWorktrees: vi.fn(), landWorktree: vi.fn(), discardWorktree: vi.fn(), keepWorktree: vi.fn(), openWorktree: vi.fn(),
+  listWorktrees: vi.fn(), landWorktree: vi.fn(), discardWorktree: vi.fn(), keepWorktree: vi.fn(), openWorktree: vi.fn(), repairWorktreePr: vi.fn(),
   getLanding: vi.fn(), setLanding: vi.fn(), getTemplates: vi.fn(), addMember: vi.fn(), giveLeader: vi.fn(), listCommissions: vi.fn(),
   consoleErrorCode: (error: unknown) => (error as { code?: string })?.code ?? null,
 }))
@@ -324,6 +324,34 @@ describe('the worktrees of a project that wait for the user', () => {
     state.props = { project: 'App', refresh: 'r2' }
     await flush()
     expect(api.listWorktrees).toHaveBeenCalledTimes(2)
+  })
+
+  it('continues a failing PR from the worktree list and only pushes after confirmation', async () => {
+    const prUrl = 'https://github.com/example/app/pull/9'
+    const prTarget = { remote: 'origin', base_branch: 'main', repository: 'github.com/example/app' }
+    const reviewing = tree({ state: 'pr_open', reason: 'pr_checks_failed', pr_url: prUrl, pr_target: prTarget })
+    const ready = { ...reviewing, state: 'held', reason: 'pr_approval' }
+    api.listWorktrees.mockResolvedValueOnce({ worktrees: [reviewing] }).mockResolvedValueOnce({ worktrees: [ready] })
+      .mockResolvedValue({ worktrees: [{ ...reviewing, reason: '' }] })
+    api.repairWorktreePr.mockResolvedValue({ success: true })
+    api.landWorktree.mockResolvedValue({
+      status: 'landed', files: [], more: 0, conflicts: [], resolving: false, detail: '',
+      pr_url: prUrl, branch: 'nekopower/t1',
+    })
+
+    await mount(ProjectTrees, { project: 'App' })
+
+    expect(byTest('tree-repair-pr')?.textContent).toContain(words.trees.repairPr)
+    await click(byTest('tree-repair-pr'))
+    expect(api.repairWorktreePr).toHaveBeenCalledWith(reviewing.id)
+    expect(byTest('tree-land-pr')?.textContent).toContain(words.trees.updatePr)
+    await click(byTest('tree-land-pr'))
+    expect(byTest('tree-deliver-pr-title')).toBeNull()
+    expect(api.landWorktree).not.toHaveBeenCalled()
+    await click(byTest('tree-deliver-confirm'))
+    expect(api.landWorktree).toHaveBeenCalledWith(reviewing.id, { strategy: 'update_pr' })
+    expect(byTest('tree-repair-pr')).toBeNull()
+    expect(byTest('tree-pr-link')?.getAttribute('href')).toBe(prUrl)
   })
 
   it('keeps the PR link and stop action available outside the familiar board', async () => {

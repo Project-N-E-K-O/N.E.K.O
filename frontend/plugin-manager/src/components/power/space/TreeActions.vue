@@ -19,8 +19,8 @@
       <el-button v-if="canGitDeliver && !tree.pr_target" size="small" :disabled="busy !== ''" data-testid="tree-land-branch" @click="openDeliver('branch')">
         {{ t('power.trees.deliverBranch') }}
       </el-button>
-      <el-button v-if="canGitDeliver" size="small" :disabled="busy !== ''" data-testid="tree-land-pr" @click="openDeliver('pr')">
-        {{ t(tree.pr_target ? 'power.trees.createDraftPr' : 'power.trees.deliverPr') }}
+      <el-button v-if="canGitDeliver" size="small" :disabled="busy !== ''" data-testid="tree-land-pr" @click="openDeliver(updatesPr ? 'update_pr' : 'pr')">
+        {{ t(updatesPr ? 'power.trees.updatePr' : tree.pr_target ? 'power.trees.createDraftPr' : 'power.trees.deliverPr') }}
       </el-button>
       <el-button size="small" :disabled="busy !== ''" data-testid="tree-discard" @click="discarding = true">{{ t('power.trees.discard') }}</el-button>
       <el-button size="small" :loading="busy === 'open'" :disabled="busy !== ''" data-testid="tree-open" @click="open">{{ t('power.trees.open') }}</el-button>
@@ -29,6 +29,10 @@
       >{{ t('power.trees.keep') }}</el-button>
     </div>
     <div v-else-if="tree.state === 'pr_open'" class="buttons">
+      <el-button
+        v-if="tree.reason === 'pr_checks_failed'" type="primary" plain size="small"
+        :loading="busy === 'repair'" :disabled="busy !== ''" data-testid="tree-repair-pr" @click="repair"
+      >{{ t('power.trees.repairPr') }}</el-button>
       <el-button size="small" :loading="busy === 'open'" :disabled="busy !== ''" data-testid="tree-open" @click="open">{{ t('power.trees.open') }}</el-button>
       <el-button size="small" :loading="busy === 'keep'" :disabled="busy !== ''" data-testid="tree-stop-pr-waiting" @click="keep">
         {{ t('power.trees.stopPrWaiting') }}
@@ -39,11 +43,14 @@
     </p>
     <p v-if="error" class="error" role="alert" data-testid="tree-error">{{ error }}</p>
 
-    <el-dialog v-model="delivering" :title="t(deliverMode === 'pr' ? 'power.trees.deliverPrTitle' : 'power.trees.deliverBranchTitle')" width="480px" append-to-body>
-      <p v-if="tree.pr_target" class="muted" data-testid="tree-pr-destination">
+    <el-dialog v-model="delivering" :title="t(deliverTitle)" width="480px" append-to-body>
+      <p v-if="deliverMode === 'update_pr'" class="muted">
+        <a :href="prLink" target="_blank" rel="noopener noreferrer" class="pr-link">{{ prLink }}</a>
+      </p>
+      <p v-else-if="tree.pr_target" class="muted" data-testid="tree-pr-destination">
         {{ t('power.trees.prDestination', { ...tree.pr_target, branch: `nekopower/${tree.id}` }) }}
       </p>
-      <el-form label-position="top" @submit.prevent>
+      <el-form v-if="deliverMode !== 'update_pr'" label-position="top" @submit.prevent>
         <el-form-item v-if="!tree.pr_target" :label="t('power.trees.branchName')">
           <el-input v-model="deliverForm.branch" :placeholder="t('power.trees.branchPlaceholder')" data-testid="tree-deliver-branch" />
         </el-form-item>
@@ -64,7 +71,7 @@
       <template #footer>
         <el-button text @click="delivering = false">{{ t('common.cancel') }}</el-button>
         <el-button type="primary" :loading="busy === 'deliver'" data-testid="tree-deliver-confirm" @click="submitDeliver">
-          {{ t(tree.pr_target ? 'power.trees.createDraftPr' : deliverMode === 'pr' ? 'power.trees.deliverPr' : 'power.trees.deliverBranch') }}
+          {{ t(deliverButton) }}
         </el-button>
       </template>
     </el-dialog>
@@ -84,7 +91,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { discardWorktree, keepWorktree, landWorktree, openWorktree } from '@/api/console'
+import { discardWorktree, keepWorktree, landWorktree, openWorktree, repairWorktreePr } from '@/api/console'
 import type { BoardTree, LandWorktreePayload, Landing, Worktree } from '@/api/console'
 import { describeConsoleError } from '../powerFormat'
 
@@ -101,13 +108,23 @@ const busy = ref('')
 const note = ref('')
 const prUrl = ref('')
 const prLink = computed(() => {
-  const reviewingUrl = props.tree.state === 'pr_open' ? props.tree.pr_url : undefined
+  const reviewingUrl = props.tree.pr_url
   return prUrl.value || (reviewingUrl && /^https?:\/\//i.test(reviewingUrl) ? reviewingUrl : '')
 })
 const error = ref('')
 const discarding = ref(false)
 const delivering = ref(false)
-const deliverMode = ref<'branch' | 'pr'>('branch')
+const deliverMode = ref<'branch' | 'pr' | 'update_pr'>('branch')
+const deliverTitle = computed(() => ({
+  branch: 'power.trees.deliverBranchTitle',
+  pr: 'power.trees.deliverPrTitle',
+  update_pr: 'power.trees.confirmPrUpdate',
+})[deliverMode.value])
+const deliverButton = computed(() => ({
+  branch: 'power.trees.deliverBranch',
+  pr: props.tree.pr_target ? 'power.trees.createDraftPr' : 'power.trees.deliverPr',
+  update_pr: 'power.trees.updatePr',
+})[deliverMode.value])
 const deliverError = ref('')
 const deliverForm = reactive({ branch: '', message: '', prTitle: '', prBody: '', draft: true })
 const CONFLICTS_SHOWN = 5
@@ -122,8 +139,12 @@ const retries = computed(() => props.tree.state === 'unlanded' && props.tree.rea
 const decides = computed(() => ['held', 'unlanded', 'kept'].includes(props.tree.state))
 /** Branch / PR delivery only applies to real git worktrees, not non-git directory copies. */
 const canGitDeliver = computed(() => !skipped.value && props.tree.kind !== 'copy')
+const updatesPr = computed(() => Boolean(props.tree.pr_target && props.tree.pr_url) && props.tree.state !== 'kept')
 const stateWords = computed(() => {
-  if (props.tree.pr_target && props.tree.state === 'held') return t('power.trees.reasons.pr_approval')
+  if (props.tree.state === 'pr_open' && props.tree.reason === 'pr_checks_failed') return t('power.trees.pullRequest.checksFailed')
+  if (props.tree.pr_target && props.tree.state === 'held') {
+    return t(updatesPr.value ? 'power.trees.confirmPrUpdate' : 'power.trees.reasons.pr_approval')
+  }
   const key = `power.trees.states.${props.tree.state}`
   return te(key) ? t(key) : props.tree.state
 })
@@ -149,14 +170,17 @@ watch(() => delivering.value || busy.value === 'deliver', active => {
 })
 
 /** What came of landing it, in words. */
-function landed(result: Landing, state: string): string {
+function landed(result: Landing, state: string, updatedPr = false): string {
   if (result.pr_url && /^https?:\/\//i.test(result.pr_url)) prUrl.value = result.pr_url
   if (result.status === 'landed' || result.status === 'unchanged') {
     const told: string[] = []
     if (result.pending_delivery) {
       told.push(t('power.trees.pendingDelivery', { branch: result.branch || '', detail: result.detail || '—' }))
     } else if (result.pr_url) {
-      told.push(t('power.trees.landedPr', { branch: result.branch || '' }))
+      const key = updatedPr
+        ? (result.status === 'unchanged' ? 'power.trees.unchanged' : 'power.trees.updatedPr')
+        : 'power.trees.landedPr'
+      told.push(t(key, { branch: result.branch || '' }))
     } else if (result.branch) {
       told.push(t('power.trees.landedBranch', { branch: result.branch, commit: (result.commit || '').slice(0, 8) }))
     } else {
@@ -210,7 +234,8 @@ async function act(name: string, work: (tree: BoardTree | Worktree) => Promise<s
 const land = () => act('land', async tree => landed(await landWorktree(tree.id), tree.state))
 const keep = () => act('keep', async tree => { await keepWorktree(tree.id); return t('power.trees.keptNote') })
 const open = () => act('open', async tree => { await openWorktree(tree.id); return '' })
-function openDeliver(mode: 'branch' | 'pr') {
+const repair = () => act('repair', async tree => { await repairWorktreePr(tree.id); return t('power.trees.repairPrStarted') })
+function openDeliver(mode: 'branch' | 'pr' | 'update_pr') {
   deliverMode.value = mode
   deliverError.value = ''
   Object.assign(deliverForm, {
@@ -228,25 +253,27 @@ async function submitDeliver() {
     deliverError.value = t('power.trees.prTitleRequired')
     return
   }
-  const payload: LandWorktreePayload = deliverMode.value === 'pr'
-    ? {
-      strategy: 'pr',
+  const payload: LandWorktreePayload = {
+    branch: {
+      strategy: 'branch' as const,
+      branch: deliverForm.branch.trim(),
+      message: deliverForm.message.trim(),
+    },
+    pr: {
+      strategy: 'pr' as const,
       title: deliverForm.prTitle.trim(),
       body: deliverForm.prBody.trim(),
       branch: deliverForm.branch.trim(),
       draft: deliverForm.draft,
       commit_message: deliverForm.message.trim(),
-    }
-    : {
-      strategy: 'branch',
-      branch: deliverForm.branch.trim(),
-      message: deliverForm.message.trim(),
-    }
+    },
+    update_pr: { strategy: 'update_pr' as const },
+  }[deliverMode.value]
   let outcome: Landing | null = null
   let summary = ''
   await act('deliver', async tree => {
     outcome = await landWorktree(tree.id, payload)
-    summary = landed(outcome, tree.state)
+    summary = landed(outcome, tree.state, payload.strategy === 'update_pr')
     return summary
   })
   if (error.value) {

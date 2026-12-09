@@ -489,6 +489,38 @@ class PullRequest(Landing):
         return await manager._land_as_pr(worktree, result, self)
 
 
+@dataclass(frozen=True)
+class UpdatePullRequest(Landing):
+    """Push a follow-up only to the existing pull request recorded for this worktree."""
+
+    url: str = ""
+    branch: str = ""
+    base_branch: str = ""
+    remote: str = ""
+    repository: str = ""
+
+    async def land(self, manager: WorktreeManager, worktree: Worktree, result: Snapshot) -> MergeResult:
+        from nekopower.host._github_pull_requests import open_pr_head
+
+        status = await manager.pull_request_status(self.url)
+        head = open_pr_head(
+            status, repository=self.repository, branch=self.branch, base_branch=self.base_branch,
+        )
+        if status is None or not head:
+            return MergeResult(
+                "failed", skipped=result.skipped,
+                detail="the original pull request is no longer open or its target could not be verified",
+            )
+        delivered = await manager._land_on_branch(
+            worktree, result,
+            branch=self.branch, message="Fix pull request checks", remote=self.remote, base_branch=self.base_branch,
+            delivery_kind="pull_request", repository=self.repository, expected_pr_head=head,
+        )
+        if delivered.status not in ("landed", "unchanged"):
+            return delivered
+        return replace(delivered, pr_url=self.url, pr_number=status["number"])
+
+
 # -- the manager --------------------------------------------------------------
 
 
@@ -1319,6 +1351,18 @@ class WorktreeManager:
         async with await self._lock(worktree.repo_root):
             delivery = await self._read_worktree_delivery(worktree)
             return str(delivery.get("pr_url") or "") if not delivery.get("pr_pending") else ""
+
+    async def is_delivered_pr_head(self, worktree: Worktree, pr_url: str, head: str) -> bool:
+        """Whether GitHub is reporting checks for this worktree's completed delivery."""
+        async with await self._lock(worktree.repo_root):
+            try:
+                delivery = await self._read_worktree_delivery(worktree)
+            except (GitError, OSError, ValueError):
+                return False
+            return (
+                delivery.get("pr_url") == pr_url and delivery.get("pushed_commit") == head
+                and not _has_pending_delivery_state(delivery)
+            )
 
     async def _read_worktree_delivery(self, worktree: Worktree) -> dict[str, Any]:
         common = Path(
@@ -2331,6 +2375,7 @@ class WorktreeManager:
         mark_pr_pending: bool = False,
         mark_pr_pending_on_push: bool = False,
         repository: str = "",
+        expected_pr_head: str = "",
     ) -> MergeResult:
         root = worktree.repo_root
         pending_after_push = mark_pr_pending or mark_pr_pending_on_push
@@ -2529,9 +2574,12 @@ class WorktreeManager:
         push_git = self._project_pr_git if repository else self._git
 
         async def remote_head() -> str | None:
-            return await self._remote_head_oid(
+            oid = await self._remote_head_oid(
                 root, ls_remote_target, ref_name, label=remote_name, project_pr=bool(repository),
             )
+            if expected_pr_head and oid != expected_pr_head:
+                raise WorktreeError("the pull request branch changed since GitHub was checked")
+            return oid
 
         # Reconcile any uninstalled pending commit for this target BEFORE diverging into the
         # new-commit vs no-new-commit paths so an externally rewound or changed remote cannot be
@@ -2546,6 +2594,21 @@ class WorktreeManager:
         prechecked_unused_pending = False
         prechecked_remote_oid: str | None = None
         prechecked_live_remote = False
+        if expected_pr_head:
+            pending_for_target = pending_branch_saved == target_branch and pending_push_target_saved == push_target
+            known_tips = {recorded_remote_oid}
+            if pending_for_target and pending_commit_saved:
+                known_tips.add(pending_commit_saved)
+            if not owns_existing or existing_tip not in known_tips or expected_pr_head not in known_tips:
+                return MergeResult(
+                    "failed", skipped=result.skipped, branch=target_branch, remote=remote_name,
+                    detail="the pull request branch changed outside this worktree; its changes are kept locally",
+                )
+            try:
+                prechecked_remote_oid = await remote_head()
+            except WorktreeError as exc:
+                return MergeResult("failed", skipped=result.skipped, branch=target_branch, remote=remote_name, detail=str(exc))
+            prechecked_live_remote = True
         if uninstalled_pending_same_branch:
             if not pending_push_target_saved:
                 prechecked_unused_pending = True

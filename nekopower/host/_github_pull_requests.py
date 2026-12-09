@@ -9,7 +9,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 _PR_PATH = re.compile(r"/([\w.-]+/[\w.-]+)/pull/([1-9][0-9]{0,14})/?", re.ASCII)
-_STATUS_FIELDS = "state,isDraft,reviewDecision,statusCheckRollup"
+_STATUS_FIELDS = "state,isDraft,reviewDecision,statusCheckRollup,headRefOid,headRefName,baseRefName,isCrossRepository"
 _PR_STATES = {"OPEN": "open", "CLOSED": "closed", "MERGED": "merged"}
 _REVIEW_STATES = {
     "APPROVED": "approved",
@@ -75,10 +75,37 @@ async def read_status(
     state = _PR_STATES[data["state"]]
     if state == "open" and data.get("isDraft") is True:
         state = "draft"
+    revision = data.get("headRefOid")
+    head = (
+        {
+            "repository": f"github.com/{repo}",
+            "branch": data["headRefName"],
+            "base_branch": data["baseRefName"],
+            "commit": revision,
+        }
+        if data.get("isCrossRepository") is False
+        and isinstance(revision, str) and re.fullmatch(r"[0-9a-f]{40}", revision)
+        and isinstance(data.get("headRefName"), str) and isinstance(data.get("baseRefName"), str)
+        else None
+    )
     review = data.get("reviewDecision")
     return {
         **result,
         "state": state,
         "checks": _check_status(data.get("statusCheckRollup")),
         "review": _REVIEW_STATES.get(review) if isinstance(review, str) else None,
+        **({"head": head} if head is not None else {}),
     }
+
+
+def open_pr_head(status: dict[str, Any] | None, *, repository: str, branch: str, base_branch: str) -> str:
+    """Return the live head only for an open PR on the recorded repository and branches."""
+    if status is None or status["state"] not in ("open", "draft"):
+        return ""
+    head = status.get("head")
+    if (
+        head is None or head["repository"].casefold() != repository.casefold()
+        or head["branch"] != branch or head["base_branch"] != base_branch
+    ):
+        return ""
+    return head["commit"]
