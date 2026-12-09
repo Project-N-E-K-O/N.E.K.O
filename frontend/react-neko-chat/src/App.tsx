@@ -1134,10 +1134,13 @@ function CompactChatApp({
   useEffect(() => {
     const input = compactInputRef.current;
     if (!compactTextInputVisible || !input) return;
-    let width = input.clientWidth;
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
-      if (input.clientWidth === width) return;
-      width = input.clientWidth;
+    // 比的是内容框宽度，不是 clientWidth：小加号挪出来时右侧内边距在过渡、输入框本身宽度不变，
+    // clientWidth（含内边距）不变，但能放字的宽度变了，要跟着重量行数
+    let width = -1;
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver((entries) => {
+      const next = entries[entries.length - 1]?.contentRect.width ?? input.clientWidth;
+      if (next === width) return;
+      width = next;
       measureCompactInputRows();
     });
     observer?.observe(input);
@@ -3515,6 +3518,8 @@ function CompactChatApp({
     if (event.pointerType === 'mouse' && event.button !== 0) return;
     const eventTarget = event.target instanceof Element ? event.target : null;
     if (eventTarget?.closest('textarea, input, [contenteditable]:not([contenteditable="false"])')) return;
+    // 附件那一行在玻璃里：在缩略图上按下、横着滑是翻看附件（触屏尤其如此），不是拖动聊天条
+    if (eventTarget?.closest('.composer-attachment-viewport')) return;
     const existing = compactToolOriginDragRef.current;
     // 毛线球和外壳都会收到同一次按下。任务栏上松手时 pointerup 到不了窗口，
     // 鼠标 pointerId 仍是上一次的，必须把新的按下当成新拖动，否则第一下会被吞掉。
@@ -4838,6 +4843,7 @@ function CompactChatApp({
           availableTools={toolIconItems}
           disabled={composerDisabled || !compactDrawerShown || !toolMenuOpen}
           showLabels
+          hitRegionIdPrefix="input:prop"
           getToolVariant={(toolId) => (
             activeAvatarToolId === toolId ? effectiveAvatarToolVariant : 'primary'
           )}

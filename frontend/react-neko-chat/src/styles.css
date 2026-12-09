@@ -5835,9 +5835,15 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   color: var(--nk-ink-2);
 }
 
+/* 一个道具都没选时：提示占到倒数第二列为止，「编辑」留在同一行的最后一格
+   （抽屉高度按一行算；提示横跨整行的话「编辑」会被挤到第二行、被玻璃盖掉） */
 .compact-input-tool-drawer .avatar-tool-quickbar-empty {
   align-self: center;
-  grid-column: 1 / -1;
+  grid-column: 1 / -2;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font: var(--nk-type-note);
   color: var(--nk-ink-2);
 }
