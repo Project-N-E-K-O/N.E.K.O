@@ -2432,6 +2432,7 @@ async def test_ending_the_old_voice_session_leaves_a_session_that_replaced_it() 
 
     async def replace() -> None:
         await asyncio.sleep(0.05)
+        manager.input_mode = "text"  # as the host's start_session sets it
         manager.session = SimpleNamespace(_is_responding=False)
 
     replacing = asyncio.create_task(replace())
@@ -2441,3 +2442,34 @@ async def test_ending_the_old_voice_session_leaves_a_session_that_replaced_it() 
 
     assert result == "ok"
     assert ("end_session", None) not in manager.calls
+
+
+@pytest.mark.asyncio
+async def test_ending_the_old_voice_session_ends_the_one_hot_swapped_in() -> None:
+    # The turn the handover waits for ends with a hot swap: a new voice
+    # session of the same voice chat takes the old one's place. That one is
+    # ended, or the old page's voice chat would go on after the handover.
+    ended = []
+
+    class _Ending(_Manager):
+        def request_end_session(self, **kwargs):
+            ended.append(kwargs.get("expected_session"))
+            return super().request_end_session(**kwargs)
+
+    manager = _Ending()
+    manager.input_mode = "audio"
+    manager.session = SimpleNamespace(_is_responding=True)
+    swapped_in = SimpleNamespace(_is_responding=False)
+    roster = terminal_control._roster("Lan")
+
+    async def hot_swap() -> None:
+        await asyncio.sleep(0.05)
+        manager.session = swapped_in
+
+    swapping = asyncio.create_task(hot_swap())
+    result = await terminal_control._end_old_voice_session(
+        roster, manager, wait_for_reply=True, gen=roster.handover_gen)
+    await swapping
+
+    assert result == "ok"
+    assert ended == [swapped_in]

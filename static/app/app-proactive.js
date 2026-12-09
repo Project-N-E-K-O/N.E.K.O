@@ -386,9 +386,10 @@
                 if (!data || typeof data !== 'object') return;
                 if (!data.id || data.id === PROACTIVE_SELF_ID) return;
                 if (data.type === 'announce' || data.type === 'heartbeat') {
-                    const isNewPeer = !_proactivePeers.has(data.id);
+                    const previous = _proactivePeers.get(data.id);
+                    const rank = typeof data.rank === 'number' ? data.rank : 99;
                     _proactivePeers.set(data.id, {
-                        rank: typeof data.rank === 'number' ? data.rank : 99,
+                        rank: rank,
                         expireAt: Date.now() + PROACTIVE_LEADER_TTL_MS,
                         // 对端（如运行小剧场的 chat.html）请求的临时抑制，随心跳 TTL 过期自动失效。
                         suppressed: data.suppressed === true
@@ -398,8 +399,10 @@
                     if (data.type === 'announce') {
                         _proactiveBroadcast('heartbeat');
                     }
-                    // 拓扑变化（新 peer 或 announce）时重新评估自己的角色
-                    if (isNewPeer || data.type === 'announce') {
+                    // 拓扑变化（新 peer 或 announce）时重新评估自己的角色。
+                    // A known peer's rank changes too when multi-terminal
+                    // control moves (read-only pages report 99).
+                    if (!previous || data.type === 'announce' || previous.rank !== rank) {
                         _onProactiveLeadershipMaybeChanged();
                     }
                     _syncProactiveSuppression();

@@ -1584,3 +1584,97 @@ test('the card is shown in the top layer, and goes back on top when shown again'
   assert.deepEqual(calls, ['show', 'hide', 'show', 'hide']);
   stop();
 });
+
+// ---- Proactive chat leader across a handover (static/app/app-proactive.js) ----
+
+function proactivePages() {
+  const PROACTIVE_SOURCE = fs.readFileSync(path.join(ROOT, 'static', 'app', 'app-proactive.js'), 'utf8');
+  const clock = { now: 1000000 };
+  const channels = [];
+  const queue = [];
+  class FakeBroadcastChannel {
+    constructor(name) { this.name = name; this.onmessage = null; channels.push(this); }
+    postMessage(data) {
+      const copy = JSON.parse(JSON.stringify(data));
+      channels.forEach((peer) => {
+        if (peer !== this && peer.name === this.name) queue.push(() => peer.onmessage && peer.onmessage({ data: copy }));
+      });
+    }
+    close() {}
+  }
+  const page = (pathname, readonly) => {
+    const timers = new Map();
+    let nextTimer = 1;
+    const appState = {
+      proactiveChatEnabled: true, proactiveNewsChatEnabled: true, proactiveChatInterval: 10,
+      proactiveChatBackoffLevel: 0, proactiveChatTimer: null, isRecording: false,
+      isProactiveChatRunning: false, _proactiveStartupDelayApplied: true,
+    };
+    const control = { readonly };
+    const window = {
+      console: { log() {}, info() {}, debug() {}, warn() {}, error() {} },
+      location: { pathname, origin: 'http://127.0.0.1' },
+      appState,
+      appConst: {},
+      lastUserInputTime: 0,
+      localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+      document: {
+        activeElement: null, hasFocus: () => true, addEventListener() {},
+        body: { classList: { contains: () => false }, getAttribute: () => null },
+        getElementById: () => null, querySelector: () => null,
+      },
+      navigator: { userAgent: 'node' },
+      addEventListener() {},
+      setTimeout(fn, delay) { const id = nextTimer++; timers.set(id, { fn, delay }); return id; },
+      clearTimeout(id) { timers.delete(id); },
+      setInterval: () => 0, // heartbeats are not needed here
+      clearInterval() {},
+      fetch: () => Promise.resolve({ ok: true, status: 200, json: async () => ({ success: false, action: 'pass' }) }),
+      BroadcastChannel: FakeBroadcastChannel,
+      nekoTerminalControl: { blocksProactive: () => control.readonly },
+    };
+    window.window = window;
+    vm.createContext(window);
+    window.__clock = clock;
+    vm.runInContext('Date.now = () => globalThis.__clock.now;', window);
+    vm.runInContext(PROACTIVE_SOURCE, window, { filename: 'app-proactive.js' });
+    return {
+      proactive: window.appProactive,
+      appState,
+      control,
+      // What app-terminal-control.js does when this page's role changes.
+      setReadonly(value) { control.readonly = value; window.appProactive.onTerminalControlChanged(); },
+      scheduled: () => !!(appState.proactiveChatTimer && timers.has(appState.proactiveChatTimer)),
+    };
+  };
+  const flush = () => { while (queue.length) queue.shift()(); };
+  return { page, flush };
+}
+
+test('control back on a page that lost it: it leads proactive chat once the other page reports read-only', () => {
+  // The promoted page hears of its own role before the old controller's
+  // rank-99 heartbeat arrives; that heartbeat must make it lead again, with
+  // its proactive timer scheduled (it was cleared when the page was demoted).
+  const { page, flush } = proactivePages();
+  const home = page('/', true);
+  const chat = page('/chat', false);
+  flush();
+  chat.setReadonly(false);
+  flush();
+  assert.equal(chat.proactive.isProactiveLeader(), true);
+
+  // Control to home: chat is demoted and stops scheduling.
+  home.setReadonly(false);
+  chat.setReadonly(true);
+  flush();
+  assert.equal(home.proactive.isProactiveLeader(), true);
+  assert.equal(chat.scheduled(), false);
+
+  // Control back to chat: its role frame first, home's heartbeat after.
+  chat.setReadonly(false);
+  assert.equal(chat.scheduled(), false); // home still looks like the leader
+  home.setReadonly(true);
+  flush();
+  assert.equal(chat.proactive.isProactiveLeader(), true);
+  assert.equal(chat.scheduled(), true);
+});

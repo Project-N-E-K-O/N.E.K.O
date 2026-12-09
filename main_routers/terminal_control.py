@@ -1387,8 +1387,6 @@ async def _end_old_voice_session(roster: _Roster, manager: Any, *, wait_for_repl
         return "starting"
     if not _voice_session_active(manager):
         return "ok"
-    # Only this session is ended: one that replaced it during the wait below
-    # (an agent callback starting a text session, say) belongs to no handover.
     voice_session = getattr(manager, "session", None)
     if wait_for_reply:
         # Ending a voice session cuts the reply it is generating, so let the
@@ -1402,8 +1400,15 @@ async def _end_old_voice_session(roster: _Roster, manager: Any, *, wait_for_repl
             pass
     if roster.handover_gen != gen:
         return "abandoned"  # cancelled while the reply finished: keep the session
-    if getattr(manager, "session", None) is not voice_session:
-        return "ok"
+    current = getattr(manager, "session", None)
+    if current is not voice_session:
+        # Replaced during the wait. Still a voice session: the hot swap at the
+        # end of a turn, the same voice chat, so that one is ended. Anything
+        # else (an agent callback starting a text session, say) belongs to no
+        # handover.
+        if not _voice_session_active(manager):
+            return "ok"
+        voice_session = current
     try:
         manager.active_session_is_idle = False
         task = manager.request_end_session(expected_session=voice_session)
