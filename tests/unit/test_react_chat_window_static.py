@@ -3370,3 +3370,13 @@ def test_composer_submit_hands_the_host_send_result_back_to_react():
     assert "submitResult = window.appButtons.sendTextPayload(detail.text, {" in submit_block
     after_dispatch = submit_block.split("dispatchHostEvent('submit', detail);", 1)[1]
     assert "return submitResult;" in after_dispatch
+    # 串门：过了阶段检查返回的是真正发没发出去的 Promise，原样交回
+    visit_block = submit_block.split("isVisitChatActive()", 1)[1].split("new_user_icebreaker", 1)[0]
+    assert "return visitResult;" in visit_block
+    # 选项模式点选项也走 handleComposerSubmit，结果接着往回交
+    galgame_block = script.split("function handleGalgameOptionSelect(option)", 1)[1].split(
+        "function handleChoiceSelect",
+        1,
+    )[0]
+    assert "var submitResult = handleComposerSubmit(detail);" in galgame_block
+    assert "return submitResult;" in galgame_block

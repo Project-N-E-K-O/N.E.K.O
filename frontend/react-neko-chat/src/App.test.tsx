@@ -9464,8 +9464,40 @@ describe('compact composer behaviors kept from the design review', () => {
       render(<App chatSurfaceMode="compact" compactChatState="input" />);
       const input = screen.getByPlaceholderText('Type a message...');
       input.focus();
-      fireEvent.click(screen.getByRole('button', { name: '更多工具' }), { detail: 1 });
+      const toggle = screen.getByRole('button', { name: '更多工具' });
+      // 鼠标按下不拿焦点：圆钮把按下的默认动作拦掉，光标留在输入框（真浏览器里按下才会挪焦点）
+      expect(fireEvent.mouseDown(toggle)).toBe(false);
+      fireEvent.click(toggle, { detail: 1 });
       expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+      expect(document.activeElement).toBe(input);
+    });
+
+    it('follows the page when the keyboard flips between tools and props', () => {
+      render(<App chatSurfaceMode="compact" compactChatState="input" />);
+      const toggle = screen.getByRole('button', { name: '更多工具' });
+      toggle.focus();
+      fireEvent.click(toggle, { detail: 0 });
+      const avatar = getDrawer().querySelector<HTMLButtonElement>('.compact-input-tool-item-avatar > .composer-emoji-btn');
+      expect(avatar).not.toBeNull();
+      avatar!.focus();
+      fireEvent.click(avatar!, { detail: 0 });
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-page', 'props');
+      expect(document.activeElement).toBe(getDrawer().querySelector('.compact-input-tool-drawer-back'));
+      // Esc 翻回工具页：焦点落在「道具」上
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-page', 'tools');
+      expect(document.activeElement).toBe(avatar);
+    });
+
+    it('keeps focus in the input when the mouse flips to the props page', () => {
+      render(<App chatSurfaceMode="compact" compactChatState="input" />);
+      const input = screen.getByPlaceholderText('Type a message...');
+      input.focus();
+      fireEvent.click(screen.getByRole('button', { name: '更多工具' }), { detail: 1 });
+      const avatar = getDrawer().querySelector<HTMLButtonElement>('.compact-input-tool-item-avatar > .composer-emoji-btn')!;
+      fireEvent.mouseDown(avatar);
+      fireEvent.click(avatar, { detail: 1 });
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-page', 'props');
       expect(document.activeElement).toBe(input);
     });
 
@@ -9740,6 +9772,32 @@ describe('compact composer behaviors kept from the design review', () => {
       expect(speech).not.toHaveAttribute('data-speech-content', 'dots');
     });
 
+    it('drops the dots when the host says a picked option did not go out', async () => {
+      vi.useFakeTimers();
+      let settle: (sent: boolean) => void = () => {};
+      const onGalgameOptionSelect = vi.fn(() => new Promise<boolean>(resolve => { settle = resolve; }));
+      const { container } = render(
+        <App
+          chatSurfaceMode="compact"
+          compactChatState="default"
+          galgameModeEnabled
+          galgameOptions={[{ label: 'A', text: '那我们去公园走走吧' }]}
+          onGalgameOptionSelect={onGalgameOptionSelect}
+        />,
+      );
+      const option = document.body.querySelector('.compact-chat-choice-anchor .composer-galgame-option') as HTMLButtonElement;
+      fireEvent.click(option);
+      expect(onGalgameOptionSelect).toHaveBeenCalledTimes(1);
+      await advance(1200);
+      const speech = container.querySelector('.compact-chat-speech') as HTMLElement;
+      expect(speech).toHaveAttribute('data-speech-content', 'dots');
+      await act(async () => {
+        settle(false);
+        await Promise.resolve();
+      });
+      expect(speech).not.toHaveAttribute('data-speech-content', 'dots');
+    });
+
     it('keeps the dots when the host confirms the send', async () => {
       let settle: (sent: boolean) => void = () => {};
       const speech = await sendAndSettle(vi.fn(() => new Promise<boolean>(resolve => { settle = resolve; })));
@@ -9898,6 +9956,36 @@ describe('compact composer behaviors kept from the design review', () => {
     rerender(<App chatSurfaceMode="compact" compactChatState="input" galgameModeEnabled galgameOptions={options} />);
     await advance(1200);
     expect(document.body.querySelector('.compact-pointer-shield.is-on')).toBeNull();
+  });
+
+  it.each([
+    ['the composer is disabled (recording)', { composerDisabled: true }],
+    ['new options are still loading', { galgameOptionsLoading: true }],
+  ])('shields options that turn clickable under a still mouse once %s no longer holds', async (_reason, greyProps) => {
+    vi.useFakeTimers();
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(
+      callback => window.setTimeout(() => callback(Date.now()), 16) as unknown as number,
+    );
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(handle => window.clearTimeout(handle));
+    stubRectsByClass({
+      'compact-chat-surface-shell': { left: 0, top: 100, width: 430, height: 54 },
+      'compact-chat-surface-frame': { left: 0, top: 100, width: 430, height: 54 },
+      'compact-chat-choice-anchor': { left: 60, top: 160, width: 300, height: 80 },
+      'composer-galgame-option': { left: 60, top: 170, width: 300, height: 36 },
+    });
+    const options = [{ label: 'A', text: '那我们去公园走走吧' }, { label: 'B', text: '还是在家看部电影' }];
+    // 录着音（输入框禁用）、新选项还在加载时，选项是灰的：鼠标停在上面不挡
+    const { rerender } = render(
+      <App chatSurfaceMode="compact" compactChatState="input" galgameModeEnabled galgameOptions={options} {...greyProps} />,
+    );
+    fireEvent.pointerMove(document.body, { clientX: 120, clientY: 190, pointerType: 'mouse' });
+    await advance(1200);
+    expect(document.body.querySelector('.compact-pointer-shield.is-on')).toBeNull();
+
+    // 录完、加载完，选项变成能点的：鼠标没动之前点不到
+    rerender(<App chatSurfaceMode="compact" compactChatState="input" galgameModeEnabled galgameOptions={options} />);
+    await advance(200);
+    expect(document.body.querySelector('.compact-pointer-shield.is-on')).not.toBeNull();
   });
 
   it('shields real options that replace the loading placeholders under a still mouse', async () => {

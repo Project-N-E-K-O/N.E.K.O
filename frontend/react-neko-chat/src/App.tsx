@@ -97,7 +97,7 @@ export type ChatWindowProps = ChatWindowSchemaProps & {
   onExportConversationClick?: () => void;
   onTranslateToggle?: () => void;
   onGalgameModeToggle?: () => void;
-  onGalgameOptionSelect?: (option: GalgameOption) => void;
+  onGalgameOptionSelect?: (option: GalgameOption) => unknown;
   onTheaterSuggestedInputSelect?: (text: string) => void;
   onTheaterEnd?: () => void;
   // ChoicePrompt remains part of ChatWindowSchemaProps. Keep the legacy galgame
@@ -4032,9 +4032,11 @@ function CompactChatApp({
     compactPointerGuardRef.current?.guardSoft();
   }, []);
 
-  // 选项冒出来：鼠标底下可能换成了选项。加载占位（灰的、点不了）换成真选项也算冒出来
+  // 选项冒出来：鼠标底下可能换成了选项。和选项按钮自己的可点条件一致：加载占位、加载中的旧选项、
+  // 输入框禁用时（比如在录音）都是灰的，变成能点的那一刻也算冒出来
   const compactChoicesClickable = compactChoiceLayerOpen
-    && (choicePromptHasOptions || visibleGalgameStyleOptions.length > 0);
+    && !composerDisabled
+    && (choicePromptHasOptions || (visibleGalgameStyleOptions.length > 0 && !visibleGalgameStyleLoading));
   const previousCompactChoicesClickableRef = useRef(compactChoicesClickable);
   useEffect(() => {
     const wasClickable = previousCompactChoicesClickableRef.current;
@@ -4488,6 +4490,21 @@ function CompactChatApp({
     measureCompactSpaceBelow,
   ]);
   const compactDrawerShown = compactToolDrawerOpen && !compactToolDrawerBlocked;
+  // 键盘在抽屉里翻页（道具 ↔ 工具）：离开的那一页都点不了了，焦点跟到新的一页上——进道具页落在「返回工具」，
+  // 回工具页落在「道具」。焦点不在抽屉里（鼠标点的，焦点还在输入框）就不动
+  const previousCompactToolMenuOpenRef = useRef(toolMenuOpen);
+  useLayoutEffect(() => {
+    const previous = previousCompactToolMenuOpenRef.current;
+    previousCompactToolMenuOpenRef.current = toolMenuOpen;
+    if (previous === toolMenuOpen || !compactDrawerShown) return;
+    const drawer = document.getElementById('compact-input-tool-drawer');
+    const focused = document.activeElement;
+    if (!drawer || !(focused instanceof HTMLElement) || !drawer.contains(focused)) return;
+    const target = toolMenuOpen
+      ? drawer.querySelector<HTMLButtonElement>('.compact-input-tool-drawer-back')
+      : drawer.querySelector<HTMLButtonElement>('.compact-input-tool-item-avatar > .composer-emoji-btn');
+    target?.focus();
+  }, [compactDrawerShown, toolMenuOpen]);
   useEffect(() => {
     if (!compactDrawerShown || !compactDrawerFocusFirstToolRef.current) return;
     compactDrawerFocusFirstToolRef.current = false;
@@ -5136,13 +5153,14 @@ function CompactChatApp({
                       submittingRef.current = true;
                       try {
                         restoreCompactExportHistoryToBottomForOutgoingMessage();
+                        let hostResult: unknown;
                         if (theaterOptionsVisible) {
                           // 小剧场推荐输入是“点击即提交”的快捷动作，不写入胶囊输入框草稿。
                           onTheaterSuggestedInputSelect?.(option.text);
                         } else {
-                          onGalgameOptionSelect?.(option);
+                          hostResult = onGalgameOptionSelect?.(option);
                         }
-                        noteCompactSubmit();
+                        noteCompactSubmit({ hostResult });
                         requestCompactChatState('default');
                       } finally {
                         requestAnimationFrame(() => { submittingRef.current = false; });

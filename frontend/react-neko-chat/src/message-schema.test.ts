@@ -6,6 +6,19 @@ import { chatWindowPropsSchema, parseChatMessage, parseChatWindowProps } from '.
 const ZodCallbackError = z.core.$ZodError;
 
 describe('message-schema', () => {
+  it('hands the host send result back through the parsed submit callbacks', async () => {
+    // 宿主用 false（或兑现为 false 的 Promise）说没发出去；包装过的回调要原样交回，不能当成 void 校验掉
+    const sync = parseChatWindowProps({ onComposerSubmit: () => false, onGalgameOptionSelect: () => false });
+    expect(sync.onComposerSubmit?.({ text: 'hi', submitMethod: 'button' })).toBe(false);
+    expect(sync.onGalgameOptionSelect?.({ label: 'A', text: 'hi' })).toBe(false);
+    const later = parseChatWindowProps({
+      onComposerSubmit: () => Promise.resolve(false),
+      onGalgameOptionSelect: () => Promise.resolve(false),
+    });
+    await expect(Promise.resolve(later.onComposerSubmit?.({ text: 'hi', submitMethod: 'button' }))).resolves.toBe(false);
+    await expect(Promise.resolve(later.onGalgameOptionSelect?.({ label: 'A', text: 'hi' }))).resolves.toBe(false);
+  });
+
   it('parses a valid chat message', () => {
     const message = parseChatMessage({
       id: 'msg-1',

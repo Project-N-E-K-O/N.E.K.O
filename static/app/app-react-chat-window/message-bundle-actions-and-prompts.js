@@ -415,9 +415,11 @@
 
         // 串门接管了输入框（visit-chat.js）：按阶段先拦、带收件人发出；被拦下时文字留在输入框
         if (typeof I.isVisitChatActive === 'function' && I.isVisitChatActive()) {
-            if (typeof I.submitVisitChatText === 'function' && I.submitVisitChatText(detail)) {
+            // 过了阶段检查返回的是「真正发没发出去」的 Promise<boolean>，原样交回 React
+            var visitResult = typeof I.submitVisitChatText === 'function' ? I.submitVisitChatText(detail) : false;
+            if (visitResult) {
                 requestAutoCollapseAfterAcceptedEnter(detail);
-                return true;
+                return visitResult;
             }
             return false;
         }
@@ -1332,11 +1334,12 @@
         I.setGalgameModeEnabled(!I.state.galgameModeEnabled);
     }
 
+    // 和 handleComposerSubmit 一样把发送结果交回 React（false 或兑现为 false 的 Promise 表示没发出去）
     I.handleGalgameOptionSelect = function handleGalgameOptionSelect(option) {
-        if (I.isHomeTutorialInteractionLocked() || I.getEffectiveComposerHidden()) return;
-        if (!option || typeof option.text !== 'string') return;
+        if (I.isHomeTutorialInteractionLocked() || I.getEffectiveComposerHidden()) return false;
+        if (!option || typeof option.text !== 'string') return false;
         var text = option.text.trim();
-        if (!text) return;
+        if (!text) return false;
         // Clear options immediately so the panel doesn't keep stale entries while
         // the next turn streams in.
         I.state.galgameOptions = [];
@@ -1350,8 +1353,9 @@
             source: 'galgame-option',
             label: option.label
         };
-        I.handleComposerSubmit(detail);
+        var submitResult = I.handleComposerSubmit(detail);
         I.dispatchHostEvent('galgame-option-select', detail);
+        return submitResult;
     }
 
     // ---- 通用 ChoicePrompt：mini-game invite / new-user icebreaker ----

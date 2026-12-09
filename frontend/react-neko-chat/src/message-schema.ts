@@ -498,7 +498,8 @@ export const chatWindowPropsSchema = z.object({
   onExportConversationClick: hostCallback([]).optional(),
   onTranslateToggle: hostCallback([]).optional(),
   onGalgameModeToggle: hostCallback([]).optional(),
-  onGalgameOptionSelect: hostCallback([galgameOptionSchema]).optional(),
+  // 和 onComposerSubmit 一样：宿主把这句发没发出去交回来
+  onGalgameOptionSelect: hostCallback([galgameOptionSchema], z.unknown()).optional(),
   onTheaterSubmit: hostCallback([z.string()]).optional(),
   onTheaterSuggestedInputSelect: hostCallback([z.string()]).optional(),
   onTheaterEnd: hostCallback([]).optional(),
