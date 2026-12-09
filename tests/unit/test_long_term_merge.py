@@ -55,6 +55,33 @@ def test_identifier_lists_keep_the_newest_within_their_limit():
     assert document(merged) == merged
 
 
+@pytest.mark.parametrize('old_peer', [False, True])
+def test_concurrent_vote_changes_preserve_independent_proofs_and_drop_withdrawn_ids(old_peer):
+    def vote(fid):
+        subject, _, fid = fid.rpartition('/')
+        return {'subject': subject or 'master', 'factId': fid, 'sourceMessageIds': ['chat-' + fid]}
+
+    def snapshot(ids, proofs):
+        meta = {'signalFactIds': ids}
+        if proofs is not None:
+            meta['signalVotes'] = [vote(fid) for fid in proofs]
+        return _document(entries=[{'id': 'r', 'kind': 'reflection', 'subject': 'master', 'text': 'Music', 'metadata': meta}])
+
+    shared = snapshot(['gone', 'keep', 'now-unproven'], ['gone', 'keep', 'now-unproven'])
+    base = {'document': shared, 'nativeEntries': shared['entries']}
+    mine = snapshot(['keep', 'local', 'now-unproven'], ['keep', 'local'])
+    peer = snapshot(['gone', 'keep', 'now-unproven', 'peer'], None if old_peer else
+                    ['gone', 'keep', 'now-unproven', 'neko/gone', 'peer', 'standalone'])
+    merged = merge_documents(base, mine, peer, 2000)
+    meta = merged['entries'][0]['metadata']
+    assert set(meta['signalFactIds']) == {'keep', 'local', 'peer', 'now-unproven'}
+    expected = {('master', 'keep'), ('master', 'local')}
+    if not old_peer:
+        expected.update({('neko', 'gone'), ('master', 'peer'), ('master', 'standalone')})
+    assert {(v['subject'], v['factId']) for v in meta['signalVotes']} == expected
+    assert document(merged) == merged
+
+
 def test_retirement_join_keeps_an_unproven_cutoff_only_when_neither_side_has_a_correction():
     old = {'id': 'r1', 'subject': 'master', 'sourceMessageIds': ['s1'], 'retiredThroughAt': 1000}
     new = {'id': 'r1', 'subject': 'master', 'sourceMessageIds': ['s2'], 'retiredThroughAt': 2000}

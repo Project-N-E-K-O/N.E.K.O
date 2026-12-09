@@ -149,6 +149,20 @@ def merge_signal_votes(local, remote):
     return list(votes.values())[-1000:]
 
 
+def _withdrawn_signal_votes(before, current):
+    if not before:
+        return set()
+    prior, now = before['metadata'], current['metadata']
+    known = {(v['subject'], v['factId']) for v in prior.get('signalVotes', ())}
+    removed = set()
+    if 'signalVotes' in now:
+        removed = known - {(v['subject'], v['factId']) for v in now['signalVotes']}
+    if 'signalFactIds' in now:
+        missing_ids = set(prior.get('signalFactIds', ())) - set(now['signalFactIds'])
+        removed.update(key for key in known if key[1] in missing_ids)
+    return removed
+
+
 def _merge_field(name, base_local, local, base_remote, remote, local_wins, has_base):
     if local is _ABSENT or remote is _ABSENT:
         held_by_local = remote is _ABSENT
@@ -495,6 +509,12 @@ def merge_documents(base, local, remote, completed_at, *, report=None):
                 proofs = [vote for vote in known if vote['factId'] in retained]
                 if proofs:
                     entries[key]['metadata']['signalVotes'] = deepcopy(proofs)
+            if ours and yours and entries[key]['metadata'].get('signalVotes'):
+                # Each snapshot can withdraw only receipts its own baseline actually held.
+                withdrawn = _withdrawn_signal_votes(old_ours, ours) | _withdrawn_signal_votes(old_yours, yours)
+                if withdrawn:
+                    entries[key]['metadata']['signalVotes'] = [v for v in entries[key]['metadata']['signalVotes']
+                                                               if (v['subject'], v['factId']) not in withdrawn]
             # An older peer can change the wording without knowing the pin field.
             if key[0] == 'persona' and 'userPinned' not in chosen['metadata'] and ours and yours:
                 for row in (ours, yours):
