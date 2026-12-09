@@ -398,3 +398,60 @@ def test_the_frame_holds_every_visible_part_takes_no_pointer_and_goes_with_the_l
         """() => { window._agentTaskMap = new Map(); window.AgentHUD.updateAgentTaskHUD({ success: true, tasks: [] }); }"""
     )
     page.wait_for_function("() => document.getElementById('agent-task-hud').style.display === 'none'", timeout=6000)
+
+
+@pytest.mark.frontend
+def test_the_frame_follows_the_panel_when_its_content_grows_after_layout(page: Page):
+    # Plugin pages arrive after the panel was laid out; the desktop shell only reads the frame's box.
+    _open_harness(page)
+    _feed(page, [RUN_A, PLUGIN])
+    page.click(".nkm-star")
+    _settle(page, 1500)
+    page.evaluate(
+        """() => {
+            const view = window.AgentHUD._view;
+            view.setContentMode(true);
+            const tall = document.createElement('div');
+            tall.style.height = '260px';
+            view.slots.content.appendChild(tall);
+        }"""
+    )
+    page.wait_for_timeout(300)
+    box = page.evaluate(
+        """() => {
+            const hud = document.getElementById('agent-task-hud').getBoundingClientRect();
+            const panel = document.querySelector('.nkm-panel').getBoundingClientRect();
+            return { hudBottom: hud.bottom, panelBottom: panel.bottom, panelHeight: panel.height };
+        }"""
+    )
+    assert box["panelHeight"] > 260, box
+    assert box["panelBottom"] <= box["hudBottom"] + 1, box
+
+
+@pytest.mark.frontend
+def test_hiding_folds_into_the_star_without_fading_the_glass_and_showing_unfolds(page: Page):
+    # Dark glass fading over a light desktop goes through gray, so hiding (switch off, goodbye) never fades:
+    # the frame is cut back to the star, then taken out; showing it again unfolds from the star.
+    _open_harness(page, theme="dark", collapsed=False)
+    _feed(page, [RUN_A, PLUGIN])
+    sample = """
+        const hud = document.getElementById('agent-task-hud');
+        return { display: hud.style.display, opacity: getComputedStyle(hud).opacity,
+                 panel: getComputedStyle(document.querySelector('.nkm-panel')).opacity, clip: getComputedStyle(hud).clipPath };
+    """
+    _start_sampler(page, sample)
+    page.evaluate("() => window.AgentHUD.hideAgentTaskHUD()")
+    page.wait_for_function("() => document.getElementById('agent-task-hud').style.display === 'none'", timeout=4000)
+    hiding = [s for s in _stop_sampler(page) if s.get("display") != "none"]
+    assert hiding, "the frame was taken out at once"
+    assert all(s["opacity"] == "1" and s["panel"] == "1" for s in hiding), hiding
+    assert any(s["clip"] not in ("none", "") for s in hiding), hiding
+    assert page.evaluate("() => document.getElementById('agent-task-hud').style.opacity") == "0"
+
+    _start_sampler(page, sample)
+    page.evaluate("() => window.AgentHUD.showAgentTaskHUD()")
+    page.wait_for_timeout(900)
+    showing = [s for s in _stop_sampler(page) if s.get("display") != "none"]
+    assert showing and all(s["opacity"] == "1" and s["panel"] == "1" for s in showing), showing
+    assert any(s["clip"] not in ("none", "") for s in showing), showing
+    assert showing[-1]["clip"] in ("none", ""), showing[-1]

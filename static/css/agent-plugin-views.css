@@ -67,6 +67,9 @@
     cursor: default;
 }
 #agent-plugin-views, .agent-plugin-view { min-width: 0; width: 100%; }
+/* 插件页的内容在 iframe 里，里面的文档没声明配色方案；夜间根上是 color-scheme: dark，两边对不上时浏览器会给 iframe 垫一层白底
+   （字是跟着外面取的浅色，就看不清了）。让 iframe 元素和里面的文档一样按默认方案，底透出面板的玻璃 */
+.nkh-content-slot .agent-plugin-view iframe { color-scheme: normal; }
 
 /* ---- 老样子：悬浮窗的新脚本没加载上时（页签直接挂在 #agent-task-hud 上） ---- */
 #agent-task-hud.has-plugin-content:not(:has(.nkm)) {

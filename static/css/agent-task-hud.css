@@ -90,9 +90,11 @@
   z-index: var(--nkh-z);
   pointer-events: none;
   box-sizing: border-box;
-  transition: opacity var(--nk-t-base) ease;
+  /* 藏起和露出不做透明度过渡（夜里深色的玻璃浮在浅色桌面上，淡入淡出中间会发灰）：common-ui-hud.js 把外框从右边裁回到星那里 */
   -webkit-user-select: none; user-select: none;
 }
+/* 正收回星里：不再接点击 */
+#agent-task-hud.is-leaving :is(.nkm-star, .nkm-seat, .nkm-panel, .nkm-grip, .nkm-bub__page) { pointer-events: none; }
 #agent-task-hud[hidden] { display: none !important; }
 
 /* ---------- 2. 公用 ---------- */
@@ -308,11 +310,14 @@
 /* ---------- 9. 最下面一行 ---------- */
 .nkh-foot { flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--nk-s-2); min-height: 52px; margin: 0 var(--nk-s-2); border-top: 1px solid var(--nk-line); }
 .nkh-open { display: inline-flex; align-items: center; gap: var(--nk-s-1); margin-left: calc(var(--nk-s-2) * -1); padding: 6px var(--nk-s-2); border: 0; background: none; border-radius: var(--nk-r-row); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); color: var(--nk-ink); cursor: pointer; transition: background-color var(--nk-t-fast) ease; }
-.nkh-open > .nk-icon { width: 16px; height: 16px; color: var(--nk-ink-2); }
+/* 字长的语言（俄语、日语）放不下时不折成两行：「打开」这一边先让，尾巴省略号，悬停看全；「全部停下」不缩 */
+.nkh-open { min-width: 0; white-space: nowrap; }
+.nkh-open > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.nkh-open > .nk-icon { flex: none; width: 16px; height: 16px; color: var(--nk-ink-2); }
 .nkh-open:hover { background: var(--nk-primary-soft); }
 .nkh-open:active { scale: var(--nk-press-sm, .97); }
 .nkh-open:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--nk-primary-ink); }
-.nkh .nkh-stopall { color: var(--nk-ink-2); margin-right: calc(var(--nk-s-2) * -1); }
+.nkh .nkh-stopall { flex: none; white-space: nowrap; color: var(--nk-ink-2); margin-right: calc(var(--nk-s-2) * -1); }
 .nkh .nkh-stopall:hover, .nkh .nkh-stopall:focus-visible { color: var(--nk-danger); background: var(--nk-danger-soft); }
 
 /* ---------- 10. 气泡（全场只有一个，挪过去，不关了再开） ----------

@@ -300,8 +300,8 @@ def test_home_page_opens_plugin_dashboard_through_backend_redirect_for_handoff()
     assert "var PLUGIN_DASHBOARD_REDIRECT_URL = 'http://127.0.0.1:48916/ui';" not in hud_source
 
 
-def test_standalone_agent_hud_fills_its_window_and_show_hide_only_fade():
-    """The standalone /agenthud page draws the task HUD's panel over the whole window; show and hide only fade the frame."""
+def test_standalone_agent_hud_fills_its_window_and_hiding_folds_into_the_star():
+    """The standalone /agenthud page draws the task HUD's panel over the whole window; hiding folds the frame into the star."""
     hud_source = Path("static/common-ui-hud.js").read_text(encoding="utf-8")
     view_source = Path("static/agent-hud/agent-hud-view.js").read_text(encoding="utf-8")
     css_source = Path("static/css/agent-task-hud.css").read_text(encoding="utf-8")
@@ -310,7 +310,7 @@ def test_standalone_agent_hud_fills_its_window_and_show_hide_only_fade():
         hud_source,
     )
     hide_match = re.search(
-        r"window\.AgentHUD\.hideAgentTaskHUD = function \(\) \{(?P<body>[\s\S]*?)\n\};",
+        r"window\.AgentHUD\.hideAgentTaskHUD = function \([^)]*\) \{(?P<body>[\s\S]*?)\n\};",
         hud_source,
     )
     assert show_match is not None
@@ -322,10 +322,13 @@ def test_standalone_agent_hud_fills_its_window_and_show_hide_only_fade():
     assert "if (standalone) return null;" in view_source
     assert ".nkm[data-standalone=\"true\"] :is(.nkm-star, .nkm-sill, .nkm-grip, .nkm-edge, .nkm-shade) { display: none; }" in css_source
 
-    # Hiding fades the frame and takes it out after the fade; showing puts it back.
+    # Hiding folds the frame into the star (no opacity fade: dark glass over a light desktop turns gray)
+    # and takes it out afterwards; the power-saving crop hides it at once; showing puts it back.
     hide_body = hide_match.group("body")
     assert "hud.style.opacity = '0';" in hide_body
     assert "hud.style.display = 'none';" in hide_body
+    assert "this._swingHud(hud, true, finish)" in hide_body
+    assert "transition: opacity" not in css_source.split("#agent-task-hud {", 1)[1].split("}", 1)[0]
     show_body = show_match.group("body")
     assert "this._applyHudPresence();" in show_body
 

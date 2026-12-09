@@ -1307,8 +1307,60 @@ window.AgentHUD._hudViewOptions = function () {
             if (window.NekoPluginViews) window.NekoPluginViews.syncHud();
         },
         onDragState: (on) => setAgentHudDraggingState(on),
-        onPresence: () => self._applyHudPresence()
+        onPresence: () => {
+            // 引擎自己的「露出来」那一下（星亮、窗台伸出去、猫探出来）接着就播，外框这边不再另播
+            self._inHudPresence = true;
+            try { self._applyHudPresence(); } finally { self._inHudPresence = false; }
+        }
     };
+};
+
+// 关开关、告别时藏起，再打开时露出：不做透明度过渡（夜里深色的玻璃浮在浅色桌面上，淡入淡出中间会发灰）。
+// 藏起：外框照展开的反方向裁回星那一格——先竖着收到星那一行，再横着收进星里——星再缩掉；露出反过来。
+// 时长跟着最后一件差事没了时收回星里那一下走。省算力裁剪那条路立刻藏起：窗口正在被裁。系统开了「减少动效」也直接到位
+window.AgentHUD._stopHudSwing = function () {
+    (this._hudSwing || []).forEach((a) => { try { a.cancel(); } catch (_) { } });
+    this._hudSwing = null;
+    const hud = document.getElementById('agent-task-hud');
+    if (hud && hud.classList) hud.classList.remove('is-leaving');
+};
+window.AgentHUD._swingHud = function (hud, leaving, done) {
+    this._stopHudSwing();
+    const view = this._view;
+    const star = hud.querySelector('.nkm-star');
+    if (!view || view.isReduced() || typeof hud.animate !== 'function' || !star || hud.style.display === 'none') return false;
+    const hr = hud.getBoundingClientRect();
+    const sr = star.getBoundingClientRect();
+    if (!hr.width || !sr.width) return false;
+    const tk = view.tokens();
+    const d = Math.max(1, tk.bub || 0);
+    const D = d * 1.3;
+    const px = (v) => Math.round(v) + 'px';
+    const T = sr.top - hr.top, R = hr.right - sr.right, B = hr.bottom - sr.bottom, L = sr.left - hr.left;
+    // 四边多留 40px：投影和星的光不被裁掉；收成一条时两头是圆的，最后收成星那一点
+    const full = 'inset(-40px -40px -40px -40px round 40px)';
+    const band = `inset(${px(T)} -40px ${px(B)} -40px round 14px)`;
+    const point = `inset(${px(T)} ${px(R)} ${px(B)} ${px(L)} round 14px)`;
+    let anims;
+    if (leaving) {
+        hud.classList.add('is-leaving');
+        anims = [
+            hud.animate([{ clipPath: full }, { clipPath: band, offset: .45 }, { clipPath: point }], { duration: D, easing: tk.ease, fill: 'forwards' }),
+            star.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'scale(.6)' }], { duration: d, easing: tk.ease, fill: 'forwards', delay: D * .7 })
+        ];
+    } else {
+        anims = [
+            star.animate([{ opacity: 0, transform: 'scale(.6)' }, { opacity: 1, transform: 'none' }], { duration: d, easing: tk.ease, fill: 'backwards' }),
+            hud.animate([{ clipPath: point }, { clipPath: band, offset: .55 }, { clipPath: full }], { duration: D, easing: tk.ease, fill: 'backwards', delay: d * .3 })
+        ];
+    }
+    this._hudSwing = anims;
+    Promise.all(anims.map((a) => a.finished)).then(() => {
+        if (this._hudSwing !== anims) return;
+        if (done) done();
+        this._stopHudSwing();
+    }).catch(() => { });
+    return true;
 };
 
 window.AgentHUD.createAgentTaskHUD = function () {
@@ -1359,13 +1411,14 @@ window.AgentHUD._applyHudPresence = function () {
     const want = !!this._hudAllowed && view.isShown();
     if (want) {
         if (this._hideTimeout) { clearTimeout(this._hideTimeout); this._hideTimeout = null; }
+        if (this._hudSwing && hud.classList.contains('is-leaving')) this._stopHudSwing();   // 正收回星里时又要它：停在原样
         const wasHidden = hud.style.display === 'none';
         hud.style.display = 'flex';
+        hud.style.opacity = '1';
         if (wasHidden) {
             view.relayout();
-            void hud.offsetWidth;   // 先按透明算一次，再变不透明：淡入的过渡才播得出来
+            if (!this._inHudPresence) this._swingHud(hud, false);
         }
-        hud.style.opacity = '1';
     } else if (hud.style.display !== 'none' && !view.isShown()) {
         hud.style.display = 'none';
         hud.style.opacity = '0';
@@ -1379,7 +1432,7 @@ window.AgentHUD.showAgentTaskHUD = function (options = {}) {
     const taskHiddenByPreference = (!ignoreVisibilityPreference && !isAgentTaskHudVisiblePreferenceEnabled());
     const hasPluginContent = !!(window.NekoPluginViews && window.NekoPluginViews.hasContent());
     if (isAgentHudSuppressedByGoodbye() || isPetPowerSaveCropActive() || (taskHiddenByPreference && !hasPluginContent)) {
-        this.hideAgentTaskHUD();
+        this.hideAgentTaskHUD({ instant: isPetPowerSaveCropActive() });
         return;
     }
 
@@ -1420,7 +1473,8 @@ window.AgentHUD.expandAgentTaskHUD = function () {
 };
 
 // 隐藏任务 HUD
-window.AgentHUD.hideAgentTaskHUD = function () {
+// options.instant：立刻藏起，不播收回星里那一下（省算力裁剪那条路）
+window.AgentHUD.hideAgentTaskHUD = function (options = {}) {
     const hud = document.getElementById('agent-task-hud');
     if (!hud) {
         // HUD 不存在时无需创建再隐藏，直接返回
@@ -1444,18 +1498,25 @@ window.AgentHUD.hideAgentTaskHUD = function () {
         return;
     }
 
-    hud.style.opacity = '0';
-
     // 如果之前有正在等待的隐藏定时器，先清理掉
     if (this._hideTimeout) {
         clearTimeout(this._hideTimeout);
-    }
-
-    this._hideTimeout = setTimeout(() => {
-        hud.style.display = 'none';
         this._hideTimeout = null;
+    }
+    const finish = () => {
+        if (this._hideTimeout) { clearTimeout(this._hideTimeout); this._hideTimeout = null; }
+        if (this._hudAllowed) return;   // 收的时候又被叫出来了
+        hud.style.opacity = '0';
+        hud.style.display = 'none';
         if (this._view) this._view.setPresence(false);
-    }, 300);
+    };
+    if (options.instant || !this._swingHud(hud, true, finish)) {
+        this._stopHudSwing();
+        finish();
+        return;
+    }
+    // 动画万一没播完（页面切到后台等），也按时收掉
+    this._hideTimeout = setTimeout(finish, 1500);
 };
 
 // 省算力裁剪开始就藏起悬浮窗；结束了按平时的规则重新判断要不要显示（任务、开关、插件内容）。
@@ -1466,7 +1527,7 @@ window.AgentHUD.onPetPowerSaveCropStateApplied = function () {
     if (active === this._petPowerSaveCropWasActive) return;
     this._petPowerSaveCropWasActive = active;
     if (active) {
-        this.hideAgentTaskHUD();
+        this.hideAgentTaskHUD({ instant: true });
         return;
     }
     if (typeof window.checkAndToggleTaskHUD === 'function') window.checkAndToggleTaskHUD();

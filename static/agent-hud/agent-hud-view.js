@@ -537,6 +537,7 @@
             text.appendChild(h('span', 'nkh-head__title', W('panelTitle')));
             const sl = h('span', 'nkh-head__status', st.contentMode ? '' : statusLine(st.tasks));
             sl.setAttribute('aria-live', 'polite');
+            if (sl.textContent) sl.title = sl.textContent;   // 字长的语言一行放不下，尾巴是省略号，悬停看全
             text.appendChild(sl);
             head.appendChild(text);
             if (!standalone) {
@@ -641,6 +642,7 @@
             const open = h('button', 'nkh-open');
             open.type = 'button';
             open.appendChild(h('span', '', W('openPower')));
+            open.title = W('openPower');
             open.appendChild(window.NekoUI.icon('chev-right'));
             open.addEventListener('click', (ev) => { ev.stopPropagation(); if (typeof options.onOpenPower === 'function') options.onOpenPower(); });
             foot.appendChild(open);
@@ -2323,6 +2325,21 @@
         }
         grip(gripL, 'l'); grip(gripR, 'r');
         on(window, 'resize', () => { if (!tr && !root.hidden) { layout(); syncBubble(); } });
+        // 面板排好以后自己又变了高（插件页的内容晚到、展开手下小猫的问话、输入框多了几行）：
+        // 量过的高度（st.H）要跟上，壳按新高度摆好，外框也跟着收放——桌面壳只认外框那个盒子。过渡中途不管，播完 commit 会重排
+        if (typeof ResizeObserver === 'function') {
+            const ro = new ResizeObserver(() => {
+                if (destroyed || tr || M || !built || root.hidden) return;
+                const hNow = panel.offsetHeight;
+                if (!hNow || Math.abs(hNow - st.H) < 1) return;
+                st.H = hNow;
+                root.style.setProperty('--nkm-h', st.H + 'px');
+                shellPose(shellAt(st.open));
+                fitHost();
+            });
+            ro.observe(panel);
+            offs.push(() => ro.disconnect());
+        }
 
         // ── 对外 ──
         // opts.instant：直接换；平时差事变了都平滑地接起来
@@ -2385,6 +2402,7 @@
             isOpen: () => (tr ? tr.target === 'open' : st.open),
             isMoving: () => !!tr,
             isShown: () => !root.hidden,
+            isReduced: () => noMotion(),
             answerStart, answerEnd,
             setPresence(v) {
                 v = !!v;
@@ -2399,6 +2417,13 @@
                 if (built) build();
             },
             setForceReduce(v) { st.forceReduce = !!v; },
+            // 慢放（给自验脚本逐帧看，和体验页的同名开关一样）；页面上的过渡要一起放慢得另外把 document.getAnimations() 也调了
+            setSpeed(r) {
+                st.speed = r > 0 ? r : 1;
+                const re = (a) => { a.playbackRate = Math.sign(a.playbackRate || 1) * st.speed; };
+                if (tr) tr.all.forEach(re);
+                B.anims.forEach(re);
+            },
             // full：连问话那一块也重画（换了语言）；气泡正拿着的、正在等回答结果的那一块不动
             relayout(full) {
                 if (tr || !built) return;
