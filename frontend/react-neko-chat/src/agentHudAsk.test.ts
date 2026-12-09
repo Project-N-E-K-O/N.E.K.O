@@ -3,13 +3,20 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// The task HUD (static/common-ui-hud.js) with the question of a task that waits for the user
-// drawn inside its card (static/app/app-nekopower-ask.js): the two scripts as the page loads them.
-const hudSource = readFileSync(resolve(process.cwd(), '../../static/common-ui-hud.js'), 'utf8');
-const askSource = readFileSync(resolve(process.cwd(), '../../static/app/app-nekopower-ask.js'), 'utf8');
+// The task HUD with the question of a task that waits for the user drawn under its row: the scripts as
+// the page loads them. static/common-ui-hud.js (AgentHUD) hands the tasks to the HUD's view
+// (static/agent-hud/agent-hud-view.js), which draws them with the style library's controls
+// (static/neko-ui.js); what a task asks is drawn and answered by static/app/app-nekopower-ask.js.
+// The system asks for reduced motion here, so the view puts everything in place at once (no Web Animations in jsdom).
+const read = (file) => readFileSync(resolve(process.cwd(), '../../' + file), 'utf8');
+const iconsSource = read('static/avatar/avatar-ui-icons.js');
+const uiSource = read('static/neko-ui.js');
+const viewSource = read('static/agent-hud/agent-hud-view.js');
+const hudSource = read('static/common-ui-hud.js');
+const askSource = read('static/app/app-nekopower-ask.js');
 // The page's own check of the tasks against the server (in `app-websocket.js`), cut out of its file:
 // from where its state is declared to the next function after it.
-const socketSource = readFileSync(resolve(process.cwd(), '../../static/app/app-websocket.js'), 'utf8');
+const socketSource = read('static/app/app-websocket.js');
 const reconcileStart = socketSource.indexOf('    let _agentTaskReconcileTimer = null;');
 const reconcileEnd = socketSource.indexOf('}, 5000);', reconcileStart);
 const reconcileSource = socketSource.slice(reconcileStart, socketSource.indexOf('}', reconcileEnd + 9) + 1);
@@ -31,30 +38,46 @@ function show(tasks) {
   hud._latestTasksData = { success: true, tasks };
   hud._doUpdateAgentTaskHUD();
 }
-const card = id => document.querySelector(`.task-card[data-task-id="${id}"]`);
-const order = () => [...document.querySelectorAll('.task-card')].map(node => node.dataset.taskId);
+// One row a task, in the list; what it asks hangs under the row in the same item.
+const card = id => document.querySelector(`#agent-task-list > .nkh-item[data-task-id="${id}"]`);
+const order = () => [...document.querySelectorAll('#agent-task-list > .nkh-item')].map(node => node.dataset.taskId);
+const notice = id => card(id)?.querySelector('.nkh-l3[data-tone="danger"]');
 
 beforeEach(() => {
-  document.body.innerHTML = '<div id="agent-task-hud"><div id="agent-task-list"><div id="agent-task-empty"></div></div></div>';
+  document.body.innerHTML = '';
+  localStorage.clear();
+  // Asked for less motion: the HUD jumps to each state, as it does for people who asked for that.
+  window.matchMedia = query => ({ matches: /prefers-reduced-motion:\s*reduce/.test(query), media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
   delete window.AgentHUD;
   delete window.NekoPowerAsk;
+  delete window.NekoHudView;
+  delete window.NekoUI;
+  delete window.NekoIcons;
+  new Function(iconsSource)();
+  new Function(uiSource)();
+  new Function(viewSource)();
   new Function(askSource)();
   new Function(hudSource)();
   hud = window.AgentHUD;
 });
 afterEach(() => {
   vi.useRealTimers();
+  if (hud && hud._view) hud._view.destroy();
   document.body.innerHTML = '';
 });
 
 describe('the task HUD and what a task asks', () => {
-  it('draws the question of a task that waits for the user in its card, and of no other', () => {
+  it('draws the question of a task that waits for the user under its row, and of no other', () => {
     show([task('c1', { status: 'waiting_user', question: permission() }), task('c2')]);
     expect(card('c1').querySelector('.task-ask-line')?.textContent).toBe('run the command npm test');
     expect(card('c1').querySelector('.task-ask')?.dataset.tier).toBe('light');
     expect(card('c1').querySelector('[data-choice="once"]')).toBeTruthy();
     expect(card('c1').querySelector('.task-ask-input')).toBeNull();
     expect(card('c2').querySelector('.task-ask')).toBeNull();
+    // The style library's buttons: 「只这一次」 is the main one and first, 「拒绝」 only words at the end.
+    expect([...card('c1').querySelectorAll('[data-choice]')].map(n => n.dataset.choice)).toEqual(['once', 'session', 'always', 'deny']);
+    expect(card('c1').querySelector('[data-choice="once"]').classList.contains('nk-btn--primary')).toBe(true);
+    expect(card('c1').querySelector('[data-choice="deny"]').classList.contains('nk-btn--ghost')).toBe(true);
     // Free-text (words) exception keeps a 1-line input; light approvals stay input-free.
     show([
       task('c1', { status: 'waiting_user', question: wordsAsk('q5') }),
@@ -70,8 +93,6 @@ describe('the task HUD and what a task asks', () => {
     const waiting = task('c1', { status: 'waiting_user', question: wordsAsk('q1') });
     show([waiting, task('c2')]);
     const input = card('c1').querySelector('.task-ask-input');
-    const moved = vi.fn();
-    new MutationObserver(moved).observe(document.getElementById('agent-task-list'), { childList: true });
     input.focus();
     input.value = 'use pn';
     // Another task moves on; this one is told again as it stands.
@@ -80,30 +101,45 @@ describe('the task HUD and what a task asks', () => {
     expect(card('c1').querySelector('.task-ask-input')).toBe(input);
     expect(document.activeElement).toBe(input);
     expect(input.value).toBe('use pn');
-    // Not taken out and put back: that is what loses the focus, and breaks a word being composed.
-    return Promise.resolve().then(() => expect(moved).not.toHaveBeenCalled());
   });
 
-  it('leaves it alone as well when another task comes or goes', async () => {
+  it('does not move it while a word is being composed in it, and catches up once it is put in', () => {
+    const waiting = task('c1', { status: 'waiting_user', question: wordsAsk('q1') });
+    show([waiting, task('c2')]);
+    const input = card('c1').querySelector('.task-ask-input');
+    input.focus();
+    const taken = [];
+    const watch = new MutationObserver(records => records.forEach(record => taken.push(...record.removedNodes)));
+    watch.observe(document.getElementById('agent-task-hud'), { childList: true, subtree: true });
+    input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    show([{ ...waiting }, task('c2', { doing: 'reading the logs' })]);
+    return Promise.resolve().then(async () => {
+      // Taken out and put back is what breaks a word being composed: not while it is.
+      expect(taken.some(node => node.contains && node.contains(input))).toBe(false);
+      expect(card('c2').textContent).not.toContain('reading the logs');
+      input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+      await new Promise(done => setTimeout(done, 0));
+      expect(card('c2').textContent).toContain('reading the logs');
+      expect(card('c1').querySelector('.task-ask-input')).toBe(input);
+      watch.disconnect();
+    });
+  });
+
+  it('keeps it as well when another task comes or goes', () => {
     const waiting = task('c2', { status: 'waiting_user', question: wordsAsk('q2') });
     show([task('c1'), waiting]);
     const input = card('c2').querySelector('.task-ask-input');
-    const asking = card('c2');
-    const taken = [];
-    new MutationObserver(records => records.forEach(record => taken.push(...record.removedNodes)))
-      .observe(document.getElementById('agent-task-list'), { childList: true });
     input.focus();
     input.value = 'use pn';
-    // One more task, put after it; then one put before it (a plugin's sinks below the familiars').
+    // One more task, put after it; then a plugin's; then one before it goes.
     show([task('c1'), { ...waiting }, task('c3')]);
     show([task('c1'), { ...waiting }, task('c3'), task('p9', { type: 'user_plugin' })]);
     show([{ ...waiting }, task('c3'), task('p9', { type: 'user_plugin' })]);
+    // The one that waits for you is the nearest to the sill; plugins sink below the familiars.
     expect(order()).toEqual(['c2', 'c3', 'p9']);
-    expect(card('c2')).toBe(asking);
+    expect(card('c2').querySelector('.task-ask-input')).toBe(input);
     expect(document.activeElement).toBe(input);
-    await Promise.resolve();
-    // The card that is being typed into was never taken out of the list.
-    expect(taken.includes(asking)).toBe(false);
+    expect(input.value).toBe('use pn');
   });
 
   it('takes what a task asks from the server when the word of it was missed', async () => {
@@ -175,57 +211,90 @@ describe('the task HUD and what a task asks', () => {
     }
   });
 
-  it('says on the card of the task that a sentence added to an answer was not taken, after the question is gone', async () => {
+  it('folds the question away once the answer is taken, and goes on as at work until the server says more', async () => {
+    const sent = [];
+    vi.stubGlobal('fetch', vi.fn(async (url, init) => {
+      sent.push([url, JSON.parse(init.body)]);
+      return { ok: true, status: 200, json: async () => ({ success: true, note_taken: true }) };
+    }));
+    try {
+      show([task('c1', { status: 'waiting_user', question: permission() })]);
+      const once = card('c1').querySelector('[data-choice="once"]');
+      once.click();
+      // Lit at once (the pressed one), the others faded, the whole block takes no more presses.
+      expect(once.classList.contains('is-chosen')).toBe(true);
+      expect(card('c1').querySelector('.task-ask').dataset.answered).toBe('true');
+      await new Promise(done => setTimeout(done, 0));
+      await new Promise(done => setTimeout(done, 0));
+      expect(sent).toEqual([['/api/agent/commissions/c1/answer', { question_id: 'q1', choice: 'once' }]]);
+      expect(card('c1').querySelector('.task-ask')).toBeNull();
+      expect(card('c1').querySelector('.nkh-row').dataset.status).toBe('running');
+      // The server, a moment late, still says it waits with the same question: not drawn again.
+      show([task('c1', { status: 'waiting_user', question: permission() })]);
+      expect(card('c1').querySelector('.task-ask')).toBeNull();
+      // A new question of it: drawn.
+      show([task('c1', { status: 'waiting_user', question: permission('q2', 'git push') })]);
+      expect(card('c1').querySelector('.task-ask').dataset.questionId).toBe('q2');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('puts the question back as it was, saying why, when the answer was not taken', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 500, json: async () => ({}) })));
+    try {
+      show([task('c1', { status: 'waiting_user', question: permission() })]);
+      const once = card('c1').querySelector('[data-choice="once"]');
+      once.click();
+      await new Promise(done => setTimeout(done, 0));
+      await new Promise(done => setTimeout(done, 0));
+      const box = card('c1').querySelector('.task-ask');
+      expect(box).toBeTruthy();
+      expect(box.dataset.answered).toBeUndefined();
+      expect(once.classList.contains('is-chosen')).toBe(false);
+      expect(once.disabled).toBe(false);
+      expect(box.querySelector('.task-ask-status').textContent).toBe('没送到，再试一次吧。');
+      expect(box.querySelector('.task-ask-status').dataset.tone).toBe('danger');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('says on the row of the task that a sentence added to an answer was not taken, after the question is gone', async () => {
     vi.useFakeTimers();
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ success: true, note_taken: false }) })));
     try {
       const waiting = task('c1', { status: 'waiting_user', question: permission() });
       show([waiting]);
       card('c1').querySelector('[data-choice="deny"]').click();
-      // The task goes on at once, and its question is taken off the card before the answer is back.
+      // The task goes on at once, and its question is taken off before the answer is back.
       show([task('c1', { status: 'running', question: null })]);
       await vi.advanceTimersByTimeAsync(0);
       expect(card('c1').querySelector('.task-ask')).toBeNull();
-      expect(card('c1').querySelector('.task-ask-notice')?.textContent).toBe('回答送到了，补的那句没送到。');
+      expect(notice('c1')?.textContent).toBe('回答送到了，补的那句没送到。');
       // Told again as it stands: still said. Not for good.
       show([task('c1', { status: 'running', question: null, progress: 0.4 })]);
-      expect(card('c1').querySelector('.task-ask-notice')).toBeTruthy();
+      expect(notice('c1')).toBeTruthy();
       await vi.advanceTimersByTimeAsync(15000);
-      expect(card('c1').querySelector('.task-ask-notice')).toBeNull();
+      expect(notice('c1')).toBeNull();
       show([task('c1', { status: 'running', question: null, progress: 0.6 })]);
-      expect(card('c1').querySelector('.task-ask-notice')).toBeNull();
-
-      // The task asks its next question before the last answer is back: saying the sentence was
-      // lost leaves that question, and what is being typed into it, as they are.
-      let back = () => {};
-      vi.stubGlobal('fetch', vi.fn(() => new Promise(resolve => {
-        back = () => resolve({ ok: true, status: 200, json: async () => ({ success: true, note_taken: false }) });
-      })));
-      show([task('c2', { status: 'waiting_user', question: permission('q1') })]);
-      card('c2').querySelector('[data-choice="deny"]').click();
-      await vi.advanceTimersByTimeAsync(0);
-      show([task('c2', { status: 'waiting_user', question: wordsAsk('q2', 'Which branch?') })]);
-      const next = card('c2').querySelector('.task-ask-input');
-      next.value = 'half a sen';
-      back();
-      await vi.advanceTimersByTimeAsync(0);
-      expect(card('c2').querySelector('.task-ask').dataset.questionId).toBe('q2');
-      expect(card('c2').querySelector('.task-ask-input')).toBe(next);
-      expect(next.value).toBe('half a sen');
-      expect(card('c2').querySelector('.task-ask-notice')?.textContent).toBe('回答送到了，补的那句没送到。');
+      expect(notice('c1')).toBeNull();
     } finally {
       vi.unstubAllGlobals();
     }
   });
 
-  it('still puts the cards in their order when that changed', () => {
+  it('still puts the rows in their order when that changed', () => {
     show([task('p1', { type: 'user_plugin' }), task('c2')]);
     expect(order()).toEqual(['c2', 'p1']);
     show([task('p1', { type: 'user_plugin' }), task('c2'), task('c3')]);
     expect(order()).toEqual(['c2', 'c3', 'p1']);
-    // The same cards, told in another order: put so, though none came or went.
+    // The same rows, told in another order: put so, though none came or went.
     show([task('c3'), task('c2'), task('p1', { type: 'user_plugin' })]);
     expect(order()).toEqual(['c3', 'c2', 'p1']);
+    // What matters most is nearest the sill: waiting for you, then what failed or is stuck, then at work, done, queued.
+    show([task('q1', { status: 'queued' }), task('d1', { status: 'completed' }), task('c3'), task('f1', { status: 'failed' }), task('w1', { status: 'waiting_user', question: permission('qw') })]);
+    expect(order()).toEqual(['w1', 'f1', 'c3', 'd1', 'q1']);
     show([task('c3')]);
     expect(order()).toEqual(['c3']);
   });
@@ -235,7 +304,7 @@ describe('the task HUD and what a task asks', () => {
     show([task('c1', { status: 'waiting_user', question: permission() })]);
     expect(card('c1').querySelector('[data-choice="once"]').disabled).toBe(false);
     show([task('c1', { status: 'waiting_user', question: permission('q2', 'rm -rf dist') })]);
-    expect(document.querySelectorAll('.task-ask').length).toBe(1);
+    expect(document.querySelectorAll('#agent-task-list .task-ask').length).toBe(1);
     expect(card('c1').querySelector('.task-ask').dataset.questionId).toBe('q2');
     expect(card('c1').querySelector('.task-ask-line')?.textContent).toBe('run the command rm -rf dist');
     // A press on its way to the last question does not approve this one.
@@ -257,29 +326,29 @@ describe('the task HUD and what a task asks', () => {
 });
 
 // A task agent's own task agents are not shown as tasks: what they ask comes with the task shown
-// above them (`sub_questions`, the one that asked first first), hung under its card by a line.
+// above them (`sub_questions`, the one that asked first first), hung under its row, drawn in a little.
 describe('what the task agents a task agent started ask', () => {
   const below = (id, question, over = {}) => ({ id, name: `agent-${id}`, title: `job ${id}`, question, ...over });
   const asking = (id, subs, over = {}) => task(id, { sub_questions: subs, ...over });
-  const block = id => document.querySelector(`.task-sub-asks[data-task-id="${id}"]`);
-  const row = (id, sub) => block(id)?.querySelector(`.task-sub-ask[data-sub-id="${sub}"]`);
-  const subs = id => [...(block(id)?.querySelectorAll('.task-sub-ask') || [])].map(node => node.dataset.subId);
+  const block = id => card(id)?.querySelector('.nkh-subs');
+  const row = (id, sub) => block(id)?.querySelector(`.nkh-sub[data-mk="sub:${id}/${sub}"]`);
+  const subs = id => [...(block(id)?.querySelectorAll('.nkh-sub') || [])].map(node => node.dataset.mk.split('/').pop());
+  // The open one has the question under it, in a card right after its line.
   const opened = (id, sub) => {
-    const box = row(id, sub)?.querySelector('.task-ask');
-    return box && box.style.display !== 'none' ? box : null;
+    const line = row(id, sub);
+    if (!line || line.dataset.open !== 'true') return null;
+    const next = line.nextElementSibling;
+    return next && next.classList.contains('nkh-ask') ? next.querySelector('.task-ask') : null;
   };
-  const head = (id, sub) => row(id, sub).querySelector('.task-sub-ask-head');
-  const list = () => [...document.getElementById('agent-task-list').children].filter(node => node.id !== 'agent-task-empty');
+  const head = (id, sub) => row(id, sub);
 
-  it('hangs what one asks under the card of the task, outside it, while it waits', () => {
+  it('hangs what one asks under the row of the task while it waits', () => {
     show([asking('c1', [below('c2', permission('q2'))]), task('c5')]);
-    // Not in the card, which goes on saying the task is at work: right under it.
-    expect(card('c1').querySelector('.task-ask')).toBeNull();
-    expect(card('c1').querySelector('.task-status-badge').textContent).toBe('运行中');
-    expect(list()).toEqual([card('c1'), block('c1'), card('c5')]);
+    // The row goes on saying the task is at work; what is asked is right under it.
+    expect(card('c1').querySelector('.nkh-row').dataset.status).toBe('running');
+    expect(order()).toEqual(['c1', 'c5']);
     // Who asks, and what, with the ways to answer.
-    expect(row('c1', 'c2').querySelector('.task-sub-ask-who').textContent).toBe('job c2 · agent-c2');
-    expect(row('c1', 'c2').querySelector('.task-sub-ask-badge').textContent).toBe('等你回话');
+    expect(row('c1', 'c2').querySelector('.nkh-sub__text').textContent).toBe('agent-c2 · job c2');
     expect(opened('c1', 'c2').querySelector('.task-ask-line').textContent).toBe('run the command npm test');
     expect(opened('c1', 'c2').querySelector('[data-choice="once"]').disabled).toBe(false);
     expect(block('c5')).toBeNull();
@@ -289,8 +358,8 @@ describe('what the task agents a task agent started ask', () => {
     expect(block('c1')).toBeNull();
     show([asking('c1', [below('c2', permission('q2'))]), task('c5')]);
     show([task('c5')]);
-    expect(document.querySelectorAll('.task-sub-asks').length).toBe(0);
-    // Nothing a card can show is not drawn.
+    expect(document.querySelectorAll('.nkh-subs').length).toBe(0);
+    // Nothing a row can show is not drawn.
     show([asking('c1', [below('c3', null), { name: 'x' }, null])]);
     expect(block('c1')).toBeNull();
     // Hung under a task under way only: one that ended stops the ones it started, which may not be told yet.
@@ -303,23 +372,22 @@ describe('what the task agents a task agent started ask', () => {
   it('draws what they ask anew in the language the page is turned to, the one opened still open', () => {
     show([asking('c1', [below('c2', permission('q2')), below('c3', permission('q3'))])]);
     head('c1', 'c3').click();
-    const words = { 'agent.taskHud.title': 'Tasks', 'agent.ask.once': 'Just once', 'agent.taskHud.statusWaitingUser': 'Waiting for you' };
+    const words = { 'agent.taskHud.panelTitle': 'NekoPower', 'agent.ask.once': 'Just once' };
     window.t = key => words[key] || key;
     try {
       hud.refreshHudI18n();
-      hud._doUpdateAgentTaskHUD();
       expect(opened('c1', 'c3').querySelector('[data-choice="once"]').textContent).toBe('Just once');
-      expect(row('c1', 'c3').querySelector('.task-sub-ask-badge').textContent).toBe('Waiting for you');
+      expect(document.querySelector('.nkh-head__title').textContent).toBe('NekoPower');
       expect(opened('c1', 'c2')).toBeNull();
       // Drawn anew for the language, not put in the place of another: not held back.
       expect(opened('c1', 'c3').querySelector('[data-choice="once"]').disabled).toBe(false);
-      expect(document.querySelectorAll('.task-sub-asks').length).toBe(1);
+      expect(document.querySelectorAll('.nkh-subs').length).toBe(1);
     } finally {
       delete window.t;
     }
   });
 
-  it('lets go of what was asked under a task once its card is gone', () => {
+  it('lets go of what was asked under a task once its row is gone', () => {
     vi.useFakeTimers();
     show([asking('c1', [below('c2', permission('q2'))])]);
     show([task('c9')]);
@@ -344,7 +412,7 @@ describe('what the task agents a task agent started ask', () => {
     }
   });
 
-  it('says on the card of the task that a sentence added to the answer was not taken', async () => {
+  it('says on the row of the task that a sentence added to the answer was not taken', async () => {
     vi.useFakeTimers();
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ success: true, note_taken: false }) })));
     try {
@@ -353,7 +421,7 @@ describe('what the task agents a task agent started ask', () => {
       // It goes on at once, and what it asked is taken away before the answer is back.
       show([asking('c1', [])]);
       await vi.advanceTimersByTimeAsync(0);
-      expect(card('c1').querySelector('.task-ask-notice')?.textContent).toBe('回答送到了，补的那句没送到。');
+      expect(notice('c1')?.textContent).toBe('回答送到了，补的那句没送到。');
     } finally {
       vi.unstubAllGlobals();
     }
@@ -363,12 +431,10 @@ describe('what the task agents a task agent started ask', () => {
     show([asking('c1', [below('c2', wordsAsk('q2')), below('c3', permission('q3', 'git push')), below('c4', permission('q4'))])]);
     expect(subs('c1')).toEqual(['c2', 'c3', 'c4']);
     expect(opened('c1', 'c2')).toBeTruthy();
-    // The others are a line each, nothing drawn in them until they are opened.
-    expect(row('c1', 'c3').querySelector('.task-ask')).toBeNull();
-    expect(row('c1', 'c4').querySelector('.task-ask')).toBeNull();
+    // The others are a line each, nothing drawn under them until they are opened.
+    expect(opened('c1', 'c3')).toBeNull();
+    expect(opened('c1', 'c4')).toBeNull();
     expect([head('c1', 'c2'), head('c1', 'c3')].map(node => node.getAttribute('aria-expanded'))).toEqual(['true', 'false']);
-    // The line goes on down past every one but the last.
-    expect(['c2', 'c3', 'c4'].map(id => row('c1', id).querySelector('.task-sub-ask-trunk').style.display)).toEqual(['', '', 'none']);
 
     const typed = opened('c1', 'c2').querySelector('.task-ask-input');
     typed.value = 'half a sen';
@@ -380,7 +446,7 @@ describe('what the task agents a task agent started ask', () => {
     // Told again as it stands: the one opened stays open.
     show([asking('c1', [below('c2', wordsAsk('q2')), below('c3', permission('q3', 'git push')), below('c4', permission('q4'))], { progress: 0.3 })]);
     expect(opened('c1', 'c3')).toBeTruthy();
-    expect(document.querySelectorAll('.task-sub-ask .task-ask:not([style*="display: none"])').length).toBe(1);
+    expect(document.querySelectorAll('#agent-task-list .nkh-subs .task-ask').length).toBe(1);
     // Folded, not drawn anew: what was typed is still there.
     head('c1', 'c2').click();
     expect(opened('c1', 'c2').querySelector('.task-ask-input')).toBe(typed);
@@ -424,10 +490,10 @@ describe('what the task agents a task agent started ask', () => {
     }
   });
 
-  it('says who asks by what it does, and by its name where that says more', () => {
+  it('says who asks by its name, and by what it does where that says more', () => {
     show([asking('c1', [below('c2', permission('q2'), { title: 'agent-c2' }), below('c3', permission('q3'), { title: '', name: '' })])]);
-    expect(row('c1', 'c2').querySelector('.task-sub-ask-who').textContent).toBe('agent-c2');
-    expect(row('c1', 'c3').querySelector('.task-sub-ask-who').textContent).toBe('使魔');
+    expect(row('c1', 'c2').querySelector('.nkh-sub__text').textContent).toBe('agent-c2');
+    expect(row('c1', 'c3').querySelector('.nkh-sub__text').textContent).toBe('使魔');
   });
 
   it('puts the next one up with its buttons held back once the one open is answered', async () => {
@@ -445,7 +511,7 @@ describe('what the task agents a task agent started ask', () => {
     show([asking('c1', [below('c7', permission('q7'))])]);
     expect(opened('c1', 'c7').querySelector('[data-choice="once"]').disabled).toBe(true);
     vi.advanceTimersByTime(window.NekoPowerAsk.SETTLE_MS);
-    // Once the task's card was gone, one that asks under it later is the first there again: not held back.
+    // Once the task's row was gone, one that asks under it later is the first there again: not held back.
     show([task('c9')]);
     show([asking('c1', [below('c8', permission('q8'))])]);
     expect(opened('c1', 'c8').querySelector('[data-choice="once"]').disabled).toBe(false);
@@ -482,7 +548,7 @@ describe('what the task agents a task agent started ask', () => {
     vi.useFakeTimers();
     show([asking('c1', [below('c2', permission('q2'))])]);
     show([asking('c1', [below('c2', permission('q7', 'rm -rf dist'))])]);
-    expect(row('c1', 'c2').querySelectorAll('.task-ask').length).toBe(1);
+    expect(block('c1').querySelectorAll('.task-ask').length).toBe(1);
     expect(opened('c1', 'c2').querySelector('.task-ask-line').textContent).toBe('run the command rm -rf dist');
     expect(opened('c1', 'c2').querySelector('[data-choice="once"]').disabled).toBe(true);
     vi.advanceTimersByTime(window.NekoPowerAsk.SETTLE_MS);
@@ -492,32 +558,29 @@ describe('what the task agents a task agent started ask', () => {
     expect(opened('c1', 'c2').querySelector('[data-choice="once"]').disabled).toBe(true);
   });
 
-  it('leaves the line being typed into alone while the tasks are updated', async () => {
+  it('leaves the line being typed into alone while the tasks are updated', () => {
     const two = [below('c2', wordsAsk('q2')), below('c3', permission('q3'))];
     show([asking('c1', two), task('c5')]);
     const input = opened('c1', 'c2').querySelector('.task-ask-input');
-    const taken = [];
-    const watch = new MutationObserver(records => records.forEach(record => taken.push(...record.removedNodes)));
-    watch.observe(document.getElementById('agent-task-list'), { childList: true, subtree: true });
     input.focus();
     input.value = 'use pn';
     show([asking('c1', two, { progress: 0.5 }), task('c5', { progress: 0.4 })]);
     show([task('c6'), asking('c1', two, { progress: 0.6 }), task('c5', { progress: 0.4 })]);
+    expect(opened('c1', 'c2').querySelector('.task-ask-input')).toBe(input);
     expect(document.activeElement).toBe(input);
     expect(input.value).toBe('use pn');
-    await Promise.resolve();
-    expect(taken.includes(block('c1')) || taken.includes(row('c1', 'c2'))).toBe(false);
-    watch.disconnect();
   });
 
-  it('neither moves the HUD nor counts as a press on the card when pressed', () => {
-    show([asking('c1', [below('c2', permission('q2'))])]);
-    const pressed = vi.fn();
-    document.getElementById('agent-task-list').addEventListener('mousedown', pressed);
-    document.getElementById('agent-task-list').addEventListener('click', pressed);
-    head('c1', 'c2').dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-    head('c1', 'c2').click();
-    expect(pressed).not.toHaveBeenCalled();
+  it('is not a press on the row (no detail opened) when its line is pressed', () => {
+    const opens = vi.fn();
+    hud.openPowerWindow = opens;
+    show([asking('c1', [below('c2', permission('q2')), below('c3', permission('q3'))])]);
+    head('c1', 'c3').click();
+    expect(opens).not.toHaveBeenCalled();
+    // The row itself does open it.
+    card('c1').querySelector('.nkh-row').click();
+    expect(opens).toHaveBeenCalledTimes(1);
+    expect(opens.mock.calls[0][0].commission).toBe('c1');
   });
 
   it('routes disruptive/persona/warned self-settings to heavy HUD tier (no quick-approve), expands light diffs by default, suppresses detail 404, and strips always', () => {
@@ -533,87 +596,15 @@ describe('what the task agents a task agent started ask', () => {
     try {
       // 1. Persona / clears_recent_history / restarts_session / conflict_warnings MUST classify as 'heavy'
       //    in HUD: no one-click approve ('once'), only open-chat + deny (and zero CommissionDetail 404 link).
+      const setting = (over) => ({ setting_key: 'character.voice_id', risk: 'medium', restarts_session: false, clears_recent_history: false, conflict_warnings: [], diffs: [{ field: 'character.voice_id', before: 'v1', after: 'v2' }], ...over });
       const heavyCases = [
-        {
-          id: 'self-settings:Lan:persona',
-          question: {
-            kind: 'permission',
-            id: 'q-hud-persona',
-            category: 'self_persona',
-            options: ['always', 'once', 'deny'],
-            question: 'Switch persona preset?',
-            detail: {
-              setting_change: {
-                setting_key: 'character.persona_preset',
-                risk: 'persona',
-                restarts_session: true,
-                clears_recent_history: true,
-                conflict_warnings: [{ code: 'custom_prompt_conflicts_with_preset', ui_location_id: 'character_editor' }],
-                diffs: [{ field: 'character.persona_preset', before: 'default\nline2', after: 'tsundere\nline2' }],
-              },
-            },
-          },
-        },
-        {
-          id: 'self-settings:Lan:restart',
-          question: {
-            kind: 'permission',
-            id: 'q-hud-restart',
-            category: 'self_setting',
-            options: ['once', 'deny'],
-            line: 'Change voice?',
-            detail: {
-              setting_change: {
-                setting_key: 'character.voice_id',
-                risk: 'medium',
-                restarts_session: true,
-                clears_recent_history: false,
-                conflict_warnings: [],
-                diffs: [{ field: 'character.voice_id', before: 'v1', after: 'v2' }],
-              },
-            },
-          },
-        },
-        {
-          id: 'self-settings:Lan:history',
-          question: {
-            kind: 'permission',
-            id: 'q-hud-history',
-            category: 'self_setting',
-            options: ['once', 'deny'],
-            line: 'Change language?',
-            detail: {
-              setting_change: {
-                setting_key: 'character.language_preference',
-                risk: 'medium',
-                restarts_session: false,
-                clears_recent_history: true,
-                conflict_warnings: [],
-                diffs: [{ field: 'character.language_preference', before: 'zh', after: 'en' }],
-              },
-            },
-          },
-        },
-        {
-          id: 'self-settings:Lan:conflict',
-          question: {
-            kind: 'permission',
-            id: 'q-hud-conflict',
-            category: 'self_setting',
-            options: ['once', 'deny'],
-            line: 'Enable vision?',
-            detail: {
-              setting_change: {
-                setting_key: 'proactive.vision_enabled',
-                risk: 'medium',
-                restarts_session: false,
-                clears_recent_history: false,
-                conflict_warnings: [{ code: 'custom_prompt_conflicts_with_preset', ui_location_id: 'character_editor' }],
-                diffs: [{ field: 'proactive.vision_enabled', before: false, after: true }],
-              },
-            },
-          },
-        },
+        { id: 'self-settings:Lan:persona', question: { kind: 'permission', id: 'q-hud-persona', category: 'self_persona', options: ['always', 'once', 'deny'], question: 'Switch persona preset?',
+          detail: { setting_change: setting({ setting_key: 'character.persona_preset', risk: 'persona', restarts_session: true, clears_recent_history: true, conflict_warnings: [{ code: 'custom_prompt_conflicts_with_preset', ui_location_id: 'character_editor' }], diffs: [{ field: 'character.persona_preset', before: 'default\nline2', after: 'tsundere\nline2' }] }) } } },
+        { id: 'self-settings:Lan:restart', question: { kind: 'permission', id: 'q-hud-restart', category: 'self_setting', options: ['once', 'deny'], line: 'Change voice?', detail: { setting_change: setting({ restarts_session: true }) } } },
+        { id: 'self-settings:Lan:history', question: { kind: 'permission', id: 'q-hud-history', category: 'self_setting', options: ['once', 'deny'], line: 'Change language?',
+          detail: { setting_change: setting({ setting_key: 'character.language_preference', clears_recent_history: true, diffs: [{ field: 'character.language_preference', before: 'zh', after: 'en' }] }) } } },
+        { id: 'self-settings:Lan:conflict', question: { kind: 'permission', id: 'q-hud-conflict', category: 'self_setting', options: ['once', 'deny'], line: 'Enable vision?',
+          detail: { setting_change: setting({ setting_key: 'proactive.vision_enabled', conflict_warnings: [{ code: 'custom_prompt_conflicts_with_preset', ui_location_id: 'character_editor' }], diffs: [{ field: 'proactive.vision_enabled', before: false, after: true }] }) } } },
       ];
       for (const item of heavyCases) {
         expect(window.NekoPowerAsk.buildDetailRef({ taskId: item.id }, window.NekoPowerAsk.view(item.question))).toBeNull();
@@ -628,22 +619,8 @@ describe('what the task agents a task agent started ask', () => {
       // 2. Clean non-disruptive setting classifies as 'light' with ['once', 'deny'],
       //    and even a long diff is expanded by default whenever an approve button is shown!
       const cleanLongSetting = {
-        kind: 'permission',
-        id: 'q-setting-hud-light',
-        category: 'self_setting',
-        options: [],
-        choices: ['always', 'once', 'deny'],
-        line: 'Update proactive mode?',
-        detail: {
-          setting_change: {
-            setting_key: 'proactive.mode',
-            risk: 'medium',
-            restarts_session: false,
-            clears_recent_history: false,
-            conflict_warnings: [],
-            diffs: [{ field: 'proactive.mode', before: 'x'.repeat(100) + '\nline2', after: 'y'.repeat(100) + '\nline2' }],
-          },
-        },
+        kind: 'permission', id: 'q-setting-hud-light', category: 'self_setting', options: [], choices: ['always', 'once', 'deny'], line: 'Update proactive mode?',
+        detail: { setting_change: setting({ setting_key: 'proactive.mode', diffs: [{ field: 'proactive.mode', before: 'x'.repeat(100) + '\nline2', after: 'y'.repeat(100) + '\nline2' }] }) },
       };
       show([task('self-settings:Lan:light', { status: 'waiting_user', question: cleanLongSetting })]);
       const cLight = card('self-settings:Lan:light');
@@ -654,12 +631,12 @@ describe('what the task agents a task agent started ask', () => {
       expect([...cLight.querySelectorAll('[data-choice]')].map(n => n.dataset.choice)).toEqual(['once', 'deny']);
       expect(cLight.querySelector('[data-ask-action="open-detail"]')).toBeNull();
       const diffsBox = cLight.querySelector('[data-ask-setting-diffs]');
-      expect(diffsBox.style.display).not.toBe('none');
+      expect(diffsBox.hidden).toBe(false);
       expect(diffsBox.textContent).toContain('x'.repeat(100) + '\nline2');
       cLight.querySelector('[data-ask-setting-diff="toggle"]').click();
-      expect(diffsBox.style.display).toBe('none');
+      expect(diffsBox.hidden).toBe(true);
       cLight.querySelector('[data-ask-setting-diff="toggle"]').click();
-      expect(diffsBox.style.display).not.toBe('none');
+      expect(diffsBox.hidden).toBe(false);
 
       // 2b. Heavy-tier HUD and NekoPowerAsk.view build concise summary from UI locale (never raw backend line).
       window.t = (key, arg) => {
@@ -675,22 +652,9 @@ describe('what the task agents a task agent started ask', () => {
         return typeof arg === 'string' ? arg : (arg && typeof arg.defaultValue === 'string' ? arg.defaultValue : key);
       };
       const heavyPresetQuestion = {
-        kind: 'permission',
-        id: 'q-hud-locale-summary',
-        category: 'self_persona',
-        options: ['once', 'deny'],
+        kind: 'permission', id: 'q-hud-locale-summary', category: 'self_persona', options: ['once', 'deny'],
         line: 'Change character.persona_preset: default -> frail_younger_sister',
-        detail: {
-          setting_change: {
-            setting_key: 'character.persona_preset',
-            risk: 'persona',
-            target_name: 'Lan',
-            restarts_session: true,
-            clears_recent_history: true,
-            conflict_warnings: [],
-            diffs: [{ field: 'character.persona_preset', before: null, after: 'frail_younger_sister' }],
-          },
-        },
+        detail: { setting_change: setting({ setting_key: 'character.persona_preset', risk: 'persona', target_name: 'Lan', restarts_session: true, clears_recent_history: true, diffs: [{ field: 'character.persona_preset', before: null, after: 'frail_younger_sister' }] }) },
       };
       show([task('self-settings:Lan:heavy-locale', { status: 'waiting_user', question: heavyPresetQuestion })]);
       const cHeavyLoc = card('self-settings:Lan:heavy-locale');
@@ -699,21 +663,8 @@ describe('what the task agents a task agent started ask', () => {
       expect(cHeavyLoc.querySelector('.task-ask-line')?.textContent).not.toContain('Change character.persona_preset');
 
       const lightBoolQuestion = {
-        kind: 'permission',
-        id: 'q-hud-bool-locale',
-        category: 'self_setting',
-        options: ['once', 'deny'],
-        line: 'Change autoMemoryRecallEnabled: on -> off',
-        detail: {
-          setting_change: {
-            setting_key: 'autoMemoryRecallEnabled',
-            risk: 'medium',
-            restarts_session: false,
-            clears_recent_history: false,
-            conflict_warnings: [],
-            diffs: [{ field: 'autoMemoryRecallEnabled', before: true, after: false }],
-          },
-        },
+        kind: 'permission', id: 'q-hud-bool-locale', category: 'self_setting', options: ['once', 'deny'], line: 'Change autoMemoryRecallEnabled: on -> off',
+        detail: { setting_change: setting({ setting_key: 'autoMemoryRecallEnabled', diffs: [{ field: 'autoMemoryRecallEnabled', before: true, after: false }] }) },
       };
       show([task('self-settings:Lan:light-bool', { status: 'waiting_user', question: lightBoolQuestion })]);
       const cLightBool = card('self-settings:Lan:light-bool');
@@ -724,12 +675,7 @@ describe('what the task agents a task agent started ask', () => {
       // 3. Non-self-setting permission card keeps command/whole precedence over questionText,
       //    and empty options array falls back to choices.
       const cmdView = window.NekoPowerAsk.view({
-        kind: 'permission',
-        id: 'q-cmd-prec',
-        options: [],
-        choices: ['once', 'deny'],
-        question: 'Friendly description',
-        detail: { command: 'pytest -q' },
+        kind: 'permission', id: 'q-cmd-prec', options: [], choices: ['once', 'deny'], question: 'Friendly description', detail: { command: 'pytest -q' },
       });
       expect(cmdView.line).toBe('pytest -q');
       expect(cmdView.options).toEqual(['once', 'deny']);
@@ -759,44 +705,17 @@ describe('what the task agents a task agent started ask', () => {
     window.safeT = (key, arg) => i18nextLikeT(key, arg);
     try {
       const cases = [
-        {
-          id: 'self-settings:Lan:i18next-default-loc',
-          warning: { code: 'privacy_mode_blocks_vision' },
-          expected: 'Privacy mode is active; change it manually in Privacy Settings.',
-        },
-        {
-          id: 'self-settings:Lan:i18next-explicit-loc',
-          warning: { code: 'custom_prompt_conflicts_with_preset', ui_location_id: 'character_editor' },
-          expected: 'Conflicts with custom prompt in Character Card Manager.',
-        },
-        {
-          id: 'self-settings:Lan:i18next-main-switch',
-          warning: { code: 'proactive_main_switch_off' },
-          expected: 'Proactive Chat is currently turned off.',
-        },
-        {
-          id: 'self-settings:Lan:i18next-missing-loc',
-          warning: { code: 'custom_loc_only', message: 'Voice session is currently starting.' },
-          expected: 'Voice session is currently starting.',
-        },
+        { id: 'self-settings:Lan:i18next-default-loc', warning: { code: 'privacy_mode_blocks_vision' }, expected: 'Privacy mode is active; change it manually in Privacy Settings.' },
+        { id: 'self-settings:Lan:i18next-explicit-loc', warning: { code: 'custom_prompt_conflicts_with_preset', ui_location_id: 'character_editor' }, expected: 'Conflicts with custom prompt in Character Card Manager.' },
+        { id: 'self-settings:Lan:i18next-main-switch', warning: { code: 'proactive_main_switch_off' }, expected: 'Proactive Chat is currently turned off.' },
+        { id: 'self-settings:Lan:i18next-missing-loc', warning: { code: 'custom_loc_only', message: 'Voice session is currently starting.' }, expected: 'Voice session is currently starting.' },
       ];
       for (const item of cases) {
         show([task(item.id, {
           status: 'waiting_user',
           question: {
-            kind: 'permission',
-            id: `q-${item.id}`,
-            category: 'self_setting',
-            options: ['once', 'deny'],
-            line: 'Enable setting?',
-            detail: {
-              setting_change: {
-                setting_key: 'proactive.vision_enabled',
-                risk: 'medium',
-                conflict_warnings: [item.warning],
-                diffs: [{ field: 'proactive.vision_enabled', before: false, after: true }],
-              },
-            },
+            kind: 'permission', id: `q-${item.id}`, category: 'self_setting', options: ['once', 'deny'], line: 'Enable setting?',
+            detail: { setting_change: { setting_key: 'proactive.vision_enabled', risk: 'medium', conflict_warnings: [item.warning], diffs: [{ field: 'proactive.vision_enabled', before: false, after: true }] } },
           },
         })]);
         const c = card(item.id);
@@ -809,41 +728,21 @@ describe('what the task agents a task agent started ask', () => {
     }
   });
 
-  it('falls back to /api/agent/questions?local_only=1 on HTTP 502 and preserves existing task cards while surfacing local self-settings cards', async () => {
+  it('falls back to /api/agent/questions?local_only=1 on HTTP 502 and preserves existing task rows while surfacing local self-settings cards', async () => {
     const existingTask = task('c-running', { status: 'waiting_user', question: permission('q-running') });
     show([existingTask]);
     const localCard = {
-      task_id: 'self-settings:Lan:q-502',
-      title: 'Change setting',
-      question: {
-        kind: 'permission',
-        id: 'q-502',
-        category: 'self_setting',
-        options: ['once', 'deny'],
-        line: 'Update proactive mode?',
-        detail: {
-          setting_change: {
-            setting_key: 'proactive.mode',
-            risk: 'medium',
-            restarts_session: false,
-            clears_recent_history: false,
-            conflict_warnings: [],
-            diffs: [{ field: 'proactive.mode', before: 'chat', after: 'silent' }],
-          },
-        },
-      },
+      task_id: 'self-settings:Lan:q-502', title: 'Change setting',
+      question: { kind: 'permission', id: 'q-502', category: 'self_setting', options: ['once', 'deny'], line: 'Update proactive mode?',
+        detail: { setting_change: { setting_key: 'proactive.mode', risk: 'medium', restarts_session: false, clears_recent_history: false, conflict_warnings: [], diffs: [{ field: 'proactive.mode', before: 'chat', after: 'silent' }] } } },
     };
     const seenUrls = [];
     const seenSignals = [];
     vi.stubGlobal('fetch', vi.fn(async (url, init) => {
       seenUrls.push(String(url));
       seenSignals.push(init && init.signal);
-      if (String(url) === '/api/agent/questions') {
-        return { ok: false, status: 502, json: async () => ({ detail: 'agent_unreachable' }) };
-      }
-      if (String(url) === '/api/agent/questions?local_only=1') {
-        return { ok: true, status: 200, json: async () => ({ questions: [localCard], agent_unreadable: true }) };
-      }
+      if (String(url) === '/api/agent/questions') return { ok: false, status: 502, json: async () => ({ detail: 'agent_unreachable' }) };
+      if (String(url) === '/api/agent/questions?local_only=1') return { ok: true, status: 200, json: async () => ({ questions: [localCard], agent_unreadable: true }) };
       return { ok: false, status: 404, json: async () => ({}) };
     }));
     const appended = [];
@@ -876,56 +775,45 @@ describe('what the task agents a task agent started ask', () => {
 
   it('renders task.ui_notice in active UI language ahead of English outcome_brief and re-translates on refreshHudI18n', () => {
     const zhWords = {
-      'agent.taskHud.title': '任务',
+      'agent.taskHud.panelTitle': '喵能力',
       'agent.hudNotice.taskFailed.hostRestart': '喵能力中途重启了，这件事没有办完。',
       'agent.hudNotice.usageLimitStopped': '已达单件用量上限（已用 {{used}} token），任务已停止。',
     };
     const jaWords = {
-      'agent.taskHud.title': 'タスク',
+      'agent.taskHud.panelTitle': 'にゃんパワー',
       'agent.hudNotice.taskFailed.hostRestart': 'NekoPower が途中で再起動したため完了できませんでした。',
       'agent.hudNotice.usageLimitStopped': '1件あたりの上限（{{used}} トークン使用）に達したため停止しました。',
     };
     let activeDict = zhWords;
     window.t = (key) => (Object.prototype.hasOwnProperty.call(activeDict, key) ? activeDict[key] : key);
+    const third = id => card(id).querySelector('.nkh-l3 span')?.textContent;
     try {
       const restartTask = task('c-restart', {
         status: 'failed',
         outcome_brief: 'NekoPower restarted in the middle of this, so it was not finished.',
-        ui_notice: {
-          parts: [{
-            key: 'agent.hudNotice.taskFailed.hostRestart',
-            fallback: 'NekoPower restarted in the middle of this, so it was not finished.',
-          }],
-        },
+        ui_notice: { parts: [{ key: 'agent.hudNotice.taskFailed.hostRestart', fallback: 'NekoPower restarted in the middle of this, so it was not finished.' }] },
       });
       const usageTask = task('c-usage', {
         status: 'blocked',
         outcome_brief: 'This task reached the usage limit set for one task (3k tokens used).',
-        ui_notice: {
-          parts: [{
-            key: 'agent.hudNotice.usageLimitStopped',
-            params: { used: '3k' },
-            fallback: 'This task reached the usage limit set for one task (3k tokens used).',
-          }],
-        },
+        ui_notice: { parts: [{ key: 'agent.hudNotice.usageLimitStopped', params: { used: '3k' }, fallback: 'This task reached the usage limit set for one task (3k tokens used).' }] },
       });
 
       show([restartTask, usageTask]);
-      expect(card('c-restart').querySelector('.task-card-desc')?.textContent).toBe('喵能力中途重启了，这件事没有办完。');
-      expect(card('c-usage').querySelector('.task-card-desc')?.textContent).toBe('已达单件用量上限（已用 3k token），任务已停止。');
+      expect(third('c-restart')).toBe('喵能力中途重启了，这件事没有办完。');
+      expect(third('c-usage')).toBe('已达单件用量上限（已用 3k token），任务已停止。');
 
       // Switch UI language to Japanese and refresh HUD i18n -> re-translates from structured ui_notice.
       activeDict = jaWords;
       hud.refreshHudI18n();
-      hud._doUpdateAgentTaskHUD();
-      expect(card('c-restart').querySelector('.task-card-desc')?.textContent).toBe('NekoPower が途中で再起動したため完了できませんでした。');
-      expect(card('c-usage').querySelector('.task-card-desc')?.textContent).toBe('1件あたりの上限（3k トークン使用）に達したため停止しました。');
+      expect(third('c-restart')).toBe('NekoPower が途中で再起動したため完了できませんでした。');
+      expect(third('c-usage')).toBe('1件あたりの上限（3k トークン使用）に達したため停止しました。');
+      expect(document.querySelector('.nkh-head__title').textContent).toBe('にゃんパワー');
 
       // Unknown key smoothly falls back to part.fallback / outcome_brief.
-      activeDict = { 'agent.taskHud.title': 'Tasks' };
+      activeDict = { 'agent.taskHud.panelTitle': 'NekoPower' };
       hud.refreshHudI18n();
-      hud._doUpdateAgentTaskHUD();
-      expect(card('c-restart').querySelector('.task-card-desc')?.textContent).toBe('NekoPower restarted in the middle of this, so it was not finished.');
+      expect(third('c-restart')).toBe('NekoPower restarted in the middle of this, so it was not finished.');
     } finally {
       delete window.t;
     }
@@ -933,7 +821,7 @@ describe('what the task agents a task agent started ask', () => {
 
   it('keeps HUD compact rows concise for worktree ui_notice with prefix_text/has_prefix and interpolates single-pass', () => {
     const dict: Record<string, string> = {
-      'agent.taskHud.title': '任务',
+      'agent.taskHud.panelTitle': '喵能力',
       'agent.hudNotice.treeLanded.files': '已将 {{count}} 个文件落地到工作目录。',
       'agent.hudNotice.treeNotLanded.conflicts': '改动未能落地（冲突：{{detail}}，涉及 {{other}}）。',
     };
@@ -945,11 +833,7 @@ describe('what the task agents a task agent started ask', () => {
         ui_notice: {
           prefix_text: '# Full Report Heading\n\nLong markdown body that must not replace outcome_brief',
           joiner: '\n\n',
-          parts: [{
-            key: 'agent.hudNotice.treeLanded.files',
-            params: { count: 3 },
-            fallback: 'Landed 3 files.',
-          }],
+          parts: [{ key: 'agent.hudNotice.treeLanded.files', params: { count: 3 }, fallback: 'Landed 3 files.' }],
         },
       });
       const blockedTask = task('c-tree-blocked', {
@@ -957,21 +841,17 @@ describe('what the task agents a task agent started ask', () => {
         outcome_brief: '尝试更新配置但遇到冲突',
         ui_notice: {
           has_prefix: true,
-          parts: [{
-            key: 'agent.hudNotice.treeNotLanded.conflicts',
-            params: { detail: 'literal {other}', other: 'auth.ts' },
-            fallback: 'Changes were not landed.',
-          }],
+          parts: [{ key: 'agent.hudNotice.treeNotLanded.conflicts', params: { detail: 'literal {other}', other: 'auth.ts' }, fallback: 'Changes were not landed.' }],
         },
       });
 
       show([landedTask, blockedTask]);
-      const landedDesc = card('c-tree-done').querySelector('.task-card-desc');
+      const landedDesc = card('c-tree-done').querySelector('.nkh-l3 span');
       expect(landedDesc?.textContent).toBe('已完成认证逻辑重构');
       expect(landedDesc?.textContent).not.toContain('# Full Report Heading');
       expect(landedDesc?.getAttribute('title')).toContain('已将 3 个文件落地到工作目录。');
 
-      const blockedDesc = card('c-tree-blocked').querySelector('.task-card-desc');
+      const blockedDesc = card('c-tree-blocked').querySelector('.nkh-l3 span');
       expect(blockedDesc?.textContent).toBe('改动未能落地（冲突：literal {other}，涉及 auth.ts）。');
     } finally {
       delete window.t;

@@ -177,6 +177,8 @@
         };
     }
     const reduceQuery = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : { matches: false };
+    // 身上正在播的动画（不认 Web Animations 的环境里当作没有）
+    const animsOf = (el, opts) => (el && typeof el.getAnimations === 'function' ? el.getAnimations(opts) : []);
     function inTri(p, a, b, c) {
         const s = (p1, p2, p3) => (p1.x - p3.x) * (p2.y - p3.y) - (p2.x - p3.x) * (p1.y - p3.y);
         const d1 = s(p, a, b), d2 = s(p, b, c), d3 = s(p, c, a);
@@ -275,7 +277,9 @@
             if (t.status === 'queued' && t.kind !== 'plugin' && !t.who) tx.textContent = W('lineUnassigned');
             else if (t.status === 'cancelled') tx.textContent = W('lineCancelled');
             else {
-                tx.appendChild(h('span', 'nkh-who', t.who || ''));
+                const whoEl = h('span', 'nkh-who', t.who || '');
+                if (t.whoFull && t.whoFull !== t.who) whoEl.title = t.whoFull;
+                tx.appendChild(whoEl);
                 let rest = say;
                 if (t.kind === 'plugin' && t.status === 'running' && t.steps) rest = W('stepOf', { step: t.steps[0], total: t.steps[1] });
                 if (t.status === 'queued') rest = W('lineQueued');
@@ -328,7 +332,7 @@
                 if (t.noteTone) l3.dataset.tone = t.noteTone;
                 if (t.status === 'running' && !t.noteTone) l3.appendChild(icon('flag'));
                 const sp = h('span', '', t.note);
-                sp.title = t.note;
+                sp.title = t.noteTitle || t.note;
                 l3.appendChild(sp);
                 main.appendChild(l3);
             }
@@ -431,7 +435,11 @@
             let n = askNodes.get(e.key);
             const answering = !!(pend && pend.key === e.key);
             // 答过的那一块不再拿出来用（同一件差事又问了一句，是新的一问）；正在等回答结果的那一块照旧
-            if (n && n.dataset.qid === String(e.qid) && (n.dataset.answered !== 'true' || answering)) return n;
+            if (n && n.dataset.qid === String(e.qid) && (n.dataset.answered !== 'true' || answering)) {
+                // 收起来过、里面可能有打到一半的字的那一块，又展开了（上面那只答完、它顶上来）：不重画，让它自己的按钮停一下
+                if (e.ask && e.ask.settle && !answering && typeof n.settle === 'function') n.settle();
+                return n;
+            }
             n = typeof options.makeAsk === 'function' ? options.makeAsk(e) : null;
             if (!n) n = h('div');
             n.classList.add('nkh-askbox');
@@ -509,8 +517,16 @@
         // 面板：标题、差事行、最下面一行。往上开时差事行倒过来排（最要紧的紧挨窗台，在最下面）；标题和最下面一行位置不变
         function buildPanel(us, keep) {
             us = us || units(st.tasks, built && holdOn() ? orderNow() : null);
+            // 问话那一块（里面可能有打到一半的字、键盘焦点）先挪到一边，旧的行拆掉时不跟着离开页面；
+            // 挪过去用 moveBefore（焦点、输入法都留得住），不认它的浏览器里搬完再把焦点和选区还回去
+            const active = document.activeElement;
+            const focused = active && panel.contains(active) && active.closest && active.closest('.nkh-askbox')
+                ? { el: active, from: active.selectionStart, to: active.selectionEnd } : null;
+            const park = h('div', 'nkm-hold');
+            panel.appendChild(park);
+            askNodes.forEach((n) => { if (n.isConnected && panel.contains(n) && !(keep && keep.contains(n))) moveInto(park, n); });
             [...panel.children].forEach((c) => {
-                if (c === keep || c === list || c === tabsSlot || c === contentSlot || c === frontB || c === frontR || c === frontL) return;
+                if (c === keep || c === park || c === list || c === tabsSlot || c === contentSlot || c === frontB || c === frontR || c === frontL) return;
                 c.remove();
             });
             [...list.children].forEach((c) => { if (c.dataset && c.dataset.mk) c.remove(); });
@@ -607,8 +623,17 @@
                 const seatI = seatOf.has(t.id) ? seatOf.get(t.id) : (moreSeat ? moreSeat.i : -1);
                 rows.push({ task: t, item, row: r, ava, perch: p, fade, card, seat: seatI, viaMore: !seatOf.has(t.id) });
             }));
-            // 问话已经答掉的节点不再留着
-            [...askNodes.keys()].forEach((id) => { if (!cards.has(id)) { const n = askNodes.get(id); if (!n.closest('.nkm-bub') && !(pend && pend.key === id)) askNodes.delete(id); } });
+            // 问话已经答掉的节点不再留着；手下的小猫还在问、只是收起来了的那几块留着（里面可能有打到一半的字）
+            const live = new Set();
+            st.tasks.forEach((t) => {
+                if (t.status === 'ask' && t.ask) live.add(t.id);
+                (t.subs || []).forEach((s) => { if (s.ask) live.add(t.id + '/' + s.id); });
+            });
+            [...askNodes.keys()].forEach((id) => {
+                if (cards.has(id) || live.has(id)) return;
+                const n = askNodes.get(id);
+                if (!n.closest('.nkm-bub') && !(pend && pend.key === id)) askNodes.delete(id);
+            });
             const hint = list._nekoScrollHint && list._nekoScrollHint.parentNode === list ? list._nekoScrollHint : null;
             (st.dir === 'up' ? rows.slice().reverse() : rows).forEach((r) => list.insertBefore(r.item, hint));
             foot = h('footer', 'nkh-foot');
@@ -629,6 +654,11 @@
             panel.insertBefore(foot, contentSlot.nextSibling);
             if (keep && keep.parentNode !== panel) panel.appendChild(keep);   // 已经在面板里就别再挪（挪一下里面正在播的动画就断了）
             moves.forEach(([node, c]) => relocate(node, c));
+            park.remove();
+            if (focused && focused.el.isConnected && document.activeElement !== focused.el) {
+                try { focused.el.focus({ preventScroll: true }); } catch (_) {}
+                try { if (typeof focused.from === 'number') focused.el.setSelectionRange(focused.from, focused.to); } catch (_) {}
+            }
             cards.forEach((c, k) => fillCard(k));
             panel.dataset.dir = st.dir;
             list.hidden = st.contentMode;
@@ -845,8 +875,8 @@
             const pv = B.pages.map((p) => parseFloat(getComputedStyle(p.el).getPropertyValue('--pv')) || 0);
             bSet(v);
             B.pages.forEach((p, i) => p.el.style.setProperty('--pv', String(pv[i])));
-            bub.getAnimations().forEach((a) => { if (a.id !== 'glow') a.cancel(); });
-            B.pages.forEach((p) => p.el.getAnimations().forEach((a) => a.cancel()));
+            animsOf(bub).forEach((a) => { if (a.id !== 'glow') a.cancel(); });
+            B.pages.forEach((p) => animsOf(p.el).forEach((a) => a.cancel()));
             B.anims = [];
         }
         // 不在过渡里时，气泡自己的动画
@@ -1141,6 +1171,9 @@
         }
         const offs = [];
         function on(target, type, fn, opt) { target.addEventListener(type, fn, opt); offs.push(() => target.removeEventListener(type, fn, opt)); }
+        let composing = false;
+        root.addEventListener('compositionstart', () => { composing = true; });
+        root.addEventListener('compositionend', () => { composing = false; setTimeout(() => { if (!composing && !pend) flushHeld(); }, 0); });
         on(window, 'pointermove', onPointer, { passive: true });
         // 鼠标在展开的面板里：差事行不换位置；离开面板以后，要是先后该变了，各行平滑地挪到新位置
         wrap.addEventListener('pointermove', () => { if (st.open) st.overPanel = true; }, { passive: true });
@@ -1866,7 +1899,7 @@
         function rebuild() {
             const s = snapshot();
             // 刚点亮的按钮那一下播到哪了：节点挪进会滚动的列表时 Chrome 会把它掐断（moveBefore 也一样），挪完照原样接上
-            const lit = st.open ? [...panel.querySelectorAll('.is-just-lit')].map((el) => ({ el, at: el.getAnimations({ subtree: true }).filter((a) => a.effect && (a.effect.target === el)).map((a) => ({ a, name: a.animationName, pseudo: a.effect.pseudoElement || null, t: a.currentTime })) })) : [];
+            const lit = st.open ? [...panel.querySelectorAll('.is-just-lit')].map((el) => ({ el, at: animsOf(el, { subtree: true }).filter((a) => a.effect && (a.effect.target === el)).map((a) => ({ a, name: a.animationName, pseudo: a.effect.pseudoElement || null, t: a.currentTime })) })) : [];
             let hold = null;
             if (st.open) {
                 // 旧的标题、列表里的行、最下面一行先挪进面板里一层看不见的暂存处（moveBefore：刚点亮的按钮那一下接着播，不重播）
@@ -2297,6 +2330,8 @@
             if (destroyed) return;
             const instant = !!(opts && opts.instant);
             if (pend && !pend.released && !instant) { st.held = next; return; }
+            // 正在问话的输入框里用输入法打字（还没上屏）：这时挪动它会打断输入法，等这一段字上屏再换
+            if (composing && !instant) { st.held = next; return; }
             if (tr) { st.pending = next; return; }
             if (M && !instant) { M.next = next; return; }
             st.tasks = next.slice();

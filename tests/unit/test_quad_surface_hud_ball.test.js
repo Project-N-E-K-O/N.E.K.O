@@ -747,8 +747,8 @@ test('AgentHUD.openPowerWindow falls back to URL navigation once booting handsha
     }
 });
 
-test('HUD cards show doing / outcome_brief, sticky terminal tasks persist until dismissed, and sub_questions bind child ID', () => {
-    const { win, body } = loadHudAndAsk();
+test('HUD rows show doing / outcome_brief, sticky terminal tasks persist until dismissed, and sub_questions bind child ID', async () => {
+    const { win } = loadHudAndAsk();
     const openedRefs = [];
     win.AgentHUD.openPowerWindow = (ref) => { openedRefs.push(ref); return {}; };
 
@@ -784,36 +784,39 @@ test('HUD cards show doing / outcome_brief, sticky terminal tasks persist until 
         queued_count: 0,
     });
 
-    const parentCard = body.querySelectorAll('.task-card').find((c) => c.dataset.taskId === 'c_parent');
-    assert.ok(parentCard);
-    assert.equal(parentCard.querySelector('.task-card-desc').textContent, '运行 pytest · test_auth.py');
-    assert.equal(parentCard.querySelector('.task-card-desc').dataset.displayMode, 'doing');
-    assert.equal(parentCard.querySelector('.task-card-detail').style.display, 'inline-flex');
-    parentCard.querySelector('.task-card-detail').click();
+    // The HUD (static/agent-hud/agent-hud-view.js) draws what AgentHUD hands it: one row a task.
+    const rows = () => win.AgentHUD._hudTasksNow();
+    const parent = rows().find((r) => r.id === 'c_parent');
+    assert.ok(parent);
+    assert.equal(parent.status, 'running');
+    assert.equal(parent.doing, '运行 pytest · test_auth.py');
+    assert.equal(parent.detail, true);
+    win.AgentHUD._hudViewOptions().onOpenDetail(parent);
     assert.equal(openedRefs.at(-1).commission, 'c_parent');
 
     // Sub-question deep link binds child commission c_child_01, NEVER outer c_parent!
-    const subRow = body.querySelector('.task-sub-ask');
-    assert.ok(subRow);
-    const subBox = subRow.querySelector('.task-ask');
+    assert.equal(parent.subs.length, 1);
+    const sub = parent.subs[0];
+    assert.equal(sub.ask.taskId, 'c_child_01');
+    const subBox = win.AgentHUD._makeHudAsk({ key: 'c_parent/c_child_01', ask: sub.ask });
     assert.equal(subBox.dataset.tier, 'words');
     assert.equal(typeof subBox.settle, 'function');
     subBox.querySelector('[data-ask-action="open-detail"]').click();
     assert.deepEqual(JSON.parse(JSON.stringify(openedRefs.at(-1))), { page: 'commission', commission: 'c_child_01', tab: 'overview' });
 
-    // Failed card is sticky and shows outcome_brief + dismiss [x]
-    const failedCard = body.querySelectorAll('.task-card').find((c) => c.dataset.taskId === 'c_failed');
-    assert.ok(failedCard);
-    assert.equal(failedCard.querySelector('.task-card-desc').textContent, '单测 2 处断言失败');
-    assert.equal(failedCard.querySelector('.task-card-desc').dataset.displayMode, 'outcome');
+    // Failed row is sticky and shows outcome_brief; 「知道了，收走」 takes it away
+    const failed = rows().find((r) => r.id === 'c_failed');
+    assert.ok(failed);
+    assert.equal(failed.status, 'failed');
+    assert.equal(failed.note, '单测 2 处断言失败');
     assert.equal(win.AgentHUD.isStickyTerminalTask(win._agentTaskMap.get('c_failed')), true);
     assert.equal(win.AgentHUD.isStickyTerminalTask({ status: 'completed', familiar: { leveled: true } }), true);
     assert.equal(win.AgentHUD.isStickyTerminalTask({ status: 'completed', has_artifacts: true }), true);
     assert.equal(win.AgentHUD.isStickyTerminalTask({ status: 'completed' }), false);
 
-    failedCard.querySelector('.task-card-dismiss').click();
+    assert.equal(await win.AgentHUD._stopHudTask(failed), true);
     assert.equal(win._agentTaskMap.has('c_failed'), false);
-    assert.equal(body.querySelectorAll('.task-card').some((c) => c.dataset.taskId === 'c_failed'), false);
+    assert.equal(rows().some((r) => r.id === 'c_failed'), false);
 });
 
 test('all 5 terminal auto-remove linger points are updated from 10s to 25s', () => {
@@ -1533,12 +1536,12 @@ test('app-chat-adapter normalizeTaskOutcomeBlock preserves structured uiNotice (
     });
 });
 
-test('HUD card and yarn-ball preview localize task.ui_notice ahead of English outcome_brief', () => {
+test('HUD row and yarn-ball preview localize task.ui_notice ahead of English outcome_brief', () => {
     const dict = {
         'agent.hudNotice.taskFailed.hostRestart': '喵能力中途重启了，这件事没有办完。',
         'agent.hudNotice.usageLimitStopped': '已达单件用量上限（已用 {{used}} token），任务已停止。',
     };
-    const { win, body } = loadHudAndAsk({
+    const { win } = loadHudAndAsk({
         t: (key) => (Object.prototype.hasOwnProperty.call(dict, key) ? dict[key] : key),
     });
     const tasks = [
@@ -1571,10 +1574,9 @@ test('HUD card and yarn-ball preview localize task.ui_notice ahead of English ou
         },
     ];
     win.AgentHUD.updateAgentTaskHUD({ tasks, running_count: 0, queued_count: 0 });
-    const restartCard = body.querySelectorAll('.task-card').find((c) => c.dataset.taskId === 'c_restart');
-    const usageCard = body.querySelectorAll('.task-card').find((c) => c.dataset.taskId === 'c_usage');
-    assert.equal(restartCard.querySelector('.task-card-desc').textContent, '喵能力中途重启了，这件事没有办完。');
-    assert.equal(usageCard.querySelector('.task-card-desc').textContent, '已达单件用量上限（已用 5M token），任务已停止。');
+    const rows = win.AgentHUD._hudTasksNow();
+    assert.equal(rows.find((r) => r.id === 'c_restart').note, '喵能力中途重启了，这件事没有办完。');
+    assert.equal(rows.find((r) => r.id === 'c_usage').note, '已达单件用量上限（已用 5M token），任务已停止。');
 
     // Yarn-ball hover preview also consumes AgentHUD._renderUiNotice for task.ui_notice.
     const ball = loadBallAndPreview();

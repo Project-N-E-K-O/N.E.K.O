@@ -128,7 +128,7 @@
         if (!hud) return;
         var taskList = document.getElementById('agent-task-list');
         if (!taskList) return;
-        var mounts = hudMounts();
+        var hudSlots = hudMounts();
         var tabs = document.getElementById('agent-content-tabs');
         if (!tabs) {
             var navigation = document.createElement('div');
@@ -136,7 +136,7 @@
             tabs = document.createElement('div');
             tabs.id = 'agent-content-tabs';
             // New HUD: the style library's tab strip (underline under the selected one).
-            if (mounts) tabs.className = 'nk-tabs';
+            if (hudSlots) tabs.className = 'nk-tabs';
             tabs.setAttribute('role', 'tablist');
             var tasksButton = button('agent-content-tasks-tab', function () { selectTab(''); });
             tasksButton.setAttribute('role', 'tab');
@@ -159,11 +159,11 @@
                 var selected = tabs.querySelector('[aria-selected="true"]');
                 if (selected) selected.focus();
             });
-            if (mounts) close.className = 'nk-winbtn';
-            if (mounts) close.appendChild(window.NekoUI && window.NekoUI.icon ? window.NekoUI.icon('x') : document.createTextNode('×'));
+            if (hudSlots) close.className = 'nk-winbtn';
+            if (hudSlots) close.appendChild(window.NekoUI && window.NekoUI.icon ? window.NekoUI.icon('x') : document.createTextNode('×'));
             else close.textContent = '×';
             navigation.append(tabs, close);
-            if (mounts) mounts.tabs.appendChild(navigation);
+            if (hudSlots) hudSlots.tabs.appendChild(navigation);
             else hud.insertBefore(navigation, taskList);
             taskList.setAttribute('role', 'tabpanel');
             taskList.setAttribute('aria-labelledby', tasksButton.id);
@@ -172,19 +172,19 @@
             var content = document.createElement('div');
             content.id = 'agent-plugin-views';
             panel.appendChild(content);
-            if (mounts) mounts.content.appendChild(panel);
+            if (hudSlots) hudSlots.content.appendChild(panel);
             else hud.appendChild(panel);
         }
         if (!records.has(selectedKey)) selectedKey = records.size ? records.keys().next().value : '';
         if (!records.size) activeTab = 'tasks';
         var pluginSelected = activeTab === 'plugins' && records.size > 0;
-        var collapsed = mounts ? false : hud.dataset.agentHudCollapsed === 'true';
+        var collapsed = hudSlots ? false : hud.dataset.agentHudCollapsed === 'true';
         hud.classList.toggle('has-plugin-content', records.size > 0);
         document.getElementById('agent-content-navigation').style.display = records.size && !collapsed ? 'flex' : 'none';
-        if (mounts) {
+        if (hudSlots) {
             // The panel itself is folded into the sill when the HUD is collapsed; the tabs need not hide for it.
-            mounts.setContentMode(pluginSelected);
-            mounts.setPresence(records.size > 0);
+            hudSlots.setContentMode(pluginSelected);
+            hudSlots.setPresence(records.size > 0);
         }
         tabs.setAttribute('aria-label', t('contentTabs', 'Tasks and plugin content'));
         var tasksTab = document.getElementById('agent-content-tasks-tab');
@@ -195,7 +195,7 @@
         tasksTab.textContent = t('tasksTab', 'Tasks') + (activeTasks ? ' · ' + activeTasks : '');
         tasksTab.setAttribute('aria-selected', String(!pluginSelected));
         tasksTab.tabIndex = pluginSelected ? -1 : 0;
-        if (!mounts) taskList.style.display = !collapsed && !pluginSelected ? 'flex' : 'none';
+        if (!hudSlots) taskList.style.display = !collapsed && !pluginSelected ? 'flex' : 'none';
         document.getElementById('agent-plugin-content').style.display = !collapsed && pluginSelected ? 'flex' : 'none';
         var stats = document.getElementById('agent-task-hud-stats');
         if (stats) stats.style.display = pluginSelected ? 'none' : 'flex';

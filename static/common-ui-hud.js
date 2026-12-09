@@ -1203,18 +1203,24 @@ window.AgentHUD._toHudTask = function (task) {
         this._subAskOpen[task.id] = ids[openSub];
     }
     // 第三行：在办的是阶段汇报（task.milestone，使魔自己的一两句）；结束了是结果；补的那句没送到时写在这里，留一会儿就撤
-    let note = '', noteTone = '';
+    let note = '', noteTone = '', noteTitle = '';
     if (viewStatus === 'running' && typeof task.milestone === 'string') note = task.milestone.trim();
-    if (isAgentTaskTerminalStatus(status)) note = this._resolveTaskOutcomeText(task).text || '';
+    if (isAgentTaskTerminalStatus(status)) {
+        // 结果：鼠标移上去还看得到另一半（ui_notice 和 outcome_brief 里没显示的那一个）
+        const outcome = this._resolveTaskOutcomeText(task);
+        note = outcome.text || '';
+        noteTitle = [note, outcome.extraTooltip].filter(Boolean).join(String.fromCharCode(10));
+    }
     if (this._askNotices && this._askNotices[task.id]) { note = this._askNotices[task.id]; noteTone = 'danger'; }
     const doing = typeof task.doing === 'string' ? task.doing.trim() : '';
     const out = {
         id: String(task.id),
         kind, role, who, title,
+        whoFull: familiar ? this._familiarName(task) : who,
         status: viewStatus,
         startTime: status === 'running' || (status === 'waiting_user' && answered) ? (task.start_time || '') : '',
         doing,
-        note, noteTone,
+        note, noteTone, noteTitle,
         detail: !!this._resolveCommissionRef(task),
         ask,
         subs,
@@ -1794,8 +1800,8 @@ window.AgentHUD._noteLost = function (taskId, said) {
     this._rerenderHud();
 };
 
-// 办这件事的使魔（task.familiar：后端从台账里数出来的职能、名片标题、等级，和办完这件事时
-// 是不是升了级）。没有它的任务（插件、还没分到使魔的委托）照旧只写「使魔」，不显示等级。
+// 办这件事的使魔的全称：职能加名片标题（task.familiar：后端从台账里数出来的职能、名片标题）。
+// 悬浮窗那一行里只写职能（地方小），全称放在鼠标移上去的提示里。没有它的任务（插件、还没分到使魔的委托）照旧只写「使魔」。
 window.AgentHUD._familiarName = function (task) {
     const base = window.t ? window.t('agent.taskHud.typeTaskAgent') : '使魔';
     const familiar = task && task.familiar;
@@ -1810,20 +1816,6 @@ window.AgentHUD._familiarName = function (task) {
     role = role || base;
     const title = String(familiar.title || '').trim();
     return title ? role + ' "' + title + '"' : role;
-};
-
-// 等级的字：平时是「Lv.5」（它现在的等级）；办完这件事升了级的写「升级 Lv.6」，
-// 写的是这件事让它升到的那一级（familiar.reached），不是它后来又升到的等级。没有等级时为空。
-window.AgentHUD._familiarLevelText = function (task) {
-    const familiar = task && task.familiar;
-    const level = familiar && typeof familiar === 'object' ? Number(familiar.level) : NaN;
-    if (!Number.isInteger(level) || level < 1) return '';
-    if (familiar.leveled && task.status === 'completed') {
-        const up = window.t ? window.t('agent.taskHud.levelUp') : '';
-        const reached = Number(familiar.reached);
-        return (up && up !== 'agent.taskHud.levelUp' ? up : '升级') + ' Lv.' + (Number.isInteger(reached) && reached >= 1 ? reached : level);
-    }
-    return 'Lv.' + level;
 };
 
 // ===== i18n 就绪 / 语言切换后重译任务 HUD =====
