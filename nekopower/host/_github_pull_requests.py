@@ -19,7 +19,8 @@ class _GhRunner(Protocol):
     async def __call__(
         self, program: str, cwd: Path, args: list[str], /, *,
         action: str, stdin_bytes: bytes | None = None,
-    ) -> tuple[int, bytes, bytes]: ...
+    ) -> tuple[int, bytes, bytes]:
+        raise NotImplementedError
 
 
 _PR_PATH = re.compile(r"/([\w.-]+/[\w.-]+)/pull/([1-9][0-9]{0,14})/?", re.ASCII)
@@ -354,11 +355,9 @@ async def find_existing_pr_with_gh(
         offset = 0
         for line in raw.splitlines(keepends=True):
             if line.lstrip().startswith("["):
-                try:
+                with contextlib.suppress(ValueError):
                     items = json.loads(raw[offset:])
                     break
-                except ValueError:
-                    pass
             offset += len(line)
         if items is None:
             raise WorktreeError(f"{gh_program} pr list returned invalid JSON: {exc}") from exc
