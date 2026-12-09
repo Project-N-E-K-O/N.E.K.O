@@ -364,6 +364,13 @@ class PRRepairGuard:
         return self.enabled() and not self.not_stopped()
 
 
+@dataclasses.dataclass
+class _PRRepairStart:
+    tree: Tree
+    head_to_record: str
+    prompt_sent: bool = False
+
+
 class PullRequestUnderReview(Exception):
     """A PR worktree under review is unavailable for another run."""
 
@@ -410,7 +417,7 @@ class TreeWork:
         self._trees_in_hand: set[str] = set()
         # The commissions of the worktrees the user's decision is being carried out on, by worktree.
         self._decided_for: dict[str, str] = {}
-        self._pr_repair_starts: dict[str, Tree] = {}
+        self._pr_repair_starts: dict[str, _PRRepairStart] = {}
         # Commissions a landing is putting down as done this moment: an end that is the landing's
         # own, and not one that left its worktree behind.
         # What is said to one of them meanwhile waits until that is written (``_nothing_more_said``);
@@ -1266,7 +1273,24 @@ class TreeWork:
         if row is None:
             return
         state = "resolving" if row.state == "resolving" else "active"
-        await self._ledger.update_tree(row.id, state=state, reason="", session_id=session_id)
+        repair = self._pr_repair_starts.get(commission_id)
+        updated = await self._ledger.update_tree(row.id, state=state, reason="", session_id=session_id)
+        if updated is not None and repair is not None and repair.tree == row:
+            repair.tree = updated
+
+    async def _pr_repair_prompt_sent(self, commission_id: str) -> None:
+        """Consume a GitHub head only once the runtime received its repair instructions."""
+        repair = self._pr_repair_starts.get(commission_id)
+        if repair is None:
+            return
+        repair.prompt_sent = True
+        if repair.head_to_record:
+            try:
+                await self._ledger.record_pr_auto_repair_head(repair.tree, repair.head_to_record)
+            except Exception:  # noqa: BLE001 - repair_pr retries this write without failing the started task
+                logger.warning("recording the started PR repair for %s failed", repair.tree.id, exc_info=True)
+            else:
+                repair.head_to_record = ""
 
     async def _waits_in_tree(self) -> set[str]:
         """Return the commissions whose changes wait in a worktree for the user to decide on; empty where that cannot be read."""
@@ -1291,10 +1315,10 @@ class TreeWork:
         if commission is None:
             self._tree_of.pop(commission_id, None)
         elif commission.status in ENDED_STATUSES:
-            repair = self._pr_repair_starts.get(tree_id)
-            if repair is not None and await self._ledger.get_tree(tree_id) == repair:
-                # repair_pr restores this unchanged reservation and its previous head together.
-                self._forget_tree(repair, commission.session_id)
+            repair = self._pr_repair_starts.get(commission_id)
+            if repair is not None and not repair.prompt_sent and await self._ledger.get_tree(tree_id) == repair.tree:
+                # repair_pr restores this unchanged reservation.
+                self._forget_tree(repair.tree, commission.session_id)
             else:
                 await self._tree_left(commission)
 
@@ -2729,11 +2753,17 @@ class TreeWork:
         elif previous == "queued" and commission.status in ("cancelled", "failed"):
             self._tree_task(self._restore_unstarted_pr_repair(commission))
 
-    async def _restore_unstarted_pr_repair(self, commission: Commission) -> bool:
+    async def _restore_unstarted_pr_repair(self, commission: Commission, *, detach: bool = False) -> bool:
         """Give a PR repair that did not start back to the PR tracker, if one was pending."""
         for row in await self._ledger.trees(commission_id=commission.id, states=("active",)):
-            if row.pr_url and self._stuck_over(row, commission) and commission.id not in self._tree_of:
-                await self._ledger.record_project_pr(row, row.pr_url)
+            if not row.pr_url or not self._stuck_over(row, commission):
+                continue
+            bound = self._tree_of.get(commission.id)
+            if detach and bound == row.id:
+                self._forget_tree(row, commission.session_id)
+                bound = None
+            if bound is None:
+                await self._ledger.record_project_pr(row, row.pr_url, interrupted_start=detach)
                 return True
         return False
 
@@ -2956,13 +2986,11 @@ class TreeWork:
                     + f"Continue the work on pull request commit {head}.", *findings,
                     "Run the relevant tests and report when ready for the user's confirmation to push to the existing pull request.",
                 ]))
-                active = await self._ledger.update_tree(
-                    row.id, was=(TREE_WAITING_FOR_PR,), state="active", reason="",
-                    pr_last_auto_repair_head=automatic_head or row.pr_last_auto_repair_head,
-                )
+                active = await self._ledger.update_tree(row.id, was=(TREE_WAITING_FOR_PR,), state="active", reason="")
                 if active is None:
                     raise ValueError("busy")
-                self._pr_repair_starts[tree_id] = active
+                repair = _PRRepairStart(active, automatic_head)
+                self._pr_repair_starts[commission.id] = repair
 
             # The normal resume path waits for this worktree's decision lock to be released.
             resumed = False
@@ -2976,12 +3004,12 @@ class TreeWork:
                         allow_queue=not automatic_head,
                     )
             finally:
-                if self._pr_repair_starts.get(tree_id) is active:
-                    del self._pr_repair_starts[tree_id]
-                if not resumed:
-                    # An explicit stop dismisses this head. Other startup failures can retry it.
-                    last_head = automatic_head if automatic_head and guard.stopped() else row.pr_last_auto_repair_head
-                    await self._ledger.record_project_pr(active, row.pr_url, last_auto_repair_head=last_head)
+                if self._pr_repair_starts.get(commission.id) is repair:
+                    del self._pr_repair_starts[commission.id]
+                if repair.head_to_record and (repair.prompt_sent or guard.stopped()):
+                    await self._ledger.record_pr_auto_repair_head(repair.tree, repair.head_to_record)
+                if not resumed and not repair.prompt_sent:
+                    await self._ledger.record_project_pr(repair.tree, row.pr_url)
             return resumed
 
         # A disconnected request must leave either a resumed task or a worktree under review.

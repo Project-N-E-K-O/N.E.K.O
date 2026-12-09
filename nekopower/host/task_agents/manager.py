@@ -2537,6 +2537,13 @@ class TaskAgentManager(
                 and (session.stands is None or session.stands.status not in ENDED_STATUSES)
             )
 
+        async def abandon_unwanted_start() -> None:
+            if not await self._restore_unstarted_pr_repair(commission, detach=True):
+                await self._ledger.transition(
+                    commission.id, "cancelled", reason=_STOPPED_MEANWHILE_REASON,
+                    only_from=("queued", "working", "waiting_user"),
+                )
+
         brief_loaded = False
         loaded_space_fp: dict[str, Any] | None = None
         extra_carried: list[str] = []
@@ -2561,7 +2568,7 @@ class TaskAgentManager(
             if unwanted():
                 if outcome is not None:
                     outcome[:] = ["unwanted"]
-                await self._ledger.transition(commission_id, "cancelled", reason=_STOPPED_MEANWHILE_REASON)
+                await abandon_unwanted_start()
                 self._discard(commission_id)
                 return False
             if paused():
@@ -2929,8 +2936,8 @@ class TaskAgentManager(
                 # as it was. What it was to be told goes with the stop.
                 if outcome is not None:
                     outcome[:] = ["unwanted"]
-                if commission.source == "cron" and commission.status not in ENDED_STATUSES:
-                    await self._ledger.transition(commission.id, "cancelled", reason=_STOPPED_MEANWHILE_REASON)
+                if commission.status == "queued" or (commission.source == "cron" and commission.status not in ENDED_STATUSES):
+                    await abandon_unwanted_start()
                 self._notes.pop(commission.id, None)
                 self._discard(commission.id)
                 await self._tree_not_started(commission.id)
@@ -3233,7 +3240,7 @@ class TaskAgentManager(
                     # It is stopped here, as it would have been there.
                     if outcome is not None:
                         outcome[:] = ["unwanted"]
-                    await self._ledger.transition(commission.id, "cancelled", reason=_STOPPED_MEANWHILE_REASON)
+                    await abandon_unwanted_start()
                     return True
                 if paused():
                     moved_back = await self._ledger.transition(commission.id, "queued", reason="deferred while paused")
@@ -3358,6 +3365,7 @@ class TaskAgentManager(
                     await self._send_text(runtime, session, "prompt", render(text), opening=opens, wakes=riding, human=not nobody)
                     if outcome is not None:
                         outcome[:] = ["prompted"]
+                    await self._pr_repair_prompt_sent(commission.id)
                 break
             session.ready = True
             # What was passed on while the session was being set up. Like the

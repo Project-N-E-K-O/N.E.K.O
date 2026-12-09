@@ -1268,6 +1268,84 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
                     assert (await host.ledger.get(tree.commission_id)).status == "blocked"
                     assert (await host.ledger.get_tree(tree.id)).state == "pr_open"
                     assert tree.commission_id not in host.task_agents._queue
+
+                    with monkeypatch.context() as full:
+                        full.setattr(host.task_agents, "_take_place", no_place)
+                        full.setattr(host.task_agents, "_start_next", hold_queue)
+                        manual = await client.post(f"/console/worktrees/{tree.id}/repair-pr", headers=headers)
+                        assert manual.status_code == 200, manual.text
+                    choosing_queued, release_queued = asyncio.Event(), asyncio.Event()
+                    choose_queued_runtime = host.task_agents._choose_runtime
+
+                    async def pause_queued_start(*args: Any, **kwargs: Any) -> Any:
+                        choosing_queued.set()
+                        await release_queued.wait()
+                        return await choose_queued_runtime(*args, **kwargs)
+
+                    with monkeypatch.context() as starting:
+                        starting.setattr(host.task_agents, "_choose_runtime", pause_queued_start)
+                        pending = asyncio.create_task(start_next())
+                        try:
+                            await asyncio.wait_for(choosing_queued.wait(), timeout=10)
+                            assert tree.commission_id not in host.task_agents._queue
+                        finally:
+                            starting.setattr(host, "_task_agents_enabled", lambda: False)
+                            release_queued.set()
+                            await asyncio.wait_for(pending, timeout=10)
+                    assert (await host.ledger.get(tree.commission_id)).status == "blocked"
+                    assert (await host.ledger.get_tree(tree.id)).state == "pr_open"
+                    assert tree.commission_id not in host.task_agents._tree_of
+
+                    async def repair_runtime_released() -> bool:
+                        return (
+                            tree.commission_id not in host.task_agents._sessions
+                            and tree.commission_id not in host.task_agents._tree_of
+                            and tree.id not in host.task_agents._trees_in_hand
+                        )
+
+                    previous_head = "b" * 40
+                    await host.ledger.update_tree(tree.id, pr_last_auto_repair_head=previous_head)
+                    payment_attempted = False
+
+                    async def reject_first_request(_session: Any) -> bool:
+                        nonlocal payment_attempted
+                        starting_tree = await host.ledger.get_tree(tree.id)
+                        assert starting_tree.state == "active" and starting_tree.pr_last_auto_repair_head == previous_head
+                        assert (await host.ledger.get(tree.commission_id)).status == "working"
+                        payment_attempted = True
+                        return False
+
+                    with monkeypatch.context() as no_quota:
+                        no_quota.setattr(host.task_agents, "_pay_first_request", reject_first_request)
+                        await poll()
+                    assert payment_attempted
+                    rejected = await host.ledger.get_tree(tree.id)
+                    assert rejected.state == "pr_open" and rejected.pr_last_auto_repair_head == previous_head
+                    assert (await host.ledger.get(tree.commission_id)).status == "blocked"
+                    await wait_until(repair_runtime_released, what="the quota-denied runtime releasing the worktree")
+
+                    before_payment, release_payment = asyncio.Event(), asyncio.Event()
+
+                    async def pause_payment(_session: Any) -> bool:
+                        before_payment.set()
+                        await release_payment.wait()
+                        return True
+
+                    with monkeypatch.context() as before_prompt:
+                        before_prompt.setattr(host.task_agents, "_pay_first_request", pause_payment)
+                        pending = asyncio.create_task(poll())
+                        try:
+                            await asyncio.wait_for(before_payment.wait(), timeout=10)
+                            assert (await host.ledger.get(tree.commission_id)).status == "working"
+                        finally:
+                            before_prompt.setattr(host, "_task_agents_enabled", lambda: False)
+                            release_payment.set()
+                            await asyncio.wait_for(pending, timeout=10)
+                    paused = await host.ledger.get_tree(tree.id)
+                    assert paused.state == "pr_open" and paused.pr_last_auto_repair_head == previous_head
+                    assert (await host.ledger.get(tree.commission_id)).status == "blocked"
+                    await wait_until(repair_runtime_released, what="the disabled runtime releasing the worktree")
+
                     before_stop = await host.ledger.events(tree.commission_id)
                     cancelled_wakes = sum(event.type == "told" for event in before_stop)
 

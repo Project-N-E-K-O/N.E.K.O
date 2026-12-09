@@ -4295,18 +4295,26 @@ class Ledger:
 
         return await self.run(work)
 
-    async def record_project_pr(
-        self, tree: Tree, pr_url: str, *, last_auto_repair_head: str | None = None,
-    ) -> None:
+    async def record_pr_auto_repair_head(self, tree: Tree, head: str) -> None:
+        """Record a consumed head if this task is still tracking the same PR from the same prior head."""
+        await self.run(lambda conn: conn.execute(
+            "UPDATE worktrees SET pr_last_auto_repair_head = ? "
+            "WHERE id = ? AND commission_id = ? AND pr_url = ? AND pr_last_auto_repair_head = ?",
+            (head, tree.id, tree.commission_id, tree.pr_url, tree.pr_last_auto_repair_head),
+        ))
+
+    async def record_project_pr(self, tree: Tree, pr_url: str, *, interrupted_start: bool = False) -> None:
         """Track a delivered project PR and park its interrupted task in the same transaction."""
+        only_from = frozenset({"failed", "queued", "working"} if interrupted_start else {"failed", "queued"})
+
         def work(conn: sqlite3.Connection) -> Transition | None:
             saved = conn.execute(
                 "UPDATE worktrees SET state = ?, reason = '', pr_url = ?, updated_at = ?, "
                 "pr_auto_repair = CASE WHEN pr_url = ? THEN pr_auto_repair ELSE 0 END, "
-                "pr_last_auto_repair_head = CASE WHEN pr_url = ? THEN COALESCE(?, pr_last_auto_repair_head) ELSE '' END "
+                "pr_last_auto_repair_head = CASE WHEN pr_url = ? THEN pr_last_auto_repair_head ELSE '' END "
                 "WHERE id = ? AND state = ? AND updated_at = ? AND pr_repository <> ''",
                 (
-                    TREE_WAITING_FOR_PR, pr_url, self._clock(), pr_url, pr_url, last_auto_repair_head,
+                    TREE_WAITING_FOR_PR, pr_url, self._clock(), pr_url, pr_url,
                     tree.id, tree.state, tree.updated_at,
                 ),
             )
@@ -4317,7 +4325,7 @@ class Ledger:
                 return None
             return self._transition(
                 conn, tree.commission_id, "blocked", "its project pull request is under review",
-                {}, only_from=frozenset({"failed", "queued"}), waiting_for_project_pr=True,
+                {}, only_from=only_from, waiting_for_project_pr=True,
             )
 
         result = await self.run(work)
