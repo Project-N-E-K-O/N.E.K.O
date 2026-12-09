@@ -1274,6 +1274,47 @@ def test_marquee_keeps_long_text_on_one_line_and_scrolls_it_only_while_its_row_i
     assert after_update["scrolling"] == "true" and after_update["oneLine"] is True
 
 
+@pytest.mark.frontend
+def test_marquee_text_is_never_a_scroll_container_even_when_the_caller_sets_overflow_hidden(page: Page) -> None:
+    # The voice panel builds its sub-label with an inline overflow: hidden. A scroll container whose
+    # text only changes text-indent is not repainted by Chrome until its scrollable range changes, so
+    # the label twitched in place for about a second before it started to scroll. The marquee must
+    # stay a clip (not a scroll container) whatever the caller wrote on the element.
+    _install(page)
+    page.evaluate(
+        """() => {
+            const row = document.createElement('div');
+            row.id = 'legacy-row';
+            row.style.cssText = 'width:160px;padding:8px;font:12px/1.35 sans-serif';
+            const text = document.createElement('span');
+            text.style.cssText = 'display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+            text.textContent = 'Microphone (2- Yeti Stereo Microphone)';
+            row.appendChild(text);
+            document.getElementById('host').appendChild(row);
+            NekoUI.attachMarquee(text, row);
+            window.__legacy = text;
+        }"""
+    )
+    read = """() => {
+        const text = window.__legacy;
+        const style = getComputedStyle(text);
+        text.scrollLeft = 8;
+        const scrolled = text.scrollLeft;
+        text.scrollLeft = 0;
+        return { x: style.overflowX, y: style.overflowY, scrolled };
+    }"""
+    idle = page.evaluate(read)
+    page.hover("#legacy-row")
+    page.wait_for_timeout(200)
+    hovered = page.evaluate(read)
+    scrolling = page.evaluate("() => window.__legacy.getAttribute('data-nk-marquee')")
+
+    assert scrolling == "true"
+    for state in (idle, hovered):
+        # A scroll container would accept a programmatic scrollLeft; a clip ignores it.
+        assert state == {"x": "clip", "y": "visible", "scrolled": 0}
+
+
 SELECT_SETUP = """(value) => {
     window.__picked = [];
     window.__select = NekoUI.createSelect({
