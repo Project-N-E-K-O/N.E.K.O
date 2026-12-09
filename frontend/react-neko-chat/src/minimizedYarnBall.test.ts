@@ -57,6 +57,8 @@ describe('minimized yarn ball (host)', () => {
       isElectronChatWindow: () => false,
     };
     (window as unknown as { __appReactChatWindowParts: Parts }).__appReactChatWindowParts = parts;
+    // 宿主的经典脚本，没有类型声明；装上 window.__appReactChatWindowParts 之后再载入
+    // @ts-expect-error -- classic global script without a declaration file
     await import('../../../static/app/app-react-chat-window/minimized-yarn-ball.js');
   });
 
