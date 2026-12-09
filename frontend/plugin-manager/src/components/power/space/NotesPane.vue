@@ -673,6 +673,11 @@ watch(() => [props.scope.project, props.scope.archive_year], () => {
     padding: var(--nk-s-3) var(--nk-s-4);
   }
 
+  .note-row__main {
+    flex: 0 1 auto;
+    width: 100%;
+  }
+
   .note-row__act {
     width: 100%;
     justify-content: flex-end;

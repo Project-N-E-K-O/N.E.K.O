@@ -29,8 +29,10 @@
           class="view-tabs__btn"
           :class="{ 'is-active': activeTab === 'slots' }"
           :aria-selected="activeTab === 'slots'"
+          :tabindex="activeTab === 'slots' ? 0 : -1"
           aria-controls="model-api-panel-slots"
           @click="selectTab('slots')"
+          @keydown.left.prevent="selectTab('usage', true)"
           @keydown.right.prevent="selectTab('usage', true)"
           @keydown.end.prevent="selectTab('usage', true)"
         >
@@ -45,9 +47,11 @@
           class="view-tabs__btn"
           :class="{ 'is-active': activeTab === 'usage' }"
           :aria-selected="activeTab === 'usage'"
+          :tabindex="activeTab === 'usage' ? 0 : -1"
           aria-controls="model-api-panel-usage"
           @click="selectTab('usage')"
           @keydown.left.prevent="selectTab('slots', true)"
+          @keydown.right.prevent="selectTab('slots', true)"
           @keydown.home.prevent="selectTab('slots', true)"
         >
           <span class="nk-capbox">{{ t('modelApi.usage') }}</span>

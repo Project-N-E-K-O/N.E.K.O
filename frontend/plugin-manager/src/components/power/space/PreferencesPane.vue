@@ -273,6 +273,10 @@ onMounted(() => void load())
     padding: var(--nk-s-3) var(--nk-s-4);
   }
 
+  .pref-row__main {
+    flex: 0 1 auto;
+  }
+
   .pref-row__controls {
     justify-content: space-between;
   }

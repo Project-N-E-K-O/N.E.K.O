@@ -18,7 +18,7 @@
         <el-option
           v-for="pack in packs"
           :key="pack.pack_id"
-          :label="pack.source?.name || pack.pack_id"
+          :label="packOptionLabel(pack)"
           :value="pack.pack_id"
         />
       </el-select>
@@ -124,6 +124,12 @@ const { t } = useI18n()
 // Keep the input-method Enter guard with the catalog's search field.
 const enterKey = useEnterKey()
 const EMPTY_MARK = '—'
+
+function packOptionLabel(pack: KnowledgePack): string {
+  const name = pack.source?.name?.trim()
+  return name && name !== pack.pack_id ? `${name} (${pack.pack_id})` : pack.pack_id
+}
+
 const pageRangeLabel = computed(() => {
   if (!props.entries.length) return '0'
   const from = props.offset + 1

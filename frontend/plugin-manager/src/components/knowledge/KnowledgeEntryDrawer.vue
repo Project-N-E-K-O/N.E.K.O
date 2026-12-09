@@ -157,6 +157,11 @@ function uniqueTerms(values: unknown): string[] {
   letter-spacing: var(--nk-type-card-track);
   line-height: 1.35;
   overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
 }
 
 /* Pure-typographic header metadata strip (zero pill tags) */

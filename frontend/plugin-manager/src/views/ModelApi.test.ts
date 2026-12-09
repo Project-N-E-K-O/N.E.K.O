@@ -365,9 +365,24 @@ it('switches between slots and usage tabs via tablist controls and collapses low
   const usageTab = container.querySelector('#model-api-tab-usage') as HTMLButtonElement
   expect(slotsTab.getAttribute('aria-selected')).toBe('true')
   expect(usageTab.getAttribute('aria-selected')).toBe('false')
+  expect(slotsTab.getAttribute('tabindex')).toBe('0')
+  expect(usageTab.getAttribute('tabindex')).toBe('-1')
   const disclosures = [...container.querySelectorAll<HTMLDetailsElement>('.guide-disclosure')]
   expect(disclosures.length).toBe(2)
   expect(disclosures.every((el) => !el.open)).toBe(true)
+
+  slotsTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
+  await flush()
+  expect(slotsTab.getAttribute('aria-selected')).toBe('false')
+  expect(usageTab.getAttribute('aria-selected')).toBe('true')
+  expect(slotsTab.getAttribute('tabindex')).toBe('-1')
+  expect(usageTab.getAttribute('tabindex')).toBe('0')
+
+  usageTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+  await flush()
+  expect(slotsTab.getAttribute('aria-selected')).toBe('true')
+  expect(slotsTab.getAttribute('tabindex')).toBe('0')
+  expect(usageTab.getAttribute('tabindex')).toBe('-1')
 
   usageTab.click()
   await flush()
