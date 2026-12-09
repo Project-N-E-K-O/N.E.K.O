@@ -43,8 +43,9 @@ async def test_subscription_through_real_character_save(application, owner, inst
     _, config = application
     kind = "mmd" if format in ("pmx", "pmd") else format
     folder = installed(format)
+    if kind == "vrm":
+        (folder / "测试 model/Avatar.vrm").rename(folder / "测试 model/100%20 Avatar.vrm")
     monkeypatch.setattr(config, "workshop_dir", folder.parent)
-    monkeypatch.setattr(steam, "_check_catalog_item", AsyncMock())
     samples = iter([None, (None, 12, 0, ""), (None, 12, 17, ""), None])
     checked = []
     def sample(item):
@@ -77,6 +78,11 @@ async def test_subscription_through_real_character_save(application, owner, inst
         assert get_reserved(runtime.module.lanlan_basic_config[NAME], "avatar") == avatar
         if kind == "live2d":
             assert avatar[kind]["model_path"] == "测试 model/Avatar.model3.json"
+        elif kind == "vrm":
+            from main_routers.config_router.page_config import _resolve_vrm_path
+            stored = avatar[kind]["model_path"]
+            assert stored == f"/workshop/{ITEM}/测试 model/100%20 Avatar.vrm"
+            assert _resolve_vrm_path(stored, config, NAME) == row.result["url"]
         else:
             assert avatar[kind]["model_path"] == row.result["url"]
         again = Launches().create(config)
@@ -126,7 +132,6 @@ async def test_login_refresh_during_validation_resumes_the_same_install(installe
         if code := next(checks):
             raise WorkshopError(code)
     row = SimpleNamespace(steam_id=ITEM, check=check)
-    monkeypatch.setattr(steam, "_check_catalog_item", AsyncMock())
     monkeypatch.setattr(steam, "_sample", lambda item: (None, 12, 5, str(folder)))
     monkeypatch.setattr(steam, "asyncio", SimpleNamespace(sleep=AsyncMock()))
     await steam.observe_selection(SimpleNamespace(workshop_dir=folder.parent), row)
@@ -138,7 +143,6 @@ async def test_login_refresh_during_validation_resumes_the_same_install(installe
 async def test_late_unsubscribe_or_identity_change_stops_before_apply(monkeypatch, last, code):
     samples = iter([(None, 1, 17, ""), None, last])
     monkeypatch.setattr(steam, "_sample", lambda item: next(samples))
-    monkeypatch.setattr(steam, "_check_catalog_item", AsyncMock())
     monkeypatch.setattr(steam, "asyncio", SimpleNamespace(sleep=AsyncMock()))
     row = SimpleNamespace(steam_id=ITEM, check=lambda config: None, result=None)
     with pytest.raises(WorkshopError, match=code):
@@ -151,7 +155,6 @@ async def test_sdk_download_rejection_returns_a_terminal_reason(monkeypatch):
     ticks = iter((0, 0, 16))
     monkeypatch.setattr(steam, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
     monkeypatch.setattr(steam, "_sample", lambda item: (None, 1, 1, ""))
-    monkeypatch.setattr(steam, "_check_catalog_item", AsyncMock())
     monkeypatch.setattr(steam, "asyncio", SimpleNamespace(sleep=AsyncMock()))
     monkeypatch.setattr(steam.workshop_download, "request_workshop_item_download", lambda *args, **kwargs: False)
     row = SimpleNamespace(steam_id=ITEM, check=lambda config: None, result=None)
@@ -177,3 +180,81 @@ async def test_main_rechecks_catalog_identity_before_waiting(monkeypatch, wrong)
     else:
         with pytest.raises(WorkshopError, match="invalid_selection"):
             await steam._check_catalog_item(ITEM)
+
+
+@pytest.mark.parametrize("extension", ["PMX", "PmD"])
+def test_steam_mmd_checks_referenced_textures_only(installed, extension):
+    folder = installed(extension.lower())
+    entry = folder / "测试 model/Models" / ("Avatar." + extension.lower())
+    entry.rename(entry.with_suffix("." + extension))
+    (folder / "unrelated.png").write_bytes(b"preview")
+    config = SimpleNamespace(workshop_dir=folder.parent)
+    proof, _ = steam.resolve_install(config, ITEM, 12, folder)
+    assert proof.entry.endswith(extension)
+    (folder / "测试 model/Textures/face.png").write_bytes(b"broken material")
+    with pytest.raises(WorkshopError, match="invalid_model"):
+        steam.resolve_install(config, ITEM, 12, folder)
+
+
+def test_live2d_parent_references_stay_inside_item(installed):
+    folder = installed("live2d")
+    entry = folder / "测试 model/Avatar.model3.json"
+    texture = folder / "face.png"
+    (entry.parent / "textures/face.png").rename(texture)
+    data = json.loads(entry.read_bytes())
+    refs = data["FileReferences"]
+    refs["Textures"] = ["../face.png"]
+    entry.write_text(json.dumps(data))
+    config = SimpleNamespace(workshop_dir=folder.parent)
+    assert steam.resolve_install(config, ITEM, 12, folder)[0].entry == "测试 model/Avatar.model3.json"
+    texture.rename(folder.parent / "face.png")
+    refs["Textures"] = ["../../face.png"]
+    entry.write_text(json.dumps(data))
+    with pytest.raises(WorkshopError, match="invalid_model"):
+        steam.resolve_install(config, ITEM, 12, folder)
+
+
+def test_live2d_rejects_suffix_the_loader_cannot_discover(installed):
+    folder = installed("live2d")
+    entry = folder / "测试 model/Avatar.model3.json"
+    entry.rename(entry.with_name("Avatar.MODEL3.JSON"))
+    with pytest.raises(WorkshopError, match="invalid_model"):
+        steam.resolve_install(SimpleNamespace(workshop_dir=folder.parent), ITEM, 12, folder)
+
+
+def test_declared_legacy_vrm_path_recovers_only_a_real_candidate(tmp_path):
+    from utils.workshop_model_entry import declared_entry
+    entries = {"Avatar.vrm", "Other.vrm"}
+    for name in entries:
+        (tmp_path / name).touch()
+    (tmp_path / "card.chara.json").write_text(json.dumps({"vrm": "/user_vrm/Avatar.vrm"}))
+    assert declared_entry(tmp_path, entries) == "Avatar.vrm"
+    (tmp_path / "second.chara.json").write_text(json.dumps({"vrm": "Other.vrm"}))
+    assert declared_entry(tmp_path, entries) is None
+
+
+@pytest.mark.asyncio
+async def test_snapshot_uses_declared_live2d_even_when_absent_from_catalog(installed, monkeypatch):
+    from main_routers.characters_router import live2d_models as models
+    from utils import frontend_utils
+    from urllib.parse import quote
+    folder = installed("live2d")
+    entry = "测试 model/Avatar.model3.json"
+    (folder / "root.model3.json").write_text("{}")
+    (folder / "chosen.chara.json").write_text(json.dumps({"live2d": entry}))
+    monkeypatch.setattr(frontend_utils, "find_workshop_item_by_id", lambda item: (str(folder), "/workshop"))
+    monkeypatch.setattr(models, "find_models", lambda: [{"name": "root", "item_id": ITEM, "path": f"/workshop/{ITEM}/root.model3.json"}])
+    from main_routers import workshop_router
+    monkeypatch.setattr(workshop_router, "get_subscribed_workshop_items", AsyncMock(return_value={}))
+    response = await models.resolve_live2d_model_snapshot(NAME, ITEM, {"猫娘": {NAME: {}}})
+    data = json.loads(response.body)
+    assert data["success"] and data["model_info"]["path"] == f"/workshop/{ITEM}/" + quote(entry)
+
+
+def test_missing_install_directory_reports_changed(installed):
+    folder = installed("live2d")
+    folder.rename(folder.with_name("moved"))
+    with pytest.raises(WorkshopError, match="steam_changed"):
+        steam._inventory(folder)
+    with pytest.raises(WorkshopError, match="steam_changed"):
+        steam.resolve_install(SimpleNamespace(workshop_dir=folder.parent), ITEM, 12, folder)

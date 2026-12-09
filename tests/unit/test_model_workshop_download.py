@@ -442,3 +442,36 @@ async def test_shutdown_closes_real_pending_metadata_connection(flow, monkeypatc
         assert not storage_calls
     finally:
         server.close(); await server.wait_closed()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["cancel", "close", "timeout", "expiry"])
+async def test_pending_steam_catalog_lookup_releases_worker(flow, monkeypatch, action):
+    from services.model_workshop import steam
+    started, stopped = asyncio.Event(), asyncio.Event()
+
+    async def hanging_lookup(item):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    monkeypatch.setattr(steam, "_check_catalog_item", hanging_lookup)
+    if action == "timeout":
+        monkeypatch.setattr(download, "DESCRIPTOR_TIMEOUT", 0.05)
+    launch = await opened(flow)
+    request_id, op = launch["request_id"], "1" * 32
+    if action == "expiry":
+        flow.driver.launches.get(request_id).expires = download.time.monotonic() + 0.25
+    await flow.driver.select(flow.config, request_id, publishedfileid="123", operation_id=op)
+    await asyncio.wait_for(started.wait(), 2)
+    if action == "cancel":
+        flow.driver.cancel(request_id, op)
+    elif action == "close":
+        await asyncio.wait_for(flow.driver.close(), 2)
+    await settled(flow)
+    row = flow.driver.launches.operation(request_id, op)
+    assert stopped.is_set() and not flow.driver.metadata_jobs and not row.connection.running
+    expected = {"timeout": "model_market_timeout", "expiry": "model_market_expired"}
+    assert row.error == expected.get(action, "model_market_cancelled")

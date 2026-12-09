@@ -192,15 +192,26 @@ class ConnectedDownloads:
             if self.closed or row.cancel.is_set():
                 raise WorkshopError("model_market_cancelled")
             if row.steam_id:
-                from .steam import observe_selection
-                await observe_selection(config, row)
-                return
-            fetch = asyncio.create_task(self._metadata(row))
+                from .steam import _check_catalog_item, observe_selection
+                query = _check_catalog_item(row.steam_id)
+            else:
+                query = self._metadata(row)
+            fetch = asyncio.create_task(query)
             self.metadata_jobs[key] = fetch
             try:
-                metadata = await fetch
+                if row.steam_id:
+                    # HTTP read timeouts reset per chunk. Bound the entire lookup by the pairing lifetime.
+                    async with asyncio.timeout(min(DESCRIPTOR_TIMEOUT, row.expires - time.monotonic())):
+                        await fetch
+                else:
+                    metadata = await fetch
+            except TimeoutError:
+                raise WorkshopError("model_market_expired" if time.monotonic() >= row.expires else "model_market_timeout") from None
             finally:
                 self.metadata_jobs.pop(key, None)
+            if row.steam_id:
+                await observe_selection(config, row)
+                return
             await _drain_sync(lambda: self._receive(config, row, metadata))
         except asyncio.CancelledError:
             if not self.closed and not row.cancel.is_set():
@@ -362,6 +373,8 @@ class ConnectedDownloads:
         # Never claim cancellation rolled back a role-save commit.
         if row.phase not in {"applying", "saved", "completed"}:
             row.cancel.set()
+            if fetch := self.metadata_jobs.get((request_id, operation_id)):
+                fetch.cancel()
             if row.phase in {"browsing", "installed", "blocked"}:
                 row.phase, row.error = "cancelled", "model_market_cancelled"
         return row.public()

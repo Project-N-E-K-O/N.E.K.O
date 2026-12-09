@@ -240,8 +240,9 @@ class Launches:
                     or (other.phase == "installed" and other.expires > now and other.witness == row.witness))
                for other in self.items.values()):
             raise WorkshopError("model_market_busy")
-        if sum(item.phase in ACTIVE
-               for item in self.items.values()) >= 2:
+        if selection[0] != "steam_workshop" and sum(
+            not item.steam_id and item.phase in ACTIVE for item in self.items.values()
+        ) >= 2:
             raise WorkshopError("model_market_busy")
         if row.operation_id is not None:
             # Each worker keeps its own object; late completion cannot overwrite its successor.

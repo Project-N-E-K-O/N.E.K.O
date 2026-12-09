@@ -242,3 +242,17 @@ def test_transient_nonatomic_token_write_does_not_permanently_revoke_pairing(con
     path.write_text('{')
     patch_module_clock(monkeypatch, market, monotonic=lambda: row.expires)
     with pytest.raises(WorkshopError, match='model_market_expired'): row.check(config)
+
+
+def test_steam_waits_leave_package_slots_available(config):
+    launches = market.Launches()
+    rows = [launches.create(config) for _ in range(5)]
+    for index, row in enumerate(rows):
+        row.character_id = str(index)
+    for row in rows[:2]:
+        launches.select_steam(config, row.request_id, "123", OPERATION)
+    rows[1].phase = "waiting_subscription"
+    for row in rows[2:4]:
+        assert launches.select(config, row.request_id, 1, "a" * 64, 1, OPERATION)[1]
+    with pytest.raises(WorkshopError, match="busy"):
+        launches.select(config, rows[4].request_id, 1, "a" * 64, 1, OPERATION)

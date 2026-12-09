@@ -1525,14 +1525,14 @@ class _MmdReader:
 _MMD_IMAGES = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tga", ".sph", ".spa")
 
 
-def _mmd_texture(resources: _Resources, value: str, tga_references: dict[str, str], *, toon: bool = False) -> None:
+def _mmd_texture(resources: _Resources, value: str, texture_references: dict[str, str], *, toon: bool = False) -> None:
     """Use the main file's parent, retaining legal internal parent references."""
     target = resources.dependency(value, base=posixpath.dirname(resources.bundle.entrypoint), suffixes=_MMD_IMAGES)
     if value.lower().endswith(".tga"):
         # Only toon rotation requires a CanvasImageSource. TGALoader returns raw pixels.
         _require(not toon, target, "invalid_model_image")
-        # The loader caches the raw URL, even if several spellings resolve to this file.
-        tga_references[value] = target
+    # The loader caches by URL spelling, including aliases for the same TGA file.
+    texture_references[value] = target
 
 
 def _mmd_ik_budget(resources: _Resources, parents: list[int], weights: dict[int, int], *, strict_parents=False) -> None:
@@ -1575,7 +1575,7 @@ def _mmd_grant_depth(resources: _Resources, grants: dict[int, int]) -> None:
         pending.extend((child, depth + 1) for child in grant_children[index])
 
 
-def _pmx(resources: _Resources, reader: _MmdReader, tga_references: dict[str, str]) -> None:
+def _pmx(resources: _Resources, reader: _MmdReader, texture_references: dict[str, str]) -> None:
     """Walk the PMX layout used by the bundled PmxReader, without rewriting it."""
     path = reader.path
     _require(reader.read(4) == b"PMX ", path)
@@ -1625,7 +1625,7 @@ def _pmx(resources: _Resources, reader: _MmdReader, tga_references: dict[str, st
     def dependency(index: int, *, active: bool = True, toon: bool = False) -> None:
         _require(-1 <= index < len(textures), path)
         if active and index != -1:
-            _mmd_texture(resources, textures[index], tga_references, toon=toon)
+            _mmd_texture(resources, textures[index], texture_references, toon=toon)
 
     covered = 0
     material_count = reader.count(minimum=79)
@@ -1779,7 +1779,7 @@ def _pmd_normalized(value: str) -> str:
     return "/".join(parts).lower()
 
 
-def _pmd(resources: _Resources, reader: _MmdReader, tga_references: dict[str, str]) -> None:
+def _pmd(resources: _Resources, reader: _MmdReader, texture_references: dict[str, str]) -> None:
     """Keep PMD's optional tail and toon conversion separate from PMX flags."""
     path = reader.path
     _require(reader.read(3) == b"Pmd" and reader.scalar("f") == 1.0, path)
@@ -1925,25 +1925,26 @@ def _pmd(resources: _Resources, reader: _MmdReader, tga_references: dict[str, st
     for index, (toon, _diffuse, _sphere) in enumerate(materials):
         if toon != -1 and not shared[index]:
             _require(toon < len(textures), path)
-            _mmd_texture(resources, textures[toon], tga_references, toon=True)
+            _mmd_texture(resources, textures[toon], texture_references, toon=True)
     for index in set(active):
         # Check the actual converted table entry, not the original case-folded key.
-        _mmd_texture(resources, textures[index], tga_references)
+        _mmd_texture(resources, textures[index], texture_references)
 
 
-def _mmd(resources: _Resources) -> None:
+def _mmd(resources: _Resources, *, referenced_only: bool = False) -> None:
     """Validate binary framing plus all texture paths consumed by the loader."""
     _allowed_files(resources, (".pmx", ".pmd") + _MMD_IMAGES)
     entry = resources.bundle.entrypoint
-    tga_references: dict[str, str] = {}
+    texture_references: dict[str, str] = {}
     with resources.archive.open("model/" + entry) as handle:
         reader = _MmdReader(handle, resources.files[entry].byte_size, entry, resources.limits)
-        (_pmx if entry.endswith(".pmx") else _pmd)(resources, reader, tga_references)
+        (_pmx if entry.lower().endswith(".pmx") else _pmd)(resources, reader, texture_references)
         _require(reader.offset == reader.size, entry, "unsupported_model_structure")
-    reference_counts = Counter(tga_references.values())
+    reference_counts = Counter(texture_references.values())
     tga_layouts = {}
     tga_allocated = 0
-    for name in resources.files:
+    # Steam items can include unrelated previews. Market bundles still validate every image.
+    for name in (reference_counts if referenced_only else resources.files):
         if name.lower().endswith(_MMD_IMAGES):
             layout = _image(resources, name)
             if layout is not None and name in reference_counts:

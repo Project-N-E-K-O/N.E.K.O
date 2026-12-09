@@ -45,20 +45,27 @@ def _inventory(folder):
     files = {}
     count = total = 0
     limits = BundleLimits()
-    for parent, dirs, names in os.walk(folder):
-        for name in dirs + names:
-            path = Path(parent) / name
-            info = path.lstat()
-            count += 1
-            if count > limits.members or not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)):
-                logger.warning("Steam model %s: unsupported file type or too many entries at %r", folder.name, name[:256])
-                raise WorkshopError("model_market_steam_invalid_model")
-            if stat.S_ISREG(info.st_mode):
-                total += info.st_size
-                if total > limits.unpacked_bytes or info.st_size > limits.resource_bytes:
-                    logger.warning("Steam model %s: file size limit exceeded at %r", folder.name, name[:256])
+
+    def fail_walk(error):
+        raise error
+
+    try:
+        for parent, dirs, names in os.walk(folder, onerror=fail_walk):
+            for name in dirs + names:
+                path = Path(parent) / name
+                info = path.lstat()
+                count += 1
+                if count > limits.members or not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)):
+                    logger.warning("Steam model %s: unsupported file type or too many entries at %r", folder.name, name[:256])
                     raise WorkshopError("model_market_steam_invalid_model")
-                files[path.relative_to(folder).as_posix()] = _stamp(info)
+                if stat.S_ISREG(info.st_mode):
+                    total += info.st_size
+                    if total > limits.unpacked_bytes or info.st_size > limits.resource_bytes:
+                        logger.warning("Steam model %s: file size limit exceeded at %r", folder.name, name[:256])
+                        raise WorkshopError("model_market_steam_invalid_model")
+                    files[path.relative_to(folder).as_posix()] = _stamp(info)
+    except OSError as error:
+        raise WorkshopError("model_market_steam_changed") from error
     return files
 
 
@@ -92,7 +99,10 @@ def _entry(folder, files):
 
 def resolve_install(config, item, account, folder):
     """Resolve against the installed item, including libraries outside the primary Steam library."""
-    folder = Path(folder).resolve(strict=True)
+    try:
+        folder = Path(folder).resolve(strict=True)
+    except OSError as error:
+        raise WorkshopError("model_market_steam_changed") from error
     if folder.parent.name != APP_ID or folder.name != item:
         raise WorkshopError("model_market_steam_changed")
     # The static mount uses its first matching library. A duplicate item could serve different bytes.
@@ -105,35 +115,33 @@ def resolve_install(config, item, account, folder):
         entry = _entry(folder, files)
         # Public format labels are publisher hints. Only the actual entry selects the file validator.
         kind = "live2d" if entry.lower().endswith(".model3.json") else "vrm" if entry.lower().endswith(".vrm") else "mmd"
-        base = folder
-        selected = files
-        if kind == "live2d":
-            # Cubism resolves references relative to model3.json, not relative to the Workshop item.
-            base = (folder / entry).parent
-            prefix = Path(entry).parent.as_posix()
-            prefix = "" if prefix == "." else prefix + "/"
-            selected = {p[len(prefix):]: info for p, info in files.items() if p.startswith(prefix)}
-            relative = Path(entry).name
-        else:
-            relative = entry
-            selected = {p: info for p, info in files.items() if p == entry or (kind == "mmd" and p.lower().endswith(_MMD_IMAGES))}
-        reader = DirectoryReader(base, selected)
-        bundle = SimpleNamespace(entrypoint=relative, files=[BundleFile(p, info[2], "") for p, info in selected.items()])
+        if kind == "live2d" and not entry.endswith(".model3.json"):
+            # The Live2D loader discovers only this exact suffix on case-sensitive filesystems.
+            raise ModelFormatError("invalid_model_structure", entry)
+        selected = files if kind == "live2d" else {
+            path: info for path, info in files.items()
+            if path == entry or (kind == "mmd" and path.lower().endswith(_MMD_IMAGES))
+        }
+        reader = DirectoryReader(folder, selected)
+        bundle = SimpleNamespace(entrypoint=entry, files=[BundleFile(p, info[2], "") for p, info in selected.items()])
         resources = _Resources(bundle, reader, FormatLimits())
         if kind == "live2d":
             # Workshop items also contain cards and tool presets. Only the required Cubism assets gate applying.
-            model = resources.json(relative)
+            model = resources.json(entry)
+            parent = entry.rpartition("/")[0]
             refs = model["FileReferences"]
-            moc = resources.dependency(refs["Moc"], suffixes=(".moc3",))
+            moc = resources.dependency(refs["Moc"], base=parent, suffixes=(".moc3",))
             textures = refs["Textures"]
             if model.get("Version") != 3 or not isinstance(textures, list) or not textures:
-                raise ModelFormatError("invalid_model_structure", relative)
+                raise ModelFormatError("invalid_model_structure", entry)
             if resources.prefix(moc, 4) != b"MOC3":
                 raise ModelFormatError("invalid_moc_header", moc)
             for texture in textures:
-                _image(resources, resources.dependency(texture, suffixes=(".png", ".jpg", ".jpeg", ".webp")))
+                _image(resources, resources.dependency(texture, base=parent, suffixes=(".png", ".jpg", ".jpeg", ".webp")))
+        elif kind == "vrm":
+            _vrm(resources)
         else:
-            (_vrm if kind == "vrm" else _mmd)(resources)
+            _mmd(resources, referenced_only=True)
     except WorkshopError:
         raise
     except ModelFormatError as error:
@@ -193,7 +201,7 @@ async def _wait_for_authorization(config, row):
     """A login refresh can overlap either the Steam poll or the file check."""
     while True:
         try:
-            row.check(config)
+            await _drain_sync(lambda: row.check(config))
             return
         except WorkshopError as error:
             if str(error) != "market_auth_pending":
@@ -203,7 +211,6 @@ async def _wait_for_authorization(config, row):
 
 async def observe_selection(config, row):
     item = row.steam_id
-    await _check_catalog_item(item)
     owner = None
     subscribed = False
     next_download = 0

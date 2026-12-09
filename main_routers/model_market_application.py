@@ -57,7 +57,7 @@ async def apply_installed(config, launch: Launch):
             # The existing API also persists a bare managed directory identity.
             same_path = normalized in {result["name"], unquote(models._normalize_live2d_catalog_path(result["url"]))}
         else:
-            same_path = current_path == result["url"]
+            same_path = current_path == (unquote(result["url"]) if launch.steam_id and kind == "vrm" else result["url"])
         if launch.steam_id:
             same_source = (avatar.get("asset_source") == "steam_workshop"
                            and str(avatar.get("asset_source_id")) == launch.steam_id)

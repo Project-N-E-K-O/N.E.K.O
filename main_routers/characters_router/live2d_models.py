@@ -26,7 +26,7 @@ import asyncio
 import re
 import os
 import math
-from urllib.parse import unquote, urlparse
+from urllib.parse import quote, unquote, urlparse
 from fastapi import Request
 from fastapi.responses import JSONResponse
 from ..shared_state import (
@@ -40,6 +40,7 @@ from utils.config_manager import (
     set_reserved,
 )
 from utils.frontend_utils import (
+    find_model_by_workshop_item_id,
     find_workshop_item_by_id,
     find_workshop_item_model_file,
     model_url_dir,
@@ -421,19 +422,26 @@ async def resolve_live2d_model_snapshot(catgirl_name: str, item_id: str, charact
         saved_asset_source = ""
         saved_item_id = ""
 
-        # First try to find the model by item_id.
+        # Use the same item entry as the by-ID file/config routes, even when the catalog
+        # stops at a root-level model and omits the declared nested entry.
+        profile = characters.get('猫娘', {}).get(catgirl_name, {})
+        if not item_id and get_reserved(profile, 'avatar', 'asset_source') == 'steam_workshop':
+            item_id = str(get_reserved(profile, 'avatar', 'asset_source_id', default='') or '')
+
         if item_id:
             try:
                 logger.debug(f"尝试通过item_id {item_id} 查找模型")
-                # Get all models.
+                canonical = await asyncio.to_thread(find_model_by_workshop_item_id, item_id)
                 all_models = find_models()
-                # Find the model matching item_id.
-                matching_model = next((m for m in all_models if m.get('item_id') == item_id), None)
-
-                if matching_model:
-                    logger.debug(f"通过item_id找到模型: {matching_model['name']}")
-                    # Copy the model information.
-                    model_info = matching_model.copy()
+                if canonical and canonical.startswith(f"/workshop/{item_id}/"):
+                    matching = next((m for m in all_models if m.get('path') == canonical), None)
+                    model_info = dict(matching or {'name': _derive_live2d_model_name(canonical),
+                                                   'source': 'steam_workshop', 'item_id': item_id})
+                    model_info['path'] = quote(canonical, safe='/')
+                else:
+                    matching = next((m for m in all_models if m.get('item_id') == item_id), None)
+                    model_info = matching.copy() if matching else None
+                if model_info:
                     live2d_model_name = model_info['name']
             except Exception as e:
                 logger.warning(f"通过item_id查找模型失败: {e}")
@@ -958,6 +966,9 @@ async def update_catgirl_l2d(name: str, request: Request):
                 active_model_binding_path = ""
 
                 if vrm_model:
+                    if market_guard is not None and getattr(market_state, "verified_steam_entry", None):
+                        # The renderer encodes the persisted filename; URL validation above uses the encoded request.
+                        vrm_model = f"/workshop/{item_id}/{market_state.verified_steam_entry}"
                     # Live3D + VRM: update the currently active VRM configuration while preserving the MMD configuration for switching back.
                     set_reserved(characters['猫娘'][name], 'avatar', 'live3d_sub_type', 'vrm')
                     set_reserved(characters['猫娘'][name], 'avatar', 'vrm', 'model_path', vrm_model)

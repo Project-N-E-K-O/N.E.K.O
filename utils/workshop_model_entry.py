@@ -81,6 +81,60 @@ def _derive_workshop_model_binding(chara_data: dict) -> dict[str, str]:
     }
 
 
+def _resolve_workshop_model_ref(
+    installed_folder: str,
+    model_ref: str,
+    model_type: str,
+    *,
+    card_model_ref: str = "",
+    expected_model_ref: str | None = None,
+) -> str:
+    """Recover paths written by older 3D exporters when the referenced file is missing."""
+    if not model_ref.startswith("/workshop/"):
+        return model_ref
+    item_id, *parts = model_ref.removeprefix("/workshop/").split("/")
+    suffixes = {"vrm": (".vrm",), "mmd": (".pmx", ".pmd")}
+    if not item_id or not parts or parts != _sanitize_workshop_ref_segments(parts):
+        return model_ref
+    if not parts[-1].lower().endswith(suffixes.get(model_type, ())):
+        return model_ref
+
+    # Older packages placed VRMs at the root, and MMD models alongside their textures.
+    if model_type == "vrm":
+        packaged_parts = parts[-1:]
+    elif parts[0] == "user_mmd":
+        packaged_parts = parts[1:]
+    else:
+        packaged_parts = parts[-2:]
+
+    candidates = [packaged_parts] if packaged_parts != parts else []
+    if model_type == "mmd" and len(packaged_parts) == 1:
+        # Republished root-level MMDs sit under the original item's directory.
+        # The card can refer to that directory by its old Workshop URL or its package path.
+        filename = packaged_parts[0]
+        source_id, _, source_path = card_model_ref.removeprefix("/workshop/").partition("/")
+        if source_id.isascii() and source_id.isdecimal() and source_path == filename:
+            candidates.append([source_id, filename])
+    if not candidates:
+        return model_ref
+
+    try:
+        root = Path(installed_folder).resolve()
+        original = root.joinpath(*parts).resolve()
+        if not original.is_relative_to(root) or original.is_file():
+            return model_ref
+        for candidate in candidates:
+            candidate_ref = f"/workshop/{item_id}/{'/'.join(candidate)}"
+            if expected_model_ref is not None and candidate_ref != expected_model_ref:
+                continue
+            packaged = root.joinpath(*candidate).resolve()
+            if packaged.is_relative_to(root) and packaged.is_file():
+                return candidate_ref
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return model_ref
+
+
 def declared_entry(folder: Path, candidates: set[str]) -> str | None:
     """Return the sole declared entry that actually exists; conflicting cards cannot choose a role's appearance."""
     declared = set()
@@ -95,8 +149,13 @@ def declared_entry(folder: Path, candidates: set[str]) -> str | None:
             data = json.loads(raw)
             if not isinstance(data, dict):
                 return None
-            ref = _derive_workshop_model_binding(data)["model_ref"]
-            target = _build_subscriber_workshop_model_ref(folder.name, ref).removeprefix(f"/workshop/{folder.name}/")
+            binding = _derive_workshop_model_binding(data)
+            ref = binding["model_ref"]
+            item_ref = _build_subscriber_workshop_model_ref(folder.name, ref)
+            target = item_ref.removeprefix(f"/workshop/{folder.name}/")
+            if target not in candidates and binding["binding_model_type"] in {"vrm", "mmd"}:
+                recovered = _resolve_workshop_model_ref(str(folder), item_ref, binding["binding_model_type"], card_model_ref=ref)
+                target = recovered.removeprefix(f"/workshop/{folder.name}/")
             if target in candidates:
                 declared.add(target)
             elif ref.endswith(".model3.json") and isinstance(name := data.get("live2d"), str) and "/" not in name:
