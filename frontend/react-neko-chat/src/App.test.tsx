@@ -10334,6 +10334,63 @@ describe('compact composer behaviors kept from the design review', () => {
       fireEvent.pointerMove(document.body, { clientX: x, clientY: y, movementX: 1, movementY: 1, pointerType: 'mouse' });
     };
 
+    it('asks the host to recollect the clickable area when her line expands outside the frame', async () => {
+      vi.useFakeTimers();
+      vi.spyOn(window, 'requestAnimationFrame').mockImplementation(
+        callback => window.setTimeout(() => callback(Date.now()), 16) as unknown as number,
+      );
+      vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(handle => window.clearTimeout(handle));
+      let refreshes = 0;
+      const countRefresh = () => { refreshes += 1; };
+      window.addEventListener('neko:compact-interaction-geometry-refresh', countRefresh);
+      try {
+        const { container } = renderLongLine();
+        const speech = container.querySelector('.compact-chat-speech') as HTMLElement;
+        await advance(200);
+        const before = refreshes;
+        moveTo(150, 140);
+        await advance(300);
+        expect(speech).toHaveAttribute('data-speech-expanded', 'true');
+        // 外框、玻璃都没变高：靠她那一行自己的变化让宿主重新收集（下一帧发出）
+        await advance(100);
+        expect(refreshes).toBeGreaterThan(before);
+      } finally {
+        window.removeEventListener('neko:compact-interaction-geometry-refresh', countRefresh);
+      }
+    });
+
+    it('watches her line itself for size changes along with the frame', () => {
+      const observers: Array<{ callback: ResizeObserverCallback; targets: Element[] }> = [];
+      vi.stubGlobal('ResizeObserver', class {
+        callback: ResizeObserverCallback;
+        targets: Element[] = [];
+        constructor(callback: ResizeObserverCallback) {
+          this.callback = callback;
+          observers.push(this);
+        }
+        observe(target: Element) { this.targets.push(target); }
+        unobserve() {}
+        disconnect() {}
+      });
+      let refreshes = 0;
+      const countRefresh = () => { refreshes += 1; };
+      window.addEventListener('neko:compact-interaction-geometry-refresh', countRefresh);
+      try {
+        const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+        const speech = container.querySelector('.compact-chat-speech') as HTMLElement;
+        const frame = container.querySelector('.compact-chat-surface-frame') as HTMLElement;
+        const geometryObserver = observers.find(entry => entry.targets.includes(frame) && entry.targets.includes(speech));
+        expect(geometryObserver).toBeTruthy();
+        const before = refreshes;
+        act(() => {
+          geometryObserver!.callback([{ target: speech } as unknown as ResizeObserverEntry], geometryObserver as unknown as ResizeObserver);
+        });
+        expect(refreshes).toBe(before + 1);
+      } finally {
+        window.removeEventListener('neko:compact-interaction-geometry-refresh', countRefresh);
+      }
+    });
+
     it('does not expand while the mouse rests on the history handle, but does on the line itself', async () => {
       vi.useFakeTimers();
       const { container } = renderLongLine();

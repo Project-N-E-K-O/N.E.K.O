@@ -3249,6 +3249,9 @@ function CompactChatApp({
       }, COMPACT_GEOMETRY_REFRESH_THROTTLE_MS - elapsed);
     });
     observer.observe(frame);
+    // 她那一行在条外面（上沿小字）展开、收起时外框和玻璃都不变：也要盯着它
+    const speechNode = compactSpeechRef.current;
+    if (speechNode) observer.observe(speechNode);
     return () => {
       observer.disconnect();
       if (trailingTimer) window.clearTimeout(trailingTimer);
@@ -5025,6 +5028,14 @@ function CompactChatApp({
   // 她的话：和你的话共用中间那一行。同一个元素在条里、上沿外面的小字之间连续地移动、缩小；
   // 放不下时鼠标停一会儿往上长成全文。它不接点击（点这一行是下面那颗透明的「点进去打字」），只有展开着、或者是上沿的小字时接鼠标。
   const compactSpeechTickerInteractive = compactSpeechPosition === 'ticker' && compactSpeechOverflowing;
+  // 她那一行变成能点 / 展开（带上几何标记），或者不再能点：宿主上报的可点范围要加上或去掉它
+  useEffect(() => {
+    if (!isCompactSurface) return undefined;
+    const frameId = window.requestAnimationFrame(() => {
+      window.dispatchEvent(new CustomEvent('neko:compact-interaction-geometry-refresh'));
+    });
+    return () => window.cancelAnimationFrame(frameId);
+  }, [compactSpeechExpanded, compactSpeechTickerInteractive, isCompactSurface]);
   const compactSpeechNode = isCompactSurface ? (
     <div
       ref={compactSpeechRef}
