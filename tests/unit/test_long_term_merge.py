@@ -82,6 +82,20 @@ def test_concurrent_vote_changes_preserve_independent_proofs_and_drop_withdrawn_
     assert document(merged) == merged
 
 
+def test_explicit_vote_list_keeps_another_subject_after_the_bare_id_drops():
+    votes = [{'subject': subject, 'factId': 'shared', 'sourceMessageIds': [subject + '-chat']}
+             for subject in ('master', 'neko')]
+    row = {'id': 'r', 'kind': 'reflection', 'subject': 'master', 'text': 'Music',
+           'metadata': {'signalVotes': votes, 'signalFactIds': ['shared']}}
+    shared = _document(entries=[row])
+    changed = _document(entries=[{**row, 'metadata': {'signalVotes': votes[1:], 'signalFactIds': []}}])
+    base = {'document': shared, 'nativeEntries': shared['entries']}
+
+    for local, remote in [(shared, changed), (changed, shared)]:
+        merged = merge_documents(base, local, remote, 2000)
+        assert merged['entries'][0]['metadata']['signalVotes'] == votes[1:]
+
+
 def test_retirement_join_keeps_an_unproven_cutoff_only_when_neither_side_has_a_correction():
     old = {'id': 'r1', 'subject': 'master', 'sourceMessageIds': ['s1'], 'retiredThroughAt': 1000}
     new = {'id': 'r1', 'subject': 'master', 'sourceMessageIds': ['s2'], 'retiredThroughAt': 2000}

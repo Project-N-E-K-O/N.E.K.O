@@ -151,13 +151,12 @@ def merge_signal_votes(local, remote):
 
 def withdrawn_signal_votes(prior, now):
     known = {(v['subject'], v['factId']) for v in prior.get('signalVotes', ())}
-    removed = set()
     if 'signalVotes' in now:
-        removed = known - {(v['subject'], v['factId']) for v in now['signalVotes']}
+        return known - {(v['subject'], v['factId']) for v in now['signalVotes']}
     if 'signalFactIds' in now:
         missing_ids = set(prior.get('signalFactIds', ())) - set(now['signalFactIds'])
-        removed.update(key for key in known if key[1] in missing_ids)
-    return removed
+        return {key for key in known if key[1] in missing_ids}
+    return set()
 
 
 def _merge_field(name, base_local, local, base_remote, remote, local_wins, has_base):
