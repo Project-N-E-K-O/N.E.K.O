@@ -2550,6 +2550,8 @@ class ExternalChannelAdapter:
             line_tokens = count_tokens(line) + 1
             chars = len(str(item.get("text") or "")) + (1 if chunk else 0)
             content_chars = 0
+            # Native Core has one media request per turn. Scoped/group turns
+            # split extraction requests instead, preserving their mention gate.
             # The resolver counts every attachment, including unsupported media.
             item_attachments = len((item.get("content") or {}).get("attachments") or [])
             if native_dm and has_media:
@@ -2558,7 +2560,7 @@ class ExternalChannelAdapter:
                 immutable_content = {k: v for k, v in content.items() if k != "host_audio_transcripts"}
                 content_chars = len(json.dumps(immutable_content, ensure_ascii=False)) + (2 if chunk else 0)
             if chunk and ((used + line_tokens) > budget or (
-                attachments_used + item_attachments > settings.PLATFORM_INPUT_MAX_ATTACHMENTS
+                native_dm and attachments_used + item_attachments > settings.PLATFORM_INPUT_MAX_ATTACHMENTS
             ) or (
                 native_dm and used_chars + chars > settings.PLATFORM_CORE_MAX_TEXT_CHARS
             ) or (native_dm and has_media and wire_chars + content_chars > settings.PLATFORM_MEDIA_WIRE_CHARS)):

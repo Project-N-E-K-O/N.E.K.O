@@ -406,3 +406,39 @@ async def test_media_deltas_do_not_duplicate_long_body_or_starve_later_voice(ing
     assert prompt.count("UNIQUE_BEGIN") == 1 and prompt.count("UNIQUE_END") == 1
     assert "LATER_VOICE_QUESTION" in prompt
     assert "long file evidence" in prompt
+
+
+async def test_mentioned_group_media_chunks_keep_supplements_in_one_turn(ingress, monkeypatch):
+    import httpx
+    from types import SimpleNamespace
+    from nekopower.host import platform_core_client
+    from tests.unit.nekopower.messenger_dispatch_helpers import state_by_external
+    from utils.platform_media import PlatformMediaResolver
+    host, bridge, source, scheduled, send = ingress
+    await bridge.set_channel_policy(platform=source.platform, chat_type="group", external_chat_id="g",
+                                    authorized=True, lanlan_name="Cat", respond_mode="mention_only")
+    assert (await send(text="FIRST_MENTION", attachments=[{"type": "video"} for _ in range(8)]))["accepted"]
+    assert (await send(external_message_id="m2", text="SECOND_BODY", mentioned=False,
+                      attachments=[{"type": "audio", "transcript": "SECOND_SPEECH"}]))["accepted"]
+    assert (await send(external_message_id="m3", text="THIRD_BODY", mentioned=False))["accepted"]
+    resolver = PlatformMediaResolver(AsyncMock())
+    requests = []
+    async def post(url, **kwargs):
+        data = kwargs["json"]
+        requests.append(data)
+        result = await resolver.resolve(data["character"], data["contents"], allow_images=data["allow_images"],
+                                        image_offset=data["image_offset"])
+        return httpx.Response(200, json=result, request=httpx.Request("POST", url))
+    monkeypatch.setattr(platform_core_client, "get_internal_http_client", lambda: SimpleNamespace(post=post))
+    await _dispatch_stored(bridge, monkeypatch)
+    assert len(bridge._channels.calls) == 1
+    prompt = bridge._channels.calls[0]["prompt_text"]
+    assert all(text in prompt for text in ("FIRST_MENTION", "SECOND_BODY", "SECOND_SPEECH", "THIRD_BODY"))
+    assert [sum(len(c.get("attachments", [])) for c in r["contents"]) for r in requests] == [8, 1]
+    for mid in ("m1", "m2", "m3"):
+        assert (await state_by_external(host.ledger, mid))["outcome"] == "replied"
+    # The original mention must not authorize a later independent batch.
+    assert (await send(external_message_id="m4", text="UNRELATED_LATER", mentioned=False))["accepted"]
+    await _dispatch_stored(bridge, monkeypatch)
+    assert len(bridge._channels.calls) == 1 and len(requests) == 2
+    assert (await state_by_external(host.ledger, "m4"))["outcome"] == "silent"

@@ -1404,3 +1404,60 @@ async def test_buffered_transport_gives_ingest_a_turn_before_overload(tmp_path, 
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
         await service.close()
+
+
+@pytest.mark.parametrize("permanent", [False, True])
+async def test_stop_racing_confirmed_send_acks_then_exits(tmp_path, monkeypatch, permanent):
+    service = await configured(tmp_path)
+    stops, workers, acknowledgers = [], [], []
+    ready = asyncio.Event()
+    item = {"outbox_id": 1, "attempt_token": "lease", "reply_to_message_id": "incoming",
+            "text": "reply", "external_chat_id": "peer", "chat_type": "dm"}
+    async def pull(*args):
+        return {"items": [item] if service.bridge.pull_outbound.await_count == 1 else []}
+    service.bridge.pull_outbound.side_effect = pull
+    original = service._deliver
+    async def deliver(connection):
+        workers.append(asyncio.current_task())
+        await original(connection)
+    monkeypatch.setattr(service, "_deliver", deliver)
+    connection = Connection()
+    service.factory = lambda **kwargs: connection
+    async def send(*args, **kwargs):
+        await ready.wait()
+        # stop cancels the waiting parent as the wait_for child returns its ID.
+        stops.append(asyncio.create_task(service.stop()))
+        return "confirmed-id"
+    connection.send_private_message_segments.side_effect = send
+    async def ack(*args):
+        acknowledgers.append(asyncio.current_task())
+        assert workers[0].cancelling() == 1
+        assert not connection.disconnected
+        if len(acknowledgers) == 1 or permanent:
+            raise sqlite3.OperationalError("busy")
+        return {"ok": True}
+    service.bridge.ack_outbound.side_effect = ack
+    await service.start()
+    ready.set()
+    try:
+        await until(lambda: bool(stops))
+        done, pending = await asyncio.wait(stops, timeout=3)
+        assert not pending, "confirmed send swallowed cancellation and stop did not finish"
+        await asyncio.gather(*done)
+        assert workers[0].done() and workers[0].cancelled()
+        assert len(acknowledgers) >= 2 and all(t.done() for t in acknowledgers)
+        assert acknowledgers[0].cancelled() is permanent
+        assert service.sent == 1 and service.last_delivery == "delivered"
+        ack_calls = service.bridge.ack_outbound.call_args_list
+        assert all(c.args[1] is ack_calls[0].args[1] for c in ack_calls)
+        assert ack_calls[0].args[1]["external_msg_id"] == "confirmed-id"
+        assert ack_calls[0].args[1]["status"] == "delivered"
+        connection.send_private_message_segments.assert_awaited_once()
+        service.bridge.pull_outbound.assert_awaited_once()
+        assert connection.disconnected and service.task is None
+    finally:
+        for worker in workers:
+            if not worker.done():
+                worker.cancel()
+        await asyncio.gather(*stops, return_exceptions=True)
+        await service.close()

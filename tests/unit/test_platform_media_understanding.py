@@ -424,3 +424,25 @@ async def test_unknown_partial_failures_still_consume_full_reservations():
         {"type": "audio", "url": f"voice-{i}"} for i in range(3)]}])
     assert download.await_count == 2
     assert "media_batch_too_large" in result["texts"][0]
+
+
+async def test_image_offset_is_validated_and_part_of_media_cache():
+    from main_routers.platform_dialogue_router import MediaBody
+    from pydantic import ValidationError
+    from config import nekopower_settings as settings
+    download = AsyncMock(return_value=png())
+    resolver = media.PlatformMediaResolver(AsyncMock(), downloader=download)
+    contents = [{"attachments": [{"type": "image", "url": "https://example.com/p.png"}]}]
+    for invalid in (-1, settings.PLATFORM_MEDIA_MAX_IMAGES + 1):
+        with pytest.raises(ValidationError):
+            MediaBody(character="cat", contents=contents, image_offset=invalid)
+        with pytest.raises(media.MediaError, match="invalid_image_offset"):
+            await resolver.resolve("cat", contents, image_offset=invalid)
+    first = await resolver.resolve("cat", contents)
+    shifted = await resolver.resolve("cat", contents, image_offset=2)
+    assert '"image_index": 1' in first["media_texts"][0]
+    assert '"image_index": 3' in shifted["media_texts"][0]
+    capped = await resolver.resolve("cat", contents, image_offset=settings.PLATFORM_MEDIA_MAX_IMAGES)
+    assert capped["images"] == [] and '"reason": "image_count_limit"' in capped["media_texts"][0]
+    assert await resolver.resolve("cat", contents, image_offset=2) == shifted
+    assert download.await_count == 2

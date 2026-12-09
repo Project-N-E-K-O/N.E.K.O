@@ -216,11 +216,15 @@ class PlatformMediaResolver:
         self.cpu_jobs = set()
         self.slots = asyncio.Semaphore(settings.PLATFORM_MEDIA_CONCURRENCY)
 
-    async def resolve(self, character: str, contents: list[dict], *, allow_images=True) -> dict:
+    async def resolve(self, character: str, contents: list[dict], *, allow_images=True, image_offset=0) -> dict:
+        # Scoped turns may resolve multiple bounded chunks. Keep image references
+        # and the total image cap aligned with the caller's accumulated images.
+        if type(image_offset) is not int or not 0 <= image_offset <= settings.PLATFORM_MEDIA_MAX_IMAGES:
+            raise MediaError("invalid_image_offset")
         wire = json.dumps(contents, ensure_ascii=False, sort_keys=True)
         if len(wire) > settings.PLATFORM_MEDIA_WIRE_CHARS:
             raise MediaError("media_input_too_large")
-        key = hashlib.sha256((character + "\0" + str(allow_images) + "\0" + wire).encode()).hexdigest()
+        key = hashlib.sha256((character + "\0" + str(allow_images) + "\0" + str(image_offset) + "\0" + wire).encode()).hexdigest()
         now = time.monotonic()
         for old, (task, created) in list(self.entries.items()):
             if task.done() and now - created > settings.PLATFORM_MEDIA_CACHE_SECONDS:
@@ -233,7 +237,7 @@ class PlatformMediaResolver:
                 if old is None:
                     raise MediaError("media_busy")
                 del self.entries[old]
-            task = asyncio.create_task(self._resolve(character, contents, allow_images=allow_images))
+            task = asyncio.create_task(self._resolve(character, contents, allow_images=allow_images, image_offset=image_offset))
             task.add_done_callback(_observe_task)
             self.entries[key] = (task, now)
         else:
@@ -258,15 +262,15 @@ class PlatformMediaResolver:
         task.add_done_callback(_observe_task)
         return await asyncio.shield(task)
 
-    async def _resolve(self, character, contents, *, allow_images):
+    async def _resolve(self, character, contents, *, allow_images, image_offset):
         async with asyncio.timeout(settings.PLATFORM_MEDIA_DOWNLOAD_SECONDS):
             await self.slots.acquire()
         try:
-            return await self._extract(character, contents, allow_images=allow_images)
+            return await self._extract(character, contents, allow_images=allow_images, image_offset=image_offset)
         finally:
             self.slots.release()
 
-    async def _extract(self, character, contents, *, allow_images):
+    async def _extract(self, character, contents, *, allow_images, image_offset):
         deadline = time.monotonic() + settings.PLATFORM_MEDIA_RESOLVE_SECONDS
         images, messages, media_texts, transcripts, transcriptions = [], [], [], [], []
         byte_count = 0
@@ -307,7 +311,7 @@ class PlatformMediaResolver:
                             raise MediaError("video_unsupported")
                         if kind != "image" and text_allowance <= 0:
                             raise MediaError("media_text_budget_exhausted")
-                        if kind == "image" and len(images) >= settings.PLATFORM_MEDIA_MAX_IMAGES:
+                        if kind == "image" and image_offset + len(images) >= settings.PLATFORM_MEDIA_MAX_IMAGES:
                             raise MediaError("image_count_limit")
                         transcript = attachment.get("transcript")
                         if kind == "audio" and isinstance(transcript, str) and transcript.strip():
@@ -338,7 +342,7 @@ class PlatformMediaResolver:
                             byte_count -= allowance - len(data)
                             if kind == "image":
                                 image = await self._run_cpu(prepare_image, data)
-                                item.update(body_status="image_attached", image_index=len(images) + 1,
+                                item.update(body_status="image_attached", image_index=image_offset + len(images) + 1,
                                             first_frame_only=image.pop("first_frame_only"))
                                 images.append(image)
                             elif kind == "audio":

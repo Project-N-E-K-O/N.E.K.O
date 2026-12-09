@@ -453,7 +453,13 @@ class BuiltinQQ:
             if type(code) is int:
                 self.last_delivery += f":{code}"
             logger.warning("Built-in QQ delivery %s (%s)", ack["status"], self.last_delivery)
-        await self._ack_item(ack)
+        # wait_for may return its completed child's ID while swallowing this
+        # worker's cancellation. Preserve confirmed delivery, but do not resume
+        # polling or leave stop() waiting on an unbounded ACK retry.
+        stopping = bool(asyncio.current_task().cancelling())
+        await self._ack_item(ack, stopping=stopping)
+        if stopping:
+            raise asyncio.CancelledError
 
     async def _bridge_retry(self, operation, *args, stop_when_disabled=True):
         delay = 0.1

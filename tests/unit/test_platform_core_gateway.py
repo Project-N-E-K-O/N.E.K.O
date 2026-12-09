@@ -525,7 +525,7 @@ async def test_media_route_requires_service_proof_and_has_no_dialogue(monkeypatc
         proof = internal_service_proof("test-key", "POST", "/internal/platform/media", port=48911)
         response = await client.post("/internal/platform/media", json=body, headers={INTERNAL_SERVICE_HEADER: proof})
         assert response.status_code == 200
-    app.state.platform_media_resolver.resolve.assert_awaited_once_with("cat", [{"text": "x"}], allow_images=True)
+    app.state.platform_media_resolver.resolve.assert_awaited_once_with("cat", [{"text": "x"}], allow_images=True, image_offset=0)
     assert not hasattr(app.state, "platform_dialogue_gateway")
 
 

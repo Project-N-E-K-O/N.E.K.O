@@ -95,41 +95,83 @@ async def run_owner_core_turn(*, character, platform, sender_id, chat_id, batch)
     )
 
 
+def _media_chunks(batch):
+    """Bound extraction requests without changing the admitted dialogue batch."""
+    chunk, attachments, wire_chars = [], 0, 2
+    for item in batch:
+        content = item.get("content") or {"text": str(item.get("text") or "")}
+        count = len(content.get("attachments") or [])
+        size = len(json.dumps(content, ensure_ascii=False))
+        if chunk and (attachments + count > settings.PLATFORM_INPUT_MAX_ATTACHMENTS
+                      or len(chunk) >= settings.PLATFORM_MEDIA_MAX_MESSAGES
+                      or wire_chars + 2 + size > settings.PLATFORM_MEDIA_WIRE_CHARS):
+            yield chunk
+            chunk, attachments, wire_chars = [], 0, 2
+        if size + 2 > settings.PLATFORM_MEDIA_WIRE_CHARS or count > settings.PLATFORM_INPUT_MAX_ATTACHMENTS:
+            # Individually invalid rows retain honest metadata-only fallback.
+            continue
+        wire_chars += size + (2 if chunk else 0)
+        attachments += count
+        chunk.append((item, content))
+    if chunk:
+        yield chunk
+
+
 async def resolve_batch_media(*, character, batch, allow_images=True):
-    """Resolve scoped input through Main's shared media service, never owner Core."""
-    contents = [item.get("content") or {"text": str(item.get("text") or "")} for item in batch]
-    if not any(c.get("attachments") for c in contents):
+    """Resolve scoped media in chunks, preserving the logical turn and gate."""
+    if not any((item.get("content") or {}).get("attachments") for item in batch):
         return []
+    images = []
+    timeout = settings.PLATFORM_MEDIA_RESOLVE_SECONDS + settings.PLATFORM_MEDIA_DOWNLOAD_SECONDS + 5
+    deadline = time.monotonic() + timeout
     try:
         key = await asyncio.to_thread(instance_access.instance_key)
         proof = instance_access.internal_service_proof(
             key, "POST", "/internal/platform/media", port=MAIN_SERVER_PORT,
         )
-        response = await get_internal_http_client().post(
-            f"http://127.0.0.1:{MAIN_SERVER_PORT}/internal/platform/media",
-            json={"character": character, "contents": contents, "allow_images": allow_images},
-            headers={instance_access.INTERNAL_SERVICE_HEADER: proof},
-            timeout=settings.PLATFORM_MEDIA_RESOLVE_SECONDS + settings.PLATFORM_MEDIA_DOWNLOAD_SECONDS + 5,
-        )
-        response.raise_for_status()
-        result = response.json()
-        texts, images = result["media_texts"], result["images"]
-        if len(texts) != len(batch) or not all(isinstance(t, str) for t in texts):
-            raise ValueError("invalid_media_result")
-        speech = result.get("transcripts")
-        if speech is not None and (len(speech) != len(batch) or not all(
-            isinstance(words, list) and all(isinstance(word, str) for word in words) for words in speech
-        )):
-            raise ValueError("invalid_media_speech")
-        guidance = str(result.get("guidance") or "")
-        for index, (item, text) in enumerate(zip(batch, texts)):
-            # Explicit deltas, not a second copy of the accepted body. The
-            # adapter budgets each message fairly without parsing rendered JSON.
-            item["media_text"] = (guidance + "\n" if index == 0 else "") + text
-            if speech is not None:
-                item["speech"] = speech[index]
-        return images
+        guidance_added = False
+        for chunk in _media_chunks(batch):
+            contents = [content for _, content in chunk]
+            if not any(c.get("attachments") for c in contents):
+                continue
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                # A single total deadline bounds all requests, including clients
+                # whose per-phase HTTP timeout would otherwise reset per chunk.
+                async with asyncio.timeout(remaining):
+                    response = await get_internal_http_client().post(
+                        f"http://127.0.0.1:{MAIN_SERVER_PORT}/internal/platform/media",
+                        json={"character": character, "contents": contents, "allow_images": allow_images,
+                              "image_offset": len(images)},
+                        headers={instance_access.INTERNAL_SERVICE_HEADER: proof}, timeout=remaining,
+                    )
+                response.raise_for_status()
+                result = response.json()
+                texts, chunk_images = result["media_texts"], result["images"]
+                if (not isinstance(texts, list) or len(texts) != len(chunk)
+                        or not all(isinstance(t, str) for t in texts)
+                        or not isinstance(chunk_images, list)
+                        or len(images) + len(chunk_images) > settings.PLATFORM_MEDIA_MAX_IMAGES):
+                    raise ValueError("invalid_media_result")
+                speech = result.get("transcripts")
+                if speech is not None and (not isinstance(speech, list) or len(speech) != len(chunk) or not all(
+                    isinstance(words, list) and all(isinstance(word, str) for word in words) for words in speech
+                )):
+                    raise ValueError("invalid_media_speech")
+                guidance = str(result.get("guidance") or "")
+                for index, ((item, _), text) in enumerate(zip(chunk, texts)):
+                    # Enrich copies only: accepted content/IDs remain immutable.
+                    item["media_text"] = (guidance + "\n" if not guidance_added else "") + text
+                    guidance_added = True
+                    if speech is not None:
+                        item["speech"] = speech[index]
+                images.extend(chunk_images)
+            except Exception:
+                # A failed chunk cannot erase successful earlier evidence/images
+                # or suppress speech in a later chunk. Unread rows keep fallback.
+                continue
     except Exception:
-        # Existing metadata-only text explicitly says bodies have not been read.
-        # Extraction does not start a reply, so it cannot duplicate a model turn.
-        return []
+        pass  # Signing failed before any request; keep metadata-only input.
+    return images

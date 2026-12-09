@@ -36,6 +36,7 @@ class PlatformContentBody(BaseModel):
 
 class MediaBody(PlatformContentBody):
     allow_images: bool = True
+    image_offset: int = Field(default=0, ge=0, le=settings.PLATFORM_MEDIA_MAX_IMAGES)
 
 
 class OwnerTextBody(PlatformContentBody):
@@ -142,6 +143,7 @@ async def platform_media(request: Request, body: MediaBody):
     if _internal_service_identity(request, key) != "internal":
         raise HTTPException(status_code=403, detail="internal_service_required")
     try:
-        return await _media_service(request).resolve(body.character, body.contents, allow_images=body.allow_images)
+        return await _media_service(request).resolve(
+            body.character, body.contents, allow_images=body.allow_images, image_offset=body.image_offset)
     except Exception:
         raise HTTPException(status_code=503, detail="media_unavailable") from None
