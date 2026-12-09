@@ -26,6 +26,16 @@ export interface SceneCat {
 /** How long what a familiar said stays above it, in seconds of the timeline. */
 export const SAID_SECONDS = 30
 
+/** New successful deliveries only; kept/discarded/expired trees are not successes. */
+export function newLandingCues(previous: TimelineEntry[], current: TimelineEntry[]): Map<string, string> {
+  const known = new Set(previous.map(entry => entry.cursor))
+  const cues = new Map<string, string>()
+  for (const entry of current) {
+    if (!known.has(entry.cursor) && entry.kind === 'landed' && entry.session_id) cues.set(entry.session_id, entry.cursor)
+  }
+  return cues
+}
+
 const SAYS = new Set(['reported', 'message', 'asked_session', 'asked_user'])
 // How the host says a familiar stood where the entries begin.
 const LOOKS_AT_START = new Set(['working', 'waiting_user', 'resting', 'queued'])

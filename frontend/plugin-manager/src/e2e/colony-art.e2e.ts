@@ -62,7 +62,7 @@ async function setup(page: Page) {
   )
 }
 
-test('registered artwork keeps the original hit boxes, shows distinct work actions, and retains SVG fallback', async ({
+test('registered artwork keeps the original hit boxes, shows distinct work actions, and uses independent formal-art fallback', async ({
   page,
 }) => {
   await setup(page)
@@ -111,7 +111,7 @@ test('registered artwork keeps the original hit boxes, shows distinct work actio
     const figure = page.locator(`[data-cat="${role}"] .figure`)
     const size = await figure.evaluate((el) => ({ width: el.clientWidth, height: el.clientHeight }))
     expect(size).toEqual({ width: role === 'boss' ? 54 : 42, height: role === 'boss' ? 54 : 42 })
-    for (const selector of ['.body-motion', '.visual-stack', '[data-layer="base"]']) {
+    for (const selector of ['.visual-stack']) {
       const innerSize = await figure
         .locator(selector)
         .evaluate((el) => ({ width: el.clientWidth, height: el.clientHeight }))
@@ -143,7 +143,7 @@ test('registered artwork keeps the original hit boxes, shows distinct work actio
     )
     .toBe('none')
   await page.locator('[data-cat="worker"] img').first().dispatchEvent('error')
-  await expect(page.locator('[data-cat="worker"] svg.cat-svg')).toBeVisible()
+  await expect(page.locator('[data-cat="worker"] [data-fallback="formal"]')).toBeVisible()
 })
 
 test('questions start as labels, expand one across territories, close with Escape, and use the real answer endpoint', async ({

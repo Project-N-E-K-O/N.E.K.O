@@ -1,1295 +1,751 @@
-/* Registered 256px layers; the outer hit box keeps the original colony dimensions. */
-.figure.sprite {
-  --sprite: 42px;
-  --brand: var(--el-color-primary);
-  --brand-soft: var(--el-color-primary-light-9);
-  --warning: var(--el-color-warning);
-  --warning-soft: var(--el-color-warning-light-9);
-  --purple: #8274ba;
-  --purple-soft: #f0edfc;
-  --delivery-error: var(--el-color-danger);
-  --delivery-error-soft: var(--el-color-danger-light-9);
-  position: relative;
+/* Layout: 42/54px hit boxes, one registered 256px canvas, approved 15% enlargement. */
+.figure {
   display: block;
+  position: relative;
+  width: 42px;
+  height: 42px;
   margin: 0 auto;
-  flex: none;
-  width: var(--sprite);
-  height: var(--sprite);
-  isolation: isolate;
+  overflow: visible;
   pointer-events: none;
 }
-.figure--lead.sprite {
-  --sprite: 54px;
-}
-.body-motion {
-  position: relative;
-  display: block;
-  width: 100%;
-  height: 100%;
-  filter: drop-shadow(0 3px 2px #23345218);
+.figure--lead {
+  width: 54px;
+  height: 54px;
 }
 .visual-stack {
   position: absolute;
   inset: 0;
   display: block;
-  transform: scale(1.15);
-  transform-origin: 50% 50%;
-}
-.visual-stack img {
-  position: absolute;
-  inset: 0;
-  display: block;
   width: 100%;
   height: 100%;
-  object-fit: contain;
-  user-select: none;
-  -webkit-user-drag: none;
-  pointer-events: none;
+  transform: scale(1.15);
+  transform-origin: 50% 85%;
 }
-.visual-stack .base-image {
-  clip-path: inset(34% 0 0 0);
-  z-index: 0;
-}
-.visual-stack .shared-halo {
-  clip-path: inset(0 0 66% 0);
-  transform: translateY(-12.5%);
-  z-index: 0;
-}
-.accessory[data-layer='hardhat'] {
-  transform-origin: 50% 48.05%;
-  transform: scale(0.94, 1);
-}
-.accessory[data-layer='crown'] {
-  transform-origin: 50% 43%;
-  transform: translateY(-1.5%) scale(0.94);
-}
-.accessory:is(
-  [data-layer='clipboard-blue'],
-  [data-layer='clipboard-green'],
-  [data-layer='toolbox'],
-  [data-layer='scroll'],
-  [data-layer='laptop']
-) {
-  transform: translateX(2%);
-}
-.sprite .fx {
+.rig-canvas {
   position: absolute;
-  display: none;
-  pointer-events: none;
-  z-index: 2;
-  font-weight: 650;
-  line-height: 1;
-}
-.sprite .zz {
-  color: var(--brand);
-}
-.pose-sleeping .zz {
-  display: block;
-}
-.sprite .dots {
-  color: var(--purple);
-  background: var(--purple-soft);
-  border-radius: 99px;
-}
-.pose-unborn .status-pin {
-  display: inline-flex;
-  right: -16px;
+  left: 0;
   top: 0;
-  color: var(--brand);
-  font-size: 9px;
+  display: block;
+  width: 256px;
+  height: 256px;
+  transform: scale(var(--canvas-scale));
+  transform-origin: 0 0;
 }
-.pose-unborn::after {
-  content: '';
-  position: absolute;
-  border: 1px dashed;
-  pointer-events: none;
-}
-.pose-unborn .body-motion {
-  filter: grayscale(1);
-}
-.is-clone .visual-stack {
-  filter: sepia(0.5) saturate(1.3) hue-rotate(145deg);
-  opacity: 0.72;
-}
-.is-clone .visual-stack::after {
-  content: '';
-  position: absolute;
-  left: 10%;
-  right: 4%;
-  height: 17%;
-  bottom: 12%;
-  border: 1px solid #57d9f1;
-  border-radius: 50%;
-  transform: rotate(-12deg);
-  pointer-events: none;
-}
-.visual-stack .prop-motion {
+.body-motion,
+.layer {
   position: absolute;
   inset: 0;
   display: block;
-  transform-origin: 82% 76%;
-}
-.ground-shadow {
-  position: absolute;
-  left: 25%;
-  right: 23%;
-  top: 84%;
-  height: 5%;
-  border-radius: 50%;
-  background: #6a7ead25;
-  filter: blur(1px);
-  pointer-events: none;
-  z-index: -1;
+  width: 256px;
+  height: 256px;
 }
 .body-motion {
-  will-change: transform;
-  transform-origin: 50% 82%;
+  transform-origin: 128px 222px;
 }
+.layer > img {
+  display: block;
+  position: absolute;
+  inset: 0;
+  width: 256px;
+  height: 256px;
+  max-width: none;
+  transform-origin: 0 0;
+}
+.ground-shadow {
+  display: block;
+  position: absolute;
+  left: 28px;
+  top: 217px;
+  width: 200px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--nk-ink-2);
+  opacity: 0.13;
+}
+.blue-ink {
+  filter: brightness(0.7) saturate(1.1);
+}
+.prop {
+  opacity: 1;
+  mix-blend-mode: normal;
+}
+
+/* Basic expressions. Visibility switches preserve the feature registration. */
+.blink-eye {
+  visibility: hidden;
+}
+:is(.pose-idle, .pose-waiting, .pose-landing, .pose-held) .eye {
+  animation: eyes-open 6.8s steps(1, end) infinite;
+  animation-delay: var(--phase);
+}
+:is(.pose-idle, .pose-waiting, .pose-landing, .pose-held) .blink-eye {
+  animation: eyes-shut 6.8s steps(1, end) infinite;
+  animation-delay: var(--phase);
+}
+.work-closed {
+  animation: work-eye-first var(--work-period) steps(1, end) infinite;
+  animation-delay: var(--phase);
+}
+.work-open {
+  visibility: hidden;
+  animation: work-eye-second var(--work-period) steps(1, end) infinite;
+  animation-delay: var(--phase);
+}
+@keyframes eyes-open {
+  0%,
+  96%,
+  100% {
+    visibility: visible;
+  }
+  97%,
+  99% {
+    visibility: hidden;
+  }
+}
+@keyframes eyes-shut {
+  0%,
+  96%,
+  100% {
+    visibility: hidden;
+  }
+  97%,
+  99% {
+    visibility: visible;
+  }
+}
+@keyframes work-eye-first {
+  0%,
+  28%,
+  100% {
+    visibility: visible;
+  }
+  29%,
+  99% {
+    visibility: hidden;
+  }
+}
+@keyframes work-eye-second {
+  0%,
+  28%,
+  100% {
+    visibility: hidden;
+  }
+  29%,
+  99% {
+    visibility: visible;
+  }
+}
+
+/* Whole pose motion moves the face and attached costume together. */
 .pose-idle .body-motion {
-  animation: cat-idle 7.2s ease-in-out infinite;
+  animation: breathe 4.6s ease-in-out infinite;
+  animation-delay: var(--phase);
 }
 .pose-working .body-motion {
-  animation: cat-work 1.8s ease-in-out infinite;
-}
-.pose-waiting .body-motion {
-  animation: cat-ask 4.8s ease-in-out infinite;
-}
-.pose-sleeping .body-motion {
-  opacity: 0.88;
-  animation: cat-sleep 5.4s ease-in-out infinite;
-}
-.pose-dragging .body-motion {
-  transform-origin: 50% 28%;
-  animation: cat-dangle 2.8s ease-in-out infinite;
+  animation: var(--work-animation) var(--work-period) ease-in-out infinite;
+  animation-delay: var(--phase);
 }
 .pose-thinking .body-motion {
-  animation: cat-think 6.4s ease-in-out infinite;
+  animation: think 5s ease-in-out infinite;
+  animation-delay: var(--phase);
 }
-.pose-delivering .body-motion {
-  animation: cat-deliver 3.8s ease-in-out infinite;
+.pose-waiting .body-motion {
+  animation: wait-user 5s ease-in-out infinite;
+  animation-delay: var(--phase);
 }
-.pose-delivering.conflict .body-motion {
-  animation: cat-conflict 3.8s ease-in-out infinite;
+.pose-sleeping .body-motion {
+  animation: sleep 6s ease-in-out infinite;
+  animation-delay: var(--phase);
 }
-.pose-delivering.needs-user:not(.conflict) .body-motion {
-  animation: cat-ask 4.8s ease-in-out infinite;
+.pose-held .body-motion {
+  animation: hold-paper 5s ease-in-out infinite;
+  animation-delay: var(--phase);
 }
 .pose-unborn .body-motion {
-  animation: cat-manifest 4.8s ease-in-out infinite;
-}
-.pose-working[data-role='worker']
-  .prop-motion:not([data-part='hardhat']):not([data-part='crown']):not(
-    [data-part='collar-whistle']
-  ) {
-  animation: tool-work 1.8s ease-in-out infinite;
-}
-.pose-thinking
-  .prop-motion:not([data-part='hardhat']):not([data-part='crown']):not(
-    [data-part='collar-whistle']
-  ) {
-  animation: tool-think 6.4s ease-in-out infinite;
-}
-.pose-dragging
-  .prop-motion:not([data-part='hardhat']):not([data-part='crown']):not(
-    [data-part='collar-whistle']
-  ) {
-  animation: tool-dangle 2.8s ease-in-out infinite;
-}
-.pose-delivering:not(.conflict):not(.needs-user)
-  .prop-motion:not([data-part='hardhat']):not([data-part='crown']):not(
-    [data-part='collar-whistle']
-  ) {
-  animation: tool-deliver 3.8s ease-in-out infinite;
-}
-.pose-working .ground-shadow {
-  animation: shadow-work 1.8s ease-in-out infinite;
-}
-.pose-dragging .ground-shadow {
-  opacity: 0.35;
-  transform: scale(0.75);
-  animation: shadow-hover 2.8s ease-in-out infinite;
-}
-.pose-sleeping .ground-shadow {
-  animation: shadow-sleep 5.4s ease-in-out infinite;
+  opacity: 0.55;
+  animation: unborn 4s ease-in-out infinite;
+  animation-delay: var(--phase);
 }
 .pose-unborn .ground-shadow {
-  background: #78a6e020;
-  animation: shadow-hover 4.8s ease-in-out infinite;
+  opacity: 0.06;
 }
-.pose-waiting .status-pin,
-.pose-delivering.needs-user .status-pin {
-  animation: attention-ping 4.8s ease-in-out infinite;
+.pose-dragging .body-motion {
+  transform-origin: 128px 50px;
+  transform: rotate(var(--drag-lean, 0deg));
 }
-.sprite .zz {
-  top: 22%;
-  right: 1%;
-  width: 23%;
-  height: 24%;
-  animation: none;
-  letter-spacing: 0;
+.pose-dragging .ground-shadow {
+  transform: scale(0.8);
+  opacity: 0.08;
 }
-.zz i {
-  position: absolute;
-  font-style: normal;
-  left: 0;
-  bottom: 0;
-  font-size: 0.65em;
-  opacity: 0;
-  animation: sleep-letter 3.6s ease-out infinite;
+.is-released .body-motion {
+  animation: release 0.48s ease-out 1 !important;
 }
-.zz i:nth-child(2) {
-  left: 30%;
-  font-size: 0.85em;
-  animation-delay: 1.2s;
-}
-.zz i:nth-child(3) {
-  left: 60%;
-  font-size: 1.05em;
-  animation-delay: 2.4s;
-}
-.sprite .dots {
-  top: 8%;
-  right: -1%;
-  display: none;
-  gap: 1px;
-  animation: none;
-  padding: 0 5px;
-  line-height: 1.05;
-}
-.pose-thinking .dots {
-  display: inline-flex;
-  animation: none;
-}
-.dots i {
-  font-style: normal;
-  animation: thought-dot 1.8s ease-in-out infinite;
-}
-.dots i:nth-child(2) {
-  animation-delay: 0.25s;
-}
-.dots i:nth-child(3) {
-  animation-delay: 0.5s;
-}
-.sprite .parcel {
-  top: 21%;
-  right: 0;
-  bottom: auto;
-  display: none;
-  width: 20%;
-  height: 24%;
-  align-items: center;
-  justify-content: center;
-  font-size: clamp(9px, calc(var(--sprite) * 0.14), 17px);
-  border: 1px solid #8fb9d6;
-  border-radius: 2px;
-  background: #f7fcff;
-  box-shadow: 0 1px 2px #23345218;
-}
-.pose-delivering .parcel {
-  display: inline-flex;
-  animation: paper-delivery 3.8s ease-in-out infinite;
-}
-.pose-delivering.conflict .parcel {
-  color: var(--warning);
-  border-color: #e8bc70;
-  background: var(--warning-soft);
-  animation: paper-hesitate 3.8s ease-in-out infinite;
-}
-.pose-delivering.needs-user .parcel {
-  animation: paper-hold 4.8s ease-in-out infinite;
-}
-.pose-unborn:after {
-  inset: 81% 18% 9%;
-  border-color: #78a9da;
-  border-radius: 50%;
-  animation: summon-ring 4.8s ease-out infinite;
-}
-.pose-dragging.is-held .body-motion {
-  animation: none;
-  transform: translateY(-9%) rotate(var(--drag-lean, 0deg)) scale(0.95, 1.07);
-  transition: transform 0.14s ease-out;
-}
-.pose-dragging.is-released .body-motion {
-  animation: cat-release 0.65s ease-out both;
-  transition: none;
-}
-.pose-dragging.is-released .prop-motion {
-  animation: tool-release 0.65s ease-out both;
-}
-
-@keyframes cat-idle {
+@keyframes breathe {
   0%,
-  18%,
-  58%,
-  100% {
-    transform: translateY(0) rotate(0) scale(1);
-  }
-  9%,
-  39%,
-  91% {
-    transform: translateY(-0.7%) scale(1.008, 1.012);
-  }
-  27% {
-    transform: translateX(-1.8%) rotate(-3deg) scale(1.015, 0.99);
-  }
-  33% {
-    transform: translateX(-1.8%) rotate(-3deg) scale(1.015, 0.99);
-  }
-  45% {
-    transform: translateY(1%) scale(1.015, 0.985);
-  }
-  74% {
-    transform: translateX(1.2%) rotate(2deg);
-  }
-  79% {
-    transform: translateX(1.2%) rotate(2deg);
-  }
-}
-@keyframes cat-work {
-  0%,
-  12%,
-  55%,
-  100% {
-    transform: translateY(0) rotate(0) scale(1);
-  }
-  20% {
-    transform: translateY(1.5%) rotate(-2deg) scale(1.035, 0.955);
-  }
-  30% {
-    transform: translateY(-4%) rotate(2deg) scale(0.985, 1.035);
-  }
-  39% {
-    transform: translateY(1%) rotate(0) scale(1.025, 0.975);
-  }
-  65% {
-    transform: translateY(1%) rotate(2deg) scale(1.025, 0.965);
-  }
-  75% {
-    transform: translateY(-2.5%) rotate(-2deg) scale(0.99, 1.025);
-  }
-  84% {
-    transform: translateY(0.5%) scale(1.015, 0.99);
-  }
-}
-@keyframes cat-ask {
-  0%,
-  14%,
-  78%,
-  100% {
-    transform: translateY(0) rotate(0) scale(1);
-  }
-  26% {
-    transform: translate(3%, -2%) rotate(5deg) scale(0.99, 1.025);
-  }
-  34%,
-  57% {
-    transform: translate(3%, -2%) rotate(5deg) scale(0.99, 1.025);
-  }
-  64% {
-    transform: translate(2%, -3.5%) rotate(3deg) scale(0.985, 1.035);
-  }
-}
-@keyframes cat-sleep {
-  0%,
-  100% {
-    transform: translateY(4%) rotate(-5deg) scale(1.04, 0.91);
-  }
-  36%,
-  49% {
-    transform: translateY(2.5%) rotate(-5deg) scale(1.045, 0.95);
-  }
-  68%,
-  87% {
-    transform: translateY(4.5%) rotate(-5deg) scale(1.04, 0.9);
-  }
-}
-@keyframes cat-dangle {
-  0%,
-  100% {
-    transform: translateY(-8%) rotate(-7deg) scale(0.95, 1.07);
-  }
-  25% {
-    transform: translateY(-9%) rotate(1deg) scale(0.96, 1.065);
-  }
-  50% {
-    transform: translateY(-8%) rotate(7deg) scale(0.95, 1.07);
-  }
-  75% {
-    transform: translateY(-7%) rotate(-1deg) scale(0.96, 1.06);
-  }
-}
-@keyframes cat-think {
-  0%,
-  10%,
-  91%,
-  100% {
-    transform: translateY(0) rotate(0);
-  }
-  20%,
-  36% {
-    transform: translate(-1%, -1%) rotate(-7deg);
-  }
-  44% {
-    transform: translateY(1.5%) rotate(-3deg) scale(1.02, 0.98);
-  }
-  57%,
-  74% {
-    transform: translate(1%, -1%) rotate(5deg);
-  }
-  81% {
-    transform: translateY(-2%) rotate(0) scale(0.99, 1.02);
-  }
-}
-@keyframes cat-deliver {
-  0%,
-  12%,
-  85%,
-  100% {
-    transform: translateY(0) rotate(0) scale(1);
-  }
-  23% {
-    transform: translateY(2%) rotate(-3deg) scale(1.04, 0.94);
-  }
-  37% {
-    transform: translate(2%, -4%) rotate(3deg) scale(0.98, 1.04);
-  }
-  49% {
-    transform: translateY(1.5%) rotate(3deg) scale(1.025, 0.97);
-  }
-  57% {
-    transform: translateY(-1%) rotate(0);
-  }
-  65% {
-    transform: translateY(1%) rotate(2deg);
-  }
-}
-@keyframes cat-conflict {
-  0%,
-  18%,
-  82%,
-  100% {
-    transform: rotate(0);
-  }
-  30%,
-  43% {
-    transform: translateY(1%) rotate(-5deg);
-  }
-  36%,
-  49% {
-    transform: translateY(1%) rotate(5deg);
-  }
-  62%,
-  70% {
-    transform: translateY(2%) rotate(-2deg) scale(1.02, 0.97);
-  }
-}
-@keyframes cat-manifest {
-  0%,
-  100% {
-    opacity: 0.2;
-    transform: translateY(1%);
-  }
-  40%,
-  62% {
-    opacity: 0.52;
-    transform: translateY(-4%);
-  }
-}
-@keyframes tool-work {
-  0%,
-  16%,
-  56%,
-  100% {
-    transform: rotate(0);
-  }
-  27% {
-    transform: translateY(1%) rotate(-8deg);
-  }
-  38% {
-    transform: rotate(5deg);
-  }
-  73% {
-    transform: translateY(0.7%) rotate(6deg);
-  }
-  86% {
-    transform: rotate(-3deg);
-  }
-}
-@keyframes tool-think {
-  0%,
-  13%,
-  94%,
-  100% {
-    transform: rotate(0);
-  }
-  24%,
-  39% {
-    transform: rotate(4deg);
-  }
-  60%,
-  77% {
-    transform: rotate(-4deg);
-  }
-}
-@keyframes tool-dangle {
-  0%,
-  100% {
-    transform: rotate(8deg);
-  }
-  28% {
-    transform: rotate(2deg);
-  }
-  55% {
-    transform: rotate(-8deg);
-  }
-  78% {
-    transform: rotate(-2deg);
-  }
-}
-@keyframes tool-deliver {
-  0%,
-  24%,
-  90%,
-  100% {
-    transform: rotate(0);
-  }
-  42% {
-    transform: translate(1%, -1%) rotate(-7deg);
-  }
-  57% {
-    transform: rotate(4deg);
-  }
-  72% {
-    transform: rotate(-2deg);
-  }
-}
-@keyframes shadow-work {
-  0%,
-  12%,
-  55%,
-  100% {
-    transform: scale(1);
-    opacity: 0.75;
-  }
-  30%,
-  75% {
-    transform: scale(0.83);
-    opacity: 0.45;
-  }
-  39%,
-  84% {
-    transform: scale(1.08);
-    opacity: 0.9;
-  }
-}
-@keyframes shadow-hover {
-  0%,
-  100% {
-    transform: scale(0.8);
-    opacity: 0.28;
-  }
-  50% {
-    transform: scale(0.66);
-    opacity: 0.17;
-  }
-}
-@keyframes shadow-sleep {
-  0%,
-  100% {
-    transform: scale(1.07);
-  }
-  44% {
-    transform: scale(1.16);
-  }
-}
-@keyframes attention-ping {
-  0%,
-  20%,
-  79%,
-  100% {
-    transform: scale(1);
-  }
-  30% {
-    transform: translateY(-12%) rotate(8deg) scale(1.1);
-  }
-  38% {
-    transform: translateY(0) rotate(-6deg);
-  }
-  47%,
-  60% {
-    transform: rotate(0) scale(1.03);
-  }
-}
-@keyframes sleep-letter {
-  0% {
-    opacity: 0;
-    transform: translate(0, 15%) scale(0.65);
-  }
-  20% {
-    opacity: 0.85;
-  }
-  78% {
-    opacity: 0.65;
-  }
-  100% {
-    opacity: 0;
-    transform: translate(35%, -130%) scale(1.15);
-  }
-}
-@keyframes thought-dot {
-  0%,
-  75%,
-  100% {
-    opacity: 0.3;
-    transform: translateY(0);
-  }
-  30%,
-  45% {
-    opacity: 1;
-    transform: translateY(-12%);
-  }
-}
-@keyframes paper-delivery {
-  0%,
-  20% {
-    opacity: 0;
-    transform: translate(-20%, 85%) rotate(-10deg) scale(0.65);
-  }
-  33% {
-    opacity: 1;
-    transform: translate(-12%, 35%) rotate(-5deg) scale(0.9);
-  }
-  50%,
-  67% {
-    opacity: 1;
-    transform: translate(10%, -45%) rotate(6deg) scale(1);
-  }
-  85%,
-  100% {
-    opacity: 0;
-    transform: translate(20%, -100%) rotate(9deg) scale(0.85);
-  }
-}
-@keyframes paper-hesitate {
-  0%,
-  18%,
-  85%,
-  100% {
-    transform: rotate(-4deg);
-  }
-  32%,
-  45% {
-    transform: translateY(-8%) rotate(6deg);
-  }
-  38%,
-  51% {
-    transform: translateY(-8%) rotate(-6deg);
-  }
-  65% {
-    transform: translateY(4%) rotate(-4deg);
-  }
-}
-@keyframes paper-hold {
-  0%,
-  100% {
-    transform: translateY(0) rotate(-3deg);
-  }
-  35%,
-  65% {
-    transform: translateY(-9%) rotate(2deg);
-  }
-}
-@keyframes summon-ring {
-  0% {
-    transform: scale(0.75);
-    opacity: 0.05;
-  }
-  40% {
-    opacity: 0.6;
-  }
-  90%,
-  100% {
-    transform: scale(1.2);
-    opacity: 0;
-  }
-}
-@keyframes cat-release {
-  0% {
-    transform: translateY(-9%) rotate(var(--drag-lean, 0deg)) scale(0.95, 1.07);
-  }
-  40% {
-    transform: translateY(3%) rotate(0) scale(1.08, 0.88);
-  }
-  65% {
-    transform: translateY(-2%) scale(0.97, 1.035);
-  }
-  85% {
-    transform: translateY(0.5%) scale(1.02, 0.98);
-  }
-  100% {
-    transform: translateY(0) rotate(0) scale(1);
-  }
-}
-@keyframes tool-release {
-  0% {
-    transform: rotate(9deg);
-  }
-  45% {
-    transform: translateY(1%) rotate(-7deg);
-  }
-  72% {
-    transform: rotate(3deg);
-  }
-  100% {
-    transform: rotate(0);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .sprite,
-  .sprite *,
-  .sprite::before,
-  .sprite::after,
-  .sprite *::before,
-  .sprite *::after {
-    animation: none !important;
-    transition: none !important;
-  }
-  .zz i {
-    opacity: 0.75;
-  }
-  .zz i:nth-child(2) {
-    bottom: 30%;
-  }
-  .zz i:nth-child(3) {
-    bottom: 60%;
-  }
-  .pose-unborn .body-motion {
-    opacity: 0.38;
-  }
-  .pose-delivering .parcel {
-    opacity: 1;
-  }
-  .pose-unborn:after {
-    opacity: 0.5;
-  }
-}
-
-.face-expression {
-  position: absolute;
-  inset: 0;
-  display: block;
-  z-index: 1;
-  pointer-events: none;
-}
-.eye-ink {
-  position: absolute;
-  inset: 0;
-  display: block;
-}
-.eye-left {
-  --eye-x: 40.75%;
-  --skin: #faf6fb;
-}
-.eye-right {
-  --eye-x: 59.45%;
-  --skin: #fbf6fb;
-}
-.eye-skin {
-  position: absolute;
-  left: var(--eye-x);
-  top: 56.6%;
-  width: 6%;
-  height: 6.6%;
-  transform: translate(-50%, -50%);
-  background: radial-gradient(ellipse 50% 50% at center, var(--skin) 82%, transparent 100%);
-}
-.visual-stack .eye-open {
-  clip-path: ellipse(3.1% 3.5% at var(--eye-x) 56.6%);
-  transform-origin: var(--eye-x) 56.6%;
-  animation: eye-blink 6.8s linear infinite;
-  animation-delay: var(--blink-offset, 0s);
-}
-.eye-shut {
-  position: absolute;
-  left: var(--eye-x);
-  top: 55.65%;
-  width: 4.65%;
-  height: 1.9%;
-  border-bottom: calc(var(--sprite) * 0.011) solid #442d25;
-  border-radius: 0 0 50% 50%;
-  transform: translateX(-50%);
-  opacity: 0;
-  animation: lid-blink 6.8s linear infinite;
-  animation-delay: var(--blink-offset, 0s);
-}
-.pose-sleeping .eye-open {
-  animation: none;
-  opacity: 0;
-}
-.pose-sleeping .eye-shut {
-  animation: none;
-  opacity: 1;
-}
-.visual-stack .prop-motion {
-  z-index: 2;
-}
-@keyframes eye-blink {
-  0%,
-  38%,
-  41.5%,
-  78%,
-  81%,
-  83.5%,
-  86%,
   100% {
     transform: scaleY(1);
   }
-  39.2%,
-  79.2%,
-  84.5% {
-    transform: scaleY(0.08);
+  50% {
+    transform: scale(1.008, 1.025);
   }
-  40%,
+}
+@keyframes think {
+  0%,
+  68%,
+  100% {
+    transform: none;
+  }
   80%,
-  85.2% {
-    transform: scaleY(0.015);
+  87% {
+    transform: rotate(-1deg) translateY(2px);
+  }
+  94% {
+    transform: none;
   }
 }
-@keyframes lid-blink {
+@keyframes wait-user {
   0%,
-  38.8%,
-  41.4%,
-  78.8%,
-  80.9%,
-  84.1%,
-  85.9%,
+  72%,
   100% {
-    opacity: 0;
+    transform: none;
   }
-  39.5%,
-  40.3%,
-  79.5%,
-  80.2%,
-  84.8%,
-  85.3% {
-    opacity: 1;
+  82%,
+  91% {
+    transform: translateX(2px) scale(1.02);
   }
-}
-@media (prefers-reduced-motion: reduce) {
-  .visual-stack .eye-open,
-  .eye-shut {
-    animation: none !important;
-  }
-  .pose-sleeping .eye-open {
-    opacity: 0;
-  }
-  .pose-sleeping .eye-shut {
-    opacity: 1;
+  97% {
+    transform: none;
   }
 }
-.pose-working:not([data-role='worker']) .ground-shadow {
-  animation: none;
-  opacity: 0.6;
-}
-.pose-working[data-role='boss'] .body-motion {
-  animation: job-boss 5.6s ease-in-out infinite;
-}
-.pose-working[data-role='scout'] .body-motion {
-  animation: job-scout 5.4s ease-in-out infinite;
-}
-.pose-working[data-role='inspector'] .body-motion {
-  animation: job-inspector 4.8s ease-in-out infinite;
-}
-.pose-working[data-role='planner'] .body-motion {
-  animation: job-planner 6.8s ease-in-out infinite;
-}
-.pose-working[data-role='general'] .body-motion {
-  animation: job-general 3.6s ease-in-out infinite;
-}
-.pose-working[data-role='messenger'] .body-motion {
-  animation: job-messenger 5.2s ease-in-out infinite;
-}
-.pose-working[data-role='boss'] [data-part='clipboard-blue'] {
-  animation: boss-checklist 5.6s ease-in-out infinite;
-}
-.accessory[data-layer='binoculars-front'] {
-  transform-origin: 50% 56.6%;
-  transform: translate(35%, 10%) scale(0.72);
-}
-.accessory[data-layer='messenger-bag'] {
-  transform: translateX(3%);
-}
-.pose-working[data-role='messenger'] [data-part='messenger-bag'] {
-  animation: messenger-satchel 5.2s ease-in-out infinite;
-}
-.pose-working[data-role='scout'] [data-part='binoculars-front'] {
-  transform-origin: 50% 56.6%;
-  animation: scout-binoculars 5.4s ease-in-out infinite;
-}
-.pose-working[data-role='scout'] .eye-ink {
-  animation: scout-eye-occlusion 5.4s linear infinite;
-}
-.pose-working[data-role='inspector'] [data-part='clipboard-green'] {
-  animation: inspector-checklist 4.8s ease-in-out infinite;
-}
-.pose-working[data-role='planner'] [data-part='scroll'] {
-  animation: planner-scroll 6.8s ease-in-out infinite;
-}
-.pose-working[data-role='general'] [data-part='laptop'] {
-  transform-origin: 78% 80%;
-  animation: general-input 3.6s ease-in-out infinite;
-}
-
-@keyframes job-boss {
+@keyframes sleep {
   0%,
-  12%,
-  44%,
   100% {
-    transform: translateY(0) rotate(0);
+    transform: none;
   }
-  21%,
-  28% {
-    transform: rotate(-2deg);
+  45%,
+  55% {
+    transform: scaleY(1.02);
   }
-  54% {
-    transform: translateY(1.4%) scale(1.015, 0.98);
+}
+@keyframes hold-paper {
+  0%,
+  72%,
+  100% {
+    transform: none;
   }
-  64% {
-    transform: translateY(-0.8%) scale(0.995, 1.01);
+  84%,
+  90% {
+    transform: translateY(-1px);
   }
-  74%,
-  84% {
+}
+@keyframes unborn {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-2px);
+  }
+}
+@keyframes release {
+  0% {
+    transform: scale(1.035, 0.96);
+  }
+  35% {
+    transform: scale(0.99, 1.025);
+  }
+  68% {
+    transform: scale(1.01, 0.99);
+  }
+  100% {
+    transform: none;
+  }
+}
+@keyframes work-boss {
+  0%,
+  20%,
+  100% {
+    transform: none;
+  }
+  32%,
+  43% {
+    transform: rotate(-0.7deg);
+  }
+  62%,
+  73% {
+    transform: translateY(1px);
+  }
+}
+@keyframes work-worker {
+  0%,
+  18%,
+  100% {
+    transform: scaleY(0.98);
+  }
+  32%,
+  46% {
+    transform: translateY(1px);
+  }
+  62%,
+  74% {
+    transform: scaleY(0.99);
+  }
+}
+@keyframes work-scout {
+  0%,
+  20%,
+  100% {
+    transform: none;
+  }
+  32%,
+  46% {
+    transform: rotate(-1.5deg);
+  }
+  62%,
+  75% {
     transform: rotate(1.5deg);
   }
 }
-@keyframes boss-checklist {
+@keyframes work-inspector {
   0%,
-  10%,
-  48%,
+  20%,
   100% {
-    transform: rotate(0);
+    transform: none;
   }
-  22%,
-  35% {
-    transform: translate(-1%, -1.4%) rotate(-4deg);
-  }
-  60% {
-    transform: rotate(2deg);
-  }
-}
-@keyframes job-scout {
-  0%,
-  12%,
-  91%,
-  100% {
-    transform: rotate(0);
-  }
-  27%,
-  35% {
-    transform: translateX(-1%) rotate(-3deg);
-  }
-  53%,
-  62% {
-    transform: translateX(1%) rotate(3deg);
-  }
-  73% {
-    transform: translateY(-1%) rotate(0);
-  }
-}
-@keyframes scout-binoculars {
-  0%,
-  8%,
-  96%,
-  100% {
-    transform: translate(0, 0) rotate(0) scale(1);
-  }
-  14%,
-  88% {
-    transform: translate(0, -22%) rotate(0) scale(1);
-  }
-  21%,
-  80% {
-    transform: translate(-42.8%, -23.8%) rotate(0) scale(1.2222);
-  }
-  28%,
-  39% {
-    transform: translate(-42.8%, -16.2%) rotate(-1deg) scale(1.2222);
-  }
-  53%,
+  32%,
   64% {
-    transform: translate(-42.3%, -16.2%) rotate(1deg) scale(1.2222);
+    transform: translateY(1px) scaleY(0.99);
+  }
+  78% {
+    transform: none;
+  }
+}
+@keyframes work-planner {
+  0%,
+  58%,
+  100% {
+    transform: none;
+  }
+  20%,
+  43% {
+    transform: rotate(-1deg);
+  }
+  72%,
+  81% {
+    transform: translateY(1px);
+  }
+}
+@keyframes work-general {
+  0%,
+  18%,
+  100% {
+    transform: none;
+  }
+  32%,
+  44% {
+    transform: scaleY(0.985);
+  }
+  62%,
+  74% {
+    transform: scaleY(0.99);
+  }
+}
+@keyframes work-messenger {
+  0%,
+  20%,
+  100% {
+    transform: none;
+  }
+  32%,
+  64% {
+    transform: translateX(2px);
+  }
+  80% {
+    transform: none;
+  }
+}
+@keyframes work-clone {
+  0%,
+  18%,
+  100% {
+    transform: scaleY(0.99);
+  }
+  32%,
+  65% {
+    transform: none;
+  }
+  82% {
+    transform: scaleY(0.995);
+  }
+}
+
+/* Delivery: distinct poses, focused eyes, dejected rest and a one-shot happy finish. */
+.pose-landing .body-motion {
+  animation: send 2.8s ease-in-out infinite;
+}
+.pose-landing .paper {
+  animation: paper-send 2.8s ease-in-out infinite;
+}
+.pose-resolving .body-motion {
+  animation: focus 4.8s ease-in-out infinite;
+}
+.pose-resolving .eye {
+  animation: compare-gaze 4.8s ease-in-out infinite;
+}
+.resolving-left {
+  animation: paper-left 4.8s ease-in-out infinite;
+}
+.resolving-right {
+  animation: paper-right 4.8s ease-in-out infinite;
+}
+.pose-unlanded .body-motion {
+  animation:
+    slump 0.8s ease-out 1,
+    low-rest 6s ease-in-out 0.8s infinite;
+}
+.pose-unlanded > .visual-stack .paper {
+  animation: paper-drop 0.8s ease-out 1;
+}
+.pose-success .body-motion {
+  animation: finish 1.9s ease-out 1;
+}
+.pose-success .paper {
+  animation: paper-seal 1.9s ease-out 1;
+}
+.pose-success .spark {
+  animation: spark-once 1.9s ease-out 1;
+}
+@keyframes send {
+  0%,
+  100% {
+    transform: none;
+  }
+  20% {
+    transform: translateX(-2px);
+  }
+  48%,
+  70% {
+    transform: translateX(3px);
+  }
+  86% {
+    transform: translateX(1px);
+  }
+}
+@keyframes paper-send {
+  0%,
+  100% {
+    transform: none;
+  }
+  50%,
+  70% {
+    transform: translateX(7px);
+  }
+  85% {
+    transform: translateX(2px);
+  }
+}
+@keyframes focus {
+  0%,
+  18%,
+  48%,
+  76%,
+  100% {
+    transform: none;
+  }
+  30%,
+  38% {
+    transform: translateX(-1px);
+  }
+  58%,
+  66% {
+    transform: translateX(1px);
+  }
+  86% {
+    transform: translateY(1px);
+  }
+}
+@keyframes compare-gaze {
+  0%,
+  18%,
+  76%,
+  100% {
+    transform: none;
+  }
+  30%,
+  38% {
+    transform: translate(-2px, 1px);
+  }
+  58%,
+  66% {
+    transform: translate(2px, 1px);
+  }
+}
+@keyframes paper-left {
+  0%,
+  18%,
+  48%,
+  76%,
+  100% {
+    transform: none;
+  }
+  30%,
+  38% {
+    transform: translateY(-4px) rotate(-3deg);
+  }
+  58%,
+  66% {
+    transform: translateY(1px);
+  }
+}
+@keyframes paper-right {
+  0%,
+  18%,
+  48%,
+  76%,
+  100% {
+    transform: none;
+  }
+  30%,
+  38% {
+    transform: translateY(1px);
+  }
+  58%,
+  66% {
+    transform: translateY(-4px) rotate(3deg);
+  }
+}
+@keyframes slump {
+  0% {
+    transform: translateY(-6px) scaleY(1.12);
+  }
+  65% {
+    transform: scaleY(0.98);
+  }
+  100% {
+    transform: none;
+  }
+}
+@keyframes low-rest {
+  0%,
+  68%,
+  100% {
+    transform: none;
+  }
+  78% {
+    transform: rotate(-1.5deg);
+  }
+  88% {
+    transform: rotate(1.5deg);
+  }
+  96% {
+    transform: none;
+  }
+}
+@keyframes paper-drop {
+  0% {
+    transform: translateY(-18px) rotate(-4deg);
   }
   70%,
-  73% {
-    transform: translate(-42.8%, -16.2%) rotate(0) scale(1.2222);
+  100% {
+    transform: none;
   }
 }
-@keyframes scout-eye-occlusion {
-  0%,
-  25%,
-  78%,
+@keyframes finish {
+  0% {
+    transform: scaleY(0.99);
+  }
+  30%,
+  48% {
+    transform: scaleY(1.02);
+  }
+  68% {
+    transform: translateY(2px) scaleY(0.99);
+  }
+  84%,
   100% {
+    transform: none;
+  }
+}
+@keyframes paper-seal {
+  0% {
+    transform: translateY(3px);
+  }
+  38%,
+  60% {
+    transform: translateY(-2px);
+  }
+  100% {
+    transform: none;
+  }
+}
+@keyframes spark-once {
+  0%,
+  15% {
+    opacity: 0;
+  }
+  32%,
+  78% {
     opacity: 1;
   }
-  28%,
-  74% {
+  100% {
     opacity: 0;
   }
 }
-@keyframes job-inspector {
-  0%,
-  12%,
-  88%,
-  100% {
-    transform: rotate(0);
-  }
-  25%,
-  37% {
-    transform: translateY(1%) rotate(3deg);
-  }
-  48%,
-  58% {
-    transform: translateY(0.5%) rotate(-2deg);
-  }
-  69% {
-    transform: translateY(1.5%) scale(1.02, 0.975);
-  }
-  77% {
-    transform: translateY(-0.5%);
-  }
+
+/* Hand-drawn marks retain the approved placement and stay readable at small sizes. */
+.mark.effort {
+  animation: effort 4.8s ease-in-out infinite;
 }
-@keyframes inspector-checklist {
-  0%,
-  10%,
-  92%,
-  100% {
-    transform: rotate(0);
-  }
-  25%,
-  64% {
-    transform: translate(-0.5%, -2.2%) rotate(-3deg);
-  }
-  78% {
-    transform: translateY(-1%) rotate(1deg);
-  }
+.pose-working .mark.effort {
+  animation-duration: var(--work-period);
+  animation-delay: var(--phase);
 }
-@keyframes job-planner {
-  0%,
-  10%,
-  91%,
-  100% {
-    transform: rotate(0);
-  }
-  23%,
-  41% {
-    transform: translateY(1%) rotate(4deg);
-  }
-  53%,
-  65% {
-    transform: translateY(-1%) rotate(-5deg);
-  }
-  76% {
-    transform: translateY(-2%) rotate(0);
-  }
-  84% {
-    transform: translateY(0.5%) scale(1.015, 0.99);
-  }
+.mark.thinking {
+  animation: thought 5s ease-in-out infinite;
 }
-@keyframes planner-scroll {
-  0%,
-  10%,
-  93%,
-  100% {
-    transform: rotate(0) scaleY(1);
-  }
-  24%,
-  43% {
-    transform: translateY(-1%) rotate(-4deg) scaleY(1.06);
-  }
-  60%,
-  79% {
-    transform: rotate(3deg) scaleY(1.02);
-  }
+.mark.waiting {
+  animation: wait-mark 5s ease-in-out infinite;
 }
-@keyframes job-general {
-  0%,
-  12%,
-  79%,
-  100% {
-    transform: rotate(0) scale(1);
-  }
-  22%,
-  30%,
-  42%,
-  50% {
-    transform: translateY(1%) rotate(2deg) scale(1.015, 0.985);
-  }
-  26%,
-  36%,
-  46%,
-  55% {
-    transform: translateY(-0.7%) rotate(1deg);
-  }
-  66% {
-    transform: translateY(-1.5%) rotate(-1deg);
-  }
-  72% {
-    transform: translateY(0.5%) rotate(0);
-  }
+.mark.sleeping {
+  animation: sleep-bubble 6s ease-in-out infinite;
 }
-@keyframes general-input {
+.mark.sleep-z {
+  animation: sleep-z 6s ease-in-out infinite;
+}
+.mark.gloom {
+  animation: gloom 6s ease-in-out infinite;
+}
+.mark.frustration {
+  animation: frustration 6s ease-in-out infinite;
+}
+.mark.sway {
+  animation: sway 5.2s ease-in-out infinite;
+}
+.mark.send-arrow:not(.lift-arrow) {
+  animation: send-arrow 2.8s ease-in-out infinite;
+}
+.lift-arrow {
+  rotate: -90deg;
+  filter: grayscale(1) brightness(0.7);
+}
+.dark .mark:is(.sleep-z, .sway, .gloom) {
+  filter: brightness(1.55);
+}
+.dark .lift-arrow {
+  filter: grayscale(1) brightness(1.55);
+}
+@keyframes effort {
   0%,
   15%,
-  59%,
+  75%,
   100% {
-    transform: rotate(0);
+    opacity: 0.65;
   }
-  23%,
-  34%,
-  45% {
-    transform: rotate(-1.5deg) scale(1.015, 0.99);
-  }
-  28%,
+  29%,
   39%,
-  51% {
-    transform: rotate(1deg);
-  }
-  70% {
-    transform: rotate(-1deg);
-  }
-}
-@keyframes job-messenger {
-  0%,
-  12%,
-  84%,
-  100% {
-    transform: rotate(0);
-  }
-  25%,
-  43% {
-    transform: translate(2%, -1%) rotate(-4deg) scale(0.995, 1.015);
-  }
-  54% {
-    transform: translate(1%, -1.6%) rotate(2deg);
-  }
+  56%,
   66% {
-    transform: rotate(-1deg);
+    opacity: 1;
   }
 }
-@keyframes messenger-satchel {
+@keyframes thought {
   0%,
-  12%,
-  89%,
   100% {
-    transform: rotate(0);
+    transform: translateY(0);
   }
-  30%,
-  45% {
-    transform: rotate(4deg);
-  }
-  58% {
-    transform: rotate(-3deg);
-  }
-  70% {
-    transform: rotate(1deg);
+  50% {
+    transform: translateY(-2px);
   }
 }
+@keyframes wait-mark {
+  0%,
+  75%,
+  100% {
+    transform: none;
+  }
+  82%,
+  90% {
+    transform: translateY(-2px);
+  }
+}
+@keyframes sleep-bubble {
+  0%,
+  100% {
+    opacity: 0.65;
+  }
+  45%,
+  55% {
+    opacity: 1;
+  }
+}
+@keyframes sleep-z {
+  0% {
+    transform: translateY(1px);
+    opacity: 0.55;
+  }
+  55% {
+    transform: translate(1px, -2px);
+    opacity: 1;
+  }
+  100% {
+    transform: translate(2px, -4px);
+    opacity: 0.55;
+  }
+}
+@keyframes gloom {
+  0%,
+  100% {
+    opacity: 0.8;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+@keyframes frustration {
+  0%,
+  66%,
+  100% {
+    opacity: 0.7;
+  }
+  78%,
+  88% {
+    opacity: 1;
+  }
+}
+@keyframes sway {
+  0%,
+  70%,
+  100% {
+    opacity: 0.5;
+  }
+  15%,
+  35% {
+    opacity: 1;
+  }
+}
+@keyframes send-arrow {
+  0%,
+  100% {
+    transform: translateX(-2px);
+    opacity: 0.6;
+  }
+  50%,
+  72% {
+    transform: translateX(5px);
+    opacity: 1;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .pose-working .prop-motion {
-    transform: none !important;
+  .figure *,
+  .is-released .body-motion {
+    animation: none !important;
   }
-}
-
-.pose-delivering .status-pin {
-  display: none !important;
-}
-.pose-delivering[data-delivery='landing'] .parcel {
-  color: var(--brand);
-  border-color: var(--brand);
-  background: var(--brand-soft);
-  animation: paper-delivery 3.8s ease-in-out infinite;
-}
-.pose-delivering[data-delivery='resolving'] .parcel {
-  color: var(--purple);
-  border-color: var(--purple);
-  background: var(--purple-soft);
-  animation: paper-hesitate 3.8s ease-in-out infinite;
-}
-.pose-delivering[data-delivery='held'] .parcel {
-  color: var(--warning);
-  border-color: var(--warning);
-  background: var(--warning-soft);
-  animation: paper-hold 4.8s ease-in-out infinite;
-}
-.pose-delivering[data-delivery='unlanded'] .parcel {
-  color: var(--delivery-error);
-  border-color: var(--delivery-error);
-  background: var(--delivery-error-soft);
-  animation: paper-notice 5.6s ease-in-out infinite;
-}
-.pose-delivering.needs-user[data-delivery='unlanded'] .body-motion {
-  animation: cat-blocked 5.6s ease-in-out infinite;
-}
-@keyframes cat-blocked {
-  0%,
-  100% {
-    transform: translateY(1%) rotate(-2deg);
+  .work-open,
+  .blink-eye {
+    visibility: hidden;
   }
-  35%,
-  65% {
-    transform: translateY(0.2%) rotate(-2deg) scale(1.008, 1.012);
+  .work-closed {
+    visibility: visible;
   }
-}
-@keyframes paper-notice {
-  0%,
-  100% {
-    transform: rotate(-2deg);
-    box-shadow: 0 0 0 0 transparent;
-  }
-  35%,
-  65% {
-    transform: rotate(-2deg);
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--delivery-error) 12%, transparent);
-  }
-}
-
-/* At 42/54px, use one cue beside the art and keep the face and halo clear. */
-.ground-shadow {
-  top: 89%;
-  left: 21%;
-  right: 19%;
-}
-.sprite .dots {
-  top: -6%;
-  right: -18px;
-  padding: 1px 4px;
-  font-size: 10px;
-  gap: 0;
-  min-height: 13px;
-  align-items: center;
-  line-height: 1;
-}
-.sprite .zz {
-  top: 8%;
-  right: -21%;
-  width: 20%;
-  height: 22%;
-  font-size: 11px;
-}
-.sprite .zz i {
-  font-size: 1em;
-}
-.sprite .parcel {
-  left: auto;
-  right: -16px;
-  top: 21%;
-  bottom: auto;
-  width: 11px;
-  height: 14px;
-  font-size: 9px;
-}
-.sprite .eye-shut {
-  min-width: 2px;
-  min-height: 1px;
-  border-bottom-width: 1px;
 }

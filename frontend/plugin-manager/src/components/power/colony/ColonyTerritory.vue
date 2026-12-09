@@ -48,7 +48,7 @@
       <span v-if="bubble(member)" class="bubble" :class="{ 'bubble--loud': member.look === 'waiting_user' }">{{ bubble(member) }}</span>
       <!-- Each real state keeps its own artwork; one not there yet is drawn as a ghost. -->
       <FamiliarAvatar
-        :avatar="member.avatar" :look="member.look" :leader="member.leader" :dragging="held === member.id && draggingArt" :lean="dragLean"
+        :avatar="member.avatar" :profession="member.profession" :look="member.look" :leader="member.leader" :dragging="held === member.id && draggingArt" :lean="dragLean" :success-cue="member.successCue"
       />
       <span class="tag" :style="member.look === 'unborn' ? UNBORN_TAG : undefined">{{ member.name }}</span>
     </button>
@@ -99,6 +99,10 @@ export interface ColonyMember {
   id: string
   name: string
   avatar: string
+  /** The original profession of a shadow, used only for its costume. */
+  profession?: string
+  /** A newly observed successful delivery; never inferred from returning to idle. */
+  successCue?: string
   leader: boolean
   parent: string | null
   look: CatLook

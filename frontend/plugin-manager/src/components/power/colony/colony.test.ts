@@ -10,7 +10,7 @@ import ActivityFeed from './ActivityFeed.vue'
 import ColonyTerritory from './ColonyTerritory.vue'
 import type { ColonyMember, Territory } from './ColonyTerritory.vue'
 import FamiliarColony from './FamiliarColony.vue'
-import { SAID_SECONDS, describeEntry, firstSeen, ghostsOf, sceneAt, toldInFeed } from './activity'
+import { SAID_SECONDS, describeEntry, firstSeen, ghostsOf, newLandingCues, sceneAt, toldInFeed } from './activity'
 import { defaultSpots, inTerritory, intoTerritory, keepSpots, keptSpots, territorySize } from './layout'
 
 const api = vi.hoisted(() => ({
@@ -1421,5 +1421,43 @@ describe('several familiars at work in one project', () => {
     await mount(FamiliarColony)
     expect(cat('dlg-1')).toBeTruthy()
     expect(document.body.textContent).toContain(words.home.presets.messenger)
+  })
+})
+
+describe('successful delivery feedback', () => {
+  it('uses unseen landed cursors only and excludes cancellation, retention, expiry and repeated polls', () => {
+    const previous = [entry('landed', { cursor: 'e1.m0', session_id: 'old' })]
+    const current = [...previous,
+      entry('tree_discarded', { cursor: 'e2.m0' }),
+      entry('tree_kept', { cursor: 'e3.m0' }),
+      entry('tree_expired', { cursor: 'e4.m0' }),
+      entry('not_landed', { cursor: 'e5.m0' }),
+      entry('landed', { cursor: 'e6.m0', session_id: 'worker' }),
+    ]
+    expect([...newLandingCues(previous, current)]).toEqual([['worker', 'e6.m0']])
+    expect(newLandingCues(current, current).size).toBe(0)
+    expect(newLandingCues(current, current.slice(2)).size).toBe(0)
+  })
+})
+
+describe('delivery cues after an initial timeline failure', () => {
+  it('ignores recovered history, then celebrates a genuinely new successful delivery', async () => {
+    vi.useFakeTimers()
+    api.getTimelineStart.mockRejectedValueOnce({ code: 'agent_unreachable' })
+    api.getTimeline.mockReset()
+    api.getTimeline.mockResolvedValue({ entries: [entry('landed', { cursor: 'e1.m0' })], next: 'e1.m0', more: false, latest: 'e1.m0' })
+    await mount(FamiliarColony)
+    expect(byTest('timeline-error')).toBeTruthy()
+    await vi.advanceTimersByTimeAsync(15000)
+    await flush()
+    expect(byTest('timeline-error')).toBeNull()
+    expect(document.querySelector('.pose-success')).toBeNull()
+    api.getTimeline.mockResolvedValueOnce({ entries: [entry('landed', { cursor: 'e2.m0' })], next: 'e2.m0', more: false, latest: 'e2.m0' })
+    await vi.advanceTimersByTimeAsync(2000)
+    await flush()
+    expect(cat('lead')?.querySelector('.pose-success')).toBeTruthy()
+    await vi.advanceTimersByTimeAsync(2000)
+    await flush()
+    expect(cat('lead')?.querySelector('.pose-working')).toBeTruthy()
   })
 })

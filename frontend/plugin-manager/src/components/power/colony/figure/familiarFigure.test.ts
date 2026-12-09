@@ -3,14 +3,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, reactive } from 'vue'
 import type { CatLook } from '../activity'
 import FamiliarFigure from './FamiliarFigure.vue'
-
 let cleanup: (() => void) | undefined
 async function mount() {
   const state = reactive({
     avatar: 'worker',
+    profession: 'worker',
     look: 'idle' as CatLook,
     leader: false,
     dragging: false,
+    successCue: '',
   })
   const host = document.createElement('div')
   document.body.append(host)
@@ -28,67 +29,63 @@ afterEach(() => {
   cleanup = undefined
   vi.useRealTimers()
 })
-
-describe('familiar artwork', () => {
+describe('formal familiar artwork', () => {
   it.each(['landing', 'resolving'] as const)(
-    'preserves the original work animation when %s falls back to SVG',
+    'keeps work motion when %s uses the independent formal fallback',
     async (look) => {
       const { host, state } = await mount()
       state.look = look
       await nextTick()
-      expect(host.querySelector('.pose-delivering')).toBeTruthy()
       host.querySelector('img')!.dispatchEvent(new Event('error'))
       await nextTick()
-      expect(host.querySelector('svg.cat-svg')).toBeTruthy()
-      expect(host.querySelector('.figure--working')).toBeTruthy()
+      expect(host.querySelector('[data-fallback="formal"].working')).toBeTruthy()
+      expect(host.querySelector('svg')).toBeNull()
+      expect(host.querySelector('img')!.src).toContain('formal/fallback.png')
+      host.querySelector('img')!.dispatchEvent(new Event('error'))
+      await nextTick()
+      expect(host.querySelector('.silhouette')).toBeTruthy()
     }
   )
-  it('falls back to the retained SVG when an image fails, and retries for a different avatar', async () => {
+  it('retries a changed avatar and uses the formal general for unknown kinds', async () => {
     const { host, state } = await mount()
-    expect(host.querySelector('[data-layer="hardhat"]')).toBeTruthy()
     host.querySelector('img')!.dispatchEvent(new Event('error'))
     await nextTick()
-    expect(host.querySelector('svg.cat-svg')).toBeTruthy()
-    expect(host.querySelector('.figure')?.getAttribute('data-avatar')).toBe('worker')
     state.avatar = 'messenger'
     await nextTick()
-    expect(host.querySelector('svg')).toBeNull()
-    expect(host.querySelector('[data-layer="messenger-bag"]')).toBeTruthy()
+    expect(host.querySelector('[data-part="satchel"]')).toBeTruthy()
     state.avatar = 'custom-kind'
+    state.profession = ''
     await nextTick()
-    expect(host.querySelector('svg.cat-svg')).toBeTruthy()
-    expect(host.querySelector('.figure')?.getAttribute('data-avatar')).toBe('general')
+    expect(host.querySelector('[data-avatar="general"]')).toBeTruthy()
   })
-
-  it('keeps confirmation-held and incomplete delivery distinct from pointer dragging', async () => {
+  it('keeps all delivery branches separate from pointer dragging', async () => {
     const { host, state } = await mount()
-    state.look = 'held'
-    await nextTick()
-    expect(host.querySelector('.parcel')?.textContent).toBe('?')
-    expect(host.querySelector('.pose-dragging')).toBeNull()
-    state.look = 'unlanded'
-    await nextTick()
-    expect(host.querySelector('.parcel')?.textContent).toBe('!')
-    expect(host.querySelector('.needs-user')).toBeTruthy()
-    state.look = 'resolving'
-    await nextTick()
-    expect(host.querySelector('.parcel')?.textContent).toBe('↔')
-    expect(host.querySelector('.conflict')).toBeTruthy()
+    for (const look of ['landing', 'resolving', 'held', 'unlanded'] as const) {
+      state.look = look
+      await nextTick()
+      expect(host.querySelector(`[data-state="${look}"] .paper`)).toBeTruthy()
+      expect(host.querySelector('.pose-dragging')).toBeNull()
+    }
+    expect(host.querySelector('[data-part="closed-left"]')).toBeTruthy()
   })
-
-  it('returns to its latest real state after a drag release and clears the release timer on unmount', async () => {
+  it('restores the latest real state with its costume after drag and cleans timers', async () => {
     vi.useFakeTimers()
     const { host, state } = await mount()
+    state.avatar = 'shadow'
+    state.profession = 'planner'
+    state.look = 'resolving'
     state.dragging = true
     await nextTick()
     expect(host.querySelector('.pose-dragging.is-held')).toBeTruthy()
-    state.dragging = false
+    expect(host.querySelector('[data-part="planner-kit"]')).toBeTruthy()
+    expect(host.querySelector('.paper')).toBeNull()
     state.look = 'asleep'
+    state.dragging = false
     await nextTick()
-    expect(host.querySelector('.is-released')).toBeTruthy()
-    await vi.advanceTimersByTimeAsync(650)
-    expect(host.querySelector('.pose-sleeping')).toBeTruthy()
+    expect(host.querySelector('.is-released.pose-sleeping')).toBeTruthy()
+    await vi.advanceTimersByTimeAsync(480)
     expect(host.querySelector('.is-released')).toBeNull()
+    expect(host.querySelector('[data-part="planner-kit"]')).toBeTruthy()
     state.dragging = true
     await nextTick()
     state.dragging = false
@@ -96,5 +93,24 @@ describe('familiar artwork', () => {
     cleanup?.()
     cleanup = undefined
     expect(vi.getTimerCount()).toBe(0)
+  })
+  it('plays a success once per cue and interrupts it without losing the live state', async () => {
+    vi.useFakeTimers()
+    const { host, state } = await mount()
+    state.successCue = 'e1.m0'
+    await nextTick()
+    expect(host.querySelector('[data-part="happy-left"]')).toBeTruthy()
+    await vi.advanceTimersByTimeAsync(1950)
+    expect(host.querySelector('.pose-idle')).toBeTruthy()
+    state.successCue = 'e2.m0'
+    await nextTick()
+    state.dragging = true
+    await nextTick()
+    state.look = 'waiting_user'
+    state.dragging = false
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(host.querySelector('.pose-waiting')).toBeTruthy()
+    expect(host.querySelector('.pose-success')).toBeNull()
   })
 })

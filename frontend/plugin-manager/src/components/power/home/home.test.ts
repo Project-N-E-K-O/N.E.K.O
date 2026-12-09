@@ -86,7 +86,7 @@ describe('a familiar on the board', () => {
     cleanup?.()
     const bare = await mount(FamiliarCard, { card: card({ preset: 'translator', avatar: 'nothing-drawn-for-it', label: '' }) })
     expect(bare.querySelector('.title')?.textContent).toBe('translator')
-    expect(bare.querySelector('.cat')?.textContent).toBeTruthy()
+    expect(bare.querySelector('.face .figure')).toBeTruthy()
   })
 
   it.each([

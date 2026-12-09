@@ -31,7 +31,7 @@
         <tbody>
           <tr v-for="row in view.presets" :key="row.preset" :data-preset="row.preset">
             <td>
-              <span class="face" aria-hidden="true">{{ FAMILIAR_FACES[row.preset] ?? FAMILIAR_FACES.general }}</span>
+              <span class="face" aria-hidden="true"><FamiliarAvatar :avatar="row.preset" look="idle" :leader="false" /></span>
               {{ presetName(row, t, te) }}
               <span v-if="row.source === 'project'" class="tag tag--project">{{ t('power.roles.projectTemplate') }}</span>
               <span v-else-if="row.source !== 'builtin'" class="tag">{{ t('power.roles.template') }}</span>
@@ -86,7 +86,8 @@ import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getRoleModels, listProjects, setRoleModel } from '@/api/console'
 import type { RoleModelPreset, RoleModelSlot, RoleModelsView } from '@/api/console'
-import { FAMILIAR_FACES, describeConsoleError, presetName } from './powerFormat'
+import { describeConsoleError, presetName } from './powerFormat'
+import FamiliarAvatar from './colony/FamiliarAvatar.vue'
 
 /** Which model the familiars of each kind are sent to: its default, the model of whoever starts it, or a slot of the model panel. */
 const { t, te } = useI18n()
@@ -183,7 +184,7 @@ h2 { margin: 0 0 6px; font: var(--nk-type-card); letter-spacing: var(--nk-type-c
 .rows { width: 100%; border-collapse: collapse; margin-top: 8px; }
 .rows th, .rows td { text-align: left; padding: 10px 8px; border-top: 1px solid var(--nk-card-edge); vertical-align: top; }
 .rows th { font-weight: 500; font-size: var(--nk-fs-sm); color: var(--nk-ink-2); border-top: 0; }
-.face { margin-right: 4px; }
+.face { display: inline-flex; vertical-align: middle; width: 42px; height: 42px; margin-right: 4px; }
 .advice, .fallback { display: block; margin-top: 2px; }
 .fallback { color: var(--nk-warn); }
 .choice { appearance: none; font: 400 var(--nk-fs-sm) / 1.3 var(--nk-font); height: 32px; max-width: 280px; padding: 0 28px 0 12px; color: var(--nk-ink); background-color: var(--nk-surface-solid); background-image: linear-gradient(45deg, transparent 50%, var(--nk-ink-2) 50%), linear-gradient(135deg, var(--nk-ink-2) 50%, transparent 50%); background-position: right 13px center, right 8px center; background-size: 5px 5px, 5px 5px; background-repeat: no-repeat; border: var(--nk-stroke) solid var(--nk-edge); border-radius: var(--nk-r-ctl); cursor: pointer; transition: border-color var(--nk-t-base), box-shadow var(--nk-t-base); }

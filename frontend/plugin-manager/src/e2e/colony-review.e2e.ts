@@ -586,9 +586,9 @@ for (const failed of [false, true]) {
     const ghost = page.locator('[data-cat="beside:ghost"]')
     const fallback = ghost.locator('.figure')
     await expect(ghost).toHaveAttribute('data-look', 'unborn')
-    await expect(ghost.locator('svg.cat-svg')).toBeVisible()
-    await expect(fallback).toHaveCSS('opacity', '0.45')
-    await expect(fallback).toHaveCSS('filter', 'grayscale(1)')
+    await expect(ghost.locator('[data-fallback="formal"]')).toBeVisible()
+    await expect(fallback).toHaveCSS('opacity', '0.55')
+    await expect(fallback).toHaveCSS('filter', 'none')
     await expect(page.locator('[data-cat="one"] .figure')).toHaveCSS('opacity', '1')
     const request = failed
       ? page.waitForEvent('requestfailed', (request) =>
@@ -599,16 +599,16 @@ for (const failed of [false, true]) {
     if (failed) {
       await request
       await waitForPlacementSample(page)
-      await expect(ghost.locator('svg.cat-svg')).toBeVisible()
-      await expect(fallback).toHaveCSS('opacity', '0.45')
-      await expect(fallback).toHaveCSS('filter', 'grayscale(1)')
+      await expect(ghost.locator('[data-fallback="formal"]')).toBeVisible()
+      await expect(fallback).toHaveCSS('opacity', '0.55')
+      await expect(fallback).toHaveCSS('filter', 'none')
     } else {
       await expect(ghost.locator('.figure.sprite')).toBeVisible()
-      await expect(ghost.locator('.body-motion')).toHaveCSS('filter', 'grayscale(1)')
+      await expect(ghost.locator('.body-motion')).toHaveCSS('opacity', '0.55')
     }
   })
 
-  test(`figure ${failed ? 'failure keeps' : 'loading reserves'} the 42px and 54px SVG fallback`, async ({
+  test(`figure ${failed ? 'failure keeps' : 'loading reserves'} the 42px and 54px formal fallback`, async ({
     page,
   }) => {
     await setup(page, {
@@ -628,7 +628,7 @@ for (const failed of [false, true]) {
       else await route.continue()
     })
     await page.goto(`${PREVIEW_ORIGIN}/ui/`)
-    await expect(page.locator('[data-cat="one"] svg.cat-svg')).toBeVisible()
+    await expect(page.locator('[data-cat="one"] [data-fallback="formal"]')).toBeVisible()
     const before = await page
       .locator('[data-cat="one"]')
       .evaluate((el) => el.getBoundingClientRect().height)
@@ -650,8 +650,8 @@ for (const failed of [false, true]) {
     if (failed) {
       await failure
       await waitForPlacementSample(page)
-      await expect(page.locator('[data-cat="one"] svg.cat-svg')).toBeVisible()
-    } else await expect(page.locator('[data-cat="one"] .base-image')).toBeVisible()
+      await expect(page.locator('[data-cat="one"] [data-fallback="formal"]')).toBeVisible()
+    } else await expect(page.locator('[data-cat="one"] [data-layer="base"]')).toBeVisible()
     expect(
       await page.locator('[data-cat="one"]').evaluate((el) => el.getBoundingClientRect().height)
     ).toBe(before)
