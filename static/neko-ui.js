@@ -77,6 +77,10 @@
         if (typeof element._nekoFlashDone === 'function') element._nekoFlashDone();
         element.classList.remove(FLASH_CLASS, UNFLASH_CLASS);
     }
+    // 只收「点亮」那一下；「取消」那一下（is-just-unlit）照常播完
+    function endLitMoment(element) {
+        if (element && element.classList && element.classList.contains(FLASH_CLASS)) cancelFlash(element);
+    }
     // 这一页的共用弹窗（static/common_dialogs.js）是不是晴窗 / 星辉的样子：body 上带这两个类之一。
     // 独立窗口页面带 nk-standalone-page，首页和聊天窗带 nk-dialogs。脚本里只有这一份名单，common_dialogs.js 也问这里；
     // 样式那边是 neko-ui.css「共用弹窗」一节的 body:is(…)，加页面种类时两处一起改。
@@ -375,8 +379,12 @@
         return {
             element: input,
             input,
-            // 程序改值：不触发 onChange（那是给用户操作用的）
-            setChecked(value) { input.checked = !!value; },
+            // 程序改值：不触发 onChange（那是给用户操作用的）。改成关的时候点亮那一下要当场收掉：
+            // checked 变了既不改属性也不发 change，样式库自己看不到
+            setChecked(value) {
+                input.checked = !!value;
+                if (!input.checked) endLitMoment(input);
+            },
             setDisabled(disabled) { input.disabled = !!disabled; }
         };
     }
@@ -430,8 +438,12 @@
             input,
             title,
             hint,   // 没给说明时是 null
-            // 程序改值：不触发 onChange（那是给用户操作用的）
-            setChecked(value) { input.checked = !!value; },
+            // 程序改值：不触发 onChange（那是给用户操作用的）。改成没勾的时候爪印踩下去那一下当场收掉（同开关）；
+            // 用户刚取消、肉垫正在抬起来的那一下不动（保存后再同步一次状态是常见写法）
+            setChecked(value) {
+                input.checked = !!value;
+                if (!input.checked) endLitMoment(mark);
+            },
             setDisabled
         };
     }

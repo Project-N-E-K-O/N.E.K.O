@@ -2851,11 +2851,14 @@ UNLIT_SWITCH_RUN = """async (kind) => {
     const host = document.getElementById('host');
     let target;
     let flip;
-    if (kind === 'switch') {
+    let flipOff;
+    if (kind === 'switch' || kind === 'switch-set-from-code') {
         const control = NekoUI.createSwitch({ checked: false });
         host.appendChild(control.element);
         target = control.input;
         flip = () => target.click();
+        // Turned back off by the page (a save that failed, say): no change event, no attribute.
+        if (kind === 'switch-set-from-code') flipOff = () => control.setChecked(false);
     } else {
         // A legacy switch row: its own click handler flips aria-checked on the shim.
         host.innerHTML = '<div class="nk-toggle-row" id="row"><label>Row</label>'
@@ -2877,7 +2880,7 @@ UNLIT_SWITCH_RUN = """async (kind) => {
     flip();
     await wait(150);
     const litWhenOff = target.classList.contains('is-just-lit');
-    flip();
+    (flipOff || flip)();
     await frame();
     const samples = [read()];
     for (let index = 0; index < 16; index += 1) {
@@ -2890,7 +2893,7 @@ UNLIT_SWITCH_RUN = """async (kind) => {
 
 @pytest.mark.frontend
 @pytest.mark.parametrize("dark", [False, True])
-@pytest.mark.parametrize("kind", ["switch", "shim"])
+@pytest.mark.parametrize("kind", ["switch", "switch-set-from-code", "shim"])
 def test_a_switch_flipped_back_off_mid_moment_stops_lighting_up(page: Page, kind: str, dark: bool) -> None:
     _wide_host(page, dark=dark)
     page.add_style_tag(path=str(AVATAR_MENU_CSS))
@@ -2929,14 +2932,24 @@ def test_only_losing_the_lit_state_ends_a_moment(page: Page) -> None:
             const check = NekoUI.createCheck({ title: 'Topic', checked: false });
             host.appendChild(check.element);
             const mark = check.element.querySelector('.nk-pawmark');
+            const marks = () => ['is-just-lit', 'is-just-unlit'].filter((name) => mark.classList.contains(name));
             check.input.click();
             await wait(150);
             check.input.click();
+            // The page syncing the state it just saved: the paw keeps lifting.
+            check.setChecked(false);
             await frame();
-            return { stillLit, mark: ['is-just-lit', 'is-just-unlit'].filter((name) => mark.classList.contains(name)) };
+            const unticked = marks();
+            await wait(900);
+            // Unticked by the page mid-moment: the stamp stops there.
+            check.input.click();
+            await wait(150);
+            check.setChecked(false);
+            const setFromCode = marks();
+            return { stillLit, unticked, setFromCode };
         }"""
     )
-    assert result == {"stillLit": True, "mark": ["is-just-unlit"]}
+    assert result == {"stillLit": True, "unticked": ["is-just-unlit"], "setFromCode": []}
 
 
 @pytest.mark.frontend
