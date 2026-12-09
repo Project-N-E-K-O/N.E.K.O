@@ -442,7 +442,8 @@ async def test_no_dispatch_at_the_end_of_long_input_survives_truncation(server, 
     assert await host.ledger.select(lanlan_name="Lan") == []
 
 
-async def test_stop_at_the_end_of_long_input_survives_both_model_budgets(server, hosts, tmp_path):
+@pytest.mark.parametrize("stop_position", ["middle", "tail", "line"])
+async def test_stop_in_long_input_survives_both_model_budgets(server, hosts, tmp_path, stop_position):
     from config.nekopower_settings import (
         DISPATCH_TEXT_MAX_TOKENS, DISPATCH_USER_TEXT_MAX_TOKENS, TURN_CHECK_USER_TEXT_MAX_TOKENS,
     )
@@ -458,7 +459,17 @@ async def test_stop_at_the_end_of_long_input_survives_both_model_budgets(server,
     await host.ledger.transition(item.id, "working", route="plugin", plugin_id="weather", entry_id="today")
     opening = "开头的项目背景。"
     stop_instruction = f"停掉 {item.id[:6]}，这轮不要派新任务。"
-    user_text = opening + "这是跟任务有关的背景材料。" * 220 + stop_instruction
+    background = "这是跟任务有关的背景材料。"
+    if stop_position == "middle":
+        prefix = opening + background * 15
+        assert TURN_CHECK_USER_TEXT_MAX_TOKENS // 3 < count_tokens(prefix)
+        assert count_tokens(prefix + stop_instruction) <= TURN_CHECK_USER_TEXT_MAX_TOKENS
+        user_text = prefix + stop_instruction + background * 220
+    elif stop_position == "tail":
+        user_text = opening + background * 220 + stop_instruction
+    else:
+        long_line = background.rstrip("。") * 220
+        user_text = f"{opening}\n{long_line}\n{stop_instruction}\n{long_line}"
     assert count_tokens(user_text) > DISPATCH_USER_TEXT_MAX_TOKENS
 
     result = await _check(host, user_text, "好，我来停。", external_intent=0.9)
@@ -468,7 +479,6 @@ async def test_stop_at_the_end_of_long_input_survives_both_model_budgets(server,
     for prompt, label, budget in (
         (turn_prompt, "USER: ", TURN_CHECK_USER_TEXT_MAX_TOKENS),
         (stop_prompt, "REQUEST: ", DISPATCH_TEXT_MAX_TOKENS),
-        (stop_prompt, "WHAT THE USER SAID: ", DISPATCH_USER_TEXT_MAX_TOKENS),
     ):
         line = next(line for line in prompt.splitlines() if line.startswith(label))
         assert opening in line and stop_instruction.rstrip("。") in line
@@ -476,6 +486,20 @@ async def test_stop_at_the_end_of_long_input_survives_both_model_budgets(server,
     assert result.receipt.kind == "stopped"
     assert (await host.ledger.get(item.id)).status == "cancelled"
     assert [row.id for row in await host.ledger.select(lanlan_name="Lan")] == [item.id]
+    assert server.run_requests == []
+
+
+async def test_oversized_stop_clauses_are_not_reduced_to_a_partial_stop(server, hosts, tmp_path):
+    _weather(server)
+    llm = FakeDecisionLLM(turn=[{"verdict": "promised", "task": "停掉天气任务", "scope": "external"}])
+    host = _host(hosts, tmp_path, server, llm)
+    user_text = "停掉 Q7F2AB。" + "停掉另一项" * 220 + "。别派新任务。"
+
+    result = await _check(host, user_text, "好，我来停。", external_intent=0.9)
+
+    assert result.skipped == "stop_text_too_long"
+    assert llm.tiers() == []
+    assert await outbox(host) == []
     assert server.run_requests == []
 
 

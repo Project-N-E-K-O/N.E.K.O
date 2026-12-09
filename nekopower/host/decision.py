@@ -531,10 +531,13 @@ def is_capability_question(text: str) -> bool:
     return has_cue("capability_question", text)
 
 
+_TURN_CHECK_CLAUSE_SEPARATOR = re.compile(r"[\n\r。！？；，!?;,]+|(?<!\d)\.(?=\s|$)")
+
+
 def _turn_check_clauses(text: str) -> list[str]:
     for pattern in _Cues.get("turn_check_clause_break"):
         text = pattern.sub("\n", text)
-    return [part for clause in re.split(r"[\n\r。！？；，!?;,]+|(?<!\d)\.(?=\s|$)", text) if (part := clause.strip())]
+    return [part for clause in _TURN_CHECK_CLAUSE_SEPARATOR.split(text) if (part := clause.strip())]
 
 
 def is_turn_check_lookup_only(text: str) -> bool:
@@ -577,6 +580,49 @@ def forbids_turn_check_dispatch(text: str) -> bool:
 def has_turn_check_stop_cue(text: str) -> bool:
     """Allow the existing-task reader to consider a possible stop."""
     return has_cue("turn_check_stop", text)
+
+
+def bound_turn_check_stop_text(text: str, max_tokens: int) -> str:
+    """Keep the original stop and prohibition clauses together within the budget."""
+    from utils.tokenize import count_tokens
+
+    normalized = " ".join(text.split())
+    if count_tokens(normalized) <= max_tokens:
+        return normalized
+    boundaries = [0, *(match.end() for match in _TURN_CHECK_CLAUSE_SEPARATOR.finditer(text)), len(text)]
+    clauses = [text[start:end] for start, end in zip(boundaries, boundaries[1:]) if start < end]
+    required = [
+        idx for idx, clause in enumerate(clauses)
+        if has_turn_check_stop_cue(clause) or forbids_turn_check_dispatch(clause)
+    ]
+    if not required:
+        return ""
+
+    def render(indices: set[int]) -> str:
+        fragments = []
+        previous = -1
+        for idx in sorted(indices):
+            if idx > previous + 1:
+                fragments.append(" … ")
+            fragments.append(clauses[idx])
+            previous = idx
+        if previous < len(clauses) - 1:
+            fragments.append(" …")
+        return " ".join("".join(fragments).split())
+
+    selected = set(required)
+    bounded = render(selected)
+    if count_tokens(bounded) > max_tokens:
+        # Sending only some of several stop clauses could change the target.
+        return ""
+    context = [0, *(idx + offset for idx in required for offset in (-1, 1)), len(clauses) - 1]
+    for idx in dict.fromkeys(context):
+        if 0 <= idx < len(clauses) and idx not in selected:
+            candidate = render(selected | {idx})
+            if count_tokens(candidate) <= max_tokens:
+                selected.add(idx)
+                bounded = candidate
+    return bounded
 
 
 def commission_text(commission: Commission) -> str:
