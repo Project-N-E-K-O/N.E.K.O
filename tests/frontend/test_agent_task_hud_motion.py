@@ -559,3 +559,45 @@ def test_a_task_coming_while_it_closes_to_go_away_finds_it_open_as_the_user_left
     _settle(page, 2500)
     assert page.evaluate("() => window.AgentHUD._view.isOpen()") is True
     assert page.evaluate("() => localStorage.getItem('agent-task-hud-collapsed-v2')") == "false"
+
+
+@pytest.mark.frontend
+def test_resizing_ends_when_the_window_loses_focus_mid_drag(page: Page):
+    # The mouse let go in another window: the resize ends there, and the desktop shell's "dragging" mark goes.
+    _open_harness(page, collapsed=False)
+    _feed(page, [RUN_A, RUN_B])
+    grip = page.evaluate("() => { const r = document.querySelector('.nkm-grip--r').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }")
+    page.mouse.move(grip[0], grip[1])
+    page.mouse.down()
+    page.mouse.move(grip[0] + 30, grip[1], steps=3)
+    assert page.evaluate("() => document.body.classList.contains('neko-agent-hud-dragging')") is True
+    page.evaluate("() => window.dispatchEvent(new Event('blur'))")
+    assert page.evaluate("() => document.body.classList.contains('neko-agent-hud-dragging')") is False
+    width = page.evaluate("() => window.AgentHUD._view.debugPlace().w")
+    page.mouse.move(grip[0] + 90, grip[1], steps=3)
+    assert page.evaluate("() => window.AgentHUD._view.debugPlace().w") == width
+    page.mouse.up()
+
+
+@pytest.mark.frontend
+def test_the_bubble_grows_with_what_is_in_it(page: Page):
+    # A line added inside the question in the bubble (an answer not taken says so): the bubble's glass follows.
+    _open_harness(page)
+    _feed(page, [ASK_A, RUN_A])
+    _settle(page, 600)
+    before = page.evaluate("() => parseFloat(document.querySelector('.nkm-bub').style.getPropertyValue('--bh'))")
+    page.evaluate(
+        """() => {
+            const box = document.querySelector('.nkm-bub__page:not(.is-leaving) .nkh-askbox');
+            const extra = document.createElement('div');
+            extra.style.height = '48px';
+            box.appendChild(extra);
+        }"""
+    )
+    _settle(page, 900)
+    after = page.evaluate(
+        """() => ({ bh: parseFloat(document.querySelector('.nkm-bub').style.getPropertyValue('--bh')),
+                   page: document.querySelector('.nkm-bub__page:not(.is-leaving)').offsetHeight })"""
+    )
+    assert after["bh"] >= before + 40, (before, after)
+    assert abs(after["bh"] - after["page"]) <= 1, after

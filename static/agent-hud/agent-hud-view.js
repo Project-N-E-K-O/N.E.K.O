@@ -879,6 +879,10 @@
         // 气泡：全场只有一个。它不关了再开，它是挪过去的
         // =================================================================
         const B = { key: null, ckey: null, shown: false, pages: [], anims: [] };
+        // 气泡里的内容自己变了高（回答没成功多出一行提示、展开设置改动的明细）：气泡的玻璃、尾巴、外框跟着重新量
+        const pageSizes = typeof ResizeObserver === 'function'
+            ? new ResizeObserver(() => { if (!destroyed && !tr && B.shown && !st.open) syncBubble(); })
+            : null;
         const B_LEN = ['--bx', '--by', '--bw', '--bh', '--tx'];
         const B_NUM = ['--bv', '--bt', '--bcard', '--bgone'];
         function bRead() {
@@ -975,6 +979,7 @@
             el.style.width = w + 'px';
             el.style.setProperty('--pv', '0');
             bub.appendChild(el);
+            if (pageSizes) pageSizes.observe(el);
             const ph = el.offsetHeight;
             if (title) el.style.setProperty('--btitle', (title.offsetHeight + 4) + 'px');
             if (held) fillCard(askId);
@@ -985,6 +990,7 @@
                 const n = askNodes.get(p.askId), c = cards.get(p.askId);
                 if (n && p.el.contains(n)) { if (c) { relocate(n, c); fillCard(p.askId); } else n.remove(); }
             }
+            if (pageSizes) pageSizes.unobserve(p.el);
             p.el.remove();
             B.pages = B.pages.filter((x) => x !== p);
         }
@@ -2340,10 +2346,14 @@
             e.preventDefault();
             el.click();
         });
+        // 正在拖边改宽度时，收掉它的那个函数：松手、取消、指针被收走、窗口失焦（在别的窗口里松的手）都走这一个，
+        // 「正在拖」一定撤掉（桌面壳靠它决定整个窗口吃不吃鼠标）
+        let resizeEnd = null;
         function grip(el, side) {
             el.addEventListener('pointerdown', (e) => {
                 if (e.button !== 0 || !st.open || tr) return;
                 e.stopPropagation();
+                if (resizeEnd) resizeEnd();
                 try { el.setPointerCapture(e.pointerId); } catch (_) {}
                 const sx = e.clientX, w0 = st.w, x0 = st.x;
                 dragState(true);
@@ -2355,14 +2365,24 @@
                     if (side === 'l') st.x = x0 - (w - w0);
                     build();
                 };
-                const up = () => {
-                    el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); el.removeEventListener('pointercancel', up);
+                const end = () => {
+                    if (resizeEnd !== end) return;
+                    resizeEnd = null;
+                    el.removeEventListener('pointermove', move);
+                    el.removeEventListener('pointerup', end);
+                    el.removeEventListener('pointercancel', end);
+                    el.removeEventListener('lostpointercapture', end);
+                    window.removeEventListener('blur', end);
+                    try { el.releasePointerCapture(e.pointerId); } catch (_) {}
                     dragState(false);
                     save();
                 };
+                resizeEnd = end;
                 el.addEventListener('pointermove', move);
-                el.addEventListener('pointerup', up);
-                el.addEventListener('pointercancel', up);
+                el.addEventListener('pointerup', end);
+                el.addEventListener('pointercancel', end);
+                el.addEventListener('lostpointercapture', end);
+                window.addEventListener('blur', end);
             });
             el.addEventListener('dblclick', () => { if (!st.open) return; st.w = W_DEF; build(); save(); });
         }
@@ -2532,6 +2552,8 @@
                 if (tr) commit(tr.target === 'open' ? 'open' : 'closed');
             },
             destroy() {
+                if (resizeEnd) resizeEnd();
+                if (pageSizes) pageSizes.disconnect();
                 destroyed = true;
                 if (drag && drag.moved) dragState(false);
                 drag = null;
