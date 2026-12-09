@@ -51,7 +51,7 @@ function harness({ checkGate, captureGate, accepted = true, reason = 'no_speech_
     };
     vm.runInNewContext(readinessSource, { window: root, document, navigator: { mediaDevices: { enumerateDevices: async () => [], addEventListener(name,fn) { mediaEvents.set(name,fn); } } }, localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) }, crypto, AbortController, Uint8Array, Date: clock, Math, Promise }, { filename: path.join(__dirname, 'js/voice-identity-readiness.js') });
     controller = root.createVoiceIdentityReadiness(hooks);
-    return { controller, calls, elements, events, mediaEvents, hooks, root, storage, stopped: () => stopped };
+    return { controller, calls, document, elements, events, mediaEvents, hooks, root, storage, stopped: () => stopped };
 }
 test('shared microphone capture disables AGC for selected and fallback devices', async () => {
     const calls = [];
@@ -138,7 +138,7 @@ test('resource completion notice waits for confirmed readiness and closes after 
     assert.equal(h.controller.canStart(), false, 'resource completion does not replace the input test');
 });
 
-test('successful repair hides resource feedback and microphone setup after five seconds while keeping their entry buttons', async () => {
+test('successful repair folds resource details after five seconds while keeping microphone setup and maintenance accessible', async () => {
     const h = resourceNoticeHarness();
     const details = h.elements.get('voice-identity-resource-details');
     details.open = true;
@@ -151,18 +151,16 @@ test('successful repair hides resource feedback and microphone setup after five 
     const [id, timer] = h.notices()[0];
     h.timers.delete(id); timer.fn();
     assert.equal(details.open, false);
-    assert.equal(h.elements.get('voice-identity-resource-overview').hidden, true, 'the result disappears with the folded details');
-    h.controller.controls();
-    assert.equal(h.elements.get('voice-identity-resource-overview').hidden, true, 'later renders preserve the hidden result');
     assert.equal(h.elements.get('voice-identity-repair').hidden, false);
     assert.equal(h.elements.get('voice-identity-repair').disabled, false);
-    assert.equal(h.elements.get('voice-identity-input-setup').hidden, true, 'microphone controls also collapse before a trial has passed');
+    assert.equal(h.elements.get('voice-identity-input-setup').hidden, false, 'microphone controls remain ready for the un-enrolled trial flow');
+    h.elements.get('voice-identity-input-close').emit('click');
+    assert.equal(h.elements.get('voice-identity-input-setup').hidden, true, 'manual collapse hides microphone controls');
     assert.equal(h.elements.get('voice-identity-input-settings').hidden, false, 'the microphone settings entry remains available');
     h.elements.get('voice-identity-input-settings').emit('click');
     assert.equal(h.elements.get('voice-identity-input-setup').hidden, false, 'settings reopens the microphone controls');
-    assert.equal(h.elements.get('voice-identity-resource-overview').hidden, true, 'opening microphone controls does not restore old resource feedback');
     const retry = h.elements.get('voice-identity-repair').emit('click');
-    assert.equal(h.elements.get('voice-identity-resource-overview').hidden, false, 'retry immediately reveals its progress and settings');
+    assert.equal(h.elements.get('voice-identity-resource-overview').hidden, false, 'retry immediately reveals its progress');
     await retry;
     h.events.get('pagehide')();
 });
@@ -582,7 +580,7 @@ test('a late resource reservation cannot restore loading feedback after input in
     assert.equal(h.calls.some(call => call.url.endsWith('/late-feedback/cancel')), true);
 });
 
-test('resource preparation reveals input setup without starting capture; a passed trial collapses it and can be reopened', async () => {
+test('ready resources open input setup without starting capture; a passed trial collapses it and can be reopened', async () => {
     const h = harness({ requestRouter: async url => {
         if (url === '/resources') return { can_enroll: true, resources: {} };
         if (url === '/resources/operations') return { operation_id: 'setup-operation' };
@@ -597,11 +595,12 @@ test('resource preparation reveals input setup without starting capture; a passe
     assert.equal(panel.hidden, true);
     assert.equal(settings.hidden, true);
     await h.controller.refreshResources();
-    assert.equal(panel.hidden, true, 'a ready resource snapshot alone does not open microphone settings');
+    assert.equal(panel.hidden, false, 'a ready un-enrolled snapshot opens microphone setup immediately without capturing');
+    assert.equal(h.calls.some(call => call.url.includes('/audio/')), false, 'opening setup does not request input capture');
     assert.equal(h.elements.get('voice-identity-prepare').classList.contains('needs-input-setup'), true);
     await h.elements.get('voice-identity-prepare').emit('click');
     assert.equal(panel.hidden, false);
-    assert.equal(h.calls.some(call => call.url.includes('/audio/')), false, 'opening setup does not request input capture');
+    assert.equal(h.calls.some(call => call.url.includes('/audio/')), false, 're-checking resources does not request input capture');
     await h.elements.get('voice-identity-test').emit('click');
     assert.equal(panel.hidden, true);
     assert.equal(settings.hidden, false);
@@ -635,11 +634,12 @@ test('device controls wait for resource preparation so changing them cannot canc
         return {};
     } });
     const preparing = h.elements.get('voice-identity-prepare').emit('click');
-    assert.equal(h.elements.get('voice-identity-input-setup').hidden, false);
+    assert.equal(h.elements.get('voice-identity-input-setup').hidden, true);
     assert.equal(h.elements.get('voice-identity-microphone').disabled, true);
     assert.equal(h.elements.get('voice-identity-gain').disabled, true);
     gate.resolve();
     await preparing;
+    assert.equal(h.elements.get('voice-identity-input-setup').hidden, false);
     assert.equal(h.elements.get('voice-identity-microphone').disabled, false);
     assert.equal(h.elements.get('voice-identity-gain').disabled, false);
     assert.equal(h.calls.some(call => call.url.includes('/audio/')), false);
@@ -757,7 +757,7 @@ for (const failure of ['rejected', 'release', 'cancelled', 'resources']) test(`i
         captureGate.resolve();
     }
     await trial;
-    assert.equal(h.elements.get('voice-identity-input-setup').hidden, false);
+    assert.equal(h.elements.get('voice-identity-input-setup').hidden, failure === 'resources');
     assert.equal(h.elements.get('voice-identity-input-summary').hidden, true);
     assert.equal(h.controller.canStart(), false);
 });
@@ -803,7 +803,7 @@ test('fallback trial success does not promise enrollment with missing resources'
     assert.equal(h.elements.get('voice-identity-test-result').textContent, 'Input test passed.');
 });
 
-test('optional wake resources do not block enrollment and explain disabled download', async () => {
+test('optional wake resources do not block enrollment and hide disabled download clutter while wake is off', async () => {
     const h = harness({ translate: key => key, requestRouter: async url => {
         if (url === '/resources') return { can_enroll: true, wake_enabled: false, resources: { wake_model: { state: 'missing' }, wake_runtime: { state: 'missing' } } };
         if (url === '/audio/check/isolation') return { token: 'opaque-ticket', ttl_seconds: 60 };
@@ -812,16 +812,16 @@ test('optional wake resources do not block enrollment and explain disabled downl
     } });
     await h.controller.refreshResources();
     assert.equal(h.elements.get('voice-identity-download').disabled, true);
-    assert.equal(h.elements.get('voice-identity-download-help').hidden, false);
-    assert.equal(h.elements.get('voice-identity-resource-summary').textContent, 'voiceIdentity.resourcesReady');
+    assert.equal(h.elements.get('voice-identity-wake-download-group').hidden, true);
+    assert.equal(h.elements.get('voice-identity-download-help').hidden, true);
+    assert.equal(h.elements.get('voice-identity-resource-summary').textContent, 'voiceIdentity.resourcesReadyForInput');
     assert.equal(h.elements.get('voice-identity-wake-summary').textContent, 'voiceIdentity.wakeOptional');
-    assert.equal(h.elements.get('voice-identity-download-help').textContent, 'voiceIdentity.downloadNeedsWakeOn');
     await h.elements.get('voice-identity-test').emit('click');
     assert.equal(h.controller.startHintKey(), 'voiceIdentity.enrollmentReady');
     assert.equal(h.controller.canStart(), true);
 });
 
-test('repair stays visible while optional wake parts retain their own readiness hints', async () => {
+test('repair stays reachable while optional wake parts retain their own readiness hints', async () => {
     let payload;
     const h = harness({ translate: key => key, requestRouter: async url => url === '/resources' ? payload : {} });
     const ready = { state: 'ready', required: true };
@@ -835,9 +835,9 @@ test('repair stays visible while optional wake parts retain their own readiness 
     };
     const summaryGreen = () => h.elements.get('voice-identity-resource-summary').classList.contains('is-ready');
     // Fresh install: wake word off and no model downloaded.
-    assert.deepEqual(await show(false, 'missing', 'unchecked'), { repair: true, help: '', summary: 'voiceIdentity.resourcesReady', wake: 'voiceIdentity.wakeOptional' });
-    assert.deepEqual(await show(false, 'missing', 'missing'), { repair: true, help: 'voiceIdentity.downloadNeedsWakeOn', summary: 'voiceIdentity.resourcesReady', wake: 'voiceIdentity.wakeOptional' });
-    assert.deepEqual(await show(true, 'missing', 'unchecked'), { repair: true, help: '', summary: 'voiceIdentity.resourcesReady', wake: 'voiceIdentity.wakeNeedsModel' });
+    assert.deepEqual(await show(false, 'missing', 'unchecked'), { repair: true, help: '', summary: 'voiceIdentity.resourcesReadyForInput', wake: 'voiceIdentity.wakeOptional' });
+    assert.deepEqual(await show(false, 'missing', 'missing'), { repair: true, help: '', summary: 'voiceIdentity.resourcesReadyForInput', wake: 'voiceIdentity.wakeOptional' });
+    assert.deepEqual(await show(true, 'missing', 'unchecked'), { repair: true, help: '', summary: 'voiceIdentity.resourcesReadyForInput', wake: 'voiceIdentity.wakeNeedsModel' });
     // Only repair fixes this; the folded details are not the only place that says so.
     assert.deepEqual(await show(true, 'missing', 'missing'), { repair: true, help: 'voiceIdentity.downloadNeedsRuntime', summary: 'voiceIdentity.resourcesReadyWakeRepair', wake: 'voiceIdentity.wakeNeedsRepair' });
     assert.equal(summaryGreen(), false, 'a pending repair is not shown as success');
@@ -847,12 +847,12 @@ test('repair stays visible while optional wake parts retain their own readiness 
     await h.controller.refreshResources();
     assert.equal(h.elements.get('voice-identity-repair').hidden, false);
     assert.equal(h.elements.get('voice-identity-wake-summary').textContent, 'voiceIdentity.wakeNeedsModel');
-    assert.equal(h.elements.get('voice-identity-resource-summary').textContent, 'voiceIdentity.resourcesReady');
+    assert.equal(h.elements.get('voice-identity-resource-summary').textContent, 'voiceIdentity.resourcesReadyForInput');
     assert.equal(summaryGreen(), true);
     payload.wake_configured = true;
     await h.controller.refreshResources();
     assert.equal(h.elements.get('voice-identity-repair').hidden, false);
-    assert.deepEqual(await show(true, 'ready', 'unchecked'), { repair: true, help: '', summary: 'voiceIdentity.resourcesReady', wake: 'voiceIdentity.wakeNeedsResources' });
+    assert.deepEqual(await show(true, 'ready', 'unchecked'), { repair: true, help: '', summary: 'voiceIdentity.resourcesReadyForInput', wake: 'voiceIdentity.wakeNeedsResources' });
     // A configured model directory wins over the download cache: repair, not download.
     payload = { can_enroll: true, wake_enabled: true, wake_configured: true, resources: { campp: ready, silero: ready,
         wake_model: { state: 'missing', required: true }, wake_runtime: { state: 'unchecked', required: true } } };
@@ -2246,8 +2246,6 @@ test('collapsing microphone setup before trial moves guidance to Microphone sett
     const testBtn = h.elements.get('voice-identity-test');
     const summary = h.elements.get('voice-identity-resource-summary');
 
-    assert.equal(card.getAttribute('data-next-action'), 'prepare');
-    await h.elements.get('voice-identity-prepare').emit('click');
     assert.equal(card.getAttribute('data-next-action'), 'input-test');
     assert.equal(testBtn.classList.contains('nk-nudge'), true);
     assert.equal(settingsBtn.hidden, true);
@@ -2554,4 +2552,229 @@ test('syncMicSelect restores focus to trigger only when devicechange rebuilds an
     await new Promise(setImmediate);
     assert.equal(selectTrigger.focused, false);
     assert.equal(document.activeElement, otherButton);
+});
+
+test('enrolled wake-word toggle guides wake model download with sole primary nudge until ready', async () => {
+    let wakeModelState = 'missing';
+    let allowed = true;
+    const h = harness({
+        hasProfile: () => true,
+        enrollmentAllowed: () => allowed,
+        requestRouter: async url => {
+            if (url === '/resources') {
+                return {
+                    can_enroll: true,
+                    wake_enabled: true,
+                    wake_configured: false,
+                    resources: {
+                        campp: { state: 'ready', required: true },
+                        silero: { state: 'ready', required: true },
+                        noise_reduction: { state: 'ready', required: true },
+                        wake_model: { state: wakeModelState, required: true, reason: wakeModelState === 'missing' ? 'WAKE_WORD_MODEL_MISSING' : undefined },
+                        wake_runtime: { state: 'ready', required: true }
+                    }
+                };
+            }
+            return {};
+        }
+    });
+    await h.controller.refreshResources();
+    const card = h.elements.get('voice-identity-resource-card');
+    const download = h.elements.get('voice-identity-download');
+
+    assert.equal(card.getAttribute('data-next-action'), 'wake-download');
+    assert.equal(download.classList.contains('nk-btn--primary'), true);
+    assert.equal(download.classList.contains('nk-nudge'), true);
+    assert.match(h.elements.get('voice-identity-wake-summary').textContent, /Not active yet/);
+
+    allowed = false;
+    h.controller.controls();
+    assert.equal(card.getAttribute('data-next-action'), 'none');
+    assert.equal(download.classList.contains('nk-nudge'), false);
+
+    allowed = true;
+    wakeModelState = 'ready';
+    await h.controller.refreshResources();
+    assert.equal(card.getAttribute('data-next-action'), 'none');
+    assert.equal(download.classList.contains('nk-btn--primary'), false);
+    assert.equal(download.classList.contains('nk-nudge'), false);
+    assert.equal(h.elements.get('voice-identity-wake-download-group').hidden, true);
+    assert.match(h.elements.get('voice-identity-wake-summary').textContent, /Wake-word components are ready/);
+});
+
+test('resourceFeedbackIssue promotes Check resources to primary nudge with cached can_enroll and clears after retry', async () => {
+    let failRefresh = false;
+    const readyPayload = {
+        can_enroll: true,
+        wake_enabled: false,
+        wake_configured: false,
+        resources: {
+            campp: { state: 'ready', required: true },
+            silero: { state: 'ready', required: true },
+            noise_reduction: { state: 'ready', required: true },
+            wake_model: { state: 'missing', required: false },
+            wake_runtime: { state: 'ready', required: false }
+        }
+    };
+    const h = harness({
+        hasProfile: () => true,
+        requestRouter: async (url, config) => {
+            if (url === '/resources') {
+                if (failRefresh) throw new Error('temporary_resource_error');
+                return readyPayload;
+            }
+            if (url === '/resources/operations' && config && config.method === 'POST') {
+                return { operation_id: 'op-retry-1' };
+            }
+            if (url === '/resources/operations/op-retry-1/start') {
+                return { state: 'running' };
+            }
+            if (url === '/resources/operations/op-retry-1') {
+                return { state: 'succeeded', progress: 1 };
+            }
+            return {};
+        }
+    });
+
+    await h.controller.refreshResources();
+    const card = h.elements.get('voice-identity-resource-card');
+    const primarySlot = h.elements.get('voice-identity-resource-primary-slot');
+    const prepare = h.elements.get('voice-identity-prepare');
+    const repair = h.elements.get('voice-identity-repair');
+
+    assert.equal(card.getAttribute('data-resource-health'), 'ready');
+    assert.equal(card.getAttribute('data-next-action'), 'none');
+    assert.equal(primarySlot.hidden, true);
+    assert.equal(prepare.classList.contains('nk-btn--primary'), false);
+
+    // Subsequent resource check fails while cached resources still report can_enroll=true.
+    failRefresh = true;
+    await assert.rejects(() => h.controller.refreshResources(), /temporary_resource_error/);
+    assert.equal(card.getAttribute('data-resource-health'), 'issue');
+    assert.equal(card.getAttribute('data-next-action'), 'prepare');
+    assert.equal(primarySlot.hidden, false);
+    assert.equal(prepare.classList.contains('nk-btn--primary'), true);
+    assert.equal(prepare.classList.contains('nk-nudge'), true);
+    assert.equal(repair.classList.contains('nk-btn--secondary'), true);
+    assert.equal(repair.classList.contains('nk-nudge'), false);
+
+    // Retrying Check resources succeeds and restores steady maintenance state.
+    failRefresh = false;
+    await prepare.emit('click');
+    assert.equal(card.getAttribute('data-resource-health'), 'ready');
+    assert.equal(card.getAttribute('data-next-action'), 'none');
+    assert.equal(primarySlot.hidden, true);
+    assert.equal(prepare.classList.contains('nk-btn--primary'), false);
+    assert.equal(prepare.classList.contains('nk-nudge'), false);
+});
+
+test('moving focused resource actions into collapsed details transfers focus to details summary', async () => {
+    let ready = false;
+    const h = harness({
+        hasProfile: () => true,
+        requestRouter: async url => {
+            if (url === '/resources') {
+                return {
+                    can_enroll: ready,
+                    wake_enabled: false,
+                    resources: {
+                        campp: { state: ready ? 'ready' : 'unchecked', required: true },
+                        silero: { state: 'ready', required: true },
+                        noise_reduction: { state: 'ready', required: true },
+                        wake_runtime: { state: 'ready', required: false }
+                    }
+                };
+            }
+            return {};
+        }
+    });
+    const details = h.elements.get('voice-identity-resource-details');
+    const summaryEl = { focused: false, focus() { this.focused = true; } };
+    details.open = false;
+    details.querySelector = sel => (sel === 'summary' ? summaryEl : null);
+    const primarySlot = h.elements.get('voice-identity-resource-primary-slot');
+    const maintenanceSlot = h.elements.get('voice-identity-resource-maintenance-slot');
+    const actions = h.elements.get('voice-identity-resource-actions');
+    const prepare = h.elements.get('voice-identity-prepare');
+    primarySlot.appendChild = child => { child.parentElement = primarySlot; };
+    maintenanceSlot.appendChild = child => { child.parentElement = maintenanceSlot; };
+    maintenanceSlot.closest = sel => (sel === 'details' ? details : null);
+    primarySlot.closest = () => null;
+    actions.contains = node => node === prepare;
+
+    await h.controller.refreshResources();
+    assert.equal(actions.parentElement, primarySlot);
+
+    ready = true;
+    h.document.activeElement = prepare;
+    prepare.focused = false;
+    summaryEl.focused = false;
+    await h.controller.refreshResources();
+    assert.equal(actions.parentElement, maintenanceSlot);
+    assert.equal(summaryEl.focused, true);
+    assert.equal(prepare.focused, false);
+});
+
+test('managed-disabled and unchecked wake states hide download group and avoid spurious nudges', async () => {
+    let payload = {
+        can_enroll: true,
+        wake_enabled: false,
+        wake_managed: true,
+        wake_configured: false,
+        resources: {
+            campp: { state: 'ready', required: true },
+            silero: { state: 'ready', required: true },
+            noise_reduction: { state: 'ready', required: true },
+            wake_model: { state: 'missing', required: false, reason: 'WAKE_WORD_MODEL_MISSING' },
+            wake_runtime: { state: 'ready', required: false }
+        }
+    };
+    const h = harness({
+        hasProfile: () => true,
+        requestRouter: async url => (url === '/resources' ? payload : {})
+    });
+    await h.controller.refreshResources();
+    const card = h.elements.get('voice-identity-resource-card');
+    const download = h.elements.get('voice-identity-download');
+    const downloadGroup = h.elements.get('voice-identity-wake-download-group');
+
+    assert.equal(downloadGroup.hidden, true);
+    assert.equal(card.getAttribute('data-next-action'), 'none');
+    assert.equal(download.classList.contains('nk-btn--primary'), false);
+    assert.equal(download.classList.contains('nk-nudge'), false);
+
+    // Enabled wake word with cached unchecked model/runtime hides download group, surfaces Check resources
+    // into the primary slot with sole nudge, and transfers focus from a disappearing download button.
+    const primarySlot = h.elements.get('voice-identity-resource-primary-slot');
+    const maintenanceSlot = h.elements.get('voice-identity-resource-maintenance-slot');
+    const actions = h.elements.get('voice-identity-resource-actions');
+    const prepare = h.elements.get('voice-identity-prepare');
+    primarySlot.appendChild = child => { child.parentElement = primarySlot; };
+    maintenanceSlot.appendChild = child => { child.parentElement = maintenanceSlot; };
+    actions.parentElement = maintenanceSlot;
+    downloadGroup.hidden = false;
+    h.document.activeElement = download;
+    prepare.focused = false;
+
+    payload = {
+        can_enroll: true,
+        wake_enabled: true,
+        wake_managed: false,
+        wake_configured: false,
+        resources: {
+            campp: { state: 'ready', required: true },
+            silero: { state: 'ready', required: true },
+            noise_reduction: { state: 'ready', required: true },
+            wake_model: { state: 'unchecked', required: true },
+            wake_runtime: { state: 'unchecked', required: true }
+        }
+    };
+    await h.controller.refreshResources();
+    assert.equal(downloadGroup.hidden, true);
+    assert.equal(primarySlot.hidden, false);
+    assert.equal(actions.parentElement, primarySlot);
+    assert.equal(card.getAttribute('data-next-action'), 'prepare');
+    assert.equal(prepare.classList.contains('nk-btn--primary'), true);
+    assert.equal(prepare.classList.contains('nk-nudge'), true);
+    assert.equal(prepare.focused, true);
 });

@@ -698,7 +698,8 @@ watch(
 
 <style scoped>
 .plugin-detail {
-  padding: 0;
+  padding: var(--content-padding);
+  box-sizing: border-box;
 }
 
 /* Element Plus transitions every card property, including flex-grow. The
@@ -828,6 +829,10 @@ watch(
    藏侧边栏、去外壳内边距；这里藏卡片页头、主 tab 和卡片内边距，只留一个浮动胶囊
    用于退出，平时半透明，悬停或键盘聚焦时才完全显示，尽量不挡游戏。Esc 也能退出。
    全部是样式切换，iframe 不重新挂载，游戏状态不丢。 */
+.plugin-detail.plugin-detail--focus {
+  padding: 0;
+}
+
 .plugin-detail--focus > :deep(.el-card > .el-card__header) {
   display: none;
 }
@@ -1110,6 +1115,17 @@ watch(
   margin-left: auto;
 }
 
+.header-actions :deep(.el-button) {
+  max-width: 100%;
+}
+
+.header-actions :deep(.el-button > span) {
+  min-width: 0;
+  overflow-x: clip;
+  overflow-y: visible;
+  text-overflow: ellipsis;
+}
+
 .is-disabled {
   opacity: 0.5;
   cursor: not-allowed;
@@ -1153,6 +1169,16 @@ watch(
   color: var(--nk-warn);
   font-family: var(--nk-font-mono);
   letter-spacing: 0;
+}
+
+@media (max-width: 640px) {
+  .plugin-detail:not(.plugin-detail--focus) {
+    padding: var(--content-padding-compact);
+  }
+
+  .plugin-detail:not(.plugin-detail--focus) > :deep(.el-card) {
+    --el-card-padding: var(--nk-s-4);
+  }
 }
 
 </style>

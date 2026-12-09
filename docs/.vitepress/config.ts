@@ -513,19 +513,19 @@ function contributingSidebar(lang: 'en' | 'zh-CN' | 'ja') {
   const t = {
     en: {
       group: 'Contributing', overview: 'Overview', dev: 'Developer Notes',
-      test: 'Testing', code: 'Code Style', road: 'Roadmap', ai: 'AI-Assisted Dev',
+      test: 'Testing', code: 'Code Style', ui: 'UI Changes', road: 'Roadmap', ai: 'AI-Assisted Dev',
       nuitka: 'Nuitka Packaging', docs: 'Documentation Maintenance', miner: 'Natural-Expression Miner',
       dataforseo: 'DataForSEO SEO Monitoring',
     },
     'zh-CN': {
       group: '贡献指南', overview: '概览', dev: '开发者须知',
-      test: '测试', code: '代码风格', road: '路线图', ai: 'AI 辅助开发',
+      test: '测试', code: '代码风格', ui: '界面改动', road: '路线图', ai: 'AI 辅助开发',
       nuitka: 'Nuitka 打包注意事项', docs: '文档维护规范', miner: '自然表达候选挖掘器',
       dataforseo: 'DataForSEO SEO 监控',
     },
     ja: {
       group: 'コントリビュート', overview: '概要', dev: '開発者ノート',
-      test: 'テスト', code: 'コードスタイル', road: 'ロードマップ', ai: 'AI支援開発',
+      test: 'テスト', code: 'コードスタイル', ui: 'UI の変更', road: 'ロードマップ', ai: 'AI支援開発',
       nuitka: 'Nuitka パッケージング', docs: 'ドキュメント保守', miner: '自然表現候補マイナー',
       dataforseo: 'DataForSEO SEO モニタリング',
     },
@@ -546,6 +546,7 @@ function contributingSidebar(lang: 'en' | 'zh-CN' | 'ja') {
         { text: t.ai, link: `${p}/contributing/ai-assisted-dev` },
         { text: t.test, link: `${p}/contributing/testing` },
         { text: t.code, link: `${p}/contributing/code-style` },
+        { text: t.ui, link: `${p}/contributing/ui-changes` },
         { text: t.docs, link: `${p}/contributing/documentation` },
         { text: t.nuitka, link: `${p}/contributing/nuitka-packaging` },
         ...maintainerTools,

@@ -55,7 +55,7 @@ const deliveringIds = ref<string[]>([])
 let turn = 0
 
 const waiting = computed(() => trees.value.filter(item => (
-  ['held', 'unlanded', 'kept'].includes(item.state) || deliveringIds.value.includes(item.id)
+  ['held', 'unlanded', 'kept', 'pr_open'].includes(item.state) || deliveringIds.value.includes(item.id)
 )))
 // How many a project may have; unknown until read (a service from before it says nothing of it).
 const most = ref(0)

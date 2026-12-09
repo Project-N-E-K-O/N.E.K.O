@@ -23,10 +23,8 @@
               v-for="section in groupedActions"
               :key="section.key"
               class="context-menu__section"
-              :class="`context-menu__section--${section.tone}`"
             >
               <div class="context-menu__section-label">
-                <span class="context-menu__section-dot" />
                 {{ section.label }}
               </div>
               <button
@@ -46,12 +44,11 @@
                 @mouseenter="focusAction(item.index)"
                 @click="handleSelect(item.action)"
               >
-                <span class="context-menu__icon" :class="`context-menu__icon--${item.action.sectionTone}`">
+                <span class="context-menu__icon" aria-hidden="true">
                   <el-icon><component :is="resolveActionIcon(item.action)" /></el-icon>
                 </span>
                 <span class="context-menu__content">
-                  <span class="context-menu__label">{{ item.action.label }}</span>
-                  <span v-if="item.action.danger" class="context-menu__hint">!</span>
+                  <span class="context-menu__label nk-capbox">{{ item.action.label }}</span>
                 </span>
               </button>
             </div>
@@ -145,7 +142,7 @@ async function syncPosition() {
   await nextTick()
   const menuRect = menuRef.value?.getBoundingClientRect()
   const padding = 12
-  const menuWidth = menuRect?.width ?? 220
+  const menuWidth = menuRect?.width ?? 200
   const menuHeight = menuRect?.height ?? 0
 
   const maxLeft = Math.max(padding, window.innerWidth - menuWidth - padding)
@@ -321,10 +318,12 @@ onBeforeUnmount(() => {
 
 .context-menu {
   position: fixed;
-  width: min(244px, calc(100vw - 24px));
-  padding: var(--nk-s-2);
+  min-width: 184px;
+  width: max-content;
+  max-width: min(224px, calc(100vw - 24px));
+  padding: 6px;
   border: var(--nk-stroke) solid var(--nk-line-strong);
-  border-radius: var(--nk-r-card);
+  border-radius: var(--nk-r-ctl);
   background: var(--nk-surface-solid);
   background-image: none;
   box-shadow: var(--nk-shadow-2);
@@ -335,75 +334,55 @@ onBeforeUnmount(() => {
 }
 
 .context-menu__section {
-  padding: var(--nk-s-1) 3px;
+  padding: 2px 0;
 }
 
 .context-menu__section + .context-menu__section {
-  margin-top: 5px;
-  padding-top: 7px;
+  margin-top: 4px;
+  padding-top: 6px;
   border-top: 1px solid var(--nk-line);
 }
 
-.context-menu__section-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: var(--nk-r-pill);
-  background: var(--nk-primary);
-  opacity: 0.78;
-}
-
-.context-menu__section--mint .context-menu__section-dot {
-  background: var(--nk-dot-ok);
-}
-
-.context-menu__section--sky .context-menu__section-dot {
-  background: var(--nk-ink-3);
-}
-
 .context-menu__section-label {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 2px 7px 6px;
-  font-size: var(--nk-fs-xs);
-  font-weight: 500;
-  letter-spacing: calc(var(--nk-ls, 1) * .08em);
-  color: var(--nk-ink-2);
-  text-transform: uppercase;
+  padding: 2px 10px 4px;
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  color: var(--nk-ink-3);
 }
 
 .context-menu__item {
   width: 100%;
-  border: 1px solid transparent;
+  border: 0;
   border-radius: var(--nk-r-row);
-  padding: 6px 7px;
+  padding: 7px 10px;
   background: transparent;
   color: var(--nk-ink);
   text-align: left;
   cursor: pointer;
-  display: grid;
-  grid-template-columns: 28px minmax(0, 1fr);
+  display: flex;
   align-items: center;
-  gap: var(--nk-s-2);
+  gap: 10px;
   transition:
     background-color var(--nk-t-fast) var(--nk-ease),
-    border-color var(--nk-t-fast) var(--nk-ease),
     color var(--nk-t-fast) var(--nk-ease),
-    box-shadow var(--nk-t-fast) var(--nk-ease),
     transform var(--nk-t-fast) var(--nk-ease);
 }
 
 .context-menu__item + .context-menu__item {
-  margin-top: var(--nk-s-1);
+  margin-top: 2px;
 }
 
 .context-menu__item:hover,
 .context-menu__item:focus-visible,
 .context-menu__item--active {
-  border-color: transparent;
   background: var(--nk-primary-soft);
-  box-shadow: var(--nk-hover-ring);
+  color: var(--nk-ink);
   outline: none;
+}
+
+.context-menu__item:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: -2px;
 }
 
 .context-menu__item:active:not(:disabled) {
@@ -411,49 +390,49 @@ onBeforeUnmount(() => {
 }
 
 .context-menu__icon {
-  width: 28px;
-  height: 28px;
-  border-radius: var(--nk-r-row);
+  width: 16px;
+  height: 16px;
+  flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--nk-primary-ink);
-  background: var(--nk-primary-soft);
-}
-
-.context-menu__icon--mint {
-  color: var(--nk-ok);
-  background: var(--nk-ok-soft);
-}
-
-.context-menu__icon--sky {
+  font-size: 16px;
   color: var(--nk-ink-2);
-  background: var(--nk-surface-sunken);
+  background: transparent;
+  border-radius: 0;
+  transition: color var(--nk-t-fast) var(--nk-ease);
+}
+
+.context-menu__item:hover .context-menu__icon,
+.context-menu__item:focus-visible .context-menu__icon,
+.context-menu__item--active .context-menu__icon {
+  color: var(--nk-primary-ink);
 }
 
 .context-menu__content {
   min-width: 0;
+  flex: 1 1 auto;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--nk-s-2);
 }
 
 .context-menu__item--danger {
   color: var(--nk-danger);
 }
 
-.context-menu__item--danger .context-menu__icon {
+.context-menu__item--danger .context-menu__icon,
+.context-menu__item--danger:hover .context-menu__icon,
+.context-menu__item--danger:focus-visible .context-menu__icon,
+.context-menu__item--danger.context-menu__item--active .context-menu__icon {
   color: var(--nk-danger);
-  background: var(--nk-danger-soft);
+  background: transparent;
 }
 
 .context-menu__item--danger:hover,
 .context-menu__item--danger:focus-visible,
 .context-menu__item--danger.context-menu__item--active {
-  border-color: transparent;
   background: var(--nk-danger-soft);
-  box-shadow: none;
+  color: var(--nk-danger-hover-ink, var(--nk-danger));
 }
 
 .context-menu__item--disabled,
@@ -464,34 +443,19 @@ onBeforeUnmount(() => {
 
 .context-menu__item--disabled:hover,
 .context-menu__item:disabled:hover {
-  border-color: transparent;
   background: transparent;
   transform: none;
-  box-shadow: none;
 }
 
 .context-menu__label {
   display: block;
-  font: 500 var(--nk-fs-sm) / 1.35 var(--nk-font);
+  min-width: 0;
+  font: 500 var(--nk-fs-md) / 1.35 var(--nk-font);
   letter-spacing: var(--nk-type-hint-track);
-  overflow: hidden;
+  overflow-x: clip;
+  overflow-y: visible;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.context-menu__hint {
-  min-width: 18px;
-  height: 18px;
-  border-radius: var(--nk-r-pill);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--nk-danger);
-  background: var(--nk-danger-soft);
-  font-family: var(--nk-font-num);
-  font-size: var(--nk-fs-xs);
-  font-weight: 500;
-  letter-spacing: 0;
 }
 
 .context-menu-fade-enter-active,

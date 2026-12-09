@@ -28,7 +28,15 @@
         v-if="tree.state !== 'kept'" size="small" :loading="busy === 'keep'" :disabled="busy !== ''" data-testid="tree-keep" @click="keep"
       >{{ t('power.trees.keep') }}</el-button>
     </div>
-    <p v-if="note" class="muted" role="status" data-testid="tree-note">{{ note }}<a v-if="prUrl" :href="prUrl" target="_blank" rel="noopener noreferrer" class="pr-link" data-testid="tree-pr-link">{{ prUrl }}</a></p>
+    <div v-else-if="tree.state === 'pr_open'" class="buttons">
+      <el-button size="small" :loading="busy === 'open'" :disabled="busy !== ''" data-testid="tree-open" @click="open">{{ t('power.trees.open') }}</el-button>
+      <el-button size="small" :loading="busy === 'keep'" :disabled="busy !== ''" data-testid="tree-stop-pr-waiting" @click="keep">
+        {{ t('power.trees.stopPrWaiting') }}
+      </el-button>
+    </div>
+    <p v-if="note || prLink" class="muted" :role="note ? 'status' : undefined" data-testid="tree-note">
+      {{ note }}<a v-if="prLink" :href="prLink" target="_blank" rel="noopener noreferrer" class="pr-link" data-testid="tree-pr-link">{{ prLink }}</a>
+    </p>
     <p v-if="error" class="error" role="alert" data-testid="tree-error">{{ error }}</p>
 
     <el-dialog v-model="delivering" :title="t(deliverMode === 'pr' ? 'power.trees.deliverPrTitle' : 'power.trees.deliverBranchTitle')" width="480px" append-to-body>
@@ -92,6 +100,10 @@ const { t, te } = useI18n()
 const busy = ref('')
 const note = ref('')
 const prUrl = ref('')
+const prLink = computed(() => {
+  const reviewingUrl = props.tree.state === 'pr_open' ? props.tree.pr_url : undefined
+  return prUrl.value || (reviewingUrl && /^https?:\/\//i.test(reviewingUrl) ? reviewingUrl : '')
+})
 const error = ref('')
 const discarding = ref(false)
 const delivering = ref(false)

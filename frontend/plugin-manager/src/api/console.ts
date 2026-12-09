@@ -358,7 +358,7 @@ export interface BoardCard {
 }
 
 /** Where a git worktree stands: `held`, `unlanded` and `kept` are the user's to decide on. */
-export type TreeState = 'making' | 'active' | 'landing' | 'resolving' | 'held' | 'unlanded' | 'kept' | (string & {})
+export type TreeState = 'making' | 'active' | 'landing' | 'resolving' | 'held' | 'unlanded' | 'kept' | 'pr_open' | (string & {})
 
 /** A git worktree a familiar works in, as its card has it. */
 export interface BoardTree {
@@ -379,6 +379,7 @@ export interface BoardTree {
   project_dir: string
   commission_id: string | null
   pr_target?: { remote: string; base_branch: string; repository: string }
+  pr_url?: string
 }
 
 /** A git worktree on record, as the list of them has it. */

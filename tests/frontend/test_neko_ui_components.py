@@ -2886,3 +2886,146 @@ def test_hover_brightens_without_moving_and_press_does_not_reshape(page: Page) -
     assert hovered == {"transform": "none", "filter": "brightness(1.06)", "radius": "20px"}
     assert pressed["transform"] == "matrix(0.97, 0, 0, 0.97, 0, 0)"
     assert pressed["radius"] == "20px"
+
+
+# Mirrors the global rules in static/css/dark-mode.css that a multi-line text box must beat.
+LEGACY_GLOBAL_TEXTAREA_CSS = """
+[data-theme="dark"] textarea:focus-visible { outline: 2px solid #4aa3df; box-shadow: 0 0 0 4px rgba(74, 163, 223, 0.25); }
+[data-theme="dark"] .modal-input { background: #1a1a1a; color: #e0e0e0; border-color: #777; }
+[data-theme="dark"] .modal-input:focus { border-color: #4aa3df; box-shadow: 0 0 0 3px rgba(74, 163, 223, 0.15); }
+"""
+
+
+@pytest.mark.frontend
+def test_text_area_follows_its_text_and_reports_only_user_edits(page: Page) -> None:
+    _install(page)
+    page.evaluate(
+        """() => {
+            window.__inputs = [];
+            window.__commits = [];
+            const control = NekoUI.createTextArea({
+                value: 'one line',
+                ariaLabel: 'Intro',
+                placeholder: 'A few words',
+                onInput: (value) => window.__inputs.push(value),
+                onCommit: (value) => window.__commits.push(value),
+            });
+            control.input.id = 'probe';
+            window.__control = control;
+            document.getElementById('host').appendChild(control.element);
+        }"""
+    )
+    read = """() => {
+        const node = document.getElementById('probe');
+        const cs = getComputedStyle(node);
+        return {
+            height: node.getBoundingClientRect().height, lineHeight: parseFloat(cs.lineHeight),
+            maxHeight: parseFloat(cs.maxHeight), scrolls: node.scrollHeight > node.clientHeight + 1,
+        };
+    }"""
+    shape = page.evaluate(
+        """() => {
+            const node = document.getElementById('probe');
+            const cs = getComputedStyle(node);
+            return {
+                same: window.__control.element === window.__control.input, tag: node.tagName, classes: node.className,
+                rows: node.rows, label: node.getAttribute('aria-label'), placeholder: node.placeholder,
+                resize: cs.resize, radius: cs.borderTopLeftRadius, width: node.getBoundingClientRect().width,
+                grows: CSS.supports('field-sizing', 'content'),
+            };
+        }"""
+    )
+    assert shape == {
+        "same": True, "tag": "TEXTAREA", "classes": "nk-textarea", "rows": 4, "label": "Intro",
+        "placeholder": "A few words", "resize": "none", "radius": "14px", "width": 240, "grows": True,
+    }
+
+    # One line of text still gives four lines of room: 4 lines + 12px padding and 1.5px edge on each side.
+    short = page.evaluate(read)
+    assert short["height"] == pytest.approx(4 * short["lineHeight"] + 27, abs=0.6)
+    assert short["scrolls"] is False
+
+    # Set from the program: grows with the text, no callbacks.
+    page.evaluate("() => window.__control.setValue(Array.from({ length: 7 }, (_, i) => 'line ' + i).join('\\n'))")
+    medium = page.evaluate(read)
+    # (the browser snaps the height it derives from the text to whole pixels, hence the looser bound)
+    assert medium["height"] == pytest.approx(7 * medium["lineHeight"] + 27, abs=1.5)
+    assert medium["scrolls"] is False
+
+    # Past the cap it stops growing and scrolls inside instead.
+    page.evaluate("() => window.__control.setValue(Array.from({ length: 60 }, (_, i) => 'line ' + i).join('\\n'))")
+    tall = page.evaluate(read)
+    assert tall["height"] == pytest.approx(tall["maxHeight"], abs=0.6)
+    assert tall["scrolls"] is True
+    assert page.evaluate("() => [window.__inputs.length, window.__commits.length]") == [0, 0]
+
+    # A person typing: one onInput per edit, one onCommit when the caret leaves, Enter is a new line.
+    page.evaluate("() => window.__control.setValue('')")
+    page.locator("#probe").click()
+    page.keyboard.type("ab")
+    page.keyboard.press("Enter")
+    page.keyboard.type("c")
+    assert page.evaluate("() => window.__inputs") == ["a", "ab", "ab\n", "ab\nc"]
+    assert page.evaluate("() => window.__commits") == []
+    page.evaluate("() => document.getElementById('probe').blur()")
+    assert page.evaluate("() => window.__commits") == ["ab\nc"]
+    assert page.evaluate("() => window.__control.getValue()") == "ab\nc"
+
+    state = page.evaluate(
+        """() => {
+            const node = document.getElementById('probe');
+            window.__control.setInvalid(true);
+            const invalid = [node.classList.contains('is-error'), node.getAttribute('aria-invalid')];
+            window.__control.setInvalid(false);
+            const valid = [node.classList.contains('is-error'), node.getAttribute('aria-invalid')];
+            window.__control.setDisabled(true);
+            return { invalid, valid, disabled: node.disabled };
+        }"""
+    )
+    assert state == {"invalid": [True, "true"], "valid": [False, None], "disabled": True}
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("dark", [False, True])
+def test_text_area_keeps_its_look_under_legacy_dark_mode_rules(page: Page, dark: bool) -> None:
+    page.set_content("<main id='host' style='width:240px;padding:20px'></main>")
+    if dark:
+        page.evaluate("document.documentElement.setAttribute('data-theme', 'dark')")
+    # Same order as the templates: legacy global rules first, components after.
+    page.add_style_tag(content=LEGACY_GLOBAL_TEXTAREA_CSS)
+    page.add_style_tag(path=str(NEKO_UI_CSS))
+    page.add_script_tag(path=str(NEKO_UI))
+    # An existing text area that only gets the class (and also carries the shared dialog's input class).
+    tokens = page.evaluate(
+        """() => {
+            const node = document.createElement('textarea');
+            node.id = 'probe';
+            node.className = 'modal-input nk-textarea';
+            node.value = 'hello';
+            document.getElementById('host').appendChild(node);
+            const probe = document.createElement('div');
+            document.body.appendChild(probe);
+            const read = (name) => { probe.style.color = `var(${name})`; return getComputedStyle(probe).color; };
+            const out = { surface: read('--nk-surface-solid'), ink: read('--nk-ink'), primary: read('--nk-primary'), soft: read('--nk-primary-soft') };
+            probe.remove();
+            return out;
+        }"""
+    )
+    read = """() => {
+        const cs = getComputedStyle(document.getElementById('probe'));
+        return { bg: cs.backgroundColor, color: cs.color, edge: cs.borderTopColor, outline: cs.outlineStyle, shadow: cs.boxShadow };
+    }"""
+    rest = page.evaluate(read)
+    assert rest["bg"] == tokens["surface"]
+    assert rest["color"] == tokens["ink"]
+    assert rest["shadow"] == "none"
+
+    # Keyboard focus: the edge turns the theme's primary colour with a soft ring, and no outline is drawn on top.
+    page.keyboard.press("Tab")
+    page.wait_for_timeout(500)
+    focused = page.evaluate(read)
+    assert page.evaluate("() => document.activeElement.id === 'probe' && document.activeElement.matches(':focus-visible')")
+    assert focused["edge"] == tokens["primary"]
+    assert focused["outline"] == "none"
+    assert focused["shadow"].startswith(tokens["soft"]) and focused["shadow"].endswith("0px 0px 0px 4px")
+    assert "74, 163, 223" not in focused["shadow"] and "74, 163, 223" not in focused["edge"]

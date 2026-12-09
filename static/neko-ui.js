@@ -76,6 +76,15 @@
         if (typeof element._nekoFlashDone === 'function') element._nekoFlashDone();
         element.classList.remove(FLASH_CLASS, UNFLASH_CLASS);
     }
+    // 这一页的共用弹窗（static/common_dialogs.js）是不是晴窗 / 星辉的样子：body 上带这两个类之一。
+    // 独立窗口页面带 nk-standalone-page，首页和聊天窗带 nk-dialogs。脚本里只有这一份名单，common_dialogs.js 也问这里；
+    // 样式那边是 neko-ui.css「共用弹窗」一节的 body:is(…)，加页面种类时两处一起改。
+    const STELLAR_DIALOG_BODY_CLASSES = ['nk-standalone-page', 'nk-dialogs'];
+    function usesStellarDialogs() {
+        const classList = typeof document !== 'undefined' && document.body ? document.body.classList : null;
+        if (!classList || typeof classList.contains !== 'function') return false;
+        return STELLAR_DIALOG_BODY_CLASSES.some((name) => classList.contains(name));
+    }
     function playMoment(element, className) {
         if (!element || !element.classList || !element.isConnected) return;
         if (typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
@@ -280,12 +289,8 @@
                 if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(() => window.requestAnimationFrame(verifySeg));
                 else setTimeout(verifySeg, 40);
             } else {
-                const isStandalonePage = !!(
-                    document.body
-                    && document.body.classList
-                    && document.body.classList.contains('nk-standalone-page')
-                );
-                const primarySelector = isStandalonePage
+                // 共用弹窗（common_dialogs.js）的主按钮：只有弹窗是晴窗 / 星辉样子的页面才点亮
+                const primarySelector = usesStellarDialogs()
                     ? '.nk-btn--primary, .nk-starcorner, .modal-btn-primary'
                     : '.nk-btn--primary, .nk-starcorner';
                 const btn = target.closest(primarySelector);
@@ -1723,6 +1728,61 @@
         };
     }
 
+    // ── 多行输入框 ──────────────────────────────────────────
+    // 要用户写一段话的地方（自我介绍、备注）。就是一个带 nk-textarea 的 <textarea>：和单行输入框同一种描边、圆角和聚焦光圈，
+    // 没有浏览器自带的拖动把手，高度跟着内容走（最少四行），写多了在框里滚动。现成的 <textarea> 直接加 nk-textarea 这个类也行。
+    // rows：不认「高度跟内容走」的旧内核按它定高，默认 4。maxLength、placeholder、ariaLabel 的写法同单行输入框。
+    // onInput(value)：每敲一下；onCommit(value)：光标离开时，值和上次交出去的不一样才调。回车是换行，不交值。
+    // 返回 { element, input, getValue, setValue, setInvalid, setDisabled }；element 和 input 是同一个节点；程序改值不触发回调。
+    function createTextArea(options) {
+        const opts = options || {};
+        const input = document.createElement('textarea');
+        input.className = 'nk-textarea';
+        addClasses(input, opts.className);
+        input.rows = Number.isFinite(opts.rows) && opts.rows > 0 ? opts.rows : 4;
+        input.spellcheck = false;
+        if (opts.id) input.id = opts.id;
+        if (opts.maxLength) input.maxLength = opts.maxLength;
+        const placeholder = translate(opts.placeholderKey, opts.placeholder);
+        if (placeholder) input.placeholder = placeholder;
+        if (opts.placeholderKey) input.setAttribute('data-i18n-placeholder', opts.placeholderKey);
+        const ariaLabel = translate(opts.ariaLabelKey, opts.ariaLabel);
+        if (ariaLabel) input.setAttribute('aria-label', ariaLabel);
+        if (opts.ariaLabelKey) input.setAttribute('data-i18n-aria', opts.ariaLabelKey);
+
+        const read = () => input.value;
+        const write = (value) => {
+            input.value = value === null || value === undefined ? '' : String(value);
+        };
+        write(opts.value);
+        let committed = read();
+        input.addEventListener('input', () => {
+            if (typeof opts.onInput === 'function') opts.onInput(read(), input);
+        });
+        input.addEventListener('blur', () => {
+            const value = read();
+            if (value === committed) return;
+            committed = value;
+            if (typeof opts.onCommit === 'function') opts.onCommit(value, input);
+        });
+
+        const setInvalid = (invalid) => {
+            input.classList.toggle('is-error', !!invalid);
+            if (invalid) input.setAttribute('aria-invalid', 'true');
+            else input.removeAttribute('aria-invalid');
+        };
+        const setDisabled = (disabled) => { input.disabled = !!disabled; };
+        setDisabled(!!opts.disabled);
+        return {
+            element: input,
+            input,
+            getValue: read,
+            setValue(value) { write(value); committed = read(); },
+            setInvalid,
+            setDisabled
+        };
+    }
+
     // ── 折叠组 ──────────────────────────────────────────────
     // 很少动的一组设置先收着：一行标题（名字、可选的一句说明、右边一个小箭头），点了在下面展开 body。
     // 标题是一个真的 <button>（aria-expanded），键盘和读屏是浏览器自带的。往 body 里放行就行。
@@ -2046,6 +2106,7 @@
     }
 
     window.NekoUI = {
+        usesStellarDialogs,
         icon,
         createSwitch,
         createCheck,
@@ -2057,6 +2118,7 @@
         createTrack,
         createSelect,
         createField,
+        createTextArea,
         createDisclosure,
         createKeyRecorder,
         createMeter,

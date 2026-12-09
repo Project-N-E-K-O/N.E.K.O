@@ -400,7 +400,7 @@ def test_hidden_electron_chat_retires_minimized_and_compact_follow_targets():
 def test_electron_chat_loads_interpage_before_react_chat_for_desktop_cat1_sync():
     source = _read(CHAT_TEMPLATE_PATH)
 
-    assert 'class="electron-chat-window subtitle-web-host"' in source
+    assert 'class="electron-chat-window subtitle-web-host nk-dialogs"' in source
     assert source.index('/static/app/app-interpage') < source.index('/static/app/app-react-chat-window')
     assert '/static/app/app-interpage/bootstrap-resources-and-model-reload.js?v={{ static_asset_version }}' in source
 

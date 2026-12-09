@@ -441,6 +441,17 @@ SYSTEM_NOTIFICATION_EVENT_PASSIVE = {
     'pt': '======[Aviso do sistema] Mensagem de {source}======\n',
 }
 
+PLUGIN_CALLBACK_GUIDANCE = {
+    'zh': '======[系统通知] 提及插件内容时，可参考它提供的事实、背景和表达建议，用自己的口吻组织语言。必要的名称、数字和按钮文字可原样引用。插件指定的台词请自行转述。======',
+    'zh-TW': '======[系統通知] 提及外掛內容時，可參考它提供的事實、背景和表達建議，用自己的口吻組織語言。必要的名稱、數字和按鈕文字可原樣引用。外掛指定的台詞請自行轉述。======',
+    'en': '======[System Notice] When mentioning plugin content, consider its facts and suggestions and speak in your own voice. Quote names, numbers, and button labels as needed. Paraphrase any lines the plugin asks you to recite.======',
+    'ja': '======[システム通知] プラグインの内容に言及する際は、事実や表現の提案を参考に、自分の口調で話してください。名前・数字・ボタン名は必要に応じて正確に引用できます。プラグインが指定した台詞は言い換えてください。======',
+    'ko': '======[시스템 알림] 플러그인 내용을 언급할 때는 사실과 표현 제안을 참고해 자신의 말투로 말하세요. 이름, 숫자, 버튼 문구는 필요할 때 그대로 인용하세요. 플러그인이 지정한 대사는 자신의 말로 바꿔 전하세요.======',
+    'ru': '======[Системное уведомление] Упоминая материал плагина, учитывай его факты и советы и говори в своей манере. При необходимости точно цитируй названия, числа и подписи кнопок. Заданные плагином реплики передавай своими словами.======',
+    'es': '======[Aviso del sistema] Al mencionar el contenido del complemento, considera sus hechos y sugerencias y usa tu propia voz. Cita nombres, números y textos de botones cuando haga falta. Reformula las frases que el complemento te pida recitar.======',
+    'pt': '======[Aviso do sistema] Ao mencionar o conteúdo do plugin, considere os fatos e sugestões e fale do seu jeito. Cite nomes, números e textos de botões quando necessário. Reformule as falas que o plugin pedir para ler.======',
+}
+
 # -- Backward-compatible aliases --
 # Old names kept so references to them keep resolving. New code uses the
 # TASK_/EVENT_ prefixes above to expose origin explicitly. No code or test in

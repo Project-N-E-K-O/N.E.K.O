@@ -7,8 +7,8 @@
    版面材质严格按总纲 docs/design/ui-overhaul/00-design-language.md 规矩 5：
    - 独立整页：主体为冰晶 / 暗玻璃（--nk-glass-ice + 视口级折光图，不随滚动截断）；
    - 页头标题栏：晴空 / 夜空玻璃（--nk-glass-sky + 两成折光图，文字自动切 --nk-ink-sky 组）；
-   - 窗口控制条与 common_dialogs 模态弹窗全部接入 --nk-* 变量，同时保留 Theme Studio 的
-     --nts-topbar-* 覆盖点；
+   - 窗口控制条接入 --nk-* 变量，同时保留 Theme Studio 的 --nts-topbar-* 覆盖点；
+   - 共用弹窗（common_dialogs.js）的样子不在这里：它和首页、聊天窗共用一套，写在 neko-ui.css 的「共用弹窗」一节；
    - 不写死颜色，不写 [data-theme="dark"] 组件色覆盖，晴窗 / 星辉 / 黑金全靠变量切换。
    ===================================================================== */
 
@@ -243,146 +243,6 @@ body.nk-standalone-page .neko-window-controls .close-page-btn:focus-visible {
   outline-offset: 2px;
 }
 
-/* ---------- 4. common_dialogs.js 模态弹窗晴窗星辉化（保留 Theme Studio 覆盖点与原最高层级） ---------- */
-body.nk-standalone-page .modal-overlay {
-  background: var(--nts-overlay-bg, var(--nk-scrim));
-  -webkit-backdrop-filter: blur(6px);
-          backdrop-filter: blur(6px);
-}
-
-body.nk-standalone-page .modal-dialog {
-  width: min(460px, calc(100vw - 32px));
-  max-width: 100%;
-  border-radius: var(--nts-modal-radius, var(--nk-r-panel));
-  border: var(--nk-stroke) solid var(--nk-line-strong);
-  background: var(--nts-modal-bg, var(--nk-surface-solid));
-  color: var(--nts-modal-text, var(--nk-ink));
-  box-shadow: var(--nk-shadow-2);
-  font-family: var(--nk-font);
-  animation: nk-rise var(--nk-t-base) var(--nk-ease) backwards;
-}
-
-body.nk-standalone-page .modal-header {
-  padding: var(--nk-s-5) var(--nk-s-6) var(--nk-s-3);
-  border-bottom: 1px solid var(--nk-line);
-}
-
-body.nk-standalone-page .modal-title {
-  margin: 0;
-  color: var(--nts-modal-text, var(--nk-ink));
-  font: var(--nk-type-card);
-  letter-spacing: var(--nk-type-card-track);
-}
-
-body.nk-standalone-page .modal-body {
-  padding: var(--nk-s-5) var(--nk-s-6);
-  color: var(--nts-modal-text, var(--nk-ink-2));
-  font: var(--nk-fw-text) var(--nk-fs-md)/1.65 var(--nk-font);
-  letter-spacing: var(--nk-track);
-}
-
-body.nk-standalone-page .modal-input {
-  border-radius: var(--nk-r-ctl);
-  border: var(--nk-stroke) solid var(--nk-edge);
-  background: var(--nk-surface-solid);
-  color: var(--nk-ink);
-  font: var(--nk-fw-text) var(--nk-fs-md)/1.4 var(--nk-font);
-}
-
-body.nk-standalone-page .modal-input:focus {
-  border-color: var(--nk-primary);
-  box-shadow: 0 0 0 4px var(--nk-primary-soft);
-}
-
-body.nk-standalone-page .modal-footer {
-  padding: var(--nk-s-3) var(--nk-s-6) var(--nk-s-5);
-  gap: var(--nk-s-3);
-  border-top: 1px solid var(--nk-line);
-}
-
-body.nk-standalone-page .modal-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 96px;
-  height: 40px;
-  padding: 0 20px;
-  border-radius: var(--nk-r-pill);
-  border: var(--nk-stroke) solid transparent;
-  font: 500 var(--nk-fs-md)/1 var(--nk-font);
-  letter-spacing: calc(var(--nk-ls, 1) * .12em);
-  text-indent: calc(var(--nk-ls, 1) * .06em);
-  transition: transform var(--nk-t-fast) var(--nk-ease), filter var(--nk-t-base) var(--nk-ease),
-    background-color var(--nk-t-base) ease, border-color var(--nk-t-base) ease, box-shadow var(--nk-t-base) ease;
-}
-
-body.nk-standalone-page .modal-btn:active {
-  transform: scale(var(--nk-press));
-}
-
-body.nk-standalone-page .modal-btn-primary {
-  position: relative;
-  border-top-right-radius: 0;
-  background: var(--nk-lit) border-box;
-  color: var(--nk-on-lit);
-  box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
-}
-
-body.nk-standalone-page .modal-btn-primary::after {
-  content: "";
-  position: absolute;
-  z-index: 1;
-  pointer-events: none;
-  top: calc(-9px - var(--nk-stroke));
-  right: calc(-9px - var(--nk-stroke));
-  width: 18px;
-  height: 18px;
-  background: var(--nk-star-corner);
-  scale: var(--nk-star-scale);
-  -webkit-mask: var(--nk-star-mask) center / contain no-repeat;
-          mask: var(--nk-star-mask) center / contain no-repeat;
-}
-
-body.nk-standalone-page .modal-btn-primary:hover {
-  background: var(--nk-lit) border-box;
-  filter: var(--nk-hover);
-  box-shadow: var(--nk-hover-ring), var(--nk-lit-shadow), var(--nk-lit-glow);
-}
-
-body.nk-standalone-page .modal-btn-primary.is-just-lit::after {
-  animation: var(--nk-star-fx, nk-twinkle) var(--nk-t-glow) var(--nk-ease) both;
-}
-
-body.nk-standalone-page .modal-btn-secondary {
-  background: var(--nk-surface-2);
-  color: var(--nk-primary-ink-base);
-  border-color: var(--nk-edge);
-}
-
-body.nk-standalone-page .modal-btn-secondary:hover {
-  filter: var(--nk-hover);
-  box-shadow: var(--nk-hover-ring);
-}
-
-body.nk-standalone-page .modal-btn-danger {
-  background: var(--nk-danger-soft);
-  color: var(--nk-danger);
-  border-color: transparent;
-}
-
-body.nk-standalone-page .modal-btn-danger:hover {
-  background: var(--nk-danger-hover-bg);
-  color: var(--nk-danger-hover-ink, var(--nk-danger));
-  filter: var(--nk-danger-hover-filter, var(--nk-hover));
-  box-shadow: var(--nk-hover-ring);
-}
-
-body.nk-standalone-page .modal-btn-danger:active {
-  background: var(--nk-danger-active-bg);
-  color: var(--nk-danger-active-ink, var(--nk-danger));
-  filter: var(--nk-danger-active-filter, var(--nk-hover));
-}
-
 @media (max-width: 520px) {
   body.nk-standalone-page .nk-page-header {
     padding: 10px 14px;
@@ -397,8 +257,7 @@ body.nk-standalone-page .modal-btn-danger:active {
 @media (prefers-reduced-motion: reduce) {
   body.nk-standalone-page::before,
   body.nk-standalone-page .nk-page-header::after,
-  body.nk-standalone-page .nk-page-header__title::before,
-  body.nk-standalone-page .modal-dialog {
+  body.nk-standalone-page .nk-page-header__title::before {
     animation: none !important;
   }
 }

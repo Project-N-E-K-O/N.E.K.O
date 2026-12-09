@@ -1154,6 +1154,7 @@ const messages: PowerMessages = {
     states: {
       making: '正在建副本', active: '在自己的副本裡工作', landing: '辦完了，正在合回', resolving: '撞了，牠在自己合',
       held: '辦完了，等你點合回', unlanded: '沒合回去，等你決定', kept: '你說自己處理',
+      pr_open: '等待 PR 合併或關閉',
     },
     reasons: {
       pr_approval: '已完成，等待你確認建立草稿 PR',
@@ -1173,6 +1174,7 @@ const messages: PowerMessages = {
     retry: '再試一次',
     discard: '不要了',
     open: '打開目錄',
+    stopPrWaiting: '停止等待並保留工作樹',
     keep: '我自己處理',
     discardTitle: '不要這份副本裡的改動了？',
     discardText: '副本 {path} 連同裡面的改動會被刪掉，刪了找不回來。專案目錄不受影響。',

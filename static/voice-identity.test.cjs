@@ -182,6 +182,8 @@ function createHarness({
         'voice-identity-finish',
         'voice-identity-cancel',
         'voice-identity-profile-controls',
+        'voice-identity-wake-section',
+        'voice-identity-profile-manage',
         'voice-identity-profile-actions',
         'voice-identity-reenroll',
         'voice-identity-delete',
@@ -193,6 +195,9 @@ function createHarness({
         'voice-identity-result-title',
         'voice-identity-match-percent',
         'voice-identity-result-status',
+        'voice-identity-result-next',
+        'voice-identity-result-close',
+        'voice-identity-result-done',
     ];
     const elements = new Map(elementIds.map(id => [id, createElement()]));
     const progressSteps = Array.from({ length: 4 }, () => createElement());
@@ -3022,4 +3027,127 @@ test('usage guide note bold leads survive en -> zh-CN -> ja locale switches with
     assert.equal(ruleP.childNodes[0].nodeType, 3);
     assert.equal(ruleP.textContent, locales.plain['voiceIdentity.recordingRule']);
     assert.equal(ruleP.textContent.includes('録音のヒント：'), false);
+});
+
+test('completion result moves card in DOM order, guides mic re-enable, and restores DOM order on dismiss', async () => {
+    const harness = createHarness();
+    const statusCard = createElement();
+    const profileControls = harness.elements.get('voice-identity-profile-controls');
+    const resourceCard = createElement();
+    const enrollment = harness.elements.get('voice-identity-enrollment');
+    const siblings = [statusCard, profileControls, resourceCard, enrollment];
+    const container = {
+        get lastElementChild() {
+            return siblings[siblings.length - 1] || null;
+        },
+        insertBefore(node, refNode) {
+            const existing = siblings.indexOf(node);
+            if (existing >= 0) siblings.splice(existing, 1);
+            const idx = siblings.indexOf(refNode);
+            if (idx >= 0) siblings.splice(idx, 0, node);
+            else siblings.push(node);
+            return node;
+        },
+        appendChild(node) {
+            const existing = siblings.indexOf(node);
+            if (existing >= 0) siblings.splice(existing, 1);
+            siblings.push(node);
+            return node;
+        },
+    };
+    for (const node of siblings) {
+        node.parentNode = container;
+        Object.defineProperty(node, 'nextElementSibling', {
+            configurable: true,
+            get() {
+                const idx = siblings.indexOf(node);
+                return idx >= 0 ? (siblings[idx + 1] || null) : null;
+            },
+        });
+    }
+
+    await harness.initialize();
+    assert.deepEqual(siblings, [statusCard, profileControls, resourceCard, enrollment]);
+
+    await harness.emit('voice-identity-start');
+
+    const result = harness.elements.get('voice-identity-result');
+    const resultNext = harness.elements.get('voice-identity-result-next');
+    const resultClose = harness.elements.get('voice-identity-result-close');
+    const resultDone = harness.elements.get('voice-identity-result-done');
+    const profileManage = harness.elements.get('voice-identity-profile-manage');
+
+    assert.equal(result.hidden, false);
+    assert.deepEqual(siblings, [statusCard, enrollment, profileControls, resourceCard]);
+    assert.match(resultNext.textContent, /麦克风|microphone/i);
+    assert.equal(resultClose.classList.contains('nk-btn--primary'), true);
+    assert.equal(resultDone.classList.contains('nk-btn--secondary'), true);
+    assert.equal(profileManage.open, false);
+
+    // Dismissing completion card restores trailing DOM order, collapses enrollment panel, and reveals enrolled management view.
+    await harness.emit('voice-identity-result-done');
+    assert.equal(result.hidden, true);
+    assert.deepEqual(siblings, [statusCard, profileControls, resourceCard, enrollment]);
+    assert.equal(enrollment.hidden, true);
+    assert.equal(profileControls.hidden, false);
+    assert.equal(harness.elements.get('voice-identity-message').textContent, '');
+});
+
+test('guideReenroll auto-opens profileManage once and respects user manual collapse on subsequent renders', async () => {
+    let reenrollReady = false;
+    const readinessController = {
+        initialize: async () => {},
+        refreshResources: async () => {},
+        isPending: () => false,
+        canStart: () => true,
+        canResume: () => true,
+        canOpenInputSetup: () => true,
+        isReenrollReady: () => reenrollReady,
+        startHintKey: () => 'voiceIdentity.enrollmentReady',
+        controls: () => {},
+        teardown: () => {},
+    };
+    const harness = createHarness({
+        initialProfile: true,
+        initialRequested: true,
+        readinessController,
+    });
+    await harness.initialize();
+    const profileManage = harness.elements.get('voice-identity-profile-manage');
+    profileManage.open = false;
+
+    // Entering guideReenroll opens profileManage once.
+    reenrollReady = true;
+    harness.dispatch('localechange');
+    assert.equal(profileManage.open, true);
+
+    // User manually collapses profileManage; subsequent renders/focus refreshes must keep it closed.
+    profileManage.open = false;
+    harness.dispatch('localechange');
+    assert.equal(profileManage.open, false);
+
+    // Leaving and re-entering guideReenroll allows one fresh auto-open.
+    reenrollReady = false;
+    harness.dispatch('localechange');
+    reenrollReady = true;
+    harness.dispatch('localechange');
+    assert.equal(profileManage.open, true);
+});
+
+test('wake section stays hidden when requested_enabled is true without an available profile', async () => {
+    const harness = createHarness({
+        initialProfile: false,
+        initialRequested: true,
+        initialEffectiveReason: 'profile_incompatible',
+    });
+    await harness.initialize();
+
+    assert.equal(harness.elements.get('voice-identity-profile-controls').hidden, false);
+    assert.equal(harness.elements.get('voice-identity-wake-section').hidden, true);
+    assert.equal(harness.elements.get('voice-identity-profile-manage').hidden, true);
+
+    const enrolled = createHarness({ initialProfile: true, initialRequested: true });
+    await enrolled.initialize();
+    assert.equal(enrolled.elements.get('voice-identity-profile-controls').hidden, false);
+    assert.equal(enrolled.elements.get('voice-identity-wake-section').hidden, false);
 });

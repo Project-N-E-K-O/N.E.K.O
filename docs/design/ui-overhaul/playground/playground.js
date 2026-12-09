@@ -253,6 +253,12 @@
             body.appendChild(UI().createField({ type: 'text', value: 'neko.example.com', placeholder: '可信域名', ariaLabel: '文字' }).element);
             body.appendChild(UI().createField({ type: 'number', value: 48911, min: 1, max: 65535, ariaLabel: '端口' }).element);
         });
+        row('多行输入框', 'createTextArea', (body) => {
+            body.appendChild(UI().createTextArea({
+                value: '我喜欢晒太阳，也喜欢收集亮晶晶的小东西。说话慢慢的，偶尔冒出一句冷笑话。',
+                placeholder: '用几句话介绍她自己', ariaLabel: '自我介绍'
+            }).element);
+        });
         row('键位框', 'createKeyRecorder', (body) => {
             const recorder = UI().createKeyRecorder({
                 value: 'F2', ariaLabel: '键位', parse: parseKey, clearLabel: '清除',

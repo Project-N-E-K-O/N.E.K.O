@@ -216,6 +216,20 @@ test('a populated market drawer revalidates installed actions after a registry c
     route.fulfill({ json: { items: [] } })
   )
 
+  const triggerListRefresh = async () => {
+    const refreshResponse = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === '/plugins/refresh'
+    )
+    const statusResponse = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === '/plugin/status'
+    )
+    await page.getByTestId('plugin-list-more-actions').click()
+    const refreshItem = page.locator('[data-yui-guide-id="plugin-list-refresh"]')
+    await expect(refreshItem).toBeVisible()
+    await refreshItem.click()
+    await Promise.all([refreshResponse, statusResponse])
+  }
+
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
   const toggle = page.locator('[data-yui-guide-id="plugin-list-market-toggle"]')
   await toggle.click()
@@ -223,16 +237,14 @@ test('a populated market drawer revalidates installed actions after a registry c
   await expect(card.getByRole('button', { name: /Upgrade.*2\.0\.0/ })).toBeVisible()
   // A read refresh with unchanged install provenance must not requery the
   // bridge merely because the already-populated market is visible.
-  const refresh = page.locator('[data-yui-guide-id="plugin-list-refresh"]')
-  await refresh.click()
-  await expect(refresh).toBeEnabled()
+  await triggerListRefresh()
   expect(projectionRequests).toBe(1)
   await toggle.click()
   await expect(card).not.toBeVisible()
   // Simulate removal outside this drawer, then reconcile through the real list
   // refresh control. Reopening must not depend on re-fetching the catalog.
   installed = false
-  await page.locator('[data-yui-guide-id="plugin-list-refresh"]').click()
+  await triggerListRefresh()
   await expect(page.locator('[data-yui-guide-id="plugin-list-main"] .plugin-card')).toHaveCount(0)
   expect(projectionRequests).toBe(1)
   await toggle.click()

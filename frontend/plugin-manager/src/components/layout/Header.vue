@@ -71,7 +71,7 @@ async function handleRefresh() {
 .header__actions {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   -webkit-app-region: no-drag;
 }
 

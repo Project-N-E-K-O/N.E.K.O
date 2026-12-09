@@ -1,29 +1,14 @@
 <template>
-  <div class="package-manager" :class="{ 'package-manager--embedded': embedded }" data-yui-guide-id="package-manager-root">
-    <div class="toolbar-row" :class="{ 'toolbar-row--embedded': embedded }" data-yui-guide-id="package-manager-toolbar">
-      <div v-if="embedded" class="embedded-heading" data-yui-guide-id="package-manager-heading">
-        <div class="embedded-heading__copy">
-          <span class="embedded-heading__title">包管理</span>
-          <span class="embedded-heading__hint">复用左侧插件列表的筛选、多选和分类结果</span>
-        </div>
-        <div class="embedded-heading__actions">
-          <el-button class="history-button" @click="openResultDialog">
-            执行记录
-            <el-badge v-if="resultHistory.length > 0" :value="resultHistory.length" class="history-badge" />
-          </el-button>
-          <el-button text circle @click="$emit('close')">
-            <el-icon><Close /></el-icon>
-          </el-button>
-        </div>
-      </div>
-
-      <el-button v-else class="history-button" @click="openResultDialog">
-        执行记录
-        <el-badge v-if="resultHistory.length > 0" :value="resultHistory.length" class="history-badge" />
-      </el-button>
-    </div>
-
-    <div class="main-grid" :class="{ 'main-grid--embedded': embedded }" data-yui-guide-id="package-manager-grid">
+  <div
+    class="package-manager"
+    :class="{ 'package-manager--embedded nk-card': embedded }"
+    data-yui-guide-id="package-manager-root"
+  >
+    <div
+      class="main-grid"
+      :class="{ 'main-grid--embedded': embedded }"
+      data-yui-guide-id="package-manager-grid"
+    >
       <PluginSelectorPanel
         v-if="!embedded"
         :loading="pluginsLoading"
@@ -46,140 +31,95 @@
         @update:layout-mode="layoutMode = $event"
       />
 
-      <div class="content-stack" data-yui-guide-id="package-manager-content">
-        <div v-if="embedded" class="embedded-selection-summary" data-yui-guide-id="package-manager-selection-summary">
-          <el-tag size="small" type="primary">已选 {{ selectedPluginIds.length }}</el-tag>
-          <el-tag size="small" type="info">可构建 {{ selectablePlugins.length }}</el-tag>
-          <span class="embedded-selection-summary__text">
-            构建和整合分析默认使用左侧当前可见范围与已选插件。
-          </span>
-        </div>
+      <div
+        class="pkg-workspace"
+        :class="{ 'pkg-workspace--standalone nk-card': !embedded }"
+        data-yui-guide-id="package-manager-content"
+      >
+        <header
+          class="pkg-header"
+          data-yui-guide-id="package-manager-heading"
+        >
+          <div class="pkg-header__copy">
+            <h2 class="pkg-header__title">{{ t('packageManager.title') }}</h2>
+            <p
+              class="pkg-summary-line"
+              data-yui-guide-id="package-manager-selection-summary"
+            >
+              <template v-if="embedded">
+                <span>
+                  {{ t('packageManager.summarySelected') }}
+                  <span class="pkg-summary-line__num">{{ selectedPluginIds.length }}</span>
+                </span>
+                <span class="pkg-summary-line__sep" aria-hidden="true">·</span>
+                <span>
+                  {{ t('packageManager.summaryBuildable') }}
+                  <span class="pkg-summary-line__num">{{ selectablePlugins.length }}</span>
+                </span>
+                <span class="pkg-summary-line__sep" aria-hidden="true">·</span>
+              </template>
+              <span>
+                {{ t('packageManager.summaryTargets') }}
+                <span class="pkg-summary-line__num">{{ resolvedBuildTargets.length }}</span>
+              </span>
+            </p>
+          </div>
 
-        <el-card class="operations-card" data-yui-guide-id="package-manager-operations">
-          <template #header>
-            <div class="card-header">
-              <span>包管理</span>
-              <el-tag size="small" type="info">目标 {{ resolvedBuildTargets.length }}</el-tag>
-            </div>
-          </template>
+          <div
+            class="pkg-header__actions"
+            data-yui-guide-id="package-manager-toolbar"
+          >
+            <el-button size="small" class="history-button" @click="openResultDialog">
+              <span>{{ t('packageManager.history') }}</span>
+              <span v-if="resultHistory.length > 0" class="history-count">
+                {{ resultHistory.length }}
+              </span>
+            </el-button>
+            <el-button
+              v-if="embedded"
+              text
+              circle
+              :aria-label="t('common.close')"
+              @click="$emit('close')"
+            >
+              <el-icon><Close /></el-icon>
+            </el-button>
+          </div>
+        </header>
 
+        <section
+          class="pkg-operations"
+          data-yui-guide-id="package-manager-operations"
+        >
           <el-tabs v-model="activeTab" stretch class="pkg-tabs">
-            <el-tab-pane label="构建" name="build">
-              <el-form label-position="top">
-                <el-form-item label="构建模式">
+            <el-tab-pane :label="t('packageManager.tabBuild')" name="build">
+              <el-form label-position="top" class="pkg-form">
+                <el-form-item :label="t('packageManager.buildMode')">
                   <el-radio-group v-model="buildMode" class="wb-segmented">
-                    <el-radio-button label="selected">构建选中插件</el-radio-button>
-                    <el-radio-button label="single">构建单个插件</el-radio-button>
-                    <el-radio-button label="bundle">构建整合包</el-radio-button>
-                    <el-radio-button label="all">构建全部插件</el-radio-button>
+                    <el-radio-button label="selected">
+                      {{ t('packageManager.modeSelected') }}
+                    </el-radio-button>
+                    <el-radio-button label="single">
+                      {{ t('packageManager.modeSingle') }}
+                    </el-radio-button>
+                    <el-radio-button label="bundle">
+                      {{ t('packageManager.modeBundle') }}
+                    </el-radio-button>
+                    <el-radio-button label="all">
+                      {{ t('packageManager.modeAll') }}
+                    </el-radio-button>
                   </el-radio-group>
                 </el-form-item>
 
-                <el-form-item v-if="buildMode === 'single'" label="插件">
-                  <el-select v-model="buildForm.plugin" placeholder="选择插件" clearable filterable>
-                    <el-option
-                      v-for="plugin in selectablePlugins"
-                      :key="plugin.id"
-                      :label="plugin.displayName || plugin.name"
-                      :value="plugin.id"
-                    />
-                  </el-select>
-                </el-form-item>
-
-                <template v-if="buildMode === 'bundle'">
-                  <el-form-item label="整合包 ID">
-                    <el-input v-model="buildForm.bundle_id" placeholder="默认按插件 ID 自动生成" />
-                  </el-form-item>
-
-                  <el-form-item label="整合包名称">
-                    <el-input v-model="buildForm.package_name" placeholder="默认自动生成" />
-                  </el-form-item>
-
-                  <el-form-item label="整合包描述">
-                    <el-input
-                      v-model="buildForm.package_description"
-                      type="textarea"
-                      :rows="2"
-                      placeholder="可选"
-                    />
-                  </el-form-item>
-
-                  <el-form-item label="整合包版本">
-                    <el-input v-model="buildForm.version" placeholder="默认 0.1.0" />
-                  </el-form-item>
-                </template>
-
-                <el-form-item label="输出目录">
-                  <el-input v-model="buildForm.target_dir" placeholder="默认使用应用插件包目录" />
-                </el-form-item>
-
-                <el-form-item label="保留 staging">
-                  <el-switch v-model="buildForm.keep_staging" />
-                </el-form-item>
-
-                <div class="hint-row">
-                  <el-tag type="info" effect="plain">
-                    当前会处理 {{ resolvedBuildTargets.length }} 个插件
-                  </el-tag>
-                </div>
-
-                <div class="action-row">
-                  <el-button type="primary" :plain="embedded" :loading="building" @click="handleBuild">
-                    执行构建
-                  </el-button>
-                </div>
-              </el-form>
-            </el-tab-pane>
-
-            <el-tab-pane label="检查 / 校验" name="inspect" lazy>
-              <el-form label-position="top">
-                <el-form-item label="包路径或 target 中的包名">
-                  <el-input v-model="packageRef.package" placeholder="例如 qq_auto_reply.neko-plugin" />
-                </el-form-item>
-
-                <div class="action-row">
-                  <el-button :loading="inspecting" @click="handleInspect">检查包</el-button>
-                  <el-button type="primary" plain :loading="verifying" @click="handleVerify">
-                    校验包
-                  </el-button>
-                </div>
-              </el-form>
-            </el-tab-pane>
-
-            <el-tab-pane label="安装" name="install" lazy>
-              <el-form label-position="top">
-                <el-form-item label="包路径">
-                  <el-input v-model="installForm.package" placeholder="例如 qq_auto_reply.neko-plugin" />
-                </el-form-item>
-
-                <el-form-item label="插件目录">
-                  <el-input v-model="installForm.plugins_root" placeholder="默认写入我的文档下的用户插件目录" />
-                </el-form-item>
-
-                <el-alert
-                  class="install-safety-note"
-                  :title="t('package.install.safeUpgradeHint')"
-                  type="info"
-                  :closable="false"
-                  show-icon
-                />
-
-                <div class="action-row">
-                  <el-button type="primary" :plain="embedded" :loading="installing" @click="handleInstall">
-                    执行安装
-                  </el-button>
-                </div>
-              </el-form>
-            </el-tab-pane>
-
-            <el-tab-pane label="整合包分析" name="analyze" lazy>
-              <el-form label-position="top">
-                <el-form-item label="插件列表">
+                <el-form-item
+                  v-if="buildMode === 'single'"
+                  :label="t('packageManager.plugin')"
+                >
                   <el-select
-                    v-model="analyzeForm.plugins"
-                    multiple
+                    v-model="buildForm.plugin"
+                    :placeholder="t('packageManager.selectPlugin')"
+                    clearable
                     filterable
-                    placeholder="选择多个插件"
                   >
                     <el-option
                       v-for="plugin in selectablePlugins"
@@ -190,35 +130,187 @@
                   </el-select>
                 </el-form-item>
 
-                <el-form-item label="当前 SDK 版本">
-                  <el-input v-model="analyzeForm.current_sdk_version" placeholder="例如 0.1.0" />
+                <template v-if="buildMode === 'bundle'">
+                  <el-form-item :label="t('packageManager.bundleId')">
+                    <el-input
+                      v-model="buildForm.bundle_id"
+                      :placeholder="t('packageManager.bundleIdPlaceholder')"
+                    />
+                  </el-form-item>
+
+                  <el-form-item :label="t('packageManager.bundleName')">
+                    <el-input
+                      v-model="buildForm.package_name"
+                      :placeholder="t('packageManager.bundleNamePlaceholder')"
+                    />
+                  </el-form-item>
+
+                  <el-form-item :label="t('packageManager.bundleDesc')">
+                    <el-input
+                      v-model="buildForm.package_description"
+                      type="textarea"
+                      :rows="2"
+                      :placeholder="t('packageManager.optional')"
+                    />
+                  </el-form-item>
+
+                  <el-form-item :label="t('packageManager.bundleVersion')">
+                    <el-input
+                      v-model="buildForm.version"
+                      :placeholder="t('packageManager.bundleVersionPlaceholder')"
+                    />
+                  </el-form-item>
+                </template>
+
+                <details class="pkg-advanced">
+                  <summary class="pkg-advanced__summary">
+                    <span class="pkg-advanced__caret" aria-hidden="true" />
+                    <span class="nk-capbox">{{ t('packageManager.advancedOptions') }}</span>
+                  </summary>
+                  <div class="pkg-advanced__body">
+                    <el-form-item :label="t('packageManager.outputDir')">
+                      <el-input
+                        v-model="buildForm.target_dir"
+                        :placeholder="t('packageManager.outputDirPlaceholder')"
+                      />
+                    </el-form-item>
+
+                    <div class="pkg-switch-row">
+                      <div class="pkg-switch-row__copy">
+                        <span class="pkg-switch-row__label">
+                          {{ t('packageManager.keepTempDir') }}
+                        </span>
+                        <span class="pkg-switch-row__hint">
+                          {{ t('packageManager.keepTempDirHint') }}
+                        </span>
+                      </div>
+                      <el-switch
+                        v-model="buildForm.keep_staging"
+                        :aria-label="t('packageManager.keepTempDir')"
+                      />
+                    </div>
+                  </div>
+                </details>
+
+                <div class="action-row">
+                  <el-button
+                    type="primary"
+                    :plain="embedded"
+                    :loading="building"
+                    @click="handleBuild"
+                  >
+                    {{ t('packageManager.runBuild') }}
+                  </el-button>
+                  <span class="action-row__note">
+                    {{ t('packageManager.buildTargetHint', { count: resolvedBuildTargets.length }) }}
+                  </span>
+                </div>
+              </el-form>
+            </el-tab-pane>
+
+            <el-tab-pane :label="t('packageManager.tabInspect')" name="inspect" lazy>
+              <el-form label-position="top" class="pkg-form">
+                <el-form-item :label="t('packageManager.packagePathOrName')">
+                  <el-input
+                    v-model="packageRef.package"
+                    :placeholder="t('packageManager.packageExample')"
+                  />
+                </el-form-item>
+
+                <div class="action-row">
+                  <el-button :loading="inspecting" @click="handleInspect">
+                    {{ t('packageManager.inspectPackage') }}
+                  </el-button>
+                  <el-button type="primary" plain :loading="verifying" @click="handleVerify">
+                    {{ t('packageManager.verifyPackage') }}
+                  </el-button>
+                </div>
+              </el-form>
+            </el-tab-pane>
+
+            <el-tab-pane :label="t('packageManager.tabInstall')" name="install" lazy>
+              <el-form label-position="top" class="pkg-form">
+                <el-form-item :label="t('packageManager.packagePath')">
+                  <el-input
+                    v-model="installForm.package"
+                    :placeholder="t('packageManager.packageExample')"
+                  />
+                </el-form-item>
+
+                <el-form-item :label="t('packageManager.pluginsDir')">
+                  <el-input
+                    v-model="installForm.plugins_root"
+                    :placeholder="t('packageManager.pluginsDirPlaceholder')"
+                  />
+                </el-form-item>
+
+                <p class="install-safety-note">
+                  {{ t('package.install.safeUpgradeHint') }}
+                </p>
+
+                <div class="action-row">
+                  <el-button
+                    type="primary"
+                    :plain="embedded"
+                    :loading="installing"
+                    @click="handleInstall"
+                  >
+                    {{ t('packageManager.runInstall') }}
+                  </el-button>
+                </div>
+              </el-form>
+            </el-tab-pane>
+
+            <el-tab-pane :label="t('packageManager.tabAnalyze')" name="analyze" lazy>
+              <el-form label-position="top" class="pkg-form">
+                <el-form-item :label="t('packageManager.pluginList')">
+                  <el-select
+                    v-model="analyzeForm.plugins"
+                    multiple
+                    filterable
+                    :placeholder="t('packageManager.selectMultiplePlugins')"
+                  >
+                    <el-option
+                      v-for="plugin in selectablePlugins"
+                      :key="plugin.id"
+                      :label="plugin.displayName || plugin.name"
+                      :value="plugin.id"
+                    />
+                  </el-select>
+                </el-form-item>
+
+                <el-form-item :label="t('packageManager.currentSdkVersion')">
+                  <el-input
+                    v-model="analyzeForm.current_sdk_version"
+                    :placeholder="t('packageManager.sdkExample')"
+                  />
                 </el-form-item>
 
                 <div class="action-row">
                   <el-button type="primary" plain :loading="analyzing" @click="handleAnalyze">
-                    执行分析
+                    {{ t('packageManager.runAnalyze') }}
                   </el-button>
                 </div>
               </el-form>
             </el-tab-pane>
           </el-tabs>
-        </el-card>
+        </section>
 
-        <div data-yui-guide-id="package-manager-archives">
-        <PackageArchiveListPanel
-          :loading="packagesLoading"
-          :total-count="localPackages.length"
-          :target-dir="targetDir"
-          :active-package="packageRef.package"
-          :package-filter-type="packageFilterType"
-          :packages="filteredLocalPackages"
-          @refresh="refreshPackageSources"
-          @select="selectPackage"
-          @inspect="inspectSelectedPackage"
-          @verify="verifySelectedPackage"
-          @prepare-install="prepareInstallPackage"
-          @update:package-filter-type="packageFilterType = $event"
-        />
+        <div class="pkg-archives-section" data-yui-guide-id="package-manager-archives">
+          <PackageArchiveListPanel
+            :loading="packagesLoading"
+            :total-count="localPackages.length"
+            :target-dir="targetDir"
+            :active-package="packageRef.package"
+            :package-filter-type="packageFilterType"
+            :packages="filteredLocalPackages"
+            @refresh="refreshPackageSources"
+            @select="selectPackage"
+            @inspect="inspectSelectedPackage"
+            @verify="verifySelectedPackage"
+            @prepare-install="prepareInstallPackage"
+            @update:package-filter-type="packageFilterType = $event"
+          />
         </div>
       </div>
     </div>
@@ -315,15 +407,13 @@ const {
 .package-manager {
   display: flex;
   flex-direction: column;
-  gap: var(--nk-s-4);
 }
 
 .package-manager--embedded {
-  gap: var(--nk-s-3);
-  padding: 18px 18px var(--nk-s-6);
+  padding: var(--nk-s-5);
   background: var(--nk-card);
   border-radius: var(--nk-r-card);
-  border: 1px solid var(--nk-card-edge);
+  border: 0;
   box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
 }
 
@@ -336,121 +426,246 @@ const {
 
 .main-grid--embedded {
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--nk-s-4);
+  gap: 0;
 }
 
-.content-stack {
+.pkg-workspace {
   display: flex;
   flex-direction: column;
-  gap: var(--nk-s-5);
-}
-
-.toolbar-row {
-  display: flex;
-  justify-content: flex-end;
-  align-items: center;
-}
-
-.toolbar-row--embedded {
-  justify-content: stretch;
-}
-
-.embedded-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--nk-s-3);
-  width: 100%;
-  padding: 14px var(--nk-s-4);
-  border-radius: var(--nk-r-ctl);
-  background: var(--nk-surface-sunken);
-  border: 1px solid var(--nk-card-edge);
-}
-
-.embedded-heading__copy {
-  display: flex;
-  flex-direction: column;
-  gap: var(--nk-s-1);
   min-width: 0;
 }
 
-.embedded-heading__title {
-  font: var(--nk-type-card);
-  letter-spacing: var(--nk-type-card-track);
-  color: var(--nk-ink);
-}
-
-.embedded-heading__hint {
-  font: var(--nk-type-note);
-  letter-spacing: var(--nk-type-note-track);
-  color: var(--nk-ink-2);
-}
-
-.embedded-heading__actions {
-  display: flex;
-  align-items: center;
-  gap: var(--nk-s-2);
-}
-
-.embedded-selection-summary {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: var(--nk-s-3) 14px;
-  border-radius: var(--nk-r-ctl);
-  background: var(--nk-surface-sunken);
-  border: 1px solid var(--nk-card-edge);
-}
-
-.embedded-selection-summary__text {
-  font: var(--nk-type-note);
-  letter-spacing: var(--nk-type-note-track);
-  color: var(--nk-ink-2);
-}
-
-.history-button {
-  position: relative;
-  padding-inline: 18px;
-}
-
-.history-badge {
-  margin-left: 10px;
-}
-
-.operations-card {
-  border-radius: var(--nk-r-card);
+.pkg-workspace--standalone {
+  padding: var(--nk-s-5);
   background: var(--nk-card);
-  border-color: var(--nk-card-edge);
+  border-radius: var(--nk-r-card);
+  border: 0;
   box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
 }
 
-.card-header {
+/* ── Unified single header ── */
+.pkg-header {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: var(--nk-s-3);
+  padding-bottom: var(--nk-s-4);
+  border-bottom: 1px solid var(--nk-line);
 }
 
-.card-header > span:not(.el-tag) {
+.pkg-header__copy {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pkg-header__title {
+  margin: 0;
   font: var(--nk-type-card);
   letter-spacing: var(--nk-type-card-track);
   color: var(--nk-ink);
 }
 
-.action-row {
+.pkg-summary-line {
   display: flex;
+  align-items: baseline;
   flex-wrap: wrap;
-  gap: var(--nk-s-3);
-  margin-top: 6px;
+  gap: 6px;
+  margin: 0;
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  color: var(--nk-ink-2);
 }
 
-.hint-row {
-  margin: 6px 0 4px;
+.pkg-summary-line__num {
+  font-family: var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  font-size: var(--nk-fs-sm);
+  letter-spacing: 0;
+  color: var(--nk-ink);
+}
+
+.pkg-summary-line__sep {
+  color: var(--nk-ink-3);
+}
+
+.pkg-header__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--nk-s-2);
+  flex-shrink: 0;
+}
+
+.history-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.history-count {
+  font-family: var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  color: var(--nk-primary-ink);
+}
+
+/* ── Operations section (directly below divider, no nested card) ── */
+.pkg-operations {
+  padding: var(--nk-s-3) 0 var(--nk-s-4);
+}
+
+.pkg-form :deep(.el-select) {
+  width: 100%;
+}
+
+.pkg-form :deep(.el-form-item) {
+  margin-bottom: var(--nk-s-4);
+}
+
+.pkg-form :deep(.el-form-item__label) {
+  color: var(--nk-ink-2);
+  font-weight: 500;
+  font-size: var(--nk-fs-sm);
+  letter-spacing: var(--nk-type-hint-track);
+}
+
+/* ── Collapsible advanced options (<details>) ── */
+.pkg-advanced {
+  margin-bottom: var(--nk-s-4);
+  border-top: 1px solid var(--nk-line);
+  padding-top: var(--nk-s-3);
+}
+
+.pkg-advanced__summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nk-s-2);
+  padding: var(--nk-s-1) 6px;
+  margin-left: -6px;
+  border-radius: var(--nk-r-row);
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-sm);
+  font-weight: 500;
+  letter-spacing: var(--nk-type-hint-track);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  transition:
+    color var(--nk-t-base) var(--nk-ease),
+    background-color var(--nk-t-base) var(--nk-ease);
+}
+
+.pkg-advanced__summary::-webkit-details-marker {
+  display: none;
+}
+
+.pkg-advanced__summary:hover {
+  color: var(--nk-ink);
+  background: var(--nk-primary-soft);
+}
+
+.pkg-advanced__summary:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+}
+
+.pkg-advanced__caret {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform var(--nk-t-base) var(--nk-ease);
+}
+
+.pkg-advanced[open] .pkg-advanced__caret {
+  transform: rotate(45deg);
+}
+
+.pkg-advanced::details-content {
+  opacity: 0;
+  transition:
+    opacity var(--nk-t-base) var(--nk-ease),
+    content-visibility var(--nk-t-base) allow-discrete;
+}
+
+.pkg-advanced[open]::details-content {
+  opacity: 1;
+}
+
+.pkg-advanced__body {
+  padding-top: var(--nk-s-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--nk-s-2);
+}
+
+.pkg-advanced__body :deep(.el-form-item) {
+  margin-bottom: var(--nk-s-2);
+}
+
+/* ── Standard paw-pad switch row (text left, switch right) ── */
+.pkg-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-4);
+  padding: var(--nk-s-2) 0;
+}
+
+.pkg-switch-row__copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.pkg-switch-row__label {
+  font-size: var(--nk-fs-sm);
+  font-weight: 500;
+  letter-spacing: var(--nk-type-hint-track);
+  color: var(--nk-ink);
+}
+
+.pkg-switch-row__hint {
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  color: var(--nk-ink-2);
+  line-height: 1.45;
+}
+
+/* ── Action row & plain text note (no tag pill) ── */
+.action-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--nk-s-3);
+  margin-top: var(--nk-s-1);
+}
+
+.action-row__note {
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  color: var(--nk-ink-2);
 }
 
 .install-safety-note {
-  margin-bottom: 14px;
+  margin: 0 0 var(--nk-s-4);
+  padding: 2px 0 2px var(--nk-s-3);
+  border-left: 2px solid var(--nk-primary);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  color: var(--nk-ink-2);
+  line-height: 1.5;
+}
+
+/* ── Bottom divider directly connecting archives ── */
+.pkg-archives-section {
+  padding-top: var(--nk-s-4);
+  border-top: 1px solid var(--nk-line);
 }
 
 /* ── Tab content transition ── */
@@ -459,7 +674,7 @@ const {
 }
 
 .pkg-tabs :deep(.el-tab-pane) {
-  animation: tab-enter var(--nk-t-base) var(--nk-ease) both;
+  animation: tab-enter var(--nk-t-base) var(--nk-ease) backwards;
 }
 
 @keyframes tab-enter {
@@ -473,9 +688,8 @@ const {
   }
 }
 
-/* ── Tab nav bar polish ── */
 .pkg-tabs :deep(.el-tabs__nav-wrap) {
-  margin-bottom: 4px;
+  margin-bottom: var(--nk-s-2);
 }
 
 .pkg-tabs :deep(.el-tabs__item) {
@@ -495,12 +709,12 @@ const {
 }
 
 @media (max-width: 768px) {
-  .embedded-heading {
+  .pkg-header {
     flex-direction: column;
     align-items: stretch;
   }
 
-  .embedded-heading__actions {
+  .pkg-header__actions {
     justify-content: space-between;
   }
 }
@@ -511,7 +725,10 @@ const {
   }
 
   .pkg-tabs :deep(.el-tabs__item),
-  .pkg-tabs :deep(.el-tabs__active-bar) {
+  .pkg-tabs :deep(.el-tabs__active-bar),
+  .pkg-advanced__summary,
+  .pkg-advanced__caret,
+  .pkg-advanced::details-content {
     transition: none;
   }
 }

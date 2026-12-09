@@ -38,7 +38,7 @@ async function openPage(browser) {
     if (url.pathname === '/test' && req.resourceType() === 'document') {
       const resp = await route.fetch();
       let body = await resp.text();
-      body = body.replace('<body class="subtitle-web-host"', '<body class="subtitle-web-host" data-initial-chat-surface-mode="compact"');
+      body = body.replace(/<body class="([^"]*subtitle-web-host[^"]*)"(?![^>]*data-initial-chat-surface-mode)/, '<body class="$1" data-initial-chat-surface-mode="compact"');
       return route.fulfill({ response: resp, body });
     }
     return route.continue();

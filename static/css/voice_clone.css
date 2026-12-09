@@ -668,11 +668,13 @@ body {
     display var(--nk-t-fast) allow-discrete;
 }
 
-/* 动态显隐表单行双向平滑收展，避免切服务商 / 声音设计时零毫秒塌陷 */
+/* 动态显隐表单行双向平滑收展，避免切服务商 / 声音设计时零毫秒塌陷；
+   位于 Grid（.voice-meta-grid）内时显式置 min-block-size: 0，防止 overflow: clip 不清零自动最小高度导致首/尾帧跳变 */
 #voiceSourceRow,
 #cloneMethodRow,
 #refLanguageRow,
 #vllmRefTextRow {
+  min-block-size: 0;
   block-size: auto;
   opacity: 1;
   overflow: visible;
