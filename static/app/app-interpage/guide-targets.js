@@ -491,6 +491,19 @@
         return moveYuiGuideChatCursor(kind, getYuiGuideChatCursorTargetPoint(kind, normalizedOptions), normalizedOptions);
     }
 
+    // The externalized chat's half of the guide clicking the chat avatar tool
+    // button: the in-window guide clicks that button itself, the same element
+    // the 'avatar-tools' cursor and spotlight target. A hidden button is left
+    // alone; the menu-open request that follows still applies.
+    I.clickYuiGuideAvatarToolButton = function clickYuiGuideAvatarToolButton() {
+        var button = getYuiGuideChatCursorTarget('avatar-tools');
+        if (!button || typeof button.click !== 'function') {
+            return false;
+        }
+        button.click();
+        return true;
+    }
+
     I.applyYuiGuideChatCursorDrag = function applyYuiGuideChatCursorDrag(kind, options) {
         I.yuiGuideChatCursorRequestToken = I.yuiGuideChatCursorRequestToken + 1;
         var start = I.yuiGuideChatCursorPoint || getYuiGuideChatCursorTargetPoint(kind, options || {});

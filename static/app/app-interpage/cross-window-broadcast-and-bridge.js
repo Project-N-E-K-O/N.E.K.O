@@ -1134,7 +1134,7 @@
             case 'yui_guide_click_avatar_tool_button': {
                 if (!I.isStandaloneChatPage()) return true;
                 I.ensureYuiGuideExternalChatExpanded();
-                clickYuiGuideAvatarToolButton(message.reason || '');
+                I.clickYuiGuideAvatarToolButton();
                 return true;
             }
             case 'yui_guide_set_compact_history_open': {
