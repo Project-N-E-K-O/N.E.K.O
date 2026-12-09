@@ -45,7 +45,7 @@
             class="workbench-header"
             :class="{ 'workbench-header--compact': headerActionsCompact }"
           >
-            <!-- 左：获取新插件作为本页唯一点亮主按钮，旁配检查更新与账号入口；右：多选、导入（次按钮）与更多菜单。 -->
+            <!-- 左：获取新插件作为本页唯一点亮主按钮，旁配检查更新与账号入口；右：仅多选（次按钮）与更多菜单（含导入）。 -->
             <div ref="headerMarketRef" class="workbench-header__market" data-motion-group>
               <el-button
                 v-if="marketUrl"
@@ -165,7 +165,7 @@
               </el-button>
             </div>
 
-            <!-- 右侧收口：多选、导入（次按钮）与更多下拉（插件打包 / 镜像源 / 视图选项 / 刷新 / 全部重载）。 -->
+            <!-- 右侧收口：仅保留多选（次按钮）与更多下拉（导入 / 插件打包 / 镜像源 / 视图选项 / 刷新 / 全部重载）。 -->
             <div ref="headerActionsRef" class="header-actions" data-testid="plugin-list-header-actions" data-motion-group>
               <el-button
                 data-motion="resize"
@@ -177,19 +177,23 @@
                 data-yui-guide-id="plugin-list-multi-select"
                 @click="toggleMultiSelectMode"
               >
-                <el-icon><Finished /></el-icon>
+                <el-icon class="multi-select-trigger__icon">
+                  <svg
+                    class="multi-select-icon"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.35"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <rect x="1.75" y="1.75" width="9.5" height="9.5" rx="2" />
+                    <path d="M4.3 6.65L5.85 8.15L8.8 5.05" />
+                    <path d="M14.25 5.25V12.25a2 2 0 0 1-2 2H5.25" />
+                  </svg>
+                </el-icon>
                 <span class="motion-label" data-motion-label>{{ $t('plugins.multiSelect') }}</span>
-              </el-button>
-              <el-button
-                data-motion="resize"
-                :disabled="importing"
-                :aria-label="headerActionsCompact ? (importing ? $t('plugins.importing') : $t('plugins.import')) : undefined"
-                :title="headerActionsCompact ? $t('plugins.import') : undefined"
-                data-yui-guide-id="plugin-list-import"
-                @click="importDialogVisible = true"
-              >
-                <el-icon><Upload /></el-icon>
-                <span class="motion-label" data-motion-label>{{ importing ? $t('plugins.importing') : $t('plugins.import') }}</span>
               </el-button>
               <el-dropdown trigger="click" :persistent="false" @command="handleMoreAction">
                 <el-button
@@ -208,6 +212,17 @@
                 <template #dropdown>
                   <!-- 视觉上是勾选项；menuitem 不能带 aria-checked，读屏用 aria-label 读出将要执行的动作。 -->
                   <el-dropdown-menu class="header-more-menu">
+                    <el-dropdown-item
+                      command="import"
+                      :disabled="importing"
+                      :aria-label="importing ? $t('plugins.importing') : $t('plugins.import')"
+                      data-yui-guide-id="plugin-list-import"
+                    >
+                      <span class="header-more-menu__row">
+                        <el-icon class="header-more-menu__icon"><Upload /></el-icon>
+                        <span>{{ importing ? $t('plugins.importing') : $t('plugins.import') }}</span>
+                      </span>
+                    </el-dropdown-item>
                     <el-dropdown-item
                       command="package"
                       :aria-label="drawers.package.visible ? $t('plugins.closePackageManager') : $t('plugins.openPackageManager')"
@@ -1210,16 +1225,17 @@ const { compact: headerActionsCompact, relayout: relayoutHeaderLabels } = useCol
     marketAuth.value.authenticated,
     marketAuthDisplayName.value,
     pluginUpdatesStore.checking,
-    importing.value,
   ],
 )
 
 const anyMoreDrawerActive = computed(() => drawers.package.visible || drawers.mirror.visible)
 
-type MoreActionCommand = 'package' | 'mirror' | 'metrics' | 'sourceDetail' | 'refresh' | 'reloadAll'
+type MoreActionCommand = 'import' | 'package' | 'mirror' | 'metrics' | 'sourceDetail' | 'refresh' | 'reloadAll'
 
 function handleMoreAction(command: MoreActionCommand) {
-  if (command === 'package') void toggleDrawer('package')
+  if (command === 'import') {
+    if (!importing.value) importDialogVisible.value = true
+  } else if (command === 'package') void toggleDrawer('package')
   else if (command === 'mirror') void toggleDrawer('mirror')
   else if (command === 'metrics') void toggleMetrics()
   else if (command === 'sourceDetail') void toggleSourceDetail()
@@ -1695,6 +1711,16 @@ onUnmounted(() => {
   max-width: 0;
   opacity: 0;
   margin-left: 0;
+}
+
+.multi-select-trigger__icon {
+  font-size: 15px;
+}
+
+.multi-select-icon {
+  width: 1em;
+  height: 1em;
+  display: block;
 }
 
 .header-more-trigger {
