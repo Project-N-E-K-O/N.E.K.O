@@ -1,65 +1,96 @@
 <template>
-  <el-drawer v-model="drawerOpen" class="knowledge-entry-drawer" size="620px">
+  <el-drawer v-model="drawerOpen" class="knowledge-entry-drawer" size="min(600px, 94vw)">
     <template #header>
       <div v-if="selectedEntry" class="entry-drawer-header">
-        <strong :title="selectedEntry.title">{{ selectedEntry.title }}</strong>
+        <h2 class="entry-drawer-title" :title="selectedEntry.title">{{ selectedEntry.title }}</h2>
         <div class="entry-drawer-meta">
-          <el-tag effect="plain">{{ selectedEntry.source?.name || selectedEntry.pack_id }}</el-tag>
-          <el-tag effect="plain" :type="selectedEntry.material_type === 'corpus' ? 'warning' : 'primary'">
+          <span
+            class="entry-meta-item"
+            :class="selectedEntry.disabled ? 'entry-meta-item--danger' : 'entry-meta-item--ok'"
+          >
+            <span
+              class="entry-dot"
+              :class="selectedEntry.disabled ? 'entry-dot--danger' : 'entry-dot--ok'"
+              aria-hidden="true"
+            />
+            <span class="nk-capbox">
+              {{ selectedEntry.disabled ? t('knowledge.entryDisabled') : t('knowledge.entryEnabled') }}
+            </span>
+          </span>
+          <span class="entry-meta-sep" aria-hidden="true">·</span>
+          <span
+            class="entry-meta-item"
+            :class="selectedEntry.material_type === 'corpus' ? 'entry-meta-item--corpus' : 'entry-meta-item--primary'"
+          >
             {{ materialTypeLabel(selectedEntry.material_type) }}
-          </el-tag>
-          <el-tag :type="selectedEntry.disabled ? 'danger' : 'success'" effect="plain">
-            {{ selectedEntry.disabled ? t('knowledge.entryDisabled') : t('knowledge.entryEnabled') }}
-          </el-tag>
+          </span>
+          <span class="entry-meta-sep" aria-hidden="true">·</span>
+          <span class="entry-meta-item entry-meta-item--pack" :title="selectedEntry.pack_id">
+            {{ selectedEntry.source?.name || selectedEntry.pack_id }}
+          </span>
         </div>
       </div>
     </template>
+
     <div v-if="selectedEntry" class="entry-drawer-body">
-      <section class="entry-detail-section">
-        <h3>{{ t('knowledge.summary') }}</h3>
-        <p>{{ selectedEntry.summary || EMPTY_MARK }}</p>
+      <section class="entry-section">
+        <h3 class="entry-section__label">{{ t('knowledge.summary') }}</h3>
+        <p class="entry-summary">{{ selectedEntry.summary || EMPTY_MARK }}</p>
       </section>
 
-      <section v-if="selectedEntryTermGroups.length" class="entry-detail-section">
-        <h3>{{ t('knowledge.terms') }}</h3>
+      <section v-if="selectedEntryTermGroups.length" class="entry-section">
+        <h3 class="entry-section__label">{{ t('knowledge.terms') }}</h3>
         <div class="term-groups">
-          <section v-for="group in selectedEntryTermGroups" :key="group.key" class="term-group">
-            <span>{{ group.label }}</span>
-            <div class="chip-list">
-              <el-tag v-for="value in group.values" :key="value" effect="plain">{{ value }}</el-tag>
+          <div v-for="group in selectedEntryTermGroups" :key="group.key" class="term-group">
+            <span class="term-group__label">{{ group.label }}</span>
+            <div class="token-list">
+              <span v-for="value in group.values" :key="value" class="entry-token">{{ value }}</span>
             </div>
-          </section>
+          </div>
         </div>
       </section>
 
-      <section v-if="selectedEntry.tags?.length" class="entry-detail-section">
-        <h3>{{ t('knowledge.tags') }}</h3>
-        <div class="chip-list">
-          <el-tag v-for="tag in selectedEntry.tags" :key="tag" effect="plain">{{ tag }}</el-tag>
+      <section v-if="selectedEntry.tags?.length" class="entry-section">
+        <h3 class="entry-section__label">{{ t('knowledge.tags') }}</h3>
+        <div class="token-list">
+          <span v-for="tag in selectedEntry.tags" :key="tag" class="entry-token">{{ tag }}</span>
         </div>
       </section>
 
-      <section class="entry-detail-section">
-        <h3>{{ t('knowledge.content') }}</h3>
+      <section class="entry-section">
+        <h3 class="entry-section__label">{{ t('knowledge.content') }}</h3>
         <pre class="entry-content">{{ selectedEntry.content }}</pre>
       </section>
 
-      <section class="entry-detail-section">
-        <h3>{{ t('knowledge.source') }}</h3>
-        <dl class="source-detail">
-          <div><dt>{{ t('knowledge.pack') }}</dt><dd>{{ selectedEntry.source?.name || EMPTY_MARK }} ({{ selectedEntry.pack_id }})</dd></div>
-          <div>
+      <section class="entry-section">
+        <h3 class="entry-section__label">{{ t('knowledge.source') }}</h3>
+        <dl class="source-kv">
+          <div class="source-kv__row">
+            <dt>{{ t('knowledge.pack') }}</dt>
+            <dd>
+              <span>{{ selectedEntry.source?.name || EMPTY_MARK }}</span>
+              <code class="source-kv__mono">{{ selectedEntry.pack_id }}</code>
+            </dd>
+          </div>
+          <div class="source-kv__row">
             <dt>{{ t('knowledge.homepage') }}</dt>
             <dd>
               <a
                 v-if="selectedEntry.source?.homepage"
                 href="#"
+                class="source-kv__link"
                 @click.prevent="openExternalUrl(selectedEntry.source.homepage)"
               >{{ selectedEntry.source.homepage }}</a>
-              <template v-else>{{ EMPTY_MARK }}</template>
+              <span v-else class="source-kv__empty">{{ EMPTY_MARK }}</span>
             </dd>
           </div>
-          <div><dt>{{ t('knowledge.license') }}</dt><dd>{{ selectedEntry.source?.license || EMPTY_MARK }}</dd></div>
+          <div class="source-kv__row">
+            <dt>{{ t('knowledge.license') }}</dt>
+            <dd>
+              <span v-if="selectedEntry.source?.license">{{ selectedEntry.source.license }}</span>
+              <span v-else class="source-kv__empty">{{ EMPTY_MARK }}</span>
+            </dd>
+          </div>
         </dl>
       </section>
     </div>
@@ -97,32 +128,14 @@ function uniqueTerms(values: unknown): string[] {
 </script>
 
 <style scoped>
-dt {
-  color: var(--nk-ink-2);
-  font-size: var(--nk-fs-xs);
-}
-
-dd {
-  margin: var(--nk-s-1) 0 0;
-  color: var(--nk-ink);
-  font-family: var(--nk-font-num);
-  font-size: var(--nk-fs-xl);
-  font-weight: 500;
-  line-height: 1.15;
-  font-variant-numeric: tabular-nums;
-}
-
 :global(.knowledge-entry-drawer) {
-  --knowledge-surface: var(--nk-card);
-  --knowledge-surface-muted: var(--nk-surface-sunken);
-  --knowledge-line: var(--nk-line);
   min-width: 0;
 }
 
 :global(.knowledge-entry-drawer .el-drawer__header) {
   margin: 0;
-  padding: 30px 30px 22px;
-  border-bottom: 1px solid var(--knowledge-line);
+  padding: var(--nk-s-5) var(--nk-s-6) var(--nk-s-4);
+  border-bottom: 1px solid var(--nk-line);
 }
 
 :global(.knowledge-entry-drawer .el-drawer__body) {
@@ -131,143 +144,255 @@ dd {
 }
 
 .entry-drawer-header {
-  display: grid;
-  gap: var(--nk-s-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--nk-s-2);
   min-width: 0;
 }
 
-.entry-drawer-header strong {
-  min-width: 0;
-  overflow: hidden;
+.entry-drawer-title {
+  margin: 0;
   color: var(--nk-ink);
   font: var(--nk-type-card);
   letter-spacing: var(--nk-type-card-track);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 
-.entry-drawer-meta,
-.chip-list {
+/* Pure-typographic header metadata strip (zero pill tags) */
+.entry-drawer-meta {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+.entry-meta-item {
+  display: inline-flex;
+  align-items: center;
   gap: 6px;
-  min-width: 0;
+  font-weight: 500;
+  color: var(--nk-ink-2);
 }
 
-.entry-drawer-meta :deep(.el-tag),
-.chip-list :deep(.el-tag) {
-  max-width: 100%;
-  border-radius: var(--nk-r-pill);
+.entry-meta-item--ok {
+  color: var(--nk-ok);
 }
 
-.chip-list :deep(.el-tag__content) {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.entry-meta-item--danger {
+  color: var(--nk-danger);
 }
 
+.entry-meta-item--primary {
+  color: var(--nk-primary-ink);
+}
+
+.entry-meta-item--corpus {
+  color: var(--code-number, var(--nk-ok));
+}
+
+.entry-meta-item--pack {
+  font-weight: 400;
+  color: var(--nk-ink-2);
+  overflow-wrap: anywhere;
+}
+
+.entry-meta-sep {
+  color: var(--nk-ink-3);
+  user-select: none;
+}
+
+.entry-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.entry-dot--ok {
+  background: var(--nk-ok);
+}
+
+.entry-dot--danger {
+  background: var(--nk-danger);
+}
+
+/* Single-layer hairline reading flow (no card-inside-drawer boxes) */
 .entry-drawer-body {
-  display: grid;
-  gap: var(--nk-s-4);
-  padding: 28px 30px 42px;
+  display: flex;
+  flex-direction: column;
+  padding: var(--nk-s-5) var(--nk-s-6) var(--nk-s-8);
 }
 
-.entry-detail-section {
-  display: grid;
-  gap: var(--nk-s-3);
+.entry-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nk-s-2);
   min-width: 0;
-  padding: var(--nk-s-4) var(--nk-s-5);
-  border: 1px solid var(--knowledge-line);
-  border-radius: var(--nk-r-ctl);
-  background: var(--knowledge-surface-muted);
+  padding: var(--nk-s-4) 0;
 }
 
-.entry-detail-section h3 {
+.entry-section:first-child {
+  padding-top: 0;
+}
+
+.entry-section + .entry-section {
+  border-top: 1px solid var(--nk-line);
+}
+
+.entry-section__label {
+  margin: 0;
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  font-weight: 500;
+}
+
+.entry-summary {
   margin: 0;
   color: var(--nk-ink);
-  font: var(--nk-type-row);
-  letter-spacing: var(--nk-type-row-track);
-}
-
-.entry-detail-section p {
-  margin: 0;
-  color: var(--nk-ink-2);
   font-size: var(--nk-fs-sm);
   line-height: 1.75;
   overflow-wrap: anywhere;
 }
 
 .term-groups {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: var(--nk-s-3);
 }
 
 .term-group {
-  display: grid;
-  gap: var(--nk-s-2);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   min-width: 0;
 }
 
-.term-group > span {
+.term-group__label {
   color: var(--nk-ink-2);
   font-size: var(--nk-fs-xs);
   font-weight: 500;
 }
 
+.token-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* Quiet flat token chip (replaces heavy bordered pill clouds) */
+.entry-token {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 3px 10px;
+  border-radius: var(--nk-r-row);
+  background: var(--nk-surface-sunken);
+  color: var(--nk-ink);
+  font-size: var(--nk-fs-xs);
+  font-weight: 400;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
 .entry-content {
   max-height: 360px;
   margin: 0;
-  padding: var(--nk-s-3) var(--nk-s-4);
+  padding: var(--nk-s-4);
   overflow: auto;
   border: 1px solid var(--nk-card-edge);
   border-radius: var(--nk-r-ctl);
-  background: var(--knowledge-surface);
+  background: var(--nk-surface-sunken);
   color: var(--nk-ink);
   font-family: var(--nk-font-mono);
   font-size: var(--nk-fs-sm);
   letter-spacing: 0;
-  line-height: 1.8;
+  line-height: 1.75;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-.source-detail {
-  display: grid;
-  gap: var(--nk-s-2);
+/* Hairline .nk-kv-style source metadata table */
+.source-kv {
+  display: flex;
+  flex-direction: column;
   margin: 0;
 }
 
-.source-detail div {
+.source-kv__row {
   display: grid;
-  grid-template-columns: minmax(80px, auto) minmax(0, 1fr);
-  gap: var(--nk-s-2);
+  grid-template-columns: minmax(76px, 96px) minmax(0, 1fr);
+  gap: var(--nk-s-3);
+  align-items: baseline;
+  padding: 8px 0;
 }
 
-.source-detail dd {
+.source-kv__row + .source-kv__row {
+  border-top: 1px dashed var(--nk-line);
+}
+
+.source-kv__row dt {
+  color: var(--nk-ink-3);
+  font-size: var(--nk-fs-xs);
+  font-weight: 400;
+}
+
+.source-kv__row dd {
   margin: 0;
-  font-family: var(--nk-font);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  color: var(--nk-ink);
   font-size: var(--nk-fs-sm);
   font-weight: 500;
   overflow-wrap: anywhere;
 }
 
-.source-detail a {
+.source-kv__mono {
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  font-weight: 400;
+  letter-spacing: 0;
+  color: var(--nk-ink-2);
+}
+
+.source-kv__link {
   color: var(--nk-primary-ink);
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  font-weight: 400;
+  letter-spacing: 0;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.source-kv__link:hover {
+  text-decoration: underline;
+}
+
+.source-kv__empty {
+  color: var(--nk-ink-3);
+  font-weight: 400;
 }
 
 @media (max-width: 640px) {
-  :global(.knowledge-entry-drawer) {
-    width: min(100vw, 620px) !important;
-  }
-
   :global(.knowledge-entry-drawer .el-drawer__header) {
-    padding: 26px 18px 18px;
+    padding: var(--nk-s-4);
   }
 
   .entry-drawer-body {
-    gap: var(--nk-s-4);
-    padding: 22px 18px 32px;
+    padding: var(--nk-s-4) var(--nk-s-4) var(--nk-s-6);
+  }
+
+  .source-kv__row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
   }
 }
 </style>
