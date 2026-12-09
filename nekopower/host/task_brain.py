@@ -54,6 +54,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import uuid
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack
@@ -94,6 +95,29 @@ logger = logging.getLogger(__name__)
 
 _DIRECT_STATUS = {"completed": "done", "blocked": "blocked", "failed": "failed"}
 BIND_TASK_ENTRY = "bind_task"
+
+# A delivery clause in the user's own words, separate from what the task should do.
+# The assistant's dispatch text cannot select this mode by itself.
+_PR_DELIVERY_CLAUSE = re.compile(
+    r"(?:"
+    r"(?:(?:然后|然後|最后|最後|完成后|完成後|这次|這次|这单|這單|请|請)\s*)*"
+    r"(?:[以用]\s*(?:github\s*)?pr\s*交付|(?:开|開|提|建|创建|建立|創建)(?:一?[个個份])?\s*(?:github\s*)?(?:草稿\s*)?pr)"
+    r"|(?:(?:then|please)\s+)*(?:deliver\s+(?:it\s+)?(?:as|via)\s+(?:a\s+)?|open\s+(?:a\s+)?(?:draft\s+)?)"
+    r"(?:github\s+)?(?:pr|pull request)"
+    r"|(?:pr|プルリクエスト)\s*(?:として納品|を作成)(?:してください)?"
+    r"|(?:pr|풀 리퀘스트)(?:로 전달|[을를] 열어 주세요)"
+    r"|(?:открой(?:те)? пул-реквест|передай(?:те)? через пул-реквест)"
+    r"|(?:abre|crea|entrega mediante) (?:un )?pr"
+    r"|(?:abra|crie|entregue via) (?:um )?pr"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _requests_pr_delivery(text: str) -> bool:
+    words = text.rstrip().rstrip(".。!！")
+    last_clause = re.split(r"[\n,，;；。]", words)[-1].strip()
+    return _PR_DELIVERY_CLAUSE.fullmatch(last_clause) is not None
 
 
 @dataclass(slots=True)
@@ -1001,6 +1025,13 @@ class TaskBrain:
                 also_new_not_dispatched=also_new_failed,
             )
         follow_up = targets[0] if targets and triage.kind in ("tell", "continue") else None
+        if (
+            follow_up is not None and follow_up.status not in ("done", "cancelled")
+            and _requests_pr_delivery(request.grounding_user_text)
+        ):
+            return Receipt(
+                kind="no_capability", commissions=[follow_up], reason="pr_delivery_new_task_only", model_calls=calls,
+            )
 
         async def pr_review_refusal() -> Receipt | None:
             if (
@@ -1116,6 +1147,9 @@ class TaskBrain:
         from config.nekopower_settings import COMMISSION_TITLE_MAX_TOKENS
         from utils.tokenize import truncate_to_tokens
 
+        pr_delivery = _requests_pr_delivery(request.grounding_user_text)
+        if pr_delivery and not request.task_agent_available:
+            return Receipt(kind="no_capability", reason="pr_delivery_needs_task_agent", model_calls=calls)
         commission, created = await self._ledger.create(
             unless=lambda active: find_duplicate(text, user_text, active),
             lanlan_name=lanlan_name,
@@ -1126,6 +1160,7 @@ class TaskBrain:
             source_message_ref=source_message_ref,
             conversation_id=conversation_id,
             lang=lang,
+            pr_delivery_requested=int(pr_delivery),
         )
         if not created:
             return Receipt(kind="duplicate", commissions=[commission], model_calls=calls, unread=triage.unread)
@@ -1394,8 +1429,15 @@ class TaskBrain:
         # Whether a task agent has it: what was kept for one goes otherwise.
         handed_over = False
         try:
-            request.preferences = await self._preferences.render(request.match_text)
-            selection = await self._decision.select(request, triage)
+            if commission.pr_delivery_requested:
+                available = await self._task_agent_available()
+                selection = Selection(
+                    route="task_agent" if available else "none",
+                    reason="pr_delivery_requested" if available else "pr_delivery_needs_task_agent",
+                )
+            else:
+                request.preferences = await self._preferences.render(request.match_text)
+                selection = await self._decision.select(request, triage)
             repeats = selection.route == "duplicate" and bool(selection.duplicate_of)
             if not self._switched_on() and not repeats:
                 # NekoPower was switched off while it was chosen who does
@@ -1417,6 +1459,9 @@ class TaskBrain:
             if goes_on:
                 values = dict(follows or {})
                 project = values.pop("project", None)
+                if commission.pr_delivery_requested:
+                    # The preceding task may have used a seat that edits project files directly.
+                    values.pop("session_id", None)
                 if project:
                     # Under the project of the one it goes on with, noted as
                     # such: it was filed with none (``Ledger.file_under_project``).
@@ -1475,7 +1520,8 @@ class TaskBrain:
             elif repeats:
                 await self._overturn_duplicate(commission, selection.duplicate_of)
             else:
-                await self._overturn_no_capability(commission, selection.reason)
+                reason = "pr_delivery_needs_task_agent" if commission.pr_delivery_requested else None
+                await self._overturn_no_capability(commission, selection.reason, reason=reason)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - the commission fails with the reason

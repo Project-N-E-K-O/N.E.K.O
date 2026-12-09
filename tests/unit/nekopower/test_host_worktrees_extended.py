@@ -761,7 +761,7 @@ async def test_host_non_git_project_runs_team_in_parallel_with_linked_deps(
         ("merged", ""), ("closed", ""), ("stopped", ""), ("merged", "update"),
         ("closed", "stop_queued"), ("closed", "fail_queued"), ("merged", "recover_delivered"),
         ("merged", "review_feedback"),
-        ("closed", "finish_original"), ("merged", "finish_original"),
+        ("closed", "finish_original"), ("merged", "finish_original"), ("merged", "one_off"),
     ],
 )
 async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
@@ -783,10 +783,14 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
     _write(local / "untracked.txt", "untracked\n")
     local_status = _git(local, "status", "--porcelain")
 
+    one_off = repair == "one_off"
+    remote_name = "origin" if one_off else "upstream"
     remote_url = "https://github.com/example/demo.git"
-    _git(local, "remote", "rename", "origin", "upstream")
-    _git(local, "remote", "set-url", "upstream", remote_url)
-    tracking_tip = _git(local, "rev-parse", "refs/remotes/upstream/develop").strip()
+    if not one_off:
+        _git(local, "remote", "rename", "origin", remote_name)
+    _git(local, "remote", "set-url", remote_name, remote_url)
+    tracking_ref = f"refs/remotes/{remote_name}/develop"
+    tracking_tip = _git(local, "rev-parse", tracking_ref).strip()
     packet_trace = tmp_path / "fetch-packets"
     pack_dir = local / ".git" / "objects" / "pack"
     existing_packs = set(pack_dir.glob("*.idx"))
@@ -884,29 +888,39 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
     try:
         await host.space.touch_project("Demo", workdir=str(local))
         await host.derive_leader("Demo", "Lan")
-        await host.open_member("Lan", "Demo", preset="worker")
-        member = await host.open_member("Lan", "Demo", preset="worker")
-        assert member["seat"] == "tree"
-        leader.turns.extend([
-            [call("hand_over", {"to": member["session_id"], "description": "write feature", "brief": "create feature.txt"}),
-             finish("tool_calls")],
-            [finish("stop")],
-        ])
+        if not one_off:
+            await host.open_member("Lan", "Demo", preset="worker")
+            member = await host.open_member("Lan", "Demo", preset="worker")
+            assert member["seat"] == "tree"
+            leader.turns.extend([
+                [call("hand_over", {"to": member["session_id"], "description": "write feature", "brief": "create feature.txt"}),
+                 finish("tool_calls")],
+                [finish("stop")],
+            ])
         await host.permission_store.set_mode("open_session", "allow")
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://agent.test") as client:
             setting_url = "/console/space/projects/pr-delivery"
-            setting = {"remote": "upstream", "base_branch": None}
-            saved = await client.post(setting_url, headers=headers, json={"project": "Demo", "delivery": setting})
-            assert saved.status_code == 200, saved.text
-            assert saved.json()["project"]["pr_delivery"] == setting
-            await host.dispatch("Demo: deliver feature", user_text="deliver feature", lanlan_name="Lan")
+            setting = {"remote": remote_name, "base_branch": None}
+            if not one_off:
+                saved = await client.post(setting_url, headers=headers, json={"project": "Demo", "delivery": setting})
+                assert saved.status_code == 200, saved.text
+                assert saved.json()["project"]["pr_delivery"] == setting
+            user_text = "修 Demo 的功能，开个 PR" if one_off else "deliver feature"
+            await host.dispatch("Demo: deliver feature", user_text=user_text, lanlan_name="Lan")
             await asyncio.wait_for(worker_started.wait(), timeout=20)
             (tree,) = await host.ledger.trees(project="Demo")
             await wait_status(host, tree.commission_id, "blocked", timeout=30)
             held = await host.ledger.get_tree(tree.id)
             assert (held.state, held.reason) == ("held", "pr_approval")
-            target = {"remote": "upstream", "base_branch": "develop", "repository": "github.com/example/demo"}
+            target = {"remote": remote_name, "base_branch": "develop", "repository": "github.com/example/demo"}
             assert held.to_json()["pr_target"] == target
+            if one_off:
+                commission = await host.ledger.get(tree.commission_id)
+                task_session = await host.ledger.get_session(commission.session_id)
+                assert commission.pr_delivery_requested == 1 and task_session.kind == "line"
+                assert (await host.space.get_project("Demo")).pr_delivery is None
+                assert not leader.requests
+                assert "Leave the push and pull request creation to the host." in json.dumps(worker.requests)
             _, _, notice = host.task_agents._not_landed_texts(held, "en", "inspection", rounds=3)
             assert notice["parts"][0]["key"] == "agent.hudNotice.treeNotLanded.inspection"
             assert notice["parts"][-1]["key"] == "agent.hudNotice.treeNotLanded.choices_pr_approval"
@@ -915,23 +929,24 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
             (received_pack,) = set(pack_dir.glob("*.idx")) - existing_packs
             received = _git(local, "verify-pack", "-v", str(received_pack)).splitlines()
             assert [line.split()[1] for line in received if len(line.split()[0]) == len(base)] == ["commit", "tree", "blob"]
-            assert _git(local, "rev-parse", "refs/remotes/upstream/develop").strip() == tracking_tip
+            assert _git(local, "rev-parse", tracking_ref).strip() == tracking_tip
             assert not pushes and not created
 
-            cleared = await client.post(setting_url, headers=headers, json={"project": "Demo", "delivery": None})
-            assert cleared.status_code == 200 and "pr_delivery" not in cleared.json()["project"]
+            if not one_off:
+                cleared = await client.post(setting_url, headers=headers, json={"project": "Demo", "delivery": None})
+                assert cleared.status_code == 200 and "pr_delivery" not in cleared.json()["project"]
             land_url = f"/console/worktrees/{tree.id}/land"
             refused = await client.post(land_url, headers=headers)
             assert refused.status_code == 409 and refused.json()["detail"]["code"] == "pr_confirmation_required"
 
             approval = {"strategy": "pr", "remote": "origin", "branch": "other", "base_branch": "main",
                         "draft": False, "title": "Deliver feature"}
-            _git(local, "remote", "set-url", "--push", "upstream", "https://github.com/example/other.git")
+            _git(local, "remote", "set-url", "--push", remote_name, "https://github.com/example/other.git")
             retargeted = await client.post(land_url, headers=headers, json=approval)
             assert retargeted.json()["status"] == "failed"
             assert "push destination changed" in retargeted.json()["detail"]
             assert not pushes and not created
-            _git(local, "remote", "set-url", "--push", "upstream", remote_url)
+            _git(local, "remote", "set-url", "--push", remote_name, remote_url)
 
             if final_pr_state == "closed":
                 assert (await host.keep_worktree(tree.id))["state"] == "kept"
@@ -955,7 +970,7 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
 
             ((selector, request),) = created
             assert selector == target["repository"]
-            assert (request.remote, request.base_branch, request.draft) == ("upstream", "develop", True)
+            assert (request.remote, request.base_branch, request.draft) == (remote_name, "develop", True)
             assert request.branch == f"nekopower/{tree.id}"
             assert len(pushes) == 1
             assert _git(bare, "diff", "--name-only", base, request.branch).splitlines() == ["feature.txt"]
@@ -966,7 +981,7 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
             assert (review.state, review.pr_url) == ("pr_open", pr_url)
             assert Path(review.path).is_dir()
             assert (await host.ledger.get(tree.commission_id)).status == "blocked"
-            assert (await host.latest_worktree_pull_request(member["session_id"]))["url"] == pr_url
+            assert (await host.latest_worktree_pull_request(held.session_id))["url"] == pr_url
             listed_tree, = await host.worktrees(project="Demo")
             assert (listed_tree["state"], listed_tree["pr_url"]) == ("pr_open", pr_url)
 
@@ -991,7 +1006,7 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
                 assert Path(review.path).is_dir()
                 assert (await host.ledger.get(tree.commission_id)).status == "blocked"
 
-            if repair:
+            if repair and not one_off:
                 repair_url = f"/console/worktrees/{tree.id}/repair-pr"
                 remote_pr_state = "open"
                 assert (await client.post(repair_url, headers=headers)).status_code == 409
@@ -1243,7 +1258,25 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
                     assert (Path(review.path) / "local-follow-up.txt").read_text(encoding="utf-8") == "not pushed\n"
                 else:
                     assert (Path(review.path) / "feature.txt").read_text(encoding="utf-8") == "task work\n"
-            assert (await host.latest_worktree_pull_request(member["session_id"]))["state"] == remote_pr_state
+            assert (await host.latest_worktree_pull_request(held.session_id))["state"] == remote_pr_state
+
+            if one_off:
+                await host.set_landing_settings(mode="ask")
+                worker.turns.extend([
+                    [call("write", {"file_path": "ordinary.txt", "content": "ordinary task\n"}), finish("tool_calls")],
+                    [call("report", {"status": "ready", "summary": "ordinary task ready"}), finish("tool_calls")],
+                ])
+                ordinary, _ = await host.ledger.create(
+                    lanlan_name="Lan", title="Ordinary follow-up", dispatch_text="Add ordinary.txt",
+                    source="dispatch", project="Demo", workdir=str(local), session_id=held.session_id,
+                )
+                assert await host.task_agents.submit(ordinary)
+                await wait_status(host, ordinary.id, "blocked", timeout=30)
+                ordinary_tree, = await host.ledger.trees(commission_id=ordinary.id)
+                assert (ordinary_tree.state, ordinary_tree.reason) == ("held", "ask")
+                assert "pr_target" not in ordinary_tree.to_json()
+                assert not (local / "ordinary.txt").exists()
+                assert len(created) == len(pushes) == 1
 
             if final_pr_state in ("merged", "closed"):
                 reports = await host.ledger.outbox_pending()

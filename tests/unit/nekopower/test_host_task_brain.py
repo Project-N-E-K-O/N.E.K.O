@@ -2723,6 +2723,7 @@ async def test_receipts_render_in_every_language(server, hosts, tmp_path):
     assert set(COMMISSION_STATUS_WORDS["en"]) == set(STATUSES)
     assert set(NO_CAPABILITY_REASONS["en"]) == {
         "disabled", "not_installed", "not_enabled", "denied", "no_match", "stopped", "pr_under_review",
+        "pr_delivery_new_task_only", "pr_delivery_needs_task_agent",
     }
     assert set(RECEIPT_TEXTS["en"]) == {
         "accepted", "received", "duplicate", "no_capability", "stopped", "told", "answered",
@@ -7937,6 +7938,44 @@ def test_split_coordinated_clauses_single_pass_longest_match_quotes_paths_and_ma
     assert parts[-1] == ("and", "f179.txt")
 
 
+@pytest.mark.parametrize(("text", "expected"), [
+    ("修 Demo 的登录，开个 PR", True),
+    ("修 Demo 的登录。完成后请以 PR 交付。", True),
+    ("修好 Demo 的登入，最後開個 PR！", True),
+    ("Fix Demo, then open a draft pull request.", True),
+    ("Demo を直す。\nPR を作成してください", True),
+    ("Demo 수정, PR을 열어 주세요", True),
+    ("Исправь Demo, открой пул-реквест", True),
+    ("Arregla Demo, abre un PR", True),
+    ("Corrija Demo, abra um PR", True),
+    ("修 Demo，不要开个 PR", False),
+    ("Fix Demo, don't open a PR.", False),
+    ("Translate “open a PR”.", False),
+    ("Read this example:\n```\nopen a PR\n```", False),
+    ("Describe how to open a PR.", False),
+])
+def test_pr_delivery_needs_an_explicit_user_clause(text, expected):
+    from nekopower.host.task_brain import _requests_pr_delivery
+
+    assert _requests_pr_delivery(text) is expected
 
 
+async def test_explicit_pr_delivery_does_not_retarget_an_active_task(server, hosts, tmp_path, monkeypatch):
+    from nekopower.host.decision import Triage
 
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
+    commission, _ = await host.ledger.create(
+        lanlan_name="Lan", title="修复导出", dispatch_text="修复导出", source="dispatch", route="task_agent",
+    )
+    assert (await host.ledger.transition(commission.id, "working")).applied
+
+    async def triage(_request: Any) -> Triage:
+        return Triage(kind="tell", targets=[commission.id])
+
+    monkeypatch.setattr(host.brain._decision, "triage", triage)
+    receipt = await host.dispatch("改成交付 PR", user_text="继续修导出，开个 PR", lanlan_name="Lan", lang="zh")
+
+    assert (receipt.kind, receipt.reason) == ("no_capability", "pr_delivery_new_task_only")
+    active, = await host.ledger.select()
+    assert (active.id, active.status, active.pr_delivery_requested) == (commission.id, "working", 0)
+    assert not await host.ledger.has_event(commission.id, "told")

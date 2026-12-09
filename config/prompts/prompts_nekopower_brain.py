@@ -640,34 +640,50 @@ RECEIPT_TEXTS = {
 NO_CAPABILITY_REASONS = {
     'zh': {"disabled": "喵能力没有开", "not_installed": "没有装能办这件事的能力", "not_enabled": "相关的能力装了但没有开",
            "denied": "权限设置里禁止了", "no_match": "没有找到能办这件事的能力",
-           "stopped": "刚才已经全部叫停了", "pr_under_review": "这项任务的 PR 仍在等待评审，暂时无法接收补充指令"},
+           "stopped": "刚才已经全部叫停了", "pr_under_review": "这项任务的 PR 仍在等待评审，暂时无法接收补充指令",
+           "pr_delivery_new_task_only": "单次 PR 交付需要在派发新任务时指定。",
+           "pr_delivery_needs_task_agent": "以 PR 交付需要可用的使魔。"},
     'zh-TW': {"disabled": "喵能力沒有開", "not_installed": "沒有裝能辦這件事的能力", "not_enabled": "相關的能力裝了但沒有開",
               "denied": "權限設定裡禁止了", "no_match": "沒有找到能辦這件事的能力",
-              "stopped": "剛才已經全部叫停了", "pr_under_review": "這項任務的 PR 仍在等待審查，暫時無法接收補充指令"},
+              "stopped": "剛才已經全部叫停了", "pr_under_review": "這項任務的 PR 仍在等待審查，暫時無法接收補充指令",
+              "pr_delivery_new_task_only": "單次 PR 交付需要在派發新任務時指定。",
+              "pr_delivery_needs_task_agent": "以 PR 交付需要可用的使魔。"},
     'en': {"disabled": "NekoPower is switched off", "not_installed": "nothing that can do this is installed",
            "not_enabled": "the capability is installed but switched off", "denied": "the permission settings forbid it",
            "no_match": "no capability that can do this was found", "stopped": "everything was stopped just now",
-           "pr_under_review": "this task's pull request is awaiting review, so it cannot take follow-up instructions yet"},
+           "pr_under_review": "this task's pull request is awaiting review, so it cannot take follow-up instructions yet",
+           "pr_delivery_new_task_only": "Choose PR delivery when dispatching a new task.",
+           "pr_delivery_needs_task_agent": "PR delivery needs an available familiar."},
     'ja': {"disabled": "にゃんパワーがオフになっています", "not_installed": "これができる能力が入っていません",
            "not_enabled": "能力は入っていますがオフになっています", "denied": "権限設定で禁止されています",
            "no_match": "これができる能力が見つかりませんでした", "stopped": "たった今、すべて中止されました",
-           "pr_under_review": "この用件のプルリクエストはレビュー待ちのため、まだ追加の指示を受け取れません"},
+           "pr_under_review": "この用件のプルリクエストはレビュー待ちのため、まだ追加の指示を受け取れません",
+           "pr_delivery_new_task_only": "単発の PR 納品は、新しいタスクを依頼するときに指定してください。",
+           "pr_delivery_needs_task_agent": "PR で納品するには利用可能な使い魔が必要です。"},
     'ko': {"disabled": "냥파워가 꺼져 있습니다", "not_installed": "이 일을 할 수 있는 능력이 설치되어 있지 않습니다",
            "not_enabled": "능력이 설치되어 있지만 꺼져 있습니다", "denied": "권한 설정에서 금지되어 있습니다",
            "no_match": "이 일을 할 수 있는 능력을 찾지 못했습니다", "stopped": "방금 모두 중지되었습니다",
-           "pr_under_review": "이 작업의 풀 리퀘스트가 리뷰 대기 중이라 아직 추가 지시를 받을 수 없습니다"},
+           "pr_under_review": "이 작업의 풀 리퀘스트가 리뷰 대기 중이라 아직 추가 지시를 받을 수 없습니다",
+           "pr_delivery_new_task_only": "한 작업의 PR 전달은 새 작업을 맡길 때 지정하세요.",
+           "pr_delivery_needs_task_agent": "PR로 전달하려면 사용 가능한 사역마가 필요합니다."},
     'ru': {"disabled": "NekoPower выключен", "not_installed": "не установлено ничего, что может это сделать",
            "not_enabled": "возможность установлена, но выключена", "denied": "это запрещено настройками разрешений",
            "no_match": "не найдено возможности, которая может это сделать", "stopped": "только что всё было остановлено",
-           "pr_under_review": "пул-реквест этой задачи ожидает проверки, поэтому пока нельзя добавить указания"},
+           "pr_under_review": "пул-реквест этой задачи ожидает проверки, поэтому пока нельзя добавить указания",
+           "pr_delivery_new_task_only": "Выбирайте передачу через пул-реквест при создании новой задачи.",
+           "pr_delivery_needs_task_agent": "Для передачи через пул-реквест нужен доступный фамильяр."},
     'es': {"disabled": "NekoPower está apagado", "not_installed": "no hay instalado nada que pueda hacerlo",
            "not_enabled": "la capacidad está instalada pero apagada", "denied": "los permisos lo prohíben",
            "no_match": "no se encontró ninguna capacidad que pueda hacerlo", "stopped": "se acaba de parar todo",
-           "pr_under_review": "el PR de esta tarea está pendiente de revisión y aún no admite instrucciones adicionales"},
+           "pr_under_review": "el PR de esta tarea está pendiente de revisión y aún no admite instrucciones adicionales",
+           "pr_delivery_new_task_only": "Elige la entrega mediante PR al encargar una tarea nueva.",
+           "pr_delivery_needs_task_agent": "Para entregar mediante PR se necesita un familiar disponible."},
     'pt': {"disabled": "o NekoPower está desligado", "not_installed": "não há nada instalado que consiga fazer isso",
            "not_enabled": "a capacidade está instalada, mas desligada", "denied": "as permissões proíbem",
            "no_match": "nenhuma capacidade que consiga fazer isso foi encontrada", "stopped": "tudo acabou de ser parado",
-           "pr_under_review": "o PR desta tarefa está aguardando revisão, por isso ainda não pode receber novas instruções"},
+           "pr_under_review": "o PR desta tarefa está aguardando revisão, por isso ainda não pode receber novas instruções",
+           "pr_delivery_new_task_only": "Escolha a entrega por PR ao delegar uma nova tarefa.",
+           "pr_delivery_needs_task_agent": "A entrega por PR precisa de um familiar disponível."},
 }
 
 QUERY_TEXTS = {
@@ -2492,6 +2508,13 @@ TASK_AGENT_BRIEF_GATEWAY_NOTE = (
 # The message that opens a commission in a task agent's session: what was
 # dispatched, what the user said, how the user wants such things done, what
 # was picked for it. Put together by ``TaskAgentManager._opening``.
+TASK_AGENT_COMMISSION_PR_DELIVERY = (
+    "The user's delivery choice for this task is a GitHub pull request. "
+    "Make and test the changes in the assigned worktree, then report when they are ready. "
+    "The host pushes and opens the draft pull request after the user confirms in the worktree card. "
+    "Leave the push and pull request creation to the host."
+)
+
 TASK_AGENT_COMMISSION_TEMPLATE = (
     "Commission {commission_id}\n"
     "{dispatch_text}\n"

@@ -628,6 +628,8 @@ class OpeningMixin:
             parts.append(f"{texts.TASK_AGENT_BRIEF_PREFERENCES_HEADER}\n{preferences}")
         capped = truncate_to_tokens("\n\n".join(parts), TASK_AGENT_BRIEF_MAX_TOKENS) if parts else ""
         opening = "\n\n".join(part for part in (whole, capped) if part)
+        if commission.pr_delivery_requested:
+            opening = f"{texts.TASK_AGENT_COMMISSION_PR_DELIVERY}\n\n{opening}"
         # After the cap above, each within a cap of its own.
         if in_copy:
             opening += "\n\n" + in_copy
