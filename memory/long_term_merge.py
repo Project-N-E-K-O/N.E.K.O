@@ -9,6 +9,7 @@ import math
 from copy import deepcopy
 
 from utils.long_term_memory_protocol import retired_wording_id
+from memory.synthesis_identity import merge_fallback_reflections
 
 SCHEMA_VERSION = 3
 PROGRESS_MAX = 2000
@@ -522,6 +523,9 @@ def merge_documents(base, local, remote, completed_at, *, report=None):
     # without a base cannot bring a listed row back as new.
     for item in cold:
         entries.pop(_key(item), None)
+    aliases = merge_fallback_reflections(entries, local, remote, base)
+    if report is not None and aliases:
+        report['reflectionAliases'] = aliases
     evidence, dropped_here = merge_evidence(old['evidence'], local['evidence'], remote['evidence'])
     if report is not None:
         report['localEvidenceDropped'] = dropped_here

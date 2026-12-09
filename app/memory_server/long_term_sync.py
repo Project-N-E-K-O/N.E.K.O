@@ -984,7 +984,7 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
             base_seeds = base.get('synthesisSeeds') if base else None
             views = import_document(merged, existing, merged=True, source_evidence=source_evidence,
                                     published=remote['document'], base_document=base_document, base_seeds=base_seeds,
-                                    merged_seeds=report.get('synthesisSeeds'))
+                                    merged_seeds=report.get('synthesisSeeds'), reflection_aliases=report.get('reflectionAliases'))
             acknowledge_fact_votes(views, remote['document'], repriced, base_document=base_document)
             # The base keeps the published entries as this device would export them,
             # so whatever the merge kept from this device still differs from it and

@@ -1968,3 +1968,48 @@ async def test_synthesis_rechecks_skipped_target_retired_by_the_same_answer(tmp_
     assert len(result) == 1 and result[0]['_synthesis_coverage'] == []
     assert result[0]['supersedes'] == ['old']
     assert {r['id'] for r in await store.aload_facts(CHAR) if r.get('absorbed')} == set(result[0]['source_fact_ids'])
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('topics', [1, 2])
+async def test_matching_synthesis_survives_handoff_before_cold_archive_repair(tmp_path, monkeypatch, topics):
+    from memory.long_term_merge import merge_documents
+    from memory.long_term_sync import export_document, import_document, read_views
+
+    monkeypatch.setattr('memory.reflection.synthesis._detect_synthesis_prompt_language', lambda _: 'zh')
+    locations = [tmp_path / name for name in ('old-device', 'new-holder')]
+    original = _facts()
+    for location in locations:
+        _write_json(str(location), 'facts.json', original)
+    base = export_document(read_views(locations[0] / CHAR), 100)
+    answer = _new_reflection_answer('小满每晚喜欢读一本书')
+    answers = [answer, _new_reflection_answer('小满每天傍晚读书。')][:topics]
+    snapshots = []
+    for index, location in enumerate(locations):
+        _, _, engine = _install(str(location))
+        broken = location / CHAR / 'reflection_archive' / '2026-12-09_abcdef01.json'
+        if index == 0:
+            broken.parent.mkdir()
+            broken.write_text('incomplete JSON')
+        with _patch_vectors(_FakeEmbeddingService()), _llm(answers, []):
+            made = await engine.synthesize_reflections(CHAR)
+        assert len(made) == topics
+        if index == 0:
+            with pytest.raises(ValueError, match='invalid_long_term_archive'):
+                read_views(location / CHAR)
+            broken.write_text('[]')
+        snapshots.append(export_document(read_views(location / CHAR), 200 + index))
+    healthy = {r['text']: r['id'] for r in snapshots[1]['entries'] if r['kind'] == 'reflection'}
+    for index, location in enumerate(locations):
+        mine, peer = snapshots[index], snapshots[1-index]
+        report = {}
+        result = merge_documents({'document': base, 'nativeEntries': base['entries']}, mine, peer, 300, report=report)
+        current = read_views(location / CHAR)
+        received = import_document(result, current, merged=True, published=peer, base_document=base,
+                                   reflection_aliases=report['reflectionAliases'])
+        assert {r['text']: r['id'] for r in received['reflections']} == healthy
+        for line in received['reflections']:
+            assert line['_synthesis_sources'] == current['reflections'][0]['_synthesis_sources']
+            if topics > 1:
+                assert {ref[1] for ref in line['_synthesis_siblings']} == set(healthy.values())
+        returned = export_document(received, 400)
+        assert {r['id'] for r in returned['entries'] if r['kind'] == 'reflection'} == set(healthy.values())

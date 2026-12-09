@@ -175,3 +175,146 @@ def test_fitting_merged_evidence_reports_only_records_this_device_held(monkeypat
     # Without a report the merge is what it always was.
     assert merge_documents(base, held('a', 'b', 'mine'), held('a', 'b', 'theirs'), 9000) == merge_documents(
         base, held('a', 'b', 'mine'), held('a', 'b', 'theirs'), 9000, report={})
+
+
+def test_synthesis_origin_matches_the_mobile_unicode_vector():
+    from memory.synthesis_identity import synthesis_batch_digest, synthesis_origin
+    facts = [('f-α', 'master', 'Reads in the afternoon.'), ('evt🌙', 'relationship', '喜欢散步。'),
+             ('f3', 'neko', 'Pi'), ('f4', 'master', 'Quiet'), ('f5', 'master', 'Tea')]
+    batch = synthesis_batch_digest([dict(id=fid, entity=owner, text=text) for fid, owner, text in facts])
+    assert synthesis_origin(batch, 0, 'master', '偏爱安静。', ['f-α', 'evt🌙']) == (
+        'synth:v1:2d5d329b0b4dfff2893a63060b9a018873a0db15959fb3426bc57adfb6392226:0:'
+        'd63ad86a729422b0b38146d1d2a76cc3d919d4c1f17a49ec7ad2182cb69a8542')
+
+
+@pytest.mark.parametrize('case,expected', [
+    ('same', 1), ('two-fallbacks', 1), ('ordinary-only', 2), ('legacy-id', 2), ('legacy-source', 2),
+    ('different-batch', 2), ('different-slot', 2), ('changed-words', 2), ('changed-citations', 2),
+    ('changed-owner', 2), ('timed-event', 2), ('voted', 2), ('confirmed', 2), ('reverted-edit', 2),
+    ('already-two', 2), ('has-sibling', 2), ('cold', 1), ('one-link', 1), ('two-links', 2),
+    ('previously-published', 1), ('edited-duplicate', 3),
+])
+def test_only_exact_fallback_synthesis_can_share_an_id(case, expected):
+    from memory.synthesis_identity import synthesis_origin
+
+    batch, text, ids = '0' * 64, 'Prefers tea.', ['f0', 'f1']
+    fallback, ordinary = 'ref_fallback_' + 'a' * 32, 'ref_' + 'b' * 16
+    witness = synthesis_origin(batch, 0, 'master', text, ids)
+    def line(rid):
+        return {'kind': 'reflection', 'subject': 'master', 'id': rid, 'text': text, 'metadata': {
+            'sourceSyncId': witness, 'sourceFactIds': ids[:], 'createdAt': 10, 'updatedAt': 10, 'status': 'pending'}}
+    def packet(rows):
+        return {'schemaVersion': 3, 'completedAt': 50, 'entries': rows, 'evidence': {'retirements': [], 'confirmations': []},
+                'progress': {'a': [], 'b': []}}
+    def link(key, rid):
+        return {'kind': 'persona', 'subject': 'master', 'id': key, 'text': 'Linked impression',
+                'metadata': {'sourceReflectionIds': [rid]}}
+
+    local, remote = packet([line(fallback)]), packet([line(ordinary)])
+    peer = remote['entries'][0]
+    meta = peer['metadata']
+    baseline = packet([])
+    if case == 'two-fallbacks':
+        peer['id'] = 'ref_fallback_' + 'f' * 32
+    elif case in ('ordinary-only', 'legacy-id'):
+        local['entries'][0]['id'] = ('local-reflection-123' if case == 'ordinary-only' else 'ref_' + 'a' * 16)
+    elif case == 'legacy-source':
+        meta.pop('sourceSyncId')
+    elif case in ('different-batch', 'different-slot'):
+        meta['sourceSyncId'] = synthesis_origin('1' * 64 if case == 'different-batch' else batch,
+                                                2 if case == 'different-slot' else 0, 'master', text, ids)
+    elif case == 'changed-words':
+        peer['text'] += ' Changed.'
+    elif case == 'changed-citations':
+        meta['sourceFactIds'].append('late')
+    elif case == 'changed-owner':
+        peer['subject'] = 'neko'
+    elif case == 'timed-event':
+        meta['eventStartAt'] = 15
+    elif case == 'voted':
+        meta['signalFactIds'] = ['vote']
+    elif case == 'confirmed':
+        meta['status'] = 'confirmed'
+    elif case == 'reverted-edit':
+        meta['synthesisBatchId'] = 'invalidated'
+    elif case == 'already-two':
+        local['entries'].append(line(ordinary))
+    elif case == 'edited-duplicate':
+        edited = line('edited-topic')
+        edited['text'] = 'User changed the wording.'
+        local['entries'].append(edited)
+    elif case == 'has-sibling':
+        sibling = line('other-topic')
+        sibling['metadata']['sourceSyncId'] = synthesis_origin(batch, 1, 'master', text, ids)
+        remote['entries'].append(sibling)
+    elif case == 'cold':
+        remote['cold'] = [{'kind': 'reflection', 'subject': 'master', 'id': fallback, 'status': 'archived', 'archivedAt': 5}]
+    elif case in ('one-link', 'two-links'):
+        remote['entries'].append(link('one', fallback))
+        if case == 'two-links':
+            local['entries'].append(link('two', ordinary))
+    elif case == 'previously-published':
+        # The peer no longer lists the old ID. Ordinary three-way deletion precedes alias matching.
+        baseline = packet([line(fallback)])
+        baseline['entries'][0]['metadata']['importance'] = 4
+    before = deepcopy((local, remote, baseline))
+    for mine, theirs in ((local, remote), (remote, local)):
+        report = {}
+        merged = merge_documents({'document': baseline, 'nativeEntries': baseline['entries']}, mine, theirs, 100, report=report)
+        rows = [r for r in merged['entries'] if r['kind'] == 'reflection']
+        assert len(rows) == expected
+        if expected == 1 and case != 'cold':
+            if case != 'previously-published':
+                assert rows[0]['id'] == (fallback if case in ('one-link', 'two-fallbacks') else ordinary)
+            links = [rid for r in merged['entries'] for rid in r['metadata'].get('sourceReflectionIds', ())]
+            assert all(rid == rows[0]['id'] for rid in links)
+            repeated = merge_documents({'document': merged, 'nativeEntries': merged['entries']}, merged, merged, 101)
+            assert same_content(repeated, merged)
+        if case == 'cold':
+            assert merged['cold'] == remote['cold'] and 'reflectionAliases' not in report
+        assert document(merged) == merged
+    assert before == (local, remote, baseline)
+
+
+@pytest.mark.parametrize('proof', ['both', 'missing-source', 'wrong-fnv', 'partial', 'different-markers', 'later-review'])
+def test_preserves_proven_phone_batch_attribution_when_the_fallback_id_is_referenced(proof):
+    from memory._reflection.schema import mobile_batch_id
+    from memory.synthesis_identity import synthesis_batch_digest, synthesis_origin
+    facts = [{'id': f'f{i}', 'entity': 'master', 'text': f'Observation {i}'} for i in range(5)]
+    ids = [f['id'] for f in facts]
+    stamp = mobile_batch_id(ids)
+    cited = ids[:3] if proof == 'partial' else ids[:]
+    text = 'Enjoys reading.'
+    origin = synthesis_origin(synthesis_batch_digest(facts), 0, 'master', text, cited)
+    fallback = 'ref_fallback_' + 'a' * 32
+    ordinary = 'local-reflection-abc'
+    meta = {'createdAt': 20, 'updatedAt': 20, 'sourceFactIds': cited, 'sourceSyncId': origin, 'status': 'pending',
+            'evidenceReview': 'supported', 'reinforcement': 0.2, 'eventStartAt': 20, 'reinLastSignalAt': 20}
+    def packet(rid, fields):
+        entries = [{'kind': 'fact', 'id': f['id'], 'subject': f['entity'], 'text': f['text'], 'metadata': {}} for f in facts]
+        entries.append({'kind': 'reflection', 'subject': 'master', 'id': rid, 'text': text, 'metadata': {**meta, **fields}})
+        return {'schemaVersion': 3, 'completedAt': 100, 'entries': entries, 'progress': {'a': [], 'b': []},
+                'evidence': {'retirements': [], 'confirmations': []}}
+    desktop = packet(fallback, dict(disputation=0, userConfirmCount=0, userFactReinforceCount=0, subZeroDays=0))
+    phone = packet(ordinary, dict(createdAt=40, updatedAt=40, eventStartAt=40, reinLastSignalAt=39, evidenceReviewedAt=39,
+                                  sourceAttribution='batch', synthesisBatchId=stamp, eventWhen=None, eventEndAt=None))
+    if proof == 'missing-source':
+        phone['entries'].pop(0)
+    elif proof == 'wrong-fnv':
+        phone['entries'][-1]['metadata']['synthesisBatchId'] = 'local-reflection-deadbeef'
+    elif proof == 'different-markers':
+        desktop['entries'][-1]['metadata']['synthesisBatchId'] = 'local-reflection-deadbeef'
+    elif proof == 'later-review':
+        phone['entries'][-1]['metadata']['evidenceReviewedAt'] = 41
+    desktop['entries'].append({'kind': 'persona', 'subject': 'master', 'id': 'linked', 'text': 'A linked memory',
+                               'metadata': {'sourceReflectionIds': [fallback]}})
+    for a, b in ((desktop, phone), (phone, desktop)):
+        merged = merge_documents(None, a, b, 200)
+        result = [r for r in merged['entries'] if r['kind'] == 'reflection']
+        if proof == 'both':
+            line, = result
+            assert line['id'] == fallback
+            assert line['metadata']['synthesisBatchId'] == stamp and line['metadata']['sourceAttribution'] == 'batch'
+        else:
+            assert {r['id'] for r in result} == {ordinary, fallback}
+        assert document(merged) == merged

@@ -1040,7 +1040,7 @@ def _mobile_recovery_proofs(published):
             if matches.get(marker := r['metadata']['synthesisBatchId'])}
 
 
-def import_document(incoming, existing, *, merged=False, source_evidence=None, keep_unpublished_retirements=True, published=None, base_document=None, base_seeds=None, merged_seeds=None):
+def import_document(incoming, existing, *, merged=False, source_evidence=None, keep_unpublished_retirements=True, published=None, base_document=None, base_seeds=None, merged_seeds=None, reflection_aliases=None):
     """Write a portable document into native views.
 
     merged says the document already contains what this device holds (the
@@ -1051,6 +1051,25 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
     from memory.facts.recheck_manual import SYNTHESIS_CARRIED_KEY
 
     incoming = document(incoming)
+    if reflection_aliases:
+        # Carry the installation's private synthesis receipts through the ID chosen by the merge.
+        existing = deepcopy(existing)
+        by_id = {rid: kept for (_, rid), kept in reflection_aliases.items()}
+        for row in existing['reflections']:
+            if not isinstance(row, dict) or not private(row):
+                continue
+            owner, rid = row.get('entity'), row.get('id')
+            if (owner, rid) in reflection_aliases:
+                row['id'] = reflection_aliases[owner, rid]
+            siblings = row.get('_synthesis_siblings')
+            for ref in siblings if isinstance(siblings, list) else ():
+                if isinstance(ref, list) and len(ref) == 2 and all(isinstance(v, str) for v in ref):
+                    ref[1] = reflection_aliases.get(tuple(ref), ref[1])
+            coverage = row.get('_synthesis_coverage')
+            for item in coverage if isinstance(coverage, list) else ():
+                target = item[0] if isinstance(item, (list, tuple)) and item else None
+                if isinstance(target, dict) and target.get('kind') == 'reflection' and isinstance(target.get('id'), str):
+                    target['id'] = by_id.get(target['id'], target['id'])
     # Capture the sender's entire batch before terminal siblings move to cold storage.
     receipt_document = published if published is not None else incoming
     incoming = coldened(incoming)

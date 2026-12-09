@@ -26,6 +26,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from memory import cold_store
+from memory.synthesis_identity import synthesis_batch_digest, synthesis_origin
 
 
 
@@ -793,6 +794,7 @@ class SynthesisMixin:
         now = datetime.now()
         now_iso = now.isoformat()
         built = []
+        batch_digest = synthesis_batch_digest(unabsorbed) if memory_subject is None else None
         for index, draft in enumerate(new_drafts):
             # The first line keeps the batch id (what older code wrote, so
             # its idempotency check still recognizes the batch); the others
@@ -804,6 +806,9 @@ class SynthesisMixin:
             reflection = self._build_synthesized_reflection(
                 draft, reflection_id, rid, now, memory_subject,
             )
+            if batch_digest and not reflection.get('source_sync_id'):
+                reflection['source_sync_id'] = synthesis_origin(batch_digest, index, reflection['entity'],
+                                                              reflection['text'], reflection['source_fact_ids'])
             reflection['_synthesis_sources'] = sources
             reflection['_synthesis_coverage'] = coverage
             if len(landed) < len(source_fact_ids):
@@ -863,7 +868,7 @@ class SynthesisMixin:
                     # A revoked or imported primary still owns its ID even without a local source proof.
                     if cold is None:
                         from uuid import uuid4
-                        reflection['id'] = _reflection_id_from_facts([uuid4().hex])
+                        reflection['id'] = 'ref_fallback_' + uuid4().hex
                     while reflection['id'] in occupied:
                         reflection['id'] = _reflection_id_from_facts([reflection['id'], *(row[2] for row in sources)])
                     occupied.add(reflection['id'])
