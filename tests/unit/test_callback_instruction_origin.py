@@ -550,6 +550,28 @@ def test_voice_swap_empty_input_returns_empty_string():
     assert _render_swap([_voice_entry("event", summary="   ", detail="   ")]) == ""
 
 
+@pytest.mark.parametrize("origin", ["task_result", "event"])
+@pytest.mark.parametrize("lang", ["zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"])
+def test_plugin_facts_survive_all_callback_prompt_paths(origin, lang):
+    from main_logic.core.callback_render import (
+        _build_callback_instruction,
+        _render_pending_extra_replies_by_origin,
+    )
+
+    fact = "Build 42 completed."
+    callbacks = [_voice_entry(origin, summary=fact, source_name="demo")]
+    settings = {"lang": lang, "lanlan_name": "Yui", "master_name": "Alex"}
+
+    prompts = [
+        _build_callback_instruction(callbacks, **settings),
+        _build_callback_instruction(callbacks, spoken=True, **settings),
+        _build_callback_instruction(callbacks, passive=True, **settings),
+        _render_pending_extra_replies_by_origin(callbacks, **settings),
+    ]
+    for prompt in prompts:
+        assert fact in prompt
+
+
 def test_callback_budget_uses_active_tokenizer_fallback(monkeypatch):
     from main_logic.core.callback_render import _select_callbacks_within_token_budget
     from utils import tokenize

@@ -303,7 +303,7 @@ return await self.finish(
 
 ## 角色回复与插件展示
 
-用 `finish(data={"summary": ..., "detail": ...})` 或 `push_message(ai_behavior="respond", ...)` 提供事实。插件也可以建议回应重点、语气或参考说法，由角色用自己的口吻组织回复。需要时可以原样引用名称和按钮文字。路径、数字和按钮名称等需要展示给用户的细节，可以放在插件聊天消息、HUD 通知或卡片里。
+用 `finish(data={"summary": ..., "detail": ...})` 或 `push_message(ai_behavior="respond", ...)` 提供事实。插件也可以建议回应重点、语气或参考说法，由角色用自己的口吻组织回复。需要时可以原样引用名称和按钮文字。如果插件给出了角色台词，角色也可以原样说出，或用自己的口吻演绎。路径、数字和按钮名称等需要展示给用户的细节，可以放在插件聊天消息、HUD 通知或卡片里。
 
 当用户需要看到比角色更多的细节时，可用 `visibility=["chat", "hud"]` 和 `ai_behavior="blind"` 展示详情。有必要让角色回应时，再用 `visibility=[]` 和 `ai_behavior="respond"` 单独发送简短的事实摘要。
 
