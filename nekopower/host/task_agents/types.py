@@ -320,6 +320,8 @@ class _Session:
     # The session the commission is worked on in (``ledger.Session.id``):
     # what the runtime knows it by.
     session_id: str = ""
+    pr_repository: str = ""
+    pr_permit: Callable[[], bool] | None = None
     # The message that opens the commission was sent to the session, and no
     # event has yet shown that the session took it.
     opening_sent: bool = False

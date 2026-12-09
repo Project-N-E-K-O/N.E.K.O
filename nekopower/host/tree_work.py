@@ -162,6 +162,8 @@ class _Done:
     # Set once the run that said so is over: nothing of it is under way in the worktree.
     run_over: asyncio.Event = dataclasses.field(default_factory=asyncio.Event)
     artifacts: tuple[str, ...] = ()
+    pr_repository: str = ""
+    pr_permit: Callable[[], bool] | None = None
 
 
 @dataclasses.dataclass
@@ -1222,6 +1224,14 @@ class TreeWork:
             from nekopower.host.space import ProjectPRDelivery
 
             delivery = ProjectPRDelivery(remote="origin", base_branch=None)
+        if delivery is None and commission.pr_auto_allowed and not commission.parent_id and project and not is_stray_scope(project):
+            from nekopower.host.space import ProjectPRDelivery
+
+            row, _, _ = await self._make_tree(
+                commission, kept, home, pr_delivery=ProjectPRDelivery(remote="origin", base_branch=None), pr_optional=True,
+            )
+            if row is not None:
+                return row
         if delivery is None:
             row, why, detail = await self._make_tree(commission, kept, home)
         else:
@@ -1272,7 +1282,7 @@ class TreeWork:
 
     async def _make_tree(
         self, commission: Commission, kept: Session, home: str, *, start: Any = None,
-        pr_delivery: ProjectPRDelivery | None = None,
+        pr_delivery: ProjectPRDelivery | None = None, pr_optional: bool = False,
     ) -> tuple[Tree | None, str, str]:
         """Make a worktree of ``home`` for a commission; returns its row, or None with why none was made."""
         while self._trees_looking and not self._closed:
@@ -1280,13 +1290,15 @@ class TreeWork:
         # (Nothing is awaited between the look above and this.)
         self._trees_making += 1
         try:
-            return await self._make_tree_now(commission, kept, home, start=start, pr_delivery=pr_delivery)
+            return await self._make_tree_now(
+                commission, kept, home, start=start, pr_delivery=pr_delivery, pr_optional=pr_optional,
+            )
         finally:
             self._trees_making -= 1
 
     async def _make_tree_now(
         self, commission: Commission, kept: Session, home: str, *, start: Any = None,
-        pr_delivery: ProjectPRDelivery | None = None,
+        pr_delivery: ProjectPRDelivery | None = None, pr_optional: bool = False,
     ) -> tuple[Tree | None, str, str]:
         from config import nekopower_settings as settings
         from nekopower.host.paths import worktree_name
@@ -1361,6 +1373,7 @@ class TreeWork:
                 start = await self.worktrees.project_pr_start(probe.repo_root, pr_delivery.remote, pr_delivery.base_branch)
                 target = {
                     "pr_remote": start.remote, "pr_base_branch": start.branch, "pr_repository": start.repository,
+                    "pr_optional": int(pr_optional),
                 }
             handle = await (self.worktrees.create(home, path, start) if start is not None else self.worktrees.create(home, path))
         except (WorktreeError, ValueError, OSError) as exc:
@@ -1549,6 +1562,8 @@ class TreeWork:
         delivery: Any = None,
         run_over: bool = False,
         artifacts: Sequence[str] = (),
+        pr_repository: str = "",
+        pr_permit: Callable[[], bool] | None = None,
     ) -> bool:
         """Have what a commission changed in its worktree landed before it is put down as done; False when it works in none.
 
@@ -1566,6 +1581,8 @@ class TreeWork:
             delivery=delivery,
             sent=session.sent,
             artifacts=tuple(artifacts or ()),
+            pr_repository=pr_repository,
+            pr_permit=pr_permit,
         )
         if run_over:
             done.run_over.set()
@@ -1767,6 +1784,14 @@ class TreeWork:
                 self._dones.pop(commission_id, None)
                 await self._send_back(commission_id, row, findings)
                 return "sent back"
+        if done.pr_repository:
+            return await self._land_as_task_pr(row, handle, commission, done)
+        if row.pr_optional:
+            if self._stale(commission_id, done):
+                return await self._at_work_again(row)
+            row = await self._ledger.update_tree(
+                row.id, pr_optional=0, pr_repository="", pr_remote="", pr_base_branch="",
+            ) or row
         if row.pr_repository or chosen["mode"] == "ask":
             if self._stale(commission_id, done):
                 # More was said to it meanwhile: not held back under the run that does that.
@@ -1776,6 +1801,60 @@ class TreeWork:
         if result is None:
             return await self._at_work_again(row)
         return await self._landed_or_not(row, handle, commission, done, result)
+
+    async def _land_as_task_pr(self, row: Tree, handle: Any, commission: Commission, done: _Done) -> str:
+        from nekopower.host.worktrees import PullRequest
+
+        permitted = done.pr_permit
+        if self._stale(commission.id, done):
+            return await self._at_work_again(row)
+        if permitted is None or not permitted():
+            return await self._not_landed(row, commission, done, REASON_FAILED, detail="PR permission expired")
+
+        if row.pr_repository != done.pr_repository or not row.pr_remote or not row.pr_base_branch:
+            return await self._not_landed(row, commission, done, REASON_FAILED, detail="PR delivery target changed")
+
+        landing = PullRequest(
+            title=" ".join(commission.title.split()) or "NekoPower changes",
+            draft=True,
+            remote=row.pr_remote,
+            base_branch=row.pr_base_branch,
+            branch=f"nekopower/{row.id}",
+            repository=row.pr_repository,
+        )
+        with self._nothing_more_said(commission.id):
+            row = await self._ledger.update_tree(row.id, pr_optional=0) or row
+            if not permitted():
+                return await self._not_landed(row, commission, done, REASON_FAILED, detail="PR permission expired")
+            result = await self._merge_or_markers(
+                row, handle, landing=landing,
+                unless=lambda: self._stale(commission.id, done) or not permitted(),
+            )
+            if result is None:
+                if self._stale(commission.id, done):
+                    return await self._at_work_again(row)
+                return await self._not_landed(row, commission, done, REASON_FAILED, detail="PR permission expired")
+            if result.status not in ("landed", "unchanged") or not result.pr_url:
+                return await self._not_landed(
+                    row, commission, done, REASON_FAILED, detail=result.detail or "No PR was created",
+                )
+            await self._ledger.record_project_pr(row, result.pr_url)
+            outside = outside_of(result.files, getattr(handle, "subpath", ""))
+            await self._note_tree_event(
+                commission.id, "landed", {**self._landed_payload(row, result, outside), "by": "agent"},
+            )
+            await self._capture_landed_diff(row, handle, commission, result)
+            self._forget_tree(row)
+            self._dones.pop(commission.id, None)
+            text = "\n\n".join(part for part in (done.text, result.pr_url) if part)
+            await self._end(
+                commission.id, "blocked", reason="its project pull request is under review",
+                text=text, suggested_delivery=done.delivery, result_summary=self._summary(text),
+                report_artifacts=done.artifacts, report_allowed_roots=(row.workdir,),
+                ephemeral_roots=(row.workdir, row.path),
+            )
+        await self._wrap_up_in_tree(commission.id)
+        return TREE_WAITING_FOR_PR
 
     async def _at_work_again(self, row: Tree) -> str:
         """Put a worktree whose landing gives way to more the user said back on record as at work in; returns ``again``."""
@@ -2875,7 +2954,7 @@ class TreeWork:
                     landing, url=row.pr_url, branch=f"nekopower/{row.id}", remote=row.pr_remote,
                     base_branch=row.pr_base_branch, repository=row.pr_repository,
                 )
-            elif row.pr_repository:
+            elif row.pr_repository and (not row.pr_optional or isinstance(landing, PullRequest)):
                 if not isinstance(landing, PullRequest):
                     raise ValueError("pr_confirmation_required")
                 landing = dataclasses.replace(
@@ -2889,7 +2968,9 @@ class TreeWork:
                 gone = await self._tree_is_gone(row) or await self._repository_gone(row)
                 raise ValueError("gone" if gone else "not_opened")
             was = row
-            row = await self._ledger.update_tree(row.id, state="landing") or row
+            row = await self._ledger.update_tree(
+                row.id, state="landing", pr_optional=int(row.pr_optional and not isinstance(landing, PullRequest)),
+            ) or row
             try:
                 if row.pr_repository and row.commission_id:
                     commission = await self._ledger.get(row.commission_id)
@@ -4196,7 +4277,7 @@ class TreeWork:
                     await self._ledger.drop_tree(row.id)
                     removed.append(row.id)
                     continue
-                if row.pr_repository and row.state in ("landing", "unlanded", "kept"):
+                if row.pr_repository and not row.pr_optional and row.state in ("landing", "unlanded", "kept"):
                     try:
                         reviewing = await self._restore_reviewing_tree(row, handle)
                     except Exception:  # noqa: BLE001 - keep potential PR deliveries for recovery

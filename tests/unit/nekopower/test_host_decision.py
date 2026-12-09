@@ -516,12 +516,6 @@ def test_every_system_prompt_of_the_task_brain_opens_as_the_analyzers_did(table,
     assert phrase in text.splitlines()[0] or ("======以下为" in text and "======以上为" in text)
 
 
-def test_pr_delivery_system_prompt_opens_as_the_analyzers_did():
-    from config.prompts.prompts_nekopower_brain import TASK_BRAIN_PR_DELIVERY_PROMPT
-
-    assert TASK_BRAIN_PR_DELIVERY_PROMPT.startswith("You are an automation assessment agent, ")
-
-
 def test_every_prompt_table_sent_to_a_model_is_under_that_check():
     # A system prompt added to this file later has to be added to the test
     # above; this fails until it is.
@@ -534,7 +528,6 @@ def test_every_prompt_table_sent_to_a_model_is_under_that_check():
     assert sent_to_a_model == {
         "TASK_BRAIN_SELECT_PROMPT",
         "TASK_BRAIN_COARSE_SCREEN_PROMPT",
-        "TASK_BRAIN_PR_DELIVERY_PROMPT",
         "TURN_CHECK_PROMPT",
         "PLUGIN_SHORT_DESCRIPTION_SYSTEM_PROMPT",
         "TASK_BRAIN_SIDE_QUESTION_PROMPT",

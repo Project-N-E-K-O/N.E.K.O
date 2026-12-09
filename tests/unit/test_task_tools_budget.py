@@ -23,7 +23,6 @@ from config.prompts.prompts_sys import SESSION_INIT_NO_NEKOPOWER, SESSION_INIT_P
 from config.prompts.prompts_task_tools import (
     DISPATCH_TOOL_DESCRIPTION,
     DISPATCH_TOOL_NAME,
-    DISPATCH_TOOL_PR_DESCRIPTION,
     DISPATCH_TOOL_TASK_DESCRIPTION,
     QUERY_TOOL_DESCRIPTION,
     QUERY_TOOL_ID_DESCRIPTION,
@@ -179,7 +178,6 @@ def test_both_opening_sentences_end_with_the_same_sentence_about_speaking_first(
         SELF_SETTINGS_TOOL_DESCRIPTION,
         SELF_SETTINGS_TOOL_REQUEST_DESCRIPTION,
         DISPATCH_TOOL_DESCRIPTION,
-        DISPATCH_TOOL_PR_DESCRIPTION,
         DISPATCH_TOOL_TASK_DESCRIPTION,
         QUERY_TOOL_DESCRIPTION,
         QUERY_TOOL_QUESTION_DESCRIPTION,
@@ -196,15 +194,12 @@ def test_every_text_exists_in_all_eight_languages(table):
     assert len(set(table.values())) == len(LANGUAGES)
 
 
-def test_dispatch_accepts_optional_pr_and_query_accepts_optional_id():
+def test_dispatch_has_no_identifier_and_query_accepts_optional_id():
     dispatch, query = _registered_tools("en")
 
     assert dispatch["function"]["parameters"] == {
         "type": "object",
-        "properties": {
-            "task": {"type": "string", "description": DISPATCH_TOOL_TASK_DESCRIPTION["en"]},
-            "pr": {"type": "boolean", "description": DISPATCH_TOOL_PR_DESCRIPTION["en"]},
-        },
+        "properties": {"task": {"type": "string", "description": DISPATCH_TOOL_TASK_DESCRIPTION["en"]}},
         "required": ["task"],
     }
     assert query["function"]["parameters"] == {

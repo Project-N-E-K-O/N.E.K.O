@@ -72,10 +72,11 @@ from nekopower.host.decision import (
     find_duplicate,
     is_capability_question,
     looks_like_a_task,
-    mentions_pull_request,
+
     quote_data,
 )
 from nekopower.host.ledger import ACTIVE_STATUSES, ENDED_STATUSES, UNDER_WAY_STATUSES, Commission, Ledger
+from nekopower.host.permissions import has_github_pr_keyword
 from nekopower.host.permissions import DENIED_BY_USER, GrantScope, PermissionGate, PermissionStore
 from nekopower.host.plugin_runs import (
     PluginRunner,
@@ -672,13 +673,12 @@ class TaskBrain:
         generation: int | None = None,
         source_message_ref: str | None = None,
         input_mode: str = "",
-        pr_delivery: bool | None = None,
+
     ) -> Receipt:
         """Take one sentence from her and return the receipt of the first round.
 
-        The dispatch agent decides whether the PR request belongs to this task.
-        The host checks for a PR mention in the user's own turn. For callers
-        without a selection, the task brain reads the delivery intent for new work.
+        The user's original words can authorize the task agent to publish a PR.
+        Choosing to publish belongs to the task agent.
 
         ``source`` is ``dispatch`` when she called the tool herself and
         ``promised`` when the sentence is filed for her after she agreed to do
@@ -717,13 +717,6 @@ class TaskBrain:
             first_kwargs["input_mode"] = input_mode
         if raw_user_text:
             first_kwargs["raw_user_text"] = raw_user_text
-        user_mentions_pr = mentions_pull_request(raw_user_text)
-        if pr_delivery is True:
-            if not user_mentions_pr:
-                return Receipt(kind="no_capability", reason="pr_delivery_unconfirmed")
-            first_kwargs["pr_delivery"] = True
-        elif pr_delivery is None and user_mentions_pr:
-            first_kwargs["raw_pr_dispatch"] = raw_dispatch_text
         first = self._spawn(
             self._first_round(
                 text,
@@ -814,8 +807,7 @@ class TaskBrain:
         *,
         input_mode: str = "",
         raw_user_text: str = "",
-        pr_delivery: bool = False,
-        raw_pr_dispatch: str = "",
+
     ) -> Receipt:
         from config.nekopower_settings import DISPATCH_USER_TEXT_MAX_TOKENS
 
@@ -839,40 +831,6 @@ class TaskBrain:
         by_id = {commission.id: commission for commission in rows}
         targets = [by_id[target] for target in triage.targets if target in by_id]
         calls = triage.model_calls
-        delivery_pending = bool(raw_pr_dispatch)
-
-        async def classify_delivery() -> Receipt | None:
-            nonlocal calls, delivery_pending, pr_delivery
-            delivery_pending = False
-            if not self._is_enabled():
-                return Receipt(kind="no_capability", reason="disabled", model_calls=calls)
-            if generation != self._dispatch_generation:
-                return Receipt(kind="no_capability", reason="stopped", model_calls=calls)
-            intent, pr_calls = await self._decision.pr_delivery_intent(raw_user_text, raw_pr_dispatch)
-            calls += pr_calls
-            if not self._is_enabled():
-                return Receipt(kind="no_capability", reason="disabled", model_calls=calls)
-            if generation != self._dispatch_generation:
-                return Receipt(kind="no_capability", reason="stopped", model_calls=calls)
-            if intent == "uncertain":
-                return Receipt(kind="no_capability", reason="pr_delivery_unconfirmed", model_calls=calls)
-            pr_delivery = intent == "pull_request"
-            return None
-
-        retry_with_delivery = triage.kind == "duplicate" and bool(
-            targets and targets[0].status in ("failed", "blocked")
-        )
-        follows_ended_work = triage.kind in ("tell", "continue") and bool(
-            targets and targets[0].status in ENDED_STATUSES
-        )
-        # The delivery choice can turn a retry of ended work into a new task.
-        if delivery_pending and (follows_ended_work or retry_with_delivery):
-            refusal = await classify_delivery()
-            if refusal is not None:
-                return refusal
-        # A request to change delivery for ended work starts a follow-up task.
-        if pr_delivery and retry_with_delivery:
-            triage = replace(triage, kind="continue")
         # The commission this sentence goes on with, when it is one that is over.
         earlier = targets[0] if triage.kind == "continue" and targets else None
 
@@ -1051,20 +1009,11 @@ class TaskBrain:
                 also_new_not_dispatched=also_new_failed,
             )
         follow_up = targets[0] if targets and triage.kind in ("tell", "continue") else None
-        if pr_delivery and follow_up is not None:
-            if follow_up.status not in ENDED_STATUSES:
-                return Receipt(
-                    kind="no_capability", commissions=[follow_up], reason="pr_delivery_new_task_only", model_calls=calls,
-                )
-            earlier = follow_up
-
         async def pr_review_refusal() -> Receipt | None:
             if follow_up is None or follow_up.status in ("done", "cancelled"):
                 return None
             awaiting_pr = await self._ledger.awaits_project_pr(follow_up.id)
-            if pr_delivery and not awaiting_pr:
-                held = await self._ledger.trees(commission_id=follow_up.id, states=("held",))
-                awaiting_pr = any(tree.pr_repository for tree in held)
+
             if awaiting_pr:
                 return Receipt(kind="no_capability", commissions=[follow_up], reason="pr_under_review", model_calls=calls)
             return None
@@ -1072,7 +1021,7 @@ class TaskBrain:
         refusal = await pr_review_refusal()
         if refusal is not None:
             return refusal
-        if triage.kind == "tell" and targets and not pr_delivery:
+        if triage.kind == "tell" and targets:
             # Not when NekoPower was switched off, or everything stopped, while
             # this round was looking (the reading waits for a model): a stop
             # leaves one that is stuck as it is, and passing this on would
@@ -1087,7 +1036,7 @@ class TaskBrain:
             if delivered:
                 return Receipt(kind="told", commissions=targets[:1], model_calls=calls)
             # It could not be passed on; treat the sentence as work of its own.
-        if earlier is not None and earlier.status == "failed" and not pr_delivery:
+        if earlier is not None and earlier.status == "failed":
             # A commission that failed is taken up again as it is, where its
             # session stands, with what the sentence adds: as when it is
             # told so directly. One that was done or stopped stays over and
@@ -1121,11 +1070,6 @@ class TaskBrain:
             return Receipt(
                 kind="no_capability", reason=await self._no_capability_reason(), model_calls=calls, unread=triage.unread
             )
-        # A failed attempt to update active work can also reach the new-task path.
-        if delivery_pending:
-            refusal = await classify_delivery()
-            if refusal is not None:
-                return refusal
         # Delivery may have been refused because a PR started waiting during the attempt.
         refusal = await pr_review_refusal()
 
@@ -1159,7 +1103,7 @@ class TaskBrain:
             triage=triage,
             calls=calls,
             follows=follows,
-            pr_delivery=pr_delivery,
+
         )
 
     async def _file_new_commission(
@@ -1177,17 +1121,14 @@ class TaskBrain:
         triage: Triage,
         calls: int,
         follows: dict[str, Any] | None = None,
-        pr_delivery: bool = False,
+
     ) -> Receipt:
         from config.nekopower_settings import COMMISSION_TITLE_MAX_TOKENS
         from utils.tokenize import truncate_to_tokens
 
-        if pr_delivery and not request.task_agent_available:
-            return Receipt(kind="no_capability", reason="pr_delivery_needs_task_agent", model_calls=calls)
-        prior_id = (follows or {}).get("continues") if pr_delivery else None
         commission, created = await self._ledger.create(
             unless=lambda active: find_duplicate(
-                text, user_text, [item for item in active if item.id != prior_id or item.status not in ENDED_STATUSES],
+                text, user_text, active,
             ),
             lanlan_name=lanlan_name,
             title=truncate_to_tokens(text, COMMISSION_TITLE_MAX_TOKENS),
@@ -1197,7 +1138,7 @@ class TaskBrain:
             source_message_ref=source_message_ref,
             conversation_id=conversation_id,
             lang=lang,
-            pr_delivery_requested=int(pr_delivery),
+            pr_auto_allowed=int(has_github_pr_keyword(request.grounding_user_text)),
         )
         if not created:
             return Receipt(kind="duplicate", commissions=[commission], model_calls=calls, unread=triage.unread)
@@ -1429,14 +1370,12 @@ class TaskBrain:
                     reason=await self._no_capability_reason(),
                     model_calls=probed.model_calls,
                 )
-        intent, pr_calls = await self._decision.pr_delivery_intent(verbatim, verbatim)
-        calls = probed.model_calls + pr_calls
+        calls = probed.model_calls
         if not self._is_enabled():
             return Receipt(kind="no_capability", reason="disabled", model_calls=calls)
         if generation != self._dispatch_generation:
             return Receipt(kind="no_capability", reason="stopped", model_calls=calls)
-        if intent == "uncertain":
-            return Receipt(kind="no_capability", reason="pr_delivery_unconfirmed", model_calls=calls)
+
         return await self._file_new_commission(
             also_dispatch_text,
             also_user_text,
@@ -1449,7 +1388,7 @@ class TaskBrain:
             request=also_request,
             triage=probed,
             calls=calls,
-            pr_delivery=intent == "pull_request",
+
         )
 
     async def _second_round(

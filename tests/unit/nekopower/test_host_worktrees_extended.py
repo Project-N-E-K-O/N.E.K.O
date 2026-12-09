@@ -874,7 +874,7 @@ async def test_one_off_pr_followup_inherits_context_taint_before_opening(
         ("closed", "stop_queued"), ("closed", "fail_queued"), ("merged", "recover_delivered"),
         ("merged", "review_feedback"),
         ("closed", "finish_original"), ("merged", "finish_original"), ("merged", "one_off"),
-        ("merged", "one_off_newline"), ("merged", "one_off_comma"), ("merged", "one_off_intent"),
+        ("merged", "one_off_intent"), ("merged", "one_off_skip"), ("merged", "one_off_denied"),
     ],
 )
 async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
@@ -898,9 +898,9 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
 
     one_off_request = {
         "one_off": ("Fix Demo and open a PR", "Fix Demo. Open a PR."),
-        "one_off_newline": ("修 Demo 登录\n开个 PR", "修 Demo 登录\n开个 PR"),
-        "one_off_comma": ("修 Demo 登录，开个 PR", "修 Demo 登录，开个 PR"),
-        "one_off_intent": ("修复 Demo 登录", "把 Demo 的登录修好，把改动放到一个 PR 里"),
+        "one_off_intent": ("修复 Demo 登录", "把 Demo 的登录修好，用 GitHub 交付改动"),
+        "one_off_skip": ("修复 Demo 登录", "修好 Demo 登录，只看 GitHub 记录，不用开 PR"),
+        "one_off_denied": ("修复 Demo 登录", "修好 Demo 登录，提交 GitHub PR"),
     }.get(repair)
     one_off = one_off_request is not None
     remote_name = "origin" if one_off else "upstream"
@@ -917,18 +917,23 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
     worker_started = asyncio.Event()
 
     async def started() -> None:
+        assert not pushes and not created
         worker_started.set()
 
     leader = ScriptedLLM([])
+    report = {"status": "ready", "summary": "feature finished"}
+    if one_off and repair != "one_off_skip":
+        report["create_pr"] = True
     worker = ScriptedLLM([
         [started, call("write", {"file_path": "feature.txt", "content": "task work\n"}), finish("tool_calls")],
-        [call("report", {"status": "ready", "summary": "feature finished"}), finish("tool_calls")],
+        [call("report", report), finish("tool_calls")],
     ])
-    intent = [{"delivery": "pull_request"}] if repair == "one_off_intent" else None
+    if repair == "one_off_denied":
+        worker.turns.append([call("report", {"status": "ready", "summary": "permission denied"}), finish("tool_calls")])
     host = make_host(
         tmp_path / "data", None,
         runtime_factory=scripted_runtime(lambda spec: leader if "hand_over" not in spec.disabled_tools else worker),
-        task_agent_model=fake_model, decision_llm=FakeDecisionLLM(fine=intent),
+        task_agent_model=fake_model, decision_llm=FakeDecisionLLM(),
     )
     manager = host.task_agents.worktrees
     original_git = manager._git
@@ -1026,70 +1031,85 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
                 assert saved.status_code == 200, saved.text
                 assert saved.json()["project"]["pr_delivery"] == setting
             dispatch_text, user_text = one_off_request or ("Demo: deliver feature", "deliver feature")
-            await host.dispatch(
-                dispatch_text, user_text=user_text, lanlan_name="Lan",
-                pr_delivery=True if one_off and repair != "one_off_intent" else None,
-            )
+            if repair in ("one_off_skip", "one_off_denied"):
+                await host.set_landing_settings(mode="ask")
+            if repair == "one_off_denied":
+                await host.permission_store.set_mode("github_pr", "deny")
+            await host.dispatch(dispatch_text, user_text=user_text, lanlan_name="Lan")
             await asyncio.wait_for(worker_started.wait(), timeout=20)
             (tree,) = await host.ledger.trees(project="Demo")
             await wait_status(host, tree.commission_id, "blocked", timeout=30)
             held = await host.ledger.get_tree(tree.id)
-            assert (held.state, held.reason) == ("held", "pr_approval")
             target = {"remote": remote_name, "base_branch": "develop", "repository": "github.com/example/demo"}
-            assert held.to_json()["pr_target"] == target
+
             if one_off:
                 commission = await host.ledger.get(tree.commission_id)
                 task_session = await host.ledger.get_session(commission.session_id)
-                assert commission.pr_delivery_requested == 1 and task_session.kind == "line"
+                assert commission.pr_auto_allowed == 1 and commission.pr_delivery_requested == 0
+                assert task_session.kind == "line"
                 assert (await host.space.get_project("Demo")).pr_delivery is None
                 assert not leader.requests
-                assert "Leave the push and pull request creation to the host." in json.dumps(worker.requests)
-            _, _, notice = host.task_agents._not_landed_texts(held, "en", "inspection", rounds=3)
-            assert notice["parts"][0]["key"] == "agent.hudNotice.treeNotLanded.inspection"
-            assert notice["parts"][-1]["key"] == "agent.hudNotice.treeNotLanded.choices_pr_approval"
-            assert _git(Path(held.path), "rev-parse", "HEAD").strip() == base
-            assert f"have {tracking_tip}" in packet_trace.read_text(encoding="utf-8")
-            (received_pack,) = set(pack_dir.glob("*.idx")) - existing_packs
-            received = _git(local, "verify-pack", "-v", str(received_pack)).splitlines()
-            assert [line.split()[1] for line in received if len(line.split()[0]) == len(base)] == ["commit", "tree", "blob"]
-            assert _git(local, "rev-parse", tracking_ref).strip() == tracking_tip
-            assert not pushes and not created
-
-            if not one_off:
-                cleared = await client.post(setting_url, headers=headers, json={"project": "Demo", "delivery": None})
-                assert cleared.status_code == 200 and "pr_delivery" not in cleared.json()["project"]
-            land_url = f"/console/worktrees/{tree.id}/land"
-            refused = await client.post(land_url, headers=headers)
-            assert refused.status_code == 409 and refused.json()["detail"]["code"] == "pr_confirmation_required"
-
-            approval = {"strategy": "pr", "remote": "origin", "branch": "other", "base_branch": "main",
-                        "draft": False, "title": "Deliver feature"}
-            _git(local, "remote", "set-url", "--push", remote_name, "https://github.com/example/other.git")
-            retargeted = await client.post(land_url, headers=headers, json=approval)
-            assert retargeted.json()["status"] == "failed"
-            assert "push destination changed" in retargeted.json()["detail"]
-            assert not pushes and not created
-            _git(local, "remote", "set-url", "--push", remote_name, remote_url)
-
-            if final_pr_state == "closed":
-                assert (await host.keep_worktree(tree.id))["state"] == "kept"
-                assert (await host.ledger.transition(tree.commission_id, "failed", reason="host interrupted")).applied
-
-                async def interrupted(*args: Any, **kwargs: Any) -> dict[str, Any]:
-                    raise asyncio.CancelledError
-
-                with monkeypatch.context() as interruption:
-                    interruption.setattr(host.task_agents, "_landed_at_the_users_word", interrupted)
-                    with pytest.raises(asyncio.CancelledError):
-                        await client.post(land_url, headers=headers, json=approval)
-                tracked = await host.ledger.get_tree(tree.id)
-                assert (tracked.state, tracked.pr_url) == ("kept", "")
-                host.task_agents._trees_mine.discard(tree.id)
-                assert tree.id in (await host.task_agents.reconcile_trees())["kept"]
+                assert "Draft PR delivery is available" in json.dumps(worker.requests)
+                if repair in ("one_off_skip", "one_off_denied"):
+                    assert (held.state, held.reason) == ("held", "ask")
+                    assert not pushes and not created
+                    assert "pr_target" not in held.to_json()
+                    if repair == "one_off_denied":
+                        assert "permission settings forbid this" in json.dumps(worker.requests)
+                    return
+                assert (held.state, held.pr_url) == ("pr_open", pr_url), [
+                    event.payload for event in await host.ledger.events(tree.commission_id) if event.type == "not_landed"
+                ]
+                assert held.to_json()["pr_target"] == target
             else:
-                delivered = await client.post(land_url, headers=headers, json=approval)
-                assert delivered.status_code == 200, delivered.text
-                assert delivered.json()["pr_url"] == pr_url
+                assert (held.state, held.reason) == ("held", "pr_approval")
+                assert held.to_json()["pr_target"] == target
+                _, _, notice = host.task_agents._not_landed_texts(held, "en", "inspection", rounds=3)
+                assert notice["parts"][0]["key"] == "agent.hudNotice.treeNotLanded.inspection"
+                assert notice["parts"][-1]["key"] == "agent.hudNotice.treeNotLanded.choices_pr_approval"
+                assert _git(Path(held.path), "rev-parse", "HEAD").strip() == base
+                assert f"have {tracking_tip}" in packet_trace.read_text(encoding="utf-8")
+                (received_pack,) = set(pack_dir.glob("*.idx")) - existing_packs
+                received = _git(local, "verify-pack", "-v", str(received_pack)).splitlines()
+                assert [line.split()[1] for line in received if len(line.split()[0]) == len(base)] == ["commit", "tree", "blob"]
+                assert _git(local, "rev-parse", tracking_ref).strip() == tracking_tip
+                assert not pushes and not created
+
+                if not one_off:
+                    cleared = await client.post(setting_url, headers=headers, json={"project": "Demo", "delivery": None})
+                    assert cleared.status_code == 200 and "pr_delivery" not in cleared.json()["project"]
+                land_url = f"/console/worktrees/{tree.id}/land"
+                refused = await client.post(land_url, headers=headers)
+                assert refused.status_code == 409 and refused.json()["detail"]["code"] == "pr_confirmation_required"
+
+                approval = {"strategy": "pr", "remote": "origin", "branch": "other", "base_branch": "main",
+                            "draft": False, "title": "Deliver feature"}
+                _git(local, "remote", "set-url", "--push", remote_name, "https://github.com/example/other.git")
+                retargeted = await client.post(land_url, headers=headers, json=approval)
+                assert retargeted.json()["status"] == "failed"
+                assert "push destination changed" in retargeted.json()["detail"]
+                assert not pushes and not created
+                _git(local, "remote", "set-url", "--push", remote_name, remote_url)
+
+                if final_pr_state == "closed":
+                    assert (await host.keep_worktree(tree.id))["state"] == "kept"
+                    assert (await host.ledger.transition(tree.commission_id, "failed", reason="host interrupted")).applied
+
+                    async def interrupted(*args: Any, **kwargs: Any) -> dict[str, Any]:
+                        raise asyncio.CancelledError
+
+                    with monkeypatch.context() as interruption:
+                        interruption.setattr(host.task_agents, "_landed_at_the_users_word", interrupted)
+                        with pytest.raises(asyncio.CancelledError):
+                            await client.post(land_url, headers=headers, json=approval)
+                    tracked = await host.ledger.get_tree(tree.id)
+                    assert (tracked.state, tracked.pr_url) == ("kept", "")
+                    host.task_agents._trees_mine.discard(tree.id)
+                    assert tree.id in (await host.task_agents.reconcile_trees())["kept"]
+                else:
+                    delivered = await client.post(land_url, headers=headers, json=approval)
+                    assert delivered.status_code == 200, delivered.text
+                    assert delivered.json()["pr_url"] == pr_url
 
             ((selector, request),) = created
             assert selector == target["repository"]

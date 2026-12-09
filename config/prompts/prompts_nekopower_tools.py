@@ -822,6 +822,14 @@ REPORT_DUTY_PARAMETER: dict[str, Any] = {
     ),
 }
 
+REPORT_PR_PARAMETER: dict[str, Any] = {
+    "type": "boolean",
+    "description": (
+        "Request draft GitHub PR delivery only if the opening says it is available "
+        "and the user asked for a new PR for this task."
+    ),
+}
+
 # Optional inline image deliverables attached to a top-level session's report.
 # Child task agents report back to their parent rather than to the user's chat.
 REPORT_ARTIFACTS_PARAMETER: dict[str, Any] = {

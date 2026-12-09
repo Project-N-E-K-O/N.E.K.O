@@ -1058,7 +1058,6 @@ async def nekopower_dispatch(payload: Dict[str, Any]):
     user_text = (payload or {}).get("user_text")
     conversation_id = (payload or {}).get("conversation_id")
     input_mode = (payload or {}).get("input_mode")
-    pr_delivery = (payload or {}).get("pr_delivery")
     host = await ready_host()
     receipt = await host.dispatch(
         text,
@@ -1069,7 +1068,6 @@ async def nekopower_dispatch(payload: Dict[str, Any]):
         lang=lang,
         source="dispatch",
         input_mode=input_mode if isinstance(input_mode, str) else "",
-        **({"pr_delivery": pr_delivery} if isinstance(pr_delivery, bool) else {}),
     )
     logger.info(
         "[NekoPower] dispatch: lanlan=%s kind=%s reason=%s model_calls=%d",

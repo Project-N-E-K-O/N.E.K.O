@@ -135,17 +135,6 @@ _CALL_TYPES = {
 }
 _FINE_ATTEMPTS = 3
 _FINE_RETRY_DELAYS = (1.0, 2.0)
-_PULL_REQUEST_MENTION = re.compile(
-    r"(?<![a-z0-9_])prs?(?![a-z0-9_])|\bpull[\s-]+requests?\b|"
-    r"拉取请求|拉取請求|合并请求|合併請求|プルリク(?:エスト)?|풀\s*리퀘스트|пулл?[- ]?реквест",
-    re.IGNORECASE,
-)
-
-
-def mentions_pull_request(text: str) -> bool:
-    from unicodedata import normalize
-
-    return _PULL_REQUEST_MENTION.search(normalize("NFKC", text)) is not None
 
 
 # ---------------------------------------------------------------------------
@@ -282,10 +271,6 @@ class DecisionLLM(Protocol):
 
 class DecisionModel(Protocol):
     """The replaceable interface; see the module docstring."""
-
-    async def pr_delivery_intent(self, user_text: str, dispatch_text: str) -> tuple[str, int]:
-        """Read PR delivery intent and the number of model calls."""
-        raise NotImplementedError
 
     async def triage(self, request: DecisionRequest) -> Triage:
         """Run the first round."""
@@ -999,27 +984,6 @@ class LexicalDecisionModel:
 
     def __init__(self, llm: DecisionLLM) -> None:
         self._llm = llm
-
-    async def pr_delivery_intent(self, user_text: str, dispatch_text: str) -> tuple[str, int]:
-        from config.nekopower_settings import DISPATCH_TEXT_MAX_TOKENS, DISPATCH_USER_TEXT_MAX_TOKENS
-        from config.prompts.prompts_nekopower_brain import TASK_BRAIN_PR_DELIVERY_PROMPT
-        from nekopower.host.task_agents.types import within_grounding_budget
-        from utils.tokenize import truncate_to_tokens
-
-        if not mentions_pull_request(user_text):
-            return "ordinary", 0
-        if not within_grounding_budget(user_text, DISPATCH_USER_TEXT_MAX_TOKENS * 2 + 64):
-            return "uncertain", 0
-        task = truncate_to_tokens(dispatch_text, DISPATCH_TEXT_MAX_TOKENS)
-        raw, _ = await self._fine([
-            {"role": "system", "content": TASK_BRAIN_PR_DELIVERY_PROMPT},
-            {"role": "user", "content": f"Current task: {quote_data(task)}\nUser request: {quote_data(user_text)}"},
-        ])
-        decision = parse_json_object(raw or "") or {}
-        delivery = decision.get("delivery")
-        if delivery in ("ordinary", "pull_request"):
-            return delivery, 1
-        return "uncertain", 1
 
     async def _decided(
         self, tier: str, site: str, state: str, questions: dict[str, Any], *, rehost: bool,

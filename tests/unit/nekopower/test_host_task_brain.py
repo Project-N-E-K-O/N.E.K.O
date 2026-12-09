@@ -7938,169 +7938,43 @@ def test_split_coordinated_clauses_single_pass_longest_match_quotes_paths_and_ma
     assert parts[-1] == ("and", "f179.txt")
 
 
-@pytest.mark.parametrize("user_text", [
-    "查上海天气；修 Demo 登录，开个 PR",
-    "修 Demo 登录，开个 PR；查上海天气",
+
+@pytest.mark.parametrize(("original", "allowed"), [
+    ("用 PR 交付 Demo 的登录修复", True),
+    ("Use GitHub to deliver the login fix", True),
+    ("Deliver the login fixes as PRs", True),
+    ("Demo のログインを直してＰＲで納品して", True),
+    ("Исправь вход и сделай пулл-реквест", True),
+    ("Исправь вход и открой пулреквест", True),
+    ("Fix reports under prs_test", False),
+    ("Fix the login", False),
+    ("", False),
 ])
-async def test_pr_delivery_only_applies_to_the_dispatch_marked_by_the_agent(
-    server, hosts, tmp_path, monkeypatch, user_text,
-):
-    from app.agent_server import api_runtime
-
-    _weather(server)
-    llm = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "上海"})])
-    host = _host(hosts, tmp_path, server, llm, task_agent_model=fake_model)
-    weather = await host.dispatch("查上海天气", user_text=user_text, lanlan_name="Lan", lang="zh", pr_delivery=False)
-    done = await wait_status(host, weather.commission_id, "done")
-    assert (done.route, done.pr_delivery_requested) == ("plugin", 0)
-
-    submitted = []
-
-    async def submit(commission, **_kwargs):
-        submitted.append(commission)
-        return True
-
-    monkeypatch.setattr(host.task_agents, "submit", submit)
-    async def ready_host():
-        return host
-
-    monkeypatch.setattr(api_runtime, "nekopower_on", lambda: True)
-    monkeypatch.setattr(api_runtime, "ready_host", ready_host)
-    delivery = await api_runtime.nekopower_dispatch({
-        "text": "修复 Demo 登录", "user_text": user_text, "lanlan_name": "Lan", "language": "zh", "pr_delivery": True,
-    })
-    await wait_until(lambda: submitted, what="the selected PR task")
-    assert (submitted[0].id, submitted[0].pr_delivery_requested) == (delivery["commission_id"], 1)
-    assert llm.count("fine") == 2
-    assert "User request:" not in llm.last("fine")[1]["content"]
-
-
-@pytest.mark.parametrize("user_text", ["Fix Demo", "", "先查项目 project 的配置"])
-async def test_agent_pr_delivery_requires_a_mention_in_the_users_turn(server, hosts, tmp_path, user_text):
+async def test_pr_auto_permission_uses_only_the_users_own_words(server, hosts, tmp_path, original, allowed):
     llm = FakeDecisionLLM()
     host = _host(hosts, tmp_path, server, llm, task_agent_model=fake_model)
     receipt = await host.dispatch(
-        "Fix Demo and open a PR", user_text=user_text, lanlan_name="Lan", lang="zh", pr_delivery=True,
+        "Fix the login and open a PR", user_text=original, lanlan_name="Lan", lang="en",
     )
-    assert llm.count("fine") == 0
 
-    assert (receipt.kind, receipt.reason) == ("no_capability", "pr_delivery_unconfirmed")
-    assert "具体哪项任务" in receipt.text("zh")
-    assert not await host.ledger.select()
-
-
-@pytest.mark.parametrize("user_text", [
-    "用 PR 交付 Demo 的登录修复",
-    "修 Demo 的登录，把改动放到一个 PR 里",
-    "把 Demo 登录修好，用合并请求给我看；查上海天气",
-    "查上海天气；把 Demo 的登陆页修好，开个 PR",
-    "修 Demo 登录，开个 PR 之后告诉我",
-])
-async def test_pr_delivery_reads_the_intent_when_the_agent_omits_the_choice(
-    server, hosts, tmp_path, monkeypatch, user_text,
-):
-    llm = FakeDecisionLLM(fine=[{"delivery": "pull_request"}])
-    host = _host(hosts, tmp_path, server, llm, task_agent_model=fake_model)
-    submitted = []
-
-    async def submit(commission, **_kwargs):
-        submitted.append(commission)
-        return True
-
-    monkeypatch.setattr(host.task_agents, "submit", submit)
-    receipt = await host.dispatch("修好 Demo 登录", user_text=user_text, lanlan_name="Lan", lang="zh")
-
-    await wait_until(lambda: submitted, what="the PR task handed to a familiar")
-    assert (submitted[0].id, submitted[0].pr_delivery_requested) == (receipt.commission_id, 1)
-    assert llm.count("fine") == 1
-    assert user_text in llm.last("fine")[1]["content"]
+    assert receipt.kind == "accepted"
+    commission = await host.ledger.get(receipt.commission_id)
+    assert bool(commission.pr_auto_allowed) is allowed
+    assert commission.pr_delivery_requested == 0
 
 
-async def test_pr_delivery_intent_keeps_a_different_task_on_its_normal_route(server, hosts, tmp_path):
+async def test_pr_auto_permission_does_not_override_plugin_routing(server, hosts, tmp_path):
     _weather(server)
-    llm = FakeDecisionLLM(fine=[
-        {"delivery": "ordinary"},
-        pick_plugin("weather", "today", {"city": "上海"}),
-    ])
-    host = _host(hosts, tmp_path, server, llm)
+    llm = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "上海"})])
+    host = _host(hosts, tmp_path, server, llm, task_agent_model=fake_model)
     receipt = await host.dispatch(
-        "查上海天气", user_text="用 PR 交付 Demo 的登录修复；查上海天气", lanlan_name="Lan", lang="zh",
+        "查上海天气", user_text="用 GitHub 交付 Demo 登录修复；另外查上海天气", lanlan_name="Lan",
     )
 
     done = await wait_status(host, receipt.commission_id, "done")
-    assert (done.route, done.pr_delivery_requested) == ("plugin", 0)
-
-
-@pytest.mark.parametrize(("user_text", "decision", "expected", "model_calls"), [
-    ("修好 Demo 的登录", {"delivery": "pull_request"}, "ordinary", 0),
-    ("Deliver the login fixes as PRs", {"delivery": "pull_request"}, "pull_request", 1),
-    ("Demo のログインを直してＰＲで納品して", {"delivery": "pull_request"}, "pull_request", 1),
-    ("Исправь вход и сделай пулл-реквест", {"delivery": "pull_request"}, "pull_request", 1),
-    ("Исправь вход и открой пулреквест", {"delivery": "pull_request"}, "pull_request", 1),
-    ("Fix reports under prs_test", {"delivery": "pull_request"}, "ordinary", 0),
-    ("请看示例：用「给我交个 PR」举例", {"delivery": "ordinary"}, "ordinary", 1),
-    ("不用通过 PR 提交 Demo 的修改", {"delivery": "ordinary"}, "ordinary", 1),
-    ("Fix Demo without opening a PR", {"delivery": "ordinary"}, "ordinary", 1),
-    ("用 PR 交付 Demo 修复", {"delivery": "uncertain"}, "uncertain", 1),
-    ("用 PR 交付 Demo 修复", {"delivery": "unknown"}, "uncertain", 1),
-])
-async def test_pr_delivery_intent_checks_raw_mention_and_uses_the_semantic_result(user_text, decision, expected, model_calls):
-    from nekopower.host.decision import LexicalDecisionModel
-
-    llm = FakeDecisionLLM(fine=[decision])
-    model = LexicalDecisionModel(llm)
-    assert await model.pr_delivery_intent(user_text, "修复 Demo") == (expected, model_calls)
-    assert llm.count("fine") == model_calls
-
-
-@pytest.mark.parametrize(("delivered", "intent", "expected_kind", "expected_pr"), [
-    (True, "uncertain", "told", None),
-    (False, "pull_request", "accepted", 1),
-    (False, "ordinary", "accepted", 0),
-    (False, "uncertain", "no_capability", None),
-])
-async def test_pr_delivery_is_read_when_an_update_falls_back_to_new_work(
-    server, hosts, tmp_path, monkeypatch, delivered, intent, expected_kind, expected_pr,
-):
-    from nekopower.host.decision import Triage
-
-    host = _host(hosts, tmp_path, server, FakeDecisionLLM(), task_agent_model=fake_model)
-    user_text = "Add rate limiting and open a PR"
-    previous, _ = await host.ledger.create(
-        lanlan_name="Lan", title="Audit login", dispatch_text="Audit login", source="dispatch", route="task_agent",
-    )
-    await host.ledger.transition(previous.id, "working")
-    actions = []
-
-    async def triage(_request):
-        return Triage(kind="tell", targets=[previous.id], model_calls=2)
-
-    async def tell(commission_id, _text, **_kwargs):
-        actions.append("tell")
-        assert commission_id == previous.id
-        if not delivered:
-            await host.ledger.transition(previous.id, "done")
-        return delivered
-
-    async def classify(original, dispatch):
-        actions.append("classify")
-        assert (original, dispatch) == (user_text, "Add rate limiting")
-        return intent, 1
-
-    monkeypatch.setattr(host.brain._decision, "triage", triage)
-    monkeypatch.setattr(host.brain, "tell", tell)
-    monkeypatch.setattr(host.brain._decision, "pr_delivery_intent", classify)
-    receipt = await host.dispatch("Add rate limiting", user_text=user_text, lanlan_name="Lan", lang="en")
-
-    assert receipt.kind == expected_kind
-    assert actions == (["tell"] if delivered else ["tell", "classify"])
-    assert receipt.model_calls == (2 if delivered else 3)
-    if expected_pr is not None:
-        assert (await host.ledger.get(receipt.commission_id)).pr_delivery_requested == expected_pr
-    else:
-        assert [item.id for item in await host.ledger.select()] == [previous.id]
-        if not delivered:
-            assert receipt.reason == "pr_delivery_unconfirmed"
+    assert done.route == "plugin"
+    assert done.pr_delivery_requested == 0
+    assert llm.count("fine") == 1
 
 
 async def test_stopping_pr_work_does_not_wait_for_delivery_classification(server, hosts, tmp_path):
@@ -8119,136 +7993,3 @@ async def test_stopping_pr_work_does_not_wait_for_delivery_classification(server
     assert receipt.kind == "stopped"
     assert (await host.ledger.get(commission.id)).status == "cancelled"
     assert llm.count("fine") == 0
-
-
-async def test_also_new_counts_pr_classification_when_stopped_during_the_call(server, hosts, tmp_path, monkeypatch):
-    from nekopower.host.decision import DecisionRequest, Triage
-
-    host = _host(hosts, tmp_path, server, FakeDecisionLLM(), task_agent_model=fake_model)
-    task = "Fix the login and open a PR."
-
-    async def probe(_request):
-        return Triage(kind="new", model_calls=2)
-
-    async def classify(user_text, dispatch_text):
-        assert user_text == dispatch_text == task
-        host.brain._dispatch_generation += 1
-        return "uncertain", 1
-
-    monkeypatch.setattr(host.brain._decision, "probe", probe)
-    monkeypatch.setattr(host.brain._decision, "pr_delivery_intent", classify)
-    receipt = await host.brain._dispatch_new_directly(
-        task, lanlan_name="Lan", conversation_id=None, lang="en", source="dispatch",
-        generation=host.brain._dispatch_generation, source_message_ref=None, input_mode="",
-        base_request=DecisionRequest(dispatch_text=task, user_text=task),
-    )
-
-    assert (receipt.kind, receipt.reason, receipt.model_calls) == ("no_capability", "stopped", 3)
-    assert not await host.ledger.select()
-
-
-async def test_pr_delivery_preserves_selected_preference_and_candidates(server, hosts, tmp_path, monkeypatch):
-    from nekopower.host.decision import Selection
-
-    host = _host(hosts, tmp_path, server, FakeDecisionLLM(), task_agent_model=fake_model)
-    submitted = []
-
-    async def select(_request, _triage):
-        return Selection(
-            route="plugin", plugin_id="github", entry_id="deliver",
-            preference="Always test before delivery", shown_plugin_ids=["github", "issues"], model_calls=1,
-        )
-
-    async def submit(commission, *, candidate_plugin_ids, still_wanted):
-        assert still_wanted()
-        submitted.append((commission, candidate_plugin_ids))
-        return True
-
-    monkeypatch.setattr(host.brain._decision, "select", select)
-    monkeypatch.setattr(host.task_agents, "submit", submit)
-    receipt = await host.dispatch(
-        "Fix Demo and open a PR",
-        user_text="Always test before delivery. Fix Demo and open a PR.",
-        lanlan_name="Lan", pr_delivery=True,
-    )
-
-    await wait_until(lambda: submitted, what="the PR task handed to a familiar")
-    [(task, candidates)] = submitted
-    assert task.id == receipt.commission_id and task.pr_delivery_requested == 1
-    assert candidates == ["github", "issues"]
-    [preference] = await host.preferences.list()
-    assert preference.text == "Always test before delivery"
-    [decision] = [event for event in await host.ledger.events(task.id) if event.type == "decision"]
-    assert decision.payload["route"] == "task_agent"
-    assert decision.payload["plugin_id"] is None
-
-
-@pytest.mark.parametrize(("prior_status", "triage_kind", "awaiting_pr"), [
-    ("failed", "continue", False),
-    ("blocked", "tell", False),
-    ("blocked", "duplicate", False),
-    ("blocked", "continue", True),
-])
-async def test_explicit_pr_delivery_can_follow_ended_work(
-    server, hosts, tmp_path, monkeypatch, prior_status, triage_kind, awaiting_pr,
-):
-    from nekopower.host.decision import Triage
-
-    host = _host(hosts, tmp_path, server, FakeDecisionLLM(), task_agent_model=fake_model)
-    session = await host.ledger.create_session(kind="line", name="Demo", project="Demo", lanlan_name="Lan")
-    prior, _ = await host.ledger.create(
-        lanlan_name="Lan", title="Fix Demo and open a PR", dispatch_text="Fix Demo and open a PR",
-        source="dispatch", route="task_agent", project="Demo", session_id=session.id,
-    )
-    await host.ledger.transition(prior.id, "working")
-    await host.ledger.transition(prior.id, prior_status)
-
-    async def triage(_request):
-        return Triage(kind=triage_kind, targets=[prior.id])
-
-    async def awaits_project_pr(commission_id):
-        return awaiting_pr and commission_id == prior.id
-
-    submitted = []
-
-    async def submit(commission, **_kwargs):
-        submitted.append(commission)
-        return True
-
-    monkeypatch.setattr(host.brain._decision, "triage", triage)
-    monkeypatch.setattr(host.ledger, "awaits_project_pr", awaits_project_pr)
-    monkeypatch.setattr(host.task_agents, "submit", submit)
-    receipt = await host.dispatch("Fix Demo", user_text="Fix Demo and open a PR", lanlan_name="Lan", pr_delivery=True)
-
-    if awaiting_pr:
-        assert (receipt.kind, receipt.reason) == ("no_capability", "pr_under_review")
-        assert not submitted
-    else:
-        await wait_until(lambda: submitted, what="the new PR follow-up")
-        [followup] = submitted
-        assert (followup.id, followup.continues, followup.project) == (receipt.commission_id, prior.id, "Demo")
-        assert followup.id != prior.id and followup.pr_delivery_requested == 1
-    assert (await host.ledger.get(prior.id)).status == prior_status
-
-
-async def test_explicit_pr_delivery_does_not_retarget_an_active_task(server, hosts, tmp_path, monkeypatch):
-    from nekopower.host.decision import Triage
-
-    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
-    commission, _ = await host.ledger.create(
-        lanlan_name="Lan", title="修复导出", dispatch_text="修复导出", source="dispatch", route="task_agent",
-    )
-    assert (await host.ledger.transition(commission.id, "working")).applied
-
-    async def triage(_request: Any) -> Triage:
-        return Triage(kind="tell", targets=[commission.id])
-
-    monkeypatch.setattr(host.brain._decision, "triage", triage)
-    receipt = await host.dispatch(
-        "继续修导出", user_text="继续修导出，开个 PR", lanlan_name="Lan", lang="zh", pr_delivery=True,
-    )
-
-    assert (receipt.kind, receipt.reason) == ("no_capability", "pr_delivery_new_task_only")
-    active, = await host.ledger.select()
-    assert (active.id, active.status, active.pr_delivery_requested) == (commission.id, "working", 0)
-    assert not await host.ledger.has_event(commission.id, "told")

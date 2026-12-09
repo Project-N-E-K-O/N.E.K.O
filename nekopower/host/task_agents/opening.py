@@ -626,6 +626,15 @@ class OpeningMixin:
         opening = "\n\n".join(part for part in (whole, capped) if part)
         if commission.pr_delivery_requested:
             opening = f"{texts.TASK_AGENT_COMMISSION_PR_DELIVERY}\n\n{opening}"
+        live = self._sessions.get(commission.id)
+        if live is not None and live.pr_repository:
+            opening = (
+                "Draft PR delivery is available for this task. Decide from the user's request whether they want "
+                "a new PR for this work. If they do, finish and test your changes, then call report with "
+                "status ready and create_pr true to publish this worktree's changes to its configured GitHub "
+                "repository. Otherwise complete the task normally.\n\n"
+                + opening
+            )
         # After the cap above, each within a cap of its own.
         if prior_context:
             opening += "\n\n" + prior_context

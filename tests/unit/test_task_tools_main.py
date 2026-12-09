@@ -321,21 +321,17 @@ async def test_dispatching_is_one_request_and_returns_the_receipt(agent_process,
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("choice", [True, False, "true"])
-async def test_dispatch_sends_the_pr_choice_separately_from_the_users_words(agent_process, choice):
+async def test_dispatch_sends_the_users_words_for_pr_permission(agent_process):
     process = agent_process(lambda request: httpx.Response(200, json={"kind": "accepted", "text": "Accepted."}))
     manager = _manager(lang="zh")
     manager._latest_user_utterance = "用 PR 交付 Demo 的登录修复"
 
-    await manager._handle_dispatch_task_call({"task": "修复 Demo 登录", "pr": choice})
+    await manager._handle_dispatch_task_call({"task": "修复 Demo 登录", "pr": True})
 
     [request] = process.requests
     assert request["body"]["text"] == "修复 Demo 登录"
     assert request["body"]["user_text"] == "用 PR 交付 Demo 的登录修复"
-    if isinstance(choice, bool):
-        assert request["body"]["pr_delivery"] is choice
-    else:
-        assert "pr_delivery" not in request["body"]
+    assert "pr_delivery" not in request["body"]
 
 
 @pytest.mark.asyncio
@@ -1166,7 +1162,7 @@ async def test_dispatch_uses_the_emitting_reply_even_after_the_next_input(agent_
     first, second = [request["body"] for request in process.requests]
     assert first["source_message_ref"] == "conversation_input:" + "a" * 32
     assert first["conversation_id"] == "earlier" and first["user_text"] == (original or "")
-    assert first["pr_delivery"] is True
+
     assert "source_message_ref" not in second
     assert second["user_text"] == "Use a PR for the newer task"
 

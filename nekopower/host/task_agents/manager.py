@@ -2151,6 +2151,18 @@ class TaskAgentManager(
             self._session_of[commission.id] = session.id
             await self._note_writer(session.id)
             return commission
+        if commission.pr_auto_allowed:
+            commission = await self._file_under_project(commission)
+            if commission.project and commission.workdir and await self.tree_possible(commission.project, commission.workdir):
+                try:
+                    commission, session = await self._give_pr_worktree_session(commission)
+                except RuntimeError:
+                    # The usual project placement still works if an independent writer cannot be seated.
+                    pass
+                else:
+                    self._session_of[commission.id] = session.id
+                    await self._note_writer(session.id)
+                    return commission
         if (
             self._space is not None
             and commission.parent_id is None
@@ -2773,6 +2785,8 @@ class TaskAgentManager(
                 return False
             if tree is not None:
                 workdir = tree.workdir
+                if commission.pr_auto_allowed and commission.parent_id is None and not tree.pr_url:
+                    session.pr_repository = tree.pr_repository
             self._session_workdirs[commission_id] = workdir
             # Whether this commission was opened in its session before: the
             # message that says what it is was sent, and taken. And whether
@@ -5170,6 +5184,8 @@ class TaskAgentManager(
             else []
         )
         sent_before = session.sent
+        pr_permit = session.pr_permit if event.get("create_pr") is True else None
+        session.pr_permit = None
         await self._takes_its_question_back(session, status)
         if target == "done" and await self._lands_first(
             session,
@@ -5177,6 +5193,8 @@ class TaskAgentManager(
             reason=f"the task agent reported {status}",
             delivery=event.get("delivery"),
             artifacts=report_artifacts,
+            pr_repository=session.pr_repository if event.get("create_pr") is True else "",
+            pr_permit=pr_permit,
         ):
             # Worked on in a git worktree: what it changed is landed in its
             # project's directory first, and the commission is done then.
