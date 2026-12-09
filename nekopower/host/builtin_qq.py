@@ -329,7 +329,9 @@ class BuiltinQQ:
                 if payload is None:
                     continue
                 self.received += 1
-                answer = await self.bridge.handle_platform_inbound(QQ_SOURCE, payload)
+                # The transport has already dequeued and deduplicated this event.
+                # Keep its normalized payload until transient ledger work succeeds.
+                answer = await self._bridge_retry(self.bridge.handle_platform_inbound, QQ_SOURCE, payload)
                 self.last_inbound = str(answer.get("reason") or ("accepted" if answer.get("accepted") else "rejected"))
                 self.invalid_fields = [field for field in answer.get("invalid_fields", [])
                                        if field in {"external_chat_id", "sender_id", "external_message_id"}]
@@ -400,6 +402,8 @@ class BuiltinQQ:
                 # Retry ledger work only. In particular never repeat a QQ send
                 # just because persisting its existing ACK temporarily failed.
                 await asyncio.sleep(delay)
+                if not self.enabled():
+                    raise
                 delay = min(2.0, delay * 2)
 
     async def _ack_item(self, ack: dict, *, stopping: bool = False) -> None:

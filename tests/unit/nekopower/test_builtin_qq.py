@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -868,3 +869,163 @@ async def test_close_at_connect_completion_does_not_lose_cancellation(tmp_path):
             service.task.cancel()
         await asyncio.gather(*close_tasks, return_exceptions=True)
         await service.close()
+
+
+async def test_inbound_retries_same_payload_before_receiving_next_event(tmp_path):
+    service = await configured(tmp_path)
+    connection = Connection()
+    for message_id in ("m1", "m2"):
+        await connection.messages.put({"message_type": "private", "user_id": "u1",
+                                       "message_id": message_id, "content": "hello"})
+    service.bridge.handle_platform_inbound.side_effect = [
+        sqlite3.OperationalError("database is locked"),
+        sqlite3.OperationalError("database is locked"),
+        {"accepted": True}, {"accepted": True},
+    ]
+    worker = asyncio.create_task(service._receive(connection))
+    try:
+        await until(lambda: service.bridge.handle_platform_inbound.await_count == 4)
+        calls = service.bridge.handle_platform_inbound.call_args_list
+        assert [call.args[1]["external_message_id"] for call in calls] == ["m1", "m1", "m1", "m2"]
+        assert calls[0].args[1] is calls[1].args[1] is calls[2].args[1]
+        assert all(call.args[0] is QQ_SOURCE for call in calls)
+        assert service.received == 2
+        assert service.last_inbound == "accepted"
+        assert not worker.done()
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+        await service.close()
+
+
+async def test_non_sqlite_inbound_failure_does_not_retry_or_block_next_event(tmp_path):
+    service = await configured(tmp_path)
+    connection = Connection()
+    for message_id in ("bad", "good"):
+        await connection.messages.put({"message_type": "private", "user_id": "u1",
+                                       "message_id": message_id, "content": "hello"})
+    service.bridge.handle_platform_inbound.side_effect = [ValueError("invalid"), {"accepted": True}]
+    worker = asyncio.create_task(service._receive(connection))
+    try:
+        await until(lambda: service.bridge.handle_platform_inbound.await_count == 2)
+        calls = service.bridge.handle_platform_inbound.call_args_list
+        assert [call.args[1]["external_message_id"] for call in calls] == ["bad", "good"]
+        assert service.received == 2
+        assert service.last_inbound == "accepted"
+        assert not worker.done()
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+        await service.close()
+
+
+@pytest.mark.parametrize("stop_mode", ["cancel", "disable"])
+async def test_inbound_retry_stops_without_consuming_next_event(tmp_path, stop_mode):
+    enabled = True
+    service = await configured(tmp_path, enabled=lambda: enabled)
+    connection = Connection()
+    entered = asyncio.Event()
+
+    async def fail(*args):
+        entered.set()
+        raise sqlite3.OperationalError("database is locked")
+
+    service.bridge.handle_platform_inbound.side_effect = fail
+    for message_id in ("first", "next"):
+        await connection.messages.put({"message_type": "private", "user_id": "u1",
+                                       "message_id": message_id, "content": "hello"})
+    worker = asyncio.create_task(service._receive(connection))
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        if stop_mode == "cancel":
+            worker.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(worker, 1)
+        else:
+            enabled = False
+            with pytest.raises(RuntimeError, match="nekopower_disabled"):
+                await asyncio.wait_for(worker, 1)
+        assert service.received == 1
+        service.bridge.handle_platform_inbound.assert_awaited_once()
+        assert connection.messages.qsize() == 1
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+        await service.close()
+
+
+@pytest.mark.parametrize("failure_point", ["admit_official_group", "insert_message"])
+async def test_real_inbound_retry_rolls_back_once_and_preserves_rate_limit(tmp_path, monkeypatch, failure_point):
+    from memory import trust_store
+    from nekopower.host.channel_adapter import ExternalChannelAdapter
+    from config import nekopower_settings as settings
+    from tests.unit.nekopower.host_fakes import make_host
+    from tests.unit.nekopower.test_messenger_channel_and_notes import _FakeChannelService, _InMemoryScopedBridge
+
+    monkeypatch.setattr(trust_store, "pool_path", lambda: str(tmp_path / "trust.json"))
+    monkeypatch.setattr(settings, "MESSENGER_RATE_LIMIT_PER_MIN", 2)
+    trust_store.reset_for_tests()
+    now = [1000.0]
+    host = make_host(tmp_path)
+    adapter = ExternalChannelAdapter(
+        ledger=host.ledger, paths=host.paths, channels=_FakeChannelService(host.ledger),
+        memory_bridge=_InMemoryScopedBridge(), default_lanlan_provider=lambda: "Xiao8",
+        clock=lambda: now[0],
+    )
+    # Exercise real ingress and transactions without starting reply workers.
+    kick = Mock()
+    monkeypatch.setattr(adapter, "_kick_channel", kick)
+    native = BuiltinQQ(host.paths.root, adapter, factory=Connection)
+    connection = Connection()
+    worker = None
+    original_run = host.ledger.run
+    attempts = 0
+
+    async def flaky_run(operation):
+        nonlocal attempts
+        if operation.__name__ == failure_point:
+            attempts += 1
+            if attempts <= 3:
+                def fail_transaction(conn):
+                    operation(conn)
+                    raise sqlite3.OperationalError("database is locked")
+                return await original_run(fail_transaction)
+        return await original_run(operation)
+
+    try:
+        await adapter.bind_plugin_platform(PLUGIN_ID, PLATFORM)
+        # Another admitted event has already spent one slot. Only the failed
+        # attempt's reservation may be refunded, not the entire channel window.
+        adapter._rate_windows[f"{PLATFORM}:g1"].append(now[0] - 10)
+        monkeypatch.setattr(host.ledger, "run", flaky_run)
+        inbound = {"message_type": "group", "group_id": "g1", "user_id": "u1",
+                   "message_id": "m1", "content": "hello", "is_at_bot": True}
+        await connection.messages.put(inbound)
+        worker = asyncio.create_task(native._receive(connection))
+        await until(lambda: native.last_inbound == "accepted")
+        assert attempts == 4
+        assert native.received == 1
+        assert list(adapter._rate_windows[f"{PLATFORM}:g1"]) == [990.0, 1000.0]
+        kick.assert_called_once()
+
+        # Successful ingress still spends quota; a different event is limited.
+        await connection.messages.put({**inbound, "message_id": "m2"})
+        await until(lambda: native.last_inbound == "rate_limited")
+        # A later transport duplicate must not insert or dispatch a second row.
+        now[0] += 61
+        await connection.messages.put(inbound)
+        await until(lambda: native.last_inbound == "accepted" and native.received == 3)
+        rows = await original_run(lambda conn: [dict(row) for row in conn.execute(
+            "SELECT external_message_id, text, status FROM channel_messages WHERE direction = 'in'"
+        ).fetchall()])
+        assert rows == [{"external_message_id": "m1", "text": "hello", "status": "pending"}]
+        kick.assert_called_once()
+        assert adapter._inflight_inbound == 0 and adapter._inbound_idle.is_set()
+    finally:
+        if worker is not None:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+        await native.close()
+        await adapter.shutdown()
+        await host.shutdown()
+        trust_store.reset_for_tests()

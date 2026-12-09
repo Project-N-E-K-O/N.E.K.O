@@ -2105,8 +2105,21 @@ class ExternalChannelAdapter:
             return {"accepted": False, "reason": "host_shutting_down"}
         self._inflight_inbound += 1
         self._inbound_idle.clear()
+        rate_reservation: list[tuple[deque[float], float]] = []
         try:
-            return await self._handle_inbound_inner(from_plugin, payload, native_group_admission=native_group_admission)
+            return await self._handle_inbound_inner(
+                from_plugin, payload, native_group_admission=native_group_admission,
+                rate_reservation=rate_reservation,
+            )
+        except sqlite3.OperationalError:
+            # A transient ledger failure is not a completed ingress. Refund only
+            # this attempt's slot so retries cannot exhaust the channel quota.
+            for window, stamp in rate_reservation:
+                try:
+                    window.remove(stamp)
+                except ValueError:
+                    pass  # Another arrival may already have expired this slot.
+            raise
         finally:
             self._inflight_inbound -= 1
             if self._inflight_inbound <= 0:
@@ -2114,7 +2127,8 @@ class ExternalChannelAdapter:
                 self._inbound_idle.set()
 
     async def _handle_inbound_inner(
-        self, from_plugin: str, payload: dict[str, Any], *, native_group_admission: bool = False,
+        self, from_plugin: str, payload: dict[str, Any], *,
+        rate_reservation: list[tuple[deque[float], float]], native_group_admission: bool = False,
     ) -> dict[str, Any]:
         clean_plugin = str(from_plugin or "").strip()
         bound_platform = await self.bound_platform_for_plugin(clean_plugin)
@@ -2169,8 +2183,11 @@ class ExternalChannelAdapter:
         mentioned = bool(payload.get("mentioned", False))
         # Security invariant: explicitly discard any plugin-supplied speaker_is_owner / speaker_tier.
 
-        if not self._check_rate_limit(f"{platform}:{external_chat_id}"):
+        rate_key = f"{platform}:{external_chat_id}"
+        if not self._check_rate_limit(rate_key):
             return {"accepted": False, "reason": "rate_limited"}
+        window = self._rate_windows[rate_key]
+        rate_reservation.append((window, window[-1]))
 
         # DM pairing code claim (process state only — never auto-binds).
         if chat_type == "dm" and _PAIRING_CODE_RE.fullmatch(text):
