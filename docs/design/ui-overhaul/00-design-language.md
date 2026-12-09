@@ -416,7 +416,7 @@ nekoTheme.palettes.register({ id, base, labelKey, label, released })
    - `--nk-spark`（0 到 1）：小星点散出去了多远。
    - `--nk-sheen`（0 到 1）：那道斜光（或者标题上的流光）走到了哪。平时是 1（已经走出去了）。
    引用这些数字的算式要写在组件自己的规则里，不能塞进主题那一层的变量里：变量是在声明它的元素上算好再往下传的，传下去以后数字再变它不跟着变。
-3. **「刚刚被点亮」只在用户操作的那一刻触发**：`NekoUI.flash(元素)`（给元素加 `is-just-lit`，这一下里的动画全部播完自己摘掉）；取消勾选是 `NekoUI.flashOff(元素)`（`is-just-unlit`）。工厂建的开关、档位、勾选格自己会调；旧代码建的开关和勾选格由样式库的脚本统一看着。`static/neko-ui.js` 的全局点击委托同时自动为 `.nk-btn--primary` / `.nk-starcorner` / `.nk-seg > button` 触发 `NekoUI.flash`，其中对通用弹窗主按钮 `.modal-btn-primary` 的点亮委托**仅在独立页（`body.nk-standalone-page`）生效**，不影响未迁移的首页与聊天窗。程序设值、面板刚打开时不触发。
+3. **「刚刚被点亮」只在用户操作的那一刻触发**：`NekoUI.flash(元素)`（给元素加 `is-just-lit`，这一下里的动画全部播完自己摘掉）；取消勾选是 `NekoUI.flashOff(元素)`（`is-just-unlit`）。还没播完它就不亮了的（同组的另一颗被选中、导航切到别的分区、开关被拨回去或被程序关掉），`is-just-lit` 当场摘掉，不然点亮的底色会留在已经没选中的东西上，播完才一下子没了。脚本认的是元素自己的 `checked`、`aria-pressed` / `aria-selected` / `aria-current` / `aria-checked` 和 `active` / `is-active` / `is-checked`；选中状态不记在这些上面的，调用方在它不亮时自己调 `NekoUI.cancelFlash(元素)`。工厂建的开关、档位、勾选格自己会调；旧代码建的开关和勾选格由样式库的脚本统一看着。`static/neko-ui.js` 的全局点击委托同时自动为 `.nk-btn--primary` / `.nk-starcorner` / `.nk-seg > button` 触发 `NekoUI.flash`，其中对通用弹窗主按钮 `.modal-btn-primary` 的点亮委托**仅在独立页（`body.nk-standalone-page`）生效**，不影响未迁移的首页与聊天窗。程序设值、面板刚打开时不触发。
 4. **面板出现**：外壳加 `nk-shell-enter`（面板要有定位、有自己的圆角；光画在它自己的 `::after` 上，圆角跟着面板，不裁切面板）；里面的内容加 `nk-surface-enter`；标题那一行加 `nk-streak-enter`。外壳和内容分开，是因为星辉里外壳的描边要先亮、内容随后。
 5. **常驻的动画只有三处**（玻璃的明暗、亮着的圆钮的柔光、星辉标题旁那颗星偶尔一闪；状态点 `.nk-status-dot--ok` 保持静止，不再常驻呼吸），面板不在屏幕上时不播；另有一处状态驱动的待办引导例外 `.nk-btn--primary.nk-nudge`（见 3.5，全屏最多一处，待办完成即停）。
 6. 只动 `transform`、`scale`、`opacity`、`filter`、`box-shadow`、背景的位置和大小这类不引起重排的属性；不写 JS 的逐帧循环。`prefers-reduced-motion: reduce` 下全部不播，状态直接到位。
