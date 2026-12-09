@@ -1851,3 +1851,26 @@ def test_an_entry_deleted_as_it_is_brought_up_to_date_is_none_any_more(tmp_path,
 
     monkeypatch.setattr(team_board.TaskDagStore, "update", gone)
     assert team_board.follow_on_board(path, "c-links", "landed") is False
+
+
+async def test_a_member_that_ended_while_nobody_listened_is_caught_up_on_the_board_as_the_host_starts(hosts, tmp_path):
+    go = asyncio.Event()
+    lead = TeamLead(PARTS[:1])
+    host, trees, workdir = await _shop(hosts, tmp_path, _by_role(lead, _team_scripts(go)))
+
+    receipt = await _dispatch(host, TEAM)
+    await wait_until(lambda: len(lead.requests) >= 2, what="the team being on the board")
+    await wait_until(_states_are(host, receipt.commission_id, ("in_progress", "working", None)), what="at work")
+    # Failed as an earlier process ended (it stops listening before that, or the ledger fails it as it
+    # opens again): nothing told the board.
+    manager = host.task_agents
+    follow = manager._team_board_follow
+    manager._team_board_follow = lambda commission_id: None
+    (child,) = await host.ledger.select(parent_id=receipt.commission_id)
+    await host.ledger.transition(child.id, "failed", reason="the host process ended before this finished")
+    manager._team_board_follow = follow
+    assert await _states(host, receipt.commission_id) == [("in_progress", "working", None)]
+
+    await manager._catch_up_team_boards()
+    await wait_until(_states_are(host, receipt.commission_id, ("in_progress", "failed", None)), what="caught up")
+    go.set()

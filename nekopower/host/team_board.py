@@ -185,6 +185,23 @@ def follow_on_board(path: Path, commission_id: str, state: str, reason: str | No
     return True
 
 
+def members_at_work(path: Path) -> list[str]:
+    """Return the members whose entries on the board at ``path`` say they are at work or handed back. Blocking.
+
+    For the host as it starts (``tree_work._catch_up_team_boards``): what
+    an earlier process left so may have ended with nobody to see it.
+    """
+    if not path.is_file():
+        return []
+    store = TaskDagStore(path, shared=True)
+    store.load()
+    return [
+        str(task.metadata[TEAM_MEMBER_KEY])
+        for task in store.snapshot().tasks.values()
+        if task.metadata.get(TEAM_MEMBER_KEY) and task.metadata.get(TEAM_STATE_KEY) in ("working", "handed_back")
+    ]
+
+
 async def member_state(ledger: Any, commission: Any, *, handed_back: bool) -> tuple[str, str | None]:
     """Return how a member of a team stands, for its entry: its state and, for ``not_landed``, why.
 

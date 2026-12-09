@@ -3988,7 +3988,11 @@ class TreeWork:
         worktrees of the host that nothing on record knows of
         (``WorktreeManager.reconcile``): removed where they hold
         nothing, put on record for the user where they do.
+
+        The boards of leaders' teams are brought up to date beside it
+        (``_catch_up_team_boards``).
         """
+        self._tree_task(self._catch_up_team_boards())
         self._trees_looking += 1
         try:
             while self._trees_making and not self._closed:
@@ -3997,6 +4001,37 @@ class TreeWork:
             return await self._reconcile_trees_now()
         finally:
             self._trees_looking -= 1
+
+    async def _catch_up_team_boards(self) -> None:
+        """Have each leader's team board say how members stand that ended while nobody listened, as the host starts.
+
+        One at work when an earlier process ended was failed then, as it
+        shut down (this one stops listening first) or as the ledger was
+        opened again: its entry still says it is at work. Only those that
+        say so are looked at, on the boards of the leaders last in use.
+        """
+        from nekopower.host import team_board
+        from nekopower.runtime.tools.tasks import TASKS_FILENAME
+
+        try:
+            rows = await self._ledger.find_sessions(kind="project", commissions_each=0)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - looked at again as the host next starts
+            logger.warning("finding the boards of leaders' teams failed", exc_info=True)
+            return
+        for row in rows:
+            leader = row.session
+            try:
+                leader_dir = leader.session_dir or str(await asyncio.to_thread(self._session_dir_of, leader))
+                if not leader_dir:
+                    continue
+                for member in await asyncio.to_thread(team_board.members_at_work, Path(leader_dir) / TASKS_FILENAME):
+                    self._team_board_follow(member)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - one board that cannot be read keeps none of the others back
+                logger.warning("bringing the team board of leader %s up to date failed", leader.id, exc_info=True)
 
     async def _settle_reconciled_pending_expiry(
         self,
