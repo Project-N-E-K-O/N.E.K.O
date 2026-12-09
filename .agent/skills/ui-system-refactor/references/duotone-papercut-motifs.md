@@ -28,7 +28,8 @@
   --motif-secondary: color-mix(in srgb, var(--nk-pink) 65%, var(--nk-lit-b));
   --motif-blush: var(--nk-pink);
 
-  /* 利用 --nk-refract-opacity 自动微调日夜存在感：晴窗 ~0.20，星辉 ~0.225 */
+  /* 利用 --nk-refract-opacity（晴窗 .78，星辉/黑金 0）微调日夜存在感：
+   * 静置：晴窗约 0.22（0.2195）、星辉 0.20；悬停：晴窗约 0.33（0.3312）、星辉 0.30 */
   --motif-rest-opacity: calc(0.20 + var(--nk-refract-opacity, 0) * 0.025);
   --motif-hover-opacity: calc(0.30 + var(--nk-refract-opacity, 0) * 0.04);
 
@@ -93,8 +94,8 @@
 
 参考实现：[`frontend/plugin-manager/src/components/plugin/pluginCardMotifs.ts`](../../../../frontend/plugin-manager/src/components/plugin/pluginCardMotifs.ts) 与 [`PluginCardMotif.vue`](../../../../frontend/plugin-manager/src/components/plugin/PluginCardMotif.vue)。
 
-1. **稳定伪随机**：对实体 ID（如 `plugin.id`）计算 **IEEE CRC-32**，按 `hash % MOTIFS.length` 映射——满屏错落丰富，但同一条目在刷新、筛选、启停后永远固定同一图案，形成视觉记忆。
-2. **无破坏扩容技巧**：从 `M` 款扩到 `N` 款时，先计算需要保图的关键案例 ID 在新总数下的 `crc32(id) % N`；只要这些槽位互不冲突，直接把原有图案放进对应的槽位索引即可——**零硬编码特判、新老全部等概率 `1/N`、所有关键案例 100% 保持原图**（如本仓 6 → 30 扩容中，6 个基准案例的 `mod 30` 恰好落在 `0, 7, 11, 15, 26, 28` 互不冲突）。
+1. **稳定伪随机**：对实体 ID（如 `plugin.id`）用参考实现 `hashPluginId` 计算确定性哈希，再按 `hash % MOTIFS.length` 映射——满屏错落丰富，但同一条目在刷新、筛选、启停后永远固定同一图案，形成视觉记忆。**编码注意**：`hashPluginId` 按 JS 的 UTF-16 码元（`charCodeAt`）逐位计算 CRC-32 多项式（`0xedb88320`），对纯 ASCII ID 与标准 IEEE CRC-32 等价，但对非 ASCII 字符（如中文 ID）与按 UTF-8 字节计算的标准 CRC-32 结果不同；因此扩容或脚本算槽位时**必须直接调用参考实现 `hashPluginId`**，不要用外部 UTF-8 `zlib.crc32` 替代。
+2. **无破坏扩容技巧**：从 `M` 款扩到 `N` 款时，先用参考实现 `hashPluginId(id) % N` 计算需要保图的关键案例 ID 在新总数下的槽位；只要这些槽位互不冲突，直接把原有图案放进对应的槽位索引即可——**零硬编码特判、新老全部等概率 `1/N`、所有关键案例 100% 保持原图**（如本仓 6 → 30 扩容中，6 个基准案例的 `mod 30` 恰好落在 `0, 7, 11, 15, 26, 28` 互不冲突）。
 3. **显式指定扩展口**：组件同时支持可选 `motifId` 属性；若上游配置或业务按类别指定了有效 ID 则直接命中，否则优雅回退到 CRC-32 哈希。
 4. **体积预算控制**：纹样数据表应放在按路由懒加载的子模块中（如插件页的 `pluginCardMotifs.ts`，30 款纯矢量元组压缩后仅约 `~8 KB` gzip），不进入应用冷启动入口 chunk。
 

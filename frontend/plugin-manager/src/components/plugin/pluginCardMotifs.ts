@@ -765,7 +765,12 @@ const MOTIF_BY_ID: ReadonlyMap<string, MotifSpec> = new Map(
   PLUGIN_CARD_MOTIFS.map((spec) => [spec.id, spec]),
 )
 
-/** IEEE CRC-32 deterministic hash so every plugin ID stably picks a motif with balanced spread. */
+/**
+ * Deterministic CRC-32 polynomial hash over JS UTF-16 code units (`charCodeAt`)
+ * so every plugin ID stably picks a motif with balanced spread.
+ * Matches standard IEEE CRC-32 for ASCII IDs; non-ASCII IDs must use this
+ * helper directly when precomputing slot indices.
+ */
 export function hashPluginId(id: string): number {
   let crc = 0xffffffff
   for (let i = 0; i < id.length; i += 1) {
