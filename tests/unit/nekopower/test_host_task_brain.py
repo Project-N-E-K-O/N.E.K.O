@@ -8053,6 +8053,56 @@ async def test_pr_delivery_intent_checks_raw_mention_and_uses_the_semantic_resul
     assert llm.count("fine") == model_calls
 
 
+@pytest.mark.parametrize(("delivered", "intent", "expected_kind", "expected_pr"), [
+    (True, "uncertain", "told", None),
+    (False, "pull_request", "accepted", 1),
+    (False, "ordinary", "accepted", 0),
+    (False, "uncertain", "no_capability", None),
+])
+async def test_pr_delivery_is_read_when_an_update_falls_back_to_new_work(
+    server, hosts, tmp_path, monkeypatch, delivered, intent, expected_kind, expected_pr,
+):
+    from nekopower.host.decision import Triage
+
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM(), task_agent_model=fake_model)
+    user_text = "Add rate limiting and open a PR"
+    previous, _ = await host.ledger.create(
+        lanlan_name="Lan", title="Audit login", dispatch_text="Audit login", source="dispatch", route="task_agent",
+    )
+    await host.ledger.transition(previous.id, "working")
+    actions = []
+
+    async def triage(_request):
+        return Triage(kind="tell", targets=[previous.id], model_calls=2)
+
+    async def tell(commission_id, _text, **_kwargs):
+        actions.append("tell")
+        assert commission_id == previous.id
+        if not delivered:
+            await host.ledger.transition(previous.id, "done")
+        return delivered
+
+    async def classify(original, dispatch):
+        actions.append("classify")
+        assert (original, dispatch) == (user_text, "Add rate limiting")
+        return intent, 1
+
+    monkeypatch.setattr(host.brain._decision, "triage", triage)
+    monkeypatch.setattr(host.brain, "tell", tell)
+    monkeypatch.setattr(host.brain._decision, "pr_delivery_intent", classify)
+    receipt = await host.dispatch("Add rate limiting", user_text=user_text, lanlan_name="Lan", lang="en")
+
+    assert receipt.kind == expected_kind
+    assert actions == (["tell"] if delivered else ["tell", "classify"])
+    assert receipt.model_calls == (2 if delivered else 3)
+    if expected_pr is not None:
+        assert (await host.ledger.get(receipt.commission_id)).pr_delivery_requested == expected_pr
+    else:
+        assert [item.id for item in await host.ledger.select()] == [previous.id]
+        if not delivered:
+            assert receipt.reason == "pr_delivery_unconfirmed"
+
+
 async def test_stopping_pr_work_does_not_wait_for_delivery_classification(server, hosts, tmp_path):
     llm = FakeDecisionLLM(fine=[{"delivery": "uncertain"}])
     llm.under_way = [{"does": "stop", "items": [1], "named": True}]

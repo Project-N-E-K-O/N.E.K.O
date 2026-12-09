@@ -839,22 +839,37 @@ class TaskBrain:
         by_id = {commission.id: commission for commission in rows}
         targets = [by_id[target] for target in triage.targets if target in by_id]
         calls = triage.model_calls
+        delivery_pending = bool(raw_pr_dispatch)
+
+        async def classify_delivery() -> Receipt | None:
+            nonlocal calls, delivery_pending, pr_delivery
+            delivery_pending = False
+            if not self._is_enabled():
+                return Receipt(kind="no_capability", reason="disabled", model_calls=calls)
+            if generation != self._dispatch_generation:
+                return Receipt(kind="no_capability", reason="stopped", model_calls=calls)
+            intent, pr_calls = await self._decision.pr_delivery_intent(raw_user_text, raw_pr_dispatch)
+            calls += pr_calls
+            if not self._is_enabled():
+                return Receipt(kind="no_capability", reason="disabled", model_calls=calls)
+            if generation != self._dispatch_generation:
+                return Receipt(kind="no_capability", reason="stopped", model_calls=calls)
+            if intent == "uncertain":
+                return Receipt(kind="no_capability", reason="pr_delivery_unconfirmed", model_calls=calls)
+            pr_delivery = intent == "pull_request"
+            return None
+
         retry_with_delivery = triage.kind == "duplicate" and bool(
             targets and targets[0].status in ("failed", "blocked")
         )
         follows_ended_work = triage.kind in ("tell", "continue") and bool(
             targets and targets[0].status in ENDED_STATUSES
         )
-        # Stop, answer, and updates to active work keep their own routing.
-        if raw_pr_dispatch and (triage.kind == "new" or follows_ended_work or retry_with_delivery):
-            intent, pr_calls = await self._decision.pr_delivery_intent(raw_user_text, raw_pr_dispatch)
-            calls += pr_calls
-            if not self._is_enabled() or generation != self._dispatch_generation:
-                reason = "disabled" if not self._is_enabled() else "stopped"
-                return Receipt(kind="no_capability", reason=reason, model_calls=calls)
-            if intent == "uncertain":
-                return Receipt(kind="no_capability", reason="pr_delivery_unconfirmed", model_calls=calls)
-            pr_delivery = intent == "pull_request"
+        # The delivery choice can turn a retry of ended work into a new task.
+        if delivery_pending and (follows_ended_work or retry_with_delivery):
+            refusal = await classify_delivery()
+            if refusal is not None:
+                return refusal
         # A request to change delivery for ended work starts a follow-up task.
         if pr_delivery and retry_with_delivery:
             triage = replace(triage, kind="continue")
@@ -1106,6 +1121,11 @@ class TaskBrain:
             return Receipt(
                 kind="no_capability", reason=await self._no_capability_reason(), model_calls=calls, unread=triage.unread
             )
+        # A failed attempt to update active work can also reach the new-task path.
+        if delivery_pending:
+            refusal = await classify_delivery()
+            if refusal is not None:
+                return refusal
         # Delivery may have been refused because a PR started waiting during the attempt.
         refusal = await pr_review_refusal()
 
