@@ -50,6 +50,22 @@ async def test_imported_translations_share_one_slot_only_within_their_pack(tmp_p
         await service.stop()
 
 
+async def test_retired_alias_cleanup_uses_only_unambiguous_aliases_in_the_same_pack(tmp_path):
+    service = await _started(tmp_path)
+    try:
+        loan = {"title": "Loan", "content": "Loan", "tags": ["translation:loan:en"],
+                "terms": {"alias": ["Borrow", "Desk", "Shared"], "recognition": ["Question"]}}
+        desk = {"title": "Desk", "content": "Desk", "tags": ["translation:desk:en"],
+                "terms": {"alias": ["Shared", "Counter"]}}
+        await _import(service, _pack("library", entries=[loan, desk]))
+        await _import(service, _pack("other", entries=[{**desk, "terms": {"alias": ["Borrow"]}}]))
+        await service.set_entry_disabled("library", "Desk", True)
+        remaining = {"borrow", "desk", "shared", "question", "counter", "unknown"}
+        assert service._store.retired_aliases_for_titles("library", {"loan"}, remaining) == {"borrow"}
+    finally:
+        await service.stop()
+
+
 async def test_failed_topic_toggle_rolls_back_a_mixed_legacy_selection(tmp_path, monkeypatch):
     service = await _started(tmp_path)
     try:

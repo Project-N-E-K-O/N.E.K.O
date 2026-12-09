@@ -332,6 +332,51 @@ def test_retired_guide_aliases_preserve_editions_without_disabling_unrelated_tit
     assert knowledge_service._guide_opt_outs({"borrow", "emprunt"}, old, new) == ({"loan", "prêt", "貸出"}, True)
 
 
+async def test_restored_guide_topic_stays_enabled_after_upgrade(tmp_path):
+    root = tmp_path / "library"
+    guides = tmp_path / "guides"
+    shutil.copytree(GUIDES, guides)
+    path = guides / f"{PACK_ID}.json"
+    en = json.loads((guides / "neko.project-guide.en.json").read_text(encoding="utf-8"))
+    current_title = next(card["title"] for card in en["entries"] if "translation:guide-079:en" in card["tags"])
+    retired = title_key("Disabling one knowledge card")
+    retired_zh = title_key("只禁用某张知识卡")
+    service = knowledge_service.KnowledgeService(root, project_guide=path)
+    try:
+        await service.start()
+        await service.set_entry_disabled(PACK_ID, "隐私模式的作用", True)
+    finally:
+        await service.stop()
+    registry = load_registry(root)
+    record = registry.packs[PACK_ID]
+    retained = set(record.disabled_titles)
+    legacy = replace(record, disabled_titles=tuple(sorted(retained | {retired, retired_zh})))
+    knowledge_service.save_registry(root, registry.with_pack(legacy))
+
+    service = knowledge_service.KnowledgeService(root, project_guide=path)
+    try:
+        await service.start()
+        await service.set_entry_disabled(PACK_ID, current_title, True)
+        await service.set_entry_disabled(PACK_ID, "停用知识主题及其译文", False)
+        assert set(load_registry(root).packs[PACK_ID].disabled_titles) == retained
+    finally:
+        await service.stop()
+
+    revised = json.loads(path.read_text(encoding="utf-8"))
+    revised["entries"][0]["content"] += " Revised."
+    path.write_text(json.dumps(revised, ensure_ascii=False), encoding="utf-8")
+    service = knowledge_service.KnowledgeService(root, project_guide=path)
+    try:
+        await service.start()
+        updated = load_registry(root).packs[PACK_ID]
+        assert updated.pack_sha256 != record.pack_sha256
+        assert set(updated.disabled_titles) == retained
+        result = await service.query(query=current_title, language="en")
+        assert result["card_ids"][0] == f"{PACK_ID}/{title_key(current_title)}"
+    finally:
+        await service.stop()
+
+
 @pytest.mark.parametrize("damage", [
     "intact", "stale_title", "retired_alias", "missing", "truncated", "verified_history", "unusable_index", "unmapped_title",
     "damaged_only", "writeback_denied",

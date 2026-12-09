@@ -40,7 +40,7 @@ from utils.knowledge_package import PROCESSING_VERSION
 
 from .chunking import MAX_EMBED_CHARS, MAX_HEADER_CHARS, KnowledgeChunk, derive_chunks
 from .models import KnowledgeEntry, KnowledgePack
-from .topics import choice_group, content_tags, prefixed_choice_names, resolve_choices, translation
+from .topics import choice_group, content_tags, prefixed_choice_names, resolve_choices, translation, translation_names
 from .text import (
     fts_match_expression,
     is_cjk_token,
@@ -487,6 +487,25 @@ class KnowledgeStore:
                         if edition and edition[0] in topics:
                             found[entry_id] = key
         return found
+
+    def retired_aliases_for_titles(
+        self, pack_id: str, restored: Collection[str], remaining: set[str],
+    ) -> set[str]:
+        """Find remaining old title keys that uniquely name a restored edition."""
+        with self._read() as conn:
+            # The exact-name index includes disabled cards, aliases and live
+            # title collisions. Read only metadata for those candidates.
+            rows = conn.execute(
+                "SELECT DISTINCT e.title_key, e.tags_json, e.terms_json FROM surfaces s"
+                " JOIN entries e ON e.id=s.entry_id WHERE e.pack_id=?"
+                " AND s.surface IN (SELECT 's:' || value FROM json_each(?))",
+                (pack_id, json.dumps(sorted(remaining), ensure_ascii=False)),
+            )
+            editions, aliases = translation_names(
+                (key, json.loads(tags), json.loads(terms).get("alias", ())) for key, tags, terms in rows
+            )
+        restored_editions = {editions[key] for key in restored if key in editions}
+        return {key for key in remaining if aliases.get(key) in restored_editions}
 
     def pack_versions(self) -> dict[str, str]:
         with self._read() as conn:

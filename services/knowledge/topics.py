@@ -21,7 +21,7 @@ from functools import lru_cache
 from typing import TYPE_CHECKING, Collection, Iterable, Mapping, Sequence
 
 from config.prompts._locale import normalize_prompt_locale
-from .text import is_spaceless_char, strict_surface
+from .text import is_spaceless_char, strict_surface, title_key
 
 if TYPE_CHECKING:
     from .store import StoredEntry, TaggedEntry
@@ -58,6 +58,24 @@ def whole_names_only(tags: Sequence[str]) -> bool:
 def translation(tags: Sequence[str]) -> tuple[str, str] | None:
     editions = {m.groups() for tag in tags if (m := _TRANSLATION.fullmatch(tag.lower()))}
     return editions.pop() if len(editions) == 1 else None
+
+
+def translation_names(
+    cards: Iterable[tuple[str, Sequence[str], Sequence[str]]],
+) -> tuple[dict[str, tuple[str, str]], dict[str, tuple[str, str]]]:
+    """Map title keys and unambiguous aliases to editions within a pack."""
+    titles = set()
+    editions = {}
+    aliases: dict[str, set[tuple[str, str]]] = {}
+    for key, tags, names in cards:
+        titles.add(key)
+        if edition := translation(tags):
+            editions[key] = edition
+            for name in names:
+                aliases.setdefault(title_key(name), set()).add(edition)
+    unique = {key: next(iter(found)) for key, found in aliases.items()
+              if len(found) == 1 and (key not in titles or editions.get(key) in found)}
+    return editions, unique
 
 
 @lru_cache(maxsize=512)

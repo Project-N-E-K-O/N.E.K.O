@@ -107,7 +107,7 @@ from .store import (
     count_pack_chunks,
 )
 from .text import title_key
-from .topics import translation as card_translation
+from .topics import translation as card_translation, translation_names
 from .importing.sources import SourceStore
 from .importing.projection import project_pack
 from .importing.commit_policy import build_import_record
@@ -160,16 +160,9 @@ def _guide_opt_outs(
     keys: set[str], old_entries: Sequence[KnowledgeEntry], entries: Sequence[KnowledgeEntry],
 ) -> tuple[set[str], bool]:
     """Carry over whole-topic and individual-edition choices, including renamed cards."""
-    editions = {entry.key: edition for entry in entries if (edition := card_translation(entry.tags))}
-    # Prerelease cards without topic tags can still be identified by their
-    # current title or, after a rename, an unambiguous title alias.
-    aliases: dict[str, set[tuple[str, str]]] = {}
-    for entry in entries:
-        if entry.key in editions:
-            for alias in entry.terms.get("alias", ()):
-                aliases.setdefault(title_key(alias), set()).add(editions[entry.key])
-    unique_aliases = {key: next(iter(found)) for key, found in aliases.items()
-                      if len(found) == 1 and (key not in editions or editions[key] in found)}
+    editions, unique_aliases = translation_names(
+        (entry.key, entry.tags, entry.terms.get("alias", ())) for entry in entries
+    )
     by_name = unique_aliases | editions
     old = {entry.key: edition for entry in old_entries
            if (edition := card_translation(entry.tags) or by_name.get(entry.key))}

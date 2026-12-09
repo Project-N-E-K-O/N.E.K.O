@@ -130,6 +130,9 @@ class _KnowledgePacksMixin:
                 keys.update(found.values())
             else:
                 keys.difference_update(found.values())
+                if keys and _svc._bundled_guide_revision(record, self._registry.project_guide_sha256):
+                    retired = await self._thread(self._store.retired_aliases_for_titles, pack_id, found.values(), keys)
+                    keys.difference_update(retired)
             await self._thread(self._store.sync_disabled, pack_id, keys)
             updated = replace(record, disabled_titles=tuple(sorted(keys)), updated_at=_svc.utc_now())
             registry = self._registry.with_pack(updated)
