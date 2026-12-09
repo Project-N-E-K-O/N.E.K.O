@@ -61,8 +61,9 @@ TASK_STATUSES: tuple[str, ...] = ("pending", "in_progress", "completed")
 TASK_UPDATE_STATUSES: tuple[str, ...] = ("pending", "in_progress", "completed", "deleted")
 
 # The metadata key of an entry the host keeps on a leader's team board for one member of
-# its team (``nekopower/host/team_board.py``): that member's commission id. Such an
-# entry's status follows the member, so nobody is reminded to keep it current.
+# its team (``nekopower/host/team_board.py``): that member's commission id. The host
+# completes such an entry when the member's commission is done, so nobody is reminded
+# to keep it current.
 TEAM_MEMBER_KEY = "team_member"
 
 # Process-wide per-path mutex so multiple threads inside one process serialize

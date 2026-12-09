@@ -24,28 +24,18 @@ others are on and who to leave what to; ``task_get`` reads a brief in full.
 A part that was not started is not put on it: nobody is at it, and the
 leader is told so in what ``start_team`` answers.
 
-From then on the host keeps the entry in step with the member, as its
-commission changes and as its changes are landed (``member_state``): the
-entry is completed once the member's changes landed or, for a member
-that changes no files, once it handed back; it stays in progress while
-the member works, while what it changed is checked or waits for the user,
-and when it was stopped, gave up, or what it changed was not landed (the
-part is not done: nothing is marked completed that is not). How it
-stands is in the entry's metadata, which no one is shown in a board line:
+The board says two things of a part and no more: that it was given to
+the member (in progress), and that the member's commission is done
+(completed, ``mark_done``). A member that is at work, whose changes are
+checked or wait for the user, that was stopped, failed or gave up, stays
+in progress: its commission is not done. How it stands beyond that is the
+ledger's to say (its commission and its worktree), and is read from there
+by whoever shows it; nothing of it is copied here.
 
-``team_member``
-    The member's commission id (``TEAM_MEMBER_KEY``). It marks the entry
-    as one the host keeps: no session is reminded to keep it current.
-``team_state``
-    ``working``, ``handed_back`` (done, what it changed is being checked
-    or landed), ``landed``, ``done`` (handed back, nothing to land),
-    ``not_landed``, ``blocked`` (it reported it could not go on),
-    ``failed`` or ``stopped``.
-``team_reason``
-    Only with ``not_landed``: why, as a worktree records it
-    (``Tree.reason``: ``conflict``, ``failed``, ``inspection``, ``ask``,
-    ``pr_approval``, ``restart``; or ``skipped``: landed but for files
-    that are never carried over, which wait in its worktree).
+The one key the host writes in an entry's metadata is ``team_member``
+(``TEAM_MEMBER_KEY``): the member's commission id. It tells which entry is
+whose, and marks the entry as one the host keeps: no session is reminded
+to keep it current.
 
 An entry the leader made for a part itself before it started the team is
 taken over rather than made twice (``_made_already``). One that is gone
@@ -58,17 +48,11 @@ import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 from nekopower.runtime.tools.base import ToolError
 from nekopower.runtime.tools.tasks import TEAM_MEMBER_KEY, TaskDagStore, TaskItem, _task_sort_key
 
 logger = logging.getLogger(__name__)
-
-TEAM_STATE_KEY = "team_state"
-TEAM_REASON_KEY = "team_reason"
-# The states in which a part is done: its entry is completed.
-_DONE_STATES = frozenset({"landed", "done"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,7 +110,7 @@ def put_on_board(path: Path, parts: Sequence[Part]) -> dict[str, str]:
     store = TaskDagStore(path, shared=True)
     entries: dict[str, str] = {}
     for part in parts:
-        kept = {TEAM_MEMBER_KEY: part.commission_id, TEAM_STATE_KEY: "working"}
+        kept = {TEAM_MEMBER_KEY: part.commission_id}
         try:
             store.load()
             earlier = _made_already(store.snapshot().tasks, part)
@@ -154,12 +138,12 @@ def put_on_board(path: Path, parts: Sequence[Part]) -> dict[str, str]:
     return entries
 
 
-def follow_on_board(path: Path, commission_id: str, state: str, reason: str | None = None) -> bool:
-    """Have the entry kept for a member on the board at ``path`` say how the member stands. Blocking.
+def mark_done(path: Path, commission_id: str) -> bool:
+    """Mark the entry kept for a member on the board at ``path`` completed, its commission being done. Blocking.
 
     False when there is no such entry (it was never put on it, or the
-    leader deleted it) or it says so already: nothing is written then, and
-    nobody is shown the board anew.
+    leader deleted it) or it is completed already: nothing is written
+    then, and nobody is shown the board anew.
     """
     store = TaskDagStore(path, shared=True)
     store.load()
@@ -167,70 +151,11 @@ def follow_on_board(path: Path, commission_id: str, state: str, reason: str | No
         (task for task in store.snapshot().tasks.values() if task.metadata.get(TEAM_MEMBER_KEY) == commission_id),
         None,
     )
-    if item is None:
-        return False
-    status = "completed" if state in _DONE_STATES else "in_progress"
-    if (
-        item.status == status
-        and item.metadata.get(TEAM_STATE_KEY) == state
-        and item.metadata.get(TEAM_REASON_KEY) == reason
-    ):
+    if item is None or item.status == "completed":
         return False
     try:
-        # (A reason of None takes one an earlier state had off.)
-        store.update(task_id=item.id, status=status, metadata={TEAM_STATE_KEY: state, TEAM_REASON_KEY: reason})
+        store.update(task_id=item.id, status="completed")
     except ToolError:
         # Deleted meanwhile: there is none now.
         return False
     return True
-
-
-def members_at_work(path: Path) -> list[str]:
-    """Return the members whose entries on the board at ``path`` say they are at work or handed back. Blocking.
-
-    For the host as it starts (``tree_work._catch_up_team_boards``): what
-    an earlier process left so may have ended with nobody to see it.
-    """
-    if not path.is_file():
-        return []
-    store = TaskDagStore(path, shared=True)
-    store.load()
-    return [
-        str(task.metadata[TEAM_MEMBER_KEY])
-        for task in store.snapshot().tasks.values()
-        if task.metadata.get(TEAM_MEMBER_KEY) and task.metadata.get(TEAM_STATE_KEY) in ("working", "handed_back")
-    ]
-
-
-async def member_state(ledger: Any, commission: Any, *, handed_back: bool) -> tuple[str, str | None]:
-    """Return how a member of a team stands, for its entry: its state and, for ``not_landed``, why.
-
-    By its commission's status; while it is at work, ``handed_back`` says
-    that it said it is done and what it changed is being landed.
-    """
-    status = commission.status
-    if status == "done":
-        # Landed but for files that are never carried over (too large, or a repository of their
-        # own): those wait in its worktree for the user, and the part is not all in the project.
-        left = await ledger.trees(commission_id=commission.id, states=("unlanded", "kept"))
-        if any(row.reason == "skipped" for row in left):
-            return "not_landed", "skipped"
-        return ("landed" if await ledger.has_event(commission.id, "landed") else "done"), None
-    if status == "cancelled":
-        return "stopped", None
-    if status == "failed":
-        return "failed", None
-    if status == "blocked":
-        # Stuck by its landing: what it changed waits in its worktree for the user, which the
-        # landing put on record before it put the commission down so. (A worktree kept as
-        # ``stopped`` is one kept after the commission ended otherwise, a moment later: by
-        # its own report, here.)
-        kept = [
-            row
-            for row in await ledger.trees(commission_id=commission.id, states=("unlanded", "held"))
-            if row.reason != "stopped"
-        ]
-        if kept:
-            return "not_landed", kept[-1].reason or None
-        return "blocked", None
-    return ("handed_back" if handed_back else "working"), None

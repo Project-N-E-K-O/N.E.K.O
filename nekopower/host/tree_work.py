@@ -424,9 +424,6 @@ class TreeWork:
         # Commissions reminded that the task agents they started are over and they stand still, and who watches.
         self._stall_reminded: set[str] = set()
         self._stall_watches: dict[str, asyncio.Task[Any]] = {}
-        # Members of a team whose entry on the team's board is being brought up to date, and
-        # whether they changed again meanwhile (``_team_board_follow``).
-        self._board_following: dict[str, bool] = {}
 
     def _tree_task(self, work: Any) -> asyncio.Task[Any]:
         """Run work about a worktree as a task of its own, which shutting down stops."""
@@ -1619,15 +1616,7 @@ class TreeWork:
                 if self._dones.get(commission_id) is not done:
                     # Said anew meanwhile (it reported once more, or went on at the user's word): that one stands.
                     continue
-                # For a member of a team, its entry on the team's board says it handed back, and
-                # then how that came out (at work again, sent back, merging what clashed, landed
-                # or not), what the landing wrote of it included.
-                self._team_board_follow(commission_id)
-                try:
-                    outcome = await self._land_once(commission_id, done)
-                finally:
-                    self._team_board_follow(commission_id)
-                if outcome != "again":
+                if await self._land_once(commission_id, done) != "again":
                     return
                 # More was said to it meanwhile and it is at work again: landed once that run is over.
                 while not self._closed and self._dones.get(commission_id) is done and self._stale(commission_id, done):
@@ -2590,9 +2579,9 @@ class TreeWork:
 
     def _tree_commission_changed(self, commission: Commission, previous: str | None) -> None:
         """A ledger listener: what follows, for worktrees and teams, from a commission's status changing."""
-        if commission.parent_id is not None and commission.source == "task_agent" and commission.id not in self._inspections:
-            # (Of a team, its entry on the team's board says so; of none, nothing is written.)
-            self._team_board_follow(commission.id)
+        if commission.status == "done" and commission.parent_id is not None and commission.id not in self._inspections:
+            # One of a team: its entry on the team's board is completed. (Of none, nothing is written.)
+            self._team_board_done(commission.id)
         if commission.status not in ENDED_STATUSES or previous in ENDED_STATUSES or self._closed:
             return
         self._team_allowed.discard(commission.id)
@@ -2996,8 +2985,6 @@ class TreeWork:
                 await self._keep_for_skipped(row, result.skipped, kept=was_kept)
             else:
                 await self._remove_tree(row, handle)
-            # (One of a team that is done already, but for what it left here, changes no status now.)
-            self._team_board_follow(row.commission_id)
             # (Read as it is settled: its commission may have gone on in another worktree meanwhile.)
             commission = await self._ledger.get(row.commission_id) if row.commission_id else None
             if commission is not None and commission.status == "blocked" and self._stuck_over(row, commission):
@@ -3303,7 +3290,6 @@ class TreeWork:
                 if workdir_hold is not None and callable(release_workdir_fn):
                     release_workdir_fn(workdir_hold)
             await self._note_tree_event(row.commission_id, "tree_discarded", {"tree": row.id, "path": row.workdir})
-            self._team_board_follow(row.commission_id)
             # (Read as it is settled: its commission may have gone on in another worktree meanwhile.)
             stuck = self._stuck_over(row, await self._ledger.get(row.commission_id) if row.commission_id else None)
             if row.commission_id and stuck:
@@ -3988,11 +3974,7 @@ class TreeWork:
         worktrees of the host that nothing on record knows of
         (``WorktreeManager.reconcile``): removed where they hold
         nothing, put on record for the user where they do.
-
-        The boards of leaders' teams are brought up to date beside it
-        (``_catch_up_team_boards``).
         """
-        self._tree_task(self._catch_up_team_boards())
         self._trees_looking += 1
         try:
             while self._trees_making and not self._closed:
@@ -4001,37 +3983,6 @@ class TreeWork:
             return await self._reconcile_trees_now()
         finally:
             self._trees_looking -= 1
-
-    async def _catch_up_team_boards(self) -> None:
-        """Have each leader's team board say how members stand that ended while nobody listened, as the host starts.
-
-        One at work when an earlier process ended was failed then, as it
-        shut down (this one stops listening first) or as the ledger was
-        opened again: its entry still says it is at work. Only those that
-        say so are looked at, on the boards of the leaders last in use.
-        """
-        from nekopower.host import team_board
-        from nekopower.runtime.tools.tasks import TASKS_FILENAME
-
-        try:
-            rows = await self._ledger.find_sessions(kind="project", commissions_each=0)
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001 - looked at again as the host next starts
-            logger.warning("finding the boards of leaders' teams failed", exc_info=True)
-            return
-        for row in rows:
-            leader = row.session
-            try:
-                leader_dir = leader.session_dir or str(await asyncio.to_thread(self._session_dir_of, leader))
-                if not leader_dir:
-                    continue
-                for member in await asyncio.to_thread(team_board.members_at_work, Path(leader_dir) / TASKS_FILENAME):
-                    self._team_board_follow(member)
-            except asyncio.CancelledError:
-                raise
-            except Exception:  # noqa: BLE001 - one board that cannot be read keeps none of the others back
-                logger.warning("bringing the team board of leader %s up to date failed", leader.id, exc_info=True)
 
     async def _settle_reconciled_pending_expiry(
         self,
@@ -4654,49 +4605,30 @@ class TreeWork:
             logger.warning("putting a team on its board %s failed", path, exc_info=True)
             return
         for part in parts:
-            # One may have moved on, or ended, before its entry was there.
-            self._team_board_follow(part.commission_id)
+            # One may be done already, before its entry was there.
+            self._team_board_done(part.commission_id)
 
-    def _team_board_follow(self, commission_id: str) -> None:
-        """Have the entry on a team's board kept for a member of it say how the member stands now; nothing for any other.
+    def _team_board_done(self, commission_id: str) -> None:
+        """Have the entry on a team's board kept for a member of it completed, once its commission is done; nothing for any other."""
+        if not self._closed:
+            self._tree_task(self._team_board_mark_done(commission_id))
 
-        One update at a time for a member: one asked for while another is
-        under way is made after it, by how the member stands then.
-        """
-        if self._closed or not commission_id:
-            return
-        if commission_id in self._board_following:
-            self._board_following[commission_id] = True
-            return
-        self._board_following[commission_id] = False
-        self._tree_task(self._team_board_keep(commission_id))
-
-    async def _team_board_keep(self, commission_id: str) -> None:
+    async def _team_board_mark_done(self, commission_id: str) -> None:
         from nekopower.host import team_board
 
         try:
-            while not self._closed:
-                self._board_following[commission_id] = False
-                commission = await self._ledger.get(commission_id)
-                if commission is None or commission.parent_id is None:
-                    return
-                chosen = await self._chosen(commission_id)
-                path = chosen.get("task_board_path")
-                if not chosen.get("team") or not isinstance(path, str) or not path.strip():
-                    return
-                # Said it is done, and what it changed is being landed: unless more was said to it since.
-                done, live = self._dones.get(commission_id), self._sessions.get(commission_id)
-                handed_back = done is not None and (live is None or live.sent == done.sent)
-                state, reason = await team_board.member_state(self._ledger, commission, handed_back=handed_back)
-                await asyncio.to_thread(team_board.follow_on_board, Path(path), commission_id, state, reason)
-                if not self._board_following.get(commission_id):
-                    return
+            commission = await self._ledger.get(commission_id)
+            if commission is None or commission.status != "done" or commission.parent_id is None:
+                return
+            chosen = await self._chosen(commission_id)
+            path = chosen.get("task_board_path")
+            if not chosen.get("team") or not isinstance(path, str) or not path.strip():
+                return
+            await asyncio.to_thread(team_board.mark_done, Path(path), commission_id)
         except asyncio.CancelledError:
             raise
-        except Exception:  # noqa: BLE001 - the board is for being seen; the member goes on all the same
-            logger.warning("keeping the board entry of team member %s failed", commission_id, exc_info=True)
-        finally:
-            self._board_following.pop(commission_id, None)
+        except Exception:  # noqa: BLE001 - the board is for being seen; the team goes on all the same
+            logger.warning("marking the board entry of team member %s done failed", commission_id, exc_info=True)
 
     async def _got_no_tree(self, commission_ids: list[str], seconds: float) -> dict[str, str]:
         """Wait until each of a team's task agents that change files has its worktree or is over; return why, for those that got none.
