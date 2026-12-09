@@ -263,7 +263,7 @@
 **SVG `<mask>` 的 ID 放错了作用域，多张卡片同屏时共用一个蒙版**
 - 现象：#4664 的纹样指南（`duotone-papercut-motifs.md`）里，渲染模板起初把递增序号 `let motifMaskSeq = 0` 和 `` const maskId = `nk-cm-${++motifMaskSeq}` `` 一起写进普通的 `<script lang="ts">`。照着写，整页只取一次号，每张卡片渲染出同一个 `<mask id>`，多卡同屏时都引用到第一张卡的蒙版。评审指出后改了；组件 `PluginCardMotif.vue` 本身一直是分开写的。
 - 为什么错：Vue 单文件组件里，普通 `<script>` 是模块级的，整页只执行一次；`<script setup>` 顶层的代码编进组件的 `setup()`，每个实例执行一次。取号要每个实例各取一次，所以 `maskId` 必须在 `<script setup>` 里生成。反过来把计数器也写进 `<script setup>`，每个实例都从 0 数起，同样全部重号。
-- 正确做法：计数器 `let motifMaskSeq = 0` 放普通 `<script lang="ts">` 的模块作用域，`maskId` 在 `<script setup lang="ts">` 里给每个实例单独生成（插件管理页用的 Vue 是 3.5 以上，也可以直接用 `useId()`）。单测同时挂两个实例，断言两个 `maskId` 不同、各自的 `mask="url(#…)"` 指向自己的蒙版（`PluginCardMotif.test.ts` 里已有这一条）。
+- 正确做法：计数器 `let motifMaskSeq = 0` 放普通 `<script lang="ts">` 的模块作用域，`maskId` 在 `<script setup lang="ts">` 里给每个实例单独生成。不要直接换成 Vue 3.5 的 `useId()`：它只保证同一个 Vue 应用里不重号，一页上有几个应用时会撞（现有单测就是两次 `createApp` 各挂一个）；真要用，得给每个应用设不同的 `app.config.idPrefix`。单测同时挂两个实例，断言两个 `maskId` 不同、各自的 `mask="url(#…)"` 指向自己的蒙版（`PluginCardMotif.test.ts` 里已有这一条）。
 
 **在懒加载页里新加 `@element-plus/icons-vue` 图标，首屏脚本超了预算**
 - 现象：#4664 只在懒加载的 `PluginList.vue` 里换上 5 个新图标（合计约 2.7 KB），PR 上没有红；合进 `main` 以后，叠上 #4662 已经涨上去的体积，插件管理页首屏脚本到了 966,785 B，超过 `payload-budget.e2e.ts` 的上限 966,000 B（issue #4667，#4669 修）。
