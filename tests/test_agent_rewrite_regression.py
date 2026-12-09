@@ -300,43 +300,47 @@ def test_home_page_opens_plugin_dashboard_through_backend_redirect_for_handoff()
     assert "var PLUGIN_DASHBOARD_REDIRECT_URL = 'http://127.0.0.1:48916/ui';" not in hud_source
 
 
-def test_standalone_agent_hud_show_hide_keeps_origin_position():
+def test_standalone_agent_hud_fills_its_window_and_hiding_folds_into_the_star():
+    """The standalone /agenthud page draws the task HUD's panel over the whole window; hiding folds the frame into the star."""
     hud_source = Path("static/common-ui-hud.js").read_text(encoding="utf-8")
+    view_source = Path("static/agent-hud/agent-hud-view.js").read_text(encoding="utf-8")
+    css_source = Path("static/css/agent-task-hud.css").read_text(encoding="utf-8")
     show_match = re.search(
         r"window\.AgentHUD\.showAgentTaskHUD = function \([^)]*\) \{(?P<body>[\s\S]*?)\n\};",
         hud_source,
     )
     hide_match = re.search(
-        r"window\.AgentHUD\.hideAgentTaskHUD = function \(\) \{(?P<body>[\s\S]*?)\n\};",
+        r"window\.AgentHUD\.hideAgentTaskHUD = function \([^)]*\) \{(?P<body>[\s\S]*?)\n\};",
         hud_source,
     )
-
-    assert "const STANDALONE_HUD_POSITION = Object.freeze({" in hud_source
-    assert "position = STANDALONE_HUD_POSITION;" in hud_source
     assert show_match is not None
     assert hide_match is not None
-    show_body = show_match.group("body")
+
+    assert "standalone: isStandaloneAgentHudPage()," in hud_source
+    assert "body.agent-hud-standalone-page #agent-task-hud { inset: 0 !important;" in css_source
+    # In the standalone window there is no star, sill, resizing or dragging.
+    assert "if (standalone) return null;" in view_source
+    assert ".nkm[data-standalone=\"true\"] :is(.nkm-star, .nkm-sill, .nkm-grip, .nkm-edge, .nkm-shade) { display: none; }" in css_source
+
+    # Hiding folds the frame into the star (no opacity fade: dark glass over a light desktop turns gray)
+    # and takes it out afterwards; the power-saving crop hides it at once; showing puts it back.
     hide_body = hide_match.group("body")
-
-    for body in (show_body, hide_body):
-        assert "const standaloneAgentHud = isStandaloneAgentHudPage();" in body
-        assert "const savedPos = standaloneAgentHud ? null : localStorage.getItem('agent-task-hud-position');" in body
-        assert "hud.style.left = STANDALONE_HUD_POSITION.left;" in body
-        assert "hud.style.top = STANDALONE_HUD_POSITION.top;" in body
-        assert "hud.style.right = STANDALONE_HUD_POSITION.right;" in body
-        assert "hud.style.transform = STANDALONE_HUD_POSITION.transform;" in body
-
-    assert "translateY(-50%) translateX(0)" in show_body
-    assert "translateY(-50%) translateX(20px)" in hide_body
+    assert "hud.style.opacity = '0';" in hide_body
+    assert "hud.style.display = 'none';" in hide_body
+    assert "this._swingHud(hud, true, finish)" in hide_body
+    assert "transition: opacity" not in css_source.split("#agent-task-hud {", 1)[1].split("}", 1)[0]
+    show_body = show_match.group("body")
+    assert "this._applyHudPresence();" in show_body
 
 
-def test_agent_hud_viewport_clamp_uses_layout_for_non_pixel_positions():
+def test_agent_hud_reads_an_old_saved_position_as_pixels_only():
+    """The position saved by the old HUD (panel corner, CSS strings) is read only where it is in pixels."""
     hud_source = Path("static/common-ui-hud.js").read_text(encoding="utf-8")
 
     assert "function getAgentHudPixelCoordinate(value, fallback)" in hud_source
     assert "normalized.endsWith('px') && Number.isFinite(numeric)" in hud_source
-    assert "const currentLeft = getAgentHudPixelCoordinate(hud.style.left, rect.left);" in hud_source
-    assert "const currentTop = getAgentHudPixelCoordinate(hud.style.top, rect.top);" in hud_source
+    assert "const left = getAgentHudPixelCoordinate(parsed.left, NaN);" in hud_source
+    assert "const top = getAgentHudPixelCoordinate(parsed.top, NaN);" in hud_source
     assert "Number.isFinite(parseFloat(hud.style.top))" not in hud_source
 
 

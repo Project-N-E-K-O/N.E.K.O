@@ -28,10 +28,12 @@ const PAGE_CSS = [
   'static/css/cloudsave_manager.css',
   'static/css/voice_identity.css',
   'static/css/voice_clone.css',
+  'static/css/agent-task-hud.css',
+  'static/css/agent-plugin-views.css',
 ].map((f) => path.join(ROOT, f));
 // 设置窗口的分区分在三个文件里：她的设置在 avatar-ui-menu.js，「桌面」「关于」在 -app.js，「快捷键」在 -hotkeys.js
 const MENU_JS = ['static/avatar/avatar-ui-menu.js', 'static/avatar/avatar-ui-menu-app.js', 'static/avatar/avatar-ui-menu-hotkeys.js'];
-const NEW_UI_JS = ['static/neko-ui.js', ...MENU_JS, 'static/avatar/avatar-ui-icons.js'].map((f) => path.join(ROOT, f));
+const NEW_UI_JS = ['static/neko-ui.js', ...MENU_JS, 'static/avatar/avatar-ui-icons.js', 'static/agent-hud/agent-hud-view.js'].map((f) => path.join(ROOT, f));
 // 原来美术画的图标上的颜色（static/icons/*_on.png、locked_icon.png），也算色板
 const BRAND_ART = ['#4bd4ff', '#3fc0ff', '#48b6fd'];
 const NEAR = 14;      // 和色板里最近的颜色差多少以内算「在色板里」（CIE76 色差）
