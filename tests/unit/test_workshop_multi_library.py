@@ -7,6 +7,7 @@ and saving a VRM emotion mapping could not find them. Every library here is a
 synthetic folder under ``tmp_path``.
 """
 
+import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -695,6 +696,30 @@ async def test_workshop_resource_list_follows_loaded_entry_across_libraries(libr
         async with AsyncClient(transport=ASGITransport(app=client.app), base_url="http://test") as http:
             assert (await http.get(files["model_config_url"])).status_code == 200
         assert not client.get(url, params={"entry": "missing.model3.json"}).json()["success"]
+
+
+def test_loaded_entry_lists_only_its_declared_shared_files(libraries):
+    item = libraries.a / "200"
+    _write_model(item / "Models", "live2d", "A")
+    shared = item / "Shared"
+    shared.mkdir()
+    for filename in ("happy.exp3.json", "idle.exp3.json", "wave.motion3.json", "other.exp3.json"):
+        (shared / filename).write_text("{}")
+    config = {
+        "FileReferences": {
+            "Motions": {"idle": [{"File": "../Shared/wave.motion3.json"}]},
+            "Expressions": [{"File": "../Shared/idle.exp3.json"}],
+        },
+        "EmotionMapping": {
+            "expressions": {"happy": ["../Shared/happy.exp3.json", "../Shared/missing.exp3.json"]},
+            "motions": {"idle": ["../Shared/wave.motion3.json"]},
+        },
+    }
+    (item / "Models/A.model3.json").write_text(json.dumps(config))
+    with _client(libraries, []) as client:
+        files = client.get("/api/live2d/model_files_by_id/200", params={"entry": "Models/A.model3.json"}).json()
+        assert files["expression_files"] == ["../Shared/happy.exp3.json", "../Shared/idle.exp3.json"]
+        assert files["motion_files"] == ["../Shared/wave.motion3.json"]
 
 
 def test_model_files_by_id_flat_item_is_unchanged(libraries):

@@ -13,7 +13,7 @@ from urllib.parse import unquote
 from utils.frontend_utils import _is_within
 
 
-def is_unsafe_model_ref(file_path: str, config_dir: str, model_root_real: str) -> bool:
+def is_unsafe_model_ref(file_path: str, config_dir: str, model_root_real: str, *, allow_parent: bool = False) -> bool:
     """
     Whether a file reference, relative to the folder holding the model config
     (*config_dir*), would point outside the model folder: carrying a colon (URL
@@ -23,7 +23,8 @@ def is_unsafe_model_ref(file_path: str, config_dir: str, model_root_real: str) -
     model folder are fine. URL parsing drops tabs / newlines and strips surrounding
     spaces, so control characters are refused and the space-stripped form is checked too;
     ``?`` / ``#`` would end the path part of the URL, so they are refused as well, and so
-    is an empty reference that names no file.
+    is an empty reference that names no file. Installed Workshop declarations may
+    use parent segments inside the item when the reader opts in.
     """
     decoded = unquote(file_path)
     for candidate in {file_path, decoded, file_path.strip(' '), decoded.strip(' ')}:
@@ -32,12 +33,13 @@ def is_unsafe_model_ref(file_path: str, config_dir: str, model_root_real: str) -
         normalized = candidate.replace('\\', '/')
         posix = pathlib.PurePosixPath(normalized)
         # An empty reference (``""``, ``"."``) names the config folder itself, not a file.
-        if posix.is_absolute() or ".." in posix.parts or not posix.parts:
+        if posix.is_absolute() or not posix.parts or (not allow_parent and ".." in posix.parts):
             return True
         # Same rule as the router's directory-listing check, without its "skipped entry"
         # log: this checks client-submitted values.
         try:
-            target = os.path.realpath(os.path.join(config_dir, *posix.parts))
+            # URLs collapse dot segments before the static mount resolves filesystem links.
+            target = os.path.realpath(os.path.normpath(os.path.join(config_dir, *posix.parts)))
             if not _is_within(model_root_real, target):
                 return True
         except (OSError, ValueError):

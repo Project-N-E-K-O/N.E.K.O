@@ -326,7 +326,10 @@ def test_home_restores_workshop_model_with_its_own_expressions(full_manager_app,
     shutil.copytree(ROOT / 'static/mao_pro', (item / entry).parent)
     # Give A a distinct emotion mapping so the regression catches it being filtered against B.
     model = json.loads((item / entry).read_text())
-    model['EmotionMapping']['expressions']['happy'] = ['expressions/exp_01.exp3.json']
+    (item / 'Shared').mkdir()
+    shared_expression = '../Shared/happy.exp3.json'
+    shutil.copyfile((item / entry).parent / 'expressions/exp_01.exp3.json', item / 'Shared/happy.exp3.json')
+    model['EmotionMapping']['expressions']['happy'] = [shared_expression]
     (item / entry).write_text(json.dumps(model))
     (item / 'B').mkdir()
     (item / 'B/B.model3.json').write_text('{}')
@@ -350,7 +353,9 @@ def test_home_restores_workshop_model_with_its_own_expressions(full_manager_app,
             refs = page.evaluate('window.live2dManager.fileReferences')
             assert 'expressions/exp_01.exp3.json' in [exp['File'] for exp in refs['Expressions']]
             assert 'motions/mtn_02.motion3.json' in [motion['File'] for motion in refs['Motions']['PreviewAll']]
-            assert page.evaluate('window.live2dManager.emotionMapping.expressions.happy') == ['expressions/exp_01.exp3.json']
+            assert shared_expression in [exp['File'] for exp in refs['Expressions']]
+            assert page.evaluate('window.live2dManager.emotionMapping.expressions.happy') == [shared_expression]
+            assert page.evaluate('async ref => (await fetch(window.live2dManager.resolveAssetPath(ref))).ok', shared_expression)
         finally:
             browser.close()
 

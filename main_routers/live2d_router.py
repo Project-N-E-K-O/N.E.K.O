@@ -33,6 +33,7 @@ import asyncio
 import os
 import json
 import pathlib
+import posixpath
 import hashlib
 from collections import Counter, deque
 from copy import deepcopy
@@ -61,6 +62,7 @@ from utils.frontend_utils import (
 from utils.live2d_model_refs import is_unsafe_model_ref as _is_unsafe_model_ref
 from utils.live2d_model_refs import sanitize_emotion_mapping as _sanitize_emotion_mapping
 from services.model_workshop.catalog import find_models, find_model_directory
+from services.model_workshop.formats import FormatLimits, ModelFormatError, _json_object
 from services.model_workshop.runtime import snapshot_for_mutation as workshop_snapshot
 from services.model_workshop.paths import WorkshopError, identity
 from services.model_workshop.tasks import _drain_sync
@@ -1582,6 +1584,50 @@ def _workshop_directory_for_entry(model_id: str, entry: str) -> str | None:
     return None
 
 
+def _include_shared_workshop_files(item_dir, entry, motion_files, expression_files):
+    """Add existing sibling-directory assets declared by this entry without listing another model."""
+    limits = FormatLimits()
+    try:
+        with open(os.path.join(item_dir, entry), 'rb') as handle:
+            model = _json_object(handle.read(limits.json_bytes + 1), entry, limits)
+    except (OSError, ModelFormatError):
+        return  # Keep the ordinary directory listing when optional declarations cannot be read.
+
+    refs = model.get('FileReferences')
+    mapping = model.get('EmotionMapping')
+    config_dir = os.path.dirname(os.path.join(item_dir, entry))
+    root_real = os.path.realpath(item_dir)
+    for section, suffix, listing in (('Motions', '.motion3.json', motion_files),
+                                     ('Expressions', '.exp3.json', expression_files)):
+        declarations = refs.get(section) if isinstance(refs, dict) else None
+        groups = list(declarations.values()) if isinstance(declarations, dict) else [declarations]
+        emotions = mapping.get(section.lower()) if isinstance(mapping, dict) else None
+        if isinstance(emotions, dict):
+            groups.extend(emotions.values())
+        checked = set()
+        shared = set()
+        for group in groups:
+            if not isinstance(group, list):
+                continue
+            for record in group:
+                ref = record.get('File') if isinstance(record, dict) else record
+                if not isinstance(ref, str) or not ref.endswith(suffix):
+                    continue
+                relative = posixpath.normpath(ref.replace('\\', '/'))
+                if not relative.startswith('../') or ref in checked:
+                    continue
+                checked.add(ref)
+                if len(checked) > _MODEL_SCAN_MAX_ENTRIES:
+                    raise _ModelScanLimitExceeded("too many shared resource references")
+                if _is_unsafe_model_ref(ref, config_dir, root_real, allow_parent=True):
+                    continue
+                # Check the decoded filename the static mount will actually serve.
+                target = os.path.normpath(os.path.join(config_dir, unquote(relative)))
+                if _is_strictly_within(root_real, target) and os.path.isfile(target):
+                    shared.add(relative)
+        listing.extend(sorted(shared))
+
+
 @router.get('/model_files_by_id/{model_id}')
 def get_model_files_by_id(model_id: str, entry: str | None = None):
     """
@@ -1659,6 +1705,8 @@ def get_model_files_by_id(model_id: str, entry: str | None = None):
         try:
             motion_files = _search_model_files(model_root_real, actual_model_dir, '.motion3.json')
             expression_files = _search_model_files(model_root_real, actual_model_dir, '.exp3.json')
+            if entry and model_name_subdir:
+                _include_shared_workshop_files(model_dir, entry, motion_files, expression_files)
         except _ModelScanLimitExceeded as e:
             logger.warning("模型 %s 文件扫描超过上限，已停止: %s", model_id, e)
             return {"success": False, "error": _MODEL_SCAN_LIMIT_ERROR}
