@@ -763,7 +763,8 @@ async def test_group_media_waits_for_dialogue_policy_before_io(ingress, monkeypa
             assert len(bridge._channels.calls) == 1
 
 
-async def test_deferred_audio_uses_saved_words_and_still_resolves_other_media(ingress, monkeypatch):
+@pytest.mark.parametrize("available", [False, True])
+async def test_deferred_audio_uses_saved_words_and_still_resolves_other_media(ingress, monkeypatch, available):
     import copy
     import httpx
     from fastapi import FastAPI
@@ -788,15 +789,22 @@ async def test_deferred_audio_uses_saved_words_and_still_resolves_other_media(in
     monkeypatch.setattr(routes, "instance_key", lambda: "test-key")
     monkeypatch.setattr(platform_core_client.instance_access, "instance_key", lambda: "test-key")
     plan = await bridge._admit_claim(claim)
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:48911") as client:
+    transport = (httpx.ASGITransport(app=app) if available else
+                 httpx.MockTransport(lambda request: httpx.Response(503, request=request)))
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:48911") as client:
         monkeypatch.setattr(platform_core_client, "get_internal_http_client", lambda: client)
         batch, images = await bridge._resolve_scoped_media(plan)
     rendered = bridge._render_incoming_section(batch, chat_type="group", platform=source.platform, canonical_items=claim.items)
     assert "I decline the invitation." in rendered and "I accept the invitation." not in rendered
-    assert '"image_index": 1' in rendered and len(images) == 1
+    if available:
+        assert '"image_index": 1' in rendered and len(images) == 1
+        download.assert_awaited_once()
+    else:
+        assert not images and '"body_status": "not_read"' in rendered
+        assert '"type": "image"' in rendered
+        download.assert_not_awaited()
     assert claim.items == original
     transcribe.assert_not_awaited()
-    download.assert_awaited_once()
 
 
 async def test_failed_media_chunk_does_not_discard_later_prefix_image(ingress, monkeypatch):

@@ -4552,7 +4552,13 @@ class ExternalChannelAdapter:
                 # A deferred complete utterance is stable even if later ASR fails
                 # or produces a different transcript. Canonical content stays intact.
                 item["speech"] = saved["speech"]
-                item.setdefault("media_text", "")
+                if "media_text" not in item:
+                    from nekopower.host.platform_input import render_content
+                    # Saved speech must replace the utterance even on resolver
+                    # failure, but unrelated unread attachments still need their
+                    # honest metadata-only status in the prompt.
+                    pending = (item.get("content") or {}).get("attachments") or []
+                    item["media_text"] = render_content("", {"attachments": pending}) if pending else ""
         return batch, images
 
     async def _prepare_group_media(self, plan: _TurnPlan) -> tuple[_TurnPlan | None, tuple[list, list]]:
