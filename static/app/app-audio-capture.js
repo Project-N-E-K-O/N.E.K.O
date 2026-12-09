@@ -4811,6 +4811,23 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                 requestAnimationFrame(function () { positionMicSubwindow(panel); });
             }
 
+            // 网页端来源子窗里那颗按钮的文字：共享中是「停止共享」，否则是「屏幕共享」
+            function browserShareButtonLabel() {
+                return isScreenShareActive()
+                    ? (window.t ? window.t('voiceControl.stopShare') : 'Stop Sharing')
+                    : (window.t ? window.t('buttons.screenShare') : 'Screen Share');
+            }
+
+            // 子窗开着的时候共享状态变了（比如用浏览器自带的「停止共享」条结束了共享），那颗按钮的文字跟着换
+            function refreshBrowserShareButtonLabel() {
+                var panel = getOwnedMicSubwindow();
+                var button = panel && panel.querySelector('[data-neko-browser-screen-share]');
+                var text = button && button.lastElementChild;
+                if (!text) return;
+                var nextLabel = browserShareButtonLabel();
+                if (text.textContent !== nextLabel) text.textContent = nextLabel;
+            }
+
             async function openScreenSourceSubwindow(triggerEvent) {
                 // 同一次语音菜单会话内复用已渲染的屏幕面板：行间来回悬停
                 // 不再重新枚举。点 × 或重开菜单（closeMicSubwindow）会丢弃
@@ -4882,9 +4899,7 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                     // 通用按钮组件：这个子窗里唯一的动作，占满一行
                     // 正在共享时这颗按钮是「停止共享」
                     var browserShareButton = window.NekoUI.createButton({
-                        label: isScreenShareActive()
-                            ? (window.t ? window.t('voiceControl.stopShare') : 'Stop Sharing')
-                            : (window.t ? window.t('buttons.screenShare') : 'Screen Share'),
+                        label: browserShareButtonLabel(),
                         variant: 'secondary',
                         block: true,
                         icon: 'screen'
@@ -5074,11 +5089,15 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                 screenSummary.textContent = nextLabel;
                 screenSummary.title = nextLabel;
             }
-            // 开始、停止共享时小字在「当前共享」和「已选 / 选择屏幕或窗口」之间换：
+            // 开始、停止共享时小字在「当前共享」和「已选 / 选择屏幕或窗口」之间换，网页端来源子窗里那颗按钮的文字也跟着换：
             // 共享状态就是 #screenButton 的 active class，看着它变，不轮询
+            function refreshScreenShareState() {
+                refreshScreenSummary();
+                refreshBrowserShareButtonLabel();
+            }
             var screenShareStateTarget = screenButton();
             if (screenShareStateTarget && !voiceControlsDisposed) {
-                screenShareStateObserver = new MutationObserver(refreshScreenSummary);
+                screenShareStateObserver = new MutationObserver(refreshScreenShareState);
                 screenShareStateObserver.observe(screenShareStateTarget, {
                     attributes: true,
                     attributeFilter: ['class']

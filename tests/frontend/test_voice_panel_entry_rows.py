@@ -426,6 +426,37 @@ def test_browser_panel_share_button_keeps_its_label(page: Page, sharing: bool) -
     assert page.evaluate("window.__screenToggleCalls") == 1
 
 
+@pytest.mark.frontend
+def test_browser_panel_share_button_follows_the_share_state_while_open(page: Page) -> None:
+    install_voice_popover_harness(page, deferred_permission=False)
+    page.evaluate(
+        """async () => {
+            navigator.mediaDevices.getDisplayMedia = () => {};
+            document.getElementById('screenButton').classList.add('active');
+            await window.renderFloatingMicList(window.__voicePopoverTest.popup());
+        }"""
+    )
+    x, y = _row_center(page, "screen")
+    page.mouse.move(x, y)
+    button = page.locator("[data-neko-browser-screen-share]")
+    button.wait_for(state="visible")
+    assert button.inner_text().strip() == "voiceControl.stopShare"
+    page.evaluate("() => { window.__shareButton = document.querySelector('[data-neko-browser-screen-share]'); }")
+    parts = page.evaluate("window.__shareButton.children.length")
+    # Sharing ends somewhere else (the browser's own "stop sharing" bar) while the panel is open.
+    page.evaluate("() => document.getElementById('screenButton').classList.remove('active')")
+    page.wait_for_function(
+        "document.querySelector('[data-neko-browser-screen-share]').innerText.trim() === 'buttons.screenShare'"
+    )
+    page.evaluate("() => document.getElementById('screenButton').classList.add('active')")
+    page.wait_for_function(
+        "document.querySelector('[data-neko-browser-screen-share]').innerText.trim() === 'voiceControl.stopShare'"
+    )
+    # The same button keeps its icon: only the words changed.
+    assert page.evaluate("document.querySelector('[data-neko-browser-screen-share]') === window.__shareButton")
+    assert page.evaluate("window.__shareButton.children.length") == parts
+
+
 # ---------------------------------------------------------------------------
 # The browser panel's share button: the real toggleScreenSharingFromPanel
 

@@ -433,11 +433,16 @@ def test_screen_row_summary_watches_the_screen_button_class():
     render_end = source.index("function updateMicListSelection()", render_start)
     render = source[render_start:render_end]
     # Sharing state is the hidden #screenButton's .active class; the row's
-    # summary follows it through an observer that the panel disposes.
-    assert "screenShareStateObserver = new MutationObserver(refreshScreenSummary);" in render
+    # summary and the browser panel's share button follow it through an
+    # observer that the panel disposes.
+    assert "screenShareStateObserver = new MutationObserver(refreshScreenShareState);" in render
+    refresh = _js_function_block(render, "refreshScreenShareState")
+    assert "refreshScreenSummary();" in refresh
+    assert "refreshBrowserShareButtonLabel();" in refresh
     assert "attributeFilter: ['class']" in render
     assert "screenShareStateObserver.disconnect();" in render
-    assert "setInterval" not in _js_function_block(render, "refreshScreenSummary")
+    for name in ("refreshScreenSummary", "refreshBrowserShareButtonLabel"):
+        assert "setInterval" not in _js_function_block(render, name)
 
 
 def test_screen_share_start_is_single_flight_across_ui_entry_points():
