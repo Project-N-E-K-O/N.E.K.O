@@ -1582,7 +1582,6 @@ class TreeWork:
         self._dones[commission_id] = done
         if before is not None and before is not done:
             before.run_over.set()
-        self._team_board_follow(commission_id)
 
     def _run_over_in_tree(self, session: Any, event: dict[str, Any]) -> bool:
         """Note that a run of a commission whose changes are being landed is over; False when none are.
@@ -1620,9 +1619,11 @@ class TreeWork:
                 if self._dones.get(commission_id) is not done:
                     # Said anew meanwhile (it reported once more, or went on at the user's word): that one stands.
                     continue
+                # For a member of a team, its entry on the team's board says it handed back, and
+                # then how that came out (at work again, sent back, merging what clashed, landed
+                # or not), what the landing wrote of it included.
+                self._team_board_follow(commission_id)
                 outcome = await self._land_once(commission_id, done)
-                # However it came out (at work again, sent back, merging what clashed, landed or
-                # not), the entry on its team's board says so, what that wrote of it included.
                 self._team_board_follow(commission_id)
                 if outcome != "again":
                     return
