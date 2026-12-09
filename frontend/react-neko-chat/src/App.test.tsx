@@ -9807,6 +9807,81 @@ describe('compact composer behaviors kept from the design review', () => {
     expect(speech).toHaveAttribute('data-speech-view', 'tail');
   });
 
+  describe('a send whose result the host reports late', () => {
+    // 她先说完一句留在条上，然后从输入框发消息；宿主的发送结果由测试决定什么时候回来
+    const renderWithHerOldLine = async (onComposerSubmit: (payload: unknown) => unknown) => {
+      vi.useFakeTimers();
+      vi.spyOn(window, 'requestAnimationFrame').mockImplementation(
+        callback => window.setTimeout(() => callback(Date.now()), 16) as unknown as number,
+      );
+      vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(handle => window.clearTimeout(handle));
+      const oldLine = (status: 'streaming' | 'sent') => parseChatMessage({
+        id: 'assistant-old-line',
+        role: 'assistant',
+        author: 'Neko',
+        time: '10:00',
+        createdAt: 1,
+        turnId: 'turn-old',
+        blocks: [{ type: 'text', text: '这是她上一句旧话。' }],
+        status,
+      });
+      const { container, rerender } = render(
+        <App chatSurfaceMode="compact" compactChatState="input" messages={[oldLine('streaming')]} onComposerSubmit={onComposerSubmit} />,
+      );
+      await advance(4000);
+      rerender(<App chatSurfaceMode="compact" compactChatState="input" messages={[oldLine('sent')]} onComposerSubmit={onComposerSubmit} />);
+      await advance(5000);
+      const speech = container.querySelector('.compact-chat-speech') as HTMLElement;
+      const shownText = () => container.querySelector('.compact-chat-speech-wrap')?.textContent ?? '';
+      expect(shownText()).toContain('这是她上一句旧话。');
+      const send = async (text: string) => {
+        const input = screen.getByPlaceholderText('Type a message...');
+        fireEvent.change(input, { target: { value: text } });
+        await advance(0);
+        fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' });
+        fireEvent.keyUp(input, { key: 'Enter', code: 'Enter' });
+      };
+      return { speech, shownText, send };
+    };
+
+    it('brings her old line back when the host says, after the wait ran out, that the message never went out', async () => {
+      let settle: (sent: boolean) => void = () => {};
+      const { speech, shownText, send } = await renderWithHerOldLine(
+        vi.fn(() => new Promise<boolean>(resolve => { settle = resolve; })),
+      );
+      await send('hi');
+      await advance(1200);
+      expect(speech).toHaveAttribute('data-speech-content', 'dots');
+      await advance(60000);
+      expect(shownText()).not.toContain('这是她上一句旧话。');
+      // 一分钟以后宿主才说没发出去：等于什么都没发生，旧话回来
+      await act(async () => {
+        settle(false);
+        await Promise.resolve();
+      });
+      await advance(50);
+      expect(shownText()).toContain('这是她上一句旧话。');
+    });
+
+    it('does not let an earlier send that failed late cancel the wait for a newer one', async () => {
+      const settles: Array<(sent: boolean) => void> = [];
+      const { speech, send } = await renderWithHerOldLine(
+        vi.fn(() => new Promise<boolean>(resolve => { settles.push(resolve); })),
+      );
+      await send('第一句');
+      await advance(1200);
+      await send('第二句');
+      await advance(1200);
+      expect(settles).toHaveLength(2);
+      expect(speech).toHaveAttribute('data-speech-content', 'dots');
+      await act(async () => {
+        settles[0](false);
+        await Promise.resolve();
+      });
+      expect(speech).toHaveAttribute('data-speech-content', 'dots');
+    });
+  });
+
   describe('waiting dots follow what the host says about the send', () => {
     const sendAndSettle = async (onComposerSubmit: (payload: unknown) => unknown) => {
       vi.useFakeTimers();

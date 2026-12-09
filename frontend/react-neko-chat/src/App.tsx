@@ -4137,8 +4137,10 @@ function CompactChatApp({
   }, []);
 
   // ── 发出去以后：你的字往上淡出，她这一行直接出三个点（她上一句不回来），然后她的回复逐字出现 ──
-  // settled：等不到了（超时、这一轮她没出声就结束）——三个点收掉，但发送前那一轮的旧话照样不回来，换了新的一轮才清掉
-  const [compactAwaitingReply, setCompactAwaitingReply] = useState<{ baselineTurn: string; since: number; settled?: boolean } | null>(null);
+  // settled：等不到了（超时、这一轮她没出声就结束）——三个点收掉，但发送前那一轮的旧话照样不回来，换了新的一轮才清掉。
+  // id：这一次发送的编号，标「已停」时跟着保留，宿主晚到的发送结果按它认是不是同一次
+  const [compactAwaitingReply, setCompactAwaitingReply] = useState<{ id: number; baselineTurn: string; since: number; settled?: boolean } | null>(null);
+  const compactAwaitingReplySeqRef = useRef(0);
   const [compactAfterSend, setCompactAfterSend] = useState(false);
   const compactAfterSendTimerRef = useRef<number | null>(null);
   // awaitReply: false 的（比如小游戏邀请的接受、拒绝）不是发出一句话：只挡误触，不出三个点等她回
@@ -4151,10 +4153,12 @@ function CompactChatApp({
     // 宿主说没发出去（图片处理失败、会话没起来等）就不等她回；宿主异步才知道结果的，先亮三个点，结果是没发出去再收掉这一次的
     const hostResult = options?.hostResult;
     if (hostResult === false) return;
-    const awaiting = { baselineTurn: compactMessagePreview?.turnStartId || '', since: Date.now() };
+    compactAwaitingReplySeqRef.current += 1;
+    const awaiting = { id: compactAwaitingReplySeqRef.current, baselineTurn: compactMessagePreview?.turnStartId || '', since: Date.now() };
     setCompactAwaitingReply(awaiting);
     if (hostResult && typeof (hostResult as PromiseLike<unknown>).then === 'function') {
-      const dropIfStillThisSend = () => setCompactAwaitingReply(current => (current === awaiting ? null : current));
+      // 已经等到超时（标了「已停」）也认：同一次发送没发出去，旧话回来；更新的发送不动
+      const dropIfStillThisSend = () => setCompactAwaitingReply(current => (current?.id === awaiting.id ? null : current));
       (hostResult as PromiseLike<unknown>).then(sent => {
         if (sent === false) dropIfStillThisSend();
       }, dropIfStillThisSend);
