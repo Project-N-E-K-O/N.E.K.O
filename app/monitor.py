@@ -61,7 +61,11 @@ from utils.preferences import GLOBAL_CONVERSATION_KEY, aload_user_preferences
 
 # Setup logger
 from utils.logger_config import setup_logging
-from utils.static_assets import STATIC_ASSET_CACHE_REVISION, BuiltinStaticFilesMixin
+from utils.static_assets import (
+    STATIC_ASSET_CACHE_REVISION,
+    BuiltinStaticFilesMixin,
+    register_stylesheet_mime_type,
+)
 logger, log_config = setup_logging(service_name="Monitor", log_level=logging.INFO)
 
 # Get the resource path (supports packaged environments)
@@ -152,6 +156,7 @@ class _StaticRootFiles(BuiltinStaticFilesMixin, StaticFiles):
 
 
 # Serve built-in assets, including URLs for files that have moved.
+register_stylesheet_mime_type()
 app.mount("/static", _StaticRootFiles(directory=get_resource_path("static")), name="static")
 _config_manager = get_config_manager()
 

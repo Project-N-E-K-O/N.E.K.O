@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from utils.static_assets import (
     LEGACY_STATIC_ASSET_ALIASES,
     BuiltinStaticFilesMixin,
+    register_stylesheet_mime_type,
     resolve_legacy_static_asset_path,
 )
 
@@ -47,6 +48,7 @@ def test_webp_mime_type_is_registered_independently_of_the_host_os():
 @pytest.mark.parametrize("host_mime", ["application/x-css", "text/plain"])
 def test_builtin_stylesheets_ignore_host_mime_mapping(client, monkeypatch, stylesheet, host_mime):
     monkeypatch.setitem(mimetypes.types_map, ".css", host_mime)
+    register_stylesheet_mime_type()
     response = client.get(f"/static/css/{stylesheet}?v=1760000000")
 
     assert response.status_code == 200

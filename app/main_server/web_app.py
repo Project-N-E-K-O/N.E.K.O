@@ -35,7 +35,7 @@ from starlette.staticfiles import NotModifiedResponse
 
 from config import AUTOSTART_ALLOWED_ORIGINS, AUTOSTART_CSRF_TOKEN
 from utils.instance_access import _pinned_origin, _same_origin, is_behind_proxy
-from utils.static_assets import BuiltinStaticFilesMixin
+from utils.static_assets import BuiltinStaticFilesMixin, register_stylesheet_mime_type
 
 from ._shared import runtime
 
@@ -257,6 +257,7 @@ class AvatarToolStaticFiles(CustomStaticFiles):
 # Determine the static directory with _get_app_root.
 static_dir = os.path.join(_get_app_root(), "static")
 
+register_stylesheet_mime_type()
 app.mount("/static", StaticRootFiles(directory=static_dir), name="static")
 
 # Mount live2d under user Documents (main process only; child processes provide no HTTP service).

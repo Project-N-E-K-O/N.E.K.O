@@ -21,6 +21,12 @@ mimetypes.add_type("image/webp", ".webp")
 # file change. Revision 2 replaces cached stylesheets served with the wrong MIME type.
 STATIC_ASSET_CACHE_REVISION = 2
 
+
+def register_stylesheet_mime_type() -> None:
+    """Override a host MIME mapping such as Windows' application/x-css."""
+    mimetypes.add_type("text/css", ".css")
+
+
 _CAT_APPEARANCE = "assets/cat-resources/appearance/dev_neko"
 _CAT_VOICE = "assets/cat-resources/voice/dev_neko"
 
@@ -79,15 +85,10 @@ def resolve_legacy_static_asset_path(path: str) -> str:
 
 
 class BuiltinStaticFilesMixin:
-    """Serve built-in assets with consistent MIME types and legacy URL support.
+    """Serve built-in assets with legacy URL support.
 
     Only mix this into the mount that serves the repository ``static/`` root.
     """
 
     async def get_response(self, path, scope):
-        path = resolve_legacy_static_asset_path(path)
-        response = await super().get_response(path, scope)
-        # Windows may map .css to text/plain, which Chromium rejects as a stylesheet.
-        if path.lower().endswith(".css"):
-            response.headers["Content-Type"] = "text/css; charset=utf-8"
-        return response
+        return await super().get_response(resolve_legacy_static_asset_path(path), scope)

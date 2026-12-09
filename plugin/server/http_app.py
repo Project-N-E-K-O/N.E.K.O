@@ -19,6 +19,7 @@ from starlette.responses import RedirectResponse, Response
 
 from plugin.logging_config import get_logger, setup_plugin_logging, ensure_plugin_log_collection
 from utils.host_origin_guard import HostOriginGuardMiddleware
+from utils.static_assets import register_stylesheet_mime_type
 from plugin.server.infrastructure.exceptions import register_exception_handlers
 from plugin.server.lifecycle import shutdown as lifecycle_shutdown
 from plugin.server.lifecycle import startup as lifecycle_startup
@@ -369,6 +370,7 @@ def build_plugin_server_app(
     )
 
     register_exception_handlers(app)
+    register_stylesheet_mime_type()
     mount_static_files(app)
 
     class _FrontendCacheHeadersMiddleware:
