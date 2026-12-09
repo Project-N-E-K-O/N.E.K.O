@@ -127,7 +127,11 @@ def test_proactive_bridge_cleans_aggregate_text_without_mutating_parts() -> None
     ]
 
 
-def test_proactive_bridge_bounds_aggregate_text_without_mutating_parts() -> None:
+@pytest.mark.parametrize("behavior", ["read", "respond"])
+@pytest.mark.parametrize("word_count", [500, 2000])
+def test_proactive_bridge_uses_callback_budget_without_mutating_parts(behavior, word_count) -> None:
+    from config.agent_settings import AGENT_CALLBACK_TEXT_MAX_TOKENS, TASK_DETAIL_MAX_TOKENS
+    from utils.tokenize import count_tokens
     from plugin.server.messaging.proactive_bridge import ProactiveBridge
 
     sent: list[dict[str, object]] = []
@@ -136,13 +140,16 @@ def test_proactive_bridge_bounds_aggregate_text_without_mutating_parts() -> None
         def send_json(self, payload, _flags) -> None:
             sent.append(payload)
 
-    raw_text = "word " * 2_000
+    scene = "rain " * (word_count - 1) + "rain"
+    line = "I could use a nap."
+    raw_text = f"{scene} {line}"
+    assert count_tokens(raw_text) > TASK_DETAIL_MAX_TOKENS
     ProactiveBridge()._dispatch(
         {
             "plugin_id": "ordered",
             "schema": "push_message.v2",
             "visibility": ["chat"],
-            "ai_behavior": "blind",
+            "ai_behavior": behavior,
             "parts": [
                 {"type": "image", "url": "http://127.0.0.1:48916/media/first"},
                 {"type": "text", "text": raw_text},
@@ -154,8 +161,13 @@ def test_proactive_bridge_bounds_aggregate_text_without_mutating_parts() -> None
 
     proactive = next(item for item in sent if item["event_type"] == "proactive_message")
     assert proactive["parts"][1]["text"] == raw_text
-    assert proactive["text"].endswith("…")
-    assert len(proactive["text"]) < len(raw_text)
+    assert proactive["summary"] == proactive["detail"] == proactive["text"]
+    assert count_tokens(proactive["text"]) <= AGENT_CALLBACK_TEXT_MAX_TOKENS
+    if word_count == 500:
+        assert proactive["text"] == raw_text
+    else:
+        assert proactive["text"].endswith("…")
+        assert line not in proactive["text"]
 
 
 def test_proactive_bridge_preserves_blank_text_part_and_later_caption_order() -> None:
