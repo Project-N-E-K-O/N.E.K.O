@@ -1,5 +1,7 @@
 """Upgrade and cross-device consent replay using synthetic chats and disposable bindings."""
+import asyncio
 import json
+import threading
 import sqlite3
 from copy import deepcopy
 from datetime import datetime
@@ -100,7 +102,8 @@ async def test_renamed_contributor_receives_remote_opt_out_in_same_generation(tm
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('recover', [False, True], ids=['pause', 'writer-recovery'])
-@pytest.mark.parametrize('failure', ['registration', 'not-sent', 'rejected', 'lost-response', 'server-error'])
+@pytest.mark.parametrize('failure', ['registration', 'not-sent', 'rejected', 'connect', 'connect-timeout',
+                                     'pool-timeout', 'write-timeout', 'lost-response', 'server-error'])
 async def test_binding_result_controls_sharing_after_pause_or_recovery(tmp_path, recover, failure):
     from services.chat_sync.recovery import stage_authority
     roles, store = old_profile(tmp_path)
@@ -123,6 +126,10 @@ async def test_binding_result_controls_sharing_after_pause_or_recovery(tmp_path,
         if req.url.path.endswith('/bindings'):
             posts.append(json.loads(req.content)['requestId'])
             assert not render()
+            errors = {'connect': httpx.ConnectError, 'connect-timeout': httpx.ConnectTimeout,
+                      'pool-timeout': httpx.PoolTimeout, 'write-timeout': httpx.WriteTimeout}
+            if mode in errors:
+                raise errors[mode]('synthetic transport failure', request=req)
             if mode == 'rejected':
                 return httpx.Response(403)
             response = await send(req)
@@ -141,7 +148,7 @@ async def test_binding_result_controls_sharing_after_pause_or_recovery(tmp_path,
             await runtime.enable(UID, 'Neko', before_send=before_send)
         assert bool(posts) == (failure not in ('registration', 'not-sent'))
         assert runtime.state.binding(UID)['binding_id'] is None
-        unbound = failure in ('registration', 'not-sent', 'rejected')
+        unbound = failure in ('registration', 'not-sent', 'rejected', 'connect', 'connect-timeout', 'pool-timeout')
         assert ('paper lighthouses' in render()) == unbound
         if recover:
             stage_authority(runtime)
@@ -151,7 +158,11 @@ async def test_binding_result_controls_sharing_after_pause_or_recovery(tmp_path,
         roles['猫娘']['Neko']['_reserved']['share_user_profile'] = False
         assert not render()
         roles['猫娘']['Neko']['_reserved']['share_user_profile'] = True
-        # A later denial cannot disprove an earlier delivery with a lost response.
+        # A later offline attempt or denial cannot disprove an earlier delivery.
+        mode = 'connect'
+        with pytest.raises(ValueError, match='^chat_sync_network_unavailable$'):
+            await runtime.enable(UID, 'Neko')
+        assert ('paper lighthouses' in render()) == unbound
         mode = 'rejected'
         with pytest.raises(ValueError):
             await runtime.enable(UID, 'Neko')
@@ -164,6 +175,51 @@ async def test_binding_result_controls_sharing_after_pause_or_recovery(tmp_path,
         if not recover:
             assert len(set(posts)) == 1
     finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('in_transport', [False, True], ids=['before-send', 'possibly-sent'])
+async def test_cancelled_binding_retains_only_possible_delivery(tmp_path, monkeypatch, in_transport):
+    roles, store = old_profile(tmp_path)
+    runtime, service, _ = setup_runtime(tmp_path)
+    loop = asyncio.get_running_loop()
+    reached = asyncio.Event()
+    resume = threading.Event()
+    recorded = threading.Event()
+    posts = []
+    original = runtime.state.begin_binding_post
+
+    def begin(*args):
+        if not in_transport:
+            loop.call_soon_threadsafe(reached.set)
+            assert resume.wait(5)
+        original(*args)
+        recorded.set()
+
+    async def on_request(req):
+        if req.url.path.endswith('/bindings'):
+            posts.append(req)
+            reached.set()
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(runtime.state, 'begin_binding_post', begin)
+    service.on_request = on_request
+    try:
+        await runtime.configure('https://sync.test')
+        enabling = asyncio.create_task(runtime.enable(UID, 'Neko'))
+        await asyncio.wait_for(reached.wait(), 5)
+        enabling.cancel()
+        resume.set()
+        with pytest.raises(asyncio.CancelledError):
+            await enabling
+        assert await asyncio.to_thread(recorded.wait, 5)
+        assert bool(posts) == in_transport
+        assert (runtime.state.binding(UID)['activation_state'] == 'unbound') == (not in_transport)
+        visible = store.render_for_dialog('en', character_name='Peer', characters_data=roles)
+        assert ('paper lighthouses' in visible) == (not in_transport)
+    finally:
+        resume.set()
         await runtime.close()
 
 

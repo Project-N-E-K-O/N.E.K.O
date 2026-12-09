@@ -1110,20 +1110,21 @@ class DesktopChatSyncRuntime:
                 self.http = httpx.AsyncClient(timeout=30, follow_redirects=False, trust_env=False, verify=context)
             return self.http
 
-    async def _request(self, method: str, path: str, token: str, *, body: bytes | None = None, binding_id: str | None = None, before_send=None) -> dict:
+    async def _request(self, method: str, path: str, token: str, *, body: bytes | None = None, binding_id: str | None = None, before_send=None, on_unsent=None) -> dict:
         """Observe local preparation and the complete HTTP wait without payloads."""
         span = self.trace.span_id()
         with self.trace.scope(span_id=span, route=route_class(path)):
             self.trace.emit("http_begin")
             try:
-                payload = await self._perform_request(method, path, token, body=body, binding_id=binding_id, before_send=before_send)
+                payload = await self._perform_request(method, path, token, body=body, binding_id=binding_id,
+                                                      before_send=before_send, on_unsent=on_unsent)
             except BaseException as exc:
                 self.trace.emit("http_end", outcome="cancelled" if isinstance(exc, asyncio.CancelledError) else "error")
                 raise
             self.trace.emit("http_end", outcome="success")
             return payload
 
-    async def _perform_request(self, method: str, path: str, token: str, *, body: bytes | None = None, binding_id: str | None = None, before_send=None) -> dict:
+    async def _perform_request(self, method: str, path: str, token: str, *, body: bytes | None = None, binding_id: str | None = None, before_send=None, on_unsent=None) -> dict:
         """Send only to the pinned HTTPS service; redirects cannot forward tokens."""
         if self._closing:
             raise ValueError("chat_sync_closing")
@@ -1143,14 +1144,16 @@ class DesktopChatSyncRuntime:
         if binding_id is not None:
             headers["X-Neko-Chat-Binding"] = binding_id
         await asyncio.to_thread(self.writer.require_epoch, request_epoch)
+        possibly_sent = False
+        response = None
         try:
+            stream = client.stream(method, settings["service_url"] + path, content=body,
+                                   headers=headers, follow_redirects=False)
             if before_send is not None:
                 await before_send()
             self.trace.emit("http_send")
-            async with client.stream(
-                method, settings["service_url"] + path, content=body, headers=headers,
-                follow_redirects=False,
-            ) as response:
+            possibly_sent = True
+            async with stream as response:
                 self.trace.emit("http_headers", status=response.status_code)
                 if response.status_code >= 300:
                     error = ChatSyncServiceError(response.status_code, _retry_after_ms(response.headers.get("Retry-After")))
@@ -1183,10 +1186,15 @@ class DesktopChatSyncRuntime:
                 self.trace.emit("http_body_complete", status=response.status_code)
                 # Internal prototype response bound, not a final per-message cap.
                 payload = json.loads(raw)
-        except httpx.HTTPError:
+        except httpx.HTTPError as exc:
+            if response is None and isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)):
+                possibly_sent = False
             raise ValueError("chat_sync_network_unavailable") from None
         except (TypeError, json.JSONDecodeError, UnicodeError, RecursionError):
             raise ValueError("invalid_chat_sync_response") from None
+        finally:
+            if not possibly_sent and on_unsent is not None:
+                await asyncio.shield(on_unsent())
         if not isinstance(payload, dict):
             raise ValueError("invalid_chat_sync_response")
         await asyncio.to_thread(self.writer.require_epoch, request_epoch)
@@ -1550,16 +1558,27 @@ class DesktopChatSyncRuntime:
             await self._same_session(fingerprint)
             settings = await asyncio.to_thread(self._service_settings)
             attempt = uuid4().hex
+            marker_write = None
 
             async def before_binding_post():
+                nonlocal marker_write
                 if before_send is not None:
                     await before_send()
-                await asyncio.to_thread(self.state.begin_binding_post, prepared, attempt)
+                marker_write = asyncio.create_task(asyncio.to_thread(self.state.begin_binding_post, prepared, attempt))
+                await asyncio.shield(marker_write)
+
+            async def release_unsent():
+                if marker_write is not None:
+                    # A cancelled await cannot stop the SQLite worker. Release only after its write.
+                    try:
+                        await marker_write
+                    finally:
+                        await asyncio.to_thread(self.state.reject_binding_post, prepared, attempt)
 
             try:
                 receipt = await self._request("POST", base + "/bindings", token, body=_canonical({
                     "deviceId": settings["device_id"], "requestId": prepared["request_id"],
-                }), before_send=before_binding_post)
+                }), before_send=before_binding_post, on_unsent=release_unsent)
             except ChatSyncServiceError as exc:
                 # Timeouts, gateway failures and idempotency conflicts cannot disprove an earlier commit.
                 if exc.status_code in (400, 401, 403, 404, 405, 410, 413, 422, 429):
