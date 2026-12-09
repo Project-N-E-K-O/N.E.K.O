@@ -75,8 +75,12 @@ test('keeps the complete initial route script and stylesheet payload bounded', a
   // the activity feed's team split toggle and "only this team" filter, the
   // colony's team-list button, and the one shared loader of the team views; the
   // list panel, the split and their 8-locale words stay lazy-loaded, ~0.2 KB per
-  // pack stays eager), while RemoteUnlockCard, ChannelsTab, SettingChangesTab,
-  // AskBox, and the authoring dependency page stay lazy-loaded.
-  expect(scriptBytes).toBeLessThan(966_000)
+  // pack stays eager), and to 972_000 after #4664 (~966.8 KB measured, +3.0 KB
+  // from 5 new @element-plus/icons-vue icons in PluginList.vue landing in the
+  // single shared icons module while all 30 dual-mode card motifs remain
+  // lazy-loaded off the initial route), while RemoteUnlockCard, ChannelsTab,
+  // SettingChangesTab, AskBox, and the authoring dependency page stay
+  // lazy-loaded.
+  expect(scriptBytes).toBeLessThan(972_000)
   expect(stylesheetBytes).toBeLessThan(130_000)
 })
