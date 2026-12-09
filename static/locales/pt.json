@@ -813,6 +813,9 @@
         "viewerTitle": "Bate-papo (modo visualizador)",
         "tooltip": "Área de bate-papo",
         "textInputPlaceholder": "Pressione Enter para enviar, Shift+Enter para nova linha",
+        "typingCombo": "Combo",
+        "typingCrit": "Crítico",
+        "typingComboRecord": "Recorde!",
         "send": "Enviar",
         "inputTooLong": "Mensagem muito longa ({{count}}/{{max}}), encurte e tente novamente",
         "responseTooLong": "Hmm, divaguei demais, miau~ Da próxima vez responderei curto e direto.",
@@ -8603,6 +8606,7 @@
                 "typingEffectStyle": "Estilo do efeito",
                 "typingEffectGlowLine": "Linha de luz",
                 "typingEffectStarburst": "Brilho estelar",
+                "typingEffectCombo": "Combo",
                 "language": "Idioma da interface",
                 "languageHint": "Ela também passa a falar nesse idioma"
             },

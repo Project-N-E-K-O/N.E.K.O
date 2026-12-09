@@ -1772,7 +1772,8 @@
     // 只有一种时不显示「特效样式」这一行（一档的档位线没有可选的）
     const TYPING_EFFECT_STYLES = [
         { value: 'glow-line', labelKey: 'avatarMenu.settings.appearance.typingEffectGlowLine', label: '字光' },
-        { value: 'starburst', labelKey: 'avatarMenu.settings.appearance.typingEffectStarburst', label: '星芒' }
+        { value: 'starburst', labelKey: 'avatarMenu.settings.appearance.typingEffectStarburst', label: '星芒' },
+        { value: 'combo', labelKey: 'avatarMenu.settings.appearance.typingEffectCombo', label: '连击' }
     ];
 
     // 一行开关；样式不止一种时，下面再跟一行「特效样式」，开关关着时变淡、选不了。

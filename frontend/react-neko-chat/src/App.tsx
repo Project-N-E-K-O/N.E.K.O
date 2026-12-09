@@ -51,7 +51,7 @@ import {
   resolveCompactToolWheelPointerHit,
 } from './compactToolWheelGeometry';
 import { useFocusGlow } from './useFocusGlow';
-import { useTypingEffect } from './typingEffect';
+import { notifyTypingEffectSend, useTypingEffect } from './typingEffect';
 import { useGuideChatButtonLock } from './useGuideChatButtonLock';
 import { claimOrdinaryDraftRestore } from './theaterDraftRestore';
 import CompactExportHistoryPanel, {
@@ -5246,6 +5246,7 @@ function CompactChatApp({
       } else {
         onComposerSubmit?.({ text, submitMethod });
       }
+      notifyTypingEffectSend(appShellRef.current);
       if (theaterActive) {
         setTheaterDraft('');
       } else if (catLocalTextOnly) {

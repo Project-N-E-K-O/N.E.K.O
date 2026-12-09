@@ -51,7 +51,7 @@
     const visitReleased = () => has(window.nekoVisitSettings, 'isReleased') && window.nekoVisitSettings.isReleased() === true;
 
     // 聊天栏打字特效的样式名单，第一项是默认（与 app-settings.js 的 _CHAT_TYPING_EFFECT_STYLES 一致）
-    const CHAT_TYPING_EFFECT_STYLES = ['glow-line', 'starburst'];
+    const CHAT_TYPING_EFFECT_STYLES = ['glow-line', 'starburst', 'combo'];
     const chatTypingEffectStyle = (value) => (CHAT_TYPING_EFFECT_STYLES.indexOf(value) !== -1 ? value : CHAT_TYPING_EFFECT_STYLES[0]);
 
     // 存盘。页面还没准备好（没有 saveNEKOSettings）时，写入只改了内存，不能报成功

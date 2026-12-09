@@ -813,6 +813,9 @@
         "viewerTitle": "チャット（ビューアーモード）",
         "tooltip": "チャットエリア",
         "textInputPlaceholder": "Enterで送信、Shift+Enterで改行",
+        "typingCombo": "コンボ",
+        "typingCrit": "クリティカル",
+        "typingComboRecord": "新記録！",
         "send": "送信",
         "inputTooLong": "メッセージが長すぎます（{{count}}/{{max}}）。短くしてから再試行してください",
         "responseTooLong": "うーん、さっきはちょっと長く話しすぎちゃったにゃ～次はもっと短くまとめるね！",
@@ -8603,6 +8606,7 @@
                 "typingEffectStyle": "エフェクトの種類",
                 "typingEffectGlowLine": "光のライン",
                 "typingEffectStarburst": "星のきらめき",
+                "typingEffectCombo": "コンボ",
                 "language": "表示言語",
                 "languageHint": "変更すると、彼女が話す言語も切り替わります"
             },

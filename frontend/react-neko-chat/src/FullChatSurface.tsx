@@ -30,7 +30,7 @@ import CompactExportHistoryPanel, {
 import { getChatCompanionEmptyStateFallback, getChatEmptyStateFallback } from './chat-copy';
 import { i18n } from './i18n';
 import { useFocusGlow } from './useFocusGlow';
-import { useTypingEffect } from './typingEffect';
+import { notifyTypingEffectSend, useTypingEffect } from './typingEffect';
 import AvatarToolItemManager, {
   type AvatarToolEditorResultMessage,
   type AvatarToolManagerAnchorRect,
@@ -2320,6 +2320,7 @@ export default function FullChatSurface({
     submittingRef.current = true;
     try {
       onComposerSubmit?.({ text, submitMethod });
+      notifyTypingEffectSend(appShellRef.current);
       if (catLocalTextOnly) {
         setCatDraft('');
       } else {

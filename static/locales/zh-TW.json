@@ -813,6 +813,9 @@
         "viewerTitle": "對話 (觀看模式)",
         "tooltip": "對話區",
         "textInputPlaceholder": "回車發送，Shift+回車換行",
+        "typingCombo": "連擊",
+        "typingCrit": "暴擊",
+        "typingComboRecord": "新紀錄！",
         "send": "發送",
         "inputTooLong": "訊息過長（{{count}}/{{max}}），請精簡後重試",
         "responseTooLong": "唔，剛才人家想太多說太長了喵～下一句會說得簡短一點的！",
@@ -8603,6 +8606,7 @@
                 "typingEffectStyle": "特效樣式",
                 "typingEffectGlowLine": "字光",
                 "typingEffectStarburst": "星芒",
+                "typingEffectCombo": "連擊",
                 "language": "介面語言",
                 "languageHint": "換了以後，她說話的語言也跟著換"
             },

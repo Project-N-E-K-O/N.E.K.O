@@ -2,6 +2,11 @@ import { act, render } from '@testing-library/react';
 import { useRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  COMBO_CRIT_MAX_HITS,
+  COMBO_CRIT_MIN_CHARS,
+  COMBO_GRADES,
+  COMBO_SHOW_AT,
+  COMBO_TIMEOUT_MS,
   DEFAULT_TYPING_EFFECT_STYLE,
   GLOW_TIP_MIN_GAP_MS,
   GLOW_TRAIL_IDLE_MS,
@@ -14,11 +19,14 @@ import {
   TYPING_EFFECT_ENABLED_SETTING,
   TYPING_EFFECT_MAX_ITEMS,
   TYPING_EFFECT_STYLE_SETTING,
+  comboTier,
+  createComboEffect,
   createGlowLineEffect,
   createStarburstEffect,
   endsSentence,
   findSentenceStart,
   isSentenceEndInsert,
+  notifyTypingEffectSend,
   readTypingEffectEnabled,
   readTypingEffectStyle,
   useTypingEffect,
@@ -617,5 +625,239 @@ describe('glow line trail', () => {
     expect(document.querySelector(`.${TYPING_EFFECT_LAYER_CLASS}`)).toBeNull();
     effect.dispose();
     textarea.remove();
+  });
+});
+
+describe('combo', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function setup() {
+    setSetting(TYPING_EFFECT_ENABLED_SETTING, true);
+    setSetting(TYPING_EFFECT_STYLE_SETTING, 'combo');
+    const utils = render(<Harness />);
+    const input = utils.getByTestId('input') as HTMLTextAreaElement;
+    giveSize(input);
+    const typeChar = (ch: string) => {
+      input.value += ch;
+      input.selectionStart = input.selectionEnd = input.value.length;
+      typeInto(input, 'insertText', ch);
+    };
+    const typeText = (text: string) => {
+      for (const ch of text) typeChar(ch);
+    };
+    // 聊天栏发出消息：输入框清空，再通知特效（App 的 submitDraft 就是这么做的）。
+    const send = () => {
+      input.value = '';
+      notifyTypingEffectSend(input.closest('section'));
+      flushFrames();
+    };
+    // 输入法组字：按 keys 下键，最后上屏 text。
+    const ime = (keys: number, text: string) => {
+      fire(input, new CompositionEvent('compositionstart', { bubbles: true, data: '' }));
+      for (let i = 1; i <= keys; i += 1) {
+        fire(input, new CompositionEvent('compositionupdate', { bubbles: true, data: 'x'.repeat(i) }));
+      }
+      input.value += text;
+      input.selectionStart = input.selectionEnd = input.value.length;
+      fire(input, new CompositionEvent('compositionend', { bubbles: true, data: text }));
+    };
+    return { input, typeChar, typeText, send, ime };
+  }
+
+  // 还挂着的计数（不算正在淡出的）。
+  const counter = () => document.querySelector<HTMLElement>(
+    `.${TYPING_EFFECT_ITEM_CLASS}--combo:not(.${TYPING_EFFECT_LEAVING_CLASS})`,
+  );
+  const shown = () => counter()?.querySelector('.neko-typing-combo__count')?.textContent;
+  const grade = () => counter()?.querySelector('.neko-typing-combo__grade')?.textContent;
+
+  it('hits at the caret on every key and shows the count once a combo builds up', () => {
+    useFakeTimers();
+    const { typeText } = setup();
+    typeText('ab');
+    expect(count('hit')).toBe(2);
+    expect(counter()).toBeNull();
+    typeText('c'.repeat(COMBO_SHOW_AT - 2));
+    expect(shown()).toBe(String(COMBO_SHOW_AT));
+    expect(document.querySelectorAll(`.${TYPING_EFFECT_ITEM_CLASS}--combo`)).toHaveLength(1);
+  });
+
+  it('climbs through the grades and slams on each grade up', () => {
+    useFakeTimers();
+    const { typeText } = setup();
+    typeText('a'.repeat(COMBO_GRADES[0].min - 1));
+    expect(grade()).toBe('');
+    typeText('a');
+    expect(grade()).toBe(COMBO_GRADES[0].grade);
+    expect(count('combo-shock')).toBe(1);
+    typeText('a'.repeat(COMBO_GRADES[1].min - COMBO_GRADES[0].min));
+    expect(grade()).toBe(COMBO_GRADES[1].grade);
+    expect(counter()?.dataset.tier).toBe('1');
+  });
+
+  it('keeps the combo while typing within the window and breaks it after a pause', () => {
+    useFakeTimers();
+    const { typeText } = setup();
+    typeText('abcd');
+    vi.advanceTimersByTime(COMBO_TIMEOUT_MS - 100);
+    typeText('e');
+    expect(shown()).toBe('5');
+    vi.advanceTimersByTime(COMBO_TIMEOUT_MS);
+    expect(counter()).toBeNull();
+    expect(document.querySelector(`.${TYPING_EFFECT_ITEM_CLASS}--broken`)).not.toBeNull();
+    typeText('abc');
+    expect(shown()).toBe('3');
+  });
+
+  it('settles the combo right away when the message is sent', () => {
+    useFakeTimers();
+    const { typeText, send } = setup();
+    typeText('hello');
+    send();
+    expect(counter()).toBeNull();
+    const settled = document.querySelector<HTMLElement>(`.${TYPING_EFFECT_ITEM_CLASS}--sent`);
+    expect(settled?.classList.contains(TYPING_EFFECT_LEAVING_CLASS)).toBe(true);
+    expect(settled?.classList.contains(`${TYPING_EFFECT_ITEM_CLASS}--record`)).toBe(false);
+    expect(count('sweep')).toBe(1);
+    // 结算完重新算：再打不接着上一条的数。
+    typeText('abc');
+    expect(shown()).toBe('3');
+  });
+
+  it('marks a new record only when a sent combo beats an earlier one', () => {
+    useFakeTimers();
+    const { typeText, send } = setup();
+    const record = () => document.querySelectorAll(`.${TYPING_EFFECT_ITEM_CLASS}--record`).length;
+    // 每条之间等特效都散掉（假计时器不推进的话冲击线一直占着特效层的名额）。
+    const round = (text: string) => {
+      vi.advanceTimersByTime(3000);
+      typeText(text);
+      send();
+    };
+    const label = () => document.querySelector(`.${TYPING_EFFECT_ITEM_CLASS}--sent .neko-typing-combo__label`)?.textContent;
+    round('abcde');
+    expect(record()).toBe(0);
+    const plain = label();
+    round('abcd');
+    expect(record()).toBe(0);
+    round('abcdefg');
+    expect(record()).toBe(1);
+    expect(label()).not.toBe(plain);
+  });
+
+  it('only settles a combo that was showing, and a pause is never a send', () => {
+    useFakeTimers();
+    const { input, typeText, send } = setup();
+    typeText('a');
+    send();
+    expect(count('sweep')).toBe(0);
+    expect(count('combo')).toBe(0);
+    typeText('abcd');
+    input.value = '';
+    vi.advanceTimersByTime(COMBO_TIMEOUT_MS);
+    expect(document.querySelector(`.${TYPING_EFFECT_ITEM_CLASS}--broken`)).not.toBeNull();
+    expect(document.querySelector(`.${TYPING_EFFECT_ITEM_CLASS}--sent`)).toBeNull();
+  });
+
+  it('counts the characters an IME commits, caps a paste, and ignores deletions', () => {
+    useFakeTimers();
+    const { input, typeText, ime } = setup();
+    ime(2, '你好世');
+    expect(shown()).toBe('3');
+    input.value += 'pasted text';
+    input.selectionStart = input.selectionEnd = input.value.length;
+    typeInto(input, 'insertFromPaste', 'pasted text');
+    expect(shown()).toBe('6');
+    input.value = input.value.slice(0, -1);
+    typeInto(input, 'deleteContentBackward', null);
+    expect(shown()).toBe('6');
+    typeText('x');
+    expect(shown()).toBe('7');
+    expect(count('crit')).toBe(0);
+  });
+
+  it('does not count the pinyin shown while composing, but keeps the combo alive', () => {
+    useFakeTimers();
+    const { input, typeText } = setup();
+    typeText('abcd');
+    fire(input, new CompositionEvent('compositionstart', { bubbles: true, data: '' }));
+    // 打了一长串拼音：每下都有冲击，但连击数不动。
+    for (let i = 1; i <= 8; i += 1) {
+      vi.advanceTimersByTime(COMBO_TIMEOUT_MS / 2);
+      const hits = count('hit');
+      fire(input, new CompositionEvent('compositionupdate', { bubbles: true, data: 'nihaoshi'.slice(0, i) }));
+      expect(count('hit')).toBe(hits + 1);
+      expect(shown()).toBe('4');
+    }
+    // 拼音打了 COMBO_TIMEOUT_MS 的好几倍，连击还没断。
+    expect(document.querySelector(`.${TYPING_EFFECT_ITEM_CLASS}--broken`)).toBeNull();
+    input.value += '你好';
+    input.selectionStart = input.selectionEnd = input.value.length;
+    fire(input, new CompositionEvent('compositionend', { bubbles: true, data: '你好' }));
+    expect(shown()).toBe('6');
+  });
+
+  it('pinyin alone does not start a combo', () => {
+    useFakeTimers();
+    const { input } = setup();
+    fire(input, new CompositionEvent('compositionstart', { bubbles: true, data: '' }));
+    for (let i = 1; i <= 6; i += 1) {
+      fire(input, new CompositionEvent('compositionupdate', { bubbles: true, data: 'x'.repeat(i) }));
+    }
+    expect(count('combo')).toBe(0);
+  });
+
+  it('does not crit when the IME commits raw English letters', () => {
+    useFakeTimers();
+    const { ime } = setup();
+    ime(6, 'nihaoa');
+    expect(count('crit')).toBe(0);
+    expect(shown()).toBe('6');
+  });
+
+  it('crits when the IME commits a long run at once', () => {
+    useFakeTimers();
+    const { ime } = setup();
+    const phrase = '今天天气真好';
+    expect(phrase.length).toBeGreaterThanOrEqual(COMBO_CRIT_MIN_CHARS);
+    ime(3, phrase);
+    const bonus = Math.min(COMBO_CRIT_MAX_HITS, phrase.length * 2);
+    expect(shown()).toBe(String(bonus));
+    expect(count('crit')).toBe(1);
+    const tag = counter()?.querySelector<HTMLElement>('.neko-typing-combo__crit');
+    expect(tag?.classList.contains('is-on')).toBe(true);
+    expect(tag?.textContent).toContain(`+${bonus}`);
+    ime(0, '一二三四五六七八九十');
+    expect(shown()).toBe(String(bonus + COMBO_CRIT_MAX_HITS));
+  });
+
+  it('removes the count when the effect is turned off', () => {
+    const { typeText } = setup();
+    typeText('abcd');
+    expect(counter()).not.toBeNull();
+    setEnabled(false);
+    expect(document.querySelector(`.${TYPING_EFFECT_ITEM_CLASS}--combo`)).toBeNull();
+  });
+
+  it('maps combos to grades', () => {
+    expect(comboTier(0)).toBe(-1);
+    expect(comboTier(COMBO_GRADES[0].min)).toBe(0);
+    expect(comboTier(COMBO_GRADES[COMBO_GRADES.length - 1].min + 500)).toBe(COMBO_GRADES.length - 1);
+  });
+
+  it('respects the shared item cap and draws nothing for a hidden input', () => {
+    const hidden = document.createElement('textarea');
+    document.body.appendChild(hidden);
+    const effect = createComboEffect();
+    effect.onInsert(hidden, { length: 1, wordEnd: false, sentenceEnd: false });
+    expect(document.querySelector(`.${TYPING_EFFECT_LAYER_CLASS}`)).toBeNull();
+    fillLayer();
+    giveSize(hidden);
+    for (let i = 0; i < 10; i += 1) effect.onInsert(hidden, { length: 1, wordEnd: false, sentenceEnd: false });
+    expect(document.querySelectorAll(`.${TYPING_EFFECT_ITEM_CLASS}`).length).toBe(TYPING_EFFECT_MAX_ITEMS);
+    effect.dispose();
+    hidden.remove();
   });
 });

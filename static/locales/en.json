@@ -813,6 +813,9 @@
         "viewerTitle": "Chat (Viewer Mode)",
         "tooltip": "Chat Area",
         "textInputPlaceholder": "Press Enter to send, Shift+Enter for new line",
+        "typingCombo": "Combo",
+        "typingCrit": "Crit",
+        "typingComboRecord": "New record!",
         "send": "Send",
         "inputTooLong": "Message too long ({{count}}/{{max}}), please shorten and retry",
         "responseTooLong": "Mmh, I rambled a bit too long there, meow~ I'll keep my next reply short and to the point!",
@@ -8603,6 +8606,7 @@
                 "typingEffectStyle": "Effect style",
                 "typingEffectGlowLine": "Glow line",
                 "typingEffectStarburst": "Starburst",
+                "typingEffectCombo": "Combo",
                 "language": "Interface language",
                 "languageHint": "She will also switch to speaking this language"
             },

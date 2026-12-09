@@ -813,6 +813,9 @@
         "viewerTitle": "Chat (modo espectador)",
         "tooltip": "Área de chat",
         "textInputPlaceholder": "Presione Enter para enviar, Shift+Enter para una nueva línea",
+        "typingCombo": "Combo",
+        "typingCrit": "Crítico",
+        "typingComboRecord": "¡Récord!",
         "send": "Enviar",
         "inputTooLong": "Mensaje demasiado largo ({{count}}/{{max}}), acórtelo y vuelva a intentarlo",
         "responseTooLong": "Mmh, me extendí demasiado, miau~ La próxima vez responderé corto y al grano.",
@@ -8603,6 +8606,7 @@
                 "typingEffectStyle": "Estilo del efecto",
                 "typingEffectGlowLine": "Línea de luz",
                 "typingEffectStarburst": "Destello",
+                "typingEffectCombo": "Combo",
                 "language": "Idioma de la interfaz",
                 "languageHint": "Ella también pasará a hablar en este idioma"
             },

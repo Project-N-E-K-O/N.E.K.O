@@ -813,6 +813,9 @@
         "viewerTitle": "Чат (Режим просмотра)",
         "tooltip": "Область чата",
         "textInputPlaceholder": "Нажмите Enter для отправки, Shift+Enter для новой строки",
+        "typingCombo": "Комбо",
+        "typingCrit": "Крит",
+        "typingComboRecord": "Рекорд!",
         "send": "Отправить",
         "inputTooLong": "Сообщение слишком длинное ({{count}}/{{max}}), пожалуйста, сократите и повторите",
         "responseTooLong": "Уф, я слишком много наговорила, мяу～ В следующий раз отвечу коротко и по делу!",
@@ -8603,6 +8606,7 @@
                 "typingEffectStyle": "Стиль эффекта",
                 "typingEffectGlowLine": "Световая линия",
                 "typingEffectStarburst": "Звёздная вспышка",
+                "typingEffectCombo": "Комбо",
                 "language": "Язык интерфейса",
                 "languageHint": "Она тоже начнёт говорить на этом языке"
             },

@@ -813,6 +813,9 @@
         "viewerTitle": "채팅(뷰어 모드)",
         "tooltip": "채팅 영역",
         "textInputPlaceholder": "보내려면 Enter를 누르고, 줄을 바꾸려면 Shift+Enter를 누르세요.",
+        "typingCombo": "콤보",
+        "typingCrit": "크리티컬",
+        "typingComboRecord": "신기록!",
         "send": "보내기",
         "inputTooLong": "메시지가 너무 깁니다 ({{count}}/{{max}}). 줄여서 다시 시도해 주세요",
         "responseTooLong": "음, 방금 너무 길게 말해버렸어요냥～다음엔 짧고 간단하게 말할게요!",
@@ -8603,6 +8606,7 @@
                 "typingEffectStyle": "효과 스타일",
                 "typingEffectGlowLine": "빛줄기",
                 "typingEffectStarburst": "별빛",
+                "typingEffectCombo": "콤보",
                 "language": "인터페이스 언어",
                 "languageHint": "바꾸면 그녀가 말하는 언어도 함께 바뀌어요"
             },
