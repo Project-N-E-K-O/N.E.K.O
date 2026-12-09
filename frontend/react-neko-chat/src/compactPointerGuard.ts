@@ -31,7 +31,8 @@ function clickableOf(target: EventTarget | null): Element | null {
 }
 
 export type CompactPointerGuard = {
-  guardHard: () => void;
+  // only：可选，只在鼠标此刻落在某个具体东西上时才挡（例如刚冒出来的选项），否则整个聊天条范围内都挡
+  guardHard: (only?: (point: Point) => boolean) => void;
   guardSoft: () => void;
   release: () => void;
   isGuarded: () => boolean;
@@ -44,6 +45,8 @@ export function createCompactPointerGuard(options: CompactPointerGuardOptions): 
   let hard: (Point & { at: number }) | null = null;
   let soft: (Point & { keep: Element | null }) | null = null;
   let shield: HTMLDivElement | null = null;
+  // 鼠标在 250ms 之内就已经移开过：到 250ms 时自己撤（之后鼠标停住不动，就不会再有 pointermove 来撤它）
+  let releaseTimer: ReturnType<typeof setTimeout> | null = null;
 
   const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
@@ -54,8 +57,15 @@ export function createCompactPointerGuard(options: CompactPointerGuardOptions): 
     shield.setAttribute('aria-hidden', 'true');
     shield.addEventListener('pointermove', (event) => {
       if (!hard) return;
-      if (Math.hypot(event.clientX - hard.x, event.clientY - hard.y) > RELEASE_DISTANCE && now() - hard.at > RELEASE_MIN_MS) {
+      if (Math.hypot(event.clientX - hard.x, event.clientY - hard.y) <= RELEASE_DISTANCE) return;
+      const waited = now() - hard.at;
+      if (waited > RELEASE_MIN_MS) {
         release();
+      } else if (!releaseTimer) {
+        releaseTimer = setTimeout(() => {
+          releaseTimer = null;
+          release();
+        }, RELEASE_MIN_MS - waited + 1);
       }
     });
     SWALLOWED_EVENTS.forEach((type) => {
@@ -74,7 +84,13 @@ export function createCompactPointerGuard(options: CompactPointerGuardOptions): 
     return shield;
   };
 
+  const clearReleaseTimer = () => {
+    if (releaseTimer) clearTimeout(releaseTimer);
+    releaseTimer = null;
+  };
+
   const release = () => {
+    clearReleaseTimer();
     if (!hard) return;
     hard = null;
     shield?.classList.remove('is-on');
@@ -108,10 +124,12 @@ export function createCompactPointerGuard(options: CompactPointerGuardOptions): 
   const pointerReady = () => !!lastPointer && lastPointerType === 'mouse' && options.isInScope(lastPointer);
 
   return {
-    guardHard() {
+    guardHard(only) {
       if (!pointerReady() || !lastPointer) return;
+      if (only && !only(lastPointer)) return;
       const el = ensureShield();
       if (!el) return;
+      clearReleaseTimer();
       hard = { x: lastPointer.x, y: lastPointer.y, at: now() };
       el.classList.add('is-on');
       options.onGuardChange?.(true);

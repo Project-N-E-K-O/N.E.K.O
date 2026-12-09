@@ -120,6 +120,17 @@ export function chooseCompactGrowDirection(spaceBelow: number, needed: number): 
   return spaceBelow >= needed ? 'down' : 'up';
 }
 
+// 打开抽屉时往哪边长：已经有附件的话附件那一行和抽屉一起算；工具页和道具页取较高的那个，
+// 开着时翻到道具页也不用再换方向。放不下就整块往上长（附件跟着一起翻到上面）
+export function chooseCompactDrawerGrowDirection(spaceBelow: number, options: {
+  attachmentsVisible: boolean;
+  drawerGrids: CompactDrawerGrid[];
+}): CompactGrowDirection {
+  const drawerHeight = Math.max(0, ...options.drawerGrids.map(grid => getCompactDrawerHeight(grid, 'down')));
+  const attachmentHeight = options.attachmentsVisible ? COMPACT_ATTACHMENT_ROW_HEIGHT : 0;
+  return chooseCompactGrowDirection(spaceBelow, drawerHeight + attachmentHeight);
+}
+
 // 选项放在条的下方还是上方：优先下方；带迟滞，在边界上不来回翻。
 export function chooseCompactChoicePlacement(options: {
   current: 'above' | 'below' | null;

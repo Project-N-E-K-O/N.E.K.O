@@ -135,6 +135,18 @@ describe('recording draft submission', () => {
     expect(await screen.findByRole('button', { name: 'Stop and send' })).toBeVisible();
   });
 
+  it('takes the hidden compact microphone out of the tab order, and puts it back when it shows', () => {
+    const props = { audioMessageTarget: 'YUI', onComposerAudioMessage: vi.fn() };
+    const view = render(<App {...props} chatSurfaceMode="compact" compactChatState="default" />);
+    const composer = view.container.querySelector('.compact-chat-surface-frame > .audio-message-composer');
+    expect(composer).not.toBeNull();
+    // 没聚焦、没打字：麦克风藏着，Tab 也到不了它
+    expect(composer).toHaveAttribute('inert');
+    view.rerender(<App {...props} chatSurfaceMode="compact" compactChatState="input" />);
+    fireEvent.change(screen.getByPlaceholderText('Type a message...'), { target: { value: 'hi' } });
+    expect(view.container.querySelector('.compact-chat-surface-frame > .audio-message-composer')).not.toHaveAttribute('inert');
+  });
+
   it('keeps the microphone in the input layout until the compact chat finishes folding', () => {
     const props = { audioMessageTarget: 'YUI', onComposerAudioMessage: vi.fn(), onCompactMinimizeRequest: vi.fn() };
     const view = render(<App {...props} chatSurfaceMode="compact" compactChatState="input" />);

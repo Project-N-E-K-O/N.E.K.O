@@ -2248,6 +2248,8 @@ test('day2 avatar tool props cleanup waits for the real narration promise after 
     assert.match(sceneOrchestratorSource, /director\.runAvatarFloatingSceneOperation\(\s*scene,\s*primaryTarget,\s*narrationStartedAt,\s*narrationPromise\s*\)/);
     assert.match(sceneOrchestratorSource, /playback\.narrationStartedAt,\s*playback\.narrationPromise/);
     assert.match(avatarToolsBlock, /await waitForNarrationPromise\(\);/);
+    // 道具页收起后等工具页滑回、「选项模式」那一格停稳，下一幕的光标才去读它的位置
+    assert.match(avatarToolsBlock, /setChatAvatarToolMenuOpen\(false[\s\S]*await director\.waitForStableElementRect\(galgameTarget, 900\);/);
     assert.doesNotMatch(avatarToolsBlock, /getAvatarFloatingNarrationDurationMs/);
     assert.doesNotMatch(avatarToolsBlock, /durationMs - elapsedMs/);
     assert.match(avatarToolsPropsBlock, /afterSceneDelayMs:\s*0/);

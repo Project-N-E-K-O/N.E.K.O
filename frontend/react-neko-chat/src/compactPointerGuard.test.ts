@@ -59,6 +59,35 @@ describe('compact pointer guard', () => {
   const shield = () => document.body.querySelector('.compact-pointer-shield') as HTMLDivElement;
 
   describe('hard guard (a one-shot tool or send swapped what is under the still mouse)', () => {
+    it('only shields when the given check says the new thing is under the mouse', () => {
+      moveMouse(100, 40);
+      // 例如刚冒出来的选项：还没到鼠标底下就不挡
+      guard.guardHard(({ y }) => y > 60);
+      expect(guard.isGuarded()).toBe(false);
+      expect(document.body.querySelector('.compact-pointer-shield.is-on')).toBeNull();
+      guard.guardHard(({ y }) => y < 60);
+      expect(guard.isGuarded()).toBe(true);
+      expect(shield()).toHaveClass('is-on');
+    });
+
+    it('lets go at 250ms when the mouse already moved away earlier and then stopped', () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        moveMouse(100, 40);
+        guard.guardHard();
+        // 100ms 时就移开了 10px，然后停住不动：没有下一次 pointermove 了
+        now += 100;
+        shield().dispatchEvent(pointer('pointermove', { x: 110, y: 40 }));
+        expect(guard.isGuarded()).toBe(true);
+        now += 160;
+        vi.advanceTimersByTime(160);
+        expect(guard.isGuarded()).toBe(false);
+        expect(shield()).not.toHaveClass('is-on');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('swallows a second click in place until the mouse really moves', () => {
       moveMouse(100, 40);
       guard.guardHard();

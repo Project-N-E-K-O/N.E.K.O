@@ -398,12 +398,6 @@
         };
     }
 
-    var COMPACT_TOOL_FAN_CIRCLE_SLICE_COUNT = 18;
-    var COMPACT_TOOL_AVATAR_CHOICE_FLOAT_PADDING_X = 6;
-    var COMPACT_TOOL_AVATAR_CHOICE_FLOAT_PADDING_Y = 12;
-    var COMPACT_TOOL_FAN_MUSIC_CONTROL_CUTOUT_WIDTH = 160;
-    var COMPACT_TOOL_FAN_MUSIC_CONTROL_CUTOUT_HEIGHT = 96;
-
     function isCompactSurfaceBaseAnchorKind(kind) {
         return kind === 'surfaceShell' || kind === 'capsule' || kind === 'input';
     }

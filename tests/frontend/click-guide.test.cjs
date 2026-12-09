@@ -807,6 +807,9 @@ test('the chat tour stays in one area and preserves a draft or attachment', () =
     smallPlus.className = 'compact-input-tool-plus';
     smallPlus.getBoundingClientRect = () => ({ left: 300, top: 400, right: 332, bottom: 432, width: 32, height: 32 });
     doc.body.append(smallPlus);
+    // 条太窄时小加号不挪出来（没有 data-out，看不见也点不到）：不指它，走「暂时不可用」
+    assert.equal(steps.find(step => step.id === 'tools').target(), null);
+    smallPlus.setAttribute('data-out', '');
     assert.equal(steps.find(step => step.id === 'tools').target(), smallPlus);
     smallPlus.remove();
     assert.equal(attachment.type, 'submit');

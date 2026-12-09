@@ -8,6 +8,7 @@ import {
   COMPACT_SURFACE_LINE_HEIGHT,
   COMPACT_SURFACE_ROW_HEIGHT,
   chooseCompactChoicePlacement,
+  chooseCompactDrawerGrowDirection,
   chooseCompactGrowDirection,
   getCompactDrawerCellPlacement,
   getCompactDrawerGrid,
@@ -132,6 +133,26 @@ describe('compact surface geometry', () => {
   it('grows down only when the space below fits', () => {
     expect(chooseCompactGrowDirection(200, 200)).toBe('down');
     expect(chooseCompactGrowDirection(199, 200)).toBe('up');
+  });
+
+  it('opens the drawer upward when the attachments row and the drawer together do not fit below', () => {
+    const tools = getCompactDrawerGrid(430, 7);
+    const drawer = getCompactDrawerHeight(tools, 'down');
+    // 只有抽屉：放得下就往下
+    expect(chooseCompactDrawerGrowDirection(drawer, { attachmentsVisible: false, drawerGrids: [tools] })).toBe('down');
+    // 已经有一行附件：附件 + 抽屉一起算，放不下就整块往上（不能只看附件当初那 70px）
+    expect(chooseCompactDrawerGrowDirection(drawer + COMPACT_ATTACHMENT_ROW_HEIGHT - 1, {
+      attachmentsVisible: true,
+      drawerGrids: [tools],
+    })).toBe('up');
+    expect(chooseCompactDrawerGrowDirection(drawer + COMPACT_ATTACHMENT_ROW_HEIGHT, {
+      attachmentsVisible: true,
+      drawerGrids: [tools],
+    })).toBe('down');
+    // 道具页比工具页高时按高的算，开着翻页不用换方向
+    const props = getCompactDrawerGrid(180, 9, COMPACT_DRAWER_PROPS_LEAD);
+    expect(getCompactDrawerHeight(props, 'down')).toBeGreaterThan(drawer);
+    expect(chooseCompactDrawerGrowDirection(drawer, { attachmentsVisible: false, drawerGrids: [tools, props] })).toBe('up');
   });
 });
 

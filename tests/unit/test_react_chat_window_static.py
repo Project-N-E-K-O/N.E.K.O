@@ -2936,7 +2936,7 @@ def test_compact_history_hit_contract_keeps_transparent_wrappers_out_of_hit_regi
     assert "scrollNode.getAttribute('data-compact-scrollbar-visible') !== 'true'" in script
     assert "element.querySelector('.compact-export-history-scrollbar-hit')" in script
     scrollbar_block = script.split("function getCompactHistoryScrollbarRect(element, parentRect)", 1)[1].split(
-        "var COMPACT_TOOL_FAN_CIRCLE_SLICE_COUNT",
+        "function isCompactSurfaceBaseAnchorKind(kind)",
         1,
     )[0]
     assert "if (hitStyle && hitStyle.pointerEvents === 'none') return null;" in scrollbar_block

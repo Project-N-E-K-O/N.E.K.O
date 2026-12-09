@@ -166,7 +166,9 @@
                 enter(signal, { backward } = {}) {
                     if (backward) host().setCompactHistoryOpen(true, 'click-guide-back');
                 } },
-            step('tools', () => find(hasDraft() ? '.compact-input-tool-plus' : '.compact-input-tool-toggle[type="button"]'), {
+            // 有草稿时指挪到圆钮左边的小加号；条太窄（不到 220）时小加号不挪出来、点不到，
+            // 这时找不到目标，走现成的「暂时不可用，点下一步继续」，不去高亮一个看不见的按钮
+            step('tools', () => find(hasDraft() ? '.compact-input-tool-plus[data-out]' : '.compact-input-tool-toggle[type="button"]'), {
                 // 抽屉只能点开（悬停不展开）：点到加号、等抽屉真的开了才往下走
                 advanceOnClick: true, ready: drawerOpen,
                 cardAvoid: chatGlassRect,

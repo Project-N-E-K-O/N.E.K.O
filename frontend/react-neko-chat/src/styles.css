@@ -5369,6 +5369,17 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   pointer-events: none;
 }
 
+/* 录音条铺满这一行：右边的圆钮和小加号让开，不盖住录音条右端的停止、发送 */
+.compact-chat-surface-frame[data-audio-message-active="true"] :is(.compact-input-tool-toggle, .compact-input-tool-plus) {
+  visibility: hidden;
+  opacity: 0;
+}
+
+.compact-chat-surface-frame[data-audio-message-active="true"] :is(.compact-input-tool-toggle, .compact-input-tool-plus),
+.compact-chat-surface-frame[data-audio-message-active="true"] :is(.compact-input-tool-toggle, .compact-input-tool-plus) * {
+  pointer-events: none !important;
+}
+
 .compact-chat-surface-shell:has(.compact-chat-surface-frame[data-audio-message-active="true"]) .compact-chat-speech {
   opacity: 0;
 }
@@ -5595,6 +5606,7 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
    pointer-events: auto，只压格子的话按钮自己照样能点 */
 .compact-input-tool-drawer[data-compact-input-tool-drawer-settling="true"] .compact-input-tool-slot,
 .compact-input-tool-drawer[data-compact-input-tool-drawer-settling="true"] .compact-input-tool-slot *,
+.compact-input-tool-drawer[data-compact-input-tool-drawer-settling="true"] .compact-input-tool-drawer-page-props *,
 .compact-input-tool-drawer[data-compact-input-tool-drawer-page="props"] .compact-input-tool-drawer-page-tools .compact-input-tool-slot,
 .compact-input-tool-drawer[data-compact-input-tool-drawer-page="props"] .compact-input-tool-drawer-page-tools .compact-input-tool-slot *,
 .compact-input-tool-drawer:not([data-compact-input-tool-drawer-page="props"]) .compact-input-tool-drawer-page-props * {

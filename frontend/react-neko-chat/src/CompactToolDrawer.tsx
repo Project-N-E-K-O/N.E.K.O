@@ -58,6 +58,7 @@ export default function CompactToolDrawer({
   const propsInteractive = open && page === 'props';
   return (
     <div
+      id="compact-input-tool-drawer"
       className="compact-input-tool-drawer"
       role="group"
       aria-label={ariaLabel}

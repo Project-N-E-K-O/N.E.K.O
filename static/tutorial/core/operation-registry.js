@@ -687,6 +687,12 @@
                 button.click();
             }
             director.setChatAvatarToolMenuOpen(false, 'avatar-floating-guide-close-avatar-tool-menu-after-narration');
+            // 道具那一页收起后，工具那一页要横着滑回来：等「选项模式」那一格停稳，
+            // 下一幕的光标才读到它停好以后的位置（已经停稳或关了动效时马上就过）
+            const galgameTarget = this.resolveTarget('chat-galgame', null);
+            if (galgameTarget && typeof director.waitForStableElementRect === 'function') {
+                await director.waitForStableElementRect(galgameTarget, 900);
+            }
             return toolTargets.length >= 3;
         }
 

@@ -42,6 +42,7 @@ import {
   COMPACT_SPEECH_MAX_ROWS,
   COMPACT_SURFACE_LINE_HEIGHT,
   chooseCompactChoicePlacement,
+  chooseCompactDrawerGrowDirection,
   chooseCompactGrowDirection,
   getCompactDrawerGrid,
   getCompactDrawerHeight,
@@ -868,6 +869,8 @@ function CompactChatApp({
   const [compactToolDrawerSettling, setCompactToolDrawerSettling] = useState(false);
   const compactToolDrawerSettleTimerRef = useRef<number | null>(null);
   const compactToolDrawerPageResetTimerRef = useRef<number | null>(null);
+  // 道具页选好以后滑回工具页的那个定时器：只属于这一次的道具页，收抽屉、重新打开、离开道具页时都取消
+  const compactPropsReturnTimerRef = useRef<number | null>(null);
   const lastCompactToolDrawerToggleAtRef = useRef(0);
   // 附件、抽屉往哪边长：从无到有的那一刻定，开着的时候不翻
   const [compactGrowDirection, setCompactGrowDirection] = useState<CompactGrowDirection>('down');
@@ -2599,8 +2602,16 @@ function CompactChatApp({
           : availableBelow - gap;
         nextLayerNode.style.setProperty('--compact-choice-available-block-size', `${Math.max(0, Math.floor(available))}px`);
       };
+      // 选项在上方时，历史整体让到选项上面：桌面壳指定位置和自己判断的两条路都要写
+      const setAboveReserve = (placement: 'above' | 'below') => {
+        document.documentElement.style.setProperty(
+          '--compact-choice-above-reserve',
+          placement === 'above' ? `${Math.ceil(layerHeight) + 12}px` : '0px',
+        );
+      };
       if (desktopForcedPlacement === 'above' || desktopForcedPlacement === 'below') {
         setAvailableBlockSize(desktopForcedPlacement);
+        setAboveReserve(desktopForcedPlacement);
         setCompactChoiceLayerPlacement(current => (current === desktopForcedPlacement ? current : desktopForcedPlacement));
         return;
       }
@@ -2615,10 +2626,7 @@ function CompactChatApp({
           hysteresis: COMPACT_CHOICE_PLACEMENT_HYSTERESIS,
         });
         setAvailableBlockSize(placement);
-        document.documentElement.style.setProperty(
-          '--compact-choice-above-reserve',
-          placement === 'above' ? `${Math.ceil(layerHeight) + 12}px` : '0px',
-        );
+        setAboveReserve(placement);
         return placement;
       });
     };
@@ -3247,6 +3255,10 @@ function CompactChatApp({
       window.clearTimeout(compactToolDrawerPageResetTimerRef.current);
       compactToolDrawerPageResetTimerRef.current = null;
     }
+    if (compactPropsReturnTimerRef.current !== null) {
+      window.clearTimeout(compactPropsReturnTimerRef.current);
+      compactPropsReturnTimerRef.current = null;
+    }
   }, []);
 
   const closeCompactToolDrawer = useCallback(() => {
@@ -3265,18 +3277,24 @@ function CompactChatApp({
     }, readCompactMotionMs('--nk-t-base', 360));
   }, [clearCompactToolDrawerTimers]);
 
+  // 道具页有几格（渲染时更新）：打开抽屉时要按工具页、道具页里较高的那个定方向
+  const compactDrawerPropsCountRef = useRef(2);
   const openCompactToolDrawer = useCallback((options?: { ignoreDisabled?: boolean }) => {
     if (!isCompactSurface || composerHidden || catLocalTextOnly || theaterActive) return false;
     if (!options?.ignoreDisabled && composerDisabled) return false;
     if (compactToolDrawerOpenRef.current) return true;
     clearCompactToolDrawerTimers();
     setToolMenuOpen(false);
-    // 往哪边长在点开的那一刻定；已经有附件时跟着附件的方向
-    if (composerAttachments.length === 0) {
-      const width = compactInputShellRef.current?.getBoundingClientRect().width || COMPACT_SURFACE_DEFAULT_WIDTH;
-      const grid = getCompactDrawerGrid(width, COMPACT_DRAWER_TOOL_ORDER.length);
-      setCompactGrowDirection(chooseCompactGrowDirection(measureCompactSpaceBelow(), getCompactDrawerHeight(grid, 'down')));
-    }
+    // 往哪边长在点开的那一刻定：已经有附件的话附件和抽屉一起算，放不下就整块往上（附件跟着翻）；
+    // 工具页、道具页取较高的那个，开着时翻页不用再换方向
+    const width = compactInputShellRef.current?.getBoundingClientRect().width || COMPACT_SURFACE_DEFAULT_WIDTH;
+    setCompactGrowDirection(chooseCompactDrawerGrowDirection(measureCompactSpaceBelow(), {
+      attachmentsVisible: composerAttachments.length > 0,
+      drawerGrids: [
+        getCompactDrawerGrid(width, COMPACT_DRAWER_TOOL_ORDER.length),
+        getCompactDrawerGrid(width, compactDrawerPropsCountRef.current, COMPACT_DRAWER_PROPS_LEAD),
+      ],
+    }));
     compactToolDrawerOpenRef.current = true;
     setCompactToolDrawerOpen(true);
     setCompactToolDrawerSettling(true);
@@ -3626,7 +3644,8 @@ function CompactChatApp({
         || !!compactVisitLayerRef.current?.contains(target)
         || (
           target instanceof Element
-          && !!target.closest('.compact-export-history-anchor, .compact-history-visibility-handle, .click-guide-layer, .click-guide-choice')
+          // 防误触挡板盖着时点它，是「点在条上、被挡住了」，不是点在外面（不收输入态）
+          && !!target.closest('.compact-export-history-anchor, .compact-history-visibility-handle, .click-guide-layer, .click-guide-choice, .compact-pointer-shield')
         )
       )
     );
@@ -3818,7 +3837,8 @@ function CompactChatApp({
   }, [activeAvatarToolIds.length, avatarToolMenuOpenRequest, clearActiveAvatarToolSelection, openCompactToolDrawer, restoreDefaultsInMemory]);
 
   // 宿主、新手引导、桌面壳发来的「打开工具」请求。抽屉只能点开：
-  //   桌面壳在鼠标移到圆钮上时发的请求（原因里带 pointerover / pointermove / mousemove / hover）一律不理；
+  //   桌面壳围着圆钮发的请求（desktop-compact-tool-toggle 开头）只认点击（-click），其余一律不理——
+  //   壳的悬停那条路没带原因时默认就叫 desktop-compact-tool-toggle，后缀也不止 pointerover / pointermove / mousemove / hover 几种；
   //   壳在 Niri 下把圆钮的点击转成请求（desktop-compact-tool-toggle-click），当成点了一下：开着就收、收着就开；
   //   壳紧跟着补发的同一次点击（:input-ready）不再算一次。其余来源（引导等）就是「打开」。
   useEffect(() => {
@@ -3830,7 +3850,9 @@ function CompactChatApp({
       closeCompactToolDrawer();
       return;
     }
-    if (/pointerover|pointermove|mousemove|hover/.test(reason) || reason.endsWith(':input-ready')) return;
+    if (reason.endsWith(':input-ready')) return;
+    if (reason.startsWith('desktop-compact-tool-toggle') && !reason.startsWith('desktop-compact-tool-toggle-click')) return;
+    if (/pointerover|pointermove|mousemove|hover/.test(reason)) return;
     if (reason.startsWith('desktop-compact-tool-toggle-click')) {
       if (Date.now() - lastCompactToolDrawerToggleAtRef.current < COMPACT_TOOL_DRAWER_TOGGLE_DEDUPE_MS) return;
       toggleCompactToolDrawer();
@@ -3968,8 +3990,8 @@ function CompactChatApp({
       setCompactPointerGuarded(false);
     };
   }, [isCompactSurface]);
-  const guardCompactPointerHard = useCallback(() => {
-    compactPointerGuardRef.current?.guardHard();
+  const guardCompactPointerHard = useCallback((only?: (point: { x: number; y: number }) => boolean) => {
+    compactPointerGuardRef.current?.guardHard(only);
   }, []);
   const guardCompactPointerSoft = useCallback(() => {
     compactPointerGuardRef.current?.guardSoft();
@@ -3982,13 +4004,22 @@ function CompactChatApp({
     previousCompactChoiceLayerOpenRef.current = compactChoiceLayerOpen;
     if (wasOpen || !compactChoiceLayerOpen) return undefined;
     // 选项层的位置下一帧才摆好（见上面的 updatePlacement），之后还要从条边上依次浮出来：
-    // 只在某一帧看一次的话，它那时可能还没浮到鼠标底下。浮出来的这一段里每帧看一次，落到鼠标底下就挡上
+    // 只在某一帧看一次的话，它那时可能还没浮到鼠标底下。浮出来的这一段里每帧看一次，真落到鼠标底下才挡上
+    // （鼠标停在条上别处、选项没碰到它时不挡，照常能点输入框和圆钮）
     const startedAt = performance.now();
     const watchMs = readCompactMotionMs('--nk-t-slow', 560) + 240;
+    const underChoices = ({ x, y }: { x: number; y: number }) => {
+      const options = compactChoiceLayerRef.current?.querySelectorAll('.composer-galgame-option');
+      return !!options && Array.from(options).some((option) => {
+        const rect = option.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0
+          && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+      });
+    };
     let frame = 0;
     const check = () => {
       frame = 0;
-      guardCompactPointerHard();
+      guardCompactPointerHard(underChoices);
       if (compactPointerGuardRef.current?.isGuarded()) return;
       if (performance.now() - startedAt > watchMs) return;
       frame = window.requestAnimationFrame(check);
@@ -4069,10 +4100,12 @@ function CompactChatApp({
   const [compactAwaitingReply, setCompactAwaitingReply] = useState<{ baselineTurn: string; since: number } | null>(null);
   const [compactAfterSend, setCompactAfterSend] = useState(false);
   const compactAfterSendTimerRef = useRef<number | null>(null);
-  const noteCompactSubmit = useCallback((options?: { stamp?: boolean }) => {
+  // awaitReply: false 的（比如小游戏邀请的接受、拒绝）不是发出一句话：只挡误触，不出三个点等她回
+  const noteCompactSubmit = useCallback((options?: { stamp?: boolean; awaitReply?: boolean }) => {
     if (!isCompactSurface) return;
     guardCompactPointerHard();
     if (options?.stamp) startCompactSendStamp();
+    if (options?.awaitReply === false) return;
     if (theaterActive || catLocalTextOnly || composerHidden) return;
     setCompactAwaitingReply({ baselineTurn: compactMessagePreview?.turnStartId || '', since: Date.now() });
     setCompactAfterSend(true);
@@ -4357,6 +4390,7 @@ function CompactChatApp({
   const compactToolDrawerBlocked = composerHidden || audioMessageActive || catLocalTextOnly || theaterActive;
   const compactDrawerToolGrid = getCompactDrawerGrid(compactSurfaceMeasuredWidth, COMPACT_DRAWER_TOOL_ORDER.length);
   const compactQuickToolCount = activeAvatarToolIds.filter(toolId => toolIconItems.some(tool => tool.id === toolId)).length;
+  compactDrawerPropsCountRef.current = Math.max(1, compactQuickToolCount) + 1;
   const compactDrawerPropsGrid = getCompactDrawerGrid(
     compactSurfaceMeasuredWidth,
     Math.max(1, compactQuickToolCount) + 1,
@@ -4392,6 +4426,15 @@ function CompactChatApp({
       && !compactSpeechBlocked
       && !(compactNarrow && compactPlusOut)
     ));
+  // 麦克风藏起来的时候（没聚焦、条窄在打字）也退出 Tab 顺序，免得 Tab 到一个看不见的按钮开始录音；
+  // 录音中它一直在（停止、取消、发送都要够得着）
+  useLayoutEffect(() => {
+    if (!isCompactSurface) return;
+    const composer = compactFrameRef.current?.querySelector(':scope > .audio-message-composer');
+    if (!composer) return;
+    if (compactMicShown) composer.removeAttribute('inert');
+    else composer.setAttribute('inert', '');
+  });
   const compactTextRightPad = compactPlusOut
     ? (compactMicShown ? 130 : 94)
     : (compactMicShown ? 94 : 58);
@@ -4506,6 +4549,10 @@ function CompactChatApp({
     guardCompactPointerHard();
   };
   const backToCompactDrawerTools = () => {
+    if (compactPropsReturnTimerRef.current !== null) {
+      window.clearTimeout(compactPropsReturnTimerRef.current);
+      compactPropsReturnTimerRef.current = null;
+    }
     setToolMenuOpen(false);
     guardCompactPointerHard();
   };
@@ -4789,8 +4836,10 @@ function CompactChatApp({
           )}
           onToolClick={(item, event) => {
             handleAvatarQuickbarToolClick(item, event);
-            // 选好了：道具那一排滑回工具
-            window.setTimeout(() => {
+            // 选好了：道具那一排滑回工具（定时器归这一次的道具页，中途收抽屉、离开道具页就取消）
+            if (compactPropsReturnTimerRef.current !== null) window.clearTimeout(compactPropsReturnTimerRef.current);
+            compactPropsReturnTimerRef.current = window.setTimeout(() => {
+              compactPropsReturnTimerRef.current = null;
               if (compactToolDrawerOpenRef.current) backToCompactDrawerTools();
             }, readCompactMotionMs('--nk-t-fast', 200));
           }}
@@ -5044,7 +5093,7 @@ function CompactChatApp({
                   restoreCompactExportHistoryToBottomForOutgoingMessage();
                   recordInviteResolution({ prompt: choicePrompt, option, messages, settled: true });
                   onChoiceSelect?.(option, 'mini_game_invite');
-                  noteCompactSubmit();
+                  noteCompactSubmit({ awaitReply: false });
                   requestCompactChatState('default');
                 } finally {
                   requestAnimationFrame(() => { submittingRef.current = false; });

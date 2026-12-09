@@ -2753,6 +2753,36 @@ describe('App', () => {
     expect(container.querySelector('.compact-input-tool-toggle')).not.toBeNull();
   });
 
+  it('does not show the waiting dots after answering a mini-game invite (it is not a chat turn)', async () => {
+    vi.useFakeTimers();
+    const onChoiceSelect = vi.fn();
+    const { container } = render(
+      <App
+        chatSurfaceMode="compact"
+        compactChatState="default"
+        onChoiceSelect={onChoiceSelect}
+        choicePrompt={{
+          source: 'mini_game_invite',
+          options: [
+            { choice: 'accept', label: 'Accept' },
+            { choice: 'decline', label: 'Decline' },
+          ],
+        }}
+      />,
+    );
+    const decline = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.compact-chat-choice-anchor button'))
+      .find(button => /Decline/.test(button.textContent || '') || /Decline/.test(button.getAttribute('aria-label') || ''));
+    expect(decline).toBeTruthy();
+    fireEvent.click(decline as HTMLButtonElement);
+    expect(onChoiceSelect).toHaveBeenCalledTimes(1);
+    // 发出去后的「字飞走」那一小段过去以后再看：也不出三个点
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(container.querySelector('.compact-chat-speech')).not.toHaveAttribute('data-speech-content', 'dots');
+    vi.useRealTimers();
+  });
+
   it('marquees overflowing compact galgame option text only while hovered', () => {
     render(
       <App
@@ -3391,9 +3421,13 @@ describe('App', () => {
           '--compact-choice-surface-width': '430px',
           '--compact-choice-surface-height': '82px',
         });
+        // 壳指定放上方时，历史也要整体让到选项上面（和自己判断放上方时一样写预留量）
+        expect(document.documentElement.style.getPropertyValue('--compact-choice-above-reserve')).toMatch(/^\d+px$/);
+        expect(document.documentElement.style.getPropertyValue('--compact-choice-above-reserve')).not.toBe('0px');
       });
     } finally {
       desktopWindow.__nekoDesktopCompactLayout = originalDesktopLayout;
+      document.documentElement.style.removeProperty('--compact-choice-above-reserve');
     }
   });
 
@@ -6583,8 +6617,14 @@ describe('App', () => {
       // 出来的路上不接点击：抽屉带 settling 标记，样式里这一段 pointer-events: none
       expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
       expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-settling', 'true');
+      // 圆钮的 aria-controls 指得到抽屉
+      expect(drawer.id).toBe(toggle.getAttribute('aria-controls'));
       expect(compactChatStyles).toMatch(
         /\.compact-input-tool-drawer\[data-compact-input-tool-drawer-settling="true"\] \.compact-input-tool-slot[\s\S]*?\{\s*pointer-events: none !important;/,
+      );
+      // 宿主直接打开道具页时，道具那一页（返回、快捷栏）出来的路上也一样不接点击
+      expect(compactChatStyles).toMatch(
+        /\.compact-input-tool-drawer\[data-compact-input-tool-drawer-settling="true"\] \.compact-input-tool-drawer-page-props \*,[\s\S]*?\{\s*pointer-events: none !important;/,
       );
       // 格子里的按钮也压住：宿主给聊天条里所有元素写了 pointer-events: auto，只压格子的话按钮照样能点
       expect(compactChatStyles).toMatch(
@@ -6715,6 +6755,16 @@ describe('App', () => {
     const clipRule = compactChatStyles.match(/\n\.compact-chat-surface-clip\s*\{[\s\S]*?\n\}/)?.[0] ?? '';
     expect(clipRule).not.toBe('');
     expect(clipRule).toMatch(/overflow: clip;\s*\}$/);
+  });
+
+  it('moves the round button and the small plus out of the way while a voice message is recording', () => {
+    // 录音条铺满这一行：圆钮、小加号让开，不盖住录音条右端的停止、发送（也不接点击）
+    expect(compactChatStyles).toMatch(
+      /\.compact-chat-surface-frame\[data-audio-message-active="true"\] :is\(\.compact-input-tool-toggle, \.compact-input-tool-plus\) \{\s*visibility: hidden;/,
+    );
+    expect(compactChatStyles).toMatch(
+      /\.compact-chat-surface-frame\[data-audio-message-active="true"\] :is\(\.compact-input-tool-toggle, \.compact-input-tool-plus\) \*\s*\{\s*pointer-events: none !important;/,
+    );
   });
 
   it('keeps the drawer and attachments still relative to the anchor line while the glass grows', () => {
@@ -6953,6 +7003,10 @@ describe('App', () => {
       'desktop-compact-tool-toggle-pointermove',
       'desktop-compact-tool-toggle-mousemove',
       'desktop-compact-tool-toggle-hover-pointerover:after-settle',
+      // 壳的悬停那条路没带原因时默认就叫这个；别的后缀也一样不理（只认 -click）
+      'desktop-compact-tool-toggle',
+      'desktop-compact-tool-toggle-enter',
+      'desktop-compact-tool-toggle-focus',
     ].entries()) {
       renderRequest(request(`hover-${index}`, reason));
       expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
@@ -7062,9 +7116,24 @@ describe('App', () => {
     expect(window.localStorage.getItem(COMPACT_EXPORT_HISTORY_OPEN_STORAGE_KEY)).toBe('true');
   });
 
-  // 折中语义（取舍脉络见 App.tsx openCompactInputToolFan 注释）：
-  // 轮盘转角在「会话内」（组件存活期间）延续上次滚到的位置，关闭再展开不弹回默认；
-  // 但「不」持久化到 localStorage —— 页面刷新/组件重挂后随 useState 初值复位到环位 0。
+  it('opens compact history for a guide request without saving it when the saved preference is closed', async () => {
+    // 存着的是「关」：引导临时打开历史，不能顺手把「开」存下来；引导关掉以后也还是「关」
+    window.localStorage.setItem(COMPACT_EXPORT_HISTORY_OPEN_STORAGE_KEY, 'false');
+    const { rerender } = render(<App chatSurfaceMode="compact" />);
+    expect(document.body.querySelector('.compact-export-history-anchor')).toBeNull();
+
+    rerender(
+      <App
+        chatSurfaceMode="compact"
+        compactHistoryOpenRequest={{ id: 'compact-history-open-guide', open: true, reason: 'avatar-floating-guide-history' }}
+      />,
+    );
+    await waitFor(() => {
+      expect(document.body.querySelector('.compact-export-history-anchor')).not.toBeNull();
+    });
+    expect(window.localStorage.getItem(COMPACT_EXPORT_HISTORY_OPEN_STORAGE_KEY)).toBe('false');
+  });
+
   it('exposes a yarn-ball minimize entry in compact input and capsule states', () => {
     const onCompactMinimizeRequest = vi.fn();
     const { container, rerender } = render(
@@ -8694,6 +8763,31 @@ describe('App', () => {
     expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
   });
 
+  it('does not let an old selection timer flip a re-opened props page back to tools', async () => {
+    renderInputApp();
+    await openCompactInputTools();
+    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
+    const drawer = document.body.querySelector<HTMLElement>('.compact-input-tool-drawer');
+    const toggle = document.body.querySelector<HTMLElement>('.compact-input-tool-toggle') as HTMLElement;
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(screen.getByRole('button', { name: '棒棒糖' }));
+      // 选好以后、回跳之前：收起抽屉，马上再打开、再进道具页
+      fireEvent.click(toggle);
+      await act(async () => { await vi.advanceTimersByTimeAsync(20); });
+      fireEvent.click(toggle);
+      await act(async () => { await vi.advanceTimersByTimeAsync(20); });
+      fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
+      expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-page', 'props');
+      // 上一次那个回跳定时器到点了：新打开的道具页不能被翻回去
+      await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+      expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+      expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-page', 'props');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('opens the props page from the props cell even while a tool is active, and clears it from the corner button', async () => {
     renderInputApp();
 
@@ -9174,6 +9268,22 @@ describe('compact composer behaviors kept from the design review', () => {
     expect(shell.style.getPropertyValue('--compact-drawer-h')).toBe(`${(rows * 56) + 12}px`);
   });
 
+  it('opens the drawer upward when an attachment row is already there and both do not fit below', () => {
+    // 条底边离窗口下沿只剩 100px：一行附件（70）放得下，附件 + 抽屉（68）放不下
+    const bottom = window.innerHeight - 8 - 100;
+    stubRectsByClass({ 'compact-chat-surface-shell': { left: 0, top: bottom - 54, width: 430, height: 54 } });
+    render(
+      <App
+        chatSurfaceMode="compact"
+        compactChatState="input"
+        composerAttachments={[{ id: 'pending-compact-image', url: 'data:image/png;base64,AA==' }]}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
+    expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+    expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'up');
+  });
+
   it('keeps her old line away after sending: it lifts out, then the bar shows waiting dots, never the old line', async () => {
     vi.useFakeTimers();
     const onComposerSubmit = vi.fn();
@@ -9298,8 +9408,9 @@ describe('compact composer behaviors kept from the design review', () => {
     const rects: Record<string, RectInit> = {
       'compact-chat-surface-shell': { left: 0, top: 100, width: 430, height: 54 },
       'compact-chat-surface-frame': { left: 0, top: 100, width: 430, height: 54 },
-      // 选项层刚摆上去时还贴在条边上，鼠标底下还没有它
-      'compact-chat-choice-anchor': { left: 60, top: 160, width: 300, height: 0 },
+      'compact-chat-choice-anchor': { left: 60, top: 160, width: 300, height: 80 },
+      // 选项刚摆上去时还贴在条边上，鼠标底下还没有它
+      'composer-galgame-option': { left: 60, top: 160, width: 300, height: 0 },
     };
     stubRectsByClass(rects);
     const options = [{ label: 'A', text: '那我们去公园走走吧' }, { label: 'B', text: '还是在家看部电影' }];
@@ -9310,9 +9421,30 @@ describe('compact composer behaviors kept from the design review', () => {
     expect(document.body.querySelector('.compact-pointer-shield.is-on')).toBeNull();
 
     // 过了几帧才浮到鼠标底下：这时也要挡上，鼠标没动之前点不到
-    rects['compact-chat-choice-anchor'] = { left: 60, top: 160, width: 300, height: 80 };
+    rects['composer-galgame-option'] = { left: 60, top: 170, width: 300, height: 36 };
     await advance(50);
     expect(document.body.querySelector('.compact-pointer-shield.is-on')).not.toBeNull();
+  });
+
+  it('does not shield the bar when choices appear somewhere the still mouse is not', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(
+      callback => window.setTimeout(() => callback(Date.now()), 16) as unknown as number,
+    );
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(handle => window.clearTimeout(handle));
+    stubRectsByClass({
+      'compact-chat-surface-shell': { left: 0, top: 100, width: 430, height: 54 },
+      'compact-chat-surface-frame': { left: 0, top: 100, width: 430, height: 54 },
+      'compact-chat-choice-anchor': { left: 60, top: 160, width: 300, height: 80 },
+      'composer-galgame-option': { left: 60, top: 170, width: 300, height: 36 },
+    });
+    const options = [{ label: 'A', text: '那我们去公园走走吧' }, { label: 'B', text: '还是在家看部电影' }];
+    const { rerender } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+    // 鼠标停在条上的输入框那里，选项在条下方浮出来、没碰到它：照常能点输入框
+    fireEvent.pointerMove(document.body, { clientX: 120, clientY: 127, pointerType: 'mouse' });
+    rerender(<App chatSurfaceMode="compact" compactChatState="input" galgameModeEnabled galgameOptions={options} />);
+    await advance(1200);
+    expect(document.body.querySelector('.compact-pointer-shield.is-on')).toBeNull();
   });
 
   it('shields an in-place second click after a one-shot tool closes the drawer, until the mouse really moves', async () => {
@@ -9323,8 +9455,14 @@ describe('compact composer behaviors kept from the design review', () => {
       'compact-chat-surface-frame': { left: 0, top: 100, width: 430, height: 122 },
     });
     const onComposerScreenshot = vi.fn();
+    const onCompactChatStateChange = vi.fn();
     const { container } = render(
-      <App chatSurfaceMode="compact" compactChatState="input" onComposerScreenshot={onComposerScreenshot} />,
+      <App
+        chatSurfaceMode="compact"
+        compactChatState="input"
+        onComposerScreenshot={onComposerScreenshot}
+        onCompactChatStateChange={onCompactChatStateChange}
+      />,
     );
     fireEvent.click(screen.getByRole('button', { name: '更多工具' }));
     const screenshot = getDrawer().querySelector('.compact-input-tool-item-screenshot') as HTMLButtonElement;
@@ -9337,9 +9475,15 @@ describe('compact composer behaviors kept from the design review', () => {
     expect(shield).toHaveClass('is-on');
     expect(container.querySelector('.compact-chat-surface-shell')).toHaveAttribute('data-compact-guarded', 'true');
 
-    // 鼠标没动，原地再点：落在挡板上被吞掉
+    // 鼠标没动，原地再点：落在挡板上被吞掉，而且不算点在条外面（输入态不收回）
+    onCompactChatStateChange.mockClear();
+    fireEvent.pointerDown(shield, { button: 0, buttons: 1, pointerType: 'mouse' });
     expect(fireEvent.click(shield)).toBe(false);
     expect(onComposerScreenshot).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await new Promise((resolve) => window.setTimeout(resolve, 0));
+    });
+    expect(onCompactChatStateChange).not.toHaveBeenCalledWith('default');
 
     now += 300;
     fireEvent.pointerMove(shield, { clientX: 60, clientY: 180, pointerType: 'mouse' });
