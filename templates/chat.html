@@ -241,10 +241,8 @@
             position: relative !important;
             z-index: 15 !important;
         }
-        /* 输入框描边加粗 */
-        .composer-input-shell {
-            border: 1.5px solid rgba(127, 144, 170, 0.25) !important;
-        }
+        /* 输入框描边：full 形态的输入框外壳已换成晴窗 / 星辉（react-neko-chat styles.css 里
+           footer.composer-panel.chat-surface-mode-full 那一节），描边由那里的变量决定，这里不再用 !important 压一条日间灰蓝的边。 */
         /* placeholder 样式：淡色小字 */
         .composer-input::placeholder {
             color: var(--nts-input-placeholder, rgba(102, 117, 141, 0.5)) !important;

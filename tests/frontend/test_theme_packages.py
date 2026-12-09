@@ -265,6 +265,84 @@ def test_themed_backgrounds_use_effective_chat_opacity(page: Page, background, t
             assert page.evaluate(measure_alphas) == [expected_alpha] * 3
 
 
+_RESTYLED_FULL_COMPOSER = """
+    <html>
+      <div id="react-chat-window-shell" data-chat-surface-mode="full">
+        <footer class="composer-panel chat-surface-mode-full">
+          <div class="composer-input-shell">
+            <textarea class="composer-input" placeholder="Say something"></textarea>
+            <div class="composer-bottom-bar">
+              <div class="composer-bottom-tools">
+                <button class="composer-tool-btn composer-tool-btn--music" type="button">Music</button>
+              </div>
+              <div class="composer-send-actions">
+                <button class="send-button-circle" id="restyled-send" type="submit"><span class="send-button-paw"></span></button>
+              </div>
+            </div>
+          </div>
+          <div id="probe"></div>
+        </footer>
+      </div>
+    </html>
+"""
+
+# Same expressions the restyled full composer falls back to, resolved inside the same scope.
+_RESTYLED_FULL_PROBE = """expr => {
+    const probe = document.querySelector('#probe');
+    probe.style.cssText = 'position:absolute;inset:0;pointer-events:none;' + expr;
+    const cs = getComputedStyle(probe);
+    const out = { background: cs.backgroundColor, color: cs.color };
+    probe.style.cssText = '';
+    return out;
+}"""
+
+
+@pytest.mark.parametrize("themed", [False, True], ids=["design-variables", "theme-package"])
+def test_restyled_full_composer_prefers_theme_package_and_follows_chat_opacity(page: Page, themed):
+    colors = {
+        "--nts-input-bg": "#336699",
+        "--nts-input-text": "#112233",
+        "--nts-button-text": "#445566",
+        "--nts-send-bg": "#224466",
+        "--nts-send-text": "#ffeedd",
+    } if themed else {}
+    page.set_content(_RESTYLED_FULL_COMPOSER)
+    page.add_style_tag(path=ROOT / "static/css/neko-ui.css")
+    page.add_style_tag(path=ROOT / "frontend/react-neko-chat/src/styles.css")
+    if themed:
+        page.add_style_tag(content=ThemePackage(info={}, images={}, light=colors, dark=colors).stylesheet())
+    page.add_script_tag(path=ROOT / "static/theme-manager.js")
+    shell = page.locator(".composer-input-shell")
+    field = page.get_by_placeholder("Say something")
+    tool = page.locator(".composer-tool-btn--music")
+    send = page.locator("#restyled-send")
+    sunken = "background: color-mix(in srgb, var(--nk-surface-sunken) calc(100% * var(--neko-chat-opacity-factor, 1)), transparent);"
+
+    # Night first goes through the old [data-theme="dark"] rules: the restyled scope must still win.
+    for mode in ("light", "dark"):
+        page.evaluate("mode => document.documentElement.dataset.theme = mode", mode)
+        page.evaluate("() => window.NekoUiOpacityPreferences.set('chat', 50)")  # default, factor 1
+        if themed:
+            expect(shell).to_have_css("background-color", "color(srgb 0.2 0.4 0.6)")
+            expect(field).to_have_css("color", "rgb(17, 34, 51)")
+            expect(tool).to_have_css("color", "rgb(68, 85, 102)")
+            assert send.evaluate("el => getComputedStyle(el, '::after').backgroundColor") == "rgb(34, 68, 102)"
+        else:
+            expected = page.evaluate(_RESTYLED_FULL_PROBE, sunken)["background"]
+            assert expected not in ("rgba(0, 0, 0, 0)", "")
+            expect(shell).to_have_css("background-color", expected)
+            expect(field).to_have_css("color", page.evaluate(_RESTYLED_FULL_PROBE, "color: var(--nk-ink);")["color"])
+            expect(tool).to_have_css("color", page.evaluate(_RESTYLED_FULL_PROBE, "color: var(--nk-icon);")["color"])
+            assert "linear-gradient" in send.evaluate("el => getComputedStyle(el, '::after').backgroundImage")
+        # The ice glass of the panel is a gradient, so the whole layer follows the chat opacity.
+        assert page.evaluate("() => getComputedStyle(document.querySelector('footer'), '::before').opacity") == "1"
+        page.evaluate("() => window.NekoUiOpacityPreferences.set('chat', 25)")  # factor 0.5
+        assert page.evaluate("() => getComputedStyle(document.querySelector('footer'), '::before').opacity") == "0.5"
+        if not themed:
+            expect(shell).to_have_css("background-color", page.evaluate(_RESTYLED_FULL_PROBE, sunken)["background"])
+            assert shell.evaluate("el => getComputedStyle(el).backgroundColor") != expected
+
+
 @pytest.fixture
 def theme_settings_app(tmp_path, monkeypatch):
     store = ThemePackageStore(tmp_path)

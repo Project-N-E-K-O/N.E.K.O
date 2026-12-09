@@ -173,6 +173,10 @@ def test_ui_opacity_has_all_surface_adapters_and_no_model_popup_controls() -> No
         ".composer-panel": ("background",),
         ".composer-input-shell": ("background",),
         ".composer-input-shell:focus-within": ("background",),
+        # full 形态换成晴窗 / 星辉以后：面板的冰晶画在 ::before 上整层乘不透明度，输入框外壳的凹底按颜色乘
+        ":root footer.composer-panel.chat-surface-mode-full::before": ("opacity",),
+        ":root footer.composer-panel.chat-surface-mode-full .composer-input-shell": ("background",),
+        ":root footer.composer-panel.chat-surface-mode-full .composer-input-shell:focus-within": ("background",),
         ".compact-chat-surface-frame": (
             "--compact-chat-surface-bg",
             "--compact-chat-capsule-surface-bg",

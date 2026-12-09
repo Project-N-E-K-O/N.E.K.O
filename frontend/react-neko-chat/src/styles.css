@@ -2256,6 +2256,11 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
   border-radius: 0 0 8px 8px;
 }
 
+/* 线描话筒（NekoIcon）默认不显示；换成晴窗 / 星辉样子的形态里自己打开它、藏掉上面 CSS 画的那颗 */
+.audio-message-mic-icon {
+  display: none;
+}
+
 .audio-message-strip {
   display: flex;
   flex: 1 1 100%;
@@ -2975,6 +2980,637 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
   align-items: center;
   justify-content: center;
 }
+
+/* =====================================================================
+   ===== full 形态输入区：晴窗 / 星辉（开始） =====
+   只换样子，结构、类名、行为照旧。
+   - 选择器全部收在 footer.composer-panel.chat-surface-mode-full 里，compact 一个都碰不到。
+     前面多一个 :root 是为了抬一档优先级，压过文件后面那批 [data-theme="dark"] .xxx 的旧夜间规则。
+   - 颜色、圆角、阴影、时长只引用 --nk-*；夜间不另写一套，靠样式库的变量自己换成星辉。
+   - 主题包优先：主题包的 --nts-*（和由它推出来的 --chat-theme-*）接在最前面，没有才落到样式库变量。
+   - 面板和输入框外壳的底照旧乘界面不透明度（--neko-chat-opacity-factor）。
+   - 带 !important 的只有两处，都是因为 templates/chat.html 里有 !important 压着，见各条注释。
+   ===================================================================== */
+
+/* 面板本身：冰晶（没有导航的整页用冰晶，总纲 2.1）。冰晶是渐变，没法按颜色乘透明度，
+   所以画在 ::before 上、整层乘界面不透明度 */
+:root footer.composer-panel.chat-surface-mode-full {
+  background: transparent;
+  isolation: isolate;
+  padding: var(--nk-s-2) var(--nk-s-3) var(--nk-s-3);
+  gap: var(--nk-s-2);
+  color: var(--nk-ink);
+}
+:root footer.composer-panel.chat-surface-mode-full::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--nk-glass-ice);
+  opacity: var(--neko-chat-opacity-factor, 1);
+}
+
+/* ---------- 输入框外壳：凹下去的浅底、22 圆角 ---------- */
+:root footer.composer-panel.chat-surface-mode-full .composer-input-shell {
+  min-height: 0;
+  padding: 0 var(--nk-s-2) 0 var(--nk-s-4);
+  border-radius: var(--nts-radius, var(--nk-r-card));
+  /* 主题包的输入框底（--nts-input-bg 推出来的 --chat-theme-composer-fill，已乘不透明度）优先；没有就是凹下去的那一层 */
+  background: var(--chat-theme-composer-fill, color-mix(in srgb, var(--nk-surface-sunken) calc(100% * var(--neko-chat-opacity-factor, 1)), transparent));
+  border: var(--nk-stroke) solid var(--chat-theme-composer-edge, var(--nk-line));
+  box-shadow: none;
+  transition:
+    border-color var(--nk-t-base) var(--nk-ease),
+    box-shadow var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-base) var(--nk-ease);
+}
+/* 聚焦：和样式库输入框（.nk-field:focus-within）同一种说法。只认打字框聚焦，点工具钮时外壳不亮 */
+:root footer.composer-panel.chat-surface-mode-full .composer-input-shell:focus-within {
+  background: var(--chat-theme-composer-fill, color-mix(in srgb, var(--nk-surface-sunken) calc(100% * var(--neko-chat-opacity-factor, 1)), transparent));
+  box-shadow: none;
+}
+:root footer.composer-panel.chat-surface-mode-full .composer-input-shell:has(> .composer-input:focus) {
+  border-color: var(--nk-primary);
+  box-shadow: 0 0 0 4px var(--nk-primary-soft);
+}
+
+/* ---------- 打字框 ---------- */
+:root footer.composer-panel.chat-surface-mode-full .composer-input-shell > .composer-input {
+  min-height: 62px;
+  padding: var(--nk-s-3) 0 var(--nk-s-1);
+  color: var(--nts-input-text, var(--nk-ink));
+  caret-color: var(--nk-primary-ink);
+  /* 打字框不长高（照现状），字多了在框里滚。滚动时上沿渐隐，不把半行字切在边上；
+     没滚的时候第一行在 12px 内边距下面，不受影响。mask 里的黑只表示「不透明」，不是颜色 */
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 var(--nk-s-3));
+  mask-image: linear-gradient(to bottom, transparent 0, #000 var(--nk-s-3));
+}
+/* 提示文字：界面文字（不是她的话），用「说明」这一档的字。
+   chat.html 的 .composer-input::placeholder { color / font-size … !important } 压着，所以这里也要 !important */
+:root footer.composer-panel.chat-surface-mode-full .composer-input-shell > .composer-input::placeholder {
+  color: var(--nts-input-placeholder, var(--nk-ink-3)) !important;
+  font: var(--nk-type-hint) !important;
+  letter-spacing: var(--nk-type-hint-track);
+  opacity: 1;
+}
+
+/* ---------- 底栏 ---------- */
+:root footer.composer-panel.chat-surface-mode-full .composer-bottom-bar {
+  padding: var(--nk-s-1) 0 var(--nk-s-2);
+  gap: var(--nk-s-2);
+}
+:root footer.composer-panel.chat-surface-mode-full :is(.composer-bottom-tools, .composer-tools-right) {
+  gap: var(--nk-s-1);
+}
+/* 第一颗钮的图标和上面的字对齐（钮 32、图标 22，两边各空 5） */
+:root footer.composer-panel.chat-surface-mode-full .composer-bottom-tools {
+  margin-inline-start: -6px;
+}
+
+/* 分隔：去掉文字竖线「|」，只在「拿东西进来的」（导入图片、截图）和「切模式的」之间留一道细竖线。
+   chat.html 有一条带 ID 和 !important 的 .composer-tool-divider:nth-last-child(2) { display: inline }，
+   所以这两条也得带 ID 和 !important 才盖得住（首页和桌面端，输入区都在 #react-chat-window-shell 里） */
+#react-chat-window-shell footer.composer-panel.chat-surface-mode-full .composer-bottom-tools .composer-tool-divider {
+  display: none !important;
+}
+#react-chat-window-shell footer.composer-panel.chat-surface-mode-full .composer-bottom-tools > .composer-tool-divider:nth-of-type(2) {
+  display: block !important;
+  flex: none;
+  width: 1px;
+  height: 18px;
+  margin: 0 var(--nk-s-1);
+  padding: 0;
+  overflow: hidden;
+  font-size: 0;
+  color: transparent;
+  background: var(--nk-line);
+}
+
+/* ---------- 工具钮：32px 幽灵图标钮 ----------
+   每颗钮带自己的类：composer-tool-btn--image（导入图片）、--screenshot、--choices（选项模式）、
+   --translate（字幕翻译）、--music（点歌）、--props（道具）。图标是 NekoIcon 画的线描 svg，颜色跟 currentColor */
+:root footer.composer-panel.chat-surface-mode-full .composer-tool-btn {
+  position: relative;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--nk-r-row);
+  background: var(--nts-button-bg, transparent);
+  color: var(--nts-button-text, var(--nk-icon));
+  box-shadow: none;
+  transition:
+    background-color var(--nk-t-fast) var(--nk-ease),
+    color var(--nk-t-fast) var(--nk-ease),
+    box-shadow var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+:root footer.composer-panel.chat-surface-mode-full .composer-tool-btn:hover:not(:disabled) {
+  background: var(--nts-button-hover-bg, var(--nk-primary-soft));
+  color: var(--nk-primary-ink);
+}
+:root footer.composer-panel.chat-surface-mode-full .composer-tool-btn:active:not(:disabled) {
+  transform: scale(var(--nk-press));
+}
+:root footer.composer-panel.chat-surface-mode-full .composer-tool-btn:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+/* 锁住时整块外壳半透明（见下），钮自己不再叠一层 0.45 */
+:root footer.composer-panel.chat-surface-mode-full .composer-tool-btn:disabled {
+  opacity: 1;
+  cursor: not-allowed;
+}
+:root footer.composer-panel.chat-surface-mode-full .composer-tool-icon {
+  display: block;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+/* 选项模式、字幕翻译开着时底下那条粗蓝杠不要了；颜色不再按 0.45 / 0.7 / 1 三档淡 */
+:root footer.composer-panel.chat-surface-mode-full :is(.composer-galgame-btn, .composer-translate-btn)::after {
+  content: none;
+}
+:root footer.composer-panel.chat-surface-mode-full .composer-galgame-btn {
+  color: var(--nts-button-text, var(--nk-icon));
+}
+/* 开关型工具开着、道具菜单开着、「···」菜单开着：总纲 2.1 的「保持」——底上染一点主色、主色细边、主色图标，不整颗点亮 */
+:root footer.composer-panel.chat-surface-mode-full :is(.composer-galgame-btn.is-active, .composer-translate-btn.is-active, .composer-emoji-btn.is-active, .composer-overflow-btn.is-active) {
+  background: var(--nk-primary-soft);
+  box-shadow: inset 0 0 0 var(--nk-stroke) var(--nk-primary);
+  color: var(--nk-primary-ink);
+}
+/* 选中了某个道具时，道具钮上是道具本身的图 */
+:root footer.composer-panel.chat-surface-mode-full .composer-emoji-btn > .composer-tool-btn-image {
+  width: 24px;
+  height: 24px;
+}
+:root footer.composer-panel.chat-surface-mode-full .composer-overflow-btn {
+  color: var(--nts-button-text, var(--nk-icon));
+}
+
+/* ---------- 「···」收起菜单：晴空玻璃小弹层 ---------- */
+:root footer.composer-panel.chat-surface-mode-full .composer-overflow-popover {
+  isolation: isolate;
+  gap: 2px;
+  padding: 6px;
+  background: var(--nts-popover-bg, var(--nk-glass-sky));
+  color: var(--nts-popover-text, var(--nk-ink-sky));
+  border: var(--chat-theme-popover-border, var(--nk-stroke) solid var(--nk-line-strong));
+  border-radius: var(--nts-popover-radius, var(--nk-r-card));
+  box-shadow: var(--nk-shadow-2);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  /* 晴空玻璃里的字和图标（同 .nk-glass--sky） */
+  --nk-ink: var(--nk-ink-sky);
+  --nk-ink-2: var(--nk-ink-sky-2);
+  --nk-ink-3: var(--nk-ink-sky-2);
+  --nk-primary-ink: var(--nk-icon);
+}
+:root footer.composer-panel.chat-surface-mode-full .composer-overflow-popover::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+  background: var(--nk-refract) center / cover no-repeat;
+  mix-blend-mode: multiply;
+  opacity: var(--nk-refract-opacity);
+}
+:root footer.composer-panel.chat-surface-mode-full .composer-overflow-popover .composer-tool-btn {
+  color: var(--nts-button-text, var(--nts-popover-text, var(--nk-icon)));
+}
+
+/* ---------- 道具弹层：一条晴空玻璃，里面是她身边那种玻璃圆钮 ---------- */
+:root footer.composer-panel.chat-surface-mode-full .composer-icon-popover {
+  isolation: isolate;
+  gap: 6px;
+  padding: 6px;
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  border-radius: var(--nk-r-popup);
+  background: var(--nk-glass-sky);
+  box-shadow: var(--nk-shadow-2);
+  --nk-ink: var(--nk-ink-sky);
+  --nk-primary-ink: var(--nk-icon);
+}
+:root footer.composer-panel.chat-surface-mode-full .composer-icon-popover::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+  background: var(--nk-refract) center / cover no-repeat;
+  mix-blend-mode: multiply;
+  opacity: var(--nk-refract-opacity);
+}
+:root footer.composer-panel.chat-surface-mode-full .composer-icon-popover .composer-icon-button {
+  top: 0;
+  width: 40px;
+  height: 40px;
+  border: var(--nk-stroke) solid var(--nk-orb-edge);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-glass-raise);
+  box-shadow: var(--nk-shadow-1);
+  color: var(--nk-icon);
+  animation: none;                 /* 原来几颗泡泡上下漂；她身边的圆钮平时不动 */
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  transition:
+    border-color var(--nk-t-fast) var(--nk-ease),
+    background-color var(--nk-t-fast) var(--nk-ease),
+    filter var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+:root footer.composer-panel.chat-surface-mode-full .composer-icon-popover .composer-icon-button::before,
+:root footer.composer-panel.chat-surface-mode-full .composer-icon-popover .composer-icon-button::after {
+  content: none;
+}
+:root footer.composer-panel.chat-surface-mode-full .composer-icon-popover .composer-icon-button:hover:not(:disabled) {
+  border-color: var(--nk-primary);
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring), var(--nk-shadow-1);
+}
+:root footer.composer-panel.chat-surface-mode-full .composer-icon-popover .composer-icon-button:active:not(:disabled) {
+  transform: scale(var(--nk-press));
+}
+:root footer.composer-panel.chat-surface-mode-full .composer-icon-popover .composer-icon-button.is-active {
+  background: var(--nk-primary-soft);
+  border-color: var(--nk-primary);
+  box-shadow: var(--nk-shadow-1);
+}
+:root footer.composer-panel.chat-surface-mode-full .composer-icon-popover .composer-icon-button-image {
+  width: 26px;
+  height: 26px;
+}
+:root footer.composer-panel.chat-surface-mode-full .composer-icon-popover .full-avatar-tool-settings-icon {
+  width: 24px;
+  height: 24px;
+}
+
+/* 选中了道具时右上角那颗小叉 */
+:root footer.composer-panel.chat-surface-mode-full .composer-tool-clear-btn {
+  width: 16px;
+  height: 16px;
+  border: var(--nk-stroke) solid var(--nk-line);
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink-2);
+  box-shadow: var(--nk-shadow-1);
+}
+:root footer.composer-panel.chat-surface-mode-full .composer-tool-clear-btn::before {
+  left: 50%;
+  right: auto;
+  top: 50%;
+  width: 9px;
+  height: 9px;
+  border-radius: 0;
+  transform: translate(-50%, -50%);
+  background: currentColor;
+  -webkit-mask: var(--nk-x-mask) center / contain no-repeat;
+  mask: var(--nk-x-mask) center / contain no-repeat;
+}
+:root footer.composer-panel.chat-surface-mode-full .composer-tool-clear-btn::after {
+  content: none;
+}
+:root footer.composer-panel.chat-surface-mode-full .composer-tool-clear-btn:hover {
+  background: var(--nk-surface-solid);
+  color: var(--nk-danger);
+  transform: none;
+  box-shadow: var(--nk-shadow-1);
+}
+
+/* ---------- 发送钮：40px 圆。能发时整颗点亮、里面肉垫；不能发时玻璃底、细边、淡色肉垫 ----------
+   点亮的那一层画在 ::after 上，同一颗钮淡进来，不换元素。主题包给了发送钮的底（--nts-send-bg）和
+   字色（--nts-send-text）时用主题包的；肉垫的形状是样式库的 --nk-paw-mask */
+:root footer.composer-panel.chat-surface-mode-full .composer-send-actions {
+  gap: var(--nk-s-1);
+}
+:root footer.composer-panel.chat-surface-mode-full .send-button-circle {
+  position: relative;
+  isolation: isolate;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-glass-raise);
+  box-shadow: inset 0 0 0 var(--nk-stroke) var(--nk-line);
+  opacity: 1;                       /* 原来是把点亮的钮整颗变成 0.4 透明 */
+  transform: none;
+  transition:
+    box-shadow var(--nk-t-base) var(--nk-ease),
+    filter var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+:root footer.composer-panel.chat-surface-mode-full .send-button-circle::after {
+  content: "";
+  display: block;                   /* 公共规则的 .send-button-circle[type="submit"]::after 默认 display:none、还带一个纸飞机的 clip-path */
+  clip-path: none;
+  width: auto;
+  height: auto;
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--nts-send-bg, var(--nk-lit));
+  opacity: 0;
+  transition: opacity var(--nk-t-lit) var(--nk-ease);
+}
+:root footer.composer-panel.chat-surface-mode-full .send-button-paw {
+  display: block;
+  width: 20px;
+  height: 20px;
+  background-color: var(--nk-ink-3);
+  opacity: .5;
+  pointer-events: none;
+  -webkit-mask: var(--nk-paw-mask) center / contain no-repeat;
+  mask: var(--nk-paw-mask) center / contain no-repeat;
+  transition:
+    background-color var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-base) var(--nk-ease);
+}
+:root footer.composer-panel.chat-surface-mode-full .send-button-circle:not(:disabled) {
+  box-shadow: inset 0 0 0 var(--nk-stroke) transparent, var(--nk-lit-shadow), var(--nk-lit-glow);
+}
+:root footer.composer-panel.chat-surface-mode-full .send-button-circle:not(:disabled)::after {
+  opacity: 1;
+}
+:root footer.composer-panel.chat-surface-mode-full .send-button-circle:not(:disabled) .send-button-paw {
+  background-color: var(--nts-send-text, var(--nk-on-lit-mark));
+  opacity: 1;
+  filter: drop-shadow(0 1px 1.5px color-mix(in srgb, var(--nk-on-lit-mark-shadow) 30%, transparent));
+}
+:root footer.composer-panel.chat-surface-mode-full .send-button-circle:not(:disabled):hover {
+  transform: none;
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring), var(--nk-lit-shadow), var(--nk-lit-glow);
+}
+:root footer.composer-panel.chat-surface-mode-full .send-button-circle:not(:disabled):active {
+  transform: scale(var(--nk-press));
+  box-shadow: var(--nk-press-glow, 0 0 0 0 transparent), var(--nk-lit-shadow), var(--nk-lit-glow);
+}
+:root footer.composer-panel.chat-surface-mode-full .send-button-circle:disabled {
+  transform: none;
+}
+:root footer.composer-panel.chat-surface-mode-full .send-button-circle:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+}
+
+/* ---------- 附件缩略图 ---------- */
+:root footer.composer-panel.chat-surface-mode-full .composer-attachments {
+  gap: var(--nk-s-2);
+  max-height: none;
+  padding: 2px 2px var(--nk-s-1);
+  scrollbar-color: var(--nk-line-strong) transparent;
+}
+:root footer.composer-panel.chat-surface-mode-full .composer-attachment-card {
+  width: 64px;
+  height: 64px;
+  border: var(--nk-stroke) solid var(--nk-line);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-solid);
+  box-shadow: var(--nk-shadow-1);
+}
+/* 小圆叉：悬停这张图（或键盘进到这张图）时才显出来 */
+:root footer.composer-panel.chat-surface-mode-full .composer-attachment-remove {
+  top: 4px;
+  right: 4px;
+  width: 20px;
+  height: 20px;
+  border: var(--nk-stroke) solid var(--nk-line);
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink-2);
+  box-shadow: var(--nk-shadow-1);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  opacity: 0;
+  transform: scale(.85);
+  transition:
+    opacity var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease),
+    color var(--nk-t-fast) var(--nk-ease);
+}
+:root footer.composer-panel.chat-surface-mode-full .composer-attachment-card:is(:hover, :focus-within) .composer-attachment-remove {
+  opacity: 1;
+  transform: none;
+}
+:root footer.composer-panel.chat-surface-mode-full .composer-attachment-remove::before {
+  left: 50%;
+  right: auto;
+  top: 50%;
+  width: 10px;
+  height: 10px;
+  border-radius: 0;
+  transform: translate(-50%, -50%);
+  background: currentColor;
+  -webkit-mask: var(--nk-x-mask) center / contain no-repeat;
+  mask: var(--nk-x-mask) center / contain no-repeat;
+}
+:root footer.composer-panel.chat-surface-mode-full .composer-attachment-remove::after {
+  content: none;
+}
+:root footer.composer-panel.chat-surface-mode-full .composer-attachment-remove:hover:not(:disabled) {
+  background: var(--nk-surface-solid);
+  color: var(--nk-danger);
+  transform: none;
+}
+:root footer.composer-panel.chat-surface-mode-full .composer-attachment-remove:disabled {
+  opacity: 0;
+}
+
+/* ---------- 选项：外壳里的几行浅底胶囊，前面小圆里 A / B / C ---------- */
+:root footer.composer-panel.chat-surface-mode-full .composer-galgame-options {
+  counter-reset: fc-option;
+  gap: 6px;
+  margin: var(--nk-s-1) 0;
+}
+:root footer.composer-panel.chat-surface-mode-full .composer-galgame-option {
+  counter-increment: fc-option;
+  gap: var(--nk-s-2);
+  min-height: 34px;
+  padding: 4px var(--nk-s-3) 4px 5px;
+  border: var(--nk-stroke) solid var(--nk-line);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-2);
+  color: var(--nk-ink);
+  font: var(--nk-fw-text) var(--nk-fs-sm)/1.4 var(--nk-font);
+  letter-spacing: var(--nk-track);
+  transition:
+    border-color var(--nk-t-fast) var(--nk-ease),
+    background-color var(--nk-t-fast) var(--nk-ease),
+    filter var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+:root footer.composer-panel.chat-surface-mode-full .composer-galgame-option:hover:not(:disabled) {
+  background: var(--nk-surface-2);
+  border-color: var(--nk-primary);
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring);
+}
+:root footer.composer-panel.chat-surface-mode-full .composer-galgame-option:active:not(:disabled) {
+  transform: scale(var(--nk-press));
+}
+:root footer.composer-panel.chat-surface-mode-full .composer-galgame-option:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+}
+:root footer.composer-panel.chat-surface-mode-full :is(.composer-galgame-option:disabled, .composer-galgame-option.is-placeholder) {
+  opacity: .6;
+}
+/* 字母：原来写的是「A.」，这里不认它的字，按第几个选项画 A / B / C（宿主给的标签一直就是按顺序的 A、B、C）；
+   读屏本来就不读那个标签（aria-hidden） */
+:root footer.composer-panel.chat-surface-mode-full .composer-galgame-option-label {
+  display: none;
+}
+:root footer.composer-panel.chat-surface-mode-full .composer-galgame-option::before {
+  content: counter(fc-option, upper-alpha);
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink);
+  font: 500 var(--nk-fs-xs)/1 var(--nk-font);
+  letter-spacing: 0;
+}
+:root footer.composer-panel.chat-surface-mode-full .composer-galgame-option-text {
+  font-size: inherit;
+  line-height: 1.4;
+}
+
+/* ---------- 录语音消息：和 compact 同一套零件（只换颜色变量和几处形状） ---------- */
+:root footer.composer-panel.chat-surface-mode-full .audio-message-composer {
+  --audio-ink: var(--nk-ink);
+  --audio-muted: var(--nk-ink-3);
+  --audio-outline: var(--nk-line);
+  --audio-surface: var(--nk-surface-sunken);
+  --audio-hover: var(--nk-primary-soft);
+  --audio-action: var(--nk-lit);
+  --audio-action-hover: var(--nk-lit);
+  --audio-progress: var(--nk-primary-ink);
+  --audio-recording: var(--nk-danger);
+}
+:root footer.composer-panel.chat-surface-mode-full .audio-message-composer .audio-message-mic {
+  border-radius: var(--nk-r-row);
+  color: var(--nts-button-text, var(--nk-icon));
+}
+:root footer.composer-panel.chat-surface-mode-full .audio-message-composer .audio-message-mic:hover:not(:disabled) {
+  color: var(--nk-primary-ink);
+}
+/* 话筒换成和工具钮同一套线描（CSS 画的那颗藏掉） */
+:root footer.composer-panel.chat-surface-mode-full .audio-message-mic-glyph {
+  display: none;
+}
+:root footer.composer-panel.chat-surface-mode-full .audio-message-mic-icon {
+  display: block;
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+:root footer.composer-panel.chat-surface-mode-full .audio-message-strip {
+  min-height: 48px;
+  gap: var(--nk-s-2);
+  padding: 6px;
+  border: var(--nk-stroke) solid var(--nk-line);
+  border-radius: var(--nk-r-card);
+  font: var(--nk-fw-text) var(--nk-fs-sm)/1.4 var(--nk-font);
+}
+:root footer.composer-panel.chat-surface-mode-full .audio-message-strip .audio-message-cancel {
+  order: -1;
+  width: 32px;
+  min-height: 32px;
+  height: 32px;
+  margin-inline-start: 0;
+  border-radius: var(--nk-r-pill);
+}
+:root footer.composer-panel.chat-surface-mode-full .audio-message-strip .audio-message-cancel::before {
+  width: 14px;
+  height: 14px;
+  border-radius: 0;
+  background: currentColor;
+  -webkit-mask: var(--nk-x-mask) center / contain no-repeat;
+  mask: var(--nk-x-mask) center / contain no-repeat;
+  transform: translate(-50%, -50%);
+}
+:root footer.composer-panel.chat-surface-mode-full .audio-message-strip .audio-message-cancel::after {
+  content: none;
+}
+:root footer.composer-panel.chat-surface-mode-full .audio-message-clock {
+  font: 500 var(--nk-fs-sm)/1 var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+}
+:root footer.composer-panel.chat-surface-mode-full .audio-message-recording-dot {
+  width: 8px;
+  height: 8px;
+}
+:root footer.composer-panel.chat-surface-mode-full .audio-message-track {
+  height: 4px;
+  background: var(--nk-groove);
+}
+:root footer.composer-panel.chat-surface-mode-full .audio-message-track > span {
+  background: var(--nk-lit);
+}
+:root footer.composer-panel.chat-surface-mode-full .audio-message-strip :is(.audio-message-stop, .audio-message-send) {
+  min-height: 32px;
+  height: 32px;
+  padding: 0 var(--nk-s-3);
+  margin-inline-start: auto;
+  border-radius: var(--nk-r-pill);
+  color: var(--nk-on-lit);
+  font-weight: 500;
+  box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
+}
+:root footer.composer-panel.chat-surface-mode-full .audio-message-strip :is(.audio-message-stop, .audio-message-send):hover:not(:disabled) {
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring), var(--nk-lit-shadow), var(--nk-lit-glow);
+}
+:root footer.composer-panel.chat-surface-mode-full .audio-message-strip .audio-message-play {
+  color: var(--nk-primary-ink);
+  border-radius: var(--nk-r-pill);
+}
+:root footer.composer-panel.chat-surface-mode-full .audio-message-composer button:focus-visible {
+  outline-color: var(--nk-primary-ink);
+}
+/* 录音时外壳让出来 */
+:root footer.composer-panel.chat-surface-mode-full .composer-input-shell:has(.audio-message-composer[data-audio-message-active="true"]) {
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+
+/* ---------- 锁住：整块半透明、不响应悬停、光标是禁止 ----------
+   录语音消息时组件也会把打字框设成禁用，那不是锁住，排除掉 */
+:root footer.composer-panel.chat-surface-mode-full .composer-input-shell:has(> .composer-input:disabled):not(:has(.audio-message-composer[data-audio-message-active="true"])) {
+  opacity: .55;
+  cursor: not-allowed;
+}
+:root footer.composer-panel.chat-surface-mode-full .composer-input-shell > .composer-input:disabled {
+  cursor: not-allowed;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root footer.composer-panel.chat-surface-mode-full,
+  :root footer.composer-panel.chat-surface-mode-full *,
+  :root footer.composer-panel.chat-surface-mode-full *::before,
+  :root footer.composer-panel.chat-surface-mode-full *::after {
+    transition-duration: 0s !important;
+  }
+}
+/* ===== full 形态输入区：晴窗 / 星辉（结束） ===== */
 
 .composer-icon-popover {
   position: absolute;
