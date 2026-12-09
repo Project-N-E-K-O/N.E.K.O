@@ -358,3 +358,40 @@ it('clears the unknown warning when reload confirms the requested unbind', async
   expect(container.textContent).not.toContain('The result is not confirmed')
   expect(container.textContent).not.toContain('The change could not be completed')
 })
+
+it('switches between slots and usage tabs via tablist controls and collapses low-frequency notes by default', async () => {
+  const container = await mount()
+  const slotsTab = container.querySelector('#model-api-tab-slots') as HTMLButtonElement
+  const usageTab = container.querySelector('#model-api-tab-usage') as HTMLButtonElement
+  expect(slotsTab.getAttribute('aria-selected')).toBe('true')
+  expect(usageTab.getAttribute('aria-selected')).toBe('false')
+  const disclosures = [...container.querySelectorAll<HTMLDetailsElement>('.guide-disclosure')]
+  expect(disclosures.length).toBe(2)
+  expect(disclosures.every((el) => !el.open)).toBe(true)
+
+  usageTab.click()
+  await flush()
+  expect(slotsTab.getAttribute('aria-selected')).toBe('false')
+  expect(usageTab.getAttribute('aria-selected')).toBe('true')
+
+  usageTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
+  await flush()
+  expect(slotsTab.getAttribute('aria-selected')).toBe('true')
+})
+
+it('collapses advanced dialog settings when defaults apply and auto-expands when editing custom overrides', async () => {
+  await mount()
+  await clickText('Edit')
+  const defaultDetails = document.querySelector<HTMLDetailsElement>('.dialog-advanced')
+  expect(defaultDetails?.open).toBe(false)
+
+  await clickText('Cancel')
+  api.listModelSlots.mockResolvedValue({
+    schema_version: 1,
+    slots: [{ ...structuredClone(saved), timeout_seconds: 120, defaults: { max_output_tokens: 2048 } }],
+  })
+  await clickText('Refresh')
+  await clickText('Edit')
+  const customDetails = document.querySelector<HTMLDetailsElement>('.dialog-advanced')
+  expect(customDetails?.open).toBe(true)
+})
