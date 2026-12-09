@@ -1180,6 +1180,7 @@ const messages: PowerMessages = {
     repairPrStarted: '사역마가 원래 작업 트리에서 수정을 계속합니다.',
     confirmPrUpdate: '기존 PR로 푸시 확인',
     updatePr: '기존 PR로 푸시',
+    prUnchanged: '기존 PR에 푸시할 새 변경 사항이 없습니다.',
     updatedPr: '브랜치 {branch}에 푸시하여 기존 PR을 업데이트했습니다.',
     stopPrWaiting: '대기를 중지하고 작업 트리 유지',
     keep: '직접 처리',

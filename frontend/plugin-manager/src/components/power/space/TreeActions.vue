@@ -178,7 +178,7 @@ function landed(result: Landing, state: string, updatedPr = false): string {
       told.push(t('power.trees.pendingDelivery', { branch: result.branch || '', detail: result.detail || '—' }))
     } else if (result.pr_url) {
       const key = updatedPr
-        ? (result.status === 'unchanged' ? 'power.trees.unchanged' : 'power.trees.updatedPr')
+        ? (result.status === 'unchanged' ? 'power.trees.prUnchanged' : 'power.trees.updatedPr')
         : 'power.trees.landedPr'
       told.push(t(key, { branch: result.branch || '' }))
     } else if (result.branch) {

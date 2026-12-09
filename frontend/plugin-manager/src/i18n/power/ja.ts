@@ -1180,6 +1180,7 @@ const messages: PowerMessages = {
     repairPrStarted: '使い魔は元の作業ツリーで修正を続けます。',
     confirmPrUpdate: '元の PR へのプッシュを確認',
     updatePr: '元の PR にプッシュ',
+    prUnchanged: '元の PR にプッシュする新しい変更はありません。',
     updatedPr: 'ブランチ {branch} にプッシュし、元の PR を更新しました。',
     stopPrWaiting: '待機をやめて作業ツリーを保持',
     keep: '自分で対応する',

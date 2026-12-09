@@ -326,7 +326,7 @@ describe('the worktrees of a project that wait for the user', () => {
     expect(api.listWorktrees).toHaveBeenCalledTimes(2)
   })
 
-  it('continues a failing PR from the worktree list and only pushes after confirmation', async () => {
+  it.each(['landed', 'unchanged'] as const)('continues a failing PR with a confirmed %s update', async status => {
     const prUrl = 'https://github.com/example/app/pull/9'
     const prTarget = { remote: 'origin', base_branch: 'main', repository: 'github.com/example/app' }
     const reviewing = tree({ state: 'pr_open', reason: 'pr_checks_failed', pr_url: prUrl, pr_target: prTarget })
@@ -335,7 +335,7 @@ describe('the worktrees of a project that wait for the user', () => {
       .mockResolvedValue({ worktrees: [{ ...reviewing, reason: '' }] })
     api.repairWorktreePr.mockResolvedValue({ success: true })
     api.landWorktree.mockResolvedValue({
-      status: 'landed', files: [], more: 0, conflicts: [], resolving: false, detail: '',
+      status, files: [], more: 0, conflicts: [], resolving: false, detail: '',
       pr_url: prUrl, branch: 'nekopower/t1',
     })
 
@@ -352,6 +352,10 @@ describe('the worktrees of a project that wait for the user', () => {
     expect(api.landWorktree).toHaveBeenCalledWith(reviewing.id, { strategy: 'update_pr' })
     expect(byTest('tree-repair-pr')).toBeNull()
     expect(byTest('tree-pr-link')?.getAttribute('href')).toBe(prUrl)
+    const message = status === 'unchanged'
+      ? words.trees.prUnchanged
+      : words.trees.updatedPr.replace('{branch}', 'nekopower/t1')
+    expect(byTest('tree-note')?.textContent).toContain(message)
   })
 
   it('keeps the PR link and stop action available outside the familiar board', async () => {

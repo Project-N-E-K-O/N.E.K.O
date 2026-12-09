@@ -1187,6 +1187,7 @@ const messages = {
     repairPrStarted: 'The familiar will continue in the original worktree.',
     confirmPrUpdate: 'Confirm push to the existing PR',
     updatePr: 'Push to existing PR',
+    prUnchanged: 'There are no new changes to push to the PR.',
     updatedPr: 'Updated the pull request on branch {branch}.',
     stopPrWaiting: 'Stop waiting and keep the worktree',
     keep: 'Handle it myself',

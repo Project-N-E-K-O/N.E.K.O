@@ -2596,10 +2596,14 @@ class WorktreeManager:
         prechecked_live_remote = False
         if expected_pr_head:
             pending_for_target = pending_branch_saved == target_branch and pending_push_target_saved == push_target
-            known_tips = {recorded_remote_oid}
+            known_remote_tips = {recorded_remote_oid}
             if pending_for_target and pending_commit_saved:
-                known_tips.add(pending_commit_saved)
-            if not owns_existing or existing_tip not in known_tips or expected_pr_head not in known_tips:
+                known_remote_tips.add(pending_commit_saved)
+            previous_local_tip = str(delivery.get("pending_previous_commit") or "") if pending_for_target else ""
+            if (
+                not owns_existing or existing_tip not in (known_remote_tips | {previous_local_tip})
+                or expected_pr_head not in known_remote_tips
+            ):
                 return MergeResult(
                     "failed", skipped=result.skipped, branch=target_branch, remote=remote_name,
                     detail="the pull request branch changed outside this worktree; its changes are kept locally",
@@ -3014,6 +3018,7 @@ class WorktreeManager:
                 if unused_pending_branch:
                     cleaned_delivery.pop("pending_branch", None)
                     cleaned_delivery.pop("pending_commit", None)
+                    cleaned_delivery.pop("pending_previous_commit", None)
                     cleaned_delivery.pop("pending_push_target", None)
                     cleaned_delivery.pop("pending_pr", None)
                 try:
@@ -3245,6 +3250,11 @@ class WorktreeManager:
             "pending_push_target": push_target if remote_name else "",
             **({"pending_pr": True} if pending_after_push else {}),
         }
+        if expected_pr_head:
+            # A retry can replace an earlier pending intent before the new ref is installed.
+            # Preserve proof of the current local tip and the independently verified remote tip.
+            intent_delivery["pending_previous_commit"] = existing_tip
+            intent_delivery["pushed_targets"] = {**pushed_targets, push_target: expected_pr_head}
         try:
             await _to_the_end(asyncio.to_thread(_note_delivery, common, worktree.path, intent_delivery))
         except OSError as exc:

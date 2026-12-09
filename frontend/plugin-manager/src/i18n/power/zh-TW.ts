@@ -1180,6 +1180,7 @@ const messages: PowerMessages = {
     repairPrStarted: '使魔會回到原工作樹繼續修。',
     confirmPrUpdate: '確認推送到原 PR',
     updatePr: '推送到原 PR',
+    prUnchanged: '原 PR 沒有需要推送的新變更。',
     updatedPr: '已推送到分支 {branch}，原 PR 已更新。',
     stopPrWaiting: '停止等待並保留工作樹',
     keep: '我自己處理',

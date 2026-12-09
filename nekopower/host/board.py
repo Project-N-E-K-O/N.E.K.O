@@ -521,7 +521,7 @@ def card_of(
                 "kind": tree_kind or "git",
                 "rounds": tree.rounds, "checks": tree.checks, "conflicts": list(tree.conflicts),
                 "reason": tree.reason, "project_dir": tree.project_dir, "commission_id": tree.commission_id,
-                **({"pr_target": target} if (target := tree.pr_target()) else {}),
+                **tree.pr_details(),
             }
             if tree is not None
             else None

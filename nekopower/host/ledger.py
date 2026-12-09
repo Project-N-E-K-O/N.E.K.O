@@ -1761,6 +1761,13 @@ class Tree:
             return None
         return {"remote": self.pr_remote, "base_branch": self.pr_base_branch, "repository": self.pr_repository}
 
+    def pr_details(self) -> dict[str, Any]:
+        """Return the delivery target and PR link shown on worktree and familiar cards."""
+        return {
+            **({"pr_target": target} if (target := self.pr_target()) else {}),
+            **({"pr_url": self.pr_url} if self.state in (TREE_WAITING_FOR_PR, "held", "unlanded") and self.pr_url else {}),
+        }
+
     def to_json(self) -> dict[str, Any]:
         """Return it as a page shows it."""
         return {
@@ -1779,8 +1786,7 @@ class Tree:
             "reason": self.reason,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
-            **({"pr_target": target} if (target := self.pr_target()) else {}),
-            **({"pr_url": self.pr_url} if self.state in (TREE_WAITING_FOR_PR, "held", "unlanded") and self.pr_url else {}),
+            **self.pr_details(),
         }
 
 

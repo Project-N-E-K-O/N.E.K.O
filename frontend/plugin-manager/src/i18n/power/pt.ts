@@ -1180,6 +1180,7 @@ const messages: PowerMessages = {
     repairPrStarted: 'O familiar continuará na árvore de trabalho original.',
     confirmPrUpdate: 'Confirmar envio ao PR existente',
     updatePr: 'Enviar ao PR existente',
+    prUnchanged: 'Não há novas alterações para enviar ao PR.',
     updatedPr: 'O PR existente foi atualizado pelo branch {branch}.',
     stopPrWaiting: 'Parar de esperar e manter a árvore de trabalho',
     keep: 'Eu mesmo cuido',
