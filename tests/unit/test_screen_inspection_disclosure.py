@@ -22,6 +22,11 @@ def test_single_tool_description_fits_builtin_length(language):
     tool = tools[0]
     assert len(tool.description) <= len(RECALL_MEMORY_TOOL_DESCRIPTION[language])
     assert tool.description == TEXT["overview"][language]
+    props = tool.parameters["properties"]
+    assert props["snapshot_id"]["description"] == TEXT["param_snapshot_id"][language]
+    assert props["window_id"]["description"] == TEXT["param_window_id"][language]
+    assert props["region"]["description"] == TEXT["param_region"][language]
+    assert all(props[key]["description"].strip() for key in ("snapshot_id", "window_id", "region"))
     # Complete serialized schema, not just the headline, stays small.
     assert len(json.dumps(tool.to_openai_chat(), ensure_ascii=False)) < 800
     assert tool.parameters["required"] == []
@@ -57,7 +62,7 @@ async def test_single_registered_entry_reads_window_and_original_region():
 
 @pytest.mark.parametrize("arguments", [
     [], "window", {"snapshot_id": "old"}, {"window_id": "window:9"},
-    {"region": [0, 0, 1, 1]}, {"operation": "overview"},
+    {"window_id": "window:9", "region": [0, 0, 1, 1]}, {"operation": "overview"},
     {"snapshot_id": "old", "window_id": "window:9", "region": [0, 0, 1, 1]},
 ])
 async def test_incomplete_or_ambiguous_arguments_never_capture(arguments):
@@ -66,6 +71,80 @@ async def test_incomplete_or_ambiguous_arguments_never_capture(arguments):
     assert result["output"]["reason"] == "invalid_request"
     assert "{}" in result["output"]["guidance"]
     assert not calls
+
+
+@pytest.mark.parametrize("region", [
+    [0.8, 0, 0.2, 1],
+    [0, 0.9, 1, 0.1],
+    [0, 0, 2, 1],
+    [0.5, 0.5, 0.5, 1],
+    "bottom-right",
+    [True, 0, 1, 1],
+    [float("nan"), 0, 1, 1],
+    [0, 0, 1],
+])
+async def test_malformed_first_call_region_never_captures(region):
+    """Malformed first-call regions are rejected before triggering any desktop capture."""
+    manager, calls = fixture()
+    result = await screen.read_screen(manager, {"region": region})
+    assert result["is_error"] is True
+    assert result["output"]["reason"] == "invalid_region"
+    assert "{}" in result["output"]["guidance"]
+    assert not calls
+
+
+@pytest.mark.parametrize("arguments", [
+    {"region": [0, 0, 1, 1]},
+    {"region": [0.005, 0.0, 0.995, 1.0]},
+    {"snapshot_id": "", "window_id": "", "region": [0, 0, 1, 1]},
+])
+async def test_first_call_full_frame_region_captures_overview(arguments):
+    """A first-call full-frame region maps cleanly to an overview capture."""
+    manager, calls = fixture()
+    result = await screen.read_screen(manager, arguments)
+    assert not result.get("is_error")
+    assert result["output"]["kind"] == "overview"
+    assert result["output"]["windows"]
+    assert len(result["images"]) == 1
+    assert [call["operation"] for call in calls] == ["overview"]
+
+
+async def test_first_call_subframe_region_captures_and_crops_with_windows():
+    """A first-call sub-frame region captures overview, crops original pixels, and keeps windows."""
+    manager, calls = fixture()
+    result = await screen.read_screen(manager, {"region": [0.5, 0.5, 1, 1]})
+    assert not result.get("is_error")
+    assert result["output"]["kind"] == "region"
+    assert result["output"]["original_size"] == [1280, 720]
+    assert result["output"]["region"] == [0.5, 0.5, 1, 1]
+    assert result["output"]["parent_snapshot_id"] is None
+    assert result["output"]["windows"]
+    assert [call["operation"] for call in calls] == ["overview"]
+
+    # Returned snapshot still supports window follow-up using the captured window list.
+    window = await screen.read_screen(manager, {
+        "snapshot_id": result["output"]["snapshot_id"], "window_id": "window:9",
+    })
+    assert not window.get("is_error")
+    assert window["output"]["kind"] == "window"
+    assert [call["operation"] for call in calls] == ["overview", "window"]
+
+
+async def test_first_call_subframe_region_rechecks_owner_after_decode(monkeypatch):
+    """Turn replacement during decode in overview_region aborts without publishing pixels."""
+    manager, _calls = fixture()
+    real_decode = screen.decode_image
+
+    def decode_then_replace(data_url):
+        image = real_decode(data_url)
+        manager.current_speech_id = "replacement-turn"
+        return image
+
+    monkeypatch.setattr(screen, "decode_image", decode_then_replace)
+    result = await screen.read_screen(manager, {"region": [0.5, 0.5, 1, 1]})
+    assert result["is_error"] is True
+    assert result["output"]["reason"] == "superseded"
+    assert result["images"] == []
 
 
 async def test_continuation_keeps_permissions_and_turn_expiry():
@@ -498,3 +577,89 @@ async def test_builtin_screen_is_lookup_without_reclassifying_a_plugin(source):
     manager._turn_acted_through_tools = False
     await manager._on_tool_call(ToolCall(call_id='read', name='read_current_screen', arguments={}))
     assert manager._turn_acted_through_tools is (source != 'builtin')
+
+
+@pytest.mark.parametrize("provider_type,api_protocol,base_url,expect_builtin_screen", [
+    ("free", "", "https://www.lanlan.tech/text/v1", False),
+    ("", "free", "https://www.lanlan.tech/text/v1", False),
+    ("free", "free", "https://www.lanlan.app/text/v1", True),
+    ("openai", "openai", "https://api.openai.com/v1", True),
+    ("custom", "", "https://www.lanlan.tech/text/v1", True),
+])
+def test_mainland_free_route_withholds_builtin_screen_tool_only(
+    provider_type, api_protocol, base_url, expect_builtin_screen,
+):
+    """Mainland free route omits built-in read_current_screen while keeping other tools and plugins."""
+    from main_logic.tool_calling import ToolDefinition
+
+    client = _client(handler=lambda _call: None)
+    client.provider_type = provider_type
+    client.api_protocol = api_protocol
+    client.base_url = base_url
+    builtin_screen = screen.build_tools(SimpleNamespace(user_language="zh"))[0]
+    recall = ToolDefinition(name="recall_memory", description="recall", parameters={})
+    plugin_screen = ToolDefinition(
+        name="read_current_screen",
+        description="plugin screen",
+        parameters={},
+        metadata={"source": "plugin"},
+    )
+
+    client._tool_definitions = [builtin_screen, recall]
+    names = [t.name for t in client._request_tool_definitions()]
+    assert ("read_current_screen" in names) is expect_builtin_screen
+    assert "recall_memory" in names
+    payload_names = [t["function"]["name"] for t in (client._openai_tools_payload() or [])]
+    assert payload_names == names
+    assert len(client._tool_definitions) == 2
+
+    # A plugin-owned tool sharing the name is never withheld by the builtin filter.
+    client._tool_definitions = [plugin_screen]
+    assert [t.name for t in client._request_tool_definitions()] == ["read_current_screen"]
+    assert client.has_tools() is True
+
+
+async def test_failed_screen_result_stays_readable_across_later_turns(monkeypatch):
+    """Historical screen errors (e.g. disabled) are not projected into misleading released receipts."""
+    from main_logic.tool_calling import ToolResult
+    from tests.unit.test_offline_turn_cancellation_e2e import _text
+    from utils.llm_client import HumanMessage, LLMStreamChunk
+    from utils.llm_client.messages import _normalize_messages
+
+    monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", lambda: None)
+
+    async def handler(call):
+        return ToolResult(
+            call_id=call.call_id,
+            name=call.name,
+            output={"status": "unavailable", "reason": "disabled", "message": "Privacy Mode is on"},
+            is_error=True,
+        )
+
+    client = _client(handler=handler, cap=2)
+    client._tool_definitions = screen.build_tools(SimpleNamespace(user_language="en"))
+    client.script = [
+        [LLMStreamChunk(content="", finish_reason="tool_calls", tool_call_deltas=[{
+            "index": 0, "id": "screen-err", "type": "function",
+            "function": {"name": "read_current_screen", "arguments": "{}"},
+        }])],
+        [_text("Privacy Mode is on"), _text("", "stop")],
+    ]
+    await client.stream_text("What is on my screen?")
+
+    tool_msg = next(
+        m for m in client._conversation_history
+        if isinstance(m, dict) and m.get("role") == "tool"
+    )
+    assert json.loads(tool_msg["content"])["reason"] == "disabled"
+
+    next_turn_view = client._dialog_messages_for_provider(
+        list(client._conversation_history) + [HumanMessage(content="Can you see now?")]
+    )
+    projected_tool = next(
+        m for m in next_turn_view
+        if isinstance(m, dict) and m.get("role") == "tool"
+    )
+    assert json.loads(projected_tool["content"])["reason"] == "disabled"
+    assert json.loads(projected_tool["content"])["status"] == "unavailable"
+    assert all("metadata" not in m for m in _normalize_messages(next_turn_view))

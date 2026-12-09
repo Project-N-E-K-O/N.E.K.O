@@ -1484,13 +1484,26 @@ class ChatAnthropic:
                 pass
         return payload
 
-    def _can_retry_without_cache_control(self, payload: dict[str, Any], exc: BaseException) -> bool:
+    def _can_retry_without_cache_control(
+        self,
+        payload: dict[str, Any],
+        exc: BaseException,
+        *,
+        claim_probe: bool = True,
+    ) -> bool:
         # Decide from the actual sent payload rather than the instance flag so
         # concurrent in-flight requests carrying cache_control all recover cleanly.
         if not _has_anthropic_cache_control(payload):
             return False
         if _is_cache_control_rejection(exc):
             return True
+        if not self._eligible_for_generic_cache_probe(exc):
+            return False
+        if claim_probe:
+            self._cache_control_probed = True
+        return True
+
+    def _eligible_for_generic_cache_probe(self, exc: BaseException) -> bool:
         # Third-party Anthropic-protocol gateways may reject cache_control with a
         # generic 400/422 body (e.g. "invalid request body") without naming the
         # field. Allow a single probe retry on non-official endpoints; if the
@@ -1531,16 +1544,34 @@ class ChatAnthropic:
             )
         ):
             return False
-        self._cache_control_probed = True
         return True
+
+    def _plan_cache_fallback_retry(
+        self,
+        payload: dict[str, Any],
+        exc: BaseException,
+        *,
+        claim_probe: bool = True,
+    ) -> tuple[dict[str, Any], str, bool] | None:
+        """Plan a cache downgrade retry and report whether it needs the one generic-400 probe."""
+        if _has_anthropic_cache_scope(payload) and _is_cache_scope_rejection(exc):
+            return _strip_anthropic_cache_scope(payload), "scope", False
+        if not _has_anthropic_cache_control(payload):
+            return None
+        if _is_cache_control_rejection(exc):
+            return _strip_anthropic_cache_control(payload), "all", False
+        if self._eligible_for_generic_cache_probe(exc):
+            if claim_probe:
+                self._cache_control_probed = True
+            return _strip_anthropic_cache_control(payload), "all", True
+        return None
 
     def _cache_fallback_retry(self, payload: dict[str, Any], exc: BaseException) -> tuple[dict[str, Any], str] | None:
         """Downgrade ``cache_control.scope`` first on scope-only 400s, else strip all markers."""
-        if _has_anthropic_cache_scope(payload) and _is_cache_scope_rejection(exc):
-            return _strip_anthropic_cache_scope(payload), "scope"
-        if self._can_retry_without_cache_control(payload, exc):
-            return _strip_anthropic_cache_control(payload), "all"
-        return None
+        planned = self._plan_cache_fallback_retry(payload, exc, claim_probe=True)
+        if planned is None:
+            return None
+        return planned[0], planned[1]
 
     def _record_cache_downgrade(self, mode: str) -> None:
         if mode == "scope":
@@ -1759,23 +1790,31 @@ class ChatAnthropic:
                         self._record_cache_downgrade(downgrade_mode)
                     break
                 except Exception as exc:
-                    probed = getattr(self, "_cache_control_probed", False)
-                    fallback = self._cache_fallback_retry(payload, exc) if not yielded_any else None
-                    if fallback is not None and before_cache_retry is not None:
-                        # The one generic-400 probe this call may just have
-                        # taken is given back unless the resend goes ahead
-                        # (vetoed, cancelled or failed check), so a later
-                        # request can still downgrade. A probe another request
-                        # holds is left alone.
-                        took_probe = not probed and getattr(self, "_cache_control_probed", False)
-                        allowed = False
-                        try:
-                            allowed = await before_cache_retry()
-                        finally:
-                            if not allowed and took_probe:
-                                self._cache_control_probed = False
-                        if not allowed:
-                            fallback = None
+                    planned = (
+                        self._plan_cache_fallback_retry(
+                            payload, exc, claim_probe=(before_cache_retry is None),
+                        )
+                        if not yielded_any else None
+                    )
+                    fallback = None
+                    if planned is not None:
+                        next_payload, next_mode, needs_probe = planned
+                        if before_cache_retry is None:
+                            fallback = (next_payload, next_mode)
+                        elif await before_cache_retry():
+                            # Claim the single generic-400 probe only after the
+                            # await succeeds, with no await between check and
+                            # claim, so cancellations/vetoes never touch it and
+                            # an overlapping request cannot see a tentative claim.
+                            if needs_probe:
+                                if (
+                                    getattr(self, "_cache_control_rejected", False)
+                                    or not getattr(self, "_cache_control_probed", False)
+                                ):
+                                    self._cache_control_probed = True
+                                    fallback = (next_payload, next_mode)
+                            else:
+                                fallback = (next_payload, next_mode)
                     if fallback is not None:
                         payload, downgrade_mode = fallback
                         usage_dict.clear()

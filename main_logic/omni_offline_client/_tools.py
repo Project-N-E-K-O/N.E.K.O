@@ -114,11 +114,18 @@ def _is_screen_tool_result(result):
 
 
 def _is_screen_result_message(message):
-    """A screen reader's ``tool`` message (see ``_is_screen_tool_result``)."""
+    """A screen reader's ``tool`` message carrying evidence (see ``_is_screen_tool_result``).
+
+    Refusals and errors (marked ``screen_inspection_error``) carry no image or
+    window list and remain readable across turns instead of turning into a
+    misleading "released" receipt.
+    """
+    meta = message_metadata(message)
     return (
         isinstance(message, dict) and message.get("role") == "tool"
         and message.get("name") == "read_current_screen"
-        and message_metadata(message).get("not_screen_evidence") is not True
+        and meta.get("not_screen_evidence") is not True
+        and meta.get("screen_inspection_error") is not True
     )
 
 
@@ -469,6 +476,34 @@ class _ToolingMixin(_TurnContextMixin):
             await cb()
         except Exception as e:
             logger.debug("on_tool_round_start callback failed (ignored): %s", e)
+
+    def _request_tool_definitions(self) -> list:
+        """Every tool definition the current request carries.
+
+        The mainland free route currently emits narrated text instead of
+        structured tool calls under a crowded tool surface; withhold the
+        built-in screen reader there so ordinary turns avoid the extra schema
+        tokens and worse narration leakage. Overseas free (Gemini) and all
+        other providers keep it.
+        """
+        tools = super()._request_tool_definitions()
+        if not tools:
+            return tools
+        from utils.free_route import is_free_mainland_route
+
+        is_free = (
+            str(getattr(self, "provider_type", "") or "").strip().lower() == "free"
+            or str(getattr(self, "api_protocol", "") or "").strip().lower() == "free"
+        )
+        if not is_free_mainland_route(is_free, getattr(self, "base_url", None)):
+            return tools
+        return [
+            tool for tool in tools
+            if not (
+                tool.name == "read_current_screen"
+                and (tool.metadata or {}).get("source") == "builtin"
+            )
+        ]
 
     def has_tools(self) -> bool:
         return bool(self._request_tool_definitions())
@@ -1032,6 +1067,10 @@ class _ToolingMixin(_TurnContextMixin):
                     # internal metadata (never sent) keeps it ordinary.
                     tool_result_message["metadata"] = {"not_screen_evidence": True}
                 screen_result = _is_screen_tool_result(result)
+                if screen_result and result.is_error:
+                    # Error results carry no image or window list; keep them
+                    # readable in later turns instead of projecting a receipt.
+                    tool_result_message.setdefault("metadata", {})["screen_inspection_error"] = True
                 messages.append(tool_result_message)
                 tool_results.append(tool_result_message)
                 if screen_result and tool_image_slots is not None:

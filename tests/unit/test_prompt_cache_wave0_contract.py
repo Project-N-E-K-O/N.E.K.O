@@ -1344,3 +1344,130 @@ async def test_openai_content_moderation_400_does_not_trigger_cache_probe_retry(
         llm.close()
 
 
+@pytest.mark.asyncio
+async def test_anthropic_astream_before_cache_retry_defers_generic_probe_claim() -> None:
+    """before_cache_retry veto or concurrent claim prevents premature or duplicate generic-400 probes."""
+    class _FakeStreamCtx:
+        def __init__(self, *, error: Exception | None = None, text: str = "ok"):
+            self._error = error
+            self._text = text
+
+        async def __aenter__(self):
+            if self._error is not None:
+                raise self._error
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        def __aiter__(self):
+            self._emitted = False
+            return self
+
+        async def __anext__(self):
+            if self._emitted:
+                raise StopAsyncIteration
+            self._emitted = True
+            return SimpleNamespace(
+                type="content_block_delta",
+                index=0,
+                delta=SimpleNamespace(type="text_delta", text=self._text),
+            )
+
+    # 1) A vetoed or cancelled before_cache_retry must not consume the single generic-400 probe.
+    llm = create_chat_llm(
+        "claude-sonnet-4-6",
+        "https://custom-anthropic.example",
+        "k",
+        provider_type="anthropic",
+        explicit_cache=True,
+        cache_conversation=False,
+    )
+    attempts: list[dict] = []
+
+    def _stream_veto_then_ok(**payload):
+        attempts.append(payload)
+        if any(isinstance(blk, dict) and "cache_control" in blk for blk in (payload.get("system") or [])):
+            return _FakeStreamCtx(error=_FakeAPIError("invalid request body", status_code=400))
+        return _FakeStreamCtx(text="recovered")
+
+    try:
+        llm._aclient.messages.stream = _stream_veto_then_ok
+        msgs = [SystemMessage(content="sys"), HumanMessage(content="hi")]
+
+        async def _veto():
+            return False
+
+        with pytest.raises(_FakeAPIError, match="invalid request body"):
+            _ = [c async for c in llm.astream(msgs, before_cache_retry=_veto)]
+        assert llm._cache_control_probed is False
+        assert len(attempts) == 1
+
+        async def _cancel():
+            raise asyncio.CancelledError()
+
+        with pytest.raises(asyncio.CancelledError):
+            _ = [c async for c in llm.astream(msgs, before_cache_retry=_cancel)]
+        assert llm._cache_control_probed is False
+        assert len(attempts) == 2
+
+        # Next request still gets the single probe and recovers.
+        chunks = [c async for c in llm.astream(msgs)]
+        assert "".join(c.content for c in chunks) == "recovered"
+        assert llm._cache_control_probed is True
+        assert llm._cache_control_rejected is True
+    finally:
+        llm.close()
+
+    # 2) Overlapping concurrent requests: if Request 2 claims the single probe while
+    # Request 1 is awaiting before_cache_retry (and Request 2's probe fails), Request 1
+    # must observe _cache_control_probed == True on resume and not run a second probe.
+    llm_race = create_chat_llm(
+        "claude-sonnet-4-6",
+        "https://custom-anthropic.example",
+        "k",
+        provider_type="anthropic",
+        explicit_cache=True,
+        cache_conversation=False,
+    )
+    race_attempts: list[dict] = []
+
+    def _always_400(**payload):
+        race_attempts.append(payload)
+        return _FakeStreamCtx(error=_FakeAPIError("unrelated bad body", status_code=400))
+
+    in_hook = asyncio.Event()
+    release_hook = asyncio.Event()
+
+    async def _slow_allow():
+        in_hook.set()
+        await release_hook.wait()
+        return True
+
+    try:
+        llm_race._aclient.messages.stream = _always_400
+        msgs = [SystemMessage(content="sys"), HumanMessage(content="hi")]
+
+        async def _req1():
+            return [c async for c in llm_race.astream(msgs, before_cache_retry=_slow_allow)]
+
+        task1 = asyncio.create_task(_req1())
+        await asyncio.wait_for(in_hook.wait(), timeout=2.0)
+        assert llm_race._cache_control_probed is False
+
+        # Request 2 runs while Request 1 is suspended in before_cache_retry and consumes the probe.
+        with pytest.raises(_FakeAPIError, match="unrelated bad body"):
+            _ = [c async for c in llm_race.astream(msgs)]
+        assert llm_race._cache_control_probed is True
+        assert llm_race._cache_control_rejected is False
+        assert len(race_attempts) == 3  # req1 attempt 1 + req2 attempt 1 + req2 single probe
+
+        release_hook.set()
+        with pytest.raises(_FakeAPIError, match="unrelated bad body"):
+            await task1
+        # Request 1 did not issue a second generic probe after waking up.
+        assert len(race_attempts) == 3
+    finally:
+        llm_race.close()
+
+

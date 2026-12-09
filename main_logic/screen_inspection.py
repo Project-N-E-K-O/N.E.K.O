@@ -54,10 +54,17 @@ def build_tools(manager):
             parameters={
                 "type": "object",
                 "properties": {
-                    "snapshot_id": {"type": "string"},
-                    "window_id": {"type": "string"},
+                    "snapshot_id": {
+                        "type": "string",
+                        "description": text("param_snapshot_id", language),
+                    },
+                    "window_id": {
+                        "type": "string",
+                        "description": text("param_window_id", language),
+                    },
                     "region": {
                         "type": "array",
+                        "description": text("param_region", language),
                         "items": {"type": "number", "minimum": 0, "maximum": 1},
                         "minItems": 4,
                         "maxItems": 4,
@@ -69,6 +76,31 @@ def build_tools(manager):
             metadata={"source": "builtin", "offline_only": True},
         )
     ]
+
+
+def _validate_region_values(region):
+    """Validate normalized [left, top, right, bottom] bounds before any capture."""
+    if (
+        not isinstance(region, (tuple, list))
+        or len(region) != 4
+        or any(
+            isinstance(v, bool)
+            or not isinstance(v, (int, float))
+            or not math.isfinite(v)
+            or not 0 <= v <= 1
+            for v in region
+        )
+    ):
+        raise InspectionError("invalid_region")
+    left, top, right, bottom = region
+    if left >= right or top >= bottom:
+        raise InspectionError("invalid_region")
+    return left, top, right, bottom
+
+
+def _is_full_frame_region(region) -> bool:
+    left, top, right, bottom = region
+    return left <= 0.01 and top <= 0.01 and right >= 0.99 and bottom >= 0.99
 
 
 async def read_screen(manager, arguments=None):
@@ -87,6 +119,19 @@ async def read_screen(manager, arguments=None):
     if not arguments:
         return await inspect(manager)
     keys = set(arguments)
+    if keys == {"region"}:
+        # Frontier models frequently pass a first-call region such as [0,0,1,1]
+        # (full screen) or [0.7,0.7,1,1] (a corner) before holding a snapshot_id.
+        # Validate bounds first so malformed regions never trigger a capture;
+        # full-frame bounds map directly to an overview, and sub-frame bounds
+        # capture the overview and return the requested crop in one round.
+        try:
+            bounds = _validate_region_values(arguments["region"])
+        except InspectionError as exc:
+            return failure(manager, str(exc))
+        if _is_full_frame_region(bounds):
+            return await inspect(manager)
+        return await inspect(manager, "overview_region", {"region": list(bounds)})
     if keys == {"snapshot_id", "window_id"}:
         return await inspect(manager, "window", arguments)
     if keys == {"snapshot_id", "region"}:
@@ -105,7 +150,11 @@ def failure(manager, code):
             "reason": code,
             "message": text(code, language),
             "guidance": text(
-                {"stale_snapshot": "restart", "invalid_request": "invalid_arguments"}.get(code, "unavailable"),
+                {
+                    "stale_snapshot": "restart",
+                    "invalid_request": "invalid_arguments",
+                    "invalid_region": "invalid_arguments",
+                }.get(code, "unavailable"),
                 language,
             ),
         },
@@ -282,21 +331,7 @@ def decode_image(data_url):
 
 
 def crop_box(region, size):
-    if (
-        not isinstance(region, (tuple, list))
-        or len(region) != 4
-        or any(
-            isinstance(v, bool)
-            or not isinstance(v, (int, float))
-            or not math.isfinite(v)
-            or not 0 <= v <= 1
-            for v in region
-        )
-    ):
-        raise InspectionError("invalid_region")
-    left, top, right, bottom = region
-    if left >= right or top >= bottom:
-        raise InspectionError("invalid_region")
+    left, top, right, bottom = _validate_region_values(region)
     w, h = size
     box = (int(left * w), int(top * h), math.ceil(right * w), math.ceil(bottom * h))
     if box[2] - box[0] < 8 or box[3] - box[1] < 8:
@@ -444,6 +479,24 @@ async def inspect(manager, operation="overview", arguments=None):
             if owner != _owner(manager):
                 raise InspectionError("superseded")
             return await _publish(manager, image, reply, kind="overview")
+        if operation == "overview_region":
+            region = arguments.get("region")
+            _validate_region_values(region)
+            reply = await _request(manager, "overview")
+            image = await asyncio.to_thread(decode_image, reply.get("data_url"))
+            if owner != _owner(manager):
+                raise InspectionError("superseded")
+            box = crop_box(region, image.size)
+            cropped = await asyncio.to_thread(image.crop, box)
+            if owner != _owner(manager):
+                raise InspectionError("superseded")
+            return await _publish(
+                manager,
+                cropped,
+                reply,
+                kind="region",
+                region=list(region),
+            )
         snapshot_id = arguments.get("snapshot_id")
         saved = (
             state["images"].get(snapshot_id) if isinstance(snapshot_id, str) else None
