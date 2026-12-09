@@ -1,5 +1,6 @@
 """Upgrade and cross-device consent replay using synthetic chats and disposable bindings."""
 import json
+import sqlite3
 from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
@@ -38,6 +39,53 @@ async def receipt(roles, runtime, enabled):
     request = AsyncMock(return_value={"ownerId": OWNER, "characterSyncId": UID, "enabled": enabled, "revision": 2})
     await sync_profile_sharing(config, "Neko", runtime.state.binding(UID), request, commit)
     assert request.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('recover', [False, True], ids=['pause', 'writer-recovery'])
+async def test_failed_first_binding_preserves_local_sharing_choice(tmp_path, recover):
+    from services.chat_sync.recovery import stage_authority
+    roles, store = old_profile(tmp_path)
+    render = lambda: store.render_for_dialog('en', character_name='Peer', characters_data=roles)
+    runtime, service, _ = setup_runtime(tmp_path)
+    async def fail_binding(request):
+        if request.url.path.endswith('/bindings'):
+            raise ConnectionError('synthetic disconnect')
+    try:
+        await runtime.configure('https://sync.test')
+        service.on_request = fail_binding
+        with pytest.raises(ConnectionError):
+            await runtime.enable(UID, 'Neko')
+        assert runtime.state.binding(UID)['binding_id'] is None
+        if recover:
+            stage_authority(runtime)
+        else:
+            await runtime.pause(UID)
+        assert runtime.state.binding(UID)['generation'] > 1
+        assert 'paper lighthouses' in render()
+        roles['猫娘']['Neko']['_reserved']['share_user_profile'] = False
+        assert not render()
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.parametrize(('generation', 'binding_id', 'shared'), [(1, None, True), (2, None, False), (2, 'existing', False)])
+def test_legacy_binding_history_protects_uncertain_rows_before_and_after_upgrade(tmp_path, generation, binding_id, shared):
+    from services.chat_sync.runtime import DesktopSyncState
+    roles, store = old_profile(tmp_path)
+    path = tmp_path / 'chat_sync' / 'state.sqlite3'
+    DesktopSyncState(path)  # Keep the installation witness valid while recreating the old table shape.
+    with sqlite3.connect(path) as db:
+        if 'activated_once' in {row[1] for row in db.execute('PRAGMA table_info(sync_bindings)')}:
+            db.execute('ALTER TABLE sync_bindings DROP COLUMN activated_once')
+        db.execute('INSERT INTO sync_bindings VALUES (?,?,?, ?,0,?)', (UID, OWNER, 'request', binding_id, generation))
+    render = lambda: store.render_for_dialog('en', character_name='Peer', characters_data=roles)
+    assert ('paper lighthouses' in render()) == shared
+    state = DesktopSyncState(path)
+    state.pause(UID)
+    with sqlite3.connect(path) as db:
+        db.execute('UPDATE sync_bindings SET binding_id=NULL')
+    assert ('paper lighthouses' in render()) == shared
 
 
 @pytest.mark.asyncio

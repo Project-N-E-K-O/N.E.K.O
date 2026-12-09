@@ -191,9 +191,16 @@ class DesktopSyncState:
                     request_id TEXT NOT NULL,
                     binding_id TEXT,
                     enabled INTEGER NOT NULL DEFAULT 0,
-                    generation INTEGER NOT NULL DEFAULT 1
+                    generation INTEGER NOT NULL DEFAULT 1,
+                    activated_once INTEGER
                 );
             """)
+            conn.execute("BEGIN IMMEDIATE")
+            if "activated_once" not in {row[1] for row in conn.execute("PRAGMA table_info(sync_bindings)")}:
+                conn.execute("ALTER TABLE sync_bindings ADD COLUMN activated_once INTEGER")
+                # A cleared historical binding and a failed preparation can share the same generation.
+                conn.execute("UPDATE sync_bindings SET activated_once = (binding_id IS NOT NULL) "
+                             "WHERE binding_id IS NOT NULL OR generation = 1")
             conn.execute("INSERT OR IGNORE INTO sync_settings VALUES (1, ?, NULL)", (uuid4().hex,))
             conn.commit()
 
@@ -324,7 +331,7 @@ class DesktopSyncState:
                 raise ValueError("chat_sync_account_mismatch")
             if not prior:
                 conn.execute(
-                    "INSERT INTO sync_bindings(character_uid, owner_id, request_id) VALUES (?, ?, ?)",
+                    "INSERT INTO sync_bindings(character_uid, owner_id, request_id, activated_once) VALUES (?, ?, ?, 0)",
                     (domain.character_uid, domain.owner_id, uuid4().hex),
                 )
             conn.commit()
@@ -337,7 +344,7 @@ class DesktopSyncState:
         with closing(self._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
             result = conn.execute(
-                "UPDATE sync_bindings SET binding_id=?, enabled=1, generation=generation+1 "
+                "UPDATE sync_bindings SET binding_id=?, enabled=1, generation=generation+1, activated_once=1 "
                 "WHERE character_uid=? AND owner_id=? AND request_id=? AND generation=?",
                 (binding_id, prepared["character_uid"], prepared["owner_id"], prepared["request_id"], prepared["generation"]),
             )
