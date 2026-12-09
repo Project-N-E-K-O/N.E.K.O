@@ -1,4 +1,8 @@
-"""Shared handling for built-in assets served under ``/static/``.
+"""Shared MIME registration, cache versions, and built-in asset aliases.
+
+HTTP apps register the standard stylesheet MIME type before serving assets.
+Built-in pages use the cache revision to request a new URL when response
+metadata changes without a file change.
 
 The built-in cat media used to live flat under ``static/assets/neko-idle/``.
 They now live in the ``static/assets/cat-resources/`` registry tree, and the
