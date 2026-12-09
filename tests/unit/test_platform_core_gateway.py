@@ -1255,4 +1255,57 @@ async def test_verified_speech_survives_resolver_rejection(monkeypatch, oversize
         assert result["ok"]
         message = capture.await_args.args[0]
         assert message["memory_text"] == "body\n" + speech
-        assert message["data"] == "body\n" + speech
+        assert message["data"].startswith("body\n")
+        assert message["data"].count(speech) == 1
+
+
+@pytest.mark.parametrize("failure", ["media_busy", "platform_content_too_long"])
+@pytest.mark.parametrize("speech_kind", ["none", "platform", "stored"])
+async def test_media_failure_preserves_quote_and_unread_context_without_archiving_it(failure, speech_kind):
+    import copy
+    from config.prompts.prompts_platform_input import PLATFORM_CONTENT_LIMITATION
+    from nekopower.host.platform_input import render_content
+    from utils.platform_content import platform_content_fingerprint
+
+    contents = [
+        {"text": "First question", "attachments": []},
+        {"text": "Correction, explain this quote", "reference": {
+            "text": "Someone else's claim", "sender_name": "Other speaker", "status": "resolved"},
+         "attachments": [{"type": "file", "name": "unread.pdf"}, {"type": "image", "name": "unseen.png"}]},
+    ]
+    if speech_kind != "none":
+        contents[0]["attachments"] = [{"type": "audio", "name": "voice.silk"}]
+        if speech_kind == "platform":
+            contents[0]["attachments"][0]["transcript"] = "Earlier recognized speech"
+    before = copy.deepcopy(contents)
+    fingerprints = [platform_content_fingerprint(c) for c in contents]
+    host_text = "\n".join(render_content(c["text"], c) for c in contents)
+    stored = [{"0": "Earlier recognized speech"}, {}] if speech_kind == "stored" else []
+    manager = Manager()
+    manager._process_stream_input = AsyncMock(wraps=manager._process_stream_input)
+    persist = AsyncMock(return_value=True)
+    resolver = AsyncMock(side_effect=ValueError(failure))
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True),
+                                   resolve_media=resolver, persist_speech=persist)
+    result = await gateway.submit(request(text=host_text, contents=contents, message_ids=[1, 2],
+                                          stored_transcriptions=stored))
+    assert result["ok"] and manager.calls == 1
+    message = manager._process_stream_input.await_args.args[0]
+    expected = "First question\n" + ("Earlier recognized speech\n" if speech_kind != "none" else "")
+    expected += "Correction, explain this quote"
+    assert message["memory_text"] == expected
+    assert message["data"].count("First question") == 1
+    assert message["data"].count("Correction, explain this quote") == 1
+    if speech_kind != "none":
+        assert message["data"].count("Earlier recognized speech") == 1
+        assert message["data"].index("First question") < message["data"].index("Earlier recognized speech")
+        assert message["data"].index("Earlier recognized speech") < message["data"].index("Correction, explain this quote")
+    else:
+        assert message["data"] == host_text
+    assert PLATFORM_CONTENT_LIMITATION in message["data"]
+    assert '"body_status": "not_read"' in message["data"]
+    assert "Someone else's claim" in message["data"] and "Other speaker" in message["data"]
+    assert all(text not in message["memory_text"] for text in ("Someone else's claim", "unread.pdf", "unseen.png"))
+    assert contents == before
+    assert [platform_content_fingerprint(c) for c in contents] == fingerprints
+    assert persist.await_count == (1 if speech_kind == "stored" else 0)

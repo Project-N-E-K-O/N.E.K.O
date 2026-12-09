@@ -667,7 +667,8 @@ async def test_blank_fact_segments_do_not_stall_heuristic_extraction(tmp_path, m
         assert (await s.run())["status"] == "empty"
 
 
-async def test_native_fact_budget_uses_real_model_prompt_and_preserves_all_words(tmp_path, monkeypatch):
+@pytest.mark.parametrize("case", ["near_token_limit", "whitespace_voice", "symbols_voice", "whitespace_text", "symbols_text"])
+async def test_native_fact_budget_uses_real_model_prompt_and_preserves_all_words(tmp_path, monkeypatch, case):
     from app.memory_server import received_extraction, routes, long_term_sync
     from memory import trust_store
     from memory.facts.extraction import ExtractionMixin
@@ -697,14 +698,21 @@ async def test_native_fact_budget_uses_real_model_prompt_and_preserves_all_words
         async with setup(tmp_path) as s:
             speeches = [f"start{i} " + "word " * 385 + f" middle_fact_{i} end{i}" for i in range(21)]
             assert all(380 <= count_tokens(text) <= 400 for text in speeches)
+            if case != "near_token_limit":
+                long_body = ("begin" + " " * 4500 + "middle_fact" + " " * 4500 + "end"
+                             if case.startswith("whitespace") else "=" * 9000)
+                assert len(long_body) > 8000 and count_tokens(long_body) < 400
+                speeches = [long_body, "Later correction must also be extracted"]
             for speech in speeches:
-                # The archive summary window sees short transport descriptors;
-                # facts must nevertheless budget the full durable ASR words.
-                mid = await s.seed("[voice attachment]")
-                await s.ledger.run(lambda c, mid=mid, speech=speech: c.execute(
-                    "UPDATE channel_messages SET content_json=? WHERE id=?", (json.dumps({
-                        "version": 1, "text": "", "attachments": [{"type": "audio"}],
-                        "host_audio_transcripts": {"0": speech}}), mid)))
+                if case.endswith("_text"):
+                    mid = await s.seed(speech)
+                else:
+                    # Facts must budget the full durable ASR, not its descriptor.
+                    mid = await s.seed("[voice attachment]")
+                    await s.ledger.run(lambda c, mid=mid, speech=speech: c.execute(
+                        "UPDATE channel_messages SET content_json=? WHERE id=?", (json.dumps({
+                            "version": 1, "text": "", "attachments": [{"type": "audio"}],
+                            "host_audio_transcripts": {"0": speech}}), mid)))
             delivered, probes = [], []
             async def endpoint(name, **kwargs):
                 assert kwargs["lossless"] is True
@@ -718,20 +726,51 @@ async def test_native_fact_budget_uses_real_model_prompt_and_preserves_all_words
                     return exc.detail
                 prompt = store._allm_call_with_retries.await_args.args[0]
                 assert "[SOURCE 1] human (Configured owner name)" in prompt
+                from utils.prompt_fence import fence_safe
                 for text in kwargs["messages"]:
-                    assert text.strip() in prompt  # Actual final model prompt, not bridge args.
+                    # Preserve existing anti-injection escaping (e.g. '=' runs).
+                    # Exact pre-fence preservation is covered by formatter tests.
+                    assert fence_safe(text.strip()) in prompt
                 delivered.extend(zip(kwargs["messages"], kwargs["message_provenance"]))
                 return result
             s.memory.extract_owner_dm_facts = endpoint
-            assert (await s.run())["status"] == "owner_extract_pending"
-            assert store._allm_call_with_retries.await_count == 1  # Not 40 pieces worth of calls.
-            assert probes and 0 < probes[0]["retry_message_count"] < 21
+            if case == "near_token_limit":
+                assert (await s.run())["status"] == "owner_extract_pending"
+                assert store._allm_call_with_retries.await_count == 1
+                assert probes and 0 < probes[0]["retry_message_count"] < 21
+                assert (await s.run())["status"] == "consolidated"
+                assert store._allm_call_with_retries.await_count == 2
+            else:
+                assert (await s.run())["status"] == "consolidated"
+                assert not probes
+                assert store._allm_call_with_retries.await_count == 1
+                assert (await s.run())["status"] == "empty"
+                assert store._allm_call_with_retries.await_count == 1
             assert not requires_lossless_fact_input()
-            assert (await s.run())["status"] == "consolidated"
-            assert store._allm_call_with_retries.await_count == 2
             assert [text for text, _ in delivered] == speeches
             sources = [p["source_id"] for _, p in delivered]
-            assert len(sources) == len(set(sources)) == 21
+            assert len(sources) == len(set(sources)) == len(speeches)
             assert (await s.cursor())["last_message_id"] == mid
     finally:
         trust_store.reset_for_tests()
+
+
+async def test_fact_batch_limit_recovers_after_large_prefix(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "MESSENGER_OWNER_DM_EXTRACTION_MAX_BATCHES", 2)
+    async with setup(tmp_path) as s:
+        texts = ["First large prefix", "Short one", "Short two", "Short three"]
+        for text in texts:
+            last = await s.seed(text)
+        original = s.memory.extract_owner_dm_facts
+        sizes = []
+        async def endpoint(*args, **kwargs):
+            sizes.append(len(kwargs["messages"]))
+            if len(sizes) == 1:
+                return {"ok": False, "reason": "fact_input_budget_exceeded", "retry_message_count": 1}
+            return await original(*args, **kwargs)
+        s.memory.extract_owner_dm_facts = endpoint
+        assert (await s.run())["status"] == "consolidated"
+        assert sizes == [4, 1, 3]
+        assert len(s.memory.extract_calls) == 2
+        assert [text for call in s.memory.extract_calls for text in call["messages"]] == texts
+        assert (await s.cursor())["last_message_id"] == last

@@ -54,3 +54,39 @@ async def test_memory_http_bridge_transmits_lossless_budget_contract(monkeypatch
     assert result["reason"] == ("fact_input_budget_exceeded" if lossless else "http_413")
     if lossless:
         assert result["retry_message_count"] == 17
+
+
+@pytest.mark.parametrize("body", ["begin" + " " * 4500 + "middle_fact" + " " * 4500 + "end", "=" * 9000])
+def test_lossless_formatter_keeps_low_token_long_bodies_and_legacy_guard(body):
+    from utils.tokenize import count_tokens
+    assert len(body) > 8000 and count_tokens(body) < 400
+    messages = [SimpleNamespace(type="human", content=body)]
+    options = dict(numbered=True, per_message_max_tokens=500, total_max_tokens=8000)
+    rendered = FormattingMixin._format_budgeted_conversation(messages, {"human": "owner"},
+                                                             require_lossless=True, **options)
+    assert rendered == "[SOURCE 1] human (owner) | " + body
+    legacy = FormattingMixin._format_budgeted_conversation(messages, {"human": "owner"}, **options)
+    assert body not in legacy and " ... " in legacy
+
+
+def test_lossless_formatter_still_rejects_actual_token_overflow():
+    messages = [SimpleNamespace(type="human", content="word " * 700)]
+    with pytest.raises(FactInputBudgetExceeded) as exc:
+        FormattingMixin._format_budgeted_conversation(messages, {"human": "owner"},
+            require_lossless=True, per_message_max_tokens=500, total_max_tokens=8000)
+    assert exc.value.retry_message_count == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payload", [b"<html>Request too large</html>", b"null", b"[]", b'"too large"', b'{"detail": []}'])
+async def test_memory_http_bridge_noncontract_413_is_not_transport_unavailability(monkeypatch, payload):
+    import httpx
+    from unittest.mock import AsyncMock
+    from app.agent_server.nekopower_mount import HttpMemoryBridge
+    bridge = object.__new__(HttpMemoryBridge)
+    client = SimpleNamespace(post=AsyncMock(return_value=httpx.Response(413, content=payload)))
+    monkeypatch.setattr(bridge, "_client", lambda: client)
+    monkeypatch.setattr(bridge, "_url", lambda path: "http://memory" + path)
+    result = await bridge.extract_owner_dm_facts("Neko", platform="qq_official", sender_id="owner",
+                                                messages=["words"], lossless=True)
+    assert result == {"ok": False, "processed": 0, "reason": "http_413"}

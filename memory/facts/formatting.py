@@ -117,9 +117,11 @@ class FormattingMixin:
         def _cap_body(body: str, limit: int) -> str:
             if limit <= 0 or not body:
                 return body
-            # Bound pathological megabyte runs before tokenizing while preserving single-line format.
+            # Legacy rendering bounds pathological runs before tokenizing.
+            # Lossless callers already validate each body; low-token whitespace
+            # and repeated symbols must be measured intact, not character-capped.
             char_guard = max(limit * 16, 4096)
-            if len(body) > char_guard:
+            if not require_lossless and len(body) > char_guard:
                 half_chars = char_guard // 2
                 body = f"{body[:half_chars]} ... {body[-half_chars:]}"
             if count_tokens(body) <= limit:

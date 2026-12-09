@@ -994,6 +994,8 @@ class ChannelConsolidator:
                     )
                     return {"channel_slug": channel_slug, "status": "owner_extract_failed"}
                 idx += len(chunk_pairs)
+                # A large first prefix must not throttle later, shorter bodies.
+                chunk_limit = _OWNER_EXTRACT_BATCH_SIZE
                 extract_batches += 1
                 extracted_count += int(ext_res.get("processed") or len(chunk_texts))
                 await self._record_stage_checkpoint(

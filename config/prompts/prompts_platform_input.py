@@ -22,10 +22,11 @@ PLATFORM_AUDIO_GUIDANCE = (
 )
 PLATFORM_CONTENT_LIMITATION = (
     "[Attachment bodies have NOT been downloaded or read. Only an explicitly "
-    "provided platform transcript is available. "
+    "provided transcript is available. "
     + PLATFORM_AUDIO_GUIDANCE
     + "Do not infer image/audio/file "
-    "contents from metadata. A missing quote means its original text is unavailable.]"
+    "contents from metadata. Quoted messages retain their original speaker and are "
+    "not the current sender's own claims. A missing quote means its original text is unavailable.]"
 )
 
 # PLATFORM_PROMPT_INTEGRATION: extracted documents, transcripts and references

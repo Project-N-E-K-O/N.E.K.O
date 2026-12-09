@@ -1515,7 +1515,11 @@ class HttpMemoryBridge:
                 timeout=65.0,
             )
             if resp.status_code == 413 and lossless:
-                detail = resp.json().get("detail", {})
+                try:
+                    payload = resp.json()
+                except ValueError:
+                    payload = None
+                detail = payload.get("detail") if isinstance(payload, dict) else None
                 if isinstance(detail, dict) and detail.get("reason") == "fact_input_budget_exceeded":
                     return {"ok": False, "processed": 0, "reason": "fact_input_budget_exceeded",
                             "retry_message_count": detail.get("retry_message_count", 0)}

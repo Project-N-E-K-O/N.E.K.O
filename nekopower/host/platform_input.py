@@ -12,7 +12,7 @@ from typing import Literal, NotRequired, TypedDict
 from urllib.parse import urlsplit
 
 from config import nekopower_settings as settings
-from config.prompts.prompts_platform_input import PLATFORM_CONTENT_NOTE, PLATFORM_CONTENT_LIMITATION
+from utils.platform_content import render_platform_content
 
 
 class PlatformAttachment(TypedDict):
@@ -80,28 +80,10 @@ def normalize_reference(value) -> str:
 
 
 def render_content(text: str, content: dict) -> str:
-    """Expose known content honestly without giving the model download URLs."""
+    """Apply the Host transport limit to the shared content rendering."""
     if not content.get("attachments") and not content.get("reference"):
         return text
-    metadata = {}
-    if content.get("omitted_attachments"):
-        metadata["omitted_attachments"] = content["omitted_attachments"]
-    if content.get("attachments"):
-        metadata["attachments"] = []
-        for item in content["attachments"]:
-            transcript = item.get("transcript")
-            has_speech = (item.get("type") == "audio"
-                          and isinstance(transcript, str) and bool(transcript.strip()))
-            # The media service may be unavailable, but QQ's supplied speech is
-            # still usable. Do not label it as an unreadable audio attachment.
-            metadata["attachments"].append({
-                **{k: v for k, v in item.items() if k != "url"},
-                "body_status": "platform_transcript" if has_speech else "not_read",
-            })
-    if content.get("reference"):
-        metadata["reference"] = content["reference"]
-    rendered = "\n".join(part for part in (text, PLATFORM_CONTENT_NOTE.format(
-        metadata=json.dumps(metadata, ensure_ascii=False)), PLATFORM_CONTENT_LIMITATION) if part)
+    rendered = render_platform_content(text, content)
     if len(rendered) > settings.PLATFORM_INPUT_MAX_RENDERED_CHARS:
         raise ValueError("platform_content_too_long")
     return rendered

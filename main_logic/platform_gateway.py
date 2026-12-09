@@ -194,8 +194,13 @@ class OwnerDialogueGateway:
                         resolved_images = [image["data"] for image in media["images"]]
                         memory_text, turn_text, turn_images = resolved_memory_text, resolved_turn_text, resolved_images
                     except Exception:
-                        # Metadata fallback is honest; never start another reply model.
-                        turn_text = memory_text or request.text
+                        # Use the same rendering as Host, with verified speech
+                        # in its original message slot, never appended or repeated.
+                        # Metadata remains transient; canonical memory is separate.
+                        from utils.platform_content import render_platform_content
+                        turn_text = "\n".join(render_platform_content(
+                            str(content.get("text") or ""), content, transcript_status="transcribed",
+                        ) for content in contents)
                 authorized = await self.authorize(request)
                 if authorized is not True:
                     return outcome("session_busy" if authorized is None else "owner_not_authorized")
