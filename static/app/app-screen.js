@@ -79,6 +79,13 @@
         // remembered title is the same window under a new ID: the notice
         // would void the very screenshot a proactive round is waiting for.
         if (options && options.notifyBackend === false) return;
+        notifyScreenScopeChanged();
+    }
+
+    // Moves the backend's revocation epoch: screen evidence of an earlier
+    // scope (a screen-read reply's frames, window list and snapshot ids) is
+    // released, and proactive rounds in flight stop using the screen.
+    function notifyScreenScopeChanged() {
         try {
             if (S.socket && S.socket.readyState === WebSocket.OPEN) {
                 S.socket.send(JSON.stringify({ action: 'proactive_vision_invalidate' }));
@@ -1177,11 +1184,23 @@
     mod.getStreamCaptureSourceId = getStreamCaptureSourceId;
     // getDisplayMedia numbered by the mask module (#3474), so frames of an
     // older stream are not masked at a newer request's source.
+    // Every getDisplayMedia pick behind S.screenCaptureStream comes through
+    // here (the cached-stream path and the manual share start). The user just
+    // chose what to share, possibly narrower than what a screen read already
+    // took (the whole-desktop backend fallback, another tab or window), even
+    // with no stream before. Tell the backend as soon as the pick arrives, as
+    // for a native source change, so that evidence is released before the
+    // next request. A pick dropped later (stale or cancelled) only voids more.
     function requestDisplayMediaStream(constraints) {
         var mask = window.appCaptureMask;
-        return mask && typeof mask.requestDisplayMedia === 'function'
+        // Called synchronously: the picker needs the transient user activation.
+        var request = mask && typeof mask.requestDisplayMedia === 'function'
             ? mask.requestDisplayMedia(navigator.mediaDevices, constraints)
             : navigator.mediaDevices.getDisplayMedia(constraints);
+        return Promise.resolve(request).then(function (stream) {
+            if (stream) notifyScreenScopeChanged();
+            return stream;
+        });
     }
     function recordStreamCaptureSource(stream, sourceId) {
         if (stream && sourceId && streamCaptureSourceIds) streamCaptureSourceIds.set(stream, sourceId);
@@ -2316,11 +2335,7 @@
         // may still hold evidence read from this stream; as for a shared-tab
         // switch (capturehandlechange), move its revocation epoch so that
         // evidence is released before the next request.
-        try {
-            if (S.socket && S.socket.readyState === WebSocket.OPEN) {
-                S.socket.send(JSON.stringify({ action: 'proactive_vision_invalidate' }));
-            }
-        } catch (_) { }
+        notifyScreenScopeChanged();
         S.screenCaptureStream = null;
         S.screenCaptureStreamLastUsed = null;
         if (S.screenCaptureStreamIdleTimer) {
@@ -2384,6 +2399,9 @@
             }
 
             if (S.screenCaptureStream === stream) {
+                // A screen read may have used the cancelled pick meanwhile;
+                // the scope goes back to the earlier stream (or none).
+                notifyScreenScopeChanged();
                 S.screenCaptureStream = attempt.initialStream || null;
                 S.screenCaptureStreamLastUsed = null;
                 if (S.screenCaptureStreamIdleTimer) {

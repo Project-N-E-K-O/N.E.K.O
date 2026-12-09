@@ -560,6 +560,8 @@ const S = {{
   screenCaptureStreamLastUsed: 123,
   screenCaptureStreamIdleTimer: idleTimer,
 }};
+let scopeNotices = 0;
+const notifyScreenScopeChanged = () => {{ scopeNotices += 1; }};
 {remember_stream}
 {discard_start}
 
@@ -578,6 +580,8 @@ assert.strictEqual(S.screenCaptureStream, null);
 assert.strictEqual(S.screenCaptureStreamLastUsed, null);
 assert.strictEqual(S.screenCaptureStreamIdleTimer, null);
 assert.strictEqual(attempt.acquiredStream, null);
+// The cancelled pick was the cached stream: the backend hears the scope changed.
+assert.strictEqual(scopeNotices, 1);
 
 const proactiveTrack = {{ stopCalls: 0, stop() {{ this.stopCalls += 1; }} }};
 const proactiveStream = {{
@@ -596,6 +600,7 @@ assert.strictEqual(discardCancelledScreenSharingStart(racedAttempt), true);
 assert.strictEqual(lateTrack.stopCalls, 1);
 assert.strictEqual(S.screenCaptureStream, proactiveStream, 'a concurrent proactive stream must be preserved');
 assert.strictEqual(proactiveTrack.stopCalls, 0);
+assert.strictEqual(scopeNotices, 1, 'a pick never cached changes no scope');
 
 const cachedTrack = {{ stopCalls: 0, stop() {{ this.stopCalls += 1; }} }};
 const cachedStream = {{

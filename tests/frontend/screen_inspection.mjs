@@ -782,6 +782,22 @@ await test('remapping the remembered window by title sends no invalidate notice'
 // A picker stream only cached for proactive vision (no manual share) that
 // the browser ends: the backend may hold evidence read from it, so it is told
 // at once, as for a shared-tab switch. A stream no longer cached sends nothing.
+// A first picker pick (no stream before) can narrow what a screen read
+// already took, e.g. the whole-desktop backend fallback: the backend is told
+// as soon as the pick arrives. Reusing the cached stream sends nothing.
+await test('a picker pick sends the invalidate notice, also with no stream before', async () => {
+    const f = sharingFixture();
+    const stream = sharedStream('browser');
+    f.mediaDevices.getUserMedia = async () => { throw new Error('native capture unavailable'); };
+    f.mediaDevices.getDisplayMedia = async () => stream;
+    assert.equal(f.state.screenCaptureStream, null);
+    f.sent.length = 0;
+    assert.equal(await f.window.acquireOrReuseCachedStream({allowPrompt: true}), stream);
+    assert.equal(f.sent.filter(m => m.action === 'proactive_vision_invalidate').length, 1);
+    f.sent.length = 0;
+    assert.equal(await f.window.acquireOrReuseCachedStream({allowPrompt: true}), stream);
+    assert.deepEqual(f.sent, [], 'reusing the cached stream is no new pick');
+});
 await test('a cached-only picker stream that ends sends the invalidate notice', async () => {
     const f = sharingFixture();
     const stream = sharedStream('monitor');
