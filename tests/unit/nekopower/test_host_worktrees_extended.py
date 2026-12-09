@@ -1238,6 +1238,38 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
                 cancelled_wakes = 0
                 if repair == "auto_ci":
                     repairable_ci = True
+                    take_place = host.task_agents._take_place
+                    start_next = host.task_agents._start_next
+
+                    def no_place(commission_id: str) -> bool:
+                        return commission_id != tree.commission_id and take_place(commission_id)
+
+                    async def hold_queue() -> None:
+                        pass
+
+                    with monkeypatch.context() as full:
+                        full.setattr(host.task_agents, "_take_place", no_place)
+                        full.setattr(host.task_agents, "_start_next", hold_queue)
+
+                        await poll()
+                        waiting = await host.ledger.get_tree(tree.id)
+                        assert waiting.state == "pr_open" and not waiting.pr_last_auto_repair_head
+                        assert (await host.ledger.get(tree.commission_id)).status == "blocked"
+                        assert tree.commission_id not in host.task_agents._queue
+
+                        manual = await client.post(f"/console/worktrees/{tree.id}/repair-pr", headers=headers)
+                        assert manual.status_code == 200, manual.text
+                        assert (await host.ledger.get(tree.commission_id)).status == "queued"
+                        assert tree.commission_id in host.task_agents._queued_wanted
+
+                    with monkeypatch.context() as disabled:
+                        disabled.setattr(host, "_task_agents_enabled", lambda: False)
+                        await start_next()
+                    assert (await host.ledger.get(tree.commission_id)).status == "blocked"
+                    assert (await host.ledger.get_tree(tree.id)).state == "pr_open"
+                    assert tree.commission_id not in host.task_agents._queue
+                    before_stop = await host.ledger.events(tree.commission_id)
+                    cancelled_wakes = sum(event.type == "told" for event in before_stop)
 
                     async def stop_pending_repair(ready: asyncio.Event, release: asyncio.Event) -> None:
                         pending = asyncio.create_task(poll())
@@ -1282,7 +1314,9 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
                         after_activation.setattr(host.ledger, "update_tree", held_activation)
                         await stop_pending_repair(activated, release_activation)
 
-                    assert not await host.ledger.has_event(tree.commission_id, "told")
+                    assert [e for e in await host.ledger.events(tree.commission_id) if e.type == "told"] == [
+                        e for e in before_stop if e.type == "told"
+                    ]
                     await host.ledger.update_tree(tree.id, pr_last_auto_repair_head="b" * 40)
                     choosing, release_runtime = asyncio.Event(), asyncio.Event()
                     choose_runtime = host.task_agents._choose_runtime
@@ -1295,7 +1329,7 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
                     with monkeypatch.context() as during_launch:
                         during_launch.setattr(host.task_agents, "_choose_runtime", held_runtime)
                         await stop_pending_repair(choosing, release_runtime)
-                    cancelled_wakes = 1  # tell records the attempt before startup reaches the runtime.
+                    cancelled_wakes += 1  # tell records the attempt before startup reaches the runtime.
 
                     worker.turns.append([
                         call("write", {"file_path": "feature.txt", "content": "fixed CI\n"}),

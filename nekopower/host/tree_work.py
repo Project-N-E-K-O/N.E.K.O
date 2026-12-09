@@ -2729,12 +2729,13 @@ class TreeWork:
         elif previous == "queued" and commission.status in ("cancelled", "failed"):
             self._tree_task(self._restore_unstarted_pr_repair(commission))
 
-    async def _restore_unstarted_pr_repair(self, commission: Commission) -> None:
-        """Give a PR repair that ended before work began back to the PR tracker."""
+    async def _restore_unstarted_pr_repair(self, commission: Commission) -> bool:
+        """Give a PR repair that did not start back to the PR tracker, if one was pending."""
         for row in await self._ledger.trees(commission_id=commission.id, states=("active",)):
             if row.pr_url and self._stuck_over(row, commission) and commission.id not in self._tree_of:
                 await self._ledger.record_project_pr(row, row.pr_url)
-                return
+                return True
+        return False
 
     async def _seen_to_after_its_run(self, row: Tree, commission: Commission) -> Tree | None:
         """Remove a worktree a run left without changes, or put it on record as not landed; returns it, None when it is removed or stands otherwise by now."""
@@ -2948,6 +2949,8 @@ class TreeWork:
                     raise ValueError("pr_repair_unavailable")
                 if not findings:
                     raise ValueError("pr_review_feedback_unavailable" if feedback is None else "pr_repair_unavailable")
+                if automatic_head and len(self._sessions) >= self.limit:
+                    raise ValueError("busy")
                 instruction = _Found(" ".join([
                     ("GitHub triggered this repair. " if automatic_head else "")
                     + f"Continue the work on pull request commit {head}.", *findings,
@@ -2967,7 +2970,11 @@ class TreeWork:
                 if guard.wanted():
                     if automatic_head:
                         self._permissions.received_external_input(commission.id)
-                    resumed = await self.tell(commission.id, instruction, human=False, still_wanted=guard.wanted)
+                    # If the host is busy, the next poll can verify GitHub again before starting.
+                    resumed = await self.tell(
+                        commission.id, instruction, human=False, still_wanted=guard.wanted,
+                        allow_queue=not automatic_head,
+                    )
             finally:
                 if self._pr_repair_starts.get(tree_id) is active:
                     del self._pr_repair_starts[tree_id]
