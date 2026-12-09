@@ -16,7 +16,7 @@ from memory._reflection.schema import incomplete_synthesis_topics, matches_synth
 from memory import cold_store
 from memory.evidence import count_fact_sources, vote_message_ids
 from memory.introspection import PERMANENT_SUPPRESSION_KEY, is_permanently_suppressed
-from memory.long_term_merge import COLD_MAX, coldened, empty_evidence, merge_retirement, reconcile_wording_retirements
+from memory.long_term_merge import COLD_MAX, coldened, empty_evidence, merge_retirement, reconcile_wording_retirements, withdrawn_signal_votes
 from memory.scopes import is_legacy_private_entry
 from utils.long_term_memory_protocol import MAX_ENTRIES, SCHEMA_VERSION, document, head, retired_wording_id, validate_permanent_suppression
 from utils.recent_memory_protocol import canonical
@@ -609,6 +609,17 @@ def export_document(views, completed_at, *, source_evidence=None, projected_seed
     for entry in state.get('dormantEntries', []):
         if (entry['kind'], entry['subject'], entry['id']) not in cold_keys:
             rows.setdefault((entry['kind'], entry['subject'], entry['id']), deepcopy(entry))
+    from memory.evidence import legacy_single_chat_votes
+    legacy = legacy_single_chat_votes(
+        ((f['id'], f.get('entity'), f.get('_sync_metadata') or {})
+         for group in ('archive', 'facts') for f in views[group] if isinstance(f, dict) and f.get('id') and private(f)),
+        (fid for kind, _, fid in cold_keys if kind == 'fact'))
+    for row in rows.values():
+        meta = row['metadata']
+        if row['kind'] != 'fact' and 'signalVotes' not in meta:
+            proofs = [legacy[fid] for fid in dict.fromkeys(meta.get('signalFactIds', ())) if fid in legacy]
+            if proofs:
+                meta['signalVotes'] = proofs
     # The portable target records which facts it processed, including disputes with no support citation.
     for key, target in _vote_targets(views):
         if key not in rows:
@@ -627,20 +638,6 @@ def export_document(views, completed_at, *, source_evidence=None, projected_seed
             meta['signalVotes'] = merge_signal_votes(proofs, meta.get('signalVotes', []))
         if judged:
             meta['signalFactIds'] = list(dict.fromkeys([*meta.get('signalFactIds', []), *judged]))[-1000:]
-    from memory.evidence import legacy_single_chat_votes
-    legacy = legacy_single_chat_votes(
-        ((f['id'], f.get('entity'), f.get('_sync_metadata') or {})
-         for group in ('archive', 'facts') for f in views[group] if isinstance(f, dict) and f.get('id') and private(f)),
-        (fid for kind, _, fid in cold_keys if kind == 'fact'))
-    if legacy:
-        from memory.long_term_merge import merge_signal_votes
-        for row in rows.values():
-            meta = row['metadata']
-            if row['kind'] != 'fact' and meta.get('signalFactIds'):
-                explicit = {v['factId'] for v in meta.get('signalVotes', [])}
-                proofs = [legacy[fid] for fid in meta['signalFactIds'] if fid in legacy and fid not in explicit]
-                if proofs:
-                    meta['signalVotes'] = merge_signal_votes(meta.get('signalVotes', []), proofs)
     # A target may retain a previously shared vote after its source fact becomes scoped.
     scoped = {('fact', row.get('entity'), row.get('id')) for group in
               (views['facts'], views['archive'], (views.get('coldStubs') or {}).get('fact', []))
@@ -649,11 +646,7 @@ def export_document(views, completed_at, *, source_evidence=None, projected_seed
         for row in rows.values():
             meta = row['metadata']
             if 'signalVotes' in meta:
-                kept = [vote for vote in meta['signalVotes'] if ('fact', vote['subject'], vote['factId']) not in scoped]
-                if kept:
-                    meta['signalVotes'] = kept
-                else:
-                    del meta['signalVotes']
+                meta['signalVotes'] = [vote for vote in meta['signalVotes'] if ('fact', vote['subject'], vote['factId']) not in scoped]
     if len(rows) > MAX_ENTRIES:
         raise LongTermMemoryCapacityExceeded()
     progress = state.get('progress') or {}
@@ -717,13 +710,13 @@ def _target_vote_receipts(document, judged, previous=None):
                 result[key] = judged
             continue
         proofs = {(v['subject'], v['factId']) for v in meta.get('signalVotes', [])}
-        frozen = {fid for _, fid in proofs}
-        proofs.update(by_id[fid] for fid in meta.get('signalFactIds', []) if fid not in frozen and by_id.get(fid) in judged)
+        if 'signalVotes' not in meta:
+            proofs.update(by_id[fid] for fid in meta.get('signalFactIds', []) if by_id.get(fid) in judged)
         result[key] = proofs
     return result
 
 
-def _freeze_legacy_votes(incoming, sender, local_persona, local_reflections):
+def _freeze_legacy_votes(incoming, sender, local_persona, local_reflections, base_document=None):
     """A legacy vote can be recovered only from its one unambiguous original chat."""
     from memory.evidence import legacy_single_chat_votes
     from memory.long_term_merge import merge_signal_votes
@@ -731,34 +724,30 @@ def _freeze_legacy_votes(incoming, sender, local_persona, local_reflections):
     singles = legacy_single_chat_votes(
         ((r['id'], r['subject'], r['metadata']) for r in sender['entries'] if r['kind'] == 'fact'),
         (r['id'] for r in sender.get('cold', []) if r['kind'] == 'fact'))
-    reported = {(r['kind'], r['subject'], r['id']): set(r['metadata']['signalFactIds']).difference(
-        v['factId'] for v in r['metadata'].get('signalVotes', []))
-        for r in sender['entries'] if r['kind'] != 'fact' and r['metadata'].get('signalFactIds')}
-
+    reported = {(r['kind'], r['subject'], r['id']): set(r['metadata'].get('signalFactIds', ()))
+                for r in sender['entries'] if r['kind'] != 'fact' and 'signalVotes' not in r['metadata']}
+    previous_ids = {(r['kind'], r['subject'], r['id']): r['metadata'].get('signalFactIds', ())
+                    for r in (base_document or {}).get('entries', ()) if r['kind'] != 'fact'}
     entries = list(incoming['entries'])
     for index, row in enumerate(entries):
         meta = row['metadata']
-        if row['kind'] == 'fact' or not meta.get('signalFactIds'):
+        key = row['kind'], row['subject'], row['id']
+        if key not in reported or not meta.get('signalFactIds'):
             continue
-        key = row['subject'], row['id']
-        previous = (local_persona if row['kind'] == 'persona' else local_reflections).get(key, {})
+        previous = (local_persona if row['kind'] == 'persona' else local_reflections).get(key[1:], {})
         old_meta = previous.get('_sync_metadata') or {}
-        frozen = {v['factId']: v for v in old_meta.get('signalVotes', [])}
-        peer_ids = reported.get((row['kind'], *key), ())
-        supplied = meta.get('signalVotes', [])
-        explicit = {vote['factId'] for vote in supplied}
-        legacy = []
-        for fid in meta['signalFactIds']:
-            if fid in explicit:
-                continue
-            if fid in frozen:
-                legacy.append(frozen[fid])
-            elif fid in peer_ids and fid in singles:
-                legacy.append(singles[fid])
-        if legacy:
-            # Preserve explicit receipts first if the older and newer lists have different retention windows.
-            proofs = merge_signal_votes(supplied, legacy)
-            entries[index] = {**row, 'metadata': {**meta, 'signalVotes': proofs}}
+        ids = set(meta['signalFactIds'])
+        if 'signalVotes' in meta:
+            # The merge has already decided existing receipts; only a new ID from the old sender can add one.
+            frozen = meta['signalVotes']
+            known = set(previous_ids.get(key, ())) | set(old_meta.get('signalFactIds', ()))
+        else:
+            frozen = [v for v in old_meta.get('signalVotes', ()) if v['factId'] in ids]
+            known = set(old_meta.get('signalFactIds', ())) if 'signalVotes' in old_meta else set()
+        known.update(v['factId'] for v in frozen)
+        new = [singles[fid] for fid in meta['signalFactIds'] if fid in reported[key] and fid not in known and fid in singles]
+        if frozen or new or 'signalVotes' in old_meta:
+            entries[index] = {**row, 'metadata': {**meta, 'signalVotes': merge_signal_votes(new, frozen)}}
     return {**incoming, 'entries': entries}
 
 
@@ -809,15 +798,13 @@ def reconcile_fact_votes(current, views, base, remote, *, repriced=None):
         seen = vote_message_ids(peer_target.get('sourceMessageIds', []))
         fresh = seen.difference(vote_message_ids(prior_target.get('sourceMessageIds', [])))
         prior_signals = set(prior_target.get('signalFactIds', []))
-        frozen = {v['factId'] for v in peer_target.get('signalVotes', [])}
         prior_votes = {(v['subject'], v['factId']) for v in prior_target.get('signalVotes', [])}
         for vote in peer_target.get('signalVotes', []):
             seen.update(vote_message_ids(vote['sourceMessageIds']))
-            if (vote['subject'], vote['factId']) not in prior_votes and vote['factId'] not in prior_signals:
+            if ((vote['subject'], vote['factId']) not in prior_votes
+                    and ('signalVotes' in prior_target or vote['factId'] not in prior_signals)):
                 fresh.update(vote_message_ids(vote['sourceMessageIds']))
-        for fid in peer_target.get('signalFactIds', []):
-            if fid in frozen:
-                continue
+        for fid in (() if 'signalVotes' in peer_target else peer_target.get('signalFactIds', [])):
             proof = peer_proof.get(fid)
             if proof:
                 current_sources, previous_sources = proof
@@ -1108,7 +1095,7 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
                    for row in existing['archive'] + existing['facts'] if isinstance(row, dict) and private(row)}
     local_reflections = {(row.get('entity'), _entry_id(row.get('entity'), row)): row
                          for row in existing['reflections'] if isinstance(row, dict) and private(row)}
-    incoming = _freeze_legacy_votes(incoming, receipt_document, local_persona, local_reflections)
+    incoming = _freeze_legacy_votes(incoming, receipt_document, local_persona, local_reflections, base_document)
     pending = set()
     current = {}
     has_retirement = any(is_permanently_suppressed(row) for group in (local_persona, local_reflections) for row in group.values())
@@ -1265,8 +1252,6 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
             native.update(source='reflection' if sources else 'manual', source_id=sources[0] if sources else native['source_sync_id'],
                           merged_from_ids=list(sources[1:]))
             previous = local_persona.get((subject, row['id']), {})
-            if merged and '_local_fact_votes' in previous:
-                native['_local_fact_votes'] = deepcopy(previous['_local_fact_votes'])
             if previous.get('text') == native['text']:
                 for field in ('covered_fact_ids', 'fact_source_counts'):
                     if field in previous:
@@ -1346,8 +1331,6 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
                     seen = seen + previous.get('_synthesis_siblings', [])
                 if len(seen) > 1:
                     native['_synthesis_siblings'] = [list(ref) for ref in sorted(set(map(tuple, seen)))]
-            if merged and '_local_fact_votes' in previous:
-                native['_local_fact_votes'] = deepcopy(previous['_local_fact_votes'])
             if previous.get('text') == native['text'] and 'covered_fact_ids' in previous:
                 native['covered_fact_ids'] = deepcopy(previous['covered_fact_ids'])
             if previous.get('text') == native['text'] and 'schema_version' in previous:
@@ -1393,6 +1376,12 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
                 native['counted_fact_ids'] = sorted(native['source_fact_ids'])
             _carried_fact_accounting(native, meta, incoming_fact_sources, withdrawn_facts, previous, shared_ids)
             result['reflections'].append(native)
+        if merged and kind != 'fact' and previous.get('_local_fact_votes'):
+            withdrawn = withdrawn_signal_votes(previous.get('_sync_metadata') or {}, meta)
+            pending_votes = {key: deepcopy(v) for key, v in previous['_local_fact_votes'].items()
+                             if (v.get('subject') or subject, v['id']) not in withdrawn}
+            if pending_votes:
+                native['_local_fact_votes'] = pending_votes
     # A row left untouched may still rest on facts this document changed: one upgraded
     # to the user's own words, or withdrawn. Its counts follow the facts as they now stand.
     kept = [*result['reflections'], *(row for subject in SUBJECTS for row in result['persona'].get(subject, {}).get('facts', []))]

@@ -97,7 +97,7 @@ class SignalsMixin:
             votes = recorded_fact_votes(target)
             meta = target.get('_sync_metadata') or {}
             missing = set(meta.get('signalFactIds', ())).difference(fid for _, fid in votes[0])
-            if missing:
+            if missing and 'signalVotes' not in meta:
                 # An upgraded installation may judge before its next snapshot import. Read the
                 # original imported metadata, never the fact's subsequently extended native chats.
                 if legacy is None:

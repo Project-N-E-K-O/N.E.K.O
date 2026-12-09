@@ -149,10 +149,7 @@ def merge_signal_votes(local, remote):
     return list(votes.values())[-1000:]
 
 
-def _withdrawn_signal_votes(before, current):
-    if not before:
-        return set()
-    prior, now = before['metadata'], current['metadata']
+def withdrawn_signal_votes(prior, now):
     known = {(v['subject'], v['factId']) for v in prior.get('signalVotes', ())}
     removed = set()
     if 'signalVotes' in now:
@@ -504,11 +501,12 @@ def merge_documents(base, local, remote, completed_at, *, report=None):
                 retained = set(chosen['metadata'].get('signalFactIds', []))
                 known = merge_signal_votes(ours['metadata'].get('signalVotes', []), yours['metadata'].get('signalVotes', []))
                 proofs = [vote for vote in known if vote['factId'] in retained]
-                if proofs:
+                if 'signalVotes' in ours['metadata'] or 'signalVotes' in yours['metadata']:
                     entries[key]['metadata']['signalVotes'] = deepcopy(proofs)
             if ours and yours and entries[key]['metadata'].get('signalVotes'):
                 # Each snapshot can withdraw only receipts its own baseline actually held.
-                withdrawn = _withdrawn_signal_votes(old_ours, ours) | _withdrawn_signal_votes(old_yours, yours)
+                withdrawn = (withdrawn_signal_votes(old_ours['metadata'] if old_ours else {}, ours['metadata'])
+                             | withdrawn_signal_votes(old_yours['metadata'] if old_yours else {}, yours['metadata']))
                 if withdrawn:
                     entries[key]['metadata']['signalVotes'] = [v for v in entries[key]['metadata']['signalVotes']
                                                                if (v['subject'], v['factId']) not in withdrawn]

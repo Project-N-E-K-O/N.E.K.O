@@ -744,17 +744,19 @@ def test_acknowledgement_requires_the_target_and_source_subject_even_for_a_compl
 
     vote = {'id': 'f', 'subject': 'master', 'at': 10, 'field': 'reinforcement', 'amount': 1}
     views = {'persona': {}, 'reflections': [{'id': key, 'entity': 'master', '_local_fact_votes': {'f': vote}}
-                                            for key in ('accepted', 'other-source', 'unseen')]}
+                                            for key in ('accepted', 'other-source', 'unseen', 'explicit-empty')]}
     def target(key, subject):
         return {'id': key, 'kind': 'reflection', 'subject': 'master', 'metadata': {
             'signalVotes': [{'subject': subject, 'factId': 'f', 'sourceMessageIds': ['original']}]}}
     remote = {'entries': [target('accepted', 'master'), target('other-source', 'neko'),
+                          {'id': 'explicit-empty', 'kind': 'reflection', 'subject': 'master',
+                           'metadata': {'signalFactIds': ['f'], 'signalVotes': []}},
                           {'id': 'f', 'kind': 'fact', 'subject': 'master', 'metadata': {'signalJudged': True}}]}
     acknowledge_fact_votes(views, remote)
-    accepted, other_source, unseen = views['reflections']
+    accepted, other_source, unseen, explicit_empty = views['reflections']
     assert '_local_fact_votes' not in accepted
     assert accepted['_sync_metadata']['signalVotes'] == remote['entries'][0]['metadata']['signalVotes']
-    assert other_source['_local_fact_votes'] == unseen['_local_fact_votes'] == {'f': vote}
+    assert all(row['_local_fact_votes'] == {'f': vote} for row in (other_source, unseen, explicit_empty))
 
 
 def test_expanding_a_previously_judged_fact_does_not_consume_an_independent_vote():
@@ -865,13 +867,14 @@ def test_legacy_vote_freezes_only_a_single_unambiguous_judged_chat():
 
 
 @pytest.mark.asyncio
-async def test_upgraded_desktop_checks_stored_vote_before_its_first_sync(tmp_path):
+@pytest.mark.parametrize('withdrawn', [False, True])
+async def test_upgraded_desktop_checks_stored_vote_before_its_first_sync(tmp_path, withdrawn):
     _, store, persona, engine, _ = _install(str(tmp_path))
     role = 'Neko'
     await engine.asave_reflections(role, [{
         'id': 'target', 'entity': 'master', 'text': 'Likes hiking.', 'status': 'confirmed',
         'created_at': '2026-04-22T10:00:00', 'reinforcement': 1.5, 'source_fact_ids': ['old'],
-        '_sync_metadata': {'signalFactIds': ['old']},
+        '_sync_metadata': {'signalFactIds': ['old'], **({'signalVotes': []} if withdrawn else {})},
     }])
     old = dict(id='old', entity='master', source='user_observation', text='Earlier fact', signal_processed=True,
                source_message_ids=['first', 'later'], _sync_metadata={'signalJudged': True, 'sourceMessageIds': ['first']})
@@ -879,7 +882,7 @@ async def test_upgraded_desktop_checks_stored_vote_before_its_first_sync(tmp_pat
     await store.asave_facts(role)
     candidates = [dict(id=mid, entity='master', text='Hiking', source_message_ids=[mid]) for mid in ('first', 'later')]
     targets = await store._aload_signal_targets(role, reflection_engine=engine, persona_manager=persona, new_facts=candidates)
-    assert next(t for t in targets if t['raw_id'] == 'target')['covered_fact_ids'] == ['first']
+    assert next(t for t in targets if t['raw_id'] == 'target')['covered_fact_ids'] == ([] if withdrawn else ['first'])
 
 
 @pytest.mark.asyncio

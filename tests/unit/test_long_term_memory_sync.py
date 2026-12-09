@@ -3607,6 +3607,72 @@ async def test_capture_withholds_scoped_vote_sources_and_pending_judgments(owner
     assert local_state(owner)['pending']['document'] == packet
 
 
+@pytest.mark.parametrize('same_id_independent', [False, True])
+@pytest.mark.parametrize('scoped_locally', [False, True])
+def test_withdrawn_vote_stays_withdrawn_through_merge_import_and_reexport(same_id_independent, scoped_locally):
+    def vote(subject):
+        return {'subject': subject, 'factId': 'f', 'sourceMessageIds': ['chat-' + subject]}
+
+    def meta(document):
+        return next(row['metadata'] for row in document['entries'] if row['id'] == 'target')
+
+    native = {'facts': [{'id': 'f', 'entity': 'master', 'text': 'Private observation',
+                         'source_message_ids': ['chat-master'], '_sync_metadata': {'sourceMessageIds': ['chat-master']}}],
+              'archive': [], 'reflections': [], 'persona': {'master': {'facts': [
+                  {'id': 'target', 'text': 'Likes tea', '_sync_metadata': {'signalFactIds': ['f'], 'signalVotes': [vote('master')]}}
+              ]}}}
+    base = export_document(native, 1000)
+    native['persona']['master']['facts'][0]['_local_fact_votes'] = {
+        'master:f': {'id': 'f', 'subject': 'master', 'sourceMessageIds': ['chat-master'], 'at': 1, 'field': 'reinforcement', 'amount': 0.5}}
+    local, remote = deepcopy(base), deepcopy(base)
+    if scoped_locally:
+        native['facts'][0]['scope'] = 'group:one'
+        local = export_document(native, 2000)
+        assert meta(local)['signalVotes'] == []
+        meta(remote)['reinforcement'] = 2
+        if same_id_independent:
+            meta(remote)['signalVotes'].append(vote('neko'))
+        else:
+            del meta(remote)['signalVotes']  # Old peer retains the bare ID.
+    else:
+        meta(local)['reinforcement'] = 2
+        meta(remote)['signalVotes'] = [vote('neko')] if same_id_independent else []
+    expected = [vote('neko')] if same_id_independent else []
+    for _ in range(2):
+        merged = merge_documents({'document': base, 'nativeEntries': base['entries']}, local, remote, 3000)
+        assert meta(merged)['signalVotes'] == expected and meta(merged)['signalFactIds'] == ['f']
+        native = import_document(merged, native, merged=True, published=remote, base_document=base)
+        assert native['persona']['master']['facts'][0]['_sync_metadata']['signalVotes'] == expected
+        base, local, remote = merged, export_document(native, 4000), deepcopy(merged)
+        assert meta(local)['signalVotes'] == expected
+
+
+def test_old_peer_can_add_one_proven_vote_without_reviving_a_withdrawn_one():
+    def vote(fid):
+        return {'subject': 'master', 'factId': fid, 'sourceMessageIds': ['chat-' + fid]}
+
+    def fact(fid):
+        return {'id': fid, 'text': 'Observation ' + fid, 'entity': 'master', 'source_message_ids': ['chat-' + fid],
+                '_sync_metadata': {'sourceMessageIds': ['chat-' + fid]}}
+
+    native = {'facts': [fact('old')], 'archive': [], 'reflections': [], 'persona': {'master': {'facts': [
+        {'id': 'p', 'text': 'Likes hiking', '_sync_metadata': {'signalFactIds': ['old'], 'signalVotes': [vote('old')]}}
+    ]}}}
+    base = export_document(native, 1000)
+    native['persona']['master']['facts'][0]['_sync_metadata']['signalVotes'] = []
+    local = export_document(native, 2000)
+    peer_views = deepcopy(native)
+    peer_views['facts'].append(fact('new'))
+    peer = export_document(peer_views, 2000)
+    target = next(row for row in peer['entries'] if row['id'] == 'p')
+    target['metadata'].pop('signalVotes')
+    target['metadata']['signalFactIds'] = ['old', 'new']
+    merged = merge_documents({'document': base, 'nativeEntries': base['entries']}, local, peer, 3000)
+    restored = import_document(merged, native, merged=True, published=peer, base_document=base)
+    returned = next(r for r in export_document(restored, 4000)['entries'] if r['id'] == 'p')
+    assert returned['metadata']['signalVotes'] == [vote('new')]
+
+
 @pytest.mark.parametrize('kind', ['persona', 'reflection'])
 @pytest.mark.parametrize('issue,blocks', [('hollow', True), ('stale', False)])
 def test_permanent_retirement_round_trips_and_preserves_restatement_policy(kind, issue, blocks):
