@@ -279,6 +279,7 @@
             </div>
 
             <WorkbenchFilterBar
+              inline
               v-model:filter-text="filterText"
               :rule-groups="filterRuleGroups"
               :placeholder="$t('plugins.filterPlaceholder')"
@@ -287,13 +288,15 @@
               :rules-hint="$t('plugins.filterRulesHint')"
               :guide-ids="{ rulesTrigger: 'plugin-list-filter-rules', input: 'plugin-list-filter-input' }"
             >
-              <template #footer>
+              <template #leading>
                 <WorkbenchGroupFilter
                   v-model:selected-ids="selectedTypes"
                   :choices="typeFilterChoices"
                   :counts="groupCounts"
                   guide-id="plugin-list-type-filter"
                 />
+              </template>
+              <template #footer>
                 <WorkbenchLayoutSwitcher
                   data-motion="move"
                   v-model:layout-mode="layoutMode"
@@ -336,7 +339,7 @@
               :key="section.key"
             >
               <PluginGridSection
-                :title="section.title"
+                :title="visibleSectionKeys.length > 1 && visibleSectionKeys[0] !== section.key ? section.title : undefined"
                 :icon="section.icon"
                 :items="section.items"
                 :motion-phase="filterText.trim() ? 'filter' : 'initial'"
@@ -775,6 +778,11 @@ const pluginSections = computed(() => [
     variant: 'adapter' as const,
   },
 ])
+
+// 首个可见分组紧贴顶部分组页签下方，不再重复打印同名的分组标题；仅多组并存时为后续分组保留分隔标题。
+const visibleSectionKeys = computed(() =>
+  pluginSections.value.filter((section) => section.items.length > 0).map((section) => section.key),
+)
 
 const typeFilterChoices = computed<GroupChoiceDescriptor[]>(() => [
   { id: 'plugin', label: t('plugins.typePlugin'), icon: Box },

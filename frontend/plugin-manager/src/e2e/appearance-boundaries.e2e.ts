@@ -1474,6 +1474,8 @@ test.describe('round-2 polish anti-mutation contracts (zh-CN)', () => {
       // Top titlebar: concise brand without N.E.K.O. prefix, zero truncation, and all 6 top-right buttons
       // conform to the repo-wide ghost `.nk-winbtn` spec (30x30 circles, transparent/borderless at rest, 6px gap).
       const titlebarAudit = await page.evaluate(() => {
+        const titlebar = document.querySelector('.window-titlebar') as HTMLElement | null
+        const star = document.querySelector('.window-titlebar .titlebar-star') as HTMLElement | null
         const text = document.querySelector('.titlebar-text') as HTMLElement | null
         const headerActions = document.querySelector('.window-titlebar .header__actions') as HTMLElement | null
         const controls = document.querySelector('.window-titlebar .titlebar-controls') as HTMLElement | null
@@ -1481,6 +1483,9 @@ test.describe('round-2 polish anti-mutation contracts (zh-CN)', () => {
           ...document.querySelectorAll('.window-titlebar .header__actions button, .window-titlebar .titlebar-controls button'),
         ]
         return {
+          titlebarHeight: titlebar ? Math.round(titlebar.getBoundingClientRect().height) : 0,
+          starSize: star ? Math.round(star.getBoundingClientRect().width) : 0,
+          brandFontSize: text ? Math.round(parseFloat(getComputedStyle(text).fontSize)) : 0,
           brandText: text?.textContent?.trim() ?? '',
           brandTruncated: text ? text.scrollWidth > text.clientWidth + 1 : true,
           headerGap: headerActions ? getComputedStyle(headerActions).columnGap : '',
@@ -1501,6 +1506,9 @@ test.describe('round-2 polish anti-mutation contracts (zh-CN)', () => {
         }
       })
       expect(titlebarAudit).toEqual({
+        titlebarHeight: 54,
+        starSize: 20,
+        brandFontSize: 20,
         brandText: '喵能力',
         brandTruncated: false,
         headerGap: '6px',
@@ -1509,23 +1517,60 @@ test.describe('round-2 polish anti-mutation contracts (zh-CN)', () => {
         allGhostWinbtn: true,
       })
 
-      // #1: WorkbenchGroupFilter 与 GridSection 文字与 (count) 基线对齐（误差 <= 1.5px）。
-      const baselineDiffs = await page.evaluate(() => {
+      // R3: 中缝收起把手静止隐藏、悬停侧栏显现；底部自定义导航保持父子绑定与隐藏计数恢复。
+      const edgeToggle = page.locator('.sidebar-edge-toggle')
+      await page.mouse.move(700, 400)
+      await expect(edgeToggle).toHaveCSS('opacity', '0')
+      await page.mouse.move(100, 420)
+      await expect(edgeToggle).toHaveCSS('opacity', '1')
+
+      await page.getByTestId('sidebar-customize-toggle').click()
+      await expect(page.locator('.nav-editor')).toBeVisible()
+      await expect(page.locator('.nav-edit-group')).toHaveCount(8)
+      const childDraggables = await page.locator('.nav-edit-child').evaluateAll((els) =>
+        els.filter((el) => el.getAttribute('draggable') === 'true').length,
+      )
+      expect(childDraggables, '子菜单不允许独立拖拽排序').toBe(0)
+      await page.locator('[data-child-path="/plugins/_forge"] .nav-edit-btn').click()
+      await expect(page.locator('[data-child-path="/plugins/_forge"]')).toHaveClass(/nav-edit-child--hidden/)
+      await page.locator('[data-group-id="/logs/_server"] .nav-edit-row .nav-edit-btn--hide').click()
+      await expect(page.locator('[data-hidden-group-id="/logs/_server"]')).toBeVisible()
+      await page.getByTestId('sidebar-customize-done').click()
+      await expect(page.getByTestId('sidebar-hidden-count')).toHaveText('2')
+      // 恢复默认，避免污染后续路由导航断言
+      await page.getByTestId('sidebar-customize-toggle').click()
+      await expect(page.locator('.nav-editor')).toBeVisible()
+      await page.getByTestId('sidebar-customize-reset').click()
+      await page.getByTestId('sidebar-customize-done').click()
+      await expect(page.getByTestId('sidebar-hidden-count')).toHaveCount(0)
+
+      // #1 & R3: 单行内联筛选条合并、WorkbenchGroupFilter 文字与 (count) 基线对齐（误差 <= 1.5px），
+      // 且仅存在单一可见分组时不再紧贴页签下方重复渲染同名 GridSection 标题。
+      const filterAndSectionAudit = await page.evaluate(() => {
         const bottomOf = (selector: string) => {
           const el = document.querySelector(selector)
           return el ? el.getBoundingClientRect().bottom : null
         }
         const gfLabel = bottomOf('.wb-group-filter__label')
         const gfCount = bottomOf('.wb-group-filter__count')
-        const gsLabel = bottomOf('.grid-section__label')
-        const gsCount = bottomOf('.grid-section__title-count')
+        const bar = document.querySelector('.plugin-workbench__main .wb-filter-bar')
+        const leading = bar?.querySelector('.wb-filter-bar__leading')
+        const controls = bar?.querySelector('.wb-filter-bar__controls')
+        const footer = bar?.querySelector('.wb-filter-bar__footer')
+        const sectionHeaders = [...document.querySelectorAll('.grid-section__header')].map((el) => el.textContent?.trim())
         return {
           groupFilterDiff: gfLabel !== null && gfCount !== null ? Math.abs(gfLabel - gfCount) : 99,
-          gridSectionDiff: gsLabel !== null && gsCount !== null ? Math.abs(gsLabel - gsCount) : 99,
+          inlineSingleRow: Boolean(
+            leading && controls && footer &&
+            Math.abs(leading.getBoundingClientRect().top - controls.getBoundingClientRect().top) <= 6 &&
+            Math.abs(leading.getBoundingClientRect().top - footer.getBoundingClientRect().top) <= 6,
+          ),
+          sectionHeaders,
         }
       })
-      expect(baselineDiffs.groupFilterDiff, 'WorkbenchGroupFilter 汉字与计数基线错位').toBeLessThanOrEqual(1.5)
-      expect(baselineDiffs.gridSectionDiff, 'GridSection 标题与计数基线错位').toBeLessThanOrEqual(1.5)
+      expect(filterAndSectionAudit.groupFilterDiff, 'WorkbenchGroupFilter 汉字与计数基线错位').toBeLessThanOrEqual(1.5)
+      expect(filterAndSectionAudit.inlineSingleRow, '桌面端筛选栏应合并为单行内联条').toBe(true)
+      expect(filterAndSectionAudit.sectionHeaders, '单一可见分组不应重复渲染首组标题').toEqual([])
 
       // #8/#9: 卡片去胶囊（状态/版本/来源/自动启动均透明无边框、状态圆点 8×8、footer 用 · 分隔纯文本元信息）。
       const cardAudit = await page.locator('.plugin-card').first().evaluate((card) => {

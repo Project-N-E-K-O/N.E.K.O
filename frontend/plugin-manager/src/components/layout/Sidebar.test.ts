@@ -77,6 +77,7 @@ describe('Sidebar navigation', () => {
     vi.stubGlobal('localStorage', {
       getItem: (key: string) => saved.get(key) ?? null,
       setItem: (key: string, value: string) => saved.set(key, value),
+      removeItem: (key: string) => saved.delete(key),
     })
   })
 
@@ -217,6 +218,71 @@ describe('Sidebar navigation', () => {
     const mounted = await mountSidebar()
 
     expect(linkTo(mounted.container, '普通插件')).toBeNull()
+    mounted.unmount()
+  })
+
+  it('底部支持分组自定义导航：仅顶层模块可改序，子菜单原位隐藏恢复且角标提示隐藏数量', async () => {
+    const waitForEditor = async (container: HTMLElement) => {
+      await vi.waitFor(() => {
+        expect(container.querySelector('.nav-editor')).toBeTruthy()
+      })
+    }
+
+    let mounted = await mountSidebar()
+    mounted.container.querySelector<HTMLButtonElement>('[data-testid="sidebar-customize-toggle"]')!.click()
+    await waitForEditor(mounted.container)
+
+    const editGroups = () => Array.from(mounted.container.querySelectorAll<HTMLElement>('.nav-edit-group'))
+    expect(editGroups().length).toBe(8)
+
+    // 子菜单嵌套在父级分组内部，不可单独拖拽排序
+    const pluginChildren = Array.from(mounted.container.querySelectorAll<HTMLElement>('[data-group-id="/plugins"] .nav-edit-child'))
+    expect(pluginChildren.length).toBe(3)
+    expect(pluginChildren.every((el) => el.getAttribute('draggable') !== 'true')).toBe(true)
+
+    // 键盘下移首组（首页与使魔空间互换）
+    editGroups()[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    await nextTick()
+    expect(editGroups()[1]!.getAttribute('data-group-id')).toBe('/')
+
+    // 隐藏插件管理下的子项「插件工坊」：它应保留在父组原位并标为 hidden
+    const forgeToggle = mounted.container.querySelector<HTMLButtonElement>('[data-child-path="/plugins/_forge"] .nav-edit-btn')!
+    forgeToggle.click()
+    await nextTick()
+    expect(mounted.container.querySelector('[data-child-path="/plugins/_forge"]')?.classList.contains('nav-edit-child--hidden')).toBe(true)
+
+    // 隐藏顶层模块「服务器日志」：进入底部已隐藏模块区
+    const serverLogsHide = mounted.container.querySelector<HTMLButtonElement>('[data-group-id="/logs/_server"] .nav-edit-row .nav-edit-btn--hide')!
+    serverLogsHide.click()
+    await nextTick()
+    expect(editGroups().length).toBe(7)
+    expect(mounted.container.querySelector('[data-hidden-group-id="/logs/_server"]')).toBeTruthy()
+
+    // 完成编辑后：底部展示隐藏计数角标 2，且重挂载后保持持久化
+    mounted.container.querySelector<HTMLButtonElement>('[data-testid="sidebar-customize-done"]')!.click()
+    await nextTick()
+    expect(mounted.container.querySelector('[data-testid="sidebar-hidden-count"]')?.textContent?.trim()).toBe('2')
+    expect(mounted.container.querySelectorAll('[data-to]').length).toBe(11 + 3)
+    mounted.unmount()
+
+    mounted = await mountSidebar()
+    expect(mounted.container.querySelector('[data-testid="sidebar-hidden-count"]')?.textContent?.trim()).toBe('2')
+    expect(mounted.container.querySelectorAll('[data-to]').length).toBe(11 + 3)
+
+    // 再次进入编辑态：先原位恢复子项、再恢复隐藏顶层模块、最后重置默认顺序
+    mounted.container.querySelector<HTMLButtonElement>('[data-testid="sidebar-customize-toggle"]')!.click()
+    await waitForEditor(mounted.container)
+    mounted.container.querySelector<HTMLButtonElement>('[data-child-path="/plugins/_forge"] .nav-edit-btn')!.click()
+    await nextTick()
+    expect(mounted.container.querySelector('[data-child-path="/plugins/_forge"]')?.classList.contains('nav-edit-child--hidden')).toBe(false)
+
+    mounted.container.querySelector<HTMLButtonElement>('[data-hidden-group-id="/logs/_server"]')!.click()
+    await nextTick()
+    expect(mounted.container.querySelectorAll('.nav-edit-group').length).toBe(8)
+
+    mounted.container.querySelector<HTMLButtonElement>('[data-testid="sidebar-customize-reset"]')!.click()
+    await nextTick()
+    expect(mounted.container.querySelectorAll('.nav-edit-group')[0]!.getAttribute('data-group-id')).toBe('/')
     mounted.unmount()
   })
 })
