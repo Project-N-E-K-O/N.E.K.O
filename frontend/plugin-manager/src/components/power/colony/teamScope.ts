@@ -53,12 +53,17 @@ export interface TeamScope {
   spans: Map<string, Array<{ from: number; to: number }>>
 }
 
+// What takes a commission that ended up again.
+const TAKEN_UP = new Set(['started', 'queued'])
+
 /** Return the team formed for `commission` (`teamCommissions`), with when each of its sessions was at one of its commissions. */
 export function teamScope(entries: TimelineEntry[], commission: string): TeamScope {
   const commissions = teamCommissions(entries, commission)
   // The stretch each session is at a commission of the team now, by commission and session: from its first line
-  // there to the line that ended it. Taken up again later, another stretch begins.
+  // there to the line that ended it. Taken up again later (started or queued anew), another stretch begins; what
+  // is only recorded against it once it ended (dismissed, recalled) does not.
   const open = new Map<string, { from: number; to: number }>()
+  const ended = new Set<string>()
   const spans = new Map<string, Array<{ from: number; to: number }>>()
   for (const entry of entries) {
     const at = entry.commission_id
@@ -67,6 +72,8 @@ export function teamScope(entries: TimelineEntry[], commission: string): TeamSco
     const key = `${at}|${session}`
     let span = open.get(key)
     if (!span) {
+      if (ended.has(key) && !TAKEN_UP.has(entry.kind)) continue
+      ended.delete(key)
       span = { from: entry.at, to: Infinity }
       open.set(key, span)
       spans.set(session, [...(spans.get(session) ?? []), span])
@@ -74,6 +81,7 @@ export function teamScope(entries: TimelineEntry[], commission: string): TeamSco
     if (entry.kind === 'ended') {
       span.to = entry.at
       open.delete(key)
+      ended.add(key)
     }
   }
   return { commissions, spans }

@@ -213,6 +213,9 @@ describe('what the pages work out of a team and its list', () => {
     const lines = [
       note(108, 'kid1'), ...story, note(125, 'kid1'), note(126, 'lead'), note(127, 'odd2'),
       entry('ended', { at: 140, session_id: 'kid1', commission_id: 'k1', detail: { outcome: 'done' } }),
+      // Recorded against the commission that ended: not its being taken up again.
+      entry('dismissed', { at: 145, session_id: 'kid1', commission_id: 'k1' }),
+      entry('recalled', { at: 146, session_id: 'kid1', commission_id: 'k1' }),
       note(150, 'kid1'), note(151, 'lead'),
       // The member taken up again for the team's commission: its notes are the team's once more.
       entry('started', { at: 160, session_id: 'kid1', commission_id: 'k1' }), note(161, 'kid1'),
