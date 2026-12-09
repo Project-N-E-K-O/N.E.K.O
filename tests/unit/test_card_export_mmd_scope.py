@@ -121,3 +121,51 @@ async def test_mmd_model_path_outside_the_mmd_dir_is_not_packed(tmp_path):
 
     for entries in await _model_entries_of_both_exports(tmp_path, "/user_mmd/../outside/secret.pmx"):
         assert entries == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_name", ["solo.pmx", "pngtuber.pmx", "PNGTuber.pmx"])
+async def test_single_file_mmd_model_round_trips_through_card_import(tmp_path, model_name):
+    """The exported single-file model imports back as a bound MMD model.
+
+    ``model/pngtuber/`` is reserved for PNGTuber assets and skipped by the
+    importer, so a root model named ``pngtuber.pmx`` must ship under another folder.
+    """
+    from main_routers.characters_router import cards
+
+    export_mmd_dir = _user_mmd_dir(tmp_path)
+    (export_mmd_dir / model_name).write_bytes(b"pmx")
+    with patch.object(cards, "get_config_manager",
+                      return_value=_config(tmp_path, export_mmd_dir, f"/user_mmd/{model_name}")):
+        exported = await cards.export_catgirl_card("Exported")
+
+    import_mmd_dir = tmp_path / "import_mmd"
+    import_mmd_dir.mkdir()
+    import_config = MagicMock()
+    import_config.aload_characters = AsyncMock(return_value={"猫娘": {}})
+    import_config.asave_characters = AsyncMock()
+    import_config.ensure_card_faces_directory = MagicMock()
+    import_config.card_face_meta_path = MagicMock(return_value=tmp_path / "import_meta.json")
+    import_config.mmd_dir = import_mmd_dir
+    import_config.pngtuber_dir = tmp_path / "import_pngtuber"
+    import_config.card_faces_dir = tmp_path / "import_faces"
+    with patch.object(cards, "get_config_manager", return_value=import_config), \
+            patch.object(cards, "get_initialize_character_data", return_value=None), \
+            patch.object(
+                cards,
+                "_mark_new_character_greeting_pending_safe",
+                new=AsyncMock(return_value=(True, None)),
+            ), \
+            patch.object(cards, "_write_card_meta", new=MagicMock()):
+        response = await cards.import_character_card(
+            zip_file=_FakeUpload("card.png", bytes(exported.body)),
+            card_image=None,
+        )
+
+    assert response.status_code == 200, response.body
+    saved = import_config.asave_characters.await_args.args[0]["猫娘"]
+    avatar = next(iter(saved.values())).get("_reserved", {}).get("avatar", {})
+    model_path = avatar.get("mmd", {}).get("model_path", "")
+    assert model_path.startswith("/user_mmd/") and model_path.endswith(f"/{model_name}")
+    assert (import_mmd_dir / model_path.removeprefix("/user_mmd/")).is_file()
+    assert sorted(path.name for path in import_mmd_dir.iterdir()) == [model_path.split("/")[2]]

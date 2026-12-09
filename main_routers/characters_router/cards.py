@@ -154,7 +154,12 @@ def _add_mmd_model_to_card_zip(zf, model_full_path: Path, mmd_dir: str | os.Path
         return False
 
     if parent_abs == root_abs:
-        zf.write(model_full_path, f"model/{model_full_path.stem}/{model_full_path.name}")
+        folder_name = model_full_path.stem
+        # The importer reserves model/pngtuber/ for PNGTuber assets and would
+        # skip this model; casefolded because macOS and Windows match it either way.
+        if folder_name.casefold() == _PNGTUBER_CARD_MODEL_DIR.casefold():
+            folder_name = f"{folder_name}_mmd"
+        zf.write(model_full_path, f"model/{folder_name}/{model_full_path.name}")
         logger.info(f'已添加MMD模型文件 {model_full_path.name} 到压缩包')
         return True
 
