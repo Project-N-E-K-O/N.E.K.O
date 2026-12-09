@@ -1100,6 +1100,7 @@ async def test_vote_prices_on_capped_and_uncapped_reflections(tmp_path, prior_sc
     (3, 2, ('ignore', 'support'), ('support',), 3),
     (2.5, 2, ('ignore', 'support'), ('ignore',), 2.8),
     (1, 1, ('support',), ('support',), 2.5),
+    (1.8, 1, ('support', 'ignore', 'ignore', 'ignore'), ('support',), 2.7),
     (2, 1, ('overlap', 'support', 'ignore'), ('overlap',), 2.8),
 ])
 async def test_capped_vote_keeps_earned_points_without_using_later_debits(
@@ -1108,7 +1109,8 @@ async def test_capped_vote_keeps_earned_points_without_using_later_debits(
     from config import IGNORED_REINFORCEMENT_DELTA
     from memory.event_log import EVIDENCE_SOURCE_USER_IGNORE
     from memory.long_term_merge import merge_documents
-    from memory.long_term_sync import acknowledge_fact_votes, export_document, import_document, read_views, reconcile_fact_votes
+    from memory.long_term_sync import acknowledge_fact_votes, export_document, import_document, read_views, reconcile_fact_votes, view_files
+    from utils.file_utils import atomic_write_json
 
     _, _, _, engine, _ = _install(str(tmp_path))
     target = {'id': 'r', 'entity': 'master', 'status': 'pending', 'text': 'Tea', 'source_fact_ids': [],
@@ -1139,6 +1141,11 @@ async def test_capped_vote_keeps_earned_points_without_using_later_debits(
         merged = merge_documents(base, reconcile_fact_votes(local, native, base, remote, repriced=repriced), remote, 102)
         saved = import_document(merged, native, merged=True, published=remote, base_document=start)
         acknowledge_fact_votes(saved, remote, repriced, base_document=start)
+        directory = tmp_path / (mine + '-received')
+        directory.mkdir()
+        for filename, value in view_files(saved).items():
+            atomic_write_json(directory / filename, value)
+        saved = read_views(directory)
         sent = export_document(saved, 103)
         baseline_rows = export_document(import_document(remote, native, merged=True, base_document=start), 101)['entries']
         resume = {'document': remote, 'nativeEntries': baseline_rows}

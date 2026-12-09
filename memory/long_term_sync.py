@@ -870,7 +870,9 @@ def reconcile_fact_votes(current, views, base, remote, *, repriced=None):
                     for offset, (original_count, fid, vote) in enumerate(surviving):
                         price = USER_FACT_REINFORCE_DELTA + fact_combo_bonus(count + offset, 1)
                         # A vote clipped at the cap keeps its earned margin when either writer took a debit.
-                        if has_debit and vote['amount'] < USER_FACT_REINFORCE_DELTA + fact_combo_bonus(original_count, 1):
+                        original_price = USER_FACT_REINFORCE_DELTA + fact_combo_bonus(original_count, 1)
+                        # Receipts record a difference of scores, which can round just below a full vote.
+                        if has_debit and original_price - vote['amount'] > 1e-9:
                             price = min(price, vote['amount'])
                         amount = min(room - total, price)
                         total += amount
