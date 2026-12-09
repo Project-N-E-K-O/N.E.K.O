@@ -6,21 +6,21 @@
     <template v-if="resume">
       <GrowthPane v-if="resume.growth" :growth="resume.growth" />
       <dl class="tiles" data-testid="resume-counts">
-        <div v-for="name in COUNTS" :key="name" :data-count="name">
+        <div v-for="name in COUNTS" :key="name" class="tile" :data-count="name">
           <dt>{{ t(`power.space.resume.counts.${name}`) }}</dt><dd>{{ resume.counts[name].toLocaleString() }}</dd>
         </div>
-        <div><dt>{{ t('power.usage.total') }}</dt><dd>{{ formatTokens(resume.usage.tokens) }}</dd></div>
+        <div class="tile"><dt>{{ t('power.usage.total') }}</dt><dd>{{ formatTokens(resume.usage.tokens) }}</dd></div>
       </dl>
 
       <template v-if="resume.projects.length">
         <h4>{{ t('power.space.resume.projects') }}</h4>
         <ul class="rows" data-testid="resume-projects">
           <li v-for="item in resume.projects" :key="item.project ?? ''">
-            <strong>{{ item.project ?? t('power.space.resume.noProject') }}</strong>
-            <span v-if="item.archived" class="tag">{{ t('power.space.resume.archived') }}</span>
+            <strong class="row-title">{{ item.project ?? t('power.space.resume.noProject') }}</strong>
+            <span v-if="item.archived" class="meta-flag">{{ t('power.space.resume.archived') }}</span>
             <span class="grow" />
-            <span class="muted">{{ t('power.space.resume.projectDone', { done: item.done, all: item.commissions }) }}</span>
-            <span class="muted">{{ day(item.first_at) }} – {{ day(item.last_at) }}</span>
+            <span class="muted num">{{ t('power.space.resume.projectDone', { done: item.done, all: item.commissions }) }}</span>
+            <span class="muted num">{{ day(item.first_at) }} – {{ day(item.last_at) }}</span>
           </li>
         </ul>
       </template>
@@ -30,25 +30,25 @@
       <ul v-else class="rows jobs" data-testid="resume-jobs">
         <li v-for="job in jobs" :key="job.id" :data-job="job.id">
           <div class="line">
-            <strong>{{ job.title }}</strong>
-            <span class="tag" :class="job.status">{{ statusName(job.status) }}</span>
+            <strong class="row-title">{{ job.title }}</strong>
+            <span class="job-status" :class="job.status">{{ statusName(job.status) }}</span>
             <span class="grow" />
-            <span class="muted">{{ job.project ?? t('power.space.resume.noProject') }} · {{ day(job.ended_at ?? job.created_at) }}</span>
+            <span class="muted num">{{ job.project ?? t('power.space.resume.noProject') }} · {{ day(job.ended_at ?? job.created_at) }}</span>
           </div>
           <p v-if="job.result" class="muted">{{ job.result }}</p>
         </li>
       </ul>
-      <el-button v-if="more" size="small" :loading="loadingMore" :disabled="refreshing" data-testid="resume-more" @click="older">
+      <el-button v-if="more" size="small" class="resume-more" :loading="loadingMore" :disabled="refreshing" data-testid="resume-more" @click="older">
         {{ t('power.space.resume.more') }}
       </el-button>
 
       <template v-if="resume.events.length">
         <h4>{{ t('power.space.resume.events') }}</h4>
-        <ul class="rows" data-testid="resume-events">
+        <ul class="rows events" data-testid="resume-events">
           <li v-for="(event, index) in resume.events" :key="index" :data-event="event.kind">
             <span>{{ eventLine(event) }}</span>
             <span class="grow" />
-            <span class="muted">{{ day(event.at) }}</span>
+            <span class="muted num">{{ day(event.at) }}</span>
           </li>
         </ul>
       </template>
@@ -194,19 +194,174 @@ watch(() => [props.sessionId, props.refresh], ([sessionId], before) => {
 </script>
 
 <style scoped>
-.resume h4 { margin: 14px 0 6px; font-size: var(--nk-fs-sm); font-weight: 500; color: var(--nk-ink-2); }
-.muted { margin: 0; color: var(--nk-ink-2); font-size: var(--nk-fs-xs); line-height: 1.6; overflow-wrap: anywhere; }
-.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 10px; margin: 0; }
-.tiles div { padding: 8px 10px; border: 1px solid var(--nk-card-edge); border-radius: var(--nk-r-row); background: var(--nk-surface-2); }
-.tiles dt { font-size: var(--nk-fs-xs); color: var(--nk-ink-2); }
-.tiles dd { margin: 0; font-family: var(--nk-font-num); font-variant-numeric: tabular-nums; font-size: var(--nk-fs-lg); font-weight: 500; }
-.rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-.rows li { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border: 1px solid var(--nk-card-edge); border-radius: var(--nk-r-row); font-size: var(--nk-fs-sm); }
-.rows.jobs li { flex-direction: column; align-items: stretch; gap: 2px; }
-.line { display: flex; align-items: center; gap: 10px; }
-.line strong { overflow-wrap: anywhere; }
-.grow { flex: 1; }
-.tag { padding: 0 8px; font-size: var(--nk-fs-xs); line-height: 20px; border-radius: var(--nk-r-pill); color: var(--nk-ink-2); background: var(--nk-surface-sunken); white-space: nowrap; }
-.tag.done { color: var(--nk-ok); background: var(--nk-ok-soft); }
-.tag.failed, .tag.blocked { color: var(--nk-danger); background: var(--nk-danger-soft); }
+.resume h4 {
+  margin: var(--nk-s-4) 0 var(--nk-s-2);
+  font: var(--nk-type-note);
+  letter-spacing: calc(var(--nk-ls, 1) * .12em);
+  font-weight: 500;
+  color: var(--nk-ink-3);
+}
+
+.muted {
+  margin: 0;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.num {
+  font-family: var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+}
+
+/* ── Unified hairline-divided KPI strip (zero individual boxed tiles) ── */
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  margin: 0;
+  padding: var(--nk-s-2) 0;
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-sunken);
+}
+
+.tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--nk-s-2) var(--nk-s-3);
+}
+
+.tile + .tile::before {
+  content: "";
+  position: absolute;
+  inset: var(--nk-s-2) auto var(--nk-s-2) 0;
+  width: 1px;
+  background: var(--nk-line);
+}
+
+.tile dt {
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  color: var(--nk-ink-3);
+}
+
+.tile dd {
+  margin: 0;
+  font-family: var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--nk-fs-xl);
+  font-weight: 500;
+  line-height: 1.15;
+  color: var(--nk-ink);
+}
+
+/* ── Hairline-divided ledger lists (zero per-row borders, zero pills) ── */
+.rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--nk-line);
+}
+
+.rows li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--nk-s-1) var(--nk-s-3);
+  padding: var(--nk-s-3) var(--nk-s-1);
+  border-bottom: 1px solid var(--nk-line);
+  font-size: var(--nk-fs-sm);
+}
+
+.rows.jobs li {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--nk-s-1);
+}
+
+.rows.events li {
+  border-bottom-style: dashed;
+}
+
+.row-title {
+  font-weight: 500;
+  color: var(--nk-ink);
+  overflow-wrap: anywhere;
+}
+
+.line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--nk-s-1) var(--nk-s-3);
+}
+
+.grow {
+  flex: 1;
+}
+
+.meta-flag {
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  color: var(--nk-ink-3);
+}
+
+.meta-flag::before {
+  content: "·";
+  margin-right: var(--nk-s-2);
+}
+
+.job-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  font-weight: 500;
+  color: var(--nk-ink-2);
+  white-space: nowrap;
+}
+
+.job-status::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--nk-ink-3);
+  flex-shrink: 0;
+}
+
+.job-status.done {
+  color: var(--nk-ok);
+}
+
+.job-status.done::before {
+  background: var(--nk-ok);
+}
+
+.job-status.failed,
+.job-status.blocked {
+  color: var(--nk-danger);
+}
+
+.job-status.failed::before,
+.job-status.blocked::before {
+  background: var(--nk-danger);
+}
+
+.job-status.working {
+  color: var(--nk-primary-ink);
+}
+
+.job-status.working::before {
+  background: var(--nk-primary);
+}
+
+.resume-more {
+  margin-top: var(--nk-s-3);
+}
 </style>

@@ -10,8 +10,8 @@
     >
       <ul class="authoring-submission-notes">
         <li v-for="issue in issues" :key="`${issue.field}:${issue.message}`">
-          <strong>{{ issue.message }}</strong>
-          <code class="authoring-small"> {{ issue.field }}</code>
+          <span class="authoring-issue-msg">{{ issue.message }}</span>
+          <code class="authoring-issue-field"> {{ issue.field }}</code>
           <span v-if="issue.current" class="authoring-small">
             · {{ t('authoring.submissionIssueCurrent', { value: issue.current }) }}</span
           >
@@ -34,7 +34,7 @@
       </ul>
     </el-alert>
 
-    <el-form label-position="top" size="small" @submit.prevent>
+    <el-form label-position="top" class="authoring-submission-form" @submit.prevent>
       <el-form-item v-if="!draft" :label="t('authoring.submissionPluginName')" required>
         <el-input
           v-model="pluginName"
@@ -53,10 +53,10 @@
         :disabled="acting"
       />
     </el-form>
-    <p v-if="metadataBlocking" class="authoring-muted authoring-small">
+    <p v-if="metadataBlocking" class="authoring-muted authoring-small authoring-submission-hint">
       {{ t('authoring.submissionMetadataRequired') }}
     </p>
-    <p v-if="!pushedHead" class="authoring-muted authoring-small">
+    <p v-if="!pushedHead" class="authoring-muted authoring-small authoring-submission-hint">
       {{ t('authoring.submissionHeadNotPushed') }}
     </p>
 
@@ -293,10 +293,34 @@ async function confirmSubmit() {
 .authoring-submission-draft {
   display: flex;
   flex-direction: column;
-  gap: var(--nk-s-2);
+  gap: var(--nk-s-3);
 }
+
+.authoring-submission-form :deep(.el-form-item:last-child) {
+  margin-bottom: 0;
+}
+
 .authoring-submission-notes {
   margin: 0;
   padding-left: var(--nk-s-4);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.authoring-issue-msg {
+  font-weight: 500;
+  color: var(--nk-ink);
+}
+
+.authoring-issue-field {
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  letter-spacing: 0;
+  color: var(--nk-ink-2);
+}
+
+.authoring-submission-hint {
+  margin: 0;
 }
 </style>

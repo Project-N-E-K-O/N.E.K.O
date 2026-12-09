@@ -1,5 +1,7 @@
 import type { HostApiSource, ModelCapability, ModelProtocol, ModelSlot, ModelSlotInput, ModelSlotSource } from '@/types/model-api'
 
+export const DEFAULT_MODEL_TIMEOUT_SECONDS = 60
+
 export interface ModelSlotForm {
   name: string
   source: ModelSlotSource
@@ -29,7 +31,7 @@ export function modelSlotForm(slot?: ModelSlot): ModelSlotForm {
     api_key: slot?.api_key ? slot.api_key_preview || '******' : '',
     capabilities: [...(slot?.capabilities ?? ['text'])],
     max_output_tokens: slot?.defaults.max_output_tokens ?? undefined,
-    timeout_seconds: slot?.timeout_seconds ?? 60,
+    timeout_seconds: slot?.timeout_seconds ?? DEFAULT_MODEL_TIMEOUT_SECONDS,
     fallback_slot_id: slot?.fallback_slot_id ?? '',
   }
 }
