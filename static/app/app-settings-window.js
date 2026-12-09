@@ -21,9 +21,14 @@
     const SECTIONS = ['chat', 'voice', 'avatar', 'privacy', 'character', 'appearance', 'social', 'advanced', 'desktop', 'hotkeys', 'about'];
     const PREFIX = 'settings';
     const I18N_WAIT_MS = 2500;
+    const ENTER_HIDDEN_FALLBACK_MS = 450;
+    const ENTER_UNFOCUSED_FALLBACK_MS = 120;
+    const ENTER_VISIBLE_FALLBACK_MS = 60;
+    const ARMING_CLASS = 'nk-settings-window--arming';
+    const ENTERED_CLASS = 'nk-settings-window--entered';
 
     const bridge = window.nekoDesktopSettings;
-    const state = { provider: null, sectionRequest: null, section: null, closing: false, started: false };
+    const state = { provider: null, sectionRequest: null, section: null, closing: false, started: false, enterDisarm: null };
 
     function goHome() {
         try { window.location.replace('/'); } catch (_) {}
@@ -61,6 +66,88 @@
             window.addEventListener('localechange', finish);
             setTimeout(finish, I18N_WAIT_MS);
         });
+    }
+
+    function prefersReducedMotion() {
+        try {
+            return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+        } catch (_) {
+            return false;
+        }
+    }
+
+    // 壳在 show:false 隐藏态下建好页面，收到 ready() 才显示窗口。
+    // 先暂缓外壳金边/斜光、暗处显影与标题流光，等窗口真正可见或获焦时再统一从 0% 起播一次；
+    // 每条等待路径都配超时兜底（防止后台窗口或特殊平台漏事件），且只在首次上屏触发，后续推快照不重播。
+    function armInitialEnter() {
+        const body = document.body;
+        if (!body) return;
+        body.classList.remove(ENTERED_CLASS);
+        if (prefersReducedMotion()) {
+            body.classList.remove(ARMING_CLASS);
+            return;
+        }
+        body.classList.add(ARMING_CLASS);
+    }
+
+    function scheduleInitialEnterRelease() {
+        const body = document.body;
+        if (!body) return;
+        if (typeof state.enterDisarm === 'function') {
+            state.enterDisarm();
+            state.enterDisarm = null;
+        }
+        if (prefersReducedMotion()) {
+            body.classList.remove(ARMING_CLASS);
+            body.classList.add(ENTERED_CLASS);
+            return;
+        }
+        let released = false;
+        let timerId = null;
+        let rafId = null;
+        const cleanup = () => {
+            if (timerId !== null) {
+                clearTimeout(timerId);
+                timerId = null;
+            }
+            if (rafId !== null && typeof window.cancelAnimationFrame === 'function') {
+                window.cancelAnimationFrame(rafId);
+                rafId = null;
+            }
+            document.removeEventListener('visibilitychange', onVisibilityChange);
+            window.removeEventListener('focus', release);
+        };
+        const release = () => {
+            if (released) return;
+            released = true;
+            cleanup();
+            state.enterDisarm = null;
+            // 强制提交暂缓态样式，确保移除 arming 类后三段入场动画在同一帧从 0% 起跑
+            void body.offsetWidth;
+            body.classList.remove(ARMING_CLASS);
+            body.classList.add(ENTERED_CLASS);
+        };
+        const onVisibilityChange = () => {
+            if (!document.hidden) release();
+        };
+        state.enterDisarm = cleanup;
+
+        if (document.hidden) {
+            document.addEventListener('visibilitychange', onVisibilityChange);
+            window.addEventListener('focus', release);
+            timerId = setTimeout(release, ENTER_HIDDEN_FALLBACK_MS);
+            return;
+        }
+        const focused = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
+        if (!focused) {
+            window.addEventListener('focus', release);
+            timerId = setTimeout(release, ENTER_UNFOCUSED_FALLBACK_MS);
+            return;
+        }
+        if (typeof window.requestAnimationFrame === 'function') {
+            rafId = window.requestAnimationFrame(release);
+        }
+        timerId = setTimeout(release, ENTER_VISIBLE_FALLBACK_MS);
     }
 
     function open(section) {
@@ -135,9 +222,11 @@
             state.sectionRequest = snapshot.sectionRequest;
             const section = sectionFromHash() || knownSection(snapshot.section) || 'chat';
             listen();
+            armInitialEnter();
             open(section);
             state.started = true;
             bridge.ready();
+            scheduleInitialEnterRelease();
         });
     }
 
