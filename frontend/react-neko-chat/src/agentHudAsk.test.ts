@@ -936,6 +936,19 @@ describe('the task HUD around its edges', () => {
     expect(card('c1')).not.toBeNull();
   });
 
+  it('draws the tasks it already knows when its drawing is set up by being shown alone', () => {
+    const view = window.NekoHudView;
+    delete window.NekoHudView;
+    show([task('c1')]);
+    expect(hud._view).toBeFalsy();
+    window.NekoHudView = view;
+    // The switch turned on again: shown, with no update of the tasks to follow.
+    hud.showAgentTaskHUD();
+    expect(hud._view).toBeTruthy();
+    expect(card('c1')).not.toBeNull();
+    expect(frame().style.display).toBe('flex');
+  });
+
   it('does not clear away a task from an old row that said it had ended when it is at work again', async () => {
     window._agentTaskMap = new Map([['c1', task('c1')]]);
     show([task('c1')]);

@@ -2414,10 +2414,12 @@
             if (M && !instant) { M.next = next; return; }
             st.tasks = next.slice();
             if (st.tasks.length && st.bye) {
-                // 正在退场时又来了差事：退场的那一下收掉，照常露出来
+                // 正在退场时又来了差事：退场的那一下收掉，照常露出来。退场前的自动收起不算用户的选择：
+                // 用户选的是展开，就再展开回去（同样不存、不改它）
                 byeAnims.forEach((a) => a.cancel()); byeAnims = [];
                 st.bye = false;
                 build();
+                if (!standalone && st.wantOpen && !st.open && !tr) go('open', true);
                 return;
             }
             if (instant || !built || noMotion() || root.hidden || host.style.display === 'none') { st.bye = false; build(); return; }

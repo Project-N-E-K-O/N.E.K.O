@@ -1370,6 +1370,8 @@ window.AgentHUD.createAgentTaskHUD = function () {
                 console.error('[AgentHUD] create view failed:', error);
                 this._view = null;
             }
+            // 补建出来的画面是空的：把已经记着的差事交给它（只调了显示入口、没有新的任务更新时也看得到）
+            if (this._view && this._activeTasks && this._activeTasks.length) this._view.setTasks(this._hudTasksNow(), { instant: true });
             if (this._view && window.NekoPluginViews) window.NekoPluginViews.syncHud();
         }
         return existing;

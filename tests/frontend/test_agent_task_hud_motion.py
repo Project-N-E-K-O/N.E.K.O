@@ -541,3 +541,21 @@ def test_a_task_done_while_it_folds_up_still_says_so_once_folded(page: Page):
     page.evaluate("() => window.AgentHUD._view.say('a1', 'all sorted')")
     _settle(page, 1500)
     page.wait_for_function("() => [...document.querySelectorAll('.nkm-bub .nkh-bubble__say')].some((el) => el.textContent === 'all sorted')", timeout=3000)
+
+
+@pytest.mark.frontend
+def test_a_task_coming_while_it_closes_to_go_away_finds_it_open_as_the_user_left_it(page: Page):
+    _open_harness(page, collapsed=False)
+    _feed(page, [RUN_A])
+    page.evaluate("() => { window._agentTaskMap = new Map(); window.AgentHUD.updateAgentTaskHUD({ success: true, tasks: [] }); }")
+    page.wait_for_function("() => window.AgentHUD._view.isMoving()", timeout=3000)
+    page.evaluate(
+        """(t) => {
+            window._agentTaskMap = new Map([[t.id, t]]);
+            window.AgentHUD.updateAgentTaskHUD({ success: true, tasks: [t] });
+        }""",
+        RUN_B,
+    )
+    _settle(page, 2500)
+    assert page.evaluate("() => window.AgentHUD._view.isOpen()") is True
+    assert page.evaluate("() => localStorage.getItem('agent-task-hud-collapsed-v2')") == "false"
