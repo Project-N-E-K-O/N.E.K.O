@@ -178,12 +178,11 @@ def _guide_opt_outs(
 
     # Without the old catalogue we cannot tell which editions a topic had.
     # Keep recognized topics off and report any choice that cannot be mapped.
-    uncertain = keys - old.keys()
-    disabled_topics.update(by_name[key][0] for key in uncertain if key in by_name)
-    unknown = uncertain - by_name.keys()
+    if not old_entries:
+        disabled_topics.update(by_name[key][0] for key in keys if key in by_name)
     result = {key for key, edition in editions.items()
               if edition in disabled_editions or edition[0] in disabled_topics}
-    return result | unknown, not unknown
+    return result, bool(old_entries) or keys <= by_name.keys()
 
 
 class Embedder(Protocol):
@@ -471,7 +470,7 @@ class KnowledgeService(
             self._store.remove_files()
             self._store.initialize()
         try:
-            broken, registry = self._reconcile_blocking(registry)
+            broken, registry, defer_guide_upgrade = self._reconcile_blocking(registry)
         except (OSError, KnowledgeRegistryError):
             # Failure to persist registry facts is not SQLite corruption. The
             # existing startup error path keeps the library unavailable until
@@ -481,12 +480,12 @@ class KnowledgeService(
             logger.warning("[Knowledge] index reconcile failed (%s); rebuilding", type(exc).__name__)
             self._store.remove_files()
             self._store.initialize()
-            broken, registry = self._reconcile_blocking(registry)
+            broken, registry, defer_guide_upgrade = self._reconcile_blocking(registry)
         self._publish_registry(registry)
         self._broken_packs = tuple(broken)
         self._load_jobs_blocking()
         self._clean_files_blocking(registry)
-        if self._project_guide is not None:
+        if self._project_guide is not None and not defer_guide_upgrade:
             try:
                 self._install_project_guide_blocking(self._project_guide)
             except Exception as exc:
@@ -546,10 +545,10 @@ class KnowledgeService(
                 previous_raw = _read_bounded(previous_path)
             except OSError:
                 previous_raw = None
-            if previous_raw is not None and pack_sha256(previous_raw) == previous.pack_sha256:
+            if previous_raw is not None:
                 _retain_revision(self.root / "history" / pack.pack_id / previous.file_name,
                                  previous_raw, previous.pack_sha256)
-                if disabled and not old_entries:
+                if disabled and not old_entries and pack_sha256(previous_raw) == previous.pack_sha256:
                     with contextlib.suppress(KnowledgePackError):
                         old_entries = decode_pack_bytes(previous_raw).entries
             enabled = previous.enabled
@@ -660,13 +659,16 @@ class KnowledgeService(
         task = self._own_background_task(asyncio.create_task(persist()))
         await asyncio.shield(task)
 
-    def _read_registered_pack(self, record: PackRecord, indexed_sha: str | None, guide_sha: str) -> bytes:
+    def _read_registered_pack(
+        self, record: PackRecord, indexed_sha: str | None, guide_sha: str,
+    ) -> tuple[bytes, bool]:
+        """Return verified bytes and whether the guide upgrade must wait for disk repair."""
         path = self.root / PACKS_DIR / record.file_name
         try:
             raw = _read_bounded(path)
             if pack_sha256(raw) != record.pack_sha256:
                 raise KnowledgePackError("pack_file_mismatch")
-            return raw
+            return raw, False
         except (OSError, KnowledgePackError):
             if (not self._project_guide or record.pack_id != self._project_guide.stem
                     or not _bundled_guide_revision(record, guide_sha)):
@@ -695,11 +697,17 @@ class KnowledgeService(
                 raise KnowledgePackError("pack_file_mismatch") from exc
             if pack_sha256(raw) != record.pack_sha256:
                 raise KnowledgePackError("pack_file_mismatch")
-        atomic_write_bytes(path, raw)
-        return raw
+        try:
+            atomic_write_bytes(path, raw)
+        except OSError as exc:
+            # The index can still serve this verified revision. Keep its
+            # policy until the old catalogue is on disk for upgrade/rollback.
+            logger.warning("[Knowledge] guide file repair deferred (%s)", type(exc).__name__)
+            return raw, True
+        return raw, False
 
-    def _reconcile_blocking(self, registry: Registry) -> tuple[list[str], Registry]:
-        """Match the registry; return packs whose complete index cannot be rebuilt."""
+    def _reconcile_blocking(self, registry: Registry) -> tuple[list[str], Registry, bool]:
+        """Reconcile the index and report whether the installed guide is awaiting writeback."""
         indexed = self._store.pack_versions()
         for pack_id in indexed.keys() - registry.packs.keys():
             self._store.delete_pack(pack_id)
@@ -707,6 +715,7 @@ class KnowledgeService(
         chunk_counts = self._store.chunk_stats(None)
         search_rows = self._store.search_row_counts()
         broken: list[str] = []
+        defer_guide_upgrade = False
         original_registry = registry
         # Reserve every pack's footprint (registered or physically kept rows,
         # whichever is larger) before planning any rebuild, so the iteration
@@ -719,7 +728,8 @@ class KnowledgeService(
             # current: a pack whose file is gone or altered cannot be rebuilt
             # and is not served.
             try:
-                raw = self._read_registered_pack(record, indexed.get(pack_id), registry.project_guide_sha256)
+                raw, write_deferred = self._read_registered_pack(record, indexed.get(pack_id), registry.project_guide_sha256)
+                defer_guide_upgrade |= write_deferred
                 if (
                     indexed.get(pack_id) == record.pack_sha256
                     # The version row alone does not prove the rows are all
@@ -779,7 +789,7 @@ class KnowledgeService(
                 # A fully rebuilt index is usable with corrected in-memory
                 # counts; a later startup can retry the metadata writeback.
                 logger.warning("[Knowledge] could not persist reconciled registry (%s)", type(exc).__name__)
-        return broken, registry
+        return broken, registry, defer_guide_upgrade
 
     def _rebuild_options(self, record: PackRecord, scenario: str) -> dict[str, Any]:
         """Recover verified package vectors without loading or invoking a model."""

@@ -615,6 +615,20 @@ async def test_choice_precedes_locale_and_excludes_opposing_translations(tmp_pat
         await service.stop()
 
 
+@pytest.mark.parametrize(("requested", "preferred"), [
+    ("zh", "zh-cn"), ("zh-Hans", "zh-cn"), ("zh-Hant", "zh-tw"),
+    ("zh-HK", "zh-tw"), ("zh_MO", "zh-tw"), ("zh-Hans-HK", "zh-cn"),
+])
+def test_chinese_editions_prefer_the_requested_script_in_either_order(requested, preferred):
+    entries = {i: StoredEntry(i, "library", lang, {}, [f"translation:notices:{lang}"], "", "", False)
+               for i, lang in enumerate(("zh-cn", "zh-tw", "zh-hk"))}
+    topics = TopicGroups(entries)
+    for ranked in ([0, 1], [1, 0]):
+        selected, = topics.representatives(ranked, requested)
+        assert entries[selected].title == preferred
+    assert topics.representatives([0, 1, 2], "zh-HK") == [2]
+
+
 def test_locale_prefers_the_closest_explicitly_selected_translation():
     entries = {i: StoredEntry(i, "library", lang, {}, [f"translation:notices:{lang}"], "", "", False)
                for i, lang in enumerate(("en", "fr", "fr-ca"))}

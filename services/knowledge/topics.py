@@ -192,6 +192,19 @@ def resolve_choices(
     return winners, members.keys() - winners
 
 
+def _chinese_script(locale: str) -> str:
+    """Prefer an explicit script over the region when both are present."""
+    language, _, rest = locale.partition("-")
+    if language != "zh":
+        return ""
+    subtag = rest.partition("-")[0]
+    if subtag in {"hant", "tw", "hk", "mo"}:
+        return "hant"
+    if subtag in {"", "hans", "cn", "sg"}:
+        return "hans"
+    return ""
+
+
 class TopicGroups:
     """Unannotated cards are independent. Topic identifiers are local to a pack."""
 
@@ -216,12 +229,14 @@ class TopicGroups:
         if locale and not re.fullmatch(_LOCALE, locale):
             locale = normalize_prompt_locale(locale, simplified="zh-CN").lower()  # Steam language names
         base = locale.partition("-")[0]
+        script = _chinese_script(locale)
         selected: dict[int | tuple[str, str], int] = {}
-        preferences: dict[int | tuple[str, str], tuple[bool, bool]] = {}
+        preferences: dict[int | tuple[str, str], tuple[bool, bool, bool]] = {}
         for i in ranked:
             topic = self.key(i)
             edition = self._locales.get(i, "")
-            preference = (edition == locale, edition.partition("-")[0] == base)
+            preference = (edition == locale, bool(script) and _chinese_script(edition) == script,
+                          edition.partition("-")[0] == base)
             if topic not in selected or preference > preferences[topic]:
                 selected[topic] = i
                 preferences[topic] = preference

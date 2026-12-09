@@ -309,7 +309,8 @@ async def test_chinese_only_upgrade_keeps_preferences_and_card_opt_outs(tmp_path
 
 
 @pytest.mark.parametrize("damage", [
-    "intact", "missing", "truncated", "verified_history", "unusable_index", "unmapped_title",
+    "intact", "stale_title", "missing", "truncated", "verified_history", "unusable_index", "unmapped_title",
+    "damaged_only", "writeback_denied",
 ])
 async def test_five_language_upgrade_preserves_topic_and_individual_opt_outs(tmp_path, monkeypatch, damage):
     path = GUIDES / f"{PACK_ID}.json"
@@ -335,9 +336,9 @@ async def test_five_language_upgrade_preserves_topic_and_individual_opt_outs(tmp
     previous = registry.packs[PACK_ID]
     assert previous.entries == 540 and len(previous.disabled_titles) == 5
     disabled = (*previous.disabled_titles, "开启主动搭话", title_key(renamed["title"]))
-    if damage == "unmapped_title":
+    if damage in ("stale_title", "unmapped_title"):
         disabled += ("retired and unrecognized title",)
-    prior = replace(previous, origin="builtin", disabled_titles=disabled)
+    prior = replace(previous, origin="builtin", disabled_titles=tuple(sorted(disabled)))
     knowledge_service.save_registry(root, replace(registry.with_pack(prior), project_guide_sha256=prior.pack_sha256))
     active = root / "packs" / previous.file_name
     history = root / "history" / PACK_ID / previous.file_name
@@ -345,17 +346,36 @@ async def test_five_language_upgrade_preserves_topic_and_individual_opt_outs(tmp
         history.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(active, history)
         (root / "knowledge.db").unlink()
-    no_catalogue = damage in ("unusable_index", "unmapped_title")
+    no_catalogue = damage in ("unusable_index", "unmapped_title", "damaged_only")
     if no_catalogue:
         with sqlite3.connect(root / "knowledge.db") as db:
             db.execute("UPDATE entries SET terms_json = ? WHERE pack_id = ? AND title = ?",
                        ("{", PACK_ID, renamed["title"]))
         history.parent.mkdir(parents=True, exist_ok=True)
-        history.write_bytes(b"bad history")
-    if damage == "missing" or no_catalogue:
+        if damage != "damaged_only":
+            history.write_bytes(b"bad history")
+    if damage in ("missing", "writeback_denied", "unusable_index", "unmapped_title"):
         active.unlink()
-    elif damage in ("truncated", "verified_history"):
+    elif damage in ("truncated", "verified_history", "damaged_only"):
         active.write_bytes(b"{")
+    if damage == "writeback_denied":
+        service = knowledge_service.KnowledgeService(root, project_guide=path)
+        write = knowledge_service.atomic_write_bytes
+
+        def no_pack_writes(dest, data):
+            if dest.parent == active.parent:
+                raise PermissionError("pack folder is read-only")
+            return write(dest, data)
+
+        try:
+            with monkeypatch.context() as patch:
+                patch.setattr(knowledge_service, "atomic_write_bytes", no_pack_writes)
+                await service.start()
+                assert load_registry(root).packs[PACK_ID] == prior
+                result = await service.query(query="How do I turn on proactive chat?", language="en")
+                assert result["card_ids"][0] == f"{PACK_ID}/enabling proactive chat"
+        finally:
+            await service.stop()
     service = knowledge_service.KnowledgeService(root, project_guide=path)
     try:
         await service.start()
@@ -369,7 +389,9 @@ async def test_five_language_upgrade_preserves_topic_and_individual_opt_outs(tmp
             # The original languages are unknowable. Protect all translations
             # of the three recognized topics; unrelated cards stay searchable.
             assert "enabling proactive chat" in current.disabled_titles
-            assert len(current.disabled_titles) == 18 + (damage == "unmapped_title")
+            assert len(current.disabled_titles) == 18
+            if damage == "damaged_only":
+                assert history.read_bytes() == b"{"
         else:
             assert set(current.disabled_titles) == {*previous.disabled_titles, "隱私模式的作用", "开启主动搭话", new_title}
             assert knowledge_service.pack_sha256(history.read_bytes()) == previous.pack_sha256
@@ -388,8 +410,27 @@ async def test_five_language_upgrade_preserves_topic_and_individual_opt_outs(tmp
         monkeypatch.setattr(service._store, "replace_pack", lambda *a, **kw: pytest.fail("unchanged guide reindexed"))
         await service.start()
         assert load_registry(root).packs[PACK_ID] == current
+        if damage == "unmapped_title":
+            await service.set_pack_enabled(PACK_ID, True)
     finally:
         await service.stop()
+
+    if damage == "unmapped_title":
+        newer = tmp_path / "next-release"
+        shutil.copytree(GUIDES, newer)
+        revised_path = newer / path.name
+        revised = json.loads(revised_path.read_text(encoding="utf-8"))
+        revised["entries"][0]["content"] += " Revised."
+        revised_path.write_text(json.dumps(revised, ensure_ascii=False), encoding="utf-8")
+        service = knowledge_service.KnowledgeService(root, project_guide=revised_path)
+        try:
+            await service.start()
+            updated = load_registry(root).packs[PACK_ID]
+            assert updated.pack_sha256 != current.pack_sha256
+            assert updated.enabled and updated.disabled_titles == current.disabled_titles
+            assert (await service.query(query="喵宇宙有什么", language="zh-CN"))["card_ids"]
+        finally:
+            await service.stop()
 
 
 async def test_first_turn_can_wait_for_startup_within_its_budget(tmp_path, monkeypatch):
