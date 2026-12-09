@@ -2870,6 +2870,20 @@ class NekoPowerHost:
             return await self.task_agents.land_tree(tree_id)
         return await self.task_agents.land_tree(tree_id, landing=landing)
 
+    async def repair_worktree_pr(self, tree_id: str) -> None:
+        """Resume the familiar whose delivered pull request has failing checks."""
+        self._first_use()
+        def still_wanted() -> bool:
+            return (
+                not self._shut_down
+                and (self._enabled_switch is None or self._enabled_switch())
+                and (self._task_agents_enabled is None or self._task_agents_enabled())
+            )
+
+        if not still_wanted():
+            raise ValueError("pr_repair_unavailable")
+        await self.task_agents.repair_pr(tree_id, still_wanted=still_wanted)
+
     async def latest_worktree_pull_request(self, session_id: str) -> dict[str, Any] | None:
         """Read the latest PR delivered by a familiar, using its persisted landing event."""
         self._first_use()

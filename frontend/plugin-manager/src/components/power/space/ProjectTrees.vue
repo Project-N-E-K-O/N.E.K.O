@@ -103,6 +103,14 @@ watch(() => props.project, () => {
   void load()
 }, { immediate: true })
 watch(() => props.refresh, () => void load())
+// A PR can belong to a familiar that the board no longer shows.
+watch(() => trees.value.some(tree => (
+  tree.state === 'pr_open' || (tree.pr_url && ['active', 'landing', 'resolving'].includes(tree.state))
+)), (trackingPr, _, onCleanup) => {
+  if (!trackingPr) return
+  const timer = window.setInterval(() => void load(), 15000)
+  onCleanup(() => window.clearInterval(timer))
+})
 // Read once: it is no setting the user changes.
 void (async () => {
   try {

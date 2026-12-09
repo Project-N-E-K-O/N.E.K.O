@@ -1582,8 +1582,11 @@ def build_console_router(
         # again in a while); ``moved``: one the user sees to was made from where the project worked
         # before (it moved, or was put away), and is not merged there.
         return _refuse(
-            409, code if code in ("at_work", "busy", "gone", "not_opened", "moved", "pr_confirmation_required")
-            else "worktree_refused",
+            409, code if code in (
+                "at_work", "busy", "gone", "not_opened", "moved",
+                "pr_confirmation_required", "pr_update_confirmation_required", "pr_repair_unavailable",
+                "pr_update_closed", "pr_update_merged",
+            ) else "worktree_refused",
         )
 
     @router.get("/worktrees")
@@ -1616,6 +1619,10 @@ def build_console_router(
                 ):
                     raise _refuse(400, "bad_landing")
                 landing = BranchCommit(branch=branch, message=message, remote=remote, base_branch=base_branch)
+            elif strategy == "update_pr":
+                from nekopower.host.worktrees import UpdatePullRequest
+
+                landing = UpdatePullRequest()
             elif strategy == "pr":
                 from nekopower.host.worktrees import PullRequest
 
@@ -1654,6 +1661,16 @@ def build_console_router(
         except (LookupError, ValueError) as exc:
             raise tree_refused(exc) from None
         return {"success": True, **landed}
+
+    @router.post("/worktrees/{tree_id}/repair-pr")
+    async def repair_worktree_pr(tree_id: str) -> dict[str, Any]:
+        """Resume its existing task in the same worktree after a CI failure."""
+        host = await get_host()
+        try:
+            await host.repair_worktree_pr(tree_id)
+        except (LookupError, ValueError) as exc:
+            raise tree_refused(exc) from None
+        return {"success": True}
 
     @router.post("/worktrees/{tree_id}/resolve-conflict")
     async def resolve_worktree_conflict(

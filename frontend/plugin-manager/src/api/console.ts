@@ -397,6 +397,7 @@ export interface Worktree extends BoardTree {
 /** Optional delivery payload when landing a worktree to a branch or pull request. */
 export type LandWorktreePayload =
   | { strategy?: 'working_files' }
+  | { strategy: 'update_pr' }
   | { strategy: 'branch'; branch?: string; message?: string; remote?: string | null; base_branch?: string | null }
   | {
     strategy: 'pr'
@@ -730,6 +731,8 @@ export const listWorktrees = (project?: string | null) =>
 /** Merge what it holds into the project's directory, or commit to a branch / open a PR when `payload` specifies it. */
 export const landWorktree = (id: string, payload?: LandWorktreePayload) =>
   send<Landing>('post', tree(id, 'land'), payload, undefined, payload && payload.strategy && payload.strategy !== 'working_files' ? LAND_TIMEOUT_MS : undefined)
+export const repairWorktreePr = (id: string) =>
+  send<{ success: boolean }>('post', tree(id, 'repair-pr'), undefined, undefined, LAND_TIMEOUT_MS)
 export const getFamiliarPullRequest = (sessionId: string) =>
   get<{ pull_request: WorktreePullRequest | null }>(`/console/familiars/${encodeURIComponent(sessionId)}/pull-request`)
 /** Remove it with what it holds. */

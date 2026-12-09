@@ -3279,7 +3279,7 @@ TREE_HELD = (
     "say in your report that it waits for the user's word."
 )
 TREE_HELD_FOR_PR = (
-    "The work is done. Its changes wait in {path} for the user to confirm creation of a draft pull request. "
+    "The work is done. Its changes wait in {path} for the user to confirm delivery to GitHub. "
     "Report that it awaits confirmation and do not start this work again."
 )
 TREE_NOT_LANDED_COPIES = " Some files of the project could not be put back as they were; their copies from before are in {path}."
@@ -3289,7 +3289,7 @@ TREE_NOT_LANDED_WHY = {
     "failed": "the merge could not be written ({detail})",
     "inspection": "an inspector found problems in it, and it did not pass in {rounds} checks",
     "ask": "the settings say that the user is asked before anything is merged",
-    "pr_approval": "the draft pull request awaits the user's confirmation",
+    "pr_approval": "delivery to GitHub awaits the user's confirmation",
     "stopped": "the task agent ended before its commission was done",
     "restart": "the host was restarted before it was merged",
 }
@@ -3314,7 +3314,7 @@ TREE_LANDED_FALLBACK_EN: dict[str, str] = {'landed': 'Merged into the project fo
 # under agent.hudNotice.treeNotLanded.* and are selected via ui_notice.
 TREE_NOT_LANDED_FALLBACK_EN: dict[str, str] = {'conflict': 'The work is done, but its changes clash with what is in the project folder now. The familiar tried {rounds} times to merge them and could not, so they are not merged yet.', 'failed': 'The work is done, but its changes could not be written into the project folder.', 'inspection': 'The work is done, but the inspector did not pass it in {rounds} rounds, so its changes are not merged yet.', 'ask': 'The work is done. Its changes wait in a copy until you say whether to merge them.', 'stopped': 'The work stopped before it was done. What was changed so far is kept in a copy and not merged.', 'restart': 'NekoPower restarted before the changes of this task were merged. They are kept in a copy.', 'where': ' The changes are in: {path}', 'files': ' Files that clash: {files}', 'copies': ' Some files in the project folder could not be put back; the originals are in: {path}', 'choices': " On the familiar's card you can choose: try again, discard, or handle it yourself.", 'choices_ask': " On the familiar's card you can choose: merge, or discard."}
 TREE_NOT_LANDED_FALLBACK_EN.update(
-    pr_approval="The work is done and awaits your confirmation to create a draft PR.",
+    pr_approval="The work is done and awaits your confirmation to deliver it to GitHub.",
     choices_pr_approval=" Open the familiar's card to review the destination and confirm delivery.",
 )
 

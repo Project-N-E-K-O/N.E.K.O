@@ -54,9 +54,10 @@ import shutil
 import stat
 import time
 from pathlib import Path
-from collections.abc import AsyncIterator, Iterator, Sequence
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
+from nekopower.host._github_pull_requests import open_pr_head
 from nekopower.host.ledger import (
     ACTIVE_STATUSES,
     ENDED_STATUSES,
@@ -83,6 +84,7 @@ REASON_FAILED = "failed"
 REASON_INSPECTION = "inspection"
 REASON_ASK = "ask"
 REASON_PR_APPROVAL = "pr_approval"
+PR_CHECKS_FAILED = "pr_checks_failed"
 REASON_STOPPED = "stopped"
 REASON_RESTART = "restart"
 # What it changed was landed, but for files that are never carried over (too large, or a
@@ -546,12 +548,12 @@ class TreeWork:
                 tree_id = self._tree_of.get(commission.parent_id)
         return await self._ledger.get_tree(tree_id) if tree_id else None
 
-    async def _handle_of(self, row: Tree) -> Any:
+    async def _handle_of(self, row: Tree, *, reopen: bool = False) -> Any:
         """Return the handle of a worktree on record, found again where this process has none; None when it is not there."""
         from nekopower.host.worktrees import WorktreeError
 
         handle = self._tree_handles.get(row.id)
-        if handle is not None:
+        if handle is not None and not reopen:
             return handle
         try:
             handle = await self.worktrees.open(row.project_dir, row.path)
@@ -1138,7 +1140,12 @@ class TreeWork:
         """
         from config.prompts import prompts_nekopower_brain as texts
 
-        for row in reversed(await self._ledger.trees(commission_id=commission.id)):
+        trees = await self._ledger.trees(commission_id=commission.id)
+        repairing = next(
+            (row for row in trees if row.pr_url and row.state not in ("kept", "discarding") and self._stuck_over(row, commission)),
+            None,
+        )
+        for row in ([repairing] if repairing is not None else reversed(trees)):
             tree_id = row.id
             while not self._closed:
                 # What an earlier process left is being gone through, the user's decision on it is
@@ -1168,7 +1175,7 @@ class TreeWork:
                 await self._remove_tree(row)
                 self._forget_tree(row, kept.id)
                 continue
-            handle = await self._handle_of(row)
+            handle = await self._handle_of(row, reopen=repairing is not None)
             if handle is None and not await self._tree_is_gone(row):
                 # There, and not to be opened this moment (git did not answer): it holds what the
                 # commission changed, and is not given up for a new one.
@@ -1176,6 +1183,8 @@ class TreeWork:
                 raise RuntimeError(f"the directory this commission is worked on in cannot be opened just now: {row.path}")
             if handle is None:
                 self._forget_tree(row, kept.id)
+                if repairing is not None:
+                    raise RuntimeError("the worktree for this pull request no longer exists")
                 await self._ledger.drop_tree(row.id)
                 await self._note_tree_event(commission.id, "tree_lost", {"tree": row.id, "path": row.path})
                 continue
@@ -1188,6 +1197,8 @@ class TreeWork:
                 raise RuntimeError("a task agent this commission started is still at work in the directory it is worked on in")
             await asyncio.to_thread(lambda found=row: Path(found.workdir).mkdir(parents=True, exist_ok=True))
             return row
+        if repairing is not None:
+            raise RuntimeError("the worktree for this pull request is no longer available")
         if kept.seat != "tree" or not changes or kept.kind not in ("line", "child"):
             return None
         project = kept.project or commission.project
@@ -2589,6 +2600,15 @@ class TreeWork:
             self._stall_watches[commission.parent_id] = self._tree_task(self._watch_stall(commission.parent_id))
         if commission.id in self._tree_of and commission.id not in self._landing_ends:
             self._tree_task(self._tree_left(commission))
+        elif previous == "queued" and commission.status in ("cancelled", "failed"):
+            self._tree_task(self._restore_unstarted_pr_repair(commission))
+
+    async def _restore_unstarted_pr_repair(self, commission: Commission) -> None:
+        """Give a PR repair that ended before work began back to the PR tracker."""
+        for row in await self._ledger.trees(commission_id=commission.id, states=("active",)):
+            if row.pr_url and self._stuck_over(row, commission) and commission.id not in self._tree_of:
+                await self._ledger.record_project_pr(row, row.pr_url)
+                return
 
     async def _seen_to_after_its_run(self, row: Tree, commission: Commission) -> Tree | None:
         """Remove a worktree a run left without changes, or put it on record as not landed; returns it, None when it is removed or stands otherwise by now."""
@@ -2608,6 +2628,9 @@ class TreeWork:
             logger.warning("whether worktree %s holds changes could not be told; it is kept", row.id, exc_info=True)
             changed = True
         if not changed:
+            if row.pr_url:
+                await self._ledger.record_project_pr(row, row.pr_url)
+                return None
             await self._remove_tree(row, handle)
             return None
         # (As it was left at work: one that stands otherwise by now is not written over.)
@@ -2739,6 +2762,54 @@ class TreeWork:
             self._trees_in_hand.discard(tree_id)
             self._decided_for.pop(tree_id, None)
 
+    async def repair_pr(self, tree_id: str, *, still_wanted: Callable[[], bool]) -> None:
+        """Continue the original commission after verifying its pull request has failing checks."""
+        from nekopower.host.task_agents import _Found
+
+        async def resume() -> bool:
+            async with self._tree_in_hand(tree_id, (TREE_WAITING_FOR_PR,)) as row:
+                commission = await self._ledger.get(row.commission_id) if row.commission_id else None
+                if (
+                    not row.pr_url or not row.pr_repository or commission is None
+                    or commission.status not in ("blocked", "failed") or not self._stuck_over(row, commission)
+                ):
+                    raise ValueError("pr_repair_unavailable")
+                handle = await self._handle_of(row, reopen=True)
+                if handle is None:
+                    raise ValueError("not_opened")
+                status = await self.worktrees.pull_request_status(row.pr_url)
+                head = open_pr_head(
+                    status, repository=row.pr_repository, branch=f"nekopower/{row.id}", base_branch=row.pr_base_branch,
+                )
+                if (
+                    status is None or not head or status["checks"] != "checksFailed"
+                    or not await self.worktrees.is_delivered_pr_head(handle, row.pr_url, head) or not still_wanted()
+                ):
+                    raise ValueError("pr_repair_unavailable")
+                instruction = _Found(
+                    f"GitHub reported failing checks at https://{row.pr_repository}/pull/{status['number']}/checks "
+                    f"for commit {head}. "
+                    "Inspect the failed checks, fix their cause in this worktree, and run the relevant tests. "
+                    "Report when ready for the user's confirmation to push to the existing pull request."
+                )
+                active = await self._ledger.update_tree(row.id, was=(TREE_WAITING_FOR_PR,), state="active", reason="")
+                if active is None:
+                    raise ValueError("busy")
+
+            # The normal resume path waits for this worktree's decision lock to be released.
+            resumed = False
+            try:
+                if still_wanted():
+                    resumed = await self.tell(commission.id, instruction, human=False, still_wanted=still_wanted)
+            finally:
+                if not resumed:
+                    await self._ledger.record_project_pr(active, row.pr_url)
+            return resumed
+
+        # A disconnected request must leave either a resumed task or a worktree under review.
+        if not await asyncio.shield(self._spawn(resume())):
+            raise ValueError("pr_repair_unavailable")
+
     async def land_tree(self, tree_id: str, *, landing: Any = None) -> dict[str, Any]:
         """Land a worktree the user decides on, as the user asks: once more, or for the first time where the user is asked first.
 
@@ -2764,16 +2835,26 @@ class TreeWork:
         this moment.
         """
         async with self._tree_in_hand(tree_id, TREE_STATES_LEFT) as row:
-            if row.pr_repository:
-                from nekopower.host.worktrees import PullRequest
+            from nekopower.host.worktrees import PullRequest, UpdatePullRequest
 
+            update_pr = bool(row.pr_repository and row.pr_url and row.state != "kept")
+            if isinstance(landing, UpdatePullRequest) and not update_pr:
+                raise ValueError("pr_repair_unavailable")
+            if update_pr:
+                if not isinstance(landing, UpdatePullRequest):
+                    raise ValueError("pr_update_confirmation_required")
+                landing = dataclasses.replace(
+                    landing, url=row.pr_url, branch=f"nekopower/{row.id}", remote=row.pr_remote,
+                    base_branch=row.pr_base_branch, repository=row.pr_repository,
+                )
+            elif row.pr_repository:
                 if not isinstance(landing, PullRequest):
                     raise ValueError("pr_confirmation_required")
                 landing = dataclasses.replace(
                     landing, branch=f"nekopower/{row.id}", remote=row.pr_remote,
                     base_branch=row.pr_base_branch, draft=True, repository=row.pr_repository,
                 )
-            handle = await self._handle_of(row)
+            handle = await self._handle_of(row, reopen=update_pr)
             if handle is None:
                 # Gone (or its repository is: there is nothing to merge it into), or there and
                 # not to be opened this moment (asked again later).
@@ -2804,6 +2885,13 @@ class TreeWork:
             try:
                 from nekopower.host.worktrees import WorkingFiles
 
+                terminal_pr_state = getattr(result, "terminal_pr_state", "")
+                if isinstance(landing, UpdatePullRequest) and terminal_pr_state:
+                    await self._ledger.record_project_pr(row, row.pr_url)
+                    reviewing = await self._ledger.get_tree(row.id)
+                    if reviewing is not None and reviewing.state == TREE_WAITING_FOR_PR and reviewing.pr_url == row.pr_url:
+                        await self._finish_reviewed_pr(reviewing, merged=terminal_pr_state == "merged")
+                    raise ValueError(f"pr_update_{terminal_pr_state}")
                 explicit_delivery = landing is not None and not isinstance(landing, WorkingFiles)
                 return await self._landed_at_the_users_word(
                     tree_id, row, handle, result, was.state == "kept", explicit_delivery=explicit_delivery
@@ -3722,11 +3810,31 @@ class TreeWork:
         for row in await self._ledger.trees(states=(TREE_WAITING_FOR_PR,)):
             try:
                 status = await self.worktrees.pull_request_status(row.pr_url)
-                if status is None or status["state"] not in ("merged", "closed"):
+                if status is None:
+                    continue
+                terminal = status["state"] in ("merged", "closed")
+                reason = ""
+                if status["state"] in ("open", "draft") and status.get("checks") == "checksFailed":
+                    head = open_pr_head(
+                        status, repository=row.pr_repository, branch=f"nekopower/{row.id}", base_branch=row.pr_base_branch,
+                    )
+                    commission = await self._ledger.get(row.commission_id) if row.commission_id else None
+                    if (
+                        head and commission is not None and commission.status in ("blocked", "failed")
+                        and self._stuck_over(row, commission)
+                    ):
+                        handle = await self._handle_of(row)
+                        if handle is not None and await self.worktrees.is_delivered_pr_head(handle, row.pr_url, head):
+                            reason = PR_CHECKS_FAILED
+                if not terminal and reason == row.reason:
                     continue
                 async with self._tree_in_hand(row.id, (TREE_WAITING_FOR_PR,)) as current:
-                    if current.pr_url == row.pr_url and current.updated_at == row.updated_at:
+                    if current.pr_url != row.pr_url or current.updated_at != row.updated_at:
+                        continue
+                    if terminal:
                         await self._finish_reviewed_pr(current, merged=status["state"] == "merged")
+                    else:
+                        await self._ledger.update_tree(row.id, reason=reason)
             except (LookupError, ValueError):
                 continue  # A decision about this worktree is already in progress.
             except Exception:  # noqa: BLE001 - preserve the row and retry if Git or the ledger is unavailable
@@ -3812,7 +3920,9 @@ class TreeWork:
     async def _restore_reviewing_tree(self, row: Tree, handle: Any) -> bool:
         """Recover the PR's URL if Git recorded delivery before the host could record it."""
         pr_url = await self.worktrees.delivered_pr_url(handle)
-        if not pr_url or (pr_url == row.pr_url and row.state != "landing"):
+        if not pr_url or (
+            pr_url == row.pr_url and (row.state != "landing" or await self.worktrees.has_changes(handle))
+        ):
             return False
         if not await self._tree_pr_delivery(row, pr_url):
             await self._note_tree_event(
@@ -4078,8 +4188,12 @@ class TreeWork:
                         except Exception:  # noqa: BLE001 - kept: retryable delivery may remain
                             pending_delivery = True
                 if not changed and not pending_delivery:
-                    await self._remove_tree(row, handle)
-                    removed.append(row.id)
+                    if row.pr_url and row.state != "kept":
+                        await self._ledger.record_project_pr(row, row.pr_url)
+                        kept.append(row.id)
+                    else:
+                        await self._remove_tree(row, handle)
+                        removed.append(row.id)
                 elif row.state in _AT_WORK:
                     await self._ledger.update_tree(row.id, state="unlanded", reason=REASON_RESTART)
                     await self._note_tree_event(

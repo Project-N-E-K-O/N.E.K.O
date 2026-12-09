@@ -754,9 +754,16 @@ async def test_host_non_git_project_runs_team_in_parallel_with_linked_deps(
         await host.shutdown()
 
 
-@pytest.mark.parametrize("final_pr_state", ["merged", "closed", "stopped"])
+@pytest.mark.parametrize(
+    ("final_pr_state", "repair"),
+    [
+        ("merged", ""), ("closed", ""), ("stopped", ""), ("merged", "update"),
+        ("closed", "stop_queued"), ("closed", "fail_queued"), ("merged", "recover_delivered"),
+        ("closed", "finish_original"), ("merged", "finish_original"),
+    ],
+)
 async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, final_pr_state: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, final_pr_state: str, repair: str,
 ) -> None:
     monkeypatch.setattr("nekopower.host.tree_work._PR_STATUS_POLL_SECONDS", 0.1)
     monkeypatch.setattr(settings, "TASK_AGENT_FORK_CONTINUE_ENABLED", False)
@@ -800,6 +807,7 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
     manager = host.task_agents.worktrees
     original_git = manager._git
     pushes: list[tuple[str, ...]] = []
+    interrupt_push = False
     created: list[tuple[str | None, PRRequest]] = []
     pr_url = "https://github.com/example/demo/pull/27"
 
@@ -814,12 +822,18 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
             if args[0] == "push":
                 pushes.append(args)
                 assert _git(root, "remote", "get-url", "--push", remote).strip() == remote_url
+                if interrupt_push and repair != "recover_delivered":
+                    return worktrees._Run(1, b"", b"connection closed before receiving push status")
             args = (*args[:target], str(bare), *args[target + 1:])
             kwargs["env"] = {**kwargs["env"], "GIT_ALLOW_PROTOCOL": "file"}  # Only the local fixture transport.
             if args[0] == "fetch":
                 _git(root, "config", "--local", "fetch.unpackLimit", "1")
                 kwargs["env"]["GIT_TRACE_PACKET"] = str(packet_trace)
-        return await original_git(root, *args, **kwargs)
+        result = await original_git(root, *args, **kwargs)
+        if args[0] == "push" and interrupt_push:
+            assert result.ok, result.stderr
+            return worktrees._Run(1, b"", b"connection closed before receiving push status")
+        return result
 
     async def find_pr(_gh: str, _request: PRRequest, *, repo_selector: str | None = None) -> PRInfo | None:
         return PRInfo(url=pr_url, number=27) if created else None
@@ -829,10 +843,18 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
         return PRInfo(url=pr_url, number=27)
 
     remote_pr_state = "draft"
+    failed_head = ""
+    head_override = ""
 
     async def read_pr_status(url: str) -> dict[str, Any]:
         assert url == pr_url
-        return {"url": url, "number": 27, "state": remote_pr_state, "checks": None, "review": None}
+        branch = created[0][1].branch
+        head = head_override or _git(bare, "rev-parse", f"refs/heads/{branch}").strip()
+        return {
+            "url": url, "number": 27, "state": remote_pr_state,
+            "checks": "checksFailed" if head == failed_head else "checksPending", "review": None,
+            "head": {"repository": "github.com/example/demo", "branch": branch, "base_branch": "develop", "commit": head},
+        }
 
     monkeypatch.setattr(manager, "_git", local_transport)
     monkeypatch.setattr(manager, "_find_existing_pr_with_gh", find_pr)
@@ -953,6 +975,191 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
                 assert Path(review.path).is_dir()
                 assert (await host.ledger.get(tree.commission_id)).status == "blocked"
 
+            if repair:
+                repair_url = f"/console/worktrees/{tree.id}/repair-pr"
+                remote_pr_state = "open"
+                assert (await client.post(repair_url, headers=headers)).status_code == 409
+                failed_head = _git(bare, "rev-parse", request.branch).strip()
+                await host.task_agents.refresh_pr_worktrees()
+                assert (await host.ledger.get_tree(tree.id)).reason == "pr_checks_failed"
+                head_override = "a" * 40
+                assert (await client.post(repair_url, headers=headers)).status_code == 409
+                head_override = ""
+
+                if repair in ("stop_queued", "fail_queued"):
+                    async def no_place_yet() -> None:
+                        return
+
+                    with monkeypatch.context() as full:
+                        full.setattr(host.task_agents, "_take_place", lambda _: False)
+                        full.setattr(host.task_agents, "_start_next", no_place_yet)
+                        queued = await client.post(repair_url, headers=headers)
+                        assert queued.status_code == 200, queued.text
+                        assert (await host.ledger.get(tree.commission_id)).status == "queued"
+                        assert (await host.ledger.get_tree(tree.id)).state == "active"
+                        assert tree.commission_id not in host.task_agents._tree_of
+
+                    if repair == "stop_queued":
+                        stopped = await client.post(f"/console/commissions/{tree.commission_id}/stop", headers=headers)
+                        assert stopped.json()["status"] == "cancelled"
+                        expected_task_status = "cancelled"
+                    else:
+                        async def unavailable_preset(_session: Any) -> Any:
+                            raise RuntimeError("the preset is unavailable")
+
+                        with monkeypatch.context() as unavailable:
+                            unavailable.setattr(host.task_agents, "_template_of", unavailable_preset)
+                            await host.task_agents._start_next()
+                        expected_task_status = "blocked"
+
+                    async def back_under_review() -> bool:
+                        current = await host.ledger.get_tree(tree.id)
+                        return (current.state, current.pr_url) == ("pr_open", pr_url)
+
+                    await wait_until(back_under_review, what="the unstarted repair returning to PR tracking")
+                    assert (await host.ledger.get(tree.commission_id)).status == expected_task_status
+                    if repair == "fail_queued":
+                        await host.task_agents.refresh_pr_worktrees()
+                        assert (await host.ledger.get_tree(tree.id)).reason == "pr_checks_failed"
+                    assert Path(review.path).is_dir()
+                    assert len(pushes) == 1
+                    return
+
+                worker.turns.extend([
+                    [call("write", {"file_path": "feature.txt", "content": "fixed CI\n"}), finish("tool_calls")],
+                    [call("report", {"status": "ready", "summary": "CI fix is ready"}), finish("tool_calls")],
+                ])
+                async def ready_to_update() -> bool:
+                    current = await host.ledger.get_tree(tree.id)
+                    task = await host.ledger.get(tree.commission_id)
+                    return current is not None and current.state == "held" and task.status == "blocked"
+
+                active_written = asyncio.Event()
+                release_write = asyncio.Event()
+                original_update = host.ledger.update_tree
+
+                async def pause_activation(*args: Any, **kwargs: Any) -> Any:
+                    result = await original_update(*args, **kwargs)
+                    if kwargs.get("was") == ("pr_open",) and kwargs.get("state") == "active":
+                        active_written.set()
+                        await release_write.wait()
+                    return result
+
+                with monkeypatch.context() as request_cancelled:
+                    request_cancelled.setattr(host.ledger, "update_tree", pause_activation)
+                    repair_request = asyncio.create_task(client.post(repair_url, headers=headers))
+                    try:
+                        await asyncio.wait_for(active_written.wait(), timeout=10)
+                        active_tree, = await host.worktrees(project="Demo")
+                        assert (active_tree["state"], active_tree["pr_url"]) == ("active", pr_url)
+                        repair_request.cancel()
+                        with pytest.raises(asyncio.CancelledError):
+                            await repair_request
+                    finally:
+                        release_write.set()
+                    await wait_until(ready_to_update, what="the original familiar holding the CI fix for confirmation")
+                assert (await client.post(repair_url, headers=headers)).status_code == 409
+                repaired, = await host.ledger.trees(project="Demo")
+                assert (repaired.id, repaired.path, repaired.commission_id, repaired.session_id) == (
+                    tree.id, tree.path, tree.commission_id, tree.session_id,
+                )
+                assert repaired.to_json()["pr_url"] == pr_url
+                board = await host.board(project="Demo")
+                card = next(card for card in board["projects"][0]["members"] if card["id"] == repaired.session_id)
+                assert card["tree"]["pr_url"] == pr_url
+                assert (Path(repaired.workdir) / "feature.txt").read_text(encoding="utf-8") == "fixed CI\n"
+                assert len(pushes) == len(created) == 1
+                assert (await client.post(land_url, headers=headers, json=approval)).status_code == 409
+
+                # An interrupted confirmation must not mistake the original delivery for the new push.
+                host.task_agents._trees_mine.discard(tree.id)
+                await host.ledger.update_tree(tree.id, state="landing")
+                assert tree.id in (await host.task_agents.reconcile_trees())["kept"]
+                assert (await host.ledger.get_tree(tree.id)).state == "unlanded"
+
+                update_payload = {"strategy": "update_pr"}
+                if repair == "finish_original":
+                    remote_pr_state = final_pr_state
+                    ended = await client.post(land_url, headers=headers, json=update_payload)
+                    assert ended.status_code == 409, ended.text
+                    assert ended.json()["detail"]["code"] == f"pr_update_{final_pr_state}"
+                    kept = await host.ledger.get_tree(tree.id)
+                    assert kept.state == "kept"
+                    assert (Path(kept.workdir) / "feature.txt").read_text(encoding="utf-8") == "fixed CI\n"
+                    commission = await host.ledger.get(tree.commission_id)
+                    assert commission.status == ("done" if final_pr_state == "merged" else "cancelled")
+                    assert len(pushes) == len(created) == 1
+                    return
+
+                head_override = "a" * 40
+                moved = await client.post(land_url, headers=headers, json=update_payload)
+                assert moved.json()["status"] == "failed"
+                assert len(pushes) == 1
+                head_override = ""
+                local_ref = f"refs/heads/{request.branch}"
+                _git(local, "update-ref", local_ref, base)
+                moved_locally = await client.post(land_url, headers=headers, json=update_payload)
+                assert moved_locally.json()["status"] == "failed"
+                assert len(pushes) == 1
+                _git(local, "update-ref", local_ref, failed_head)
+
+                interrupt_push = True
+                uncertain = await client.post(land_url, headers=headers, json=update_payload)
+                interrupt_push = False
+                assert uncertain.json()["status"] == "failed"
+                pending_tip = _git(local, "rev-parse", local_ref).strip()
+                assert pending_tip != failed_head
+                already_delivered = repair == "recover_delivered"
+                assert _git(bare, "rev-parse", local_ref).strip() == (pending_tip if already_delivered else failed_head)
+                follow_up = Path(repaired.workdir) / "follow-up.txt"
+                _write(follow_up, "another CI fix\n")
+
+                intent_written = threading.Event()
+                release_intent = threading.Event()
+                original_note = worktrees._note_delivery
+
+                def pause_intent(common: Path, path: Path, payload: Any) -> None:
+                    original_note(common, path, payload)
+                    if payload.get("pending_commit") and payload["pending_commit"] != pending_tip:
+                        intent_written.set()
+                        release_intent.wait(10)
+
+                with monkeypatch.context() as confirmation_cancelled:
+                    confirmation_cancelled.setattr(worktrees, "_note_delivery", pause_intent)
+                    confirmation = asyncio.create_task(client.post(land_url, headers=headers, json=update_payload))
+                    try:
+                        if not await asyncio.to_thread(intent_written.wait, 15):
+                            response = await confirmation
+                            pytest.fail(f"new delivery intent was not written: {response.text}")
+                        confirmation.cancel()
+                        await asyncio.sleep(0)
+                    finally:
+                        release_intent.set()
+                    with pytest.raises(asyncio.CancelledError):
+                        await confirmation
+                assert _git(local, "rev-parse", local_ref).strip() == pending_tip
+
+                if already_delivered:
+                    follow_up.unlink()
+                    failed_head = pending_tip
+                updated = await client.post(land_url, headers=headers, json=update_payload)
+                assert updated.status_code == 200, updated.text
+                expected_delivery = "unchanged" if already_delivered else "landed"
+                assert (updated.json()["status"], updated.json()["pr_url"]) == (expected_delivery, pr_url)
+                assert (await host.ledger.get_tree(tree.id)).state == "pr_open"
+                assert (await host.ledger.get(tree.commission_id)).status == "blocked"
+                assert len(created) == 1
+                assert _git(bare, "show", f"{request.branch}:feature.txt") == "fixed CI\n"
+                if already_delivered:
+                    assert len(pushes) == 2
+                    await host.task_agents.refresh_pr_worktrees()
+                    assert (await host.ledger.get_tree(tree.id)).reason == "pr_checks_failed"
+                else:
+                    assert len(pushes) == 3
+                    assert _git(bare, "show", f"{request.branch}:follow-up.txt") == "another CI fix\n"
+                    assert _git(bare, "rev-parse", request.branch + "^").strip() == pending_tip
+                    assert _git(bare, "rev-parse", request.branch + "^^").strip() == failed_head
+
             if final_pr_state == "closed":
                 # A recovered PR must still finish if its task was later recorded as failed.
                 assert (await host.ledger.transition(tree.commission_id, "failed", reason="host interrupted")).applied
@@ -978,7 +1185,8 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
             assert archived and pr_url in archived.full_result and "Original task result" in archived.full_result
             if final_pr_state == "merged":
                 assert commission.status == "done"
-                assert "feature.txt" in commission.result_summary
+                latest_file = "follow-up.txt" if repair == "update" else "feature.txt"
+                assert latest_file in commission.result_summary
                 assert await host.ledger.get_tree(tree.id) is None
                 assert not Path(review.path).exists()
             else:
