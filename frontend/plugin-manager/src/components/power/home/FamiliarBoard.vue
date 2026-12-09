@@ -24,19 +24,19 @@
         <div class="members">
           <template v-for="card in hive.members" :key="card.id">
             <FamiliarCard
-              :card="card" :class="{ sub: hive.led && !card.leader }" answers
+              :card="card" :profession="originalProfession(card, costumes)" :success-cue="successCues[card.id]" :class="{ sub: hive.led && !card.leader }" answers
               :busy="card.commission ? busyOf(card.commission) : ''" :error="lost[card.id] || (card.commission ? failedOf(card.commission) : '')"
               @open="open(hive, $event)" @answer="answerCard(card, $event)"
             />
             <!-- Whether another is to do what waits for this one, busy with something else: drawn beside it, not there yet. -->
             <BesideAsk
               v-for="item in besidesOf(hive, card.id)" :key="item.id"
-              :item="item" :busy="busyOf(item)" :error="failedOf(item)" @answer="answer(item, $event)"
+              :item="item" :profession="sourceProfession(item.beside, costumes)" :busy="busyOf(item)" :error="failedOf(item)" @answer="answer(item, $event)"
             />
           </template>
           <BesideAsk
             v-for="item in besidesOf(hive, null)" :key="item.id"
-            :item="item" :busy="busyOf(item)" :error="failedOf(item)" @answer="answer(item, $event)"
+            :item="item" :profession="sourceProfession(item.beside, costumes)" :busy="busyOf(item)" :error="failedOf(item)" @answer="answer(item, $event)"
           />
         </div>
       </article>
@@ -57,11 +57,16 @@ import type { BesideAsk as Beside } from '../colony/useBesideAsks'
 import { describeConsoleError } from '../powerFormat'
 import BesideAsk from './BesideAsk.vue'
 import FamiliarCard from './FamiliarCard.vue'
+import { costumesOf, originalProfession, sourceProfession } from '../colony/figure/familiarIdentity'
+import { useTimeline } from '../colony/useTimeline'
+import { useDeliveryCues } from '../colony/useDeliveryCues'
 
 // `led`: the project has a leader, and the others of it are drawn as under it. In a project with none, none is.
 type Hive = { key: string; name: string; loose: boolean; led: boolean; workdir: string | null; doneToday: number; members: BoardCard[] }
 
 const { t, te } = useI18n()
+const timeline = useTimeline(() => null, failure => describeConsoleError(failure, t, te))
+const successCues = useDeliveryCues(timeline.entries, () => timeline.initialized.value && !timeline.loading.value, () => timeline.historicalThrough.value)
 const router = useRouter()
 const board = ref<Board | null>(null)
 const loaded = ref(false)
@@ -146,6 +151,7 @@ const hives = computed<Hive[]>(() => {
   }
   return made
 })
+const costumes = computed(() => costumesOf(board.value))
 const tally = computed(() => {
   const all = hives.value.flatMap(hive => hive.members)
   return {

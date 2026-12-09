@@ -6,7 +6,8 @@ const messages: PowerMessages = {
   errors: {
     bad_pr_delivery: '请输入有效的 Git 远端和目标分支。',
     pr_delivery_needs_workdir: '请先设置项目目录，再启用 PR 交付。',
-    pr_repair_unavailable: '原 PR 必须仍处于打开状态，且已交付的提交有失败的检查。',
+    pr_review_feedback_unavailable: '暂时无法读取 GitHub 评审意见，请稍后重试。',
+    pr_repair_unavailable: '原 PR 必须仍处于打开状态，且已交付的提交有失败的检查或待处理的评审意见。',
     pr_update_closed: '原 PR 已关闭。如果还有未交付的改动，可以打开保留的工作树继续处理。',
     pr_update_merged: '原 PR 已合并。如果还有未交付的改动，可以打开保留的工作树继续处理。',
     pr_update_confirmation_required: '请在工作树卡片上确认推送到原 PR。',
@@ -495,6 +496,7 @@ const messages: PowerMessages = {
       hint: '支线从远端目标分支开始。经你确认后，NekoPower 才会推送并创建草稿 PR。',
       remote: 'Git 远端',
       baseBranch: '目标分支',
+      oneTaskHint: '派活时说出项目名，并在末尾加「开个 PR」，即可只为该任务选择 PR 交付。',
       defaultBranch: '远端默认分支',
     },
     title: '使魔空间',
@@ -1161,6 +1163,8 @@ const messages: PowerMessages = {
       pr_open: '等待 PR 合并或关闭',
     },
     reasons: {
+      pr_checks_failed: '@:power.trees.pullRequest.checksFailed',
+      pr_review_feedback: '有待处理的评审意见',
       pr_approval: '已完成，等待你确认创建草稿 PR',
       conflict: '撞了几轮没合上', failed: '写不回项目目录', inspection: '没过验收', ask: '先问你',
       stopped: '没办完就停了', restart: '重启时还没合回',

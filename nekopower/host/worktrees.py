@@ -3808,6 +3808,22 @@ class WorktreeManager:
 
         return await read_status(url, run)
 
+    async def pull_request_review_feedback(self, url: str, head: str) -> tuple[str, ...] | None:
+        """Read published feedback on a delivered GitHub PR without its comment bodies."""
+        from nekopower.host._github_pull_requests import read_review_feedback
+
+        async def run(args: list[str]) -> tuple[int, bytes, bytes]:
+            try:
+                return await self._run_gh("gh", Path(tempfile.gettempdir()), args, action="pr review feedback", timeout=8.0)
+            except WorktreeError:
+                return 1, b"", b""
+
+        try:
+            async with asyncio.timeout(24.0):
+                return await read_review_feedback(url, head, run)
+        except TimeoutError:
+            return None
+
     async def _find_existing_pr_with_gh(
         self, gh_program: str, request: PRRequest, *, repo_selector: str | None = None
     ) -> PRInfo | None:

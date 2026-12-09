@@ -17,6 +17,8 @@
 //   - 每一行拿字号最大的那段字当基准，别的字比基线，图标和控件比中线。
 //   - 自己带框的按钮（有边线或底色的按钮、下拉框）在它所在的那一行里算一个控件，比的是它的框的中线；
 //     框里面的字和图标另算一行，单独比。
+//   - 档位（NekoUI.createTrack）另看横着的：每一档的名字，字的中线对着它的圆点（最多差 1px）；两头的名字宽到只能贴着控件的边时不算。
+//     同一张卡里的几行档位，最后一档的圆点要在同一列上（最多差 1px）。
 //
 // 用法：node align-check.cjs            只查简体中文，一分钟
 //       node align-check.cjs all        八种语言都查，提交前跑
@@ -206,13 +208,54 @@ function inPageScan(rootSel, anyIcon, onlyBad) {
       : { kind: a.kind, name: a.name, off: round(a.mid - main.mid) }));
     if (items.length) rows.push({ main: main.name, size: main.size, where: describe(main.node) + ' < ' + describe(main.node.parentElement), items });
   });
+  // 档位（NekoUI.createTrack）横着的两件事：
+  //   - 每一档的名字，字的中线对着它的圆点的中线。两头那两档的名字不许伸出控件：名字宽过「圆点到控件那一头的距离的两倍」时
+  //     只能贴着控件的边，这时不算。圆点画在按钮的 ::after 上、在按钮正中，所以圆点的中线就是按钮的中线。
+  //   - 同一张卡里的几行档位，最后一档的圆点在同一列上（设置窗口里它们都对着开关的滑钮）。
+  const tracks = [];
+  const lastDots = new Map();
+  roots.forEach((root) => root.querySelectorAll('.nk-track').forEach((track) => {
+    if (!shown(track)) return;
+    const stops = Array.from(track.querySelectorAll(':scope > button')).filter(shown);
+    if (stops.length < 2) return;
+    const edgeBox = (track.closest('.nk-setrow__ctl') || track).getBoundingClientRect();
+    const left = stops[0].getBoundingClientRect().left;
+    stops.forEach((stop, index) => {
+      const label = stop.querySelector('span') || stop;
+      const range = document.createRange();
+      range.selectNodeContents(label);
+      const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0.5 && r.height > 0.5);
+      if (!rects.length) return;
+      const inkLeft = Math.min(...rects.map((r) => r.left));
+      const inkRight = Math.max(...rects.map((r) => r.right));
+      const width = inkRight - inkLeft;
+      const b = stop.getBoundingClientRect();
+      const dot = b.left + b.width / 2;
+      const room = index === 0 ? 2 * (dot - left) : index === stops.length - 1 ? 2 * (edgeBox.right - dot) : Infinity;
+      if (width > room + 1) return;   // 太宽，只能贴着控件的边
+      tracks.push({ name: (label.textContent || '').trim().slice(0, 20), off: round((inkLeft + inkRight) / 2 - dot) });
+    });
+    const card = track.closest('.nk-groupcard');
+    if (card && track.closest('.nk-setrow')) {
+      const last = stops[stops.length - 1].getBoundingClientRect();
+      if (!lastDots.has(card)) lastDots.set(card, []);
+      lastDots.get(card).push({ name: (track.closest('.nk-setrow').querySelector('.nk-setrow__title') || {}).textContent || '', x: last.left + last.width / 2 });
+    }
+  }));
+  const trackEnds = [];
+  lastDots.forEach((list) => {
+    if (list.length < 2) return;
+    const xs = list.map((item) => item.x);
+    const spread = round(Math.max(...xs) - Math.min(...xs));
+    trackEnds.push({ names: list.map((item) => item.name.trim()), spread });
+  });
   // 清点整页时行很多：只把不齐的带回去（onlyBad 是三个限度），连同总行数
   if (onlyBad) {
     const bad = (row, item) => Math.abs(item.off) > (item.kind === 'text' ? onlyBad.text : Math.max(onlyBad.center, row.size * onlyBad.ratio));
     const kept = rows.map((row) => ({ main: row.main, size: row.size, items: row.items.filter((item) => bad(row, item)) })).filter((row) => row.items.length);
     return { check, total: rows.length, rows: kept.slice(0, 40), more: Math.max(0, kept.length - 40) };
   }
-  return { check, rows };
+  return { check, rows, tracks, trackEnds };
 }
 const scan = (rootSel, anyIcon, onlyBad) => `(${inPageScan.toString()})(${JSON.stringify(rootSel)}, ${anyIcon ? 'true' : 'false'}, ${JSON.stringify(onlyBad || null)})`;
 
@@ -351,6 +394,7 @@ let seen = 0;
 let rowsSeen = 0;
 let samples = 0;
 let unsure = 0;
+let trackStops = 0;
 const problems = [];
 const broken = [];
 const signed = (value) => (value > 0 ? `低 ${value}` : `高 ${-value}`);
@@ -377,6 +421,15 @@ output.split('\n').forEach((line) => {
       }
     });
   });
+  (result.tracks || []).forEach((item) => {
+    trackStops += 1;
+    if (verbose) console.log(`   档位名「${item.name}」的中线比圆点 ${item.off}`);
+    if (Math.abs(item.off) > TEXT_LIMIT) problems.push(`${lang} · ${surface}：档位名「${item.name}」的中线比它的圆点偏${item.off > 0 ? '右' : '左'} ${Math.abs(item.off)}px`);
+  });
+  (result.trackEnds || []).forEach((item) => {
+    if (verbose) console.log(`   同一张卡里的档位行（${item.names.join('、')}）最后一档的圆点横着差 ${item.spread}px`);
+    if (item.spread > TEXT_LIMIT) problems.push(`${lang} · ${surface}：同一张卡里的档位行（${item.names.join('、')}）最后一档的圆点不在一列上，差 ${item.spread}px`);
+  });
 });
 
 output.split('\n').forEach((line) => { if (line.includes('FATAL shell: ')) broken.push(line.trim().slice(0, 200)); });
@@ -392,7 +445,7 @@ if (!samples || unsure > samples * 0.05) {
   process.exit(2);
 }
 if (!problems.length) {
-  console.log(`看了 ${seen} 处、${rowsSeen} 行（${langs.join('、')}${shellMode ? '；有壳' : ''}），同一行里的字、图标、控件都是齐的。量了 ${samples} 段字，${unsure} 段没量准。`);
+  console.log(`看了 ${seen} 处、${rowsSeen} 行、${trackStops} 个档位名（${langs.join('、')}${shellMode ? '；有壳' : ''}），同一行里的字、图标、控件都是齐的，档位名都对着圆点。量了 ${samples} 段字，${unsure} 段没量准。`);
   process.exit(0);
 }
 // 同一句话在几种语言里都报了的，合成一条
@@ -403,6 +456,6 @@ problems.forEach((text) => {
   if (!merged.has(key)) merged.set(key, []);
   merged.get(key).push(text.slice(0, cut));
 });
-console.log(`不齐的有 ${problems.length} 处（看了 ${seen} 处、${rowsSeen} 行${shellMode ? '；有壳' : ''}）：`);
+console.log(`不齐的有 ${problems.length} 处（看了 ${seen} 处、${rowsSeen} 行、${trackStops} 个档位名${shellMode ? '；有壳' : ''}）：`);
 merged.forEach((where, key) => console.log(`  ✗ ${where.join('、')} · ${key}`));
 process.exit(1);

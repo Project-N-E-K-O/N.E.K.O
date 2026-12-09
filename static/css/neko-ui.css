@@ -944,20 +944,30 @@ body.nk-standalone-page,
   background: var(--nk-primary); transition: width var(--nk-t-slow) var(--nk-ease);
 }
 :root .nk-track > button {
-  position: relative; display: grid; grid-template-rows: 1fr auto; justify-items: center; gap: 9px; min-width: 0; padding: 4px 8px 0;
+  position: relative; display: grid; grid-template-rows: 1fr auto; grid-template-columns: minmax(0, 1fr); justify-items: unsafe center; gap: 9px; min-width: 0; padding: 4px 8px 0;
   color: var(--nk-ink-2); font: var(--nk-fw-text) var(--nk-fs-sm)/1.15 var(--nk-font); letter-spacing: calc(var(--nk-ls, 1) * .1em); text-align: center;
   transition: color var(--nk-t-base);
 }
 .nk-track > button > span { align-self: end; }   /* 名字折成两行时往上长，底边和别的档对齐 */
-/* 两头那两档的名字不对着圆点居中，贴着控件的边：最左一档左缘对齐控件左缘，最右一档右缘对齐控件右缘，免得长名字伸出控件。
+/* 上面的 justify-items 写 unsafe center：中间一档的名字是折不开的长词、比这一格的内容宽一点时，照样对着圆点居中（两边一起伸进按钮的内边距），
+   不然浏览器会把它挪到贴着左边、往右伸出去 */
+/* 每一档的名字对着自己的圆点居中（总纲 2.8）。两头那两档另有一条：名字不许伸出控件。
+   做法是给两头的名字一个「以圆点为中线、一边贴着控件边」的宽度，字在里面居中、放不下就在里面折行：
+   字的中线就是圆点的中线。只有折不开的那一截（最长的一个词）比这段还宽时，盒子才按它往里长（min-width: min-content），
+   贴着控件的边，不伸出去。
    圆点和线的位置不变（它们画在按钮的 ::after 和整条的伪元素上，不跟着名字走）。负的 8px 收回按钮自己的左右内边距。
-   --nk-track-end-inset：整条线被外面挪过位置时，最右一档的名字再往回收多少（见下一条）。它是在名字上算的，百分比按这一档按钮的内容宽度算 */
-.nk-track > button:first-of-type > span { justify-self: start; text-align: start; margin-left: -8px; }
-.nk-track > button:last-of-type > span { justify-self: end; text-align: end; margin-right: calc(var(--nk-track-end-inset, 0px) - 8px); }
-/* 设置窗口的档位行（neko-avatar-menu.css 的 .nk-setrow--track）把整条线往右挪了 min(每档宽的一半 - 12px, 20px)，好让最后一档对着上下几行开关的滑钮。
-   挪的是整条，最右一档的名字要原样收回来，右缘才落在控件原来的右缘上。每档宽 = 内容宽 + 16px，所以「每档宽的一半 - 12px」= 内容宽的 50% - 4px。
+   --nk-track-end-inset：整条线被外面挪过位置时，最右一档的名字再往回收多少（见下一条）。它是在名字上算的，百分比按这一档按钮的内容宽度算；
+   圆点到控件右缘的距离 = 每档宽的一半 - 它，所以最右一档名字的宽度是「每档宽 - 2 × 它」= 内容宽 + 16px - 2 × 它 */
+.nk-track > button:first-of-type > span { justify-self: start; text-align: center; margin-left: -8px; width: calc(100% + 16px); min-width: min-content; }
+.nk-track > button:last-of-type > span {
+  justify-self: end; text-align: center; margin-right: calc(var(--nk-track-end-inset, 0px) - 8px);
+  width: calc(100% + 16px - 2 * var(--nk-track-end-inset, 0px)); min-width: min-content;
+}
+/* 设置窗口的档位行（neko-avatar-menu.css 的 .nk-setrow--track）把整条线往右挪了「每档宽的一半 - 32px」，最后一档的圆点就落在控件右缘往里 32px
+  （最窄的一档 64px 的正中）：档位多少、名字长短不同的几行，最后一档都在这一列上；不超过 64px 的名字正好对着圆点居中。
+   挪的是整条，最右一档的名字要原样收回来，右缘才落在控件原来的右缘上。每档宽 = 内容宽 + 16px，所以「每档宽的一半 - 32px」= 内容宽的 50% - 24px。
    那边的挪法改了，这里要跟着改 */
-.nk-setrow--track .nk-track { --nk-track-end-inset: min(calc(50% - 4px), 20px); }
+.nk-setrow--track .nk-track { --nk-track-end-inset: calc(50% - 24px); }
 /* 档位上的小点 */
 .nk-track > button::after {
   content: ""; position: relative; z-index: 1; box-sizing: border-box; width: 8px; height: 8px; margin: 5px 0; border-radius: 50%;
@@ -2199,8 +2209,12 @@ body:is(.nk-standalone-page, .nk-dialogs) .modal-btn-primary.is-just-lit {
 
 /* 一行放不下的文字（NekoUI.attachMarquee）：设备名、窗口标题这类长短不定的字只占一行，放不下用省略号截断；
    鼠标移到它所在的那一行上时滚动着把后半截露出来，移开回到开头。不许自由折行：一行变两行会把整个面板的排版顶乱。
-   滚动靠 text-indent，文字外面不用另套一层。 */
-.nk-marquee { display: block; min-width: 0; max-width: 100%; overflow-x: clip; overflow-y: visible; white-space: nowrap; text-overflow: ellipsis; }   /* 只横着裁：盒子裁矮了的字（.nk-capbox）竖着不能切 */
+   滚动靠 text-indent，文字外面不用另套一层。
+   它不能是滚动容器，所以裁切那两条带 !important，压过调用方写在元素上的 overflow: hidden（旧的语音面板就这么写）：
+   滚动容器里的字只改 text-indent 时，Chrome 在「可滚动的范围」变之前不重画，画面上的字停在原处、
+   跟着别的重画偶尔跳一两像素，等 text-indent 超过溢出的那截才一下跳到位，看起来就是开始滚之前原地抽搐。
+   overflow: clip 不是滚动容器，没有这个问题。 */
+.nk-marquee { display: block; min-width: 0; max-width: 100%; overflow-x: clip !important; overflow-y: visible !important; white-space: nowrap; text-overflow: ellipsis; }   /* 只横着裁：盒子裁矮了的字（.nk-capbox）竖着不能切 */
 .nk-marquee[data-nk-marquee="true"] { text-overflow: clip !important; animation: nk-marquee var(--nk-marquee-duration, 4800ms) linear forwards; }
 @keyframes nk-marquee { from { text-indent: 0; } to { text-indent: calc(-1 * var(--nk-marquee-distance, 0px)); } }
 

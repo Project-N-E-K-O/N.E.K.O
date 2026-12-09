@@ -6,7 +6,8 @@ const messages: PowerMessages = {
   errors: {
     bad_pr_delivery: 'Introduce un remoto de Git y una rama base válidos.',
     pr_delivery_needs_workdir: 'Configura una carpeta de proyecto antes de habilitar la entrega por PR.',
-    pr_repair_unavailable: 'El PR original debe seguir abierto y el commit enviado debe tener comprobaciones fallidas.',
+    pr_review_feedback_unavailable: 'Los comentarios de revisión de GitHub no están disponibles temporalmente. Vuelve a intentarlo en unos instantes.',
+    pr_repair_unavailable: 'El PR original debe seguir abierto y el commit enviado debe tener comprobaciones fallidas o comentarios de revisión pendientes.',
     pr_update_closed: 'Se cerró el PR original. Si quedan cambios locales, abre el árbol de trabajo conservado para revisarlos.',
     pr_update_merged: 'Se fusionó el PR original. Si quedan cambios locales, abre el árbol de trabajo conservado para revisarlos.',
     pr_update_confirmation_required: 'Confirma el envío al PR existente desde la tarjeta del árbol de trabajo.',
@@ -495,6 +496,7 @@ const messages: PowerMessages = {
       hint: 'El trabajo parte de la rama base remota. Tras tu confirmación, NekoPower subirá los cambios y abrirá un PR en borrador.',
       remote: 'Remoto de Git',
       baseBranch: 'Rama base',
+      oneTaskHint: 'Para una sola tarea, indica el proyecto y termina la solicitud con «abre un PR».',
       defaultBranch: 'Rama predeterminada del remoto',
     },
     title: 'Espacio de familiares',
@@ -1161,6 +1163,8 @@ const messages: PowerMessages = {
       pr_open: 'Esperando a que se fusione o cierre el PR',
     },
     reasons: {
+      pr_checks_failed: '@:power.trees.pullRequest.checksFailed',
+      pr_review_feedback: 'Comentarios de revisión pendientes',
       pr_approval: 'Listo, a la espera de tu confirmación para crear un PR en borrador',
       conflict: 'siguió chocando', failed: 'no se pudo escribir en la carpeta del proyecto', inspection: 'no pasó la revisión',
       ask: 'te pregunta primero', stopped: 'se detuvo antes de terminar', restart: 'sin integrar al reiniciar',

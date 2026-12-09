@@ -6,7 +6,8 @@ const messages: PowerMessages = {
   errors: {
     bad_pr_delivery: '有効な Git リモートとベースブランチを入力してください。',
     pr_delivery_needs_workdir: 'PR での納品を有効にするには、先にプロジェクトフォルダーを設定してください。',
-    pr_repair_unavailable: '元の PR が開いており、送信済みのコミットでチェックが失敗している必要があります。',
+    pr_review_feedback_unavailable: 'GitHub のレビューコメントを一時的に取得できません。しばらくしてから再試行してください。',
+    pr_repair_unavailable: '元の PR が開いており、送信済みのコミットに失敗したチェックか対応が必要なレビューコメントがあることを確認してください。',
     pr_update_closed: '元の PR はクローズされました。未反映の変更があれば、保持された作業ツリーを開いて確認できます。',
     pr_update_merged: '元の PR はマージされました。未反映の変更があれば、保持された作業ツリーを開いて確認できます。',
     pr_update_confirmation_required: '作業ツリーのカードから元の PR へのプッシュを確認してください。',
@@ -495,6 +496,7 @@ const messages: PowerMessages = {
       hint: 'リモートのベースブランチから作業を始めます。確認後に NekoPower がプッシュしてドラフト PR を作成します。',
       remote: 'Git リモート',
       baseBranch: 'ベースブランチ',
+      oneTaskHint: 'タスクを依頼するときにプロジェクト名を指定し、最後に「PR を作成してください」と伝えると、そのタスクだけ PR で納品できます。',
       defaultBranch: 'リモートの既定ブランチ',
     },
     title: '使い魔スペース',
@@ -1161,6 +1163,8 @@ const messages: PowerMessages = {
       pr_open: 'PR のマージまたはクローズ待ち',
     },
     reasons: {
+      pr_checks_failed: '@:power.trees.pullRequest.checksFailed',
+      pr_review_feedback: '対応が必要なレビューコメント',
       pr_approval: '作業完了。ドラフト PR 作成の確認待ち',
       conflict: '何度か衝突して反映できず', failed: 'プロジェクトフォルダに書き戻せず', inspection: '検収を通らず',
       ask: '先に確認', stopped: '終わる前に停止', restart: '再起動時に未反映',

@@ -6,7 +6,8 @@ const messages: PowerMessages = {
   errors: {
     bad_pr_delivery: 'Informe um remoto Git e uma branch base válidos.',
     pr_delivery_needs_workdir: 'Defina a pasta do projeto antes de ativar a entrega por PR.',
-    pr_repair_unavailable: 'O PR original precisa estar aberto e o commit enviado precisa ter verificações com falha.',
+    pr_review_feedback_unavailable: 'Os comentários de revisão do GitHub estão temporariamente indisponíveis. Tente novamente em instantes.',
+    pr_repair_unavailable: 'O PR original precisa estar aberto e o commit enviado deve ter verificações com falha ou comentários de revisão pendentes.',
     pr_update_closed: 'O PR original foi fechado. Se houver alterações locais, abra a árvore de trabalho preservada para revisá-las.',
     pr_update_merged: 'O PR original foi incorporado. Se houver alterações locais, abra a árvore de trabalho preservada para revisá-las.',
     pr_update_confirmation_required: 'Confirme o envio ao PR existente no cartão da árvore de trabalho.',
@@ -495,6 +496,7 @@ const messages: PowerMessages = {
       hint: 'O trabalho começa na branch base remota. Após sua confirmação, o NekoPower envia as alterações e abre um PR como rascunho.',
       remote: 'Remoto do Git',
       baseBranch: 'Branch base',
+      oneTaskHint: 'Para uma só tarefa, informe o projeto e termine o pedido com “abra um PR”.',
       defaultBranch: 'Branch padrão do remoto',
     },
     title: 'Espaço dos familiares',
@@ -1161,6 +1163,8 @@ const messages: PowerMessages = {
       pr_open: 'Aguardando a mesclagem ou o fechamento do PR',
     },
     reasons: {
+      pr_checks_failed: '@:power.trees.pullRequest.checksFailed',
+      pr_review_feedback: 'Comentários de revisão pendentes',
       pr_approval: 'Concluído, aguardando confirmação para criar um PR como rascunho',
       conflict: 'continuou em conflito', failed: 'não pôde ser gravado na pasta do projeto', inspection: 'não passou na revisão',
       ask: 'pergunta antes', stopped: 'parou antes de terminar', restart: 'não integrado ao reiniciar',

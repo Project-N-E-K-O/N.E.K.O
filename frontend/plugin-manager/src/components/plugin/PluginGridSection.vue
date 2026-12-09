@@ -38,7 +38,7 @@ import type { PluginWorkbenchItem, PluginWorkbenchLayoutMode } from '@/composabl
 import type { PluginListAction } from '@/types/api'
 
 withDefaults(defineProps<{
-  title: string
+  title?: string
   icon?: Component
   items: PluginWorkbenchItem[]
   layoutMode: PluginWorkbenchLayoutMode
@@ -49,7 +49,7 @@ withDefaults(defineProps<{
   identityPluginIds: string[]
   variant?: 'default' | 'adapter'
   motionPhase?: 'initial' | 'filter'
-}>(), { motionPhase: 'initial' })
+}>(), { title: undefined, motionPhase: 'initial' })
 
 defineEmits<{
   'item-click': [pluginId: string]

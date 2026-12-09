@@ -2,9 +2,8 @@
   <!-- The card is a button that opens the familiar; what it asks is answered below it, outside the button. -->
   <div class="familiar" :class="[`familiar--${look}`, { 'familiar--lead': card.leader }]" :data-familiar="card.id" :data-state="look" @click="emit('open', card)">
     <button class="open" type="button" :aria-label="t('power.home.open', { name: shownName })" data-testid="familiar-open">
-      <span class="face" aria-hidden="true">
-        <span v-if="card.leader" class="crown">👑</span>
-        <span class="cat">{{ FAMILIAR_FACES[card.avatar] ?? FAMILIAR_FACES.general }}</span>
+      <span class="face" :class="{ 'face--lead': card.leader }" aria-hidden="true">
+        <FamiliarAvatar :avatar="card.avatar" :profession="profession ?? card.preset_was ?? card.preset" :look="look" :leader="card.leader" :success-cue="successCue" />
       </span>
       <span class="words">
         <span class="name">
@@ -33,13 +32,14 @@ import type { BoardCard } from '@/api/console'
 import AskBox from '../AskBox.vue'
 import LevelBadge from '../LevelBadge.vue'
 import type { GivenAnswer } from '../ask'
-import { FAMILIAR_FACES, familiarLook, presetName } from '../powerFormat'
+import { familiarLook, presetName } from '../powerFormat'
+import FamiliarAvatar from '../colony/FamiliarAvatar.vue'
 
 /**
  * `answers`: where the card is shown with the ways to answer what its familiar asks (the board).
  * `busy` and `error` are then how the answer to it fares; whoever shows the card sends it.
  */
-const props = defineProps<{ card: BoardCard; answers?: boolean; busy?: string; error?: string }>()
+const props = defineProps<{ card: BoardCard; profession?: string; successCue?: string; answers?: boolean; busy?: string; error?: string }>()
 const emit = defineEmits<{ open: [card: BoardCard]; answer: [given: GivenAnswer] }>()
 const { t, te } = useI18n()
 /** What it asks, where it is answered in the card. */
@@ -68,8 +68,8 @@ const line = computed(() => props.card.doing || props.card.duty)
 .answering { cursor: default; }
 .asked { background: var(--nk-surface-solid); }
 .error { margin-top: 8px; }
-.face { position: relative; flex: none; width: 40px; text-align: center; font-size: var(--nk-fs-2xl); line-height: 1.2; }
-.crown { position: absolute; top: -12px; left: 50%; transform: translateX(-50%); font-size: var(--nk-fs-sm); }
+.face { position: relative; display: block; flex: none; width: 42px; height: 42px; }
+.face--lead { width: 54px; height: 54px; }
 .words { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .name { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-weight: 500; }
 .state { flex: none; font-size: var(--nk-fs-xs); font-weight: 500; color: var(--nk-ink-2); }
@@ -78,15 +78,11 @@ const line = computed(() => props.card.doing || props.card.duty)
 .line { font-size: var(--nk-fs-xs); line-height: 1.5; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
 .familiar--working { border-color: var(--nk-ok); }
 .familiar--working .state { color: var(--nk-ok); }
-.familiar--working .cat { display: inline-block; animation: bob 1s ease-in-out infinite; }
 .familiar--waiting_user { border-color: var(--nk-card-edge); border-left: 3px solid var(--nk-warn); background: var(--nk-card); }
 .familiar--waiting_user .state { color: var(--nk-warn); font-weight: 500; }
 .familiar--compacting .state, .familiar--landing .state, .familiar--resolving .state { color: var(--nk-primary-ink); }
 .familiar--landing, .familiar--resolving { border-color: var(--nk-primary); }
 .familiar--held, .familiar--unlanded { border-color: var(--nk-warn); }
 .familiar--held .state, .familiar--unlanded .state { color: var(--nk-warn); font-weight: 500; }
-.familiar--idle .face, .familiar--asleep .face, .familiar--resting .face, .familiar--queued .face { opacity: 0.55; }
 .familiar--asleep, .familiar--resting, .familiar--queued { border-style: dashed; }
-@keyframes bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-4px); } }
-@media (prefers-reduced-motion: reduce) { .familiar--working .cat { animation: none; } }
 </style>

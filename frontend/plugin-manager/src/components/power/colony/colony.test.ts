@@ -10,7 +10,8 @@ import ActivityFeed from './ActivityFeed.vue'
 import ColonyTerritory from './ColonyTerritory.vue'
 import type { ColonyMember, Territory } from './ColonyTerritory.vue'
 import FamiliarColony from './FamiliarColony.vue'
-import { SAID_SECONDS, describeEntry, firstSeen, ghostsOf, sceneAt, toldInFeed } from './activity'
+import FamiliarBoard from '../home/FamiliarBoard.vue'
+import { SAID_SECONDS, describeEntry, firstSeen, ghostsOf, newLandingCues, sceneAt, toldInFeed } from './activity'
 import { defaultSpots, inTerritory, intoTerritory, keepSpots, keptSpots, territorySize } from './layout'
 
 const api = vi.hoisted(() => ({
@@ -744,6 +745,21 @@ describe('the list of what happened', () => {
 })
 
 describe('the colony on the home page', () => {
+  it.each(['translator', 'shadow', 'scout'])('replays a departed %s with its own costume or the shadow source', async preset => {
+    api.getTimeline.mockReset()
+    api.getTimeline.mockResolvedValue({ entries: [
+      entry('child_started', { cursor: 'e1.m0', peer: { type: 'session', session_id: 'gone' }, detail: { preset } }),
+      entry('child_returned', { cursor: 'e2.m0', session_id: 'gone', peer: { type: 'session', session_id: 'lead' } }),
+    ], next: 'e2.m0', more: false })
+    await mount(FamiliarColony)
+    const slider = byTest('replay-slider') as HTMLInputElement
+    slider.value = '0'
+    slider.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    const sprite = cat('gone')?.querySelector('.sprite')
+    expect(sprite?.getAttribute('data-role')).toBe(preset === 'shadow' ? 'boss' : preset === 'scout' ? 'scout' : 'general')
+    expect(Boolean(sprite?.querySelector('[data-part="crown"]'))).toBe(preset === 'shadow')
+  })
   it('shows the projects as territories with who waits for the user said first', async () => {
     await mount(FamiliarColony)
     expect([...document.querySelectorAll('[data-territory]')].map(element => element.getAttribute('data-territory'))).toEqual(['project:Blog', 'loose'])
@@ -1421,5 +1437,238 @@ describe('several familiars at work in one project', () => {
     await mount(FamiliarColony)
     expect(cat('dlg-1')).toBeTruthy()
     expect(document.body.textContent).toContain(words.home.presets.messenger)
+  })
+})
+
+describe('successful delivery feedback', () => {
+  it('compares server event row IDs numerically and independently of message cursors', () => {
+    expect([...newLandingCues([], [
+      entry('landed', { cursor: 'e9.m999', session_id: 'old' }),
+      entry('landed', { cursor: 'e10.m1', session_id: 'new' }),
+      entry('landed', { cursor: 'invalid', session_id: 'invalid' }),
+    ], 'e9.m100')]).toEqual([['new', 'e10.m1']])
+    expect([...newLandingCues([], [entry('landed', { cursor: 'e9007199254740993.m0' })], 'e9007199254740992.m0')]).toEqual([['lead', 'e9007199254740993.m0']])
+    expect(newLandingCues([], [entry('landed', { cursor: 'e10.m0' })], 'invalid').size).toBe(0)
+  })
+  it('uses unseen landed cursors only and excludes cancellation, retention, expiry and repeated polls', () => {
+    const previous = [entry('landed', { cursor: 'e1.m0', session_id: 'old' })]
+    const current = [...previous,
+      entry('tree_discarded', { cursor: 'e2.m0' }),
+      entry('tree_kept', { cursor: 'e3.m0' }),
+      entry('tree_expired', { cursor: 'e4.m0' }),
+      entry('not_landed', { cursor: 'e5.m0' }),
+      entry('landed', { cursor: 'e6.m0', session_id: 'worker' }),
+    ]
+    expect([...newLandingCues(previous, current)]).toEqual([['worker', 'e6.m0']])
+    expect(newLandingCues(current, current).size).toBe(0)
+    expect(newLandingCues(current, current.slice(2)).size).toBe(0)
+  })
+})
+
+describe('delivery cues after an initial timeline failure', () => {
+  it('ignores recovered history, then celebrates a genuinely new successful delivery', async () => {
+    vi.useFakeTimers()
+    api.getTimelineStart.mockRejectedValueOnce({ code: 'agent_unreachable' })
+    api.getTimeline.mockReset()
+    api.getTimeline.mockResolvedValue({ entries: [entry('landed', { cursor: 'e1.m0', at: (Date.now() + 15000) / 1000 })], next: 'e1.m0', more: false, latest: 'e1.m0' })
+    await mount(FamiliarColony)
+    expect(byTest('timeline-error')).toBeTruthy()
+    await vi.advanceTimersByTimeAsync(15000)
+    await flush()
+    expect(byTest('timeline-error')).toBeNull()
+    expect(document.querySelector('.pose-success')).toBeNull()
+    api.getTimeline.mockResolvedValueOnce({ entries: [entry('landed', { cursor: 'e2.m0', at: (Date.now() + 2000) / 1000 })], next: 'e2.m0', more: false, latest: 'e2.m0' })
+    await vi.advanceTimersByTimeAsync(2000)
+    await flush()
+    expect(cat('lead')?.querySelector('.pose-success')).toBeTruthy()
+    await vi.advanceTimersByTimeAsync(2000)
+    await flush()
+    expect(cat('lead')?.querySelector('.pose-working')).toBeTruthy()
+  })
+})
+
+describe.each([['colony', FamiliarColony], ['list', FamiliarBoard]] as const)('delivery recovery in the %s', (_name, component) => {
+  it('lets a delayed animation finish after the real parent cue expires', async () => {
+    vi.useFakeTimers()
+    const waiting = board()
+    waiting.projects![0].members[0].state = 'held'
+    api.getBoard.mockResolvedValue(waiting)
+    await mount(component)
+    api.getTimeline.mockResolvedValueOnce({ entries: [entry('landed', { cursor: 'e1000.m0', at: (Date.now() + 2000) / 1000 })], next: 'e1000.m0', more: false })
+    api.getTimeline.mockResolvedValue({ entries: [], next: 'e1000.m0', more: false })
+    await vi.advanceTimersByTimeAsync(2000)
+    await flush()
+    expect(document.querySelector('.pose-success')).toBeNull()
+    const ready = board()
+    ready.projects![0].members[0].state = 'idle'
+    api.getBoard.mockResolvedValue(ready)
+    await vi.advanceTimersByTimeAsync(2000)
+    await flush()
+    expect(document.querySelectorAll('.pose-success')).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(200)
+    await flush()
+    expect(document.querySelectorAll('.pose-success')).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1749)
+    expect(document.querySelectorAll('.pose-success')).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+    await flush()
+    expect(document.querySelector('.pose-success')).toBeNull()
+  })
+  it('celebrates events created during a slow read while excluding old catch-up history', async () => {
+    vi.useFakeTimers()
+    const oldDelivery = entry('landed', { cursor: 'e1000.m0', session_id: 'odd', at: Date.now() / 1000 - 60 })
+    api.getTimeline.mockReset()
+    api.getTimeline.mockResolvedValueOnce({ entries: [oldDelivery], next: 'e1000.m0', more: false })
+    api.getTimeline.mockResolvedValue({ entries: [], next: 'e1000.m0', more: false })
+    await mount(component)
+    let finish!: (page: unknown) => void
+    api.getTimeline.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    await vi.advanceTimersByTimeAsync(2000)
+    const started = Date.now()
+    await vi.advanceTimersByTimeAsync(8000)
+    finish({ entries: [
+      oldDelivery,
+      entry('landed', { cursor: 'e1001.m0', at: started / 1000 + 1 }),
+    ], next: 'e1001.m0', more: false })
+    await flush()
+    expect(document.querySelectorAll('.pose-success')).toHaveLength(1)
+    const old = document.querySelector('[data-cat="odd"], [data-familiar="odd"]')
+    expect(old?.querySelector('.pose-success')).toBeNull()
+    await vi.advanceTimersByTimeAsync(2200)
+    await flush()
+    expect(document.querySelector('.pose-success')).toBeNull()
+  })
+  it('keeps resumed initial history silent until every page has been read', async () => {
+    vi.useFakeTimers()
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    let firstPage!: (page: unknown) => void
+    api.getTimeline.mockReset()
+    api.getTimeline.mockReturnValueOnce(new Promise(resolve => { firstPage = resolve }))
+    await mount(component)
+    hidden.mockReturnValue(true)
+    firstPage({ entries: [entry('started', { cursor: 'e1000.m0' })], next: 'e1000.m0', more: true })
+    await flush()
+    expect(api.getTimeline).toHaveBeenCalledTimes(1)
+    api.getTimeline.mockResolvedValueOnce({ entries: [entry('landed', { cursor: 'e1001.m0', at: Date.now() / 1000 })], next: 'e1001.m0', more: false })
+    hidden.mockReturnValue(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flush()
+    expect(api.getTimeline).toHaveBeenLastCalledWith({ project: null, after: 'e1000.m0', limit: 1000 })
+    expect(document.querySelector('.pose-success')).toBeNull()
+    api.getTimeline.mockResolvedValueOnce({ entries: [entry('landed', { cursor: 'e1002.m0', at: (Date.now() + 2000) / 1000 })], next: 'e1002.m0', more: false })
+    api.getTimeline.mockResolvedValue({ entries: [], next: 'e1002.m0', more: false })
+    await vi.advanceTimersByTimeAsync(2000)
+    await flush()
+    expect(document.querySelectorAll('.pose-success')).toHaveLength(1)
+  })
+  it('keeps the initial history silent and celebrates fresh increments after a later failure', async () => {
+    vi.useFakeTimers()
+    api.getTimeline.mockReset()
+    api.getTimeline.mockResolvedValueOnce({ entries: [entry('landed', { cursor: 'e1.m0', at: Date.now() / 1000 })], next: 'e1.m0', more: false })
+    api.getTimeline.mockRejectedValueOnce({ code: 'agent_unreachable' })
+    api.getTimelineStart.mockResolvedValue({ after: '', latest: 'e1.m0' })
+    await mount(component)
+    expect(document.querySelector('.pose-success')).toBeNull()
+    await vi.advanceTimersByTimeAsync(2000)
+    await flush()
+    api.getTimeline.mockResolvedValueOnce({ entries: [entry('landed', { cursor: 'e2.m0', at: (Date.now() + 15000) / 1000 })], next: 'e2.m0', more: false })
+    api.getTimeline.mockResolvedValue({ entries: [], next: 'e2.m0', more: false })
+    await vi.advanceTimersByTimeAsync(15000)
+    await flush()
+    expect(document.querySelectorAll('.pose-success')).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(2200)
+    await flush()
+    expect(document.querySelector('.pose-success')).toBeNull()
+  })
+  it('ignores old catch-up deliveries while celebrating a recent one', async () => {
+    vi.useFakeTimers()
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    await mount(component)
+    hidden.mockReturnValue(true)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(2000)
+    api.getTimelineStart.mockResolvedValue({ after: '', latest: 'e1000.m0' })
+    api.getTimeline.mockResolvedValueOnce({ entries: [
+      entry('landed', { cursor: 'e1000.m0', session_id: 'odd', at: Date.now() / 1000 - 60 }),
+      entry('landed', { cursor: 'e1001.m0', at: (Date.now() + 2000) / 1000 }),
+    ], next: 'e1001.m0', more: false })
+    hidden.mockReturnValue(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flush()
+    expect(document.querySelectorAll('.pose-success')).toHaveLength(1)
+    const old = document.querySelector('[data-cat="odd"], [data-familiar="odd"]')
+    expect(old?.querySelector('.pose-success')).toBeNull()
+  })
+  it.each([-3600, 3600])('celebrates new server cursors with a %ss client/server clock difference', async skew => {
+    vi.useFakeTimers()
+    const serverTime = Date.now() / 1000 + skew
+    api.getTimeline.mockReset()
+    api.getTimeline.mockResolvedValueOnce({ entries: [entry('landed', { cursor: 'e9.m8', at: serverTime })], next: 'e9.m8', more: false })
+    api.getTimeline.mockResolvedValue({ entries: [], next: 'e9.m8', more: false })
+    await mount(component)
+    expect(document.querySelector('.pose-success')).toBeNull()
+    api.getTimeline.mockResolvedValueOnce({ entries: [entry('landed', { cursor: 'e10.m8', at: serverTime + 1 })], next: 'e10.m8', more: false })
+    await vi.advanceTimersByTimeAsync(2000)
+    await flush()
+    expect(document.querySelectorAll('.pose-success')).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(2200)
+    await flush()
+    expect(document.querySelector('.pose-success')).toBeNull()
+  })
+  it('retries a stale resume snapshot after another background interval', async () => {
+    vi.useFakeTimers()
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    await mount(component)
+    hidden.mockReturnValue(true)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(2000)
+    let snapshot!: (answer: unknown) => void
+    api.getTimelineStart.mockReturnValueOnce(new Promise(resolve => { snapshot = resolve }))
+    hidden.mockReturnValue(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flush()
+    const calls = api.getTimeline.mock.calls.length
+    hidden.mockReturnValue(true)
+    document.dispatchEvent(new Event('visibilitychange'))
+    hidden.mockReturnValue(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    snapshot({ after: '', latest: 'e9.m0' })
+    await flush()
+    expect(api.getTimeline).toHaveBeenCalledTimes(calls)
+    api.getTimelineStart.mockResolvedValueOnce({ after: '', latest: 'e1000.m0' })
+    api.getTimeline.mockResolvedValueOnce({ entries: [
+      entry('landed', { cursor: 'e1000.m0', session_id: 'odd' }),
+      entry('landed', { cursor: 'e1001.m0' }),
+    ], next: 'e1001.m0', more: false })
+    api.getTimeline.mockResolvedValue({ entries: [], next: 'e1001.m0', more: false })
+    await vi.advanceTimersByTimeAsync(2000)
+    await flush()
+    expect(document.querySelectorAll('.pose-success')).toHaveLength(1)
+    const old = document.querySelector('[data-cat="odd"], [data-familiar="odd"]')
+    expect(old?.querySelector('.pose-success')).toBeNull()
+  })
+})
+
+describe('live success during replay', () => {
+  it('cancels an animation on entering replay even when the replay has the same idle look', async () => {
+    vi.useFakeTimers()
+    const idle = board()
+    idle.projects![0].members[0].state = 'idle'
+    api.getBoard.mockResolvedValue(idle)
+    await mount(FamiliarColony)
+    api.getTimeline.mockResolvedValueOnce({ entries: [entry('landed', { cursor: 'e1000.m0', at: (Date.now() + 2000) / 1000 })], next: 'e1000.m0', more: false })
+    api.getTimeline.mockResolvedValue({ entries: [], next: 'e1000.m0', more: false })
+    await vi.advanceTimersByTimeAsync(2000)
+    await flush()
+    expect(cat('lead')?.querySelector('.pose-success')).toBeTruthy()
+    const slider = byTest('replay-slider') as HTMLInputElement
+    slider.value = String(Number(slider.max))
+    slider.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    expect(cat('lead')?.querySelector('.pose-idle')).toBeTruthy()
+    expect(document.querySelector('.pose-success')).toBeNull()
+    byTest('replay-now')!.click()
+    await flush()
+    expect(document.querySelector('.pose-success')).toBeNull()
   })
 })

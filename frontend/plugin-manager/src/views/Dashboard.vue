@@ -300,6 +300,7 @@ import { usePluginStore } from '@/stores/plugin'
 import { useMetricsStore } from '@/stores/metrics'
 import { getServerInfo } from '@/api/plugins'
 import { startPluginDashboardTutorial } from '@/tutorialBootstrap'
+import { acquireSidebarGuideReveal } from '@/composables/useSidebarRuntimeState'
 import type { PluginDashboardLocalTutorialStep } from '@/yui-guide-runtime'
 import { ElMessage } from 'element-plus'
 import { PluginStatus, METRICS_REFRESH_INTERVAL } from '@/utils/constants'
@@ -776,16 +777,21 @@ function handleStartTutorial() {
     },
   ]
 
+  const releaseGuideReveal = acquireSidebarGuideReveal()
   void startPluginDashboardTutorial({
     steps,
     labels: {
       skip: t('yuiTutorial.dismiss'),
       keyboardHint: t('yuiTutorial.keyboardSkipHint'),
     },
-  }).catch((error) => {
-    console.warn('Could not start tutorial', error)
-    ElMessage.error(t('messages.operationFailed'))
   })
+    .catch((error) => {
+      console.warn('Could not start tutorial', error)
+      ElMessage.error(t('messages.operationFailed'))
+    })
+    .finally(() => {
+      releaseGuideReveal()
+    })
 }
 
 function startAutoRefresh() {

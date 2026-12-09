@@ -6,7 +6,8 @@ const messages: PowerMessages = {
   errors: {
     bad_pr_delivery: '유효한 Git 원격과 대상 브랜치를 입력하세요.',
     pr_delivery_needs_workdir: 'PR 반영을 사용하려면 먼저 프로젝트 폴더를 설정하세요.',
-    pr_repair_unavailable: '기존 PR이 열려 있고 전달한 커밋의 검사에 실패한 항목이 있어야 합니다.',
+    pr_review_feedback_unavailable: 'GitHub 검토 의견을 일시적으로 읽을 수 없습니다. 잠시 후 다시 시도하세요.',
+    pr_repair_unavailable: '기존 PR이 열려 있고, 전달한 커밋에 실패한 검사나 대응할 검토 의견이 있어야 합니다.',
     pr_update_closed: '기존 PR이 닫혔습니다. 로컬에 남은 변경 사항은 보관된 작업 트리에서 확인할 수 있습니다.',
     pr_update_merged: '기존 PR이 병합되었습니다. 로컬에 남은 변경 사항은 보관된 작업 트리에서 확인할 수 있습니다.',
     pr_update_confirmation_required: '작업 트리 카드에서 기존 PR로의 푸시를 확인하세요.',
@@ -495,6 +496,7 @@ const messages: PowerMessages = {
       hint: '원격 대상 브랜치에서 작업을 시작합니다. 확인한 후 NekoPower가 푸시하고 초안 PR을 생성합니다.',
       remote: 'Git 원격',
       baseBranch: '대상 브랜치',
+      oneTaskHint: '작업을 맡길 때 프로젝트 이름을 말하고 끝에 “PR을 열어 주세요”를 덧붙이면 해당 작업만 PR로 전달됩니다.',
       defaultBranch: '원격 기본 브랜치',
     },
     title: '사역마 공간',
@@ -1161,6 +1163,8 @@ const messages: PowerMessages = {
       pr_open: 'PR 병합 또는 닫기 대기 중',
     },
     reasons: {
+      pr_checks_failed: '@:power.trees.pullRequest.checksFailed',
+      pr_review_feedback: '대응할 검토 의견이 있음',
       pr_approval: '작업 완료, 초안 PR 생성 확인 대기 중',
       conflict: '몇 번 충돌해 병합 못 함', failed: '프로젝트 폴더에 쓰지 못함', inspection: '검수 불통과',
       ask: '먼저 물어봄', stopped: '끝내기 전에 멈춤', restart: '재시작 때 병합 안 됨',

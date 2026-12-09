@@ -13,7 +13,8 @@ const messages = {
   errors: {
     bad_pr_delivery: 'Enter a valid Git remote and base branch.',
     pr_delivery_needs_workdir: 'Set a project folder before enabling PR delivery.',
-    pr_repair_unavailable: 'The original PR must still be open and have failing checks on the delivered commit.',
+    pr_review_feedback_unavailable: 'GitHub review feedback is temporarily unavailable. Try again shortly.',
+    pr_repair_unavailable: 'The original PR must still be open, with failing checks or review feedback on the delivered commit.',
     pr_update_closed: 'The original PR was closed. Open the worktree to review any changes that were kept locally.',
     pr_update_merged: 'The original PR was merged. Open the worktree to review any changes that were kept locally.',
     pr_update_confirmation_required: 'Confirm the push to the existing PR from the worktree card.',
@@ -502,6 +503,7 @@ const messages = {
       hint: 'Starts from the remote base branch. You confirm before NekoPower pushes and opens a draft PR.',
       remote: 'Git remote',
       baseBranch: 'Base branch',
+      oneTaskHint: 'For a single task, name the project and end your request with “open a PR”.',
       defaultBranch: 'Remote default branch',
     },
     title: 'Familiar space',
@@ -1168,6 +1170,8 @@ const messages = {
       pr_open: 'Waiting for the PR to be merged or closed',
     },
     reasons: {
+      pr_checks_failed: '@:power.trees.pullRequest.checksFailed',
+      pr_review_feedback: 'Review feedback to address',
       pr_approval: 'Done, waiting for your confirmation to create a draft PR',
       conflict: 'kept clashing', failed: 'could not be written into the project folder', inspection: 'did not pass inspection',
       ask: 'asks you first', stopped: 'stopped before it was done', restart: 'not merged when NekoPower restarted',
