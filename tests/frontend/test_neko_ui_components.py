@@ -2759,6 +2759,186 @@ def test_legacy_switches_and_check_boxes_get_the_same_moment_when_the_user_flips
     assert seen == 0
 
 
+# --- A control that stops being lit ends its moment there and then --------------------------------
+# The moment (is-just-lit) paints the lit fill over the control whatever state it is in. Picking the
+# other option of a pair, or another section, while the first one was still lighting up left the first
+# one with the lit fill under the ink of an unpicked control until its animation ran out, and then the
+# fill went in one frame. A switch flipped back off kept spreading its fill by day the same way.
+
+UNLIT_PAIR_SETUP = """(kind) => {
+    const host = document.getElementById('host');
+    if (kind === 'seg') {
+        // A segmented choice marking the picked one with aria-pressed; the library lights it on click.
+        host.innerHTML = '<div class="nk-seg"><button type="button" aria-pressed="false">A</button>'
+            + '<button type="button" aria-pressed="false">B</button></div>';
+        const seg = host.firstElementChild;
+        seg.addEventListener('click', (event) => {
+            const picked = event.target.closest('button');
+            seg.querySelectorAll('button').forEach((button) => button.setAttribute('aria-pressed', String(button === picked)));
+        });
+        [window.__first, window.__second] = seg.children;
+        window.__pick = (button) => button.click();
+    } else if (kind === 'tabs') {
+        // The voice clone page: tabs inside .nk-seg, marked with the active class and aria-selected.
+        host.innerHTML = '<div class="nk-seg" role="tablist">'
+            + '<button type="button" role="tab" class="active" aria-selected="true">A</button>'
+            + '<button type="button" role="tab" aria-selected="false">B</button></div>';
+        const seg = host.firstElementChild;
+        seg.addEventListener('click', (event) => {
+            const picked = event.target.closest('button');
+            seg.querySelectorAll('button').forEach((button) => {
+                button.classList.toggle('active', button === picked);
+                button.setAttribute('aria-selected', button === picked ? 'true' : 'false');
+            });
+        });
+        [window.__second, window.__first] = seg.children;
+        window.__pick = (button) => button.click();
+    } else {
+        // The settings window's section list: the current one carries aria-current and is lit by hand.
+        host.innerHTML = '<nav><button type="button">A</button><button type="button">B</button></nav>';
+        const nav = host.firstElementChild;
+        [window.__first, window.__second] = nav.children;
+        window.__pick = (button) => {
+            Array.from(nav.children).forEach((item) => item.toggleAttribute('aria-current', false));
+            button.setAttribute('aria-current', 'page');
+            NekoUI.flash(button);
+        };
+    }
+}"""
+
+UNLIT_PAIR_RUN = """async () => {
+    const first = window.__first;
+    const second = window.__second;
+    const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const frame = () => new Promise((resolve) => requestAnimationFrame(() => resolve()));
+    const read = () => ({
+        first: first.classList.contains('is-just-lit'),
+        image: getComputedStyle(first).backgroundImage,
+        second: second.classList.contains('is-just-lit'),
+    });
+    window.__pick(first);
+    await wait(150);
+    const litWhenLeft = first.classList.contains('is-just-lit');
+    window.__pick(second);
+    // The first frame after the second pick, then every 50 ms past the longest moment.
+    await frame();
+    const samples = [read()];
+    for (let index = 0; index < 16; index += 1) {
+        await wait(50);
+        samples.push(read());
+    }
+    return { litWhenLeft, samples };
+}"""
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("dark", [False, True])
+@pytest.mark.parametrize("kind", ["seg", "tabs", "nav"])
+def test_picking_the_other_one_mid_moment_leaves_the_first_one_plain(page: Page, kind: str, dark: bool) -> None:
+    # A fresh page for each case: the library's click watcher sits on the document, which set_content clears.
+    _wide_host(page, dark=dark)
+    page.evaluate(UNLIT_PAIR_SETUP, kind)
+    result = page.evaluate(UNLIT_PAIR_RUN)
+    # The case really happens: the first one is still lighting up when the second is picked.
+    assert result["litWhenLeft"] is True
+    # The second one gets its own moment.
+    assert any(sample["second"] for sample in result["samples"])
+    # Read the plain background-image: the shorthand is serialised differently by Chromium builds.
+    assert [(sample["first"], sample["image"]) for sample in result["samples"]] == [(False, "none")] * len(result["samples"])
+
+
+UNLIT_SWITCH_RUN = """async (kind) => {
+    const host = document.getElementById('host');
+    let target;
+    let flip;
+    if (kind === 'switch') {
+        const control = NekoUI.createSwitch({ checked: false });
+        host.appendChild(control.element);
+        target = control.input;
+        flip = () => target.click();
+    } else {
+        // A legacy switch row: its own click handler flips aria-checked on the shim.
+        host.innerHTML = '<div class="nk-toggle-row" id="row"><label>Row</label>'
+            + '<div class="nk-switch-shim" id="shim" aria-checked="false"><div></div></div></div>';
+        target = document.getElementById('shim');
+        const row = document.getElementById('row');
+        row.addEventListener('click', () => {
+            target.setAttribute('aria-checked', target.getAttribute('aria-checked') === 'true' ? 'false' : 'true');
+        });
+        flip = () => row.click();
+    }
+    const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const frame = () => new Promise((resolve) => requestAnimationFrame(() => resolve()));
+    const read = () => ({
+        lit: target.classList.contains('is-just-lit'),
+        // How far the lit fill reaches across the groove (0 to 1).
+        fill: parseFloat(getComputedStyle(target).getPropertyValue('--nk-wash')),
+    });
+    flip();
+    await wait(150);
+    const litWhenOff = target.classList.contains('is-just-lit');
+    flip();
+    await frame();
+    const samples = [read()];
+    for (let index = 0; index < 16; index += 1) {
+        await wait(50);
+        samples.push(read());
+    }
+    return { litWhenOff, samples };
+}"""
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("dark", [False, True])
+@pytest.mark.parametrize("kind", ["switch", "shim"])
+def test_a_switch_flipped_back_off_mid_moment_stops_lighting_up(page: Page, kind: str, dark: bool) -> None:
+    _wide_host(page, dark=dark)
+    page.add_style_tag(path=str(AVATAR_MENU_CSS))
+    result = page.evaluate(UNLIT_SWITCH_RUN, kind)
+    samples = result["samples"]
+    assert result["litWhenOff"] is True
+    assert [sample["lit"] for sample in samples] == [False] * len(samples)
+    # The fill only goes back from where it was; by day it used to keep spreading to the end first.
+    fills = [sample["fill"] for sample in samples]
+    assert all(later <= earlier + 1e-6 for earlier, later in zip(fills, fills[1:])), fills
+    assert fills[-1] == 0
+
+
+@pytest.mark.frontend
+def test_only_losing_the_lit_state_ends_a_moment(page: Page) -> None:
+    _wide_host(page)
+    result = page.evaluate(
+        """async () => {
+            const host = document.getElementById('host');
+            host.innerHTML = '<nav><button type="button" id="a">A</button><button type="button" id="b">B</button></nav>';
+            const a = document.getElementById('a');
+            const show = (button) => {
+                // What the settings window does on every show: all off, then the current one back on.
+                host.querySelectorAll('nav button').forEach((item) => item.toggleAttribute('aria-current', false));
+                button.setAttribute('aria-current', 'page');
+            };
+            const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+            const frame = () => new Promise((resolve) => requestAnimationFrame(() => resolve()));
+            show(a);
+            NekoUI.flash(a);
+            await wait(100);
+            show(a);
+            await frame();
+            const stillLit = a.classList.contains('is-just-lit');
+            // Unticking a box mid-moment is its own moment (the paw lifts), not the end of one.
+            const check = NekoUI.createCheck({ title: 'Topic', checked: false });
+            host.appendChild(check.element);
+            const mark = check.element.querySelector('.nk-pawmark');
+            check.input.click();
+            await wait(150);
+            check.input.click();
+            await frame();
+            return { stillLit, mark: ['is-just-lit', 'is-just-unlit'].filter((name) => mark.classList.contains(name)) };
+        }"""
+    )
+    assert result == {"stillLit": True, "mark": ["is-just-unlit"]}
+
+
 @pytest.mark.frontend
 def test_the_day_paw_is_white_with_a_soft_shadow_under_it_and_the_night_paw_has_none(page: Page) -> None:
     read = """() => {
