@@ -301,8 +301,12 @@ describe('Sidebar navigation', () => {
     moreToggle.click()
     await nextTick()
 
-    // 教程触发 reveal 事件时临时展开「更多」，结束后恢复折叠态且不改写用户偏好
+    // 教程引用计数：重叠触发两次 reveal 后，须两次 restore 才恢复，避免双击加载时泄漏或提前收起
     window.dispatchEvent(new CustomEvent('neko:sidebar:reveal-guide-targets'))
+    window.dispatchEvent(new CustomEvent('neko:sidebar:reveal-guide-targets'))
+    await nextTick()
+    expect(moreToggle.getAttribute('aria-expanded')).toBe('true')
+    window.dispatchEvent(new CustomEvent('neko:sidebar:restore-guide-targets'))
     await nextTick()
     expect(moreToggle.getAttribute('aria-expanded')).toBe('true')
     window.dispatchEvent(new CustomEvent('neko:sidebar:restore-guide-targets'))

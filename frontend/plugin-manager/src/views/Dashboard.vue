@@ -330,7 +330,6 @@ let dashboardDisposed = false
 let serverInfoSeq = 0
 let metricsSeq = 0
 let pluginLoadSeq = 0
-let tutorialRunSeq = 0
 const GOODBYE_RESOURCE_SUSPEND_STORAGE_KEY = 'neko-goodbye-resource-suspended'
 
 function isGoodbyeResourceSuspendingOrSuspended() {
@@ -777,7 +776,6 @@ function handleStartTutorial() {
     },
   ]
 
-  const seq = ++tutorialRunSeq
   window.dispatchEvent(new CustomEvent('neko:sidebar:reveal-guide-targets'))
   void startPluginDashboardTutorial({
     steps,
@@ -791,9 +789,7 @@ function handleStartTutorial() {
       ElMessage.error(t('messages.operationFailed'))
     })
     .finally(() => {
-      if (seq === tutorialRunSeq) {
-        window.dispatchEvent(new CustomEvent('neko:sidebar:restore-guide-targets'))
-      }
+      window.dispatchEvent(new CustomEvent('neko:sidebar:restore-guide-targets'))
     })
 }
 

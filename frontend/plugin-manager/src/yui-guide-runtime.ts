@@ -4097,9 +4097,7 @@ export function initPluginDashboardYuiGuideRuntime(queuedEvents: Event[] = [], o
       runtime.cleanup()
     }).finally(() => {
       receivedStartMessage = false
-      if (!activeLocalTutorialRunner) {
-        window.dispatchEvent(new CustomEvent('neko:sidebar:restore-guide-targets'))
-      }
+      window.dispatchEvent(new CustomEvent('neko:sidebar:restore-guide-targets'))
     })
   }
 

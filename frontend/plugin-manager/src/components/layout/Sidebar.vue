@@ -424,19 +424,29 @@ function toggleMoreExpanded() {
   moreExpanded.value = !moreExpanded.value
 }
 
-function enterEditMode() {
-  if (narrow.value) return
-  // Plugin config page forces a 64px compact rail below 760px; skip opening the full editor there.
-  if (
+function isConfigCompactRail(): boolean {
+  return Boolean(
     sidebar.value?.closest('.app-shell')?.querySelector('.config-layout-active') &&
     typeof window !== 'undefined' &&
     typeof window.matchMedia === 'function' &&
-    window.matchMedia('(max-width: 760px)').matches
-  ) {
-    return
-  }
+    window.matchMedia('(max-width: 760px)').matches,
+  )
+}
+
+function exitEditingIfConfigCompact() {
+  if (!editingLayout.value || !isConfigCompactRail()) return
+  editingLayout.value = false
+  void nextTick(() => sidebar.value?.querySelector<HTMLButtonElement>('.nav-item')?.focus())
+}
+
+function enterEditMode() {
+  if (narrow.value || isConfigCompactRail()) return
   editingLayout.value = true
 }
+
+watch(() => route.fullPath, () => {
+  if (editingLayout.value) void nextTick(exitEditingIfConfigCompact)
+})
 
 let navClickSeq = 0
 async function handleNavClick(
@@ -488,9 +498,15 @@ function handleRestoreGuideTargets() {
   tutorialRevealCount.value = Math.max(0, tutorialRevealCount.value - 1)
 }
 
+let configCompactMedia: MediaQueryList | null = null
+
 onMounted(() => {
   window.addEventListener('neko:sidebar:reveal-guide-targets', handleRevealGuideTargets)
   window.addEventListener('neko:sidebar:restore-guide-targets', handleRestoreGuideTargets)
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    configCompactMedia = window.matchMedia('(max-width: 760px)')
+    configCompactMedia?.addEventListener?.('change', exitEditingIfConfigCompact)
+  }
   if (pluginStore.pluginSummariesWithStatus.length === 0) {
     void pluginStore.fetchPluginSummaries().catch(error => {
       console.warn('Sidebar plugin refresh failed:', error)
@@ -501,6 +517,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener('neko:sidebar:reveal-guide-targets', handleRevealGuideTargets)
   window.removeEventListener('neko:sidebar:restore-guide-targets', handleRestoreGuideTargets)
+  configCompactMedia?.removeEventListener?.('change', exitEditingIfConfigCompact)
+  configCompactMedia = null
 })
 </script>
 
