@@ -712,6 +712,8 @@ class Commission:
     # Origin trust tier for privilege and taint boundaries: ``T0`` (local desktop),
     # ``T1`` (owner-bound external DM), or ``T2`` (external group / non-owner DM).
     origin_trust_tier: str = "T0"
+    # Explicit one-task choice, written at filing and kept when the task resumes.
+    pr_delivery_requested: int = 0
 
     @property
     def active(self) -> bool:
@@ -761,6 +763,7 @@ _ADDED_COLUMNS: tuple[tuple[str, str], ...] = (
     ("beside_leader", "TEXT"),
     ("preset", "TEXT"),
     ("origin_trust_tier", "TEXT NOT NULL DEFAULT 'T0'"),
+    ("pr_delivery_requested", "INTEGER NOT NULL DEFAULT 0"),
 )
 # What is counted of the model requests, with a commission and with a session.
 _USAGE_COLUMNS: tuple[str, ...] = ("requests", "tokens_in", "tokens_out", "tokens_cache_read", "tokens_cache_write")
@@ -784,6 +787,7 @@ _UPDATABLE: frozenset[str] = (
         "ask_max_requests",
         "preset",
         "origin_trust_tier",
+        "pr_delivery_requested",
     }
     - frozenset(_USAGE_COLUMNS)
 )
@@ -2818,6 +2822,7 @@ class Ledger:
             updated_at=now,
             host_instance=self.instance,
             origin_trust_tier="T0",
+            pr_delivery_requested=0,
             usage_refused=0,
             **{name: 0 for name in _USAGE_COLUMNS},
         )

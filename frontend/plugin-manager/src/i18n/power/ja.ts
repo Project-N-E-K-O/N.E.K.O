@@ -496,6 +496,7 @@ const messages: PowerMessages = {
       hint: 'リモートのベースブランチから作業を始めます。確認後に NekoPower がプッシュしてドラフト PR を作成します。',
       remote: 'Git リモート',
       baseBranch: 'ベースブランチ',
+      oneTaskHint: 'タスクを依頼するときにプロジェクト名を指定し、最後に「PR を作成してください」と伝えると、そのタスクだけ PR で納品できます。',
       defaultBranch: 'リモートの既定ブランチ',
     },
     title: '使い魔スペース',
