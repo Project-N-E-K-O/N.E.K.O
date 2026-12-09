@@ -28,6 +28,8 @@ export function useTimeline(
 ) {
   const entries = shallowRef<TimelineEntry[]>([])
   const loading = ref(true)
+  // Established only after the initial history has been read successfully, including retries.
+  const initialized = ref(false)
   const error = ref('')
   /** Whether what is held begins where the record begins. */
   const whole = ref(false)
@@ -89,6 +91,7 @@ export function useTimeline(
         if (!page.more || document.hidden) break
       }
       error.value = ''
+      initialized.value = true
     } catch (failure) {
       if (mine !== turn) return
       error.value = describe(failure)
@@ -107,12 +110,13 @@ export function useTimeline(
     const mine = ++turn
     if (timer) clearTimeout(timer)
     timer = null
+    initialized.value = false
+    loading.value = true
     entries.value = []
     dropped.value = 0
     // Read from the beginning, nothing lies before it; read from a place, where it begins says so anew.
     before.value = 0
     base.value = []
-    loading.value = true
     whole.value = fromStart
     after = undefined
     begun = fromStart
@@ -137,5 +141,5 @@ export function useTimeline(
     if (timer) clearTimeout(timer)
   })
 
-  return { entries, loading, error, whole, dropped, before, base, wholeFits, fromBeginning: () => begin(true) }
+  return { entries, loading, initialized, error, whole, dropped, before, base, wholeFits, fromBeginning: () => begin(true) }
 }

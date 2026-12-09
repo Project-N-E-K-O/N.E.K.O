@@ -142,8 +142,34 @@
   animation-delay: var(--phase);
 }
 .pose-working .body-motion {
-  animation: var(--work-animation) var(--work-period) ease-in-out infinite;
+  animation-duration: var(--work-period);
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
   animation-delay: var(--phase);
+}
+.pose-working[data-role='boss'] .body-motion {
+  animation-name: work-boss;
+}
+.pose-working[data-role='worker'] .body-motion {
+  animation-name: work-worker;
+}
+.pose-working[data-role='scout'] .body-motion {
+  animation-name: work-scout;
+}
+.pose-working[data-role='inspector'] .body-motion {
+  animation-name: work-inspector;
+}
+.pose-working[data-role='planner'] .body-motion {
+  animation-name: work-planner;
+}
+.pose-working[data-role='general'] .body-motion {
+  animation-name: work-general;
+}
+.pose-working[data-role='messenger'] .body-motion {
+  animation-name: work-messenger;
+}
+.pose-working.is-clone .body-motion {
+  animation-name: work-clone;
 }
 .pose-thinking .body-motion {
   animation: think 5s ease-in-out infinite;
@@ -413,7 +439,7 @@
   animation: paper-seal 1.9s ease-out 1;
 }
 .pose-success .spark {
-  animation: spark-once 1.9s ease-out 1;
+  animation: spark-once 1.9s ease-out 1 forwards;
 }
 @keyframes send {
   0%,

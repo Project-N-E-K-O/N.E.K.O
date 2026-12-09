@@ -587,6 +587,9 @@ for (const failed of [false, true]) {
     const fallback = ghost.locator('.figure')
     await expect(ghost).toHaveAttribute('data-look', 'unborn')
     await expect(ghost.locator('[data-fallback="formal"]')).toBeVisible()
+    expect(await ghost.locator('[data-fallback="formal"]').evaluate(element =>
+      ['profession', 'lean', 'successcue', 'success-cue'].filter(name => element.hasAttribute(name))
+    )).toEqual([])
     await expect(fallback).toHaveCSS('opacity', '0.55')
     await expect(fallback).toHaveCSS('filter', 'none')
     await expect(page.locator('[data-cat="one"] .figure')).toHaveCSS('opacity', '1')
@@ -600,6 +603,9 @@ for (const failed of [false, true]) {
       await request
       await waitForPlacementSample(page)
       await expect(ghost.locator('[data-fallback="formal"]')).toBeVisible()
+      expect(await ghost.locator('[data-fallback="formal"]').evaluate(element =>
+        ['profession', 'lean', 'successcue', 'success-cue'].filter(name => element.hasAttribute(name))
+      )).toEqual([])
       await expect(fallback).toHaveCSS('opacity', '0.55')
       await expect(fallback).toHaveCSS('filter', 'none')
     } else {

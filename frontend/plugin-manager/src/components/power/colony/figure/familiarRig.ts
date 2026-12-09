@@ -1,6 +1,8 @@
 import { ART, ROLE_PARTS, SHADOW_PARTS, artUrl } from './familiarArt'
 import type { ArtPose, Box, Profession } from './familiarArt'
 
+const MIN_EFFECT_WIDTH_PX = 6
+
 type Matrix = [number, number, number, number, number, number]
 export interface RigLayer {
   key: string
@@ -177,8 +179,8 @@ export function familiarRig(
     add(`papers/${key}`, affine(ART.assets[`papers/${key}`]!.content, box), 'paper', key)
   for (const [key, original] of p.effects) {
     let box: Box = [...original]
-    if (size <= 54 && (box[2] * size) / 256 < 6) {
-      const factor = 6 / ((box[2] * size) / 256),
+    if ((box[2] * size) / 256 < MIN_EFFECT_WIDTH_PX) {
+      const factor = MIN_EFFECT_WIDTH_PX / ((box[2] * size) / 256),
         w = box[2] * factor,
         h = box[3] * factor
       box = [box[0] + (box[2] - w) / 2, box[1] + box[3] - h, w, h]

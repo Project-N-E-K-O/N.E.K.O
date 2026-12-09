@@ -39,7 +39,7 @@
               :data-layer="layer.part === 'body' ? 'base' : layer.part"
               alt=""
               :draggable="false"
-              @error="failed = true"
+              @error="failedSources.add(layer.src)"
             />
           </span>
         </span>
@@ -56,7 +56,7 @@
             :style="{ transform: layer.matrix }"
             alt=""
             :draggable="false"
-            @error="failed = true"
+            @error="failedSources.add(layer.src)"
           />
         </span>
       </span>
@@ -83,11 +83,13 @@ const props = withDefaults(
   }>(),
   { dragging: false, lean: 0, successCue: '' }
 )
-const failed = ref(false)
+const failedSources = ref(new Set<string>())
 const released = ref(false)
 const celebrating = ref(false)
 let releaseTimer: ReturnType<typeof setTimeout> | undefined
 let successTimer: ReturnType<typeof setTimeout> | undefined
+let pendingTimer: ReturnType<typeof setTimeout> | undefined
+let pendingCue = ''
 const phase = `${-((Array.from(useId()).reduce((sum, char) => sum + char.charCodeAt(0), 0) * 1.37) % 6.8)}s`
 const clone = computed(() => props.avatar === 'shadow')
 const role = computed(() =>
@@ -101,6 +103,7 @@ const pose = computed(() =>
 const layers = computed(() =>
   familiarRig(role.value, clone.value, pose.value, props.leader ? 54 : 42)
 )
+const failed = computed(() => layers.value.some(layer => failedSources.value.has(layer.src)))
 const grounded = computed(() =>
   pose.value === 'unlanded' ? layers.value.filter((l) => l.group === 'paper') : []
 )
@@ -111,36 +114,46 @@ const style = computed(() => ({
   '--canvas-scale': (props.leader ? 54 : 42) / 256,
   '--drag-lean': `${props.lean}deg`,
   '--phase': phase,
-  '--work-animation': clone.value ? 'work-clone' : `work-${role.value}`,
   '--work-period': `${clone.value ? 3.2 : WORK_SECONDS[role.value]}s`,
 }))
 function stopSuccess() {
   clearTimeout(successTimer)
+  clearTimeout(pendingTimer)
+  pendingCue = ''
   celebrating.value = false
+}
+const canCelebrate = () => ['idle', 'working', 'landing', 'resolving'].includes(props.look)
+function playPendingSuccess() {
+  if (!pendingCue || props.dragging || !canCelebrate()) return
+  pendingCue = ''
+  clearTimeout(pendingTimer)
+  celebrating.value = true
+  successTimer = setTimeout(() => {
+    celebrating.value = false
+  }, 1950)
 }
 watch(
   () => [props.avatar, props.profession],
   () => {
-    failed.value = false
+    failedSources.value.clear()
   }
 )
 watch(
   () => props.successCue,
   (cue) => {
     stopSuccess()
-    if (!cue || props.dragging || !['idle', 'working', 'landing', 'resolving'].includes(props.look))
-      return
-    celebrating.value = true
-    successTimer = setTimeout(() => {
-      celebrating.value = false
-    }, 1950)
+    if (!cue || props.dragging) return
+    pendingCue = cue
+    pendingTimer = setTimeout(() => { pendingCue = '' }, 2200)
+    playPendingSuccess()
   },
   { immediate: true }
 )
 watch(
   () => props.look,
-  (look) => {
-    if (!['idle', 'working', 'landing', 'resolving'].includes(look)) stopSuccess()
+  () => {
+    if (celebrating.value && !canCelebrate()) stopSuccess()
+    else playPendingSuccess()
   }
 )
 watch(
@@ -158,6 +171,7 @@ watch(
 onBeforeUnmount(() => {
   clearTimeout(releaseTimer)
   clearTimeout(successTimer)
+  clearTimeout(pendingTimer)
 })
 </script>
 

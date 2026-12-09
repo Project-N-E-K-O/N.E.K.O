@@ -17,7 +17,12 @@ const props = defineProps<{
   lean?: number
   successCue?: string
 }>()
-const Fallback = defineComponent(() => () => h(FamiliarPlaceholder, props))
+const Fallback = defineComponent({
+  inheritAttrs: false,
+  setup: () => () => h(FamiliarPlaceholder, {
+    avatar: props.avatar, look: props.look, leader: props.leader, dragging: props.dragging,
+  }),
+})
 const Figure =
   loadedFigure ??
   defineAsyncComponent({

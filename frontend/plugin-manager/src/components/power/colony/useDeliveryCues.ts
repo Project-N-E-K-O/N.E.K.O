@@ -3,6 +3,8 @@ import type { Ref } from 'vue'
 import type { TimelineEntry } from '@/api/console'
 import { newLandingCues } from './activity'
 
+const MAX_CUE_AGE_MS = 5000
+
 /** One-shot presentation feedback shared by the territory and list; never a business state. */
 export function useDeliveryCues(entries: Ref<TimelineEntry[]>, active: () => boolean) {
   const cues = ref<Record<string, string>>({})
@@ -15,9 +17,10 @@ export function useDeliveryCues(entries: Ref<TimelineEntry[]>, active: () => boo
   watch(
     entries,
     (current, previous) => {
-      // Cold history and the first successful read after a failure are deliberately silent.
+      // Cold history is silent; later recovery increments can still celebrate recent deliveries.
       if (!active()) return
-      const fresh = newLandingCues(previous, current)
+      const cutoff = (Date.now() - MAX_CUE_AGE_MS) / 1000
+      const fresh = newLandingCues(previous, current.filter(entry => entry.at >= cutoff))
       if (!fresh.size) return
       cues.value = { ...cues.value, ...Object.fromEntries(fresh) }
       for (const [id, cue] of fresh) {

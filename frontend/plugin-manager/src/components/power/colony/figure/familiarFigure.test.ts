@@ -30,6 +30,62 @@ afterEach(() => {
   vi.useRealTimers()
 })
 describe('formal familiar artwork', () => {
+  it('recovers from an unused failed paper but keeps fallback while the failed layer is required', async () => {
+    const { host, state } = await mount()
+    state.look = 'unlanded'
+    await nextTick()
+    host.querySelector('.paper img')!.dispatchEvent(new Event('error'))
+    await nextTick()
+    expect(host.querySelector('[data-fallback="formal"]')).toBeTruthy()
+    state.look = 'idle'
+    await nextTick()
+    expect(host.querySelector('.pose-idle [data-part="hardhat"]')).toBeTruthy()
+    state.look = 'unlanded'
+    await nextTick()
+    expect(host.querySelector('[data-fallback="formal"]')).toBeTruthy()
+    state.look = 'idle'
+    await nextTick()
+    host.querySelector('[data-part="body"] img')!.dispatchEvent(new Event('error'))
+    await nextTick()
+    state.look = 'working'
+    await nextTick()
+    expect(host.querySelector('[data-fallback="formal"]')).toBeTruthy()
+  })
+  it('plays a pending success once when the board catches up', async () => {
+    vi.useFakeTimers()
+    const { host, state } = await mount()
+    state.look = 'held'
+    state.successCue = 'e1.m0'
+    await nextTick()
+    expect(host.querySelector('.pose-success')).toBeNull()
+    await vi.advanceTimersByTimeAsync(500)
+    state.look = 'idle'
+    await nextTick()
+    expect(host.querySelector('.pose-success')).toBeTruthy()
+    await vi.advanceTimersByTimeAsync(1950)
+    state.look = 'working'
+    await nextTick()
+    expect(host.querySelector('.pose-working')).toBeTruthy()
+    expect(host.querySelector('.pose-success')).toBeNull()
+  })
+  it.each(['expiry', 'cue removal', 'dragging'] as const)('cancels a pending success on %s', async reason => {
+    vi.useFakeTimers()
+    const { host, state } = await mount()
+    state.look = 'held'
+    state.successCue = 'e1.m0'
+    await nextTick()
+    if (reason === 'expiry') await vi.advanceTimersByTimeAsync(2200)
+    if (reason === 'cue removal') state.successCue = ''
+    if (reason === 'dragging') state.dragging = true
+    await nextTick()
+    state.dragging = false
+    state.look = 'idle'
+    await nextTick()
+    expect(host.querySelector('.pose-success')).toBeNull()
+    cleanup?.()
+    cleanup = undefined
+    expect(vi.getTimerCount()).toBe(0)
+  })
   it.each(['landing', 'resolving'] as const)(
     'keeps work motion when %s uses the independent formal fallback',
     async (look) => {

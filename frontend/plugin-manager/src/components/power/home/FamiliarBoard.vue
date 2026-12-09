@@ -66,7 +66,7 @@ type Hive = { key: string; name: string; loose: boolean; led: boolean; workdir: 
 
 const { t, te } = useI18n()
 const timeline = useTimeline(() => null, failure => describeConsoleError(failure, t, te))
-const successCues = useDeliveryCues(timeline.entries, () => !timeline.loading.value && !timeline.error.value)
+const successCues = useDeliveryCues(timeline.entries, () => timeline.initialized.value && !timeline.loading.value)
 const router = useRouter()
 const board = ref<Board | null>(null)
 const loaded = ref(false)

@@ -183,6 +183,17 @@ test('all professions and shadows retain registered costumes and readable poses 
       const figures = page.locator('[data-testid="colony-field"] .sprite')
       await expect(figures).toHaveCount(14)
       await expect(page.locator(`.sprite[data-state="${pose}"]`)).toHaveCount(14)
+      if (state === 'working') {
+        // A computed animation-name alone can reference nonexistent scoped keyframes.
+        expect(await figures.locator('.body-motion').evaluateAll(elements => elements.every(element => {
+          const animation = element.getAnimations().find(item => item instanceof CSSAnimation)
+          if (!(animation instanceof CSSAnimation) || animation.playState !== 'running') return false
+          const sprite = element.closest('.sprite')!
+          const role = sprite.classList.contains('is-clone') ? 'clone' : sprite.getAttribute('data-role')
+          return animation.animationName.startsWith(`work-${role}-`) &&
+            (animation.effect as KeyframeEffect).getKeyframes().length > 1
+        }))).toBe(true)
+      }
       await expect
         .poll(() =>
           figures
@@ -306,6 +317,13 @@ for (const view of ['colony', 'list'])
         ])
       )
       await expect(page.locator('.pose-success')).toHaveCount(14, { timeout: 10000 })
+      const spark = page.locator('.pose-success .spark').first()
+      expect(await spark.evaluate(element => {
+        const animation = element.getAnimations().find(item => item instanceof CSSAnimation)!
+        animation.pause()
+        animation.currentTime = 1925
+        return getComputedStyle(element).opacity
+      })).toBe('0')
       await capture(page, info, `${view === 'list' ? 'list-' : ''}${size}-success-happy-eyes`)
       await expect(page.locator('.sprite[data-state="working"]')).toHaveCount(14)
       await expect(page.locator('.pose-success')).toHaveCount(0)

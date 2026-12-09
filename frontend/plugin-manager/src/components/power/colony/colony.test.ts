@@ -10,6 +10,7 @@ import ActivityFeed from './ActivityFeed.vue'
 import ColonyTerritory from './ColonyTerritory.vue'
 import type { ColonyMember, Territory } from './ColonyTerritory.vue'
 import FamiliarColony from './FamiliarColony.vue'
+import FamiliarBoard from '../home/FamiliarBoard.vue'
 import { SAID_SECONDS, describeEntry, firstSeen, ghostsOf, newLandingCues, sceneAt, toldInFeed } from './activity'
 import { defaultSpots, inTerritory, intoTerritory, keepSpots, keptSpots, territorySize } from './layout'
 
@@ -744,6 +745,21 @@ describe('the list of what happened', () => {
 })
 
 describe('the colony on the home page', () => {
+  it.each(['translator', 'shadow', 'scout'])('replays a departed %s with its own costume or the shadow source', async preset => {
+    api.getTimeline.mockReset()
+    api.getTimeline.mockResolvedValue({ entries: [
+      entry('child_started', { cursor: 'e1.m0', peer: { type: 'session', session_id: 'gone' }, detail: { preset } }),
+      entry('child_returned', { cursor: 'e2.m0', session_id: 'gone', peer: { type: 'session', session_id: 'lead' } }),
+    ], next: 'e2.m0', more: false })
+    await mount(FamiliarColony)
+    const slider = byTest('replay-slider') as HTMLInputElement
+    slider.value = '0'
+    slider.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    const sprite = cat('gone')?.querySelector('.sprite')
+    expect(sprite?.getAttribute('data-role')).toBe(preset === 'shadow' ? 'boss' : preset === 'scout' ? 'scout' : 'general')
+    expect(Boolean(sprite?.querySelector('[data-part="crown"]'))).toBe(preset === 'shadow')
+  })
   it('shows the projects as territories with who waits for the user said first', async () => {
     await mount(FamiliarColony)
     expect([...document.querySelectorAll('[data-territory]')].map(element => element.getAttribute('data-territory'))).toEqual(['project:Blog', 'loose'])
@@ -1445,19 +1461,53 @@ describe('delivery cues after an initial timeline failure', () => {
     vi.useFakeTimers()
     api.getTimelineStart.mockRejectedValueOnce({ code: 'agent_unreachable' })
     api.getTimeline.mockReset()
-    api.getTimeline.mockResolvedValue({ entries: [entry('landed', { cursor: 'e1.m0' })], next: 'e1.m0', more: false, latest: 'e1.m0' })
+    api.getTimeline.mockResolvedValue({ entries: [entry('landed', { cursor: 'e1.m0', at: (Date.now() + 15000) / 1000 })], next: 'e1.m0', more: false, latest: 'e1.m0' })
     await mount(FamiliarColony)
     expect(byTest('timeline-error')).toBeTruthy()
     await vi.advanceTimersByTimeAsync(15000)
     await flush()
     expect(byTest('timeline-error')).toBeNull()
     expect(document.querySelector('.pose-success')).toBeNull()
-    api.getTimeline.mockResolvedValueOnce({ entries: [entry('landed', { cursor: 'e2.m0' })], next: 'e2.m0', more: false, latest: 'e2.m0' })
+    api.getTimeline.mockResolvedValueOnce({ entries: [entry('landed', { cursor: 'e2.m0', at: (Date.now() + 2000) / 1000 })], next: 'e2.m0', more: false, latest: 'e2.m0' })
     await vi.advanceTimersByTimeAsync(2000)
     await flush()
     expect(cat('lead')?.querySelector('.pose-success')).toBeTruthy()
     await vi.advanceTimersByTimeAsync(2000)
     await flush()
     expect(cat('lead')?.querySelector('.pose-working')).toBeTruthy()
+  })
+})
+
+describe.each([['colony', FamiliarColony], ['list', FamiliarBoard]] as const)('delivery recovery in the %s', (_name, component) => {
+  it('keeps the initial history silent and celebrates fresh increments after a later failure', async () => {
+    vi.useFakeTimers()
+    api.getTimeline.mockReset()
+    api.getTimeline.mockResolvedValueOnce({ entries: [entry('landed', { cursor: 'e1.m0', at: Date.now() / 1000 })], next: 'e1.m0', more: false })
+    api.getTimeline.mockRejectedValueOnce({ code: 'agent_unreachable' })
+    await mount(component)
+    expect(document.querySelector('.pose-success')).toBeNull()
+    await vi.advanceTimersByTimeAsync(2000)
+    await flush()
+    api.getTimeline.mockResolvedValueOnce({ entries: [entry('landed', { cursor: 'e2.m0', at: (Date.now() + 15000) / 1000 })], next: 'e2.m0', more: false })
+    api.getTimeline.mockResolvedValue({ entries: [], next: 'e2.m0', more: false })
+    await vi.advanceTimersByTimeAsync(15000)
+    await flush()
+    expect(document.querySelectorAll('.pose-success')).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(2200)
+    await flush()
+    expect(document.querySelector('.pose-success')).toBeNull()
+  })
+  it('ignores old catch-up deliveries while celebrating a recent one', async () => {
+    vi.useFakeTimers()
+    await mount(component)
+    api.getTimeline.mockResolvedValueOnce({ entries: [
+      entry('landed', { cursor: 'e1000.m0', session_id: 'odd', at: Date.now() / 1000 - 60 }),
+      entry('landed', { cursor: 'e1001.m0', at: (Date.now() + 2000) / 1000 }),
+    ], next: 'e1001.m0', more: false })
+    await vi.advanceTimersByTimeAsync(2000)
+    await flush()
+    expect(document.querySelectorAll('.pose-success')).toHaveLength(1)
+    const old = document.querySelector('[data-cat="odd"], [data-familiar="odd"]')
+    expect(old?.querySelector('.pose-success')).toBeNull()
   })
 })
