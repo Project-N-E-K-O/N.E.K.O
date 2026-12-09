@@ -15,6 +15,7 @@ from email.utils import parsedate_to_datetime
 import hashlib
 import ipaddress
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -1151,6 +1152,7 @@ class DesktopChatSyncRuntime:
             headers["X-Neko-Chat-Binding"] = binding_id
         await asyncio.to_thread(self.writer.require_epoch, request_epoch)
         possibly_sent = False
+        cancelled = False
         response = None
         try:
             stream = client.stream(method, settings["service_url"] + path, content=body,
@@ -1192,6 +1194,9 @@ class DesktopChatSyncRuntime:
                 self.trace.emit("http_body_complete", status=response.status_code)
                 # Internal prototype response bound, not a final per-message cap.
                 payload = json.loads(raw)
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
         except httpx.HTTPError as exc:
             if response is None and isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)):
                 possibly_sent = False
@@ -1200,7 +1205,12 @@ class DesktopChatSyncRuntime:
             raise ValueError("invalid_chat_sync_response") from None
         finally:
             if not possibly_sent and on_unsent is not None:
-                await asyncio.shield(on_unsent())
+                try:
+                    await asyncio.shield(on_unsent())
+                except Exception:
+                    if not cancelled:
+                        raise
+                    logging.getLogger(__name__).warning('Chat sync unsent request cleanup failed during cancellation')
         if not isinstance(payload, dict):
             raise ValueError("invalid_chat_sync_response")
         await asyncio.to_thread(self.writer.require_epoch, request_epoch)

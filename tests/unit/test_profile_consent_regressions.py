@@ -118,8 +118,8 @@ async def test_renamed_contributor_receives_remote_opt_out_in_same_generation(tm
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('interruption', ['pause', 'save-error'])
-async def test_interrupted_reenable_preserves_confirmed_sharing(tmp_path, interruption):
+@pytest.mark.parametrize('interruption', ['pause', 'save-error', 'commit-error'])
+async def test_interrupted_reenable_preserves_confirmed_sharing(tmp_path, monkeypatch, interruption):
     from utils.cloudsave_runtime import MaintenanceModeError, ROOT_MODE_MAINTENANCE_READONLY
 
     roles, store = old_profile(tmp_path)
@@ -139,7 +139,20 @@ async def test_interrupted_reenable_preserves_confirmed_sharing(tmp_path, interr
         saves.append(snapshot)
         if interruption == 'save-error':
             raise MaintenanceModeError(ROOT_MODE_MAINTENANCE_READONLY, operation='save', target='characters.json')
+        (tmp_path / 'characters.json').write_text(json.dumps(snapshot))
         roles.update(deepcopy(snapshot))
+
+    if interruption == 'commit-error':
+        connect = runtime.state._connect
+
+        def connect_with_commit_failure():
+            conn = connect()
+            conn.set_authorizer(lambda op, name, *_: sqlite3.SQLITE_DENY if
+                                op == sqlite3.SQLITE_TRANSACTION and name == 'COMMIT' and interruption == 'commit-error' and saves
+                                else sqlite3.SQLITE_OK)
+            return conn
+
+        monkeypatch.setattr(runtime.state, '_connect', connect_with_commit_failure)
 
     def visible():
         return 'paper lighthouses' in store.render_for_dialog('en', character_name='Peer', characters_data=roles)
@@ -156,12 +169,19 @@ async def test_interrupted_reenable_preserves_confirmed_sharing(tmp_path, interr
         if interruption == 'pause':
             with pytest.raises(ValueError, match='^chat_sync_binding_changed$'):
                 await runtime.enable(UID, 'Neko')
+        elif interruption == 'commit-error':
+            with pytest.raises(sqlite3.DatabaseError):
+                await runtime.enable(UID, 'Neko')
         else:
             with pytest.raises(MaintenanceModeError):
                 await runtime.enable(UID, 'Neko')
         assert not runtime.state.binding(UID)['enabled']
-        assert visible()
-        assert roles == confirmed
+        assert visible() == (interruption != 'commit-error')
+        if interruption == 'commit-error':
+            saved = json.loads((tmp_path / 'characters.json').read_text())
+            assert saved['猫娘']['Neko']['_reserved']['profile_sharing_receipt']['awaitingFirstRead']
+        else:
+            assert roles == confirmed
         assert len(saves) == (0 if interruption == 'pause' else 1)
 
         interruption = None
@@ -252,8 +272,9 @@ async def test_binding_result_controls_sharing_after_pause_or_recovery(tmp_path,
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('in_transport', [False, True], ids=['before-send', 'possibly-sent'])
-async def test_cancelled_binding_retains_only_possible_delivery(tmp_path, monkeypatch, in_transport):
+@pytest.mark.parametrize(('in_transport', 'cleanup_fails'), [(False, False), (True, False), (False, True)],
+                         ids=['before-send', 'possibly-sent', 'unsent-cleanup-failed'])
+async def test_cancelled_binding_retains_only_possible_delivery(tmp_path, monkeypatch, in_transport, cleanup_fails):
     roles, store = old_profile(tmp_path)
     runtime, service, _ = setup_runtime(tmp_path)
     loop = asyncio.get_running_loop()
@@ -277,6 +298,10 @@ async def test_cancelled_binding_retains_only_possible_delivery(tmp_path, monkey
             await asyncio.Event().wait()
 
     monkeypatch.setattr(runtime.state, 'begin_binding_post', begin)
+    if cleanup_fails:
+        def fail_cleanup(*_):
+            raise sqlite3.OperationalError('cannot update reservation')
+        monkeypatch.setattr(runtime.state, 'reject_binding_post', fail_cleanup)
     service.on_request = on_request
     try:
         await runtime.configure('https://sync.test')
@@ -288,9 +313,9 @@ async def test_cancelled_binding_retains_only_possible_delivery(tmp_path, monkey
             await enabling
         assert await asyncio.to_thread(recorded.wait, 5)
         assert bool(posts) == in_transport
-        assert (runtime.state.binding(UID)['activation_state'] == 'unbound') == (not in_transport)
+        assert (runtime.state.binding(UID)['activation_state'] == 'unbound') == (not in_transport and not cleanup_fails)
         visible = store.render_for_dialog('en', character_name='Peer', characters_data=roles)
-        assert ('paper lighthouses' in visible) == (not in_transport)
+        assert ('paper lighthouses' in visible) == (not in_transport and not cleanup_fails)
     finally:
         resume.set()
         await runtime.close()
