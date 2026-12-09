@@ -129,6 +129,20 @@ def _is_live2d_search_root(model_dir: str | os.PathLike, config_mgr) -> bool:
     return False
 
 
+def _card_mmd_folder_name(name: str) -> str:
+    """Return an archive folder name for an MMD model that survives card import.
+
+    The card importer skips ``model/pngtuber/`` (PNGTuber assets), and the MMD
+    router keeps its own files in ``animation/`` and ``emotion_config/`` and
+    hides models placed there, so those names get an ``_mmd`` suffix. They are
+    matched casefolded because macOS and Windows treat them case-insensitively.
+    """
+    from ..mmd_router import RESERVED_DIRS as mmd_reserved_dirs
+
+    reserved = {_PNGTUBER_CARD_MODEL_DIR.casefold(), *(d.casefold() for d in mmd_reserved_dirs)}
+    return f"{name}_mmd" if name.casefold() in reserved else name
+
+
 def _add_mmd_model_to_card_zip(zf, model_full_path: Path, mmd_dir: str | os.PathLike) -> bool:
     """Pack one user MMD model into a character card archive.
 
@@ -153,17 +167,20 @@ def _add_mmd_model_to_card_zip(zf, model_full_path: Path, mmd_dir: str | os.Path
         logger.warning(f'MMD模型不在用户MMD目录内，跳过打包: {model_full_path}')
         return False
 
+    if not model_full_path.is_file():
+        logger.warning(f'MMD模型路径不是文件，跳过打包: {model_full_path}')
+        return False
+
     if parent_abs == root_abs:
-        folder_name = model_full_path.stem
-        # The importer reserves model/pngtuber/ for PNGTuber assets and would
-        # skip this model; casefolded because macOS and Windows match it either way.
-        if folder_name.casefold() == _PNGTUBER_CARD_MODEL_DIR.casefold():
-            folder_name = f"{folder_name}_mmd"
+        folder_name = _card_mmd_folder_name(model_full_path.stem)
         zf.write(model_full_path, f"model/{folder_name}/{model_full_path.name}")
-        logger.info(f'已添加MMD模型文件 {model_full_path.name} 到压缩包')
+        logger.info(
+            f'已添加MMD模型文件 {model_full_path.name} 到压缩包'
+            '（单文件模型：MMD根目录里的其他文件，包括贴图，不会一起打包）'
+        )
         return True
 
-    model_folder_name = model_parent_dir.name
+    model_folder_name = _card_mmd_folder_name(model_parent_dir.name)
     model_files_added = 0
     for root, _dirs, files in os.walk(model_parent_dir):
         for file in files:

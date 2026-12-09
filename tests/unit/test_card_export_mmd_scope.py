@@ -124,12 +124,16 @@ async def test_mmd_model_path_outside_the_mmd_dir_is_not_packed(tmp_path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("model_name", ["solo.pmx", "pngtuber.pmx", "PNGTuber.pmx"])
+@pytest.mark.parametrize(
+    "model_name",
+    ["solo.pmx", "pngtuber.pmx", "PNGTuber.pmx", "emotion_config.pmx", "animation.pmx", "Animation.pmx"],
+)
 async def test_single_file_mmd_model_round_trips_through_card_import(tmp_path, model_name):
     """The exported single-file model imports back as a bound MMD model.
 
-    ``model/pngtuber/`` is reserved for PNGTuber assets and skipped by the
-    importer, so a root model named ``pngtuber.pmx`` must ship under another folder.
+    ``model/pngtuber/`` is skipped by the importer, and ``animation/`` /
+    ``emotion_config/`` are MMD folders that hide models, so a root model with one
+    of those names must ship under another folder.
     """
     from main_routers.characters_router import cards
 
@@ -169,3 +173,26 @@ async def test_single_file_mmd_model_round_trips_through_card_import(tmp_path, m
     assert model_path.startswith("/user_mmd/") and model_path.endswith(f"/{model_name}")
     assert (import_mmd_dir / model_path.removeprefix("/user_mmd/")).is_file()
     assert sorted(path.name for path in import_mmd_dir.iterdir()) == [model_path.split("/")[2]]
+    assert model_path.split("/")[2].casefold() not in {"pngtuber", "animation", "emotion_config"}
+
+
+@pytest.mark.asyncio
+async def test_mmd_model_folder_named_pngtuber_ships_under_another_folder(tmp_path):
+    from main_routers.characters_router import cards
+
+    mmd_dir = _user_mmd_dir(tmp_path)
+    (mmd_dir / "pngtuber").mkdir()
+    (mmd_dir / "pngtuber" / "cat.pmx").write_bytes(b"pmx")
+    (mmd_dir / "pngtuber" / "cat.png").write_bytes(b"png")
+    with patch.object(cards, "get_config_manager",
+                      return_value=_config(tmp_path, mmd_dir, "/user_mmd/pngtuber/cat.pmx")):
+        exported = await cards.export_catgirl_card("Exported")
+
+    entries = sorted(n for n in _archive_names(bytes(exported.body)) if n.startswith("model/"))
+    assert entries == ["model/pngtuber_mmd/cat.pmx", "model/pngtuber_mmd/cat.png"]
+
+
+@pytest.mark.asyncio
+async def test_mmd_model_path_naming_a_folder_packs_nothing(tmp_path):
+    for entries in await _model_entries_of_both_exports(tmp_path, "/user_mmd/Folder Model"):
+        assert entries == []
