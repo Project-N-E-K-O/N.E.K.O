@@ -85,7 +85,7 @@ uv run pytest tests/frontend/test_standalone_pages_stellar.py
 - **`NekoUI.beginSwapLeave` / `smoothSwap` / `revealSwap` / `leaveGhost`**：
   - 列表刷新与主从详情切换用 `beginSwapLeave(target)` 先让旧内容淡出并置 `inert`（与网络请求并行，保持容器高度不瞬塌、按钮不在手下挪位），数据就绪后用 `smoothSwap(container, mutate, options)` 同步改 DOM 并补间父子容器高度，再用 `revealSwap(target)` 播双主题 `.nk-swap-enter`（晴窗轻浮漫入、星辉零位移叠 `nk-ignite`；分页追加只对新增行入场，后台静默刷新不重播）。
   - 旧代码需同步摘除节点时先调 `NekoUI.leaveGhost(el)` 在原地留替身淡出，同时剥离业务查询类名并在新实例打开前清理旧替身。
-- **`NekoUI.waitFlash(btn, options)` 与弹窗节奏**：默认读取计算值 `--nk-t-base`（晴窗 360ms、星辉 150ms，回退 360ms）作为上限，支持 `{ maxMs }` 或数字参数；`static/common_dialogs.js` 仅在独立页（`body.nk-standalone-page`）的多按钮确认弹窗关闭前等待，单按钮提示框（`showAlert`）与非独立页（`index.html` / `chat.html`）均不等待、不点亮，`prefers-reduced-motion` 下立即返回。
+- **`NekoUI.waitFlash(btn, options)` 与弹窗节奏**：默认读取计算值 `--nk-t-base`（晴窗 360ms、星辉 150ms，回退 360ms）作为上限，支持 `{ maxMs }` 或数字参数；`static/common_dialogs.js` 只在弹窗是晴窗 / 星辉样子的页面（独立页 `body.nk-standalone-page`、首页和聊天窗 `body.nk-dialogs`）的多按钮确认弹窗关闭前等待；单按钮提示框（`showAlert`）、危险按钮和 `body` 上没有这两个类的页面不等待、不点亮，`prefers-reduced-motion` 下立即返回。
 
 ## 假数据
 

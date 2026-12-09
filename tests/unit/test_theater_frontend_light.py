@@ -542,7 +542,12 @@ def test_capsule_runtime_confirms_end_without_clearing_on_cancel():
     assert "message.action === 'theater:external-end'" in runtime
     assert "modal-dialog-theater" in geometry
     assert ".modal-overlay.modal-overlay-theater{background:transparent!important" in compact_css
-    assert ".modal-dialog-theater.modal-btn{min-width:112px;min-height:44px" in compact_css
+    # The theater skin keeps only what it exists for (no scrim on the transparent desktop window);
+    # its colours and buttons follow the shared dialog rules in static/css/neko-ui.css.
+    assert ".modal-dialog-theater:focus{outline:none" in compact_css
+    assert ".modal-dialog-theater.modal-btn" not in compact_css
+    assert compact_css.count("modal-dialog-theater") == 1
+    assert "modal-dialog-theater" not in _source("static/css/dark-mode.css")
 
 
 def test_theater_assets_are_scoped_to_selector_and_main_chat_hosts():
