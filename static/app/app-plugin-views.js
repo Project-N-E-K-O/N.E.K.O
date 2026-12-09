@@ -52,7 +52,7 @@
         if (!window.AgentHUD) return;
         window.AgentHUD.createAgentTaskHUD();
         if (window.nekoAgentHud && typeof window.nekoAgentHud.show === 'function') window.nekoAgentHud.show();
-        else window.AgentHUD.showAgentTaskHUD({ ignoreVisibilityPreference: true });
+        else window.AgentHUD.showAgentTaskHUD({ ignoreVisibilityPreference: true, byPluginContent: true });
         window.AgentHUD.expandAgentTaskHUD();
         syncHud();
     }

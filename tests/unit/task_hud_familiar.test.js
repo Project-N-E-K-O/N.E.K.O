@@ -99,9 +99,10 @@ test('the level reached is told on the row of the task that brought it, once it 
 
 test('where the page has no words yet, the row still says something', () => {
     const hud = load({ translate: (key) => key });
-    assert.equal(hud._familiarName(task()), 'agent.taskHud.typeTaskAgent "links"');
-    // Falls back to the HUD's own words, never to a key.
+    // Falls back to the HUD's own words, never to a key: in short on the row and in full in its tooltip alike.
+    assert.equal(hud._familiarName(task()), '使魔 "links"');
     assert.equal(hud._toHudTask(task()).who, '使魔');
+    assert.ok(!hud._toHudTask(task()).whoFull.includes('agent.taskHud'));
     assert.equal(hud._toHudTask(task({ status: 'completed', familiar: familiar({ leveled: true }) })).level, 5);
 });
 

@@ -329,7 +329,7 @@ def test_rows_show_up_in_order_of_their_distance_from_the_sill(page: Page, theme
             const main = item.querySelector('.nkh-main');
             out[item.dataset.taskId] = parseFloat(getComputedStyle(main).opacity);
         });
-        return { rows: out };
+        return { rows: out, state: document.querySelector('.nkm').dataset.state };
     """)
     page.click(".nkm-star")
     page.wait_for_timeout(1800)
@@ -344,16 +344,21 @@ def test_rows_show_up_in_order_of_their_distance_from_the_sill(page: Page, theme
         }))""",
         sill,
     )
+    # Only from the moment the shell starts to open: while closed the list is hidden as a whole, and the rows
+    # inside it read as fully there.
+    moving = [i for i, sample in enumerate(samples) if sample.get("state") == "moving"]
+    assert moving, "the shell never moved"
     first_seen = {}
-    for sample in samples:
+    for sample in samples[moving[0]:]:
         for key, opacity in sample["rows"].items():
             if key not in first_seen and opacity > 0.5:
                 first_seen[key] = sample["t"]
     assert set(first_seen) == set(distance)
     by_distance = sorted(distance, key=lambda key: distance[key])
     times = [first_seen[key] for key in by_distance]
-    # Nearer first; one sampling step of slack.
+    # Nearer first; one sampling step of slack. And not all at once: the farthest comes clearly after the nearest.
     assert all(b >= a - 20 for a, b in zip(times, times[1:])), list(zip(by_distance, times))
+    assert times[-1] - times[0] >= 60, list(zip(by_distance, times))
 
 
 @pytest.mark.frontend
@@ -455,3 +460,84 @@ def test_hiding_folds_into_the_star_without_fading_the_glass_and_showing_unfolds
     assert showing and all(s["opacity"] == "1" and s["panel"] == "1" for s in showing), showing
     assert any(s["clip"] not in ("none", "") for s in showing), showing
     assert showing[-1]["clip"] in ("none", ""), showing[-1]
+
+
+@pytest.mark.frontend
+def test_going_away_by_itself_keeps_the_open_or_closed_the_user_chose(page: Page):
+    # Opened by the user; the last task leaves, so the HUD closes and goes on its own. That close is not the
+    # user's choice: it is not saved, and the next tasks come with the HUD open as the user left it.
+    _open_harness(page, collapsed=False)
+    _feed(page, [RUN_A])
+    assert page.evaluate("() => window.AgentHUD._view.isOpen()") is True
+    page.evaluate("() => { window._agentTaskMap = new Map(); window.AgentHUD.updateAgentTaskHUD({ success: true, tasks: [] }); }")
+    page.wait_for_function("() => document.getElementById('agent-task-hud').style.display === 'none'", timeout=6000)
+    assert page.evaluate("() => localStorage.getItem('agent-task-hud-collapsed-v2')") == "false"
+    _feed(page, [RUN_B])
+    assert page.evaluate("() => window.AgentHUD._view.isOpen()") is True
+
+
+@pytest.mark.frontend
+def test_turned_off_it_folds_away_once_while_the_tasks_keep_coming(page: Page):
+    # With the switch off, every update of the tasks asks it to hide again; it goes on folding, not from the start.
+    _open_harness(page, collapsed=False)
+    _feed(page, [RUN_A, PLUGIN])
+    page.evaluate(
+        """() => {
+            localStorage.setItem('neko-agent-taskhud-visible', 'false');
+            window.AgentHUD.hideAgentTaskHUD();
+            window.__ticks = setInterval(() => {
+                const all = Array.from(window._agentTaskMap.values());
+                window.AgentHUD.updateAgentTaskHUD({ success: true, tasks: all });
+            }, 40);
+        }"""
+    )
+    try:
+        page.wait_for_function("() => document.getElementById('agent-task-hud').style.display === 'none'", timeout=2500)
+    finally:
+        page.evaluate("() => clearInterval(window.__ticks)")
+
+
+@pytest.mark.frontend
+def test_by_the_right_edge_the_bubble_stays_in_the_window_pointing_at_its_cat(page: Page):
+    _open_harness(page)
+    _feed(page, [ASK_A])
+    page.evaluate("() => window.AgentHUD._view.place(window.innerWidth - 4, 300)")
+    _settle(page, 400)
+    box = page.evaluate(
+        """() => {
+            const glass = document.querySelector('.nkm-bub__glass') || document.querySelector('.nkm-bub');
+            const g = glass.getBoundingClientRect();
+            const cat = document.querySelector('.nkm-seat').getBoundingClientRect();
+            const tail = parseFloat(document.querySelector('.nkm-bub').style.getPropertyValue('--tx'));
+            const left = parseFloat(document.querySelector('.nkm-bub').style.getPropertyValue('--bx'));
+            const star = document.querySelector('.nkm-star').getBoundingClientRect();
+            return { right: g.right, width: innerWidth, catX: cat.left + cat.width / 2,
+                     tailX: star.left + star.width / 2 + left + tail };
+        }"""
+    )
+    assert box["right"] <= box["width"] + 1, box
+    assert abs(box["tailX"] - box["catX"]) <= 24, box
+
+
+@pytest.mark.frontend
+def test_a_cat_on_the_sill_takes_the_keyboard(page: Page):
+    _open_harness(page)
+    _feed(page, [RUN_A, RUN_B])
+    shown = "() => { const d = window.AgentHUD._view.debugBubble(); return !!(d.shown && d.v['--bv'] > .05); }"
+    assert page.evaluate(shown) is False
+    page.focus(".nkm-seat")
+    page.keyboard.press("Enter")
+    _settle(page, 500)
+    assert page.evaluate(shown) is True
+
+
+@pytest.mark.frontend
+def test_a_task_done_while_it_folds_up_still_says_so_once_folded(page: Page):
+    _open_harness(page, collapsed=False)
+    _feed(page, [RUN_A, RUN_B])
+    page.click(".nkm-star")
+    page.wait_for_timeout(60)
+    assert page.evaluate("() => window.AgentHUD._view.isMoving()") is True
+    page.evaluate("() => window.AgentHUD._view.say('a1', 'all sorted')")
+    _settle(page, 1500)
+    page.wait_for_function("() => [...document.querySelectorAll('.nkm-bub .nkh-bubble__say')].some((el) => el.textContent === 'all sorted')", timeout=3000)

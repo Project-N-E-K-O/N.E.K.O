@@ -198,6 +198,8 @@
         const saved = (() => { try { return (options.storage && options.storage.load()) || {}; } catch (_) { return {}; } })();
         const st = {
             tasks: [], open: standalone || !!options.startOpen, dir: 'down', jump: true, flow: true, speed: 1,
+            // 用户自己选的开合（点星、调用方叫它展开 / 收起）。最后一件差事走了自动收起只是退场的一步：不改它、不存，下一批来时照它出现
+            wantOpen: standalone || !!options.startOpen,
             w: clamp(saved.w || W_DEF, W_MIN, W_MAX), x: saved.x, y: saved.y,
             pl: -STAR_IN, H: 0, pending: null, held: null, forceReduce: false,
             // 气泡：钉住的猫、鼠标指着的猫、刚办完要说一句的猫（都记差事 id，换一批差事后照样认得）
@@ -431,22 +433,35 @@
             if (hh) ph.style.height = hh + 'px';
         }
         let askSerial = 0;
+        // 按钮先停一下（免得鼠标没动、接着点到新冒出来的那一问上）：同一处换了一问，或者展开的那只小猫答完走了、下一只顶上来。
+        // 比的是上次真正画出来的样子（key → 那一问、差事 → 展开的那只），不是调用方算好的：差事列表在等回答结果、
+        // 开合、差事变化的动画里会先暂存，暂存期间又来一份就把前一份顶掉，调用方「算一次就记下」的那一下就丢了
+        const drawnQid = new Map(), drawnOpenSub = new Map();
         function askNodeFor(e) {
             let n = askNodes.get(e.key);
             const answering = !!(pend && pend.key === e.key);
+            const qid = String(e.qid);
+            let settleIt = drawnQid.has(e.key) && drawnQid.get(e.key) !== qid;
+            drawnQid.set(e.key, qid);
+            if (e.sub && e.task) {
+                const prevOpen = drawnOpenSub.get(e.task.id);
+                drawnOpenSub.set(e.task.id, e.key);
+                if (prevOpen && prevOpen !== e.key && !(e.task.subs || []).some((s) => e.task.id + '/' + s.id === prevOpen)) settleIt = true;
+            }
             // 答过的那一块不再拿出来用（同一件差事又问了一句，是新的一问）；正在等回答结果的那一块照旧
-            if (n && n.dataset.qid === String(e.qid) && (n.dataset.answered !== 'true' || answering)) {
+            if (n && n.dataset.qid === qid && (n.dataset.answered !== 'true' || answering)) {
                 // 收起来过、里面可能有打到一半的字的那一块，又展开了（上面那只答完、它顶上来）：不重画，让它自己的按钮停一下
-                if (e.ask && e.ask.settle && !answering && typeof n.settle === 'function') n.settle();
+                if (settleIt && !answering && typeof n.settle === 'function') n.settle();
                 return n;
             }
             n = typeof options.makeAsk === 'function' ? options.makeAsk(e) : null;
             if (!n) n = h('div');
             n.classList.add('nkh-askbox');
-            n.dataset.qid = String(e.qid);
+            n.dataset.qid = qid;
             n.dataset.task = e.key;
             n.dataset.serial = String(++askSerial);
             askNodes.set(e.key, n);
+            if (settleIt && typeof n.settle === 'function') n.settle();
             return n;
         }
 
@@ -477,6 +492,7 @@
                 el.style.left = seatX(i) + 'px';
                 el.style.zIndex = String(100 - i);   // 左边的压在右边的上面
                 el.dataset.seat = String(i);
+                el.tabIndex = 0;
                 sill.appendChild(el);
                 let tag = null;
                 const m = mark(markFor(first));
@@ -502,6 +518,7 @@
                 el.dataset.seat = String(i);
                 el.title = W('moreTasks', { count: n });
                 el.setAttribute('role', 'button');
+                el.tabIndex = 0;
                 el.setAttribute('aria-label', el.title);
                 sill.appendChild(el);
                 seats.push({ el, perch: p, unit: null, more: rest, i });
@@ -635,6 +652,11 @@
                 const n = askNodes.get(id);
                 if (!n.closest('.nkm-bub') && !(pend && pend.key === id)) askNodes.delete(id);
             });
+            // 画过的问话记录：差事还在就留着（两问之间它可能先回到在办），差事没了才删
+            const taskIds = st.tasks.map((t) => String(t.id));
+            const stillThere = (k) => taskIds.some((id) => k === id || k.startsWith(id + '/'));
+            [...drawnQid.keys()].forEach((k) => { if (!stillThere(k)) drawnQid.delete(k); });
+            [...drawnOpenSub.keys()].forEach((k) => { if (!stillThere(k)) drawnOpenSub.delete(k); });
             const hint = list._nekoScrollHint && list._nekoScrollHint.parentNode === list ? list._nekoScrollHint : null;
             (st.dir === 'up' ? rows.slice().reverse() : rows).forEach((r) => list.insertBefore(r.item, hint));
             foot = h('footer', 'nkh-foot');
@@ -969,7 +991,10 @@
         // 气泡的框放在哪：猫头上方（头顶有记号的让开记号），窗口顶上放不下时放到猫下方
         function bTarget(pg, s) {
             const cx = seatX(s.i);
-            const left = clamp(cx - pg.w / 2, -24, Math.max(-24, sillEnd() - pg.w + 24));
+            let left = clamp(cx - pg.w / 2, -24, Math.max(-24, sillEnd() - pg.w + 24));
+            // 星放得贴着窗口右边（或左边）时，气泡整个让回窗口里；尾巴照旧按最后的位置指着那只猫
+            const d = deskSize(), lo = MARGIN - (st.x || 0), hi = d.W - MARGIN - (st.x || 0) - pg.w;
+            left = hi >= lo ? clamp(left, lo, hi) : lo;
             // 气泡下沿一律让开头顶记号的那一层（有一只猫带记号就按它算）：宽气泡会盖到邻座，换猫时也不上下跳
             const tip = seats.some((x) => x.tag) ? TAG_TOP + 10 : CAT + 14;
             let place = 'above', by = -tip - pg.h;
@@ -1411,7 +1436,8 @@
             if (tr) { reverse(); return; }
             go(st.open ? 'close' : 'open');
         }
-        function go(target) {
+        // auto：最后一件差事走了、插件内容没了时的自动收起，不算用户的选择（不存、不改 wantOpen）
+        function go(target, auto) {
             if (st.tasks.length === 0 && !st.bye && !st.present) return;
             st.hoverKey = null; st.pinnedKey = null; st.say = null; st.inZone = false; st.anchor = null; st.quiet = false; st.overPanel = false;
             clearTimeout(st.sayTimer); clearTimeout(st.enterTimer); clearTimeout(st.leaveTimer);
@@ -1422,7 +1448,10 @@
                 layout();
                 scrollHome();
             }
-            if (typeof options.onToggle === 'function') options.onToggle(target === 'open');
+            if (!auto) {
+                st.wantOpen = target === 'open';
+                if (typeof options.onToggle === 'function') options.onToggle(target === 'open');
+            }
             if (noMotion() || root.hidden || host.style.display === 'none') {
                 if (target === 'open') bHideNow();
                 commit(target === 'open' ? 'open' : 'closed');
@@ -1453,6 +1482,8 @@
             tr.target = tr.target === 'open' ? 'close' : 'open';
             tr.all.forEach((a) => { try { a.reverse(); } catch (_) {} });
             star.setAttribute('aria-label', tr.target === 'open' ? W('collapse') : W('expand'));
+            // 开合到一半又点了：是用户的选择（自动收起的半路被点开也算）
+            st.wantOpen = tr.target === 'open';
             if (typeof options.onToggle === 'function') options.onToggle(tr.target === 'open');
             settle(myGen);
         }
@@ -1485,6 +1516,7 @@
             if (st.pending) { const p = st.pending; st.pending = null; setTasks(p); }
             else if (!st.open && st.bye && !st.tasks.length) farewell();
             else maybeReorder();
+            runLater();
         }
 
         // ── 展开和收起时，气泡和问答卡是同一样东西 ──
@@ -1945,8 +1977,9 @@
                 const next = m.next, tog = m.toggle;
                 if (instant) { if (next) st.tasks = next.slice(); return; }
                 if (next) setTasks(next);
-                else if (st.bye && !st.tasks.length) { if (st.open) go('close'); else farewell(); return; }
+                else if (st.bye && !st.tasks.length) { if (st.open && !standalone) go('close', true); else farewell(); return; }
                 if (tog) toggle();
+                runLater();
             };
             if (s.open && st.open) morphPanel(s, m);
             else if (!s.open && !st.open) morphSill(s, m);
@@ -2184,6 +2217,8 @@
                 byeAnims.forEach((a) => a.cancel()); byeAnims = [];
                 if (st.tasks.length || st.present) { build(); return; }   // 播的时候又来了差事：照常露出来
                 root.hidden = true;
+                // 退场时是自动收起的：下一批差事来时按用户自己选的开合出现
+                if (!standalone && st.open !== st.wantOpen) { st.open = st.wantOpen; root.dataset.state = st.open ? 'open' : 'closed'; }
                 presence();
             };
             if (noMotion() || host.style.display === 'none') { done(); return; }
@@ -2297,6 +2332,14 @@
             else st.pinnedKey = k;
             syncBubble();
         });
+        // 键盘：焦点在猫上按回车或空格，和点一下一样（固定 / 松开它的气泡）
+        sill.addEventListener('keydown', (e) => {
+            if (e.key !== 'Enter' && e.key !== ' ') return;
+            const el = e.target.closest && e.target.closest('.nkm-seat');
+            if (!el) return;
+            e.preventDefault();
+            el.click();
+        });
         function grip(el, side) {
             el.addEventListener('pointerdown', (e) => {
                 if (e.button !== 0 || !st.open || tr) return;
@@ -2344,6 +2387,24 @@
         // ── 对外 ──
         // opts.instant：直接换；平时差事变了都平滑地接起来
         function setTasks(next, opts) {
+            setTasksNow(next, opts);
+            runLater();
+        }
+        // 开合的过渡、差事变化的那一下、等回答结果时先不做、等它们完了再补的两件事：
+        // 整块按新的语言重画（relayout(true)）；收起着的时候某只猫说一句（刚办完）
+        function later(k, v) { if (!st.later) st.later = {}; st.later[k] = v; }
+        function runLater() {
+            if (!st.later || destroyed || tr || M || st.held || st.pending) return;
+            const l = st.later; st.later = null;
+            if (l.relayout !== undefined) relayoutNow(l.relayout);
+            if (l.say && !st.open) say(l.say[0], l.say[1]);
+        }
+        function relayoutNow(full) {
+            if (!built) return;
+            if (full) askNodes.forEach((n, k) => { if (!n.closest('.nkm-bub') && !(pend && pend.key === k)) askNodes.delete(k); });
+            build();
+        }
+        function setTasksNow(next, opts) {
             if (destroyed) return;
             const instant = !!(opts && opts.instant);
             if (pend && !pend.released && !instant) { st.held = next; return; }
@@ -2363,7 +2424,9 @@
             rebuild();
         }
         function say(taskId, text) {
-            if (st.open || tr || root.hidden) return;
+            // 正在开合时按它要去的样子算：收起到一半的，播完就是收起着
+            if ((tr ? tr.target === 'open' : st.open) || root.hidden) return;
+            if (tr || M || st.held || st.pending) { later('say', [taskId, text]); return; }
             const s = seats.find((x) => x.unit && x.unit.tasks.some((t) => t.id === taskId));
             if (!s) return;
             st.say = { key: seatKeyOf(s), text };
@@ -2378,7 +2441,9 @@
             });
         }
         function setOpen(want, instant) {
-            if (standalone || want === st.open && !tr) return;
+            if (standalone) return;
+            st.wantOpen = want;
+            if (want === st.open && !tr) return;
             if (instant || root.hidden || host.style.display === 'none' || noMotion()) {
                 if (tr) commit(tr.target === 'open' ? 'open' : 'closed');
                 if (M) M.end(true);
@@ -2408,7 +2473,7 @@
                 v = !!v;
                 if (st.present === v) return;
                 st.present = v;
-                if (!st.tasks.length) { if (v) { st.bye = false; build(); } else if (!root.hidden) { if (st.open && built && !noMotion() && host.style.display !== 'none') { st.bye = true; go('close'); } else { st.bye = true; farewell(); } } }
+                if (!st.tasks.length) { if (v) { st.bye = false; build(); } else if (!root.hidden) { if (st.open && !standalone && built && !noMotion() && host.style.display !== 'none') { st.bye = true; go('close', true); } else { st.bye = true; farewell(); } } }
             },
             setContentMode(v) {
                 v = !!v;
@@ -2426,9 +2491,9 @@
             },
             // full：连问话那一块也重画（换了语言）；气泡正拿着的、正在等回答结果的那一块不动
             relayout(full) {
-                if (tr || !built) return;
-                if (full) askNodes.forEach((n, k) => { if (!n.closest('.nkm-bub') && !(pend && pend.key === k)) askNodes.delete(k); });
-                build();
+                if (!built) return;
+                if (tr) { later('relayout', !!full || !!(st.later && st.later.relayout)); return; }
+                relayoutNow(full);
             },
             resetPlace() {
                 if (tr) return;

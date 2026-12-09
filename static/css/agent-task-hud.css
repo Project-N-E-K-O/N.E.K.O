@@ -415,7 +415,9 @@
 /* 窗台上的猫：这一层的下沿就是窗台条的上沿，猫往下钻就被它裁掉（像躲到窗台后面）。
    这一层压在壳上面：往上开时壳从猫身后长上去，猫还看得见 */
 .nkm-sill { position: absolute; left: 0; bottom: 0; width: 0; height: 0; z-index: 3; clip-path: inset(-120px -600px calc(var(--nkm-sill-h) * .5) -60px); }
-.nkm-seat { position: absolute; bottom: -2px; translate: -50% 0; cursor: pointer; }
+.nkm-seat { position: absolute; bottom: -2px; translate: -50% 0; cursor: pointer; border-radius: var(--nk-r-row); }
+.nkm-seat:focus { outline: none; }
+.nkm-seat:focus-visible { box-shadow: 0 0 0 2px var(--nk-primary-ink); }
 /* 收起态的记号：浮在猫头顶上方，像游戏里角色头上的提示。每个座位头顶那一块是自己的，不和邻座打架；
    单独一层压在所有猫上面。合并插件座位的件数也放在这里，和记号并排。过渡时这一层跟着自己的猫一起动 */
 .nkm-tag { position: absolute; z-index: 200; bottom: var(--nkm-tag-y, 42px); translate: -50% 0; display: flex; align-items: center; gap: 2px; pointer-events: none; }
@@ -599,9 +601,10 @@
 .nkh .nkh-stopall.is-hover { color: var(--nk-danger); background: var(--nk-danger-soft); }
 
 /* 回答了问话、停下了一件事以后，别的行会移到没动过的鼠标底下：鼠标真的动了之前，这些行不出悬停的样子（脚本在 .nkm 上挂 data-still） */
-.nkm[data-still="true"] .nkh-row:hover { background: transparent; }
-.nkm[data-still="true"] .nkh-row:hover .nkh-stop { opacity: 0; pointer-events: none; }
-.nkm[data-still="true"] .nkh-row:hover .nkh-time { opacity: 1; }
+/* 键盘焦点在这一行里时不压：Tab 到「停下」那颗按钮上，它得看得见 */
+.nkm[data-still="true"] .nkh-row:hover:not(:focus-within) { background: transparent; }
+.nkm[data-still="true"] .nkh-row:hover:not(:focus-within) .nkh-stop { opacity: 0; pointer-events: none; }
+.nkm[data-still="true"] .nkh-row:hover:not(:focus-within) .nkh-time { opacity: 1; }
 
 /* ---------- 12. 独立窗口（/agenthud，现在没有地方打开它）：面板铺满窗口，没有星、窗台、收起和拖动 ---------- */
 body.agent-hud-standalone-page #agent-task-hud { inset: 0 !important; width: auto !important; height: auto !important; }

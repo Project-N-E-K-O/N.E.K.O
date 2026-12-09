@@ -19,6 +19,10 @@
     'use strict';
 
     var SETTLE_MS = 900;
+    // An answer with no reply at all is not waited on for ever: after this long it is looked into
+    // like one whose connection broke (the server's own forward gives up after 10 s, with a 504).
+    // Until then the HUD takes no other answer, so a request that never comes back would hold them all.
+    var ANSWER_MS = 15000;
     // An answer whose fate is not known is looked into again this often; after this many times
     // less often, for as long as its card is there (the server may be away for a while, and the
     // card must not stay shut once it is back).
@@ -598,12 +602,18 @@
         });
         if (Object.keys(selected).length) body.selected = selected;
         var send = async function (anew) {
-            var sent = await fetch('/api/agent/commissions/' + encodeURIComponent(taskId) + '/answer', {
-                method: 'POST', headers: await mutationHeaders(anew), body: JSON.stringify(body)
-            });
-            var said = null;
-            try { said = await sent.json(); } catch (_) { said = null; }
-            return { response: sent, result: said };
+            var gate = typeof AbortController === 'function' ? new AbortController() : null;
+            var timer = gate ? setTimeout(function () { gate.abort(); }, ANSWER_MS) : null;
+            try {
+                var init = { method: 'POST', headers: await mutationHeaders(anew), body: JSON.stringify(body) };
+                if (gate) init.signal = gate.signal;
+                var sent = await fetch('/api/agent/commissions/' + encodeURIComponent(taskId) + '/answer', init);
+                var said = null;
+                try { said = await sent.json(); } catch (_) { said = null; }
+                return { response: sent, result: said };
+            } finally {
+                if (timer) clearTimeout(timer);
+            }
         };
         try {
             var got = await send(false);
@@ -1925,6 +1935,6 @@
     window.NekoPowerAsk = {
         view: view, classifyHudTier: classifyHudTier, buildDetailRef: buildDetailRef, focusChatForApproval: focusChatForApproval,
         answer: answer, waiting: waiting, render: render, receive: receive, sync: sync, rehydrate: rehydrateFromChat, shownAnswer: shownAnswer,
-        word: word, SETTLE_MS: SETTLE_MS, RECHECK_MS: RECHECK_MS, RECHECKS: RECHECKS, RECHECK_SLOW_MS: RECHECK_SLOW_MS, READ_MS: READ_MS
+        word: word, SETTLE_MS: SETTLE_MS, ANSWER_MS: ANSWER_MS, RECHECK_MS: RECHECK_MS, RECHECKS: RECHECKS, RECHECK_SLOW_MS: RECHECK_SLOW_MS, READ_MS: READ_MS
     };
 })();

@@ -20,6 +20,12 @@ const socketSource = read('static/app/app-websocket.js');
 const reconcileStart = socketSource.indexOf('    let _agentTaskReconcileTimer = null;');
 const reconcileEnd = socketSource.indexOf('}, 5000);', reconcileStart);
 const reconcileSource = socketSource.slice(reconcileStart, socketSource.indexOf('}', reconcileEnd + 9) + 1);
+// The page's handling of one `agent_task_update` push (in `app-websocket.js`), cut out of its file: from the task
+// it brings to where the HUD is told about all the tasks.
+const updateStart = socketSource.indexOf('                        var task = response.task || {};');
+const updateSource = socketSource.slice(updateStart, socketSource.indexOf('                        var tasks3 = Array.from(window._agentTaskMap.values());', updateStart));
+const onTaskUpdate = (pushed) => new Function('response', 'isStickyTerminalAgentTask', 'AGENT_TASK_TERMINAL_LINGER_MS', 'emitAgentTasksUpdated', updateSource)(
+  { type: 'agent_task_update', task: pushed }, () => false, 25000, () => {});
 
 const permission = (id = 'q1', command = 'npm test') => ({
   kind: 'permission', id, category: 'run_command', options: ['always', 'session', 'once', 'deny'],
@@ -322,6 +328,46 @@ describe('the task HUD and what a task asks', () => {
     show([task('c1', { status: 'running', question: null })]);
     show([task('c1', { status: 'waiting_user', question: permission('q3', 'git push') })]);
     expect(card('c1').querySelector('[data-choice="once"]').disabled).toBe(false);
+  });
+
+  it('does not bring back a task stopped from its row when the word that it stopped comes after the stop', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ success: true }) })));
+    try {
+      window._agentTaskMap = new Map([['c1', task('c1')]]);
+      show([task('c1')]);
+      expect(await hud._stopHudTask({ id: 'c1', status: 'running' })).toBe(true);
+      expect(window._agentTaskMap.has('c1')).toBe(false);
+      // The backend's push that it was cancelled, a moment after the reply to the stop: not drawn again.
+      onTaskUpdate({ id: 'c1', status: 'cancelled' });
+      expect(window._agentTaskMap.has('c1')).toBe(false);
+      // At work again (not an end): shown as any other.
+      onTaskUpdate({ id: 'c1', status: 'running' });
+      expect(window._agentTaskMap.has('c1')).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+      (window._agentTaskRemoveTimers || new Map()).forEach(timer => clearTimeout(timer));
+      delete window._agentDismissedTaskIds;
+    }
+  });
+
+  it('holds back the buttons of the next question all the same when it was told twice while an answer was on its way', async () => {
+    // While an answer is on its way the HUD keeps what it is told and draws only the last of it: the second word
+    // of the same new question must not be taken for "nothing new".
+    let release;
+    const held = new Promise(done => { release = done; });
+    vi.stubGlobal('fetch', vi.fn(async () => { await held; return { ok: true, status: 200, json: async () => ({ success: true, note_taken: true }) }; }));
+    try {
+      show([task('c1', { status: 'waiting_user', question: permission() })]);
+      card('c1').querySelector('[data-choice="once"]').click();
+      show([task('c1', { status: 'waiting_user', question: permission('q2', 'rm -rf dist') })]);
+      show([task('c1', { status: 'waiting_user', question: permission('q2', 'rm -rf dist') })]);
+      release();
+      for (let i = 0; i < 8; i++) await new Promise(done => setTimeout(done, 0));
+      expect(card('c1').querySelector('.task-ask').dataset.questionId).toBe('q2');
+      expect(card('c1').querySelector('[data-choice="once"]').disabled).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 
@@ -855,6 +901,113 @@ describe('what the task agents a task agent started ask', () => {
       expect(blockedDesc?.textContent).toBe('改动未能落地（冲突：literal {other}，涉及 auth.ts）。');
     } finally {
       delete window.t;
+    }
+  });
+});
+
+describe('the task HUD around its edges', () => {
+  const frame = () => document.getElementById('agent-task-hud');
+
+  it('goes with the last plugin page it was shown for, and stays where the tutorial asked for it', () => {
+    hud.createAgentTaskHUD();
+    hud.showAgentTaskHUD({ ignoreVisibilityPreference: true, byPluginContent: true });
+    hud.pluginMounts().setPresence(true);
+    expect(frame().style.display).toBe('flex');
+    hud.pluginMounts().setPresence(false);
+    expect(frame().style.display).toBe('none');
+    // Asked past the switch by the tutorial, with nothing in it: it stays.
+    hud.showAgentTaskHUD({ ignoreVisibilityPreference: true });
+    expect(frame().style.display).toBe('flex');
+    hud.pluginMounts().setPresence(true);
+    hud.pluginMounts().setPresence(false);
+    expect(frame().style.display).toBe('flex');
+  });
+
+  it('sets its drawing up on a frame left without one', () => {
+    const view = window.NekoHudView;
+    delete window.NekoHudView;
+    hud.createAgentTaskHUD();
+    expect(frame()).not.toBeNull();
+    expect(hud._view).toBeFalsy();
+    window.NekoHudView = view;
+    expect(hud.createAgentTaskHUD()).toBe(frame());
+    expect(hud._view).toBeTruthy();
+    show([task('c1')]);
+    expect(card('c1')).not.toBeNull();
+  });
+
+  it('does not clear away a task from an old row that said it had ended when it is at work again', async () => {
+    window._agentTaskMap = new Map([['c1', task('c1')]]);
+    show([task('c1')]);
+    expect(await hud._stopHudTask({ id: 'c1', status: 'blocked' })).toBe(false);
+    expect(window._agentTaskMap.has('c1')).toBe(true);
+  });
+
+  it('asks the backend once to stop a task, however often its stop is pressed meanwhile', async () => {
+    let release;
+    const held = new Promise(done => { release = done; });
+    // Only the stop itself gets no reply yet (the page's token is asked for first, and answered).
+    const sent = vi.fn(async (url) => {
+      if (String(url).includes('/cancel')) await held;
+      return { ok: true, status: 200, json: async () => ({ success: true }) };
+    });
+    vi.stubGlobal('fetch', sent);
+    try {
+      window._agentTaskMap = new Map([['c1', task('c1')]]);
+      show([task('c1')]);
+      const first = hud._stopHudTask({ id: 'c1', status: 'running' });
+      const again = hud._stopHudTask({ id: 'c1', status: 'running' });
+      for (let i = 0; i < 6; i++) await new Promise(done => setTimeout(done, 0));
+      expect(sent.mock.calls.filter(([url]) => String(url).includes('/cancel')).length).toBe(1);
+      release();
+      expect(await first).toBe(true);
+      expect(await again).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+      delete window._agentDismissedTaskIds;
+    }
+  });
+
+  it('names a familiar in full with the same words as in short when a translation is missing', () => {
+    window.t = key => key;
+    try {
+      const familiar = task('c1', { familiar: { preset: 'scout', title: 'links' } });
+      const full = hud._familiarName(familiar);
+      expect(full).not.toContain('agent.taskHud');
+      expect(full).toContain('links');
+    } finally {
+      delete window.t;
+    }
+  });
+
+  it('looks into an answer that gets no reply at all, and takes other answers again', async () => {
+    vi.useFakeTimers();
+    const urls = [];
+    vi.stubGlobal('fetch', vi.fn((url, init) => {
+      urls.push(String(url));
+      if (String(url).includes('/answer')) {
+        // No reply, ever, until the page gives up on it.
+        return new Promise((_, fail) => { init.signal.addEventListener('abort', () => fail(new Error('aborted'))); });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({ questions: [] }) });
+    }));
+    try {
+      show([task('c1', { status: 'waiting_user', question: permission() }), task('c2', { status: 'waiting_user', question: permission('q2', 'git push') })]);
+      card('c1').querySelector('[data-choice="once"]').click();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(urls.filter(url => url.includes('/c1/answer')).length).toBe(1);
+      // Another answer meanwhile is not taken (one at a time).
+      card('c2').querySelector('[data-choice="once"]').click();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(urls.filter(url => url.includes('/c2/answer')).length).toBe(0);
+      await vi.advanceTimersByTimeAsync(window.NekoPowerAsk.ANSWER_MS + 50);
+      // Looked into (what waits is read), and the HUD takes an answer again.
+      expect(urls.some(url => url.includes('/api/agent/questions'))).toBe(true);
+      card('c2').querySelector('[data-choice="once"]').click();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(urls.filter(url => url.includes('/c2/answer')).length).toBe(1);
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 });

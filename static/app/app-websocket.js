@@ -5774,6 +5774,14 @@
                         if (!window._agentTaskMap) window._agentTaskMap = new Map();
                         if (!window._agentTaskRemoveTimers) window._agentTaskRemoveTimers = new Map();
                         var task = response.task || {};
+                        // 刚在悬浮窗里收走的那一件（停下、知道了收走）：它的终态推送晚到了，不再加回来；
+                        // 又在办了（不是终态）就照常显示
+                        var dismissedUntil = window._agentDismissedTaskIds && task.id ? window._agentDismissedTaskIds.get(String(task.id)) : 0;
+                        if (dismissedUntil) {
+                            var lateTerminal = !task.status || ['completed', 'failed', 'cancelled', 'blocked'].indexOf(task.status) !== -1;
+                            if (lateTerminal && dismissedUntil > Date.now()) task = {};
+                            else window._agentDismissedTaskIds.delete(String(task.id));
+                        }
                         if (task.id) {
                             var existing = window._agentTaskMap.get(task.id);
                             var merged = existing ? Object.assign({}, existing, task) : task;

@@ -582,6 +582,11 @@ window.AgentHUD._notifyTaskSnapshotChanged = function (tasks) {
 window.AgentHUD.dismissTerminalTask = function (taskId) {
     if (!taskId) return false;
     const id = String(taskId);
+    // 收走的这一件记一分钟：后端的终态推送可能比「停下」请求的回复晚到，晚到的那条不再把它加回来（app-websocket.js 认这张表）
+    const now = Date.now();
+    if (!window._agentDismissedTaskIds) window._agentDismissedTaskIds = new Map();
+    window._agentDismissedTaskIds.forEach((until, key) => { if (until <= now) window._agentDismissedTaskIds.delete(key); });
+    window._agentDismissedTaskIds.set(id, now + 60000);
     if (window._agentTaskRemoveTimers && window._agentTaskRemoveTimers.has(id)) {
         clearTimeout(window._agentTaskRemoveTimers.get(id));
         window._agentTaskRemoveTimers.delete(id);
@@ -1151,8 +1156,6 @@ window.AgentHUD._toHudTask = function (task) {
     const underWay = status === 'running' || status === 'queued' || status === 'waiting_user';
     const asks = window.NekoPowerAsk;
     if (!this._answeredQuestions) this._answeredQuestions = new Set();
-    if (!this._askedByTask) this._askedByTask = {};
-    if (!this._subAskedBy) this._subAskedBy = {};
     if (!this._subAskOpen) this._subAskOpen = {};
     // 问话：等回话时带着的那一句。在这里答过、后端还没把它撤掉的，当作已经接着办了
     const question = status === 'waiting_user' && task.question && typeof task.question === 'object' && asks ? task.question : null;
@@ -1160,11 +1163,9 @@ window.AgentHUD._toHudTask = function (task) {
     const answered = !!(question && this._answeredQuestions.has(task.id + '|' + questionId));
     let ask = null;
     if (question && !answered) {
-        // 这件任务换了一句问话（不是第一次问）：按钮先停一小会儿，免得接着点到新问题上
-        const last = this._askedByTask[task.id];
-        this._askedByTask[task.id] = questionId;
+        // 换了一句问话时按钮先停一下：由视图按它上次真正画出来的那一问来比（agent-hud-view.js 的 askNodeFor）
         const detailRef = this._resolveCommissionRef(task);
-        ask = { qid: questionId, question, taskId: task.id, detailRef, noNote: type === 'user_plugin', settle: last !== undefined && last !== questionId };
+        ask = { qid: questionId, question, taskId: task.id, detailRef, noNote: type === 'user_plugin' };
     }
     let viewStatus = { running: 'running', queued: 'queued', completed: 'done', failed: 'failed', blocked: 'blocked', cancelled: 'cancelled' }[status] || 'running';
     if (status === 'waiting_user') viewStatus = answered ? 'running' : 'ask';
@@ -1174,11 +1175,8 @@ window.AgentHUD._toHudTask = function (task) {
         item && typeof item === 'object' && item.id && item.question && typeof item.question === 'object'
         && !this._answeredQuestions.has(String(item.id) + '|' + String(item.question.id || '')));
     if (subList.length) {
-        const askedUnder = this._subAskedBy[task.id] || (this._subAskedBy[task.id] = {});
         subs = subList.map((item) => {
             const qid = String(item.question.id || '');
-            const lastAsked = askedUnder[item.id];
-            askedUnder[item.id] = qid;
             const name = typeof item.name === 'string' ? item.name.trim() : '';
             const itemTitle = typeof item.title === 'string' ? item.title.trim() : '';
             // 子使魔深链必须绑定子委托 item.id（优先读 item.commission_ref，绝不绑外层 task.id）
@@ -1192,14 +1190,12 @@ window.AgentHUD._toHudTask = function (task) {
                 role: 'general',
                 who: name || itemTitle || typeWord('typeTaskAgent', '使魔'),
                 title: name && itemTitle !== name ? itemTitle : '',
-                ask: { qid, question: item.question, taskId: item.id, detailRef: subDetailRef, noNote: false, settle: lastAsked !== undefined && lastAsked !== qid, parentId: task.id }
+                ask: { qid, question: item.question, taskId: item.id, detailRef: subDetailRef, noNote: false, parentId: task.id }
             };
         });
         const ids = subs.map((s) => s.id);
         const before = this._subAskOpen[task.id];
         openSub = before && ids.indexOf(before) !== -1 ? ids.indexOf(before) : 0;
-        // 展开的那只答完走了、下一只顶了上来：按钮先停一下
-        if (before && ids.indexOf(before) === -1 && subs[0]) subs[0].ask.settle = true;
         this._subAskOpen[task.id] = ids[openSub];
     }
     // 第三行：在办的是阶段汇报（task.milestone，使魔自己的一两句）；结束了是结果；补的那句没送到时写在这里，留一会儿就撤
@@ -1249,7 +1245,6 @@ window.AgentHUD._makeHudAsk = function (entry) {
         hideDetail: !a.detailRef,
         // 插件直接办的事没有使魔能收「补一句」
         noNote: a.noNote,
-        settle: a.settle,
         look: 'nk',
         onGive: (button, input) => {
             const v = view();
@@ -1365,9 +1360,20 @@ window.AgentHUD._swingHud = function (hud, leaving, done) {
 
 window.AgentHUD.createAgentTaskHUD = function () {
     if (suppressAgentHudInChatMirror()) return null;
-    // 如果已存在则不重复创建
+    // 如果已存在则不重复创建；上次没建成画面（脚本还没到、建的时候出错）的空外框，这次补建
     const existing = document.getElementById('agent-task-hud');
-    if (existing) return existing;
+    if (existing) {
+        if (!this._view && window.NekoHudView && typeof window.NekoHudView.create === 'function' && window.NekoUI) {
+            try {
+                this._view = window.NekoHudView.create(existing, this._hudViewOptions());
+            } catch (error) {
+                console.error('[AgentHUD] create view failed:', error);
+                this._view = null;
+            }
+            if (this._view && window.NekoPluginViews) window.NekoPluginViews.syncHud();
+        }
+        return existing;
+    }
     const hud = document.createElement('div');
     hud.id = 'agent-task-hud';
     hud.style.display = 'none';
@@ -1449,7 +1455,8 @@ window.AgentHUD.showAgentTaskHUD = function (options = {}) {
     if (!hud) return;
     this._hudAllowed = true;
     // 越过「显示悬浮窗」开关叫它出来的（教程、插件内容）：没有差事也露出来，教程要指着它
-    if (ignoreVisibilityPreference) this._hudForced = true;
+    // （插件内容叫它出来时带 byPluginContent：它留不留由插件页在不在决定，关掉最后一页就撤，不占教程的这一项）
+    if (ignoreVisibilityPreference && options.byPluginContent !== true) this._hudForced = true;
     if (!this._view) {
         // 悬浮窗的脚本没加载上：外框照旧显示（没有内容），别处判断它显没显示时照旧
         hud.style.display = 'flex';
@@ -1491,6 +1498,9 @@ window.AgentHUD.hideAgentTaskHUD = function (options = {}) {
     if (document.body && document.body.classList && document.body.classList.contains('neko-agent-hud-dragging')) {
         setAgentHudDraggingState(false);
     }
+
+    // 已经在收回星里了（开关关着时，差事每更新一次都会走到这里）：让它收完，不从头再来；要立刻藏起的照旧往下走
+    if (!options.instant && this._hudSwing && hud.classList && hud.classList.contains('is-leaving')) return;
 
     // 已经处于隐藏状态时跳过重复操作
     if (hud.style.display === 'none') {
@@ -1732,8 +1742,8 @@ window.AgentHUD._doUpdateAgentTaskHUD = function () {
         delete this._taskStatusById[tid];
         delete this._taskTerminalAt[tid];
     }
-    // 卡片不在了的那件，上一次展开的是哪只、各只上一次问的是哪条，也不用再记着了。
-    [this._subAskOpen, this._subAskedBy, this._askedByTask].forEach(kept => {
+    // 行不在了的那件，上一次展开的是哪只也不用再记着了。
+    [this._subAskOpen].forEach(kept => {
         if (kept) Object.keys(kept).forEach(taskId => { if (!activeCacheIds.has(taskId)) delete kept[taskId]; });
     });
 
@@ -1773,9 +1783,24 @@ window.AgentHUD._stopHudTask = async function (vt) {
     const id = vt && vt.id;
     if (!id) return false;
     if (['done', 'failed', 'blocked', 'cancelled'].indexOf(vt.status) !== -1) {
+        // 这一行可能是旧的（等回答结果时悬浮窗先不换行）：它其实又在办了，就不收走，按现在的样子重画
+        const current = window._agentTaskMap && window._agentTaskMap.get(id);
+        if (current && ['queued', 'running', 'waiting_user'].indexOf(current.status) !== -1) {
+            this._rerenderHud();
+            return false;
+        }
         this.dismissTerminalTask(id);
         return true;
     }
+    // 同一件的停下请求还在路上（中途重画出来的新按钮又被点了）：等同一个请求，不再发第二个
+    if (!this._stoppingTasks) this._stoppingTasks = new Map();
+    if (this._stoppingTasks.has(id)) return this._stoppingTasks.get(id);
+    const asked = this._cancelHudTask(id);
+    this._stoppingTasks.set(id, asked);
+    asked.finally(() => { if (this._stoppingTasks.get(id) === asked) this._stoppingTasks.delete(id); });
+    return asked;
+};
+window.AgentHUD._cancelHudTask = async function (id) {
     try {
         const r = await _agentHudMutationFetch(`/api/agent/tasks/${encodeURIComponent(id)}/cancel`, {
             method: 'POST',
@@ -1864,17 +1889,12 @@ window.AgentHUD._noteLost = function (taskId, said) {
 // 办这件事的使魔的全称：职能加名片标题（task.familiar：后端从台账里数出来的职能、名片标题）。
 // 悬浮窗那一行里只写职能（地方小），全称放在鼠标移上去的提示里。没有它的任务（插件、还没分到使魔的委托）照旧只写「使魔」。
 window.AgentHUD._familiarName = function (task) {
-    const base = window.t ? window.t('agent.taskHud.typeTaskAgent') : '使魔';
+    // 缺译时 window.t 原样返回键名（是个真值），所以和行里的简称一样走 agentHudWords 的回退
+    const base = agentHudWords('typeTaskAgent') || '使魔';
     const familiar = task && task.familiar;
     if (!familiar || typeof familiar !== 'object') return base;
-    let role = '';
     const preset = String(familiar.preset || '');
-    if (window.t && /^[a-z_]+$/.test(preset)) {
-        const key = 'agent.taskHud.roles.' + preset;
-        const said = window.t(key);
-        if (said && said !== key) role = said;
-    }
-    role = role || base;
+    const role = (/^[a-z_]+$/.test(preset) ? agentHudWords('roles.' + preset) : '') || base;
     const title = String(familiar.title || '').trim();
     return title ? role + ' "' + title + '"' : role;
 };
