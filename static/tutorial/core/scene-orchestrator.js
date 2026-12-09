@@ -539,11 +539,6 @@
                     director.cursor.showAt(introCursorOrigin.x, introCursorOrigin.y);
                 }
             } else if (externalizedSceneTargetKind) {
-                const shouldSkipExternalizedSceneCursor = !!(
-                    scene
-                    && scene.id === 'day2_galgame_entry'
-                    && scene.operation === 'rotate-galgame-tool-into-center'
-                );
                 const externalizedCursorOptions = {
                     effect: director.getExternalizedChatCursorEffect(scene),
                     spotlightVariant: sceneSpotlightVariant
@@ -572,8 +567,7 @@
                     : (externalizedScenePersistentKind || externalizedSceneTargetKind);
                 let externalizedCursorAlreadySet = false;
                 if (
-                    !shouldSkipExternalizedSceneCursor
-                    && shouldShowSceneSpotlight
+                    shouldShowSceneSpotlight
                     && externalizedSpotlightKind === externalizedSceneCursorKind
                 ) {
                     director.setExternalizedChatGuideTarget(externalizedSpotlightKind, externalizedCursorOptions);
@@ -596,7 +590,6 @@
                 }
                 if (
                     externalizedSceneCursorKind
-                    && !shouldSkipExternalizedSceneCursor
                     && !externalizedCursorAlreadySet
                     && scene.cursorAction !== 'hold'
                 ) {
@@ -907,9 +900,6 @@
                 await director.ensureAvatarFloatingGuideSurfaceReady(round);
             }
             director.setGuideChatInputLocked(true, 'avatar-floating-guide-day' + roundNumber);
-            if (roundNumber === 2) {
-                director.setCompactToolWheelIndexForGuide(0, 'avatar-floating-guide-day2-entry-reset');
-            }
             if (isDay1Round) {
                 director.overlay.clearPersistentSpotlight();
                 director.overlay.clearActionSpotlight();

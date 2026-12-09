@@ -616,6 +616,16 @@ const report = {};
     report.gate_send_calls = h.sendCalls.length;
     report.gate_rollback = h.rollbacks.slice();
   }
+  // ── 输入：交出去了返回「真正发没发出去」的 Promise（紧凑条据此收掉等她回复）；前端自己没发出去时兑现为 false ──
+  {
+    const h = createHarness();
+    h.state('started');
+    const sent = h.I.submitVisitChatText({ text: '你好', requestId: 'p1' });
+    report.dispatch_thenable = !!sent && typeof sent.then === 'function';
+    report.dispatch_ok = await sent;
+    h.win.appButtons.sendTextPayload = () => Promise.resolve(false);
+    report.dispatch_failed = await h.I.submitVisitChatText({ text: '再说一句', requestId: 'p2' });
+  }
   // ── 输入：后端拒绝 → 按 request_id 标那一个气泡「未送达」并恢复文字 ──
   {
     const h = createHarness();
@@ -3167,6 +3177,12 @@ def test_refused_ordinary_submission_restores_the_draft(report):
     assert report["ordinary_refused_rollback"] is True
     assert report["ordinary_refused_marked"] is True
     assert report["visit_refused_not_ordinary"] is True
+
+
+def test_visit_submit_hands_back_the_real_send_result(report):
+    assert report["dispatch_thenable"] is True
+    assert report["dispatch_ok"] is True
+    assert report["dispatch_failed"] is False
 
 
 def test_rejected_line_bubble_is_withdrawn(report):

@@ -755,7 +755,8 @@
 
     /**
      * React composer 的提交（handleComposerSubmit 在串门接管输入时转进来）。
-     * 返回 true 表示这句交出去了（发 WS），false 表示被拦下、文字留在输入框。
+     * 返回 false 表示被拦下、文字留在输入框；交出去了（发 WS）返回 Promise<boolean>，
+     * 兑现为 false 表示前端自己没发出去（这句同时标「未送达」）。
      */
     I.submitVisitChatText = function submitVisitChatText(detail) {
         var text = detail && typeof detail.text === 'string' ? detail.text : '';
@@ -778,11 +779,11 @@
             setTimeout(function () { restoreDraft(requestId); }, 0);
             return false;
         }
-        dispatchVisitLine(send, text, requestId, detail.submitMethod).then(function (ok) {
+        return dispatchVisitLine(send, text, requestId, detail.submitMethod).then(function (ok) {
             // 前端自己没发出去（会话没起来 / WS 未连等）：同样标「未送达」
             if (!ok) markNotDelivered(requestId, true);
+            return ok;
         });
-        return true;
     };
 
     function visitLineSender() {

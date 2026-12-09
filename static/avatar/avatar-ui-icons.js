@@ -53,7 +53,26 @@
         // 一块拼图：任务悬浮窗里插件办的差事
         puzzle: '<path d="M5.5 8H9.2a2.1 2.1 0 1 1 3.6 0h3.7v3.7a2.1 2.1 0 1 1 0 3.6v4.2h-11Z"/>',
         // 圈里一个 i。「关于」用
-        info: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11.200v5.300M12 7.700v.1"/>'
+        info: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11.200v5.300M12 7.700v.1"/>',
+        // ---- 聊天输入区（compact 聊天条的工具抽屉和 full 底栏共用一套） ----
+        plus: '<path d="M12 5v14M5 12h14"/>',
+        'chev-left': '<path d="M14.5 6 8.5 12l6 6"/>',
+        // 三个点：收起来的「更多」
+        more: '<circle cx="6" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="18" cy="12" r="1.2"/>',
+        // 取景框的四个角加中间一个圈。「截图」用
+        screenshot: '<path d="M4 8.5V6a2 2 0 0 1 2-2h2.5M15.5 4H18a2 2 0 0 1 2 2v2.5M20 15.5V18a2 2 0 0 1-2 2h-2.5M8.5 20H6a2 2 0 0 1-2-2v-2.5"/><circle cx="12" cy="12" r="3.2"/>',
+        // 一张图片，右上角一个加号。「导入图片」用
+        'image-add': '<rect x="3.5" y="6.5" width="13.5" height="13.5" rx="2.5"/><path d="M3.8 17.2l4-4 3.4 3.4 1.8-1.8 3.8 3.8"/><circle cx="8.6" cy="10.8" r="1.3"/><path d="M19.5 2.5v6M16.5 5.5h6"/>',
+        // 笑脸，右上角一颗小星。「道具」用
+        props: '<circle cx="11" cy="13" r="7.5"/><path d="M8.3 11.6v.1M13.7 11.6v.1M8.2 15.3c1.6 1.4 4 1.4 5.6 0"/><path d="M19.2 2.8c.25 1.5 1 2.25 2.5 2.5-1.5.25-2.25 1-2.5 2.5-.25-1.5-1-2.25-2.5-2.5 1.5-.25 2.25-1 2.5-2.5Z"/>',
+        // 文 / A。「字幕翻译」用
+        translate: '<path d="M3.5 5.5h9M8 3.5v2M10.5 5.5c-.6 3.2-2.6 5.8-6.5 7.5M5.6 8.2c1 2.2 2.7 3.8 5 4.8"/><path d="M12.5 20.5l3.6-8.5 3.6 8.5M13.8 17.6h4.6"/>',
+        // 两个连着的音符。「点歌」用
+        music: '<path d="M9 17.5V5.8l10-2.3v11.8"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15.3" r="2.5"/><path d="M9 9.3l10-2.3"/>',
+        // 对话框加一个往外的箭头。「导出记录」用
+        export: '<path d="M10.5 5H6.5A2.5 2.5 0 0 0 4 7.5v8A2.5 2.5 0 0 0 6.5 18H8v3l3.6-3h4.9a2.5 2.5 0 0 0 2.5-2.5V13"/><path d="M14.5 3.5h6v6M20.5 3.5l-7 7"/>',
+        // 三个点加三行。「选项模式」用
+        choices: '<circle cx="5" cy="6.5" r="1.7"/><circle cx="5" cy="12" r="1.7"/><circle cx="5" cy="17.5" r="1.7"/><path d="M9.5 6.5h10M9.5 12h10M9.5 17.5h6.5"/>'
     };
 
     function create(name, options) {
@@ -69,6 +88,8 @@
 
     window.NekoIcons = window.NekoIcons || {
         create: create,
-        has: function (name) { return Object.prototype.hasOwnProperty.call(PATHS, name); }
+        has: function (name) { return Object.prototype.hasOwnProperty.call(PATHS, name); },
+        // 只要路径（<svg> 里面那一段）：聊天窗是 React 画的，自己出 <svg> 外壳，见 react-neko-chat 的 NekoIcon
+        path: function (name) { return Object.prototype.hasOwnProperty.call(PATHS, name) ? PATHS[name] : ''; }
     };
 })();

@@ -44,10 +44,8 @@
     I.yuiGuideChatSpotlightPcOverlayRunId = '';
     I.yuiGuideChatSpotlightVariant = '';
     I.yuiGuideChatCursorRequestToken = 0;
-    I.yuiGuideChatCursorArcRequestToken = 0;
     I.yuiGuideChatCursorPoint = null;
     I.yuiGuideChatCursorFrozenScreenPoints = Object.create(null);
-    I.yuiGuideCompactToolWheelRotateRetryToken = 0;
 
     I.getYuiGuideChatSpotlightElement = function getYuiGuideChatSpotlightElement(createIfMissing) {
         return getYuiGuideChatSpotlightElementWithCreateFlag(createIfMissing);
@@ -241,7 +239,6 @@
             case 'yui_guide_set_chat_spotlight':
             case 'yui_guide_set_chat_cursor':
             case 'yui_guide_drag_chat_cursor':
-            case 'yui_guide_arc_chat_cursor':
             case 'yui_guide_set_avatar_tool_menu_open':
             case 'yui_guide_set_compact_history_open':
             case 'yui_guide_set_compact_tool_fan_open':
