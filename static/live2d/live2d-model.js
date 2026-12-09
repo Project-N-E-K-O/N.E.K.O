@@ -2463,7 +2463,7 @@ Live2DManager.prototype._playIdleMotion = async function(motionManager) {
 
 // Resolve a rendered Workshop URL once for both the home page and the model manager.
 // Some older callers leave literal percent signs beside escaped UTF-8 filenames.
-Live2DManager.workshopModelFilesUrl = function(modelPath) {
+function workshopEntryApiUrl(modelPath, resource) {
     if (typeof modelPath !== 'string' || !modelPath) return null;
     let url;
     try { url = new URL(modelPath, window.location.href); } catch (_) { return null; }
@@ -2472,8 +2472,12 @@ Live2DManager.workshopModelFilesUrl = function(modelPath) {
     const entry = match[2].replace(/(?:%[0-9a-f]{2})+/gi, encoded => {
         try { return decodeURIComponent(encoded); } catch (_) { return encoded; }
     });
-    return `/api/live2d/model_files_by_id/${match[1]}?${new URLSearchParams({ entry })}`;
-};
+    return `/api/live2d/${resource}/${match[1]}?${new URLSearchParams({ entry })}`;
+}
+
+Live2DManager.workshopModelFilesUrl = modelPath => workshopEntryApiUrl(modelPath, 'model_files_by_id');
+Live2DManager.emotionMappingUrl = (name, modelPath) => workshopEntryApiUrl(modelPath, 'emotion_mapping')
+    || `/api/live2d/emotion_mapping/${encodeURIComponent(name)}`;
 
 // 配置已加载的模型（私有方法，用于消除主路径和回退路径的重复代码）
 Live2DManager.prototype._configureLoadedModel = async function(model, modelPath, options, loadToken) {

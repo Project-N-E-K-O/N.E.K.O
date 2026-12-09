@@ -60,7 +60,7 @@ from utils.frontend_utils import (
 )
 from utils.live2d_model_refs import is_unsafe_model_ref as _is_unsafe_model_ref
 from utils.live2d_model_refs import sanitize_emotion_mapping as _sanitize_emotion_mapping
-from utils.live2d_model_refs import workshop_ref_is_file, workshop_relative_ref
+from utils.live2d_model_refs import valid_emotion_ref, workshop_ref_is_file, workshop_relative_ref
 from services.model_workshop.catalog import find_models, find_model_directory
 from services.model_workshop.formats import FormatLimits, ModelFormatError, _json_object
 from services.model_workshop.runtime import snapshot_for_mutation as workshop_snapshot
@@ -578,7 +578,7 @@ def _find_invalid_file_reference(data, config_dir: str, model_root_real: str) ->
     return None
 
 
-def _find_invalid_emotion_mapping_reference(data, config_dir: str, model_root_real: str) -> str | None:
+def _find_invalid_emotion_mapping_reference(data, config_dir: str, model_root_real: str, *, workshop=False) -> str | None:
     """
     Check an emotion-mapping request (``{"motions": {group: [path, ...]}, "expressions": {...}}``).
     Return a short reason when a present section (an explicit ``null`` included) is not
@@ -601,7 +601,7 @@ def _find_invalid_emotion_mapping_reference(data, config_dir: str, model_root_re
             for file_path in files:
                 if not isinstance(file_path, str):
                     return f"{section} entry is not a string"
-                if _is_unsafe_model_ref(file_path, config_dir, model_root_real):
+                if not valid_emotion_ref(file_path, section, config_dir, model_root_real, workshop=workshop):
                     return f"{section} entry points outside the model folder"
     return None
 
@@ -852,19 +852,27 @@ async def update_model_config(model_name: str, request: Request):
         return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 
 
+def _emotion_mapping_target(model_name: str, entry: str | None):
+    """Resolve reads and writes to the same previewed entry, including a non-default Steam library."""
+    if entry is not None:
+        item_dir = find_workshop_directory_for_entry(model_name, entry)
+        return item_dir, os.path.join(item_dir, entry) if item_dir else None, False
+    model_dir, _ = _resolve_safe_model_directory(model_name)
+    if not model_dir or not os.path.exists(model_dir):
+        return None, None, False
+    model_json_path, escaped = _find_model_root_file(model_dir, '.model3.json')
+    return model_dir, model_json_path, escaped
+
+
 @router.get('/emotion_mapping/{model_name}')
-def get_emotion_mapping(model_name: str):
+def get_emotion_mapping(model_name: str, entry: str | None = None):
     """
     Get the emotion mapping config of the specified Live2D model.
     """
     try:
-        # Find model directory under static or user documents.
-        model_dir, url_prefix = _resolve_safe_model_directory(model_name)
-        if not model_dir or not os.path.exists(model_dir):
+        model_dir, model_json_path, escaped = _emotion_mapping_target(model_name, entry)
+        if not model_dir:
             return JSONResponse(status_code=404, content={"success": False, "error": "模型目录不存在"})
-        
-        # Find .model3.json; a file whose real path leaves the model folder is refused.
-        model_json_path, escaped = _find_model_root_file(model_dir, '.model3.json')
         if escaped:
             return JSONResponse(status_code=403, content=_OUTSIDE_MODEL_DIR_ERROR)
 
@@ -925,7 +933,7 @@ def get_emotion_mapping(model_name: str):
 
         # Leave out what the POST would refuse, so GET -> edit -> POST always round-trips.
         emotion_mapping = _sanitize_emotion_mapping(
-            emotion_mapping, os.path.dirname(model_json_path), os.path.realpath(model_dir)
+            emotion_mapping, os.path.dirname(model_json_path), os.path.realpath(model_dir), workshop=entry is not None
         )
         return {"success": True, "config": emotion_mapping}
     except Exception as e:
@@ -958,7 +966,7 @@ def _match_managed_expression_group(name: str, managed_prefixes: list[str]) -> s
 
 
 @router.post('/emotion_mapping/{model_name}')
-async def update_emotion_mapping(model_name: str, request: Request):
+async def update_emotion_mapping(model_name: str, request: Request, entry: str | None = None):
     """
     Update the emotion mapping config of the specified Live2D model.
     """
@@ -968,13 +976,9 @@ async def update_emotion_mapping(model_name: str, request: Request):
         if not data:
             return JSONResponse(status_code=400, content={"success": False, "error": "无效的数据"})
 
-        # Find model directory under static or user documents.
-        model_dir, url_prefix = _resolve_safe_model_directory(model_name)
-        if not model_dir or not os.path.exists(model_dir):
+        model_dir, model_json_path, escaped = await _drain_sync(lambda: _emotion_mapping_target(model_name, entry))
+        if not model_dir:
             return JSONResponse(status_code=404, content={"success": False, "error": "模型目录不存在"})
-        
-        # Find .model3.json; a file whose real path leaves the model folder is refused.
-        model_json_path, escaped = _find_model_root_file(model_dir, '.model3.json')
         if escaped:
             return JSONResponse(status_code=403, content=_OUTSIDE_MODEL_DIR_ERROR)
 
@@ -983,9 +987,9 @@ async def update_emotion_mapping(model_name: str, request: Request):
 
         # Every submitted path must stay inside the model folder; refuse the whole request
         # before any read or write (the request is also stored verbatim as EmotionMapping).
-        invalid_ref = _find_invalid_emotion_mapping_reference(
-            data, os.path.dirname(model_json_path), os.path.realpath(model_dir)
-        )
+        invalid_ref = await _drain_sync(lambda: _find_invalid_emotion_mapping_reference(
+            data, os.path.dirname(model_json_path), os.path.realpath(model_dir), workshop=entry is not None
+        ))
         if invalid_ref is not None:
             logger.info("拒绝无效的情绪映射引用: %s", invalid_ref)
             return JSONResponse(status_code=400, content={"success": False, "error": "文件引用无效或超出模型目录"})

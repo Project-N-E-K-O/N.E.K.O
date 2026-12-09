@@ -328,6 +328,9 @@ def test_manager_save_keeps_previewed_workshop_entry(full_manager_app, tmp_path,
     shared_motion = '../Shared/wave.motion3.json'
     shutil.copyfile((item / entry).parent / 'motions/mtn_02.motion3.json', item / 'Shared/wave.motion3.json')
     config = json.loads((item / entry).read_text())
+    shared_expression = '../Shared/workshop-smile.exp3.json'
+    shutil.copyfile((item / entry).parent / 'expressions/exp_01.exp3.json', item / 'Shared/workshop-smile.exp3.json')
+    config['FileReferences']['Expressions'].append({'Name': 'smile', 'File': shared_expression})
     config['FileReferences']['Motions']['shared'] = [{'File': shared_motion}]
     (item / entry).write_text(json.dumps(config))
     (item / 'A.model3.json').write_text('{}')  # Discovery stops at this root model.
@@ -358,10 +361,26 @@ def test_manager_save_keeps_previewed_workshop_entry(full_manager_app, tmp_path,
             assert saved['live2d']['model_path'] == entry
             assert saved['asset_source_id'] == item.name
             assert saved['live2d']['idle_animation'] == shared_motion
+            # Persistent expressions are written to the selected Steam file itself.
+            def mapping_write(response):
+                return response.request.method == 'POST' and '/api/live2d/emotion_mapping/' in response.url
+
+            with page.expect_response(mapping_write) as added:
+                page.locator('#persistent-expression-select').select_option(shared_expression, force=True)
+            assert added.value.ok and added.value.json()['success'], added.value.text()
+            assert shared_expression in json.loads((item / entry).read_text())['EmotionMapping']['expressions']['常驻']
+            assert (item / 'A.model3.json').read_text() == '{}'
             # A later change to the card default must not replace the role's saved B on reopen.
             (item / 'role.chara.json').write_text(json.dumps({'live2d': 'A.model3.json'}))
             page.reload()
             page.wait_for_function(MODEL_READY, arg=selected, timeout=60000)
+            assert shared_expression in page.evaluate("window.live2dManager.emotionMapping.expressions['常驻']")
+            row = page.locator('#persistent-list .persistent-item').filter(has_text='workshop-smile')
+            with page.expect_response(mapping_write) as removed:
+                row.locator('button').click()
+            assert removed.value.ok and removed.value.json()['success'], removed.value.text()
+            assert shared_expression not in json.loads((item / entry).read_text())['EmotionMapping']['expressions']['常驻']
+            assert (item / 'A.model3.json').read_text() == '{}'
             # The character profile updates only the idle motion against the saved entry.
             endpoint = url + '/api/characters/catgirl/l2d/' + quote(NAME)
             partial = page.request.put(endpoint, data={'live2d_idle_animation': shared_motion, 'apply_runtime': False})
@@ -391,6 +410,9 @@ def test_home_restores_workshop_model_with_its_own_expressions(full_manager_app,
     shutil.copyfile((item / entry).parent / 'expressions/exp_01.exp3.json', item / 'Shared/happy.exp3.json')
     declared_expression = '%2e%2e/Shared/happy.exp3.json'
     model['EmotionMapping']['expressions']['happy'] = [declared_expression]
+    shared_motion = '../Shared/wave.motion3.json'
+    shutil.copyfile((item / entry).parent / 'motions/mtn_02.motion3.json', item / 'Shared/wave.motion3.json')
+    model['FileReferences']['Motions']['shared'] = [{'File': shared_motion}]
     (item / entry).write_text(json.dumps(model))
     (item / 'B').mkdir()
     (item / 'B/B.model3.json').write_text('{}')
@@ -403,6 +425,7 @@ def test_home_restores_workshop_model_with_its_own_expressions(full_manager_app,
     avatar = roles['猫娘'][NAME]['_reserved']['avatar']
     avatar.update(asset_source='steam_workshop', asset_source_id=item.name)
     avatar['live2d']['model_path'] = entry
+    avatar['live2d']['idle_animation'] = shared_motion
     cfg.save_characters(roles)
 
     with sync_playwright() as pw:
@@ -417,6 +440,13 @@ def test_home_restores_workshop_model_with_its_own_expressions(full_manager_app,
             assert shared_expression in [exp['File'] for exp in refs['Expressions']]
             assert page.evaluate('window.live2dManager.emotionMapping.expressions.happy') == [declared_expression]
             assert page.evaluate('async ref => (await fetch(window.live2dManager.resolveAssetPath(ref))).ok', declared_expression)
+            page.evaluate('window.restoreLive2DIdleAnimationOnMainPage()')
+            assert page.evaluate('window.live2dManager._userIdleAnimations') == [shared_motion]
+            assert page.evaluate('''ref => {
+                const manager = window.live2dManager.getCurrentModel().internalModel.motionManager;
+                const index = manager.definitions.PreviewAll.findIndex(motion => motion.File === ref);
+                return Boolean(manager.motionGroups.PreviewAll?.[index]);
+            }''', shared_motion)
         finally:
             browser.close()
 

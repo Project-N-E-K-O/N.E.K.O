@@ -53,7 +53,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse, JSONResponse
 import uvicorn
 from fastapi.templating import Jinja2Templates
-from utils.frontend_utils import _is_within, find_model_config_file
+from utils.frontend_utils import _is_within, find_model_config_file, find_workshop_directory_for_entry
 from services.model_workshop.catalog import find_models, find_model_directory
 from utils.live2d_model_refs import sanitize_emotion_mapping
 from utils.workshop_utils import create_workshop_static_files, get_default_workshop_folder
@@ -297,11 +297,14 @@ async def get_preferences():
     return _viewer_preferences_only(preferences)
 
 @app.get('/api/live2d/emotion_mapping/{model_name}')
-def get_emotion_mapping(model_name: str):
+def get_emotion_mapping(model_name: str, entry: str | None = None):
     """Get the emotion mapping config"""
     try:
         # Use find_model_directory to search static, user documents, and workshop directories
-        model_dir, _ = find_model_directory(model_name)
+        if entry is None:
+            model_dir, _ = find_model_directory(model_name)
+        else:
+            model_dir = find_workshop_directory_for_entry(model_name, entry)
         if not model_dir or not os.path.exists(model_dir):
             return JSONResponse(status_code=404, content={"success": False, "error": "模型目录不存在"})
         
@@ -310,7 +313,8 @@ def get_emotion_mapping(model_name: str):
         model_json_path = None
         model_dir_real = os.path.realpath(model_dir)
         escaped = False
-        for file in os.listdir(model_dir):
+        candidates = os.listdir(model_dir) if entry is None else [entry]
+        for file in candidates:
             if file.endswith('.model3.json'):
                 candidate = os.path.join(model_dir, file)
                 if _is_within(model_dir_real, os.path.realpath(candidate)):
@@ -377,7 +381,7 @@ def get_emotion_mapping(model_name: str):
 
         # Same output as the main server's route: references it would refuse are left out.
         emotion_mapping = sanitize_emotion_mapping(
-            emotion_mapping, os.path.dirname(model_json_path), model_dir_real
+            emotion_mapping, os.path.dirname(model_json_path), model_dir_real, workshop=entry is not None
         )
         return {"success": True, "config": emotion_mapping}
     except Exception as e:

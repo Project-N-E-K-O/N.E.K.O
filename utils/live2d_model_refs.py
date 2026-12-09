@@ -66,7 +66,15 @@ def is_unsafe_model_ref(file_path: str, config_dir: str, model_root_real: str, *
     return False
 
 
-def sanitize_emotion_mapping(mapping, config_dir: str, model_root_real: str) -> dict:
+def valid_emotion_ref(ref: str, section: str, config_dir: str, model_root_real: str, *, workshop: bool) -> bool:
+    """An exact Workshop entry can also map existing shared motions and expressions in its item."""
+    if workshop and workshop_relative_ref(ref).startswith('../'):
+        suffix = '.motion3.json' if section == 'motions' else '.exp3.json'
+        return ref.endswith(suffix) and workshop_ref_is_file(ref, config_dir, model_root_real)
+    return not is_unsafe_model_ref(ref, config_dir, model_root_real)
+
+
+def sanitize_emotion_mapping(mapping, config_dir: str, model_root_real: str, *, workshop: bool = False) -> dict:
     """
     Drop from a stored or derived emotion mapping everything the POST would refuse, so
     that what GET returns can always be posted back unchanged (the model manager edits
@@ -89,7 +97,7 @@ def sanitize_emotion_mapping(mapping, config_dir: str, model_root_real: str) -> 
                     files = []
                 cleaned[group] = [
                     f for f in files
-                    if isinstance(f, str) and not is_unsafe_model_ref(f, config_dir, model_root_real)
+                    if isinstance(f, str) and valid_emotion_ref(f, section, config_dir, model_root_real, workshop=workshop)
                 ]
         result[section] = cleaned
     return result

@@ -2410,7 +2410,7 @@ Live2DManager.prototype.syncEmotionMappingWithServer = async function(options = 
     const { replacePersistentOnly = true } = options;
     try {
         if (!this.modelName) return;
-        const resp = await fetch(`/api/live2d/emotion_mapping/${encodeURIComponent(this.modelName)}`);
+        const resp = await fetch(Live2DManager.emotionMappingUrl(this.modelName, this._lastLoadedModelPath));
         if (!resp.ok) return;
         const data = await resp.json();
         if (!data || !data.success || !data.config) return;

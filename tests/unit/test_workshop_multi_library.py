@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 import utils.config_manager as config_manager_module
+from app import monitor
 from app.main_server import workshop_runtime
 from main_routers import live2d_router, mmd_router, vrm_router
 from main_routers import workshop_router
@@ -722,6 +723,25 @@ def test_loaded_entry_lists_only_its_declared_shared_files(libraries, query):
         files = client.get("/api/live2d/model_files_by_id/200", params=query).json()
         assert files["expression_files"] == ["../Shared/happy.exp3.json", "../Shared/idle.exp3.json"]
         assert files["motion_files"] == ["../Shared/wave.motion3.json"]
+
+
+def test_main_and_monitor_read_persistent_expressions_from_the_loaded_library(libraries):
+    _write_model(libraries.a / "200" / "Default", "live2d", "Default")
+    item = libraries.b / "200"
+    entry = "Models/Selected.model3.json"
+    _write_model(item / "Models", "live2d", "Selected")
+    (item / "Shared").mkdir()
+    shared = "../Shared/smile.exp3.json"
+    (item / "Shared/smile.exp3.json").write_text("{}")
+    mapping = {"expressions": {"常驻": [shared, "../Shared/removed.exp3.json"]}}
+    (item / entry).write_text(json.dumps({"EmotionMapping": mapping}))
+    register_workshop_roots_from_items([{"installedFolder": str(item)}])
+    expected = {"success": True, "config": {"expressions": {"常驻": [shared]}}}
+    with _client(libraries, []) as client:
+        url = "/api/live2d/emotion_mapping/200"
+        assert client.get(url, params={"entry": entry}).json() == expected
+        assert monitor.get_emotion_mapping("200", entry) == expected
+        assert client.get(url, params={"entry": "Models/Missing.model3.json"}).status_code == 404
 
 
 def test_model_files_by_id_flat_item_is_unchanged(libraries):

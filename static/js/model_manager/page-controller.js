@@ -9608,6 +9608,11 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (persistentSelectBtn) persistentSelectBtn.disabled = false;
     }
 
+    // Keep each edit's read and write on the file actually loaded by the renderer.
+    function emotionMappingUrl(modelName = currentModelInfo.name) {
+        return Live2DManager.emotionMappingUrl(modelName, window.live2dManager?._lastLoadedModelPath);
+    }
+
     // 加载已配置的常驻表情
     async function loadPersistentExpressions() {
         const persistentList = document.getElementById('persistent-list');
@@ -9618,7 +9623,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         try {
             // 使用 RequestHelper 确保统一的错误处理和超时
-            const data = await RequestHelper.fetchJson(`/api/live2d/emotion_mapping/${encodeURIComponent(currentModelInfo.name)}`);
+            const data = await RequestHelper.fetchJson(emotionMappingUrl());
 
             if (data && data.success && data.config && data.config.expressions && data.config.expressions['常驻']) {
                 const persistentExpressions = data.config.expressions['常驻'];
@@ -9663,9 +9668,13 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         try {
             // 获取当前配置（使用 RequestHelper 确保统一的错误处理和超时）
-            const data = await RequestHelper.fetchJson(`/api/live2d/emotion_mapping/${encodeURIComponent(currentModelInfo.name)}`);
-
-            const currentConfig = data && data.success ? (data.config || { motions: {}, expressions: {} }) : { motions: {}, expressions: {} };
+            const mappingUrl = emotionMappingUrl();
+            const data = await RequestHelper.fetchJson(mappingUrl);
+            if (!data?.success || !data.config) {
+                showStatus(t('live2d.persistentExpressionAddFailed', '添加常驻表情失败'), 2000);
+                return;
+            }
+            const currentConfig = data.config;
 
             // 确保expressions对象存在
             if (!currentConfig.expressions) {
@@ -9689,7 +9698,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             // 保存配置（使用 RequestHelper 确保统一的错误处理和超时）
             const saveData = await RequestHelper.fetchJson(
-                `/api/live2d/emotion_mapping/${encodeURIComponent(currentModelInfo.name)}`,
+                mappingUrl,
                 {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
@@ -9728,7 +9737,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         try {
             // 使用 RequestHelper 确保统一的错误处理和超时
-            const data = await RequestHelper.fetchJson(`/api/live2d/emotion_mapping/${encodeURIComponent(currentModelInfo.name)}`);
+            const mappingUrl = emotionMappingUrl();
+            const data = await RequestHelper.fetchJson(mappingUrl);
 
             const currentConfig = data && data.success ? (data.config || { motions: {}, expressions: {} }) : { motions: {}, expressions: {} };
 
@@ -9739,7 +9749,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
                     // 使用 RequestHelper 确保统一的错误处理和超时
                     const saveData = await RequestHelper.fetchJson(
-                        `/api/live2d/emotion_mapping/${encodeURIComponent(currentModelInfo.name)}`,
+                        mappingUrl,
                         {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
@@ -9847,7 +9857,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         currentEmotionMapping = null;
         try {
             // 使用 RequestHelper 确保统一的错误处理和超时
-            const data = await RequestHelper.fetchJson(`/api/live2d/emotion_mapping/${encodeURIComponent(modelName)}`);
+            const data = await RequestHelper.fetchJson(emotionMappingUrl(modelName));
             if (data && data.success && data.config) {
                 currentEmotionMapping = data.config;
             } else {
