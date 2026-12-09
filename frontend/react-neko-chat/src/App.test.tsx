@@ -9888,6 +9888,10 @@ describe('compact composer behaviors kept from the design review', () => {
     const fire = (name: string, detail: Record<string, unknown>) => act(() => {
       window.dispatchEvent(new CustomEvent(name, { detail }));
     });
+    // 回复尾巴那边按这个事件认「条上现在是哪一轮的字幕」
+    const presented: Array<string | undefined> = [];
+    const notePresentation = (event: Event) => { presented.push((event as CustomEvent).detail?.turnId); };
+    window.addEventListener('neko-reply-tail-presentation', notePresentation);
     const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" onComposerSubmit={vi.fn()} />);
     // 她这一句字幕说完了（整轮还没收尾）：条上留着这句，带着这一轮的编号
     fire('neko-assistant-turn-start', { turnId: 'turn-caption-old', source: 'test' });
@@ -9896,6 +9900,7 @@ describe('compact composer behaviors kept from the design review', () => {
     await advance(2000);
     const captionNode = () => container.querySelector('.compact-chat-capsule-text');
     expect(captionNode()).toHaveAttribute('data-reply-tail-caption-turn-id', 'turn-caption-old');
+    expect(presented[presented.length - 1]).toBe('turn-caption-old');
     const input = screen.getByPlaceholderText('Type a message...');
     fireEvent.change(input, { target: { value: 'hi' } });
     await advance(0);
@@ -9905,6 +9910,9 @@ describe('compact composer behaviors kept from the design review', () => {
     // 等不到、条上换成了提示：回复尾巴不该再把这一行当成旧一轮的字幕
     expect(container.querySelector('.compact-chat-speech-wrap')?.textContent ?? '').not.toContain('这是她上一句旧话。');
     expect(captionNode()).not.toHaveAttribute('data-reply-tail-caption-turn-id');
+    // 也不再向回复尾巴认领旧一轮：迟到的尾巴改走历史里的原消息
+    expect(presented[presented.length - 1]).toBeUndefined();
+    window.removeEventListener('neko-reply-tail-presentation', notePresentation);
   });
 
   describe('a send whose result the host reports late', () => {

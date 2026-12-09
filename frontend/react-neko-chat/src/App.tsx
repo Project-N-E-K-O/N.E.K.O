@@ -1829,10 +1829,20 @@ function CompactChatApp({
     draftRef.current = visibleDraft;
   }, [visibleDraft]);
 
+  // 等她回复：发出去时记下当时条上是哪一轮（baselineTurn）。
+  // settled：等不到了（超时、这一轮她没出声就结束）——三个点收掉，但发送前那一轮的旧话照样不回来，换了新的一轮才清掉。
+  // id：这一次发送的编号，标「已停」时跟着保留，宿主晚到的发送结果按它认是不是同一次
+  const [compactAwaitingReply, setCompactAwaitingReply] = useState<{ id: number; baselineTurn: string; since: number; settled?: boolean } | null>(null);
+  const compactAwaitingReplySeqRef = useRef(0);
+  // 等不到她回了，条上还是发送前那一轮：旧话不回来，显示平时没话时的提示
+  const compactSpeechHidesOldTurn = !!compactAwaitingReply?.settled
+    && getCompactPreviewTurnKey(compactMessagePreview) === compactAwaitingReply.baselineTurn;
+
   useReplyTailPresentation(
     messages,
     chatSurfaceMode === 'compact',
-    compactMessagePreview?.turnId,
+    // 旧话藏起来时条上没有她那一轮的字幕：不认领，迟到的回复尾巴走历史里的原消息
+    compactSpeechHidesOldTurn ? undefined : compactMessagePreview?.turnId,
     compactCaptionState?.isEnded === true
       || (compactAssistantStreamingGap?.turnId === compactMessagePreview?.turnId
         && compactAssistantStreamingGap?.turnEnded === true),
@@ -4143,10 +4153,7 @@ function CompactChatApp({
   }, []);
 
   // ── 发出去以后：你的字往上淡出，她这一行直接出三个点（她上一句不回来），然后她的回复逐字出现 ──
-  // settled：等不到了（超时、这一轮她没出声就结束）——三个点收掉，但发送前那一轮的旧话照样不回来，换了新的一轮才清掉。
-  // id：这一次发送的编号，标「已停」时跟着保留，宿主晚到的发送结果按它认是不是同一次
-  const [compactAwaitingReply, setCompactAwaitingReply] = useState<{ id: number; baselineTurn: string; since: number; settled?: boolean } | null>(null);
-  const compactAwaitingReplySeqRef = useRef(0);
+  // （等她回复的状态 compactAwaitingReply 在前面、回复尾巴那里就要用）
   const [compactAfterSend, setCompactAfterSend] = useState(false);
   const compactAfterSendTimerRef = useRef<number | null>(null);
   // awaitReply: false 的（比如小游戏邀请的接受、拒绝）不是发出一句话：只挡误触，不出三个点等她回
@@ -4224,9 +4231,6 @@ function CompactChatApp({
 
   // ── 中间那一行：你在写显示你写的，没在写显示她说的 ──────────────────────
   const compactSpeechDots = !!compactAwaitingReply && !compactAwaitingReply.settled && !compactAfterSend;
-  // 等不到她回了，条上还是发送前那一轮：旧话不回来，显示平时没话时的提示
-  const compactSpeechHidesOldTurn = !!compactAwaitingReply?.settled
-    && getCompactPreviewTurnKey(compactMessagePreview) === compactAwaitingReply.baselineTurn;
   // 「她正在说」：三个点，或者这句的字还在流、还没按语音的节奏露完。
   // compactPreviewIsStreaming 是「留着她最后那句」的模式，说完以后也一直为真，单拿它当「正在说」的话，
   // 你打字时上沿那行小字永远不淡出。
