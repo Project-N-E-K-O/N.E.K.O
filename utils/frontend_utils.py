@@ -1360,11 +1360,17 @@ def _workshop_item_live2d_file(item_path: str, saved_entry: str | None = None) -
         return entries[saved_entry], False
     # Migration guessed <directory>/<directory>.model3.json for a name-only save.
     # Only a unique file in that directory identifies the saved model.
-    siblings = []
+    direct = []
+    nested = []
     for entry in entries:
         directory = entry.rpartition('/')[0]
+        leaf = directory.rpartition('/')[2]
         if directory and saved_entry == f"{directory}/{directory}.model3.json":
-            siblings.append(entry)
+            direct.append(entry)
+        elif leaf and saved_entry == f"{leaf}/{leaf}.model3.json":
+            nested.append(entry)
+    # Prefer the recorded directory. A nested basename alone must identify one file.
+    siblings = direct or nested
     if len(siblings) == 1:
         return entries[siblings[0]], siblings[0] == default
     return None, False
@@ -1387,6 +1393,20 @@ def _is_plain_item_id(item_id: str) -> bool:
     if os.path.splitdrive(item_id)[0]:
         return False
     return True
+
+
+def find_workshop_directory_for_entry(model_id: str, entry: str) -> str | None:
+    """Locate the exact loaded file in mount order, confined to its Workshop item."""
+    parts = entry.split('/')
+    if (not _is_plain_item_id(model_id) or not entry.endswith('.model3.json') or any(part in ('', '.', '..') for part in parts)
+            or any(char in entry for char in ('\\', ':', '\x00'))):
+        return None
+    for root in _resolve_workshop_search_dirs():
+        directory = os.path.join(root, model_id)
+        path = os.path.join(directory, *parts)
+        if _is_strictly_within(root, directory) and _is_strictly_within(directory, path) and os.path.isfile(path):
+            return directory
+    return None
 
 
 def find_workshop_item_by_id(item_id: str) -> tuple:
@@ -1488,6 +1508,13 @@ def resolve_workshop_live2d_binding(item_id: str, saved_entry: str | None = None
             logging.warning(f"未找到创意工坊物品ID: {item_id}")
             return None, False
         
+        if saved_entry and url_prefix == '/workshop':
+            # A second Steam library may be the one that serves the saved file.
+            # In that case the ID-only route still points at the first library's default.
+            exact_dir = find_workshop_directory_for_entry(item_id, saved_entry)
+            if exact_dir and not os.path.samefile(exact_dir, model_dir):
+                return f"/workshop/{item_id}/{saved_entry}", False
+
         # Same choice as the by-id config routes (see find_workshop_item_model_file).
         chosen, by_id = _workshop_item_live2d_file(model_dir, saved_entry)
         if chosen:

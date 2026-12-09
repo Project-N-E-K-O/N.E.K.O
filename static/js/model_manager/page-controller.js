@@ -2099,10 +2099,17 @@ document.addEventListener('DOMContentLoaded', async () => {
                     modelData.idle_animation = vrmIdleUrls;
                 }
             } else {
-                const inferredFolderName = extractLive2DFolderNameFromPath(
-                    (currentModelInfo && currentModelInfo.path) ? currentModelInfo.path : modelName
-                );
-                modelData.live2d = decodeMaybeUrlComponent(inferredFolderName || modelName);
+                // The selected catalog row can preview a different entry declared by its card.
+                // Keep the actual loaded URL intact, including escaped characters in the filename.
+                const preview = window.live2dManager?._lastLoadedModelPath;
+                const workshop = typeof preview === 'string' && preview.match(/^\/workshop\/(\d+)\/.+\.model3\.json$/);
+                if (workshop) {
+                    modelData.live2d = preview;
+                    itemId = workshop[1];
+                } else {
+                    const folder = extractLive2DFolderNameFromPath(currentModelInfo?.path || modelName);
+                    modelData.live2d = decodeMaybeUrlComponent(folder || modelName);
+                }
                 if (itemId != null && itemId !== '') {
                     modelData.item_id = itemId;
                     modelData.live2d_item_id = itemId;
@@ -7325,7 +7332,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             } else if (finalSteamId && finalSteamId !== 'undefined') {
                 apiUrl = `/api/live2d/model_files_by_id/${finalSteamId}`;
             } else {
-                apiUrl = `/api/live2d/model_files/${encodeURIComponent(modelName)}`;
+                // A restored non-default Workshop entry deliberately has no by-ID preview selection.
+                apiUrl = Live2DManager.workshopModelFilesUrl(modelInfo.path)
+                    || `/api/live2d/model_files/${encodeURIComponent(modelName)}`;
             }
 
             // 使用助手

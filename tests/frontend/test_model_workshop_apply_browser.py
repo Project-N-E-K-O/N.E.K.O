@@ -315,6 +315,49 @@ def test_full_manager_renders_imported_model_and_reopens_saved_binding(full_mana
                 browser.close()
 
 
+def test_manager_save_keeps_previewed_workshop_entry(full_manager_app, tmp_path, monkeypatch):
+    from playwright.sync_api import sync_playwright
+    from utils import frontend_utils
+
+    url, cfg, _ = full_manager_app
+    root = tmp_path / '4099310'
+    item = root / '200'
+    entry = '模型 B%20/mao_pro.model3.json'
+    shutil.copytree(ROOT / 'static/mao_pro', (item / entry).parent)
+    (item / 'A.model3.json').write_text('{}')  # Discovery stops at this root model.
+    (item / 'role.chara.json').write_text(json.dumps({'live2d': entry}))
+    monkeypatch.setattr(frontend_utils, '_resolve_workshop_search_dir', lambda: str(root))
+    monkeypatch.setattr(cfg, 'workshop_dir', root)
+    roles = cfg.load_characters()
+    avatar = roles['猫娘'][NAME]['_reserved']['avatar']
+    avatar.update(asset_source='steam_workshop', asset_source_id=item.name)
+    avatar['live2d']['model_path'] = entry
+    cfg.save_characters(roles)
+    selected = {'kind': 'live2d', 'url': '/workshop/200/' + quote(entry)}
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel='chromium')
+        try:
+            page = browser.new_page(viewport={'width': 1280, 'height': 900})
+            page.goto(url + '/model_manager?lanlan_name=' + quote(NAME))
+            page.wait_for_function(MODEL_READY, arg=selected, timeout=60000)
+            skip = page.locator('#neko-page-tutorial-skip-btn')
+            if skip.is_visible():
+                skip.click()
+            page.locator('#save-position-btn').click()
+            page.wait_for_function('window._modelManagerHasSaved === true')
+            saved = cfg.load_characters()['猫娘'][NAME]['_reserved']['avatar']
+            assert saved['live2d']['model_path'] == entry
+            assert saved['asset_source_id'] == item.name
+            # A later change to the card default must not replace the role's saved B on reopen.
+            (item / 'role.chara.json').write_text(json.dumps({'live2d': 'A.model3.json'}))
+            page.reload()
+            page.wait_for_function(MODEL_READY, arg=selected, timeout=60000)
+            assert page.evaluate('Live2DManager.workshopModelFilesUrl("/workshop/200/50% off/表情.model3.json")') == (
+                '/api/live2d/model_files_by_id/200?entry=50%25+off%2F%E8%A1%A8%E6%83%85.model3.json')
+        finally:
+            browser.close()
+
+
 def test_home_restores_workshop_model_with_its_own_expressions(full_manager_app, tmp_path, monkeypatch):
     from playwright.sync_api import sync_playwright
     from utils import frontend_utils

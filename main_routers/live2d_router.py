@@ -54,6 +54,7 @@ from utils.frontend_utils import (
     _is_strictly_within,
     _is_within,
     _resolve_workshop_search_dirs,
+    find_workshop_directory_for_entry,
     find_workshop_item_by_id,
     find_workshop_item_model_file,
     is_valid_live2d_model_name as _is_valid_live2d_model_name,
@@ -1570,20 +1571,6 @@ async def update_model_config_by_id(model_id: str, request: Request):
         return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 
 
-def _workshop_directory_for_entry(model_id: str, entry: str) -> str | None:
-    """Locate the exact loaded file in mount order, confined to its Workshop item."""
-    parts = entry.split('/')
-    if (not entry.endswith('.model3.json') or any(part in ('', '.', '..') for part in parts)
-            or any(char in entry for char in ('\\', ':', '\x00'))):
-        return None
-    for root in _workshop_url_roots():
-        directory = os.path.join(root, model_id)
-        path = os.path.join(directory, *parts)
-        if _is_strictly_within(root, directory) and _is_strictly_within(directory, path) and os.path.isfile(path):
-            return directory
-    return None
-
-
 def _include_shared_workshop_files(item_dir, entry, motion_files, expression_files):
     """Add existing sibling-directory assets declared by this entry without listing another model."""
     limits = FormatLimits()
@@ -1655,7 +1642,7 @@ def get_model_files_by_id(model_id: str, entry: str | None = None):
             if entry is None:
                 model_dir, url_prefix = find_workshop_item_by_id(model_id)
             else:
-                model_dir, url_prefix = _workshop_directory_for_entry(model_id, entry), '/workshop'
+                model_dir, url_prefix = find_workshop_directory_for_entry(model_id, entry), '/workshop'
             if model_dir and _is_live2d_search_root(model_dir):
                 model_dir = None
             logger.debug(f"通过model_id {model_id} 查找模型目录: {model_dir}")

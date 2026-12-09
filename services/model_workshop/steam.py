@@ -186,7 +186,8 @@ def _ready(state, folder):
 async def _check_catalog_item(item):
     # Recheck visibility and app membership via the configured Market; the browser supplies only an ID.
     url = get_market_api_url().rstrip("/") + "/api/v1/steam-models/" + item
-    async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
+    # Public Market requests use a direct connection without local service credentials.
+    async with httpx.AsyncClient(timeout=10, follow_redirects=False, trust_env=False, proxy=None) as client:
         response = await client.get(url)
         if response.status_code == 404:
             raise WorkshopError("model_market_invalid_selection")

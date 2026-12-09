@@ -2461,6 +2461,20 @@ Live2DManager.prototype._playIdleMotion = async function(motionManager) {
     }
 };
 
+// Resolve a rendered Workshop URL once for both the home page and the model manager.
+// Some older callers leave literal percent signs beside escaped UTF-8 filenames.
+Live2DManager.workshopModelFilesUrl = function(modelPath) {
+    if (typeof modelPath !== 'string' || !modelPath) return null;
+    let url;
+    try { url = new URL(modelPath, window.location.href); } catch (_) { return null; }
+    const match = url.origin === window.location.origin && url.pathname.match(/^\/workshop\/(\d+)\/(.+)$/);
+    if (!match) return null;
+    const entry = match[2].replace(/(?:%[0-9a-f]{2})+/gi, encoded => {
+        try { return decodeURIComponent(encoded); } catch (_) { return encoded; }
+    });
+    return `/api/live2d/model_files_by_id/${match[1]}?${new URLSearchParams({ entry })}`;
+};
+
 // 配置已加载的模型（私有方法，用于消除主路径和回退路径的重复代码）
 Live2DManager.prototype._configureLoadedModel = async function(model, modelPath, options, loadToken) {
     if (!this._isLoadTokenActive(loadToken)) return;
@@ -2641,14 +2655,8 @@ Live2DManager.prototype._configureLoadedModel = async function(model, modelPath,
             // model_manager 页面在加载前已手动注入；此处为 index 等其他页面补齐相同逻辑
             let verifiedExpressionBasenames = null;
             try {
-                const loadedUrl = new URL(typeof modelPath === 'string' ? modelPath : modelPath.url, window.location.href);
-                const workshop = loadedUrl.origin === window.location.origin && loadedUrl.pathname.match(/^\/workshop\/(\d+)\/(.+)$/);
-                let filesApiUrl = null;
-                if (workshop) {
-                    // A restored entry can differ from the item's current card default.
-                    const query = new URLSearchParams({ entry: decodeURIComponent(workshop[2]) });
-                    filesApiUrl = `/api/live2d/model_files_by_id/${workshop[1]}?${query}`;
-                } else if (this.modelName) {
+                let filesApiUrl = Live2DManager.workshopModelFilesUrl(typeof modelPath === 'string' ? modelPath : modelPath.url);
+                if (!filesApiUrl && this.modelName) {
                     filesApiUrl = `/api/live2d/model_files/${encodeURIComponent(this.modelName)}`;
                 }
                 if (filesApiUrl) {

@@ -44,9 +44,9 @@ async def test_subscription_through_real_character_save(application, owner, inst
     kind = "mmd" if format in ("pmx", "pmd") else format
     folder = installed(format)
     if kind == "vrm":
-        (folder / "测试 model/Avatar.vrm").rename(folder / "测试 model/100%20 Avatar.vrm")
+        (folder / "测试 model/Avatar.vrm").rename(folder / "测试 model/100%20 Avatar..v2.vrm")
     elif format == "pmd":
-        (folder / "测试 model/Models/Avatar.pmd").rename(folder / "测试 model/Models/100%20 Avatar.pmd")
+        (folder / "测试 model/Models/Avatar.pmd").rename(folder / "测试 model/Models/100%20 Avatar..v2.pmd")
     monkeypatch.setattr(config, "workshop_dir", folder.parent)
     samples = iter([None, (None, 12, 0, ""), (None, 12, 17, ""), None])
     checked = []
@@ -83,7 +83,7 @@ async def test_subscription_through_real_character_save(application, owner, inst
         elif kind == "vrm":
             from main_routers.config_router.page_config import _resolve_vrm_path
             stored = avatar[kind]["model_path"]
-            assert stored == f"/workshop/{ITEM}/测试 model/100%20 Avatar.vrm"
+            assert stored == f"/workshop/{ITEM}/测试 model/100%20 Avatar..v2.vrm"
             assert _resolve_vrm_path(stored, config, NAME) == row.result["url"]
         elif format == "pmx":
             assert avatar[kind]["model_path"] == f"/workshop/{ITEM}/测试 model/Models/Avatar.pmx"
@@ -326,6 +326,24 @@ async def test_migrated_directory_binding_restores_same_folder(
     expected = saved if exact_file_exists else multi_model_item
     assert model["path"] == f"/workshop/{ITEM}/" + quote(expected)
     assert model["item_id"] == (ITEM if declared_in_directory and not exact_file_exists else "")
+
+
+def test_migrated_nested_directory_requires_a_unique_match(tmp_path):
+    from utils.config_manager.reserved_schema import migrate_catgirl_reserved
+    from utils.frontend_utils import _workshop_item_live2d_file
+
+    profile = {"live2d": "Hiyori", "live2d_item_id": ITEM}
+    migrate_catgirl_reserved(profile)
+    saved = get_reserved(profile, "avatar", "live2d", "model_path")
+    assert saved == "Hiyori/Hiyori.model3.json"
+    model = tmp_path / "Models/Hiyori/avatar.model3.json"
+    model.parent.mkdir(parents=True)
+    model.touch()
+    assert _workshop_item_live2d_file(str(tmp_path), saved)[0] == str(model)
+    other = tmp_path / "Extras/Hiyori/other.model3.json"
+    other.parent.mkdir(parents=True)
+    other.touch()
+    assert _workshop_item_live2d_file(str(tmp_path), saved) == (None, False)
 
 
 def test_ambiguous_migrated_directory_defers_to_existing_name_lookup(multi_model_item, tmp_path):

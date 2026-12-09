@@ -336,9 +336,29 @@ def _find_live2d_model_catalog_entry(
     return None
 
 
+def _has_invalid_3d_model_path(path: str) -> bool:
+    if path.startswith("/workshop/"):
+        # Dots inside a Steam filename are ordinary characters; only a parent component traverses.
+        return ".." in unquote(path).replace("\\", "/").split("/")
+    return ".." in path
+
+
 def _resolve_live2d_model_binding(model_identifier: str, *, item_id: str = "") -> tuple[str, str, str]:
     normalized_model = str(model_identifier or "").strip().replace("\\", "/")
     normalized_item_id = str(item_id or "").strip()
+    workshop_url = re.fullmatch(r"/workshop/([0-9]+)/(.+\.model3\.json)", normalized_model)
+    if workshop_url:
+        # The manager sends the file it actually previewed. A catalog row for the
+        # same item may name another model, so never substitute it on an exact save.
+        selected_id, encoded_entry = workshop_url.groups()
+        entry = unquote(encoded_entry)
+        if ((normalized_item_id and selected_id != normalized_item_id)
+                or any(part in ("", ".", "..") for part in entry.split("/"))
+                or any(char in entry for char in ("\\", ":", "\x00"))):
+            raise WorkshopError("model_market_steam_changed")
+        require_url(get_config_manager(), normalized_model, for_binding=True)
+        return entry, selected_id, "steam_workshop"
+
     live2d_name = _derive_live2d_model_name(normalized_model)
 
     resolved_model_path = _normalize_live2d_catalog_path(normalized_model)
@@ -908,7 +928,7 @@ async def update_catgirl_l2d(name: str, request: Request):
                 vrm_model_str = str(vrm_model).strip()
                 if '://' in vrm_model_str or vrm_model_str.startswith('data:'):
                     return JSONResponse(content={'success': False, 'error': 'VRM模型路径不能包含URL方案'}, status_code=400)
-                if '..' in vrm_model_str:
+                if _has_invalid_3d_model_path(vrm_model_str):
                     return JSONResponse(content={'success': False, 'error': 'VRM模型路径不能包含路径遍历（..）'}, status_code=400)
                 allowed_prefixes = ['/user_vrm/', '/static/vrm/', '/workshop/']
                 if not any(vrm_model_str.startswith(prefix) for prefix in allowed_prefixes):
@@ -919,7 +939,7 @@ async def update_catgirl_l2d(name: str, request: Request):
                 mmd_model_str = str(mmd_model).strip()
                 if '://' in mmd_model_str or mmd_model_str.startswith('data:'):
                     return JSONResponse(content={'success': False, 'error': 'MMD模型路径不能包含URL方案'}, status_code=400)
-                if '..' in mmd_model_str:
+                if _has_invalid_3d_model_path(mmd_model_str):
                     return JSONResponse(content={'success': False, 'error': 'MMD模型路径不能包含路径遍历（..）'}, status_code=400)
                 allowed_mmd_prefixes = ['/user_mmd/', '/static/mmd/', '/workshop/']
                 if not any(mmd_model_str.startswith(prefix) for prefix in allowed_mmd_prefixes):

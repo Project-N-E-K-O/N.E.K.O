@@ -369,17 +369,6 @@ async def get_page_config(response: Response, lanlan_name: str = "", model_boot:
             logger.warning(f"角色 {target_name} 的Live3D模型路径均为空")
         else:
             # Live2D model: use existing behavior.
-            live2d = get_reserved(catgirl_config, 'avatar', 'live2d', 'model_path', default='yui-lolita/yui-lolita.model3.json', legacy_keys=('live2d',))
-            live2d_item_id = get_reserved(
-                catgirl_config,
-                'avatar',
-                'asset_source_id',
-                default='',
-                legacy_keys=('live2d_item_id', 'item_id'),
-            )
-            
-            logger.debug(f"获取页面配置 - 角色: {target_name}, Live2D模型: {live2d}, item_id: {live2d_item_id}")
-        
             # The catalog stays shared with the Live2D endpoint; its character
             # binding comes from the same registry that supplied the revision.
             # Looking up the name again can resolve a different profile after

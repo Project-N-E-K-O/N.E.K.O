@@ -685,6 +685,7 @@ async def test_workshop_resource_list_follows_loaded_entry_across_libraries(libr
     (item / "A %20/smile.exp3.json").write_text("{}")
     (item / "A %20/wave.motion3.json").write_text("{}")
     register_workshop_roots_from_items([{"installedFolder": str(item)}])
+    assert frontend_utils.resolve_workshop_live2d_binding("200", saved) == ("/workshop/200/" + saved, False)
     with _client(libraries, []) as client:
         url = "/api/live2d/model_files_by_id/200"
         assert client.get(url).json()["expression_files"] == ["happy.exp3.json"]
