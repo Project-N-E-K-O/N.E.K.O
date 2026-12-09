@@ -26,8 +26,15 @@ test('the first screen carries no consent words', async ({ page }) => {
   })
   await page.goto(`${PREVIEW_ORIGIN}/ui/`)
   await expect(page.locator('.power-home')).toBeVisible()
-  // The sidebar names the privacy page from the first-screen words.
-  await expect(page.getByRole('button', { name: 'Privacy', exact: true })).toBeVisible()
+  // The sidebar names the privacy page from the first-screen words once the
+  // Plugins parent group expands (without navigating or loading consent words).
+  const sidebar = page.locator('.sidebar')
+  const pluginsSubmenuToggle = sidebar.locator('[data-submenu-toggle="/plugins"]')
+  await expect(pluginsSubmenuToggle).toHaveAttribute('aria-expanded', 'false')
+  await pluginsSubmenuToggle.click()
+  await expect(pluginsSubmenuToggle).toHaveAttribute('aria-expanded', 'true')
+  const privacyButton = sidebar.getByRole('button', { name: 'Privacy', exact: true })
+  await expect(privacyButton).toBeVisible()
   const bodies = await Promise.all(scripts.map((response) => response.text()))
   // The page shows English; zh-CN is the fallback that always ships.
   for (const locale of ['en-US', 'zh-CN'] as const) {
@@ -43,7 +50,7 @@ test('the first screen carries no consent words', async ({ page }) => {
   await page.route('**/plugin-permissions/**', (route) =>
     route.fulfill({ status: 500, json: { detail: 'unavailable' } })
   )
-  await page.getByRole('button', { name: 'Privacy', exact: true }).click()
+  await privacyButton.click()
   await expect(
     page.getByRole('heading', { level: 1, name: allPluginConsentMessages['en-US'].privacy.title })
   ).toBeVisible()
