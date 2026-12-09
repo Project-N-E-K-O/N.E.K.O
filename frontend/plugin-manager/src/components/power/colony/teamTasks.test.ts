@@ -12,7 +12,7 @@ import ColonyTerritory from './ColonyTerritory.vue'
 import type { ColonyMember, Territory } from './ColonyTerritory.vue'
 import FamiliarColony from './FamiliarColony.vue'
 import { membersOf, ofTeam, teamCommissions, teamScope } from './teamScope'
-import { openBlockers, ownerCard, tally, tasksOf, tasksOwnedBy } from './teamTasks'
+import { openBlockers, ownerCard, standingOf, tally, tasksOf, tasksOfMember, tasksOfTeam } from './teamTasks'
 import { TEAM_TASK_MESSAGES } from './teamTaskWords'
 
 const api = vi.hoisted(() => ({
@@ -146,19 +146,56 @@ describe('what the pages work out of a team and its list', () => {
     expect(openBlockers(done[1], done)).toEqual([])
     // One it is blocked by that is not on the list holds nothing up.
     expect(openBlockers(task({ blocked_by: ['42'] }), three)).toEqual([])
-    expect(tally(done)).toEqual({ count: 3, doing: 0, done: 1 })
-    expect(tally(three)).toEqual({ count: 3, doing: 1, done: 0 })
-    expect(tasksOwnedBy('parser', three).map(item => item.id)).toEqual(['1'])
-    expect(tasksOwnedBy('', three)).toEqual([])
+    expect(tally(done)).toEqual({ count: 3, doing: 0, done: 1, stuck: 0 })
+    expect(tally(three)).toEqual({ count: 3, doing: 1, done: 0, stuck: 0 })
+    const parser = { name: 'parser', commission_id: 'k1' }
+    expect(tasksOfMember(parser, three, true).map(item => item.id)).toEqual(['1'])
+    // By name only while the list is known to be the team's.
+    expect(tasksOfMember(parser, three, false)).toEqual([])
+    expect(tasksOfMember({ name: '', commission_id: null }, three, true)).toEqual([])
   })
 
-  it('finds the card of the one that took a task by the name the host gives the members of a leader', () => {
+  it('tells how a part stands by what the host keeps of it, and by the status where it keeps nothing', () => {
+    const at = (team_state: string, over: Partial<TeamTask> = {}) => standingOf(task({ status: 'in_progress', metadata: { team_state }, ...over }))
+    expect(at('working')).toMatchObject({ word: 'teamTasks.statuses.in_progress', kind: 'doing', tag: 'primary' })
+    expect(at('handed_back')).toMatchObject({ word: 'power.home.states.landing', power: true, kind: 'doing' })
+    expect(at('landed', { status: 'completed' })).toMatchObject({ word: 'teamTasks.states.landed', kind: 'done', tag: 'success' })
+    expect(at('done', { status: 'completed' })).toMatchObject({ word: 'teamTasks.statuses.completed', kind: 'done' })
+    expect(at('not_landed')).toMatchObject({ word: 'power.home.states.unlanded', power: true, kind: 'stuck', tag: 'warning' })
+    expect(at('blocked')).toMatchObject({ word: 'teamTasks.states.blocked', kind: 'stuck', tag: 'warning' })
+    expect(at('failed')).toMatchObject({ word: 'teamTasks.states.failed', kind: 'stuck', tag: 'danger' })
+    expect(at('stopped')).toMatchObject({ word: 'teamTasks.states.stopped', kind: 'stuck', tag: 'info' })
+    // A state this page has no words for: by the status.
+    expect(at('rehearsing')).toMatchObject({ word: 'teamTasks.statuses.in_progress', kind: 'doing' })
+    expect(standingOf(task())).toMatchObject({ word: 'teamTasks.statuses.pending', kind: 'pending' })
+    expect(standingOf(task({ status: 'odd' }))).toMatchObject({ word: '', kind: 'pending' })
+    // What was stopped is neither being done nor through, and holds up what waits for it.
+    const stopped = [task({ id: '1', status: 'in_progress', metadata: { team_state: 'stopped' } }), task({ id: '2', blocked_by: ['1'] })]
+    expect(tally(stopped)).toEqual({ count: 2, doing: 0, done: 0, stuck: 1 })
+    expect(openBlockers(stopped[1]!, stopped)).toEqual(['1'])
+  })
+
+  it('tells a member\u2019s parts by its commission, and leaves another team\u2019s out of this one', () => {
+    const hosted = (id: string, member: string, owner: string) => task({ id, owner, metadata: { team_member: member, team_state: 'working' } })
+    const list = [hosted('1', 'k1', 'parser'), hosted('2', 'old1', 'parser'), task({ id: '3', owner: 'parser' }), task({ id: '4' })]
+    // The leader renamed the owner of its part: the commission tells it all the same.
+    const renamed = [{ ...list[0]!, owner: 'someone else' }]
+    expect(tasksOfMember({ name: 'parser', commission_id: 'k1' }, list, true).map(item => item.id)).toEqual(['1', '3'])
+    expect(tasksOfMember({ name: 'parser', commission_id: 'k1' }, renamed, false).map(item => item.id)).toEqual(['1'])
+    // An earlier team's part named the same is not this member's.
+    expect(tasksOfMember({ name: 'parser', commission_id: 'k9' }, list, false)).toEqual([])
+    expect(tasksOfTeam(list, new Set(['k1', 'k2'])).map(item => item.id)).toEqual(['1', '3', '4'])
+    expect(tasksOfTeam(list, new Set()).map(item => item.id)).toEqual(['1', '2', '3', '4'])
+  })
+
+  it('finds the card of the one that took a task by its commission, else by the name the host gives the members of a leader', () => {
     const cards = board().projects![0].members
-    expect(ownerCard('chart', cards[0], cards)?.id).toBe('kid2')
-    expect(ownerCard('nobody', cards[0], cards)).toBeUndefined()
-    expect(ownerCard('chart', undefined, cards)).toBeUndefined()
+    expect(ownerCard({ owner: 'chart' }, cards[0], cards)?.id).toBe('kid2')
+    expect(ownerCard({ owner: 'nobody' }, cards[0], cards)).toBeUndefined()
+    expect(ownerCard({ owner: 'chart' }, undefined, cards)).toBeUndefined()
     // Of another leader's, not.
-    expect(ownerCard('chart', { id: 'other', name: 'Blog' }, cards)).toBeUndefined()
+    expect(ownerCard({ owner: 'chart' }, { id: 'other', name: 'Blog' }, cards)).toBeUndefined()
+    expect(ownerCard({ owner: 'renamed', metadata: { team_member: 'k1' } }, cards[0], cards)?.id).toBe('kid1')
   })
 
   it('tells the entries of a team by the commissions of its leader and its members', () => {
@@ -286,6 +323,31 @@ describe('the list a team shares, under the colony', () => {
     expect(byTest('team-tasks-error')?.textContent).toBe(teamWords.unreadable)
   })
 
+  it('shows how each part stands as the host keeps it, why one was not merged, and leaves an earlier team\u2019s out', async () => {
+    const hosted = (id: string, owner: string, member: string, status: string, state: string, reason?: string) => task({
+      id, subject: `Part ${id}`, owner, status, metadata: { team_member: member, team_state: state, ...(reason ? { team_reason: reason } : {}) },
+    })
+    api.getTeamTasks.mockResolvedValue({
+      tasks: [
+        hosted('1', 'parser', 'k1', 'in_progress', 'not_landed', 'conflict'),
+        hosted('2', 'chart', 'k2', 'in_progress', 'stopped'),
+        hosted('3', 'parser', 'old1', 'completed', 'landed'),
+        hosted('4', 'chart', 'k2', 'in_progress', 'handed_back'),
+        task({ id: '5', subject: 'The leader\u2019s own', status: 'completed' }),
+      ],
+      more: 0, updated_at: 4,
+    })
+    await opened()
+    // The earlier team's part is not this one's.
+    expect(tasksShown()).toEqual(['1', '2', '4', '5'])
+    const row = (id: string) => byTest('team-tasks')!.querySelector(`[data-task="${id}"]`) as HTMLElement
+    expect(row('1').querySelector('.el-tag')?.textContent?.trim()).toBe(words.home.states.unlanded)
+    expect(row('1').querySelector('.meta')?.textContent).toBe(`parser · ${words.home.presets.worker} · ${words.trees.reasons.conflict}`)
+    expect(row('2').querySelector('.el-tag')?.textContent?.trim()).toBe(teamWords.states.stopped)
+    expect(row('4').querySelector('.el-tag')?.textContent?.trim()).toBe(words.home.states.landing)
+    expect(byTest('team-tasks-summary')?.textContent).toBe('4 in all · 1 in progress · 1 done · 2 stopped short')
+  })
+
   it('says how many tasks were left out', async () => {
     api.getTeamTasks.mockResolvedValue({ tasks: three, more: 4, updated_at: 1 })
     await opened()
@@ -341,65 +403,56 @@ describe('a team that was formed, in the list of what happened', () => {
     expect([...member('parser').querySelectorAll('[data-task]')].map(item => item.getAttribute('data-task'))).toEqual(['1'])
     expect([...member('chart').querySelectorAll('[data-task]')].map(item => item.getAttribute('data-task'))).toEqual(['2'])
     expect(member('chart').querySelector('.brief-text')?.textContent).toBe('One bar per month.')
-    // What nobody took is under its own heading.
-    expect([...member('').querySelectorAll('[data-task]')].map(item => item.getAttribute('data-task'))).toEqual(['3'])
+    // What nobody took is no member's: not under any of them.
+    expect(split.querySelector('[data-task="3"]')).toBeNull()
     expect(byTest('team-split-source')?.textContent?.trim()).toBe(teamWords.briefsNow)
     toggle.click()
-    await flush()
-    expect(byTest('team-split')).toBeNull()
+    // Gone once its way out has played: waited for, not timed.
+    await vi.waitFor(() => expect(byTest('team-split')).toBeNull(), { timeout: 2000 })
   })
 
-  it('reads the list once the board says it is the team’s, though the split was opened before', async () => {
+  it('tells the parts by name once the board says the list is the team\u2019s, though the split was opened before', async () => {
     let now: string | null = null
     const { state } = await mount(ActivityFeed, { entries: story, current: null, nameOf, teamNow: () => now })
     ;(byTest('team-split-toggle') as HTMLButtonElement).click()
     await flush()
-    expect(api.getTeamTasks).not.toHaveBeenCalled()
+    expect(api.getTeamTasks).toHaveBeenCalledTimes(1)
+    expect(byTest('team-split')?.querySelector('[data-task]')).toBeNull()
     expect(byTest('team-split-source')?.textContent?.trim()).toBe(teamWords.briefsGone)
     now = 'c1'
     state.props = { ...state.props, teamNow: () => now }
     await flush()
-    expect(api.getTeamTasks).toHaveBeenCalledWith('lead')
-    expect(byTest('team-split')?.querySelectorAll('[data-task]').length).toBe(3)
+    expect(byTest('team-split')?.querySelectorAll('[data-task]').length).toBe(2)
     expect(byTest('team-split-source')?.textContent?.trim()).toBe(teamWords.briefsNow)
+    expect(api.getTeamTasks).toHaveBeenCalledTimes(1)
   })
 
-  it('shows no answer to a read that was overtaken by a later one', async () => {
-    const answers: Array<(value: unknown) => void> = []
-    api.getTeamTasks.mockImplementation(() => new Promise(resolve => { answers.push(resolve) }))
-    const { state } = await mount(ActivityFeed, { entries: story, current: null, nameOf, teamNow: () => 'c1' })
-    ;(byTest('team-split-toggle') as HTMLButtonElement).click()
-    await flush()
-    // The leader was at another commission for a moment, and back: the list is read again.
-    state.props = { ...state.props, teamNow: () => 'c7' }
-    await flush()
-    state.props = { ...state.props, teamNow: () => 'c1' }
-    await flush()
-    expect(answers).toHaveLength(2)
-    answers[1]!({ tasks: three, more: 0, updated_at: 2 })
-    await flush()
-    // The first read comes back last, with what the list held before.
-    answers[0]!({ tasks: [three[0]], more: 0, updated_at: 1 })
-    await flush()
-    expect(byTest('team-split')?.querySelectorAll('[data-task]').length).toBe(3)
-    // And while the list is another commission's, nothing of it is shown, whenever its answer comes.
-    state.props = { ...state.props, teamNow: () => 'c7' }
-    await flush()
-    expect(byTest('team-split')?.querySelector('[data-task]')).toBeNull()
-    expect(byTest('team-split-source')?.textContent?.trim()).toBe(teamWords.briefsGone)
-  })
-
-  it('shows only who was in a team its leader is past, without the list of the commission it is at now', async () => {
+  it('shows only who was in a team its leader is past, unless the host keeps their parts on the list still', async () => {
     for (const teamNow of [(id: string) => (id === 'lead' ? 'c7' : null), () => null, undefined]) {
       await mount(ActivityFeed, { entries: story, current: null, nameOf, ...(teamNow ? { teamNow } : {}) })
       ;(byTest('team-split-toggle') as HTMLButtonElement).click()
       await flush()
-      expect(api.getTeamTasks).not.toHaveBeenCalled()
       expect(byTest('team-split')?.querySelectorAll('[data-member]').length).toBe(2)
       expect(byTest('team-split')?.querySelector('[data-task]')).toBeNull()
       expect(byTest('team-split-source')?.textContent?.trim()).toBe(teamWords.briefsGone)
       cleanup?.(); cleanup = undefined; document.body.innerHTML = ''
     }
+    // The leader's session stayed open: the host's parts of this team are on the list, beside a later team's.
+    api.getTeamTasks.mockResolvedValue({
+      tasks: [
+        task({ id: '7', subject: 'Parse it', owner: 'parser', status: 'completed', metadata: { team_member: 'k1', team_state: 'landed' } }),
+        task({ id: '8', subject: 'Parse the next one', owner: 'parser', status: 'in_progress', metadata: { team_member: 'k5', team_state: 'working' } }),
+      ],
+      more: 0, updated_at: 3,
+    })
+    await mount(ActivityFeed, { entries: story, current: null, nameOf, teamNow: () => 'c7' })
+    ;(byTest('team-split-toggle') as HTMLButtonElement).click()
+    await flush()
+    const parser = byTest('team-split')!.querySelector('[data-member="parser"]')!
+    expect([...parser.querySelectorAll('[data-task]')].map(item => item.getAttribute('data-task'))).toEqual(['7'])
+    expect(parser.textContent).toContain(teamWords.states.landed)
+    expect(byTest('team-split')!.querySelector('[data-member="chart"]')?.textContent).toContain(teamWords.noTask)
+    expect(byTest('team-split-source')?.textContent?.trim()).toBe(teamWords.briefsNow)
   })
 
   it('lists only what the team did and what was said to it, and everyone again when asked', async () => {

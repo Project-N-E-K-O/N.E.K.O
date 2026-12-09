@@ -776,7 +776,7 @@ const messages: PowerMessages = {
     title: '動態',
     split: '分工',
     splitHide: '收起分工',
-    onlyTeam: '只看 {name} 的隊伍',
+    onlyTeam: '只看{name}的隊伍',
     allTeams: '看全部',
     hint: '這裡的使魔之間發生過什麼，最新的在最下面。',
     loading: '正在讀取…',

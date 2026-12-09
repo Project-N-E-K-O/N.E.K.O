@@ -15,11 +15,11 @@
     </p>
     <p v-if="!list && failed" class="muted" role="status" data-testid="team-tasks-error">{{ tt('teamTasks.unreadable') }}</p>
     <p v-else-if="!list" class="muted">{{ t('power.activity.loading') }}</p>
-    <p v-else-if="!list.tasks.length" class="muted" data-testid="team-tasks-empty">{{ tt('teamTasks.empty') }}</p>
+    <p v-else-if="!shown.length" class="muted" data-testid="team-tasks-empty">{{ tt('teamTasks.empty') }}</p>
     <template v-else>
-      <p class="summary" data-testid="team-tasks-summary">{{ tt('teamTasks.summary', tally(list.tasks)) }}</p>
+      <p class="summary" data-testid="team-tasks-summary">{{ tt(counts.stuck ? 'teamTasks.summaryStuck' : 'teamTasks.summary', counts) }}</p>
       <ol class="rows">
-        <TeamTaskItem v-for="task in list.tasks" :key="task.id" :task="task" :tasks="list.tasks" :owner="ownerWord(task.owner)" />
+        <TeamTaskItem v-for="task in shown" :key="task.id" :task="task" :tasks="list.tasks" :owner="ownerWord(task)" />
       </ol>
       <p v-if="list.more" class="muted" data-testid="team-tasks-more">{{ tt('teamTasks.more', { count: list.more }) }}</p>
     </template>
@@ -30,19 +30,22 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getTeamTasks } from '@/api/console'
-import type { BoardCard, TeamTaskList } from '@/api/console'
+import type { BoardCard, TeamTask, TeamTaskList } from '@/api/console'
 import { familiarName } from '../powerFormat'
 import { clockTime } from './activity'
 import TeamTaskItem from './TeamTaskItem.vue'
-import { ownerCard, tally, tasksOf } from './teamTasks'
+import { ownerCard, tally, tasksOf, tasksOfTeam } from './teamTasks'
 import { useTeamTaskWords } from './teamTaskWords'
 
 /**
  * The list a leader shares with its team, as it stands now, read again every few seconds while it is shown.
- * `replayAt` is the moment the colony is replayed to, when it is: the list is not as it stood then, and
- * that is said above it.
+ * `memberCommissions` are the commissions of the team's members: what the host keeps on the list of
+ * another team the leader formed before is left out. `replayAt` is the moment the colony is replayed
+ * to, when it is: the list is not as it stood then, and that is said above it.
  */
-const props = defineProps<{ leader: BoardCard; members: BoardCard[]; title: string; replayAt: string | null }>()
+const props = defineProps<{
+  leader: BoardCard; members: BoardCard[]; memberCommissions: string[]; title: string; replayAt: string | null
+}>()
 const emit = defineEmits<{ close: [] }>()
 const { t, te } = useI18n()
 const tt = useTeamTaskWords()
@@ -56,13 +59,15 @@ let turn = 0
 let alive = true
 
 const updated = computed(() => (list.value?.updated_at ? clockTime(list.value.updated_at, true) : ''))
+const shown = computed(() => (list.value ? tasksOfTeam(list.value.tasks, new Set(props.memberCommissions)) : []))
+const counts = computed(() => tally(shown.value))
 
 /** The one that took a task: by the name the leader gave it, with what kind of familiar it is where that is known. */
-function ownerWord(owner: string): string {
-  if (!owner) return ''
-  const card = ownerCard(owner, props.leader, props.members)
+function ownerWord(task: TeamTask): string {
+  if (!task.owner) return ''
+  const card = ownerCard(task, props.leader, props.members)
   const kind = card ? familiarName(card, t, te) : ''
-  return kind && kind !== owner ? `${owner} · ${kind}` : owner
+  return kind && kind !== task.owner ? `${task.owner} · ${kind}` : task.owner
 }
 
 async function load() {

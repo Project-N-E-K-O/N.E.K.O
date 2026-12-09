@@ -557,6 +557,13 @@ def tree_of(trees: list[Tree], commission: Commission | None) -> Tree | None:
     return None
 
 
+# What the host keeps on a task of a team's list about the member whose part it is (``team_board.py``):
+# the commission of that member, how its part stands, and why what it changed was not merged. The only
+# keys of a task's metadata a page is given, and only as strings this long at most (ids and names).
+TEAM_TASK_METADATA_KEYS: tuple[str, ...] = ("team_member", "team_state", "team_reason")
+_TEAM_TASK_METADATA_MAX_CHARS = 128
+
+
 def read_team_tasks(path: Path) -> dict[str, Any]:
     """Return the task list a leader shares with its team, as the file ``path`` has it now. Blocking.
 
@@ -569,7 +576,10 @@ def read_team_tasks(path: Path) -> dict[str, Any]:
 
     ``{"tasks": [...], "more": int, "updated_at": float | None}``, each
     task ``{"id", "subject", "status", "owner", "blocked_by", "blocks",
-    "description", "description_cut"}`` in the order of their ids. At most
+    "description", "description_cut", "metadata"}`` in the order of their
+    ids. Of the metadata only what the host keeps of a team's member there
+    is given (``TEAM_TASK_METADATA_KEYS``: whose part it is, how it stands,
+    why it was not merged), each a short string; nothing else of it. At most
     ``TEAM_TASKS_MAX_ROWS`` are given, ``more`` counting those left out.
     The subject and the description are cut to ``TEAM_TASKS_SUBJECT_MAX_TOKENS``
     and ``TEAM_TASKS_DESCRIPTION_MAX_TOKENS``; ``description_cut`` says the
@@ -588,12 +598,21 @@ def read_team_tasks(path: Path) -> dict[str, Any]:
     most_bytes = int(settings.TEAM_TASKS_FILE_MAX_BYTES)
     try:
         # What is checked is what is read: the file is opened once, and it is the same regular
-        # file that was looked at without following a link (the tools replace it whole, and one
-        # put in its place between the look and the opening is not followed).
+        # file that was looked at without following a link (the tools replace it whole). Where
+        # the system has them, a link put in its place since is not followed at all, and a pipe
+        # put there does not hold the opening up; elsewhere, what was opened is told apart from
+        # what was looked at.
         seen = os.lstat(path)
         if not stat_module.S_ISREG(seen.st_mode):
             return nothing
-        with open(path, "rb") as file:
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        descriptor = os.open(path, flags)
+        try:
+            file = os.fdopen(descriptor, "rb")
+        except BaseException:
+            os.close(descriptor)
+            raise
+        with file:
             stat = os.fstat(file.fileno())
             if (stat.st_dev, stat.st_ino) != (seen.st_dev, seen.st_ino) or not stat_module.S_ISREG(stat.st_mode):
                 return nothing
@@ -617,6 +636,12 @@ def read_team_tasks(path: Path) -> dict[str, Any]:
     for item in listed[:most]:
         description = str(item.get("description") or "")
         shown = truncate_to_tokens(description, settings.TEAM_TASKS_DESCRIPTION_MAX_TOKENS)
+        kept = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+        metadata = {
+            key: kept[key]
+            for key in TEAM_TASK_METADATA_KEYS
+            if isinstance(kept.get(key), str) and 0 < len(kept[key]) <= _TEAM_TASK_METADATA_MAX_CHARS
+        }
         tasks.append(
             {
                 "id": item["id"],
@@ -627,6 +652,7 @@ def read_team_tasks(path: Path) -> dict[str, Any]:
                 "blocks": list(item["blocks"]),
                 "description": shown,
                 "description_cut": shown != description,
+                "metadata": metadata,
             }
         )
     return {"tasks": tasks, "more": max(0, len(listed) - most), "updated_at": stat.st_mtime}

@@ -6,22 +6,15 @@
           <span class="name">{{ member.name || kind(member.preset) }}</span>
           <span class="kind">{{ [member.name ? kind(member.preset) : '', member.writes ? tt('teamTasks.writes') : ''].filter(Boolean).join(' · ') }}</span>
         </p>
-        <ol v-if="current && list && owned(member.name).length" class="tasks">
-          <TeamTaskItem v-for="task in owned(member.name)" :key="task.id" :task="task" :tasks="list.tasks" />
+        <ol v-if="list && owned(member).length" class="tasks">
+          <TeamTaskItem v-for="task in owned(member)" :key="task.id" :task="task" :tasks="list.tasks" />
         </ol>
-        <p v-else-if="current && list" class="muted">{{ tt('teamTasks.noTask') }}</p>
-      </li>
-      <!-- What nobody of the team took yet is on the list all the same. -->
-      <li v-if="current && list && untaken.length" class="member" data-member="">
-        <p class="who"><span class="name">{{ tt('teamTasks.nobody') }}</span></p>
-        <ol class="tasks">
-          <TeamTaskItem v-for="task in untaken" :key="task.id" :task="task" :tasks="list.tasks" />
-        </ol>
+        <p v-else-if="list" class="muted">{{ tt('teamTasks.noTask') }}</p>
       </li>
     </ul>
     <div class="foot">
       <p class="muted" data-testid="team-split-source">
-        {{ !current ? tt('teamTasks.briefsGone') : list ? tt('teamTasks.briefsNow') : failed ? tt('teamTasks.unreadable') : t('power.activity.loading') }}
+        {{ !list ? (failed ? tt('teamTasks.unreadable') : t('power.activity.loading')) : !current && !anyOwned ? tt('teamTasks.briefsGone') : tt('teamTasks.briefsNow') }}
       </p>
       <el-button size="small" data-testid="team-only" :aria-pressed="only" @click="emit('only')">
         {{ only ? t('power.activity.allTeams') : tt('teamTasks.only') }}
@@ -31,19 +24,21 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getTeamTasks } from '@/api/console'
 import type { TeamTaskList, TimelineEntry } from '@/api/console'
 import TeamTaskItem from './TeamTaskItem.vue'
 import { membersOf } from './teamScope'
-import { tasksOf, tasksOwnedBy } from './teamTasks'
+import { tasksOf, tasksOfMember } from './teamTasks'
 import { useTeamTaskWords } from './teamTaskWords'
 
 /**
  * Who a team was formed with, as the entry that tells of it says, and what each took, as the
- * leader's list has it now. The list is the one of the commission the leader is at now
- * (`current`): of a team formed for an earlier one, only who was in it is shown.
+ * leader's list has it now. A member's tasks are those the host keeps as its own (by its
+ * commission), which stay on the list while the leader's session does; one the host keeps nothing
+ * of is the member's by its name only while the leader is still at the commission the team was
+ * formed for (`current`): later, the same name may be another team's.
  */
 const props = defineProps<{ entry: TimelineEntry; current: boolean; only: boolean }>()
 const emit = defineEmits<{ only: [] }>()
@@ -55,24 +50,18 @@ const list = ref<TeamTaskList | null>(null)
 const failed = ref(false)
 
 const kind = (preset: string) => (preset && te(`power.home.presets.${preset}`) ? t(`power.home.presets.${preset}`) : preset)
-const owned = (name: string) => (list.value ? tasksOwnedBy(name, list.value.tasks) : [])
-const untaken = computed(() => list.value?.tasks.filter(task => !task.owner) ?? [])
+const owned = (member: (typeof members.value)[number]) => (list.value ? tasksOfMember(member, list.value.tasks, props.current) : [])
+const anyOwned = computed(() => members.value.some(member => owned(member).length > 0))
 
-// Read once the list is this team's: the board that says so may come after the split was opened. An
-// answer to a read made before what was asked changed is not shown.
-let turn = 0
-watch(() => [props.current, props.entry.session_id] as const, async ([current, leader]) => {
-  const mine = ++turn
-  list.value = null
-  failed.value = false
-  if (!current || !leader) return
+// Read once, when opened: whether it is this team's is told task by task, and follows the board as it comes.
+onMounted(async () => {
+  if (!props.entry.session_id) return
   try {
-    const read = tasksOf(await getTeamTasks(leader))
-    if (mine === turn) list.value = read
+    list.value = tasksOf(await getTeamTasks(props.entry.session_id))
   } catch {
-    if (mine === turn) failed.value = true
+    failed.value = true
   }
-}, { immediate: true })
+})
 </script>
 
 <style scoped>

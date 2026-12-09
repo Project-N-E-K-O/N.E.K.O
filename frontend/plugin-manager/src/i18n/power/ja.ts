@@ -776,7 +776,7 @@ const messages: PowerMessages = {
     title: 'アクティビティ',
     split: '分担',
     splitHide: '分担を閉じる',
-    onlyTeam: '{name} のチームだけ表示中',
+    onlyTeam: '{name}のチームだけ表示中',
     allTeams: 'すべて表示',
     hint: 'ここの使い魔たちの間で起きたこと。新しいものほど下に表示されます。',
     loading: '読み込み中…',

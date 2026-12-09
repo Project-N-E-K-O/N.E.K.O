@@ -32,7 +32,7 @@ from tests.unit.nekopower.host_fakes import make_host
 
 TOKEN = "token-of-this-launch"
 HEADERS = {TOKEN_HEADER: TOKEN}
-TASK_KEYS = {"id", "subject", "status", "owner", "blocked_by", "blocks", "description", "description_cut"}
+TASK_KEYS = {"id", "subject", "status", "owner", "blocked_by", "blocks", "description", "description_cut", "metadata"}
 NOTHING = {"tasks": [], "more": 0, "updated_at": None}
 
 
@@ -72,8 +72,30 @@ def test_the_tasks_come_in_the_order_of_their_ids_with_what_a_page_shows_of_each
     assert (second["status"], second["owner"], second["blocked_by"], second["blocks"]) == ("pending", "", ["1"], ["3"])
     assert (third["blocked_by"], third["description"]) == (["1", "2"], "")
     assert not any(task["description_cut"] for task in found["tasks"])
-    # Nothing of the metadata the tools keep, nor how far the ids went.
-    assert "metadata" not in first and "active_form" not in first
+    # Nothing of what the tools keep besides, nor how far the ids went.
+    assert first["metadata"] == {} and "active_form" not in first
+
+
+def test_of_the_metadata_only_what_the_host_keeps_of_a_member_is_given(tmp_path):
+    path = tmp_path / TASKS_FILENAME
+    store = _board(path)
+    store.create(
+        subject="Write the parser",
+        owner="parser",
+        metadata={
+            "team_member": "c-parser", "team_state": "not_landed", "team_reason": "conflict",
+            "notes": "a member's own note", "plan": {"steps": 3},
+        },
+    )
+    store.create(subject="Odd ones", metadata={"team_member": 42, "team_state": "", "team_reason": "x" * 129})
+    store.create(subject="Leader's own")
+
+    hosted, odd, own = read_team_tasks(path)["tasks"]
+
+    assert hosted["metadata"] == {"team_member": "c-parser", "team_state": "not_landed", "team_reason": "conflict"}
+    # Not a string, empty, or longer than an id or a name is: left out.
+    assert odd["metadata"] == {}
+    assert own["metadata"] == {}
 
 
 def test_a_list_that_is_not_there_or_is_empty_has_no_tasks(tmp_path):
@@ -154,6 +176,21 @@ def test_a_pipe_where_the_list_would_be_is_not_opened(tmp_path):
     os.mkfifo(path)
 
     # Opening it would wait for a writer that never comes.
+    assert read_team_tasks(path) == NOTHING
+
+
+@pytest.mark.skipif(not hasattr(os, "O_NOFOLLOW"), reason="links are told apart by the file they lead to here")
+def test_a_link_put_in_place_after_it_was_looked_at_is_not_followed(tmp_path, monkeypatch):
+    from nekopower.host import board
+
+    elsewhere = tmp_path / "elsewhere.json"
+    _three(elsewhere)
+    path = tmp_path / TASKS_FILENAME
+    os.symlink(elsewhere, path)
+    looked = board.os.lstat
+    # Looked at, it was the very file the link now leads to.
+    monkeypatch.setattr(board.os, "lstat", lambda where: looked(elsewhere) if Path(where) == path else looked(where))
+
     assert read_team_tasks(path) == NOTHING
 
 

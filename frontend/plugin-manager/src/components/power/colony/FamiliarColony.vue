@@ -63,7 +63,7 @@
       <Transition name="team-tasks">
         <TeamTaskPanel
           v-if="teamLeader"
-          :leader="teamLeader" :members="teamMembers" :title="nameOfCard(teamLeader)" :replay-at="replayAt"
+          :leader="teamLeader" :members="teamMembers" :member-commissions="teamMemberCommissions" :title="nameOfCard(teamLeader)" :replay-at="replayAt"
           @close="shownTeam = null"
         />
       </Transition>
@@ -126,6 +126,7 @@ import { createPendingEditToken, enqueueHostLayoutSave, readPendingHostEdits, wr
 import type { PendingHostEdit, Spot } from './layout'
 import { BESIDE_KEY, useBesideAsks } from './useBesideAsks'
 import { TeamTaskPanel } from './teamLazy'
+import { teamCommissions } from './teamScope'
 import { useBoard } from './useBoard'
 import { KEPT_ENTRIES, useTimeline } from './useTimeline'
 
@@ -312,6 +313,15 @@ const momentLabel = computed(() => {
 const shownTeam = ref<{ team: string; leader: string } | null>(null)
 const teamLeader = computed(() => (shownTeam.value ? byId.value.get(shownTeam.value.leader) : undefined))
 const teamMembers = computed(() => cards.value.filter(card => card.parent === shownTeam.value?.leader))
+// The commissions of the team's members: those every team formed for its commission named, and those of the ones on the board.
+const teamMemberCommissions = computed(() => {
+  const team = shownTeam.value?.team
+  if (!team) return []
+  const found = teamCommissions(entries.value, team)
+  found.delete(team)
+  for (const card of cards.value) if (card.team === team && !card.leader && card.commission?.id) found.add(card.commission.id)
+  return [...found]
+})
 // The moment replayed, when one is: the list is as it stands now all the same, and says so.
 const replayAt = computed(() => {
   const entry = position.value === null ? undefined : entries.value[position.value]

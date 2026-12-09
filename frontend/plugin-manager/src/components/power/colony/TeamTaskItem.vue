@@ -1,10 +1,10 @@
 <template>
-  <li class="task" :data-task="task.id" :data-status="task.status">
+  <li class="task" :data-task="task.id" :data-status="task.status" :data-kind="standing.kind">
     <span class="num">#{{ task.id }}</span>
     <div class="body">
       <div class="line">
         <span class="subject">{{ task.subject }}</span>
-        <el-tag size="small" :type="TAGS[task.status] ?? 'info'" disable-transitions>{{ statusWord }}</el-tag>
+        <el-tag size="small" :type="standing.tag" disable-transitions>{{ statusWord }}</el-tag>
       </div>
       <p v-if="meta" class="meta">{{ meta }}</p>
       <!-- The brief is read when it is wanted: a team's list may hold long ones. -->
@@ -21,25 +21,32 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import { useI18n } from 'vue-i18n'
 import type { TeamTask } from '@/api/console'
-import { openBlockers } from './teamTasks'
+import { openBlockers, standingOf } from './teamTasks'
 import { injectTeamTaskWords } from './teamTaskWords'
 
 /**
- * One task of the list a leader shares with its team: what it is, how it stands, who took it,
- * what it waits for, and the brief, folded. `owner` is how the one that took it is named; left
- * out where the task is shown under that one already.
+ * One task of the list a leader shares with its team: what it is, how it stands (and why it was not
+ * merged, where it was not), who took it, what it waits for, and the brief, folded. `owner` is how the
+ * one that took it is named; left out where the task is shown under that one already.
  */
 const props = defineProps<{ task: TeamTask; tasks: TeamTask[]; owner?: string }>()
+const { t, te } = useI18n()
 const tt = injectTeamTaskWords()
 
-const TAGS: Record<string, 'primary' | 'success' | 'info'> = { in_progress: 'primary', completed: 'success', pending: 'info' }
-
-const statusWord = computed(() => (props.task.status in TAGS ? tt(`teamTasks.statuses.${props.task.status}`) : props.task.status))
+const standing = computed(() => standingOf(props.task))
+const statusWord = computed(() => {
+  const { word, power } = standing.value
+  if (!word) return props.task.metadata?.team_state || props.task.status
+  return power ? t(word) : tt(word)
+})
 const meta = computed(() => {
   const parts: string[] = []
   if (props.owner !== undefined) parts.push(props.owner || tt('teamTasks.nobody'))
-  if (props.task.status === 'pending') {
+  const reason = props.task.metadata?.team_state === 'not_landed' ? props.task.metadata.team_reason : ''
+  if (reason) parts.push(te(`power.trees.reasons.${reason}`) ? t(`power.trees.reasons.${reason}`) : reason)
+  if (standing.value.kind === 'pending') {
     const waits = openBlockers(props.task, props.tasks)
     parts.push(waits.length ? tt('teamTasks.waitsFor', { ids: waits.map(id => `#${id}`).join(' ') }) : tt('teamTasks.ready'))
   }
@@ -55,7 +62,7 @@ const meta = computed(() => {
 .line { display: flex; align-items: baseline; gap: var(--nk-s-2); }
 .subject { flex: 1; min-width: 0; font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); color: var(--nk-ink); overflow-wrap: anywhere; }
 .line :deep(.el-tag) { flex: none; }
-[data-status="completed"] .subject { color: var(--nk-ink-2); }
+[data-kind="done"] .subject { color: var(--nk-ink-2); }
 .meta { margin: 0; font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); color: var(--nk-ink-2); }
 .brief { margin-top: 2px; interpolate-size: allow-keywords; }
 .brief summary {

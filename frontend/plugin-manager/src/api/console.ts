@@ -824,6 +824,12 @@ export interface TeamTask {
   description: string
   /** True when the description is longer than the host gives: only its beginning is here. */
   description_cut: boolean
+  /**
+   * What the host keeps of the member whose part a task is, on the tasks it put there when the team was
+   * formed: that member's commission, how its part stands (finer than `status`: handed back, merged, not
+   * merged, stuck, failed, stopped), and why it was not merged. Absent on tasks the leader or a member wrote.
+   */
+  metadata?: { team_member?: string; team_state?: string; team_reason?: string }
 }
 
 /**
