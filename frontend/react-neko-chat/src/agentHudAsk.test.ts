@@ -923,16 +923,16 @@ describe('the task HUD around its edges', () => {
     expect(frame().style.display).toBe('flex');
   });
 
-  it('sets its drawing up on a frame left without one', () => {
+  it('sets its drawing up on a frame left without one, at the next update of the tasks', () => {
     const view = window.NekoHudView;
     delete window.NekoHudView;
-    hud.createAgentTaskHUD();
+    show([task('c1')]);
     expect(frame()).not.toBeNull();
     expect(hud._view).toBeFalsy();
     window.NekoHudView = view;
-    expect(hud.createAgentTaskHUD()).toBe(frame());
-    expect(hud._view).toBeTruthy();
+    // Nothing asks for the HUD to be made again: the next update of the tasks does it.
     show([task('c1')]);
+    expect(hud._view).toBeTruthy();
     expect(card('c1')).not.toBeNull();
   });
 

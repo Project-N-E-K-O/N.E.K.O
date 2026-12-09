@@ -1449,7 +1449,8 @@ window.AgentHUD.showAgentTaskHUD = function (options = {}) {
     }
 
     let hud = document.getElementById('agent-task-hud');
-    if (!hud) {
+    // 外框在、画面没建成（上次脚本还没到、建的时候出错）：createAgentTaskHUD 会补建
+    if (!hud || !this._view) {
         hud = this.createAgentTaskHUD();
     }
     if (!hud) return;
@@ -1653,8 +1654,8 @@ window.AgentHUD._doUpdateAgentTaskHUD = function () {
     const tasksData = this._latestTasksData;
     if (!tasksData) return;
 
-    if (!document.getElementById('agent-task-hud')) {
-        // HUD not yet created — create it now so incoming tasks can render
+    if (!document.getElementById('agent-task-hud') || !this._view) {
+        // HUD not yet created (or its frame was left without a view) — create it now so incoming tasks can render
         if (typeof window.AgentHUD.createAgentTaskHUD === 'function') {
             window.AgentHUD.createAgentTaskHUD();
         }
