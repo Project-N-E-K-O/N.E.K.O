@@ -4,7 +4,7 @@
 
 规矩本身只在总纲 `docs/design/ui-overhaul/00-design-language.md` 里有一份，这里不抄条文，只写「出过什么事、对应总纲哪一节、该怎么做」。这里的说法和总纲对不上时，以总纲为准，并把这里改掉。
 
-每条三段：**现象**（出了什么事）、**为什么错**（指到总纲的哪一节）、**正确做法**。各条「正确做法」里要求的过渡、移动、变形，系统开了「减少动效」时都照总纲 3.4 第 6 条不播、直接到位，不再逐条重复。
+每条三段：**现象**（出了什么事）、**为什么错**（指到总纲的哪一节）、**正确做法**。各条「正确做法」里要求的过渡、移动、变形，系统开了「减少动效」时都照总纲 3.4 第 6 条不播、直接到位；有几条里另外点了一句，没点的也一样。
 
 ## 记号和控件
 
@@ -266,6 +266,6 @@
 - 正确做法：计数器 `let motifMaskSeq = 0` 放普通 `<script lang="ts">` 的模块作用域，`maskId` 在 `<script setup lang="ts">` 里给每个实例单独生成。不要直接换成 Vue 3.5 的 `useId()`：它只保证同一个 Vue 应用里不重号，一页上有几个应用时会撞（现有单测就是两次 `createApp` 各挂一个）；真要用，得给每个应用设不同的 `app.config.idPrefix`。单测同时挂两个实例，断言两个 `maskId` 不同、各自的 `mask="url(#…)"` 指向自己的蒙版（`PluginCardMotif.test.ts` 里已有这一条）。
 
 **在懒加载页里新加 `@element-plus/icons-vue` 图标，首屏脚本超了预算**
-- 现象：#4664 只在懒加载的 `PluginList.vue` 里换上 5 个新图标（合计约 2.7 KB），PR 上没有红；合进 `main` 以后，叠上 #4662 已经涨上去的体积，插件管理页首屏脚本到了 966,785 B，超过 `payload-budget.e2e.ts` 的上限 966,000 B（issue #4667，#4669 修）。
+- 现象：#4664 只在懒加载的 `PluginList.vue` 里换上 5 个新图标（合计约 2.7 KB），PR 上没有红；合进 `main` 以后，叠上 #4662 已经涨上去的体积，插件管理页首屏脚本到了 966,785 B，超过 `payload-budget.e2e.ts` 当时的上限 966,000 B（issue #4667，#4669 修；之后上限调到 972,000 B，以测试文件里的数为准）。
 - 为什么错：`@element-plus/icons-vue` 只有一个打包好的入口 `dist/index.js`，所有图标都在这一个模块里。打包时这个模块落在首屏也要加载的共享 chunk 里（这次是 `message-*.js`），后加的图标哪怕只有懒加载页在用，也跟着算进首屏。
 - 正确做法：在 `frontend/plugin-manager/` 里增改 Element Plus 图标后，先合上最新的 `origin/main`，再 `npm run build-only` 后跑 `npx playwright test --config playwright.boot.config.ts src/e2e/payload-budget.e2e.ts`，确认没超（为什么 PR 上的检查拦不住，见「CI 和 PR 描述」一节）。只是小装饰的，优先用已经在用的图标，或者内联一个小 SVG。
