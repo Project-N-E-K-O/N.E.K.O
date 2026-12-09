@@ -29,6 +29,7 @@ const api = vi.hoisted(() => ({
   getLibrary: vi.fn(async () => ({ familiars: [], total: 0 })), getResume: vi.fn(async () => null),
   getTranscript: vi.fn(), searchTranscript: vi.fn(), getSessionUsage: vi.fn(),
   listWorktrees: vi.fn(), landWorktree: vi.fn(), discardWorktree: vi.fn(), keepWorktree: vi.fn(), openWorktree: vi.fn(), repairWorktreePr: vi.fn(),
+  setWorktreePrAutoRepair: vi.fn(),
   getLanding: vi.fn(), setLanding: vi.fn(), getTemplates: vi.fn(), addMember: vi.fn(), giveLeader: vi.fn(), listCommissions: vi.fn(),
   consoleErrorCode: (error: unknown) => (error as { code?: string })?.code ?? null,
 }))
@@ -324,6 +325,29 @@ describe('the worktrees of a project that wait for the user', () => {
     state.props = { project: 'App', refresh: 'r2' }
     await flush()
     expect(api.listWorktrees).toHaveBeenCalledTimes(2)
+  })
+
+  it('lets the user enable and disable automatic repair for a tracked PR', async () => {
+    const reviewing = tree({
+      state: 'pr_open', reason: '', pr_url: 'https://github.com/example/app/pull/9',
+      pr_target: { remote: 'origin', base_branch: 'main', repository: 'github.com/example/app' },
+    })
+    let enabled = false
+    api.listWorktrees.mockImplementation(async () => ({ worktrees: [{ ...reviewing, pr_auto_repair: enabled }] }))
+    api.setWorktreePrAutoRepair.mockImplementation(async (_id: string, value: boolean) => {
+      enabled = value
+      return { success: true }
+    })
+    await mount(ProjectTrees, { project: 'App' })
+    expect(byTest('tree-auto-repair-pr')?.getAttribute('aria-pressed')).toBe('false')
+    await click(byTest('tree-auto-repair-pr'))
+    expect(api.setWorktreePrAutoRepair).toHaveBeenCalledWith(reviewing.id, true)
+    expect(byTest('tree-auto-repair-pr')?.getAttribute('aria-pressed')).toBe('true')
+    await click(byTest('tree-auto-repair-pr'))
+    expect(api.setWorktreePrAutoRepair).toHaveBeenCalledWith(reviewing.id, false)
+    expect(byTest('tree-auto-repair-pr')?.getAttribute('aria-pressed')).toBe('false')
+    expect(api.repairWorktreePr).not.toHaveBeenCalled()
+    expect(api.landWorktree).not.toHaveBeenCalled()
   })
 
   it.each([

@@ -472,6 +472,114 @@
         });
     }
 
+    // 同张卡片里的几行档位（.nk-setrow--track .nk-track）：按当前语言实际渲染宽度同步步距（--nk-track-step）和末档右距（--nk-track-end）。
+    // 这样不管哪一种语言的译文长短不同：
+    //   1. 末档常见短语（如英文 Breathing orb、西文 Esfera respirante）不会被卡死在 64px 硬折成两行；
+    //   2. 同一张卡里各行档位共用同一列步距和末档位置，最右圆点及向左对应的各列圆点（含二选一的左星）严丝合缝竖向对齐；
+    //   3. 遇到极长多词译文（如俄文 Без ограничений (VSync)）时按上限封顶，自然折成居中两行而不撑爆卡片。
+    const TRACK_MIN_STEP = 64;
+    const TRACK_MIN_END = 32;
+    const TRACK_MAX_END = 64;
+    const TRACK_PAD = 16;
+    const TRACK_SAFETY = 2;
+    function fitTracks(scope) {
+        if (!scope || !document.body) return;
+        const cards = new Set();
+        if (scope.classList && scope.classList.contains('nk-groupcard')) {
+            cards.add(scope);
+        } else {
+            const enclosing = typeof scope.closest === 'function' ? scope.closest('.nk-groupcard') : null;
+            if (enclosing) cards.add(enclosing);
+            if (typeof scope.querySelectorAll === 'function') {
+                scope.querySelectorAll('.nk-groupcard').forEach((card) => cards.add(card));
+            }
+        }
+        cards.forEach((card) => {
+            if (!card.isConnected || card.getClientRects().length === 0) return;
+            const visible = [];
+            card.querySelectorAll('.nk-setrow--track .nk-track').forEach((track) => {
+                const row = track.closest('.nk-setrow--track');
+                if (!row || track.getClientRects().length === 0 || row.getClientRects().length === 0) return;
+                const stops = Array.from(track.querySelectorAll(':scope > button')).filter((btn) => btn.getClientRects().length > 0);
+                if (stops.length < 2) return;
+                const ctl = track.closest('.nk-setrow__ctl');
+                const rowStyle = getComputedStyle(row);
+                const rowPadX = (parseFloat(rowStyle.paddingLeft) || 0) + (parseFloat(rowStyle.paddingRight) || 0);
+                let availW = Math.floor(row.clientWidth - rowPadX);
+                if (ctl) {
+                    const val = ctl.querySelector(':scope > .nk-setrow__value');
+                    if (val && val.getClientRects().length > 0) {
+                        availW -= Math.ceil(val.getBoundingClientRect().width) + 12;
+                    }
+                }
+                if (availW <= 0) return;
+                visible.push({ track, row, stops, availW });
+            });
+            if (!visible.length) return;
+
+            const probe = document.createElement('span');
+            probe.setAttribute('aria-hidden', 'true');
+            probe.style.cssText = 'position:fixed;left:-99999px;top:0;visibility:hidden;pointer-events:none;margin:0;padding:0;border:0;box-sizing:border-box;font-weight:500;';
+            card.appendChild(probe);
+            const measured = [];
+            try {
+                visible.forEach((entry) => {
+                    const style = getComputedStyle(entry.stops[0]);
+                    probe.style.fontFamily = style.fontFamily;
+                    probe.style.fontSize = style.fontSize;
+                    probe.style.fontStyle = style.fontStyle;
+                    probe.style.lineHeight = style.lineHeight;
+                    probe.style.letterSpacing = style.letterSpacing;
+                    const single = [];
+                    const min = [];
+                    entry.stops.forEach((stop) => {
+                        const label = stop.querySelector('span') || stop;
+                        const text = (label.textContent || '').trim();
+                        probe.textContent = text;
+                        probe.style.whiteSpace = 'nowrap';
+                        probe.style.width = 'max-content';
+                        single.push(probe.getBoundingClientRect().width);
+                        probe.style.whiteSpace = 'normal';
+                        probe.style.width = 'min-content';
+                        min.push(probe.getBoundingClientRect().width);
+                    });
+                    measured.push({ track: entry.track, n: entry.stops.length, availW: entry.availW, single, min });
+                });
+            } finally {
+                probe.remove();
+            }
+
+            let cardEnd = TRACK_MIN_END;
+            let cardStep = TRACK_MIN_STEP;
+            const maxLabelCap = TRACK_MAX_END * 2 + TRACK_PAD;
+            measured.forEach((item) => {
+                const last = item.n - 1;
+                const needEnd = Math.min(TRACK_MAX_END, Math.max(TRACK_MIN_END, Math.ceil((item.single[last] + TRACK_SAFETY) / 2)));
+                if (needEnd > cardEnd) cardEnd = needEnd;
+                for (let i = 0; i < item.n; i += 1) {
+                    const minCol = Math.ceil(item.min[i] + TRACK_PAD + TRACK_SAFETY);
+                    const fullCol = Math.ceil(item.single[i] + TRACK_PAD + TRACK_SAFETY);
+                    const needCol = i === last
+                        ? Math.max(minCol, needEnd * 2)
+                        : Math.min(fullCol, Math.max(minCol, maxLabelCap));
+                    if (needCol > cardStep) cardStep = needCol;
+                }
+            });
+            if (cardStep < cardEnd * 2) cardStep = cardEnd * 2;
+            const maxAffordable = Math.min(...measured.map((item) => Math.floor(item.availW / item.n)));
+            if (maxAffordable > 0 && cardStep > maxAffordable) {
+                cardStep = maxAffordable;
+                cardEnd = Math.min(cardEnd, Math.floor(cardStep / 2));
+                if (cardStep >= TRACK_MIN_STEP && cardEnd < TRACK_MIN_END) cardEnd = TRACK_MIN_END;
+            }
+            measured.forEach((item) => {
+                item.track.style.setProperty('--nk-track-step', `${cardStep}px`);
+                item.track.style.setProperty('--nk-track-end', `${cardEnd}px`);
+                item.track.setAttribute('data-nk-fitted', 'true');
+            });
+        });
+    }
+
     // ── 一行放不下的文字 ────────────────────────────────────
     // 设备名、窗口标题这类长短不定的字：只占一行，放不下用省略号截断，鼠标移上去（或键盘聚焦）时滚动着把后半截露出来，
     // 移开回到开头。不许自由折行：一行变两行会把整个面板的排版顶乱。
@@ -1875,6 +1983,12 @@
             head.setAttribute('aria-expanded', open ? 'true' : 'false');
             root.setAttribute('data-open', open ? 'true' : 'false');
             body.hidden = !open;
+            if (open) {
+                fitChecks(body);
+                fitTracks(body);
+            } else {
+                fitTracks(root);
+            }
         };
         head.addEventListener('click', (event) => {
             event.stopPropagation();
@@ -2160,6 +2274,7 @@
         createSwitch,
         createCheck,
         fitChecks,
+        fitTracks,
         createSlider,
         enhanceSlider,
         createVolume,

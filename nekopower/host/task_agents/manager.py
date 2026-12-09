@@ -2537,6 +2537,13 @@ class TaskAgentManager(
                 and (session.stands is None or session.stands.status not in ENDED_STATUSES)
             )
 
+        async def abandon_unwanted_start() -> None:
+            if not await self._restore_unstarted_pr_repair(commission, detach=True):
+                await self._ledger.transition(
+                    commission.id, "cancelled", reason=_STOPPED_MEANWHILE_REASON,
+                    only_from=("queued", "working", "waiting_user"),
+                )
+
         brief_loaded = False
         loaded_space_fp: dict[str, Any] | None = None
         extra_carried: list[str] = []
@@ -2561,7 +2568,7 @@ class TaskAgentManager(
             if unwanted():
                 if outcome is not None:
                     outcome[:] = ["unwanted"]
-                await self._ledger.transition(commission_id, "cancelled", reason=_STOPPED_MEANWHILE_REASON)
+                await abandon_unwanted_start()
                 self._discard(commission_id)
                 return False
             if paused():
@@ -2930,7 +2937,11 @@ class TaskAgentManager(
                 if outcome is not None:
                     outcome[:] = ["unwanted"]
                 if commission.source == "cron" and commission.status not in ENDED_STATUSES:
-                    await self._ledger.transition(commission.id, "cancelled", reason=_STOPPED_MEANWHILE_REASON)
+                    await abandon_unwanted_start()
+                elif commission.status == "queued":
+                    # A PR repair has a worktree reservation to give back. Other
+                    # commissions keep their status so a newer message can take over.
+                    await self._restore_unstarted_pr_repair(commission, detach=True)
                 self._notes.pop(commission.id, None)
                 self._discard(commission.id)
                 await self._tree_not_started(commission.id)
@@ -3233,7 +3244,7 @@ class TaskAgentManager(
                     # It is stopped here, as it would have been there.
                     if outcome is not None:
                         outcome[:] = ["unwanted"]
-                    await self._ledger.transition(commission.id, "cancelled", reason=_STOPPED_MEANWHILE_REASON)
+                    await abandon_unwanted_start()
                     return True
                 if paused():
                     moved_back = await self._ledger.transition(commission.id, "queued", reason="deferred while paused")
@@ -3354,8 +3365,14 @@ class TaskAgentManager(
                         self._pending_prefetched[commission.id] = (next_input, list(prefetched_keys))
                     if any(isinstance(piece, self._TaintedNote) for piece in session.carried):
                         self._pending_input_taint.setdefault(commission.id, {})[next_input] = session.session_id
+                    repair = self._pr_repair_starts.get(commission.id)
+                    if repair is not None and repair.head_to_record:
+                        session.pr_repair = repair
+                        session.pr_repair_input = next_input
                     # (Not sent, the start fails and nothing of it is taken: it is told with the next.)
                     await self._send_text(runtime, session, "prompt", render(text), opening=opens, wakes=riding, human=not nobody)
+                    if repair is not None:
+                        repair.prompt_sent = True
                     if outcome is not None:
                         outcome[:] = ["prompted"]
                 break
@@ -4220,6 +4237,8 @@ class TaskAgentManager(
         # handed to a session that is not there.
         back = [wake for wakes in session.handed.values() for wake in wakes] if session is not None else []
         if session is not None:
+            if session.pr_repair is not None:
+                await self._record_pr_repair_delivery(session.pr_repair)
             session.handed = {}
             # What copies finished that it was told of and did not take: told
             # with the next commission opened in it, or steered in again.
@@ -4316,7 +4335,14 @@ class TaskAgentManager(
                 # transient DB error can retry cancellation without ever starting it.
                 self._queued_wanted[commission_id] = lambda: False
                 try:
-                    await self._ledger.transition(commission_id, "cancelled", reason=_STOPPED_MEANWHILE_REASON)
+                    queued = await self._ledger.get(commission_id)
+                    if (
+                        queued is not None and queued.status == "queued"
+                        and not await self._restore_unstarted_pr_repair(queued)
+                    ):
+                        await self._ledger.transition(
+                            commission_id, "cancelled", reason=_STOPPED_MEANWHILE_REASON, only_from=("queued",),
+                        )
                 except Exception:  # noqa: BLE001 - keep queued state retryable on transient ledger failure
                     logger.warning(
                         "cancelling unwanted queued commission %s failed; keeping retryable",
@@ -4726,6 +4752,9 @@ class TaskAgentManager(
                 # Commit confirmed input taint synchronously before any await inside
                 # ``_on_taken`` so cancellation during shutdown cannot drop it.
                 self._commit_pending_input_taint(session.commission_id, taken_num)
+                repair = self._pr_repair_prompt_taken(session, taken_num)
+                if repair is not None:
+                    await self._record_pr_repair_delivery(repair)
             await self._on_taken(session, event)
             if taken_num is not None:
                 await self._note_space_delivered(session, number=taken_num)
@@ -6853,6 +6882,7 @@ class TaskAgentManager(
         still_wanted: Callable[[], bool] | None = None,
         recorded: bool = False,
         human: bool = True,
+        allow_queue: bool = True,
     ) -> bool:
         """Pass a sentence on to a commission's task agent. Returns whether it was delivered.
 
@@ -6865,12 +6895,15 @@ class TaskAgentManager(
         wait for and up to where it is given its work: False (everything
         was stopped meanwhile, or NekoPower switched off) leaves it as it
         is. Where its status was written just then, behind the back of the
-        stop, it is stopped instead.
+        stop, it is stopped instead. With ``allow_queue=False``, a wake that
+        cannot take up an ended commission immediately is left to its caller to retry.
         """
         if self._closed:
             return False
         commission = await self._ledger.get(commission_id)
         if commission is None or commission.route != "task_agent" or self._closed:
+            return False
+        if not allow_queue and commission.status not in ("blocked", "failed"):
             return False
         outbound = (
             text
@@ -6942,7 +6975,8 @@ class TaskAgentManager(
                 # through, and brings that itself (``_back_from_copy``).
                 await asyncio.wait([called_off])
                 return await self.tell(
-                    commission_id, outbound, still_wanted=still_wanted, recorded=recorded, human=human
+                    commission_id, outbound, still_wanted=still_wanted, recorded=recorded, human=human,
+                    allow_queue=allow_queue,
                 )
             # One that ended in a copy carried it on in is taken up in the
             # session itself, told what came of it in the copy.
@@ -6963,7 +6997,8 @@ class TaskAgentManager(
             # round keeps what was said before it began.
             fresh = self._said_before(commission)
             taken = await self._take_up_again(
-                commission_id, outbound, still_wanted=still_wanted, excerpt=fresh, from_copy=from_copy
+                commission_id, outbound, still_wanted=still_wanted, excerpt=fresh, from_copy=from_copy,
+                allow_queue=allow_queue,
             )
             if not taken and fresh and self._excerpts.get(commission_id) is fresh:
                 del self._excerpts[commission_id]
@@ -7126,12 +7161,13 @@ class TaskAgentManager(
         same_round: bool = False,
         excerpt: list[Any] | None = None,
         from_copy: list[str] | None = None,
+        allow_queue: bool = True,
     ) -> bool:
         """Start a commission's task agent again where its transcript ends, ``text`` its next work.
 
         Its old session is gone or on its way out. Without a free place it is
         queued, which a stop can still end. Returns whether it was started or
-        queued.
+        queued. A caller with ``allow_queue=False`` retries when there is a free place.
 
         ``same_round`` is for the answer to a question its task agent
         asked: more of the round it was at, not a new one (what was
@@ -7168,6 +7204,10 @@ class TaskAgentManager(
         if still_wanted is not None and not still_wanted():
             # Stopped while the ledger was read.
             return False
+        if not allow_queue and (
+            commission_id in self._queue or commission_id in self._taking_up or commission_id in self._requeueing
+        ):
+            return False
         if commission_id in self._queue:
             # An earlier sentence took it up again, and it waits for a place
             # by now (this one read the commission before that was
@@ -7193,6 +7233,7 @@ class TaskAgentManager(
                     same_round=same_round,
                     excerpt=excerpt,
                     from_copy=from_copy,
+                    allow_queue=allow_queue,
                 )
             # An earlier sentence is taking it up again or queueing it right
             # now: this one goes along with that rather than starting or
@@ -7218,6 +7259,8 @@ class TaskAgentManager(
 
             launch.add_done_callback(taken_up)
             return await asyncio.shield(launch)
+        if not allow_queue:
+            return False
         # Its old session is still on its way out, or no place is free: it is
         # queued. That runs as a task shutting down waits for, so a shutdown
         # while the status is written still finds the commission afterwards.
@@ -7346,6 +7389,8 @@ class TaskAgentManager(
                 self._settle_hold_of(commission_id)
             return False
         self._resume[commission_id] = text
+        if still_wanted is not None and commission_id in self._pr_repair_starts:
+            self._queued_wanted[commission_id] = still_wanted
         if commission_id not in self._queue:
             self._queue.append(commission_id)
         # A place may have come free while the status was written; the queue
@@ -8530,7 +8575,9 @@ class TaskAgentManager(
         # ledger closes so restarts never lose confirmed taint.
         for sid, pending_gen in list(self._unpersisted_tainted_sessions.items()):
             await self._persist_session_taint(sid, True, gen=pending_gen)
-        for commission_id in list(self._sessions):
+        for commission_id, session in list(self._sessions.items()):
+            if session.pr_repair is not None:
+                await self._record_pr_repair_delivery(session.pr_repair)
             self._discard(commission_id)
         # Receipts and file cleanup share a grace period. A stalled worker keeps
         # its record or file claim while the rest of shutdown can proceed.
@@ -8560,6 +8607,8 @@ class TaskAgentManager(
         await self._settle_at_close(TURNS_OWED_CLOSE_WAIT_SECONDS)
         # Likewise what requests used that the ledger did not take.
         await self._settle_usage()
+        # The PR watcher has stopped, and the ledger is still open for a final retry.
+        await self._flush_pr_repair_heads()
 
     def _owe_what_is_left(self) -> None:
         """Keep, as the host shuts down, what the senders of notes are still to be told of.
@@ -8608,6 +8657,7 @@ class TaskAgentManager(
                 _refusal(session, event)
             elif event.get("type") == "taken" and number is not None:
                 self._commit_pending_input_taint(session.commission_id, number)
+                self._pr_repair_prompt_taken(session, number)
                 receipt = session.answer_receipts.pop(number, None)
                 if receipt is not None:
                     self._settle_call_soon(receipt[0], "completed")
