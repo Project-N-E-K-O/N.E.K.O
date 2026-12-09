@@ -596,7 +596,7 @@ import { useEnterKey } from '@/utils/enterKey'
 import { bindingErrorKey } from '@/utils/model-binding-error'
 import { formatHttpError } from '@/utils/request'
 import type { ModelCapability, ModelRequestStatus, ModelSlot, ModelUsageAttempt, ModelUsageResult } from '@/types/model-api'
-import { maskedKeyCopy, modelSlotForm, modelSlotPayload, needsModelKeyUpdate } from './model-api-form'
+import { DEFAULT_MODEL_TIMEOUT_SECONDS, maskedKeyCopy, modelSlotForm, modelSlotPayload, needsModelKeyUpdate } from './model-api-form'
 
 const { t } = useI18n()
 const route = useRoute()
@@ -697,7 +697,7 @@ function hasCustomAdvanced(slot?: ModelSlot): boolean {
   if (!slot) return false
   return Boolean(
     slot.defaults.max_output_tokens != null
-    || slot.timeout_seconds !== 60
+    || slot.timeout_seconds !== DEFAULT_MODEL_TIMEOUT_SECONDS
     || slot.fallback_slot_id,
   )
 }

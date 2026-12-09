@@ -46,9 +46,12 @@ import { openExternalUrl } from '@/utils/openExternal'
 
 /**
  * The beginner guide of one publish page: a summary that is always shown, and
- * the full explanation in a disclosure that starts open on the page to act on.
+ * the full explanation in a disclosure collapsed by default unless `open` is true.
  */
-const props = defineProps<{ pageId: PublishPageId; params: GuideParams; open: boolean }>()
+const props = withDefaults(
+  defineProps<{ pageId: PublishPageId; params: GuideParams; open?: boolean }>(),
+  { open: false },
+)
 const { locale, t } = useI18n()
 const guide = computed(() => publishGuide(locale.value))
 const page = computed(() => guide.value.pages[props.pageId])

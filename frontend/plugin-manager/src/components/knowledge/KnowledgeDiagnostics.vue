@@ -100,12 +100,12 @@
           <code v-if="latestBatchModel" class="kn-mono diag-batches__model" :title="latestBatchModel">
             {{ latestBatchModel }}
           </code>
-          <template v-if="latestBatchModel && totalBatchFailed > 0">
+          <template v-if="latestBatchModel && latestBatchFailed > 0">
             <span class="kn-sep" aria-hidden="true">·</span>
           </template>
-          <span v-if="totalBatchFailed > 0" class="diag-batches__failed kn-num">
+          <span v-if="latestBatchFailed > 0" class="diag-batches__failed kn-num">
             <span class="kn-status-dot kn-status-dot--warn" aria-hidden="true" />
-            <span class="nk-capbox">{{ t('knowledge.chunksFailed', { count: totalBatchFailed }) }}</span>
+            <span class="nk-capbox">{{ t('knowledge.chunksFailed', { count: latestBatchFailed }) }}</span>
           </span>
         </span>
       </summary>
@@ -169,10 +169,11 @@ const showMisses = ref(false)
 const EMPTY_MARK = '—'
 const visibleQueries = computed(() => visibleDiagnosticQueries(props.queries, showMisses.value))
 const hiddenMissCount = computed(() => props.queries.length - visibleQueries.value.length)
-const totalBatchFailed = computed(() =>
-  props.indexBatches.reduce((sum, batch) => sum + Math.max(0, Number(batch.failed) || 0), 0),
+// Backend returns index_batches newest-first; surface the latest batch status in the summary.
+const latestBatchFailed = computed(() =>
+  Math.max(0, Number(props.indexBatches[0]?.failed) || 0),
 )
-const hasFailedBatch = computed(() => totalBatchFailed.value > 0)
+const hasFailedBatch = computed(() => latestBatchFailed.value > 0)
 const latestBatchModel = computed(() =>
   props.indexBatches.find((batch) => Boolean(batch.model_id))?.model_id ?? '',
 )

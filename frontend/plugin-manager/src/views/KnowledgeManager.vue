@@ -7,7 +7,7 @@
         </h1>
         <p class="page-heading__subtitle">{{ t('knowledge.subtitle') }}</p>
       </div>
-      <el-button class="page-heading__refresh" :loading="loading" @click="refreshAll">{{ t('common.refresh') }}</el-button>
+      <el-button class="page-heading__refresh" :loading="headerRefreshing" @click="refreshAll">{{ t('common.refresh') }}</el-button>
     </header>
 
     <el-tabs v-model="activeTab" class="knowledge-tabs">
@@ -141,6 +141,10 @@ let pollInFlight = false
 let disposed = false
 
 // ── derived state ────────────────────────────────────────────────────
+
+const headerRefreshing = computed(() =>
+  loading.value || (activeTab.value === 'diagnostics' && diagnosticsLoading.value),
+)
 
 const hasBackgroundProgress = computed(() => {
   const current = status.value
