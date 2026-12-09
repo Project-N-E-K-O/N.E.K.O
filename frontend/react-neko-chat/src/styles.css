@@ -4862,8 +4862,11 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   opacity: 0;
 }
 
+/* 换成三个点时旧话那层直接藏掉、不淡出：这时整行正从「让开」淡回条里，旧话再慢慢淡出就会在条里叠出一下。
+   她的回复出来（点 → 字）时照常淡入 */
 .compact-chat-speech[data-speech-content="dots"] :is(.compact-chat-capsule-text, .compact-chat-speech-wrap) {
   opacity: 0;
+  transition: none;
 }
 
 /* 发出去以后、她开口之前：三个跳动的小点 */
@@ -5588,9 +5591,12 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   animation-fill-mode: both;
 }
 
-/* 出来的路上、翻页的那一页不接点击 */
+/* 出来的路上、翻页的那一页不接点击。格子里的按钮也要压：宿主 index.css 给聊天条里所有元素写了
+   pointer-events: auto，只压格子的话按钮自己照样能点 */
 .compact-input-tool-drawer[data-compact-input-tool-drawer-settling="true"] .compact-input-tool-slot,
+.compact-input-tool-drawer[data-compact-input-tool-drawer-settling="true"] .compact-input-tool-slot *,
 .compact-input-tool-drawer[data-compact-input-tool-drawer-page="props"] .compact-input-tool-drawer-page-tools .compact-input-tool-slot,
+.compact-input-tool-drawer[data-compact-input-tool-drawer-page="props"] .compact-input-tool-drawer-page-tools .compact-input-tool-slot *,
 .compact-input-tool-drawer:not([data-compact-input-tool-drawer-page="props"]) .compact-input-tool-drawer-page-props * {
   pointer-events: none !important;
 }

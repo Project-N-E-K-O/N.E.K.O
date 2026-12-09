@@ -6586,6 +6586,10 @@ describe('App', () => {
       expect(compactChatStyles).toMatch(
         /\.compact-input-tool-drawer\[data-compact-input-tool-drawer-settling="true"\] \.compact-input-tool-slot[\s\S]*?\{\s*pointer-events: none !important;/,
       );
+      // 格子里的按钮也压住：宿主给聊天条里所有元素写了 pointer-events: auto，只压格子的话按钮照样能点
+      expect(compactChatStyles).toMatch(
+        /\.compact-input-tool-drawer\[data-compact-input-tool-drawer-settling="true"\] \.compact-input-tool-slot \*,[\s\S]*?\{\s*pointer-events: none !important;/,
+      );
 
       await act(async () => {
         await vi.advanceTimersByTimeAsync(400);
@@ -9203,6 +9207,12 @@ describe('compact composer behaviors kept from the design review', () => {
     }
     expect(speech).toHaveAttribute('data-speech-position', 'inline');
     expect(speech).toHaveAttribute('data-speech-content', 'dots');
+    // 换成三个点的那一刻旧话那层直接藏掉（不带过渡）：整行正从「让开」淡回条里，旧话慢慢淡出就会在条里叠出一下
+    const dotsHidesText = compactChatStyles.match(
+      /\n\.compact-chat-speech\[data-speech-content="dots"\] :is\(\.compact-chat-capsule-text, \.compact-chat-speech-wrap\)\s*\{[\s\S]*?\n\}/,
+    )?.[0] ?? '';
+    expect(dotsHidesText).toContain('opacity: 0;');
+    expect(dotsHidesText).toContain('transition: none;');
   });
 
   it('keeps her line on the top edge only while she is still speaking, then lets it fade', async () => {
