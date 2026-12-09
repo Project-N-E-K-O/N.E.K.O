@@ -67,8 +67,12 @@ test('keeps the complete initial route script and stylesheet payload bounded', a
   // ~3 KB per pack for 12-category remote-unlock & governance approval copy),
   // and to 950_000 in #4642 (~941.5 KB combined after #4641 added ~1.5 KB of
   // PR-delivery copy to zh-CN/en-US plus ~2.5 KB for 晴窗/星辉 flash & palette
-  // sync bootstrap), while RemoteUnlockCard, ChannelsTab, SettingChangesTab,
-  // AskBox, and the authoring dependency page stay lazy-loaded.
-  expect(scriptBytes).toBeLessThan(950_000)
-  expect(stylesheetBytes).toBeLessThan(120_000)
+  // sync bootstrap), and to 960_000 / 130_000 in Round 3 (~953.0 KB JS and
+  // ~123.1 KB CSS measured after #4650 + grouped sidebar layout state, edge
+  // collapse handle, footer customize button & 8-locale copy; SidebarLayoutEditor
+  // stays lazy-loaded at ~5.5 KB JS + 6.2 KB CSS), while RemoteUnlockCard,
+  // ChannelsTab, SettingChangesTab, AskBox, and the authoring dependency page
+  // stay lazy-loaded.
+  expect(scriptBytes).toBeLessThan(960_000)
+  expect(stylesheetBytes).toBeLessThan(130_000)
 })

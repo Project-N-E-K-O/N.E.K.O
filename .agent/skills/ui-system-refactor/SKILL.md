@@ -45,7 +45,7 @@ Project N.E.K.O. 的权威界面规范是仓库文档 [`docs/design/ui-overhaul/
 - 页面 CSS 不要在按钮上写高权重的 `animation:` 规则，会把 `.is-just-lit` 那一下压掉。
 - 星和猫爪的形状用样式库的 `--nk-star-mask`、`--nk-paw-mask`，不手画。
 - 分段切换直接挂 `.nk-seg`。
-- 总纲 4.2 说的「窗口最上面标题那一条」，在独立页是 `.nk-page-header`，在设置窗口是 `.nk-titlebar`。独立页右上角的窗口控制钮由 `neko-page.css` 统一画，页面里不另写。
+- 总纲 4.2 说的「窗口最上面标题那一条」，在独立页是 `.nk-page-header`，在设置窗口是 `.nk-titlebar`。独立页右上角的窗口控制钮由 `neko-page.css` 统一画，页面里不另写；双栏独立窗口（如插件管理页 `AppLayout`）对齐 `static/css/neko-avatar-menu.css` 的 `.nk-set .nk-titlebar`（`54px` 高、`calc(var(--nk-fs-lg) * 1.2)` 标题、`20×20px` 星标、右上角统一幽灵 `.nk-winbtn` `30×30px` / `gap: 6px`），改了公共壳层必须全量重拍预览截图（详见 `references/pr-pitfalls.md` 末节）。
 - 按钮分工在已迁移页面里的例子：浅底给列表每一行都有的「试听」「上传」；次按钮给「更多剧本」「导入剧本」「加载更多」「手动填写 ID」「使用说明」「麦克风设置」和列表卡片里的「刷新」。
 - JS 动态生成的行内按钮和二级弹窗最容易漏接 `.nk-btn` 和收起过渡，逐个点开查。
 

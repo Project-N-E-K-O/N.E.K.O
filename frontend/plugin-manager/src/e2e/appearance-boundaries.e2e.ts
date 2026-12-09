@@ -69,6 +69,7 @@ appearanceTest('honors reduced motion in rule choices and package import without
   await expect(choice).toHaveCSS('transition-duration', '0s')
   await choice.click()
   await expect(page.getByPlaceholder('Filter plugins')).not.toHaveValue('')
+  await page.getByTestId('plugin-list-more-actions').click()
   await page.locator('[data-yui-guide-id="plugin-list-import"]').click()
   const dropzone = page.locator('.plugin-import-dropzone')
   await expect(dropzone).toBeVisible()
@@ -185,8 +186,6 @@ appearanceTest(
       'Familiar space',
       'Familiar runtime',
       'Plugins',
-      'Overview',
-      'Plugin forge',
       // Keep main's expanded navigation and the unified knowledge entry's label.
       'Knowledge base',
       'Plugin API',
@@ -194,6 +193,15 @@ appearanceTest(
       'Server Logs',
     ]) {
       await expect(sidebar.getByRole('button', { name, exact: true })).toBeVisible()
+    }
+    // Option B: expandable parent groups reveal their submenus via keyboard toggle without hiding entries.
+    const pluginsSubmenuToggle = sidebar.locator('[data-submenu-toggle="/plugins"]')
+    await expect(pluginsSubmenuToggle).toHaveAttribute('aria-expanded', 'false')
+    await pluginsSubmenuToggle.focus()
+    await page.keyboard.press('Enter')
+    await expect(pluginsSubmenuToggle).toHaveAttribute('aria-expanded', 'true')
+    for (const childName of ['Overview', 'Privacy', 'Plugin forge']) {
+      await expect(sidebar.getByRole('button', { name: childName, exact: true })).toBeVisible()
     }
     const group = sidebar.getByRole('button', { name: 'Adapters', exact: true })
     await group.focus()
@@ -450,12 +458,16 @@ appearanceTest('workbench header keeps one action row and collapses labels when 
   }))
   const centers = await rowCenters()
   expect(new Set(centers.map(entry => entry.split(':')[1])).size, centers.join(' ')).toBe(1)
-  // 1A 顶栏主次层次：整行顶栏只有「获取新插件」是点亮主按钮，导入降为次按钮，打包/镜像源/刷新收进「更多」。
+  // 1A 顶栏主次层次：整行顶栏只有「获取新插件」是点亮主按钮；右侧仅保留「多选」（两框一√图标）与「更多」（导入/打包/镜像源/刷新收进其中）。
   await expect(header.locator('.el-button--primary:not(.is-plain)')).toHaveCount(1)
   await expect(header.locator('[data-yui-guide-id="plugin-list-market-toggle"]')).toHaveClass(/el-button--primary/)
   await expect(header.locator('[data-yui-guide-id="plugin-list-market-toggle"]')).not.toHaveClass(/is-plain/)
   await expect(actions.locator('.el-button--primary:not(.is-plain)')).toHaveCount(0)
-  await expect(actions.locator('[data-yui-guide-id="plugin-list-import"]')).not.toHaveClass(/el-button--primary/)
+  await expect(actions.locator(':scope > .el-button')).toHaveCount(1)
+  const multiSelectButton = actions.locator('[data-yui-guide-id="plugin-list-multi-select"]')
+  await expect(multiSelectButton).toBeVisible()
+  await expect(multiSelectButton.locator('svg.multi-select-icon')).toBeVisible()
+  await expect(header.locator('[data-yui-guide-id="plugin-list-import"]')).toHaveCount(0)
   await expect(header.locator('[data-yui-guide-id="plugin-list-package-panel-toggle"]')).toHaveCount(0)
   await expect(header.locator('[data-yui-guide-id="plugin-list-mirror-source-toggle"]')).toHaveCount(0)
   await expect(header.locator('[data-yui-guide-id="plugin-list-refresh"]')).toHaveCount(0)
@@ -463,6 +475,7 @@ appearanceTest('workbench header keeps one action row and collapses labels when 
   const moreActions = page.getByTestId('plugin-list-more-actions')
   await expect(moreActions).toHaveAccessibleName('More')
   await moreActions.click()
+  await expect(page.locator('[data-yui-guide-id="plugin-list-import"]')).toHaveAccessibleName('Import')
   await expect(page.locator('[data-yui-guide-id="plugin-list-package-panel-toggle"]')).toHaveAccessibleName('Plugin Packaging')
   await expect(page.locator('[data-yui-guide-id="plugin-list-mirror-source-toggle"]')).toHaveAccessibleName('Mirror Source')
   await expect(page.locator('[data-yui-guide-id="plugin-list-refresh"]')).toHaveAccessibleName('Refresh')
@@ -480,10 +493,9 @@ appearanceTest('workbench header keeps one action row and collapses labels when 
   // 顶栏精简后在更窄的宽度才需要收起标签；验证窄窗收起后文字隐藏、无障碍名完备且零横向溢出。
   await page.setViewportSize({ width: 520, height: 1000 })
   await expect(header).toHaveClass(/workbench-header--compact/)
-  const importButton = actions.locator('[data-yui-guide-id="plugin-list-import"]')
-  await expect(importButton.locator('[data-motion-label]')).toBeHidden()
-  await expect(importButton).toHaveAccessibleName('Import')
-  await expect(actions.locator('[data-yui-guide-id="plugin-list-multi-select"]')).toHaveAccessibleName('Multi-select')
+  await expect(multiSelectButton.locator('[data-motion-label]')).toBeHidden()
+  await expect(multiSelectButton).toHaveAccessibleName('Multi-select')
+  await expect(actions.locator('[data-yui-guide-id="plugin-list-import"]')).toHaveCount(0)
   expect(await header.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
 })
 
@@ -1474,6 +1486,8 @@ test.describe('round-2 polish anti-mutation contracts (zh-CN)', () => {
       // Top titlebar: concise brand without N.E.K.O. prefix, zero truncation, and all 6 top-right buttons
       // conform to the repo-wide ghost `.nk-winbtn` spec (30x30 circles, transparent/borderless at rest, 6px gap).
       const titlebarAudit = await page.evaluate(() => {
+        const titlebar = document.querySelector('.window-titlebar') as HTMLElement | null
+        const star = document.querySelector('.window-titlebar .titlebar-star') as HTMLElement | null
         const text = document.querySelector('.titlebar-text') as HTMLElement | null
         const headerActions = document.querySelector('.window-titlebar .header__actions') as HTMLElement | null
         const controls = document.querySelector('.window-titlebar .titlebar-controls') as HTMLElement | null
@@ -1481,6 +1495,9 @@ test.describe('round-2 polish anti-mutation contracts (zh-CN)', () => {
           ...document.querySelectorAll('.window-titlebar .header__actions button, .window-titlebar .titlebar-controls button'),
         ]
         return {
+          titlebarHeight: titlebar ? Math.round(titlebar.getBoundingClientRect().height) : 0,
+          starSize: star ? Math.round(star.getBoundingClientRect().width) : 0,
+          brandFontSize: text ? Math.round(parseFloat(getComputedStyle(text).fontSize)) : 0,
           brandText: text?.textContent?.trim() ?? '',
           brandTruncated: text ? text.scrollWidth > text.clientWidth + 1 : true,
           headerGap: headerActions ? getComputedStyle(headerActions).columnGap : '',
@@ -1501,6 +1518,9 @@ test.describe('round-2 polish anti-mutation contracts (zh-CN)', () => {
         }
       })
       expect(titlebarAudit).toEqual({
+        titlebarHeight: 54,
+        starSize: 20,
+        brandFontSize: 20,
         brandText: '喵能力',
         brandTruncated: false,
         headerGap: '6px',
@@ -1509,23 +1529,76 @@ test.describe('round-2 polish anti-mutation contracts (zh-CN)', () => {
         allGhostWinbtn: true,
       })
 
-      // #1: WorkbenchGroupFilter 与 GridSection 文字与 (count) 基线对齐（误差 <= 1.5px）。
-      const baselineDiffs = await page.evaluate(() => {
+      // R3（选项B）：中缝收起把手静止隐藏、悬停显现；二级菜单树形展开/收起；顶层收纳至侧栏直达「更多 ⌄」。
+      const edgeToggle = page.locator('.sidebar-edge-toggle')
+      await page.mouse.move(700, 400)
+      await expect(edgeToggle).toHaveCSS('opacity', '0')
+      await page.mouse.move(100, 420)
+      await expect(edgeToggle).toHaveCSS('opacity', '1')
+
+      // 当前在插件管理，插件子菜单展开；非当前父组（使魔空间）默认收起且可点击小箭头原地展开
+      await expect(page.locator('[data-submenu-for="/plugins"]')).toBeVisible()
+      await expect(page.locator('[data-submenu-for="/familiars/space"]')).toHaveCount(0)
+      await page.locator('[data-submenu-toggle="/familiars/space"]').click()
+      await expect(page.locator('[data-submenu-for="/familiars/space"]')).toBeVisible()
+      await page.locator('[data-submenu-toggle="/familiars/space"]').click()
+      await expect(page.locator('[data-submenu-for="/familiars/space"]')).toHaveCount(0)
+
+      await page.getByTestId('sidebar-customize-toggle').click()
+      await expect(page.locator('.nav-editor')).toBeVisible()
+      await expect(page.locator('.nav-edit-group')).toHaveCount(8)
+      // 键盘连续两次 ↑ 上移「运行记录」卡片，确保 Chromium 下 insertBefore 不会丢焦点
+      const runsCard = page.locator('[data-group-id="/runs"]')
+      await runsCard.focus()
+      await page.keyboard.press('ArrowUp')
+      await expect(runsCard).toBeFocused()
+      await page.keyboard.press('ArrowUp')
+      await expect(runsCard).toBeFocused()
+      expect(await page.locator('.nav-edit-group').nth(4).getAttribute('data-group-id')).toBe('/runs')
+      await page.locator('[data-group-id="/logs/_server"] .nav-edit-btn--tuck').click()
+      await expect(page.locator('[data-more-group-id="/logs/_server"]')).toBeVisible()
+      await page.getByTestId('sidebar-customize-done').click()
+
+      // 「更多」折叠分组在侧栏直接可展开访问，无需再次进入编辑模式
+      const moreToggle = page.getByTestId('sidebar-more-toggle')
+      await expect(moreToggle).toBeVisible()
+      await moreToggle.click()
+      await expect(page.locator('[data-yui-guide-id="sidebar-server-logs"]')).toBeVisible()
+
+      // 恢复默认，避免污染后续路由导航断言
+      await page.getByTestId('sidebar-customize-toggle').click()
+      await expect(page.locator('.nav-editor')).toBeVisible()
+      await page.getByTestId('sidebar-customize-reset').click()
+      await page.getByTestId('sidebar-customize-done').click()
+      await expect(page.getByTestId('sidebar-more-toggle')).toHaveCount(0)
+
+      // #1 & R3: 单行内联筛选条合并、WorkbenchGroupFilter 文字与 (count) 基线对齐（误差 <= 1.5px），
+      // 且仅存在单一可见分组时不再紧贴页签下方重复渲染同名 GridSection 标题。
+      const filterAndSectionAudit = await page.evaluate(() => {
         const bottomOf = (selector: string) => {
           const el = document.querySelector(selector)
           return el ? el.getBoundingClientRect().bottom : null
         }
         const gfLabel = bottomOf('.wb-group-filter__label')
         const gfCount = bottomOf('.wb-group-filter__count')
-        const gsLabel = bottomOf('.grid-section__label')
-        const gsCount = bottomOf('.grid-section__title-count')
+        const bar = document.querySelector('.plugin-workbench__main .wb-filter-bar')
+        const leading = bar?.querySelector('.wb-filter-bar__leading')
+        const controls = bar?.querySelector('.wb-filter-bar__controls')
+        const footer = bar?.querySelector('.wb-filter-bar__footer')
+        const sectionHeaders = [...document.querySelectorAll('.grid-section__header')].map((el) => el.textContent?.trim())
         return {
           groupFilterDiff: gfLabel !== null && gfCount !== null ? Math.abs(gfLabel - gfCount) : 99,
-          gridSectionDiff: gsLabel !== null && gsCount !== null ? Math.abs(gsLabel - gsCount) : 99,
+          inlineSingleRow: Boolean(
+            leading && controls && footer &&
+            Math.abs(leading.getBoundingClientRect().top - controls.getBoundingClientRect().top) <= 6 &&
+            Math.abs(leading.getBoundingClientRect().top - footer.getBoundingClientRect().top) <= 6,
+          ),
+          sectionHeaders,
         }
       })
-      expect(baselineDiffs.groupFilterDiff, 'WorkbenchGroupFilter 汉字与计数基线错位').toBeLessThanOrEqual(1.5)
-      expect(baselineDiffs.gridSectionDiff, 'GridSection 标题与计数基线错位').toBeLessThanOrEqual(1.5)
+      expect(filterAndSectionAudit.groupFilterDiff, 'WorkbenchGroupFilter 汉字与计数基线错位').toBeLessThanOrEqual(1.5)
+      expect(filterAndSectionAudit.inlineSingleRow, '桌面端筛选栏应合并为单行内联条').toBe(true)
+      expect(filterAndSectionAudit.sectionHeaders, '单一可见分组不应重复渲染首组标题').toEqual([])
 
       // #8/#9: 卡片去胶囊（状态/版本/来源/自动启动均透明无边框、状态圆点 8×8、footer 用 · 分隔纯文本元信息）。
       const cardAudit = await page.locator('.plugin-card').first().evaluate((card) => {

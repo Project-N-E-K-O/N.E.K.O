@@ -14,7 +14,7 @@ html:root {
 
   --sidebar-width: 212px;
   --sidebar-collapsed-width: 64px;
-  --header-height: 48px;
+  --header-height: 54px;
   --shell-spacing: 0px;
   --content-padding: var(--nk-s-5);
   --content-padding-compact: var(--nk-s-3);
