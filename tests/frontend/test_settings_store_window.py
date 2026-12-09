@@ -792,3 +792,69 @@ def test_asr_items_fold_at_once_when_motion_is_reduced(page: Page) -> None:
     block = _asr_block(page)
     assert block["hidden"] is True and block["display"] == "none" and "height" not in block["runs"], block
     assert errors == []
+
+
+# ---------------------------------------------------------------------------
+# The last step of a settings track row sticks out past the control (the line is shifted so that
+# its dot sits 32px inside the control's right edge), and the control clips 20px out. Its focus
+# ring has to stay inside that, around what can be seen of the step: the name and the dot.
+
+# The longest names a frame-rate row gets (ru), which make each step about 144px wide.
+WIDE_STEP_NAMES = ["30fps", "45fps", "60fps", "Без ограничений (VSync)"]
+
+FOCUS_RING = """(row) => {
+    const ctl = row.querySelector('.nk-setrow__ctl').getBoundingClientRect();
+    const margin = parseFloat(getComputedStyle(row.querySelector('.nk-setrow__ctl')).overflowClipMargin) || 0;
+    const button = document.activeElement;
+    const name = button.querySelector('span');
+    const text = document.createRange();
+    text.selectNodeContents(name);
+    const rings = [button, name].map((node) => {
+        const style = getComputedStyle(node);
+        if (style.outlineStyle === 'none' || parseFloat(style.outlineWidth) === 0) return null;
+        const out = parseFloat(style.outlineOffset) + parseFloat(style.outlineWidth);
+        const rect = node.getBoundingClientRect();
+        return { left: rect.left - out, right: rect.right + out, top: rect.top - out, bottom: rect.bottom + out };
+    }).filter(Boolean);
+    const words = text.getBoundingClientRect();
+    return {
+        last: button === row.querySelector('.nk-track > button:last-of-type'),
+        rings,
+        clip: { left: ctl.left - margin, right: ctl.right + margin, top: ctl.top - margin, bottom: ctl.bottom + margin },
+        dot: ctl.right - 32,
+        button: button.getBoundingClientRect().bottom,
+        words: { left: words.left, right: words.right, top: words.top, bottom: words.bottom },
+    };
+}"""
+
+
+@pytest.mark.frontend
+def test_the_focus_ring_of_the_last_step_stays_inside_the_control(page: Page) -> None:
+    errors = _install(page, targetFrameRate=60)
+    _open(page, "avatar")
+    row = _row(page, "帧率")
+    row.evaluate(
+        "(row, names) => row.querySelectorAll('.nk-track > button > span').forEach((node, index) => {"
+        " node.textContent = names[index]; })",
+        WIDE_STEP_NAMES,
+    )
+    steps = row.locator(".nk-track > button")
+    steps.nth(2).focus()
+    page.keyboard.press("ArrowRight")
+    ring = row.evaluate(FOCUS_RING)
+    assert ring["last"] is True
+    assert len(ring["rings"]) == 1, ring
+    drawn, clip = ring["rings"][0], ring["clip"]
+    # Nothing of the ring is clipped away.
+    assert clip["left"] <= drawn["left"] and drawn["right"] <= clip["right"], ring
+    assert clip["top"] <= drawn["top"] and drawn["bottom"] <= clip["bottom"], ring
+    # It goes round the name and the dot under it.
+    words = ring["words"]
+    assert drawn["left"] < words["left"] and words["right"] < drawn["right"], ring
+    assert drawn["left"] < ring["dot"] - 4 and ring["dot"] + 4 < drawn["right"], ring
+    assert drawn["top"] < words["top"] and ring["button"] <= drawn["bottom"], ring
+    # Moving the focus there does not move the name.
+    page.keyboard.press("ArrowLeft")
+    page.keyboard.press("ArrowRight")
+    assert row.evaluate(FOCUS_RING)["words"] == words
+    assert errors == []

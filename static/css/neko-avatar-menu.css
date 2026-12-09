@@ -943,6 +943,14 @@
    overflow-clip-margin 只在两个方向都是 clip 时才生效，所以竖着也是 clip */
 .nk-setrow--track .nk-track { transform: translateX(calc(50% / var(--nk-track-n, 3) - 32px)); }
 .nk-setrow--track > .nk-setrow__ctl { overflow: clip; overflow-clip-margin: 20px; }
+/* 最后一档按钮右边空着的那半截伸出了控件，档位宽的时候（英、俄、西、葡的帧率、主题这些行）伸出去比 20px 还多。
+   焦点框照常画在整个按钮外面，右边那条就被裁掉了，而且框住的是一片空白。所以这一档的焦点框改画在看得见的那一块上：名字连同下面的圆点。
+   名字的右缘就是控件右缘，框往外 5px，在外扩的 20px 以内。名字往下补 27px（9px 间距加 18px 圆点那一行）把圆点圈进来，
+   负的下边距把这 27px 抵掉，字的位置不动。框的样子照样式库 .nk :focus-visible */
+.nk-setrow--track .nk-track > button:last-of-type:focus-visible { outline: none; }
+.nk-setrow--track .nk-track > button:last-of-type:focus-visible > span {
+  outline: 2px solid var(--nk-primary-ink); outline-offset: 3px; padding-bottom: 27px; margin-bottom: -27px;
+}
 
 /* 话题：几列文字，开着的前面是一个肉垫，没开的是一个小圆圈；没有框（原来是一排带勾的小胶囊）。
    每一格还是旧的勾选项，读写是它自己的，这里只换外观；记号用样式库的 .nk-pawmark。 */
