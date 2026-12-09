@@ -38,11 +38,8 @@ TASK_ERROR_MAX_TOKENS = 350
 
 AGENT_CALLBACK_TEXT_MAX_TOKENS = 1000
 """Per-item token ceiling for agent callback summary/detail injected into the LLM.
-- Purpose: `Core.enqueue_agent_callback` truncates each callback's summary/detail
-  before enqueueing. task_result returns are already capped in the host report with TASK_*_MAX_TOKENS
-  (≤1000); alignment with TASK_LARGE_DETAIL avoids needless truncation. The real fallback target is
-  the **push_message / proactive_message** plugin event stream: proactive_bridge
-  directly aggregates text parts into summary/detail, previously without any cap.
+- Purpose: cap the aggregate model text at the plugin bridge and the callback queue with the same budget.
+- Task results are already capped at the host report; longer push messages can carry scene and mood cues.
 - Upstream: plugin SDK push_message() text parts / external notifications."""
 
 AGENT_CALLBACK_TOTAL_MAX_TOKENS = 3000

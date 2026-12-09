@@ -303,9 +303,9 @@ return await self.finish(
 
 ## 角色回复与插件展示
 
-用 `finish(data={"summary": ..., "detail": ...})` 或 `push_message(ai_behavior="respond", ...)` 提供事实。插件也可以建议回应重点、语气或参考说法，由角色用自己的口吻组织回复。需要时可以原样引用名称和按钮文字。如果插件给出了角色台词，角色也可以原样说出，或用自己的口吻演绎。路径、数字和按钮名称等需要展示给用户的细节，可以放在插件聊天消息、HUD 通知或卡片里。
+用 `finish(data={"summary": ..., "detail": ...})` 或 `push_message(ai_behavior="respond", ...)` 传递角色需要的事实、情境、感受和建议台词。角色可以原样采用合适的台词，也可以用自己的口吻演绎。希望用户直接看到的路径、数字和按钮名称等内容，可以用插件聊天消息、HUD 通知或卡片展示。
 
-当用户需要看到比角色更多的细节时，可用 `visibility=["chat", "hud"]` 和 `ai_behavior="blind"` 展示详情。有必要让角色回应时，再用 `visibility=[]` 和 `ai_behavior="respond"` 单独发送简短的事实摘要。
+用 `visibility=[]` 配合 `ai_behavior="read"` 把情境留给用户下一次发言，或用 `"respond"` 让角色主动开口。给角色的背景和台词可以与直接展示的内容分开发送。需要向用户直接展示的细节，可用 `visibility=["chat", "hud"]` 配合 `ai_behavior="blind"`。
 
 无论 `ai_behavior` 如何设置，`push_message()` 在聊天和 HUD 弹出通知里展示的文本都会在对应名称已设置时展开 `{MASTER_NAME}` 和 `{LANLAN_NAME}`。从 `finish()` 结果生成的任务 HUD 简报和卡片高亮可能显示占位符原文。SDK 没有保留这些占位符字面量的转义方式。聊天消息可能解析 Markdown 并折叠空白，HUD 使用合并、归一化后的文本。需要保留空白时，可在 HTML 卡片中将转义后的文本放进 `<pre><code>…</code></pre>`。如果文本以换行符开头，用 `<code>` 包住文本可以保留它，因为 HTML 会忽略紧跟 `<pre>` 开始标签的第一个换行符。
 

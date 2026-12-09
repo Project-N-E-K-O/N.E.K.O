@@ -303,9 +303,9 @@ Resolution order is runtime `meta.agent` > static entry `metadata` > default `ta
 
 ## Character replies and plugin display
 
-Give the character facts to work from through `finish(data={"summary": ..., "detail": ...})` or `push_message(ai_behavior="respond", ...)`. You can suggest what to highlight, a tone, or a draft. The character chooses how to express it in its own voice and can quote exact names and button labels when needed. It may also use a suggested character line as written or perform it in its own voice. Use a plugin chat message, HUD notification, or card to display details for the user, such as paths, numbers, and button labels.
+Send the character the facts, scene, feelings, or suggested lines it needs through `finish(data={"summary": ..., "detail": ...})` or `push_message(ai_behavior="respond", ...)`. A character can use a suggested line as written or perform it in its own voice. Use a plugin chat message, HUD notification, or card for details the user should see directly, such as paths, numbers, and button labels.
 
-When the user needs more detail than the character, send it with `visibility=["chat", "hud"]` and `ai_behavior="blind"`. If a character reply is needed, send a separate short factual update with `visibility=[]` and `ai_behavior="respond"`.
+Use `visibility=[]` with `ai_behavior="read"` to provide background for the next user turn, or with `"respond"` to ask the character to speak proactively. Keep dialogue and background cues separate from the text you display directly. Send user-facing details separately with `visibility=["chat", "hud"]` and `ai_behavior="blind"`.
 
 With any `ai_behavior`, `push_message()` text shown in chat or HUD toasts expands `{MASTER_NAME}` and `{LANLAN_NAME}` when the corresponding names are set. Task HUD summaries and card highlights derived from `finish()` can show the literal tokens. The SDK provides no escape for displaying those tokens literally. Chat messages can interpret Markdown and collapse whitespace. The HUD uses combined, normalized text. If whitespace matters, put escaped text inside `<pre><code>…</code></pre>` in an HTML card. The `<code>` wrapper preserves a newline at the start of the text, which HTML would strip immediately after `<pre>`.
 

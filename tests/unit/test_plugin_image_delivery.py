@@ -127,6 +127,45 @@ def test_proactive_bridge_cleans_aggregate_text_without_mutating_parts() -> None
     ]
 
 
+@pytest.mark.parametrize(
+    ("ai_behavior", "delivery_mode"),
+    [("read", "passive"), ("respond", "proactive")],
+)
+def test_proactive_bridge_keeps_plugin_role_cues_within_callback_budget(
+    ai_behavior: str,
+    delivery_mode: str,
+) -> None:
+    from plugin.server.messaging.proactive_bridge import ProactiveBridge
+    from utils.tokenize import count_tokens
+
+    sent: list[dict[str, object]] = []
+
+    class _PushSocket:
+        def send_json(self, payload, _flags) -> None:
+            sent.append(payload)
+
+    context = ("It was a long day at home. " * 50).strip()
+    role_cue = "You are a little tired. If it fits, say: I could use a nap."
+    model_text = f"{context}\n{role_cue}"
+    parts = [{"type": "text", "text": text} for text in (context, role_cue)]
+    assert count_tokens(context) > 200
+    ProactiveBridge()._dispatch(
+        {
+            "plugin_id": "companion",
+            "schema": "push_message.v2",
+            "visibility": [],
+            "ai_behavior": ai_behavior,
+            "parts": parts,
+        },
+        _PushSocket(),
+    )
+
+    event, = sent
+    assert event["delivery_mode"] == delivery_mode
+    assert event["parts"] == parts
+    assert event["summary"] == event["detail"] == model_text
+
+
 def test_proactive_bridge_bounds_aggregate_text_without_mutating_parts() -> None:
     from plugin.server.messaging.proactive_bridge import ProactiveBridge
 

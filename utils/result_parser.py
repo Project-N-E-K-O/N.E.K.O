@@ -207,7 +207,10 @@ def parse_plugin_result(
 # ── Push Message ───────────────────────────────────────────────────────
 
 def parse_push_message_content(content: Any, *, lang: str | None = None) -> str:
-    """Parse plugin push_message content → a clean natural-language string."""
+    """Clean a plugin push with the same per-item budget as the callback queue."""
+    from config import AGENT_CALLBACK_TEXT_MAX_TOKENS
+
+    limit = AGENT_CALLBACK_TEXT_MAX_TOKENS
     lang = _get_lang(lang)
 
     if content is None:
@@ -215,13 +218,13 @@ def parse_push_message_content(content: Any, *, lang: str | None = None) -> str:
     if isinstance(content, dict):
         msg = str(content.get("message") or content.get("content") or "").strip()
         if msg:
-            return _truncate(msg)
+            return _truncate(msg, limit)
         parts = []
         for k, v in content.items():
             fv = _format_field_value(v, lang)
             if fv:
                 parts.append(f"{k}: {fv}")
-        return _truncate(", ".join(parts)) if parts else _phrase('plugin_notification', lang)
+        return _truncate(", ".join(parts), limit) if parts else _phrase('plugin_notification', lang)
     s = str(content).strip()
     if not s:
         return ""
@@ -231,8 +234,8 @@ def parse_push_message_content(content: Any, *, lang: str | None = None) -> str:
             if isinstance(obj, dict):
                 msg = str(obj.get("message") or obj.get("content") or "").strip()
                 if msg:
-                    return _truncate(msg)
-            return _truncate(_phrase('notification_received', lang))
+                    return _truncate(msg, limit)
+            return _truncate(_phrase('notification_received', lang), limit)
         except (json.JSONDecodeError, ValueError, TypeError):
             pass
-    return _truncate(s)
+    return _truncate(s, limit)
