@@ -1127,6 +1127,19 @@ test('a queue state the server sent before a cancel does not bring the card back
   stop();
 });
 
+test('after its cancel is acknowledged, the chat window shows a request asked in the pet window', () => {
+  // The desktop card lives in the chat window: cancelled there, then asked
+  // again from the pet window on the shared connection.
+  const { control, stop, card } = queuedPage();
+  card.querySelector('.neko-tq-cancel').click();
+  control.receive({ event: 'queue', state: 'confirming' }); // sent before the cancel
+  assert.equal(card.hidden, true);
+  control.receive({ event: 'queue', state: 'cancelled' });
+  control.receive({ event: 'queue', state: 'queued' }); // the pet window's request
+  assert.equal(card.hidden, false);
+  stop();
+});
+
 test('a new read-only connection forgets the queue place of the old one', () => {
   // A character switch replaces the socket before the old one's close is
   // handled, so the disconnect cleanup never runs for it.

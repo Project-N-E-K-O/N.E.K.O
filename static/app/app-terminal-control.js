@@ -1090,6 +1090,9 @@
                     // Withdrawn, here or in the other window of the desktop
                     // app (its card). A request asked again since is kept.
                     if (queueState === 'queued' || queueState === 'confirming') hideQueueCard();
+                    // Frames come in order: whatever follows belongs to a new
+                    // request, possibly asked in the other window.
+                    requestCancelled = false;
                     break;
                 }
                 if (role === 'readonly' && !requestCancelled) {
