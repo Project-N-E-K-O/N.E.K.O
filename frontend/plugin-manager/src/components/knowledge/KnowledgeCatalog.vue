@@ -13,6 +13,7 @@
         v-model="packFilter"
         clearable
         :placeholder="t('knowledge.allPacks')"
+        :title="selectedPackTitle"
         @change="emit('search')"
       >
         <el-option
@@ -20,7 +21,17 @@
           :key="pack.pack_id"
           :label="packOptionLabel(pack)"
           :value="pack.pack_id"
-        />
+        >
+          <span class="pack-option" :title="packOptionLabel(pack)">
+            <span class="pack-option__name">{{ pack.source?.name?.trim() || pack.pack_id }}</span>
+            <span
+              v-if="pack.source?.name?.trim() && pack.source.name.trim() !== pack.pack_id"
+              class="pack-option__id"
+            >
+              {{ pack.pack_id }}
+            </span>
+          </span>
+        </el-option>
       </el-select>
       <el-button type="primary" @click="emit('search')">{{ t('common.search') }}</el-button>
     </div>
@@ -130,6 +141,12 @@ function packOptionLabel(pack: KnowledgePack): string {
   return name && name !== pack.pack_id ? `${name} (${pack.pack_id})` : pack.pack_id
 }
 
+const selectedPackTitle = computed(() => {
+  if (!packFilter.value) return undefined
+  const selected = props.packs.find((pack) => pack.pack_id === packFilter.value)
+  return selected ? packOptionLabel(selected) : packFilter.value
+})
+
 const pageRangeLabel = computed(() => {
   if (!props.entries.length) return '0'
   const from = props.offset + 1
@@ -160,6 +177,31 @@ function entryPreview(row: KnowledgeEntry): string {
 .catalog-toolbar {
   padding: var(--nk-s-4) var(--nk-s-5);
   border-bottom: 1px solid var(--nk-line);
+}
+
+.pack-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-2);
+  width: 100%;
+  max-width: min(420px, 78vw);
+  min-width: 0;
+}
+
+.pack-option__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pack-option__id {
+  flex-shrink: 0;
+  color: var(--nk-ink-3);
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  letter-spacing: 0;
 }
 
 .link-cell {
