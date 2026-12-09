@@ -323,9 +323,10 @@ export class CompactYarnFold {
   private frame(now: number) {
     this.raf = 0;
     if (this.disposed) return;
-    const dt = Math.min(0.05, Math.max(0, (now - (this.last || now)) / 1000));
+    // 收放的进度按真实经过的时间走（机器卡、掉帧时也按时长到头）；弹簧按小步算，单帧最多 50ms
+    const raw = Math.max(0, (now - (this.last || now)) / 1000);
     this.last = now;
-    this.step(reducedMotion() ? 0 : dt);
+    this.step(reducedMotion() ? 0 : Math.min(0.05, raw), reducedMotion() ? 0 : Math.min(0.25, raw));
     this.render(now);
     if (this.unfoldPaintPending) {
       this.unfoldPaintPending = false;
@@ -344,11 +345,11 @@ export class CompactYarnFold {
     return typeof document !== 'undefined' && document.body.classList.contains('react-chat-window-dragging');
   }
 
-  private step(dt: number) {
+  private step(dt: number, foldDt = dt) {
     const sn = this.snap;
     const red = reducedMotion();
     if (sn && this.dir) {
-      this.m = red ? (this.dir > 0 ? 1 : 0) : clamp01(this.m + this.dir * dt * 1000 / sn.T);
+      this.m = red ? (this.dir > 0 ? 1 : 0) : clamp01(this.m + this.dir * foldDt * 1000 / sn.T);
       if (this.dir < 0 && this.contentHidden && this.m <= sn.openM) this.setContentHidden(false);
       if (this.dir > 0 && this.m >= 1) this.done(1);
       else if (this.dir < 0 && this.m <= 0) this.done(0);
