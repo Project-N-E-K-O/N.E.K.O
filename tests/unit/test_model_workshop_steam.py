@@ -284,6 +284,32 @@ async def test_page_boot_restores_saved_model_when_item_declares_another(multi_m
     assert json.loads(selected.body)["model_info"]["path"] == f"/workshop/{ITEM}/" + quote(multi_model_item)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exact_file_exists,declared_in_directory", [(False, True), (True, True), (False, False)])
+async def test_migrated_directory_binding_restores_same_folder(
+        multi_model_item, tmp_path, exact_file_exists, declared_in_directory):
+    from urllib.parse import quote
+    from main_routers.characters_router import live2d_models
+    from utils.config_manager.reserved_schema import migrate_catgirl_reserved
+
+    directory = multi_model_item.rsplit("/", 1)[0]
+    profile = {"live2d": directory, "live2d_item_id": ITEM}
+    migrate_catgirl_reserved(profile)
+    saved = get_reserved(profile, "avatar", "live2d", "model_path")
+    assert saved == f"{directory}/{directory}.model3.json"
+    item = tmp_path / steam.APP_ID / ITEM
+    if exact_file_exists:
+        (item / saved).write_text("{}")
+    if not declared_in_directory:
+        (item / "chosen.chara.json").write_text(json.dumps({"live2d": "root.model3.json"}))
+
+    result = await live2d_models.resolve_live2d_model_snapshot(NAME, "", {"猫娘": {NAME: profile}})
+    model = json.loads(result.body)["model_info"]
+    expected = saved if exact_file_exists else multi_model_item
+    assert model["path"] == f"/workshop/{ITEM}/" + quote(expected)
+    assert model["item_id"] == (ITEM if declared_in_directory and not exact_file_exists else "")
+
+
 def test_missing_install_directory_reports_changed(installed):
     folder = installed("live2d")
     folder.rename(folder.with_name("moved"))

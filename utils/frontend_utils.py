@@ -1302,8 +1302,14 @@ def find_model_directory(model_name: str):
     return (None, None)
 
 def find_workshop_item_model_file(item_path: str):
+    """Return the default file used by the Workshop by-ID config and file routes."""
+    chosen, _ = _workshop_item_live2d_file(item_path)
+    return chosen
+
+
+def _workshop_item_live2d_file(item_path: str, saved_entry: str | None = None) -> tuple[str | None, bool]:
     """
-    Path of the .model3.json a Workshop item folder provides, or None.
+    Return a verified file and whether a by-ID request selects that same file.
 
     The one rule shared by the model URL (find_model_by_workshop_item_id) and the by-id
     config read/update routes, so they always agree on the file:
@@ -1317,7 +1323,7 @@ def find_workshop_item_model_file(item_path: str):
     4. otherwise the first candidate.
     """
     if not item_path or not os.path.isdir(item_path):
-        return None
+        return None, False
     item_real = os.path.realpath(item_path)
     preferred_name = f"{os.path.basename(os.path.normpath(item_path))}.model3.json"
 
@@ -1336,17 +1342,34 @@ def find_workshop_item_model_file(item_path: str):
                 if file.endswith('.model3.json'):
                     yield os.path.join(root, file)
 
-    candidates = [candidate for candidate in _candidates() if _inside(candidate)]
-    if len(candidates) > 1:
+    entries = {os.path.relpath(path, item_path).replace(os.sep, '/'): path
+               for path in _candidates() if _inside(path)}
+    if not entries:
+        return None, False
+    default = None
+    if len(entries) > 1:
         # Loading by item ID and applying from the Market must resolve the same file.
         from pathlib import Path
         from utils.workshop_model_entry import declared_entry
-        folder = Path(item_path)
-        declared = declared_entry(folder, {Path(path).relative_to(folder).as_posix() for path in candidates})
-        if declared:
-            return str(folder / declared)
-    return next((path for path in candidates if os.path.basename(path) == preferred_name),
-                candidates[0] if candidates else None)
+        default = declared_entry(Path(item_path), set(entries))
+    if default is None:
+        default = next((entry for entry in entries if os.path.basename(entry) == preferred_name), next(iter(entries)))
+    if saved_entry is None or saved_entry == default:
+        return entries[default], True
+    if saved_entry in entries:
+        return entries[saved_entry], False
+    # Migration guessed <directory>/<directory>.model3.json for a name-only save.
+    # Recover the default or a unique file in that directory, never a different directory.
+    siblings = []
+    for entry in entries:
+        directory = entry.rpartition('/')[0]
+        if directory and saved_entry == f"{directory}/{directory}.model3.json":
+            if entry == default:
+                return entries[default], True
+            siblings.append(entry)
+    if len(siblings) == 1:
+        return entries[siblings[0]], False
+    return None, False
 
 
 def _workshop_item_has_model(item_path: str) -> bool:
@@ -1442,42 +1465,43 @@ def find_workshop_item_by_id(item_id: str) -> tuple:
         return (None, None)
 
 
-def find_model_by_workshop_item_id(item_id: str) -> str:
+def find_model_by_workshop_item_id(item_id: str) -> str | None:
+    """Return the default model configuration URL for this Workshop item."""
+    url, _ = resolve_workshop_live2d_binding(item_id)
+    return url
+
+
+def resolve_workshop_live2d_binding(item_id: str, saved_entry: str | None = None) -> tuple[str | None, bool]:
     """
-    Find a model configuration file URL by item ID.
-    
-    Args:
-        item_id: Steam Workshop item ID
-        
-    Returns:
-        Model configuration URL path, or None if not found
+    Resolve a saved entry or the item's default URL, and report if loading by ID is equivalent.
     """
     if not _is_plain_item_id(item_id):
         logging.warning("无效的创意工坊物品ID: %r", item_id)
-        return None
+        return None, False
     try:
         # Find the item folder through find_workshop_item_by_id.
         item_result = find_workshop_item_by_id(item_id)
         if not item_result:
             logging.warning(f"未找到创意工坊物品ID: {item_id}")
-            return None
+            return None, False
         
         model_dir, url_prefix = item_result
         if not model_dir or not url_prefix:
             logging.warning(f"未找到创意工坊物品ID: {item_id}")
-            return None
+            return None, False
         
         # Same choice as the by-id config routes (see find_workshop_item_model_file).
-        chosen = find_workshop_item_model_file(model_dir)
+        chosen, by_id = _workshop_item_live2d_file(model_dir, saved_entry)
         if chosen:
             relative_path = os.path.normpath(os.path.relpath(chosen, model_dir))
-            return f"{url_prefix}/{item_id}/{relative_path.replace(os.sep, '/')}"
+            return f"{url_prefix}/{item_id}/{relative_path.replace(os.sep, '/')}", by_id
         
-        logging.warning(f"创意工坊物品 {item_id} 中未找到模型配置文件")
-        return None
+        if saved_entry is None:
+            logging.warning(f"创意工坊物品 {item_id} 中未找到模型配置文件")
+        return None, False
     except Exception as e:
         logging.error(f"根据创意工坊物品ID {item_id} 查找模型时出错: {e}")
-        return None
+        return None, False
 
 
 def model_url_dir(model_dir: str, url_prefix: str, model_name: str) -> str:
