@@ -321,6 +321,24 @@ async def test_dispatching_is_one_request_and_returns_the_receipt(agent_process,
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("choice", [True, False, "true"])
+async def test_dispatch_sends_the_pr_choice_separately_from_the_users_words(agent_process, choice):
+    process = agent_process(lambda request: httpx.Response(200, json={"kind": "accepted", "text": "Accepted."}))
+    manager = _manager(lang="zh")
+    manager._latest_user_utterance = "用 PR 交付 Demo 的登录修复"
+
+    await manager._handle_dispatch_task_call({"task": "修复 Demo 登录", "pr": choice})
+
+    [request] = process.requests
+    assert request["body"]["text"] == "修复 Demo 登录"
+    assert request["body"]["user_text"] == "用 PR 交付 Demo 的登录修复"
+    if isinstance(choice, bool):
+        assert request["body"]["pr_delivery"] is choice
+    else:
+        assert "pr_delivery" not in request["body"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("arguments", [{}, {"task": "   "}, {"task": 7}, None, "订闹钟"])
 async def test_dispatching_nothing_asks_nobody(agent_process, arguments):
     process = agent_process(lambda request: httpx.Response(200, json={"text": "x"}))
@@ -1137,15 +1155,17 @@ async def test_dispatch_uses_the_emitting_reply_even_after_the_next_input(agent_
     process = agent_process(lambda request: httpx.Response(200, json={"kind": "accepted", "text": "OK"}))
     manager = _manager()
     manager._register_task_tools()
-    manager._latest_user_utterance = "a newer input"
-    arguments = {"task": "set a timer", "source_message_ref": "from the model"}
+    manager._latest_user_utterance = "Deliver the login fix in a PR"
+    arguments = {"task": "fix the login", "pr": True, "source_message_ref": "from the model"}
     owner = SimpleNamespace(observation_input_id="a" * 32, speech_id="earlier")
     await manager._on_tool_call(ToolCall(DISPATCH_TOOL_NAME, arguments, reply_owner=owner))
     await manager._on_tool_call(ToolCall(DISPATCH_TOOL_NAME, arguments))
     first, second = [request["body"] for request in process.requests]
     assert first["source_message_ref"] == "conversation_input:" + "a" * 32
     assert first["conversation_id"] == "earlier" and first["user_text"] == ""
+    assert first["pr_delivery"] is True
     assert "source_message_ref" not in second
+    assert second["user_text"] == "Deliver the login fix in a PR"
 
 
 @pytest.mark.asyncio

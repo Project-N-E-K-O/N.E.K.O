@@ -496,7 +496,7 @@ const messages: PowerMessages = {
       hint: '원격 대상 브랜치에서 작업을 시작합니다. 확인한 후 NekoPower가 푸시하고 초안 PR을 생성합니다.',
       remote: 'Git 원격',
       baseBranch: '대상 브랜치',
-      oneTaskHint: '작업을 맡길 때 프로젝트 이름을 말하고 끝에 “PR을 열어 주세요”를 덧붙이면 해당 작업만 PR로 전달됩니다.',
+      oneTaskHint: '작업을 맡길 때 프로젝트 이름을 말하고 변경 사항을 PR로 전달해 달라고 요청하세요.',
       defaultBranch: '원격 기본 브랜치',
     },
     title: '사역마 공간',

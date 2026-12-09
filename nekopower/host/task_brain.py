@@ -54,7 +54,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 import uuid
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack
@@ -73,6 +72,7 @@ from nekopower.host.decision import (
     find_duplicate,
     is_capability_question,
     looks_like_a_task,
+    mentions_pull_request,
     quote_data,
 )
 from nekopower.host.ledger import ACTIVE_STATUSES, ENDED_STATUSES, UNDER_WAY_STATUSES, Commission, Ledger
@@ -95,49 +95,6 @@ logger = logging.getLogger(__name__)
 
 _DIRECT_STATUS = {"completed": "done", "blocked": "blocked", "failed": "failed"}
 BIND_TASK_ENTRY = "bind_task"
-
-# A delivery clause is grounded in the user's turn and kept on the task it belongs to.
-_PR_DELIVERY_CLAUSE = re.compile(
-    r"(?:"
-    r"(?:(?:然后|然後|最后|最後|完成后|完成後|这次|這次|这单|這單|记得|記得|请|請|再)\s*)*"
-    r"(?:[以用]\s*(?:github\s*)?pr\s*交付|(?:开|開|提|建|创建|建立|創建)(?:一?[个個份])?\s*(?:github\s*)?(?:草稿\s*)?pr)"
-    r"(?:\s*(?:吧|呀|哦|喔|啊|谢谢|謝謝))*"
-    r"|(?:(?:and|then|please)\s+)*(?:deliver\s+(?:it\s+)?(?:as|via)\s+(?:a\s+)?|open\s+(?:a\s+)?(?:draft\s+)?)"
-    r"(?:github\s+)?(?:pr|pull request)"
-    r"|(?:pr|プルリクエスト)\s*(?:として納品|を作成)(?:してください)?"
-    r"|(?:pr|풀 리퀘스트)(?:로 전달|[을를] 열어 주세요)"
-    r"|(?:открой(?:те)? пул-реквест|передай(?:те)? через пул-реквест)"
-    r"|(?:abre|crea|entrega mediante) (?:un )?pr"
-    r"|(?:abra|crie|entregue via) (?:um )?pr"
-    r")",
-    re.IGNORECASE,
-)
-
-
-_PR_DELIVERY_JOIN = re.compile(r"\s+and\s+|然后|然後|并且|並且|并|並", re.IGNORECASE)
-_NEGATED_TASK = re.compile(r"(?:(?:please|请|請)\s*)?(?:do not\b|don't\b|不要|别|別|不用|无需|無需)", re.IGNORECASE)
-
-
-def _pr_delivery_tasks(text: str) -> list[tuple[str, bool]]:
-    """Find explicit PR clauses and the adjacent task phrase outside quotes and code."""
-    from nekopower.host.task_agents.types import _top_level_clause_spans
-
-    clauses = [text[start:end] for start, end in _top_level_clause_spans(text)]
-    requests: list[tuple[str, bool]] = []
-    for index, clause in enumerate(clauses):
-        if _PR_DELIVERY_CLAUSE.fullmatch(clause):
-            requests.append((clauses[index - 1] if index else "", len(clauses) > 2))
-            continue
-        negation = _NEGATED_TASK.match(clause)
-        if negation:
-            if _PR_DELIVERY_CLAUSE.fullmatch(clause[negation.end():].lstrip()):
-                return []
-            continue
-        joined = _PR_DELIVERY_JOIN.split(clause)
-        if len(joined) > 1 and _PR_DELIVERY_CLAUSE.fullmatch(joined[-1].strip()):
-            requests.append((joined[-2].strip(), len(clauses) > 1 or len(joined) > 2))
-    return requests
-
 
 @dataclass(slots=True)
 class Receipt:
@@ -715,8 +672,13 @@ class TaskBrain:
         generation: int | None = None,
         source_message_ref: str | None = None,
         input_mode: str = "",
+        pr_delivery: bool | None = None,
     ) -> Receipt:
         """Take one sentence from her and return the receipt of the first round.
+
+        The dispatch agent selects PR delivery with pr_delivery. The host
+        requires a PR mention in this turn's own user text. Callers without
+        a selection use the task brain's semantic reading when PR is mentioned.
 
         ``source`` is ``dispatch`` when she called the tool herself and
         ``promised`` when the sentence is filed for her after she agreed to do
@@ -730,7 +692,6 @@ class TaskBrain:
             DISPATCH_FIRST_ROUND_SECONDS,
             DISPATCH_TEXT_MAX_TOKENS,
             DISPATCH_USER_TEXT_MAX_TOKENS,
-            DUPLICATE_SIMILARITY,
         )
         from utils.tokenize import truncate_to_tokens
 
@@ -746,28 +707,23 @@ class TaskBrain:
             return Receipt(kind="no_capability", reason="disabled")
         raw_dispatch_text = str(text)
         raw_user_text = str(user_text or "")
-        requested_pr = _pr_delivery_tasks(raw_user_text)
-        dispatched_pr = _pr_delivery_tasks(raw_dispatch_text)
         text = truncate_to_tokens(" ".join(raw_dispatch_text.split()), DISPATCH_TEXT_MAX_TOKENS)
         user_text = truncate_to_tokens(raw_user_text.strip(), DISPATCH_USER_TEXT_MAX_TOKENS)
         if not text:
             return Receipt(kind="nothing_active")
-
-        dispatched_task = dispatched_pr[0][0] if dispatched_pr else raw_dispatch_text
-        matches_pr = any(
-            not has_other_clauses or similarity(dispatched_task, requested_task) >= DUPLICATE_SIMILARITY
-            for requested_task, has_other_clauses in requested_pr
-        )
-        if len(dispatched_pr) > 1 or bool(dispatched_pr) != matches_pr:
-            return Receipt(kind="no_capability", reason="pr_delivery_unconfirmed")
 
         first_kwargs: dict[str, Any] = {}
         if input_mode:
             first_kwargs["input_mode"] = input_mode
         if raw_user_text:
             first_kwargs["raw_user_text"] = raw_user_text
-        if dispatched_pr:
+        user_mentions_pr = mentions_pull_request(raw_user_text)
+        if pr_delivery is True:
+            if not user_mentions_pr:
+                return Receipt(kind="no_capability", reason="pr_delivery_unconfirmed")
             first_kwargs["pr_delivery"] = True
+        elif pr_delivery is None and user_mentions_pr:
+            first_kwargs["raw_pr_dispatch"] = raw_dispatch_text
         first = self._spawn(
             self._first_round(
                 text,
@@ -859,11 +815,21 @@ class TaskBrain:
         input_mode: str = "",
         raw_user_text: str = "",
         pr_delivery: bool = False,
+        raw_pr_dispatch: str = "",
     ) -> Receipt:
         from config.nekopower_settings import DISPATCH_USER_TEXT_MAX_TOKENS
 
         if generation is None:
             generation = self._dispatch_generation
+        pr_calls = 0
+        if raw_pr_dispatch:
+            intent, pr_calls = await self._decision.pr_delivery_intent(raw_user_text, raw_pr_dispatch)
+            if not self._is_enabled() or generation != self._dispatch_generation:
+                reason = "disabled" if not self._is_enabled() else "stopped"
+                return Receipt(kind="no_capability", reason=reason, model_calls=pr_calls)
+            if intent == "uncertain":
+                return Receipt(kind="no_capability", reason="pr_delivery_unconfirmed", model_calls=pr_calls)
+            pr_delivery = intent == "pull_request"
         await self.expire_deferred()
         request = await self._request(text, user_text, lanlan_name, lang)
         if raw_user_text and not request.raw_user_text:
@@ -880,7 +846,7 @@ class TaskBrain:
         )
         by_id = {commission.id: commission for commission in rows}
         targets = [by_id[target] for target in triage.targets if target in by_id]
-        calls = triage.model_calls
+        calls = triage.model_calls + pr_calls
         # A request to change delivery for ended work starts a follow-up task.
         if (
             pr_delivery and triage.kind == "duplicate" and targets
@@ -1323,6 +1289,9 @@ class TaskBrain:
         if not verbatim or not within_grounding_budget(verbatim, DISPATCH_USER_TEXT_MAX_TOKENS):
             return Receipt(kind="nothing_active")
         also_user_text = verbatim
+        intent, pr_calls = await self._decision.pr_delivery_intent(verbatim, verbatim)
+        if intent == "uncertain":
+            return Receipt(kind="no_capability", reason="pr_delivery_unconfirmed", model_calls=pr_calls)
         if not self._is_enabled():
             return Receipt(kind="no_capability", reason="disabled")
         if generation != self._dispatch_generation:
@@ -1452,8 +1421,8 @@ class TaskBrain:
             input_mode=input_mode,
             request=also_request,
             triage=probed,
-            calls=probed.model_calls,
-            pr_delivery=bool(_pr_delivery_tasks(verbatim)),
+            calls=probed.model_calls + pr_calls,
+            pr_delivery=intent == "pull_request",
         )
 
     async def _second_round(

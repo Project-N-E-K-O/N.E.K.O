@@ -874,7 +874,7 @@ async def test_one_off_pr_followup_inherits_context_taint_before_opening(
         ("closed", "stop_queued"), ("closed", "fail_queued"), ("merged", "recover_delivered"),
         ("merged", "review_feedback"),
         ("closed", "finish_original"), ("merged", "finish_original"), ("merged", "one_off"),
-        ("merged", "one_off_newline"), ("merged", "one_off_comma"),
+        ("merged", "one_off_newline"), ("merged", "one_off_comma"), ("merged", "one_off_intent"),
     ],
 )
 async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
@@ -900,6 +900,7 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
         "one_off": ("Fix Demo and open a PR", "Fix Demo. Open a PR."),
         "one_off_newline": ("修 Demo 登录\n开个 PR", "修 Demo 登录\n开个 PR"),
         "one_off_comma": ("修 Demo 登录，开个 PR", "修 Demo 登录，开个 PR"),
+        "one_off_intent": ("修复 Demo 登录", "把 Demo 的登录修好，把改动放到一个 PR 里"),
     }.get(repair)
     one_off = one_off_request is not None
     remote_name = "origin" if one_off else "upstream"
@@ -923,10 +924,11 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
         [started, call("write", {"file_path": "feature.txt", "content": "task work\n"}), finish("tool_calls")],
         [call("report", {"status": "ready", "summary": "feature finished"}), finish("tool_calls")],
     ])
+    intent = [{"delivery": "pull_request"}] if repair == "one_off_intent" else None
     host = make_host(
         tmp_path / "data", None,
         runtime_factory=scripted_runtime(lambda spec: leader if "hand_over" not in spec.disabled_tools else worker),
-        task_agent_model=fake_model, decision_llm=FakeDecisionLLM(),
+        task_agent_model=fake_model, decision_llm=FakeDecisionLLM(fine=intent),
     )
     manager = host.task_agents.worktrees
     original_git = manager._git
@@ -1024,7 +1026,10 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
                 assert saved.status_code == 200, saved.text
                 assert saved.json()["project"]["pr_delivery"] == setting
             dispatch_text, user_text = one_off_request or ("Demo: deliver feature", "deliver feature")
-            await host.dispatch(dispatch_text, user_text=user_text, lanlan_name="Lan")
+            await host.dispatch(
+                dispatch_text, user_text=user_text, lanlan_name="Lan",
+                pr_delivery=True if one_off and repair != "one_off_intent" else None,
+            )
             await asyncio.wait_for(worker_started.wait(), timeout=20)
             (tree,) = await host.ledger.trees(project="Demo")
             await wait_status(host, tree.commission_id, "blocked", timeout=30)

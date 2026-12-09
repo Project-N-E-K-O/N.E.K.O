@@ -20,8 +20,8 @@ sentence of such a session (``SESSION_INIT_PROMPT_AGENT``) plus these two
 definitions stay within a fixed budget in Chinese; the test
 ``tests/unit/test_task_tools_budget.py`` holds them to it.
 
-``dispatch_task`` takes one sentence and no identifier: which task a sentence
-is about is worked out by the task brain (``nekopower/host/task_brain.py``).
+``dispatch_task`` takes one task and optionally specifies PR delivery. The
+task brain (``nekopower/host/task_brain.py``) resolves task references.
 ``query_tasks`` accepts an optional short ``id`` (printed in multi-item or
 truncated lists) to inspect a single task's full details without listing others.
 """
@@ -30,14 +30,14 @@ DISPATCH_TOOL_NAME = "dispatch_task"
 QUERY_TOOL_NAME = "query_tasks"
 
 DISPATCH_TOOL_DESCRIPTION = {
-    'zh': '把对话之外要动手的事交给任务系统去办（查资料、看状态也算；你本来就知道的直接答）；补充、改主意、叫停、转达用户的回答也用它。',
-    'zh-TW': '把對話以外要動手的事交給任務系統去辦（查資料、看狀態也算；你本來就知道的直接答）；補充、改主意、叫停、轉達使用者的回答也用它。',
-    'en': "Hand what is to be done outside the conversation to the task system (looking something up or checking a state counts; what you already know, answer yourself); also use it to add to a task, change it, stop it, or pass on the user's answer.",
-    'ja': '会話の外で実際に手を動かす用件（調べ物・状態確認も含む。既知なら自分で答える）をタスクシステムに任せます。追加、変更、中止、ユーザーの回答の伝達にも使います。',
-    'ko': '대화 밖에서 실제로 해야 하는 일(자료 찾기, 상태 확인 포함, 이미 아는 것은 직접 답하기)을 작업 시스템에 맡깁니다. 추가, 변경, 중지, 사용자의 답 전달에도 씁니다.',
-    'ru': 'Передать системе задач то, что нужно сделать вне диалога (в том числе найти что-то или проверить состояние; что и так знаете, отвечайте сами); также для дополнения, изменения, остановки задачи и передачи ответа пользователя.',
-    'es': 'Encarga al sistema de tareas lo que haya que hacer fuera de la conversación (buscar algo o comprobar un estado también cuenta; lo que ya sabes, respóndelo tú); úsala también para añadir, cambiar, parar una tarea o transmitir la respuesta del usuario.',
-    'pt': 'Encarrega o sistema de tarefas do que precisar ser feito fora da conversa (procurar algo ou ver um estado também conta; o que já sabe, responda); use também para acrescentar, mudar, parar uma tarefa ou repassar a resposta do usuário.',
+    'zh': '交办操作、查资料或状态。已知直接答。也转达补充、改动、叫停和用户回答。',
+    'zh-TW': '交辦操作、查資料或狀態。已知直接答。也轉達補充、變更、叫停和使用者回答。',
+    'en': 'Delegate actions, lookups, and status checks. Answer known facts directly. Relay additions, changes, stops, and user answers.',
+    'ja': '操作・調査・状態確認を任せます。既知なら直接回答。追加、変更、中止、ユーザーの回答も伝えます。',
+    'ko': '작업, 검색, 상태 확인을 맡깁니다. 아는 것은 직접 답하고, 추가·변경·중지와 사용자 답도 전합니다.',
+    'ru': 'Поручить действие, поиск или проверку. На известное ответить сразу. Передать дополнение, изменение, отмену или ответ пользователя.',
+    'es': 'Delega acciones, búsquedas y consultas de estado. Responde lo que sepas. Transmite añadidos, cambios, cancelaciones y respuestas del usuario.',
+    'pt': 'Delegue ações, buscas e consultas de estado. Responda o que já sabe. Repassa acréscimos, mudanças, cancelamentos e respostas do usuário.',
 }
 
 DISPATCH_TOOL_TASK_DESCRIPTION = {
@@ -46,9 +46,20 @@ DISPATCH_TOOL_TASK_DESCRIPTION = {
     'en': 'One task; keep its delivery wording.',
     'ja': '一件の用件と納品条件。',
     'ko': '한 작업과 원래 전달 조건.',
-    'ru': 'Одна задача с условиями сдачи.',
+    'ru': 'Задача и условия сдачи.',
     'es': 'Una tarea con su entrega solicitada.',
     'pt': 'Uma tarefa com sua entrega pedida.',
+}
+
+DISPATCH_TOOL_PR_DESCRIPTION = {
+    'zh': '用户要求这项任务以新 PR 交付。',
+    'zh-TW': '使用者要求這項任務以新 PR 交付。',
+    'en': 'User requested this task as a new PR.',
+    'ja': 'ユーザーがこの用件を新規 PR で納品するよう指定。',
+    'ko': '사용자가 이 작업을 새 PR로 요청.',
+    'ru': 'Новый PR по просьбе пользователя.',
+    'es': 'El usuario pide entregar esta tarea en un PR nuevo.',
+    'pt': 'O usuário pede esta tarefa em um novo PR.',
 }
 
 QUERY_TOOL_DESCRIPTION = {

@@ -52,6 +52,7 @@ from config.turn_context_settings import (
 from config.prompts.prompts_task_tools import (
     DISPATCH_TOOL_DESCRIPTION,
     DISPATCH_TOOL_NAME,
+    DISPATCH_TOOL_PR_DESCRIPTION,
     DISPATCH_TOOL_TASK_DESCRIPTION,
     QUERY_TOOL_DESCRIPTION,
     QUERY_TOOL_ID_DESCRIPTION,
@@ -926,6 +927,7 @@ class ToolCallingMixin:
                     "type": "object",
                     "properties": {
                         "task": {"type": "string", "description": _loc(DISPATCH_TOOL_TASK_DESCRIPTION, _lang)},
+                        "pr": {"type": "boolean", "description": _loc(DISPATCH_TOOL_PR_DESCRIPTION, _lang)},
                     },
                     "required": ["task"],
                 },
@@ -1260,6 +1262,7 @@ class ToolCallingMixin:
         dispatch_turn = getattr(owner, "speech_id", None) or current_turn
         user_text = getattr(self, "_latest_user_utterance", "") if dispatch_turn == current_turn else ""
         input_mode = str(getattr(self, "input_mode", "") or "").strip().lower()
+        pr_delivery = args_dict.get("pr")
         data, may_have_arrived = await self._post_to_task_system(
             "/nekopower/dispatch",
             {
@@ -1268,6 +1271,7 @@ class ToolCallingMixin:
                 # The user's own words of this turn, as far as they are known
                 # by now; plugins get them as ``_ctx.latest_user_request``.
                 "user_text": user_text or "",
+                **({"pr_delivery": pr_delivery} if isinstance(pr_delivery, bool) else {}),
                 **({"source_message_ref": f"conversation_input:{input_id}"} if input_id else {}),
                 "conversation_id": dispatch_turn,
                 "language": self.user_language,

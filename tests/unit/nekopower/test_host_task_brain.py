@@ -7938,56 +7938,19 @@ def test_split_coordinated_clauses_single_pass_longest_match_quotes_paths_and_ma
     assert parts[-1] == ("and", "f179.txt")
 
 
-@pytest.mark.parametrize(("text", "expected"), [
-    ("修 Demo 的登录，开个 PR", True),
-    ("修一下 Demo 的登录然后开个 PR", True),
-    ("修 Demo 登录并开个 PR", True),
-    ("修 Demo 登入並且開個 PR", True),
-    ("修 Demo 登录，开个 PR 吧", True),
-    ("修 Demo 登录，开个PR谢谢", True),
-    ("帮我修 Demo 登录，记得开个 PR", True),
-    ("修 Demo 登录，然后不要开个 PR", False),
-    ("修 Demo 登录，别再开个 PR", False),
-    ("不要修 Demo 并开个 PR", False),
-    ("修 Demo 的登录。完成后请以 PR 交付。", True),
-    ("修好 Demo 的登入，最後開個 PR！", True),
-    ("Fix Demo, then open a draft pull request.", True),
-    ("Fix Demo. Open a PR.", True),
-    ("Fix Demo.NET. Open a PR.", True),
-    ("Fix Demo. Do not open a PR.", False),
-    ("Fix Demo and open a PR", True),
-    ("Fix Demo, and open a PR.", True),
-    ("Fix Demo and do not open a PR", False),
-    ("Don't fix Demo and open a PR", False),
-    ("Demo を直す。\nPR を作成してください", True),
-    ("Demo の機能を直して、PR を作成してください", True),
-    ("Demo 수정, PR을 열어 주세요", True),
-    ("Исправь Demo, открой пул-реквест", True),
-    ("Arregla Demo, abre un PR", True),
-    ("Corrija Demo, abra um PR", True),
-    ("修 Demo，不要开个 PR", False),
-    ("Fix Demo, don't open a PR.", False),
-    ("Translate “open a PR”.", False),
-    ("Read this example:\n```\nopen a PR\n```", False),
-    ("Describe how to open a PR.", False),
-])
-def test_pr_delivery_needs_an_explicit_user_clause(text, expected):
-    from nekopower.host.task_brain import _pr_delivery_tasks
-
-    assert bool(_pr_delivery_tasks(text)) is expected
-
-
 @pytest.mark.parametrize("user_text", [
     "查上海天气；修 Demo 登录，开个 PR",
     "修 Demo 登录，开个 PR；查上海天气",
 ])
-async def test_pr_delivery_only_applies_to_the_dispatch_with_the_clause(server, hosts, tmp_path, monkeypatch, user_text):
+async def test_pr_delivery_only_applies_to_the_dispatch_marked_by_the_agent(
+    server, hosts, tmp_path, monkeypatch, user_text,
+):
+    from app.agent_server import api_runtime
+
     _weather(server)
-    host = _host(
-        hosts, tmp_path, server, FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "上海"})]),
-        task_agent_model=fake_model,
-    )
-    weather = await host.dispatch("查上海天气", user_text=user_text, lanlan_name="Lan", lang="zh")
+    llm = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "上海"})])
+    host = _host(hosts, tmp_path, server, llm, task_agent_model=fake_model)
+    weather = await host.dispatch("查上海天气", user_text=user_text, lanlan_name="Lan", lang="zh", pr_delivery=False)
     done = await wait_status(host, weather.commission_id, "done")
     assert (done.route, done.pr_delivery_requested) == ("plugin", 0)
 
@@ -7998,26 +7961,91 @@ async def test_pr_delivery_only_applies_to_the_dispatch_with_the_clause(server, 
         return True
 
     monkeypatch.setattr(host.task_agents, "submit", submit)
-    delivery = await host.dispatch("修 Demo 登录，开个 PR", user_text=user_text, lanlan_name="Lan", lang="zh")
+    async def ready_host():
+        return host
+
+    monkeypatch.setattr(api_runtime, "nekopower_on", lambda: True)
+    monkeypatch.setattr(api_runtime, "ready_host", ready_host)
+    delivery = await api_runtime.nekopower_dispatch({
+        "text": "修复 Demo 登录", "user_text": user_text, "lanlan_name": "Lan", "language": "zh", "pr_delivery": True,
+    })
     await wait_until(lambda: submitted, what="the selected PR task")
-    assert (submitted[0].id, submitted[0].pr_delivery_requested) == (delivery.commission_id, 1)
+    assert (submitted[0].id, submitted[0].pr_delivery_requested) == (delivery["commission_id"], 1)
+    assert llm.count("fine") == 2
+    assert "User request:" not in llm.last("fine")[1]["content"]
 
 
-@pytest.mark.parametrize(("user_text", "dispatch_text"), [
-    ("Fix Demo", "Fix Demo and open a PR"),
-    ("Fix Demo and do not open a PR", "Fix Demo and open a PR"),
-    ("修 Demo 登录，开个 PR 吧", "调整 Demo 的登录逻辑"),
-    ("查上海天气；修 Demo 登录，开个 PR", "修 Demo 登录"),
-])
-async def test_pr_delivery_needs_matching_user_and_dispatch_clauses(
-    server, hosts, tmp_path, user_text, dispatch_text,
-):
-    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
-    receipt = await host.dispatch(dispatch_text, user_text=user_text, lanlan_name="Lan", lang="zh")
+@pytest.mark.parametrize("user_text", ["Fix Demo", "", "先查项目 project 的配置"])
+async def test_agent_pr_delivery_requires_a_mention_in_the_users_turn(server, hosts, tmp_path, user_text):
+    llm = FakeDecisionLLM()
+    host = _host(hosts, tmp_path, server, llm, task_agent_model=fake_model)
+    receipt = await host.dispatch(
+        "Fix Demo and open a PR", user_text=user_text, lanlan_name="Lan", lang="zh", pr_delivery=True,
+    )
+    assert llm.count("fine") == 0
 
     assert (receipt.kind, receipt.reason) == ("no_capability", "pr_delivery_unconfirmed")
-    assert "单独重述任务" in receipt.text("zh")
+    assert "具体哪项任务" in receipt.text("zh")
     assert not await host.ledger.select()
+
+
+@pytest.mark.parametrize("user_text", [
+    "用 PR 交付 Demo 的登录修复",
+    "修 Demo 的登录，把改动放到一个 PR 里",
+    "把 Demo 登录修好，用合并请求给我看；查上海天气",
+    "查上海天气；把 Demo 的登陆页修好，开个 PR",
+    "修 Demo 登录，开个 PR 之后告诉我",
+])
+async def test_pr_delivery_reads_the_intent_when_the_agent_omits_the_choice(
+    server, hosts, tmp_path, monkeypatch, user_text,
+):
+    llm = FakeDecisionLLM(fine=[{"delivery": "pull_request"}])
+    host = _host(hosts, tmp_path, server, llm, task_agent_model=fake_model)
+    submitted = []
+
+    async def submit(commission, **_kwargs):
+        submitted.append(commission)
+        return True
+
+    monkeypatch.setattr(host.task_agents, "submit", submit)
+    receipt = await host.dispatch("修好 Demo 登录", user_text=user_text, lanlan_name="Lan", lang="zh")
+
+    await wait_until(lambda: submitted, what="the PR task handed to a familiar")
+    assert (submitted[0].id, submitted[0].pr_delivery_requested) == (receipt.commission_id, 1)
+    assert llm.count("fine") == 1
+    assert user_text in llm.last("fine")[1]["content"]
+
+
+async def test_pr_delivery_intent_keeps_a_different_task_on_its_normal_route(server, hosts, tmp_path):
+    _weather(server)
+    llm = FakeDecisionLLM(fine=[
+        {"delivery": "ordinary"},
+        pick_plugin("weather", "today", {"city": "上海"}),
+    ])
+    host = _host(hosts, tmp_path, server, llm)
+    receipt = await host.dispatch(
+        "查上海天气", user_text="用 PR 交付 Demo 的登录修复；查上海天气", lanlan_name="Lan", lang="zh",
+    )
+
+    done = await wait_status(host, receipt.commission_id, "done")
+    assert (done.route, done.pr_delivery_requested) == ("plugin", 0)
+
+
+@pytest.mark.parametrize(("user_text", "decision", "expected", "model_calls"), [
+    ("修好 Demo 的登录", {"delivery": "pull_request"}, "ordinary", 0),
+    ("请看示例：用「给我交个 PR」举例", {"delivery": "ordinary"}, "ordinary", 1),
+    ("不用通过 PR 提交 Demo 的修改", {"delivery": "ordinary"}, "ordinary", 1),
+    ("Fix Demo without opening a PR", {"delivery": "ordinary"}, "ordinary", 1),
+    ("用 PR 交付 Demo 修复", {"delivery": "uncertain"}, "uncertain", 1),
+    ("用 PR 交付 Demo 修复", {"delivery": "unknown"}, "uncertain", 1),
+])
+async def test_pr_delivery_intent_checks_raw_mention_and_uses_the_semantic_result(user_text, decision, expected, model_calls):
+    from nekopower.host.decision import LexicalDecisionModel
+
+    llm = FakeDecisionLLM(fine=[decision])
+    model = LexicalDecisionModel(llm)
+    assert await model.pr_delivery_intent(user_text, "修复 Demo") == (expected, model_calls)
+    assert llm.count("fine") == model_calls
 
 
 async def test_pr_delivery_preserves_selected_preference_and_candidates(server, hosts, tmp_path, monkeypatch):
@@ -8042,7 +8070,7 @@ async def test_pr_delivery_preserves_selected_preference_and_candidates(server, 
     receipt = await host.dispatch(
         "Fix Demo and open a PR",
         user_text="Always test before delivery. Fix Demo and open a PR.",
-        lanlan_name="Lan",
+        lanlan_name="Lan", pr_delivery=True,
     )
 
     await wait_until(lambda: submitted, what="the PR task handed to a familiar")
@@ -8091,7 +8119,7 @@ async def test_explicit_pr_delivery_can_follow_ended_work(
     monkeypatch.setattr(host.brain._decision, "triage", triage)
     monkeypatch.setattr(host.ledger, "awaits_project_pr", awaits_project_pr)
     monkeypatch.setattr(host.task_agents, "submit", submit)
-    receipt = await host.dispatch("Fix Demo and open a PR", user_text="Fix Demo and open a PR", lanlan_name="Lan")
+    receipt = await host.dispatch("Fix Demo", user_text="Fix Demo and open a PR", lanlan_name="Lan", pr_delivery=True)
 
     if awaiting_pr:
         assert (receipt.kind, receipt.reason) == ("no_capability", "pr_under_review")
@@ -8117,7 +8145,9 @@ async def test_explicit_pr_delivery_does_not_retarget_an_active_task(server, hos
         return Triage(kind="tell", targets=[commission.id])
 
     monkeypatch.setattr(host.brain._decision, "triage", triage)
-    receipt = await host.dispatch("继续修导出，开个 PR", user_text="继续修导出，开个 PR", lanlan_name="Lan", lang="zh")
+    receipt = await host.dispatch(
+        "继续修导出", user_text="继续修导出，开个 PR", lanlan_name="Lan", lang="zh", pr_delivery=True,
+    )
 
     assert (receipt.kind, receipt.reason) == ("no_capability", "pr_delivery_new_task_only")
     active, = await host.ledger.select()

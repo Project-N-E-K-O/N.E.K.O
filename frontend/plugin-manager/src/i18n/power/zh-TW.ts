@@ -496,7 +496,7 @@ const messages: PowerMessages = {
       hint: '支線從遠端目標分支開始。經你確認後，NekoPower 才會推送並建立草稿 PR。',
       remote: 'Git 遠端',
       baseBranch: '目標分支',
-      oneTaskHint: '派活時說出專案名稱，並在最後加上「開個 PR」，即可只為這項任務選擇 PR 交付。',
+      oneTaskHint: '派活時說出專案名稱，說明這次要透過 PR 交付變更。',
       defaultBranch: '遠端預設分支',
     },
     title: '使魔空間',
