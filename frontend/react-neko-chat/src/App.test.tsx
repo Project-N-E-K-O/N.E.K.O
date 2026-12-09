@@ -9289,6 +9289,32 @@ describe('compact composer behaviors kept from the design review', () => {
     expect(orb).not.toHaveClass('is-stamping');
   });
 
+  it('shields choices that float in under a still mouse, even when they get there a few frames late', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(
+      callback => window.setTimeout(() => callback(Date.now()), 16) as unknown as number,
+    );
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(handle => window.clearTimeout(handle));
+    const rects: Record<string, RectInit> = {
+      'compact-chat-surface-shell': { left: 0, top: 100, width: 430, height: 54 },
+      'compact-chat-surface-frame': { left: 0, top: 100, width: 430, height: 54 },
+      // 选项层刚摆上去时还贴在条边上，鼠标底下还没有它
+      'compact-chat-choice-anchor': { left: 60, top: 160, width: 300, height: 0 },
+    };
+    stubRectsByClass(rects);
+    const options = [{ label: 'A', text: '那我们去公园走走吧' }, { label: 'B', text: '还是在家看部电影' }];
+    const { rerender } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+    fireEvent.pointerMove(document.body, { clientX: 120, clientY: 190, pointerType: 'mouse' });
+    rerender(<App chatSurfaceMode="compact" compactChatState="input" galgameModeEnabled galgameOptions={options} />);
+    await advance(100);
+    expect(document.body.querySelector('.compact-pointer-shield.is-on')).toBeNull();
+
+    // 过了几帧才浮到鼠标底下：这时也要挡上，鼠标没动之前点不到
+    rects['compact-chat-choice-anchor'] = { left: 60, top: 160, width: 300, height: 80 };
+    await advance(50);
+    expect(document.body.querySelector('.compact-pointer-shield.is-on')).not.toBeNull();
+  });
+
   it('shields an in-place second click after a one-shot tool closes the drawer, until the mouse really moves', async () => {
     let now = 1000;
     vi.spyOn(performance, 'now').mockImplementation(() => now);

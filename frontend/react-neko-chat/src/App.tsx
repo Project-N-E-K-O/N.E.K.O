@@ -3981,14 +3981,23 @@ function CompactChatApp({
     const wasOpen = previousCompactChoiceLayerOpenRef.current;
     previousCompactChoiceLayerOpenRef.current = compactChoiceLayerOpen;
     if (wasOpen || !compactChoiceLayerOpen) return undefined;
-    // 选项层的位置在下一帧才摆好（见上面的 updatePlacement）：等它摆好再看鼠标在不在它上面
-    let second = 0;
-    const first = window.requestAnimationFrame(() => {
-      second = window.requestAnimationFrame(() => guardCompactPointerHard());
+    // 选项层的位置下一帧才摆好（见上面的 updatePlacement），之后还要从条边上依次浮出来：
+    // 只在某一帧看一次的话，它那时可能还没浮到鼠标底下。浮出来的这一段里每帧看一次，落到鼠标底下就挡上
+    const startedAt = performance.now();
+    const watchMs = readCompactMotionMs('--nk-t-slow', 560) + 240;
+    let frame = 0;
+    const check = () => {
+      frame = 0;
+      guardCompactPointerHard();
+      if (compactPointerGuardRef.current?.isGuarded()) return;
+      if (performance.now() - startedAt > watchMs) return;
+      frame = window.requestAnimationFrame(check);
+    };
+    frame = window.requestAnimationFrame(() => {
+      frame = window.requestAnimationFrame(check);
     });
     return () => {
-      window.cancelAnimationFrame(first);
-      if (second) window.cancelAnimationFrame(second);
+      if (frame) window.cancelAnimationFrame(frame);
     };
   }, [compactChoiceLayerOpen, guardCompactPointerHard]);
 
