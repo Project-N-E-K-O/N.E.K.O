@@ -179,6 +179,21 @@ def test_a_pipe_where_the_list_would_be_is_not_opened(tmp_path):
     assert read_team_tasks(path) == NOTHING
 
 
+@pytest.mark.skipif(not (hasattr(os, "mkfifo") and hasattr(os, "O_NONBLOCK")), reason="no named pipes here")
+def test_a_pipe_put_in_place_after_it_was_looked_at_does_not_hold_the_read_up(tmp_path, monkeypatch):
+    from nekopower.host import board
+
+    looked_at = tmp_path / "looked-at.json"
+    _three(looked_at)
+    path = tmp_path / TASKS_FILENAME
+    os.mkfifo(path)
+    looked = board.os.lstat
+    # Looked at, it was a regular file; opened, it is a pipe nobody writes to.
+    monkeypatch.setattr(board.os, "lstat", lambda where: looked(looked_at) if Path(where) == path else looked(where))
+
+    assert read_team_tasks(path) == NOTHING
+
+
 @pytest.mark.skipif(not hasattr(os, "O_NOFOLLOW"), reason="links are told apart by the file they lead to here")
 def test_a_link_put_in_place_after_it_was_looked_at_is_not_followed(tmp_path, monkeypatch):
     from nekopower.host import board
