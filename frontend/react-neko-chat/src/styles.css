@@ -2573,12 +2573,14 @@ body.neko-electron-runtime .app-shell:not(.chat-surface-mode-compact)[data-focus
     display: none;
   }
 
+  /* 窄到发送只留图标：用样式库的肉垫（和圆钮发送时的肉垫同一个）。原来拿 send_new_icon.png 当遮罩，那张图是实心圆底，只剩一个圆点 */
   .compact-chat-surface-frame .audio-message-send::before {
     content: "";
     width: 14px;
     height: 14px;
     background: currentColor;
-    mask: url('/static/icons/send_new_icon.png') center / contain no-repeat;
+    -webkit-mask: var(--nk-paw-mask) center / contain no-repeat;
+    mask: var(--nk-paw-mask) center / contain no-repeat;
   }
 }
 

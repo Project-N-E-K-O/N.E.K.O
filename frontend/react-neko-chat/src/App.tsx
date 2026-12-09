@@ -3368,8 +3368,8 @@ function CompactChatApp({
     if (openCompactToolDrawer() && options?.keyboard) compactDrawerFocusFirstToolRef.current = true;
   }, [closeCompactToolDrawer, openCompactToolDrawer]);
 
-  // 附件从无到有的那一刻定往哪边长（抽屉开着时跟着抽屉，不翻）
-  const previousCompactAttachmentCountRef = useRef(composerAttachments.length);
+  // 附件从无到有的那一刻定往哪边长（抽屉开着时跟着抽屉，不翻）。从 0 算起：从完整模式切过来时紧凑条是带着附件新挂上的，挂上那一下也要量
+  const previousCompactAttachmentCountRef = useRef(0);
   useLayoutEffect(() => {
     const previous = previousCompactAttachmentCountRef.current;
     previousCompactAttachmentCountRef.current = composerAttachments.length;

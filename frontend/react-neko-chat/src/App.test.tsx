@@ -9407,6 +9407,20 @@ describe('compact composer behaviors kept from the design review', () => {
     expect(shell.style.getPropertyValue('--compact-text-h')).toBe('76px');
   });
 
+  it('measures which way the attachment row grows when the compact bar mounts with pending images', () => {
+    // 从完整模式切过来：紧凑条带着待发的图新挂上。条底边离窗口下沿只剩 40px，一行附件（70）放不下
+    const bottom = window.innerHeight - 8 - 40;
+    stubRectsByClass({ 'compact-chat-surface-shell': { left: 0, top: bottom - 54, width: 430, height: 54 } });
+    const { container } = render(
+      <App
+        chatSurfaceMode="compact"
+        compactChatState="input"
+        composerAttachments={[{ id: 'pending-compact-image', url: 'data:image/png;base64,AA==' }]}
+      />,
+    );
+    expect(container.querySelector('.compact-chat-surface-shell')).toHaveAttribute('data-compact-grow-direction', 'up');
+  });
+
   it('opens the drawer upward when an attachment row is already there and both do not fit below', () => {
     // 条底边离窗口下沿只剩 100px：一行附件（70）放得下，附件 + 抽屉（68）放不下
     const bottom = window.innerHeight - 8 - 100;
@@ -9437,6 +9451,10 @@ describe('compact composer behaviors kept from the design review', () => {
       .map(rest => rest.split('\n}\n')[0]);
     const activeStrip = '.compact-chat-surface-frame > .audio-message-composer[data-audio-message-active="true"] .audio-message-strip {';
     expect(containerBlocks(190).some(block => block.includes(activeStrip) && block.includes('gap: 4px;'))).toBe(true);
+    // 窄到发送只留图标：用样式库的肉垫，不用那张实心圆底的图当遮罩
+    const narrowSendIcon = containerBlocks(190).find(block => block.includes('.audio-message-send::before')) ?? '';
+    expect(narrowSendIcon).toContain('mask: var(--nk-paw-mask) center / contain no-repeat;');
+    expect(narrowSendIcon).not.toMatch(/mask:[^;]*send_new_icon\.png/);
     expect(containerBlocks(140).some(block => block.includes(activeStrip) && block.includes('gap: 3px;'))).toBe(true);
   });
 
