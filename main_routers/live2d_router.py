@@ -676,6 +676,11 @@ async def get_live2d_models(simple: bool = False):
     try:
         # Fetch local models first.
         models = find_models()
+        # Discovery returns filesystem spellings. Encode Steam entries before catalog deduplication
+        # so a literal "%20" and a space remain distinct selections in the emotion editor.
+        for model in models:
+            if model.get('source') == 'workshop' and model.get('path', '').startswith('/workshop/'):
+                model['path'] = quote(model['path'], safe='/')
         skipped = 0
         
         # Then Steam Workshop models.
@@ -700,7 +705,7 @@ async def get_live2d_models(simple: bool = False):
                                     skipped += 1
                                     continue
                                 model_name = os.path.splitext(os.path.splitext(filename)[0])[0]
-                                path_value = _normalize_model_path(f'/workshop/{item_id}/{filename}')
+                                path_value = quote(f'/workshop/{item_id}/{filename}', safe='/')
                                 logger.debug(f"添加模型路径: {path_value!r}, item_id类型: {type(item_id)}, filename类型: {type(filename)}")
                                 _upsert_model(
                                     models,
@@ -720,7 +725,7 @@ async def get_live2d_models(simple: bool = False):
                                     if not is_utf8_text(model_name):
                                         skipped += 1
                                         continue
-                                    path_value = _normalize_model_path(f'/workshop/{item_id}/{model_name}/{model_name}.model3.json')
+                                    path_value = quote(f'/workshop/{item_id}/{model_name}/{model_name}.model3.json', safe='/')
                                     logger.debug(f"添加子目录模型路径: {path_value!r}, item_id类型: {type(item_id)}, model_name类型: {type(model_name)}")
                                     _upsert_model(
                                         models,

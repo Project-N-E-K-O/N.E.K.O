@@ -1032,15 +1032,15 @@
             });
 
             (async () => {
-                const filesLoaded = await loadModelFiles(modelName, modelInfo, selectionId, signal);
-                if (!filesLoaded || selectionId !== currentSelectionId) {
+                const mappingUrl = await loadModelFiles(modelName, modelInfo, selectionId, signal);
+                if (!mappingUrl || selectionId !== currentSelectionId) {
                     return;
                 }
-                const mappingLoaded = await loadEmotionMapping(modelName, selectionId, signal);
+                const mappingLoaded = await loadEmotionMapping(mappingUrl, selectionId, signal);
                 if (!mappingLoaded || selectionId !== currentSelectionId) {
                     return;
                 }
-                currentModelInfo = modelInfo;
+                currentModelInfo = { ...modelInfo, mappingUrl };
                 loadedSelectionId = selectionId;
                 isModelConfigReady = true;
                 emotionConfig.style.display = 'block';
@@ -1081,17 +1081,21 @@
             }
         });
 
-        // 加载模型文件列表
+        // Catalog paths and model_config_url are encoded by the server. Both requests must
+        // address the same file even when an item contains several models.
+        function workshopEntryUrl(path, resource) {
+            const match = typeof path === 'string' && path.match(/^\/workshop\/(\d+)\/(.+)$/);
+            if (!match) return null;
+            const query = new URLSearchParams({ entry: decodeURIComponent(match[2]) });
+            return `/api/live2d/${resource}/${match[1]}?${query}`;
+        }
+
         async function loadModelFiles(modelName, modelInfo, selectionId, signal) {
             try {
-                let apiUrl = '';
-                if (modelInfo.source === 'user_mods') {
-                    apiUrl = `/api/live2d/model_files/${encodeURIComponent(modelName)}`;
-                } else if (modelInfo.item_id) {
-                    apiUrl = `/api/live2d/model_files_by_id/${modelInfo.item_id}`;
-                } else {
-                    apiUrl = `/api/live2d/model_files/${encodeURIComponent(modelName)}`;
-                }
+                const apiUrl = workshopEntryUrl(modelInfo.path, 'model_files_by_id')
+                    || (modelInfo.item_id && modelInfo.source !== 'user_mods'
+                        ? `/api/live2d/model_files_by_id/${modelInfo.item_id}`
+                        : `/api/live2d/model_files/${encodeURIComponent(modelName)}`);
 
                 const response = await fetch(apiUrl, signal ? { signal } : undefined);
                 if (selectionId !== currentSelectionId) {
@@ -1111,7 +1115,8 @@
                     availableMotions = data.motion_files || [];
                     availableExpressions = data.expression_files || [];
                     populateSelects();
-                    return true;
+                    return workshopEntryUrl(data.model_config_url, 'emotion_mapping')
+                        || `/api/live2d/emotion_mapping/${encodeURIComponent(modelName)}`;
                 } else {
                     showStatus(t('emotionManager.loadModelFilesFailed') + ': ' + (data.error || t('common.unknownError')), 'error');
                     return false;
@@ -1307,9 +1312,9 @@
                 .filter(path => path.trim().length > 0);
         }
 
-        async function fetchPreservedModelConfig(modelName, signal) {
+        async function fetchPreservedModelConfig(mappingUrl, signal) {
             const mappingResp = await fetch(
-                `/api/live2d/emotion_mapping/${encodeURIComponent(modelName)}`,
+                mappingUrl,
                 signal ? { signal } : undefined
             );
             if (!mappingResp.ok) {
@@ -1352,10 +1357,10 @@
         }
 
         // 加载情感映射配置
-        async function loadEmotionMapping(modelName, selectionId, signal) {
+        async function loadEmotionMapping(mappingUrl, selectionId, signal) {
             try {
                 const response = await fetch(
-                    `/api/live2d/emotion_mapping/${encodeURIComponent(modelName)}`,
+                    mappingUrl,
                     signal ? { signal } : undefined
                 );
                 if (selectionId !== currentSelectionId) {
@@ -1465,7 +1470,7 @@
 
             const savingSelectionId = currentSelectionId;
             const savingModelInfo = currentModelInfo;
-            const modelSaveKey = savingModelInfo.name;
+            const modelSaveKey = savingModelInfo.mappingUrl;
 
             const uiMotions = {};
             const uiExpressions = {};
@@ -1497,7 +1502,7 @@
                     return;
                 }
 
-                const preservedConfig = await fetchPreservedModelConfig(savingModelInfo.name);
+                const preservedConfig = await fetchPreservedModelConfig(savingModelInfo.mappingUrl);
                 if (savingSelectionId !== currentSelectionId) {
                     return;
                 }
@@ -1507,7 +1512,7 @@
                     expressions: Object.assign({}, preservedConfig.expressions, uiExpressions)
                 };
 
-                const response = await fetch(`/api/live2d/emotion_mapping/${encodeURIComponent(savingModelInfo.name)}`, {
+                const response = await fetch(savingModelInfo.mappingUrl, {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json'

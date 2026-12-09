@@ -117,6 +117,8 @@ def full_manager_app(owner, monkeypatch, tmp_path, request):
                                            config_manager=cfg, init_one_catgirl=apply)
             yield
     app = FastAPI(lifespan=lifespan)
+    from main_routers.pages_router import live2d_emotion_manager
+    app.add_api_route('/live2d_emotion_manager', live2d_emotion_manager)
     for router in (api.router, config_router.router, characters_router.router,
                    live2d_router.router, vrm_router.router, mmd_router.router):
         app.include_router(router)
@@ -335,6 +337,9 @@ def test_manager_save_keeps_previewed_workshop_entry(full_manager_app, tmp_path,
     (item / entry).write_text(json.dumps(config))
     (item / 'A.model3.json').write_text('{}')  # Discovery stops at this root model.
     (item / 'role.chara.json').write_text(json.dumps({'live2d': entry}))
+    unavailable = root / '201/Unavailable.model3.json'
+    unavailable.parent.mkdir()
+    unavailable.write_text('{}')
     monkeypatch.setattr(frontend_utils, '_resolve_workshop_search_dir', lambda: str(root))
     monkeypatch.setattr(cfg, 'workshop_dir', root)
     roles = cfg.load_characters()
@@ -390,6 +395,61 @@ def test_manager_save_keeps_previewed_workshop_entry(full_manager_app, tmp_path,
             assert cfg.load_characters()['猫娘'][NAME]['_reserved']['avatar']['live2d']['idle_animation'] == shared_motion
             assert page.evaluate('Live2DManager.workshopModelFilesUrl("/workshop/200/50% off/表情.model3.json")') == (
                 '/api/live2d/model_files_by_id/200?entry=50%25+off%2F%E8%A1%A8%E6%83%85.model3.json')
+            missing_model = page.request.put(endpoint, data={
+                'model_type': 'live2d', 'item_id': '200', 'live2d': '/workshop/200/Removed.model3.json',
+                'apply_runtime': False,
+            })
+            assert not missing_model.json()['success']
+            assert cfg.load_characters()['猫娘'][NAME]['_reserved']['avatar']['live2d']['model_path'] == entry
+            # Steam removed another model after the selector was populated. The old preview cannot be saved for it.
+            unavailable.unlink()
+            value = page.locator('#model-select option[data-item-id="201"]').first.get_attribute('value')
+            with page.expect_console_message(lambda msg: msg.type == 'error' and 'Error:' in msg.text):
+                page.locator('#model-select').select_option(value, force=True)
+            assert page.locator('#save-position-btn').is_disabled()
+            assert page.locator('#persistent-expression-select').is_disabled()
+        finally:
+            browser.close()
+
+
+def test_standalone_editor_preserves_shared_expression_when_saving_motion(full_manager_app, tmp_path, monkeypatch):
+    from playwright.sync_api import sync_playwright
+    from utils import frontend_utils
+
+    url, _, _ = full_manager_app
+    root = tmp_path / '4099310'
+    item = root / '200'
+    entry = item / 'Selected%20/Selected%20.model3.json'
+    entry.parent.mkdir(parents=True)
+    (item / 'Other.model3.json').write_text('{}')
+    (item / 'Shared').mkdir()
+    motion = '../Shared/idle.motion3.json'
+    smile = '../Shared/smile.exp3.json'
+    for ref in [motion, smile]:
+        (entry.parent / ref).write_text('{}')
+    entry.write_text(json.dumps({'FileReferences': {'Motions': {'Idle': [{'File': motion}]}},
+                                 'EmotionMapping': {'expressions': {'常驻': [smile]}}}))
+    monkeypatch.setattr(frontend_utils, '_resolve_workshop_search_dir', lambda: str(root))
+    monkeypatch.setattr(live2d_router, 'get_subscribed_workshop_items', AsyncMock(return_value={
+        'success': True, 'items': [{'installedFolder': str(item), 'publishedFileId': '200'}],
+    }))
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel='chromium')
+        try:
+            page = browser.new_page()
+            page.goto(url + '/live2d_emotion_manager')
+            page.locator('#model-singleselect .singleselect-header').click()
+            page.locator('.singleselect-item[data-info*="Selected%2520.model3.json"]').first.click()
+            group = page.locator('.emotion-motion-select[data-emotion="happy"]')
+            group.locator('.multiselect-header').click(timeout=6000)
+            group.locator(f'input[value="{motion}"]').check(timeout=6000)
+            with page.expect_response(lambda r: r.request.method == 'POST' and '/emotion_mapping/' in r.url) as saved:
+                page.locator('#save-btn').click()
+            assert saved.value.ok and saved.value.json()['success'], saved.value.text()
+            mapping = json.loads(entry.read_text())['EmotionMapping']
+            assert mapping['motions']['happy'] == [motion]
+            assert mapping['expressions']['常驻'] == [smile]
+            assert (item / 'Other.model3.json').read_text() == '{}'
         finally:
             browser.close()
 

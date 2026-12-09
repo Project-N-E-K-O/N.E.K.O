@@ -130,14 +130,15 @@ def resolve_install(config, item, account, folder):
             model = resources.json(entry)
             parent = entry.rpartition("/")[0]
             refs = model["FileReferences"]
-            moc = resources.dependency(refs["Moc"], base=parent, suffixes=(".moc3",))
+            moc = resources.dependency(refs["Moc"], base=parent, suffixes=(".moc3",), url_spelling=True)
             textures = refs["Textures"]
             if model.get("Version") != 3 or not isinstance(textures, list) or not textures:
                 raise ModelFormatError("invalid_model_structure", entry)
             if resources.prefix(moc, 4) != b"MOC3":
                 raise ModelFormatError("invalid_moc_header", moc)
             for texture in textures:
-                _image(resources, resources.dependency(texture, base=parent, suffixes=(".png", ".jpg", ".jpeg", ".webp")))
+                path = resources.dependency(texture, base=parent, suffixes=(".png", ".jpg", ".jpeg", ".webp"), url_spelling=True)
+                _image(resources, path)
         elif kind == "vrm":
             _vrm(resources)
         else:

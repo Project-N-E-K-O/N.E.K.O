@@ -7318,6 +7318,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 加载模型的函数
     async function loadModel(modelName, modelInfo, steam_id, options = {}) {
         if (!modelName || !modelInfo) return;
+        const isCurrentSelection = () => currentModelInfo === modelInfo && currentModelType === 'live2d';
+        // A previous avatar can remain visible while its replacement loads. It is no longer the selection being edited.
+        live2dModel = null;
+        document.getElementById('persistent-list').replaceChildren();
 
         // 确保获取正确的steam_id，优先使用传入的，然后从modelInfo中获取
         let finalSteamId = steam_id || modelInfo.item_id;
@@ -7339,6 +7343,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             // 使用助手
             const filesData = await RequestHelper.fetchJson(apiUrl);
+            if (!isCurrentSelection()) return false;
 
             // 检查 API 是否返回错误（例如模型目录不存在）
             if (filesData.success === false) {
@@ -7401,6 +7406,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 : storedModelPreferences;
 
             // 6. Load model FROM THE MODIFIED OBJECT
+            if (!isCurrentSelection()) return false;
             await window.live2dManager.loadModel(modelConfig, {
                 loadEmotionMapping: true,
                 dragEnabled: true,
@@ -7408,6 +7414,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                 preferences: modelPreferences,
                 skipCloseWindows: true  // model_manager 页面不需要关闭其他窗口
             });
+            if (!isCurrentSelection()) return false;
+            if (window.live2dManager._lastLoadedModelPath !== modelJsonUrl) {
+                throw new Error('The selected Live2D preview did not load');
+            }
             live2dModel = window.live2dManager.getCurrentModel();
 
             // 添加模型交互监听器，跟踪位置和缩放变化
@@ -7479,6 +7489,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
 
             // 启用其他控件
+            if (!isCurrentSelection()) return false;
             setControlsDisabled(false);
             showStatus(t('live2d.modelLoadSuccess', `模型 ${modelName} 加载成功`, { model: modelName }));
 
@@ -7487,9 +7498,11 @@ document.addEventListener('DOMContentLoaded', async () => {
             return true;
 
         } catch (error) {
+            if (!isCurrentSelection()) return false;
             showStatus(t('live2d.modelLoadFailed', `加载模型 ${modelName} 失败`, { model: modelName }));
             console.error(error);
-            setControlsDisabled(false);
+            live2dModel = null;
+            setControlsDisabled(true);
             return false;
         }
     }
@@ -9660,7 +9673,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const persistentSelect = document.getElementById('persistent-expression-select');
     persistentSelect.addEventListener('change', async () => {
         const selectedFile = persistentSelect.value;
-        if (!selectedFile || !currentModelInfo) return;
+        if (!selectedFile || !currentModelInfo || !live2dModel) return;
 
         // 防止重复操作
         if (persistentSelect.disabled) return;
@@ -9733,7 +9746,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     // 删除常驻表情
     window.removePersistentExpression = async function (file) {
-        if (!currentModelInfo) return;
+        if (!currentModelInfo || !live2dModel) return;
 
         try {
             // 使用 RequestHelper 确保统一的错误处理和超时

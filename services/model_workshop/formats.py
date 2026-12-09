@@ -143,7 +143,7 @@ class _Resources:
             return handle.read(size)
 
     def dependency(self, reference, *, base: str = "", suffixes=(), manager: bool = False,
-                   optional: bool = False) -> str:
+                   optional: bool = False, url_spelling: bool = False) -> str:
         """Resolve like a browser, then require the same exact package resource.
 
         MMD references are relative to the main file's parent. Archive members
@@ -166,6 +166,12 @@ class _Resources:
         except (ValueError, UnicodeError) as exc:
             raise ModelFormatError("invalid_model_reference", reference) from exc
         runtime_path = posixpath.normpath(decoded)
+        if url_spelling:
+            # Installed Cubism files refer to URL paths. Use the name the static mount serves,
+            # including literal percent sequences encoded as %25 in the declaration.
+            _require(runtime_path.startswith("/__root__/") and "?" not in ref and "#" not in ref,
+                     reference, "external_model_reference")
+            target = runtime_path.removeprefix("/__root__/")
         compatible = (url.scheme == "https" and url.netloc == "model.invalid" and not url.query and not url.fragment
                       and runtime_path == "/__root__/" + target)
         if optional:

@@ -369,8 +369,7 @@ def _resolve_live2d_model_binding(model_identifier: str, *, item_id: str = "") -
         selected_id, encoded_entry = workshop_url.groups()
         entry = unquote(encoded_entry)
         if ((normalized_item_id and selected_id != normalized_item_id)
-                or any(part in ("", ".", "..") for part in entry.split("/"))
-                or any(char in entry for char in ("\\", ":", "\x00"))):
+                or not find_workshop_directory_for_entry(selected_id, entry)):
             raise WorkshopError("model_market_steam_changed")
         require_url(get_config_manager(), normalized_model, for_binding=True)
         return entry, selected_id, "steam_workshop"
