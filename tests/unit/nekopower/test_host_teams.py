@@ -1776,8 +1776,11 @@ async def test_a_part_whose_end_could_not_be_told_still_shows_the_files_it_left_
     async def done_but_not_told(commission_id: str, status: str, **kwargs: Any) -> Any:
         ended = await end(commission_id, status, **kwargs)
         if status == "done" and not failed:
-            # Put on record as done, and then what it handed back could not be passed on.
+            # Put on record as done, and the board says so (landed, as nothing is left behind yet);
+            # then what it handed back could not be passed on, and what it left is put on record.
             failed.append(commission_id)
+            leader = (await host.ledger.get(commission_id)).parent_id
+            await wait_until(_states_are(host, leader, ("completed", "landed", None)), what="the board saying done")
             raise RuntimeError("the parent could not be told")
         return ended
 
