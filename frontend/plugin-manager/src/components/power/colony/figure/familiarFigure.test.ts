@@ -12,6 +12,7 @@ async function mount() {
     leader: false,
     dragging: false,
     successCue: '',
+    successEnabled: true,
   })
   const host = document.createElement('div')
   document.body.append(host)
@@ -30,6 +31,54 @@ afterEach(() => {
   vi.useRealTimers()
 })
 describe('formal familiar artwork', () => {
+  it('finishes a delayed success even after its parent cue expires', async () => {
+    vi.useFakeTimers()
+    const { host, state } = await mount()
+    state.look = 'held'
+    state.successCue = 'e1.m0'
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(2000)
+    state.look = 'idle'
+    await nextTick()
+    expect(host.querySelector('.pose-success')).toBeTruthy()
+    await vi.advanceTimersByTimeAsync(200)
+    state.successCue = ''
+    await nextTick()
+    expect(host.querySelector('.pose-success')).toBeTruthy()
+    await vi.advanceTimersByTimeAsync(1749)
+    expect(host.querySelector('.pose-success')).toBeTruthy()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(host.querySelector('.pose-idle')).toBeTruthy()
+    state.look = 'working'
+    await nextTick()
+    expect(host.querySelector('.pose-success')).toBeNull()
+  })
+  it.each(['replay', 'dragging', 'business state'] as const)('still interrupts active success on %s after cue expiry', async reason => {
+    vi.useFakeTimers()
+    const { host, state } = await mount()
+    state.look = 'held'
+    state.successCue = 'e1.m0'
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(2000)
+    state.look = 'idle'
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(200)
+    state.successCue = ''
+    await nextTick()
+    if (reason === 'replay') state.successEnabled = false
+    if (reason === 'dragging') state.dragging = true
+    if (reason === 'business state') state.look = 'waiting_user'
+    await nextTick()
+    expect(host.querySelector('.pose-success')).toBeNull()
+    state.successEnabled = true
+    state.dragging = false
+    state.look = 'idle'
+    await nextTick()
+    expect(host.querySelector('.pose-success')).toBeNull()
+    cleanup?.()
+    cleanup = undefined
+    expect(vi.getTimerCount()).toBe(0)
+  })
   it('recovers from an unused failed paper but keeps fallback while the failed layer is required', async () => {
     const { host, state } = await mount()
     state.look = 'unlanded'

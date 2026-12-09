@@ -80,8 +80,9 @@ const props = withDefaults(
     dragging?: boolean
     lean?: number
     successCue?: string
+    successEnabled?: boolean
   }>(),
-  { dragging: false, lean: 0, successCue: '' }
+  { dragging: false, lean: 0, successCue: '', successEnabled: true }
 )
 const failedSources = ref(new Set<string>())
 const released = ref(false)
@@ -118,13 +119,16 @@ const style = computed(() => ({
 }))
 function stopSuccess() {
   clearTimeout(successTimer)
+  clearPendingSuccess()
+  celebrating.value = false
+}
+function clearPendingSuccess() {
   clearTimeout(pendingTimer)
   pendingCue = ''
-  celebrating.value = false
 }
 const canCelebrate = () => ['idle', 'working', 'landing', 'resolving'].includes(props.look)
 function playPendingSuccess() {
-  if (!pendingCue || props.dragging || !canCelebrate()) return
+  if (!pendingCue || !props.successEnabled || props.dragging || !canCelebrate()) return
   pendingCue = ''
   clearTimeout(pendingTimer)
   celebrating.value = true
@@ -141,14 +145,22 @@ watch(
 watch(
   () => props.successCue,
   (cue) => {
+    // Expiring a pending cue must not cut short an animation already playing.
+    if (!cue) {
+      clearPendingSuccess()
+      return
+    }
     stopSuccess()
-    if (!cue || props.dragging) return
+    if (!props.successEnabled || props.dragging) return
     pendingCue = cue
     pendingTimer = setTimeout(() => { pendingCue = '' }, 2200)
     playPendingSuccess()
   },
   { immediate: true }
 )
+watch(() => props.successEnabled, enabled => {
+  if (!enabled) stopSuccess()
+})
 watch(
   () => props.look,
   () => {

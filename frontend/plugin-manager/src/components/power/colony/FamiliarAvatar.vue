@@ -8,7 +8,7 @@ let loadedFigure: (typeof import('./figure/FamiliarFigure.vue'))['default'] | un
 import { defineAsyncComponent, defineComponent, h } from 'vue'
 import type { CatLook } from './activity'
 import FamiliarPlaceholder from './figure/FamiliarPlaceholder.vue'
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   avatar: string
   profession?: string
   look: CatLook
@@ -16,7 +16,8 @@ const props = defineProps<{
   dragging?: boolean
   lean?: number
   successCue?: string
-}>()
+  successEnabled?: boolean
+}>(), { successEnabled: true })
 const Fallback = defineComponent({
   inheritAttrs: false,
   setup: () => () => h(FamiliarPlaceholder, {

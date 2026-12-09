@@ -30,6 +30,8 @@ export function useTimeline(
   const loading = ref(true)
   // Established only after the initial history has been read successfully, including retries.
   const initialized = ref(false)
+  /** Start of the current read, so events arriving during slow requests remain new. */
+  const readStartedAt = ref(0)
   const error = ref('')
   /** Whether what is held begins where the record begins. */
   const whole = ref(false)
@@ -71,6 +73,7 @@ export function useTimeline(
     timer = null
     let wait = POLL_MS
     reading = true
+    readStartedAt.value = Date.now()
     try {
       if (!begun) {
         const start = await getTimelineStart()
@@ -88,10 +91,13 @@ export function useTimeline(
         add(page.entries)
         after = page.next
         // The rest waits while nobody looks: it is read from here when they do.
-        if (!page.more || document.hidden) break
+        if (!page.more) {
+          initialized.value = true
+          break
+        }
+        if (document.hidden) break
       }
       error.value = ''
-      initialized.value = true
     } catch (failure) {
       if (mine !== turn) return
       error.value = describe(failure)
@@ -141,5 +147,5 @@ export function useTimeline(
     if (timer) clearTimeout(timer)
   })
 
-  return { entries, loading, initialized, error, whole, dropped, before, base, wholeFits, fromBeginning: () => begin(true) }
+  return { entries, loading, initialized, readStartedAt, error, whole, dropped, before, base, wholeFits, fromBeginning: () => begin(true) }
 }
