@@ -310,6 +310,17 @@ async def test_migrated_directory_binding_restores_same_folder(
     assert model["item_id"] == (ITEM if declared_in_directory and not exact_file_exists else "")
 
 
+def test_ambiguous_migrated_directory_defers_to_existing_name_lookup(multi_model_item, tmp_path):
+    from utils.frontend_utils import resolve_workshop_live2d_binding
+
+    item = tmp_path / steam.APP_ID / ITEM
+    directory = multi_model_item.rsplit("/", 1)[0]
+    (item / directory / "Other.model3.json").write_text("{}")
+    guessed = f"{directory}/{directory}.model3.json"
+    assert resolve_workshop_live2d_binding(ITEM, guessed) == (None, False)
+    assert resolve_workshop_live2d_binding(ITEM) == (f"/workshop/{ITEM}/{multi_model_item}", True)
+
+
 def test_missing_install_directory_reports_changed(installed):
     folder = installed("live2d")
     folder.rename(folder.with_name("moved"))

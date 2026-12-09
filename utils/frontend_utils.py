@@ -1359,16 +1359,14 @@ def _workshop_item_live2d_file(item_path: str, saved_entry: str | None = None) -
     if saved_entry in entries:
         return entries[saved_entry], False
     # Migration guessed <directory>/<directory>.model3.json for a name-only save.
-    # Recover the default or a unique file in that directory, never a different directory.
+    # Only a unique file in that directory identifies the saved model.
     siblings = []
     for entry in entries:
         directory = entry.rpartition('/')[0]
         if directory and saved_entry == f"{directory}/{directory}.model3.json":
-            if entry == default:
-                return entries[default], True
             siblings.append(entry)
     if len(siblings) == 1:
-        return entries[siblings[0]], False
+        return entries[siblings[0]], siblings[0] == default
     return None, False
 
 
