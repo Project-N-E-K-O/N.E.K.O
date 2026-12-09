@@ -2070,7 +2070,7 @@ async def test_synthesis_alias_keeps_prior_wording_in_recall(tmp_path, monkeypat
     native = read_views(local / CHAR)
     local_old = next(r for r in native['reflections'] if r['id'] == 'ref_old')
     # A group may independently use the same ID. Its private history stays in that group.
-    group_row = dict(local_old, id='group_old', permanent_suppression=dict(local_old['permanent_suppression']),
+    group_row = dict(local_old, text='群聊里的旧措辞', permanent_suppression=dict(local_old['permanent_suppression']),
                      **MemorySubject.group_chat('qq', '7788').as_entry_fields())
     native['reflections'].append(group_row)
 
@@ -2087,10 +2087,10 @@ async def test_synthesis_alias_keeps_prior_wording_in_recall(tmp_path, monkeypat
     assert report['reflectionAliases'] == {('relationship', fallback): ordinary}
     received = import_document(merged, native, merged=True, published=remote, base_document=base,
                                reflection_aliases=report['reflectionAliases'])
-    rows = {r['id']: r for r in received['reflections']}
-    assert fallback not in rows
-    assert rows['group_old']['permanent_suppression']['superseded_by'] == fallback
-    assert rows['ref_old']['permanent_suppression']['superseded_by'] == ordinary
+    assert all(r['id'] != fallback for r in received['reflections'])
+    old_rows = {r.get('scope'): r for r in received['reflections'] if r['id'] == 'ref_old'}
+    assert old_rows[group_row['scope']]['permanent_suppression']['superseded_by'] == fallback
+    assert old_rows[local_old.get('scope')]['permanent_suppression']['superseded_by'] == ordinary
     assert prior_wordings(received, ordinary) == [old['text']]
 
     # Rebuilding the retired row must keep this local link only for its original receipt.
