@@ -995,7 +995,9 @@ class NekoPowerHost:
         """Return the task list the leader ``session_id`` shares with its team; see ``board.read_team_tasks``.
 
         The ``tasks.json`` in the leader's session directory, where
-        ``start_team`` points the members of a team (``tree_work.py``). The
+        ``start_team`` points the members of a team (``tree_work.py``), found
+        as the leader's own runtime finds it (``session_dir_of``: after the
+        data folder was moved by hand, where the session is now). The
         list is the one of the leader's latest commission: a new one starts
         it anew. A session that is no project's leader has no team, and
         comes back with no tasks, as does a leader whose directory cannot
@@ -1013,7 +1015,7 @@ class NekoPowerHost:
 
         def read() -> dict[str, Any]:
             try:
-                where = kept.session_dir or self.task_agents.session_dir_of(kept)
+                where = self.task_agents.session_dir_of(kept)
             except (OSError, ValueError):
                 return {"tasks": [], "more": 0, "updated_at": None}
             return read_team_tasks(Path(where) / TASKS_FILENAME)

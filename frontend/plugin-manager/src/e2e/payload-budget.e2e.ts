@@ -67,8 +67,8 @@ test('keeps the complete initial route script and stylesheet payload bounded', a
   // ~3 KB per pack for 12-category remote-unlock & governance approval copy),
   // and to 950_000 in #4642 (~941.5 KB combined after #4641 added ~1.5 KB of
   // PR-delivery copy to zh-CN/en-US plus ~2.5 KB for 晴窗/星辉 flash & palette
-  // sync bootstrap), and to 955_000 with the team task list (~951.3 KB measured,
-  // +5.2 KB over main at 946.1 KB: the activity feed's team split toggle and
+  // sync bootstrap), and to 955_000 with the team task list (~951.7 KB measured,
+  // +5.6 KB over main at 946.1 KB: the activity feed's team split toggle and
   // "only this team" filter, the colony's team-list button, and the one shared
   // loader of the team views; the list panel, the split and their 8-locale
   // words stay lazy-loaded, ~0.2 KB per pack stays eager), while

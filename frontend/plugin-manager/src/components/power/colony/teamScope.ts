@@ -46,8 +46,51 @@ export function teamCommissions(entries: TimelineEntry[], commission: string): S
   return found
 }
 
-/** Return whether an entry is of a team: what one of its commissions did, or what was said to one. */
-export function ofTeam(entry: TimelineEntry, commissions: Set<string>): boolean {
-  if (entry.commission_id && commissions.has(entry.commission_id)) return true
-  return entry.peer?.type === 'session' && !!entry.peer.commission_id && commissions.has(entry.peer.commission_id)
+/** A team as the list of what happened tells its lines apart: its commissions, and when each of its sessions was at one. */
+export interface TeamScope {
+  commissions: Set<string>
+  /** By session: from the first line of a commission of the team in it to the line that ended that commission (or on). */
+  spans: Map<string, Array<{ from: number; to: number }>>
+}
+
+/** Return the team formed for `commission` (`teamCommissions`), with when each of its sessions was at one of its commissions. */
+export function teamScope(entries: TimelineEntry[], commission: string): TeamScope {
+  const commissions = teamCommissions(entries, commission)
+  // The stretch each session is at a commission of the team now, by commission and session: from its first line
+  // there to the line that ended it. Taken up again later, another stretch begins.
+  const open = new Map<string, { from: number; to: number }>()
+  const spans = new Map<string, Array<{ from: number; to: number }>>()
+  for (const entry of entries) {
+    const at = entry.commission_id
+    const session = entry.session_id
+    if (!at || !session || !commissions.has(at)) continue
+    const key = `${at}|${session}`
+    let span = open.get(key)
+    if (!span) {
+      span = { from: entry.at, to: Infinity }
+      open.set(key, span)
+      spans.set(session, [...(spans.get(session) ?? []), span])
+    }
+    if (entry.kind === 'ended') {
+      span.to = entry.at
+      open.delete(key)
+    }
+  }
+  return { commissions, spans }
+}
+
+/**
+ * Return whether an entry is of a team: what one of its commissions did, or what was said to one.
+ *
+ * A note is told of when it is written, and read by the page then: one to a session that had not
+ * taken it in yet names no commission of the one it was written to (and is not read again once it
+ * is). Such a note is the team's when it was written to one of the team's sessions while that one
+ * was at a commission of the team.
+ */
+export function ofTeam(entry: TimelineEntry, scope: TeamScope): boolean {
+  if (entry.commission_id && scope.commissions.has(entry.commission_id)) return true
+  const peer = entry.peer
+  if (peer?.type !== 'session') return false
+  if (peer.commission_id) return scope.commissions.has(peer.commission_id)
+  return !!peer.session_id && (scope.spans.get(peer.session_id) ?? []).some(span => entry.at >= span.from && entry.at <= span.to)
 }

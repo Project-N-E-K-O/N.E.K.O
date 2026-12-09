@@ -49,7 +49,7 @@ import { useI18n } from 'vue-i18n'
 import type { TimelineEntry } from '@/api/console'
 import { clockTime, describeEntry, toldInFeed } from './activity'
 import { TeamFormedDetail } from './teamLazy'
-import { ofTeam, teamCommissions } from './teamScope'
+import { ofTeam, teamScope } from './teamScope'
 
 /**
  * What happened among the familiars, a line each, the latest at the bottom.
@@ -77,7 +77,7 @@ const opened = ref(new Set<string>())
 const ROOMY = { maxHeight: '520px' }
 // The one team whose lines alone are listed, told by the commission it was formed for; null: everyone's.
 const onlyTeam = ref<{ commission: string; name: string } | null>(null)
-const onlyOf = computed(() => (onlyTeam.value ? teamCommissions(props.entries, onlyTeam.value.commission) : null))
+const onlyOf = computed(() => (onlyTeam.value ? teamScope(props.entries, onlyTeam.value.commission) : null))
 
 // Where the entries the list has a line for are (`toldInFeed`; of the one team, while only it is listed). The others
 // are still there to replay, but are neither drawn nor counted: the lines drawn are the latest so many of those,

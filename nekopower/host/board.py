@@ -90,7 +90,9 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import re
+import stat as stat_module
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path, PurePath
@@ -583,13 +585,24 @@ def read_team_tasks(path: Path) -> dict[str, Any]:
     from utils.tokenize import truncate_to_tokens
 
     nothing: dict[str, Any] = {"tasks": [], "more": 0, "updated_at": None}
+    most_bytes = int(settings.TEAM_TASKS_FILE_MAX_BYTES)
     try:
-        if path.is_symlink():
+        # What is checked is what is read: the file is opened once, and it is the same regular
+        # file that was looked at without following a link (the tools replace it whole, and one
+        # put in its place between the look and the opening is not followed).
+        seen = os.lstat(path)
+        if not stat_module.S_ISREG(seen.st_mode):
             return nothing
-        stat = path.stat()
-        if stat.st_size > settings.TEAM_TASKS_FILE_MAX_BYTES:
+        with open(path, "rb") as file:
+            stat = os.fstat(file.fileno())
+            if (stat.st_dev, stat.st_ino) != (seen.st_dev, seen.st_ino) or not stat_module.S_ISREG(stat.st_mode):
+                return nothing
+            if stat.st_size > most_bytes:
+                return nothing
+            data = file.read(most_bytes + 1)
+        if len(data) > most_bytes:
             return nothing
-        raw = path.read_text(encoding="utf-8")
+        raw = data.decode("utf-8")
     except (OSError, UnicodeDecodeError):
         return nothing
     if not raw.strip():

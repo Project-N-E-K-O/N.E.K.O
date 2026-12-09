@@ -148,6 +148,51 @@ def test_a_list_too_large_to_read_is_shown_as_empty(tmp_path, monkeypatch):
     assert len(read_team_tasks(path)["tasks"]) == 3
 
 
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes here")
+def test_a_pipe_where_the_list_would_be_is_not_opened(tmp_path):
+    path = tmp_path / TASKS_FILENAME
+    os.mkfifo(path)
+
+    # Opening it would wait for a writer that never comes.
+    assert read_team_tasks(path) == NOTHING
+
+
+def test_what_is_read_is_the_file_that_was_looked_at(tmp_path, monkeypatch):
+    from nekopower.host import board
+
+    path = tmp_path / TASKS_FILENAME
+    _three(path)
+    other = tmp_path / "other.json"
+    other.write_bytes(b"{}")
+    looked = board.os.lstat
+
+    # Another file stood there when it was looked at (and passed): the one opened since is not that one.
+    monkeypatch.setattr(board.os, "lstat", lambda where: looked(other) if Path(where) == path else looked(where))
+
+    assert read_team_tasks(path) == NOTHING
+
+
+def test_no_more_than_the_cap_is_read_though_the_file_grew_after_it_was_looked_at(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from config import nekopower_settings as settings
+    from nekopower.host import board
+
+    path = tmp_path / TASKS_FILENAME
+    _three(path)
+    monkeypatch.setattr(settings, "TEAM_TASKS_FILE_MAX_BYTES", path.stat().st_size - 1)
+    told = board.os.fstat
+
+    def small(fd: int) -> Any:
+        found = told(fd)
+        return SimpleNamespace(st_mode=found.st_mode, st_dev=found.st_dev, st_ino=found.st_ino, st_size=10, st_mtime=found.st_mtime)
+
+    # Small when it was looked at; larger than the cap by the time it is read.
+    monkeypatch.setattr(board.os, "fstat", small)
+
+    assert read_team_tasks(path) == NOTHING
+
+
 def test_a_long_description_and_subject_are_cut_and_the_cut_is_told(tmp_path, monkeypatch):
     from config import nekopower_settings as settings
 
@@ -257,6 +302,29 @@ async def test_the_list_of_a_leader_is_read_from_its_session_directory(console):
     assert body["more"] == 0 and isinstance(body["updated_at"], float)
     # Reading it started nothing.
     assert not host.task_agents.runtime_started and not host.gateway.started
+
+
+async def test_a_leader_is_read_where_its_session_is_now_not_where_the_record_had_it(console, monkeypatch, tmp_path):
+    import dataclasses
+
+    client, host = console
+    lead, _member = await _leader_and_member(host)
+    # The data folder was moved by hand: the ledger still names the old place, the session is elsewhere now.
+    recorded = tmp_path / "old-place"
+    now = tmp_path / "moved" / lead.id
+    _three(now / TASKS_FILENAME)
+    read_session = host.ledger.get_session
+
+    async def as_recorded(session_id: str) -> Any:
+        found = await read_session(session_id)
+        return dataclasses.replace(found, session_dir=str(recorded)) if found is not None and found.id == lead.id else found
+
+    monkeypatch.setattr(host.ledger, "get_session", as_recorded)
+    monkeypatch.setattr(host.task_agents, "session_dir_of", lambda session: now if session.session_dir == str(recorded) else None)
+
+    answer = await client.get(f"/console/familiars/{lead.id}/team-tasks", headers=HEADERS)
+
+    assert [task["id"] for task in answer.json()["tasks"]] == ["1", "2", "3"]
 
 
 async def test_a_leader_whose_team_wrote_no_list_yet_has_an_empty_one(console):

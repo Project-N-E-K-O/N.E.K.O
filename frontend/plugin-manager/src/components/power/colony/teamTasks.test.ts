@@ -11,7 +11,7 @@ import ActivityFeed from './ActivityFeed.vue'
 import ColonyTerritory from './ColonyTerritory.vue'
 import type { ColonyMember, Territory } from './ColonyTerritory.vue'
 import FamiliarColony from './FamiliarColony.vue'
-import { membersOf, ofTeam, teamCommissions } from './teamScope'
+import { membersOf, ofTeam, teamCommissions, teamScope } from './teamScope'
 import { openBlockers, ownerCard, tally, tasksOf, tasksOwnedBy } from './teamTasks'
 import { TEAM_TASK_MESSAGES } from './teamTaskWords'
 
@@ -164,9 +164,26 @@ describe('what the pages work out of a team and its list', () => {
   it('tells the entries of a team by the commissions of its leader and its members', () => {
     const second = formed({ at: 130, detail: { members: [{ name: 'check', preset: 'inspector', commission_id: 'k3' }] } })
     const elsewhere = formed({ at: 140, commission_id: 'c2', detail: { members: [{ name: 'other', commission_id: 'k8' }] } })
-    const scope = teamCommissions([...story, second, elsewhere], 'c1')
-    expect([...scope].sort()).toEqual(['c1', 'k1', 'k2', 'k3'])
+    expect([...teamCommissions([...story, second, elsewhere], 'c1')].sort()).toEqual(['c1', 'k1', 'k2', 'k3'])
+    const scope = teamScope([...story, second, elsewhere], 'c1')
     expect(story.filter(item => ofTeam(item, scope)).map(item => item.at)).toEqual([100, 101, 105, 110, 111, 120])
+  })
+
+  it('keeps a note to one of the team that was not taken in yet, while that one was at the team’s work', () => {
+    const note = (at: number, to: string) => entry('message', {
+      at, session_id: 'odd', commission_id: 'x9', text: `note ${at}`, peer: { type: 'session', session_id: to, commission_id: null },
+    })
+    const lines = [
+      note(108, 'kid1'), ...story, note(125, 'kid1'), note(126, 'lead'), note(127, 'odd2'),
+      entry('ended', { at: 140, session_id: 'kid1', commission_id: 'k1', detail: { outcome: 'done' } }),
+      note(150, 'kid1'), note(151, 'lead'),
+      // The member taken up again for the team's commission: its notes are the team's once more.
+      entry('started', { at: 160, session_id: 'kid1', commission_id: 'k1' }), note(161, 'kid1'),
+    ]
+    const scope = teamScope(lines, 'c1')
+    const kept = lines.filter(item => item.kind === 'message' && ofTeam(item, scope)).map(item => item.at)
+    // Before the member was at the team's commission, after it ended there, and to someone outside: not the team's.
+    expect(kept).toEqual([120, 125, 126, 151, 161])
   })
 })
 
@@ -246,16 +263,16 @@ describe('the list a team shares, under the colony', () => {
   })
 
   it('closes from itself and from the name of the team', async () => {
+    // Gone once its way out has played: waited for, not timed.
+    const gone = () => vi.waitFor(() => expect(byTest('team-tasks')).toBeNull(), { timeout: 2000 })
     await opened()
     ;(byTest('team-tasks-close') as HTMLButtonElement).click()
-    await flush()
-    expect(byTest('team-tasks')).toBeNull()
+    await gone()
     ;(document.querySelector('[data-team-list="c1"]') as HTMLButtonElement).click()
     await flush()
     expect(byTest('team-tasks')).toBeTruthy()
     ;(document.querySelector('[data-team-list="c1"]') as HTMLButtonElement).click()
-    await flush()
-    expect(byTest('team-tasks')).toBeNull()
+    await gone()
   })
 
   it('says a list nobody wrote yet is empty, and one that cannot be read that it cannot', async () => {
@@ -330,6 +347,46 @@ describe('a team that was formed, in the list of what happened', () => {
     toggle.click()
     await flush()
     expect(byTest('team-split')).toBeNull()
+  })
+
+  it('reads the list once the board says it is the team’s, though the split was opened before', async () => {
+    let now: string | null = null
+    const { state } = await mount(ActivityFeed, { entries: story, current: null, nameOf, teamNow: () => now })
+    ;(byTest('team-split-toggle') as HTMLButtonElement).click()
+    await flush()
+    expect(api.getTeamTasks).not.toHaveBeenCalled()
+    expect(byTest('team-split-source')?.textContent?.trim()).toBe(teamWords.briefsGone)
+    now = 'c1'
+    state.props = { ...state.props, teamNow: () => now }
+    await flush()
+    expect(api.getTeamTasks).toHaveBeenCalledWith('lead')
+    expect(byTest('team-split')?.querySelectorAll('[data-task]').length).toBe(3)
+    expect(byTest('team-split-source')?.textContent?.trim()).toBe(teamWords.briefsNow)
+  })
+
+  it('shows no answer to a read that was overtaken by a later one', async () => {
+    const answers: Array<(value: unknown) => void> = []
+    api.getTeamTasks.mockImplementation(() => new Promise(resolve => { answers.push(resolve) }))
+    const { state } = await mount(ActivityFeed, { entries: story, current: null, nameOf, teamNow: () => 'c1' })
+    ;(byTest('team-split-toggle') as HTMLButtonElement).click()
+    await flush()
+    // The leader was at another commission for a moment, and back: the list is read again.
+    state.props = { ...state.props, teamNow: () => 'c7' }
+    await flush()
+    state.props = { ...state.props, teamNow: () => 'c1' }
+    await flush()
+    expect(answers).toHaveLength(2)
+    answers[1]!({ tasks: three, more: 0, updated_at: 2 })
+    await flush()
+    // The first read comes back last, with what the list held before.
+    answers[0]!({ tasks: [three[0]], more: 0, updated_at: 1 })
+    await flush()
+    expect(byTest('team-split')?.querySelectorAll('[data-task]').length).toBe(3)
+    // And while the list is another commission's, nothing of it is shown, whenever its answer comes.
+    state.props = { ...state.props, teamNow: () => 'c7' }
+    await flush()
+    expect(byTest('team-split')?.querySelector('[data-task]')).toBeNull()
+    expect(byTest('team-split-source')?.textContent?.trim()).toBe(teamWords.briefsGone)
   })
 
   it('shows only who was in a team its leader is past, without the list of the commission it is at now', async () => {

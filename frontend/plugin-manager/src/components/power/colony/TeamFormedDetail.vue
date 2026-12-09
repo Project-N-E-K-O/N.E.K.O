@@ -31,7 +31,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getTeamTasks } from '@/api/console'
 import type { TeamTaskList, TimelineEntry } from '@/api/console'
@@ -58,14 +58,21 @@ const kind = (preset: string) => (preset && te(`power.home.presets.${preset}`) ?
 const owned = (name: string) => (list.value ? tasksOwnedBy(name, list.value.tasks) : [])
 const untaken = computed(() => list.value?.tasks.filter(task => !task.owner) ?? [])
 
-onMounted(async () => {
-  if (!props.current || !props.entry.session_id) return
+// Read once the list is this team's: the board that says so may come after the split was opened. An
+// answer to a read made before what was asked changed is not shown.
+let turn = 0
+watch(() => [props.current, props.entry.session_id] as const, async ([current, leader]) => {
+  const mine = ++turn
+  list.value = null
+  failed.value = false
+  if (!current || !leader) return
   try {
-    list.value = tasksOf(await getTeamTasks(props.entry.session_id))
+    const read = tasksOf(await getTeamTasks(leader))
+    if (mine === turn) list.value = read
   } catch {
-    failed.value = true
+    if (mine === turn) failed.value = true
   }
-})
+}, { immediate: true })
 </script>
 
 <style scoped>
