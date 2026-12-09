@@ -1,12 +1,26 @@
-"""Host-side GitHub CLI reader for delivered pull requests."""
+"""Host-side GitHub CLI operations for pull requests."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import SplitResult, urlsplit
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from nekopower.host.worktrees import PRInfo, PRRequest
+
+
+class _GhRunner(Protocol):
+    async def __call__(
+        self, program: str, cwd: Path, args: list[str], /, *,
+        action: str, stdin_bytes: bytes | None = None,
+    ) -> tuple[int, bytes, bytes]: ...
+
 
 _PR_PATH = re.compile(r"/([\w.-]+/[\w.-]+)/pull/([1-9][0-9]{0,14})/?", re.ASCII)
 _STATUS_FIELDS = "state,isDraft,reviewDecision,statusCheckRollup,headRefOid,headRefName,baseRefName,isCrossRepository"
@@ -305,3 +319,115 @@ def open_pr_head(status: dict[str, Any] | None, *, repository: str, branch: str,
     ):
         return ""
     return head["commit"]
+
+
+async def find_existing_pr_with_gh(
+    gh_program: str, request: PRRequest, *, repo_selector: str, run_gh: _GhRunner,
+) -> PRInfo | None:
+    from nekopower.host.worktrees import PRInfo, WorktreeError, _failure
+
+    args = ["pr", "list", "--repo", repo_selector]
+    args.extend([
+        "--head",
+        request.branch,
+        "--base",
+        request.base_branch,
+        "--state",
+        "open",
+        "--json",
+        "url,number,headRefName,baseRefName,isCrossRepository",
+        "--limit",
+        "10",
+    ])
+    returncode, stdout, stderr = await run_gh(gh_program, request.repo_root, args, action="pr list")
+    if returncode != 0:
+        raise WorktreeError(_failure(f"{gh_program} pr list", stderr or stdout))
+    raw = stdout.decode("utf-8", "replace").strip()
+    if not raw:
+        return None
+    try:
+        items = json.loads(raw)
+    except ValueError as exc:
+        # Windows .cmd shims (for instance when cmd AutoRun runs ``chcp``) or wrapper scripts
+        # may emit plain-text lines before the JSON array; retry from each ``[`` line onward.
+        items = None
+        offset = 0
+        for line in raw.splitlines(keepends=True):
+            if line.lstrip().startswith("["):
+                try:
+                    items = json.loads(raw[offset:])
+                    break
+                except ValueError:
+                    pass
+            offset += len(line)
+        if items is None:
+            raise WorktreeError(f"{gh_program} pr list returned invalid JSON: {exc}") from exc
+    if not isinstance(items, list):
+        return None
+    for item in items:
+        if not isinstance(item, dict) or item.get("isCrossRepository"):
+            continue
+        if item.get("headRefName", request.branch) != request.branch:
+            continue
+        if item.get("baseRefName", request.base_branch) != request.base_branch:
+            continue
+        url = str(item.get("url") or "").strip()
+        if not url:
+            continue
+        raw_number = item.get("number")
+        number = raw_number if isinstance(raw_number, int) and not isinstance(raw_number, bool) else None
+        if number is None:
+            num_match = re.search(r"/pull/(\d+)(?:$|[/?#])", url)
+            number = int(num_match.group(1)) if num_match else None
+        return PRInfo(url=url, number=number)
+    return None
+
+
+async def create_pr_with_gh(
+    gh_program: str, request: PRRequest, *, repo_selector: str, run_gh: _GhRunner,
+) -> PRInfo:
+    from nekopower.host.worktrees import PRInfo, WorktreeError, _failure
+
+    args = ["pr", "create", "--repo", repo_selector]
+    args.extend([
+        "--head",
+        request.branch,
+        "--base",
+        request.base_branch,
+        "--title",
+        request.title,
+        "--body-file",
+        "-",
+    ])
+    if request.draft:
+        args.append("--draft")
+    returncode, stdout, stderr = await run_gh(
+        gh_program,
+        request.repo_root,
+        args,
+        stdin_bytes=request.body.encode("utf-8"),
+        action="pr create",
+    )
+    if returncode != 0:
+        combined = (stderr + b"\n" + stdout).decode("utf-8", "replace")
+        if "already exists" in combined.lower():
+            with contextlib.suppress(WorktreeError):
+                recovered = await find_existing_pr_with_gh(
+                    gh_program, request, repo_selector=repo_selector, run_gh=run_gh,
+                )
+                if recovered is not None:
+                    return recovered
+        raise WorktreeError(_failure(f"{gh_program} pr create", stderr or stdout))
+    text = stdout.decode("utf-8", "replace").strip()
+    url = ""
+    for line in reversed(text.splitlines()):
+        stripped = line.strip()
+        if stripped.startswith(("http://", "https://")):
+            url = stripped
+            break
+    if not url:
+        match = re.search(r"https?://\S+", text)
+        url = match.group(0) if match else text
+    num_match = re.search(r"/pull/(\d+)(?:$|[/?#])", url)
+    number = int(num_match.group(1)) if num_match else None
+    return PRInfo(url=url, number=number)
