@@ -181,3 +181,27 @@ async def test_unbind_queued_before_sql_callback_prevents_speech_write(tmp_path,
         speech = [{"message_id": mid, "content_hash": platform_content_fingerprint(content), "transcripts": {"0": "secret"}}]
         assert await adapter.authorize_owner_core(**admission(), speech=speech) is False
         assert "host_audio_transcripts" not in await stored(s, mid)
+
+
+async def test_signed_long_cjk_speech_writeback_uses_unicode_budget(tmp_path, monkeypatch):
+    from config import nekopower_settings as settings
+    from pydantic import ValidationError
+    async with setup(tmp_path) as s:
+        adapter, content, mid = await prepare(s)
+        content["attachments"] = [{"type": "audio", "url": f"https://example.com/{i}.wav"} for i in range(8)]
+        await s.ledger.run(lambda c: c.execute("UPDATE channel_messages SET content_json=? WHERE id=?", (json.dumps(content), mid)))
+        speech = [{"message_id": mid, "content_hash": platform_content_fingerprint(content),
+                   "transcripts": {str(i): "中" * 1400 for i in range(8)}}]
+        assert len(json.dumps(speech)) > settings.PLATFORM_MEDIA_WIRE_CHARS
+        assert len(json.dumps(speech, ensure_ascii=False)) < settings.PLATFORM_MEDIA_WIRE_CHARS
+        app = FastAPI()
+        app.include_router(host_routes.build_platform_internal_router(AsyncMock(return_value=SimpleNamespace(channel_adapter=adapter))))
+        monkeypatch.setattr(host_routes, "instance_key", lambda: "speech-key")
+        headers = {INTERNAL_SERVICE_HEADER: internal_service_proof("speech-key", "POST", "/internal/platform/authorize", port=TOOL_SERVER_PORT)}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=f"http://127.0.0.1:{TOOL_SERVER_PORT}") as client:
+            response = await client.post("/internal/platform/authorize", json={**admission(), "speech": speech}, headers=headers)
+        assert response.status_code == 200 and response.json()["authorized"]
+        assert (await stored(s, mid))["host_audio_transcripts"] == speech[0]["transcripts"]
+        huge = [{**speech[0], "transcripts": {str(i): "中" * settings.PLATFORM_CORE_MAX_TEXT_CHARS for i in range(8)}}]
+        with pytest.raises(ValidationError, match="speech_too_large"):
+            host_routes.PlatformAdmissionBody(**admission(), speech=huge)

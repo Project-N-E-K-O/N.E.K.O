@@ -423,11 +423,18 @@ class BuiltinQQ:
     async def _send_item(self, connection: Any, item: dict) -> None:
         # Commit the no-replay fence *before* QQ can receive anything. Ledger
         # retries are safe here; after this point a lost ACK never enables resend.
-        begun = await self._bridge_retry(self.bridge.begin_outbound_delivery, PLUGIN_ID, item)
-        if not begun.get("ok"):
-            return
-        if not self.enabled() or asyncio.current_task().cancelling():
-            raise asyncio.CancelledError
+        try:
+            begun = await self._bridge_retry(self.bridge.begin_outbound_delivery, PLUGIN_ID, item)
+            if not begun.get("ok"):
+                return
+            if not self.enabled() or asyncio.current_task().cancelling():
+                raise asyncio.CancelledError
+        except asyncio.CancelledError:
+            # No sender was entered. Ledger work continues after cancellation;
+            # queue the token-bound release behind that transaction, even when
+            # its successful result never reached this worker.
+            await self._ack_item(item, stopping=True, operation=self.bridge.release_outbound_delivery)
+            raise
         segments = [{"type": "reply", "data": {"id": item["reply_to_message_id"]}},
                     {"type": "text", "data": {"text": item["text"]}}]
         ack = {"outbox_id": item["outbox_id"], "attempt_token": item["attempt_token"],
@@ -492,15 +499,17 @@ class BuiltinQQ:
                     raise
                 delay = min(2.0, delay * 2)
 
-    async def _ack_item(self, ack: dict, *, stopping: bool = False) -> None:
+    async def _ack_item(self, ack: dict, *, stopping: bool = False, operation=None) -> None:
         # Join the ACK even when stop cancels this worker. A detached shielded
         # task could otherwise race binding retirement or database shutdown.
-        task = asyncio.create_task(self._bridge_retry(self.bridge.ack_outbound, PLUGIN_ID, ack, stop_when_disabled=False))
+        task = asyncio.create_task(self._bridge_retry(operation or self.bridge.ack_outbound, PLUGIN_ID, ack, stop_when_disabled=False))
         try:
             if stopping:
                 try:
-                    await asyncio.wait_for(task, timeout=2.0)
+                    await asyncio.wait_for(asyncio.shield(task), timeout=2.0)
                 except Exception:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
                     logger.warning("Built-in QQ final ACK unavailable during stop")
             else:
                 await asyncio.shield(task)

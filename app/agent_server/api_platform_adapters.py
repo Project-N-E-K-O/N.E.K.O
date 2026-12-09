@@ -74,7 +74,7 @@ class PlatformAdmissionBody(BaseModel):
     @field_validator("speech")
     @classmethod
     def bound_speech(cls, value):
-        if len(json.dumps([item.model_dump() for item in value])) > settings.PLATFORM_MEDIA_WIRE_CHARS:
+        if len(json.dumps([item.model_dump() for item in value], ensure_ascii=False)) > settings.PLATFORM_MEDIA_WIRE_CHARS:
             raise ValueError("speech_too_large")
         return value
 

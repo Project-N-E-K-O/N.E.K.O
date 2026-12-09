@@ -1449,8 +1449,9 @@ class ExternalChannelAdapter:
                 # channel_slug does not belong to the newly bound character.
                 if clean_lanlan and prev_lanlan and prev_lanlan != clean_lanlan:
                     conn.execute(
-                        "UPDATE channel_outbox SET status = 'expired', last_error = 'channel_character_changed' "
-                        "WHERE platform = ? AND external_chat_id = ? AND status = 'pending'",
+                        "UPDATE channel_outbox SET status = CASE WHEN status = 'unknown_delivery' THEN status ELSE 'expired' END, "
+                        "last_error = 'channel_character_changed', lease_token = '' "
+                        "WHERE platform = ? AND external_chat_id = ? AND status IN ('pending', 'unknown_delivery')",
                         (clean_platform, clean_chat),
                     )
                 elif clean_lanlan and not prev_lanlan:
@@ -1458,8 +1459,9 @@ class ExternalChannelAdapter:
                         clean_lanlan, f"ext_{clean_platform}_{clean_type}", clean_chat
                     )
                     conn.execute(
-                        "UPDATE channel_outbox SET status = 'expired', last_error = 'channel_character_changed' "
-                        "WHERE platform = ? AND external_chat_id = ? AND status = 'pending' "
+                        "UPDATE channel_outbox SET status = CASE WHEN status = 'unknown_delivery' THEN status ELSE 'expired' END, "
+                        "last_error = 'channel_character_changed', lease_token = '' "
+                        "WHERE platform = ? AND external_chat_id = ? AND status IN ('pending', 'unknown_delivery') "
                         "AND channel_slug != ?",
                         (clean_platform, clean_chat, expected_slug),
                     )
@@ -4508,6 +4510,8 @@ class ExternalChannelAdapter:
         if plan.chat_type == "group" and not claim.interrupted and any(
             (item.get("content") or {}).get("attachments") for item in claim.items
         ):
+            if not await self._build_turn_policy(plan) or not await self._admit_media_policy(plan):
+                return
             plan, prepared_media = await self._prepare_group_media(plan)
             if plan is None:
                 return
@@ -4534,6 +4538,13 @@ class ExternalChannelAdapter:
             except Exception:
                 allow_images = False
         batch = [dict(item) for item in plan.claim.items]
+        for item in batch:
+            if "speech" in (item.get("media_batch") or {}):
+                # Deferred audio is already understood. Resolve only other media
+                # so fresh ASR cannot contradict the durable utterance in evidence.
+                content = dict(item.get("content") or {})
+                content["attachments"] = [a for a in content.get("attachments", []) if a.get("type") != "audio"]
+                item["content"] = content
         images = await resolve_batch_media(character=plan.lanlan_name, batch=batch, allow_images=allow_images)
         for item in batch:
             saved = item.get("media_batch") or {}
@@ -4714,6 +4725,7 @@ class ExternalChannelAdapter:
         approved: bool,
         has_approval: bool,
         start_executing: bool,
+        policy_only: bool = False,
     ) -> tuple[str, Any]:
         """Evaluate policy and budget for one stage and act on it in one transaction.
 
@@ -4739,7 +4751,7 @@ class ExternalChannelAdapter:
                 trust_tier=trust_tier,
                 proposed_usage=proposed_usage,
                 default_decision="allow",
-                reserve_budget=True,
+                reserve_budget=not policy_only,
                 reference_id=action_kind,
                 already_approved=approved,
                 lease_token=claim.lease_token,
@@ -4785,7 +4797,7 @@ class ExternalChannelAdapter:
             )
         if verdict == "closed" and res.decision == "budget_exceeded":
             await self._request_host_budget_raise(plan, res, proposed_usage)
-        if verdict == "allowed" and res.notify:
+        if verdict == "allowed" and res.notify and not policy_only:
             await governance.notify_allow_and_notify(
                 res,
                 action_kind=action_kind,
@@ -5199,6 +5211,23 @@ class ExternalChannelAdapter:
             origin_budget_actors=plan.budget_actors,
         )
         return turn
+
+    async def _admit_media_policy(self, plan: _TurnPlan) -> bool:
+        """Check dialogue consent before media I/O, without reserving the unsplit turn."""
+        if self._governance is None:
+            return True
+        non_wake = [it for it in plan.claim.items if not it.get("is_system_wake")]
+        verdict, res = await self._admit_stage(
+            plan, action_kind="dialogue_turn", trust_tier=plan.trust_tier,
+            proposed_usage={}, approved=bool(non_wake) and all(it.get("turn_approved_by") for it in non_wake),
+            has_approval=any(it.get("turn_approved_by") or it.get("prefilter_approved_by") for it in non_wake),
+            start_executing=False, policy_only=True,
+        )
+        if verdict == "needs_approval":
+            await self._park_under_approval(
+                plan, action_kind="dialogue_turn", policy_id=str(getattr(res, "policy_id", "") or "")
+            )
+        return verdict == "allowed"
 
     async def _admit_dialogue_turn(self, plan: _TurnPlan, turn: _TurnRun) -> bool:
         """Dialogue admission: T5 into ``executing``, or T2 / T3 / T7a."""
@@ -6403,9 +6432,8 @@ class ExternalChannelAdapter:
         token = str(payload.get("attempt_token") or "").strip()
         if not token:
             return {"ok": False, "reason": "missing_attempt_token"}
-        now = self._clock()
-
         def work(conn: sqlite3.Connection) -> dict[str, Any]:
+            now = self._clock()  # Evaluate after BEGIN IMMEDIATE has acquired the write lock.
             cur = conn.execute(
                 "UPDATE channel_outbox SET status = 'unknown_delivery', last_error = 'delivery_started' "
                 "WHERE id = ? AND plugin_id = ? AND status = 'pending' "
@@ -6415,6 +6443,35 @@ class ExternalChannelAdapter:
             return {"ok": cur.rowcount == 1}
 
         return await self._ledger.run(work)
+
+    async def release_outbound_delivery(self, from_plugin: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Release only a matching fence whose worker never entered the sender."""
+        try:
+            outbox_id = int(payload.get("outbox_id"))
+        except (TypeError, ValueError):
+            return {"ok": False, "reason": "invalid_outbox_id"}
+        token = str(payload.get("attempt_token") or "").strip()
+        if not token:
+            return {"ok": False, "reason": "missing_attempt_token"}
+
+        def work(conn: sqlite3.Connection) -> dict[str, Any]:
+            cur = conn.execute(
+                "UPDATE channel_outbox SET status = 'pending', last_error = '', lease_token = '', next_attempt_at = 0 "
+                "WHERE id = ? AND plugin_id = ? AND status = 'unknown_delivery' "
+                "AND last_error = 'delivery_started' AND lease_token = ?",
+                (outbox_id, str(from_plugin or "").strip(), token),
+            )
+            return {"ok": True, "changed": cur.rowcount == 1}
+
+        # A queued executor job can otherwise be cancelled before it runs. Join
+        # this bounded SQLite transaction even if the shutdown grace expires;
+        # the earlier fence transaction must finish before this release commits.
+        task = asyncio.create_task(self._ledger.run(work))
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await task
+            raise
 
     async def ack_outbound(self, from_plugin: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Acknowledge delivery outcome for one outbox item owned by ``from_plugin``."""

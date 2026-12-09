@@ -35,6 +35,7 @@ def bridge():
         handle_platform_inbound=AsyncMock(return_value={"accepted": True}),
         pull_outbound=AsyncMock(return_value={"items": []}),
         begin_outbound_delivery=AsyncMock(return_value={"ok": True}),
+        release_outbound_delivery=AsyncMock(return_value={"ok": True}),
         ack_outbound=AsyncMock(return_value={"ok": True}),
         kick_recovery=Mock(),
     )

@@ -616,3 +616,212 @@ async def test_group_media_revocation_before_generation_still_fails_closed(ingre
     await _dispatch_stored(bridge, monkeypatch)
     assert not bridge._channels.calls
     assert not await host.ledger.run(lambda c: c.execute("SELECT id FROM channel_outbox").fetchall())
+
+
+@pytest.mark.parametrize("during_lock", [False, True, "beyond_grace"])
+async def test_close_before_sender_releases_only_committed_fence(ingress, monkeypatch, tmp_path, during_lock):
+    import asyncio
+    import sqlite3
+    from types import SimpleNamespace
+    from nekopower.host.builtin_qq import BuiltinQQ
+    from tests.unit.nekopower.test_builtin_qq import Connection
+    host, bridge, source, scheduled, send = ingress
+    await bridge.set_channel_policy(platform=source.platform, chat_type="group", external_chat_id="g",
+                                    authorized=True, lanlan_name="Cat")
+    await bridge.enqueue_outbound(channel_slug="test:g", plugin_id=source.binding_id,
+        platform=source.platform, external_chat_id="g", text="reply", semantic_key="not-sent")
+    item, = (await bridge.pull_outbound(source.binding_id, {}))["items"]
+    db = await host.ledger.run(lambda c: c.execute("PRAGMA database_list").fetchone()[2])
+    lock = sqlite3.connect(db)
+    entered = asyncio.Event()
+    async def begin(plugin, payload):
+        if during_lock:
+            lock.execute("BEGIN IMMEDIATE")
+            entered.set()
+            return await bridge.begin_outbound_delivery(source.binding_id, payload)
+        result = await bridge.begin_outbound_delivery(source.binding_id, payload)
+        asyncio.current_task().cancel()  # Commit won the race; send has not started.
+        return result
+    async def release(plugin, payload):
+        return await bridge.release_outbound_delivery(source.binding_id, payload)
+    proxy = SimpleNamespace(begin_outbound_delivery=begin, release_outbound_delivery=release)
+    service = BuiltinQQ(lambda: tmp_path, proxy)
+    connection = Connection()
+    worker = asyncio.create_task(service._send_item(connection, item))
+    service.task = worker
+    try:
+        if during_lock:
+            await entered.wait()
+            await asyncio.sleep(.05)
+            closing = asyncio.create_task(service.close())
+            await asyncio.sleep(2.2 if during_lock == "beyond_grace" else .05)
+            if during_lock == "beyond_grace":
+                assert not closing.done()  # Shutdown joins the queued release, rather than discarding it.
+            lock.rollback()
+            await closing
+        else:
+            with pytest.raises(asyncio.CancelledError):
+                await worker
+        connection.send_group_message_segments.assert_not_awaited()
+        row = await host.ledger.run(lambda c: dict(c.execute("SELECT * FROM channel_outbox").fetchone()))
+        assert row["status"] == "pending" and row["attempts"] == 0 and row["lease_token"] == ""
+        again, = (await bridge.pull_outbound(source.binding_id, {}))["items"]
+        assert again["attempt_token"] != item["attempt_token"]
+        assert (await bridge.begin_outbound_delivery(source.binding_id, again))["ok"]
+        assert not (await bridge.release_outbound_delivery(source.binding_id, item))["changed"]
+        assert not (await bridge.release_outbound_delivery("wrong", again))["changed"]
+        assert (await bridge.release_outbound_delivery(source.binding_id, again))["changed"]
+    finally:
+        lock.rollback()
+        lock.close()
+        if not worker.done():
+            worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+
+@pytest.mark.parametrize("expired", [False, True])
+async def test_delivery_fence_checks_time_after_sqlite_write_lock(ingress, monkeypatch, expired):
+    import asyncio
+    import sqlite3
+    host, bridge, source, scheduled, send = ingress
+    await bridge.set_channel_policy(platform=source.platform, chat_type="group", external_chat_id="g",
+                                    authorized=True, lanlan_name="Cat")
+    await bridge.enqueue_outbound(channel_slug="test:g", plugin_id=source.binding_id,
+        platform=source.platform, external_chat_id="g", text="reply", semantic_key="lock-expiry")
+    item, = (await bridge.pull_outbound(source.binding_id, {}))["items"]
+    await host.ledger.run(lambda c: c.execute("UPDATE channel_outbox SET next_attempt_at = 101"))
+    now = [100.0]
+    monkeypatch.setattr(bridge, "_clock", lambda: now[0])
+    db = await host.ledger.run(lambda c: c.execute("PRAGMA database_list").fetchone()[2])
+    lock = sqlite3.connect(db)
+    try:
+        lock.execute("BEGIN IMMEDIATE")
+        task = asyncio.create_task(bridge.begin_outbound_delivery(source.binding_id, item))
+        await asyncio.sleep(.05)
+        assert not task.done()
+        now[0] = 102.0 if expired else 100.5
+        lock.rollback()
+        assert (await task)["ok"] is not expired
+    finally:
+        lock.rollback()
+        lock.close()
+
+
+@pytest.mark.parametrize("initial", ["", "Cat"])
+@pytest.mark.parametrize("outcome", ["failed", "delivered"])
+async def test_rebind_revokes_fenced_retry_but_accepts_delivery_confirmation(ingress, initial, outcome):
+    host, bridge, source, scheduled, send = ingress
+    await bridge.set_channel_policy(platform=source.platform, chat_type="group", external_chat_id="g",
+                                    authorized=True, lanlan_name=initial or "Cat")
+    if not initial:
+        # A legacy/default policy has no explicitly bound character yet.
+        await host.ledger.run(lambda c: c.execute("UPDATE channel_policies SET lanlan_name = ''"))
+    await bridge.enqueue_outbound(channel_slug="test:g", plugin_id=source.binding_id,
+        platform=source.platform, external_chat_id="g", text="old reply", semantic_key="rebind-fence")
+    item, = (await bridge.pull_outbound(source.binding_id, {}))["items"]
+    assert (await bridge.begin_outbound_delivery(source.binding_id, item))["ok"]
+    await bridge.set_channel_policy(platform=source.platform, chat_type="group", external_chat_id="g",
+                                    authorized=True, lanlan_name="OtherCat")
+    assert not (await bridge.release_outbound_delivery(source.binding_id, item))["changed"]
+    result = await bridge.ack_outbound(source.binding_id, {**item, "status": outcome, "external_msg_id": "confirmed"})
+    assert result["status"] == ("delivered" if outcome == "delivered" else "unknown_delivery")
+    await host.ledger.run(lambda c: c.execute("UPDATE channel_outbox SET next_attempt_at = 0"))
+    assert (await bridge.pull_outbound(source.binding_id, {}))["items"] == []
+
+
+@pytest.mark.parametrize("mode", ["deny", "require_approval", "allow"])
+async def test_group_media_waits_for_dialogue_policy_before_io(ingress, monkeypatch, mode):
+    from nekopower.host import platform_core_client
+    from tests.unit.nekopower.messenger_dispatch_helpers import state_by_external
+    host, bridge, source, scheduled, send = ingress
+    bridge._governance = host.governance
+    await bridge.set_channel_policy(platform=source.platform, chat_type="group", external_chat_id="g",
+                                    authorized=True, lanlan_name="Cat", respond_mode="mention_only")
+    await send(attachments=[{"type": "audio", "url": "https://cdn.example/voice.wav"}])
+    slug = (await _latest_item(host, bridge))["channel_slug"]
+    await host.governance.upsert_policy(scope_kind="channel", scope_value=slug,
+        action_pattern="dialogue_turn", mode=mode, created_by="desktop_ui")
+    seen = []
+    async def resolve(**kwargs):
+        seen.append(await host.ledger.run(lambda c: c.execute("SELECT COUNT(*) FROM budget_usage_ledger").fetchone()[0]))
+        return []
+    resolver = AsyncMock(side_effect=resolve)
+    monkeypatch.setattr(platform_core_client, "resolve_batch_media", resolver)
+    await _dispatch_stored(bridge, monkeypatch)
+    row = await state_by_external(host.ledger, "m1")
+    if mode == "allow":
+        resolver.assert_awaited_once()
+        assert seen == [0] and len(bridge._channels.calls) == 1
+    else:
+        resolver.assert_not_awaited()
+        assert not bridge._channels.calls
+        assert row["status"] == ("done" if mode == "deny" else "awaiting_approval")
+        if mode == "require_approval":
+            await host.governance.resolve_approval_desktop(row["approval_id"], "once")
+            await _dispatch_stored(bridge, monkeypatch)
+            resolver.assert_awaited_once()
+            assert len(bridge._channels.calls) == 1
+
+
+async def test_deferred_audio_uses_saved_words_and_still_resolves_other_media(ingress, monkeypatch):
+    import copy
+    import httpx
+    from fastapi import FastAPI
+    from main_routers import platform_dialogue_router as routes
+    from nekopower.host import platform_core_client
+    from tests.unit.test_platform_media_understanding import png
+    from utils.platform_media import PlatformMediaResolver
+    host, bridge, source, scheduled, send = ingress
+    await bridge.set_channel_policy(platform=source.platform, chat_type="group", external_chat_id="g",
+                                    authorized=True, lanlan_name="Cat")
+    await send(attachments=[{"type": "audio", "url": "https://cdn.example/a.wav"},
+                            {"type": "image", "url": "https://cdn.example/a.png"}])
+    slug = (await _latest_item(host, bridge))["channel_slug"]
+    claim = (await bridge._claim_next_batch(slug, debounced=True)).claim
+    claim.items[0]["media_batch"] = {"speech": ["I decline the invitation."]}
+    original = copy.deepcopy(claim.items)
+    transcribe = AsyncMock(return_value="I accept the invitation.")
+    download = AsyncMock(return_value=png())
+    app = FastAPI()
+    app.include_router(routes.router)
+    app.state.platform_media_resolver = PlatformMediaResolver(transcribe, downloader=download)
+    monkeypatch.setattr(routes, "instance_key", lambda: "test-key")
+    monkeypatch.setattr(platform_core_client.instance_access, "instance_key", lambda: "test-key")
+    plan = await bridge._admit_claim(claim)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:48911") as client:
+        monkeypatch.setattr(platform_core_client, "get_internal_http_client", lambda: client)
+        batch, images = await bridge._resolve_scoped_media(plan)
+    rendered = bridge._render_incoming_section(batch, chat_type="group", platform=source.platform, canonical_items=claim.items)
+    assert "I decline the invitation." in rendered and "I accept the invitation." not in rendered
+    assert '"image_index": 1' in rendered and len(images) == 1
+    assert claim.items == original
+    transcribe.assert_not_awaited()
+    download.assert_awaited_once()
+
+
+async def test_failed_media_chunk_does_not_discard_later_prefix_image(ingress, monkeypatch):
+    import httpx
+    from types import SimpleNamespace
+    from nekopower.host import platform_core_client
+    host, bridge, source, scheduled, send = ingress
+    await bridge.set_channel_policy(platform=source.platform, chat_type="group", external_chat_id="g",
+                                    authorized=True, lanlan_name="Cat", respond_mode="mention_only")
+    for index in range(3):
+        await send(external_message_id=f"m{index}", mentioned=index == 0, attachments=[{"type": "video"}] * 8)
+    calls = []
+    async def post(url, **kwargs):
+        index = len(calls)
+        calls.append(kwargs["json"])
+        response = {} if index == 0 else {"media_texts": ['image evidence'], "images": [{"marker": index}],
+            "transcripts": [["alpha " * 2200]], "image_counts": [1]}
+        return httpx.Response(503 if index == 0 else 200, json=response, request=httpx.Request("POST", url))
+    monkeypatch.setattr(platform_core_client.instance_access, "instance_key", lambda: "test-key")
+    monkeypatch.setattr(platform_core_client, "get_internal_http_client", lambda: SimpleNamespace(post=post))
+    slug = (await _latest_item(host, bridge))["channel_slug"]
+    claim = (await bridge._claim_next_batch(slug, debounced=True)).claim
+    plan = await bridge._admit_claim(claim)
+    assert await bridge._pass_group_gate(plan)
+    plan, (batch, images) = await bridge._prepare_group_media(plan)
+    assert len(batch) == 2 and len(plan.claim.items) == 2
+    assert [it["media_image_count"] for it in batch] == [0, 1]
+    assert images == [{"marker": 1}]

@@ -119,6 +119,9 @@ def _media_chunks(batch):
 
 async def resolve_batch_media(*, character, batch, allow_images=True):
     """Resolve scoped media in chunks, preserving the logical turn and gate."""
+    # Unresolved/skipped rows contribute no images to the returned vector.
+    for item in batch:
+        item["media_image_count"] = 0
     if not any((item.get("content") or {}).get("attachments") for item in batch):
         return []
     images = []
@@ -174,6 +177,10 @@ async def resolve_batch_media(*, character, batch, allow_images=True):
                     guidance_added = True
                     if image_counts is not None:
                         item["media_image_count"] = image_counts[index]
+                    elif chunk_images:
+                        # A legacy successful response with images has unknown
+                        # ownership; do not misrepresent those rows as zero.
+                        item.pop("media_image_count", None)
                     if speech is not None:
                         item["speech"] = speech[index]
                 images.extend(chunk_images)
