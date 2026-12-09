@@ -48,7 +48,7 @@
       <span v-if="bubble(member)" class="bubble" :class="{ 'bubble--loud': member.look === 'waiting_user' }">{{ bubble(member) }}</span>
       <!-- Each real state keeps its own artwork; one not there yet is drawn as a ghost. -->
       <FamiliarAvatar
-        :avatar="member.avatar" :look="member.look" :leader="member.leader" :dragging="held === member.id && draggingArt" :lean="dragLean"
+        :avatar="member.avatar" :profession="member.profession" :look="member.look" :leader="member.leader" :dragging="held === member.id && draggingArt" :lean="dragLean" :success-cue="member.successCue" :success-enabled="successEnabled !== false"
       />
       <span class="tag" :style="member.look === 'unborn' ? UNBORN_TAG : undefined">{{ member.name }}</span>
     </button>
@@ -99,6 +99,10 @@ export interface ColonyMember {
   id: string
   name: string
   avatar: string
+  /** The original profession of a shadow, used only for its costume. */
+  profession?: string
+  /** A newly observed successful delivery; never inferred from returning to idle. */
+  successCue?: string
   leader: boolean
   parent: string | null
   look: CatLook
@@ -120,12 +124,14 @@ export interface Territory {
   members: ColonyMember[]
 }
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   territory: Territory
   /** Whom each familiar has to do with besides the one that started it: whom it waits for, who waits for it. */
   links?: Record<string, string[]>
   /** Whether a familiar that is dropped at `[data-colony-gate]` is sent away. */
   canDismiss?: boolean
+  /** Disable live success feedback while replaying history, including animations already playing. */
+  successEnabled?: boolean
   /** Set when the familiars are to be put back where they stand by default. */
   tidy?: number
   /** By the commission that asks: with which button its question is being answered, and why an answer was not taken. */
@@ -134,7 +140,7 @@ const props = defineProps<{
   /** Optional host-persisted spot coordinates (0..1) keyed by familiar id. */
   hostPositions?: Record<string, Spot>
   openedAsk?: string
-}>()
+}>(), { successEnabled: true })
 const emit = defineEmits<{
   open: [id: string]; dismiss: []; holding: [held: boolean]
   /** A question was answered above a familiar's head; or the whole of it is asked for. */

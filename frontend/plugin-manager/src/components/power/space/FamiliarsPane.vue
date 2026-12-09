@@ -9,7 +9,7 @@
       <div v-if="leaderAsks.length" class="besides" data-testid="leader-asks">
         <BesideAsk
           v-for="item in leaderAsks" :key="item.id"
-          :item="item" :busy="besideBusyOf(item)" :error="besideFailedOf(item)" @answer="answerBeside(item, $event)"
+          :item="item" :profession="sourceProfession(item.beside, costumes)" :busy="besideBusyOf(item)" :error="besideFailedOf(item)" @answer="answerBeside(item, $event)"
         />
       </div>
     </template>
@@ -19,7 +19,7 @@
       <FamiliarCard
         v-for="card in members"
         :key="card.id"
-        :card="card"
+        :card="card" :profession="originalProfession(card, costumes)"
         :class="{ chosen: card.id === selectedId, sub: !card.leader && hasLeader }"
         @open="emit('select', card.id)"
       />
@@ -120,7 +120,7 @@
       <div v-if="besides.length" class="besides">
         <BesideAsk
           v-for="item in besides" :key="item.id"
-          :item="item" :busy="besideBusyOf(item)" :error="besideFailedOf(item)" @answer="answerBeside(item, $event)"
+          :item="item" :profession="sourceProfession(item.beside, costumes)" :busy="besideBusyOf(item)" :error="besideFailedOf(item)" @answer="answerBeside(item, $event)"
         />
       </div>
 
@@ -290,6 +290,7 @@ import type { GivenAnswer } from '../ask'
 import { useBesideAnswers, useBesideAsks } from '../colony/useBesideAsks'
 import BesideAsk from '../home/BesideAsk.vue'
 import FamiliarCard from '../home/FamiliarCard.vue'
+import { costumesOf, originalProfession, sourceProfession } from '../colony/figure/familiarIdentity'
 import { describeConsoleError } from '../powerFormat'
 import { sendAnswer } from '../useAskAnswers'
 import CrewTools from './CrewTools.vue'
@@ -414,6 +415,7 @@ const members = computed<BoardCard[]>(() => {
   }
   return (now.projects ?? []).find(project => project.name === props.project)?.members ?? []
 })
+const costumes = computed(() => costumesOf(board.value))
 const hasLeader = computed(() => members.value.some(card => card.leader))
 // Whose familiars they are: a new one of the project is that character's as well.
 const lanlanName = computed(() => members.value.find(card => card.lanlan_name)?.lanlan_name ?? null)
