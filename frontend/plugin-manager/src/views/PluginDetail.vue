@@ -254,6 +254,7 @@ import {
 } from '@/views/pluginDetailHostedPanelRefresh'
 import { PANEL_HOST_MIN_HEIGHT } from '@/utils/constants'
 import { useWorkspaceFocusOwner } from '@/composables/useWorkspaceFocus'
+import { useSidebarConfigCompactOwner } from '@/composables/useSidebarRuntimeState'
 import { providePluginDisplayPage } from '@/composables/usePluginDisplay'
 import { usePluginDisplayDialog } from '@/composables/usePluginDisplayDialog'
 import {
@@ -304,6 +305,8 @@ const { visible: displayDialogVisible } = usePluginDisplayDialog()
 const focusActive = computed(() => focusRequested.value && activeTab.value === 'panel')
 const focusAvailable = computed(() => activeTab.value === 'panel' && !focusActive.value)
 useWorkspaceFocusOwner(focusActive)
+const configLayoutActive = computed(() => activeTab.value === 'config')
+useSidebarConfigCompactOwner(configLayoutActive)
 watch(activeTab, (tab) => {
   if (tab !== 'panel') focusRequested.value = false
 })

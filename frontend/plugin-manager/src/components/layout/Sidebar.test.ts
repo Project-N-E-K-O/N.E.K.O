@@ -6,6 +6,7 @@ import { getByRole, queryByRole } from '@testing-library/dom'
 import { createPinia, setActivePinia } from 'pinia'
 import Sidebar from './Sidebar.vue'
 import { usePluginStore } from '@/stores/plugin'
+import { acquireSidebarGuideReveal } from '@/composables/useSidebarRuntimeState'
 
 /**
  * 侧栏的适配器子项是进适配器界面页（`adapter/:id/ui`）的唯一入口，所以它的 `to` 必须
@@ -301,22 +302,28 @@ describe('Sidebar navigation', () => {
     moreToggle.click()
     await nextTick()
 
-    // 教程引用计数：重叠触发两次 reveal 后，须两次 restore 才恢复，避免双击加载时泄漏或提前收起
-    window.dispatchEvent(new CustomEvent('neko:sidebar:reveal-guide-targets'))
-    window.dispatchEvent(new CustomEvent('neko:sidebar:reveal-guide-targets'))
+    // 教程引用计数：重叠两次 acquire（含幂等重复 release）与挂载前预触发均保证稳定展开与精确恢复
+    const releaseFirst = acquireSidebarGuideReveal()
+    const releaseSecond = acquireSidebarGuideReveal()
     await nextTick()
     expect(moreToggle.getAttribute('aria-expanded')).toBe('true')
-    window.dispatchEvent(new CustomEvent('neko:sidebar:restore-guide-targets'))
+    releaseFirst()
+    releaseFirst()
     await nextTick()
     expect(moreToggle.getAttribute('aria-expanded')).toBe('true')
-    window.dispatchEvent(new CustomEvent('neko:sidebar:restore-guide-targets'))
+    releaseSecond()
     await nextTick()
     expect(moreToggle.getAttribute('aria-expanded')).toBe('false')
 
-    // 重挂载后顺序与「更多」分组持久化保持，且可一键恢复默认
+    // 模拟挂载前已存在进行中的教程接管：重挂载后侧栏立即可见展开状态，release 后归位
+    const releasePreMount = acquireSidebarGuideReveal()
     mounted.unmount()
     mounted = await mountSidebar()
-    expect(mounted.container.querySelector('[data-testid="sidebar-more-toggle"]')).toBeTruthy()
+    const remountedMoreToggle = mounted.container.querySelector<HTMLButtonElement>('[data-testid="sidebar-more-toggle"]')!
+    expect(remountedMoreToggle.getAttribute('aria-expanded')).toBe('true')
+    releasePreMount()
+    await nextTick()
+    expect(remountedMoreToggle.getAttribute('aria-expanded')).toBe('false')
 
     mounted.container.querySelector<HTMLButtonElement>('[data-testid="sidebar-customize-toggle"]')!.click()
     await waitForEditor(mounted.container)

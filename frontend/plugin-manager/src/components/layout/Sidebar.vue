@@ -232,6 +232,7 @@ import MotionTransition from '@/motion/MotionTransition.vue'
 import { nkFlash } from '@/motion/nkFlash'
 import { useSidebarState } from '@/composables/useSidebarState'
 import { useSidebarLayout, type SidebarNavGroupDef } from '@/composables/useSidebarLayout'
+import { sidebarConfigCompactActive, sidebarGuideRevealActive } from '@/composables/useSidebarRuntimeState'
 import { Odometer, Box, VideoPlay, Monitor, Link, Collection, Connection, Tools, Setting, FolderOpened, HomeFilled, Lock, Tickets, ArrowDown } from '@element-plus/icons-vue'
 
 const emit = defineEmits<{ 'collapse-change': [collapsed: boolean] }>()
@@ -239,8 +240,9 @@ const sidebar = ref<HTMLElement | null>(null)
 const sidebarToggle = ref<HTMLButtonElement | null>(null)
 const { collapsed, narrow, toggleCollapsed } = useSidebarState()
 const editingLayout = ref(false)
-const tutorialRevealCount = ref(0)
-const tutorialRevealActive = computed(() => tutorialRevealCount.value > 0)
+const tutorialRevealActive = sidebarGuideRevealActive
+const compactWidth760 = ref(false)
+const isConfigCompactRail = computed(() => sidebarConfigCompactActive.value && compactWidth760.value)
 const route = useRoute()
 const { t } = useI18n()
 const pluginStore = usePluginStore()
@@ -424,29 +426,20 @@ function toggleMoreExpanded() {
   moreExpanded.value = !moreExpanded.value
 }
 
-function isConfigCompactRail(): boolean {
-  return Boolean(
-    sidebar.value?.closest('.app-shell')?.querySelector('.config-layout-active') &&
-    typeof window !== 'undefined' &&
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(max-width: 760px)').matches,
-  )
-}
-
-function exitEditingIfConfigCompact() {
-  if (!editingLayout.value || !isConfigCompactRail()) return
-  editingLayout.value = false
-  void nextTick(() => sidebar.value?.querySelector<HTMLButtonElement>('.nav-item')?.focus())
-}
-
 function enterEditMode() {
-  if (narrow.value || isConfigCompactRail()) return
+  if (narrow.value || isConfigCompactRail.value) return
   editingLayout.value = true
 }
 
-watch(() => route.fullPath, () => {
-  if (editingLayout.value) void nextTick(exitEditingIfConfigCompact)
+watch(isConfigCompactRail, (compact) => {
+  if (!compact || !editingLayout.value) return
+  editingLayout.value = false
+  void nextTick(() => sidebar.value?.querySelector<HTMLButtonElement>('.nav-item')?.focus())
 })
+
+watch(tutorialRevealActive, (revealing) => {
+  if (revealing) editingLayout.value = false
+}, { immediate: true })
 
 let navClickSeq = 0
 async function handleNavClick(
@@ -489,23 +482,16 @@ async function handleParentNavClick(
   await handleNavClick(event, group.id, alreadyActive, navigate)
 }
 
-function handleRevealGuideTargets() {
-  editingLayout.value = false
-  tutorialRevealCount.value += 1
-}
-
-function handleRestoreGuideTargets() {
-  tutorialRevealCount.value = Math.max(0, tutorialRevealCount.value - 1)
-}
-
 let configCompactMedia: MediaQueryList | null = null
+function syncCompactWidth760() {
+  compactWidth760.value = Boolean(configCompactMedia?.matches)
+}
 
 onMounted(() => {
-  window.addEventListener('neko:sidebar:reveal-guide-targets', handleRevealGuideTargets)
-  window.addEventListener('neko:sidebar:restore-guide-targets', handleRestoreGuideTargets)
   if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
     configCompactMedia = window.matchMedia('(max-width: 760px)')
-    configCompactMedia?.addEventListener?.('change', exitEditingIfConfigCompact)
+    syncCompactWidth760()
+    configCompactMedia?.addEventListener?.('change', syncCompactWidth760)
   }
   if (pluginStore.pluginSummariesWithStatus.length === 0) {
     void pluginStore.fetchPluginSummaries().catch(error => {
@@ -515,9 +501,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
-  window.removeEventListener('neko:sidebar:reveal-guide-targets', handleRevealGuideTargets)
-  window.removeEventListener('neko:sidebar:restore-guide-targets', handleRestoreGuideTargets)
-  configCompactMedia?.removeEventListener?.('change', exitEditingIfConfigCompact)
+  configCompactMedia?.removeEventListener?.('change', syncCompactWidth760)
   configCompactMedia = null
 })
 </script>

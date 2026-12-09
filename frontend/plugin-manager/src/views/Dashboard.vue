@@ -300,6 +300,7 @@ import { usePluginStore } from '@/stores/plugin'
 import { useMetricsStore } from '@/stores/metrics'
 import { getServerInfo } from '@/api/plugins'
 import { startPluginDashboardTutorial } from '@/tutorialBootstrap'
+import { acquireSidebarGuideReveal } from '@/composables/useSidebarRuntimeState'
 import type { PluginDashboardLocalTutorialStep } from '@/yui-guide-runtime'
 import { ElMessage } from 'element-plus'
 import { PluginStatus, METRICS_REFRESH_INTERVAL } from '@/utils/constants'
@@ -776,7 +777,7 @@ function handleStartTutorial() {
     },
   ]
 
-  window.dispatchEvent(new CustomEvent('neko:sidebar:reveal-guide-targets'))
+  const releaseGuideReveal = acquireSidebarGuideReveal()
   void startPluginDashboardTutorial({
     steps,
     labels: {
@@ -789,7 +790,7 @@ function handleStartTutorial() {
       ElMessage.error(t('messages.operationFailed'))
     })
     .finally(() => {
-      window.dispatchEvent(new CustomEvent('neko:sidebar:restore-guide-targets'))
+      releaseGuideReveal()
     })
 }
 

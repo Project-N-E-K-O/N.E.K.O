@@ -5,6 +5,7 @@ import defaultGhostCursorUrl from '../../../static/assets/tutorial/ghost-cursor/
 import clickGhostCursorUrl from '../../../static/assets/tutorial/ghost-cursor/click-ghost-cursor.png'
 import { i18n, getLocale } from './i18n'
 import router from './router'
+import { acquireSidebarGuideReveal } from './composables/useSidebarRuntimeState'
 
 const START_EVENT = 'neko:yui-guide:plugin-dashboard:start'
 const READY_EVENT = 'neko:yui-guide:plugin-dashboard:ready'
@@ -4088,7 +4089,7 @@ export function initPluginDashboardYuiGuideRuntime(queuedEvents: Event[] = [], o
 
     activeLocalTutorialRunner?.cleanup()
     receivedStartMessage = true
-    window.dispatchEvent(new CustomEvent('neko:sidebar:reveal-guide-targets'))
+    const releaseGuideReveal = acquireSidebarGuideReveal()
     runtime.run(sessionId, startPayload).catch(() => {
       if (!runtime.isCurrentRun(sessionId)) {
         return
@@ -4097,7 +4098,7 @@ export function initPluginDashboardYuiGuideRuntime(queuedEvents: Event[] = [], o
       runtime.cleanup()
     }).finally(() => {
       receivedStartMessage = false
-      window.dispatchEvent(new CustomEvent('neko:sidebar:restore-guide-targets'))
+      releaseGuideReveal()
     })
   }
 
