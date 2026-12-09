@@ -690,7 +690,7 @@ onBeforeUnmount(() => {
 .land-name { position: absolute; top: 6px; left: 50%; transform: translateX(-50%); margin: 0; padding: 0 10px; font-size: var(--nk-fs-sm); font-weight: 500; max-width: 70%; color: var(--nk-ink-2); border-radius: var(--nk-r-row); }
 .lines { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .lines line { stroke: var(--nk-primary); stroke-width: 2; stroke-dasharray: 5 5; }
-.cat { position: absolute; transform: translate(-50%, -50%); width: 92px; padding: 0; border: 0; background: none; font: inherit; color: inherit; text-align: center; cursor: grab; transition: left 2.4s ease-in-out, top 2.4s ease-in-out; }
+.cat { position: absolute; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; width: 92px; padding: 0; border: 0; background: none; font: inherit; color: inherit; text-align: center; cursor: grab; transition: left 2.4s ease-in-out, top 2.4s ease-in-out; }
 .cat--grabbed { cursor: grabbing; transition: none; z-index: 2; }
 .cat:focus-visible { outline: 2px solid var(--nk-primary); outline-offset: 2px; border-radius: var(--nk-r-row); }
 .tag, .bubble { padding: 0 7px; font-size: var(--nk-fs-xs); line-height: 1.6; border: 1px solid var(--nk-card-edge); border-radius: var(--nk-r-pill); }

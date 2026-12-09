@@ -309,13 +309,17 @@ for (const modelCount of [0, 1, 6]) {
       { width: 1440, height: 1000 },
     ]) {
       await page.setViewportSize(size)
-      // Give ResizeObserver and its queued measurement two painting frames.
-      await page.evaluate(
-        () =>
-          new Promise<void>((resolve) =>
-            requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
-          )
-      )
+      // Wait for responsive sidebar transitions (e.g. crossing 760px), then give
+      // ResizeObserver and its queued measurement two painting frames.
+      await page.evaluate(async () => {
+        const sidebar = document.querySelector('.app-sidebar')
+        if (sidebar) {
+          await Promise.allSettled(sidebar.getAnimations().map((animation) => animation.finished))
+        }
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+        )
+      })
       await field.evaluate((element) => (element as HTMLElement).focus({ preventScroll: true }))
       await expectReachable(field)
       await expect
@@ -381,4 +385,41 @@ test('remeasures when model requirements arrive and disappear after layout', asy
   await expect(editor).not.toHaveClass(/page-scroll/)
   await expect(field).toHaveValue('9')
   await expectReachable(page.getByRole('button', { name: '保存方案', exact: true }))
+})
+
+test('keeps the scrolled save footer reachable while a responsive sidebar transition settles', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 800, height: 600 })
+  const field = await openConfigEditor(page, 0)
+  await field.fill('9')
+  const editor = page.locator('.plugin-config-editor')
+  const save = page.getByRole('button', { name: '保存方案', exact: true })
+
+  // Cross the 760px sidebar-collapse breakpoint and immediately scroll to Save
+  // while the sidebar width transition is still running and the field stays focused.
+  await page.setViewportSize({ width: 640, height: 450 })
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+      )
+  )
+  await expect(editor).toHaveClass(/page-scroll/)
+  await field.evaluate((element) => (element as HTMLElement).focus({ preventScroll: true }))
+  await save.scrollIntoViewIfNeeded()
+  await expectReachable(save)
+
+  // Once the sidebar width transition finishes and fires ResizeObserver, the layout
+  // must not yank scroll back up to the off-screen focused field.
+  await page.evaluate(async () => {
+    const sidebar = document.querySelector('.app-sidebar')
+    if (sidebar) {
+      await Promise.allSettled(sidebar.getAnimations().map((animation) => animation.finished))
+    }
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+    )
+  })
+  await expectReachable(save)
 })
