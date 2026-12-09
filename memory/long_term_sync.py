@@ -355,7 +355,7 @@ def _project_fact_chats(native, metadata, source_evidence):
         else: metadata.pop('sourceCreatedAt', None)
 
 
-def export_document(views, completed_at, *, source_evidence=None, projected_seeds=None):
+def export_document(views, completed_at, *, source_evidence=None, projected_seeds=None, base_document=None):
     if any(isinstance(row, dict) and private(row) and row.get('entity') in SUBJECTS
            and row.get('_near_dup_pending') for row in views.get('facts', [])):
         raise ValueError('long_term_memory_arbitration_pending')
@@ -363,6 +363,10 @@ def export_document(views, completed_at, *, source_evidence=None, projected_seed
 
     rows = {}
     state = views.get('sync') or {}
+    published_wordings = {
+        (r['kind'], r['subject'], r['id'], r['text']): r['metadata']
+        for r in (base_document or {}).get('entries', ()) if 'retiredOriginalId' in r['metadata']
+    } if base_document and base_document.get('lineage', 0) == state.get('lineage', 0) else {}
     cold = _cold_list(views, state)
     # Never an entry: anything listed, anything cold here (a list trim does not
     # make it shareable again), and anything trimmed while still cold here.
@@ -577,10 +581,14 @@ def export_document(views, completed_at, *, source_evidence=None, projected_seed
                         metadata['retiredOriginalId'] = original_id
             if isinstance(marker, dict) and marker.get('merged_into'):
                 metadata['supersededById'] = str(marker['merged_into'])[:200]
-        if original_id is not None and 'retiredOriginalId' not in metadata and key.startswith('retired:'):
-            # A detached wording and its proof travel together. A damaged local marker
-            # cannot occupy the ID needed to merge a verified copy from another device.
-            return
+        if 'retiredOriginalId' not in metadata and key.startswith('retired:'):
+            # An intact receipt for these exact words can survive local marker damage.
+            # A deleted, rewritten or scoped row cannot inherit its published wording.
+            confirmed = published_wordings.get((kind, subject, key, text))
+            if confirmed:
+                metadata = deepcopy(confirmed)
+            elif original_id is not None:
+                return
         if 'retiredOriginalId' in metadata:
             metadata = {field: metadata[field] for field in ('status', 'permanentSuppression', 'retiredOriginalId')}
         identity = (kind, subject, key)

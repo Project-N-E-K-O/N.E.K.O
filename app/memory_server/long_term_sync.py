@@ -316,7 +316,8 @@ def _capture(name, force, expected_uid=None, require_consumed=False):
                 # Checked before the export, which refuses such lists as an invalid document.
                 raise LongTermEvidenceCapacityExceeded()
             projected_seeds = {}
-            document = export_document(views, completed, source_evidence=_snapshot_source_evidence(name, views), projected_seeds=projected_seeds)
+            document = export_document(views, completed, source_evidence=_snapshot_source_evidence(name, views),
+                                       projected_seeds=projected_seeds, base_document=base['document'] if base else None)
         except (LongTermMemoryCapacityExceeded, LongTermArchiveSubjectUnavailable) as error:
             if _uid(name) != uid or _binding(uid) != binding:
                 return None if expected_uid is not None else False
@@ -966,7 +967,10 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
             # What this device holds, the base both sides started from and the
             # published document become one document; an upload the server never
             # accepted is part of what this device holds, never of the base.
-            current = export_document(existing, remote['completedAt'], source_evidence=source_evidence)
+            base_document = base['document'] if base else None
+            current = export_document(existing, remote['completedAt'], source_evidence=source_evidence,
+                                      base_document=base_document if base_document and
+                                      base_document.get('lineage', 0) == remote['document'].get('lineage', 0) else None)
             repriced = {}
             current = reconcile_fact_votes(current, existing, base, remote['document'], repriced=repriced)
             report = {}
@@ -977,7 +981,6 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
             unpublished = not same_content(merged, remote['document'])
             if unpublished:
                 _unpublished_after_apply.add(name)
-            base_document = base['document'] if base else None
             base_seeds = base.get('synthesisSeeds') if base else None
             views = import_document(merged, existing, merged=True, source_evidence=source_evidence,
                                     published=remote['document'], base_document=base_document, base_seeds=base_seeds,

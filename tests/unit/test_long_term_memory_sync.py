@@ -3728,3 +3728,51 @@ def test_offline_rewrite_preserves_retired_wording_across_sync_and_restart(swap,
         assert rows[old]['id'] not in {r['id'] for r in damaged['entries']}
         recovered = merge_documents({'document': echoed, 'nativeEntries': echoed['entries']}, damaged, echoed, 7000)
         assert any(r['metadata'].get('retiredOriginalId') and r['text'] == old for r in recovered['entries'])
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('kind', ['persona', 'reflection'])
+async def test_capture_keeps_confirmed_detached_retirement_if_only_the_local_marker_is_damaged(owner, kind):
+    from utils.long_term_memory_protocol import retired_wording_id
+
+    old, new = 'Always wants quiet.', 'Only wants quiet after night shifts.'
+    subject, original = 'master', 'intent'
+    detached = retired_wording_id(kind, subject, original, old)
+    proof = {'at': 1000, 'reason': 'weekly review', 'issue': 'hollow'}
+    receipt = {'kind': kind, 'id': detached, 'subject': subject, 'text': old,
+               'metadata': {'retiredOriginalId': original, 'permanentSuppression': proof, 'status': 'superseded'}}
+    active = {'kind': kind, 'id': original, 'subject': subject, 'text': new,
+              'metadata': {'status': 'confirmed'} if kind == 'reflection' else {}}
+    source = {'schemaVersion': 3, 'completedAt': 2000, 'entries': [active, receipt],
+              'evidence': {'retirements': [], 'confirmations': []}, 'progress': {'a': [], 'b': []}}
+    native = import_document(source, read_views(owner.directory))
+    field = 'persona' if kind == 'persona' else 'reflections'
+    rows = native[field][subject]['facts'] if kind == 'persona' else native[field]
+    damaged = next(row for row in rows if row['id'] == detached)
+    atomic_write_json(owner.directory / FILES[field], native[field])
+    assert owner.native._capture('Neko', True)
+    first = local_state(owner)['pending']
+    assert receipt in first['document']['entries']
+    assert owner.adapter.acknowledge(owner.binding, owner.runtime.writer.epoch(), first['operationId'], 1)
+    damaged['permanent_suppression'] = {'reason': 'lost the local time'}
+    atomic_write_json(owner.directory / FILES[field], native[field])
+    assert owner.native._capture('Neko', True)
+    entries = local_state(owner)['pending']['document']['entries']
+    assert receipt in entries
+    assert next(row for row in entries if row['id'] == original)['text'] == new
+    damaged.pop('permanent_suppression')
+    damaged['_sync_metadata'].pop('retiredOriginalId')
+    atomic_write_json(owner.directory / FILES[field], native[field])
+    assert owner.native._capture('Neko', True)
+    assert receipt in local_state(owner)['pending']['document']['entries']
+    atomic_write_json(owner.directory / FILES['sync'], {'lineage': 1})
+    assert owner.native._capture('Neko', True)
+    assert receipt not in local_state(owner)['pending']['document']['entries']
+    atomic_write_json(owner.directory / FILES['sync'], {})
+    damaged['text'] = 'Different wording.'
+    atomic_write_json(owner.directory / FILES[field], native[field])
+    assert owner.native._capture('Neko', True)
+    assert receipt not in local_state(owner)['pending']['document']['entries']
+    rows.remove(damaged)
+    atomic_write_json(owner.directory / FILES[field], native[field])
+    assert owner.native._capture('Neko', True)
+    assert receipt not in local_state(owner)['pending']['document']['entries']
