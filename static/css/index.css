@@ -962,9 +962,12 @@ body.neko-game-active [id$="-lock-icon"] {
     object-position: center bottom;
 }
 
+/* 猫玩毛线：猫的动画里自带一颗球，我们的球藏起来。藏之前先滚进猫怀里（minimized-yarn-ball.js 写 --neko-yarn-roll-in，
+   滚完才藏；减少动效时是 0，立刻藏） */
 #react-chat-window-shell.is-minimized[data-neko-cat1-play-hidden="true"] {
     visibility: hidden !important;
     pointer-events: none !important;
+    transition: visibility 0s linear var(--neko-yarn-roll-in, 0ms);
 }
 
 .neko-idle-return-btn[data-neko-idle-tier="cat2"] .neko-idle-return-art,

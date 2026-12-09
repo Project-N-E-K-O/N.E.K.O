@@ -62,7 +62,9 @@
         raf: 0,
         lastFrame: 0,
         parts: null,
-        lastPath: ''
+        lastPath: '',
+        roll: null,         // rolling into the cat's arms / back out of them: { t0, ms, from: [x, y, s, a], to: [...], spin }
+        rollSpin: 0
     };
 
     function webBallActive() {
@@ -107,6 +109,7 @@
         shell.style.setProperty('--neko-yarn-body-top', (CY - BODY_BOX / 2).toFixed(2) + 'px');
         shell.style.setProperty('--neko-yarn-body-size', BODY_BOX.toFixed(2) + 'px');
         shell.style.setProperty('--neko-yarn-glow', SPEC.color.core);
+        primeRollDelay(shell);
         var tail = host.querySelector(':scope > .react-chat-minimized-tail');
         if (!tail) {
             tail = makeSvg('react-chat-minimized-tail');
@@ -163,8 +166,30 @@
         var ox = tug * 1.2;
         var oy = tug * 0.6;
         var lean = st.lean.x;
+        var spin = 0;
+        var handle = parts.icon.parentNode;
+        if (st.roll) {
+            var r = st.roll;
+            var p = r.ms > 0 ? Math.min(1, (now - r.t0) / r.ms) : 1;
+            var e = p * p * (3 - 2 * p);
+            var at = function (i) { return r.from[i] + (r.to[i] - r.from[i]) * e; };
+            spin = r.spin * e;
+            if (handle) {
+                handle.style.transform = 'translate(' + at(0).toFixed(2) + 'px, ' + at(1).toFixed(2) + 'px) scale(' + at(2).toFixed(4) + ')';
+                handle.style.opacity = at(3).toFixed(3);
+            }
+            if (p >= 1) {
+                st.roll = null;
+                st.rollSpin = 0;
+                if (handle) {
+                    handle.style.transform = '';
+                    handle.style.opacity = '';
+                }
+                spin = 0;
+            }
+        }
         parts.icon.style.transform = 'translate(' + ox.toFixed(2) + 'px, ' + (oy + (1 - sy) * BODY_BOX / 2).toFixed(2) + 'px) '
-            + 'skewX(' + (-lean).toFixed(2) + 'deg) scale(' + sx.toFixed(4) + ', ' + sy.toFixed(4) + ')';
+            + 'skewX(' + (-lean).toFixed(2) + 'deg) scale(' + sx.toFixed(4) + ', ' + sy.toFixed(4) + ') rotate(' + spin.toFixed(2) + 'deg)';
         var len = skinOf(parts.shell) === 'yarn' ? 1 - clamp(st.tuck.x, 0, 1) : 0;
         var d = '';
         if (len >= 0.02) {
@@ -181,7 +206,7 @@
     }
 
     function settled() {
-        return st.tugT < 0 && !st.dragging && !st.pressed
+        return st.tugT < 0 && !st.dragging && !st.pressed && !st.roll
             && Math.abs(st.vx) < 1 && Math.abs(st.vy) < 1
             && springAtRest(st.ang) && springAtRest(st.curl) && springAtRest(st.tuck)
             && springAtRest(st.lean) && springAtRest(st.sq);
@@ -232,11 +257,56 @@
         wake();
     };
 
+    /* ---------- the cat plays with the ball ----------
+       The cat's play animation draws its own ball. Instead of vanishing on the spot, our ball reels its
+       tail in and rolls into the cat's arms (shrinking to about the size of the one in the animation),
+       and when the play is over it rolls back out to where the cat leaves it. The shell stays visible
+       for the roll-in: the hide rule in index.css waits --neko-yarn-roll-in. */
+    function catCenter() {
+        var nodes = document.querySelectorAll('[id$="-return-button-container"]');
+        for (var i = 0; i < nodes.length; i++) {
+            var r = nodes[i].getBoundingClientRect();
+            if (r.width > 0 && r.height > 0) return [r.left + r.width / 2, r.top + r.height * 0.7];
+        }
+        return null;
+    }
+    function cssMs(name, fallback) {
+        var raw = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+        var n = parseFloat(raw);
+        if (!isFinite(n)) return fallback;
+        return /ms$/.test(raw) ? n : /s$/.test(raw) ? n * 1000 : n;
+    }
+    function rollWithCat(shell, into) {
+        primeRollDelay(shell);
+        if (!st.parts || reduced()) return;
+        var cat = catCenter();
+        var host = st.parts.icon.parentNode;
+        var rect = host && host.getBoundingClientRect();
+        if (!cat || !rect || rect.width <= 0) return;
+        var bx = rect.left + CX;
+        var by = rect.top + CY;
+        var dx = cat[0] - bx;
+        var dy = cat[1] - by;
+        var ms = rollMs();
+        var spin = dx / (BODY_BOX / 2) * 57.3;
+        var away = [dx, dy, 0.55, 0];
+        var here = [0, 0, 1, 1];
+        st.roll = { t0: performance.now(), ms: ms, from: into ? here : away, to: into ? away : here, spin: into ? spin : -spin };
+        wake();
+    }
+    function rollMs() { return cssMs('--nk-t-slow', 560) * 1.3; }
+    // The hide rule reads this when the attribute lands, which can be before the observer below runs:
+    // keep it set ahead of time (0 under reduced motion, so the ball goes at once).
+    function primeRollDelay(shell) {
+        if (shell) shell.style.setProperty('--neko-yarn-roll-in', reduced() ? '0ms' : Math.round(rollMs()) + 'ms');
+    }
+
     function watchShell(shell) {
         if (!shell || shell.__nekoYarnWatched || typeof MutationObserver !== 'function') return;
         shell.__nekoYarnWatched = true;
         var wasUnread = shell.hasAttribute('data-minimized-message-unread');
         var wasMinimized = shell.classList.contains('is-minimized');
+        var wasPlayHidden = shell.getAttribute('data-neko-cat1-play-hidden') === 'true';
         if (wasMinimized) armEnterGuard();
         new MutationObserver(function () {
             var unread = shell.hasAttribute('data-minimized-message-unread');
@@ -245,6 +315,9 @@
             var minimized = shell.classList.contains('is-minimized');
             if (minimized && !wasMinimized) armEnterGuard();
             wasMinimized = minimized;
+            var playHidden = shell.getAttribute('data-neko-cat1-play-hidden') === 'true';
+            if (playHidden !== wasPlayHidden && webBallActive() && skinOf(shell) === 'yarn') rollWithCat(shell, playHidden);
+            wasPlayHidden = playHidden;
             wake();
         }).observe(shell, {
             attributes: true,
