@@ -1387,7 +1387,8 @@ describe('several familiars at work in one project', () => {
     const { state } = await mount(ColonyTerritory, { territory: territory([lead, kid, other, alone]) })
     const frames = [...document.querySelectorAll('[data-team]')]
     expect(frames.map(frame => frame.getAttribute('data-team'))).toEqual(['c1'])
-    expect(frames[0].textContent).toContain(words.colony.team)
+    // With its leader there, the team's name is the button that opens the list it shares.
+    expect(document.querySelector('[data-team-list="c1"]')?.textContent).toContain(words.colony.team)
     expect(cat('kid')?.getAttribute('data-look')).toBe('resolving')
     expect(cat('other')?.classList.contains('cat--unlanded')).toBe(true)
     // Waiting and resolving keep their distinct artwork without changing the team's membership.

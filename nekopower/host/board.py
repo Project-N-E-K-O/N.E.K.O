@@ -72,6 +72,10 @@ hand, the item of its last todo list that is in progress, and the tool it
 called last with what that was called on. Empty without a commission in
 hand.
 
+``read_team_tasks`` reads, for the same page, the task list a leader shares
+with the members of a team it started (its ``tasks.json``), which no card
+carries: a page asks for it when it shows that team.
+
 ``revision`` stands for everything on the board: two boards with the same
 revision are the same. A page asks every couple of seconds with the
 revision it has (``known_revision``) and is told ``{"revision", "unchanged":
@@ -549,6 +553,70 @@ def tree_of(trees: list[Tree], commission: Commission | None) -> Tree | None:
             if tree.state in wanted:
                 return tree
     return None
+
+
+def read_team_tasks(path: Path) -> dict[str, Any]:
+    """Return the task list a leader shares with its team, as the file ``path`` has it now. Blocking.
+
+    ``path`` is the ``tasks.json`` in the leader's session directory, which
+    the leader and the members of its team write through their task tools
+    (``nekopower/runtime/tools/tasks.py``). It is read here for a page that
+    shows it, and nothing else: no lock is taken (the file is only ever
+    replaced whole), no model and no runtime is asked, and nothing is
+    written.
+
+    ``{"tasks": [...], "more": int, "updated_at": float | None}``, each
+    task ``{"id", "subject", "status", "owner", "blocked_by", "blocks",
+    "description", "description_cut"}`` in the order of their ids. At most
+    ``TEAM_TASKS_MAX_ROWS`` are given, ``more`` counting those left out.
+    The subject and the description are cut to ``TEAM_TASKS_SUBJECT_MAX_TOKENS``
+    and ``TEAM_TASKS_DESCRIPTION_MAX_TOKENS``; ``description_cut`` says the
+    description was. ``updated_at`` is when the file was last written.
+
+    A list that is not there, cannot be read, is not one (not JSON, not
+    the shape the task tools write, a dependency cycle), is a symbolic link
+    or is larger than ``TEAM_TASKS_FILE_MAX_BYTES`` comes back with no
+    tasks, quietly: the page shows an empty list, not an error.
+    """
+    from config import nekopower_settings as settings
+    from nekopower.runtime.tools.tasks import TaskDagState
+    from utils.tokenize import truncate_to_tokens
+
+    nothing: dict[str, Any] = {"tasks": [], "more": 0, "updated_at": None}
+    try:
+        if path.is_symlink():
+            return nothing
+        stat = path.stat()
+        if stat.st_size > settings.TEAM_TASKS_FILE_MAX_BYTES:
+            return nothing
+        raw = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return nothing
+    if not raw.strip():
+        return {**nothing, "updated_at": stat.st_mtime}
+    try:
+        state = TaskDagState.from_json(json.loads(raw))
+    except (ValueError, TypeError, RecursionError):
+        return nothing
+    listed = state.to_json()["tasks"]
+    most = max(0, int(settings.TEAM_TASKS_MAX_ROWS))
+    tasks: list[dict[str, Any]] = []
+    for item in listed[:most]:
+        description = str(item.get("description") or "")
+        shown = truncate_to_tokens(description, settings.TEAM_TASKS_DESCRIPTION_MAX_TOKENS)
+        tasks.append(
+            {
+                "id": item["id"],
+                "subject": truncate_to_tokens(str(item.get("subject") or ""), settings.TEAM_TASKS_SUBJECT_MAX_TOKENS),
+                "status": item["status"],
+                "owner": item["owner"],
+                "blocked_by": list(item["blocked_by"]),
+                "blocks": list(item["blocks"]),
+                "description": shown,
+                "description_cut": shown != description,
+            }
+        )
+    return {"tasks": tasks, "more": max(0, len(listed) - most), "updated_at": stat.st_mtime}
 
 
 def _day_start(now: float) -> float:

@@ -2,7 +2,7 @@
   <section class="panel" data-testid="activity-pane">
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon class="block" />
     <p class="muted">{{ t('power.activity.hint') }}</p>
-    <ActivityFeed :entries="entries" :current="null" :name-of="nameOf" :loading="loading" @pick="() => {}" />
+    <ActivityFeed :entries="entries" :current="null" :name-of="nameOf" :team-now="teamNow" :loading="loading" @pick="() => {}" />
     <el-button v-if="!whole && !dropped && wholeFits && entries.length" size="small" class="earlier" data-testid="activity-whole" @click="fromBeginning">
       {{ t('power.colony.fromBeginning') }}
     </el-button>
@@ -39,6 +39,8 @@ const names = computed(() => {
   return made
 })
 const nameOf = (sessionId: string | null | undefined) => names.value.get(sessionId ?? '') || t('power.activity.someone')
+// The commission a leader is at now, as the board has it: the list its team shares is that one's.
+const teamNow = (sessionId: string | null | undefined) => cards.value.find(card => card.id === sessionId)?.commission?.id ?? null
 
 /**
  * The names are read with the board, again whenever something new happened: a familiar may have

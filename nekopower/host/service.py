@@ -991,6 +991,35 @@ class NekoPowerHost:
         """
         return await self._board.view(project, lanlan_name, known_revision)
 
+    async def team_tasks(self, session_id: str) -> dict[str, Any] | None:
+        """Return the task list the leader ``session_id`` shares with its team; see ``board.read_team_tasks``.
+
+        The ``tasks.json`` in the leader's session directory, where
+        ``start_team`` points the members of a team (``tree_work.py``). The
+        list is the one of the leader's latest commission: a new one starts
+        it anew. A session that is no project's leader has no team, and
+        comes back with no tasks, as does a leader whose directory cannot
+        be found. None when there is no such session. Reads only: no model
+        and no runtime is asked, and nothing is written.
+        """
+        from nekopower.host.board import read_team_tasks
+        from nekopower.runtime.tools.tasks import TASKS_FILENAME
+
+        kept = await self.ledger.get_session(session_id)
+        if kept is None:
+            return None
+        if kept.kind != "project":
+            return {"tasks": [], "more": 0, "updated_at": None}
+
+        def read() -> dict[str, Any]:
+            try:
+                where = kept.session_dir or self.task_agents.session_dir_of(kept)
+            except (OSError, ValueError):
+                return {"tasks": [], "more": 0, "updated_at": None}
+            return read_team_tasks(Path(where) / TASKS_FILENAME)
+
+        return await asyncio.to_thread(read)
+
     # -- the model each preset's sessions are sent to ------------------------
     #
     # For a page that sets them (``role_models.py``). No route leads here

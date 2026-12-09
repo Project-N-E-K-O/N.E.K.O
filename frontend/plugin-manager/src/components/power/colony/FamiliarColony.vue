@@ -45,7 +45,9 @@
           :failed="failed"
           :host-positions="hostLayoutLoaded ? hostPositions : undefined"
           :opened-ask="openedAsk"
+          :opened-team="shownTeam?.team ?? null"
           @open-ask="openedAsk = $event"
+          @team="toggleTeam"
           @ask-space="reserveAskSpace"
           @open="open(land, $event)"
           @answer="answerAbove"
@@ -57,6 +59,14 @@
         <div class="gate" :class="{ on: holding && position === null }" data-colony-gate data-testid="colony-gate">{{ t('power.colony.gate') }}</div>
       </div>
       <p class="muted hint">{{ t('power.colony.hint') }}</p>
+      <!-- Below the colony, where the name of a team was pressed: the list it shares, as it stands now. -->
+      <Transition name="team-tasks">
+        <TeamTaskPanel
+          v-if="teamLeader"
+          :leader="teamLeader" :members="teamMembers" :title="nameOfCard(teamLeader)" :replay-at="replayAt"
+          @close="shownTeam = null"
+        />
+      </Transition>
     </template>
 
     <!-- What happened can be looked at with nobody left as well: those who took part come back while it is replayed. -->
@@ -83,7 +93,7 @@
       <p v-if="gone && position !== null" class="muted" role="status" data-testid="replay-gone">{{ t('power.colony.momentGone') }}</p>
 
       <h2 class="feed-title">{{ t('power.activity.title') }}</h2>
-      <ActivityFeed :entries="entries" :current="position" :name-of="nameOf" :loading="timelineLoading" @pick="seek" />
+      <ActivityFeed :entries="entries" :current="position" :name-of="nameOf" :team-now="teamNow" :loading="timelineLoading" @pick="seek" />
     </template>
 
     <!-- Loaded when first needed: what a dialog is drawn with is not part of the first page. -->
@@ -115,6 +125,7 @@ import type { ColonyMember, Territory } from './ColonyTerritory.vue'
 import { createPendingEditToken, enqueueHostLayoutSave, readPendingHostEdits, writePendingHostEdits } from './layout'
 import type { PendingHostEdit, Spot } from './layout'
 import { BESIDE_KEY, useBesideAsks } from './useBesideAsks'
+import { TeamTaskPanel } from './teamLazy'
 import { useBoard } from './useBoard'
 import { KEPT_ENTRIES, useTimeline } from './useTimeline'
 
@@ -296,6 +307,21 @@ const momentLabel = computed(() => {
   const entry = entries.value[position.value]
   return entry ? t('power.colony.at', { time: clockTime(entry.at, true) }) : ''
 })
+
+// The team whose list is shown below the colony: by its leader, whose list it is. Gone with the leader.
+const shownTeam = ref<{ team: string; leader: string } | null>(null)
+const teamLeader = computed(() => (shownTeam.value ? byId.value.get(shownTeam.value.leader) : undefined))
+const teamMembers = computed(() => cards.value.filter(card => card.parent === shownTeam.value?.leader))
+// The moment replayed, when one is: the list is as it stands now all the same, and says so.
+const replayAt = computed(() => {
+  const entry = position.value === null ? undefined : entries.value[position.value]
+  return entry ? clockTime(entry.at, true) : null
+})
+function toggleTeam(team: string, leader: string) {
+  shownTeam.value = shownTeam.value?.team === team ? null : { team, leader }
+}
+/** The commission a leader is at now: its list is that commission's, and a team formed for another is over. */
+const teamNow = (sessionId: string | null | undefined) => byId.value.get(sessionId ?? '')?.commission?.id ?? null
 
 function open(land: Territory, id: string) {
   // The one that would be opened is no familiar yet: what is asked of it is answered.
