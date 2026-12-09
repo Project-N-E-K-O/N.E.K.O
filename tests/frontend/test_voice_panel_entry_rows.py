@@ -245,6 +245,44 @@ def test_click_on_deferred_screen_panel_lists_sources_instead_of_closing(
     assert _row_state(page, "screen")["open"] is False
 
 
+@pytest.mark.frontend
+def test_click_while_cached_screen_panel_is_still_opening_keeps_it_open(
+    page: Page,
+) -> None:
+    install_voice_popover_harness(page, deferred_permission=False, desktop_bridge=True)
+    _render(page)
+    sx, sy = _row_center(page, "screen")
+    dx, dy = _row_center(page, "device")
+    page.mouse.move(sx, sy)
+    page.wait_for_function("!!window.__voicePopoverTest.panel('screen')")
+    # Going to the device row keeps the rendered screen panel aside for reuse.
+    page.mouse.move(dx, dy)
+    page.wait_for_function("!!window.__voicePopoverTest.panel('device')")
+    page.evaluate(
+        """() => {
+            window.__desktopGetSourcesGate = new Promise((resolve) => {
+                window.__releaseDesktopGetSources = resolve;
+            });
+        }"""
+    )
+    # Back on the screen row, reuse first checks the sources; the panel is not
+    # on the page yet. A click after the hover grace still means "open".
+    page.mouse.move(sx, sy)
+    page.wait_for_function("window.__desktopGetSourcesCalls === 1")
+    page.wait_for_timeout(700)
+    page.mouse.click(sx, sy)
+    page.evaluate("() => window.__releaseDesktopGetSources()")
+    page.wait_for_function("!!window.__voicePopoverTest.panel('screen')")
+    page.wait_for_timeout(150)
+    state = _row_state(page, "screen")
+    assert state["open"] is True
+    assert state["panels"] == 1
+    assert state["expanded"] == "true"
+    # Shown now; the next click closes it.
+    page.mouse.click(sx, sy)
+    assert _row_state(page, "screen")["open"] is False
+
+
 # ---------------------------------------------------------------------------
 # The screen-share row only picks a source: no share switch in the panel.
 

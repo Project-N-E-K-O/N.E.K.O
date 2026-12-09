@@ -4588,7 +4588,8 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                     if (hoveredMicActionKey === actionKey) setHoveredMicActionKey(null);
                     scheduleMicActionHoverCollapse(event);
                 });
-                // 点击（键盘的回车、空格也走这里）是切换：没展开就展开，展开着就收回。两个例外照样是「打开」：
+                // 点击（键盘的回车、空格也走这里）是切换：没展开就展开，展开着就收回。三个例外照样是「打开」：
+                // 这一行的子窗还没挂出来（还在打开，比如留用的屏幕面板正在核对来源），
                 // 悬停刚把它展开不久（MIC_ACTION_HOVER_OPEN_CLICK_GRACE_MS），
                 // 屏幕来源子窗还在「悬停时先不列、点了才列」的状态（点击是把来源列出来）
                 button.addEventListener('click', function (e) {
@@ -4599,12 +4600,15 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                         return;
                     }
                     var panel = getOwnedMicSubwindow();
-                    var awaitingExplicitOpen = !!(panel
+                    // 子窗建出来时就记着是哪一行的（data-nk-mic-action），挂在页面上的才算已经展开
+                    var shownForThisRow = !!(panel && panel.isConnected
+                        && panel.getAttribute('data-nk-mic-action') === actionKey);
+                    var awaitingExplicitOpen = shownForThisRow
                         && typeof panel._nekoIsAwaitingExplicitOpen === 'function'
-                        && panel._nekoIsAwaitingExplicitOpen());
+                        && panel._nekoIsAwaitingExplicitOpen();
                     var justOpenedByHover = Date.now() - (button._nekoMicHoverOpenedAt || 0)
                         < MIC_ACTION_HOVER_OPEN_CLICK_GRACE_MS;
-                    if (awaitingExplicitOpen || justOpenedByHover) {
+                    if (!shownForThisRow || awaitingExplicitOpen || justOpenedByHover) {
                         openActionPanel(e);
                         return;
                     }
