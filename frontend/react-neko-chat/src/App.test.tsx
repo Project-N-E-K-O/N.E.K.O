@@ -9447,6 +9447,32 @@ describe('compact composer behaviors kept from the design review', () => {
     expect(document.body.querySelector('.compact-pointer-shield.is-on')).not.toBeNull();
   });
 
+  it('shields a mini-game invite that pops up under the still mouse too', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(
+      callback => window.setTimeout(() => callback(Date.now()), 16) as unknown as number,
+    );
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(handle => window.clearTimeout(handle));
+    stubRectsByClass({
+      'compact-chat-surface-shell': { left: 0, top: 100, width: 430, height: 54 },
+      'compact-chat-surface-frame': { left: 0, top: 100, width: 430, height: 54 },
+      'compact-chat-choice-anchor': { left: 60, top: 160, width: 300, height: 80 },
+      // 邀请的接受 / 拒绝不是 .composer-galgame-option，也要算
+      'mini-game-invite-action': { left: 60, top: 170, width: 300, height: 36 },
+    });
+    const { rerender } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+    fireEvent.pointerMove(document.body, { clientX: 120, clientY: 190, pointerType: 'mouse' });
+    rerender(
+      <App
+        chatSurfaceMode="compact"
+        compactChatState="input"
+        choicePrompt={{ source: 'mini_game_invite', options: [{ choice: 'accept', label: 'Accept' }, { choice: 'decline', label: 'Decline' }] }}
+      />,
+    );
+    await advance(200);
+    expect(document.body.querySelector('.compact-pointer-shield.is-on')).not.toBeNull();
+  });
+
   it('does not shield the bar when choices appear somewhere the still mouse is not', async () => {
     vi.useFakeTimers();
     vi.spyOn(window, 'requestAnimationFrame').mockImplementation(

@@ -3499,3 +3499,31 @@ test('day6 chat cursor handoff clears external ownership without hiding the PC c
     assert.match(chatCursorMessageBlock, /preservePcOverlayCursor:\s*message\.preservePcOverlayCursor === true/);
     assert.match(chatCursorClearBlock, /isYuiGuidePcCursorOnlyMode\(\) && normalizedOptions\.preservePcOverlayCursor !== true/);
 });
+
+test('day2 props page close only waits for the tools page when it is really sliding back', async () => {
+    // 道具页收起以后：工具页在动才等「选项模式」停稳；已经停稳、或关了动效（没有在跑的过渡）就直接往下走
+    const { OperationRegistry } = require('./tutorial/core/operation-registry.js');
+    for (const moving of [false, true]) {
+        const waited = [];
+        const page = { getAnimations: () => (moving ? [{ playState: 'running' }] : []) };
+        const galgame = { closest: () => page };
+        const avatarButton = { click() {} };
+        const director = {
+            isHomeChatExternalized: () => false,
+            resolveAvatarFloatingSelector: key => (key === 'chat-galgame' ? galgame : (key === 'chat-avatar-tools' ? avatarButton : null)),
+            getVisibleChatAvatarToolMenuPopover: () => true,
+            setChatAvatarToolMenuOpen: () => {},
+            waitForAvatarToolMenuTargets: async () => [1, 2, 3],
+            keepAvatarToolButtonHighlightedAfterMenuOpen: () => {},
+            waitForSceneDelay: async () => {},
+            waitForStableElementRect: async (element, timeoutMs) => {
+                waited.push(timeoutMs);
+                return element;
+            },
+        };
+        const registry = new OperationRegistry(director);
+        const ok = await registry.runShowAvatarToolsThenHideAfterNarration({}, null, Date.now(), Promise.resolve());
+        assert.strictEqual(ok, true);
+        assert.deepStrictEqual(waited, moving ? [900] : []);
+    }
+});

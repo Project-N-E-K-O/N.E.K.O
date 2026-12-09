@@ -4014,8 +4014,9 @@ function CompactChatApp({
     // （鼠标停在条上别处、选项没碰到它时不挡，照常能点输入框和圆钮）
     const startedAt = performance.now();
     const watchMs = readCompactMotionMs('--nk-t-slow', 560) + 240;
+    // 选项层里能点的东西都算：选项模式、破冰的选项按钮，小游戏邀请的接受 / 拒绝按钮
     const underChoices = ({ x, y }: { x: number; y: number }) => {
-      const options = compactChoiceLayerRef.current?.querySelectorAll('.composer-galgame-option');
+      const options = compactChoiceLayerRef.current?.querySelectorAll('button');
       return !!options && Array.from(options).some((option) => {
         const rect = option.getBoundingClientRect();
         return rect.width > 0 && rect.height > 0

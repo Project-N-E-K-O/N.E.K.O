@@ -687,11 +687,24 @@
                 button.click();
             }
             director.setChatAvatarToolMenuOpen(false, 'avatar-floating-guide-close-avatar-tool-menu-after-narration');
-            // 道具那一页收起后，工具那一页要横着滑回来：等「选项模式」那一格停稳，
-            // 下一幕的光标才读到它停好以后的位置（已经停稳或关了动效时马上就过）
+            // 道具那一页收起后，工具那一页要横着滑回来：等「选项模式」那一格停稳，下一幕的光标才读到它停好以后的位置。
+            // 先等两帧让收起真的开始；那一页没有在动（已经停稳、或关了动效）就直接往下走，在动才等它停稳
             const galgameTarget = this.resolveTarget('chat-galgame', null);
             if (galgameTarget && typeof director.waitForStableElementRect === 'function') {
-                await director.waitForStableElementRect(galgameTarget, 900);
+                const nextFrame = () => new Promise((resolve) => {
+                    const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (callback) => setTimeout(callback, 16);
+                    raf(() => resolve());
+                });
+                await nextFrame();
+                await nextFrame();
+                const page = typeof galgameTarget.closest === 'function'
+                    ? galgameTarget.closest('.compact-input-tool-drawer-page')
+                    : null;
+                const pageMoving = !!page && typeof page.getAnimations === 'function'
+                    && page.getAnimations().some(animation => animation.playState === 'running');
+                if (pageMoving) {
+                    await director.waitForStableElementRect(galgameTarget, 900);
+                }
             }
             return toolTargets.length >= 3;
         }
