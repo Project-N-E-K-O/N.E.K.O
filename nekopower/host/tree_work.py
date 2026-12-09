@@ -398,6 +398,7 @@ class TreeWork:
         self._trees_in_hand: set[str] = set()
         # The commissions of the worktrees the user's decision is being carried out on, by worktree.
         self._decided_for: dict[str, str] = {}
+        self._pr_repair_starts: dict[str, Tree] = {}
         # Commissions a landing is putting down as done this moment: an end that is the landing's
         # own, and not one that left its worktree behind.
         # What is said to one of them meanwhile waits until that is written (``_nothing_more_said``);
@@ -1271,14 +1272,19 @@ class TreeWork:
 
     async def _tree_not_started(self, commission_id: str) -> None:
         """A start that made or found a worktree for a commission did not start it: the worktree is seen to as for one that ended."""
-        if commission_id not in self._tree_of:
+        tree_id = self._tree_of.get(commission_id)
+        if tree_id is None:
             return
         commission = await self._ledger.get(commission_id)
-        if commission is None or commission.status in ENDED_STATUSES:
-            if commission is not None:
-                await self._tree_left(commission)
+        if commission is None:
+            self._tree_of.pop(commission_id, None)
+        elif commission.status in ENDED_STATUSES:
+            repair = self._pr_repair_starts.get(tree_id)
+            if repair is not None and await self._ledger.get_tree(tree_id) == repair:
+                # repair_pr restores this unchanged reservation and its previous head together.
+                self._forget_tree(repair, commission.session_id)
             else:
-                self._tree_of.pop(commission_id, None)
+                await self._tree_left(commission)
 
     async def _make_tree(
         self, commission: Commission, kept: Session, home: str, *, start: Any = None,
@@ -2935,6 +2941,7 @@ class TreeWork:
                 )
                 if active is None:
                     raise ValueError("busy")
+                self._pr_repair_starts[tree_id] = active
 
             # The normal resume path waits for this worktree's decision lock to be released.
             resumed = False
@@ -2944,6 +2951,8 @@ class TreeWork:
                         self._permissions.received_external_input(commission.id)
                     resumed = await self.tell(commission.id, instruction, human=False, still_wanted=still_wanted)
             finally:
+                if self._pr_repair_starts.get(tree_id) is active:
+                    del self._pr_repair_starts[tree_id]
                 if not resumed:
                     await self._ledger.record_project_pr(
                         active, row.pr_url, last_auto_repair_head=row.pr_last_auto_repair_head,

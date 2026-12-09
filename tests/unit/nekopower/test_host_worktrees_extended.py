@@ -884,7 +884,7 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, final_pr_state: str, repair: str,
 ) -> None:
     auto_repair = repair in ("auto_ci", "auto_review")
-    monkeypatch.setattr("nekopower.host.tree_work._PR_STATUS_POLL_SECONDS", 60 if auto_repair else 0.1)
+    monkeypatch.setattr("nekopower.host.tree_work._PR_STATUS_POLL_SECONDS", 3600 if auto_repair else 0.1)
     monkeypatch.setattr(settings, "TASK_AGENT_FORK_CONTINUE_ENABLED", False)
     monkeypatch.setattr(settings, "TASK_AGENT_REVIEW_ENABLED", False)
     local, bare, other = _make_repo_with_remote(tmp_path, default_branch="develop")
@@ -1226,10 +1226,13 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
                     await poll()
                 assert (await host.ledger.get_tree(tree.id)).state == "pr_open"
                 assert not await host.ledger.has_event(tree.commission_id, "told")
+                cancelled_wakes = 0
                 if repair == "auto_ci":
                     repairable_ci = True
 
-                    async def stop_pending_repair(ready: asyncio.Event, release: asyncio.Event) -> None:
+                    async def stop_pending_repair(
+                        ready: asyncio.Event, release: asyncio.Event, *, expected_head: str = "",
+                    ) -> None:
                         pending = asyncio.create_task(poll())
                         try:
                             await asyncio.wait_for(ready.wait(), timeout=10)
@@ -1239,9 +1242,8 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
                             release.set()
                             await asyncio.wait_for(pending, timeout=10)
                         stopped = await host.ledger.get_tree(tree.id)
-                        assert stopped.state == "pr_open" and not stopped.pr_last_auto_repair_head
+                        assert stopped.state == "pr_open" and stopped.pr_last_auto_repair_head == expected_head
                         assert (await host.ledger.get(tree.commission_id)).status == "blocked"
-                        assert not await host.ledger.has_event(tree.commission_id, "told")
 
                     reading, release_read = asyncio.Event(), asyncio.Event()
 
@@ -1268,6 +1270,22 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
                         after_activation.setattr(host.ledger, "update_tree", held_activation)
                         await stop_pending_repair(activated, release_activation)
 
+                    assert not await host.ledger.has_event(tree.commission_id, "told")
+                    previous_head = "b" * 40
+                    await host.ledger.update_tree(tree.id, pr_last_auto_repair_head=previous_head)
+                    choosing, release_runtime = asyncio.Event(), asyncio.Event()
+                    choose_runtime = host.task_agents._choose_runtime
+
+                    async def held_runtime(*args: Any, **kwargs: Any) -> Any:
+                        choosing.set()
+                        await release_runtime.wait()
+                        return await choose_runtime(*args, **kwargs)
+
+                    with monkeypatch.context() as during_launch:
+                        during_launch.setattr(host.task_agents, "_choose_runtime", held_runtime)
+                        await stop_pending_repair(choosing, release_runtime, expected_head=previous_head)
+                    cancelled_wakes = 1  # tell records the attempt before startup reaches the runtime.
+
                     worker.turns.append([
                         call("write", {"file_path": "feature.txt", "content": "fixed CI\n"}),
                         finish("tool_calls"),
@@ -1288,10 +1306,10 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
                 assert current.pr_last_auto_repair_head == failed_head
                 assert len(pushes) == len(created) == 1
                 wakes = [e for e in await host.ledger.events(tree.commission_id) if e.type == "told"]
-                assert len(wakes) == 1 and wakes[0].payload["human"] is False
-                assert "GitHub triggered this repair." in wakes[0].payload["text"]
+                assert len(wakes) == 1 + cancelled_wakes and wakes[-1].payload["human"] is False
+                assert "GitHub triggered this repair." in wakes[-1].payload["text"]
                 link = feedback_url if repair == "auto_review" else f"{pr_url}/checks"
-                assert link in wakes[0].payload["text"]
+                assert link in wakes[-1].payload["text"]
 
                 updated = await client.post(land_url, headers=headers, json={"strategy": "update_pr"})
                 assert updated.status_code == 200, updated.text
@@ -1299,7 +1317,7 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
                 assert len(pushes) == (2 if repair == "auto_ci" else 1)
                 await poll()
                 assert (await host.ledger.get_tree(tree.id)).state == "pr_open"
-                assert len([e for e in await host.ledger.events(tree.commission_id) if e.type == "told"]) == 1
+                assert [e for e in await host.ledger.events(tree.commission_id) if e.type == "told"] == wakes
                 assert (await client.post(auto_url, headers=headers, json={"enabled": False})).status_code == 200
                 assert not (await host.ledger.get_tree(tree.id)).pr_auto_repair
                 return
