@@ -1052,7 +1052,7 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
 
     incoming = document(incoming)
     if reflection_aliases:
-        # Carry the installation's private synthesis receipts through the ID chosen by the merge.
+        # Move private synthesis receipts and their local references to the ID chosen by the merge.
         existing = deepcopy(existing)
         by_id = {rid: kept for (_, rid), kept in reflection_aliases.items()}
         for row in existing['reflections']:
@@ -1061,6 +1061,9 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
             owner, rid = row.get('entity'), row.get('id')
             if (owner, rid) in reflection_aliases:
                 row['id'] = reflection_aliases[owner, rid]
+            marker = row.get(PERMANENT_SUPPRESSION_KEY)
+            if isinstance(marker, dict) and isinstance(marker.get('superseded_by'), str):
+                marker['superseded_by'] = by_id.get(marker['superseded_by'], marker['superseded_by'])
             siblings = row.get('_synthesis_siblings')
             for ref in siblings if isinstance(siblings, list) else ():
                 if isinstance(ref, list) and len(ref) == 2 and all(isinstance(v, str) for v in ref):
@@ -1393,6 +1396,13 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
             if meta.get('promotedAt'):
                 native['promoted_at'] = iso(meta['promotedAt'])
             same_text = previous.get('text') == native['text']
+            old_marker = previous.get(PERMANENT_SUPPRESSION_KEY)
+            if same_text and isinstance(old_marker, dict) and isinstance(old_marker.get('superseded_by'), str):
+                # Only the identical retirement receipt can retain its local successor.
+                projected = current.get((kind, subject, row['id']))
+                if ('permanentSuppression' in meta and projected
+                        and projected['metadata'].get('permanentSuppression') == meta['permanentSuppression']):
+                    native[PERMANENT_SUPPRESSION_KEY]['superseded_by'] = old_marker['superseded_by']
             prior_ids = set(previous.get('source_fact_ids') or [])
             cited = set(native['source_fact_ids'])
             same_sources = same_text and prior_ids == cited
@@ -1402,7 +1412,8 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
                              and (cited - prior_ids).issubset(meta.get('signalFactIds', [])))
             same_topic = same_text and (same_sources or added_support)
             if previous.get('_synthesis_sources') and same_topic:
-                for field in ('_synthesis_sources', '_synthesis_coverage', '_synthesis_used_ids', '_synthesis_seed', '_synthesis_siblings', 'synthesis_batch_id'):
+                for field in ('_synthesis_sources', '_synthesis_coverage', '_synthesis_used_ids', '_synthesis_seed',
+                              '_synthesis_siblings', 'synthesis_batch_id', 'supersedes'):
                     if field in previous:
                         native[field] = deepcopy(previous[field])
             elif proof:

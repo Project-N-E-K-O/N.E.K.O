@@ -2036,3 +2036,72 @@ async def test_matching_synthesis_survives_handoff_before_cold_archive_repair(tm
             assert {ref[1] for ref in row['_synthesis_siblings']} == set(healthy.values())
     returned = export_document(transferred, 800)
     assert {r['id'] for r in returned['entries'] if r['kind'] == 'reflection'} == set(healthy.values())
+
+
+@pytest.mark.asyncio
+async def test_synthesis_alias_keeps_prior_wording_in_recall(tmp_path, monkeypatch):
+    from memory.long_term_merge import merge_documents
+    from memory.long_term_sync import export_document, import_document, read_views
+    from memory.recall_prior import PRIOR_KEY, attach_priors
+    from memory.scopes import MemorySubject
+
+    monkeypatch.setattr('memory.reflection.synthesis._detect_synthesis_prompt_language', lambda _: 'zh')
+    local, peer = (tmp_path / name for name in ('local', 'peer'))
+    old = _reflection('ref_old', '小满每晚睡前都会说晚安', status='pending')
+    for location in (local, peer):
+        _write_json(str(location), 'facts.json', _correction_facts())
+        _write_json(str(location), 'reflections.json', [old])
+    base = export_document(read_views(local / CHAR), 100)
+    broken = local / CHAR / 'reflection_archive' / '2026-12-09_abcdef01.json'
+    broken.parent.mkdir()
+    broken.write_text('incomplete JSON')
+    for location in (local, peer):
+        _, _, engine = _install(str(location))
+        # The local device recorded the prior wording; the peer only knows the new line.
+        answer = _superseding_answer('reflection.ref_old') if location == local else _superseding_answer()
+        with _patch_vectors(_FakeEmbeddingService()), _llm(answer, []):
+            made, = await engine.synthesize_reflections(CHAR)
+        if location == local:
+            fallback = made['id']
+            assert made['supersedes'] == ['ref_old']
+        else:
+            ordinary = made['id']
+    broken.write_text('[]')
+    native = read_views(local / CHAR)
+    local_old = next(r for r in native['reflections'] if r['id'] == 'ref_old')
+    # A group may independently use the same ID. Its private history stays in that group.
+    group_row = dict(local_old, id='group_old', permanent_suppression=dict(local_old['permanent_suppression']),
+                     **MemorySubject.group_chat('qq', '7788').as_entry_fields())
+    native['reflections'].append(group_row)
+
+    def prior_wordings(views, successor):
+        hit = dict(next(r for r in views['reflections'] if r['id'] == successor), _tier='reflection')
+        attach_priors([hit], views['reflections'], max_lines=1)
+        return [p['text'] for p in hit.get(PRIOR_KEY, [])]
+
+    assert prior_wordings(native, fallback) == [old['text']]
+    mine = export_document(native, 200)
+    remote = export_document(read_views(peer / CHAR), 201)
+    report = {}
+    merged = merge_documents({'document': base, 'nativeEntries': base['entries']}, mine, remote, 300, report=report)
+    assert report['reflectionAliases'] == {('relationship', fallback): ordinary}
+    received = import_document(merged, native, merged=True, published=remote, base_document=base,
+                               reflection_aliases=report['reflectionAliases'])
+    rows = {r['id']: r for r in received['reflections']}
+    assert fallback not in rows
+    assert rows['group_old']['permanent_suppression']['superseded_by'] == fallback
+    assert rows['ref_old']['permanent_suppression']['superseded_by'] == ordinary
+    assert prior_wordings(received, ordinary) == [old['text']]
+
+    # Rebuilding the retired row must keep this local link only for its original receipt.
+    replay = export_document(received, 400)
+    portable_old = next(r for r in replay['entries'] if r['id'] == 'ref_old')
+    assert 'superseded_by' not in portable_old['metadata']['permanentSuppression']
+    portable_old['metadata']['subZeroDays'] = 1
+    refreshed = import_document(replay, received, merged=True)
+    assert prior_wordings(refreshed, ordinary) == [old['text']]
+
+    portable_old['metadata']['permanentSuppression']['at'] += 1
+    portable_old['metadata']['permanentSuppression']['reason'] = 'A separate retirement'
+    replaced = import_document(replay, refreshed, merged=True)
+    assert prior_wordings(replaced, ordinary) == []
