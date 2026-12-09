@@ -1,8 +1,8 @@
 # 晴窗与星辉 · 极简手绘细线稿（星图线描）纹样生成方案与可复用提示词
 
-本文沉淀了 N.E.K.O. 插件管理页卡片背景当前默认采用的 **极简手绘细线稿 / 星图线描（Fine-Line Sketchbook Filigree）** 视觉规范、工程实现、内置实体语义映射策略与**开箱即用的 AI 生成提示词模板**，可直接复用到知识库卡片、角色卡、小剧场剧本卡、空状态插画、使魔面板等任意「晴窗与星辉」界面中。
+本文沉淀了 N.E.K.O. 插件管理页卡片背景 **极简手绘细线稿 / 星图线描（Fine-Line Sketchbook Filigree）** 的完整视觉规范、工程实现、内置实体语义映射策略与**开箱即用的 AI 生成提示词模板**，可直接复用到知识库卡片、角色卡、小剧场剧本卡、空状态插画、使魔面板等任意「晴窗与星辉」界面中。
 
-> 风格对照：如某场景更偏好柔和色块剪影感，可参阅姊妹手册 [双色剪纸（瓷感纸雕）纹样方案](duotone-papercut-motifs.md)；两者共用同一套「零硬编码色值、零夜间选择器分叉、低噪不抢正文」铁律，区别在于**细线稿**更轻盈、透气、具手账/星图感，**双色纸雕**更饱满、偏和纸贴纸感。
+> 现役双态联动：当前插件管理页卡片默认采用 **「晴窗日间双色纸雕色块 ↔ 星辉夜间极简星图细线」** 双态方案（30 组纹样 1:1 同物件对齐，利用 `--nk-refract-opacity` 纯 CSS 零分叉淡入淡出切换）：晴窗日间呈柔和通透的和纸色块（见姊妹手册 [双色剪纸（瓷感纸雕）纹样方案](duotone-papercut-motifs.md) 与 `pluginCardPaperCutMotifs.ts`），星辉夜间同一物件无缝化为本手册的深靛星图金丝（`pluginCardMotifs.ts`）。若其他页面希望日夜全程纯细线，可直接套用第二节独立 CSS 配方。
 
 ---
 
@@ -74,7 +74,8 @@
 }
 ```
 
-> **底缘轻融技巧**：对于高度接近画布底缘的半身角色/垂发图案（如 `daimao`），可单独补一条 `-webkit-mask-image: linear-gradient(180deg, black 0%, black 79%, transparent 99%)`（及标准 `mask-image`），让垂落线条在接近正文区之前自然淡隐。
+> **底缘轻融技巧**：对于高度接近画布底缘的半身角色/垂发图案（如 `daimao`），可单独给细线层补一条 `-webkit-mask-image: linear-gradient(180deg, black 0%, black 79%, transparent 99%)`（及标准 `mask-image`），让垂落线条在接近正文区之前自然淡隐。  
+> **日夜双态联动写法**：若与 [双色纸雕方案](duotone-papercut-motifs.md) 组合为「日间纸雕 ↔ 夜间细线」（插件管理页现役方案），用 `--motif-day-mix: clamp(0, calc(var(--nk-refract-opacity, 0) / 0.78), 1)` 控制日间纸雕层 `opacity: var(--motif-day-mix)`、夜间细线层 `opacity: calc(1 - var(--motif-day-mix))`，静置透明度按 `calc(0.31 - var(--motif-day-mix) * 0.075)` 自动衔接晴窗 `0.235` 与星辉 `0.31`（悬停 `0.35` / `0.45`），全程零 `[data-theme="dark"]` 分叉。参考实现见 [`PluginCardMotif.vue`](../../../../frontend/plugin-manager/src/components/plugin/PluginCardMotif.vue)。
 
 ---
 

@@ -10,6 +10,7 @@ import {
   resolvePluginCardMotif,
   type MotifId,
 } from './pluginCardMotifs'
+import { PLUGIN_CARD_PAPERCUT_MOTIFS } from './pluginCardPaperCutMotifs'
 
 const cleanups: Array<() => void> = []
 
@@ -32,7 +33,7 @@ function mountMotif(props: { pluginId: string; motifId?: MotifId }): HTMLDivElem
 }
 
 describe('PluginCardMotif', () => {
-  it('ships 30 unique fine-line motifs with contour and accent/sparkle hierarchy', () => {
+  it('ships 30 unique fine-line night motifs with contour and accent/sparkle hierarchy', () => {
     expect(PLUGIN_CARD_MOTIFS).toHaveLength(30)
 
     const ids = new Set(PLUGIN_CARD_MOTIFS.map((m) => m.id))
@@ -53,6 +54,46 @@ describe('PluginCardMotif', () => {
       )
       expect(hasContour, `${spec.id} should include main/fine contour strokes`).toBe(true)
       expect(hasAccent, `${spec.id} should include accent/blush/star highlights`).toBe(true)
+    }
+  })
+
+  it('pairs every MotifId 1-to-1 with a valid daytime duotone paper-cut spec', () => {
+    const fineLineIds = PLUGIN_CARD_MOTIFS.map((m) => m.id).sort()
+    const paperCutIds = Object.keys(PLUGIN_CARD_PAPERCUT_MOTIFS).sort()
+    expect(paperCutIds).toEqual(fineLineIds)
+
+    for (const id of fineLineIds) {
+      const spec = PLUGIN_CARD_PAPERCUT_MOTIFS[id]
+      expect(spec.id).toBe(id)
+
+      const classes = [
+        ...spec.paths.map((p) => p[1]),
+        ...(spec.rings?.map((r) => r[3]) ?? []),
+        ...(spec.rects?.map((r) => r[5]) ?? []),
+        ...(spec.ellipses?.map((e) => e[5]) ?? []),
+        ...(spec.dots?.map((d) => d[3]) ?? []),
+        ...(spec.outerPaths?.map((p) => p[1]) ?? []),
+        ...(spec.outerDots?.map((d) => d[3]) ?? []),
+      ]
+      const hasPrimary = classes.some((cls) => cls.includes('pc-p'))
+      const hasSecondaryOrBlush = classes.some((cls) => cls.includes('pc-s') || cls.includes('pc-b'))
+      expect(hasPrimary, `${id} paper-cut should include primary color channel`).toBe(true)
+      expect(hasSecondaryOrBlush, `${id} paper-cut should include secondary/blush color channel`).toBe(true)
+
+      const hasMaskData = Boolean(
+        spec.maskFill?.length || spec.maskStrokes?.length || spec.maskCircles?.length,
+      )
+      const usesMask =
+        spec.paths.some((p) => p[2] === 1) || Boolean(spec.rects?.some((r) => r[7] === 1))
+      if (usesMask) {
+        expect(hasMaskData, `${id} references mask without mask data`).toBe(true)
+      }
+
+      for (const p of spec.paths) {
+        if (p[1].includes('pc-pt') || p[1].includes('pc-st') || p[1].includes('pc-bt')) {
+          expect(p[3], `${id} stroke path must specify positive strokeWidth`).toBeGreaterThan(0)
+        }
+      }
     }
   })
 
@@ -92,13 +133,26 @@ describe('PluginCardMotif', () => {
     expect(hitMotifIds.size).toBe(PLUGIN_CARD_MOTIFS.length)
   })
 
-  it('renders clean fine-line SVG markup with matching data-motif-id', () => {
+  it('renders both daytime paper-cut and nighttime fine-line layers with unique mask IDs', () => {
     const first = mountMotif({ pluginId: 'web_search' })
     const second = mountMotif({ pluginId: 'memo_reminder' })
 
     expect(first.querySelector('.plugin-card-motif')?.getAttribute('data-motif-id')).toBe('star-loupe')
     expect(second.querySelector('.plugin-card-motif')?.getAttribute('data-motif-id')).toBe('cat-alarm')
-    expect(first.querySelector('svg')?.getAttribute('viewBox')).toBe('0 0 122 104')
-    expect(first.querySelectorAll('path, circle, ellipse, rect').length).toBeGreaterThan(3)
+
+    const daySvg1 = first.querySelector('.plugin-card-motif__layer--day')
+    const nightSvg1 = first.querySelector('.plugin-card-motif__layer--night')
+    expect(daySvg1?.getAttribute('viewBox')).toBe('0 0 140 120')
+    expect(nightSvg1?.getAttribute('viewBox')).toBe('0 0 122 104')
+    expect(daySvg1?.querySelectorAll('path, circle, ellipse, rect').length).toBeGreaterThan(3)
+    expect(nightSvg1?.querySelectorAll('path, circle, ellipse, rect').length).toBeGreaterThan(3)
+
+    const mask1 = first.querySelector('mask')?.getAttribute('id')
+    const mask2 = second.querySelector('mask')?.getAttribute('id')
+    expect(mask1).toBeTruthy()
+    expect(mask2).toBeTruthy()
+    expect(mask1).not.toBe(mask2)
+    expect(first.querySelector(`[mask="url(#${mask1})"]`)).not.toBeNull()
+    expect(second.querySelector(`[mask="url(#${mask2})"]`)).not.toBeNull()
   })
 })
