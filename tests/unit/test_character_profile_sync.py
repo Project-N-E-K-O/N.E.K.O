@@ -1851,7 +1851,7 @@ async def test_builtin_yui_applies_phone_versions_without_replacing_native_field
     from utils.config_manager.persona_payload import _resolve_character_prompt_version, _resolve_effective_character_prompt
     from config.prompts.prompts_chara import detect_default_prompt_version
     from utils.config_manager import set_reserved
-    card = json.loads((Path(__file__).resolve().parents[2] / "config" / "characters" / f"{language}.json").read_text())["猫娘"]["YUI"]
+    card = json.loads((Path(__file__).resolve().parents[2] / "config" / "characters" / f"{language}.json").read_text(encoding="utf-8"))["猫娘"]["YUI"]
     set_reserved(card, "character_uid", UID)
     config.data["猫娘"] = {"YUI": copy.deepcopy(card)}
     adapter = DesktopProfileAdapter(config)
@@ -1888,12 +1888,15 @@ async def test_imported_yui_reference_round_trips_without_replacing_its_authored
     async def commit(fn, *args):
         return fn(*args)
 
+    from utils.config_manager.persona_payload import _resolve_character_prompt_version
     assert await adapter.import_new(uid, profile, commit) == ("Postcard", False)
+    assert _resolve_character_prompt_version(config.data["猫娘"]["Postcard"]) == "v1"
     assert await adapter.read(uid) == profile
     changed = {**profile, "defaultPromptVersion": "v2", "nickname": "Mint"}
     status = {"local_hash": hashlib.sha256(encode_character_profile(profile)).hexdigest(), "head": changed}
     assert await adapter.apply(uid, status, commit)
     assert await adapter.read(uid) == changed
+    assert _resolve_character_prompt_version(config.data["猫娘"]["Postcard"]) == "v2"
     card = config.data["猫娘"]["Postcard"]
     set_reserved(card, "system_prompt", "She draws umbrellas on postcards.")
     authored = await adapter.read(uid)
@@ -1925,7 +1928,7 @@ async def test_confirmed_remote_rename_preserves_original_yui_and_its_classic_ch
     from pathlib import Path
     from services.chat_sync import host, builtin_yui
     from utils.config_manager import get_reserved, set_reserved
-    card = json.loads((Path(__file__).resolve().parents[2] / "config/characters/zh-CN.json").read_text())["猫娘"]["YUI"]
+    card = json.loads((Path(__file__).resolve().parents[2] / "config/characters/zh-CN.json").read_text(encoding="utf-8"))["猫娘"]["YUI"]
     set_reserved(card, "character_uid", UID)
     card["昵称"] = "Mint"
     config.data["猫娘"] = {"YUI": card}
@@ -1991,3 +1994,77 @@ async def test_profile_poll_fetches_full_upgrade_once_and_keeps_the_received_bas
         assert [request.url.params.get("metadataOnly") for request in service.profile_requests] == ["true"]
     finally:
         await runtime.close()
+
+
+async def test_offline_yui_consent_survives_classic_negotiation_restart_and_next_edit(tmp_path, config):
+    from pathlib import Path
+    from config.prompts.prompts_chara import get_lanlan_prompt
+    from utils.config_manager import set_reserved
+    card = json.loads((Path(__file__).resolve().parents[2] / "config/characters/en.json").read_text(encoding="utf-8"))["猫娘"]["YUI"]
+    set_reserved(card, "character_uid", UID)
+    set_reserved(card, "persona_prompt_version", "v1")
+    config.data["猫娘"] = {"YUI": card}
+    runtime, service, _ = setup_runtime(tmp_path, ProfileService())
+    runtime.profiles.adapter = DesktopProfileAdapter(config)
+    try:
+        await runtime.request_new_role_sync(UID, "YUI", include_history=False)
+        saved = runtime.state.new_role(UID)
+        assert json.loads(saved["canonical"])["defaultPromptVersion"] == "v1"
+        await runtime._run_new_role_sync(UID, saved, await runtime.session_presence_provider(), initial_profile_only=True)
+        assert service.head["profile"]["schemaVersion"] == 1
+        assert service.head["profile"]["systemPrompt"] == get_lanlan_prompt("en", "v1")
+        runtime._profile_legacy_origin = None  # Cold start before the next identity response.
+        for _ in range(2):
+            assert not (await runtime.profiles.step(UID, manual=True))["dirty"]
+        card["昵称"] = "Mint"
+        state = await runtime.profiles.local(UID)
+        await runtime.profiles.approve(UID, state["local_hash"], state["head_revision"])
+        await runtime.profiles.step(UID, manual=True)
+        assert service.head["revision"] == 2 and service.head["profile"]["nickname"] == "Mint"
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+async def test_legacy_pc_frame_and_nickname_editor_preserve_the_actual_native_selection(config, version):
+    from pathlib import Path
+    from services.chat_sync import builtin_yui
+    from config.prompts.prompts_chara import get_lanlan_prompt
+    from utils.config_manager import get_reserved, set_reserved
+    card = json.loads((Path(__file__).resolve().parents[2] / "config/characters/en.json").read_text(encoding="utf-8"))["猫娘"]["YUI"]
+    for key, value in list(card.items()):
+        if isinstance(value, list):
+            card[key] = ",".join(value)
+    assert builtin_yui.native_fields(card) is not None
+    set_reserved(card, "character_uid", UID)
+    other = "v1" if version == "v2" else "v2"
+    set_reserved(card, "persona_prompt_version", other)
+    config.data["猫娘"] = {"YUI": card}
+    adapter = DesktopProfileAdapter(config)
+    original = await adapter.read(UID)
+    target = {"schemaVersion": 1, "name": "YUI", "nickname": "Mint", "fields": [], "persona": None,
+              "systemPrompt": get_lanlan_prompt("en", version)}
+    async def commit(fn, *args):
+        return fn(*args)
+    assert await adapter.apply(UID, {"local_hash": head(original)["profileHash"], "head": target}, commit)
+    saved = config.data["猫娘"]["YUI"]
+    assert get_reserved(saved, "persona_prompt_version") == version and await adapter.read(UID) == target
+    set_reserved(saved, "persona_prompt_version", other)
+    assert (await adapter.read(UID))["systemPrompt"] == ""
+    key = builtin_yui.native_fields(saved)[0]["key"]
+    saved[key] += "\nDraw a small umbrella on the postcard."
+    assert builtin_yui.native_fields(saved) is None
+
+
+def test_verified_promoted_ack_applies_the_retained_selector_and_rejects_other_text(tmp_path):
+    store = ProfileStore(tmp_path / "profiles.db")
+    domain = ChatDomain(OWNER, UID).key()
+    state = store.observe(domain, PROFILE)
+    store.approve(domain, state["local_hash"], 0)
+    op = store.seal(store.next_operation(domain), True)
+    typed = {**PROFILE, "schemaVersion": 2, "templateId": "builtin:yui", "defaultPromptVersion": "v1"}
+    receipt = {"ownerId": OWNER, "characterSyncId": UID, "operationId": op["operation_id"], "revision": 1}
+    with pytest.raises(ValueError, match="invalid_character_profile_receipt"):
+        store.ack(domain, op, {**receipt, "profileHash": head({**typed, "nickname": "Other"})["profileHash"]})
+    store.ack(domain, op, {**receipt, "profileHash": head(typed)["profileHash"]})
+    assert store.status(domain)["head"] == typed and store.status(domain)["apply_pending"]

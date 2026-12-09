@@ -11,6 +11,7 @@ from utils.config_manager.persona_payload import _is_default_yui_character
 
 # SHA-256 of the complete released mobile archives, including the older language rule.
 MOBILE_ARCHIVES = frozenset((
+    "197b60bed6133028e719894d5915f7607779c02906caf8deb7f5443cd31f9b84",
     "621b067807cc7551c45af5a5b25f7d328a301606daf6bf305e7034c868a7cfd4",
     "5bed7c0217fab0dd365bc8acfb88bcc2cd627730d62d93f5ec021c22000465d7",
     "3bb8b51e8aa659a2b2c9e1159fa7b2faee3aaad52be6c3bd1dd9214abf314e82",
@@ -39,7 +40,9 @@ def native_fields(raw):
     fields = _ordinary(raw)
     for seed in _release_cards():
         flattened = {key: "\n".join(value) if isinstance(value, list) else value for key, value in seed.items()}
-        if fields == seed or fields == flattened:
+        # The editor's textarea serializes unchanged lists using JS Array.toString().
+        if fields.keys() == seed.keys() and all(fields[k] in (v, flattened[k], ",".join(v))
+                if isinstance(v, list) else fields[k] == v for k, v in seed.items()):
             return [{"key": key, "value": value} for key, value in flattened.items()]
     return None
 
@@ -109,11 +112,13 @@ def project(name, raw, prompt, persona):
         from services.chat_sync.profile_protocol import encode_character_profile
         source = saved["profile"]
         encode_character_profile(source)
-        profile.update(systemPrompt=source["systemPrompt"], fields=source["fields"])
+        profile.update(fields=source["fields"])
         if persona and source["persona"] == persona and source.get("defaultPromptVersion"):
             version = source["defaultPromptVersion"]
-        if saved["version"] == version and source["schemaVersion"] == 1:
-            return profile
+        if saved["version"] == version:
+            profile["systemPrompt"] = source["systemPrompt"]
+            if source["schemaVersion"] == 1:
+                return profile
     return {**profile, "schemaVersion": 2, "templateId": "builtin:yui", "defaultPromptVersion": version}
 
 

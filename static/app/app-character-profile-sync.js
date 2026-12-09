@@ -15,6 +15,9 @@
         if (!response.ok) throw new Error(value && typeof value.detail === 'string' ? value.detail : 'profile_unavailable');
         return value;
     }
+    function failureText(error, fallback) {
+        return text(error && error.message === 'character_profile_update_required' ? 'profileUpdateRequired' : fallback);
+    }
     function preview(parent, profile) {
         // Show the actual persona in readable sections, never protocol IDs,
         // hashes or JSON envelopes. Text nodes keep user-authored text inert.
@@ -116,9 +119,9 @@
                     // Refresh saved card names through the existing list loader;
                     // never reload the page or replace an open editor's draft.
                     if (choice === 'remote' && typeof window.loadCharacterCards === 'function') await window.loadCharacterCards();
-                } catch (_) {
+                } catch (error) {
                     // A newer third revision must be reviewed, never force-replaced.
-                    status.textContent = text('profileChanged'); reviewed.clear();
+                    status.textContent = failureText(error, 'profileChanged'); reviewed.clear();
                 } finally { button.disabled = false; resolving = false; }
             });
             actions.appendChild(button);
@@ -165,17 +168,17 @@
                                 // selecting a role or invoking a conversation.
                                 if (typeof window.loadCharacterCards === 'function') await window.loadCharacterCards();
                             } catch (error) {
-                                state.textContent = text(error.message === 'character_profile_name_conflict' ? 'cloudNameConflict' : 'profileChanged');
+                                state.textContent = failureText(error, error.message === 'character_profile_name_conflict' ? 'cloudNameConflict' : 'profileChanged');
                                 create.disabled = false;
                             }
                         });
                         section.appendChild(create);
-                    } catch (_) { state.textContent = text('profileSaveFailed'); }
+                    } catch (error) { state.textContent = failureText(error, 'profileSaveFailed'); }
                     finally { choose.disabled = false; }
                 });
                 rolesList.appendChild(choose);
             });
-        } catch (_) { state.textContent = text('profileSaveFailed'); }
+        } catch (error) { state.textContent = failureText(error, 'profileSaveFailed'); }
     }
     async function getSyncChoice(name) {
         const status = await api('/status');
@@ -260,6 +263,11 @@
                         if (diagnostic) window.showMessage(diagnostic, 'warning');
                     }
                 }
+                var updateKey = role.characterSyncId + ':profile-update';
+                if (role.binding?.channelStatus?.profile?.lastError === 'character_profile_update_required') {
+                    if (!reviewed.has(updateKey)) window.showMessage(text('profileUpdateRequired'), 'warning');
+                    reviewed.add(updateKey);
+                } else { reviewed.delete(updateKey); }
                 var profile = role.binding && role.binding.profile;
                 if (!profile) continue;
                 var key = role.characterSyncId + ':' + profile.local_hash + ':' + profile.head_revision + ':' + profile.head_hash;

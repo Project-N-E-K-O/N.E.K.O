@@ -183,6 +183,17 @@ async def read_character_directory(request, owner):
         after = result['nextCursor']
 
 
+def _classic_profile(profile):
+    """Project a verified local selector only when the destination needs classic bytes."""
+    if profile["schemaVersion"] == 1:
+        return profile
+    from config.prompts.prompts_chara import get_lanlan_prompt
+    legacy = {k: v for k, v in profile.items() if k not in ("templateId", "defaultPromptVersion")}
+    if profile["defaultPromptVersion"] == "v1" and not profile["persona"] and not profile["systemPrompt"]:
+        legacy["systemPrompt"] = get_lanlan_prompt(lang="en", version="v1")
+    return {**legacy, "schemaVersion": 1}
+
+
 def _matches_legacy_head(profile, previous_hash):
     """A client upgrade may expose two encodings of identical static data at one revision."""
     if not profile or profile["schemaVersion"] != 2:
@@ -213,6 +224,9 @@ class ProfileStore:
                     seq INTEGER PRIMARY KEY AUTOINCREMENT, operation_id TEXT UNIQUE NOT NULL,
                     domain TEXT NOT NULL, body BLOB NOT NULL, profile_hash TEXT NOT NULL,
                     base_revision INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending');
+                CREATE TABLE IF NOT EXISTS profile_views (domain TEXT PRIMARY KEY, view INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS profile_transmissions (
+                    operation_id TEXT PRIMARY KEY, view INTEGER NOT NULL, body BLOB);
                 CREATE TABLE IF NOT EXISTS profile_imports (
                     domain TEXT PRIMARY KEY, intent_id TEXT NOT NULL,
                     head BLOB NOT NULL, completed INTEGER NOT NULL DEFAULT 0);
@@ -233,8 +247,12 @@ class ProfileStore:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute("INSERT OR IGNORE INTO profile_versions VALUES (?,?,?)", (domain, digest, raw))
             conn.execute("INSERT OR IGNORE INTO profile_state(domain,local,local_hash) VALUES (?,?,?)", (domain, raw, digest))
-            conn.execute("UPDATE profile_state SET local=?,local_hash=?,dirty=1,apply_pending=0 WHERE domain=? AND local_hash!=?",
-                         (raw, digest, domain, digest))
+            prior = conn.execute("SELECT local,local_hash,dirty FROM profile_state WHERE domain=?", (domain,)).fetchone()
+            if prior["local_hash"] != digest:
+                # A clean classic snapshot may be observed for the first time by the new binary.
+                upgrade = not prior["dirty"] and profile["schemaVersion"] == 2 and bytes(prior["local"]) == _canonical(_classic_profile(profile))
+                conn.execute("UPDATE profile_state SET local=?,local_hash=?,dirty=?,apply_pending=0 WHERE domain=?",
+                             (raw, digest, not upgrade, domain))
         return self.status(domain)
 
     def status(self, domain):
@@ -305,6 +323,9 @@ class ProfileStore:
             body = _canonical({"operationId": operation_id, "baseRevision": base, "profile": decode_character_profile(bytes(row["local"]))})
             conn.execute("INSERT INTO profile_outbox(operation_id,domain,body,profile_hash,base_revision) VALUES (?,?,?,?,?)",
                          (operation_id, domain, body, expected_hash, base))
+            pinned = (conn.execute("SELECT view FROM profile_transmissions WHERE operation_id=?", (previous["operation_id"],)).fetchone()
+                      if previous else conn.execute("SELECT view FROM profile_views WHERE domain=?", (domain,)).fetchone())
+            conn.execute("INSERT INTO profile_transmissions VALUES (?,?,NULL)", (operation_id, pinned[0] if pinned else 0))
         return operation_id
 
     def next_operation(self, domain):
@@ -314,6 +335,35 @@ class ProfileStore:
                 return None
             row = conn.execute("SELECT * FROM profile_outbox WHERE domain=? AND status='pending' ORDER BY seq LIMIT 1", (domain,)).fetchone()
         return dict(row) if row else None
+
+    def record_view(self, domain, view):
+        """Associate new approvals with the stream that supplied their last verified CAS base."""
+        with closing(self._connect()) as conn, conn:
+            conn.execute("INSERT INTO profile_views VALUES (?,?) ON CONFLICT(domain) DO UPDATE SET view=excluded.view "
+                         "WHERE profile_views.view!=excluded.view", (domain, view))
+
+    def seal(self, operation, versioned):
+        """Pin a transport view once, after identity negotiation and before the first PUT."""
+        op_id = operation["operation_id"]
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            tx = conn.execute("SELECT view,body FROM profile_transmissions WHERE operation_id=?", (op_id,)).fetchone()
+            body = json.loads(operation["body"])
+            if tx is None:
+                # Pre-upgrade outboxes already contain immutable wire bytes and a classic CAS base.
+                view, raw = body["profile"]["schemaVersion"], operation["body"]
+            elif tx["body"] is not None:
+                view, raw = tx["view"], bytes(tx["body"])
+            else:
+                view = tx["view"] or (2 if versioned else 1)
+                if view == 1:
+                    body["profile"] = _classic_profile(body["profile"])
+                encode_character_profile(body["profile"])
+                raw = _canonical(body)
+            conn.execute("INSERT OR REPLACE INTO profile_transmissions VALUES (?,?,?)", (op_id, view, raw))
+        if view == 2 and not versioned:
+            raise ValueError("character_profile_update_required")
+        return {**operation, "view": view, "wire": raw}
 
     def conflict(self, operation_id):
         """Keep a stale approved request intact until the user chooses a new operation."""
@@ -325,14 +375,25 @@ class ProfileStore:
         expected = {"ownerId": json.loads(domain)[0], "characterSyncId": json.loads(domain)[1],
                     "operationId": operation["operation_id"], "revision": operation["base_revision"] + 1,
                     "profileHash": operation["profile_hash"]}
+        profile = json.loads(operation.get("wire", operation["body"]))["profile"]
+        expected["profileHash"] = _digest(encode_character_profile(profile))
+        if receipt != expected and operation.get("view") == 2 and profile["schemaVersion"] == 1:
+            # A compatibility edit may change only the nickname/preset of the verified template.
+            for version in ("v1", "v2"):
+                candidate = {**profile, "schemaVersion": 2, "templateId": "builtin:yui", "defaultPromptVersion": version}
+                digest = _digest(encode_character_profile(candidate))
+                if receipt == {**expected, "profileHash": digest}:
+                    profile, expected = candidate, receipt
+                    break
         if receipt != expected:
             raise ValueError("invalid_character_profile_receipt")
-        profile = json.loads(operation["body"])["profile"]
         with closing(self._connect()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT * FROM profile_state WHERE domain=?", (domain,)).fetchone()
             conn.execute("UPDATE profile_outbox SET status='ack' WHERE operation_id=? AND body=?",
                          (operation["operation_id"], operation["body"]))
+            if operation.get("view") and row["head_revision"] <= receipt["revision"]:
+                conn.execute("INSERT OR REPLACE INTO profile_views VALUES (?,?)", (domain, operation["view"]))
             # A repeated old receipt cannot split a newer revision/hash pair.
             if row["base_revision"] <= receipt["revision"]:
                 conn.execute("UPDATE profile_state SET base_revision=?,base_hash=? WHERE domain=?",
@@ -340,8 +401,9 @@ class ProfileStore:
             if row["head_revision"] <= receipt["revision"]:
                 conn.execute("UPDATE profile_state SET head_revision=?,head_hash=?,head=? WHERE domain=?",
                              (receipt["revision"], receipt["profileHash"], encode_character_profile(profile), domain))
-            if row["local_hash"] == receipt["profileHash"] and row["head_revision"] <= receipt["revision"]:
-                conn.execute("UPDATE profile_state SET dirty=0,apply_pending=0 WHERE domain=?", (domain,))
+            if row["local_hash"] == operation["profile_hash"] and row["head_revision"] <= receipt["revision"]:
+                merged = operation.get("view") == 2 and receipt["profileHash"] != operation["profile_hash"]
+                conn.execute("UPDATE profile_state SET dirty=0,apply_pending=? WHERE domain=?", (merged, domain))
 
     def choose_remote(self, domain, expected_hash, expected_revision, head_hash=None):
         """Choosing the retained remote candidate is explicit and generation-specific."""
@@ -388,22 +450,17 @@ class ProfileStore:
 class DesktopProfileAdapter:
     """Read saved raw profiles and apply approved revisions without memory edit APIs."""
 
-    def __init__(self, config_manager, *, versioned=lambda: True):
+    def __init__(self, config_manager):
         """Keep the chosen storage root; no runtime data is loaded at construction."""
         self.config = config_manager
-        self.versioned = versioned
 
     async def read(self, uid):
         """Resolve by immutable UID, never a copied name or card-local identifier."""
         characters = await self.config.aload_characters()
         for name, raw in characters.get("猫娘", {}).items():
             if isinstance(raw, dict) and get_character_uid(raw) == uid:
-                profile = export_profile(name, raw)
-                if profile["schemaVersion"] == 2 and not self.versioned():
-                    # Old authorities only see the stable static card, never the selector.
-                    profile = {k: v for k, v in profile.items() if k not in ("templateId", "defaultPromptVersion")}
-                    profile["schemaVersion"] = 1
-                return profile
+                # Offline consent and dirty tracking use the same representation across reconnects.
+                return export_profile(name, raw)
         raise ValueError("chat_sync_character_not_found")
 
     def busy(self, name):
@@ -500,14 +557,14 @@ class DesktopProfileAdapter:
             set_reserved(raw, "field_order", [field["key"] for field in target["fields"]] + ["昵称"])
             set_reserved(raw, "system_prompt", target["systemPrompt"])
             raw.pop("system_prompt", None)
-            detected_base_version = detect_default_prompt_version(target["systemPrompt"])
+            detected_base_version = (target.get("defaultPromptVersion") if builtin_yui.portable_default(target) else None) or detect_default_prompt_version(target["systemPrompt"])
             if detected_base_version is not None:
                 set_reserved(raw, "persona_prompt_version", detected_base_version)
             else:
                 delete_reserved(raw, "persona_prompt_version")
             if builtin:
                 # Keep the PC's typed native card; only the explicit selector belongs in its runtime.
-                version = target.get("defaultPromptVersion") or get_reserved(previous_raw, "persona_prompt_version") or detected_base_version or "v2"
+                version = target.get("defaultPromptVersion") or detected_base_version or get_reserved(previous_raw, "persona_prompt_version") or "v2"
                 if target["persona"] and get_reserved(previous_raw, "persona_prompt_version") in ("v1", "v2"):
                     version = get_reserved(previous_raw, "persona_prompt_version")
                 set_reserved(raw, "system_prompt", "")
@@ -579,14 +636,14 @@ class DesktopProfileAdapter:
                 if not key.startswith("_"):
                     raw.pop(key)
             raw.update({field["key"]: field["value"] for field in profile["fields"]})
-            from services.chat_sync.builtin_yui import remember_reference
+            from services.chat_sync.builtin_yui import portable_default, remember_reference
             remember_reference(raw, profile, separate=True)
             raw["昵称"] = profile["nickname"]
             set_reserved(raw, "character_uid", uid)
             ensure_catgirl_character_id(raw)
             set_reserved(raw, "voice_id", api_config_loader.get_new_character_default_voice_id())
             set_reserved(raw, "system_prompt", profile["systemPrompt"])
-            detected_base_version = detect_default_prompt_version(profile["systemPrompt"])
+            detected_base_version = (profile.get("defaultPromptVersion") if portable_default(profile) else None) or detect_default_prompt_version(profile["systemPrompt"])
             if detected_base_version is not None:
                 set_reserved(raw, "persona_prompt_version", detected_base_version)
             else:
@@ -796,13 +853,12 @@ class DesktopProfileSync:
                     automatic_only=not manual and not initial_upload_only)
                 path = f"/prototype/chat-sync/characters/{uid}/profile"
                 operation = await asyncio.to_thread(self.store.next_operation, state["domain"])
-                if (operation and getattr(self.runtime, "_profile_legacy_origin", None)
-                        and json.loads(operation["body"])["profile"]["schemaVersion"] == 2):
-                    # Leave the sealed operation and its successors intact for a compatible authority.
-                    operation = None
                 if operation is not None and not choose_remote:
                     try:
-                        receipt = await request("PUT", path, bytes(operation["body"]))
+                        modern = not getattr(self.runtime, "_profile_legacy_origin", None)
+                        operation = await commit(self.store.seal, operation, modern)
+                        classic_retry = operation["view"] == 1 and getattr(self.runtime, "_profile_format_origin", None)
+                        receipt = await request("PUT", path + ("?profileView=1" if classic_retry else ""), operation["wire"])
                         await commit(self.store.ack, state["domain"], operation, receipt)
                     except ValueError as exc:
                         if not getattr(exc, "profile_conflict", False):
@@ -835,6 +891,7 @@ class DesktopProfileSync:
                         # final local definition. ACK can already clear dirty while older approved entries
                         # remain; remote() supersedes them so they cannot republish an obsolete persona.
                         await commit(self.store.remote, state["domain"], {**version, "profile": state["head"]})
+                await commit(self.store.record_view, state["domain"], 1 if getattr(self.runtime, "_profile_legacy_origin", None) else 2)
                 if choose_remote:
                     await commit(self.store.choose_remote, state["domain"], local_hash, revision, head_hash)
                 state = await asyncio.to_thread(self.store.status, state["domain"])

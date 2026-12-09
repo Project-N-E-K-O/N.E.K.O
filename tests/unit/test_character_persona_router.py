@@ -2832,7 +2832,7 @@ async def test_bound_yui_recovery_requires_current_review_and_preserves_memory(t
     from services.chat_sync.builtin_yui import recovery_preview
     import json
     from types import SimpleNamespace
-    card = json.loads((Path(__file__).resolve().parents[2] / "config/characters/zh-CN.json").read_text())["猫娘"]["YUI"]
+    card = json.loads((Path(__file__).resolve().parents[2] / "config/characters/zh-CN.json").read_text(encoding="utf-8"))["猫娘"]["YUI"]
     card["_reserved"]["system_prompt"] = "my reviewed custom prompt"
     card["昵称"] = "Mint"
     characters = {"猫娘": {"YUI": card}}
@@ -2860,7 +2860,7 @@ def test_builtin_recovery_uses_original_card_evidence_with_an_empty_base_and_ren
     from pathlib import Path
     from services.chat_sync.builtin_yui import recovery_preview, restore_native
     from utils.config_manager import set_reserved
-    card = json.loads((Path(__file__).resolve().parents[2] / "config/characters/zh-CN.json").read_text())["猫娘"]["YUI"]
+    card = json.loads((Path(__file__).resolve().parents[2] / "config/characters/zh-CN.json").read_text(encoding="utf-8"))["猫娘"]["YUI"]
     card["昵称"] = "YUI"
     assert recovery_preview("Postcard", card) is None
     card["明信片"] = "背面留白，只画一把小伞。"

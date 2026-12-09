@@ -49,6 +49,7 @@
             chat_sync_not_enabled: 'profileNeedsBinding',
             chat_sync_character_not_found: 'errorBindingChanged',
             character_profile_changed: 'errorProfileChanged',
+            character_profile_update_required: 'profileUpdateRequired',
             character_profile_name_conflict: 'cloudNameConflict',
             character_profile_unsupported_value: 'profileUnsupported',
             character_profile_conflict: 'profileConflict',

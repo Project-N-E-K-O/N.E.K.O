@@ -801,3 +801,18 @@ def test_card_field_autosave_excludes_sync_control(card_assist_form, enabled):
     assert result['calls'][0]['body']['Personality'] == 'Quiet'
     assert 'chat_sync_enabled' not in result['calls'][0]['body']
     assert result['checked'] is enabled
+
+
+def test_background_profile_update_notice_is_deduplicated_and_resets_after_recovery():
+    run_script(r"""
+        (async()=>{
+            const shown=[]; window.showMessage=(msg)=>shown.push(msg);
+            let lastError='character_profile_update_required';
+            response=()=>({characters:[{characterSyncId:uid,binding:{channelStatus:{profile:{lastError}}}}]});
+            const sync=window.nekoCharacterProfileSync;
+            await sync.poll(); await sync.poll();
+            assert.deepEqual(shown,['chatSync.profileUpdateRequired']);
+            lastError=null; await sync.poll(); lastError='character_profile_update_required'; await sync.poll();
+            assert.equal(shown.length,2);
+        })().catch(e=>{console.error(e);process.exitCode=1;});
+    """)

@@ -1096,7 +1096,8 @@ class DesktopChatSyncRuntime:
         self._check_local_ca_origin(settings["service_url"])
         client = await self._http_client()
         headers = {"Authorization": f"Bearer {token}", "X-Neko-Cloud-Retention": "1"}
-        if path.split("?", 1)[0].endswith("/profile") and self._profile_format_origin == settings["service_url"]:
+        if (path.split("?", 1)[0].endswith("/profile") and path.partition("?")[2] != "profileView=1"
+                and self._profile_format_origin == settings["service_url"]):
             headers["X-Neko-Profile-Format"] = "2"
         if body is not None:
             headers["Content-Type"] = "application/json"
@@ -1889,7 +1890,7 @@ async def get_desktop_chat_sync_runtime(config_manager=None) -> DesktopChatSyncR
             _runtimes[directory] = runtime
             # Attach only the storage-selected production manager. Synthetic
             # runtimes explicitly inject their own isolated raw profile adapter.
-            runtime.profiles.adapter = DesktopProfileAdapter(config_manager, versioned=lambda: runtime._profile_legacy_origin != runtime._service_settings()["service_url"])
+            runtime.profiles.adapter = DesktopProfileAdapter(config_manager)
             from services.chat_sync.model_sync import DesktopModelAdapter
             runtime.models.adapter = DesktopModelAdapter(config_manager)
         return runtime

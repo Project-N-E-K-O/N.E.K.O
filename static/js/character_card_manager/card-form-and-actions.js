@@ -948,15 +948,14 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             const recovery = preview.builtin_recovery;
             if (!form.isConnected) return;
             if (!recovery) { form._builtinRecoveryAvailable = false; refreshPersonalityDisplay(); return; }
-            if (!await showConfirmDialog(recovery.text, {title: restoreYui.textContent + ' · ' + recovery.version, danger: true})) return;
+            if (!await showConfirmDialog(recovery.text, {title: restoreYui.textContent + ' · ' + recovery.version, danger: true, scrollMessage: true})) return;
             if (!form.isConnected) return;
             const response = await fetch(base + '/restore-builtin-yui', {method: 'POST',
                 headers: {'Content-Type': 'application/json'}, body: JSON.stringify({proof: recovery.proof})});
             if (!response.ok) throw new Error('character_profile_changed');
-            const result = await response.json();
-            form._builtinRecoveryAvailable = false;
-            applyCharacterPersonalitySelection(result.selection);
-            refreshPersonalityDisplay();
+            // Discard stale inputs immediately, including if the refresh fails.
+            form.inert = true;
+            if (form.isConnected) await rebuildSavedCatgirlPanel(form, name);
             if (typeof loadCharacterCards === 'function') await loadCharacterCards();
             if (window.nekoCharacterProfileSync) await window.nekoCharacterProfileSync.afterSave(name);
         } catch (_) {

@@ -255,3 +255,18 @@ test('renamed Yui shows the reviewed recovery action only when the server offers
     vm.runInNewContext('refreshPersonalityDisplay()', context);
     assert.equal(context.restoreYui.hidden, true);
 });
+
+test('recovering a long card rebuilds the current form before another save', async () => {
+    const src = fs.readFileSync(path.join(ROOT, 'static/js/character_card_manager/card-form-and-actions.js'), 'utf8');
+    const action = src.slice(src.indexOf('    const restoreYui ='), src.indexOf('    function refreshPersonalityDisplay()'));
+    const form = {isConnected: true}, calls = [], longText = 'Draw a small umbrella.\n'.repeat(2000);
+    const context = {form, name: 'Postcard', document: {createElement: createFakeElement}, window: {},
+        showConfirmDialog: async (message, options) => { assert.equal(message, longText); assert.ok(options.scrollMessage); return true; },
+        fetch: async (url) => url.endsWith('/restore-builtin-yui') ? {ok:true} : {json:async()=>({builtin_recovery:{text:longText, proof:'p'}})},
+        rebuildSavedCatgirlPanel: async (target, name) => { assert.equal(target.inert, true); calls.push(name); },
+        loadCharacterCards: async () => calls.push('refresh'),
+    };
+    const btn = vm.runInNewContext(action + '\nrestoreYui', context);
+    await btn.listeners.click[0]();
+    assert.deepEqual(calls, ['Postcard', 'refresh']);
+});
