@@ -309,13 +309,13 @@ async def test_media_batch_counts_rejected_attachments_before_untranscribed_audi
         monkeypatch.setattr(bridge, "get_internal_http_client", lambda: SimpleNamespace(post=post))
         enriched = [dict(row) for row in rows]
         assert await bridge.resolve_batch_media(character="cat", batch=enriched, allow_images=False) == []
-        assert [len(body["contents"]) for body in requests] == [1, 2]
+        assert [len(body["contents"]) for body in requests] == [1]
         assert enriched[0]["media_text"].count('"reason": "video_unsupported"') == 8
-        assert enriched[1]["speech"] == ["Please remember my spoken request."]
-        assert enriched[2]["speech"] == []
+        assert "speech" not in enriched[1] and "media_text" not in enriched[1]
+        assert "speech" not in enriched[2]
         assert rows == original
-        asr.assert_awaited_once()
-        download.assert_awaited_once()
+        asr.assert_not_awaited()
+        download.assert_not_awaited()
         return
     first = await resolver.resolve(character="cat", contents=[r["content"] for r in chunk], allow_images=False)
     assert first["media_texts"][0].count('"reason": "video_unsupported"') == settings.PLATFORM_INPUT_MAX_ATTACHMENTS
@@ -327,11 +327,12 @@ async def test_media_batch_counts_rejected_attachments_before_untranscribed_audi
 
 async def test_scoped_chunked_media_http_keeps_global_image_indices_and_cache(monkeypatch):
     import copy
+    from config import nekopower_settings as settings
+    monkeypatch.setattr(settings, "PLATFORM_MEDIA_MAX_MESSAGES", 1)
     from fastapi import FastAPI
     from main_routers import platform_dialogue_router as routes
     from tests.unit.test_platform_media_understanding import png
     from utils.platform_media import PlatformMediaResolver
-    from config import nekopower_settings as settings
     app = FastAPI()
     app.include_router(routes.router)
     download = AsyncMock(return_value=png())
@@ -340,7 +341,7 @@ async def test_scoped_chunked_media_http_keeps_global_image_indices_and_cache(mo
     monkeypatch.setattr(bridge.instance_access, "instance_key", lambda: "test-key")
     image = {"type": "image", "url": "https://example.com/image.png"}
     rows = [
-        {"id": 1, "content": {"text": "first", "attachments": [image] * 2 + [{"type": "video"}] * 6}},
+        {"id": 1, "content": {"text": "first", "attachments": [image] * 2}},
         {"id": 2, "content": {"text": "second", "attachments": [image] * 3 + [
             {"type": "audio", "transcript": "keep my speech"}]}},
     ]
@@ -367,7 +368,9 @@ async def test_scoped_chunked_media_http_keeps_global_image_indices_and_cache(mo
 @pytest.mark.parametrize("failure", ["http", "shape"])
 async def test_scoped_media_chunk_failure_preserves_other_rows(monkeypatch, bad_chunk, failure):
     import copy
-    rows = [{"id": i, "content": {"text": str(i), "attachments": [{"type": "video"}] * 8}}
+    from config import nekopower_settings as settings
+    monkeypatch.setattr(settings, "PLATFORM_MEDIA_MAX_MESSAGES", 1)
+    rows = [{"id": i, "content": {"text": str(i), "attachments": [{"type": "video"}]}}
             for i in range(3)]
     original = copy.deepcopy(rows)
     requests = []
@@ -399,13 +402,14 @@ async def test_scoped_media_chunks_share_one_deadline(monkeypatch):
     # Signing has already spent most of the overall five-second allowance.
     monkeypatch.setattr(bridge, "time", SimpleNamespace(monotonic=Mock(side_effect=[0, 4.9, 5])))
     monkeypatch.setattr(settings, "PLATFORM_MEDIA_DOWNLOAD_SECONDS", 0)
+    monkeypatch.setattr(settings, "PLATFORM_MEDIA_MAX_MESSAGES", 1)
     post = AsyncMock()
     async def slow_post(*args, **kwargs):
         await asyncio.sleep(1)
         pytest.fail("total deadline was not enforced")
     post.side_effect = slow_post
     monkeypatch.setattr(bridge, "get_internal_http_client", lambda: SimpleNamespace(post=post))
-    rows = [{"content": {"attachments": [{"type": "video"}] * 8}} for _ in range(3)]
+    rows = [{"content": {"attachments": [{"type": "video"}]}} for _ in range(3)]
     assert await bridge.resolve_batch_media(character="cat", batch=rows) == []
     post.assert_awaited_once()
     assert all("media_text" not in row for row in rows)
@@ -426,3 +430,49 @@ async def test_scoped_media_request_chunks_bound_wire_and_count_without_mutation
     for chunk in chunks:
         assert len(chunk) <= 2
         assert len(json.dumps([content for _, content in chunk], ensure_ascii=False)) <= 180
+
+@pytest.mark.parametrize("chunk_size", [1, 32])
+@pytest.mark.parametrize("failed", [False, True])
+async def test_scoped_turn_caps_all_requests_and_preserves_unread_metadata(monkeypatch, chunk_size, failed):
+    import copy
+    from fastapi import FastAPI
+    from config import nekopower_settings as settings
+    from main_routers import platform_dialogue_router as routes
+    from nekopower.host.platform_input import render_content
+    from utils.platform_media import PlatformMediaResolver, MediaError
+    from tests.unit.test_platform_media_understanding import wav
+    monkeypatch.setattr(settings, "PLATFORM_MEDIA_MAX_MESSAGES", chunk_size)
+    rows = [{"id": i, "content": {"text": f"message-{i}", "attachments": [
+        {"type": "audio", "url": f"https://cdn.example/{i}-{j}.wav"} for j in range(2)]}} for i in range(32)]
+    original = copy.deepcopy(rows)
+    download = AsyncMock(side_effect=MediaError("media_too_large")) if failed else AsyncMock(return_value=wav())
+    transcribe = AsyncMock(return_value="spoken words")
+    resolver = PlatformMediaResolver(transcribe, downloader=download)
+    app = FastAPI()
+    app.include_router(routes.router)
+    app.state.platform_media_resolver = resolver
+    monkeypatch.setattr(routes, "instance_key", lambda: "test-key")
+    monkeypatch.setattr(bridge.instance_access, "instance_key", lambda: "test-key")
+    requests = []
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:48911") as client:
+        async def post(url, **kwargs):
+            requests.append(kwargs["json"])
+            return await client.post(url, **kwargs)
+        monkeypatch.setattr(bridge, "get_internal_http_client", lambda: SimpleNamespace(post=post))
+        enriched = [dict(row) for row in rows]
+        assert await bridge.resolve_batch_media(character="cat", batch=enriched) == []
+    assert len(requests) == (4 if chunk_size == 1 else 1)
+    assert sum(len(c["attachments"]) for r in requests for c in r["contents"]) == settings.PLATFORM_INPUT_MAX_ATTACHMENTS
+    assert sum(r["byte_budget"] for r in requests) == settings.PLATFORM_MEDIA_BATCH_BYTES
+    assert sum(r["text_budget"] for r in requests) == settings.PLATFORM_MEDIA_TEXT_CHARS
+    if failed:
+        assert sum(call.kwargs["max_bytes"] for call in download.call_args_list) == settings.PLATFORM_MEDIA_BATCH_BYTES
+        transcribe.assert_not_awaited()
+        assert download.await_count == (4 if chunk_size == 1 else 2)
+    else:
+        assert len(wav()) * download.await_count <= settings.PLATFORM_MEDIA_BATCH_BYTES
+        assert download.await_count == transcribe.await_count == 8
+    for row in enriched[4:]:
+        assert "media_text" not in row and row["media_image_count"] == 0
+        assert '"body_status": "not_read"' in render_content(row["content"]["text"], row["content"])
+    assert rows == original

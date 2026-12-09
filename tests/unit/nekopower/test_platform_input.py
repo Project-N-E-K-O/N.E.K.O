@@ -434,13 +434,13 @@ async def test_mentioned_group_media_chunks_keep_supplements_in_one_turn(ingress
     assert len(bridge._channels.calls) == 1
     prompt = bridge._channels.calls[0]["prompt_text"]
     assert all(text in prompt for text in ("FIRST_MENTION", "SECOND_BODY", "SECOND_SPEECH", "THIRD_BODY"))
-    assert [sum(len(c.get("attachments", [])) for c in r["contents"]) for r in requests] == [8, 1]
+    assert [sum(len(c.get("attachments", [])) for c in r["contents"]) for r in requests] == [8]
     for mid in ("m1", "m2", "m3"):
         assert (await state_by_external(host.ledger, mid))["outcome"] == "replied"
     # The original mention must not authorize a later independent batch.
     assert (await send(external_message_id="m4", text="UNRELATED_LATER", mentioned=False))["accepted"]
     await _dispatch_stored(bridge, monkeypatch)
-    assert len(bridge._channels.calls) == 1 and len(requests) == 2
+    assert len(bridge._channels.calls) == 1 and len(requests) == 1
     assert (await state_by_external(host.ledger, "m4"))["outcome"] == "silent"
 
 
@@ -542,7 +542,7 @@ async def test_group_asr_whole_message_split_through_real_media_http(ingress, mo
     monkeypatch.setattr(platform_core_client.instance_access, "instance_key", lambda: "test-key")
     for index in range(2):
         await send(external_message_id=f"m{index + 1}", text=f"BODY_{index}", mentioned=index == 0,
-            attachments=[{"type": "video"}] * 4 + [
+            attachments=[
                 {"type": "image", "url": f"https://cdn.example/{index}.png"},
                 {"type": "audio", "url": f"https://cdn.example/{index}.wav"}])
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:48911") as client:
@@ -764,7 +764,8 @@ async def test_group_media_waits_for_dialogue_policy_before_io(ingress, monkeypa
 
 
 @pytest.mark.parametrize("available", [False, True])
-async def test_deferred_audio_uses_saved_words_and_still_resolves_other_media(ingress, monkeypatch, available):
+@pytest.mark.parametrize("indexed", [False, True])
+async def test_deferred_audio_uses_saved_words_and_still_resolves_other_media(ingress, monkeypatch, available, indexed):
     import copy
     import httpx
     from fastapi import FastAPI
@@ -780,6 +781,8 @@ async def test_deferred_audio_uses_saved_words_and_still_resolves_other_media(in
     slug = (await _latest_item(host, bridge))["channel_slug"]
     claim = (await bridge._claim_next_batch(slug, debounced=True)).claim
     claim.items[0]["media_batch"] = {"speech": ["I decline the invitation."]}
+    if indexed:
+        claim.items[0]["media_batch"]["transcriptions"] = {"0": "I decline the invitation."}
     original = copy.deepcopy(claim.items)
     transcribe = AsyncMock(return_value="I accept the invitation.")
     download = AsyncMock(return_value=png())
@@ -815,7 +818,7 @@ async def test_failed_media_chunk_does_not_discard_later_prefix_image(ingress, m
     await bridge.set_channel_policy(platform=source.platform, chat_type="group", external_chat_id="g",
                                     authorized=True, lanlan_name="Cat", respond_mode="mention_only")
     for index in range(3):
-        await send(external_message_id=f"m{index}", mentioned=index == 0, attachments=[{"type": "video"}] * 8)
+        await send(external_message_id=f"m{index}", mentioned=index == 0, attachments=[{"type": "video"}])
     calls = []
     async def post(url, **kwargs):
         index = len(calls)
@@ -829,7 +832,104 @@ async def test_failed_media_chunk_does_not_discard_later_prefix_image(ingress, m
     claim = (await bridge._claim_next_batch(slug, debounced=True)).claim
     plan = await bridge._admit_claim(claim)
     assert await bridge._pass_group_gate(plan)
+    monkeypatch.setattr(settings, "PLATFORM_MEDIA_MAX_MESSAGES", 1)
     plan, (batch, images) = await bridge._prepare_group_media(plan)
     assert len(batch) == 2 and len(plan.claim.items) == 2
     assert [it["media_image_count"] for it in batch] == [0, 1]
     assert images == [{"marker": 1}]
+
+@pytest.mark.parametrize("partial", [False, True])
+async def test_deferred_failed_audio_retries_only_missing_positions(ingress, monkeypatch, partial):
+    import httpx
+    from fastapi import FastAPI
+    from main_routers import platform_dialogue_router as routes
+    from nekopower.host import platform_core_client
+    from tests.unit.test_platform_media_understanding import wav
+    from utils.platform_media import PlatformMediaResolver, MediaError
+    host, bridge, source, scheduled, send = ingress
+    await bridge.set_channel_policy(platform=source.platform, chat_type="group", external_chat_id="g",
+                                    authorized=True, lanlan_name="Cat", respond_mode="mention_only")
+    long_words = "FIRST_SPEECH " + "alpha " * 2200
+    assert (await send(text="first", attachments=[{"type": "audio", "url": "https://cdn.example/first.wav"}]))["accepted"]
+    assert (await send(external_message_id="m2", text="beta " * 600, mentioned=False,
+               attachments=[{"type": "audio", "url": "https://cdn.example/good.wav"},
+                            {"type": "audio", "url": "https://cdn.example/failed.wav"}]))["accepted"]
+    monkeypatch.setattr(settings, "DIALOGUE_PROMPT_TEXT_MAX_TOKENS", 2500)
+    before = await host.ledger.run(lambda c: [tuple(r) for r in c.execute(
+        "SELECT content_json,mentioned FROM channel_messages ORDER BY id")])
+    attempts = []
+    async def download(url, **kwargs):
+        attempts.append(url)
+        if not url.endswith("first.wav") and attempts.count(url) == 1 and (not partial or url.endswith("failed.wav")):
+            raise MediaError("media_http_error")
+        return wav()
+    transcribe = AsyncMock(side_effect=[long_words, "SAVED_SUCCESS", "RECOVERED_FAILURE"])
+    resolver = PlatformMediaResolver(transcribe, downloader=download)
+    app = FastAPI()
+    app.include_router(routes.router)
+    app.state.platform_media_resolver = resolver
+    monkeypatch.setattr(routes, "instance_key", lambda: "test-key")
+    monkeypatch.setattr(platform_core_client.instance_access, "instance_key", lambda: "test-key")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:48911") as client:
+        monkeypatch.setattr(platform_core_client, "get_internal_http_client", lambda: client)
+        await _dispatch_stored(bridge, monkeypatch)
+    assert len(bridge._channels.calls) == 2
+    prompt = bridge._channels.calls[-1]["prompt_text"]
+    assert "SAVED_SUCCESS" in prompt and "RECOVERED_FAILURE" in prompt
+    assert prompt.index("SAVED_SUCCESS") < prompt.index("RECOVERED_FAILURE")
+    assert attempts.count("https://cdn.example/good.wav") == (1 if partial else 2)
+    assert attempts.count("https://cdn.example/failed.wav") == 2
+    assert transcribe.await_count == 3
+    row = await host.ledger.run(lambda c: c.execute(
+        "SELECT media_batch_json FROM channel_messages WHERE external_message_id = 'm2'").fetchone()[0])
+    saved = json.loads(row)
+    assert saved["transcriptions"] == ({"0": "SAVED_SUCCESS"} if partial else {})
+    assert saved["speech"] == (["SAVED_SUCCESS"] if partial else [])
+    after = await host.ledger.run(lambda c: [tuple(r) for r in c.execute(
+        "SELECT content_json,mentioned FROM channel_messages WHERE direction = 'in' ORDER BY id")])
+    assert before == after
+
+
+async def test_stop_preserves_cancellation_when_release_transaction_fails(ingress, monkeypatch, tmp_path):
+    import asyncio
+    import sqlite3
+    from types import SimpleNamespace
+    from nekopower.host.builtin_qq import BuiltinQQ
+    from tests.unit.nekopower.test_builtin_qq import Connection
+    host, bridge, source, scheduled, send = ingress
+    await bridge.set_channel_policy(platform=source.platform, chat_type="group", external_chat_id="g",
+                                    authorized=True, lanlan_name="Cat")
+    await bridge.enqueue_outbound(channel_slug="test:g", plugin_id=source.binding_id,
+        platform=source.platform, external_chat_id="g", text="reply", semantic_key="release-fails")
+    item, = (await bridge.pull_outbound(source.binding_id, {}))["items"]
+    original_run = host.ledger.run
+    failed = AsyncMock()
+    async def failing_run(work):
+        await failed()
+        await asyncio.sleep(2.1)  # The two-second shutdown grace has cancelled the retry task.
+        raise sqlite3.OperationalError("database is locked")
+    async def begin(plugin, payload):
+        result = await bridge.begin_outbound_delivery(source.binding_id, payload)
+        monkeypatch.setattr(host.ledger, "run", failing_run)
+        asyncio.current_task().cancel()
+        return result
+    async def release(plugin, payload):
+        return await bridge.release_outbound_delivery(source.binding_id, payload)
+    service = BuiltinQQ(lambda: tmp_path, SimpleNamespace(begin_outbound_delivery=begin,
+                                                        release_outbound_delivery=release))
+    monkeypatch.setattr(service, "enabled", lambda: True)
+    connection = Connection()
+    worker = asyncio.create_task(service._send_item(connection, item))
+    service.task = worker
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(asyncio.shield(worker), timeout=3.5)
+        failed.assert_awaited_once()
+        assert worker.cancelled()
+        connection.send_group_message_segments.assert_not_awaited()
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+        monkeypatch.setattr(host.ledger, "run", original_run)
+    row = await host.ledger.run(lambda c: dict(c.execute("SELECT * FROM channel_outbox").fetchone()))
+    assert row["status"] == "unknown_delivery" and row["attempts"] == 0

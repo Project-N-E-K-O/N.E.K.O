@@ -446,3 +446,29 @@ async def test_image_offset_is_validated_and_part_of_media_cache():
     assert capped["images"] == [] and '"reason": "image_count_limit"' in capped["media_texts"][0]
     assert await resolver.resolve("cat", contents, image_offset=2) == shifted
     assert download.await_count == 2
+
+@pytest.mark.parametrize("invalid", [-1, True, 1.5, "5"])
+async def test_media_rejects_invalid_turn_budgets(invalid):
+    resolver = media.PlatformMediaResolver(AsyncMock())
+    for name in ("byte_budget", "text_budget"):
+        with pytest.raises(media.MediaError, match="invalid_media_budget"):
+            await resolver.resolve("cat", [], **{name: invalid})
+
+
+async def test_media_budget_reservations_bound_download_and_text_and_cache():
+    async def consume(url, *, max_bytes):
+        return b"x" * max_bytes
+    download = AsyncMock(side_effect=consume)
+    resolver = media.PlatformMediaResolver(AsyncMock(), downloader=download)
+    contents = [{"attachments": [{"type": "file", "name": "one.txt", "url": "https://example.com/1"},
+                                 {"type": "file", "name": "two.txt", "url": "https://example.com/2"}]}]
+    first = await resolver.resolve("cat", contents, byte_budget=100, text_budget=10)
+    assert download.await_count == 1 and download.call_args.kwargs["max_bytes"] == 100
+    assert '"reason": "media_batch_too_large"' in first["media_texts"][0]
+    assert '"text": "xxxxx"' in first["media_texts"][0]
+    assert await resolver.resolve("cat", contents, byte_budget=100, text_budget=10) == first
+    assert download.await_count == 1
+    await resolver.resolve("cat", contents, byte_budget=200, text_budget=12)
+    assert download.await_count == 2 and download.call_args.kwargs["max_bytes"] == 200
+    zero = await resolver.resolve("cat", contents, byte_budget=0, text_budget=0)
+    assert download.await_count == 2 and '"reason": "media_text_budget_exhausted"' in zero["media_texts"][0]

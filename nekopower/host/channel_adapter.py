@@ -4539,26 +4539,41 @@ class ExternalChannelAdapter:
                 allow_images = False
         batch = [dict(item) for item in plan.claim.items]
         for item in batch:
-            if "speech" in (item.get("media_batch") or {}):
-                # Deferred audio is already understood. Resolve only other media
-                # so fresh ASR cannot contradict the durable utterance in evidence.
-                content = dict(item.get("content") or {})
-                content["attachments"] = [a for a in content.get("attachments", []) if a.get("type") != "audio"]
-                item["content"] = content
+            saved = item.get("media_batch") or {}
+            content = dict(item.get("content") or {})
+            attachments = [dict(a) for a in content.get("attachments", [])]
+            if "transcriptions" in saved:
+                # Host-only successful ASR is keyed by the original attachment
+                # position. Reuse only those words; failed audio stays eligible.
+                item["transcriptions"] = dict(saved["transcriptions"])
+                for index, attachment in enumerate(attachments):
+                    words = saved["transcriptions"].get(str(index))
+                    if words and attachment.get("type") == "audio" and not attachment.get("transcript"):
+                        attachment["transcript"] = words
+            elif saved.get("speech"):
+                # Legacy rows lack attachment ownership. Never guess a mapping
+                # or contradict their saved words. Empty legacy speech is NOT a
+                # successful transcription and must retain its retry opportunity.
+                attachments = [a for a in attachments if a.get("type") != "audio"]
+            content["attachments"] = attachments
+            item["content"] = content
         images = await resolve_batch_media(character=plan.lanlan_name, batch=batch, allow_images=allow_images)
         for item in batch:
             saved = item.get("media_batch") or {}
-            if "speech" in saved:
-                # A deferred complete utterance is stable even if later ASR fails
-                # or produces a different transcript. Canonical content stays intact.
+            if saved.get("speech") and "transcriptions" not in saved:
                 item["speech"] = saved["speech"]
-                if "media_text" not in item:
-                    from nekopower.host.platform_input import render_content
-                    # Saved speech must replace the utterance even on resolver
-                    # failure, but unrelated unread attachments still need their
-                    # honest metadata-only status in the prompt.
-                    pending = (item.get("content") or {}).get("attachments") or []
-                    item["media_text"] = render_content("", {"attachments": pending}) if pending else ""
+                # Do not attach newly resolved positional state to legacy words.
+                item.pop("transcriptions", None)
+            elif "transcriptions" in item:
+                item["speech"] = [words for index, a in enumerate(item["content"]["attachments"])
+                                  if a.get("type") == "audio"
+                                  and (words := (a.get("transcript") or item["transcriptions"].get(str(index), "")).strip())]
+            if "speech" in item and "media_text" not in item:
+                from nekopower.host.platform_input import render_content
+                # Only unresolved attachments need the metadata-only disclaimer.
+                pending = [a for a in item["content"]["attachments"]
+                           if not (a.get("type") == "audio" and a.get("transcript"))]
+                item["media_text"] = render_content("", {"attachments": pending}) if pending else ""
         return batch, images
 
     async def _prepare_group_media(self, plan: _TurnPlan) -> tuple[_TurnPlan | None, tuple[list, list]]:
@@ -4579,7 +4594,8 @@ class ExternalChannelAdapter:
         if take >= len(batch):
             return plan, (batch, images)
         context = {"id": claim.lease_token, "character": plan.lanlan_name, "mode": plan.respond_mode}
-        states = [{**context, **({"speech": item["speech"]} if "speech" in item else {})} for item in batch]
+        states = [{**context, **{key: item[key] for key in ("speech", "transcriptions") if key in item}}
+                  for item in batch]
 
         def split(conn: sqlite3.Connection) -> None:
             self._require_lease_conn(conn, claim)
@@ -6476,7 +6492,9 @@ class ExternalChannelAdapter:
         try:
             return await asyncio.shield(task)
         except asyncio.CancelledError:
-            await task
+            # Observe cleanup failure without replacing shutdown cancellation.
+            # Otherwise the bridge retry loop can restart indefinitely.
+            await asyncio.gather(task, return_exceptions=True)
             raise
 
     async def ack_outbound(self, from_plugin: str, payload: dict[str, Any]) -> dict[str, Any]:

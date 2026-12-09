@@ -124,6 +124,22 @@ async def resolve_batch_media(*, character, batch, allow_images=True):
         item["media_image_count"] = 0
     if not any((item.get("content") or {}).get("attachments") for item in batch):
         return []
+    # Select complete rows without splitting the logical mention-gated turn.
+    # Excess/invalid rows retain metadata-only fallback. Bound the sum of all
+    # request reservations, including failed/ambiguous requests and wire splits.
+    selected, attachment_left = [], settings.PLATFORM_INPUT_MAX_ATTACHMENTS
+    for item in batch:
+        content = item.get("content") or {}
+        count = len(content.get("attachments") or [])
+        if not count or count > attachment_left:
+            continue
+        if len(json.dumps([content], ensure_ascii=False)) > settings.PLATFORM_MEDIA_WIRE_CHARS:
+            continue
+        selected.append(item)
+        attachment_left -= count
+    chunks = list(_media_chunks(selected))
+    total = sum(len(content.get("attachments") or []) for chunk in chunks for _, content in chunk)
+    byte_left, text_left = settings.PLATFORM_MEDIA_BATCH_BYTES, settings.PLATFORM_MEDIA_TEXT_CHARS
     images = []
     timeout = settings.PLATFORM_MEDIA_RESOLVE_SECONDS + settings.PLATFORM_MEDIA_DOWNLOAD_SECONDS + 5
     deadline = time.monotonic() + timeout
@@ -133,13 +149,18 @@ async def resolve_batch_media(*, character, batch, allow_images=True):
             key, "POST", "/internal/platform/media", port=MAIN_SERVER_PORT,
         )
         guidance_added = False
-        for chunk in _media_chunks(batch):
+        for chunk in chunks:
             contents = [content for _, content in chunk]
             if not any(c.get("attachments") for c in contents):
                 continue
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
+            count = sum(len(c.get("attachments") or []) for c in contents)
+            byte_budget, text_budget = byte_left * count // total, text_left * count // total
+            byte_left -= byte_budget
+            text_left -= text_budget
+            total -= count
             try:
                 # A single total deadline bounds all requests, including clients
                 # whose per-phase HTTP timeout would otherwise reset per chunk.
@@ -147,7 +168,7 @@ async def resolve_batch_media(*, character, batch, allow_images=True):
                     response = await get_internal_http_client().post(
                         f"http://127.0.0.1:{MAIN_SERVER_PORT}/internal/platform/media",
                         json={"character": character, "contents": contents, "allow_images": allow_images,
-                              "image_offset": len(images)},
+                              "image_offset": len(images), "byte_budget": byte_budget, "text_budget": text_budget},
                         headers={instance_access.INTERNAL_SERVICE_HEADER: proof}, timeout=remaining,
                     )
                 response.raise_for_status()
@@ -163,6 +184,18 @@ async def resolve_batch_media(*, character, batch, allow_images=True):
                     isinstance(words, list) and all(isinstance(word, str) for word in words) for words in speech
                 )):
                     raise ValueError("invalid_media_speech")
+                transcriptions = result.get("transcriptions")
+                if transcriptions is not None and (
+                    not isinstance(transcriptions, list) or len(transcriptions) != len(chunk)
+                    or any(not isinstance(mapping, dict) or any(
+                        not isinstance(key, str) or not key.isascii() or not key.isdigit()
+                        or str(int(key)) != key or int(key) >= len(content.get("attachments") or [])
+                        or content["attachments"][int(key)].get("type") != "audio"
+                        or not isinstance(words, str) or not words.strip()
+                        for key, words in mapping.items())
+                        for mapping, (_, content) in zip(transcriptions, chunk))
+                ):
+                    raise ValueError("invalid_media_transcriptions")
                 image_counts = result.get("image_counts")
                 if image_counts is not None and (
                     not isinstance(image_counts, list) or len(image_counts) != len(chunk)
@@ -183,6 +216,8 @@ async def resolve_batch_media(*, character, batch, allow_images=True):
                         item.pop("media_image_count", None)
                     if speech is not None:
                         item["speech"] = speech[index]
+                    if transcriptions is not None:
+                        item["transcriptions"] = {**transcriptions[index], **item.get("transcriptions", {})}
                 images.extend(chunk_images)
             except Exception:
                 # A failed chunk cannot erase successful earlier evidence/images

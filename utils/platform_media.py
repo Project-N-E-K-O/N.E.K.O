@@ -216,15 +216,22 @@ class PlatformMediaResolver:
         self.cpu_jobs = set()
         self.slots = asyncio.Semaphore(settings.PLATFORM_MEDIA_CONCURRENCY)
 
-    async def resolve(self, character: str, contents: list[dict], *, allow_images=True, image_offset=0) -> dict:
+    async def resolve(self, character: str, contents: list[dict], *, allow_images=True, image_offset=0,
+                      byte_budget=None, text_budget=None) -> dict:
         # Scoped turns may resolve multiple bounded chunks. Keep image references
         # and the total image cap aligned with the caller's accumulated images.
         if type(image_offset) is not int or not 0 <= image_offset <= settings.PLATFORM_MEDIA_MAX_IMAGES:
             raise MediaError("invalid_image_offset")
+        byte_budget = settings.PLATFORM_MEDIA_BATCH_BYTES if byte_budget is None else byte_budget
+        text_budget = settings.PLATFORM_MEDIA_TEXT_CHARS if text_budget is None else text_budget
+        if (type(byte_budget) is not int or not 0 <= byte_budget <= settings.PLATFORM_MEDIA_BATCH_BYTES
+                or type(text_budget) is not int or not 0 <= text_budget <= settings.PLATFORM_MEDIA_TEXT_CHARS):
+            raise MediaError("invalid_media_budget")
         wire = json.dumps(contents, ensure_ascii=False, sort_keys=True)
         if len(wire) > settings.PLATFORM_MEDIA_WIRE_CHARS:
             raise MediaError("media_input_too_large")
-        key = hashlib.sha256((character + "\0" + str(allow_images) + "\0" + str(image_offset) + "\0" + wire).encode()).hexdigest()
+        key = hashlib.sha256((character + "\0" + str(allow_images) + "\0" + str(image_offset) + "\0"
+                              + str(byte_budget) + "\0" + str(text_budget) + "\0" + wire).encode()).hexdigest()
         now = time.monotonic()
         for old, (task, created) in list(self.entries.items()):
             if task.done() and now - created > settings.PLATFORM_MEDIA_CACHE_SECONDS:
@@ -237,7 +244,9 @@ class PlatformMediaResolver:
                 if old is None:
                     raise MediaError("media_busy")
                 del self.entries[old]
-            task = asyncio.create_task(self._resolve(character, contents, allow_images=allow_images, image_offset=image_offset))
+            task = asyncio.create_task(self._resolve(
+                character, contents, allow_images=allow_images, image_offset=image_offset,
+                byte_budget=byte_budget, text_budget=text_budget))
             task.add_done_callback(_observe_task)
             self.entries[key] = (task, now)
         else:
@@ -262,19 +271,21 @@ class PlatformMediaResolver:
         task.add_done_callback(_observe_task)
         return await asyncio.shield(task)
 
-    async def _resolve(self, character, contents, *, allow_images, image_offset):
+    async def _resolve(self, character, contents, *, allow_images, image_offset, byte_budget, text_budget):
         async with asyncio.timeout(settings.PLATFORM_MEDIA_DOWNLOAD_SECONDS):
             await self.slots.acquire()
         try:
-            return await self._extract(character, contents, allow_images=allow_images, image_offset=image_offset)
+            return await self._extract(
+                character, contents, allow_images=allow_images, image_offset=image_offset,
+                byte_budget=byte_budget, text_budget=text_budget)
         finally:
             self.slots.release()
 
-    async def _extract(self, character, contents, *, allow_images, image_offset):
+    async def _extract(self, character, contents, *, allow_images, image_offset, byte_budget, text_budget):
         deadline = time.monotonic() + settings.PLATFORM_MEDIA_RESOLVE_SECONDS
         images, messages, media_texts, transcripts, transcriptions, image_counts = [], [], [], [], [], []
         byte_count = 0
-        text_left = settings.PLATFORM_MEDIA_TEXT_CHARS
+        text_left = text_budget
         attachment_count = 0
         attachments = [a for c in contents for a in c.get("attachments", [])]
         text_slots = sum(a.get("type", "file") not in {"image", "video"}
@@ -321,13 +332,13 @@ class PlatformMediaResolver:
                             item["truncated"] = len(transcript) > text_allowance
                             text_left -= len(item["text"])
                         else:
-                            if byte_count >= settings.PLATFORM_MEDIA_BATCH_BYTES:
+                            if byte_count >= byte_budget:
                                 raise MediaError("media_batch_too_large")
                             url = attachment.get("url") or ""
                             if not url:
                                 raise MediaError("media_url_missing")
                             allowance = min(settings.PLATFORM_MEDIA_MAX_BYTES,
-                                            settings.PLATFORM_MEDIA_BATCH_BYTES - byte_count)
+                                            byte_budget - byte_count)
                             # Failed/partial downloads conservatively spend their reservation.
                             # Otherwise repeated bad streams could evade the aggregate cap.
                             byte_count += allowance

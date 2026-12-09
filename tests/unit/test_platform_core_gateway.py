@@ -513,6 +513,7 @@ async def test_media_fingerprint_prevents_changed_attachment_replay():
 
 
 async def test_media_route_requires_service_proof_and_has_no_dialogue(monkeypatch):
+    from config import nekopower_settings as settings
     from main_routers import platform_dialogue_router as routes
     from utils.instance_access import internal_service_proof, INTERNAL_SERVICE_HEADER
     app = FastAPI()
@@ -525,7 +526,8 @@ async def test_media_route_requires_service_proof_and_has_no_dialogue(monkeypatc
         proof = internal_service_proof("test-key", "POST", "/internal/platform/media", port=48911)
         response = await client.post("/internal/platform/media", json=body, headers={INTERNAL_SERVICE_HEADER: proof})
         assert response.status_code == 200
-    app.state.platform_media_resolver.resolve.assert_awaited_once_with("cat", [{"text": "x"}], allow_images=True, image_offset=0)
+    app.state.platform_media_resolver.resolve.assert_awaited_once_with("cat", [{"text": "x"}], allow_images=True, image_offset=0,
+        byte_budget=settings.PLATFORM_MEDIA_BATCH_BYTES, text_budget=settings.PLATFORM_MEDIA_TEXT_CHARS)
     assert not hasattr(app.state, "platform_dialogue_gateway")
 
 
