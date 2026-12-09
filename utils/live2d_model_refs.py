@@ -8,9 +8,28 @@ from __future__ import annotations
 
 import os
 import pathlib
+import posixpath
 from urllib.parse import unquote
 
-from utils.frontend_utils import _is_within
+from utils.frontend_utils import _is_strictly_within, _is_within
+
+
+def workshop_relative_ref(ref: str) -> str:
+    """Collapse URL dot segments while retaining the URL spelling of actual filenames."""
+    parts = []
+    for part in ref.replace('\\', '/').split('/'):
+        decoded = unquote(part)
+        parts.append(decoded if decoded in ('.', '..') else part)
+    return posixpath.normpath('/'.join(parts))
+
+
+def workshop_ref_is_file(ref: str, config_dir: str, item_root: str) -> bool:
+    """Check the file served by the Workshop mount, using one URL decode."""
+    if is_unsafe_model_ref(ref, config_dir, os.path.realpath(item_root), allow_parent=True):
+        return False
+    served_path = unquote(workshop_relative_ref(ref)).replace('\\', '/')
+    target = os.path.normpath(os.path.join(config_dir, served_path))
+    return _is_strictly_within(item_root, target) and os.path.isfile(target)
 
 
 def is_unsafe_model_ref(file_path: str, config_dir: str, model_root_real: str, *, allow_parent: bool = False) -> bool:

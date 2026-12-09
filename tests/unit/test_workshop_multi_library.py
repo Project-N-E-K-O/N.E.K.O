@@ -699,7 +699,8 @@ async def test_workshop_resource_list_follows_loaded_entry_across_libraries(libr
         assert not client.get(url, params={"entry": "missing.model3.json"}).json()["success"]
 
 
-def test_loaded_entry_lists_only_its_declared_shared_files(libraries):
+@pytest.mark.parametrize("query", [{}, {"entry": "Models/A.model3.json"}])
+def test_loaded_entry_lists_only_its_declared_shared_files(libraries, query):
     item = libraries.a / "200"
     _write_model(item / "Models", "live2d", "A")
     shared = item / "Shared"
@@ -712,13 +713,13 @@ def test_loaded_entry_lists_only_its_declared_shared_files(libraries):
             "Expressions": [{"File": "../Shared/idle.exp3.json"}],
         },
         "EmotionMapping": {
-            "expressions": {"happy": ["../Shared/happy.exp3.json", "../Shared/missing.exp3.json"]},
+            "expressions": {"happy": ["%2e%2e/Shared/happy.exp3.json", "../Shared/missing.exp3.json"]},
             "motions": {"idle": ["../Shared/wave.motion3.json"]},
         },
     }
     (item / "Models/A.model3.json").write_text(json.dumps(config))
     with _client(libraries, []) as client:
-        files = client.get("/api/live2d/model_files_by_id/200", params={"entry": "Models/A.model3.json"}).json()
+        files = client.get("/api/live2d/model_files_by_id/200", params=query).json()
         assert files["expression_files"] == ["../Shared/happy.exp3.json", "../Shared/idle.exp3.json"]
         assert files["motion_files"] == ["../Shared/wave.motion3.json"]
 

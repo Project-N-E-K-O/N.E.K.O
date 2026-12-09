@@ -324,6 +324,12 @@ def test_manager_save_keeps_previewed_workshop_entry(full_manager_app, tmp_path,
     item = root / '200'
     entry = '模型 B%20/mao_pro.model3.json'
     shutil.copytree(ROOT / 'static/mao_pro', (item / entry).parent)
+    (item / 'Shared').mkdir()
+    shared_motion = '../Shared/wave.motion3.json'
+    shutil.copyfile((item / entry).parent / 'motions/mtn_02.motion3.json', item / 'Shared/wave.motion3.json')
+    config = json.loads((item / entry).read_text())
+    config['FileReferences']['Motions']['shared'] = [{'File': shared_motion}]
+    (item / entry).write_text(json.dumps(config))
     (item / 'A.model3.json').write_text('{}')  # Discovery stops at this root model.
     (item / 'role.chara.json').write_text(json.dumps({'live2d': entry}))
     monkeypatch.setattr(frontend_utils, '_resolve_workshop_search_dir', lambda: str(root))
@@ -343,15 +349,26 @@ def test_manager_save_keeps_previewed_workshop_entry(full_manager_app, tmp_path,
             skip = page.locator('#neko-page-tutorial-skip-btn')
             if skip.is_visible():
                 skip.click()
-            page.locator('#save-position-btn').click()
+            page.locator('#motion-select').select_option(shared_motion, force=True)
+            with page.expect_response(lambda r: r.request.method == 'PUT' and '/api/characters/catgirl/l2d/' in r.url) as write:
+                page.locator('#save-position-btn').click()
+            assert write.value.ok and write.value.json()['success'], write.value.text()
             page.wait_for_function('window._modelManagerHasSaved === true')
             saved = cfg.load_characters()['猫娘'][NAME]['_reserved']['avatar']
             assert saved['live2d']['model_path'] == entry
             assert saved['asset_source_id'] == item.name
+            assert saved['live2d']['idle_animation'] == shared_motion
             # A later change to the card default must not replace the role's saved B on reopen.
             (item / 'role.chara.json').write_text(json.dumps({'live2d': 'A.model3.json'}))
             page.reload()
             page.wait_for_function(MODEL_READY, arg=selected, timeout=60000)
+            # The character profile updates only the idle motion against the saved entry.
+            endpoint = url + '/api/characters/catgirl/l2d/' + quote(NAME)
+            partial = page.request.put(endpoint, data={'live2d_idle_animation': shared_motion, 'apply_runtime': False})
+            assert partial.ok and partial.json()['idle_animation_updated'], partial.text()
+            missing = page.request.put(endpoint, data={'live2d_idle_animation': '../Shared/missing.motion3.json'})
+            assert missing.status == 400
+            assert cfg.load_characters()['猫娘'][NAME]['_reserved']['avatar']['live2d']['idle_animation'] == shared_motion
             assert page.evaluate('Live2DManager.workshopModelFilesUrl("/workshop/200/50% off/表情.model3.json")') == (
                 '/api/live2d/model_files_by_id/200?entry=50%25+off%2F%E8%A1%A8%E6%83%85.model3.json')
         finally:
@@ -372,7 +389,8 @@ def test_home_restores_workshop_model_with_its_own_expressions(full_manager_app,
     (item / 'Shared').mkdir()
     shared_expression = '../Shared/happy.exp3.json'
     shutil.copyfile((item / entry).parent / 'expressions/exp_01.exp3.json', item / 'Shared/happy.exp3.json')
-    model['EmotionMapping']['expressions']['happy'] = [shared_expression]
+    declared_expression = '%2e%2e/Shared/happy.exp3.json'
+    model['EmotionMapping']['expressions']['happy'] = [declared_expression]
     (item / entry).write_text(json.dumps(model))
     (item / 'B').mkdir()
     (item / 'B/B.model3.json').write_text('{}')
@@ -397,8 +415,8 @@ def test_home_restores_workshop_model_with_its_own_expressions(full_manager_app,
             assert 'expressions/exp_01.exp3.json' in [exp['File'] for exp in refs['Expressions']]
             assert 'motions/mtn_02.motion3.json' in [motion['File'] for motion in refs['Motions']['PreviewAll']]
             assert shared_expression in [exp['File'] for exp in refs['Expressions']]
-            assert page.evaluate('window.live2dManager.emotionMapping.expressions.happy') == [shared_expression]
-            assert page.evaluate('async ref => (await fetch(window.live2dManager.resolveAssetPath(ref))).ok', shared_expression)
+            assert page.evaluate('window.live2dManager.emotionMapping.expressions.happy') == [declared_expression]
+            assert page.evaluate('async ref => (await fetch(window.live2dManager.resolveAssetPath(ref))).ok', declared_expression)
         finally:
             browser.close()
 

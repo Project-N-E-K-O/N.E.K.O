@@ -33,7 +33,6 @@ import asyncio
 import os
 import json
 import pathlib
-import posixpath
 import hashlib
 from collections import Counter, deque
 from copy import deepcopy
@@ -51,7 +50,6 @@ from contextlib import suppress
 
 from utils.file_utils import atomic_write_json_async, read_json_async
 from utils.frontend_utils import (
-    _is_strictly_within,
     _is_within,
     _resolve_workshop_search_dirs,
     find_workshop_directory_for_entry,
@@ -62,6 +60,7 @@ from utils.frontend_utils import (
 )
 from utils.live2d_model_refs import is_unsafe_model_ref as _is_unsafe_model_ref
 from utils.live2d_model_refs import sanitize_emotion_mapping as _sanitize_emotion_mapping
+from utils.live2d_model_refs import workshop_ref_is_file, workshop_relative_ref
 from services.model_workshop.catalog import find_models, find_model_directory
 from services.model_workshop.formats import FormatLimits, ModelFormatError, _json_object
 from services.model_workshop.runtime import snapshot_for_mutation as workshop_snapshot
@@ -1583,7 +1582,6 @@ def _include_shared_workshop_files(item_dir, entry, motion_files, expression_fil
     refs = model.get('FileReferences')
     mapping = model.get('EmotionMapping')
     config_dir = os.path.dirname(os.path.join(item_dir, entry))
-    root_real = os.path.realpath(item_dir)
     for section, suffix, listing in (('Motions', '.motion3.json', motion_files),
                                      ('Expressions', '.exp3.json', expression_files)):
         declarations = refs.get(section) if isinstance(refs, dict) else None
@@ -1600,17 +1598,13 @@ def _include_shared_workshop_files(item_dir, entry, motion_files, expression_fil
                 ref = record.get('File') if isinstance(record, dict) else record
                 if not isinstance(ref, str) or not ref.endswith(suffix):
                     continue
-                relative = posixpath.normpath(ref.replace('\\', '/'))
+                relative = workshop_relative_ref(ref)
                 if not relative.startswith('../') or ref in checked:
                     continue
                 checked.add(ref)
                 if len(checked) > _MODEL_SCAN_MAX_ENTRIES:
                     raise _ModelScanLimitExceeded("too many shared resource references")
-                if _is_unsafe_model_ref(ref, config_dir, root_real, allow_parent=True):
-                    continue
-                # Check the decoded filename the static mount will actually serve.
-                target = os.path.normpath(os.path.join(config_dir, unquote(relative)))
-                if _is_strictly_within(root_real, target) and os.path.isfile(target):
+                if workshop_ref_is_file(ref, config_dir, item_dir):
                     shared.add(relative)
         listing.extend(sorted(shared))
 
@@ -1692,8 +1686,9 @@ def get_model_files_by_id(model_id: str, entry: str | None = None):
         try:
             motion_files = _search_model_files(model_root_real, actual_model_dir, '.motion3.json')
             expression_files = _search_model_files(model_root_real, actual_model_dir, '.exp3.json')
-            if entry and model_name_subdir:
-                _include_shared_workshop_files(model_dir, entry, motion_files, expression_files)
+            if found_by_item_id and url_prefix == '/workshop' and model_name_subdir:
+                # The manager's initial preview asks by item ID before it knows the card's entry.
+                _include_shared_workshop_files(model_dir, f'{model_name_subdir}/{model_config_file}', motion_files, expression_files)
         except _ModelScanLimitExceeded as e:
             logger.warning("模型 %s 文件扫描超过上限，已停止: %s", model_id, e)
             return {"success": False, "error": _MODEL_SCAN_LIMIT_ERROR}

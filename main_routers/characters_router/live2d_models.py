@@ -41,10 +41,12 @@ from utils.config_manager import (
 )
 from utils.frontend_utils import (
     resolve_workshop_live2d_binding,
+    find_workshop_directory_for_entry,
     find_workshop_item_by_id,
     find_workshop_item_model_file,
     model_url_dir,
 )
+from utils.live2d_model_refs import workshop_ref_is_file, workshop_relative_ref
 from services.model_workshop.catalog import find_models, find_model_directory
 from utils.url_utils import encode_url_path
 from utils.cloudsave_runtime import MaintenanceModeError
@@ -157,7 +159,7 @@ def _derive_model_asset_binding(model_path: str, *, item_id: str = "") -> tuple[
     return "", ""
 
 
-def _normalize_live2d_idle_animation(value):
+def _normalize_live2d_idle_animation(value, *, workshop_id=None, model_entry=None):
     """Validate a Live2D idle motion without touching the model binding."""
     if value is None:
         return None, None
@@ -186,6 +188,20 @@ def _normalize_live2d_idle_animation(value):
     if re.match(r'^[A-Za-z][A-Za-z0-9+.-]*:', idle_animation):
         return None, 'Live2D待机动作路径不能包含URL方案'
     if any(part == '..' for part in idle_animation.split('/')):
+        # Nested Workshop models may share motions within their installed item.
+        # Keep the URL spelling used by the picker when saving an existing shared file.
+        ref = value.strip()
+        if workshop_id and isinstance(model_entry, str) and ref.endswith('.motion3.json'):
+            relative = workshop_relative_ref(ref)
+            if relative.startswith('../'):
+                prefix = f'/workshop/{workshop_id}/'
+                if model_entry.startswith(prefix):
+                    model_entry = unquote(model_entry[len(prefix):])
+                item_dir = find_workshop_directory_for_entry(str(workshop_id), model_entry)
+                if item_dir:
+                    config_dir = os.path.dirname(os.path.join(item_dir, model_entry))
+                    if workshop_ref_is_file(ref, config_dir, item_dir):
+                        return relative, None
         return None, 'Live2D待机动作路径不能包含路径遍历（..）'
     if idle_animation.startswith('/'):
         return None, 'Live2D待机动作路径必须是相对路径，不能是绝对路径'
@@ -729,15 +745,6 @@ async def update_catgirl_l2d(name: str, request: Request):
             and set(data).issubset(idle_only_keys)
         )
         if is_idle_only_update:
-            live2d_idle_animation, validation_error = _normalize_live2d_idle_animation(
-                data.get('live2d_idle_animation')
-            )
-            if validation_error:
-                return JSONResponse(
-                    content={'success': False, 'error': validation_error},
-                    status_code=400,
-                )
-
             _config_manager = get_config_manager()
             async with character_config_mutation_lock:
                 characters = await _config_manager.aload_characters()
@@ -750,6 +757,15 @@ async def update_catgirl_l2d(name: str, request: Request):
 
                 catgirl = catgirls[name]
                 current_model_type = _get_persisted_avatar_model_type(catgirl)
+                workshop_id = None
+                if current_model_type == 'live2d' and get_reserved(catgirl, 'avatar', 'asset_source') == 'steam_workshop':
+                    workshop_id = get_reserved(catgirl, 'avatar', 'asset_source_id')
+                live2d_idle_animation, validation_error = await _drain_sync(lambda: _normalize_live2d_idle_animation(
+                    data['live2d_idle_animation'], workshop_id=workshop_id,
+                    model_entry=get_reserved(catgirl, 'avatar', 'live2d', 'model_path', legacy_keys=('live2d',)),
+                ))
+                if validation_error:
+                    return JSONResponse(content={'success': False, 'error': validation_error}, status_code=400)
                 if current_model_type != 'live2d':
                     return JSONResponse(content={
                         'success': True,
@@ -1132,9 +1148,10 @@ async def update_catgirl_l2d(name: str, request: Request):
                 set_reserved(characters['猫娘'][name], 'avatar', 'model_type', 'live2d')
 
                 if 'live2d_idle_animation' in data:
-                    live2d_idle_animation, validation_error = _normalize_live2d_idle_animation(
-                        data.get('live2d_idle_animation')
-                    )
+                    live2d_idle_animation, validation_error = await _drain_sync(lambda: _normalize_live2d_idle_animation(
+                        data['live2d_idle_animation'], model_entry=live2d_model_path,
+                        workshop_id=resolved_item_id if resolved_asset_source == 'steam_workshop' else None,
+                    ))
                     if validation_error:
                         return JSONResponse(
                             content={'success': False, 'error': validation_error},
