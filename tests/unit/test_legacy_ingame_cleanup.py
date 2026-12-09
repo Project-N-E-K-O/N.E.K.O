@@ -37,6 +37,7 @@ def _cm(tmpdir: str) -> MagicMock:
     cm = MagicMock()
     cm.memory_dir = tmpdir
     cm.app_docs_dir = tmpdir
+    cm.local_state_dir = Path(tmpdir)
     cm.aget_character_data = AsyncMock(
         return_value=("旅人", NAME, {}, {}, {"human": "旅人", "system": "SYS"}, {}, {}, {}, {}),
     )
