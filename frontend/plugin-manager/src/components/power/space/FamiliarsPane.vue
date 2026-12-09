@@ -1,5 +1,5 @@
 <template>
-  <section class="panel" data-testid="familiars-pane">
+  <section class="familiars-pane" data-testid="familiars-pane">
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon class="block" data-testid="familiars-error" />
     <!-- Of a project: one more familiar for it, and a leader where it has none. Not of the loose ones. -->
     <template v-if="project !== null && loaded && !error">
@@ -25,7 +25,7 @@
       />
     </div>
 
-    <p v-if="members.length && !selected && !selectedId" class="muted">{{ t('power.space.familiars.pick') }}</p>
+    <p v-if="members.length && !selected && !selectedId" class="pick-hint">{{ t('power.space.familiars.pick') }}</p>
 
     <!-- Those of it that take no work any more, to be recalled: under the ones that do. Shown
          with whatever board was read: something that was not taken (a sentence, a dismissal)
@@ -38,7 +38,7 @@
     <!-- One the address names that is not on the board (not in use for days, its work long over):
          what was said in it and what it used are kept, and are read by its session all the same.
          Said only of a board that was read, and that is the one the address means. -->
-    <article v-if="offBoard" class="detail" :data-detail="selectedId" data-testid="familiar-past">
+    <article v-if="offBoard" class="detail nk-card" :data-detail="selectedId" data-testid="familiar-past">
       <p class="muted">{{ t('power.space.familiars.notOnBoard') }}</p>
       <FamiliarPullRequest
         v-if="pullRequest || pullRequestReadFailed" :pull-request="pullRequest"
@@ -62,11 +62,11 @@
       <UsagePane v-else :session-id="selectedId" />
     </article>
 
-    <article v-if="selected" class="detail" :data-detail="selected.id">
-      <header>
-        <div>
-          <h3>{{ selected.name }}</h3>
-          <p class="muted">{{ shownTitle }}<template v-if="selected.duty"> · {{ selected.duty }}</template></p>
+    <article v-if="selected" class="detail nk-card" :data-detail="selected.id">
+      <header class="detail__head">
+        <div class="detail__identity">
+          <h3><span class="nk-capbox">{{ selected.name }}</span></h3>
+          <p class="detail__sub">{{ shownTitle }}<template v-if="selected.duty"> · {{ selected.duty }}</template></p>
         </div>
         <div class="tools">
           <el-button size="small" data-testid="card-edit" @click="edit">{{ t('power.space.familiars.editCard') }}</el-button>
@@ -81,14 +81,17 @@
         </div>
       </header>
       <!-- Out of use for long: it takes no work until it is recalled, from the library below. -->
-      <p v-if="selected.shelved === 'idle'" class="muted" data-testid="familiar-shelved">{{ t('power.space.familiars.shelvedIdle') }}</p>
+      <p v-if="selected.shelved === 'idle'" class="shelved-note" data-testid="familiar-shelved">{{ t('power.space.familiars.shelvedIdle') }}</p>
 
       <dl class="facts">
-        <div v-if="selected.runtime"><dt>{{ t('power.space.familiars.runtime') }}</dt><dd>{{ selected.runtime === 'builtin' ? t('power.space.familiars.builtinRuntime') : selected.runtime }}</dd></div>
+        <div v-if="selected.runtime">
+          <dt>{{ t('power.space.familiars.runtime') }}</dt>
+          <dd>{{ selected.runtime === 'builtin' ? t('power.space.familiars.builtinRuntime') : selected.runtime }}</dd>
+        </div>
         <div v-if="selected.model">
           <dt>{{ t('power.space.familiars.model') }}</dt>
-          <dd>
-            {{ selected.model }}
+          <dd class="fact-model">
+            <span class="fact-mono">{{ selected.model }}</span>
             <!-- Set for this one by the user, whatever its kind. -->
             <span v-if="selected.model_set" class="set-by-user" data-testid="familiar-model-set">{{ t('power.space.familiars.modelSet') }}</span>
             <el-tooltip v-if="selected.model_fallback" :content="fallbackReason" placement="top">
@@ -97,7 +100,8 @@
           </dd>
         </div>
         <div v-if="selected.context_tokens">
-          <dt>{{ t('power.space.familiars.context') }}</dt><dd>{{ selected.context_tokens.toLocaleString() }}</dd>
+          <dt>{{ t('power.space.familiars.context') }}</dt>
+          <dd class="fact-num">{{ selected.context_tokens.toLocaleString() }}</dd>
         </div>
         <!-- Made another kind since it last started work: it is that from its next start. -->
         <div v-if="selected.preset_was" data-testid="familiar-kind-pending">
@@ -108,7 +112,7 @@
 
       <!-- It works in a git worktree of its own, or left what it changed there for the user. -->
       <TreeActions v-if="selected.tree" :key="selected.tree.id" :tree="selected.tree" :title="selected.commission?.title" @changed="treeChanged" />
-      <p v-if="treeSaid.said && selected.tree?.id !== treeSaid.tree" class="muted" role="status" data-testid="tree-said">
+      <p v-if="treeSaid.said && selected.tree?.id !== treeSaid.tree" class="tree-said" role="status" data-testid="tree-said">
         {{ treeSaid.said }}<a v-if="treeSaid.prUrl && treeSaid.prUrl !== pullRequest?.url" :href="treeSaid.prUrl" target="_blank" rel="noopener noreferrer" class="pr-link" data-testid="tree-said-pr-link">{{ treeSaid.prUrl }}</a>
       </p>
       <FamiliarPullRequest
@@ -127,7 +131,7 @@
       <!-- What it asks is answered whichever view is open: the page may be opened at what was said in it. -->
       <AskBox v-if="ask" :ask="ask" :busy="busy" :place="selected.commission?.id" @answer="answer" />
       <!-- Said here and not in a view: the question is gone once it is answered, whichever view is open. -->
-      <p v-if="answered?.id === selected.id" class="muted" role="status" data-testid="familiar-answer-note">{{ answered.said }}</p>
+      <p v-if="answered?.id === selected.id" class="status-note" role="status" data-testid="familiar-answer-note">{{ answered.said }}</p>
 
       <div class="views" role="tablist">
         <button
@@ -149,50 +153,56 @@
         v-else-if="view === 'usage'" :session-id="selected.id"
         :refresh="`${selected.commission?.id}:${selected.state}:${selected.usage?.tokens ?? 0}:${selected.context_tokens ?? 0}`"
       />
-      <template v-else>
-      <h4>{{ t('power.space.familiars.summary') }}</h4>
-      <p class="text" data-testid="familiar-summary">{{ selected.summary || t('power.space.familiars.noSummary') }}</p>
+      <div v-else class="doing-view">
+        <section class="doing-block">
+          <h4>{{ t('power.space.familiars.summary') }}</h4>
+          <p class="text" data-testid="familiar-summary">{{ selected.summary || t('power.space.familiars.noSummary') }}</p>
+        </section>
 
-      <h4>{{ t('power.space.familiars.doing') }}</h4>
-      <p v-if="!selected.commission" class="muted" data-testid="familiar-idle">{{ t('power.space.familiars.nothing') }}</p>
-      <template v-else>
-        <p class="text">
-          <strong>{{ selected.commission.title }}</strong>
-          <template v-if="selected.doing"><br>{{ selected.doing }}</template>
-        </p>
+        <section class="doing-block doing-block--divided">
+          <h4>{{ t('power.space.familiars.doing') }}</h4>
+          <p v-if="!selected.commission" class="muted" data-testid="familiar-idle">{{ t('power.space.familiars.nothing') }}</p>
+          <template v-else>
+            <p class="text">
+              <strong class="commission-title">{{ selected.commission.title }}</strong>
+              <template v-if="selected.doing"><br>{{ selected.doing }}</template>
+            </p>
 
-        <div v-if="selected.state === 'working'" class="say">
-          <el-input v-model="sentence" :placeholder="t('power.space.familiars.say')" data-testid="familiar-say" @keydown="enterKey.down" @keyup.enter="enterKey.up(tell)" />
-          <el-button type="primary" :loading="busy === 'tell'" :disabled="!sentence.trim() || busy !== ''" data-testid="familiar-send" @click="tell">
-            {{ t('power.space.familiars.send') }}
-          </el-button>
-          <el-tooltip :content="t('power.space.familiars.redirectHint')" placement="top">
-            <el-button :loading="busy === 'redirect'" :disabled="!sentence.trim() || busy !== ''" data-testid="familiar-redirect" @click="redirect">
-              {{ t('power.space.familiars.redirect') }}
-            </el-button>
-          </el-tooltip>
-          <el-tooltip :content="t('power.space.familiars.sideAskHint')" placement="top">
-            <el-button plain :loading="busy === 'ephemeral'" :disabled="!sentence.trim() || busy !== ''" data-testid="familiar-side-ask" @click="askSide">
-              {{ t('power.space.familiars.sideAsk') }}
-            </el-button>
-          </el-tooltip>
-        </div>
-        <div v-if="sideAnswer && sideAnswer.commissionId === selected.commission?.id" class="side-answer" data-testid="familiar-side-answer">
-          <div class="side-answer-head">
-            <span class="muted">{{ t('power.space.familiars.sideAnswerLabel') }}</span>
-            <button type="button" class="side-close" @click="sideAnswer = null">×</button>
-          </div>
-          <p class="text">{{ sideAnswer.text }}</p>
-        </div>
-        <div class="say">
-          <span v-if="note" class="muted" role="status" data-testid="familiar-note">{{ note }}</span>
-          <span class="grow" />
-          <el-button :disabled="busy !== ''" data-testid="familiar-stop" @click="stopping = true">
-            {{ t('power.space.familiars.stop') }}
-          </el-button>
-        </div>
-      </template>
-      </template>
+            <div v-if="selected.state === 'working'" class="say">
+              <el-input v-model="sentence" :placeholder="t('power.space.familiars.say')" data-testid="familiar-say" @keydown="enterKey.down" @keyup.enter="enterKey.up(tell)" />
+              <div class="say__btns">
+                <el-button type="primary" :loading="busy === 'tell'" :disabled="!sentence.trim() || busy !== ''" data-testid="familiar-send" @click="tell">
+                  {{ t('power.space.familiars.send') }}
+                </el-button>
+                <el-tooltip :content="t('power.space.familiars.redirectHint')" placement="top">
+                  <el-button :loading="busy === 'redirect'" :disabled="!sentence.trim() || busy !== ''" data-testid="familiar-redirect" @click="redirect">
+                    {{ t('power.space.familiars.redirect') }}
+                  </el-button>
+                </el-tooltip>
+                <el-tooltip :content="t('power.space.familiars.sideAskHint')" placement="top">
+                  <el-button :loading="busy === 'ephemeral'" :disabled="!sentence.trim() || busy !== ''" data-testid="familiar-side-ask" @click="askSide">
+                    {{ t('power.space.familiars.sideAsk') }}
+                  </el-button>
+                </el-tooltip>
+              </div>
+            </div>
+            <div v-if="sideAnswer && sideAnswer.commissionId === selected.commission?.id" class="side-answer nk-accent-card" data-testid="familiar-side-answer">
+              <div class="side-answer-head">
+                <span class="side-answer-label">{{ t('power.space.familiars.sideAnswerLabel') }}</span>
+                <button type="button" class="side-close" :aria-label="t('common.close')" @click="sideAnswer = null">×</button>
+              </div>
+              <p class="text">{{ sideAnswer.text }}</p>
+            </div>
+            <div class="say say--foot">
+              <span v-if="note" class="status-note" role="status" data-testid="familiar-note">{{ note }}</span>
+              <span class="grow" />
+              <el-button :disabled="busy !== ''" data-testid="familiar-stop" @click="stopping = true">
+                {{ t('power.space.familiars.stop') }}
+              </el-button>
+            </div>
+          </template>
+        </section>
+      </div>
     </article>
 
     <el-dialog v-model="editing" :title="t('power.space.familiars.editTitle', { name: selected?.name ?? '' })" width="560px">
@@ -891,34 +901,419 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.panel { background: var(--nk-card); border: 1px solid var(--nk-card-edge); box-shadow: var(--nk-card-shadow); border-radius: var(--nk-r-card); padding: 18px 20px; }
-.members { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
-.members .chosen { border-color: var(--nk-primary); box-shadow: 0 0 0 1px var(--nk-primary); }
-.muted { color: var(--nk-ink-2); font-size: var(--nk-fs-sm); line-height: 1.6; margin: 0; }
-.kind-hint { width: 100%; margin: 4px 0 0; font-size: var(--nk-fs-sm); line-height: 1.6; }
-.detail { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--nk-card-edge); }
-.detail header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
-.tools { display: flex; gap: 8px; flex-shrink: 0; }
-.detail h3 { margin: 0 0 2px; font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); overflow-wrap: anywhere; }
-.detail h4 { margin: 16px 0 6px; font-size: var(--nk-fs-sm); font-weight: 500; color: var(--nk-ink-2); }
-.facts { display: flex; flex-wrap: wrap; gap: 6px 24px; margin: 10px 0 0; font-size: var(--nk-fs-sm); }
-.facts > div { display: flex; gap: 8px; }
-.facts dt { color: var(--nk-ink-2); }
-.facts dd { margin: 0; overflow-wrap: anywhere; }
-.text { margin: 0; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
-.views { display: flex; gap: 4px; margin: 14px 0 4px; border-bottom: 1px solid var(--nk-line); }
-.view { font: inherit; font-size: var(--nk-fs-sm); color: var(--nk-ink-2); background: none; border: 0; border-bottom: 2px solid transparent; padding: 6px 12px; cursor: pointer; }
-.view.on { color: var(--nk-primary-ink); border-bottom-color: var(--nk-primary); font-weight: 500; }
-.set-by-user { margin-left: 6px; padding: 0 6px; font-size: var(--nk-fs-xs); border-radius: var(--nk-r-pill); color: var(--nk-primary-ink); background: var(--nk-primary-soft); }
-.fell-back { margin-left: 6px; padding: 0 6px; font-size: var(--nk-fs-xs); border-radius: var(--nk-r-pill); color: var(--nk-warn); background: var(--nk-warn-soft); cursor: help; }
-.say { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
-.say .el-input { flex: 1; min-width: 180px; }
-.say .el-button + .el-button { margin-left: 0; }
-.side-answer { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--nk-card-edge); border-left: 3px solid var(--nk-primary); border-radius: var(--nk-r-ctl); background: var(--nk-card); }
-.side-answer-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
-.side-close { border: 0; background: none; font-size: var(--nk-fs-lg); line-height: 1; cursor: pointer; color: var(--nk-ink-2); }
-.besides { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
-.grow { flex: 1; }
-.block { margin-bottom: 12px; }
-.pr-link { margin-left: 6px; color: var(--nk-primary-ink); word-break: break-all; }
+.familiars-pane {
+  display: flex;
+  flex-direction: column;
+}
+
+.members {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(232px, 1fr));
+  gap: var(--nk-s-3);
+}
+
+.members .chosen {
+  border-color: var(--nk-primary);
+  box-shadow: 0 0 0 3px var(--nk-primary-soft), var(--nk-lit-glow);
+}
+
+.pick-hint {
+  margin: var(--nk-s-4) 0 0;
+  color: var(--nk-ink-3);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+  line-height: 1.6;
+}
+
+.muted {
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+  line-height: 1.6;
+  margin: 0;
+}
+
+.status-note {
+  color: var(--nk-primary-ink);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  line-height: 1.5;
+  margin: 0;
+}
+
+.shelved-note {
+  margin: var(--nk-s-2) 0 0;
+  color: var(--nk-warn);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  line-height: 1.5;
+}
+
+.tree-said {
+  margin: var(--nk-s-2) 0 0;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  line-height: 1.6;
+}
+
+.kind-hint {
+  width: 100%;
+  margin: var(--nk-s-1) 0 0;
+  color: var(--nk-warn);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  line-height: 1.6;
+}
+
+.kind-hint.muted {
+  color: var(--nk-ink-2);
+}
+
+/* ── Familiar detail view ── */
+.detail {
+  margin-top: var(--nk-s-4);
+  padding: var(--nk-s-5);
+}
+
+.detail :deep(.tree) {
+  background: var(--nk-surface-sunken);
+  box-shadow: none;
+}
+
+.detail__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--nk-s-3);
+}
+
+.detail__identity {
+  flex: 1 1 200px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.detail h3 {
+  margin: 0;
+  font: var(--nk-type-card);
+  letter-spacing: var(--nk-type-page-title-track);
+  color: var(--nk-ink);
+  overflow-wrap: anywhere;
+}
+
+.detail__sub {
+  margin: 0;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--nk-s-2);
+  flex-shrink: 0;
+}
+
+.tools .el-button + .el-button {
+  margin-left: 0;
+}
+
+/* ── Pure-typography key-value metadata strip (zero pill capsules) ── */
+.facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--nk-s-2) var(--nk-s-5);
+  margin: var(--nk-s-3) 0 0;
+  padding: var(--nk-s-3) 0;
+  border-top: 1px solid var(--nk-line);
+  font-size: var(--nk-fs-sm);
+}
+
+.facts > div {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--nk-s-2);
+  min-width: 0;
+}
+
+.facts dt {
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  flex: none;
+}
+
+.facts dd {
+  margin: 0;
+  color: var(--nk-ink);
+  font-size: var(--nk-fs-sm);
+  overflow-wrap: anywhere;
+}
+
+.fact-model {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--nk-s-2);
+}
+
+.fact-mono {
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  letter-spacing: 0;
+  color: var(--nk-ink);
+}
+
+.fact-num {
+  font-family: var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+.set-by-user {
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  font-weight: 500;
+  color: var(--nk-primary-ink);
+}
+
+.set-by-user::before {
+  content: "·";
+  margin-right: 6px;
+  color: var(--nk-ink-3);
+  font-weight: 400;
+}
+
+.fell-back {
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  font-weight: 500;
+  color: var(--nk-warn);
+  cursor: help;
+}
+
+.fell-back::before {
+  content: "·";
+  margin-right: 6px;
+  color: var(--nk-ink-3);
+  font-weight: 400;
+}
+
+/* ── Sub-view tab strip (matching .nk-tabs) ── */
+.views {
+  display: flex;
+  gap: var(--nk-s-1);
+  margin: var(--nk-s-4) 0 var(--nk-s-4);
+  border-bottom: 1px solid var(--nk-line);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.views::-webkit-scrollbar {
+  display: none;
+}
+
+.view {
+  position: relative;
+  flex: none;
+  height: 38px;
+  padding: 0 var(--nk-s-3);
+  border: 0;
+  background: transparent;
+  color: var(--nk-ink-2);
+  font-family: var(--nk-font);
+  font-size: var(--nk-fs-sm);
+  font-weight: 500;
+  letter-spacing: calc(var(--nk-ls, 1) * .1em);
+  cursor: pointer;
+  transition: color var(--nk-t-fast) var(--nk-ease);
+}
+
+.view:hover {
+  color: var(--nk-ink);
+}
+
+.view:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: -2px;
+  border-radius: var(--nk-r-mark);
+}
+
+.view.on {
+  color: var(--nk-ink);
+}
+
+.view.on::after {
+  content: "";
+  position: absolute;
+  left: var(--nk-s-2);
+  right: var(--nk-s-2);
+  bottom: 0;
+  height: 3px;
+  border-radius: 3px 3px 0 0;
+  background: var(--nk-primary);
+}
+
+/* ── Doing view ── */
+.doing-view {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nk-s-4);
+}
+
+.doing-block--divided {
+  padding-top: var(--nk-s-4);
+  border-top: 1px solid var(--nk-line);
+}
+
+.detail h4 {
+  margin: 0 0 var(--nk-s-2);
+  font: var(--nk-type-note);
+  letter-spacing: calc(var(--nk-ls, 1) * .12em);
+  font-weight: 500;
+  color: var(--nk-ink-3);
+}
+
+.commission-title {
+  font-weight: 500;
+  color: var(--nk-ink);
+}
+
+.text {
+  margin: 0;
+  color: var(--nk-ink);
+  font-size: var(--nk-fs-sm);
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.say {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--nk-s-2);
+  margin-top: var(--nk-s-3);
+}
+
+.say .el-input {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.say__btns {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--nk-s-2);
+}
+
+.say__btns .el-button + .el-button {
+  margin-left: 0;
+}
+
+.say--foot {
+  padding-top: var(--nk-s-3);
+  border-top: 1px solid var(--nk-line);
+}
+
+.side-answer {
+  margin-top: var(--nk-s-3);
+  padding: var(--nk-s-3) var(--nk-s-4) var(--nk-s-3) calc(var(--nk-s-4) + 3px);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-sunken);
+  box-shadow: none;
+}
+
+.side-answer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-2);
+  margin-bottom: var(--nk-s-1);
+}
+
+.side-answer-label {
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+.side-close {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  font-size: var(--nk-fs-lg);
+  line-height: 1;
+  cursor: pointer;
+  color: var(--nk-ink-3);
+  transition: background-color var(--nk-t-fast) var(--nk-ease), color var(--nk-t-fast) var(--nk-ease);
+}
+
+.side-close:hover {
+  background: var(--nk-primary-soft);
+  color: var(--nk-ink);
+}
+
+.besides {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nk-s-2);
+  margin-top: var(--nk-s-3);
+}
+
+.grow {
+  flex: 1;
+}
+
+.block {
+  margin-bottom: var(--nk-s-3);
+}
+
+.pr-link {
+  margin-left: 6px;
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  letter-spacing: 0;
+  color: var(--nk-primary-ink);
+  text-decoration: none;
+  word-break: break-all;
+}
+
+.pr-link:hover {
+  text-decoration: underline;
+}
+
+@media (max-width: 768px) {
+  .detail {
+    padding: var(--nk-s-4);
+  }
+
+  .members {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .tools {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .view,
+  .side-close {
+    transition: none;
+  }
+}
 </style>

@@ -1,59 +1,59 @@
 <template>
-  <section v-loading="loading" class="panel">
+  <section v-loading="loading" class="notes-pane nk-card">
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon class="block" />
-    <div class="heading">
-      <div>
-        <p class="muted">{{ t('power.space.notes.hint') }}</p>
-        <p v-if="spaceStatusLine" class="muted small status-line" data-testid="notes-space-status">{{ spaceStatusLine }}</p>
+    <header class="notes-head">
+      <div class="notes-head__info">
+        <p class="notes-head__hint">{{ t('power.space.notes.hint') }}</p>
+        <p v-if="spaceStatusLine" class="notes-head__status" data-testid="notes-space-status">
+          <span class="status-dot" :class="spaceStatus?.tidying ? 'status-dot--primary' : 'status-dot--ok'" aria-hidden="true" />
+          <span class="nk-capbox">{{ spaceStatusLine }}</span>
+        </p>
       </div>
-      <div class="tools">
+      <div class="notes-head__tools">
         <el-button v-if="!readonly" size="small" :loading="tidying" data-testid="notes-tidy" @click="runTidy">{{ t('power.space.notes.tidy') }}</el-button>
         <el-button size="small" data-testid="notes-index" @click="showIndex">{{ t('power.space.notes.index') }}</el-button>
         <el-button size="small" data-testid="notes-removed" @click="showRemoved">{{ t('power.space.notes.removed') }}</el-button>
         <el-button v-if="!readonly" size="small" type="primary" data-testid="notes-add" @click="create">{{ t('power.space.notes.add') }}</el-button>
       </div>
-    </div>
-    <p v-if="statusNote" class="muted small tidy-note" role="status" data-testid="notes-tidy-note">{{ statusNote }}</p>
+    </header>
+    <p v-if="statusNote" class="notes-tidy-note" role="status" data-testid="notes-tidy-note">{{ statusNote }}</p>
 
     <el-empty v-if="!loading && !entries.length" :description="t('power.space.notes.empty')" />
-    <table v-else class="rows">
-      <thead>
-        <tr>
-          <th>{{ t('power.space.notes.title') }}</th>
-          <th>{{ t('power.space.notes.status') }}</th>
-          <th>{{ t('power.space.notes.confidence') }}</th>
-          <th>{{ t('power.space.notes.seen') }}</th>
-          <th />
-        </tr>
-      </thead>
-      <tbody>
-        <tr v-for="entry in entries" :key="entry.id" :data-entry="entry.id">
-          <td>
-            <div class="title">{{ entry.title }}</div>
-            <div v-if="entry.description" class="muted small">{{ entry.description }}</div>
-          </td>
-          <td>
-            <el-tag :type="statusType(entry.status)" size="small" effect="plain">{{ label('statuses', entry.status) }}</el-tag>
-            <div v-if="entry.outdated" class="muted small">{{ entry.outdated }}</div>
-          </td>
-          <td class="muted">{{ label('confidences', entry.confidence || 'none') }}</td>
-          <td class="muted">{{ t('power.space.notes.seenTimes', { count: entry.seen }) }}</td>
-          <td class="act">
-            <el-button
-              v-if="!readonly && (entry.status === 'pending' || entry.status === 'expired')"
-              size="small"
-              type="primary"
-              plain
-              :loading="confirmingId === entry.id"
-              :data-confirm-entry="entry.id"
-              @click="confirmEntry(entry)"
-            >{{ t('power.space.notes.confirm') }}</el-button>
-            <el-button size="small" @click="open(entry)">{{ t('power.space.notes.open') }}</el-button>
-            <el-button v-if="!readonly" size="small" type="danger" plain @click="askRemove(entry)">{{ t('power.space.notes.remove') }}</el-button>
-          </td>
-        </tr>
-      </tbody>
-    </table>
+    <ul v-else class="notes-list">
+      <li v-for="entry in entries" :key="entry.id" :data-entry="entry.id" class="note-row">
+        <div class="note-row__main">
+          <div class="note-row__title">{{ entry.title }}</div>
+          <p v-if="entry.description" class="note-row__desc">{{ entry.description }}</p>
+          <div class="note-row__meta">
+            <span class="note-status" :class="`note-status--${statusTone(entry.status)}`">
+              <span class="status-dot" :class="`status-dot--${statusTone(entry.status)}`" aria-hidden="true" />
+              <span class="nk-capbox">{{ label('statuses', entry.status) }}</span>
+            </span>
+            <span class="meta-sep" aria-hidden="true">·</span>
+            <span class="note-meta-item">{{ label('confidences', entry.confidence || 'none') }}</span>
+            <span class="meta-sep" aria-hidden="true">·</span>
+            <span class="note-meta-item note-meta-item--num">{{ t('power.space.notes.seenTimes', { count: entry.seen }) }}</span>
+            <template v-if="entry.outdated">
+              <span class="meta-sep" aria-hidden="true">·</span>
+              <span class="note-meta-warn">{{ entry.outdated }}</span>
+            </template>
+          </div>
+        </div>
+        <div class="note-row__act">
+          <el-button
+            v-if="!readonly && (entry.status === 'pending' || entry.status === 'expired')"
+            size="small"
+            type="primary"
+            plain
+            :loading="confirmingId === entry.id"
+            :data-confirm-entry="entry.id"
+            @click="confirmEntry(entry)"
+          >{{ t('power.space.notes.confirm') }}</el-button>
+          <el-button size="small" @click="open(entry)">{{ t('power.space.notes.open') }}</el-button>
+          <el-button v-if="!readonly" size="small" type="danger" @click="askRemove(entry)">{{ t('power.space.notes.remove') }}</el-button>
+        </div>
+      </li>
+    </ul>
 
     <el-dialog v-model="editing" :title="t(form.id ? 'power.space.notes.edit' : 'power.space.notes.create')" width="640px">
       <!-- Of an archived project they are shown as they were: nothing of them is changed. -->
@@ -84,7 +84,7 @@
     </el-dialog>
 
     <el-dialog v-model="removing" :title="t('power.space.notes.removeTitle')" width="440px">
-      <p>{{ target?.title }}</p>
+      <p class="dialog-target">{{ target?.title }}</p>
       <p class="muted">{{ t('power.space.notes.removeText') }}</p>
       <template #footer>
         <el-button text @click="removing = false">{{ t('common.cancel') }}</el-button>
@@ -93,7 +93,7 @@
     </el-dialog>
 
     <el-dialog v-model="reading" :title="readingTitle" width="640px">
-      <p class="muted">{{ readingHint }}</p>
+      <p class="muted dialog-hint">{{ readingHint }}</p>
       <template v-if="readingMode === 'removed'">
         <p v-if="!removedTitles.length" class="muted" data-testid="notes-read">{{ t('power.space.notes.removedEmpty') }}</p>
         <ul v-else class="removed-list" data-testid="notes-read">
@@ -171,7 +171,7 @@ function label(group: 'statuses' | 'confidences' | 'kinds', value: string): stri
   const key = `power.space.notes.${group}.${value}`
   return te(key) ? t(key) : value
 }
-const statusType = (status: string) => (status === 'active' ? 'success' : status === 'pending' ? 'warning' : 'info')
+const statusTone = (status: string) => (status === 'active' ? 'ok' : status === 'pending' ? 'warn' : 'off')
 
 async function loadStatus() {
   if (props.readonly) return
@@ -390,24 +390,298 @@ watch(() => [props.scope.project, props.scope.archive_year], () => {
 </script>
 
 <style scoped>
-.panel { background: var(--nk-card); border: 1px solid var(--nk-card-edge); box-shadow: var(--nk-card-shadow); border-radius: var(--nk-r-card); padding: 18px 20px; }
-.heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
-.tools { display: flex; flex-wrap: wrap; gap: 8px; flex: none; }
-.tools .el-button + .el-button { margin-left: 0; }
-.muted { color: var(--nk-ink-2); font-size: var(--nk-fs-sm); line-height: 1.6; margin: 0; }
-.small { font-size: var(--nk-fs-xs); }
-.status-line { margin-top: 4px; }
-.tidy-note { margin-top: 8px; color: var(--nk-primary-ink); }
-.rows { width: 100%; border-collapse: collapse; margin-top: 12px; }
-.rows th, .rows td { text-align: left; padding: 10px 8px; border-top: 1px solid var(--nk-card-edge); vertical-align: top; }
-.rows th { border-top: 0; font-weight: 500; font-size: var(--nk-fs-sm); color: var(--nk-ink-2); }
-.title { font-weight: 500; overflow-wrap: anywhere; }
-.act { text-align: right; white-space: nowrap; }
-.act .el-button + .el-button { margin-left: 6px; }
-.evidence { margin: 0; padding-left: 18px; font-size: var(--nk-fs-xs); overflow-wrap: anywhere; }
-.plain { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--nk-fs-sm); line-height: 1.6; max-height: 60vh; overflow: auto; }
-.removed-list { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 55vh; overflow: auto; }
-.removed-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 10px; border: 1px solid var(--nk-card-edge); border-radius: var(--nk-r-row); }
-.removed-title { font-size: var(--nk-fs-sm); overflow-wrap: anywhere; }
-.block { margin-bottom: 12px; }
+.notes-pane {
+  padding: var(--nk-s-5);
+}
+
+.notes-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--nk-s-3) var(--nk-s-4);
+  padding-bottom: var(--nk-s-4);
+}
+
+.notes-head__info {
+  flex: 1 1 260px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--nk-s-2);
+}
+
+.notes-head__hint {
+  margin: 0;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+  line-height: 1.6;
+}
+
+.notes-head__status {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nk-s-2);
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+.notes-head__tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--nk-s-2);
+  flex-shrink: 0;
+}
+
+.notes-head__tools .el-button + .el-button {
+  margin-left: 0;
+}
+
+.notes-tidy-note {
+  margin: 0 0 var(--nk-s-3);
+  color: var(--nk-primary-ink);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+/* ── Hairline-divided .nk-groupcard row list (zero pill capsules) ── */
+.notes-list {
+  list-style: none;
+  margin: 0 calc(var(--nk-s-5) * -1);
+  padding: 0;
+  border-top: 1px solid var(--nk-line);
+}
+
+.note-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--nk-s-3) var(--nk-s-4);
+  padding: var(--nk-s-4) var(--nk-s-5);
+  transition: background-color var(--nk-t-fast) var(--nk-ease);
+}
+
+.note-row + .note-row {
+  border-top: 1px solid var(--nk-line);
+}
+
+.note-row:hover {
+  background: var(--nk-primary-soft);
+}
+
+.note-row__main {
+  flex: 1 1 240px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--nk-s-1);
+}
+
+.note-row__title {
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-type-row-track);
+  color: var(--nk-ink);
+  overflow-wrap: anywhere;
+}
+
+.note-row__desc {
+  margin: 0;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.note-row__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px var(--nk-s-2);
+  margin-top: 2px;
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  color: var(--nk-ink-2);
+}
+
+.note-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+}
+
+.note-status--ok {
+  color: var(--nk-ok);
+}
+
+.note-status--warn {
+  color: var(--nk-warn);
+}
+
+.note-status--off {
+  color: var(--nk-ink-3);
+}
+
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--nk-ink-3);
+}
+
+.status-dot--ok {
+  background: var(--nk-ok);
+}
+
+.status-dot--warn {
+  background: var(--nk-warn);
+}
+
+.status-dot--primary {
+  background: var(--nk-primary);
+}
+
+.status-dot--off {
+  background: var(--nk-ink-3);
+}
+
+.meta-sep {
+  color: var(--nk-ink-3);
+  user-select: none;
+}
+
+.note-meta-item--num {
+  font-family: var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+.note-meta-warn {
+  color: var(--nk-warn);
+  overflow-wrap: anywhere;
+}
+
+.note-row__act {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--nk-s-2);
+  flex-shrink: 0;
+  padding-top: 2px;
+}
+
+.note-row__act .el-button + .el-button {
+  margin-left: 0;
+}
+
+/* ── Dialog content ── */
+.dialog-target {
+  margin: 0 0 var(--nk-s-2);
+  font: var(--nk-type-row);
+  color: var(--nk-ink);
+  overflow-wrap: anywhere;
+}
+
+.dialog-hint {
+  margin-bottom: var(--nk-s-3);
+}
+
+.muted {
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+  line-height: 1.6;
+  margin: 0;
+}
+
+.evidence {
+  margin: 0;
+  padding: var(--nk-s-2) var(--nk-s-3) var(--nk-s-2) var(--nk-s-6);
+  width: 100%;
+  box-sizing: border-box;
+  border-radius: var(--nk-r-row);
+  background: var(--nk-surface-sunken);
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  letter-spacing: 0;
+  line-height: 1.6;
+  color: var(--nk-ink-2);
+  overflow-wrap: anywhere;
+}
+
+.plain {
+  margin: 0;
+  padding: var(--nk-s-3) var(--nk-s-4);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-sunken);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  letter-spacing: 0;
+  line-height: 1.65;
+  color: var(--nk-ink);
+  max-height: 60vh;
+  overflow: auto;
+}
+
+.removed-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--nk-line);
+  max-height: 55vh;
+  overflow: auto;
+}
+
+.removed-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-3);
+  padding: var(--nk-s-3) var(--nk-s-1);
+  border-bottom: 1px solid var(--nk-line);
+}
+
+.removed-title {
+  font-size: var(--nk-fs-sm);
+  color: var(--nk-ink);
+  overflow-wrap: anywhere;
+}
+
+.block {
+  margin-bottom: var(--nk-s-3);
+}
+
+@media (max-width: 768px) {
+  .notes-pane {
+    padding: var(--nk-s-4);
+  }
+
+  .notes-list {
+    margin: 0 calc(var(--nk-s-4) * -1);
+  }
+
+  .note-row {
+    flex-direction: column;
+    padding: var(--nk-s-3) var(--nk-s-4);
+  }
+
+  .note-row__act {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .note-row {
+    transition: none;
+  }
+}
 </style>
