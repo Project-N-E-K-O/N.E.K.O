@@ -88,6 +88,26 @@ describe('compact pointer guard', () => {
       }
     });
 
+    it('keeps shielding when the mouse moved away within 250ms but came back to where it was', () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        moveMouse(100, 40);
+        guard.guardHard();
+        now += 80;
+        shield().dispatchEvent(pointer('pointermove', { x: 110, y: 40 }));
+        // 又回到原地附近（3px 以内）停住：到 250ms 也不撤，原地再点照样吞掉
+        now += 60;
+        vi.advanceTimersByTime(60);
+        shield().dispatchEvent(pointer('pointermove', { x: 101, y: 41 }));
+        now += 200;
+        vi.advanceTimersByTime(200);
+        expect(guard.isGuarded()).toBe(true);
+        expect(click(shield()).defaultPrevented).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('swallows a second click in place until the mouse really moves', () => {
       moveMouse(100, 40);
       guard.guardHard();

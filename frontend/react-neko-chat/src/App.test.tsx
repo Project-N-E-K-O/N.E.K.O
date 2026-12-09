@@ -8788,6 +8788,27 @@ describe('App', () => {
     }
   });
 
+  it('does not let an old selection timer flip the props page back after leaving it with Escape and coming back', async () => {
+    renderInputApp();
+    await openCompactInputTools();
+    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
+    const drawer = document.body.querySelector<HTMLElement>('.compact-input-tool-drawer');
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(screen.getByRole('button', { name: '棒棒糖' }));
+      // 回跳之前按 Esc 回到工具页，马上又进道具页
+      fireEvent.keyDown(document, { key: 'Escape' });
+      await act(async () => { await vi.advanceTimersByTimeAsync(20); });
+      expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-page', 'tools');
+      fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
+      expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-page', 'props');
+      await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+      expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-page', 'props');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('opens the props page from the props cell even while a tool is active, and clears it from the corner button', async () => {
     renderInputApp();
 

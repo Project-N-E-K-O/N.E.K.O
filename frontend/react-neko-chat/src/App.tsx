@@ -3333,6 +3333,12 @@ function CompactChatApp({
   }, [composerAttachments.length, measureCompactSpaceBelow]);
 
   useEffect(() => () => clearCompactToolDrawerTimers(), [clearCompactToolDrawerTimers]);
+  // 道具页不管从哪条路离开（返回钮、Esc、宿主请求、收抽屉），上一次选好以后的回跳定时器都作废
+  useEffect(() => {
+    if (toolMenuOpen || compactPropsReturnTimerRef.current === null) return;
+    window.clearTimeout(compactPropsReturnTimerRef.current);
+    compactPropsReturnTimerRef.current = null;
+  }, [toolMenuOpen]);
 
   // ── compact surface 控件「按住拖动对话框」手势 ────────────────────────────
   // 在 toggle / fan 中心 / 毛球 / 胶囊按下后移动超阈值 → 把 surface

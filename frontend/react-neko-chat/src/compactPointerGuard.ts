@@ -47,6 +47,8 @@ export function createCompactPointerGuard(options: CompactPointerGuardOptions): 
   let shield: HTMLDivElement | null = null;
   // 鼠标在 250ms 之内就已经移开过：到 250ms 时自己撤（之后鼠标停住不动，就不会再有 pointermove 来撤它）
   let releaseTimer: ReturnType<typeof setTimeout> | null = null;
+  // 挡板盖着时鼠标最后在哪（定时器到点时用）
+  let lastShieldPointer: Point | null = null;
 
   const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
@@ -57,6 +59,7 @@ export function createCompactPointerGuard(options: CompactPointerGuardOptions): 
     shield.setAttribute('aria-hidden', 'true');
     shield.addEventListener('pointermove', (event) => {
       if (!hard) return;
+      lastShieldPointer = { x: event.clientX, y: event.clientY };
       if (Math.hypot(event.clientX - hard.x, event.clientY - hard.y) <= RELEASE_DISTANCE) return;
       const waited = now() - hard.at;
       if (waited > RELEASE_MIN_MS) {
@@ -64,7 +67,9 @@ export function createCompactPointerGuard(options: CompactPointerGuardOptions): 
       } else if (!releaseTimer) {
         releaseTimer = setTimeout(() => {
           releaseTimer = null;
-          release();
+          // 到点时看鼠标最后停在哪：又回到原地（3px 以内）就还挡着，下一次移开再撤
+          const at = lastShieldPointer;
+          if (hard && at && Math.hypot(at.x - hard.x, at.y - hard.y) > RELEASE_DISTANCE) release();
         }, RELEASE_MIN_MS - waited + 1);
       }
     });
@@ -130,6 +135,7 @@ export function createCompactPointerGuard(options: CompactPointerGuardOptions): 
       const el = ensureShield();
       if (!el) return;
       clearReleaseTimer();
+      lastShieldPointer = null;
       hard = { x: lastPointer.x, y: lastPointer.y, at: now() };
       el.classList.add('is-on');
       options.onGuardChange?.(true);
