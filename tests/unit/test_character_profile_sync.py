@@ -1156,7 +1156,7 @@ async def test_new_role_choice_is_local_durable_and_history_current_role_only(tm
         body = json.loads(published.content)
         assert body['operationId'] == request['requestId']
         assert body['profile'] == decode_character_profile(request['canonical'].encode())
-        assert all(str(item.url).startswith('https://sync.nekotech.cn/') for item in service.requests)
+        assert all(str(item.url).startswith('https://sync.project-neko.cn/') for item in service.requests)
     finally:
         await runtime.close()
 
