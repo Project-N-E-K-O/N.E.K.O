@@ -251,8 +251,10 @@ class ProfileStore:
             if prior["local_hash"] != digest:
                 # A clean classic snapshot may be observed for the first time by the new binary.
                 upgrade = not prior["dirty"] and profile["schemaVersion"] == 2 and bytes(prior["local"]) == _canonical(_classic_profile(profile))
-                conn.execute("UPDATE profile_state SET local=?,local_hash=?,dirty=?,apply_pending=0 WHERE domain=?",
-                             (raw, digest, not upgrade, domain))
+                # A representation-only upgrade cannot cancel a deferred remote apply.
+                conn.execute("UPDATE profile_state SET local=?,local_hash=?,dirty=?,"
+                             "apply_pending=CASE WHEN ? THEN apply_pending ELSE 0 END WHERE domain=?",
+                             (raw, digest, not upgrade, upgrade, domain))
         return self.status(domain)
 
     def status(self, domain):

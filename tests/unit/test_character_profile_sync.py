@@ -1580,7 +1580,16 @@ async def test_remote_role_delete_cleans_paused_noncurrent_role_and_all_sync_cop
     runtime, service, _session = await retiring_runtime(tmp_path, config)
     try:
         capture(runtime)
-        await runtime.profiles.local(UID)
+        state = await runtime.profiles.local(UID)
+        store = runtime.profiles.store
+        store.approve(DOMAIN.key(), state["local_hash"], 0)
+        sealed = store.seal(store.next_operation(DOMAIN.key()), False)
+        store.record_view(DOMAIN.key(), 1)
+        other = ChatDomain(OWNER, "c" * 32).key()
+        separate = store.observe(other, PROFILE)
+        store.approve(other, separate["local_hash"], 0)
+        keep = store.seal(store.next_operation(other), False)
+        store.record_view(other, 1)
         await runtime.pause(UID)
         runtime.profiles.adapter.delete = AsyncMock(return_value=True)
         await runtime.reconcile_deleted_characters()
@@ -1588,10 +1597,14 @@ async def test_remote_role_delete_cleans_paused_noncurrent_role_and_all_sync_cop
         assert runtime.profiles.adapter.delete.call_args.args[0] == UID
         assert runtime.state.binding(UID) is None
         for filename, tables in (("originals.sqlite3", ("chat_originals", "chat_pending", "chat_downloaded")),
-                                 ("profiles.sqlite3", ("profile_state", "profile_versions", "profile_outbox"))):
+                                 ("profiles.sqlite3", ("profile_state", "profile_versions", "profile_outbox", "profile_views"))):
             with closing(store_connection(runtime.state.path.parent / filename)) as connection:
                 for table in tables:
                     assert connection.execute(f"SELECT count(*) FROM {table} WHERE domain=?", (DOMAIN.key(),)).fetchone()[0] == 0
+                if filename == "profiles.sqlite3":
+                    assert connection.execute("SELECT body FROM profile_transmissions WHERE operation_id=?", (sealed["operation_id"],)).fetchone() is None
+                    assert bytes(connection.execute("SELECT body FROM profile_transmissions WHERE operation_id=?", (keep["operation_id"],)).fetchone()[0]) == keep["wire"]
+                    assert connection.execute("SELECT view FROM profile_views WHERE domain=?", (other,)).fetchone()[0] == 1
         assert not any(request.method == "DELETE" for request in service.requests)
     finally:
         await runtime.close()
@@ -2068,3 +2081,19 @@ def test_verified_promoted_ack_applies_the_retained_selector_and_rejects_other_t
         store.ack(domain, op, {**receipt, "profileHash": head({**typed, "nickname": "Other"})["profileHash"]})
     store.ack(domain, op, {**receipt, "profileHash": head(typed)["profileHash"]})
     assert store.status(domain)["head"] == typed and store.status(domain)["apply_pending"]
+
+
+def test_equivalent_local_upgrade_keeps_a_busy_roles_pending_cloud_edit(tmp_path):
+    store = ProfileStore(tmp_path / "profiles.db")
+    domain = ChatDomain(OWNER, UID).key()
+    classic = {**PROFILE, "systemPrompt": "", "fields": []}
+    typed = {**classic, "schemaVersion": 2, "templateId": "builtin:yui", "defaultPromptVersion": "v2"}
+    store.observe(domain, classic)
+    store.remote(domain, head(classic, 1))
+    cloud = {**classic, "nickname": "Mint"}
+    store.remote(domain, head(cloud, 2))
+    assert store.status(domain)["apply_pending"]
+    observed = store.observe(domain, typed)
+    assert observed["apply_pending"] and not observed["dirty"] and observed["head"] == cloud
+    store.applied(domain, observed["local_hash"], 2)
+    assert store.status(domain)["local"] == cloud

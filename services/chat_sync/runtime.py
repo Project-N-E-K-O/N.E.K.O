@@ -966,10 +966,14 @@ class DesktopChatSyncRuntime:
             for filename, tables in (
                 ("originals.sqlite3", ("chat_pending", "chat_batches", "chat_originals", "chat_downloaded",
                                       "chat_tombstones", "chat_deletions", "chat_origin_identities")),
-                ("profiles.sqlite3", ("profile_state", "profile_versions", "profile_outbox", "profile_imports", "model_state")),
+                ("profiles.sqlite3", ("profile_state", "profile_versions", "profile_outbox", "profile_imports", "profile_views", "model_state")),
                 ("scheduler.sqlite3", ("scheduler_tasks",)),
             ):
                 with closing(store_connection(directory / filename)) as conn, conn:
+                    if filename == "profiles.sqlite3":
+                        # Transmission bytes are keyed by operation. Use the outbox before its domain is erased.
+                        conn.execute("DELETE FROM profile_transmissions WHERE operation_id IN "
+                                     "(SELECT operation_id FROM profile_outbox WHERE domain=?)", (domain,))
                     for table in tables:
                         conn.execute(f"DELETE FROM {table} WHERE domain=?", (domain,))
             outage = directory / "outage.sqlite3"

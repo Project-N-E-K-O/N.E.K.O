@@ -941,8 +941,16 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
     restoreYui.className = 'btn btn-secondary';
     restoreYui.textContent = window.t ? window.t('character.restoreBuiltinYui') : 'Restore built-in Yui';
     restoreYui.addEventListener('click', async function () {
+        if (form.inert || form.dataset.submitting === 'true') return;
         restoreYui.disabled = true;
+        form.inert = true;
+        let restored = false;
         try {
+            // Drain the blur already scheduled by this click, then fence new writes before reading the proof.
+            await new Promise(resolve => setTimeout(resolve, 0));
+            form._profileWritesPaused = true;
+            await Promise.allSettled(form._profileFieldWrites || []);
+            if (!form.isConnected) return;
             const base = '/api/characters/character/' + encodeURIComponent(name);
             const preview = await (await fetch(base + '/persona-prompt-version', {cache: 'no-store'})).json();
             const recovery = preview.builtin_recovery;
@@ -953,14 +961,19 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             const response = await fetch(base + '/restore-builtin-yui', {method: 'POST',
                 headers: {'Content-Type': 'application/json'}, body: JSON.stringify({proof: recovery.proof})});
             if (!response.ok) throw new Error('character_profile_changed');
-            // Discard stale inputs immediately, including if the refresh fails.
-            form.inert = true;
-            if (form.isConnected) await rebuildSavedCatgirlPanel(form, name);
+            // Keep the old inputs fenced even when the refresh fails.
+            restored = true;
+            const refreshed = form.isConnected && await rebuildSavedCatgirlPanel(form, name);
+            if (!refreshed && form.isConnected) {
+                // Recovery succeeded. Close the stale editor so a later open can retry the read.
+                await closeCatgirlPanel();
+            }
             if (typeof loadCharacterCards === 'function') await loadCharacterCards();
             if (window.nekoCharacterProfileSync) await window.nekoCharacterProfileSync.afterSave(name);
         } catch (_) {
             showMessage(window.t('character.personaPromptVersionSaveFailed'), 'error');
         } finally {
+            if (!restored) { form._profileWritesPaused = false; form.inert = false; }
             restoreYui.disabled = false;
         }
     });
@@ -2416,10 +2429,12 @@ async function _loadPanelGsvVoices(selectEl, currentVoiceId, isLatestLoad) {
 
 async function rebuildSavedCatgirlPanel(form, catgirlName) {
     const container = form?.parentNode;
-    if (!container || !catgirlName) return;
+    if (!container || !catgirlName) return false;
     try {
         const freshData = await loadCharacterData();
-        const rawData = freshData?.['猫娘']?.[catgirlName] || {};
+        const rawData = freshData?.['猫娘']?.[catgirlName];
+        if (!rawData || typeof rawData !== 'object' || Array.isArray(rawData) || !Object.keys(rawData).length
+            || !form.isConnected || form.parentNode !== container) return false;
         const wrapper = container.closest('.catgirl-panel-wrapper');
         // 新建→已创建 原地切换：跟 openCatgirlPanel 那条路径对偶，给 wrapper 也补上
         // dataset.catgirlName，否则 _refreshOpenCatgirlPanelActions 找不到面板对应的角色名、
@@ -2437,12 +2452,15 @@ async function rebuildSavedCatgirlPanel(form, catgirlName) {
             leftSection.appendChild(buildCreatedCatgirlPanelActions(catgirlName));
         }
         buildCatgirlDetailForm(catgirlName, rawData, false, container);
+        return true;
     } catch (e) {
         console.warn('[角色面板] 切换到已创建角色状态失败:', e);
+        return false;
     }
 }
 
 async function saveCatgirlFromPanel(form, originalName, isNew) {
+    if (form.inert) return false;
     // 返回 true 表示真正落库成功；false 表示任一失败/早退分支（重复提交、
     // 校验失败、HTTP 错、success:false）。调用方（如 card-assist 的"应用并保存"）
     // 依赖这个返回值决定是否关闭面板/弹成功提示，否则会出现保存失败但 UI 报成功的假象。

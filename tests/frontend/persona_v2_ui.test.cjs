@@ -259,14 +259,58 @@ test('renamed Yui shows the reviewed recovery action only when the server offers
 test('recovering a long card rebuilds the current form before another save', async () => {
     const src = fs.readFileSync(path.join(ROOT, 'static/js/character_card_manager/card-form-and-actions.js'), 'utf8');
     const action = src.slice(src.indexOf('    const restoreYui ='), src.indexOf('    function refreshPersonalityDisplay()'));
-    const form = {isConnected: true}, calls = [], longText = 'Draw a small umbrella.\n'.repeat(2000);
-    const context = {form, name: 'Postcard', document: {createElement: createFakeElement}, window: {},
+    const form = {isConnected: true, dataset: {}}, calls = [], longText = 'Draw a small umbrella.\n'.repeat(2000);
+    const context = {form, setTimeout, name: 'Postcard', document: {createElement: createFakeElement}, window: {},
         showConfirmDialog: async (message, options) => { assert.equal(message, longText); assert.ok(options.scrollMessage); return true; },
         fetch: async (url) => url.endsWith('/restore-builtin-yui') ? {ok:true} : {json:async()=>({builtin_recovery:{text:longText, proof:'p'}})},
-        rebuildSavedCatgirlPanel: async (target, name) => { assert.equal(target.inert, true); calls.push(name); },
+        rebuildSavedCatgirlPanel: async (target, name) => { assert.equal(target.inert, true); calls.push(name); return true; },
         loadCharacterCards: async () => calls.push('refresh'),
     };
     const btn = vm.runInNewContext(action + '\nrestoreYui', context);
     await btn.listeners.click[0]();
     assert.deepEqual(calls, ['Postcard', 'refresh']);
+    calls.length = 0;
+    form.inert = false; // Reopen an editable form for the failed refresh case.
+    context.rebuildSavedCatgirlPanel = async () => false;
+    context.closeCatgirlPanel = async () => { assert.ok(form.inert); calls.push('close'); };
+    await btn.listeners.click[0]();
+    assert.deepEqual(calls, ['close', 'refresh']);
+});
+
+test('missing card data after recovery cannot replace the inert form with editable empty fields', async () => {
+    const src = fs.readFileSync(path.join(ROOT, 'static/js/character_card_manager/card-form-and-actions.js'), 'utf8');
+    const rebuild = src.slice(src.indexOf('async function rebuildSavedCatgirlPanel'), src.indexOf('async function saveCatgirlFromPanel'));
+    for (const data of [null, {'猫娘': {}}, {'猫娘': {Postcard: null}}, {'猫娘': {Postcard: {}}}]) {
+        const container = {closest: () => null}, form = {parentNode: container, inert: true, isConnected: true};
+        let builds = 0;
+        const context = {loadCharacterData: async () => data, buildCatgirlDetailForm: () => { builds++; }, form};
+        const refreshed = await vm.runInNewContext(rebuild + '\nrebuildSavedCatgirlPanel(form, "Postcard")', context);
+        assert.equal(refreshed, false);
+        assert.equal(builds, 0);
+        assert.equal(form.inert, true);
+    }
+});
+
+test('recovery waits for an in-flight field save before fetching proof and unlocks on cancel', async () => {
+    const script = name => fs.readFileSync(path.join(ROOT, 'static/js/character_card_manager', name + '.js'), 'utf8');
+    const card = script('card-form-and-actions'), master = script('master-profile');
+    const form = {isConnected:true, dataset:{}}, input = {name:'Color', closest:()=>form}, calls = [];
+    let release;
+    const write = new Promise(resolve => { release = resolve; });
+    const context = {form, input, name:'Postcard', document:{createElement:createFakeElement}, window:{}, setTimeout,
+        normalizeCharacterFieldName: value => value, collectCharacterFields: () => ({data:{Color:'Blue'}, fieldOrder:[]}),
+        attachCharacterFieldOrderPayload: () => {}, showConfirmDialog: async () => false,
+        fetch: async (url, init) => {
+            if (init?.method === 'PUT') { calls.push('write'); return write; }
+            calls.push('preview'); return {json:async()=>({builtin_recovery:{text:'Blue',proof:'fresh'}})};
+        },
+    };
+    const autosave = vm.runInNewContext(master.slice(master.indexOf('async function panelAutoSaveCatgirlField'), master.indexOf('async function addMasterField')) + '\npanelAutoSaveCatgirlField', context);
+    const button = vm.runInNewContext(card.slice(card.indexOf('    const restoreYui ='), card.indexOf('    function refreshPersonalityDisplay()')) + '\nrestoreYui', context);
+    const saving = autosave(input, 'Postcard'), recovering = button.listeners.click[0]();
+    await new Promise(resolve => setTimeout(resolve, 5));
+    await autosave(input, 'Postcard');
+    assert.deepEqual(calls, ['write']); assert.equal(form.inert, true);
+    release({ok:false}); await saving; await recovering;
+    assert.deepEqual(calls, ['write', 'preview']); assert.equal(form.inert, false); assert.equal(form._profileWritesPaused, false);
 });
