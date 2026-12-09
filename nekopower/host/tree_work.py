@@ -421,6 +421,8 @@ class TreeWork:
         # The commissions of the worktrees the user's decision is being carried out on, by worktree.
         self._decided_for: dict[str, str] = {}
         self._pr_repair_starts: dict[str, _PRRepairStart] = {}
+        # A consumed head stays pending until the ledger settles its conditional write.
+        self._pending_pr_repair_heads: dict[str, tuple[Tree, str]] = {}
         # Commissions a landing is putting down as done this moment: an end that is the landing's
         # own, and not one that left its worktree behind.
         # What is said to one of them meanwhile waits until that is written (``_nothing_more_said``);
@@ -1293,14 +1295,27 @@ class TreeWork:
 
     async def _record_pr_repair_delivery(self, repair: _PRRepairStart) -> None:
         """Consume a GitHub head after runtime acknowledgement or an explicit stop."""
-        if not repair.head_to_record or not (repair.prompt_taken or repair.guard.stopped()):
+        if repair.head_to_record and (repair.prompt_taken or repair.guard.stopped()):
+            head, repair.head_to_record = repair.head_to_record, ""
+            await self._record_pr_repair_head(repair.tree, head)
+
+    async def _record_pr_repair_head(self, tree: Tree, head: str) -> None:
+        """Keep the consumed head even if its startup and runtime have gone away."""
+        pending = (tree, head)
+        self._pending_pr_repair_heads[tree.id] = pending
+        await self._write_pr_repair_head(pending)
+
+    async def _write_pr_repair_head(self, pending: tuple[Tree, str]) -> None:
+        tree, head = pending
+        if self._pending_pr_repair_heads.get(tree.id) is not pending:
             return
         try:
-            await self._ledger.record_pr_auto_repair_head(repair.tree, repair.head_to_record)
-        except Exception:  # noqa: BLE001 - keep the head for a retry without failing the started task
-            logger.warning("recording automatic PR repair for %s failed", repair.tree.id, exc_info=True)
+            await self._ledger.record_pr_auto_repair_head(tree, head)
+        except Exception:  # noqa: BLE001 - the next PR refresh retries the write
+            logger.warning("recording automatic PR repair for %s failed", tree.id, exc_info=True)
         else:
-            repair.head_to_record = ""
+            if self._pending_pr_repair_heads.get(tree.id) is pending:
+                del self._pending_pr_repair_heads[tree.id]
 
     async def _waits_in_tree(self) -> set[str]:
         """Return the commissions whose changes wait in a worktree for the user to decide on; empty where that cannot be read."""
@@ -2961,6 +2976,7 @@ class TreeWork:
                     raise ValueError("pr_repair_unavailable")
                 if automatic_head and (
                     head != automatic_head or not row.pr_auto_repair or row.pr_last_auto_repair_head == head
+                    or row.id in self._pending_pr_repair_heads
                 ):
                     raise ValueError("pr_repair_unavailable")
                 findings = []
@@ -2983,9 +2999,7 @@ class TreeWork:
                     )
                 if not guard.wanted():
                     if automatic_head and findings and guard.stopped():
-                        await self._ledger.update_tree(
-                            row.id, was=(TREE_WAITING_FOR_PR,), pr_last_auto_repair_head=head,
-                        )
+                        await self._record_pr_repair_head(row, head)
                     raise ValueError("pr_repair_unavailable")
                 if not findings:
                     raise ValueError("pr_review_feedback_unavailable" if feedback is None else "pr_repair_unavailable")
@@ -4024,6 +4038,8 @@ class TreeWork:
 
     async def refresh_pr_worktrees(self, *, guard: PRRepairGuard | None = None) -> None:
         """Refresh PR states and resume one repair per delivered head when allowed."""
+        for pending in tuple(self._pending_pr_repair_heads.values()):
+            await self._write_pr_repair_head(pending)
         for row in await self._ledger.trees(states=(TREE_WAITING_FOR_PR,)):
             try:
                 status = await self.worktrees.pull_request_status(row.pr_url)
@@ -4036,7 +4052,7 @@ class TreeWork:
                 )
                 can_wake = bool(
                     head and row.pr_auto_repair and row.pr_last_auto_repair_head != head
-                    and guard is not None and guard.wanted()
+                    and row.id not in self._pending_pr_repair_heads and guard is not None and guard.wanted()
                 )
                 wake = False
                 commission = await self._ledger.get(row.commission_id) if head and row.commission_id else None

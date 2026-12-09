@@ -24,6 +24,7 @@ import errno
 import json
 import os
 import shutil
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -1369,7 +1370,9 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
                     before_stop = await host.ledger.events(tree.commission_id)
                     cancelled_wakes = sum(event.type == "told" for event in before_stop)
 
-                    async def stop_pending_repair(ready: asyncio.Event, release: asyncio.Event) -> None:
+                    async def stop_pending_repair(
+                        ready: asyncio.Event, release: asyncio.Event, *, expected_head: str | None = None,
+                    ) -> None:
                         pending = asyncio.create_task(poll())
                         try:
                             await asyncio.wait_for(ready.wait(), timeout=10)
@@ -1379,7 +1382,8 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
                             release.set()
                             await asyncio.wait_for(pending, timeout=10)
                         stopped = await host.ledger.get_tree(tree.id)
-                        assert stopped.state == "pr_open" and stopped.pr_last_auto_repair_head == failed_head
+                        assert stopped.state == "pr_open"
+                        assert stopped.pr_last_auto_repair_head == (failed_head if expected_head is None else expected_head)
                         assert stopped.pr_auto_repair
                         assert (await host.ledger.get(tree.commission_id)).status == "blocked"
                         before = await host.ledger.events(tree.commission_id)
@@ -1408,10 +1412,22 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
                             await release_activation.wait()
                         return result
 
+                    unavailable_writes = 0
+
+                    async def unavailable_recording(_row: Any, head: str) -> None:
+                        nonlocal unavailable_writes
+                        assert head == failed_head
+                        unavailable_writes += 1
+                        raise sqlite3.OperationalError("test PR repair marker write failed")
+
                     with monkeypatch.context() as after_activation:
                         after_activation.setattr(host.ledger, "update_tree", held_activation)
-                        await stop_pending_repair(activated, release_activation)
+                        after_activation.setattr(host.ledger, "record_pr_auto_repair_head", unavailable_recording)
+                        await stop_pending_repair(activated, release_activation, expected_head="")
+                        assert unavailable_writes == 2
 
+                    await poll()
+                    assert (await host.ledger.get_tree(tree.id)).pr_last_auto_repair_head == failed_head
                     assert [e for e in await host.ledger.events(tree.commission_id) if e.type == "told"] == [
                         e for e in before_stop if e.type == "told"
                     ]
