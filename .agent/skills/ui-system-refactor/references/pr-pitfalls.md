@@ -206,6 +206,11 @@
 - 为什么错：PR 页面上没有红，不等于这些测试过了。
 - 正确做法：改了独立页或桌面端相关的东西，用 `gh workflow run unit-test-shards.yml --ref <分支>` 在分支上手动跑一次，把运行链接写进 PR 描述。
 
+**`Plugin manager boot e2e` 在 PR 上也是跳过的，侧栏和首屏预算的回归合进 `main` 才红**
+- 现象：#4656 把插件管理页侧栏里 `/plugins` 的二级菜单改成默认收起，#4664 加了几个图标，两个 PR 上都没有红；合进 `main` 后，`Unit Tests` 里的 `Plugin manager boot e2e` 才报 `plugin-consent-words.e2e.ts` 和 `payload-budget.e2e.ts` 失败（issue #4667，#4669 修）。
+- 为什么错：这个任务在 `.github/workflows/unit-tests.yml` 里同样写着 `if: github.event_name != 'pull_request'`，和上一条是同一个洞。PR 上跑的 `frontend-contract` 两个任务不跑插件管理页的这套用例，`Plugin manager vitest` 在 PR 上也是跳过的，所以 PR 上没有任何一项会替它把关。
+- 正确做法：改了插件管理页的侧栏结构、路由默认展开的状态、跨页导航，或者引入新的公共依赖、图标，提 PR 前先合上最新的 `origin/main`，在 `frontend/plugin-manager` 跑 `npm run test:boot:e2e`（它会先 `build-only` 再跑全量 boot 用例；至少重跑 `plugin-consent-words.e2e.ts` 和 `payload-budget.e2e.ts`）；也可以用 `gh workflow run unit-tests.yml --ref <分支>` 在分支上跑一次，把运行链接写进 PR 描述。
+
 **新测试文件没接进任何任务**
 - 现象：PR 新加的测试文件和设计检查脚本，没有任何 CI 任务会跑，文档里却写成「守门」。
 - 为什么错：没人跑的测试挡不住任何东西。
@@ -238,7 +243,7 @@
 - 为什么错：条文抄成几份，就会各改各的。
 - 正确做法：别处只放指路和总纲里没有的东西（踩过的坑、怎么评审、怎么申请改总纲）。
 
-## 双栏窗口壳层与验收截图（#4642 / #4650 补记）
+## 双栏窗口壳层与验收截图（#4642 / #4650 / #4656 / #4664 补记）
 
 **双栏窗口顶栏高度、标题字号与窗控钮脱离全仓设置窗口标准**
 - 现象：插件管理页（喵能力）改造时，顶栏高度写成 44px、左上角标题字号用正文 15px（与侧栏导航同大）且硬加 `N.E.K.O.` 前缀导致窄栏换行，右上角 6 颗图标按钮做成描边圆框而非幽灵 `.nk-winbtn`，连偏两轮才回看设置窗口。
@@ -254,3 +259,13 @@
 - 现象：工作台顶部堆叠「搜索条 + 分组页签条」两行功能条，紧贴底线下方又重复打印与页签同名的 `插件 (5)` 标题，顶部拥挤且视觉重复。
 - 为什么错：总纲 2.10 反平铺要求首屏先见内容主角、同一信息不重复贴。
 - 正确做法：桌面端将分组页签、规则与筛选框、布局切换合并为单行内联条（抽屉展开动画期间保持高度恒定，窄屏 `<=760px` 再折行并让页签贴底线）；紧贴顶部分组页签下方的首个可见分组不再重复打印同名标题，仅多组并存时为后续分组保留分隔标题。
+
+**SVG `<mask>` 的 ID 放错了作用域，多张卡片同屏时共用一个蒙版**
+- 现象：#4664 的纹样指南（`duotone-papercut-motifs.md`）里，渲染模板起初把递增序号 `let motifMaskSeq = 0` 和 `` const maskId = `nk-cm-${++motifMaskSeq}` `` 一起写进普通的 `<script lang="ts">`。照着写，整页只取一次号，每张卡片渲染出同一个 `<mask id>`，多卡同屏时都引用到第一张卡的蒙版。评审指出后改了；组件 `PluginCardMotif.vue` 本身一直是分开写的。
+- 为什么错：Vue 单文件组件里，普通 `<script>` 是模块级的，整页只执行一次；`<script setup>` 顶层的代码编进组件的 `setup()`，每个实例执行一次。取号要每个实例各取一次，所以 `maskId` 必须在 `<script setup>` 里生成。反过来把计数器也写进 `<script setup>`，每个实例都从 0 数起，同样全部重号。
+- 正确做法：计数器 `let motifMaskSeq = 0` 放普通 `<script lang="ts">` 的模块作用域，`maskId` 在 `<script setup lang="ts">` 里给每个实例单独生成（插件管理页用的 Vue 是 3.5 以上，也可以直接用 `useId()`）。单测同时挂两个实例，断言两个 `maskId` 不同、各自的 `mask="url(#…)"` 指向自己的蒙版（`PluginCardMotif.test.ts` 里已有这一条）。
+
+**在懒加载页里新加 `@element-plus/icons-vue` 图标，首屏脚本超了预算**
+- 现象：#4664 只在懒加载的 `PluginList.vue` 里换上 5 个新图标（合计约 2.7 KB），PR 上没有红；合进 `main` 以后，叠上 #4662 已经涨上去的体积，插件管理页首屏脚本到了 966,785 B，超过 `payload-budget.e2e.ts` 的上限 966,000 B（issue #4667，#4669 修）。
+- 为什么错：`@element-plus/icons-vue` 只有一个打包好的入口 `dist/index.js`，所有图标都在这一个模块里。打包时这个模块落在首屏也要加载的共享 chunk 里（这次是 `message-*.js`），后加的图标哪怕只有懒加载页在用，也跟着算进首屏。
+- 正确做法：在 `frontend/plugin-manager/` 里增改 Element Plus 图标后，先合上最新的 `origin/main`，再 `npm run build-only` 后跑 `npx playwright test --config playwright.boot.config.ts src/e2e/payload-budget.e2e.ts`，确认没超（为什么 PR 上的检查拦不住，见「CI 和 PR 描述」一节）。只是小装饰的，优先用已经在用的图标，或者内联一个小 SVG。
