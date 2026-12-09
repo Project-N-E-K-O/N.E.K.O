@@ -9483,6 +9483,60 @@ describe('compact composer behaviors kept from the design review', () => {
     });
   });
 
+  it('moves options placed above out of the way while her line above the bar expands', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(
+      callback => window.setTimeout(() => callback(Date.now()), 16) as unknown as number,
+    );
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(handle => window.clearTimeout(handle));
+    const observers: Array<{ callback: ResizeObserverCallback; targets: Element[] }> = [];
+    vi.stubGlobal('ResizeObserver', class {
+      callback: ResizeObserverCallback;
+      targets: Element[] = [];
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback;
+        observers.push(this);
+      }
+      observe(target: Element) { this.targets.push(target); }
+      unobserve() {}
+      disconnect() {}
+    });
+    // 条贴着窗口下沿：选项只能放在上方；她那一行在上沿外面（小字），收着时一行高
+    const shellTop = window.innerHeight - 4 - 54;
+    const rects: Record<string, RectInit> = {
+      'compact-chat-surface-shell': { left: 0, top: shellTop, width: 430, height: 54 },
+      'compact-chat-surface-frame': { left: 0, top: shellTop, width: 430, height: 54 },
+      'compact-chat-speech-label': { left: 56, top: shellTop - 30, width: 200, height: 26 },
+    };
+    stubRectsByClass(rects);
+    const { container } = render(
+      <App
+        chatSurfaceMode="compact"
+        compactChatState="input"
+        galgameModeEnabled
+        galgameOptions={[{ label: 'A', text: '那我们去公园走走吧' }, { label: 'B', text: '还是在家看部电影' }]}
+      />,
+    );
+    const speech = container.querySelector('.compact-chat-speech') as HTMLElement;
+    speech.setAttribute('data-speech-position', 'ticker');
+    const layer = document.body.querySelector('body > .compact-chat-choice-anchor') as HTMLElement;
+    const observerOf = (node: Element) => observers.find(entry => entry.targets.includes(node));
+    const notify = (node: Element) => act(() => {
+      const observer = observerOf(node);
+      observer?.callback([{ target: node } as unknown as ResizeObserverEntry], observer as unknown as ResizeObserver);
+    });
+    notify(speech);
+    await advance(50);
+    expect(layer.style.getPropertyValue('--compact-choice-surface-top')).toBe(`${shellTop - 30}px`);
+
+    // 她那一行展开成几行、往上长：选项跟着让到它上面
+    rects['compact-chat-speech-label'] = { left: 56, top: shellTop - 90, width: 300, height: 86 };
+    expect(observerOf(speech)).toBeTruthy();
+    notify(speech);
+    await advance(50);
+    expect(layer.style.getPropertyValue('--compact-choice-surface-top')).toBe(`${shellTop - 90}px`);
+  });
+
   describe('moving the bar or shrinking the window while the drawer is open', () => {
     const openDownThen = async (change: (shellRect: RectInit) => void, eventName: string) => {
       vi.useFakeTimers();

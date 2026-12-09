@@ -109,6 +109,12 @@ export function createCompactPointerGuard(options: CompactPointerGuardOptions): 
   };
   const handleSoftClick = (event: Event) => {
     if (!soft) return;
+    // 触屏、手写笔按下不算误触（软挡只管鼠标），原地点按又不会有 pointermove 来撤它：直接撤掉，这一下照常
+    const pointerType = (event as PointerEvent).pointerType;
+    if (event.type === 'pointerdown' && pointerType && pointerType !== 'mouse') {
+      soft = null;
+      return;
+    }
     if (clickableOf(event.target) === soft.keep) return;
     if (!options.isSoftScopeTarget(event.target)) return;
     event.preventDefault();

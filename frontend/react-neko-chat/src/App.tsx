@@ -2677,6 +2677,13 @@ function CompactChatApp({
       observer.observe(layerNode);
       // 玻璃往下长（附件、抽屉）时外框不变高，要看玻璃本身
       if (compactFrameRef.current) observer.observe(compactFrameRef.current);
+      // 她那一行在条外面（上沿小字）展开、收起时，外框和玻璃都不变：要看那一行自己，选项在上方时跟着让开
+      const speechNode = compactSpeechRef.current;
+      if (speechNode) {
+        observer.observe(speechNode);
+        const speechLabel = speechNode.querySelector('.compact-chat-speech-label');
+        if (speechLabel) observer.observe(speechLabel);
+      }
       const visitLayerNode = compactVisitLayerRef.current;
       if (visitBarVisible && visitLayerNode) observer.observe(visitLayerNode);
     }
