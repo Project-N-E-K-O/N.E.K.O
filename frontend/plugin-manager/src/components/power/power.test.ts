@@ -441,6 +441,21 @@ describe('the folders tab', () => {
     expect(api.getStorage).toHaveBeenCalledTimes(2)
   })
 
+  it('shows the translated reasons for PR worktrees in storage', async () => {
+    const sample = storageSample()
+    const [feedback, checks] = sample.worktrees
+    api.getStorage.mockResolvedValue(storageSample({
+      worktrees: [
+        { ...feedback, state: 'pr_open', reason: 'pr_review_feedback' },
+        { ...checks, state: 'pr_open', reason: 'pr_checks_failed' },
+      ],
+    }))
+
+    const page = await mount(PlacesTab)
+    expect(page.querySelector('[data-worktree="wt-stale"]')?.textContent).toContain(words.trees.reasons.pr_review_feedback)
+    expect(page.querySelector('[data-worktree="wt-live"]')?.textContent).toContain(words.trees.pullRequest.checksFailed)
+  })
+
   it('switches to working folders via breakdown legend, disables in-use folders, and cleans idle ones', async () => {
     api.getStorage.mockResolvedValue(storageSample())
     api.cleanWorkDirs.mockResolvedValue({ cleaned: ['session:_daily/s-old'], freed_bytes: 120 * 1024 * 1024, failed: [] })

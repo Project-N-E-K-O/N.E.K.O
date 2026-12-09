@@ -1581,10 +1581,13 @@ async def test_a_session_that_was_its_own_before_it_became_a_projects_stays_wher
 
         # A worktree that holds work not landed keeps the project where it is; one left to the user does not.
         tree = await ledger.add_tree(id="abc", project="Reports", project_dir="p", path="t", workdir="t", state="unlanded")
-        assert TREE_STATES == ("making", "active", "landing", "resolving", "held", "unlanded", "kept", "discarding")
+        assert TREE_STATES == ("making", "active", "landing", "resolving", "held", "unlanded", "kept", "pr_open", "discarding")
         assert await ledger.trees_pending("Reports")
         assert await ledger.move_project("Reports", str(tmp_path / "third"), moves=lambda _id, _workdir: True) is None
-        assert (await ledger.update_tree(tree.id, state="kept", was=("unlanded",))).state == "kept"
+        await ledger.update_tree(tree.id, state="pr_open", pr_url="https://github.com/org/repo/pull/42")
+        assert await ledger.trees_pending("Reports")
+        assert await ledger.move_project("Reports", str(tmp_path / "third"), moves=lambda _id, _workdir: True) is None
+        assert (await ledger.update_tree(tree.id, state="kept", was=("pr_open",))).state == "kept"
         assert await ledger.update_tree(tree.id, state="active", was=("unlanded",)) is None
         assert not await ledger.trees_pending("Reports")
         assert await ledger.move_project("Reports", str(tmp_path / "third"), moves=lambda _id, _workdir: True) is not None
@@ -1745,6 +1748,33 @@ async def test_a_landing_that_waits_for_a_run_goes_by_how_the_commission_said_it
     second.run_over.set()
     await asyncio.wait_for(landing, 10)
     assert landed == [second]
+
+
+async def test_pr_report_keeps_its_target_but_cannot_publish_work_from_a_later_run(hosts, tmp_path, monkeypatch):
+    from nekopower.host.tree_work import REASON_FAILED, _Done
+
+    host, _trees = _host(hosts, tmp_path, ScriptedLLM([]))
+    manager = host.task_agents
+    first = _Done(
+        text="ready", reason="the task agent reported ready", delivery=None, sent=1,
+        pr_repository="github.com/example/project", pr_permit=lambda: True,
+    )
+    manager._dones["c1"] = first
+    session = types.SimpleNamespace(commission_id="c1", sent=2, idle=False)
+
+    assert manager._run_over_in_tree(session, {"text": "done with the added work"})
+    latest = manager._dones["c1"]
+    assert latest is not first
+    assert latest.pr_repository == first.pr_repository and latest.pr_permit is None
+    assert latest.run_over.is_set() and session.idle
+
+    async def retain(row, commission, done, reason, *, detail):
+        assert done is latest and reason == REASON_FAILED
+        assert detail == "the latest run did not request PR delivery again"
+        return "retained"
+
+    monkeypatch.setattr(manager, "_not_landed", retain)
+    assert await manager._land_as_task_pr(None, None, types.SimpleNamespace(id="c1"), latest) == "retained"
 
 
 def _slow_to_stop(hold: asyncio.Event, gone: asyncio.Event | None = None) -> Any:
@@ -2352,7 +2382,7 @@ async def test_a_worktree_is_not_the_users_to_decide_on_before_its_commission_is
     await wait_status(host, two.commission_id, "done")
 
 
-@pytest.mark.parametrize("decision", ["landed", "clashes", "clashes where it was merely left", "discarded"])
+@pytest.mark.parametrize("decision", ["landed", "clashes", "clashes where it was merely left", "discarded", "reviewing"])
 async def test_what_is_decided_on_a_worktree_the_user_kept_does_not_settle_a_commission_stuck_over_another(
     hosts, tmp_path, decision
 ):
@@ -2374,6 +2404,7 @@ async def test_what_is_decided_on_a_worktree_the_user_kept_does_not_settle_a_com
     second = await second_held()
 
     # The commission is stuck over the second one: what becomes of the first settles the first alone.
+    requests = 7
     if decision == "landed":
         assert (await host.land_worktree(first.id))["status"] == "landed" and (workdir / "links.txt").exists()
         assert await host.ledger.get_tree(first.id) is None
@@ -2393,10 +2424,24 @@ async def test_what_is_decided_on_a_worktree_the_user_kept_does_not_settle_a_com
         assert (answer["status"], answer["resolving"]) == ("conflict", False)
         left = await host.ledger.get_tree(first.id)
         assert (left.state, left.reason) == ("unlanded", "conflict")
+    elif decision == "reviewing":
+        old_pr = await host.ledger.update_tree(
+            first.id, state="pr_open", pr_repository="github.com/example/demo",
+            pr_url="https://github.com/example/demo/pull/10",
+        )
+        assert not await host.ledger.awaits_project_pr(two.commission_id)
+        members["broken links"].turns.extend([_write("third.txt", "in the second worktree"), _report("updated again")])
+        assert await host.tell(two.commission_id, "one more page")
+        await wait_until(lambda: (Path(second.workdir) / "third.txt").is_file(), what="work resuming in the second tree")
+        await wait_status(host, two.commission_id, "blocked")
+        assert await host.ledger.get_tree(first.id) == old_pr
+        assert (await host.ledger.get(two.commission_id)).workdir == second.workdir
+        second = await second_held()
+        requests = 9
     else:
         assert await host.discard_worktree(first.id) == {"removed": True}
     assert (await host.ledger.get(two.commission_id)).status == "blocked"
-    assert await host.ledger.get_tree(second.id) == second and len(members["broken links"].requests) == 7
+    assert await host.ledger.get_tree(second.id) == second and len(members["broken links"].requests) == requests
 
     # Landed, the second one does: the commission is done.
     assert (await host.land_worktree(second.id))["status"] == "landed"

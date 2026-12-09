@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from config.agent_settings import AGENT_CALLBACK_TEXT_MAX_TOKENS
 from utils.language_utils import normalize_language_code, get_global_language_full
 from utils.logger_config import get_module_logger
 
@@ -72,7 +73,7 @@ _CONTEXT_APPEND_SOURCE_MAX_TOKENS = {
     "game.realtime_context": 1000,
     "game.postgame": 1500,
     "proactive.context": 1000,
-    "proactive.callback": 1000,
+    "proactive.callback": AGENT_CALLBACK_TEXT_MAX_TOKENS,
     "topic.hook": 1000,
     "topic.material": 1000,
     "realtime.prime": 1000,
@@ -203,8 +204,8 @@ _proactive_expected_engagement: contextvars.ContextVar[Any] = contextvars.Contex
 )
 # Explicit turn-end classification for genuine task/plugin callback deliveries.
 # Only real callback producers (trigger_agent_callbacks for non-topic-hook
-# callbacks, and plugin direct_reply) set this to ``'agent_callback'`` so
-# cross_server reserves tail-merge report slots for them and leaves greetings,
+# callbacks) set this to ``'agent_callback'`` so cross_server reserves
+# tail-merge report slots for them and leaves greetings,
 # voice proactive nudges, interrupted-reply closes, and preempted chatter
 # untagged.
 _proactive_turn_end_kind: contextvars.ContextVar[str | None] = contextvars.ContextVar(
@@ -388,6 +389,7 @@ class _ReplyTurn:
     reply_tail: Any = None
     observation_id: str = field(default_factory=lambda: uuid4().hex)
     observation_input_id: str | None = None
+    user_input_text: str | None = field(default=None, repr=False)
     observation_origin: dict | None = None
     observation_audio_expected: bool | None = None
     observation_turn_id: str | None = None

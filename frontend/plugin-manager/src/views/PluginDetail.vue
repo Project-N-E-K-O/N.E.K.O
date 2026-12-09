@@ -254,6 +254,7 @@ import {
 } from '@/views/pluginDetailHostedPanelRefresh'
 import { PANEL_HOST_MIN_HEIGHT } from '@/utils/constants'
 import { useWorkspaceFocusOwner } from '@/composables/useWorkspaceFocus'
+import { useSidebarConfigCompactOwner } from '@/composables/useSidebarRuntimeState'
 import { providePluginDisplayPage } from '@/composables/usePluginDisplay'
 import { usePluginDisplayDialog } from '@/composables/usePluginDisplayDialog'
 import {
@@ -304,6 +305,8 @@ const { visible: displayDialogVisible } = usePluginDisplayDialog()
 const focusActive = computed(() => focusRequested.value && activeTab.value === 'panel')
 const focusAvailable = computed(() => activeTab.value === 'panel' && !focusActive.value)
 useWorkspaceFocusOwner(focusActive)
+const configLayoutActive = computed(() => activeTab.value === 'config')
+useSidebarConfigCompactOwner(configLayoutActive)
 watch(activeTab, (tab) => {
   if (tab !== 'panel') focusRequested.value = false
 })
@@ -698,7 +701,8 @@ watch(
 
 <style scoped>
 .plugin-detail {
-  padding: 0;
+  padding: var(--content-padding);
+  box-sizing: border-box;
 }
 
 /* Element Plus transitions every card property, including flex-grow. The
@@ -796,9 +800,11 @@ watch(
   :global(.app-shell:has(.config-layout-active) > .app-sidebar) {
     width: var(--sidebar-collapsed-width);
   }
-  :global(.app-shell:has(.config-layout-active) .sidebar-toolbar) {
-    justify-content: center;
-    padding-inline: 0;
+  :global(.app-shell:has(.config-layout-active) .sidebar-footer),
+  :global(.app-shell:has(.config-layout-active) .sidebar-edge-toggle),
+  :global(.app-shell:has(.config-layout-active) .nav-parent-toggle),
+  :global(.app-shell:has(.config-layout-active) .nav-group-count) {
+    display: none;
   }
   :global(.app-shell:has(.config-layout-active) .sidebar-nav) {
     padding: 10px 10px 16px;
@@ -813,7 +819,8 @@ watch(
     margin-inline: 6px;
   }
   :global(.app-shell:has(.config-layout-active) .nav-item__label),
-  :global(.app-shell:has(.config-layout-active) .nav-group-label) {
+  :global(.app-shell:has(.config-layout-active) .nav-group-label),
+  :global(.app-shell:has(.config-layout-active) .sidebar-customize-btn__label) {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -828,6 +835,10 @@ watch(
    藏侧边栏、去外壳内边距；这里藏卡片页头、主 tab 和卡片内边距，只留一个浮动胶囊
    用于退出，平时半透明，悬停或键盘聚焦时才完全显示，尽量不挡游戏。Esc 也能退出。
    全部是样式切换，iframe 不重新挂载，游戏状态不丢。 */
+.plugin-detail.plugin-detail--focus {
+  padding: 0;
+}
+
 .plugin-detail--focus > :deep(.el-card > .el-card__header) {
   display: none;
 }
@@ -1110,6 +1121,17 @@ watch(
   margin-left: auto;
 }
 
+.header-actions :deep(.el-button) {
+  max-width: 100%;
+}
+
+.header-actions :deep(.el-button > span) {
+  min-width: 0;
+  overflow-x: clip;
+  overflow-y: visible;
+  text-overflow: ellipsis;
+}
+
 .is-disabled {
   opacity: 0.5;
   cursor: not-allowed;
@@ -1153,6 +1175,16 @@ watch(
   color: var(--nk-warn);
   font-family: var(--nk-font-mono);
   letter-spacing: 0;
+}
+
+@media (max-width: 640px) {
+  .plugin-detail:not(.plugin-detail--focus) {
+    padding: var(--content-padding-compact);
+  }
+
+  .plugin-detail:not(.plugin-detail--focus) > :deep(.el-card) {
+    --el-card-padding: var(--nk-s-4);
+  }
 }
 
 </style>

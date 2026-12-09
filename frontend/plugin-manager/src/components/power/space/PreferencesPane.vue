@@ -1,39 +1,41 @@
 <template>
-  <section v-loading="loading" class="panel">
+  <section v-loading="loading" class="pref-pane nk-card">
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon class="block" />
-    <p class="muted">{{ t('power.space.preferences.hint') }}</p>
+    <header class="pref-pane__head">
+      <p class="pref-pane__hint">{{ t('power.space.preferences.hint') }}</p>
+    </header>
     <el-empty v-if="!loading && !preferences.length" :description="t('power.space.preferences.empty')" />
-    <table v-else class="rows">
-      <thead>
-        <tr>
-          <th>{{ t('power.space.preferences.text') }}</th>
-          <th>{{ t('power.space.preferences.kind') }}</th>
-          <th>{{ t('power.space.preferences.origin') }}</th>
-          <th>{{ t('power.space.preferences.active') }}</th>
-          <th />
-        </tr>
-      </thead>
-      <tbody>
-        <tr v-for="item in preferences" :key="item.id" :data-preference="item.id">
-          <td class="text">{{ item.text }}</td>
-          <td class="muted">{{ label('kinds', item.kind) }}</td>
-          <td class="muted">{{ label('origins', item.origin) }}</td>
-          <td>
-            <el-switch
-              :model-value="item.active"
-              :loading="busy === item.id"
-              :disabled="busy !== 0"
-              :aria-label="item.text"
-              @change="(value: string | number | boolean) => change(item, { active: value === true })"
-            />
-          </td>
-          <td class="act">
+    <ul v-else class="pref-list">
+      <li
+        v-for="item in preferences"
+        :key="item.id"
+        :data-preference="item.id"
+        class="pref-row"
+        :class="{ 'is-inactive': !item.active }"
+      >
+        <div class="pref-row__main">
+          <div class="pref-row__text">{{ item.text }}</div>
+          <div class="pref-row__meta">
+            <span>{{ label('kinds', item.kind) }}</span>
+            <span class="meta-sep" aria-hidden="true">·</span>
+            <span>{{ label('origins', item.origin) }}</span>
+          </div>
+        </div>
+        <div class="pref-row__controls">
+          <el-switch
+            :model-value="item.active"
+            :loading="busy === item.id"
+            :disabled="busy !== 0"
+            :aria-label="item.text"
+            @change="(value: string | number | boolean) => change(item, { active: value === true })"
+          />
+          <div class="pref-row__act">
             <el-button size="small" @click="edit(item)">{{ t('power.space.preferences.edit') }}</el-button>
-            <el-button size="small" type="danger" plain @click="askRemove(item)">{{ t('power.space.preferences.remove') }}</el-button>
-          </td>
-        </tr>
-      </tbody>
-    </table>
+            <el-button size="small" type="danger" @click="askRemove(item)">{{ t('power.space.preferences.remove') }}</el-button>
+          </div>
+        </div>
+      </li>
+    </ul>
 
     <el-dialog v-model="editing" :title="t('power.space.preferences.editTitle')" width="520px">
       <el-input v-model="draft" type="textarea" :autosize="{ minRows: 3, maxRows: 8 }" :aria-label="t('power.space.preferences.text')" data-testid="preference-text" />
@@ -44,7 +46,7 @@
     </el-dialog>
 
     <el-dialog v-model="removing" :title="t('power.space.preferences.removeTitle')" width="440px">
-      <p>{{ target?.text }}</p>
+      <p class="dialog-target">{{ target?.text }}</p>
       <p class="muted">{{ t('power.space.preferences.removeText') }}</p>
       <template #footer>
         <el-button text @click="removing = false">{{ t('common.cancel') }}</el-button>
@@ -144,13 +146,146 @@ onMounted(() => void load())
 </script>
 
 <style scoped>
-.panel { background: var(--nk-card); border: 1px solid var(--nk-card-edge); box-shadow: var(--nk-card-shadow); border-radius: var(--nk-r-card); padding: 18px 20px; }
-.muted { color: var(--nk-ink-2); font-size: var(--nk-fs-sm); line-height: 1.6; margin: 0; }
-.rows { width: 100%; border-collapse: collapse; margin-top: 12px; }
-.rows th, .rows td { text-align: left; padding: 10px 8px; border-top: 1px solid var(--nk-card-edge); vertical-align: middle; }
-.rows th { border-top: 0; font-weight: 500; font-size: var(--nk-fs-sm); color: var(--nk-ink-2); }
-.text { overflow-wrap: anywhere; }
-.act { text-align: right; white-space: nowrap; }
-.act .el-button + .el-button { margin-left: 6px; }
-.block { margin-bottom: 12px; }
+.pref-pane {
+  padding: var(--nk-s-5);
+}
+
+.pref-pane__head {
+  padding-bottom: var(--nk-s-4);
+}
+
+.pref-pane__hint {
+  margin: 0;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+  line-height: 1.6;
+}
+
+/* ── Settings-window .nk-kv toggle rows ── */
+.pref-list {
+  list-style: none;
+  margin: 0 calc(var(--nk-s-5) * -1);
+  padding: 0;
+  border-top: 1px solid var(--nk-line);
+}
+
+.pref-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-3) var(--nk-s-4);
+  padding: var(--nk-s-4) var(--nk-s-5);
+  transition: background-color var(--nk-t-fast) var(--nk-ease);
+}
+
+.pref-row + .pref-row {
+  border-top: 1px solid var(--nk-line);
+}
+
+.pref-row:hover {
+  background: var(--nk-primary-soft);
+}
+
+.pref-row__main {
+  flex: 1 1 240px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--nk-s-1);
+}
+
+.pref-row__text {
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-type-row-track);
+  color: var(--nk-ink);
+  overflow-wrap: anywhere;
+  transition: color var(--nk-t-fast) var(--nk-ease);
+}
+
+.pref-row.is-inactive .pref-row__text {
+  color: var(--nk-ink-2);
+}
+
+.pref-row__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--nk-s-2);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  color: var(--nk-ink-3);
+}
+
+.meta-sep {
+  color: var(--nk-ink-3);
+  user-select: none;
+}
+
+.pref-row__controls {
+  display: flex;
+  align-items: center;
+  gap: var(--nk-s-4);
+  flex-shrink: 0;
+}
+
+.pref-row__act {
+  display: flex;
+  align-items: center;
+  gap: var(--nk-s-2);
+}
+
+.pref-row__act .el-button + .el-button {
+  margin-left: 0;
+}
+
+.dialog-target {
+  margin: 0 0 var(--nk-s-2);
+  font: var(--nk-type-row);
+  color: var(--nk-ink);
+  overflow-wrap: anywhere;
+}
+
+.muted {
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+  line-height: 1.6;
+  margin: 0;
+}
+
+.block {
+  margin-bottom: var(--nk-s-3);
+}
+
+@media (max-width: 768px) {
+  .pref-pane {
+    padding: var(--nk-s-4);
+  }
+
+  .pref-list {
+    margin: 0 calc(var(--nk-s-4) * -1);
+  }
+
+  .pref-row {
+    flex-direction: column;
+    align-items: stretch;
+    padding: var(--nk-s-3) var(--nk-s-4);
+  }
+
+  .pref-row__main {
+    flex: 0 1 auto;
+  }
+
+  .pref-row__controls {
+    justify-content: space-between;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pref-row,
+  .pref-row__text {
+    transition: none;
+  }
+}
 </style>

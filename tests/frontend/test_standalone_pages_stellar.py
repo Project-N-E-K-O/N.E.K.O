@@ -955,7 +955,7 @@ def test_voice_identity_state_driven_nudge_guides_prepare_repair_and_clears_when
                 prepAfterAnim: getComputedStyle(prep, '::after').animationName,
                 repGuided: rep.classList.contains('is-guided-action') || rep.classList.contains('nk-nudge'),
                 noRemoteJargon: !guideNotes.includes('远程部署') && !guideNotes.includes('后端的主机'),
-                mentionsPrinciple: guideNotes.includes('识别原理'),
+                mentionsEnrollmentPrivacy: guideNotes.includes('录入与隐私') && !guideNotes.includes('识别原理'),
                 mentionsProcessingHost: guideNotes.includes('运行 N.E.K.O. 的电脑'),
             };
         }"""
@@ -967,7 +967,7 @@ def test_voice_identity_state_driven_nudge_guides_prepare_repair_and_clears_when
         "prepAfterAnim": "nk-nudge-twinkle",
         "repGuided": False,
         "noRemoteJargon": True,
-        "mentionsPrinciple": True,
+        "mentionsEnrollmentPrivacy": True,
         "mentionsProcessingHost": True,
     }
 
@@ -1324,6 +1324,8 @@ def test_small_buttons_follow_canonical_neko_ui_variants_and_hover_feedback(page
     }"""
     for page_key, items in cases:
         _mount_page(page, page_key, theme="light", viewport=(1180, 780))
+        if page_key == "voice_identity":
+            page.locator("#voice-identity-profile-manage > summary").click()
         assert page.evaluate("() => document.querySelectorAll('.nk-btn--danger-quiet').length") == 0
         for sel, expected_variant in items:
             loc = page.locator(sel).first
@@ -3488,6 +3490,7 @@ def test_voice_identity_runtime_off_does_not_guide_trial_setup(page: Page) -> No
             obs.observe(msgEl, { childList: true, characterData: true, subtree: true });
         }"""
     )
+    page.locator("#voice-identity-resource-details > summary").click()
     page.locator("#voice-identity-prepare").click()
     page.wait_for_function(
         "() => Boolean(document.getElementById('voice-identity-resource-complete')?.open)",
@@ -4278,6 +4281,410 @@ def test_voice_identity_star_title_paw_stepper_clean_enrollment_and_factory_cont
         "step2ShowsNumber": True,
         "eyebrowHidden": True,
         "stepBodyHidden": True,
+    }
+
+
+@pytest.mark.frontend
+def test_voice_identity_flow_narrative_hairlines_and_maintenance_tucking(page: Page) -> None:
+    """Verify 1.2 /voice_identity Option A flow rework & Owner Round 2 #6.5:
+    1) Un-enrolled + healthy resources: maintenance buttons tuck into <details>, mic trial panel
+       auto-opens with the sole .nk-nudge on #voice-identity-test, wake download stays hidden while off,
+       and zero nested bordered boxes live inside .resource-card.
+    2) Enrolled + healthy resources: mic trial starts collapsed while #voice-identity-input-settings
+       stays reachable in header, optional missing wake_model is not painted danger red, zero nudges
+       at rest, and clicking #voice-identity-reenroll expands mic trial and nudges #voice-identity-test.
+    3) Missing required model: repair button surfaces in primary slot with sole .nk-nudge, mic trial
+       stays hidden, and component list avoids repeating generic repair fallback on every row."""
+    healthy_with_optional_wake_missing = {
+        "can_enroll": True,
+        "wake_enabled": False,
+        "wake_configured": False,
+        "resources": {
+            "campp": {"required": True, "state": "ready"},
+            "silero": {"required": True, "state": "ready"},
+            "noise_reduction": {"required": True, "state": "ready"},
+            "wake_model": {"required": False, "state": "missing", "reason": "WAKE_WORD_MODEL_MISSING"},
+            "wake_runtime": {"required": False, "state": "ready"},
+        },
+    }
+
+    # 1. Un-enrolled + healthy resources
+    _mount_page(
+        page,
+        "voice_identity",
+        theme="light",
+        viewport=(1120, 860),
+        ready_selector="#voice-identity-enrollment:not([hidden])",
+        voice_status={
+            **VOICE_IDENTITY_STATUS,
+            "has_profile": False,
+            "requested_enabled": False,
+            "effective_enabled": False,
+            "effective_reason": "no_profile",
+        },
+        voice_resources=healthy_with_optional_wake_missing,
+    )
+    unenrolled = page.evaluate(
+        """() => {
+            const resourcesList = document.getElementById('voice-identity-resources');
+            const wakePanel = document.getElementById('voice-identity-wake-section');
+            const profileCard = document.getElementById('voice-identity-profile-controls');
+            const resCs = getComputedStyle(resourcesList);
+            const primarySlot = document.getElementById('voice-identity-resource-primary-slot');
+            const maintenanceSlot = document.getElementById('voice-identity-resource-maintenance-slot');
+            const actions = document.getElementById('voice-identity-resource-actions');
+            const inputSetup = document.getElementById('voice-identity-input-setup');
+            const closeBtn = document.getElementById('voice-identity-input-close');
+            const headerActions = closeBtn ? closeBtn.closest('.resource-header-actions') : null;
+            const wakeDlGroup = document.getElementById('voice-identity-wake-download-group');
+            const guideLead = document.querySelector('.voice-identity-guide-lead').textContent;
+            const nudges = Array.from(document.querySelectorAll('.nk-nudge')).map((n) => n.id);
+            return {
+                inputSetupVisible: Boolean(inputSetup && !inputSetup.hidden),
+                closeBtnVisibleSecondaryInHeader: Boolean(
+                    closeBtn && !closeBtn.hidden && closeBtn.classList.contains('nk-btn--secondary') && headerActions
+                ),
+                primarySlotHidden: Boolean(primarySlot && primarySlot.hidden),
+                actionsInMaintenance: Boolean(maintenanceSlot && actions && actions.parentElement === maintenanceSlot),
+                wakeInsideHiddenProfileCard: Boolean(profileCard && profileCard.hidden && profileCard.contains(wakePanel)),
+                wakeDownloadHidden: Boolean(wakeDlGroup && wakeDlGroup.hidden),
+                guideLeadClean: !guideLead.includes('附近其他声音'),
+                nudges,
+                noNestedResourcesBox: resCs.borderTopWidth === '0px' && resCs.backgroundColor === 'rgba(0, 0, 0, 0)',
+            };
+        }"""
+    )
+    assert unenrolled == {
+        "inputSetupVisible": True,
+        "closeBtnVisibleSecondaryInHeader": True,
+        "primarySlotHidden": True,
+        "actionsInMaintenance": True,
+        "wakeInsideHiddenProfileCard": True,
+        "wakeDownloadHidden": True,
+        "guideLeadClean": True,
+        "nudges": ["voice-identity-test"],
+        "noNestedResourcesBox": True,
+    }
+
+    # Clicking the in-place header collapse button smoothly collapses mic setup (no flex min-block-size snap jump)
+    # and swaps in-place to Microphone settings.
+    collapse_trace = page.evaluate(
+        """() => new Promise((resolve) => {
+            const setup = document.getElementById('voice-identity-input-setup');
+            const heights = [setup.getBoundingClientRect().height];
+            const t0 = performance.now();
+            document.getElementById('voice-identity-input-close').click();
+            const step = () => {
+                heights.push(setup.getBoundingClientRect().height);
+                if (performance.now() - t0 < 500) requestAnimationFrame(step);
+                else resolve({
+                    heights,
+                    inputSetupHidden: setup.hidden,
+                    closeBtnHidden: document.getElementById('voice-identity-input-close').hidden,
+                    settingsBtnVisible: !document.getElementById('voice-identity-input-settings').hidden,
+                });
+            };
+            requestAnimationFrame(step);
+        })"""
+    )
+    heights = collapse_trace["heights"]
+    assert heights[0] > 150 and heights[-1] == 0, f"unexpected collapse endpoints: {heights[:3]} ... {heights[-3:]}"
+    mid_heights = [h for h in heights if 10 < h < heights[0] - 40]
+    assert len(mid_heights) >= 3, f"mic setup snapped instead of smoothly interpolating block-size: {heights}"
+    assert collapse_trace["inputSetupHidden"] is True
+    assert collapse_trace["closeBtnHidden"] is True
+    assert collapse_trace["settingsBtnVisible"] is True
+
+    # 2. Enrolled + healthy resources (matching live desktop state)
+    _mount_page(
+        page,
+        "voice_identity",
+        theme="dark",
+        viewport=(1120, 860),
+        voice_resources=healthy_with_optional_wake_missing,
+    )
+    enrolled = page.evaluate(
+        """() => {
+            const dangerColor = getComputedStyle(document.documentElement).getPropertyValue('--nk-danger').trim();
+            const probe = document.createElement('span');
+            probe.style.color = dangerColor;
+            document.body.appendChild(probe);
+            const dangerRgb = getComputedStyle(probe).color;
+            probe.remove();
+            const optionalItem = document.querySelector('#voice-identity-resources li[data-required="false"][data-state="missing"]');
+            const wakePanel = document.getElementById('voice-identity-wake-section');
+            const wakeCs = getComputedStyle(wakePanel);
+            const profileCard = document.getElementById('voice-identity-profile-controls');
+            const profileManage = document.getElementById('voice-identity-profile-manage');
+            return {
+                inputSetupHidden: document.getElementById('voice-identity-input-setup').hidden,
+                inputSettingsVisible: !document.getElementById('voice-identity-input-settings').hidden,
+                primarySlotHidden: document.getElementById('voice-identity-resource-primary-slot').hidden,
+                profileManageCollapsed: Boolean(profileManage && !profileManage.hidden && !profileManage.open),
+                reenrollEnabled: !document.getElementById('voice-identity-reenroll').disabled,
+                nudges: Array.from(document.querySelectorAll('.nk-nudge')).map((n) => n.id),
+                optionalWakeNotDangerRed: Boolean(optionalItem && getComputedStyle(optionalItem).color !== dangerRgb),
+                wakeVisibleInProfileHairlineOnly: Boolean(
+                    profileCard && !profileCard.hidden && profileCard.contains(wakePanel)
+                    && wakeCs.borderLeftWidth === '0px'
+                    && wakeCs.borderRightWidth === '0px'
+                    && wakeCs.borderBottomWidth === '0px'
+                    && wakeCs.borderTopWidth === '1px'
+                    && wakeCs.backgroundColor === 'rgba(0, 0, 0, 0)'
+                ),
+            };
+        }"""
+    )
+    assert enrolled == {
+        "inputSetupHidden": True,
+        "inputSettingsVisible": True,
+        "primarySlotHidden": True,
+        "profileManageCollapsed": True,
+        "reenrollEnabled": True,
+        "nudges": [],
+        "optionalWakeNotDangerRed": True,
+        "wakeVisibleInProfileHairlineOnly": True,
+    }
+
+    # Expand folded manage section, then click "重新录入" while trial not yet done: opens mic setup and nudges test.
+    page.locator("#voice-identity-profile-manage > summary").click()
+    page.locator("#voice-identity-reenroll").click()
+    after_reenroll_click = page.evaluate(
+        """() => ({
+            inputSetupVisible: !document.getElementById('voice-identity-input-setup').hidden,
+            nudges: Array.from(document.querySelectorAll('.nk-nudge')).map((n) => n.id),
+            enrollmentHidden: document.getElementById('voice-identity-enrollment').hidden,
+        })"""
+    )
+    assert after_reenroll_click == {
+        "inputSetupVisible": True,
+        "nudges": ["voice-identity-test"],
+        "enrollmentHidden": True,
+    }
+
+    # 2b. Enrolled + wake enabled with missing downloadable wake model: honest "not active yet" copy + sole download nudge.
+    _mount_page(
+        page,
+        "voice_identity",
+        theme="dark",
+        viewport=(1120, 860),
+        voice_resources={
+            "can_enroll": True,
+            "wake_enabled": True,
+            "wake_configured": False,
+            "resources": {
+                "campp": {"required": True, "state": "ready"},
+                "silero": {"required": True, "state": "ready"},
+                "noise_reduction": {"required": True, "state": "ready"},
+                "wake_model": {"required": True, "state": "missing", "reason": "WAKE_WORD_MODEL_MISSING"},
+                "wake_runtime": {"required": True, "state": "ready"},
+            },
+        },
+    )
+    wake_pending = page.evaluate(
+        """() => {
+            const summary = document.getElementById('voice-identity-wake-summary').textContent;
+            const dlBtn = document.getElementById('voice-identity-download');
+            const card = document.getElementById('voice-identity-resource-card');
+            return {
+                honestNotActiveCopy: summary.includes('尚未生效') && !summary.includes('已启用'),
+                downloadPrimaryNudge: dlBtn.classList.contains('nk-btn--primary') && dlBtn.classList.contains('nk-nudge'),
+                nextAction: card.getAttribute('data-next-action'),
+                nudges: Array.from(document.querySelectorAll('.nk-nudge')).map((n) => n.id),
+            };
+        }"""
+    )
+    assert wake_pending == {
+        "honestNotActiveCopy": True,
+        "downloadPrimaryNudge": True,
+        "nextAction": "wake-download",
+        "nudges": ["voice-identity-download"],
+    }
+
+    # 3. Missing required models (un-enrolled): repair surfaces in primary slot, no mic setup, no repeated generic repair text
+    _mount_page(
+        page,
+        "voice_identity",
+        theme="light",
+        viewport=(1120, 860),
+        ready_selector="#voice-identity-enrollment:not([hidden])",
+        voice_status={
+            **VOICE_IDENTITY_STATUS,
+            "has_profile": False,
+            "requested_enabled": False,
+            "effective_enabled": False,
+            "effective_reason": "no_profile",
+        },
+        voice_resources={
+            "can_enroll": False,
+            "wake_enabled": True,
+            "wake_configured": False,
+            "resources": {
+                "campp": {"required": True, "state": "missing", "reason": "UNKNOWN_CUSTOM_REASON"},
+                "silero": {"required": True, "state": "missing"},
+                "noise_reduction": {"required": True, "state": "ready"},
+                "wake_model": {"required": True, "state": "missing", "reason": "WAKE_WORD_MODEL_MISSING"},
+                "wake_runtime": {"required": True, "state": "missing", "reason": "WAKE_WORD_RUNTIME_MISSING"},
+            },
+        },
+    )
+    broken = page.evaluate(
+        """() => {
+            const items = Array.from(document.querySelectorAll('#voice-identity-resources li')).map((li) => li.textContent);
+            const startHint = document.getElementById('voice-identity-start-hint');
+            const dlGroup = document.getElementById('voice-identity-wake-download-group');
+            const dlHelp = document.getElementById('voice-identity-download-help');
+            return {
+                primarySlotVisible: !document.getElementById('voice-identity-resource-primary-slot').hidden,
+                inputSetupHidden: document.getElementById('voice-identity-input-setup').hidden,
+                nudges: Array.from(document.querySelectorAll('.nk-nudge')).map((n) => n.id),
+                startHintNotAskingTrial: !startHint.textContent.includes('试录'),
+                startHintDeduped: startHint.classList.contains('is-duplicate-hint'),
+                noGenericRepairSpamInList: items.every((txt) => !txt.includes('需重新检查或修复')),
+                wakeDownloadVisibleWhenEnabled: !dlGroup.hidden && !dlHelp.hidden && dlHelp.textContent.includes('运行组件'),
+            };
+        }"""
+    )
+    assert broken == {
+        "primarySlotVisible": True,
+        "inputSetupHidden": True,
+        "nudges": ["voice-identity-repair"],
+        "startHintNotAskingTrial": True,
+        "startHintDeduped": True,
+        "noGenericRepairSpamInList": True,
+        "wakeDownloadVisibleWhenEnabled": True,
+    }
+
+    # 4. Enrolled + voice activation OFF + wake components ready: no CSS order override and wake summary stays accurate
+    _mount_page(
+        page,
+        "voice_identity",
+        theme="light",
+        viewport=(1120, 860),
+        voice_status={
+            **VOICE_IDENTITY_STATUS,
+            "has_profile": True,
+            "requested_enabled": False,
+            "effective_enabled": False,
+            "effective_reason": "disabled",
+        },
+        voice_resources={
+            "can_enroll": True,
+            "wake_enabled": True,
+            "wake_configured": True,
+            "resources": {
+                "campp": {"required": True, "state": "ready"},
+                "silero": {"required": True, "state": "ready"},
+                "noise_reduction": {"required": True, "state": "ready"},
+                "wake_model": {"required": True, "state": "ready"},
+                "wake_runtime": {"required": True, "state": "ready"},
+            },
+        },
+    )
+    wake_ready_while_disabled = page.evaluate(
+        """() => {
+            const wakeSummary = document.getElementById('voice-identity-wake-summary').textContent;
+            const cards = Array.from(document.querySelectorAll('.voice-identity-content > section'));
+            const cssOrders = cards.map((el) => getComputedStyle(el).order);
+            return {
+                wakeSummaryQualified: wakeSummary.includes('已就绪') && wakeSummary.includes('开启声纹激活时生效'),
+                noCssOrderOverride: cssOrders.every((v) => v === '0'),
+            };
+        }"""
+    )
+    assert wake_ready_while_disabled == {
+        "wakeSummaryQualified": True,
+        "noCssOrderOverride": True,
+    }
+
+    # 5. Keyboard focus preservation when resource check succeeds and moves actions into collapsed <details>,
+    # plus remote-host audio disclosure preserved in privacyBody.
+    resources_ready = {"value": False}
+
+    def handle_resources(route) -> None:
+        ready = resources_ready["value"]
+        route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps(
+                {
+                    "can_enroll": ready,
+                    "wake_enabled": False,
+                    "wake_configured": False,
+                    "resources": {
+                        "campp": {"required": True, "state": "ready" if ready else "unchecked"},
+                        "silero": {"required": True, "state": "ready"},
+                        "noise_reduction": {"required": True, "state": "ready"},
+                        "wake_model": {"required": False, "state": "missing"},
+                        "wake_runtime": {"required": False, "state": "ready"},
+                    },
+                }
+            ),
+        )
+
+    def handle_ops(route) -> None:
+        url = route.request.url
+        if url.endswith("/resources/operations"):
+            route.fulfill(status=200, content_type="application/json", body=json.dumps({"operation_id": "op-focus-1"}))
+            return
+        if url.endswith("/start"):
+            route.fulfill(status=200, content_type="application/json", body=json.dumps({"state": "running"}))
+            return
+        resources_ready["value"] = True
+        route.fulfill(status=200, content_type="application/json", body=json.dumps({"state": "succeeded", "progress": 1}))
+
+    _mount_page(
+        page,
+        "voice_identity",
+        theme="light",
+        viewport=(1120, 860),
+        voice_status=VOICE_IDENTITY_STATUS,
+        voice_resources={
+            "can_enroll": False,
+            "wake_enabled": False,
+            "wake_configured": False,
+            "resources": {
+                "campp": {"required": True, "state": "unchecked"},
+                "silero": {"required": True, "state": "ready"},
+                "noise_reduction": {"required": True, "state": "ready"},
+                "wake_model": {"required": False, "state": "missing"},
+                "wake_runtime": {"required": False, "state": "ready"},
+            },
+        },
+    )
+    page.route("**/api/voice-identity/resources", handle_resources)
+    page.route("**/api/voice-identity/resources/operations**", handle_ops)
+
+    page.locator("#voice-identity-prepare").focus()
+    page.keyboard.press("Enter")
+    page.wait_for_function("() => Boolean(document.getElementById('voice-identity-resource-complete')?.open)", timeout=5000)
+    page.keyboard.press("Enter")
+    page.wait_for_function("() => !document.getElementById('voice-identity-resource-complete')?.open", timeout=3000)
+
+    focus_and_privacy = page.evaluate(
+        """() => {
+            const details = document.getElementById('voice-identity-resource-details');
+            const summary = details ? details.querySelector('summary') : null;
+            const actions = document.getElementById('voice-identity-resource-actions');
+            const maintenanceSlot = document.getElementById('voice-identity-resource-maintenance-slot');
+            const guideLead = document.querySelector('.voice-identity-guide-lead').textContent;
+            return {
+                detailsCollapsed: Boolean(details && !details.open),
+                actionsInMaintenance: Boolean(actions && maintenanceSlot && actions.parentElement === maintenanceSlot),
+                focusNotBody: document.activeElement !== document.body,
+                focusOnSummary: document.activeElement === summary,
+                privacyRemoteHostKept: guideLead.includes('另一台电脑'),
+                privacyNoNearbyVoices: !guideLead.includes('附近其他声音'),
+            };
+        }"""
+    )
+    assert focus_and_privacy == {
+        "detailsCollapsed": True,
+        "actionsInMaintenance": True,
+        "focusNotBody": True,
+        "focusOnSummary": True,
+        "privacyRemoteHostKept": True,
+        "privacyNoNearbyVoices": True,
     }
 
 

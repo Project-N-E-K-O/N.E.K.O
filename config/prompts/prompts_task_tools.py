@@ -41,14 +41,14 @@ DISPATCH_TOOL_DESCRIPTION = {
 }
 
 DISPATCH_TOOL_TASK_DESCRIPTION = {
-    'zh': '一句话说清要办什么。',
-    'zh-TW': '一句話說清楚要辦什麼。',
-    'en': 'One sentence saying what to do.',
-    'ja': '何をするかを一文で。',
-    'ko': '무엇을 할지 한 문장으로.',
-    'ru': 'Одно предложение: что сделать.',
-    'es': 'Una frase que diga qué hacer.',
-    'pt': 'Uma frase dizendo o que fazer.',
+    'zh': '单项任务及其原交付要求。',
+    'zh-TW': '單項任務及其原交付要求。',
+    'en': 'One task; keep its delivery wording.',
+    'ja': '一件の用件と納品条件。',
+    'ko': '한 작업과 원래 전달 조건.',
+    'ru': 'Одна задача с условиями сдачи.',
+    'es': 'Una tarea con su entrega solicitada.',
+    'pt': 'Uma tarefa com sua entrega pedida.',
 }
 
 QUERY_TOOL_DESCRIPTION = {

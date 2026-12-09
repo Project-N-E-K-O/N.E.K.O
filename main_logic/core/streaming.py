@@ -989,6 +989,7 @@ class StreamingMixin:
                             request_id=text_request_id,
                         )
                         reply_turn.observation_input_id = message.get("_conversation_input_id")
+                        reply_turn.user_input_text = record_data if is_chat_input_source(message_source) else ""
                         reply_turn.observation_audio_expected = bool(self.use_tts)
                         reply_turn.observation_origin = {
                             "kind": "user_interaction" if is_chat_input_source(message_source) else "system",

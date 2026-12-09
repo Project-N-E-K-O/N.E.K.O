@@ -2,10 +2,10 @@
 
 Two orthogonal axes:
 
-* ``visibility``  – list of channels the user sees the plugin's parts on,
-  rendered **verbatim**.  Empty list means the user does not see the parts
-  themselves; if AI also responds (``ai_behavior="respond"``) the user only
-  sees AI's reply.  Allowed values: ``"chat"``, ``"hud"``.
+* ``visibility``  – list of channels that display the plugin's parts using
+  their own formatting. An empty list hides the parts from the user, who
+  may still see the AI's reply (``ai_behavior="respond"``).
+  Allowed values: ``"chat"``, ``"hud"``.
 * ``ai_behavior`` – how the LLM treats the parts:
 
     - ``"respond"`` – feed parts into LLM context AND trigger an immediate
@@ -16,8 +16,8 @@ Two orthogonal axes:
       turn.  AI sees them and may bring them up naturally on the next user
       turn.  Equivalent to the legacy ``delivery="passive"``.
     - ``"blind"``   – do NOT feed parts to the LLM at all.  The parts
-      either render verbatim (``visibility`` includes ``"chat"`` or
-      ``"hud"``) or trigger pure infrastructure actions (e.g. media
+      can appear on the selected surfaces (``"chat"`` and/or ``"hud"``)
+      or trigger pure infrastructure actions (e.g. media
       allowlist updates).  Equivalent to the legacy ``delivery="silent"``
       / ``reply=False`` for HUD-only notifications, and to the legacy
       ``message_type="music_play_url"`` / ``"music_allowlist_add"`` for

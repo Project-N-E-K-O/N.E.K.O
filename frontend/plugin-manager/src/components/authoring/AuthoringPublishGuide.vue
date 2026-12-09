@@ -3,7 +3,7 @@
     <p class="authoring-guide__summary">{{ fill(page.summary) }}</p>
     <details class="authoring-guide__details" :open="open">
       <summary>
-        <el-icon><Reading /></el-icon>
+        <el-icon aria-hidden="true"><Reading /></el-icon>
         <span>{{ guide.labels.guide }}</span>
       </summary>
       <div class="authoring-guide__body">
@@ -46,9 +46,12 @@ import { openExternalUrl } from '@/utils/openExternal'
 
 /**
  * The beginner guide of one publish page: a summary that is always shown, and
- * the full explanation in a disclosure that starts open on the page to act on.
+ * the full explanation in a disclosure collapsed by default unless `open` is true.
  */
-const props = defineProps<{ pageId: PublishPageId; params: GuideParams; open: boolean }>()
+const props = withDefaults(
+  defineProps<{ pageId: PublishPageId; params: GuideParams; open?: boolean }>(),
+  { open: false },
+)
 const { locale, t } = useI18n()
 const guide = computed(() => publishGuide(locale.value))
 const page = computed(() => guide.value.pages[props.pageId])
@@ -64,55 +67,126 @@ function unsafeNote(id: GuideNoteId | undefined) {
 .authoring-guide {
   display: flex;
   flex-direction: column;
-  gap: var(--nk-s-1);
+  gap: var(--nk-s-2);
 }
+
 .authoring-guide__summary {
   margin: 0;
   color: var(--nk-ink-2);
-  line-height: 1.7;
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+  line-height: 1.65;
 }
+
+/* Flush disclosure tray (no nested card shadow) */
 .authoring-guide__details {
-  border: 1px solid var(--nk-card-edge);
   border-radius: var(--nk-r-ctl);
-  background: var(--nk-card);
+  background: var(--nk-surface-sunken);
 }
+
 .authoring-guide__details > summary {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px var(--nk-s-2);
+  gap: var(--nk-s-2);
+  padding: var(--nk-s-2) var(--nk-s-3);
+  border-radius: var(--nk-r-ctl);
   color: var(--nk-primary-ink);
+  font-size: var(--nk-fs-sm);
   font-weight: 500;
+  letter-spacing: var(--nk-type-hint-track);
   cursor: pointer;
+  list-style: none;
+  user-select: none;
+  transition: background-color var(--nk-t-fast) var(--nk-ease);
 }
+
+.authoring-guide__details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.authoring-guide__details > summary::after {
+  content: '';
+  margin-inline-start: auto;
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform var(--nk-t-base) var(--nk-ease);
+}
+
+.authoring-guide__details[open] > summary::after {
+  transform: rotate(45deg);
+}
+
+.authoring-guide__details > summary:hover {
+  background: var(--nk-primary-soft);
+}
+
+.authoring-guide__details > summary:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: -2px;
+}
+
 .authoring-guide__body {
   display: flex;
   flex-direction: column;
   gap: var(--nk-s-4);
-  padding: 0 var(--nk-s-4) var(--nk-s-4);
+  padding: var(--nk-s-2) var(--nk-s-4) var(--nk-s-4);
+  border-top: 1px solid var(--nk-line);
 }
+
 .authoring-guide__section {
   display: flex;
   flex-direction: column;
-  gap: var(--nk-s-1);
+  gap: 6px;
 }
+
 .authoring-guide__section h4 {
-  margin: var(--nk-s-1) 0 0;
+  margin: 0;
   font-size: var(--nk-fs-sm);
   font-weight: 500;
+  letter-spacing: var(--nk-type-hint-track);
   color: var(--nk-ink);
 }
+
 .authoring-guide__section p,
 .authoring-guide__section ol {
   margin: 0;
-  line-height: 1.7;
+  font-size: var(--nk-fs-sm);
+  line-height: 1.65;
+  color: var(--nk-ink-2);
 }
+
 .authoring-guide__section ol {
   padding-left: 1.4em;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
+
 .authoring-guide__links {
   display: flex;
   flex-wrap: wrap;
   gap: var(--nk-s-4);
+}
+
+.authoring-guide__links a {
+  color: var(--nk-primary-ink);
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.authoring-guide__links a:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .authoring-guide__details > summary,
+  .authoring-guide__details > summary::after {
+    transition: none;
+  }
 }
 </style>

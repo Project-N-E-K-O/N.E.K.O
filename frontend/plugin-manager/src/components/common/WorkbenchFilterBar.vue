@@ -1,6 +1,9 @@
 <template>
-  <div class="wb-filter-bar">
+  <div class="wb-filter-bar" :class="{ 'wb-filter-bar--inline': inline }">
     <div class="wb-filter-bar__skin" data-motion="skin" aria-hidden="true" />
+    <div v-if="$slots.leading" class="wb-filter-bar__leading">
+      <slot name="leading" />
+    </div>
     <div class="wb-filter-bar__controls">
       <div
         v-if="ruleGroups.length > 0"
@@ -92,7 +95,7 @@
         </div>
       </div>
     </div>
-    <!-- 分组筛选与视图切换属于同一个“筛选什么、怎么看”的块，共用这一块底色。 -->
+    <!-- 分组页签与视图切换紧贴底部细线，去除了厚灰外框与双重胶囊。 -->
     <div v-if="$slots.footer" class="wb-filter-bar__footer">
       <slot name="footer" />
     </div>
@@ -112,6 +115,7 @@ interface GuideIds {
 
 const props = withDefaults(defineProps<{
   filterText: string
+  inline?: boolean
   ruleGroups?: FilterRuleGroupDescriptor[]
   placeholder?: string
   /** Filter-rules 下拉触发按钮的文字。 */
@@ -122,6 +126,7 @@ const props = withDefaults(defineProps<{
   rulesHint?: string
   guideIds?: GuideIds
 }>(), {
+  inline: false,
   ruleGroups: () => [],
   placeholder: '',
   rulesTriggerLabel: '',
@@ -135,6 +140,7 @@ const emit = defineEmits<{
 }>()
 
 defineSlots<{
+  leading?: () => unknown
   footer?: () => unknown
 }>()
 
@@ -327,19 +333,18 @@ onBeforeUnmount(stopListeners)
 </script>
 
 <style scoped>
-/* A pale inset panel groups search, rules and the footer row on the workspace.
-   The surface lives on the skin, so the bar's width can animate under it. */
+/* 清爽单层筛选栏：去掉厚灰圆角壳，保留 skin 占位以兼容抽屉布局 FLIP 过渡。 */
 .wb-filter-bar {
   position: relative;
-  padding: 10px 14px;
+  padding: 2px 0 0;
 }
 
 .wb-filter-bar__skin {
   position: absolute;
   inset: 0;
-  background: var(--nk-surface-sunken);
-  border: 1px solid var(--nk-card-edge);
-  border-radius: var(--nk-r-ctl);
+  background: transparent;
+  border: 0;
+  border-radius: 0;
   pointer-events: none;
 }
 
@@ -351,7 +356,7 @@ onBeforeUnmount(stopListeners)
 .wb-filter-bar__controls {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
   width: 100%;
 }
@@ -359,10 +364,73 @@ onBeforeUnmount(stopListeners)
 .wb-filter-bar__footer {
   display: flex;
   justify-content: space-between;
-  align-items: center;
-  gap: 10px 12px;
+  align-items: flex-end;
+  gap: 6px 12px;
   flex-wrap: wrap;
-  margin-top: 10px;
+  margin-top: 8px;
+  border-bottom: 1px solid var(--nk-line);
+}
+
+/* 单行内联态（插件主工作台）：左侧分组页签、右侧规则与筛选框、最右布局切换同处一行，窄屏自动折行。 */
+.wb-filter-bar--inline {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 2px 0 0;
+}
+
+.wb-filter-bar--inline .wb-filter-bar__leading {
+  display: flex;
+  align-items: flex-end;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.wb-filter-bar--inline .wb-filter-bar__controls {
+  flex: 1 1 136px;
+  width: auto;
+  min-width: 0;
+  max-width: 360px;
+  flex-wrap: nowrap;
+  gap: 6px;
+  margin-left: auto;
+  padding-bottom: 6px;
+}
+
+.wb-filter-bar--inline .wb-filter-bar__rules-trigger {
+  padding: 0 6px;
+  gap: 4px;
+}
+
+.wb-filter-bar--inline .wb-filter-bar__input-slot {
+  flex: 1 1 60px;
+  min-width: 56px;
+}
+
+.wb-filter-bar--inline .wb-filter-bar__input :deep(.el-input__wrapper) {
+  padding: 1px 8px;
+}
+
+.wb-filter-bar--inline .wb-filter-bar__footer {
+  margin-top: 0;
+  flex: 0 0 auto;
+  border-bottom: 0;
+  padding-bottom: 4px;
+}
+
+@media (max-width: 760px) {
+  .wb-filter-bar--inline .wb-filter-bar__controls {
+    order: -1;
+    flex: 1 0 100%;
+    max-width: none;
+    margin-left: 0;
+    padding-bottom: 2px;
+  }
+
+  .wb-filter-bar--inline .wb-filter-bar__footer {
+    margin-left: auto;
+  }
 }
 
 .wb-filter-bar__input-slot {
@@ -399,35 +467,33 @@ onBeforeUnmount(stopListeners)
 .wb-filter-bar__rules-trigger {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 7px 14px;
-  border: var(--nk-stroke) solid var(--nk-edge);
-  border-radius: var(--nk-r-pill);
-  background: var(--nk-surface-2);
-  color: var(--nk-primary-ink-base);
+  gap: 5px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: var(--nk-r-row);
+  background: transparent;
+  color: var(--nk-ink-2);
   font-family: var(--nk-font);
   font-size: var(--nk-fs-sm);
   font-weight: 500;
-  letter-spacing: calc(var(--nk-ls, 1) * .08em);
+  letter-spacing: calc(var(--nk-ls, 1) * .06em);
   cursor: pointer;
   flex-shrink: 0;
   transition:
     background-color var(--nk-t-base) var(--nk-ease),
-    border-color var(--nk-t-base) var(--nk-ease),
     color var(--nk-t-base) var(--nk-ease),
-    filter var(--nk-t-base) var(--nk-ease),
-    transform var(--nk-t-fast) var(--nk-ease),
-    box-shadow var(--nk-t-base) var(--nk-ease);
+    transform var(--nk-t-fast) var(--nk-ease);
 }
 
 .wb-filter-bar__rules-trigger .el-icon {
-  font-size: 15px;
+  font-size: 14px;
 }
 
 .wb-filter-bar__rules-arrow {
   width: 12px;
   height: 12px;
-  margin-left: 2px;
+  margin-left: 1px;
   transition: transform var(--nk-t-base) var(--nk-ease);
 }
 
@@ -436,11 +502,8 @@ onBeforeUnmount(stopListeners)
 }
 
 .wb-filter-bar__rules-trigger:hover {
-  border-color: var(--nk-edge);
-  color: var(--nk-primary-ink-base);
-  background: var(--nk-secondary-hover-bg);
-  filter: var(--nk-hover);
-  box-shadow: var(--nk-hover-ring);
+  color: var(--nk-ink);
+  background: var(--nk-primary-soft);
 }
 
 .wb-filter-bar__rules-trigger:active {
@@ -448,17 +511,13 @@ onBeforeUnmount(stopListeners)
 }
 
 .wb-filter-bar__rules-trigger--active {
-  border-color: transparent;
   color: var(--nk-tonal-ink, var(--nk-primary-ink-base));
   background: var(--nk-primary-soft);
 }
 
 .wb-filter-bar__rules-trigger--active:hover {
-  border-color: transparent;
   color: var(--nk-tonal-hover-ink, var(--nk-tonal-ink, var(--nk-primary-ink-base)));
   background: var(--nk-tonal-hover-bg);
-  filter: var(--nk-tonal-hover-filter, var(--nk-hover));
-  box-shadow: var(--nk-hover-ring);
 }
 
 /* 下拉是 teleport 到 body 的，需要全局样式 */

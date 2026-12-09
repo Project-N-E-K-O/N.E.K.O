@@ -686,12 +686,6 @@ def clean_user_data_dir(tmp_path_factory):
     # app root unless a test explicitly mocks a blocked storage state.
     from utils.storage_policy import save_storage_policy
 
-    save_storage_policy(
-        None,
-        selected_root=cm.app_docs_dir,
-        anchor_root=cm.anchor_root,
-        selection_source="test",
-    )
     cm.save_root_state(cm.build_default_root_state())
     storage_migration_path = cm.local_state_dir / "storage_migration.json"
     if storage_migration_path.exists():
@@ -704,7 +698,9 @@ def clean_user_data_dir(tmp_path_factory):
     legacy_patcher.start()
     
     try:
-        yield tmp_path
+        with patch.object(cm, "_get_standard_data_directory_candidates", return_value=[tmp_path]):
+            save_storage_policy(cm, selected_root=cm.app_docs_dir, selection_source="test")
+            yield tmp_path
     finally:
         patcher.stop()
         legacy_patcher.stop()

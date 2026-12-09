@@ -494,6 +494,7 @@ class DshRuntime:
                 details=payload.get("details"),
                 delivery=payload.get("delivery"),
                 artifacts=payload.get("artifacts"),
+                create_pr=payload.get("create_pr") is True,
             ),
         )
 

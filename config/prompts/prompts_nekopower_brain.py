@@ -640,28 +640,58 @@ RECEIPT_TEXTS = {
 NO_CAPABILITY_REASONS = {
     'zh': {"disabled": "喵能力没有开", "not_installed": "没有装能办这件事的能力", "not_enabled": "相关的能力装了但没有开",
            "denied": "权限设置里禁止了", "no_match": "没有找到能办这件事的能力",
-           "stopped": "刚才已经全部叫停了"},
+           "stopped": "刚才已经全部叫停了", "pr_under_review": "这项任务的 PR 仍在等待评审，暂时无法接收补充指令",
+           "pr_delivery_new_task_only": "单次 PR 交付需要在派发新任务时指定。",
+           "pr_delivery_needs_task_agent": "以 PR 交付需要可用的使魔。",
+           "pr_delivery_unconfirmed": "这项任务的 PR 交付要求尚未确认。请单独重述任务，并在最后加「开个 PR」。"},
     'zh-TW': {"disabled": "喵能力沒有開", "not_installed": "沒有裝能辦這件事的能力", "not_enabled": "相關的能力裝了但沒有開",
               "denied": "權限設定裡禁止了", "no_match": "沒有找到能辦這件事的能力",
-              "stopped": "剛才已經全部叫停了"},
+              "stopped": "剛才已經全部叫停了", "pr_under_review": "這項任務的 PR 仍在等待審查，暫時無法接收補充指令",
+              "pr_delivery_new_task_only": "單次 PR 交付需要在派發新任務時指定。",
+              "pr_delivery_needs_task_agent": "以 PR 交付需要可用的使魔。",
+              "pr_delivery_unconfirmed": "這項任務的 PR 交付要求尚未確認。請單獨重述任務，並在最後加「開個 PR」。"},
     'en': {"disabled": "NekoPower is switched off", "not_installed": "nothing that can do this is installed",
            "not_enabled": "the capability is installed but switched off", "denied": "the permission settings forbid it",
-           "no_match": "no capability that can do this was found", "stopped": "everything was stopped just now"},
+           "no_match": "no capability that can do this was found", "stopped": "everything was stopped just now",
+           "pr_under_review": "this task's pull request is awaiting review, so it cannot take follow-up instructions yet",
+           "pr_delivery_new_task_only": "Choose PR delivery when dispatching a new task.",
+           "pr_delivery_needs_task_agent": "PR delivery needs an available familiar.",
+           "pr_delivery_unconfirmed": "PR delivery could not be confirmed for this task. Restate it separately and end with “open a PR”."},
     'ja': {"disabled": "にゃんパワーがオフになっています", "not_installed": "これができる能力が入っていません",
            "not_enabled": "能力は入っていますがオフになっています", "denied": "権限設定で禁止されています",
-           "no_match": "これができる能力が見つかりませんでした", "stopped": "たった今、すべて中止されました"},
+           "no_match": "これができる能力が見つかりませんでした", "stopped": "たった今、すべて中止されました",
+           "pr_under_review": "この用件のプルリクエストはレビュー待ちのため、まだ追加の指示を受け取れません",
+           "pr_delivery_new_task_only": "単発の PR 納品は、新しいタスクを依頼するときに指定してください。",
+           "pr_delivery_needs_task_agent": "PR で納品するには利用可能な使い魔が必要です。",
+           "pr_delivery_unconfirmed": "このタスクの PR 納品を確認できませんでした。タスクだけを改めて依頼し、最後に「PR を作成してください」と伝えてください。"},
     'ko': {"disabled": "냥파워가 꺼져 있습니다", "not_installed": "이 일을 할 수 있는 능력이 설치되어 있지 않습니다",
            "not_enabled": "능력이 설치되어 있지만 꺼져 있습니다", "denied": "권한 설정에서 금지되어 있습니다",
-           "no_match": "이 일을 할 수 있는 능력을 찾지 못했습니다", "stopped": "방금 모두 중지되었습니다"},
+           "no_match": "이 일을 할 수 있는 능력을 찾지 못했습니다", "stopped": "방금 모두 중지되었습니다",
+           "pr_under_review": "이 작업의 풀 리퀘스트가 리뷰 대기 중이라 아직 추가 지시를 받을 수 없습니다",
+           "pr_delivery_new_task_only": "한 작업의 PR 전달은 새 작업을 맡길 때 지정하세요.",
+           "pr_delivery_needs_task_agent": "PR로 전달하려면 사용 가능한 사역마가 필요합니다.",
+           "pr_delivery_unconfirmed": "이 작업의 PR 전달을 확인하지 못했습니다. 작업을 따로 요청하고 끝에 “PR을 열어 주세요”를 붙이세요."},
     'ru': {"disabled": "NekoPower выключен", "not_installed": "не установлено ничего, что может это сделать",
            "not_enabled": "возможность установлена, но выключена", "denied": "это запрещено настройками разрешений",
-           "no_match": "не найдено возможности, которая может это сделать", "stopped": "только что всё было остановлено"},
+           "no_match": "не найдено возможности, которая может это сделать", "stopped": "только что всё было остановлено",
+           "pr_under_review": "пул-реквест этой задачи ожидает проверки, поэтому пока нельзя добавить указания",
+           "pr_delivery_new_task_only": "Выбирайте передачу через пул-реквест при создании новой задачи.",
+           "pr_delivery_needs_task_agent": "Для передачи через пул-реквест нужен доступный фамильяр.",
+           "pr_delivery_unconfirmed": "Не удалось подтвердить сдачу этой задачи через пул-реквест. Повторите её отдельно и закончите словами «открой пул-реквест»."},
     'es': {"disabled": "NekoPower está apagado", "not_installed": "no hay instalado nada que pueda hacerlo",
            "not_enabled": "la capacidad está instalada pero apagada", "denied": "los permisos lo prohíben",
-           "no_match": "no se encontró ninguna capacidad que pueda hacerlo", "stopped": "se acaba de parar todo"},
+           "no_match": "no se encontró ninguna capacidad que pueda hacerlo", "stopped": "se acaba de parar todo",
+           "pr_under_review": "el PR de esta tarea está pendiente de revisión y aún no admite instrucciones adicionales",
+           "pr_delivery_new_task_only": "Elige la entrega mediante PR al encargar una tarea nueva.",
+           "pr_delivery_needs_task_agent": "Para entregar mediante PR se necesita un familiar disponible.",
+           "pr_delivery_unconfirmed": "No se pudo confirmar la entrega por PR. Pide esa tarea por separado y termina con «abre un PR»."},
     'pt': {"disabled": "o NekoPower está desligado", "not_installed": "não há nada instalado que consiga fazer isso",
            "not_enabled": "a capacidade está instalada, mas desligada", "denied": "as permissões proíbem",
-           "no_match": "nenhuma capacidade que consiga fazer isso foi encontrada", "stopped": "tudo acabou de ser parado"},
+           "no_match": "nenhuma capacidade que consiga fazer isso foi encontrada", "stopped": "tudo acabou de ser parado",
+           "pr_under_review": "o PR desta tarefa está aguardando revisão, por isso ainda não pode receber novas instruções",
+           "pr_delivery_new_task_only": "Escolha a entrega por PR ao delegar uma nova tarefa.",
+           "pr_delivery_needs_task_agent": "A entrega por PR precisa de um familiar disponível.",
+           "pr_delivery_unconfirmed": "Não foi possível confirmar a entrega desta tarefa por PR. Peça a tarefa separadamente e termine com “abra um PR”."},
 }
 
 QUERY_TEXTS = {
@@ -2142,6 +2172,7 @@ PERMISSION_CATEGORY_TEXTS = {
            "keyboard_mouse": "操作键盘和鼠标", "browser": "操作浏览器", "headless_browser": "使用无头浏览器", "browser_reopen": "重新打开浏览器（之前开的那个被关掉了）", "space_command": "运行命令 {detail}（这条命令会碰到使魔的长期记忆文件）", "dsh_plugin_add": "运行命令 {detail}（会让 dsh 加载插件：插件在 dsh 里拥有全部权限，没有沙箱）", "mcp_server": "使用 MCP 服务 {detail}",
            "managed_delivery_arguments": "传递任务输入 {detail}", "managed_delivery_result": "交付任务结果 {detail}",
            "managed_delivery_value": "交付给程序的结果 {detail}", "managed_delivery_content": "交付给模型看的内容 {detail}",
+           "github_pr": "为 {detail} 创建 GitHub 草稿 PR",
            "usage_limit": "再用约 {more} token 接着办，用到了会再问一次（这件事已经用了 {used} token，到了一件事的用量上限）",
            
            
@@ -2163,6 +2194,7 @@ PERMISSION_CATEGORY_TEXTS = {
               "keyboard_mouse": "操作鍵盤和滑鼠", "browser": "操作瀏覽器", "headless_browser": "使用無頭瀏覽器", "browser_reopen": "重新開啟瀏覽器（之前開的那個被關掉了）", "space_command": "執行命令 {detail}（這條命令會碰到使魔的長期記憶檔案）", "dsh_plugin_add": "執行命令 {detail}（會讓 dsh 載入外掛：外掛在 dsh 裡擁有全部權限，沒有沙箱）", "mcp_server": "使用 MCP 服務 {detail}",
               "managed_delivery_arguments": "傳遞工作輸入 {detail}", "managed_delivery_result": "交付工作結果 {detail}",
               "managed_delivery_value": "交付給程式的結果 {detail}", "managed_delivery_content": "交付給模型看的內容 {detail}",
+              "github_pr": "為 {detail} 建立 GitHub 草稿 PR",
               "usage_limit": "再用約 {more} token 接著辦，用到了會再問一次（這件事已經用了 {used} token，到了一件事的用量上限）",
               
               
@@ -2187,6 +2219,7 @@ PERMISSION_CATEGORY_TEXTS = {
            "space_command": "run the command {detail}, which touches the familiars' long-term memory files", "dsh_plugin_add": "run the command {detail}, which lets dsh load a plugin: it runs inside dsh with all its rights, no sandbox",
            "managed_delivery_arguments": "send task input {detail}", "managed_delivery_result": "deliver a task result {detail}",
            "managed_delivery_value": "deliver a result to the program {detail}", "managed_delivery_content": "deliver content to the model {detail}",
+           "github_pr": "open a draft GitHub pull request for {detail}",
            "usage_limit": "go on with about {more} more tokens, after which it asks again (it has used {used} tokens, the limit set for one task)",
            "mcp_server": "use the MCP server {detail}", 
            
@@ -2209,6 +2242,7 @@ PERMISSION_CATEGORY_TEXTS = {
            "keyboard_mouse": "キーボードとマウスの操作", "browser": "ブラウザの操作", "headless_browser": "ヘッドレスブラウザの使用", "browser_reopen": "ブラウザをもう一度開くこと（開いていたブラウザは閉じられました）", "space_command": "コマンド {detail} の実行（このコマンドは使い魔の長期記憶ファイルに触れます）", "dsh_plugin_add": "コマンド {detail} の実行（dsh にプラグインを読み込ませます：dsh 内で全権限を持ち、サンドボックスなし）", "mcp_server": "MCP サーバー {detail} の利用",
            "managed_delivery_arguments": "作業の入力を渡す {detail}", "managed_delivery_result": "作業の結果を渡す {detail}",
            "managed_delivery_value": "プログラムに結果を渡す {detail}", "managed_delivery_content": "モデルに内容を渡す {detail}",
+           "github_pr": "{detail} に GitHub のドラフト PR を作成する",
            "usage_limit": "さらに約 {more} token を使って続けること（使い切ったらもう一度確認します。この用件はすでに {used} token を使い、1 件あたりの使用量の上限に達しました）",
            
            
@@ -2231,6 +2265,7 @@ PERMISSION_CATEGORY_TEXTS = {
            "keyboard_mouse": "키보드와 마우스 조작", "browser": "브라우저 조작", "headless_browser": "헤드리스 브라우저 사용", "browser_reopen": "브라우저 다시 열기(열려 있던 브라우저가 닫혔습니다)", "space_command": "명령 {detail} 실행(이 명령은 사역마의 장기 기억 파일을 건드립니다)", "dsh_plugin_add": "명령 {detail} 실행(dsh가 플러그인을 불러오게 함: dsh 안에서 모든 권한을 가지며 샌드박스 없음)", "mcp_server": "MCP 서버 {detail} 사용",
            "managed_delivery_arguments": "작업 입력 전달 {detail}", "managed_delivery_result": "작업 결과 전달 {detail}",
            "managed_delivery_value": "프로그램에 결과 전달 {detail}", "managed_delivery_content": "모델에 내용 전달 {detail}",
+           "github_pr": "{detail}에 GitHub 초안 PR 만들기",
            "usage_limit": "약 {more} token을 더 써서 계속하기(다 쓰면 다시 묻습니다. 이 일은 이미 {used} token을 써서 한 건의 사용량 한도에 이르렀습니다)",
            
            
@@ -2255,6 +2290,7 @@ PERMISSION_CATEGORY_TEXTS = {
            "space_command": "выполнить команду {detail}, которая затрагивает файлы долговременной памяти фамильяров", "dsh_plugin_add": "выполнить команду {detail}, после которой dsh загрузит плагин: он работает внутри dsh со всеми его правами, без песочницы",
            "managed_delivery_arguments": "передать входные данные задачи {detail}", "managed_delivery_result": "передать результат задачи {detail}",
            "managed_delivery_value": "передать результат программе {detail}", "managed_delivery_content": "передать данные модели {detail}",
+           "github_pr": "создать черновик пул-реквеста в GitHub для {detail}",
            "usage_limit": "продолжить, израсходовав ещё около {more} токенов, после чего будет новый запрос (на задачу уже ушло {used} токенов, это предел для одной задачи)",
            "mcp_server": "использовать MCP-сервер {detail}", 
            
@@ -2280,6 +2316,7 @@ PERMISSION_CATEGORY_TEXTS = {
            "space_command": "ejecutar el comando {detail}, que toca los archivos de memoria a largo plazo de los familiares", "dsh_plugin_add": "ejecutar el comando {detail}, que hace que dsh cargue un plugin: corre dentro de dsh con todos sus permisos, sin sandbox",
            "managed_delivery_arguments": "enviar los datos de entrada de la tarea {detail}", "managed_delivery_result": "entregar el resultado de la tarea {detail}",
            "managed_delivery_value": "entregar el resultado al programa {detail}", "managed_delivery_content": "entregar contenido al modelo {detail}",
+           "github_pr": "abrir un PR en borrador en GitHub para {detail}",
            "usage_limit": "seguir gastando unos {more} tokens más, tras lo cual volverá a preguntar (ya ha gastado {used} tokens, el límite fijado para una tarea)",
            "mcp_server": "usar el servidor MCP {detail}", 
            
@@ -2305,6 +2342,7 @@ PERMISSION_CATEGORY_TEXTS = {
            "space_command": "executar o comando {detail}, que mexe nos arquivos de memória de longo prazo dos familiares", "dsh_plugin_add": "executar o comando {detail}, que faz o dsh carregar um plugin: roda dentro do dsh com todas as permissões, sem sandbox",
            "managed_delivery_arguments": "enviar os dados de entrada da tarefa {detail}", "managed_delivery_result": "entregar o resultado da tarefa {detail}",
            "managed_delivery_value": "entregar o resultado ao programa {detail}", "managed_delivery_content": "entregar conteúdo ao modelo {detail}",
+           "github_pr": "abrir um PR em rascunho no GitHub para {detail}",
            "usage_limit": "continuar gastando cerca de mais {more} tokens, e depois perguntará de novo (já gastou {used} tokens, o limite definido para uma tarefa)",
            "mcp_server": "usar o servidor MCP {detail}", 
            
@@ -2486,6 +2524,13 @@ TASK_AGENT_BRIEF_GATEWAY_NOTE = (
 # The message that opens a commission in a task agent's session: what was
 # dispatched, what the user said, how the user wants such things done, what
 # was picked for it. Put together by ``TaskAgentManager._opening``.
+TASK_AGENT_COMMISSION_PR_DELIVERY = (
+    "The user's delivery choice for this task is a GitHub pull request. "
+    "Make and test the changes in the assigned worktree, then report when they are ready. "
+    "The host pushes and opens the draft pull request after the user confirms in the worktree card. "
+    "Leave the push and pull request creation to the host."
+)
+
 TASK_AGENT_COMMISSION_TEMPLATE = (
     "Commission {commission_id}\n"
     "{dispatch_text}\n"
@@ -2521,6 +2566,12 @@ TASK_AGENT_COMMISSION_CONTINUES = (
 TASK_AGENT_COMMISSION_CONTINUES_CLEARED = (
     "This follows up an earlier commission, \"{title}\". What was said while it was worked on is no "
     "longer kept; the files it left are where they were. What came of it then: {result}"
+)
+
+TASK_AGENT_COMMISSION_CONTINUES_IN_OTHER_SESSION = (
+    "This follows up the earlier commission \"{title}\", worked on in session {session_id}. "
+    "What came of it: {result}\n"
+    "Use read_session with that session ID if you need its record."
 )
 
 TASK_AGENT_COMMISSION_CANDIDATES_HEADER = (
@@ -3231,6 +3282,9 @@ TREE_LANDED_BRANCH_NO_FILES = "Committed to branch {branch} ({commit})."
 TREE_LANDED_PR = "Pushed branch {branch} (pull request {pr_url}): {files}."
 # Rendered with str.format (branch, pr_url).
 TREE_LANDED_PR_NO_FILES = "Pushed branch {branch} (pull request {pr_url})."
+TREE_PR_MERGED = "{delivery} GitHub reports that the pull request was merged."
+TREE_PR_CLOSED = "Pull request {pr_url} was closed without merging."
+TREE_PR_STOPPED_WAITING = "Stopped tracking pull request {pr_url}. The worktree was kept."
 # Rendered with str.format (files, path).
 TREE_LANDED_SKIPPED = (
     "Not merged, being too large or a repository of their own: {files}. They are kept in {path}, "
@@ -3270,7 +3324,7 @@ TREE_HELD = (
     "say in your report that it waits for the user's word."
 )
 TREE_HELD_FOR_PR = (
-    "The work is done. Its changes wait in {path} for the user to confirm creation of a draft pull request. "
+    "The work is done. Its changes wait in {path} for the user to confirm delivery to GitHub. "
     "Report that it awaits confirmation and do not start this work again."
 )
 TREE_NOT_LANDED_COPIES = " Some files of the project could not be put back as they were; their copies from before are in {path}."
@@ -3280,7 +3334,7 @@ TREE_NOT_LANDED_WHY = {
     "failed": "the merge could not be written ({detail})",
     "inspection": "an inspector found problems in it, and it did not pass in {rounds} checks",
     "ask": "the settings say that the user is asked before anything is merged",
-    "pr_approval": "the draft pull request awaits the user's confirmation",
+    "pr_approval": "delivery to GitHub awaits the user's confirmation",
     "stopped": "the task agent ended before its commission was done",
     "restart": "the host was restarted before it was merged",
 }
@@ -3305,7 +3359,7 @@ TREE_LANDED_FALLBACK_EN: dict[str, str] = {'landed': 'Merged into the project fo
 # under agent.hudNotice.treeNotLanded.* and are selected via ui_notice.
 TREE_NOT_LANDED_FALLBACK_EN: dict[str, str] = {'conflict': 'The work is done, but its changes clash with what is in the project folder now. The familiar tried {rounds} times to merge them and could not, so they are not merged yet.', 'failed': 'The work is done, but its changes could not be written into the project folder.', 'inspection': 'The work is done, but the inspector did not pass it in {rounds} rounds, so its changes are not merged yet.', 'ask': 'The work is done. Its changes wait in a copy until you say whether to merge them.', 'stopped': 'The work stopped before it was done. What was changed so far is kept in a copy and not merged.', 'restart': 'NekoPower restarted before the changes of this task were merged. They are kept in a copy.', 'where': ' The changes are in: {path}', 'files': ' Files that clash: {files}', 'copies': ' Some files in the project folder could not be put back; the originals are in: {path}', 'choices': " On the familiar's card you can choose: try again, discard, or handle it yourself.", 'choices_ask': " On the familiar's card you can choose: merge, or discard."}
 TREE_NOT_LANDED_FALLBACK_EN.update(
-    pr_approval="The work is done and awaits your confirmation to create a draft PR.",
+    pr_approval="The work is done and awaits your confirmation to deliver it to GitHub.",
     choices_pr_approval=" Open the familiar's card to review the destination and confirm delivery.",
 )
 

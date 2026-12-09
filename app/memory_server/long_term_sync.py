@@ -103,7 +103,7 @@ async def _auid(name):
 
 
 def _binding(uid):
-    from services.chat_sync.runtime import _BUILTIN_SERVICE_URL
+    from services.chat_sync.runtime import _BUILTIN_SERVICE_URL, long_term_storage_origin
 
     writer = _authority()
     if writer is None:
@@ -113,7 +113,9 @@ def _binding(uid):
         row = conn.execute('SELECT * FROM sync_bindings WHERE character_uid=?', (uid,)).fetchone()
         service = conn.execute('SELECT service_url FROM sync_settings WHERE singleton=1').fetchone()
     service_url = (service[0] or _BUILTIN_SERVICE_URL) if service else None
-    return {**dict(row), 'service_url': service_url} if row and row['enabled'] and row['binding_id'] and service_url else None
+    if row and row['enabled'] and row['binding_id'] and service_url:
+        return {**dict(row), 'service_url': long_term_storage_origin(service_url)}
+    return None
 
 
 def _publishable(uid):

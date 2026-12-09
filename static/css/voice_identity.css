@@ -141,8 +141,8 @@ select {
   scrollbar-gutter: stable;
 }
 
-/* 收敛单栏舞台宽度至 680px；DOM 顺序为 status → profile(已录入可见) → resource → enrollment(未录入可见)，
-   天然同时保证视觉主次与键盘 Tab 焦点顺序一致 */
+/* 收敛单栏舞台宽度至 680px；常态 DOM 与视觉顺序一致（status → profile → resource → enrollment）；
+   完成四段录入展示结果回执时由 JS 调整 DOM 顺序将结果卡移至状态条正下方，保证视觉与 Tab/Shift+Tab 焦点顺序一致 */
 .voice-identity-content {
   display: flex;
   flex-direction: column;
@@ -150,6 +150,11 @@ select {
   margin: 0 auto;
   padding: var(--nk-s-5) 0 var(--nk-s-8);
   gap: var(--nk-s-4);
+}
+
+.enrollment-card:has(.verification-result:not([hidden])) {
+  min-height: 0;
+  padding: var(--nk-s-6);
 }
 
 /* ---------- 四张主卡：标准 .nk-card 六成白 / 暗玻璃微提亮 ---------- */
@@ -268,6 +273,13 @@ select {
   gap: var(--nk-s-3);
 }
 
+.resource-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nk-s-2);
+  flex: none;
+}
+
 .resource-card-title {
   margin: 0;
   color: var(--nk-ink);
@@ -279,13 +291,21 @@ select {
   min-width: 0;
 }
 
-.resource-details {
+.resource-details,
+.profile-manage-details {
   min-width: 0;
-  margin-top: var(--nk-s-3);
+  margin-top: var(--nk-s-4);
+  padding-top: var(--nk-s-3);
+  border-top: 1px solid var(--nk-line);
+}
+
+.profile-manage-details[hidden] {
+  display: none;
 }
 
 /* <details> 进阶折叠行：轻柔次级入口，位于主操作按钮下方，展开时不挤动主操作 */
-.resource-details summary {
+.resource-details summary,
+.profile-manage-details summary {
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -300,11 +320,13 @@ select {
   transition: color var(--nk-t-base) ease;
 }
 
-.resource-details summary::-webkit-details-marker {
+.resource-details summary::-webkit-details-marker,
+.profile-manage-details summary::-webkit-details-marker {
   display: none;
 }
 
-.resource-details summary::after {
+.resource-details summary::after,
+.profile-manage-details summary::after {
   content: "";
   flex: none;
   width: 13px;
@@ -316,37 +338,43 @@ select {
   transition: transform var(--nk-t-base) var(--nk-ease), opacity var(--nk-t-base) ease;
 }
 
-.resource-details[open] > summary {
+.resource-details[open] > summary,
+.profile-manage-details[open] > summary {
   color: var(--nk-primary-ink-base);
 }
 
-.resource-details[open] > summary::after {
+.resource-details[open] > summary::after,
+.profile-manage-details[open] > summary::after {
   transform: rotate(180deg);
   opacity: 1;
 }
 
-.resource-details summary:hover {
+.resource-details summary:hover,
+.profile-manage-details summary:hover {
   color: var(--nk-primary-ink-base);
 }
 
-.resource-details summary:hover::after {
+.resource-details summary:hover::after,
+.profile-manage-details summary:hover::after {
   opacity: 1;
 }
 
-.resource-details-content {
+.resource-details-content,
+.profile-manage-content {
   padding: var(--nk-s-3) 0 var(--nk-s-1);
 }
 
+/* 组件明细改平铺双列细点列表（零嵌套卡片盒，遵守总纲 §2.10） */
 #voice-identity-resources {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0 16px;
+  gap: 2px 20px;
   margin: 0;
-  padding: 6px 14px;
+  padding: 0;
   list-style: none;
-  border-radius: var(--nk-r-ctl);
-  border: 1px solid var(--nk-line);
-  background: var(--nk-surface-2);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
 }
 
 #voice-identity-resources:empty {
@@ -357,7 +385,7 @@ select {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 5px 0;
+  padding: 4px 0;
   border: 0;
   color: var(--nk-ink-2);
   background: transparent;
@@ -377,27 +405,7 @@ select {
 
 #voice-identity-resources li.has-reason {
   grid-column: 1 / -1;
-  padding-bottom: 7px;
-  margin-bottom: 2px;
-  border-bottom: 1px solid var(--nk-line);
-}
-
-#voice-identity-resources li.has-reason:not(:first-child) {
-  padding-top: 7px;
-  margin-top: 2px;
-  border-top: 1px solid var(--nk-line);
-}
-
-#voice-identity-resources li.has-reason + li.has-reason {
-  padding-top: 5px;
-  margin-top: 0;
-  border-top: 0;
-}
-
-#voice-identity-resources li.has-reason:last-child {
-  padding-bottom: 5px;
-  margin-bottom: 0;
-  border-bottom: 0;
+  padding: 4px 0;
 }
 
 #voice-identity-resources li[data-state="ready"] {
@@ -408,14 +416,20 @@ select {
   background: var(--nk-ok);
 }
 
-#voice-identity-resources li[data-state="missing"],
-#voice-identity-resources li[data-state="unavailable"] {
+/* 仅必选组件缺失/不可用时标红；可选组件（如未启用的唤醒词模型）保持柔和中性色 */
+#voice-identity-resources li[data-required="true"][data-state="missing"],
+#voice-identity-resources li[data-required="true"][data-state="unavailable"] {
   color: var(--nk-danger);
 }
 
-#voice-identity-resources li[data-state="missing"]::before,
-#voice-identity-resources li[data-state="unavailable"]::before {
+#voice-identity-resources li[data-required="true"][data-state="missing"]::before,
+#voice-identity-resources li[data-required="true"][data-state="unavailable"]::before {
   background: var(--nk-danger);
+}
+
+#voice-identity-resources li[data-required="false"][data-state="missing"],
+#voice-identity-resources li[data-required="false"][data-state="unavailable"] {
+  color: var(--nk-ink-3);
 }
 
 #voice-identity-resources li[data-state="preparing"] {
@@ -424,6 +438,23 @@ select {
 
 #voice-identity-resources li[data-state="preparing"]::before {
   background: var(--nk-primary);
+}
+
+.resource-actions-slot[hidden] {
+  display: none;
+}
+
+.resource-maintenance-slot:empty {
+  display: none;
+}
+
+.resource-maintenance-slot .resource-actions {
+  margin-top: var(--nk-s-3);
+  gap: var(--nk-s-2);
+}
+
+.resource-maintenance-slot .resource-actions button:not(.nk-btn--ghost) {
+  min-width: 0;
 }
 
 .actual-input,
@@ -443,16 +474,22 @@ select {
   gap: var(--nk-s-3);
 }
 
+/* 唤醒词位于已录入主控卡（.profile-card）中，以 1px 细线隔开主开关与操作栏，零嵌套盒 */
 .wake-settings-panel {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: var(--nk-s-3) var(--nk-s-4);
-  margin-top: var(--nk-s-3);
-  padding: 12px 14px;
-  border-radius: var(--nk-r-ctl);
-  border: 1px solid var(--nk-line);
-  background: var(--nk-surface-2);
+  margin-top: var(--nk-s-4);
+  padding: var(--nk-s-4) 0 0;
+  border: 0;
+  border-top: 1px solid var(--nk-line);
+  border-radius: 0;
+  background: transparent;
+}
+
+.wake-settings-download[hidden] {
+  display: none;
 }
 
 .wake-settings-main {
@@ -522,16 +559,16 @@ select {
 }
 
 .wake-settings-download button {
-  min-height: 34px;
-  padding: 0 14px;
-  font-size: var(--nk-fs-sm);
+  flex: none;
 }
 
 .resource-summary {
+  position: relative;
   display: block;
   block-size: auto;
   margin: 8px 0 0;
   padding: 0;
+  padding-inline-start: 15px;
   border-inline-start: 0 solid transparent;
   border-radius: var(--nk-r-row);
   color: var(--nk-ink-2);
@@ -549,6 +586,45 @@ select {
     block-size var(--nk-t-base) var(--nk-ease),
     opacity var(--nk-t-fast) var(--nk-ease),
     overflow 0s var(--nk-t-base) allow-discrete;
+}
+
+.resource-summary::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0;
+  top: 0.62em;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--nk-dot-off);
+  transform: translateY(-50%);
+  transition: background-color var(--nk-t-base) ease;
+}
+
+.resource-card.is-loading-resources .resource-summary::before {
+  display: none;
+}
+
+.resource-summary:empty {
+  display: none;
+}
+
+.resource-summary.is-ready::before {
+  background: var(--nk-ok);
+}
+
+.resource-card[data-resource-health="repair"] .resource-summary::before,
+.resource-card[data-resource-health="issue"] .resource-summary::before {
+  background: var(--nk-danger);
+}
+
+.resource-card[data-resource-health="prepare"] .resource-summary::before,
+.resource-card.is-loading-resources .resource-summary::before {
+  background: var(--nk-primary);
+}
+
+.resource-card[data-resource-health="repair"] .resource-summary {
+  color: var(--nk-danger);
 }
 
 #voice-identity-resource-overview {
@@ -659,8 +735,7 @@ select {
   display: none;
 }
 
-.resource-card.is-loading-resources .resource-summary,
-.resource-summary.is-next {
+.resource-card.is-loading-resources .resource-summary {
   margin-top: 10px;
   padding: 10px 14px;
   border-inline-start-width: 3px;
@@ -672,8 +747,6 @@ select {
 
 .resource-summary.is-next {
   color: var(--nk-ok);
-  background: var(--nk-ok-soft);
-  border-inline-start-color: var(--nk-ok);
 }
 
 /* 进度面板改为真正的双向高度 + 透明度过渡，避免点「检查并加载资源」时 0ms 顶开或 0ms 塌陷 */
@@ -845,6 +918,7 @@ select {
 .readiness-card {
   display: block;
   min-width: 0;
+  min-block-size: 0;
   block-size: auto;
   opacity: 1;
   overflow: visible;
@@ -853,8 +927,13 @@ select {
     opacity var(--nk-t-base) var(--nk-ease),
     margin-top var(--nk-t-base) var(--nk-ease),
     padding-top var(--nk-t-base) var(--nk-ease),
+    border-top-width var(--nk-t-base) var(--nk-ease),
     border-top-color var(--nk-t-base) var(--nk-ease),
     overflow 0s var(--nk-t-base) allow-discrete;
+}
+
+.resource-card.is-compact .resource-details {
+  margin-top: var(--nk-s-3);
 }
 
 .resource-card > .readiness-card {
@@ -873,6 +952,7 @@ select {
     opacity: 0;
     margin-top: 0;
     padding-top: 0;
+    border-top-width: 0;
     border-top-color: transparent;
     overflow: clip;
   }
@@ -884,6 +964,7 @@ select {
   opacity: 0;
   margin-top: 0;
   padding-top: 0;
+  border-top-width: 0;
   border-top-color: transparent;
   overflow: clip;
   pointer-events: none;
@@ -891,6 +972,7 @@ select {
     opacity var(--nk-t-base) var(--nk-ease),
     margin-top var(--nk-t-base) var(--nk-ease),
     padding-top var(--nk-t-base) var(--nk-ease),
+    border-top-width var(--nk-t-base) var(--nk-ease),
     border-top-color var(--nk-t-base) var(--nk-ease),
     overflow 0s allow-discrete,
     display var(--nk-t-base) allow-discrete;
@@ -1173,6 +1255,7 @@ select {
   display: block;
   block-size: auto;
   min-width: 0;
+  min-block-size: 0;
   margin: 12px 0 0;
   color: var(--nk-ok);
   font: var(--nk-type-hint);
@@ -1186,28 +1269,12 @@ select {
     overflow 0s var(--nk-t-base) allow-discrete;
 }
 
-#voice-identity-input-settings {
-  flex: none;
-  margin: 0;
-  opacity: 1;
-  transition: transform var(--nk-t-fast) var(--nk-ease),
-    filter var(--nk-t-base) var(--nk-ease),
-    background-color var(--nk-t-base) ease,
-    border-color var(--nk-t-base) ease,
-    box-shadow var(--nk-t-base) ease,
-    opacity var(--nk-t-fast) var(--nk-ease);
-}
-
 @starting-style {
   #voice-identity-input-summary:not([hidden]) {
     block-size: 0;
     margin-top: 0;
     opacity: 0;
     overflow: clip;
-  }
-
-  #voice-identity-input-settings:not([hidden]) {
-    opacity: 0;
   }
 }
 
@@ -1225,20 +1292,36 @@ select {
     display var(--nk-t-base) allow-discrete;
 }
 
-#voice-identity-input-settings[hidden] {
-  display: none;
-  margin-top: 0;
-  opacity: 0;
-  pointer-events: none;
-  transition: margin-top var(--nk-t-base) var(--nk-ease),
-    opacity var(--nk-t-fast) var(--nk-ease),
-    display var(--nk-t-fast) allow-discrete;
+#voice-identity-input-settings,
+#voice-identity-input-close {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  margin: 0;
+  width: auto;
 }
 
-#voice-identity-input-close {
-  width: auto;
-  min-height: 32px;
-  padding: 0 14px;
+#voice-identity-input-settings:not(.nk-btn--primary)::after,
+#voice-identity-input-close::after {
+  content: "";
+  flex: none;
+  width: 12px;
+  height: 12px;
+  background: currentColor;
+  opacity: .78;
+  -webkit-mask: var(--nk-caret-mask) center / contain no-repeat;
+          mask: var(--nk-caret-mask) center / contain no-repeat;
+  transition: transform var(--nk-t-base) var(--nk-ease), opacity var(--nk-t-base) ease;
+}
+
+#voice-identity-input-close::after {
+  transform: rotate(180deg);
+}
+
+#voice-identity-input-settings[hidden],
+#voice-identity-input-close[hidden] {
+  display: none;
 }
 
 /* ---------- 区块 C：四段声纹录入卡 ---------- */
@@ -1634,9 +1717,9 @@ select {
   display: grid;
   block-size: auto;
   width: min(560px, 100%);
-  margin: var(--nk-s-5) auto 0;
+  margin: var(--nk-s-4) auto 0;
   justify-items: center;
-  padding: var(--nk-s-6);
+  padding: var(--nk-s-5) var(--nk-s-6);
   border: 1px solid color-mix(in srgb, var(--nk-ok) 35%, transparent);
   border-radius: var(--nk-r-card);
   background: var(--nk-ok-soft);
@@ -1717,6 +1800,13 @@ select {
   font-variant-numeric: tabular-nums;
 }
 
+.verification-result-summary {
+  display: grid;
+  width: 100%;
+  justify-items: center;
+  gap: var(--nk-s-2);
+}
+
 .verification-result-status {
   width: 100%;
   margin: 8px 0 0;
@@ -1725,6 +1815,29 @@ select {
   color: var(--nk-ok);
   font: var(--nk-type-row);
   letter-spacing: var(--nk-type-row-track);
+}
+
+.verification-result-next {
+  margin: 4px 0 0;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+
+.verification-result-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--nk-s-3);
+  width: 100%;
+  margin-top: var(--nk-s-3);
+}
+
+.verification-result-actions button {
+  min-width: 132px;
 }
 
 .enrollment-actions,
@@ -1830,6 +1943,12 @@ select {
   margin-top: var(--nk-s-5);
   padding-top: var(--nk-s-4);
   border-top: 1px solid var(--nk-line);
+}
+
+.profile-manage-details .profile-actions {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
 }
 
 .profile-actions #voice-identity-delete {
@@ -2420,15 +2539,23 @@ body.nk-standalone-page .voice-identity-guide-notes > summary:focus-visible {
   }
 
   .enrollment-actions,
-  .profile-actions {
+  .profile-actions,
+  .verification-result-actions {
     width: 100%;
     flex-direction: column;
   }
 
   .primary-button,
   .secondary-button,
-  .danger-button {
+  .danger-button,
+  .verification-result-actions button {
     width: 100%;
+  }
+
+  .voice-identity-guide-trigger,
+  #voice-identity-input-settings,
+  #voice-identity-input-close {
+    width: auto;
   }
 }
 

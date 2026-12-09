@@ -58,6 +58,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
@@ -308,6 +309,7 @@ class MergeResult:
     delivery_kind: Literal["", "branch", "pull_request"] = ""
     push_target: str = ""
     base_branch: str = ""
+    terminal_pr_state: Literal["", "closed", "merged"] = ""
 
 
 @dataclass
@@ -486,6 +488,40 @@ class PullRequest(Landing):
 
     async def land(self, manager: WorktreeManager, worktree: Worktree, result: Snapshot) -> MergeResult:
         return await manager._land_as_pr(worktree, result, self)
+
+
+@dataclass(frozen=True)
+class UpdatePullRequest(Landing):
+    """Push a follow-up only to the existing pull request recorded for this worktree."""
+
+    url: str = ""
+    branch: str = ""
+    base_branch: str = ""
+    remote: str = ""
+    repository: str = ""
+
+    async def land(self, manager: WorktreeManager, worktree: Worktree, result: Snapshot) -> MergeResult:
+        from nekopower.host._github_pull_requests import open_pr_head
+
+        status = await manager.pull_request_status(self.url)
+        if status is not None and status["state"] in ("closed", "merged"):
+            return MergeResult("failed", skipped=result.skipped, terminal_pr_state=status["state"])
+        head = open_pr_head(
+            status, repository=self.repository, branch=self.branch, base_branch=self.base_branch,
+        )
+        if status is None or not head:
+            return MergeResult(
+                "failed", skipped=result.skipped,
+                detail="the original pull request is no longer open or its target could not be verified",
+            )
+        delivered = await manager._land_on_branch(
+            worktree, result,
+            branch=self.branch, message="Fix pull request checks", remote=self.remote, base_branch=self.base_branch,
+            delivery_kind="pull_request", repository=self.repository, expected_pr_head=head,
+        )
+        if delivered.status not in ("landed", "unchanged"):
+            return delivered
+        return replace(delivered, pr_url=self.url, pr_number=status["number"])
 
 
 # -- the manager --------------------------------------------------------------
@@ -1227,11 +1263,7 @@ class WorktreeManager:
         async with await self._lock(worktree.repo_root):
             if not await asyncio.to_thread(worktree.path.is_dir):
                 return None
-            common = Path(
-                (await self._git(worktree.repo_root, "rev-parse", "--path-format=absolute", "--git-common-dir")).lines()[0]
-            )
-            delivery = await asyncio.to_thread(_noted_delivery, common, worktree.path, strict=True)
-            return _describe_pending_delivery(delivery)
+            return _describe_pending_delivery(await self._read_worktree_delivery(worktree))
 
     async def has_pending_delivery(self, worktree: Worktree) -> bool:
         """Return whether a git worktree has a pending branch/PR delivery or prepared explicit-delivery conflict.
@@ -1313,6 +1345,89 @@ class WorktreeManager:
                 before_delete=is_untouched,
                 preserve_dir_times=is_untouched is not None,
             )
+            if outcome in ("removed", "record_only"):
+                self._forget_created_prs(worktree.path)
+            return outcome
+
+    async def delivered_pr_url(self, worktree: Worktree) -> str:
+        """Recover a completed PR delivery from the repository's worktree notes."""
+        async with await self._lock(worktree.repo_root):
+            delivery = await self._read_worktree_delivery(worktree)
+            return str(delivery.get("pr_url") or "") if not delivery.get("pr_pending") else ""
+
+    async def is_delivered_pr_head(self, worktree: Worktree, pr_url: str, head: str) -> bool:
+        """Whether GitHub is reporting checks for this worktree's completed delivery."""
+        async with await self._lock(worktree.repo_root):
+            try:
+                delivery = await self._read_worktree_delivery(worktree)
+            except (GitError, OSError, ValueError):
+                return False
+            return (
+                delivery.get("pr_url") == pr_url and delivery.get("pushed_commit") == head
+                and not _has_pending_delivery_state(delivery)
+            )
+
+    async def _read_worktree_delivery(self, worktree: Worktree) -> dict[str, Any]:
+        common = Path(
+            (await self._git(worktree.repo_root, "rev-parse", "--path-format=absolute", "--git-common-dir")).lines()[0]
+        )
+        return await asyncio.to_thread(_noted_delivery, common, worktree.path, strict=True)
+
+    async def remove_reviewed_pr_worktree(self, worktree: Worktree, pr_url: str) -> str:
+        """Remove a reviewed worktree only when all its changes have been delivered."""
+        from nekopower.host.storage import newest_mtime_of
+
+        async with await self._lock(worktree.repo_root):
+            delivery = await self._read_worktree_delivery(worktree)
+            pushed_commit = delivery.get("pushed_commit")
+            if (
+                delivery.get("pr_url") != pr_url or _has_pending_delivery_state(delivery)
+                or not isinstance(pushed_commit, str) or not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", pushed_commit)
+            ):
+                return "kept"
+
+            checked_at = time.time()
+            index = Path(
+                (await self._git(worktree.path, "rev-parse", "--path-format=absolute", "--git-path", "index")).lines()[0]
+            )
+            staged = await self._git(worktree.path, "ls-files", "--stage", "-z")
+            links = await self._worktree_links(worktree.repo_root, worktree.path, worktree.linked_dependencies)
+            if await self._has_changes(worktree.repo_root, worktree.path, worktree.id, worktree.start, linked=links):
+                return "kept"
+
+            def untouched(path: Path) -> bool:
+                newest, complete = newest_mtime_of(path, settings.STORAGE_AUTO_CLEAN_SCAN_SECONDS, skip_git=True)
+                return complete and (newest is None or newest <= checked_at)
+
+            async with _hold_git_index(index) as held:
+                if not held:
+                    return "kept"
+                current_staged = await self._git(worktree.path, "ls-files", "--stage", "-z")
+                if current_staged.stdout != staged.stdout:
+                    return "kept"
+                ancestry = await self._git(
+                    worktree.path, "merge-base", "--is-ancestor", "HEAD", pushed_commit, check=False,
+                )
+                if not ancestry.ok:
+                    # A CurrentState checkout can be a synthetic commit with the same tree as its real parent.
+                    # Keep snapshots with local files or commits that the published branch does not contain.
+                    head = await self._resolve_commit(worktree.path, "HEAD")
+                    parent = await self._real_base_commit(worktree.path, head)
+                    if not parent or parent == head:
+                        return "kept"
+                    if await self._resolve_commit(worktree.path, f"{head}^{{tree}}", kind="tree") != await self._resolve_commit(
+                        worktree.path, f"{parent}^{{tree}}", kind="tree",
+                    ):
+                        return "kept"
+                    ancestry = await self._git(
+                        worktree.path, "merge-base", "--is-ancestor", parent, pushed_commit, check=False,
+                    )
+                    if not ancestry.ok:
+                        return "kept"
+                outcome = await self._forget(
+                    worktree.repo_root, worktree.path, worktree.id, remove_directory=False, token=worktree.token,
+                    before_delete=untouched, preserve_dir_times=True,
+                )
             if outcome in ("removed", "record_only"):
                 self._forget_created_prs(worktree.path)
             return outcome
@@ -2277,6 +2392,7 @@ class WorktreeManager:
         mark_pr_pending: bool = False,
         mark_pr_pending_on_push: bool = False,
         repository: str = "",
+        expected_pr_head: str = "",
     ) -> MergeResult:
         root = worktree.repo_root
         pending_after_push = mark_pr_pending or mark_pr_pending_on_push
@@ -2475,9 +2591,12 @@ class WorktreeManager:
         push_git = self._project_pr_git if repository else self._git
 
         async def remote_head() -> str | None:
-            return await self._remote_head_oid(
+            oid = await self._remote_head_oid(
                 root, ls_remote_target, ref_name, label=remote_name, project_pr=bool(repository),
             )
+            if expected_pr_head and oid != expected_pr_head:
+                raise WorktreeError("the pull request branch changed since GitHub was checked")
+            return oid
 
         # Reconcile any uninstalled pending commit for this target BEFORE diverging into the
         # new-commit vs no-new-commit paths so an externally rewound or changed remote cannot be
@@ -2492,6 +2611,25 @@ class WorktreeManager:
         prechecked_unused_pending = False
         prechecked_remote_oid: str | None = None
         prechecked_live_remote = False
+        if expected_pr_head:
+            pending_for_target = pending_branch_saved == target_branch and pending_push_target_saved == push_target
+            known_remote_tips = {recorded_remote_oid}
+            if pending_for_target and pending_commit_saved:
+                known_remote_tips.add(pending_commit_saved)
+            previous_local_tip = str(delivery.get("pending_previous_commit") or "") if pending_for_target else ""
+            if (
+                not owns_existing or existing_tip not in (known_remote_tips | {previous_local_tip})
+                or expected_pr_head not in known_remote_tips
+            ):
+                return MergeResult(
+                    "failed", skipped=result.skipped, branch=target_branch, remote=remote_name,
+                    detail="the pull request branch changed outside this worktree; its changes are kept locally",
+                )
+            try:
+                prechecked_remote_oid = await remote_head()
+            except WorktreeError as exc:
+                return MergeResult("failed", skipped=result.skipped, branch=target_branch, remote=remote_name, detail=str(exc))
+            prechecked_live_remote = True
         if uninstalled_pending_same_branch:
             if not pending_push_target_saved:
                 prechecked_unused_pending = True
@@ -2859,7 +2997,11 @@ class WorktreeManager:
                     "remote": str(delivery.get("remote") or remote_name) if same_branch else remote_name,
                     "push_target": str(delivery.get("push_target") or push_target) if same_branch else push_target,
                     "pushed": bool(delivery.get("pushed")) if same_branch else False,
-                    "pushed_commit": str(delivery.get("pushed_commit") or "") if same_branch else "",
+                    "pushed_commit": (
+                        existing_tip
+                        if expected_pr_head and already_pushed_here
+                        else (str(delivery.get("pushed_commit") or "") if same_branch else "")
+                    ),
                     "pushed_targets": dict(pushed_targets) if same_branch else {},
                     "base_branch": str(base_branch or (delivery.get("base_branch") if same_branch else "") or ""),
                     "pr_pending": (
@@ -2897,6 +3039,7 @@ class WorktreeManager:
                 if unused_pending_branch:
                     cleaned_delivery.pop("pending_branch", None)
                     cleaned_delivery.pop("pending_commit", None)
+                    cleaned_delivery.pop("pending_previous_commit", None)
                     cleaned_delivery.pop("pending_push_target", None)
                     cleaned_delivery.pop("pending_pr", None)
                 try:
@@ -2940,9 +3083,18 @@ class WorktreeManager:
 
         target_base = existing_tip
         if target_base is None:
-            # Never build a branch or PR directly on a synthetic CurrentState snapshot commit:
-            # doing so would commit and push the user's uncommitted edits and untracked files.
+            # A synthetic snapshot may contain private files, and its parent may contain local commits.
             target_base = await self._real_base_commit(root, base)
+            if target_base != base and repository and base_branch:
+                try:
+                    target_base, _ = await self._resolve_remote_start(
+                        root, remote_name, base_branch, fetch=True, fetch_url=push_url,
+                    )
+                except (WorktreeError, GitError) as exc:
+                    return MergeResult(
+                        "failed", detail=str(exc), skipped=result.skipped, result=result.commit,
+                        result_tree=result.tree, base=base, branch=target_branch, remote=remote_name,
+                    )
             if target_base is None:
                 return MergeResult(
                     "failed",
@@ -3128,6 +3280,11 @@ class WorktreeManager:
             "pending_push_target": push_target if remote_name else "",
             **({"pending_pr": True} if pending_after_push else {}),
         }
+        if expected_pr_head:
+            # A retry can replace an earlier pending intent before the new ref is installed.
+            # Preserve proof of the current local tip and the independently verified remote tip.
+            intent_delivery["pending_previous_commit"] = existing_tip
+            intent_delivery["pushed_targets"] = {**pushed_targets, push_target: expected_pr_head}
         try:
             await _to_the_end(asyncio.to_thread(_note_delivery, common, worktree.path, intent_delivery))
         except OSError as exc:
@@ -3673,6 +3830,24 @@ class WorktreeManager:
                 return 1, b"", b""
 
         return await read_status(url, run)
+
+    async def pull_request_review_feedback(
+        self, url: str, head: str, *, trusted_only: bool = False,
+    ) -> tuple[str, ...] | None:
+        """Read published feedback on a delivered GitHub PR without its comment bodies."""
+        from nekopower.host._github_pull_requests import read_review_feedback
+
+        async def run(args: list[str]) -> tuple[int, bytes, bytes]:
+            try:
+                return await self._run_gh("gh", Path(tempfile.gettempdir()), args, action="pr review feedback", timeout=8.0)
+            except WorktreeError:
+                return 1, b"", b""
+
+        try:
+            async with asyncio.timeout(24.0):
+                return await read_review_feedback(url, head, run, trusted_only=trusted_only)
+        except TimeoutError:
+            return None
 
     async def _find_existing_pr_with_gh(
         self, gh_program: str, request: PRRequest, *, repo_selector: str | None = None
@@ -5334,6 +5509,37 @@ def _cancelled_after(error: BaseException) -> asyncio.CancelledError:
     for note in getattr(error, "__notes__", ()):
         stopped.add_note(note)
     return stopped
+
+
+@contextlib.asynccontextmanager
+async def _hold_git_index(index: Path) -> AsyncIterator[bool]:
+    """Keep Git from writing the index while a reviewed worktree is removed."""
+    lock = Path(_fs(index.with_name(f"{index.name}.lock")))
+
+    def claim() -> os.stat_result | None:
+        try:
+            with lock.open("xb") as file:
+                return os.fstat(file.fileno())
+        except OSError:
+            return None
+
+    def release(identity: os.stat_result) -> None:
+        # Removing the worktree registration also removes our lock. Leave
+        # any lock that a new registration created in its place alone.
+        with contextlib.suppress(FileNotFoundError):
+            if os.path.samestat(lock.lstat(), identity):
+                lock.unlink()
+
+    claiming = asyncio.create_task(asyncio.to_thread(claim))
+    cancelled = await _settle(claiming)
+    identity = claiming.result()
+    try:
+        if cancelled:
+            raise asyncio.CancelledError
+        yield identity is not None
+    finally:
+        if identity is not None:
+            await _to_the_end(asyncio.to_thread(release, identity))
 
 
 async def _temporary_directory(prefix: str) -> Path:

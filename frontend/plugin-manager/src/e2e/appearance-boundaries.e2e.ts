@@ -69,6 +69,7 @@ appearanceTest('honors reduced motion in rule choices and package import without
   await expect(choice).toHaveCSS('transition-duration', '0s')
   await choice.click()
   await expect(page.getByPlaceholder('Filter plugins')).not.toHaveValue('')
+  await page.getByTestId('plugin-list-more-actions').click()
   await page.locator('[data-yui-guide-id="plugin-list-import"]').click()
   const dropzone = page.locator('.plugin-import-dropzone')
   await expect(dropzone).toBeVisible()
@@ -140,21 +141,24 @@ appearanceTest(
     await statusResponse
     await expect(header.getByRole('button', { name: 'Refresh', exact: true })).toBeEnabled()
 
-    const packageToggle = page.locator(
-      '.workbench-header [data-yui-guide-id="plugin-list-package-panel-toggle"]'
-    )
+    const moreActions = page.getByTestId('plugin-list-more-actions')
     const filter = page.getByPlaceholder('Filter plugins')
-    await expect(packageToggle).toBeInViewport()
+    await expect(moreActions).toBeInViewport()
     await filter.fill('retain this filter')
-    const toggleBox = await packageToggle.boundingBox()
+    const moreBox = await moreActions.boundingBox()
     const filterBox = await filter.boundingBox()
-    expect(toggleBox!.y + toggleBox!.height).toBeLessThanOrEqual(filterBox!.y)
+    expect(moreBox!.y + moreBox!.height).toBeLessThanOrEqual(filterBox!.y)
+    await moreActions.click()
+    const packageToggle = page.locator('[data-yui-guide-id="plugin-list-package-panel-toggle"]')
+    await expect(packageToggle).toBeVisible()
     await packageToggle.click()
     await expect(
       page.locator('.plugin-workbench__rail--package .package-manager--embedded')
     ).toBeVisible()
     await expect(page).toHaveURL(/\/ui\/plugins\?tab=packages$/)
     await expect(filter).toHaveValue('retain this filter')
+    await moreActions.click()
+    await expect(packageToggle).toBeVisible()
     await packageToggle.click()
     await expect(page.locator('.plugin-workbench__rail--package')).toHaveAttribute(
       'aria-hidden',
@@ -182,8 +186,6 @@ appearanceTest(
       'Familiar space',
       'Familiar runtime',
       'Plugins',
-      'Overview',
-      'Plugin forge',
       // Keep main's expanded navigation and the unified knowledge entry's label.
       'Knowledge base',
       'Plugin API',
@@ -191,6 +193,15 @@ appearanceTest(
       'Server Logs',
     ]) {
       await expect(sidebar.getByRole('button', { name, exact: true })).toBeVisible()
+    }
+    // Option B: expandable parent groups reveal their submenus via keyboard toggle without hiding entries.
+    const pluginsSubmenuToggle = sidebar.locator('[data-submenu-toggle="/plugins"]')
+    await expect(pluginsSubmenuToggle).toHaveAttribute('aria-expanded', 'false')
+    await pluginsSubmenuToggle.focus()
+    await page.keyboard.press('Enter')
+    await expect(pluginsSubmenuToggle).toHaveAttribute('aria-expanded', 'true')
+    for (const childName of ['Overview', 'Privacy', 'Plugin forge']) {
+      await expect(sidebar.getByRole('button', { name: childName, exact: true })).toBeVisible()
     }
     const group = sidebar.getByRole('button', { name: 'Adapters', exact: true })
     await group.focus()
@@ -448,13 +459,27 @@ appearanceTest('workbench header keeps one action row and collapses labels when 
   }))
   const centers = await rowCenters()
   expect(new Set(centers.map(entry => entry.split(':')[1])).size, centers.join(' ')).toBe(1)
-  await expect(actions.locator('.el-button--primary:not(.is-plain)')).toHaveCount(1)
-  await expect(actions.locator('[data-yui-guide-id="plugin-list-import"]')).toHaveClass(/el-button--primary/)
-  await expect(actions.locator('[data-yui-guide-id="plugin-list-package-panel-toggle"]')).toContainText('Package')
+  // 1A 顶栏主次层次：整行顶栏只有「获取新插件」是点亮主按钮；右侧仅保留「多选」（两框一√图标）与「更多」（导入/打包/镜像源/刷新收进其中）。
+  await expect(header.locator('.el-button--primary:not(.is-plain)')).toHaveCount(1)
+  await expect(header.locator('[data-yui-guide-id="plugin-list-market-toggle"]')).toHaveClass(/el-button--primary/)
+  await expect(header.locator('[data-yui-guide-id="plugin-list-market-toggle"]')).not.toHaveClass(/is-plain/)
+  await expect(actions.locator('.el-button--primary:not(.is-plain)')).toHaveCount(0)
+  await expect(actions.locator(':scope > .el-button')).toHaveCount(1)
+  const multiSelectButton = actions.locator('[data-yui-guide-id="plugin-list-multi-select"]')
+  await expect(multiSelectButton).toBeVisible()
+  await expect(multiSelectButton.locator('svg.multi-select-icon')).toBeVisible()
+  await expect(header.locator('[data-yui-guide-id="plugin-list-import"]')).toHaveCount(0)
+  await expect(header.locator('[data-yui-guide-id="plugin-list-package-panel-toggle"]')).toHaveCount(0)
+  await expect(header.locator('[data-yui-guide-id="plugin-list-mirror-source-toggle"]')).toHaveCount(0)
+  await expect(header.locator('[data-yui-guide-id="plugin-list-refresh"]')).toHaveCount(0)
 
   const moreActions = page.getByTestId('plugin-list-more-actions')
   await expect(moreActions).toHaveAccessibleName('More')
   await moreActions.click()
+  await expect(page.locator('[data-yui-guide-id="plugin-list-import"]')).toHaveAccessibleName('Import')
+  await expect(page.locator('[data-yui-guide-id="plugin-list-package-panel-toggle"]')).toHaveAccessibleName('Plugin Packaging')
+  await expect(page.locator('[data-yui-guide-id="plugin-list-mirror-source-toggle"]')).toHaveAccessibleName('Mirror Source')
+  await expect(page.locator('[data-yui-guide-id="plugin-list-refresh"]')).toHaveAccessibleName('Refresh')
   const metricsItem = page.locator('[data-yui-guide-id="plugin-list-metrics-toggle"]')
   await expect(metricsItem).toHaveAccessibleName('Show Metrics')
   await expect(metricsItem.locator('.header-more-menu__check')).not.toHaveClass(/is-checked/)
@@ -465,13 +490,13 @@ appearanceTest('workbench header keeps one action row and collapses labels when 
   await page.keyboard.press('Escape')
 
   await page.setViewportSize({ width: 800, height: 1000 })
+  expect(await header.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+  // 顶栏精简后在更窄的宽度才需要收起标签；验证窄窗收起后文字隐藏、无障碍名完备且零横向溢出。
+  await page.setViewportSize({ width: 520, height: 1000 })
   await expect(header).toHaveClass(/workbench-header--compact/)
-  const packageToggle = actions.locator('[data-yui-guide-id="plugin-list-package-panel-toggle"]')
-  await expect(packageToggle.locator('[data-motion-label]')).toBeHidden()
-  await expect(packageToggle).toHaveAccessibleName('Package Manager')
-  await expect(actions.locator('[data-yui-guide-id="plugin-list-refresh"]')).toHaveAccessibleName('Refresh')
-  // 收起的文字仍在 DOM 里，只是宽度为零；必须查可见性，不能只查文本。
-  await expect(actions.locator('[data-yui-guide-id="plugin-list-import"]').getByText('Import')).toBeVisible()
+  await expect(multiSelectButton.locator('[data-motion-label]')).toBeHidden()
+  await expect(multiSelectButton).toHaveAccessibleName('Multi-select')
+  await expect(actions.locator('[data-yui-guide-id="plugin-list-import"]')).toHaveCount(0)
   expect(await header.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
 })
 
@@ -497,13 +522,23 @@ appearanceTest('card extras, themes and layout switches preserve aligned, reacha
   await expect(page.locator('.plugin-card').first().locator('.metrics-bar')).toContainText('3.5%')
   await expect(page.locator('.plugin-card .source-detail-bar')).toHaveCount(8)
   await chooseTheme(page, 'dark')
-  for (const mode of ['Single', 'Double', 'List', 'Compact']) {
-    await page.locator('[data-yui-guide-id="plugin-list-layout-mode"]').getByText(mode, { exact: true }).click()
-    const entries = page.locator(mode === 'List' ? '.plugin-list-row-card' : '.plugin-card')
+  for (const [mode, label] of [
+    ['single', 'Single'],
+    ['double', 'Double'],
+    ['list', 'List'],
+    ['compact', 'Compact'],
+  ] as const) {
+    const switcherOption = page.locator(
+      `[data-yui-guide-id="plugin-list-layout-mode"] [data-layout-mode="${mode}"]`
+    )
+    await expect(switcherOption).toHaveAttribute('aria-label', label)
+    await expect(switcherOption.locator('svg.wb-layout-switcher__icon')).toBeVisible()
+    await switcherOption.click()
+    const entries = page.locator(mode === 'list' ? '.plugin-list-row-card' : '.plugin-card')
     await expect(entries).toHaveCount(8)
     await expect(entries.first().getByTestId('plugin-open-ui')).toBeVisible()
     expect(await entries.evaluateAll(cards => cards.every(card => card.scrollWidth <= card.clientWidth + 1))).toBe(true)
-    if (mode !== 'List') {
+    if (mode !== 'list') {
       await expectOrderedCards(page)
       const first = entries.first()
       expect(await first.evaluate(card => {
@@ -660,12 +695,14 @@ appearanceTest('dark surfaces and accent controls remain legible and restore the
     await expect.poll(() => contrastFailures(page, selectors, 4.5, options)).toEqual([])
   }
   const dayLitSegmentSelectors = [
-    '.el-checkbox-button.is-checked .el-checkbox-button__inner',
-    '.wb-layout-switcher .el-radio-button.is-active .el-radio-button__inner',
+    '.market-trigger.el-button--primary:not(.is-plain)',
   ]
   const cardSelectors = [
     '.plugin-description', '.plugin-start-mode', '.plugin-version-tag', '.status-tag',
-    '.plugin-ui-action', ...dayLitSegmentSelectors,
+    '.plugin-ui-action',
+    '.wb-group-tabs .el-checkbox-button.is-checked .el-checkbox-button__inner',
+    '.wb-layout-group .el-radio-button.is-active .el-radio-button__inner',
+    ...dayLitSegmentSelectors,
   ]
   await readable(cardSelectors)
   const darkPalette = await palette()
@@ -706,38 +743,46 @@ appearanceTest('segmented controls frame only the selection and keep a keyboard 
   await page.setViewportSize({ width: 1600, height: 900 })
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
   await expect(page.locator('.plugin-card')).toHaveCount(8)
-  // Framed segments (borderless lit fill/gradient), and segments drawing a focus outline, as text labels.
+  // 2A 去胶囊：分组筛选用无外框底线页签，布局切换用紧凑图标按钮，两者均不再使用 .wb-segmented 药丸壳。
+  await expect(page.locator('.wb-group-filter .wb-segmented')).toHaveCount(0)
+  await expect(page.locator('.wb-layout-switcher .wb-segmented')).toHaveCount(0)
+
   const marked = () => page.evaluate(() => {
-    const items = [...document.querySelectorAll('.wb-segmented :is(.el-radio-button, .el-checkbox-button)')]
+    const groupItems = [...document.querySelectorAll('.wb-group-tabs .el-checkbox-button')]
+    const layoutItems = [...document.querySelectorAll('.wb-layout-group .el-radio-button')]
     const inner = (item: Element) => getComputedStyle(item.querySelector(':is(.el-radio-button__inner, .el-checkbox-button__inner)')!)
+    const after = (item: Element) => getComputedStyle(item.querySelector(':is(.el-radio-button__inner, .el-checkbox-button__inner)')!, '::after')
     const label = (item: Element) => item.textContent!.replace(/\s+/g, ' ').trim()
     const isLit = (s: CSSStyleDeclaration) =>
       s.backgroundImage !== 'none' ||
       (s.backgroundColor !== 'rgba(0, 0, 0, 0)' && s.backgroundColor !== 'transparent')
     return {
-      framed: items.filter(item => isLit(inner(item))).map(label),
-      outlined: items.filter(item => inner(item).outlineStyle !== 'none').map(label),
+      underlinedGroups: groupItems.filter(item => parseFloat(after(item).opacity) > 0.5).map(label),
+      activeLayouts: layoutItems.filter(item => isLit(inner(item))).map(item => item.getAttribute('data-layout-mode')),
+      outlined: [...groupItems, ...layoutItems]
+        .filter(item => inner(item).outlineStyle !== 'none')
+        .map(item => item.getAttribute('data-layout-mode') || label(item)),
     }
   })
   const groups = page.locator('.wb-group-filter .el-checkbox-button')
   const pluginGroup = (await groups.nth(0).textContent())!.replace(/\s+/g, ' ').trim()
-  const compact = (await page.locator('.wb-layout-switcher .el-radio-button.is-active').textContent())!.trim()
+  const compactMode = await page.locator('.wb-layout-switcher .el-radio-button.is-active').getAttribute('data-layout-mode')
 
-  // Every group selected reads as "no filter", so only the layout is framed.
-  await expect.poll(marked).toEqual({ framed: [compact], outlined: [] })
+  // 全选态读作“未筛选”，因此底线页签保持安静无高亮底线，仅布局图标按钮标出当前态。
+  await expect.poll(marked).toEqual({ underlinedGroups: [], activeLayouts: [compactMode], outlined: [] })
 
-  // A mouse click leaves Element's .is-focus behind; it must not draw a frame.
+  // 取消勾选其中一个分组后，仅保留的筛选分组显示主色底线；鼠标点击不留焦点框。
   await groups.nth(1).click()
   await page.mouse.move(0, 0)
-  await expect.poll(marked).toEqual({ framed: [pluginGroup, compact], outlined: [] })
+  await expect.poll(marked).toEqual({ underlinedGroups: [pluginGroup], activeLayouts: [compactMode], outlined: [] })
   await groups.nth(1).click()
   await page.mouse.move(0, 0)
-  await expect.poll(marked).toEqual({ framed: [compact], outlined: [] })
+  await expect.poll(marked).toEqual({ underlinedGroups: [], activeLayouts: [compactMode], outlined: [] })
 
   await page.locator('.wb-layout-switcher .el-radio-button__original-radio').last().focus()
   await page.keyboard.press('ArrowLeft')
-  const focused = (await page.locator('.wb-layout-switcher .el-radio-button.is-active').textContent())!.trim()
-  await expect.poll(marked).toEqual({ framed: [focused], outlined: [focused] })
+  const focusedMode = await page.locator('.wb-layout-switcher .el-radio-button.is-active').getAttribute('data-layout-mode')
+  await expect.poll(marked).toEqual({ underlinedGroups: [], activeLayouts: [focusedMode], outlined: [focusedMode] })
 })
 
 appearanceTest(
@@ -1011,9 +1056,22 @@ appearanceTest(
         { label: 'Maximize', borderTopWidth: '0px', backgroundColor: 'rgba(0, 0, 0, 0)' },
         { label: 'Close', borderTopWidth: '0px', backgroundColor: 'rgba(0, 0, 0, 0)' },
       ])
-      // First and last segmented controls must preserve full pill radius (never square EP corners).
+      // De-pilled filter tabs & icon layout switcher stay borderless/transparent on /ui/plugins,
+      // while segmented controls (in PackageManagerPanel) preserve full pill radius on first/last items.
       expect(
-        await page.locator('.wb-segmented :is(.el-radio-button, .el-checkbox-button):is(:first-child, :last-child) :is(.el-radio-button__inner, .el-checkbox-button__inner)').evaluateAll((items) =>
+        await page.locator('.wb-group-tabs, .wb-layout-group').evaluateAll((containers) =>
+          containers.length === 2 &&
+          containers.every((container) => {
+            const s = getComputedStyle(container)
+            return s.backgroundColor === 'rgba(0, 0, 0, 0)' && s.borderTopWidth === '0px'
+          })
+        )
+      ).toBe(true)
+      await page.getByTestId('plugin-list-more-actions').click()
+      await page.locator('[data-yui-guide-id="plugin-list-package-panel-toggle"]').click()
+      await expect(page.locator('.package-manager--embedded .wb-segmented')).toBeVisible()
+      expect(
+        await page.locator('.package-manager--embedded .wb-segmented :is(.el-radio-button, .el-checkbox-button):is(:first-child, :last-child) :is(.el-radio-button__inner, .el-checkbox-button__inner)').evaluateAll((items) =>
           items.length > 0 &&
           items.every((item) => {
             const s = getComputedStyle(item)
@@ -1026,6 +1084,13 @@ appearanceTest(
           })
         )
       ).toBe(true)
+      await expect.poll(() => auditThemePage(mode)).toEqual({
+        colorViolations: [],
+        weightViolations: [],
+      })
+      await page.getByTestId('plugin-list-more-actions').click()
+      await page.locator('[data-yui-guide-id="plugin-list-package-panel-toggle"]').click()
+      await expect(page.locator('.plugin-workbench__rail--package')).toHaveAttribute('aria-hidden', 'true')
       await assertZeroShiftHover('.plugin-card', '.plugin-card__surface')
       await assertZeroShiftHover('.nav-item:not(.nav-item--active)', '')
 
@@ -1289,7 +1354,7 @@ for (const locale of ['ru', 'ja'] as const) {
                 const h = document.querySelector('.workbench-header')
                 return h ? h.scrollWidth - h.clientWidth : 0
               })(),
-              segmentedOverflow: [...document.querySelectorAll('.wb-segmented')].some(
+              segmentedOverflow: [...document.querySelectorAll('.wb-segmented, .wb-group-tabs, .wb-layout-group')].some(
                 (el) => el.scrollWidth > el.clientWidth + 1
               ),
               cardOverflow: [...document.querySelectorAll('.plugin-card')].some(
@@ -1306,6 +1371,10 @@ for (const locale of ['ru', 'ja'] as const) {
                 )
                 return rightEdge > sidebar.getBoundingClientRect().right + 1
               })(),
+              titlebarBrandTruncated: (() => {
+                const text = document.querySelector('.titlebar-text') as HTMLElement | null
+                return text ? text.scrollWidth > text.clientWidth + 1 : true
+              })(),
             }))
           ).toEqual({
             docOverflow: 0,
@@ -1313,6 +1382,7 @@ for (const locale of ['ru', 'ja'] as const) {
             segmentedOverflow: false,
             cardOverflow: false,
             titlebarSeamOverflow: false,
+            titlebarBrandTruncated: false,
           })
 
           // Switch to List layout and confirm list rows stay inside viewport width.
@@ -1362,3 +1432,288 @@ for (const locale of ['ru', 'ja'] as const) {
     )
   })
 }
+
+test.describe('round-2 polish anti-mutation contracts (zh-CN)', () => {
+  appearanceTest.use({ appLocale: 'zh-CN' })
+
+  appearanceTest(
+    'enforces count baseline alignment, de-pilled cards, context menu proportions, single-layer packaging drawer, view left clearance, and 4A dashboard',
+    async ({ page }) => {
+      await installCardLayoutFixture(page)
+      await page.route('**/market/catalog/api/v1/plugins/latest-versions?*', (route) =>
+        route.fulfill({ json: { items: [{ plugin_id: '42', version: '1.0.0' }] } })
+      )
+      await page.route('**/plugins/layout_0?*', async (route) => {
+        if (route.request().resourceType() === 'document') {
+          await route.fallback()
+          return
+        }
+        await route.fulfill({
+          json: {
+            id: 'layout_0',
+            name: '猫娘小游戏',
+            description: '反变异验证插件。',
+            version: '1.0.0',
+            sdk_version: '0.3.2',
+            type: 'plugin',
+            status: 'running',
+            runtime_enabled: true,
+            runtime_auto_start: true,
+            entries: [],
+            list_actions: [],
+          },
+        })
+      })
+      await page.route('**/plugin/layout_0/**', (route) =>
+        route.fulfill({ json: { surfaces: [], warnings: [], entries: [], has_ui: false } })
+      )
+      await page.route('**/plugin/status*', (route) =>
+        route.fulfill({ json: { plugins: { layout_0: { status: { status: 'running' } } } } })
+      )
+      await page.route('**/plugin/metrics/**', (route) => route.fulfill({ json: { metrics: null } }))
+      await page.route('**/plugin-permissions/**', (route) => route.fulfill({ json: {} }))
+      await page.route('**/api/model-config/**', (route) => route.fulfill({ json: { bindings: [] } }))
+      await page.route('**/plugin/_server/logs*', (route) =>
+        route.fulfill({ json: { logs: [], total_lines: 0, returned_lines: 0 } })
+      )
+      await page.route('**/server/logs*', (route) =>
+        route.fulfill({ json: { logs: [], total_lines: 0, returned_lines: 0 } })
+      )
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      await page.setViewportSize({ width: 1280, height: 900 })
+      await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
+      await expect(page.locator('.plugin-card')).toHaveCount(8)
+
+      // Top titlebar: concise brand without N.E.K.O. prefix, zero truncation, and all 6 top-right buttons
+      // conform to the repo-wide ghost `.nk-winbtn` spec (30x30 circles, transparent/borderless at rest, 6px gap).
+      const titlebarAudit = await page.evaluate(() => {
+        const titlebar = document.querySelector('.window-titlebar') as HTMLElement | null
+        const star = document.querySelector('.window-titlebar .titlebar-star') as HTMLElement | null
+        const text = document.querySelector('.titlebar-text') as HTMLElement | null
+        const headerActions = document.querySelector('.window-titlebar .header__actions') as HTMLElement | null
+        const controls = document.querySelector('.window-titlebar .titlebar-controls') as HTMLElement | null
+        const buttons = [
+          ...document.querySelectorAll('.window-titlebar .header__actions button, .window-titlebar .titlebar-controls button'),
+        ]
+        return {
+          titlebarHeight: titlebar ? Math.round(titlebar.getBoundingClientRect().height) : 0,
+          starSize: star ? Math.round(star.getBoundingClientRect().width) : 0,
+          brandFontSize: text ? Math.round(parseFloat(getComputedStyle(text).fontSize)) : 0,
+          brandText: text?.textContent?.trim() ?? '',
+          brandTruncated: text ? text.scrollWidth > text.clientWidth + 1 : true,
+          headerGap: headerActions ? getComputedStyle(headerActions).columnGap : '',
+          controlsGap: controls ? getComputedStyle(controls).columnGap : '',
+          buttonCount: buttons.length,
+          allGhostWinbtn: buttons.every((btn) => {
+            const cs = getComputedStyle(btn)
+            const rect = btn.getBoundingClientRect()
+            return (
+              btn.classList.contains('nk-winbtn') &&
+              Math.round(rect.width) === 30 &&
+              Math.round(rect.height) === 30 &&
+              cs.backgroundColor === 'rgba(0, 0, 0, 0)' &&
+              cs.borderTopWidth === '0px' &&
+              parseFloat(cs.borderTopLeftRadius) >= 15
+            )
+          }),
+        }
+      })
+      expect(titlebarAudit).toEqual({
+        titlebarHeight: 54,
+        starSize: 20,
+        brandFontSize: 20,
+        brandText: '喵能力',
+        brandTruncated: false,
+        headerGap: '6px',
+        controlsGap: '6px',
+        buttonCount: 6,
+        allGhostWinbtn: true,
+      })
+
+      // R3（选项B）：中缝收起把手静止隐藏、悬停显现；二级菜单树形展开/收起；顶层收纳至侧栏直达「更多 ⌄」。
+      const edgeToggle = page.locator('.sidebar-edge-toggle')
+      await page.mouse.move(700, 400)
+      await expect(edgeToggle).toHaveCSS('opacity', '0')
+      await page.mouse.move(100, 420)
+      await expect(edgeToggle).toHaveCSS('opacity', '1')
+
+      // 当前在插件管理，插件子菜单展开；非当前父组（使魔空间）默认收起且可点击小箭头原地展开
+      await expect(page.locator('[data-submenu-for="/plugins"]')).toBeVisible()
+      await expect(page.locator('[data-submenu-for="/familiars/space"]')).toHaveCount(0)
+      await page.locator('[data-submenu-toggle="/familiars/space"]').click()
+      await expect(page.locator('[data-submenu-for="/familiars/space"]')).toBeVisible()
+      await page.locator('[data-submenu-toggle="/familiars/space"]').click()
+      await expect(page.locator('[data-submenu-for="/familiars/space"]')).toHaveCount(0)
+
+      await page.getByTestId('sidebar-customize-toggle').click()
+      await expect(page.locator('.nav-editor')).toBeVisible()
+      await expect(page.locator('.nav-edit-group')).toHaveCount(8)
+      // 键盘连续两次 ↑ 上移「运行记录」卡片，确保 Chromium 下 insertBefore 不会丢焦点
+      const runsCard = page.locator('[data-group-id="/runs"]')
+      await runsCard.focus()
+      await page.keyboard.press('ArrowUp')
+      await expect(runsCard).toBeFocused()
+      await page.keyboard.press('ArrowUp')
+      await expect(runsCard).toBeFocused()
+      expect(await page.locator('.nav-edit-group').nth(4).getAttribute('data-group-id')).toBe('/runs')
+      await page.locator('[data-group-id="/logs/_server"] .nav-edit-btn--tuck').click()
+      await expect(page.locator('[data-more-group-id="/logs/_server"]')).toBeVisible()
+      await page.getByTestId('sidebar-customize-done').click()
+
+      // 「更多」折叠分组在侧栏直接可展开访问，无需再次进入编辑模式
+      const moreToggle = page.getByTestId('sidebar-more-toggle')
+      await expect(moreToggle).toBeVisible()
+      await moreToggle.click()
+      await expect(page.locator('[data-yui-guide-id="sidebar-server-logs"]')).toBeVisible()
+
+      // 恢复默认，避免污染后续路由导航断言
+      await page.getByTestId('sidebar-customize-toggle').click()
+      await expect(page.locator('.nav-editor')).toBeVisible()
+      await page.getByTestId('sidebar-customize-reset').click()
+      await page.getByTestId('sidebar-customize-done').click()
+      await expect(page.getByTestId('sidebar-more-toggle')).toHaveCount(0)
+
+      // #1 & R3: 单行内联筛选条合并、WorkbenchGroupFilter 文字与 (count) 基线对齐（误差 <= 1.5px），
+      // 且仅存在单一可见分组时不再紧贴页签下方重复渲染同名 GridSection 标题。
+      const filterAndSectionAudit = await page.evaluate(() => {
+        const bottomOf = (selector: string) => {
+          const el = document.querySelector(selector)
+          return el ? el.getBoundingClientRect().bottom : null
+        }
+        const gfLabel = bottomOf('.wb-group-filter__label')
+        const gfCount = bottomOf('.wb-group-filter__count')
+        const bar = document.querySelector('.plugin-workbench__main .wb-filter-bar')
+        const leading = bar?.querySelector('.wb-filter-bar__leading')
+        const controls = bar?.querySelector('.wb-filter-bar__controls')
+        const footer = bar?.querySelector('.wb-filter-bar__footer')
+        const sectionHeaders = [...document.querySelectorAll('.grid-section__header')].map((el) => el.textContent?.trim())
+        return {
+          groupFilterDiff: gfLabel !== null && gfCount !== null ? Math.abs(gfLabel - gfCount) : 99,
+          inlineSingleRow: Boolean(
+            leading && controls && footer &&
+            Math.abs(leading.getBoundingClientRect().top - controls.getBoundingClientRect().top) <= 6 &&
+            Math.abs(leading.getBoundingClientRect().top - footer.getBoundingClientRect().top) <= 6,
+          ),
+          sectionHeaders,
+        }
+      })
+      expect(filterAndSectionAudit.groupFilterDiff, 'WorkbenchGroupFilter 汉字与计数基线错位').toBeLessThanOrEqual(1.5)
+      expect(filterAndSectionAudit.inlineSingleRow, '桌面端筛选栏应合并为单行内联条').toBe(true)
+      expect(filterAndSectionAudit.sectionHeaders, '单一可见分组不应重复渲染首组标题').toEqual([])
+
+      // #8/#9: 卡片去胶囊（状态/版本/来源/自动启动均透明无边框、状态圆点 8×8、footer 用 · 分隔纯文本元信息）。
+      const cardAudit = await page.locator('.plugin-card').first().evaluate((card) => {
+        const statusTag = card.querySelector('.status-tag')!
+        const statusStyle = getComputedStyle(statusTag)
+        const dot = card.querySelector('.status-dot')!.getBoundingClientRect()
+        const metaItems = [...card.querySelectorAll('.status-tag, .plugin-version-tag, .source-tag, .plugin-start-mode')]
+        return {
+          metaCount: metaItems.length,
+          allDePilled: metaItems.every((el) => {
+            const cs = getComputedStyle(el)
+            return cs.backgroundColor === 'rgba(0, 0, 0, 0)' && cs.borderTopWidth === '0px'
+          }),
+          statusBg: statusStyle.backgroundColor,
+          statusBorder: statusStyle.borderTopWidth,
+          dotWidth: Math.round(dot.width),
+          dotHeight: Math.round(dot.height),
+          hasMetaSep: card.querySelectorAll('.plugin-meta-sep').length > 0,
+        }
+      })
+      expect(cardAudit.metaCount).toBeGreaterThanOrEqual(3)
+      expect(cardAudit).toMatchObject({
+        allDePilled: true,
+        statusBg: 'rgba(0, 0, 0, 0)',
+        statusBorder: '0px',
+        dotWidth: 8,
+        dotHeight: 8,
+        hasMetaSep: true,
+      })
+
+      // #3: 右键菜单无 28x28 图标底盒（透明 16x16）、文字字号 >= 14px。
+      await page.locator('.plugin-card').first().click({ button: 'right' })
+      await expect(page.locator('.context-menu')).toBeVisible()
+      const menuAudit = await page.locator('.context-menu').evaluate((menu) => {
+        const icons = [...menu.querySelectorAll('.context-menu__icon')]
+        const labels = [...menu.querySelectorAll('.context-menu__label')]
+        return {
+          iconCount: icons.length,
+          allCompactTransparentIcons: icons.every((el) => {
+            const box = el.getBoundingClientRect()
+            const cs = getComputedStyle(el)
+            return box.width <= 18 && box.height <= 18 && cs.backgroundColor === 'rgba(0, 0, 0, 0)'
+          }),
+          minLabelFontPx: Math.min(...labels.map((el) => parseFloat(getComputedStyle(el).fontSize))),
+        }
+      })
+      expect(menuAudit.iconCount).toBeGreaterThan(0)
+      expect(menuAudit.allCompactTransparentIcons, '右键菜单图标恢复了厚底盒').toBe(true)
+      expect(menuAudit.minLabelFontPx, '右键菜单文字过小').toBeGreaterThanOrEqual(14)
+      await page.keyboard.press('Escape')
+
+      // #4 (3A): 插件打包抽屉单层去套娃、无重复标题、无 el-tag 胶囊、无 staging 黑话、高级选项默认折叠。
+      await page.getByTestId('plugin-list-more-actions').click()
+      await page.locator('[data-yui-guide-id="plugin-list-package-panel-toggle"]').click()
+      const pkg = page.locator('.plugin-workbench__rail--package .package-manager--embedded')
+      await expect(pkg).toBeVisible()
+      const pkgAudit = await pkg.evaluate((root) => ({
+        titleCount: root.querySelectorAll('.pkg-header__title').length,
+        titleText: root.querySelector('.pkg-header__title')?.textContent?.trim() ?? '',
+        nestedCardCount: root.querySelectorAll('.el-card').length,
+        elTagCount: root.querySelectorAll('.el-tag').length,
+        fullText: root.textContent ?? '',
+        advancedOpenByDefault: (root.querySelector('details.pkg-advanced') as HTMLDetailsElement | null)?.open ?? true,
+      }))
+      expect(pkgAudit.titleCount).toBe(1)
+      expect(pkgAudit.titleText).toBe('插件打包')
+      expect(pkgAudit.nestedCardCount, '打包抽屉重新引入了嵌套 el-card').toBe(0)
+      expect(pkgAudit.elTagCount, '打包抽屉重新引入了 el-tag 胶囊计数').toBe(0)
+      expect(pkgAudit.fullText).not.toContain('包管理')
+      expect(pkgAudit.fullText.toLowerCase()).not.toContain('staging')
+      expect(pkgAudit.advancedOpenByDefault, '高级选项应默认折叠').toBe(false)
+
+      await pkg.locator('.pkg-advanced__summary').click()
+      await expect(pkg.locator('details.pkg-advanced')).toHaveAttribute('open', '')
+      await expect(pkg.locator('.pkg-advanced__body')).toContainText('保留打包临时目录')
+      const switchWidth = await pkg.locator('.pkg-advanced__body .el-switch__core').evaluate(
+        (el) => el.getBoundingClientRect().width
+      )
+      expect(switchWidth, '高级选项开关丢失标准肉球宽度').toBeGreaterThanOrEqual(44)
+
+      // #7 (4A): 新版仪表盘简报无重复统计、无旧灰底小方盒、四列一体带 + 双水平进度轨 + 3 条快捷导航。
+      await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/_overview`)
+      await expect(page.locator('.dashboard')).toBeVisible()
+      await expect(page.locator('.dashboard .meter-bar[role="progressbar"]')).toHaveCount(2)
+      const dashAudit = await page.locator('.dashboard').evaluate((root) => ({
+        legacyBoxCount: root.querySelectorAll('.gauge-card, .metric-mini').length,
+        statCells: root.querySelectorAll('.stats-strip .stat-cell').length,
+        meterBars: root.querySelectorAll('.meter-bar[role="progressbar"]').length,
+        quickRows: root.querySelectorAll('.quick-nav .quick-row').length,
+        serverTagCount: root.querySelectorAll('.dashboard-server .el-tag').length,
+      }))
+      expect(dashAudit).toEqual({
+        legacyBoxCount: 0,
+        statCells: 4,
+        meterBars: 2,
+        quickRows: 3,
+        serverTagCount: 0,
+      })
+
+      // #5: 各视图卡片左缘与侧栏右缘保留 >= 16px（标准 20px）呼吸距，避免侧栏激活阴影压边。
+      for (const route of [
+        { path: '/ui/plugins/layout_0', selector: '[data-yui-guide-id="plugin-detail-card"]' },
+        { path: '/ui/logs/_server', selector: '.logs-page > *' },
+        { path: `/ui/adapter/${encodeURIComponent(ADAPTER_ID)}/ui`, selector: '.adapter-ui > *' },
+      ]) {
+        await page.goto(`${PREVIEW_ORIGIN}${route.path}`)
+        await expect(page.locator(route.selector).first()).toBeVisible()
+        const leftGap = await page.evaluate((sel) => {
+          const sidebar = document.querySelector('.app-sidebar')!.getBoundingClientRect()
+          const target = document.querySelector(sel)!.getBoundingClientRect()
+          return target.left - sidebar.right
+        }, route.selector)
+        expect(leftGap, `${route.path} 左侧呼吸距不足（可能被侧栏阴影遮挡）`).toBeGreaterThanOrEqual(16)
+      }
+    }
+  )
+})

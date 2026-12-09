@@ -1,24 +1,47 @@
 <template>
   <div class="authoring-publish-repository">
-    <div>
+    <div class="authoring-precheck-actions">
+      <el-button
+        v-if="canCreate"
+        type="primary"
+        :icon="Plus"
+        :loading="creating"
+        :disabled="environmentBlocked"
+        @click="createRepo"
+      >
+        {{ creating ? t('authoring.publishCreatingRepo') : t('authoring.publishCreateRepo') }}
+      </el-button>
       <el-button :loading="updating" @click="previewWorkflows">
         {{ t('authoring.workflowPreview') }}
       </el-button>
     </div>
-    <div v-if="changes">
-      <ul class="authoring-publish-notes">
-        <li v-for="change in changes" :key="change.path">{{ change.path }} · {{ change.status }}</li>
+
+    <div v-if="changes" class="authoring-workflow-preview">
+      <ul class="authoring-workflow-list">
+        <li v-for="change in changes" :key="change.path" class="authoring-workflow-row">
+          <code class="authoring-workflow-row__path">{{ change.path }}</code>
+          <span
+            class="authoring-workflow-row__status"
+            :class="`authoring-workflow-row__status--${change.status.toLowerCase()}`"
+          >
+            {{ change.status }}
+          </span>
+        </li>
       </ul>
-      <el-button :disabled="!canApply" :loading="updating" @click="updateWorkflows">
-        {{ t('authoring.workflowApply') }}
-      </el-button>
+      <div class="authoring-precheck-actions">
+        <el-button
+          type="primary"
+          :plain="canCreate"
+          :disabled="!canApply"
+          :loading="updating"
+          @click="updateWorkflows"
+        >
+          {{ t('authoring.workflowApply') }}
+        </el-button>
+      </div>
     </div>
+
     <el-alert v-if="workflowError" :title="workflowError" type="error" :closable="false" show-icon />
-    <div v-if="canCreate" class="authoring-precheck-actions">
-      <el-button type="primary" :icon="Plus" :loading="creating" :disabled="environmentBlocked" @click="createRepo">
-        {{ creating ? t('authoring.publishCreatingRepo') : t('authoring.publishCreateRepo') }}
-      </el-button>
-    </div>
     <el-alert
       v-if="createdUrl"
       :title="t('authoring.publishRepoCreated', { repo: createdUrl })"
@@ -182,14 +205,76 @@ async function createRepo() {
 .authoring-publish-repository {
   display: flex;
   flex-direction: column;
-  gap: var(--nk-s-2);
+  gap: var(--nk-s-3);
 }
+
 .authoring-publish-repository:empty {
   display: none;
 }
+
+.authoring-workflow-preview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nk-s-2);
+  padding-top: var(--nk-s-2);
+  border-top: 1px solid var(--nk-line);
+}
+
+.authoring-workflow-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-bottom: 1px solid var(--nk-line);
+}
+
+.authoring-workflow-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--nk-s-2);
+  padding: 7px 0;
+  border-top: 1px solid var(--nk-line);
+}
+
+.authoring-workflow-row:first-child {
+  border-top: 0;
+}
+
+.authoring-workflow-row__path {
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-sm);
+  letter-spacing: 0;
+  color: var(--nk-ink);
+  overflow-wrap: anywhere;
+}
+
+.authoring-workflow-row__status {
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--nk-ink-2);
+}
+
+.authoring-workflow-row__status--add,
+.authoring-workflow-row__status--upgrade {
+  color: var(--nk-primary-ink);
+}
+
+.authoring-workflow-row__status--conflict {
+  color: var(--nk-danger);
+}
+
+.authoring-workflow-row__status--ok,
+.authoring-workflow-row__status--unchanged {
+  color: var(--nk-ok);
+}
+
 .authoring-publish-manual {
   margin: var(--nk-s-1) 0 0;
-  padding: var(--nk-s-2);
+  padding: var(--nk-s-2) var(--nk-s-3);
+  border: 1px solid var(--nk-edge);
   border-radius: var(--nk-r-ctl);
   background: var(--nk-surface-sunken);
   color: var(--nk-ink-2);
@@ -198,8 +283,13 @@ async function createRepo() {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
 .authoring-publish-notes {
   margin: 0;
-  padding-left: var(--nk-s-4);
+  padding: var(--nk-s-2) 0 0 var(--nk-s-4);
+  border-top: 1px solid var(--nk-line);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 </style>

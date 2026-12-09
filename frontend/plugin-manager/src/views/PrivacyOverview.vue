@@ -428,10 +428,17 @@ onMounted(() => {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: var(--nk-s-5);
   align-items: start;
+  padding: var(--content-padding);
+  box-sizing: border-box;
 }
 @media (max-width: 1100px) {
   .privacy-page {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 640px) {
+  .privacy-page {
+    padding: var(--content-padding-compact);
   }
 }
 .privacy-card {

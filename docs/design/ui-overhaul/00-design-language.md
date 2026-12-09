@@ -416,7 +416,7 @@ nekoTheme.palettes.register({ id, base, labelKey, label, released })
    - `--nk-spark`（0 到 1）：小星点散出去了多远。
    - `--nk-sheen`（0 到 1）：那道斜光（或者标题上的流光）走到了哪。平时是 1（已经走出去了）。
    引用这些数字的算式要写在组件自己的规则里，不能塞进主题那一层的变量里：变量是在声明它的元素上算好再往下传的，传下去以后数字再变它不跟着变。
-3. **「刚刚被点亮」只在用户操作的那一刻触发**：`NekoUI.flash(元素)`（给元素加 `is-just-lit`，这一下里的动画全部播完自己摘掉）；取消勾选是 `NekoUI.flashOff(元素)`（`is-just-unlit`）。工厂建的开关、档位、勾选格自己会调；旧代码建的开关和勾选格由样式库的脚本统一看着。`static/neko-ui.js` 的全局点击委托同时自动为 `.nk-btn--primary` / `.nk-starcorner` / `.nk-seg > button` 触发 `NekoUI.flash`，其中对通用弹窗主按钮 `.modal-btn-primary` 的点亮委托**仅在独立页（`body.nk-standalone-page`）生效**，不影响未迁移的首页与聊天窗。程序设值、面板刚打开时不触发。
+3. **「刚刚被点亮」只在用户操作的那一刻触发**：`NekoUI.flash(元素)`（给元素加 `is-just-lit`，这一下里的动画全部播完自己摘掉）；取消勾选是 `NekoUI.flashOff(元素)`（`is-just-unlit`）。工厂建的开关、档位、勾选格自己会调；旧代码建的开关和勾选格，用户点的那一下由样式库的脚本统一看着。`static/neko-ui.js` 的全局点击委托同时自动为 `.nk-btn--primary` / `.nk-starcorner` / `.nk-seg > button` 触发 `NekoUI.flash`，其中对通用弹窗主按钮 `.modal-btn-primary` 的点亮委托**只在弹窗是晴窗 / 星辉样子的页面生效（独立页 `body.nk-standalone-page`、首页和聊天窗 `body.nk-dialogs`）**，没有这两个类的页面不受影响。程序设值、面板刚打开时不触发。这一下还没播完、元素就不亮了的（同组的另一颗被选中、导航切到别的分区、开关被拨回去或被程序关掉），`is-just-lit` 当场摘掉，不然点亮的底色会留在已经没选中的东西上，播完才一下子没了。脚本认的是元素自己的 `aria-pressed` / `aria-selected` / `aria-current` / `aria-checked`、`active` / `is-active` / `is-checked`，以及点亮的就是原生勾选框、单选本身时它的 `checked`（插件管理页的 `frontend/plugin-manager/src/motion/nkFlash.ts` 有同一份名单，两边一起改）；这种 `checked` 被代码直接改掉时既不改属性也不发 `change`，脚本当场看不到，要等页面上下一次有控件发 `change` 才会顺带发现。工厂建的开关、勾选格要用 `setChecked` 改值，改成关时自己会收；勾选格点亮的是旁边的爪印，不是勾选框，直接改 `checked` 连后面的 `change` 也发现不了。选中状态不记在这些上面的，或者用代码直接改 `checked` 的，调用方在它不亮、身上还挂着 `is-just-lit` 时自己调 `NekoUI.cancelFlash(元素)`；正在播 `is-just-unlit`（肉垫抬起来）的不要调，`cancelFlash` 会把它也摘掉。
 4. **面板出现**：外壳加 `nk-shell-enter`（面板要有定位、有自己的圆角；光画在它自己的 `::after` 上，圆角跟着面板，不裁切面板）；里面的内容加 `nk-surface-enter`；标题那一行加 `nk-streak-enter`。外壳和内容分开，是因为星辉里外壳的描边要先亮、内容随后。
 5. **常驻的动画只有三处**（玻璃的明暗、亮着的圆钮的柔光、星辉标题旁那颗星偶尔一闪；状态点 `.nk-status-dot--ok` 保持静止，不再常驻呼吸），面板不在屏幕上时不播；另有一处状态驱动的待办引导例外 `.nk-btn--primary.nk-nudge`（见 3.5，全屏最多一处，待办完成即停）。
 6. 只动 `transform`、`scale`、`opacity`、`filter`、`box-shadow`、背景的位置和大小这类不引起重排的属性；不写 JS 的逐帧循环。`prefers-reduced-motion: reduce` 下全部不播，状态直接到位。
@@ -437,7 +437,7 @@ nekoTheme.palettes.register({ id, base, labelKey, label, released })
   - 自己写的弹层：进场加 `nk-surface-enter`，收起用 `NekoUI.playLeave(元素, 播完做什么)`（返回可取消句柄）；旧代码同步摘节点时用 `NekoUI.leaveGhost(元素)` 留替身淡出。
   - 原生 `<dialog>` / `<details>` 及 `[hidden]` / `:empty` / `display: none` 动态区：均需双向进退过渡；展开新区块并移动焦点时必须用 `focus({ preventScroll: true })`，避免中途把原布局拽出视口。
   - 主从列表切换与异步列表刷新：原地复用列表项节点触发 `NekoUI.flash`，异步换内容统一走 `NekoUI.beginSwapLeave` + `NekoUI.smoothSwap` + `NekoUI.revealSwap`；切换条目时若辅助接口较慢，不得把整块详情区长时间置空不可见，应先渲染新条目主体内容并局部展示加载态。
-- **点亮主按钮的收起节奏（`NekoUI.waitFlash`）**：主按钮（含独立页的多按钮确认弹窗确认钮、小剧场「继续 / 开始」）点下后，**等到亮起来就关，上限 `--nk-t-base`（晴窗 360ms、星辉 150ms），单按钮提示框不等；仅独立页（`body.nk-standalone-page`）生效**（`prefers-reduced-motion` 下不等待）。点击与执行期间保持 `opacity: 1`，不在 0ms 变灰或剥夺主按钮身份。
+- **点亮主按钮的收起节奏（`NekoUI.waitFlash`）**：主按钮（含共用弹窗里多按钮的确认钮、小剧场「继续 / 开始」）点下后，**等到亮起来就关，上限 `--nk-t-base`（晴窗 360ms、星辉 150ms），单按钮提示框不等，危险按钮不等；共用弹窗里只在弹窗是晴窗 / 星辉样子的页面生效（独立页 `body.nk-standalone-page`、首页和聊天窗 `body.nk-dialogs`）**（`prefers-reduced-motion` 下不等待）。点击与执行期间保持 `opacity: 1`，不在 0ms 变灰或剥夺主按钮身份。
 - **同一个弹层或详情只是后台刷新同一份内容时不重播进场**，否则会一闪一闪。
 - **动效从触发它的东西那里出发，方向与几何位置一致，收起时回到它来的地方。** 向下展开的下拉菜单与折叠内容用 `nk-dropdown-in`（自触发框下沿轻轻垂落，负 Y 到 0），不用自下而上浮起的 `nk-rise`；仅当下拉因视口空间不足向上弹出（`data-nk-placement="up"`）时用 `nk-rise`。
 - **动效不能改变被修饰的东西量出来的大小。** 进场只动透明度和位置，不用缩放：旧的定位代码会在进场期间量弹层的大小。提示、角标这类加上去的东西不往外探。
@@ -467,6 +467,7 @@ nekoTheme.palettes.register({ id, base, labelKey, label, released })
 - `createSlider`、`createVolume`：滑条；带静音钮和增强区的音量（凡是音量都用它）。现成的滑条用 `enhanceSlider(input)` 换成通用滑块。
 - `createSelect`：下拉单选，选项多、名字长短不定的时候用。
 - `createField`：输入框（文字或整数）。
+- `createTextArea`：多行输入框，要用户写一段话的地方（自我介绍、备注）。和单行输入框同一种描边、圆角和聚焦光圈；没有浏览器自带的拖动把手，高度跟着内容走（最少四行，最多到 `--nk-textarea-max`，默认 38vh），再多在框里滚动。现成的 `<textarea>` 直接加 `nk-textarea` 这个类。
 - `createDisclosure`：折叠组，少用的东西收起来。
 - `createKeyRecorder`：键位框，点一下录一个键。
 - `createMeter`：音量条。
@@ -485,9 +486,16 @@ nekoTheme.palettes.register({ id, base, labelKey, label, released })
 - `highlightActionRefs(容器)`：给说明或引导文案里用引号括起来的界面按钮名（如「检查并加载资源」、`"Start enrollment"`）自动套上 `.nk-action-ref` 纯彩字排版强调（主色中等字重 + 轻柔引号，零边框零方盒，避免套框像假按钮也避免破坏中文引号留白节奏），不往多语言文案里塞 HTML，切语言时自动重标。目标文字元素或其祖先必须带有 `data-nk-highlight-refs` 属性才会生效；动态写入文本或重新标记时需保留该属性。
 - `.nk-nudge`：仅用于「此刻必须由用户点击才能继续或修复异常」的单个待办主按钮（`.nk-btn--primary.nk-nudge`，全屏最多一处）。严格遵守「两个主题用不同种类的动作」：晴窗下零发光、零外环、不用旧斜扫光，按 8 秒节拍以同源 `nk-wash` 的 90° 水平柔光带慢漫过点亮面并同步轻转 90° 四芒星（`scale(1)`）；星辉下零漫光、零外扩环，以同源亮着圆钮的暖金柔光原位呼吸（4 秒）配四芒星轻闪星芒（`nk-star-blink`）。悬停、聚焦、禁用、加载中、播 `is-just-lit`、减少动效及上层 `dialog[open]` / `.modal-overlay.show` / `.modal-backdrop:not([hidden])` 弹窗打开时由共享样式自动静止；若页面使用自定义非标准浮层遮罩，调用方也应同步暂停 `.nk-nudge`。共享样式无法判断业务完成状态，完成与阶段交接由页面控制：调用方必须在步骤完成后移除 `.nk-nudge`（或切到下一待办按钮 / 提供页面专属停止规则）。
 - `nk-dropdown-in` / `nk-panel-reveal` / `nk-content-swap`：分别用于向下展开的下拉菜单与折叠面板、动态 `[hidden]` 子区块显隐、主从列表详情切换；全站 `.nk details` 原生折叠已内置 `::details-content` 平滑过渡。
-- 点亮态 `.nk-btn--primary` / `.nk-seg` 全局点击动效委托：`static/neko-ui.js` 自动为 `.nk-btn--primary` / `.nk-starcorner` / `.nk-seg > button` 触发原版 `NekoUI.flash`（晴窗 `nk-wash`+转星，星辉 `nk-flare`+迸星芒+星点）；通用弹窗主按钮 `.modal-btn-primary` 的点亮委托仅限定在独立页（`body.nk-standalone-page`）生效；非主按钮保持原版纯缩放按压，不额外叠加外扩波纹。独立页直接挂类复用，禁止手写孤立按钮或私造新按钮变体。
+- 点亮态 `.nk-btn--primary` / `.nk-seg` 全局点击动效委托：`static/neko-ui.js` 自动为 `.nk-btn--primary` / `.nk-starcorner` / `.nk-seg > button` 触发原版 `NekoUI.flash`（晴窗 `nk-wash`+转星，星辉 `nk-flare`+迸星芒+星点）；共用弹窗主按钮 `.modal-btn-primary` 的点亮委托只在弹窗是晴窗 / 星辉样子的页面生效（`body.nk-standalone-page`、`body.nk-dialogs`）；非主按钮保持原版纯缩放按压，不额外叠加外扩波纹。独立页直接挂类复用，禁止手写孤立按钮或私造新按钮变体。
 - `.nk-groupcard` + `.nk-kv` + `.nk-status-dot`：分组卡内用细线分隔可展开行（不再每行套圆角盒）、展开详情区用 `.nk-kv` 细线键值双栏行、状态点用 `.nk-status-dot--ok` / `--warn` / `--off` 静止标示状态（不做常驻呼吸）。
 - **窗口控制钮（`.nk-titlebar__ctl` / `.nk-winbtn`，独立页共用壳 `body.nk-standalone-page .neko-window-controls`）**：全仓统一**无外框胶囊、无底色、无阴影**，不吸引额外注意力破坏沉浸感；置顶/最小化/最大化/关闭均为 `30×30` 圆形（间距 `6px`），常态仅留图标（`--nk-ink-2`，保留 Theme Studio `--nts-topbar-text` 覆写点），悬停才浮起柔和圆底（常规 `--nk-primary-soft` + `--nk-ink`，关闭 `--nk-danger-soft` + `--nk-danger`，无位移、无额外阴影），按下按 `scale(var(--nk-press-sm))` 轻缩。
+- **共用弹窗（`static/common_dialogs.js` 的 `showAlert` / `showConfirm` / `showPrompt` / `showDecisionPrompt`）**：结构和旧样子写在脚本里，哪个页面都能调；晴窗 / 星辉的样子写在 `static/css/neko-ui.css` 的「共用弹窗」一节，只在两种页面生效：独立窗口页面（`body.nk-standalone-page`）、首页和聊天窗（`body.nk-dialogs`）。别的页面要用这套样子，加载样式库并给 `body` 加 `nk-dialogs`；没加载样式库或没有这两个类的页面保持旧样子。
+  - 样子：纸面的底（`--nk-surface-solid`）、面板的描边和圆角，标题和正文靠左、按钮靠右；遮罩是 `--nk-scrim` 加一点模糊。保留 Theme Studio 的 `--nts-*` 覆盖点。
+  - 按钮照上面五种的用法：确认是主按钮；取消、关闭只有字（脚本给这颗按钮加 `modal-btn-ghost`）；几个选项里其余的是次按钮；`danger: true` 的确认是危险按钮。一张弹窗里只亮一颗。
+  - 按钮上的字是八种语言的文案，长短不定，弹窗又是定宽的：一行放不下的按钮换到下一行（仍然靠右）；单颗按钮比弹窗还宽时，字在按钮里折行、按钮跟着长高。所以这里的按钮只定最小高度（40px），不写死高度。迁移带按钮的弹层时拿最长的那种语言试一遍。
+  - 键盘焦点框跟主题走（`--nk-primary-ink`）。夜间的 `dark-mode.css` 会把聚焦的按钮画成天蓝，样式库里那几条带 `:root` 的规则就是为了盖过它。
+  - 带皮肤的三种只写和通用弹窗不一样的地方：小剧场（`skin: 'theater'`）样子和通用的一样，只是不铺遮罩；开机自启的询问（`skin: 'autostart-retention'`）保留小猫和自己居中的排版，底、字、按钮跟通用的走；串门自我介绍的页内面板不铺遮罩，里面那一段自我介绍用多行输入框（`nk-textarea`）。
+  - 版本问卷只借了遮罩的类名（`.modal-overlay`），里面是自己写的样式，还没迁移；遮罩那条规则只认里面真有 `.modal-dialog` 的。
 - `playLeave(元素, 播完做什么)` / `leaveGhost(元素)` / `waitFlash(元素, 选项)` / `waitTransition(元素, 选项)` / `cancelFlash(元素)` / `beginSwapLeave(目标)` / `smoothSwap(容器, 更新函数, 选项)` / `smoothInlineSize(按钮, 更新函数)` / `revealSwap(目标)`：收起、替身淡出、等点亮动效播完、取消残留点亮、异步列表/容器平滑换内容与状态按钮宽度平滑过渡（先退后进 + 高度/宽度补间 + 双主题渐入，见 3.6）。
 
 记号的含义：**星是「唯一的那一个」**（几档里选中的那一档、当前的导航项、主按钮角上）；**猫爪是「开着」**（开关的滑钮上、多选的格子里）。两个主题一样。
@@ -590,5 +598,10 @@ nekoTheme.palettes.register({ id, base, labelKey, label, released })
 - **进场时不许闪滚动条**（2026-12-07）。内容带位移进场时会让容器短暂溢出，滚动条闪一下就是明显的瑕疵；用 `.nk-scroll-settle` 和 `scroll-flash` 检查兜住。
 - **先定叙事与折叠，再换材质**（2026-12-08）。只换色板和玻璃材质却沿用旧页平铺结构，首屏仍会被大段说明和过宽的卡片占满、主次不明。改写旧页前先过 2.10 的结构规矩：首屏先见主角、冗长说明默认折叠、按状态调整主次、单栏收宽而工作台提前双栏、破坏性动作退边。
 - **窗口控制钮统一无胶囊外框**（2026-12-08）。独立页右上角原本给最小化、最大化、关闭套了一层带边带影的实底胶囊壳，压在晴空和夜空标题栏上过于抢眼、破坏沉浸感。全产品统一成透明圆形图标钮，平时只留图标，悬停才浮起柔和浅底，不与主内容抢焦点。
+- **首页和聊天窗的共用弹窗和独立页用同一套**（2026-12-09）。规则从独立页的样式表挪进样式库，按 `body` 上的类生效。没加载样式库的旧页面读不到这些规则，弹窗不变；以后迁移一页，加一个类。
+- **弹窗里的「取消」「关闭」只有字**（2026-12-09）。独立页迁移时把它做成了次按钮，和 4.2 对不上。改成只有字以后，一张弹窗里只剩一颗有底的按钮，主次一眼分得出。三个选项的询问里另外两颗是选项、不是退出，仍是次按钮。
+- **带皮肤的弹窗不留自己的颜色**（2026-12-09）。小剧场皮肤原来写死白底和蓝渐变按钮，星辉里是一块白板；开机自启的询问在夜间是灰底蓝按钮。皮肤只保留它存在的理由：小剧场是透明窗口上不铺遮罩，开机自启是小猫和居中的排版。「结束演绎」的确认在代码里标的是危险动作，随之从蓝色实心变成危险按钮。
+- **桌面端弹窗的遮罩和别处用同一个**（2026-12-09）。桌面端她所在的窗口是铺满屏幕的透明窗口，弹窗的遮罩盖的是整个屏幕：原来压暗一半，现在蒙一层主题色。这一步只换样子、不换行为；不铺遮罩、只出卡片的做法要连点击穿透一起改，没有做。
+- **多行输入框和单行一个样子，不留浏览器自带的拖动把手**（2026-12-09）。串门自我介绍、版本问卷、声音克隆页各写了各的多行框，右下角都带着浏览器的拖动小三角，字体和高度也各不相同。做成样式库的控件（`createTextArea` / `nk-textarea`）：高度跟着内容走，写多了在框里滚动。先用在串门自我介绍的页内面板上；问卷和声音克隆页的还没换。
 
-美术稿没有画到、照规矩推出来的部分：主按钮的样子（规矩 1）；语音面板和各个小弹窗整块晴空（规矩 5）；悬停、按下、禁用、键盘焦点的样子；输入框、折叠组、键位框、音量条四个控件；星辉的全部数值；折光图在晴空上只叠两成（内容区是 78%）。
+美术稿没有画到、照规矩推出来的部分：主按钮的样子（规矩 1）；语音面板和各个小弹窗整块晴空（规矩 5）；悬停、按下、禁用、键盘焦点的样子；输入框（单行和多行）、折叠组、键位框、音量条几个控件；星辉的全部数值；折光图在晴空上只叠两成（内容区是 78%）。

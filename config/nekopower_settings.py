@@ -505,6 +505,13 @@ TEAM_ASK_MEMBERS_MAX_TOKENS = 60
 """Cap on what the user is told of one member of a team that is asked about:
 its preset and what it takes."""
 
+TEAM_BOARD_SUBJECT_MAX_TOKENS = 60
+"""Cap on the title of the entry the host puts on a leader's team board for one
+part (its one line, ``nekopower/host/team_board.py``). Every open entry is one
+line of the board each member is shown (``TASK_DAG_CONTEXT_MAX_TOKENS``): six
+parts at this cap still fit in it. Its description is the part's brief, under
+``TEAM_PART_BRIEF_MAX_TOKENS``, read only by whoever asks for it."""
+
 TEAM_STALL_SECONDS = 120.0
 """How long a leader's commission may stand with every task agent it started
 over, no run of its own under way and nothing asked of the user, before the
@@ -718,6 +725,22 @@ BOARD_REVISION_KEPT_SECONDS = 10.0
 a change stand still (the ledger's count of writes, the dates of the project
 and template files). What those marks do not show (the model that is
 configured, a session getting old) is seen once this is over."""
+
+TEAM_TASKS_MAX_ROWS = 200
+"""Most tasks of the list a leader shares with its team that a page is given
+(``board.read_team_tasks``), those with the lowest ids; the rest are counted."""
+
+TEAM_TASKS_SUBJECT_MAX_TOKENS = 80
+"""Cap on the subject of each of those tasks as a page is given it."""
+
+TEAM_TASKS_DESCRIPTION_MAX_TOKENS = 1600
+"""Cap on the description of each of those tasks as a page is given it. Above
+``TEAM_PART_BRIEF_MAX_TOKENS``: what the leader told a member of its team when
+it started it comes whole."""
+
+TEAM_TASKS_FILE_MAX_BYTES = 4 * 1024 * 1024
+"""A shared task list file larger than this is not read for a page: it is shown
+as empty."""
 
 SESSION_DRAFT_INPUT_MAX_TOKENS = 2000
 """Cap on everything sent to the model to fill in the form of a new session

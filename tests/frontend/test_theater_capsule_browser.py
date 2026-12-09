@@ -1764,18 +1764,37 @@ def test_theater_end_confirm_is_transparent_and_clickable(
     expect(overlay).to_have_css("background-color", "rgba(0, 0, 0, 0)")
     expect(dialog).to_have_css("min-width", "320px")
     expect(dialog).to_be_focused()
-    expect(overlay.locator(".modal-btn-secondary")).to_have_css("border-top-width", "0px")
-    dialog_style = dialog.evaluate(
-        "element => ({ backgroundColor: getComputedStyle(element).backgroundColor, borderColor: getComputedStyle(element).borderColor, color: getComputedStyle(element).color })"
-    )
-    assert dialog_style["backgroundColor"] == "rgb(255, 255, 255)"
-    assert dialog_style["borderColor"] == "rgba(23, 167, 255, 0.22)"
-    assert dialog_style["color"] == "rgb(36, 68, 90)"
-    expect(overlay.locator(".modal-btn-danger")).to_have_css("color", "rgb(255, 255, 255)")
-    mock_page.evaluate("() => { document.documentElement.dataset.theme = 'dark'; }")
-    expect(dialog).to_have_css("background-color", "rgb(255, 255, 255)")
-    expect(dialog).to_have_css("color", "rgb(36, 68, 90)")
-    expect(overlay.locator(".modal-btn-danger")).to_have_css("background-image", re.compile("linear-gradient"))
+    # The skin no longer paints its own colours: card and buttons follow the shared dialog rules
+    # (static/css/neko-ui.css) in both themes, so the expected values are read from the design variables.
+    read_tokens = """() => {
+        const probe = document.createElement('div');
+        document.body.appendChild(probe);
+        const read = (name) => { probe.style.color = `var(${name})`; return getComputedStyle(probe).color; };
+        const out = {
+            surface: read('--nk-surface-solid'), ink: read('--nk-ink'), ink2: read('--nk-ink-2'),
+            line: read('--nk-line-strong'), danger: read('--nk-danger'),
+        };
+        probe.remove();
+        return out;
+    }"""
+    cancel = overlay.locator(".modal-btn-secondary")
+    danger = overlay.locator(".modal-btn-danger")
+    expect(cancel).to_have_class(re.compile(r"\bmodal-btn-ghost\b"))
+    for theme in ("light", "dark"):
+        mock_page.evaluate(
+            "(theme) => { if (theme === 'dark') document.documentElement.dataset.theme = 'dark';"
+            " else delete document.documentElement.dataset.theme; }",
+            theme,
+        )
+        tokens = mock_page.evaluate(read_tokens)
+        expect(dialog).to_have_css("background-color", tokens["surface"])
+        expect(dialog).to_have_css("border-top-color", tokens["line"])
+        expect(dialog).to_have_css("color", tokens["ink"])
+        expect(cancel).to_have_css("background-color", "rgba(0, 0, 0, 0)")
+        expect(cancel).to_have_css("color", tokens["ink2"])
+        expect(danger).to_have_css("color", tokens["danger"])
+        expect(danger).to_have_css("background-image", "none")
+    assert tokens["surface"] != "rgb(255, 255, 255)"
 
     overlay.locator(".modal-btn-secondary").click()
     mock_page.wait_for_function("() => window.__theaterConfirmResult === false")

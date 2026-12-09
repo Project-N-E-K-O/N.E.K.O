@@ -46,6 +46,14 @@
         window.renderMiniMarkdown = renderMiniMarkdown;
     }
 
+    // 这一页的共用弹窗是不是晴窗 / 星辉的样子（规则在 static/css/neko-ui.css 的「共用弹窗」一节）。
+    // 哪些页面算，名单只在样式库的脚本里有一份（NekoUI.usesStellarDialogs）；没加载样式库的页面一定是旧样子，
+    // 点确认后不等点亮动效，直接关。
+    function usesStellarDialogs() {
+        const ui = window.NekoUI;
+        return !!(ui && typeof ui.usesStellarDialogs === 'function' && ui.usesStellarDialogs());
+    }
+
     function applyModalTextContent(node, text, format) {
         if (!node) {
             return;
@@ -1152,17 +1160,20 @@
             function finish(value, triggerBtn) {
                 if (settled) return;
                 settled = true;
-                const commitClose = () => {
-                    if (typeof modalConfig.onResolve === 'function') {
-                        try {
-                            modalConfig.onResolve(value, {
-                                overlay: overlay,
-                                dialog: dialog,
-                            });
-                        } catch (error) {
-                            console.warn('[Dialog] onResolve failed:', error);
-                        }
+                // 决定在点下去的这一刻就交给调用方：有的调用方要在这一下点击里做事（小剧场结束时开选剧页），
+                // 有的靠它记下「已经答过了」（首页的情境提示）。后面等点亮、淡出只是收起弹窗的过程，
+                // 不能让调用方晚知道；Promise 仍然等弹窗收完才给结果。
+                if (typeof modalConfig.onResolve === 'function') {
+                    try {
+                        modalConfig.onResolve(value, {
+                            overlay: overlay,
+                            dialog: dialog,
+                        });
+                    } catch (error) {
+                        console.warn('[Dialog] onResolve failed:', error);
                     }
+                }
+                const commitClose = () => {
                     document.removeEventListener('keydown', escHandler);
                     // 动画与 DOM 清理均为 200ms；保持末帧，避免两者调度错开时闪回可见状态。
                     overlay.style.animation = 'fadeOut 0.2s ease-out forwards';
@@ -1193,15 +1204,9 @@
                         resolve(value);
                     }, 200);
                 };
-                const isStandalonePage = !!(
-                    document.body
-                    && document.body.classList
-                    && typeof document.body.classList.contains === 'function'
-                    && document.body.classList.contains('nk-standalone-page')
-                );
                 const isMultiButtonDialog = footer.querySelectorAll('.modal-btn').length > 1;
                 if (
-                    isStandalonePage
+                    usesStellarDialogs()
                     && isMultiButtonDialog
                     && modalConfig.type !== 'alert'
                     && triggerBtn
@@ -1239,7 +1244,8 @@
                 footer.appendChild(okBtn);
             } else if (modalConfig.type === 'confirm') {
                 const cancelBtn = document.createElement('button');
-                cancelBtn.className = 'modal-btn modal-btn-secondary';
+                // 取消是退出的动作：晴窗 / 星辉里只有字（modal-btn-ghost）；旧样子的页面不认识这个类，照旧是次按钮
+                cancelBtn.className = 'modal-btn modal-btn-secondary modal-btn-ghost';
                 let cancelText = modalConfig.cancelText;
                 if (!cancelText) {
                     cancelText = safeT('common.cancel', '取消');
@@ -1263,7 +1269,8 @@
                 footer.appendChild(okBtn);
             } else if (modalConfig.type === 'prompt') {
                 const cancelBtn = document.createElement('button');
-                cancelBtn.className = 'modal-btn modal-btn-secondary';
+                // 取消是退出的动作：晴窗 / 星辉里只有字（modal-btn-ghost）；旧样子的页面不认识这个类，照旧是次按钮
+                cancelBtn.className = 'modal-btn modal-btn-secondary modal-btn-ghost';
                 cancelBtn.textContent = modalConfig.cancelText || safeT('common.cancel', '取消');
                 cancelBtn.onclick = () => {
                     finish(null);

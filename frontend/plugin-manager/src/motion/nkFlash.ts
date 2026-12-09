@@ -18,7 +18,45 @@ function reducedMotion(): boolean {
   }
 }
 
-function playMoment(el: Element | null | undefined, cls: string): void {
+// 「刚刚被点亮」只对还亮着的东西有意义。这一下还没播完它就不亮了（同组的另一项被选中、导航切走、开关又被拨回去），
+// 这一下当场结束：不然类名还挂着，点亮的底照画，字色却已经是没选中的，等动画播完底色才一下子没了。
+// 亮不亮看状态所在那个元素身上的标记：原生勾选框、单选看 checked；别的看下面这几个属性和类名。
+// 与主仓 static/neko-ui.js 的同名函数是同一份写法，两边一起改
+const LIT_ATTRIBUTES = ['aria-pressed', 'aria-selected', 'aria-current', 'aria-checked']
+const LIT_CLASSES = ['active', 'is-active', 'is-checked']
+
+function isLitNow(node: Element): boolean {
+  if (node instanceof HTMLInputElement && (node.type === 'checkbox' || node.type === 'radio')) return node.checked
+  return (
+    LIT_ATTRIBUTES.some((name) => {
+      const value = node.getAttribute(name)
+      return value !== null && value !== 'false'
+    }) || LIT_CLASSES.some((name) => node.classList.contains(name))
+  )
+}
+
+// 看着 node：亮过之后又不亮了，就调 end。开始时还没亮的（Vue 下一拍才把选中画上去）等它亮起来再算；
+// 一直不亮的（主按钮这类没有选中状态的）什么都不做。返回停止看的函数
+function watchUnlit(node: Element, end: () => void): () => void {
+  if (typeof MutationObserver !== 'function') return () => {}
+  let seenLit = isLitNow(node)
+  const check = () => {
+    if (isLitNow(node)) seenLit = true
+    else if (seenLit) end()
+  }
+  const observer = new MutationObserver(check)
+  observer.observe(node, { attributes: true, attributeFilter: ['class', ...LIT_ATTRIBUTES] })
+  // checked 不是属性，上面看不到；单选被同组另一个顶掉时自己连 change 都不发，所以在整页上听
+  const doc = node instanceof HTMLInputElement ? node.ownerDocument : null
+  doc?.addEventListener('change', check, true)
+  return () => {
+    observer.disconnect()
+    doc?.removeEventListener('change', check, true)
+  }
+}
+
+// stateNode：状态记在哪个元素上。Element Plus 的开关、单选、分段把 is-checked / is-active 记在外层，点亮的却是里面那一层
+function playMoment(el: Element | null | undefined, cls: string, stateNode: Element | null | undefined = el): void {
   if (!el?.classList || !el.isConnected || reducedMotion()) return
   const prev = cleanupByElement.get(el)
   if (prev) {
@@ -27,15 +65,19 @@ function playMoment(el: Element | null | undefined, cls: string): void {
   }
   el.classList.add(cls)
   let ended = false
+  let unwatch: (() => void) | null = null
   const done = () => {
     if (ended) return
     ended = true
     clearTimeout(timer)
+    unwatch?.()
     el.classList.remove(cls)
     if (cleanupByElement.get(el) === done) cleanupByElement.delete(el)
   }
   const timer = setTimeout(done, FLASH_TIMEOUT_MS)
   cleanupByElement.set(el, done)
+  // 只管「点亮」这一下；「取消」那一下（is-just-unlit，勾选框的肉垫抬起来）本来就是在不亮的时候播的
+  if (cls === FLASH_CLASS && stateNode) unwatch = watchUnlit(stateNode, done)
 
   if (typeof el.getAnimations === 'function') {
     let running: Animation[] = []
@@ -97,7 +139,7 @@ export function initNkInteractionFlash(): void {
           afterPaint(() => {
             if (!host.isConnected) return
             const isOn = host.classList.contains(onCls)
-            if (!wasOn && isOn) nkFlash(inner)
+            if (!wasOn && isOn) playMoment(inner, FLASH_CLASS, host)
             else if (allowOff && wasOn && !isOn) nkFlashOff(inner)
           })
         }

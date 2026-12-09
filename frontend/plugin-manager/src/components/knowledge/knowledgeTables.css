@@ -1,47 +1,44 @@
-/* Shared knowledge table chrome. Imported through scoped SFC styles only. */
+/* Shared knowledge table & status chrome. Imported through scoped SFC styles only. */
 .toolbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-start;
   gap: var(--nk-s-3);
-  margin-bottom: var(--nk-s-4);
-  padding: var(--nk-s-3);
-  border: 1px solid var(--knowledge-line);
-  border-radius: var(--nk-r-ctl);
-  background: var(--knowledge-surface-muted);
+  min-width: 0;
 }
 
 .toolbar .el-select {
   width: min(220px, 100%);
+  flex: 0 1 220px;
 }
 
 .toolbar .el-input {
-  flex: 1 1 320px;
+  flex: 1 1 260px;
   min-width: 0;
-  max-width: 520px;
+  max-width: 480px;
 }
 
 .toolbar__hint {
   color: var(--nk-ink-2);
-  font-size: var(--nk-fs-xs);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
 }
 
 .toolbar__end {
-  margin-left: auto;
+  margin-inline-start: auto;
 }
 
 .table-shell {
   min-width: 0;
-  overflow: hidden;
-  border: 1px solid var(--knowledge-line);
-  border-radius: var(--nk-r-ctl);
-  background: var(--knowledge-surface);
+  overflow-x: auto;
 }
 
 .table-shell :deep(.el-table) {
-  --el-table-border-color: var(--knowledge-line);
-  --el-table-header-bg-color: var(--knowledge-surface-muted);
+  --el-table-bg-color: transparent;
+  --el-table-tr-bg-color: transparent;
+  --el-table-border-color: var(--nk-line);
+  --el-table-header-bg-color: transparent;
   --el-table-row-hover-bg-color: var(--nk-primary-soft);
 }
 
@@ -50,20 +47,74 @@
 }
 
 .table-shell :deep(.el-table th.el-table__cell) {
-  color: var(--nk-ink-2);
+  color: var(--nk-ink-3);
   font-size: var(--nk-fs-xs);
   font-weight: 500;
+  letter-spacing: var(--nk-type-note-track);
+}
+
+.table-shell :deep(.el-table td.el-table__cell) {
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-sm);
+}
+
+/* Static 8px semantic status dot (no idle animation per design language §3.5). */
+.kn-status-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--nk-ink-3);
+}
+
+.kn-status-dot--ok {
+  background: var(--nk-ok);
+}
+
+.kn-status-dot--warn {
+  background: var(--nk-warn);
+}
+
+.kn-status-dot--danger {
+  background: var(--nk-danger);
+}
+
+.kn-status-dot--primary {
+  background: var(--nk-primary);
+}
+
+.kn-status-dot--off {
+  background: var(--nk-ink-3);
+}
+
+.kn-mono {
+  font-family: var(--nk-font-mono);
+  letter-spacing: 0;
+}
+
+.kn-num {
+  font-family: var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+}
+
+.kn-sep {
+  color: var(--nk-ink-3);
+  user-select: none;
 }
 
 @media (max-width: 640px) {
-  .toolbar .el-input,
-  .toolbar .el-select,
-  .toolbar .el-button {
-    width: 100%;
+  .toolbar .el-input {
+    flex: 1 1 100%;
     max-width: none;
   }
 
+  .toolbar .el-select {
+    flex: 1 1 160px;
+    width: auto;
+  }
+
   .toolbar__end {
-    margin-left: 0;
+    margin-inline-start: 0;
   }
 }

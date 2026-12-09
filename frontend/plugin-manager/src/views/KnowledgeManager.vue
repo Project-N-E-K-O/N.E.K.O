@@ -1,13 +1,13 @@
 <template>
   <div class="knowledge-manager">
     <header class="page-heading">
-      <div>
+      <div class="page-heading__main">
         <h1>
           <span class="nk-capbox">{{ t('knowledge.title') }}</span>
         </h1>
-        <p>{{ t('knowledge.subtitle') }}</p>
+        <p class="page-heading__subtitle">{{ t('knowledge.subtitle') }}</p>
       </div>
-      <el-button :loading="loading" @click="refreshAll">{{ t('common.refresh') }}</el-button>
+      <el-button class="page-heading__refresh" :loading="headerRefreshing" @click="refreshAll">{{ t('common.refresh') }}</el-button>
     </header>
 
     <el-tabs v-model="activeTab" class="knowledge-tabs">
@@ -34,7 +34,7 @@
         />
       </el-tab-pane>
       <el-tab-pane :label="t('knowledge.tabDiagnostics')" name="diagnostics">
-        <KnowledgeDiagnostics :queries="queries" :index-batches="indexBatches" :diagnostics-loading="diagnosticsLoading" @refresh="loadDiagnostics" />
+        <KnowledgeDiagnostics :queries="queries" :index-batches="indexBatches" :diagnostics-loading="diagnosticsLoading" />
       </el-tab-pane>
     </el-tabs>
 
@@ -141,6 +141,10 @@ let pollInFlight = false
 let disposed = false
 
 // ── derived state ────────────────────────────────────────────────────
+
+const headerRefreshing = computed(() =>
+  loading.value || (activeTab.value === 'diagnostics' && diagnosticsLoading.value),
+)
 
 const hasBackgroundProgress = computed(() => {
   const current = status.value
@@ -629,21 +633,34 @@ onUnmounted(() => {
   flex-direction: column;
   gap: var(--nk-s-4);
   width: 100%;
+  max-width: 1240px;
   min-width: 0;
-  padding: var(--nk-s-6) var(--nk-s-6) 72px;
+  margin: 0 auto;
+  box-sizing: border-box;
+  padding: var(--content-padding);
+  padding-bottom: var(--nk-s-8);
   overflow-x: clip;
 }
 
 .page-heading {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-end;
   justify-content: space-between;
-  gap: var(--nk-s-3);
+  gap: var(--nk-s-3) var(--nk-s-4);
+  padding: var(--nk-s-1) var(--nk-s-1) 0;
+}
+
+.page-heading__main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nk-s-1);
+  min-width: 0;
+  flex: 1 1 260px;
 }
 
 .page-heading h1 {
-  margin: 0 0 6px;
+  margin: 0;
   display: inline-flex;
   align-items: center;
   gap: var(--nk-s-2);
@@ -652,28 +669,31 @@ onUnmounted(() => {
   color: var(--nk-ink);
 }
 
-.page-heading p {
+.page-heading__subtitle {
   margin: 0;
   color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
 }
 
+.page-heading__refresh {
+  flex-shrink: 0;
+}
+
+/* Frameless underline navigation — sits directly on the ice glass canvas so each tab owns top-level .nk-card surfaces without card-in-card nesting. */
 .knowledge-tabs {
   min-width: 0;
-  border-radius: var(--nk-r-card);
-  background: var(--knowledge-surface);
-  box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
 }
 
 .knowledge-tabs :deep(.el-tabs__header) {
   margin: 0;
-  padding: var(--nk-s-2);
-  border-bottom: 1px solid var(--knowledge-line);
-  border-radius: var(--nk-r-card) var(--nk-r-card) 0 0;
-  background: var(--knowledge-surface-muted);
+  border-bottom: 1px solid var(--nk-line);
+  background: transparent;
 }
 
 .knowledge-tabs :deep(.el-tabs__nav-wrap) {
   min-width: 0;
+  margin-bottom: -1px;
 }
 
 .knowledge-tabs :deep(.el-tabs__nav-wrap::after),
@@ -689,73 +709,110 @@ onUnmounted(() => {
 .knowledge-tabs :deep(.el-tabs__nav) {
   display: flex;
   flex-wrap: nowrap;
-  gap: var(--nk-s-2);
+  gap: var(--nk-s-1);
   min-width: max-content;
 }
 
-.knowledge-tabs :deep(.el-tabs__item) {
+.knowledge-tabs :deep(.el-tabs__item),
+.knowledge-tabs :deep(.el-tabs__nav .el-tabs__item.is-top),
+.knowledge-tabs :deep(.el-tabs__nav .el-tabs__item.is-top:nth-child(2)),
+.knowledge-tabs :deep(.el-tabs__nav .el-tabs__item.is-top:last-child) {
   position: relative;
   display: inline-flex;
+  align-items: center;
   justify-content: center;
-  min-width: 104px;
-  height: 36px;
-  padding: 0 var(--nk-s-3);
-  border-radius: var(--nk-r-ctl);
+  height: 40px;
+  padding: 0 var(--nk-s-4);
+  border-radius: var(--nk-r-row) var(--nk-r-row) 0 0;
   color: var(--nk-ink-2);
   font-size: var(--nk-fs-sm);
   font-weight: 500;
+  letter-spacing: calc(var(--nk-ls, 1) * .08em);
   transition:
     color var(--nk-t-fast) var(--nk-ease),
-    background-color var(--nk-t-fast) var(--nk-ease),
-    box-shadow var(--nk-t-fast) var(--nk-ease);
+    background-color var(--nk-t-fast) var(--nk-ease);
+}
+
+.knowledge-tabs :deep(.el-tabs__item::after) {
+  content: '';
+  position: absolute;
+  right: var(--nk-s-3);
+  bottom: 0;
+  left: var(--nk-s-3);
+  height: 2.5px;
+  border-radius: 2px 2px 0 0;
+  background: var(--nk-primary);
+  opacity: 0;
+  transform: scaleX(0.45);
+  transition:
+    opacity var(--nk-t-base) var(--nk-ease),
+    transform var(--nk-t-base) var(--nk-ease);
 }
 
 .knowledge-tabs :deep(.el-tabs__item:hover) {
-  color: var(--nk-primary-ink);
-  background: var(--nk-surface-2);
+  color: var(--nk-ink);
+  background: var(--nk-primary-soft);
 }
 
 .knowledge-tabs :deep(.el-tabs__item.is-active) {
   color: var(--nk-primary-ink);
-  background: var(--knowledge-surface);
-  box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
+  background: transparent;
+}
+
+.knowledge-tabs :deep(.el-tabs__item.is-active:hover) {
+  background: var(--nk-primary-soft);
 }
 
 .knowledge-tabs :deep(.el-tabs__item.is-active::after) {
-  position: absolute;
-  right: 12px;
-  bottom: 4px;
-  left: 12px;
-  height: 2px;
-  border-radius: var(--nk-r-pill);
-  background: var(--nk-primary);
-  content: '';
+  opacity: 1;
+  transform: scaleX(1);
 }
 
 .knowledge-tabs :deep(.el-tabs__content) {
   min-width: 0;
-  padding: var(--nk-s-5);
+  padding: var(--nk-s-4) 0 0;
+  overflow: visible;
 }
 
-@media (max-width: 640px) {
+.knowledge-tabs :deep(.el-tab-pane) {
+  animation: knowledge-tab-enter var(--nk-t-base) var(--nk-ease) backwards;
+}
+
+@keyframes knowledge-tab-enter {
+  from {
+    opacity: 0;
+    transform: translateY(calc(var(--nk-rise-shift, 14px) * 0.5));
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (max-width: 768px) {
   .knowledge-manager {
-    padding: var(--nk-s-4) var(--nk-s-4) calc(128px + env(safe-area-inset-bottom));
+    padding: var(--content-padding-compact);
+    padding-bottom: calc(var(--nk-s-8) + env(safe-area-inset-bottom));
+    gap: var(--nk-s-3);
   }
 
-  .knowledge-tabs :deep(.el-tabs__item) {
-    min-width: 86px;
-    height: 34px;
-    padding: 0 var(--nk-s-2);
-  }
-
-  .knowledge-tabs :deep(.el-tabs__content) {
-    padding: var(--nk-s-4);
+  .knowledge-tabs :deep(.el-tabs__item),
+  .knowledge-tabs :deep(.el-tabs__nav .el-tabs__item.is-top),
+  .knowledge-tabs :deep(.el-tabs__nav .el-tabs__item.is-top:nth-child(2)),
+  .knowledge-tabs :deep(.el-tabs__nav .el-tabs__item.is-top:last-child) {
+    height: 36px;
+    padding: 0 var(--nk-s-3);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .knowledge-tabs :deep(.el-tabs__item) {
+  .knowledge-tabs :deep(.el-tabs__item),
+  .knowledge-tabs :deep(.el-tabs__item::after) {
     transition: none;
+  }
+
+  .knowledge-tabs :deep(.el-tab-pane) {
+    animation: none;
   }
 }
 </style>

@@ -11,7 +11,10 @@
       class="grid-section"
       :class="[
         sectionClass,
-        { 'grid-section--large': items.length > motionPolicy.largeList },
+        {
+          'grid-section--large': items.length > motionPolicy.largeList,
+          'grid-section--with-header': Boolean($slots.header || title),
+        },
       ]"
       :data-yui-guide-id="sectionGuideId"
     >
@@ -23,14 +26,10 @@
       >
         <slot name="header">
           <span class="grid-section__title" data-motion="move">
-            <el-icon v-if="icon"><component :is="icon" /></el-icon>
-            <span class="nk-capbox">{{ title }}</span>
-            <span class="grid-section__title-count nk-capbox--small">
-              (
-              <Transition name="count-fade" mode="out-in">
-                <span :key="displayCount">{{ displayCount }}</span>
-              </Transition>
-              )
+            <el-icon v-if="icon" class="grid-section__icon"><component :is="icon" /></el-icon>
+            <span class="grid-section__heading">
+              <span class="grid-section__label nk-capbox">{{ title }}</span>
+              <span class="grid-section__title-count nk-capbox">(<Transition name="count-fade" mode="out-in"><span :key="displayCount" class="grid-section__count-num">{{ displayCount }}</span></Transition>)</span>
             </span>
           </span>
         </slot>
@@ -213,7 +212,7 @@ function itemClass(item: T) {
   position: relative;
 }
 
-.grid-section--adapter {
+.grid-section--adapter.grid-section--with-header {
   margin-top: var(--nk-s-6);
 }
 
@@ -230,15 +229,36 @@ function itemClass(item: T) {
   color: var(--nk-ink);
 }
 
-.grid-section__title-count {
-  display: inline-flex;
-  align-items: center;
-  gap: 1px;
-  min-width: 2ch;
-  font-family: var(--nk-font-num);
-  font-variant-numeric: tabular-nums;
-  font-weight: 500;
+.grid-section__icon {
+  flex: none;
+  font-size: 14px;
   color: var(--nk-ink-2);
+}
+
+.grid-section__heading {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+}
+
+.grid-section__label {
+  display: inline-block;
+}
+
+.grid-section__title-count {
+  display: inline-block;
+  font: 400 var(--nk-fs-sm) / 1.2 var(--nk-font);
+  letter-spacing: 0;
+  color: var(--nk-ink-2);
+}
+
+.grid-section__count-num {
+  display: inline-block;
+  font-family: var(--nk-font-num);
+  font-variant-numeric: tabular-nums lining-nums;
+  font-weight: 500;
+  line-height: 1;
+  text-box: trim-both cap alphabetic;
 }
 
 .grid-section__grid {

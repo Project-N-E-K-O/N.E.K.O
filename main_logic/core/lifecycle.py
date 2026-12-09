@@ -3406,6 +3406,8 @@ class LifecycleMixin:
                 AGENT_CALLBACK_TOTAL_MAX_TOKENS,
                 lanlan_name=getattr(self, "lanlan_name", "") or "",
                 master_name=getattr(self, "master_name", "") or "",
+                # The announcement and passive context are separate provider writes.
+                plugin_guidance_split_at=len(_extras),
             )
             selected = selected_all[len(_extras):]
             if not selected:
