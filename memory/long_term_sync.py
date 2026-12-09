@@ -808,12 +808,15 @@ def reconcile_fact_votes(current, views, base, remote, *, repriced=None):
         seen = vote_message_ids(peer_target.get('sourceMessageIds', []))
         fresh = seen.difference(vote_message_ids(prior_target.get('sourceMessageIds', [])))
         prior_signals = set(prior_target.get('signalFactIds', []))
-        prior_votes = {(v['subject'], v['factId']) for v in prior_target.get('signalVotes', [])}
+        prior_votes = {(v['subject'], v['factId']): vote_message_ids(v['sourceMessageIds']) for v in prior_target.get('signalVotes', [])}
         for vote in peer_target.get('signalVotes', []):
-            seen.update(vote_message_ids(vote['sourceMessageIds']))
-            if ((vote['subject'], vote['factId']) not in prior_votes
-                    and ('signalVotes' in prior_target or vote['factId'] not in prior_signals)):
-                fresh.update(vote_message_ids(vote['sourceMessageIds']))
+            messages = vote_message_ids(vote['sourceMessageIds'])
+            seen.update(messages)
+            prior_sources = prior_votes.get((vote['subject'], vote['factId']))
+            if prior_sources is not None:
+                fresh.update(messages - prior_sources)
+            elif 'signalVotes' in prior_target or vote['factId'] not in prior_signals:
+                fresh.update(messages)
         for fid in (() if 'signalVotes' in peer_target else peer_target.get('signalFactIds', [])):
             proof = peer_proof.get(fid)
             if proof:

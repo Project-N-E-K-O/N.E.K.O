@@ -150,6 +150,28 @@ def merge_signal_votes(local, remote):
     return list(votes.values())[-1000:]
 
 
+def _merge_changed_signal_votes(base_local, local, base_remote, remote):
+    def sources(votes):
+        return {(v['subject'], v['factId']): v['sourceMessageIds'] for v in votes} if votes is not _ABSENT else {}
+
+    before_local, before_remote = sources(base_local), sources(base_remote)
+    mine = sources(local)
+    merged = []
+    for vote in merge_signal_votes(local, remote):
+        key = vote['subject'], vote['factId']
+        ours, theirs = mine.get(key), vote['sourceMessageIds']
+        if ours is not None and ours != theirs and ours != before_local.get(key):
+            if theirs == before_remote.get(key):
+                kept = ours
+            else:
+                removed = (set(before_local.get(key, ())) - set(ours)) | (set(before_remote.get(key, ())) - set(theirs))
+                # Only explicitly voted sources participate. Both writers keep the same bounded set.
+                kept = sorted((set(ours) | set(theirs)) - removed)[-200:]
+            vote = {**vote, 'sourceMessageIds': kept}
+        merged.append(vote)
+    return merged
+
+
 def withdrawn_signal_votes(prior, now):
     known = {(v['subject'], v['factId']) for v in prior.get('signalVotes', ())}
     if 'signalVotes' in now:
@@ -169,7 +191,7 @@ def _merge_field(name, base_local, local, base_remote, remote, local_wins, has_b
         # One side dropped the field while the other rewrote it: the contested-wording rule decides.
         return local if local_wins else remote
     if name == 'signalVotes':
-        return merge_signal_votes(local, remote)
+        return _merge_changed_signal_votes(base_local, local, base_remote, remote)
     if name in ONLY_TURNS_TRUE:
         return bool(local) or bool(remote)
     if name in ID_LISTS and isinstance(local, list) and isinstance(remote, list):

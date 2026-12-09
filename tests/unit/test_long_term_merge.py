@@ -382,3 +382,38 @@ def test_concurrent_updates_from_uncapped_reinforcement(local, remote, expected)
         assert set(result['entries'][0]['metadata']['signalFactIds']) == {'a', 'b'}
         replay = merge_documents({'document': result, 'nativeEntries': result['entries']}, result, result, 102)
         assert replay['entries'] == result['entries']
+
+
+@pytest.mark.parametrize('prior,ours,theirs,expected', [
+    (['P', 'Q'], ['P', 'Q', 'A'], ['P', 'Q', 'B'], ['A', 'B', 'P', 'Q']),
+    (['P', 'Q'], ['P', 'A'], ['P', 'Q', 'B'], ['A', 'B', 'P']),
+    (['P', 'Q'], ['P', 'Q'], ['Q', 'B'], ['Q', 'B']),
+    ([], ['A'], ['B'], ['A', 'B']),
+    ([], [f'a{i:03}' for i in range(199)] + ['🌙'], ['\ue000', '\U00010000'], [f'a{i:03}' for i in range(2, 199)] + ['\ue000', '\U00010000', '🌙']),
+])
+def test_concurrent_receipts_for_one_fact_retain_only_explicit_vote_sources(tmp_path, prior, ours, theirs, expected):
+    from memory.long_term_sync import acknowledge_fact_votes, export_document, import_document, read_views, view_files
+    from utils.file_utils import atomic_write_json
+
+    def packet(sources):
+        vote = {'factId': 'f', 'subject': 'master', 'sourceMessageIds': sources}
+        return _document(entries=[
+            {'kind': 'reflection', 'subject': 'master', 'id': 'r', 'text': 'Tea drinker',
+             'metadata': {'signalFactIds': ['f'], 'signalVotes': [vote]}},
+            {'kind': 'fact', 'subject': 'master', 'id': 'f', 'text': 'Tea',
+             'metadata': {'signalJudged': True, 'sourceMessageIds': ['not-voted']}},
+        ])
+    start = packet(prior)
+    empty = read_views(tmp_path)
+    base = {'document': start, 'nativeEntries': start['entries']}
+    for mine, remote in ((packet(ours), packet(theirs)), (packet(theirs), packet(ours))):
+        merged = merge_documents(base, mine, remote, 101)
+        native = import_document(mine, empty, merged=True)
+        received = import_document(merged, native, merged=True, published=remote, base_document=start)
+        acknowledge_fact_votes(received, remote, base_document=start)
+        for name, value in view_files(received).items():
+            atomic_write_json(tmp_path / name, value)
+        sent = export_document(read_views(tmp_path), 102)
+        for snapshot in (merged, sent):
+            meta = next(row['metadata'] for row in snapshot['entries'] if row['kind'] == 'reflection')
+            assert meta['signalVotes'] == [{'factId': 'f', 'subject': 'master', 'sourceMessageIds': expected}]

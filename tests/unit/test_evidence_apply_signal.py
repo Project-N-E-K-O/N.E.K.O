@@ -1163,3 +1163,31 @@ async def test_capped_vote_keeps_earned_points_without_using_later_debits(
             meta = _find_by_id(packet['entries'], 'r')['metadata']
             assert meta['reinforcement'] == pytest.approx(expected), (mine, theirs, repriced)
             assert meta['userFactReinforceCount'] == expected_count
+
+
+def test_new_chat_on_an_existing_published_vote_deduplicates_a_parallel_fact():
+    from memory.long_term_merge import merge_documents
+    from memory.long_term_sync import reconcile_fact_votes
+
+    def packet(ids, proofs, count):
+        return {'schemaVersion': 3, 'completedAt': 100, 'progress': {'a': [], 'b': []},
+                'evidence': {'retirements': [], 'confirmations': []}, 'entries': [
+                    {'kind': 'fact', 'subject': 'master', 'id': 'f', 'text': 'Tea',
+                     'metadata': {'signalJudged': True, 'sourceMessageIds': ['first', 'second', 'not-voted']}},
+                    {'kind': 'reflection', 'subject': 'master', 'id': 'r', 'text': 'Tea drinker',
+                     'metadata': {'reinforcement': count * 0.5, 'userFactReinforceCount': count,
+                                  'signalFactIds': ids, 'signalVotes': [
+                                      {'factId': fid, 'subject': 'master', 'sourceMessageIds': chats} for fid, chats in proofs]}},
+                ]}
+    start = packet(['f'], [('f', ['first'])], 1)
+    base = {'document': start, 'nativeEntries': start['entries']}
+    peer = packet(['f'], [('f', ['first', 'second'])], 2)
+    for message, expected in [('second', 2), ('not-voted', 3)]:
+        local = packet(['f', 'g'], [('f', ['first']), ('g', [message])], 2)
+        vote = {'id': 'g', 'subject': 'master', 'sourceMessageIds': [message], 'at': 2, 'order': 1,
+                'field': 'reinforcement', 'amount': 0.5}
+        views = {'reflections': [{'id': 'r', 'entity': 'master', '_local_fact_votes': {'master:g': vote}}], 'persona': {}}
+        merged = merge_documents(base, reconcile_fact_votes(local, views, base, peer), peer, 101)
+        meta = _find_by_id(merged['entries'], 'r')['metadata']
+        assert meta['userFactReinforceCount'] == expected
+        assert meta['reinforcement'] == (1 if expected == 2 else 2)
