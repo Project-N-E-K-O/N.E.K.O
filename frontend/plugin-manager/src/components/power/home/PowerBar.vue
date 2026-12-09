@@ -1,5 +1,5 @@
 <template>
-  <section class="power-bar">
+  <section class="power-bar nk-card">
     <div class="switch">
       <!-- A switch of its own, and the meters below as plain bars: this is the
            first page shown, and the library's switch and progress styles would
@@ -14,7 +14,7 @@
         :aria-busy="switching"
         :disabled="!switches || switching"
         data-testid="power-switch"
-        @click="flip(!switches?.enabled)"
+        @click="flip(!switches?.enabled, $event)"
       ><span class="toggle__knob" /></button>
       <div class="words">
         <strong>{{ t('power.home.power') }}</strong>
@@ -45,6 +45,7 @@ import { getSwitches, setPower } from '@/api/console'
 import type { Switches } from '@/api/console'
 import { getAllMetrics } from '@/api/metrics'
 import type { GlobalMetrics } from '@/types/api'
+import { nkFlash } from '@/motion/nkFlash'
 import { describeConsoleError, formatBytes } from '../powerFormat'
 
 const emit = defineEmits<{ changed: [enabled: boolean] }>()
@@ -89,7 +90,8 @@ async function load() {
   }
 }
 
-async function flip(enabled: boolean) {
+async function flip(enabled: boolean, event?: MouseEvent) {
+  const target = event?.currentTarget instanceof Element ? event.currentTarget : null
   switching.value = true
   flipError.value = ''
   try {
@@ -100,6 +102,7 @@ async function flip(enabled: boolean) {
   // What is shown is where the service stands now, whether the switch took or not.
   await load()
   switching.value = false
+  if (enabled && switches.value?.enabled && target) nkFlash(target)
   if (switches.value) emit('changed', switches.value.enabled)
 }
 
@@ -128,26 +131,27 @@ defineExpose({ load })
 </script>
 
 <style scoped>
-.power-bar { display: flex; align-items: center; justify-content: space-between; gap: 20px; flex-wrap: wrap; background: var(--el-bg-color); border: 1px solid var(--surface-border, var(--el-border-color-lighter)); border-radius: var(--radius-card, 10px); padding: 14px 20px; }
-.switch { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.power-bar, .switch, .meters { display: flex; align-items: center; }
+.power-bar { justify-content: space-between; gap: var(--nk-s-5); flex-wrap: wrap; padding: 14px var(--nk-s-5); }
+.switch { gap: 14px; min-width: 0; }
 .words { display: flex; flex-direction: column; line-height: 1.5; min-width: 0; }
-.words strong { font-size: 16px; }
-.words small { color: var(--el-text-color-secondary); }
-.words small.warn { color: var(--el-color-warning); }
-.meters { display: flex; align-items: center; gap: 18px; color: var(--el-text-color-secondary); font-size: 12px; }
+.words strong { font-size: var(--nk-fs-md); font-weight: 500; }
+.words small { font-size: var(--nk-fs-sm); color: var(--nk-ink-2); }
+.words small.warn { color: var(--nk-warn); }
+.meters { gap: var(--nk-s-5); color: var(--nk-ink-2); font: 400 var(--nk-fs-xs) / 1 var(--nk-font-num); font-variant-numeric: tabular-nums; }
 .meter { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
-.bar { display: inline-block; width: 72px; height: 6px; border-radius: 3px; background: var(--el-fill-color); overflow: hidden; }
-.bar i { display: block; height: 100%; border-radius: 3px; background: var(--el-color-primary); transition: width 0.3s; }
-.toggle { flex: none; position: relative; width: 52px; height: 28px; padding: 0; border: 0; border-radius: 14px; background: var(--el-border-color); cursor: pointer; transition: background 0.2s; }
-.toggle--on { background: var(--el-color-primary); }
-.toggle:disabled { cursor: not-allowed; opacity: 0.6; }
-.toggle:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 2px; }
-.toggle__knob { position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; transition: transform 0.2s; }
-.toggle--on .toggle__knob { transform: translateX(24px); }
-.toggle--busy .toggle__knob { animation: pulse 0.9s ease-in-out infinite; }
-@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
-@media (prefers-reduced-motion: reduce) {
-  .toggle, .toggle__knob, .bar i { transition: none; }
-  .toggle--busy .toggle__knob { animation: none; }
-}
+.bar, .bar i { border-radius: var(--nk-r-pill); }
+.bar { display: inline-block; width: 72px; height: 6px; background: var(--nk-groove); overflow: hidden; }
+.bar i { display: block; height: 100%; background: var(--nk-lit); transition: width var(--nk-t-base) var(--nk-ease); }
+.toggle { flex: none; position: relative; width: 56px; height: 26px; padding: 0; border-radius: var(--nk-r-pill); border: var(--nk-stroke) solid var(--nk-edge); --nk-wash: 0; background: var(--nk-lit) 0 0 / calc(var(--nk-wash) * 100%) 100% no-repeat border-box, var(--nk-groove); cursor: pointer; transition: --nk-wash var(--nk-t-lit) var(--nk-ease-lit), border-color var(--nk-t-base), box-shadow var(--nk-t-base), filter var(--nk-t-base); }
+.toggle--on { --nk-wash: 1; border-color: transparent; box-shadow: var(--nk-lit-glow); }
+.toggle:not(:disabled):hover { border-color: var(--nk-primary); box-shadow: var(--nk-hover-ring), 0 0 0 4px var(--nk-primary-soft); }
+.toggle--on:not(:disabled):hover { border-color: transparent; filter: var(--nk-hover); }
+.toggle:disabled { cursor: not-allowed; opacity: .55; }
+.toggle:focus-visible { outline: 2px solid var(--nk-primary); outline-offset: 2px; }
+.toggle__knob { position: absolute; top: 2px; left: 2px; width: 26px; height: 19px; border-radius: 10px; background: var(--nk-knob); box-shadow: var(--nk-shadow-1); transition: transform var(--nk-t-knob) var(--nk-ease-lit), background-color var(--nk-t-base); }
+.toggle--on .toggle__knob { transform: translateX(23px); background: var(--nk-knob-on); }
+.toggle__knob::after { content: ""; position: absolute; inset: 0; background: var(--nk-pink); opacity: 0; mask: var(--nk-paw-mask) center / 13px 13px no-repeat; transition: opacity var(--nk-t-lit); }
+.toggle--on .toggle__knob::after { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .toggle, .toggle__knob, .toggle__knob::after, .bar i { transition: none; animation: none; } }
 </style>

@@ -21,7 +21,7 @@
           @keydown.down.prevent="openRules()"
         >
           <el-icon><Operation /></el-icon>
-          <span>{{ rulesTriggerLabel }}</span>
+          <span class="nk-capbox">{{ rulesTriggerLabel }}</span>
           <svg class="wb-filter-bar__rules-arrow" viewBox="0 0 12 12" fill="none">
             <path
               d="M3 5L6 8L9 5"
@@ -92,7 +92,7 @@
         </div>
       </div>
     </div>
-    <!-- 分组筛选与视图切换属于同一个“筛选什么、怎么看”的块，共用这一块底色。 -->
+    <!-- 分组页签与视图切换紧贴底部细线，去除了厚灰外框与双重胶囊。 -->
     <div v-if="$slots.footer" class="wb-filter-bar__footer">
       <slot name="footer" />
     </div>
@@ -327,20 +327,18 @@ onBeforeUnmount(stopListeners)
 </script>
 
 <style scoped>
-/* A pale inset panel groups search, rules and the footer row on the workspace.
-   The surface lives on the skin, so the bar's width can animate under it. */
+/* 清爽单层筛选栏：去掉厚灰圆角壳，保留 skin 占位以兼容抽屉布局 FLIP 过渡。 */
 .wb-filter-bar {
-  --wb-radius-control: var(--radius-control);
   position: relative;
-  padding: 10px 14px;
+  padding: 2px 0 0;
 }
 
 .wb-filter-bar__skin {
   position: absolute;
   inset: 0;
-  background: var(--surface-inset);
-  border: 1px solid var(--surface-border);
-  border-radius: var(--radius-panel);
+  background: transparent;
+  border: 0;
+  border-radius: 0;
   pointer-events: none;
 }
 
@@ -352,7 +350,7 @@ onBeforeUnmount(stopListeners)
 .wb-filter-bar__controls {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
   width: 100%;
 }
@@ -360,10 +358,11 @@ onBeforeUnmount(stopListeners)
 .wb-filter-bar__footer {
   display: flex;
   justify-content: space-between;
-  align-items: center;
-  gap: 10px 12px;
+  align-items: flex-end;
+  gap: 6px 12px;
   flex-wrap: wrap;
-  margin-top: 10px;
+  margin-top: 8px;
+  border-bottom: 1px solid var(--nk-line);
 }
 
 .wb-filter-bar__input-slot {
@@ -376,21 +375,20 @@ onBeforeUnmount(stopListeners)
 }
 
 .wb-filter-bar__input :deep(.el-input__wrapper) {
-  border-radius: var(--wb-radius-control);
-  box-shadow: 0 0 0 1px var(--el-border-color-dark) inset;
-  transition:
-    box-shadow 0.2s ease,
-    border-color 0.2s ease;
+  border-radius: var(--nk-r-ctl);
+  background-color: var(--nk-surface-solid);
+  box-shadow: 0 0 0 var(--nk-stroke) var(--nk-edge) inset;
+  transition: box-shadow var(--nk-t-base) var(--nk-ease);
 }
 
 .wb-filter-bar__input :deep(.el-input__wrapper:hover) {
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--el-color-primary) 30%, var(--el-border-color)) inset;
+  box-shadow: 0 0 0 var(--nk-stroke) var(--nk-primary) inset;
 }
 
 .wb-filter-bar__input :deep(.el-input__wrapper.is-focus) {
   box-shadow:
-    0 0 0 1px var(--el-color-primary) inset,
-    0 0 0 3px color-mix(in srgb, var(--el-color-primary) 12%, transparent);
+    0 0 0 var(--nk-stroke) var(--nk-primary) inset,
+    0 0 0 4px var(--nk-primary-soft);
 }
 
 .wb-filter-bar__rules-anchor {
@@ -401,138 +399,143 @@ onBeforeUnmount(stopListeners)
 .wb-filter-bar__rules-trigger {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 7px 14px;
-  border: 1px solid var(--el-border-color-dark);
-  border-radius: var(--wb-radius-control);
-  background: var(--surface-card);
-  color: var(--el-text-color-regular);
-  font-size: 13px;
+  gap: 5px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: var(--nk-r-row);
+  background: transparent;
+  color: var(--nk-ink-2);
+  font-family: var(--nk-font);
+  font-size: var(--nk-fs-sm);
   font-weight: 500;
+  letter-spacing: calc(var(--nk-ls, 1) * .06em);
   cursor: pointer;
   flex-shrink: 0;
   transition:
-    background-color var(--motion-duration-normal) var(--motion-ease-standard),
-    border-color var(--motion-duration-normal) var(--motion-ease-standard),
-    color var(--motion-duration-normal) var(--motion-ease-standard),
-    transform var(--motion-duration-fast) var(--motion-ease-standard),
-    box-shadow var(--motion-duration-normal) var(--motion-ease-standard);
+    background-color var(--nk-t-base) var(--nk-ease),
+    color var(--nk-t-base) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
 }
 
 .wb-filter-bar__rules-trigger .el-icon {
-  font-size: 15px;
+  font-size: 14px;
 }
 
 .wb-filter-bar__rules-arrow {
   width: 12px;
   height: 12px;
-  margin-left: 2px;
-  transition: transform var(--motion-duration-normal) var(--motion-ease-spring);
+  margin-left: 1px;
+  transition: transform var(--nk-t-base) var(--nk-ease);
 }
 
 .wb-filter-bar__rules-trigger--active .wb-filter-bar__rules-arrow {
   transform: rotate(180deg);
 }
 
-.wb-filter-bar__rules-trigger:hover,
-.wb-filter-bar__rules-trigger--active {
-  border-color: color-mix(in srgb, var(--el-color-primary) 30%, var(--el-border-color));
-  color: var(--el-color-primary);
-  background: color-mix(in srgb, var(--el-color-primary) 6%, var(--el-bg-color));
-  transform: translateY(-1px);
-  box-shadow: 0 4px 12px color-mix(in srgb, var(--el-color-primary) 10%, transparent);
+.wb-filter-bar__rules-trigger:hover {
+  color: var(--nk-ink);
+  background: var(--nk-primary-soft);
+}
+
+.wb-filter-bar__rules-trigger:active {
+  transform: scale(var(--nk-press));
 }
 
 .wb-filter-bar__rules-trigger--active {
-  transform: translateY(0);
-  box-shadow:
-    0 0 0 2px color-mix(in srgb, var(--el-color-primary) 14%, transparent),
-    0 4px 12px color-mix(in srgb, var(--el-color-primary) 10%, transparent);
+  color: var(--nk-tonal-ink, var(--nk-primary-ink-base));
+  background: var(--nk-primary-soft);
+}
+
+.wb-filter-bar__rules-trigger--active:hover {
+  color: var(--nk-tonal-hover-ink, var(--nk-tonal-ink, var(--nk-primary-ink-base)));
+  background: var(--nk-tonal-hover-bg);
 }
 
 /* 下拉是 teleport 到 body 的，需要全局样式 */
 :global(.wb-filter-rules-dropdown) {
-  z-index: 2100;
+  z-index: var(--nk-z-popover);
   width: 400px;
   box-sizing: border-box;
-  padding: 16px;
-  border-radius: var(--radius-card);
-  border: 1px solid var(--surface-border);
-  background: var(--surface-card);
-  box-shadow: var(--surface-shadow-hover);
+  padding: var(--nk-s-4);
+  border-radius: var(--nk-r-card);
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  background: var(--nk-surface-solid);
+  box-shadow: var(--nk-shadow-2);
+  color: var(--nk-ink);
   transform-origin: top left;
 }
 
 .wb-filter-bar__rules-trigger:focus-visible,
 :global(.wb-filter-rule-chip:focus-visible) {
-  outline: 2px solid var(--el-color-primary);
+  outline: 2px solid var(--nk-primary-ink);
   outline-offset: 2px;
 }
 
 :global(.wb-rules-panel-enter-active) {
   transition:
-    opacity var(--motion-duration-emphasis) var(--motion-ease-standard),
-    transform var(--motion-duration-emphasis) var(--motion-ease-spring);
+    opacity var(--nk-t-base) var(--nk-ease),
+    transform var(--nk-t-base) var(--nk-ease);
 }
 
 :global(.wb-rules-panel-leave-active) {
   transition:
-    opacity var(--motion-duration-fast) var(--motion-ease-exit),
-    transform var(--motion-duration-fast) var(--motion-ease-exit);
+    opacity var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
 }
 
 :global(.wb-rules-panel-enter-from) {
   opacity: 0;
-  transform: scale(0.92) translateY(-6px);
+  transform: translateY(var(--nk-drop-shift, -8px));
 }
 
 :global(.wb-rules-panel-leave-to) {
   opacity: 0;
-  transform: scale(0.95) translateY(-4px);
+  transform: translateY(calc(var(--nk-drop-shift, -8px) * 0.6));
 }
 
 :global(.wb-rules-panel-enter-to),
 :global(.wb-rules-panel-leave-from) {
   opacity: 1;
-  transform: scale(1) translateY(0);
+  transform: translateY(0);
 }
 
 :global(.wb-filter-rules-panel) {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: var(--nk-s-4);
 }
 
 :global(.wb-filter-rules-panel__header) {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--nk-s-1);
 }
 
 :global(.wb-filter-rules-panel__title) {
-  font-size: 14px;
-  font-weight: 700;
-  color: var(--el-text-color-primary);
+  font-size: var(--nk-fs-md);
+  font-weight: 500;
+  color: var(--nk-ink);
 }
 
 :global(.wb-filter-rules-panel__hint) {
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
+  font-size: var(--nk-fs-xs);
+  color: var(--nk-ink-2);
   line-height: 1.5;
 }
 
 :global(.wb-filter-rules-group) {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  animation: wb-group-slide-in var(--motion-duration-emphasis) var(--motion-ease-standard) backwards;
-  animation-delay: min(calc(var(--group-index, 0) * 60ms + 80ms), var(--motion-stagger-max));
+  gap: var(--nk-s-2);
+  animation: wb-group-slide-in var(--nk-t-base) var(--nk-ease) backwards;
+  animation-delay: min(calc(var(--group-index, 0) * 45ms + 60ms), var(--motion-stagger-max));
 }
 
 @keyframes wb-group-slide-in {
   from {
     opacity: 0;
-    transform: translateY(8px);
+    transform: translateY(calc(var(--nk-rise-shift, 14px) * 0.5));
   }
   to {
     opacity: 1;
@@ -541,10 +544,10 @@ onBeforeUnmount(stopListeners)
 }
 
 :global(.wb-filter-rules-group__title) {
-  font-size: 11px;
-  font-weight: 700;
-  color: var(--el-text-color-secondary);
-  letter-spacing: 0.06em;
+  font-size: var(--nk-fs-xs);
+  font-weight: 500;
+  color: var(--nk-ink-2);
+  letter-spacing: calc(var(--nk-ls, 1) * .06em);
   text-transform: uppercase;
 }
 
@@ -559,55 +562,54 @@ onBeforeUnmount(stopListeners)
   align-items: center;
   gap: 6px;
   padding: 6px 10px;
-  border: 1px solid var(--surface-border);
-  border-radius: var(--radius-chip);
-  background: var(--surface-card);
-  color: var(--el-text-color-primary);
-  font-size: 12px;
+  border: 1px solid var(--nk-card-edge);
+  border-radius: var(--nk-r-row);
+  background: var(--nk-surface-2);
+  color: var(--nk-ink);
+  font-size: var(--nk-fs-xs);
   cursor: pointer;
-  animation: wb-chip-pop-in var(--motion-duration-emphasis) var(--motion-ease-spring) backwards;
-  animation-delay: min(calc(var(--chip-index, 0) * 25ms + 120ms), var(--motion-stagger-max));
+  animation: wb-chip-pop-in var(--nk-t-base) var(--nk-ease) backwards;
+  animation-delay: min(calc(var(--chip-index, 0) * 20ms + 80ms), var(--motion-stagger-max));
   transition:
-    transform var(--motion-duration-fast) var(--motion-ease-standard),
-    border-color var(--motion-duration-fast) var(--motion-ease-standard),
-    box-shadow var(--motion-duration-fast) var(--motion-ease-standard),
-    background var(--motion-duration-fast) var(--motion-ease-standard),
-    color var(--motion-duration-fast) var(--motion-ease-standard);
+    transform var(--nk-t-fast) var(--nk-ease),
+    border-color var(--nk-t-fast) var(--nk-ease),
+    box-shadow var(--nk-t-fast) var(--nk-ease),
+    background-color var(--nk-t-fast) var(--nk-ease),
+    color var(--nk-t-fast) var(--nk-ease);
 }
 
 @keyframes wb-chip-pop-in {
   from {
     opacity: 0;
-    transform: scale(0.85) translateY(4px);
+    transform: translateY(calc(var(--nk-rise-shift, 14px) * 0.3));
   }
   to {
     opacity: 1;
-    transform: scale(1) translateY(0);
+    transform: translateY(0);
   }
 }
 
 :global(.wb-filter-rule-chip:hover) {
-  transform: translateY(-2px);
-  border-color: color-mix(in srgb, var(--el-color-primary) 30%, var(--el-border-color));
-  box-shadow: 0 6px 16px color-mix(in srgb, var(--el-color-primary) 12%, transparent);
-  background: color-mix(in srgb, var(--el-color-primary) 8%, var(--el-bg-color));
+  border-color: var(--nk-edge);
+  box-shadow: var(--nk-hover-ring);
+  background: var(--nk-primary-soft);
 }
 
 :global(.wb-filter-rule-chip:active) {
-  transform: translateY(0) scale(0.96);
-  transition-duration: var(--motion-duration-fast);
+  transform: scale(var(--nk-press));
 }
 
 :global(.wb-filter-rule-chip__token) {
-  font-family: 'JetBrains Mono', 'Fira Code', monospace;
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--el-color-primary);
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--nk-primary-ink);
 }
 
 :global(.wb-filter-rule-chip__label) {
-  font-size: 11.5px;
-  color: var(--el-text-color-secondary);
+  font-size: var(--nk-fs-xs);
+  color: var(--nk-ink-2);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -622,6 +624,7 @@ onBeforeUnmount(stopListeners)
   }
 
   .wb-filter-bar__rules-trigger:hover,
+  .wb-filter-bar__rules-trigger:active,
   .wb-filter-bar__rules-trigger--active,
   :global(.wb-filter-rules-dropdown),
   :global(.wb-filter-rule-chip:hover),

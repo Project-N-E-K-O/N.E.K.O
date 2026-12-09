@@ -38,7 +38,7 @@
           <p v-if="job.result" class="muted">{{ job.result }}</p>
         </li>
       </ul>
-      <el-button v-if="more" text size="small" :loading="loadingMore" :disabled="refreshing" data-testid="resume-more" @click="older">
+      <el-button v-if="more" size="small" :loading="loadingMore" :disabled="refreshing" data-testid="resume-more" @click="older">
         {{ t('power.space.resume.more') }}
       </el-button>
 
@@ -194,19 +194,19 @@ watch(() => [props.sessionId, props.refresh], ([sessionId], before) => {
 </script>
 
 <style scoped>
-.resume h4 { margin: 14px 0 6px; font-size: 13px; font-weight: 600; color: var(--el-text-color-secondary); }
-.muted { margin: 0; color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.resume h4 { margin: 14px 0 6px; font-size: var(--nk-fs-sm); font-weight: 500; color: var(--nk-ink-2); }
+.muted { margin: 0; color: var(--nk-ink-2); font-size: var(--nk-fs-xs); line-height: 1.6; overflow-wrap: anywhere; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 10px; margin: 0; }
-.tiles div { padding: 8px 10px; border: 1px solid var(--el-border-color-lighter); border-radius: 8px; }
-.tiles dt { font-size: 12px; color: var(--el-text-color-secondary); }
-.tiles dd { margin: 0; font-size: 18px; font-weight: 600; }
+.tiles div { padding: 8px 10px; border: 1px solid var(--nk-card-edge); border-radius: var(--nk-r-row); background: var(--nk-surface-2); }
+.tiles dt { font-size: var(--nk-fs-xs); color: var(--nk-ink-2); }
+.tiles dd { margin: 0; font-family: var(--nk-font-num); font-variant-numeric: tabular-nums; font-size: var(--nk-fs-lg); font-weight: 500; }
 .rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-.rows li { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border: 1px solid var(--el-border-color-lighter); border-radius: 8px; font-size: 13px; }
+.rows li { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border: 1px solid var(--nk-card-edge); border-radius: var(--nk-r-row); font-size: var(--nk-fs-sm); }
 .rows.jobs li { flex-direction: column; align-items: stretch; gap: 2px; }
 .line { display: flex; align-items: center; gap: 10px; }
 .line strong { overflow-wrap: anywhere; }
 .grow { flex: 1; }
-.tag { padding: 0 8px; font-size: 12px; line-height: 20px; border-radius: 10px; color: var(--el-text-color-secondary); background: var(--el-fill-color); white-space: nowrap; }
-.tag.done { color: var(--el-color-success); background: var(--el-color-success-light-9); }
-.tag.failed, .tag.blocked { color: var(--el-color-danger); background: var(--el-color-danger-light-9); }
+.tag { padding: 0 8px; font-size: var(--nk-fs-xs); line-height: 20px; border-radius: var(--nk-r-pill); color: var(--nk-ink-2); background: var(--nk-surface-sunken); white-space: nowrap; }
+.tag.done { color: var(--nk-ok); background: var(--nk-ok-soft); }
+.tag.failed, .tag.blocked { color: var(--nk-danger); background: var(--nk-danger-soft); }
 </style>

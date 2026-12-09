@@ -378,3 +378,92 @@ describe('PluginActions runtime mutations', () => {
     container.remove()
   })
 })
+
+describe('PluginActions five-tier button hierarchy', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+  })
+
+  function mountWithTypeTracking(summary: {
+    status: 'running' | 'stopped'
+    list_actions?: Array<{ id: string; kind: 'ui'; label: string; requires_running?: boolean; disabled?: boolean }>
+  }) {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const store = usePluginStore()
+    store.pluginSummaries = [{
+      id: 'demo',
+      name: 'Demo',
+      description: 'Demo',
+      version: '1.0.0',
+      status: summary.status,
+      list_actions: summary.list_actions,
+    }]
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const app = createApp(PluginActions, { pluginId: 'demo' })
+    app.use(pinia)
+    app.component('el-button', defineComponent({
+      props: { disabled: Boolean, type: String, plain: Boolean },
+      setup(props, { slots }) {
+        return () => h(
+          'button',
+          {
+            disabled: props.disabled,
+            'data-type': props.type ?? '',
+            'data-plain': String(Boolean(props.plain)),
+          },
+          slots.default?.(),
+        )
+      },
+    }))
+    app.mount(container)
+    return {
+      container,
+      cleanup: () => {
+        app.unmount()
+        container.remove()
+      },
+    }
+  }
+
+  it('uses primary for Start and secondary for Reload when stopped, with no success/warning types', async () => {
+    const { container, cleanup } = mountWithTypeTracking({
+      status: 'stopped',
+      list_actions: [{ id: 'open_ui', kind: 'ui', label: 'Open UI', requires_running: true }],
+    })
+    await nextTick()
+    const buttons = Array.from(container.querySelectorAll('button')).map((b) => ({
+      label: b.textContent?.trim(),
+      type: b.dataset.type,
+      plain: b.dataset.plain,
+      disabled: b.disabled,
+    }))
+    expect(buttons).toEqual([
+      { label: 'Open UI', type: 'primary', plain: 'true', disabled: true },
+      { label: 'plugins.start', type: 'primary', plain: 'false', disabled: false },
+      { label: 'plugins.reload', type: '', plain: 'false', disabled: false },
+    ])
+    cleanup()
+  })
+
+  it('promotes enabled Open UI to primary and keeps Stop/Reload secondary when running', async () => {
+    const { container, cleanup } = mountWithTypeTracking({
+      status: 'running',
+      list_actions: [{ id: 'open_ui', kind: 'ui', label: 'Open UI' }],
+    })
+    await nextTick()
+    const buttons = Array.from(container.querySelectorAll('button')).map((b) => ({
+      label: b.textContent?.trim(),
+      type: b.dataset.type,
+      plain: b.dataset.plain,
+      disabled: b.disabled,
+    }))
+    expect(buttons).toEqual([
+      { label: 'Open UI', type: 'primary', plain: 'false', disabled: false },
+      { label: 'plugins.stop', type: '', plain: 'false', disabled: false },
+      { label: 'plugins.reload', type: '', plain: 'false', disabled: false },
+    ])
+    cleanup()
+  })
+})

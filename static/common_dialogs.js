@@ -46,6 +46,14 @@
         window.renderMiniMarkdown = renderMiniMarkdown;
     }
 
+    // 这一页的共用弹窗是不是晴窗 / 星辉的样子（规则在 static/css/neko-ui.css 的「共用弹窗」一节）。
+    // 哪些页面算，名单只在样式库的脚本里有一份（NekoUI.usesStellarDialogs）；没加载样式库的页面一定是旧样子，
+    // 点确认后不等点亮动效，直接关。
+    function usesStellarDialogs() {
+        const ui = window.NekoUI;
+        return !!(ui && typeof ui.usesStellarDialogs === 'function' && ui.usesStellarDialogs());
+    }
+
     function applyModalTextContent(node, text, format) {
         if (!node) {
             return;
@@ -1149,9 +1157,12 @@
             const footer = document.createElement('div');
             footer.className = 'modal-footer';
 
-            function finish(value) {
+            function finish(value, triggerBtn) {
                 if (settled) return;
                 settled = true;
+                // 决定在点下去的这一刻就交给调用方：有的调用方要在这一下点击里做事（小剧场结束时开选剧页），
+                // 有的靠它记下「已经答过了」（首页的情境提示）。后面等点亮、淡出只是收起弹窗的过程，
+                // 不能让调用方晚知道；Promise 仍然等弹窗收完才给结果。
                 if (typeof modalConfig.onResolve === 'function') {
                     try {
                         modalConfig.onResolve(value, {
@@ -1162,35 +1173,53 @@
                         console.warn('[Dialog] onResolve failed:', error);
                     }
                 }
-                document.removeEventListener('keydown', escHandler);
-                // 动画与 DOM 清理均为 200ms；保持末帧，避免两者调度错开时闪回可见状态。
-                overlay.style.animation = 'fadeOut 0.2s ease-out forwards';
-                setTimeout(() => {
-                    const active = document.activeElement;
-                    const shouldRestoreFocus = !active || active === document.body
-                        || (typeof dialog.contains === 'function' && dialog.contains(active))
-                        || modalFocusables().includes(active);
-                    if (overlay.parentNode) {
-                        overlay.parentNode.removeChild(overlay);
-                    }
-                    if (isTheaterSkin) refreshCompactInteractionGeometry();
-                    if (isDecisionPrompt) {
-                        emitDecisionPromptLifecycleEvent('neko:decision-prompt-closed', {
-                            skin: modalConfig.skin || '',
-                            type: modalConfig.type || ''
-                        });
-                    }
-                    restoreObscuredUi();
-                    if (shouldRestoreFocus && returnFocus && typeof returnFocus.focus === 'function'
-                        && (returnFocus.isConnected === undefined || returnFocus.isConnected)) {
-                        try {
-                            returnFocus.focus({ preventScroll: true });
-                        } catch (error) {
-                            // The opener may have been removed while the modal was open.
+                const commitClose = () => {
+                    document.removeEventListener('keydown', escHandler);
+                    // 动画与 DOM 清理均为 200ms；保持末帧，避免两者调度错开时闪回可见状态。
+                    overlay.style.animation = 'fadeOut 0.2s ease-out forwards';
+                    setTimeout(() => {
+                        const active = document.activeElement;
+                        const shouldRestoreFocus = !active || active === document.body
+                            || (typeof dialog.contains === 'function' && dialog.contains(active))
+                            || modalFocusables().includes(active);
+                        if (overlay.parentNode) {
+                            overlay.parentNode.removeChild(overlay);
                         }
+                        if (isTheaterSkin) refreshCompactInteractionGeometry();
+                        if (isDecisionPrompt) {
+                            emitDecisionPromptLifecycleEvent('neko:decision-prompt-closed', {
+                                skin: modalConfig.skin || '',
+                                type: modalConfig.type || ''
+                            });
+                        }
+                        restoreObscuredUi();
+                        if (shouldRestoreFocus && returnFocus && typeof returnFocus.focus === 'function'
+                            && (returnFocus.isConnected === undefined || returnFocus.isConnected)) {
+                            try {
+                                returnFocus.focus({ preventScroll: true });
+                            } catch (error) {
+                                // The opener may have been removed while the modal was open.
+                            }
+                        }
+                        resolve(value);
+                    }, 200);
+                };
+                const isMultiButtonDialog = footer.querySelectorAll('.modal-btn').length > 1;
+                if (
+                    usesStellarDialogs()
+                    && isMultiButtonDialog
+                    && modalConfig.type !== 'alert'
+                    && triggerBtn
+                    && window.NekoUI
+                    && typeof window.NekoUI.waitFlash === 'function'
+                ) {
+                    if (typeof triggerBtn.setAttribute === 'function') {
+                        triggerBtn.setAttribute('aria-disabled', 'true');
                     }
-                    resolve(value);
-                }, 200);
+                    window.NekoUI.waitFlash(triggerBtn).then(commitClose, commitClose);
+                } else {
+                    commitClose();
+                }
             }
 
             function dismissIfAllowed() {
@@ -1215,7 +1244,8 @@
                 footer.appendChild(okBtn);
             } else if (modalConfig.type === 'confirm') {
                 const cancelBtn = document.createElement('button');
-                cancelBtn.className = 'modal-btn modal-btn-secondary';
+                // 取消是退出的动作：晴窗 / 星辉里只有字（modal-btn-ghost）；旧样子的页面不认识这个类，照旧是次按钮
+                cancelBtn.className = 'modal-btn modal-btn-secondary modal-btn-ghost';
                 let cancelText = modalConfig.cancelText;
                 if (!cancelText) {
                     cancelText = safeT('common.cancel', '取消');
@@ -1234,12 +1264,13 @@
                 }
                 okBtn.textContent = okText;
                 okBtn.onclick = () => {
-                    finish(true);
+                    finish(true, modalConfig.danger ? null : okBtn);
                 };
                 footer.appendChild(okBtn);
             } else if (modalConfig.type === 'prompt') {
                 const cancelBtn = document.createElement('button');
-                cancelBtn.className = 'modal-btn modal-btn-secondary';
+                // 取消是退出的动作：晴窗 / 星辉里只有字（modal-btn-ghost）；旧样子的页面不认识这个类，照旧是次按钮
+                cancelBtn.className = 'modal-btn modal-btn-secondary modal-btn-ghost';
                 cancelBtn.textContent = modalConfig.cancelText || safeT('common.cancel', '取消');
                 cancelBtn.onclick = () => {
                     finish(null);
@@ -1264,7 +1295,7 @@
                         }
                     }
                     input.setCustomValidity('');
-                    finish(input.value);
+                    finish(input.value, okBtn);
                 };
                 footer.appendChild(okBtn);
 
@@ -1316,7 +1347,7 @@
                         }
                     }
                     button.onclick = () => {
-                        finish(buttonConfig.value);
+                        finish(buttonConfig.value, buttons.length > 1 && variant === 'modal-btn-primary' ? button : null);
                     };
                     footer.appendChild(button);
                 });

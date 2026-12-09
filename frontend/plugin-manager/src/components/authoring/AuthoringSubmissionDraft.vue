@@ -293,10 +293,10 @@ async function confirmSubmit() {
 .authoring-submission-draft {
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-sm);
+  gap: var(--nk-s-2);
 }
 .authoring-submission-notes {
   margin: 0;
-  padding-left: var(--spacing-md);
+  padding-left: var(--nk-s-4);
 }
 </style>

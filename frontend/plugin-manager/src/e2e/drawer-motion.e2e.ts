@@ -29,8 +29,25 @@ const SNAP_TRAVEL_MIN = 20
 const SNAP_SHARE = 0.35
 const MARKET_TOGGLE = '[data-yui-guide-id="plugin-list-market-toggle"]'
 const MARKET_PANEL = '.plugin-workbench__rail--market .plugin-workbench__rail-inner[data-motion="panel"]'
-const PACKAGE_TOGGLE = '.workbench-header [data-yui-guide-id="plugin-list-package-panel-toggle"]'
+const MORE_ACTIONS = '[data-testid="plugin-list-more-actions"]'
+const PACKAGE_TOGGLE = '[data-yui-guide-id="plugin-list-package-panel-toggle"]'
 const PACKAGE_PANEL = '.plugin-workbench__rail--package .plugin-workbench__rail-inner[data-motion="panel"]'
+const PACKAGE_OPEN_EVENT = 'event:open-package-panel'
+
+async function ensureToggleReady(page: Page, toggle: string) {
+  if (toggle !== PACKAGE_TOGGLE) return
+  const item = page.locator(toggle)
+  if (await item.isVisible()) return
+  const focusedBefore = await page.evaluate(() => document.activeElement instanceof HTMLInputElement)
+  await page.locator(MORE_ACTIONS).click()
+  await expect(item).toBeVisible()
+  await page.waitForFunction(() => document.getAnimations().every(animation =>
+    animation.playState !== 'running' || animation.effect?.getComputedTiming().iterations === Infinity,
+  ))
+  if (focusedBefore) {
+    await page.locator('.plugin-workbench__main .wb-filter-bar').getByRole('textbox').focus()
+  }
+}
 
 function rectAt(frame: Frame, index: number): Rect | null {
   return frame.rects[index] ?? null
@@ -192,6 +209,7 @@ async function recordDrawerMotion(
   options: RecordOptions,
   onFrame?: (time: number) => Promise<void>,
 ): Promise<Recording> {
+  await ensureToggleReady(page, options.toggle)
   await page.clock.install()
   try {
     await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000))
@@ -227,7 +245,13 @@ async function recordDrawerMotion(
           ? { x: box.x, y: box.y, w: box.width, h: box.height }
           : null
       }
-      const clickToggle = () => document.querySelector<HTMLElement>(toggle)!.click()
+      const clickToggle = () => {
+        if (toggle === 'event:open-package-panel') {
+          window.dispatchEvent(new CustomEvent('neko:plugin-tutorial:action', { detail: { action: 'open-package-panel' } }))
+          return
+        }
+        document.querySelector<HTMLElement>(toggle)!.click()
+      }
 
       const animations: { animation: Animation; started: number; end: number }[] = []
       const nativeAnimate = Element.prototype.animate
@@ -364,12 +388,17 @@ async function openPluginWorkbench(page: Page, width = 1600, updateCheckReady?: 
     ))
   } else {
     await expect(checking).not.toHaveClass(/is-loading/)
-    await page.waitForFunction(() => document.getAnimations().length === 0)
+    // Ambient infinite animations (e.g. breathing main glass / idle star) stay running;
+    // wait for all finite entrance animations to settle before recording drawer geometry.
+    await page.waitForFunction(() => document.getAnimations().every(animation =>
+      animation.playState !== 'running' || animation.effect?.getComputedTiming().iterations === Infinity,
+    ))
   }
 }
 
 // Let a fully opened drawer finish its open animation before recording the close.
 async function openDrawerFully(page: Page, toggle: string, panel: string) {
+  await ensureToggleReady(page, toggle)
   await page.locator(toggle).click()
   await expect(page.locator(panel)).toBeVisible()
   await page.waitForTimeout(1000)
@@ -665,7 +694,9 @@ appearanceTest.describe('filter bar layout and interaction', () => {
     const input = page.locator('.plugin-workbench__main .wb-filter-bar').getByRole('textbox')
     await input.focus()
     const recording = await recordDrawerMotion(page, {
-      toggle: PACKAGE_TOGGLE, panel: PACKAGE_PANEL, duration: RUN_MS,
+      // Trigger the drawer switch directly so Element Plus dropdown focus-restore does not
+      // intentionally move focus to the More trigger button and obscure FLIP input stability.
+      toggle: PACKAGE_OPEN_EVENT, panel: PACKAGE_PANEL, duration: RUN_MS,
       secondClickAt: null, denseFilter: true,
     }, async time => {
       if ([128, 256, 400].includes(time)) await expect(input).toBeFocused()
@@ -681,7 +712,9 @@ appearanceTest.describe('filter bar layout and interaction', () => {
     const bar = page.locator('.plugin-workbench__main .wb-filter-bar')
     const input = bar.getByRole('textbox')
     await input.fill('猫娘小游戏')
-    await page.waitForFunction(() => document.getAnimations().length === 0)
+    await page.waitForFunction(() => document.getAnimations().every(animation =>
+      animation.playState !== 'running' || animation.effect?.getComputedTiming().iterations === Infinity,
+    ))
     for (const direction of ['open', 'close']) {
       await input.focus()
       await input.evaluate(element => (element as HTMLInputElement).setSelectionRange(1, 3))

@@ -98,23 +98,24 @@ function uniqueTerms(values: unknown): string[] {
 
 <style scoped>
 dt {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-xs);
 }
 
 dd {
-  margin: 4px 0 0;
-  color: var(--el-text-color-primary);
-  font-size: 24px;
-  font-weight: 700;
+  margin: var(--nk-s-1) 0 0;
+  color: var(--nk-ink);
+  font-family: var(--nk-font-num);
+  font-size: var(--nk-fs-xl);
+  font-weight: 500;
   line-height: 1.15;
   font-variant-numeric: tabular-nums;
 }
 
 :global(.knowledge-entry-drawer) {
-  --knowledge-surface: var(--surface-card);
-  --knowledge-surface-muted: var(--surface-inset);
-  --knowledge-line: var(--surface-border);
+  --knowledge-surface: var(--nk-card);
+  --knowledge-surface-muted: var(--nk-surface-sunken);
+  --knowledge-line: var(--nk-line);
   min-width: 0;
 }
 
@@ -126,21 +127,21 @@ dd {
 
 :global(.knowledge-entry-drawer .el-drawer__body) {
   padding: 0;
-  color: var(--el-text-color-regular);
+  color: var(--nk-ink-2);
 }
 
 .entry-drawer-header {
   display: grid;
-  gap: 12px;
+  gap: var(--nk-s-3);
   min-width: 0;
 }
 
 .entry-drawer-header strong {
   min-width: 0;
   overflow: hidden;
-  color: var(--el-text-color-primary);
-  font-size: 17px;
-  line-height: 1.45;
+  color: var(--nk-ink);
+  font: var(--nk-type-card);
+  letter-spacing: var(--nk-type-card-track);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -156,7 +157,7 @@ dd {
 .entry-drawer-meta :deep(.el-tag),
 .chip-list :deep(.el-tag) {
   max-width: 100%;
-  border-radius: var(--radius-chip);
+  border-radius: var(--nk-r-pill);
 }
 
 .chip-list :deep(.el-tag__content) {
@@ -168,63 +169,64 @@ dd {
 
 .entry-drawer-body {
   display: grid;
-  gap: 18px;
+  gap: var(--nk-s-4);
   padding: 28px 30px 42px;
 }
 
 .entry-detail-section {
   display: grid;
-  gap: 12px;
+  gap: var(--nk-s-3);
   min-width: 0;
-  padding: 16px 18px;
+  padding: var(--nk-s-4) var(--nk-s-5);
   border: 1px solid var(--knowledge-line);
-  border-radius: var(--radius-panel);
+  border-radius: var(--nk-r-ctl);
   background: var(--knowledge-surface-muted);
 }
 
 .entry-detail-section h3 {
   margin: 0;
-  color: var(--el-text-color-primary);
-  font-size: 14px;
-  font-weight: 700;
-  line-height: 1.35;
+  color: var(--nk-ink);
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-type-row-track);
 }
 
 .entry-detail-section p {
   margin: 0;
-  color: var(--el-text-color-regular);
-  font-size: 14px;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-sm);
   line-height: 1.75;
   overflow-wrap: anywhere;
 }
 
 .term-groups {
   display: grid;
-  gap: 12px;
+  gap: var(--nk-s-3);
 }
 
 .term-group {
   display: grid;
-  gap: 8px;
+  gap: var(--nk-s-2);
   min-width: 0;
 }
 
 .term-group > span {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
-  font-weight: 600;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-xs);
+  font-weight: 500;
 }
 
 .entry-content {
   max-height: 360px;
   margin: 0;
-  padding: 12px 14px;
+  padding: var(--nk-s-3) var(--nk-s-4);
   overflow: auto;
-  border: 1px solid var(--el-border-color-extra-light);
-  border-radius: var(--radius-panel);
+  border: 1px solid var(--nk-card-edge);
+  border-radius: var(--nk-r-ctl);
   background: var(--knowledge-surface);
-  color: var(--el-text-color-regular);
-  font-size: 13px;
+  color: var(--nk-ink);
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-sm);
+  letter-spacing: 0;
   line-height: 1.8;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -232,39 +234,40 @@ dd {
 
 .source-detail {
   display: grid;
-  gap: 8px;
+  gap: var(--nk-s-2);
   margin: 0;
 }
 
 .source-detail div {
   display: grid;
   grid-template-columns: minmax(80px, auto) minmax(0, 1fr);
-  gap: 8px;
+  gap: var(--nk-s-2);
 }
 
 .source-detail dd {
   margin: 0;
-  font-size: 13px;
+  font-family: var(--nk-font);
+  font-size: var(--nk-fs-sm);
   font-weight: 500;
   overflow-wrap: anywhere;
 }
 
 .source-detail a {
-  color: var(--el-color-primary);
+  color: var(--nk-primary-ink);
 }
 
 @media (max-width: 640px) {
   :global(.knowledge-entry-drawer) {
-      width: min(100vw, 620px) !important;
-    }
+    width: min(100vw, 620px) !important;
+  }
 
   :global(.knowledge-entry-drawer .el-drawer__header) {
-      padding: 26px 18px 18px;
-    }
+    padding: 26px 18px 18px;
+  }
 
   .entry-drawer-body {
-      gap: 14px;
-      padding: 22px 18px 32px;
-    }
+    gap: var(--nk-s-4);
+    padding: 22px 18px 32px;
+  }
 }
 </style>

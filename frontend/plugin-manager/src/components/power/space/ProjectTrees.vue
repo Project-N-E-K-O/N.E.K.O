@@ -19,7 +19,7 @@
       :key="item.id"
       :tree="item"
       :title="[item.session_name, item.title].filter(Boolean).join(' · ')"
-      @changed="changed"
+      @changed="(tree, what, prUrl) => changed(item.session_id, tree, what, prUrl)"
       @delivering="onDelivering"
     />
   </section>
@@ -43,6 +43,7 @@ const props = defineProps<{
   /** Changes whenever the board moved: read again then. */
   refresh?: string
 }>()
+const emit = defineEmits<{ prDelivered: [sessionId: string] }>()
 const { t, te } = useI18n()
 const trees = ref<Worktree[]>([])
 const error = ref('')
@@ -54,7 +55,7 @@ const deliveringIds = ref<string[]>([])
 let turn = 0
 
 const waiting = computed(() => trees.value.filter(item => (
-  ['held', 'unlanded', 'kept'].includes(item.state) || deliveringIds.value.includes(item.id)
+  ['held', 'unlanded', 'kept', 'pr_open'].includes(item.state) || deliveringIds.value.includes(item.id)
 )))
 // How many a project may have; unknown until read (a service from before it says nothing of it).
 const most = ref(0)
@@ -89,8 +90,9 @@ function onDelivering(tree: string, active: boolean) {
   }
 }
 
-function changed(tree: string, what: string, prUrl = '') {
+function changed(sessionId: string | null, tree: string, what: string, prUrl = '') {
   last.value = { tree, said: what, prUrl }
+  if (sessionId && prUrl) emit('prDelivered', sessionId)
   void load()
 }
 
@@ -101,6 +103,14 @@ watch(() => props.project, () => {
   void load()
 }, { immediate: true })
 watch(() => props.refresh, () => void load())
+// A PR can belong to a familiar that the board no longer shows.
+watch(() => trees.value.some(tree => (
+  tree.state === 'pr_open' || (tree.pr_url && ['active', 'landing', 'resolving'].includes(tree.state))
+)), (trackingPr, _, onCleanup) => {
+  if (!trackingPr) return
+  const timer = window.setInterval(() => void load(), 15000)
+  onCleanup(() => window.clearInterval(timer))
+})
 // Read once: it is no setting the user changes.
 void (async () => {
   try {
@@ -114,10 +124,10 @@ defineExpose({ load })
 
 <style scoped>
 .trees { margin-bottom: 14px; }
-h4 { margin: 0 0 2px; font-size: 13px; font-weight: 600; }
-.muted { margin: 0; color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.6; }
-.full { margin: 0 0 4px; font-size: 13px; color: var(--el-color-warning); }
-.said { margin: 4px 0 0; font-size: 12px; color: var(--el-color-success); }
-.pr-link { margin-left: 6px; color: var(--el-color-primary); word-break: break-all; }
-.error { margin: 6px 0 0; color: var(--el-color-danger); font-size: 12px; }
+h4 { margin: 0 0 2px; font-size: var(--nk-fs-sm); font-weight: 500; }
+.muted { margin: 0; color: var(--nk-ink-2); font-size: var(--nk-fs-xs); line-height: 1.6; }
+.full { margin: 0 0 4px; font-size: var(--nk-fs-sm); color: var(--nk-warn); }
+.said { margin: 4px 0 0; font-size: var(--nk-fs-xs); color: var(--nk-ok); }
+.pr-link { margin-left: 6px; color: var(--nk-primary-ink); word-break: break-all; }
+.error { margin: 6px 0 0; color: var(--nk-danger); font-size: var(--nk-fs-xs); }
 </style>

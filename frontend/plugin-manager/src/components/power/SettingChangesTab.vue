@@ -187,11 +187,11 @@
         </dl>
       </template>
       <template #footer>
-        <el-button :disabled="busy !== ''" data-testid="settings-confirm-cancel" @click="confirmOpen = false">
+        <el-button text :disabled="busy !== ''" data-testid="settings-confirm-cancel" @click="confirmOpen = false">
           {{ t('common.cancel') }}
         </el-button>
         <el-button
-          type="warning"
+          type="primary"
           :loading="Boolean(confirmTarget && busy === confirmTarget.change_id)"
           :disabled="busy !== ''"
           data-testid="settings-confirm-rollback"
@@ -248,11 +248,11 @@
         </dl>
       </template>
       <template #footer>
-        <el-button :disabled="busy !== ''" data-testid="settings-drift-cancel" @click="closeDriftDialog">
+        <el-button text :disabled="busy !== ''" data-testid="settings-drift-cancel" @click="closeDriftDialog">
           {{ t('common.cancel') }}
         </el-button>
         <el-button
-          type="warning"
+          type="danger"
           :loading="Boolean(driftState && busy === driftState.item.change_id)"
           :disabled="busy !== ''"
           data-testid="settings-drift-force"
@@ -500,36 +500,36 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.panel { background: var(--el-bg-color); border: 1px solid var(--surface-border, var(--el-border-color-lighter)); border-radius: var(--radius-card, 10px); padding: 18px 20px; }
+.panel { background: var(--nk-card); border: 1px solid var(--nk-card-edge); box-shadow: var(--nk-card-shadow); border-radius: var(--nk-r-card); padding: 18px 20px; }
 .head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 12px; }
-.head h2 { margin: 0 0 4px; font-size: 17px; }
+.head h2 { margin: 0 0 4px; font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); }
 .head-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .status-filter { width: 140px; }
-.muted { color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.6; margin: 0; }
-.small { font-size: 12px; }
+.muted { color: var(--nk-ink-2); font-size: var(--nk-fs-sm); line-height: 1.6; margin: 0; }
+.small { font-size: var(--nk-fs-xs); }
 .block { margin-bottom: 12px; }
-.status-note { margin-bottom: 10px; color: var(--el-color-primary); }
-.pending-asks { display: flex; flex-direction: column; gap: 10px; margin-bottom: 16px; padding: 12px 14px; border-radius: 8px; border: 1px solid var(--el-color-warning-light-5); background: var(--el-color-warning-light-9); }
-.pending-head h3 { margin: 0 0 2px; font-size: 14px; }
+.status-note { margin-bottom: 10px; color: var(--nk-primary-ink); }
+.pending-asks { display: flex; flex-direction: column; gap: 10px; margin-bottom: 16px; padding: 12px 14px; border-radius: var(--nk-r-ctl); border: 1px solid var(--nk-card-edge); border-left: 3px solid var(--nk-warn); background: var(--nk-card); }
+.pending-head h3 { margin: 0 0 2px; font-size: var(--nk-fs-sm); font-weight: 500; }
 .pending-card { display: flex; flex-direction: column; gap: 6px; }
-.pending-error { margin: 0; color: var(--el-color-danger); font-size: 13px; }
+.pending-error { margin: 0; color: var(--nk-danger); font-size: var(--nk-fs-sm); }
 .rows { width: 100%; border-collapse: collapse; margin-top: 8px; }
-.rows th, .rows td { text-align: left; padding: 10px 8px; border-top: 1px solid var(--el-border-color-lighter); vertical-align: top; }
-.rows th { border-top: 0; font-weight: 500; font-size: 13px; color: var(--el-text-color-secondary); }
+.rows th, .rows td { text-align: left; padding: 10px 8px; border-top: 1px solid var(--nk-card-edge); vertical-align: top; }
+.rows th { border-top: 0; font-weight: 500; font-size: var(--nk-fs-sm); color: var(--nk-ink-2); }
 .time-col { white-space: nowrap; }
 .char-col { white-space: nowrap; }
 .char-name { font-weight: 500; }
-.title { font-weight: 600; overflow-wrap: anywhere; }
+.title { font-weight: 500; overflow-wrap: anywhere; }
 .tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 .diff-col { max-width: 300px; }
-.diff-preview { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; font-size: 12.5px; line-height: 1.5; overflow-wrap: anywhere; }
-.val-old { color: var(--el-text-color-secondary); text-decoration: line-through; background: var(--el-fill-color-lighter); padding: 1px 6px; border-radius: 4px; white-space: pre-wrap; }
-.arrow { color: var(--el-text-color-secondary); }
-.val-new { color: var(--el-color-primary); font-weight: 500; background: var(--el-color-primary-light-9); padding: 1px 6px; border-radius: 4px; white-space: pre-wrap; }
+.diff-preview { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; font-size: var(--nk-fs-xs); line-height: 1.5; overflow-wrap: anywhere; }
+.val-old { color: var(--nk-ink-2); text-decoration: line-through; background: var(--nk-surface-sunken); padding: 1px 6px; border-radius: var(--nk-r-mark); white-space: pre-wrap; }
+.arrow { color: var(--nk-ink-2); }
+.val-new { color: var(--nk-primary-ink); font-weight: 500; background: var(--nk-primary-soft); padding: 1px 6px; border-radius: var(--nk-r-mark); white-space: pre-wrap; }
 .act { text-align: right; white-space: nowrap; }
 .dialog-lead { margin: 0 0 12px; line-height: 1.6; }
-.compare-list { margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--el-fill-color-lighter); display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+.compare-list { margin: 0; padding: 10px 12px; border-radius: var(--nk-r-row); background: var(--nk-surface-sunken); display: flex; flex-direction: column; gap: 8px; font-size: var(--nk-fs-sm); }
 .compare-list div { display: flex; gap: 10px; align-items: baseline; }
-.compare-list dt { flex: 0 0 130px; color: var(--el-text-color-secondary); font-weight: 500; }
+.compare-list dt { flex: 0 0 130px; color: var(--nk-ink-2); font-weight: 500; }
 .compare-list dd { margin: 0; overflow-wrap: anywhere; font-weight: 500; white-space: pre-wrap; }
 </style>

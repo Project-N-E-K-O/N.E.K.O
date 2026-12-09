@@ -3,7 +3,9 @@
     <el-card data-yui-guide-id="logs-card">
       <template #header>
         <div class="card-header" data-yui-guide-id="logs-card-header">
-          <span data-yui-guide-id="logs-title">{{ isServerLog ? $t('logs.serverLogs') : $t('logs.pluginLogs') + ': ' + pluginId }}</span>
+          <span class="logs-title" data-yui-guide-id="logs-title">
+            <span class="nk-capbox">{{ isServerLog ? $t('logs.serverLogs') : $t('logs.pluginLogs') + ': ' + pluginId }}</span>
+          </span>
           <el-button :icon="Refresh" data-yui-guide-id="logs-refresh" @click="viewer?.refresh()" :loading="viewer?.loading">
             {{ $t('common.refresh') }}
           </el-button>
@@ -33,7 +35,8 @@ const isServerLog = computed(() => pluginId.value === '_server')
 
 <style scoped>
 .logs-page {
-  padding: 0;
+  padding: var(--content-padding);
+  box-sizing: border-box;
   /* 面板用 height:100% 填满容器：这里提供确定高度（理由见 utils/constants.ts） */
   height: 100%;
   display: flex;
@@ -63,6 +66,23 @@ const isServerLog = computed(() => pluginId.value === '_server')
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: var(--nk-s-3);
+}
+
+.logs-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nk-s-2);
+  font: var(--nk-type-page-title);
+  letter-spacing: var(--nk-type-page-title-track);
+  color: var(--nk-ink);
+  min-width: 0;
+}
+
+@media (max-width: 640px) {
+  .logs-page {
+    padding: var(--content-padding-compact);
+  }
 }
 </style>
 

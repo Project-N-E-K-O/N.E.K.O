@@ -40,6 +40,7 @@ from nekopower.host.execution_audit import ExecutionAudit
 from nekopower.host.ledger import (
     ACTIVE_STATUSES,
     ENDED_STATUSES,
+    UNDER_WAY_STATUSES,
     Commission,
     Ledger,
     Session,
@@ -53,7 +54,7 @@ from nekopower.host.plugin_runs import PluginRunner
 from nekopower.host.preferences import PreferenceStore
 from nekopower.host.reports import CHANNEL_TASK_AGENT, Reporter
 from nekopower.host.runtimes import RUNTIME_BUILTIN, RUNTIME_DSH, Runtimes
-from nekopower.host.tree_work import TreeWork
+from nekopower.host.tree_work import PullRequestUnderReview, TreeWork
 from nekopower import TASK_CONTROL_TOOLS
 from .lifecycle import (
     ActiveSetFence,
@@ -2706,7 +2707,11 @@ class TaskAgentManager(
             # (``tree_work.py``). The session keeps the directory it has on
             # record: the next commission's worktree is made from there.
             home = workdir
-            tree = await self._tree_to_work_in(commission, kept, home, bool(template.changes_files))
+            try:
+                tree = await self._tree_to_work_in(commission, kept, home, bool(template.changes_files))
+            except PullRequestUnderReview:
+                self._discard(commission_id)
+                return False
             if tree is not None:
                 workdir = tree.workdir
             self._session_workdirs[commission_id] = workdir
@@ -6272,6 +6277,7 @@ class TaskAgentManager(
         shown: str | None = None,
         ui_notice: dict[str, Any] | None = None,
         quiet: bool = False,
+        report_cancelled: bool = False,
         suggested_delivery: Any = None,
         report_artifacts: Sequence[str] = (),
         report_allowed_roots: Sequence[str] = (),
@@ -6338,8 +6344,8 @@ class TaskAgentManager(
                     TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS,
                 )
                 media_artifacts, output_hint = [], ""
-        if commission.parent_id is None and target != "cancelled":
-            # Whoever stopped it knows; the task brain reports a stop when one is due.
+        if commission.parent_id is None and (target != "cancelled" or report_cancelled):
+            # A stop normally has a caller's report. A PR closing on GitHub has none.
             # The commission's own setting decides; the task agent's wish is the fallback.
             # One that nobody dispatched (it was filed for a note from
             # another session) is told with her next turn unless its task
@@ -6831,6 +6837,8 @@ class TaskAgentManager(
             await self._ledger.append_event(commission_id, "told", _told_payload(queued=True))
             return True
         if commission.status in ("blocked", "failed"):
+            if await self._ledger.awaits_project_pr(commission_id):
+                return False
             # Take it up again where its transcript ends: unless its session
             # has ended (a session of one commission, over for long), which
             # nothing is given to any more. What was said is then work of
@@ -7066,6 +7074,8 @@ class TaskAgentManager(
             # Everything was stopped while this waited. A stop does not end
             # a commission that is over; taken up now, it would start its
             # work after the stop.
+            return False
+        if await self._ledger.awaits_project_pr(commission_id):
             return False
         # Which session it goes on in is read from the ledger when this
         # process has not had the commission in hand before.
@@ -8333,8 +8343,10 @@ class TaskAgentManager(
         async def fail_queued() -> None:
             for commission_id in queued:
                 self._resume.pop(commission_id, None)
-                # Refused for one that was stopped meanwhile, and rightly so.
-                await self._ledger.transition(commission_id, "failed", reason=_SHUT_DOWN_REASON)
+                # PR recovery can park a queued commission before this list is drained.
+                await self._ledger.transition(
+                    commission_id, "failed", reason=_SHUT_DOWN_REASON, only_from=UNDER_WAY_STATUSES,
+                )
 
         async def fail_open(commission_id: str) -> None:
             commission = await self._ledger.get(commission_id)

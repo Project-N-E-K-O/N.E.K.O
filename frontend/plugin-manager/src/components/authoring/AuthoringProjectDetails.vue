@@ -23,20 +23,19 @@
     <section class="authoring-details-panel">
       <header class="authoring-details-header">
         <h3>{{ t('authoring.projectInfo') }}</h3>
-        <div v-if="!editing">
-          <el-button text @click="emit('dependencies')">{{ t('pythonPackages.openDependencies') }}</el-button>
+        <div v-if="!editing" class="authoring-details-header__actions">
+          <el-button size="small" @click="emit('dependencies')">{{ t('pythonPackages.openDependencies') }}</el-button>
           <el-button
+            size="small"
             :icon="Download"
-            text
             :loading="packing"
             :disabled="project.status !== 'ok'"
             @click="buildPackage"
             >{{ t('authoring.buildPackage') }}</el-button
           >
           <el-button
+            size="small"
             :icon="Edit"
-            type="primary"
-            text
             :disabled="project.status !== 'ok'"
             @click="startEditing"
             >{{ t('common.edit') }}</el-button
@@ -87,7 +86,7 @@
           />
         </label>
         <div class="authoring-details-actions">
-          <el-button :disabled="saving" @click="cancelEditing">{{ t('common.cancel') }}</el-button>
+          <el-button text :disabled="saving" @click="cancelEditing">{{ t('common.cancel') }}</el-button>
           <el-button native-type="submit" type="primary" :loading="saving" :disabled="!canSave">
             {{ t('common.save') }}
           </el-button>
@@ -304,3 +303,14 @@ async function save() {
   }
 }
 </script>
+
+<style scoped>
+.authoring-details-header__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--nk-s-2);
+}
+.authoring-details-header__actions .el-button + .el-button {
+  margin-left: 0;
+}
+</style>

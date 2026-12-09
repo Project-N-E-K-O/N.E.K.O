@@ -415,16 +415,14 @@ class NekoPluginBase(_SharedNekoPluginBase):
     async def finish(self, **kwargs: Any) -> Any:
         """Mark the current task done and hand a summary back to the host.
 
-        Role-aware text contract: ``summary`` / ``detail`` (and any text in
-        ``parts``) MAY contain ``{MASTER_NAME}`` / ``{LANLAN_NAME}``
-        placeholders. The host expands them at the LLM-injection boundary
-        (and at the verbatim ``direct_reply`` exit), per session. Plugin code
-        can't pick the right name itself — visibility filtering decides which
-        ``LLMSessionManager`` receives the text, so substitution has to be
-        host-side.
+        ``summary`` and ``detail`` may contain ``{MASTER_NAME}`` and
+        ``{LANLAN_NAME}``. In callbacks to the conversation model, the host
+        expands each token whose corresponding name is set. Other tokens
+        remain literal. Task-agent tool results, task HUD summaries and card
+        highlights can show the literal tokens.
 
         Use this for character-aware text like
-        ``\"Immediately describe the latest screen to {MASTER_NAME}...\"`` instead of hardcoded
+        ``\"{MASTER_NAME}'s screen recording ended and saved two clips.\"`` instead of hardcoded
         ``\"user\"`` / ``\"master\"`` / ``\"owner\"``, which feel generic and
         misbehave on multi-character setups. See docs/plugins/push-message.md
         ("Role-aware text") for details.

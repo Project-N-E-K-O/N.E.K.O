@@ -49,11 +49,11 @@ if not result["submitted"]:
 
 ### 2 つの軸
 
-**`visibility`** — プラグインの parts をそのままユーザーに表示する先（**AI とは無関係**）。`["chat", "hud"]` のように複数指定できます：
+**`visibility`** — プラグインの parts をユーザーに表示する先（**AI とは無関係**）。`["chat", "hud"]` のように複数指定できます：
 
 | 値 | 意味 |
 |---|---|
-| `"chat"` | parts をチャット欄に**そのまま**吹き出しとして表示 |
+| `"chat"` | プラグインを送信元として示し、parts をチャット欄の吹き出しに表示 |
 | `"hud"`  | parts を agent UI / HUD 通知パネルに表示 |
 | `[]`（既定） | ユーザーは parts を**直接は**見ません。`ai_behavior="respond"` なら AI の返信が見えます |
 
@@ -301,11 +301,19 @@ return await self.finish(
 
 優先順位は「実行時 `meta.agent` > entry の静的 `metadata` > 既定の `task_result`」です。`expires_in_s` は `event` 結果にだけ効き、期限切れの応答はメイン AI に届きません。ホストが `event` への格下げを許すのは成功した `user_plugin task_result` だけで、`proactive_message` をタスク完了に見せかけることはできません。`result_kind` は `visibility` / `ai_behavior` / `delivery` と直交し、外側プロンプトの文面だけを決めます。
 
+## キャラクターの返答とプラグインの表示
+
+`finish(data={"summary": ..., "detail": ...})` や `push_message(ai_behavior="respond", ...)` で事実を伝えられます。返答の要点やトーン、言い回しを提案することもできます。キャラクターは自分の口調で返答を組み立て、必要に応じて名前やボタン名をそのまま引用します。パス、数値、ボタン名などの詳細は、プラグインのチャットメッセージ、HUD 通知、カードでユーザーに表示できます。
+
+ユーザーに詳しい内容を見せたい場合は、`visibility=["chat", "hud"]` と `ai_behavior="blind"` を指定してください。キャラクターの返答も必要なら、`visibility=[]` と `ai_behavior="respond"` を指定して、要点を事実として別に送ってください。
+
+`ai_behavior` の値にかかわらず、対応する名前が設定されていると、`push_message()` でチャットや HUD のトーストに表示するテキストでは `{MASTER_NAME}` と `{LANLAN_NAME}` が展開されます。`finish()` の結果から作られるタスク HUD の要約やカードのハイライトには、プレースホルダーがそのまま表示されることがあります。SDK にはこの二つを文字どおり表示するためのエスケープ方法がありません。チャットメッセージでは Markdown が解釈され、連続する空白が折り畳まれることがあります。HUD には結合・正規化されたテキストが表示されます。空白を保つには、HTML エスケープしたテキストを HTML カードの `<pre><code>…</code></pre>` に入れてください。HTML は `<pre>` の開始タグ直後の改行を取り除くので、先頭の改行を保つにはテキストを `<code>` で囲みます。
+
 ## ロールを意識したテキスト：`{MASTER_NAME}` / `{LANLAN_NAME}`
 
-プラグインは `finish()` の `data.summary` / `data.detail`、`push_message()` の `parts[*].text` などを通じて文字列を会話の LLM コンテキストに入れます（`direct_reply` では TTS / チャット吹き出しに直接入ります）。これらの文字列に `"用户"` / `"user"` / `"master"` / `"主人"` を**ハードコードしないでください**：
+プラグインは `finish()` の `data.summary` / `data.detail`、`push_message()` の `parts[*].text` などを通じて会話モデルに事実を伝えます。これらの文字列に `"用户"` / `"user"` / `"master"` / `"主人"` を**ハードコードしないでください**：
 
-- **口調が不自然**：AI は「ユーザーに報告…」をそのまま読み上げ、実際の `master_name` を使いません。
+- **セッションごとの呼び名**：プレースホルダーを使うと、ホストが現在のセッションで設定された呼び名を挿入します。
 - **複数キャラクターでの破綻**：各 `LLMSessionManager` は自分の `lanlan_name` を持ちます。プラグインが複数のキャラクターに送ると、ハードコードした文面では全員が同じ言い回しになります。
 
 | プレースホルダー | 置換先 |
@@ -318,7 +326,7 @@ return await self.finish(
 ```python
 # ✅ 推奨：ホストに session ごとに展開させる
 await self.finish(data={
-    "summary": "最新の画面をもとに、さっき起きたことを {MASTER_NAME} にすぐ説明する",
+    "summary": "{MASTER_NAME} の画面録画が終わり、動画が 2 本保存されました。",
 })
 
 self.push_message(parts=[{
@@ -327,7 +335,7 @@ self.push_message(parts=[{
 }], ai_behavior="respond")
 
 # ❌ 非推奨：ハードコード。口調が一般化し、複数キャラクターで破綻する
-await self.finish(data={"summary": "すぐにユーザーに説明する..."})
+await self.finish(data={"summary": "ユーザーの画面録画が終わり、動画が 2 本保存されました。"})
 ```
 
 実装の詳細：
@@ -342,7 +350,6 @@ await self.finish(data={"summary": "すぐにユーザーに説明する..."})
 |---|---|
 | `finish(data={"summary": ..., "detail": ...})` | ✅ |
 | `push_message(parts=[{"type": "text", ...}])` の LLM コンテキスト入り | ✅ |
-| `task_result` + `direct_reply=True`（LLM を経由せず直接 TTS） | ✅ |
 | `push_message(visibility=["chat"], ai_behavior="blind")` で直接チャット吹き出しへ | ✅ |
 | `push_message(visibility=["hud"])` の HUD トースト | ✅ |
 | 静的な説明フィールド（`plugin.toml` の `description`、entry の `name` など） | ❌ 展開されない（開発者 / UI 向けで、会話経路に入らない） |

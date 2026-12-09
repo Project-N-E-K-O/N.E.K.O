@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, h, nextTick, ref } from 'vue'
+import { createApp, defineComponent, h, inject, nextTick, provide, ref } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { ElMessage } from 'element-plus'
 import PluginList from './PluginList.vue'
@@ -40,7 +40,26 @@ async function mount() {
   app.config.globalProperties.$t = (key: string) => key
   app.directive('loading', () => {})
   const pass = defineComponent({ setup: (_, { slots, attrs }) => () => h('div', attrs, [slots.header?.(), slots.default?.()]) })
-  for (const name of ['ElCard', 'ElIcon', 'ElTag']) app.component(name, pass)
+  for (const name of ['ElCard', 'ElIcon', 'ElTag', 'ElDropdownMenu']) app.component(name, pass)
+  const dropdownKey = Symbol('dropdown')
+  app.component('ElDropdown', defineComponent({
+    emits: ['command'],
+    setup: (_, { slots, attrs, emit }) => {
+      provide(dropdownKey, (cmd: unknown) => emit('command', cmd))
+      return () => h('div', attrs, [slots.default?.(), slots.dropdown?.()])
+    },
+  }))
+  app.component('ElDropdownItem', defineComponent({
+    props: { command: String, disabled: Boolean },
+    setup: (props, { slots, attrs }) => {
+      const dispatch = inject<(cmd: unknown) => void>(dropdownKey)
+      return () => h('button', {
+        ...attrs,
+        disabled: props.disabled,
+        onClick: () => { if (!props.disabled) dispatch?.(props.command) },
+      }, slots.default?.())
+    },
+  }))
   app.component('ElButton', defineComponent({ setup: (_, { slots, attrs }) => () => h('button', attrs, slots.default?.()) }))
   app.component('ElEmpty', defineComponent({ props: ['description'], setup: (props, { slots }) => () => h('div', [props.description, slots.default?.()]) }))
   app.component('ElAlert', defineComponent({ props: ['description'], setup: props => () => h('div', { role: 'alert' }, props.description) }))

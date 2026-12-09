@@ -120,6 +120,7 @@ from nekopower.host.usage_limit import UsageLimitStore
 from nekopower.host.wakes import SessionWakes
 
 logger = logging.getLogger(__name__)
+_PR_WORKTREE_SHUTDOWN_WAIT_SECONDS = 5.0
 
 
 async def configured_task_agent_model() -> dict[str, Any] | None:
@@ -481,6 +482,7 @@ class NekoPowerHost:
         self._cron_kicked = False
         # What goes through the git worktrees an earlier run left, once it was begun (``_first_use``).
         self._trees_looked_at: asyncio.Future[None] | None = None
+        self._pr_worktree_watch: asyncio.Task[None] | None = None
         # What sweeps stale side-ask and unrecorded fork directories left by a killed host (``_first_use``).
         self._orphan_dirs_looked_at: asyncio.Future[None] | None = None
         self._shutdown_task: asyncio.Future[None] | None = None
@@ -589,6 +591,8 @@ class NekoPowerHost:
             # background (it runs git once for every repository a project is in),
             # as a task the task agents stop with the rest when the host shuts down.
             self._trees_looked_at = self.task_agents._tree_task(self._look_at_trees_left())
+        if self._pr_worktree_watch is None:
+            self._pr_worktree_watch = asyncio.create_task(self.task_agents.watch_pr_worktrees())
         if self._orphan_dirs_looked_at is None:
             # Sweep stale side-ask temp dirs and unrecorded fork directories left by an
             # earlier killed host process, in the background on first use (never at startup).
@@ -679,6 +683,19 @@ class NekoPowerHost:
             raise
         except Exception:  # noqa: BLE001 - task-agent refresh failure must not propagate to governance commit
             logger.warning("refreshing task-agent concurrency limit on governance budget change failed", exc_info=True)
+
+    async def _stop_pr_worktree_watch(self) -> None:
+        task = self._pr_worktree_watch
+        if task is None:
+            return
+        task.cancel()
+        done, _ = await asyncio.wait({task}, timeout=_PR_WORKTREE_SHUTDOWN_WAIT_SECONDS)
+        if not done:
+            # Cancellation leaves any file operation holding its worktree reservation until it returns.
+            logger.warning("PR worktree watch is still finishing after the host shutdown wait")
+            return
+        if not task.cancelled():
+            task.result()
 
     async def _look_at_trees_left(self) -> None:
         try:
@@ -1700,7 +1717,7 @@ class NekoPowerHost:
                     waiting_trees = [
                         item for item in session_trees if item.commission_id in (None, "", commission_id)
                     ]
-                if waiting_trees:
+                if waiting_trees or await self.ledger.awaits_project_pr(commission_id):
                     reason = "pending_landing"
                 elif await self._commission_landed_files(commission_id):
                     reason = "snapshot_missing"
@@ -2853,6 +2870,28 @@ class NekoPowerHost:
             return await self.task_agents.land_tree(tree_id)
         return await self.task_agents.land_tree(tree_id, landing=landing)
 
+    async def repair_worktree_pr(self, tree_id: str) -> None:
+        """Resume the familiar whose delivered pull request has failing checks."""
+        self._first_use()
+        def still_wanted() -> bool:
+            return (
+                not self._shut_down
+                and (self._enabled_switch is None or self._enabled_switch())
+                and (self._task_agents_enabled is None or self._task_agents_enabled())
+            )
+
+        if not still_wanted():
+            raise ValueError("pr_repair_unavailable")
+        await self.task_agents.repair_pr(tree_id, still_wanted=still_wanted)
+
+    async def latest_worktree_pull_request(self, session_id: str) -> dict[str, Any] | None:
+        """Read the latest PR delivered by a familiar, using its persisted landing event."""
+        self._first_use()
+        delivery = await self.ledger.last_event_in(session_id, "landed", text_field="pr_url")
+        if delivery is None:
+            return None
+        return await self.task_agents.worktrees.pull_request_status(delivery["pr_url"])
+
     async def resolve_worktree_conflict(
         self, tree_id: str, path: str, *, choose: Literal["worktree", "project"] = "worktree"
     ) -> dict[str, Any]:
@@ -3399,6 +3438,7 @@ class NekoPowerHost:
             ("cron", self.cron.close),
             ("external channels", self.channel_adapter.shutdown),
             ("governance reaper", self._stop_governance_reaper),
+            ("PR worktree watch", self._stop_pr_worktree_watch),
             ("governance hooks", self.governance.aclose),
             ("dialogue channels", self.channels.close),
             ("task brain", self.brain.close),

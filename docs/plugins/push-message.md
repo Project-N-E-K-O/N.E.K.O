@@ -49,11 +49,11 @@ Results never expose internal transport names and never echo the message body or
 
 ### The two axes
 
-**`visibility`** — where the plugin's parts are rendered verbatim to the user (**independent of the AI**). Values can be combined, e.g. `["chat", "hud"]`:
+**`visibility`** — where the plugin's parts are displayed to the user (**independent of the AI**). Values can be combined, e.g. `["chat", "hud"]`:
 
 | Value | Meaning |
 |---|---|
-| `"chat"` | Parts render **verbatim** in the chat window as a chat bubble |
+| `"chat"` | The chat window shows the plugin's parts in a source-labeled bubble |
 | `"hud"`  | Parts show in the agent UI / HUD notification panel |
 | `[]` (default) | The user does **not** see the parts directly; with `ai_behavior="respond"` they see the AI's reply |
 
@@ -301,11 +301,19 @@ return await self.finish(
 
 Resolution order is runtime `meta.agent` > static entry `metadata` > default `task_result`. `expires_in_s` applies only to `event` results; expired receipts no longer reach the main AI. The host only lets a successful `user_plugin task_result` downgrade to `event`; a `proactive_message` cannot masquerade as a task completion. `result_kind` is orthogonal to `visibility` / `ai_behavior` / `delivery` and only changes the outer prompt wording.
 
+## Character replies and plugin display
+
+Give the character facts to work from through `finish(data={"summary": ..., "detail": ...})` or `push_message(ai_behavior="respond", ...)`. You can suggest what to highlight, a tone, or a draft. The character chooses how to express it in its own voice and can quote exact names and button labels when needed. Use a plugin chat message, HUD notification, or card to display details for the user, such as paths, numbers, and button labels.
+
+When the user needs more detail than the character, send it with `visibility=["chat", "hud"]` and `ai_behavior="blind"`. If a character reply is needed, send a separate short factual update with `visibility=[]` and `ai_behavior="respond"`.
+
+With any `ai_behavior`, `push_message()` text shown in chat or HUD toasts expands `{MASTER_NAME}` and `{LANLAN_NAME}` when the corresponding names are set. Task HUD summaries and card highlights derived from `finish()` can show the literal tokens. The SDK provides no escape for displaying those tokens literally. Chat messages can interpret Markdown and collapse whitespace. The HUD uses combined, normalized text. If whitespace matters, put escaped text inside `<pre><code>…</code></pre>` in an HTML card. The `<code>` wrapper preserves a newline at the start of the text, which HTML would strip immediately after `<pre>`.
+
 ## Role-aware text: `{MASTER_NAME}` / `{LANLAN_NAME}`
 
-Plugins put strings into the conversation LLM context through `finish()`'s `data.summary` / `data.detail`, `push_message()`'s `parts[*].text`, and similar channels (or straight into TTS / chat bubbles with `direct_reply`). **Do not hardcode** `"user"` / `"master"` / `"用户"` / `"主人"` in these strings:
+Plugins send facts to the conversation model through `finish()`'s `data.summary` / `data.detail`, `push_message()`'s `parts[*].text`, and similar channels. **Do not hardcode** `"user"` / `"master"` / `"用户"` / `"主人"` in these strings:
 
-- **Awkward voice**: the AI reads "report to the user…" literally instead of using the actual `master_name`.
+- **Session-specific names**: placeholders let the host insert the names chosen for the current conversation.
 - **Multi-character drift**: each `LLMSessionManager` has its own `lanlan_name`; when a plugin broadcasts to several characters, hardcoded text makes all of them use the same wording.
 
 | Placeholder | Replaced with |
@@ -318,7 +326,7 @@ The host expands them per target session at the LLM injection point (`main_logic
 ```python
 # ✅ Recommended: let the host expand per session
 await self.finish(data={
-    "summary": "Immediately describe what just happened on screen to {MASTER_NAME}",
+    "summary": "{MASTER_NAME}'s screen recording finished with 2 clips.",
 })
 
 self.push_message(parts=[{
@@ -327,7 +335,7 @@ self.push_message(parts=[{
 }], ai_behavior="respond")
 
 # ❌ Not recommended: hardcoded, generic voice + multi-character drift
-await self.finish(data={"summary": "Immediately describe to the user..."})
+await self.finish(data={"summary": "The user's screen recording finished with 2 clips."})
 ```
 
 Implementation details:
@@ -342,7 +350,6 @@ Scope:
 |---|---|
 | `finish(data={"summary": ..., "detail": ...})` | ✅ |
 | `push_message(parts=[{"type": "text", ...}])` into LLM context | ✅ |
-| `task_result` + `direct_reply=True` (straight to TTS, bypassing the LLM) | ✅ |
 | `push_message(visibility=["chat"], ai_behavior="blind")` straight into a chat bubble | ✅ |
 | `push_message(visibility=["hud"])` HUD toast text | ✅ |
 | Static description fields (`description` in `plugin.toml`, entry `name`, etc.) | ❌ not expanded (for developers / UI, not conversation channels) |

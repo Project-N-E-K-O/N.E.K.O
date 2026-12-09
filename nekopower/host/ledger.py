@@ -82,6 +82,7 @@ from nekopower.host.inbound_state import (
     INBOUND_STATE_INDEXES,
     backfill_inbound_state_conn,
 )
+from nekopower.host.paths import same_directory
 from nekopower.host.timeline import parse_cursor, question_text, read_before, read_timeline, read_waits
 
 logger = logging.getLogger(__name__)
@@ -505,6 +506,10 @@ CREATE TABLE IF NOT EXISTS worktrees (
     checks INTEGER NOT NULL DEFAULT 0,
     conflicts TEXT NOT NULL DEFAULT '[]',
     reason TEXT NOT NULL DEFAULT '',
+    pr_remote TEXT NOT NULL DEFAULT '',
+    pr_base_branch TEXT NOT NULL DEFAULT '',
+    pr_repository TEXT NOT NULL DEFAULT '',
+    pr_url TEXT NOT NULL DEFAULT '',
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
 );
@@ -1689,7 +1694,10 @@ def _channel_binding(row: sqlite3.Row | None) -> ChannelBinding | None:
 # they see to it themselves, and is not reminded of it again.
 # (``discarding``: the user discarded it and its directory could not be removed
 # then; nothing shows it any more, and it is removed when the host next starts.)
-TREE_STATES: tuple[str, ...] = ("making", "active", "landing", "resolving", "held", "unlanded", "kept", "discarding")
+TREE_WAITING_FOR_PR = "pr_open"
+TREE_STATES: tuple[str, ...] = (
+    "making", "active", "landing", "resolving", "held", "unlanded", "kept", TREE_WAITING_FOR_PR, "discarding",
+)
 # Those that keep a project where it is (``Ledger.move_project``): what such
 # a worktree holds is landed in the directory it was made from.
 TREE_STATES_PENDING: frozenset[str] = frozenset(TREE_STATES) - {"kept", "discarding"}
@@ -1742,6 +1750,25 @@ class Tree:
     reason: str
     created_at: float
     updated_at: float
+    pr_remote: str = ""
+    pr_base_branch: str = ""
+    pr_repository: str = ""
+    pr_url: str = ""
+
+    def pr_target(self) -> dict[str, str] | None:
+        """Return the destination fixed for this worktree when it was made."""
+        if not self.pr_repository:
+            return None
+        return {"remote": self.pr_remote, "base_branch": self.pr_base_branch, "repository": self.pr_repository}
+
+    def pr_details(self) -> dict[str, Any]:
+        """Return the delivery target and PR link shown on worktree and familiar cards."""
+        return {
+            **({"pr_target": target} if (target := self.pr_target()) else {}),
+            **({"pr_url": self.pr_url} if self.state in (
+                TREE_WAITING_FOR_PR, "active", "landing", "resolving", "held", "unlanded",
+            ) and self.pr_url else {}),
+        }
 
     def to_json(self) -> dict[str, Any]:
         """Return it as a page shows it."""
@@ -1761,6 +1788,7 @@ class Tree:
             "reason": self.reason,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
+            **self.pr_details(),
         }
 
 
@@ -1768,7 +1796,7 @@ _TREE_COLUMNS: tuple[str, ...] = tuple(item.name for item in fields(Tree))
 _TREE_UPDATABLE: frozenset[str] = frozenset(
     {
         "session_id", "commission_id", "repo_root", "path", "workdir", "token", "state", "rounds", "checks",
-        "conflicts", "reason",
+        "conflicts", "reason", "pr_remote", "pr_base_branch", "pr_repository", "pr_url",
     }
 )
 
@@ -2057,7 +2085,11 @@ class Ledger:
         """Give a ledger made by an earlier build the columns added since (``_ADDED_COLUMNS``, ``_ADDED_SESSION_COLUMNS``)."""
         for table, added in (("commissions", _ADDED_COLUMNS), ("sessions", _ADDED_SESSION_COLUMNS),
                              ("host_calls", (("grant_id", "TEXT"), ("scope_ref", "TEXT"))),
-                             ("worktrees", (("repo_root", "TEXT NOT NULL DEFAULT ''"),)),
+                             ("worktrees", (("repo_root", "TEXT NOT NULL DEFAULT ''"),
+                                            ("pr_remote", "TEXT NOT NULL DEFAULT ''"),
+                                            ("pr_base_branch", "TEXT NOT NULL DEFAULT ''"),
+                                            ("pr_repository", "TEXT NOT NULL DEFAULT ''"),
+                                            ("pr_url", "TEXT NOT NULL DEFAULT ''"))),
                              ("cron_jobs", (("revision", "INTEGER NOT NULL DEFAULT 0"),
                                             ("schedule_revision", "INTEGER NOT NULL DEFAULT 0"),
                                             ("claim_token", "TEXT"))),
@@ -2980,6 +3012,29 @@ class Ledger:
         """
         return await self.run(lambda conn: self._select(conn, **criteria))
 
+    @staticmethod
+    def _awaits_project_pr(conn: sqlite3.Connection, commission_id: str, workdir: str | None) -> bool:
+        if not workdir:
+            return False
+        trees = conn.execute(
+            "SELECT workdir FROM worktrees WHERE commission_id = ? AND pr_repository <> '' "
+            "AND state IN (?, ?)",
+            (commission_id, "landing", TREE_WAITING_FOR_PR),
+        )
+        return any(same_directory(workdir, tree["workdir"]) for tree in trees)
+
+    async def awaits_project_pr(self, commission_id: str) -> bool:
+        """Return whether GitHub delivery prevents the commission from resuming."""
+        def read(conn: sqlite3.Connection) -> bool:
+            current = conn.execute("SELECT workdir, status FROM commissions WHERE id = ?", (commission_id,)).fetchone()
+            # A working commission can receive follow-ups during automatic inspection, which also uses "landing".
+            return (
+                current is not None and current["status"] in ("blocked", "failed", "queued")
+                and self._awaits_project_pr(conn, commission_id, current["workdir"])
+            )
+
+        return await self.run(read)
+
     def _transition(
         self,
         conn: sqlite3.Connection,
@@ -2990,6 +3045,8 @@ class Ledger:
         only_from: frozenset[str] | None = None,
         *,
         unless_waiting_in_tree: bool = False,
+        reviewed_pr_tree: str | None = None,
+        waiting_for_project_pr: bool = False,
     ) -> Transition:
         if status not in STATUSES:
             raise ValueError(f"unknown status {status!r}")
@@ -3003,15 +3060,31 @@ class Ledger:
             return Transition(False, current, current.status, f"already {status}")
         if only_from is not None and current.status not in only_from:
             return Transition(False, current, current.status, f"{current.status}, not {sorted(only_from)}")
+        if (
+            status in ("queued", "working") and current.status in ("blocked", "failed", "queued")
+            and self._awaits_project_pr(conn, commission_id, current.workdir)
+        ):
+            return Transition(False, current, current.status, "its project pull request is still under review")
         if unless_waiting_in_tree and current.status == "blocked":
             marks = ", ".join("?" for _ in TREE_STATES_WAITING)
             waiting = conn.execute(
                 f"SELECT 1 FROM worktrees WHERE commission_id = ? AND state IN ({marks}) LIMIT 1",
                 (commission_id, *sorted(TREE_STATES_WAITING)),
             ).fetchone()
-            if waiting is not None:
+            if waiting is not None or self._awaits_project_pr(conn, commission_id, current.workdir):
                 return Transition(False, current, current.status, WAITS_IN_TREE_REFUSAL)
-        if status not in ALLOWED_TRANSITIONS[current.status]:
+        closes_pr = False
+        if reviewed_pr_tree is not None:
+            tree = _tree(conn.execute("SELECT * FROM worktrees WHERE id = ?", (reviewed_pr_tree,)).fetchone())
+            closes_pr = (
+                current.status in ("blocked", "failed") and status in ("done", "cancelled")
+                and tree is not None and tree.state == TREE_WAITING_FOR_PR and bool(tree.pr_url)
+                and tree.commission_id == commission_id and same_directory(current.workdir, tree.workdir)
+            )
+            if not closes_pr:
+                return Transition(False, current, current.status, "commission no longer waits for this pull request")
+        waits_for_pr = waiting_for_project_pr and status == "blocked" and current.status in ("failed", "queued")
+        if status not in ALLOWED_TRANSITIONS[current.status] and not (closes_pr or waits_for_pr):
             refusal = f"{current.status} cannot become {status}"
             self._event(conn, commission_id, "transition_refused", {"from": current.status, "to": status, "reason": reason})
             return Transition(False, current, current.status, refusal)
@@ -3165,6 +3238,8 @@ class Ledger:
         outbox: Iterable[tuple[str, dict[str, Any]]] = (),
         only_from: Iterable[str] | None = None,
         unless_waiting_in_tree: bool = False,
+        reviewed_pr_tree: str | None = None,
+        keep_reviewed_pr: bool = False,
         leveled: LevelTold | None = None,
         archive_full_result: str | None = None,
         archive_artifacts: list[dict[str, Any]] | None = None,
@@ -3183,6 +3258,11 @@ class Ledger:
         work) keeps its worktree on record as it was left until it is at
         work in it, and does not wait for the user. Neither refusal is
         noted as an event.
+
+        With ``reviewed_pr_tree``, the move settles only a blocked or failed commission
+        whose own worktree still awaits the pull request's outcome.
+        ``keep_reviewed_pr`` transfers that worktree to the user in the same
+        transaction as the commission's settlement.
 
         This is the only way a status changes. A refused move changes nothing
         and is recorded as a ``transition_refused`` event; in particular a
@@ -3211,10 +3291,16 @@ class Ledger:
 
         def work(conn: sqlite3.Connection) -> Transition:
             moved = self._transition(
-                conn, commission_id, status, reason, values, sources, unless_waiting_in_tree=unless_waiting_in_tree
+                conn, commission_id, status, reason, values, sources,
+                unless_waiting_in_tree=unless_waiting_in_tree, reviewed_pr_tree=reviewed_pr_tree,
             )
             if not moved.applied:
                 return moved
+            if reviewed_pr_tree is not None and keep_reviewed_pr:
+                conn.execute(
+                    "UPDATE worktrees SET state = 'kept', reason = '', conflicts = '[]', updated_at = ? WHERE id = ?",
+                    (self._clock(), reviewed_pr_tree),
+                )
             if archive_full_result is not None or archive_artifacts is not None:
                 self._save_archive_full_result_conn(
                     conn,
@@ -3222,6 +3308,7 @@ class Ledger:
                     full_result=archive_full_result,
                     artifacts=archive_artifacts,
                     preserve_existing_full_result=preserve_archive_full_result,
+                    prepend_to_existing_full_result=reviewed_pr_tree is not None,
                 )
             if not reports:
                 return moved
@@ -4098,6 +4185,7 @@ class Ledger:
                 "token": "",
                 "state": "making", "rounds": 0, "checks": 0, "conflicts": (), "reason": "",
                 "created_at": now, "updated_at": now,
+                "pr_remote": "", "pr_base_branch": "", "pr_repository": "", "pr_url": "",
             }
             row.update(values)
             if row["state"] not in TREE_STATES:
@@ -4185,6 +4273,28 @@ class Ledger:
             return _tree(conn.execute("SELECT * FROM worktrees WHERE id = ?", (tree_id,)).fetchone())
 
         return await self.run(work)
+
+    async def record_project_pr(self, tree: Tree, pr_url: str) -> None:
+        """Track a delivered project PR and park its interrupted task in the same transaction."""
+        def work(conn: sqlite3.Connection) -> Transition | None:
+            saved = conn.execute(
+                "UPDATE worktrees SET state = ?, reason = '', pr_url = ?, updated_at = ? "
+                "WHERE id = ? AND state = ? AND updated_at = ? AND pr_repository <> ''",
+                (TREE_WAITING_FOR_PR, pr_url, self._clock(), tree.id, tree.state, tree.updated_at),
+            )
+            if not saved.rowcount or tree.commission_id is None:
+                return None
+            current = conn.execute("SELECT workdir FROM commissions WHERE id = ?", (tree.commission_id,)).fetchone()
+            if current is None or not same_directory(current["workdir"], tree.workdir):
+                return None
+            return self._transition(
+                conn, tree.commission_id, "blocked", "its project pull request is under review",
+                {}, only_from=frozenset({"failed", "queued"}), waiting_for_project_pr=True,
+            )
+
+        result = await self.run(work)
+        if result is not None and result.applied:
+            self._notify(result.commission, result.previous)
 
     async def drop_tree(self, tree_id: str) -> bool:
         """Take a git worktree off the record; returns whether it was there."""
@@ -7324,15 +7434,25 @@ class Ledger:
         """Return whether a commission has an event of a kind."""
         return await self.first_event_at(commission_id, kind) is not None
 
-    async def last_event_in(self, session_id: str, kind: str) -> dict[str, Any] | None:
-        """Return what the latest event of a kind says among the commissions of a session; None when there is none."""
+    async def last_event_in(
+        self, session_id: str, kind: str, *, text_field: str | None = None,
+        matching: dict[str, str] | None = None,
+    ) -> dict[str, Any] | None:
+        """Return the latest event of a kind in a session with the requested payload fields."""
 
         def work(conn: sqlite3.Connection) -> dict[str, Any] | None:
-            row = conn.execute(
+            query = (
                 "SELECT events.payload FROM events JOIN commissions ON commissions.id = events.commission_id "
-                "WHERE commissions.session_id = ? AND events.type = ? ORDER BY events.rowid DESC LIMIT 1",
-                (session_id, kind),
-            ).fetchone()
+                "WHERE commissions.session_id = ? AND events.type = ?"
+            )
+            args = (session_id, kind)
+            if text_field is not None:
+                query += " AND json_type(events.payload, ?) = 'text'"
+                args += (f"$.{text_field}",)
+            for name, value in (matching or {}).items():
+                query += " AND json_extract(events.payload, ?) = ?"
+                args += (f"$.{name}", value)
+            row = conn.execute(query + " ORDER BY events.rowid DESC LIMIT 1", args).fetchone()
             return _load(row["payload"]) if row is not None else None
 
         return await self.run(work)
@@ -8413,6 +8533,7 @@ class Ledger:
         truncated: bool | None = None,
         artifacts: list[dict[str, Any]] | None = None,
         preserve_existing_full_result: bool = False,
+        prepend_to_existing_full_result: bool = False,
     ) -> CommissionArchive:
         from config.nekopower_settings import COMMISSION_ARCHIVE_FULL_RESULT_MAX_BYTES
         from nekopower.host.commission_archive import truncate_utf8_bytes
@@ -8424,6 +8545,9 @@ class Ledger:
         ).fetchone()
         existing_full = existing["full_result"] if existing is not None else None
         if full_result is not None and not (preserve_existing_full_result and existing_full):
+            if prepend_to_existing_full_result and existing_full:
+                full_result = f"{full_result}\n\n{existing_full}"
+                truncated = truncated or bool(existing["full_result_truncated"])
             bounded_text, cut = truncate_utf8_bytes(full_result, COMMISSION_ARCHIVE_FULL_RESULT_MAX_BYTES)
             is_truncated = 1 if (cut or bool(truncated)) else 0
         elif existing is not None:

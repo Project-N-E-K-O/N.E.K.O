@@ -108,6 +108,12 @@ async function mount() {
     }),
   )
   app.component(
+    'el-icon',
+    defineComponent({
+      setup: (_, { slots }) => () => h('i', slots.default?.()),
+    }),
+  )
+  app.component(
     'el-switch',
     defineComponent({
       props: { modelValue: Boolean, disabled: Boolean, loading: Boolean },

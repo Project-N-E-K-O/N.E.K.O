@@ -29,8 +29,8 @@
     const SUPPORTED_LANGUAGES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'ru', 'es', 'pt'];
 
     // locale 资源版本（用于 cache-busting，避免客户端长期缓存旧语言包导致新增 key 不生效）
-    // Both sides of the 2026-12-08 terminal-control main merge (child-window-refused hint + peek power save).
-    const LOCALE_VERSION = '2026-12-08-terminal-control-peek-power-save-merge';
+    // Both sides of the 2026-12-09 terminal-control main merge (terminal-control merge + PR CI repair).
+    const LOCALE_VERSION = '2026-12-09-terminal-control-pr-ci-repair-merge';
     function initDecorativeImageDragGuard() {
         const markImage = (img) => {
             if (!(img instanceof HTMLImageElement)) return;
@@ -1117,6 +1117,13 @@
      */
     function setI18nPlainText(element, text) {
         if (element.children && element.children.length > 0) {
+            const hasNonActionRefChild = Array.from(element.children).some(
+                child => !(child.classList && child.classList.contains('nk-action-ref'))
+            );
+            if (!hasNonActionRefChild) {
+                element.textContent = text;
+                return;
+            }
             const ownTextNode = Array.from(element.childNodes).find(node => (
                 node.nodeType === 3 && node.nodeValue.trim() !== ''
             ));
@@ -1275,6 +1282,11 @@
                 element.setAttribute('aria-label', text);
             }
         });
+
+        // 译文替换会通过 textContent 清除既有 .nk-action-ref 子节点，更新完立即补回操作名高亮
+        if (typeof window !== 'undefined' && window.NekoUI && typeof window.NekoUI.highlightActionRefs === 'function') {
+            window.NekoUI.highlightActionRefs(document);
+        }
     }
 
     /**

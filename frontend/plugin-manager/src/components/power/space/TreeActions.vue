@@ -13,27 +13,45 @@
 
     <div v-if="decides" class="buttons">
       <!-- What was not carried over is not carried over by trying again either. -->
-      <el-button v-if="!skipped" type="primary" size="small" :loading="busy === 'land'" :disabled="busy !== ''" data-testid="tree-land" @click="land">
+      <el-button v-if="!skipped && !tree.pr_target" type="primary" plain size="small" :loading="busy === 'land'" :disabled="busy !== ''" data-testid="tree-land" @click="land">
         {{ retries ? t('power.trees.retry') : t('power.trees.land') }}
       </el-button>
-      <el-button v-if="canGitDeliver" size="small" :disabled="busy !== ''" data-testid="tree-land-branch" @click="openDeliver('branch')">
+      <el-button v-if="canGitDeliver && !tree.pr_target" size="small" :disabled="busy !== ''" data-testid="tree-land-branch" @click="openDeliver('branch')">
         {{ t('power.trees.deliverBranch') }}
       </el-button>
-      <el-button v-if="canGitDeliver" size="small" :disabled="busy !== ''" data-testid="tree-land-pr" @click="openDeliver('pr')">
-        {{ t('power.trees.deliverPr') }}
+      <el-button v-if="canGitDeliver" size="small" :disabled="busy !== ''" data-testid="tree-land-pr" @click="openDeliver(updatesPr ? 'update_pr' : 'pr')">
+        {{ t(updatesPr ? 'power.trees.updatePr' : tree.pr_target ? 'power.trees.createDraftPr' : 'power.trees.deliverPr') }}
       </el-button>
       <el-button size="small" :disabled="busy !== ''" data-testid="tree-discard" @click="discarding = true">{{ t('power.trees.discard') }}</el-button>
       <el-button size="small" :loading="busy === 'open'" :disabled="busy !== ''" data-testid="tree-open" @click="open">{{ t('power.trees.open') }}</el-button>
       <el-button
-        v-if="tree.state !== 'kept'" size="small" text :loading="busy === 'keep'" :disabled="busy !== ''" data-testid="tree-keep" @click="keep"
+        v-if="tree.state !== 'kept'" size="small" :loading="busy === 'keep'" :disabled="busy !== ''" data-testid="tree-keep" @click="keep"
       >{{ t('power.trees.keep') }}</el-button>
     </div>
-    <p v-if="note" class="muted" role="status" data-testid="tree-note">{{ note }}<a v-if="prUrl" :href="prUrl" target="_blank" rel="noopener noreferrer" class="pr-link" data-testid="tree-pr-link">{{ prUrl }}</a></p>
+    <div v-else-if="tree.state === 'pr_open'" class="buttons">
+      <el-button
+        v-if="tree.reason === 'pr_checks_failed'" type="primary" plain size="small"
+        :loading="busy === 'repair'" :disabled="busy !== ''" data-testid="tree-repair-pr" @click="repair"
+      >{{ t('power.trees.repairPr') }}</el-button>
+      <el-button size="small" :loading="busy === 'open'" :disabled="busy !== ''" data-testid="tree-open" @click="open">{{ t('power.trees.open') }}</el-button>
+      <el-button size="small" :loading="busy === 'keep'" :disabled="busy !== ''" data-testid="tree-stop-pr-waiting" @click="keep">
+        {{ t('power.trees.stopPrWaiting') }}
+      </el-button>
+    </div>
+    <p v-if="note || prLink" class="muted" :role="note ? 'status' : undefined" data-testid="tree-note">
+      {{ note }}<a v-if="prLink" :href="prLink" target="_blank" rel="noopener noreferrer" class="pr-link" data-testid="tree-pr-link">{{ prLink }}</a>
+    </p>
     <p v-if="error" class="error" role="alert" data-testid="tree-error">{{ error }}</p>
 
-    <el-dialog v-model="delivering" :title="t(deliverMode === 'pr' ? 'power.trees.deliverPrTitle' : 'power.trees.deliverBranchTitle')" width="480px" append-to-body>
-      <el-form label-position="top" @submit.prevent>
-        <el-form-item :label="t('power.trees.branchName')">
+    <el-dialog v-model="delivering" :title="t(deliverTitle)" width="480px" append-to-body>
+      <p v-if="deliverMode === 'update_pr'" class="muted">
+        <a :href="prLink" target="_blank" rel="noopener noreferrer" class="pr-link">{{ prLink }}</a>
+      </p>
+      <p v-else-if="tree.pr_target" class="muted" data-testid="tree-pr-destination">
+        {{ t('power.trees.prDestination', { ...tree.pr_target, branch: `nekopower/${tree.id}` }) }}
+      </p>
+      <el-form v-if="deliverMode !== 'update_pr'" label-position="top" @submit.prevent>
+        <el-form-item v-if="!tree.pr_target" :label="t('power.trees.branchName')">
           <el-input v-model="deliverForm.branch" :placeholder="t('power.trees.branchPlaceholder')" data-testid="tree-deliver-branch" />
         </el-form-item>
         <el-form-item v-if="deliverMode === 'branch'" :label="t('power.trees.commitMessage')">
@@ -46,14 +64,14 @@
           <el-form-item :label="t('power.trees.prBody')">
             <el-input v-model="deliverForm.prBody" type="textarea" :autosize="{ minRows: 3, maxRows: 8 }" data-testid="tree-deliver-pr-body" />
           </el-form-item>
-          <el-checkbox v-model="deliverForm.draft">{{ t('power.trees.prDraft') }}</el-checkbox>
+          <el-checkbox v-if="!tree.pr_target" v-model="deliverForm.draft">{{ t('power.trees.prDraft') }}</el-checkbox>
         </template>
       </el-form>
       <p v-if="deliverError" class="error">{{ deliverError }}</p>
       <template #footer>
-        <el-button @click="delivering = false">{{ t('common.cancel') }}</el-button>
+        <el-button text @click="delivering = false">{{ t('common.cancel') }}</el-button>
         <el-button type="primary" :loading="busy === 'deliver'" data-testid="tree-deliver-confirm" @click="submitDeliver">
-          {{ t(deliverMode === 'pr' ? 'power.trees.deliverPr' : 'power.trees.deliverBranch') }}
+          {{ t(deliverButton) }}
         </el-button>
       </template>
     </el-dialog>
@@ -63,7 +81,7 @@
       <p class="muted">{{ t('power.trees.discardText', { path: tree.workdir || tree.path }) }}</p>
       <p v-if="skipped" class="warn" data-testid="tree-discard-skipped">{{ t('power.trees.discardSkipped', { files: tree.conflicts.join(', ') }) }}</p>
       <template #footer>
-        <el-button @click="discarding = false">{{ t('common.cancel') }}</el-button>
+        <el-button text @click="discarding = false">{{ t('common.cancel') }}</el-button>
         <el-button type="danger" :loading="busy === 'discard'" data-testid="tree-discard-confirm" @click="discard">{{ t('power.trees.discard') }}</el-button>
       </template>
     </el-dialog>
@@ -73,7 +91,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { discardWorktree, keepWorktree, landWorktree, openWorktree } from '@/api/console'
+import { consoleErrorCode, discardWorktree, keepWorktree, landWorktree, openWorktree, repairWorktreePr } from '@/api/console'
 import type { BoardTree, LandWorktreePayload, Landing, Worktree } from '@/api/console'
 import { describeConsoleError } from '../powerFormat'
 
@@ -89,10 +107,24 @@ const { t, te } = useI18n()
 const busy = ref('')
 const note = ref('')
 const prUrl = ref('')
+const prLink = computed(() => {
+  const reviewingUrl = props.tree.pr_url
+  return prUrl.value || (reviewingUrl && /^https?:\/\//i.test(reviewingUrl) ? reviewingUrl : '')
+})
 const error = ref('')
 const discarding = ref(false)
 const delivering = ref(false)
-const deliverMode = ref<'branch' | 'pr'>('branch')
+const deliverMode = ref<'branch' | 'pr' | 'update_pr'>('branch')
+const deliverTitle = computed(() => ({
+  branch: 'power.trees.deliverBranchTitle',
+  pr: 'power.trees.deliverPrTitle',
+  update_pr: 'power.trees.confirmPrUpdate',
+})[deliverMode.value])
+const deliverButton = computed(() => ({
+  branch: 'power.trees.deliverBranch',
+  pr: props.tree.pr_target ? 'power.trees.createDraftPr' : 'power.trees.deliverPr',
+  update_pr: 'power.trees.updatePr',
+})[deliverMode.value])
 const deliverError = ref('')
 const deliverForm = reactive({ branch: '', message: '', prTitle: '', prBody: '', draft: true })
 const CONFLICTS_SHOWN = 5
@@ -107,13 +139,18 @@ const retries = computed(() => props.tree.state === 'unlanded' && props.tree.rea
 const decides = computed(() => ['held', 'unlanded', 'kept'].includes(props.tree.state))
 /** Branch / PR delivery only applies to real git worktrees, not non-git directory copies. */
 const canGitDeliver = computed(() => !skipped.value && props.tree.kind !== 'copy')
+const updatesPr = computed(() => Boolean(props.tree.pr_target && props.tree.pr_url) && props.tree.state !== 'kept')
 const stateWords = computed(() => {
+  if (props.tree.state === 'pr_open' && props.tree.reason === 'pr_checks_failed') return t('power.trees.pullRequest.checksFailed')
+  if (props.tree.pr_target && props.tree.state === 'held') {
+    return t(updatesPr.value ? 'power.trees.confirmPrUpdate' : 'power.trees.reasons.pr_approval')
+  }
   const key = `power.trees.states.${props.tree.state}`
   return te(key) ? t(key) : props.tree.state
 })
 const reasonWords = computed(() => {
   // Of one at work there is no reason; of one the user is asked about first, the state says it.
-  if (!decides.value || !props.tree.reason || props.tree.reason === 'ask') return ''
+  if (!decides.value || !props.tree.reason || ['ask', 'pr_approval'].includes(props.tree.reason)) return ''
   const key = `power.trees.reasons.${props.tree.reason}`
   return te(key) ? t(key) : props.tree.reason
 })
@@ -133,14 +170,17 @@ watch(() => delivering.value || busy.value === 'deliver', active => {
 })
 
 /** What came of landing it, in words. */
-function landed(result: Landing, state: string): string {
+function landed(result: Landing, state: string, updatedPr = false): string {
   if (result.pr_url && /^https?:\/\//i.test(result.pr_url)) prUrl.value = result.pr_url
   if (result.status === 'landed' || result.status === 'unchanged') {
     const told: string[] = []
     if (result.pending_delivery) {
       told.push(t('power.trees.pendingDelivery', { branch: result.branch || '', detail: result.detail || '—' }))
     } else if (result.pr_url) {
-      told.push(t('power.trees.landedPr', { branch: result.branch || '' }))
+      const key = updatedPr
+        ? (result.status === 'unchanged' ? 'power.trees.prUnchanged' : 'power.trees.updatedPr')
+        : 'power.trees.landedPr'
+      told.push(t(key, { branch: result.branch || '' }))
     } else if (result.branch) {
       told.push(t('power.trees.landedBranch', { branch: result.branch, commit: (result.commit || '').slice(0, 8) }))
     } else {
@@ -174,10 +214,12 @@ async function act(name: string, work: (tree: BoardTree | Worktree) => Promise<s
   error.value = ''
   let said = ''
   let failed = false
+  let code: string | null = null
   try {
     said = await work(tree)
   } catch (failure) {
     failed = true
+    code = consoleErrorCode(failure)
     said = describeConsoleError(failure, t, te)
   }
   const same = props.tree.id === tree.id
@@ -189,12 +231,14 @@ async function act(name: string, work: (tree: BoardTree | Worktree) => Promise<s
   if (same && !failed && prUrl.value) emit('changed', tree.id, said, prUrl.value)
   else emit('changed', tree.id, same ? said : '')
   busy.value = ''
+  return code
 }
 
 const land = () => act('land', async tree => landed(await landWorktree(tree.id), tree.state))
 const keep = () => act('keep', async tree => { await keepWorktree(tree.id); return t('power.trees.keptNote') })
 const open = () => act('open', async tree => { await openWorktree(tree.id); return '' })
-function openDeliver(mode: 'branch' | 'pr') {
+const repair = () => act('repair', async tree => { await repairWorktreePr(tree.id); return t('power.trees.repairPrStarted') })
+function openDeliver(mode: 'branch' | 'pr' | 'update_pr') {
   deliverMode.value = mode
   deliverError.value = ''
   Object.assign(deliverForm, {
@@ -212,27 +256,33 @@ async function submitDeliver() {
     deliverError.value = t('power.trees.prTitleRequired')
     return
   }
-  const payload: LandWorktreePayload = deliverMode.value === 'pr'
-    ? {
-      strategy: 'pr',
+  const payload: LandWorktreePayload = {
+    branch: {
+      strategy: 'branch' as const,
+      branch: deliverForm.branch.trim(),
+      message: deliverForm.message.trim(),
+    },
+    pr: {
+      strategy: 'pr' as const,
       title: deliverForm.prTitle.trim(),
       body: deliverForm.prBody.trim(),
       branch: deliverForm.branch.trim(),
       draft: deliverForm.draft,
       commit_message: deliverForm.message.trim(),
-    }
-    : {
-      strategy: 'branch',
-      branch: deliverForm.branch.trim(),
-      message: deliverForm.message.trim(),
-    }
+    },
+    update_pr: { strategy: 'update_pr' as const },
+  }[deliverMode.value]
   let outcome: Landing | null = null
   let summary = ''
-  await act('deliver', async tree => {
+  const code = await act('deliver', async tree => {
     outcome = await landWorktree(tree.id, payload)
-    summary = landed(outcome, tree.state)
+    summary = landed(outcome, tree.state, payload.strategy === 'update_pr')
     return summary
   })
+  if (code === 'pr_update_closed' || code === 'pr_update_merged') {
+    delivering.value = false
+    return
+  }
   if (error.value) {
     deliverError.value = error.value
     return
@@ -254,15 +304,15 @@ async function discard() {
 </script>
 
 <style scoped>
-.tree { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--el-border-color-lighter); border-radius: 10px; background: var(--el-fill-color-lighter); }
-.tree--unlanded, .tree--held { border-color: var(--el-color-warning); background: var(--el-color-warning-light-9); }
-.tree--landing, .tree--resolving { border-color: var(--el-color-primary-light-5); }
-.state { margin: 0; font-size: 13px; }
-.muted { margin: 4px 0 0; color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
-.path { font-family: Consolas, Menlo, monospace; }
+.tree { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--nk-card-edge); border-radius: var(--nk-r-ctl); background: var(--nk-card); }
+.tree--unlanded, .tree--held { border-color: var(--nk-card-edge); border-left: 3px solid var(--nk-warn); background: var(--nk-card); }
+.tree--landing, .tree--resolving { border-color: var(--nk-primary); }
+.state { margin: 0; font-size: var(--nk-fs-sm); }
+.muted { margin: 4px 0 0; color: var(--nk-ink-2); font-size: var(--nk-fs-xs); line-height: 1.6; overflow-wrap: anywhere; }
+.path { font-family: var(--nk-font-mono); letter-spacing: 0; }
 .buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .buttons .el-button + .el-button { margin-left: 0; }
-.warn { margin: 8px 0 0; font-size: 13px; color: var(--el-color-danger); overflow-wrap: anywhere; }
-.error { margin: 6px 0 0; color: var(--el-color-danger); font-size: 12px; }
-.pr-link { margin-left: 6px; color: var(--el-color-primary); text-decoration: underline; word-break: break-all; }
+.warn { margin: 8px 0 0; font-size: var(--nk-fs-sm); color: var(--nk-danger); overflow-wrap: anywhere; }
+.error { margin: 6px 0 0; color: var(--nk-danger); font-size: var(--nk-fs-xs); }
+.pr-link { margin-left: 6px; color: var(--nk-primary-ink); text-decoration: underline; word-break: break-all; }
 </style>

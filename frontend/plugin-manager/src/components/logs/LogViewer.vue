@@ -40,7 +40,7 @@
           {{ isConnected ? $t('logs.connected') : $t('logs.disconnected') }}
         </el-tag>
         <span class="meta-text">{{ $t('logs.totalLogs', { count: filteredLogs.length }) }}</span>
-        <span v-if="logFile" class="meta-text">{{ $t('logs.logFile') }}: {{ logFile }}</span>
+        <span v-if="logFile" class="meta-text">{{ $t('logs.logFile') }}: <span class="nk-mono">{{ logFile }}</span></span>
       </el-space>
     </div>
 
@@ -279,13 +279,13 @@ onMounted(async () => {
 .log-viewer {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--nk-s-3);
 }
 
 .toolbar {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--nk-s-2);
   align-items: center;
 }
 
@@ -306,8 +306,8 @@ onMounted(async () => {
 }
 
 .meta-row {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-xs);
 }
 
 .meta-text {
@@ -315,38 +315,42 @@ onMounted(async () => {
 }
 
 .error-alert {
-  margin-bottom: 4px;
+  margin-bottom: var(--nk-s-1);
 }
 
 .log-list {
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
-  border: 1px solid var(--surface-border);
-  border-radius: var(--radius-panel);
-  background: var(--surface-inset);
-  padding: 8px;
+  border: 1px solid var(--nk-card-edge);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-sunken);
+  padding: var(--nk-s-2);
 }
 
 .log-item {
   display: grid;
   grid-template-columns: 170px 90px 220px 1fr;
-  gap: 8px;
+  gap: var(--nk-s-2);
   align-items: center;
-  padding: 4px 8px;
-  border-radius: var(--radius-chip);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
-  font-size: 12px;
+  padding: var(--nk-s-1) var(--nk-s-2);
+  border-radius: var(--nk-r-row);
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
   line-height: 1.5;
+  letter-spacing: 0;
+  color: var(--nk-ink);
 }
 
 .log-item:hover {
-  background: color-mix(in srgb, var(--el-color-primary) 6%, var(--surface-card));
+  background: var(--nk-primary-soft);
 }
 
 .log-time,
 .log-source {
-  color: var(--el-text-color-secondary);
+  color: var(--nk-ink-2);
+  font-family: var(--nk-font-mono);
+  letter-spacing: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -357,6 +361,8 @@ onMounted(async () => {
 }
 
 .log-message {
+  font-family: var(--nk-font-mono);
+  letter-spacing: 0;
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -364,7 +370,7 @@ onMounted(async () => {
 @media (max-width: 900px) {
   .log-item {
     grid-template-columns: 1fr;
-    gap: 4px;
+    gap: var(--nk-s-1);
   }
 }
 </style>

@@ -27,7 +27,7 @@
         <el-progress class="job-row__progress" :percentage="100" :indeterminate="true" :show-text="false" :stroke-width="6" :duration="2" />
         <el-tag type="primary" effect="plain">{{ jobStateLabel(job.state) }}</el-tag>
         <el-button
-          plain
+          size="small"
           :loading="pendingJobs.has(job.job_id)"
           :disabled="pendingJobs.has(job.job_id)"
           @click="emit('cancel-job', job)"
@@ -48,7 +48,7 @@
           <span>{{ jobStateLabel(job.state) }}<template v-if="job.reason"> · {{ reasonMessage(job.reason) }}</template></span>
         </div>
         <el-button
-          plain
+          size="small"
           :loading="pendingJobs.has(job.job_id)"
           :disabled="pendingJobs.has(job.job_id)"
           @click="emit('retry-job', job)"
@@ -56,7 +56,7 @@
           {{ t('knowledge.retryJob') }}
         </el-button>
         <el-button
-          plain
+          size="small"
           :loading="pendingJobs.has(job.job_id)"
           :disabled="pendingJobs.has(job.job_id)"
           @click="emit('discard-job', job)"
@@ -185,17 +185,19 @@
             />
           </template>
         </el-table-column>
-        <el-table-column :label="t('knowledge.actions')" width="165" align="center">
+        <el-table-column :label="t('knowledge.actions')" min-width="200" align="center">
           <template #default="scope">
-            <el-button link type="primary" @click="emit('open-pack', scope.row)">{{ t('knowledge.managePack') }}</el-button>
-            <el-button
-              link
-              type="danger"
-              :disabled="scope.row.retained || pendingPacks.has(scope.row.pack_id)"
-              @click="emit('remove-pack', scope.row)"
-            >
-              {{ t('knowledge.remove') }}
-            </el-button>
+            <div class="pack-actions">
+              <el-button size="small" type="primary" plain @click="emit('open-pack', scope.row)">{{ t('knowledge.managePack') }}</el-button>
+              <el-button
+                size="small"
+                type="danger"
+                :disabled="scope.row.retained || pendingPacks.has(scope.row.pack_id)"
+                @click="emit('remove-pack', scope.row)"
+              >
+                {{ t('knowledge.remove') }}
+              </el-button>
+            </div>
           </template>
         </el-table-column>
       </el-table>
@@ -300,44 +302,44 @@ function originLabel(row: KnowledgePack) {
 <style scoped>
 .job-panel {
   display: grid;
-  gap: 10px;
+  gap: var(--nk-s-3);
   min-width: 0;
-  margin-bottom: 14px;
-  padding: 14px;
-  border-radius: var(--radius-panel);
+  margin-bottom: var(--nk-s-4);
+  padding: var(--nk-s-4);
+  border: 1px solid var(--nk-card-edge);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-card);
 }
 
 .job-panel--active {
-  border: 1px solid var(--el-color-primary-light-7);
-  background: var(--el-color-primary-light-9);
+  border-left: 3px solid var(--nk-primary);
 }
 
 .job-panel--failed {
-  border: 1px solid var(--el-color-warning-light-5);
-  background: var(--el-color-warning-light-9);
+  border-left: 3px solid var(--nk-warn);
 }
 
 .job-panel__heading {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--nk-s-2);
 }
 
 .job-panel__hint {
   margin: 0;
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-xs);
 }
 
 .job-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: var(--nk-s-3);
   min-width: 0;
-  padding: 10px 12px;
+  padding: var(--nk-s-3);
   border: 1px solid var(--knowledge-line);
-  border-radius: var(--radius-control);
+  border-radius: var(--nk-r-ctl);
   background: var(--knowledge-surface);
 }
 
@@ -354,13 +356,13 @@ function originLabel(row: KnowledgePack) {
 }
 
 .job-row__identity strong {
-  color: var(--el-text-color-primary);
-  font-size: 13px;
+  color: var(--nk-ink);
+  font-size: var(--nk-fs-sm);
 }
 
 .job-row__identity span {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-xs);
   font-variant-numeric: tabular-nums;
 }
 
@@ -369,8 +371,19 @@ function originLabel(row: KnowledgePack) {
   min-width: 120px;
 }
 
-.packs-table :deep(.el-table__row.is-broken) {
-  --el-table-tr-bg-color: var(--el-color-danger-light-9);
+.packs-table :deep(.el-table__row.is-broken td:first-child) {
+  box-shadow: inset 3px 0 0 var(--nk-danger);
+}
+
+.pack-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+
+.pack-actions .el-button + .el-button {
+  margin-left: 0;
 }
 
 .pack-identity {
@@ -390,21 +403,21 @@ function originLabel(row: KnowledgePack) {
 .pack-identity__title strong {
   min-width: 0;
   overflow: hidden;
-  color: var(--el-text-color-primary);
+  color: var(--nk-ink);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .pack-identity__meta {
   overflow: hidden;
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .pack-identity__link {
-  color: var(--el-color-primary);
+  color: var(--nk-primary-ink);
   text-decoration: none;
 }
 
@@ -412,6 +425,7 @@ function originLabel(row: KnowledgePack) {
   display: grid;
   justify-items: center;
   gap: 2px;
+  font-family: var(--nk-font-num);
   font-variant-numeric: tabular-nums;
 }
 
@@ -420,19 +434,19 @@ function originLabel(row: KnowledgePack) {
 }
 
 .pack-count small {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-xs);
 }
 
 .column-hint {
-  border-bottom: 1px dashed var(--el-text-color-placeholder);
+  border-bottom: 1px dashed var(--nk-ink-3);
   cursor: help;
 }
 
 .footnote {
-  margin: 10px 2px 0;
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
+  margin: var(--nk-s-3) 2px 0;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-xs);
   line-height: 1.6;
 }
 </style>

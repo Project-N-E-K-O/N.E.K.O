@@ -90,52 +90,52 @@ function stateText(tool: ToolCheck) {
 .authoring-toolchain__list {
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-xs);
+  gap: var(--nk-s-1);
   margin: 0;
   padding: 0;
   list-style: none;
 }
 .authoring-toolchain__item {
-  border: 1px solid var(--surface-border);
-  border-radius: var(--radius-control);
-  background: var(--surface-card);
+  border: 1px solid var(--nk-card-edge);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-card);
 }
 .authoring-toolchain__item--missing {
-  border-color: color-mix(in srgb, var(--el-color-warning) 50%, var(--surface-border));
+  border-left: 3px solid var(--nk-warn);
 }
 .authoring-toolchain__summary {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: var(--spacing-sm);
-  padding: var(--spacing-sm);
+  gap: var(--nk-s-2);
+  padding: var(--nk-s-2);
   cursor: pointer;
 }
 .authoring-toolchain__icon {
-  font-size: 18px;
+  font-size: var(--nk-fs-lg);
 }
 .authoring-toolchain__item--ok .authoring-toolchain__icon {
-  color: var(--el-color-success);
+  color: var(--nk-ok);
 }
 .authoring-toolchain__item--missing .authoring-toolchain__icon {
-  color: var(--el-color-warning);
+  color: var(--nk-warn);
 }
 .authoring-toolchain__item--unknown .authoring-toolchain__icon {
-  color: var(--el-text-color-secondary);
+  color: var(--nk-ink-2);
 }
 .authoring-toolchain__name {
-  font-weight: 600;
+  font-weight: 500;
 }
 .authoring-toolchain__state {
   margin-left: auto;
-  color: var(--el-text-color-secondary);
+  color: var(--nk-ink-2);
   overflow-wrap: anywhere;
 }
 .authoring-toolchain__help {
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-xs);
-  padding: 0 var(--spacing-md) var(--spacing-md);
+  gap: var(--nk-s-1);
+  padding: 0 var(--nk-s-4) var(--nk-s-4);
   line-height: 1.7;
 }
 .authoring-toolchain__help p,
@@ -146,17 +146,18 @@ function stateText(tool: ToolCheck) {
   padding-left: 1.4em;
 }
 .authoring-toolchain__help h5 {
-  margin: var(--spacing-xs) 0 0;
-  font-size: 13px;
+  margin: var(--nk-s-1) 0 0;
+  font-size: var(--nk-fs-sm);
+  font-weight: 500;
 }
 .authoring-toolchain__install {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--nk-s-1);
 }
 .authoring-toolchain__links {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--spacing-md);
+  gap: var(--nk-s-4);
 }
 </style>

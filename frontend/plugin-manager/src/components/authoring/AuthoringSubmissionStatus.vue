@@ -71,7 +71,7 @@
         >
           {{ t('authoring.submissionRevisionSend') }}
         </el-button>
-        <el-button :disabled="acting" @click="revising = false">{{ t('common.cancel') }}</el-button>
+        <el-button text :disabled="acting" @click="revising = false">{{ t('common.cancel') }}</el-button>
       </template>
       <el-button v-if="withdrawable" :icon="CircleClose" :disabled="acting" @click="confirmWithdraw">
         {{ t('authoring.submissionWithdraw') }}
@@ -266,13 +266,13 @@ async function confirmWithdraw() {
 .authoring-submission-status {
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-sm);
+  gap: var(--nk-s-2);
 }
 .authoring-submission-state {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: var(--spacing-sm);
+  gap: var(--nk-s-2);
 }
 .authoring-submission-revision p {
   margin: 0;

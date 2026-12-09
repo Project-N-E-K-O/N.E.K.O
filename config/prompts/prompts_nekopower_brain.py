@@ -640,28 +640,34 @@ RECEIPT_TEXTS = {
 NO_CAPABILITY_REASONS = {
     'zh': {"disabled": "喵能力没有开", "not_installed": "没有装能办这件事的能力", "not_enabled": "相关的能力装了但没有开",
            "denied": "权限设置里禁止了", "no_match": "没有找到能办这件事的能力",
-           "stopped": "刚才已经全部叫停了"},
+           "stopped": "刚才已经全部叫停了", "pr_under_review": "这项任务的 PR 仍在等待评审，暂时无法接收补充指令"},
     'zh-TW': {"disabled": "喵能力沒有開", "not_installed": "沒有裝能辦這件事的能力", "not_enabled": "相關的能力裝了但沒有開",
               "denied": "權限設定裡禁止了", "no_match": "沒有找到能辦這件事的能力",
-              "stopped": "剛才已經全部叫停了"},
+              "stopped": "剛才已經全部叫停了", "pr_under_review": "這項任務的 PR 仍在等待審查，暫時無法接收補充指令"},
     'en': {"disabled": "NekoPower is switched off", "not_installed": "nothing that can do this is installed",
            "not_enabled": "the capability is installed but switched off", "denied": "the permission settings forbid it",
-           "no_match": "no capability that can do this was found", "stopped": "everything was stopped just now"},
+           "no_match": "no capability that can do this was found", "stopped": "everything was stopped just now",
+           "pr_under_review": "this task's pull request is awaiting review, so it cannot take follow-up instructions yet"},
     'ja': {"disabled": "にゃんパワーがオフになっています", "not_installed": "これができる能力が入っていません",
            "not_enabled": "能力は入っていますがオフになっています", "denied": "権限設定で禁止されています",
-           "no_match": "これができる能力が見つかりませんでした", "stopped": "たった今、すべて中止されました"},
+           "no_match": "これができる能力が見つかりませんでした", "stopped": "たった今、すべて中止されました",
+           "pr_under_review": "この用件のプルリクエストはレビュー待ちのため、まだ追加の指示を受け取れません"},
     'ko': {"disabled": "냥파워가 꺼져 있습니다", "not_installed": "이 일을 할 수 있는 능력이 설치되어 있지 않습니다",
            "not_enabled": "능력이 설치되어 있지만 꺼져 있습니다", "denied": "권한 설정에서 금지되어 있습니다",
-           "no_match": "이 일을 할 수 있는 능력을 찾지 못했습니다", "stopped": "방금 모두 중지되었습니다"},
+           "no_match": "이 일을 할 수 있는 능력을 찾지 못했습니다", "stopped": "방금 모두 중지되었습니다",
+           "pr_under_review": "이 작업의 풀 리퀘스트가 리뷰 대기 중이라 아직 추가 지시를 받을 수 없습니다"},
     'ru': {"disabled": "NekoPower выключен", "not_installed": "не установлено ничего, что может это сделать",
            "not_enabled": "возможность установлена, но выключена", "denied": "это запрещено настройками разрешений",
-           "no_match": "не найдено возможности, которая может это сделать", "stopped": "только что всё было остановлено"},
+           "no_match": "не найдено возможности, которая может это сделать", "stopped": "только что всё было остановлено",
+           "pr_under_review": "пул-реквест этой задачи ожидает проверки, поэтому пока нельзя добавить указания"},
     'es': {"disabled": "NekoPower está apagado", "not_installed": "no hay instalado nada que pueda hacerlo",
            "not_enabled": "la capacidad está instalada pero apagada", "denied": "los permisos lo prohíben",
-           "no_match": "no se encontró ninguna capacidad que pueda hacerlo", "stopped": "se acaba de parar todo"},
+           "no_match": "no se encontró ninguna capacidad que pueda hacerlo", "stopped": "se acaba de parar todo",
+           "pr_under_review": "el PR de esta tarea está pendiente de revisión y aún no admite instrucciones adicionales"},
     'pt': {"disabled": "o NekoPower está desligado", "not_installed": "não há nada instalado que consiga fazer isso",
            "not_enabled": "a capacidade está instalada, mas desligada", "denied": "as permissões proíbem",
-           "no_match": "nenhuma capacidade que consiga fazer isso foi encontrada", "stopped": "tudo acabou de ser parado"},
+           "no_match": "nenhuma capacidade que consiga fazer isso foi encontrada", "stopped": "tudo acabou de ser parado",
+           "pr_under_review": "o PR desta tarefa está aguardando revisão, por isso ainda não pode receber novas instruções"},
 }
 
 QUERY_TEXTS = {
@@ -3231,6 +3237,9 @@ TREE_LANDED_BRANCH_NO_FILES = "Committed to branch {branch} ({commit})."
 TREE_LANDED_PR = "Pushed branch {branch} (pull request {pr_url}): {files}."
 # Rendered with str.format (branch, pr_url).
 TREE_LANDED_PR_NO_FILES = "Pushed branch {branch} (pull request {pr_url})."
+TREE_PR_MERGED = "{delivery} GitHub reports that the pull request was merged."
+TREE_PR_CLOSED = "Pull request {pr_url} was closed without merging."
+TREE_PR_STOPPED_WAITING = "Stopped tracking pull request {pr_url}. The worktree was kept."
 # Rendered with str.format (files, path).
 TREE_LANDED_SKIPPED = (
     "Not merged, being too large or a repository of their own: {files}. They are kept in {path}, "
@@ -3269,6 +3278,10 @@ TREE_HELD = (
     "button on the task agent's card). Do not do this work again and start nobody anew for it; "
     "say in your report that it waits for the user's word."
 )
+TREE_HELD_FOR_PR = (
+    "The work is done. Its changes wait in {path} for the user to confirm delivery to GitHub. "
+    "Report that it awaits confirmation and do not start this work again."
+)
 TREE_NOT_LANDED_COPIES = " Some files of the project could not be put back as they were; their copies from before are in {path}."
 # Why, by reason. Rendered with str.format (rounds, detail) where they name them.
 TREE_NOT_LANDED_WHY = {
@@ -3276,6 +3289,7 @@ TREE_NOT_LANDED_WHY = {
     "failed": "the merge could not be written ({detail})",
     "inspection": "an inspector found problems in it, and it did not pass in {rounds} checks",
     "ask": "the settings say that the user is asked before anything is merged",
+    "pr_approval": "delivery to GitHub awaits the user's confirmation",
     "stopped": "the task agent ended before its commission was done",
     "restart": "the host was restarted before it was merged",
 }
@@ -3299,6 +3313,10 @@ TREE_LANDED_FALLBACK_EN: dict[str, str] = {'landed': 'Merged into the project fo
 # English fallback for the HUD toast; localized strings live in static/locales/*.json
 # under agent.hudNotice.treeNotLanded.* and are selected via ui_notice.
 TREE_NOT_LANDED_FALLBACK_EN: dict[str, str] = {'conflict': 'The work is done, but its changes clash with what is in the project folder now. The familiar tried {rounds} times to merge them and could not, so they are not merged yet.', 'failed': 'The work is done, but its changes could not be written into the project folder.', 'inspection': 'The work is done, but the inspector did not pass it in {rounds} rounds, so its changes are not merged yet.', 'ask': 'The work is done. Its changes wait in a copy until you say whether to merge them.', 'stopped': 'The work stopped before it was done. What was changed so far is kept in a copy and not merged.', 'restart': 'NekoPower restarted before the changes of this task were merged. They are kept in a copy.', 'where': ' The changes are in: {path}', 'files': ' Files that clash: {files}', 'copies': ' Some files in the project folder could not be put back; the originals are in: {path}', 'choices': " On the familiar's card you can choose: try again, discard, or handle it yourself.", 'choices_ask': " On the familiar's card you can choose: merge, or discard."}
+TREE_NOT_LANDED_FALLBACK_EN.update(
+    pr_approval="The work is done and awaits your confirmation to deliver it to GitHub.",
+    choices_pr_approval=" Open the familiar's card to review the destination and confirm delivery.",
+)
 
 # ---------------------------------------------------------------------------
 # An inspector the host starts before a landing (``tree_work.py``).
