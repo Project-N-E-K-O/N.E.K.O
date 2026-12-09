@@ -1615,3 +1615,49 @@ async def test_how_a_member_stands_is_told_by_its_commission_and_by_why_its_chan
     assert await team_board.member_state(Ledger([left]), member("blocked"), handed_back=False) == ("blocked", None)
     assert await team_board.member_state(Ledger([left]), member("cancelled"), handed_back=False) == ("stopped", None)
     assert await team_board.member_state(Ledger([]), member("failed"), handed_back=False) == ("failed", None)
+
+
+async def test_a_part_whose_landing_gives_way_to_what_the_user_said_is_at_work_again_on_the_board(
+    hosts, tmp_path, monkeypatch
+):
+    from nekopower.host import tree_work
+
+    monkeypatch.setattr(tree_work, "_GONE_SECONDS", 0.3)
+    checking, more = asyncio.Event(), asyncio.Event()
+
+    async def until_checked() -> None:
+        await checking.wait()
+
+    async def wait() -> None:
+        await more.wait()
+
+    lead = TeamLead(PARTS[:1], inspect=True)
+    members = {
+        "PART-LINKS": ScriptedLLM([
+            _write("links.txt", "repaired"), _report("links repaired"),
+            [wait, *_write("sitemap.txt", "new")], _report("the sitemap is there as well"),
+        ]),
+        CHECK: ScriptedLLM([[until_checked, *_report("it holds")], _report("it holds, the sitemap too")]),
+    }
+    host, trees, workdir = await _shop(hosts, tmp_path, _by_role(lead, members))
+
+    receipt = await _dispatch(host, TEAM)
+    await wait_until(lambda: len(members[CHECK].requests) == 1, what="the inspector being at work")
+
+    def states_are(*wanted: tuple[str, str, str | None]) -> Any:
+        async def now() -> bool:
+            return await _states(host, receipt.commission_id) == list(wanted)
+
+        return now
+
+    await wait_until(states_are(("in_progress", "handed_back", None)), what="the part handed back")
+    gave_way = _gave_way(host.task_agents)
+    (child,) = await host.ledger.select(parent_id=receipt.commission_id)
+    assert await host.tell(child.id, "write the sitemap anew as well")
+    await wait_until(lambda: len(members["PART-LINKS"].requests) == 3, what="it being at work again")
+    checking.set()
+    await wait_until(lambda: gave_way, what="the landing giving way")
+    await wait_until(states_are(("in_progress", "working", None)), what="the part at work again")
+    more.set()
+    await wait_status(host, receipt.commission_id, "done")
+    await wait_until(states_are(("completed", "landed", None)), what="the part landed")
