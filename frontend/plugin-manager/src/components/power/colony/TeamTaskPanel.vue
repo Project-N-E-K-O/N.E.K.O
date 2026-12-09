@@ -15,12 +15,15 @@
     </p>
     <p v-if="!list && failed" class="muted" role="status" data-testid="team-tasks-error">{{ tt('teamTasks.unreadable') }}</p>
     <p v-else-if="!list" class="muted">{{ t('power.activity.loading') }}</p>
-    <p v-else-if="!shown.length" class="muted" data-testid="team-tasks-empty">{{ tt('teamTasks.empty') }}</p>
+    <!-- Empty only where nothing was left out: what the host did not give may be this team's. -->
+    <p v-else-if="!shown.length && !list.more" class="muted" data-testid="team-tasks-empty">{{ tt('teamTasks.empty') }}</p>
     <template v-else>
-      <p class="summary" data-testid="team-tasks-summary">{{ tt(counts.stuck ? 'teamTasks.summaryStuck' : 'teamTasks.summary', counts) }}</p>
-      <ol class="rows">
-        <TeamTaskItem v-for="task in shown" :key="task.id" :task="task" :tasks="list.tasks" :owner="ownerWord(task)" />
-      </ol>
+      <template v-if="shown.length">
+        <p class="summary" data-testid="team-tasks-summary">{{ tt(counts.stuck ? 'teamTasks.summaryStuck' : 'teamTasks.summary', counts) }}</p>
+        <ol class="rows">
+          <TeamTaskItem v-for="task in shown" :key="task.id" :task="task" :tasks="list.tasks" :owner="ownerWord(task)" />
+        </ol>
+      </template>
       <p v-if="list.more" class="muted" data-testid="team-tasks-more">{{ tt('teamTasks.more', { count: list.more }) }}</p>
     </template>
   </section>

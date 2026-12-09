@@ -351,6 +351,18 @@ describe('the list a team shares, under the colony', () => {
     expect(byTest('team-tasks-summary')?.textContent).toBe('4 in all · 1 in progress · 1 done · 2 stopped short')
   })
 
+  it('says how many were left out, and not that the list is empty, when all it was given is another team’s', async () => {
+    api.getTeamTasks.mockResolvedValue({
+      tasks: [task({ id: '1', owner: 'parser', status: 'completed', metadata: { team_member: 'old1', team_state: 'landed' } })],
+      more: 5, updated_at: 1,
+    })
+    await opened()
+    expect(tasksShown()).toEqual([])
+    expect(byTest('team-tasks-empty')).toBeNull()
+    expect(byTest('team-tasks-summary')).toBeNull()
+    expect(byTest('team-tasks-more')?.textContent).toBe('5 more not shown')
+  })
+
   it('says how many tasks were left out', async () => {
     api.getTeamTasks.mockResolvedValue({ tasks: three, more: 4, updated_at: 1 })
     await opened()
@@ -425,9 +437,49 @@ describe('a team that was formed, in the list of what happened', () => {
     now = 'c1'
     state.props = { ...state.props, teamNow: () => now }
     await flush()
+    // Read again: what was read while the leader was elsewhere is not told by name.
+    expect(api.getTeamTasks).toHaveBeenCalledTimes(2)
     expect(byTest('team-split')?.querySelectorAll('[data-task]').length).toBe(2)
     expect(byTest('team-split-source')?.textContent?.trim()).toBe(teamWords.briefsNow)
-    expect(api.getTeamTasks).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the later read when an earlier one comes back after it', async () => {
+    let first: (value: unknown) => void = () => {}
+    api.getTeamTasks
+      .mockImplementationOnce(() => new Promise(resolve => { first = resolve }))
+      .mockResolvedValueOnce({ tasks: three, more: 0, updated_at: 2 })
+    let now: string | null = 'c7'
+    const { state } = await mount(ActivityFeed, { entries: story, current: null, nameOf, teamNow: () => now })
+    ;(byTest('team-split-toggle') as HTMLButtonElement).click()
+    await flush()
+    now = 'c1'
+    state.props = { ...state.props, teamNow: () => now }
+    await flush()
+    expect(byTest('team-split')?.querySelectorAll('[data-task]').length).toBe(2)
+    // The read made while the leader was elsewhere comes back last.
+    first({ tasks: [], more: 0, updated_at: 1 })
+    await flush()
+    expect(byTest('team-split')?.querySelectorAll('[data-task]').length).toBe(2)
+  })
+
+  it('tells no part by name from a list read while the leader was at another commission', async () => {
+    let second: (value: unknown) => void = () => {}
+    api.getTeamTasks
+      .mockResolvedValueOnce({ tasks: three, more: 0, updated_at: 1 })
+      .mockImplementationOnce(() => new Promise(resolve => { second = resolve }))
+    let now: string | null = 'c7'
+    const { state } = await mount(ActivityFeed, { entries: story, current: null, nameOf, teamNow: () => now })
+    ;(byTest('team-split-toggle') as HTMLButtonElement).click()
+    await flush()
+    now = 'c1'
+    state.props = { ...state.props, teamNow: () => now }
+    await flush()
+    // Back at the team's commission, with the list read elsewhere still at hand: nothing of it by name.
+    expect(byTest('team-split')?.querySelector('[data-task]')).toBeNull()
+    second({ tasks: [], more: 0, updated_at: 2 })
+    await flush()
+    expect(byTest('team-split')?.querySelector('[data-task]')).toBeNull()
+    expect(byTest('team-split')?.querySelector('[data-member="parser"]')?.textContent).toContain(teamWords.noTask)
   })
 
   it('shows only who was in a team its leader is past, unless the host keeps their parts on the list still', async () => {

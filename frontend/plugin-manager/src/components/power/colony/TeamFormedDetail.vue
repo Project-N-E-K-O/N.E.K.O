@@ -24,7 +24,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getTeamTasks } from '@/api/console'
 import type { TeamTaskList, TimelineEntry } from '@/api/console'
@@ -50,18 +50,32 @@ const list = ref<TeamTaskList | null>(null)
 const failed = ref(false)
 
 const kind = (preset: string) => (preset && te(`power.home.presets.${preset}`) ? t(`power.home.presets.${preset}`) : preset)
-const owned = (member: (typeof members.value)[number]) => (list.value ? tasksOfMember(member, list.value.tasks, props.current) : [])
+// Whether the list was read while the leader was at the team's commission: only then is it the team's, and a part is told by name.
+const readWhileCurrent = ref(false)
+const owned = (member: (typeof members.value)[number]) => (
+  list.value ? tasksOfMember(member, list.value.tasks, props.current && readWhileCurrent.value) : []
+)
 const anyOwned = computed(() => members.value.some(member => owned(member).length > 0))
 
-// Read once, when opened: whether it is this team's is told task by task, and follows the board as it comes.
-onMounted(async () => {
-  if (!props.entry.session_id) return
+// Read when opened; read again once the board says the leader is at the team's commission, where it was read before
+// that: what was read while it was not is not told by name. An answer overtaken by a later read is not shown.
+let turn = 0
+async function read() {
+  const leader = props.entry.session_id
+  if (!leader) return
+  const mine = ++turn
+  const current = props.current
   try {
-    list.value = tasksOf(await getTeamTasks(props.entry.session_id))
+    const got = tasksOf(await getTeamTasks(leader))
+    if (mine !== turn) return
+    list.value = got
+    readWhileCurrent.value = current
   } catch {
-    failed.value = true
+    if (mine === turn) failed.value = true
   }
-})
+}
+onMounted(read)
+watch(() => props.current, now => { if (now && !readWhileCurrent.value) void read() })
 </script>
 
 <style scoped>
