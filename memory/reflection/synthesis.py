@@ -268,7 +268,8 @@ def _from_batch(reflection, batch_id: str, mobile_id: str, sources: list) -> boo
             and (cited - batch_ids).issubset(meta.get('signalFactIds', [])))
 
 
-def _saved_receipts(rows, pending_ids):
+def _saved_receipts(rows, pending_sources):
+    pending_ids = {fid for _, fid in pending_sources}
     for row in rows:
         if row.get('status') in REFLECTION_TERMINAL_STATUSES and row.get('status') != 'promoted':
             continue
@@ -288,7 +289,9 @@ def _saved_receipts(rows, pending_ids):
         proof = row.get('_synthesis_sources') or row.get('_mobile_batch_sources')
         if proof:
             ids = [source[1] for source in proof]
-            if pending_ids.intersection(ids) and _from_batch(row, _reflection_id_from_facts(sorted(ids)), mobile_batch_id(ids), proof):
+            if not any((owner, fid) in pending_sources for owner, fid, _ in proof):
+                continue
+            if _from_batch(row, _reflection_id_from_facts(sorted(ids)), mobile_batch_id(ids), proof):
                 yield row, ids, None, proof
 
 
@@ -347,7 +350,7 @@ class SynthesisMixin:
             bucket['facts'].append(fact)
 
         ready = [bucket for bucket in grouped.values() if _fresh_fact_count(bucket['facts']) >= MIN_FACTS_FOR_REFLECTION]
-        small = {key: {f['id'] for f in bucket['facts']} for key, bucket in grouped.items()
+        small = {key: {(f.get('entity') or '', f['id']) for f in bucket['facts']} for key, bucket in grouped.items()
                  if _fresh_fact_count(bucket['facts']) < MIN_FACTS_FOR_REFLECTION}
         if small:
             for row in await self.aload_reflections(lanlan_name, include_archived=True):
@@ -440,10 +443,10 @@ class SynthesisMixin:
         # Promotion keeps its verified receipt. Cold archive stubs have no portable source proof.
         stored = await self.aload_reflections(lanlan_name, include_archived=True)
         existing_reflections = [row for row in stored if row.get('status') not in REFLECTION_TERMINAL_STATUSES]
-        pending_ids = {f['id'] for f in unabsorbed}
+        pending_sources = {(f.get('entity') or '', f['id']) for f in unabsorbed}
         async def recover_saved_locked(rows):
             incomplete = incomplete_synthesis_topics(rows)
-            for row, ids, marker, proof in _saved_receipts(rows, pending_ids):
+            for row, ids, marker, proof in _saved_receipts(rows, pending_sources):
                 if marker:
                     if await self._fact_store.amark_partial_synthesis_locked(lanlan_name, ids, marker, memory_subject):
                         return True
@@ -460,7 +463,7 @@ class SynthesisMixin:
                         used = None
                         cited = set(row.get('source_fact_ids') or [])
                         proof = [source for source in proof if source[1] in cited]
-                    if not any(source[1] in pending_ids for source in proof):
+                    if not any((owner, fid) in pending_sources for owner, fid, _ in proof):
                         continue
                     if not await self._fact_store.acheck_synthesis_sources_locked(lanlan_name, proof, memory_subject):
                         continue
@@ -470,9 +473,9 @@ class SynthesisMixin:
                              if isinstance(f, dict) and f.get('id') and owners.get(f['id']) == (f.get('entity') or '')
                              and entry_matches_subject(f, memory_subject)}
                     # A leftover already carried by this batch must not block newer batches.
-                    if used is not None and not any(
+                    if not any(
                         (fact := facts.get(fid)) and not fact.get('absorbed')
-                        and (fid in used or not fact.get(SYNTHESIS_CARRIED_KEY))
+                        and (used is None or fid in used or not fact.get(SYNTHESIS_CARRIED_KEY))
                         for _, fid, _ in proof
                     ):
                         continue
@@ -496,7 +499,7 @@ class SynthesisMixin:
             return False
 
         # The first read is advisory. Hold both stores in sync order for the live receipt and fact check.
-        if any(_saved_receipts(stored, pending_ids)):
+        if any(_saved_receipts(stored, pending_sources)):
             async with self._fact_store._get_persist_alock(lanlan_name), self._get_alock(lanlan_name):
                 if await recover_saved_locked(await self.aload_reflections(lanlan_name, include_archived=True)):
                     return []

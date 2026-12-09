@@ -4014,7 +4014,7 @@ async def test_scoped_scheduler_allows_receipt_recovery_below_synthesis_threshol
     from memory._reflection.schema import reflection_id_from_facts
 
     owner = MemorySubject.group_chat("qq", "paper")
-    row = {"id": "f", "importance": 7, **owner.as_entry_fields()}
+    row = {"id": "f", "entity": "master", "importance": 7, **owner.as_entry_fields()}
     harness = _ScopedSynthesisHarness([row])
     assert await harness.synthesize_scoped_reflections("Neko") == []
     receipt = {"id": reflection_id_from_facts(["f"]), "source_fact_ids": ["f"], **owner.as_entry_fields()}

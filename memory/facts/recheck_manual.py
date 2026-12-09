@@ -256,6 +256,8 @@ class RecheckManualMixin:
     async def amark_partial_synthesis_locked(self, name, ids, marker, subject):
         from memory.long_term_sync import matches_mobile_partial_synthesis
         def matches(rows):
+            if not any(not row.get('absorbed') for row in rows):
+                return False
             chats = {chat for row in rows if len(row.get('source_message_ids') or ()) > 200
                      for chat in row['source_message_ids']}
             evidence = self._time_indexed.get_original_source_evidence(name, chats) if chats and self._time_indexed else None

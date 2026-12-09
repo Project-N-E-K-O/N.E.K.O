@@ -1839,7 +1839,7 @@ async def test_new_desktop_recovers_seed_from_another_desktop(tmp_path):
 
 
 @pytest.mark.parametrize('prior_points', [0, 0.2])
-@pytest.mark.parametrize('feedback', ['confirm', 'independent-engagements', 'stale-peer', 'ignored'])
+@pytest.mark.parametrize('feedback', ['confirm', 'independent-engagements', 'stale-peer', 'ignored', 'mixed'])
 def test_shared_synthesis_seed_change_counts_once(tmp_path, prior_points, feedback):
     from copy import deepcopy
     from memory._reflection.schema import mobile_batch_id
@@ -1868,7 +1868,11 @@ def test_shared_synthesis_seed_change_counts_once(tmp_path, prior_points, feedba
     remote = deepcopy(local)
     if feedback == 'ignored':
         local['entries'][-1]['metadata'].update(reinforcement=0.4, reinLastSignalAt=103)
-    if feedback == 'independent-engagements':
+    if feedback == 'mixed':
+        for at, doc in enumerate((local, remote), start=102):
+            doc['entries'][-1]['metadata'].update(reinforcement=0.7, reinLastSignalAt=at)
+        expected = 0.8
+    elif feedback == 'independent-engagements':
         remote['entries'][-1]['metadata'].update(reinforcement=0.9, reinLastSignalAt=103)
         expected = 1.2
     else:
@@ -1941,6 +1945,14 @@ async def test_synthesis_handles_colliding_fact_ids_and_unreadable_cold_shard(tm
     assert len(result) == 1 and result[0]['id'] != result[0]['synthesis_batch_id']
     rows = await store.aload_facts(CHAR)
     assert [(f['id'], f['entity']) for f in rows if not f.get('absorbed')] == [('f0', 'master')]
+    fresh = [{**row, 'id': 'new-' + row['id'], 'text': 'A new observation ' + row['id']} for row in _facts(4)]
+    store._facts[CHAR] = [*rows, *fresh]
+    await store.asave_facts(CHAR)
+    assert sum(not f.get('absorbed') for f in await store.aload_facts(CHAR)) == 5
+    prompts = []
+    with _llm(_new_reflection_answer('小满最近喜欢在花园里散步'), prompts):
+        second = await engine.synthesize_reflections(CHAR)
+    assert prompts and len(second) == 1 and all(f.get('absorbed') for f in await store.aload_facts(CHAR))
 
 
 @pytest.mark.asyncio
