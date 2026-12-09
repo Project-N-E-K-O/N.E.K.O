@@ -851,6 +851,26 @@
    往左右各伸出 8px：勾选框的左边正好对着别的行的名字，鼠标移上去垫的那层浅底伸进卡的内边距里 */
 .nk-groupcard > .nk-checks { border-top: 1px solid var(--nk-line); margin: 0 -8px; padding: 8px 0; }
 .nk-groupcard > .nk-checks:first-child { border-top: 0; }
+/* 跟着卡头总开关出现、收起的一块（.nk-setreveal，比如独立语音识别下面那两项）：用不上的时候是 hidden，卡里只剩卡头。
+   窗口开着时状态变了，脚本给它加 is-revealing：高度、上下留白、上面那条细线、透明度一起收放，
+   写法照原生折叠组（样式库 .nk details::details-content）和 tools/README「allow-discrete 与 @starting-style 双程显隐」。
+   刚打开窗口、切分区回来时没有 is-revealing，按当时的状态直接画 */
+.nk-groupcard > .nk-setreveal[hidden] { display: none; }
+.nk-groupcard > .nk-setreveal.is-revealing {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  transition: height var(--nk-t-base) var(--nk-ease), padding-block var(--nk-t-base) var(--nk-ease),
+    border-top-width var(--nk-t-base) var(--nk-ease), opacity var(--nk-t-fast) var(--nk-ease);
+}
+.nk-groupcard > .nk-setreveal.is-revealing[hidden] {
+  height: 0; padding-block: 0; border-top-width: 0; opacity: 0;
+  transition: height var(--nk-t-base) var(--nk-ease), padding-block var(--nk-t-base) var(--nk-ease),
+    border-top-width var(--nk-t-base) var(--nk-ease), opacity var(--nk-t-fast) var(--nk-ease),
+    display var(--nk-t-base) allow-discrete;
+}
+@starting-style {
+  .nk-groupcard > .nk-setreveal.is-revealing:not([hidden]) { height: 0; padding-block: 0; border-top-width: 0; opacity: 0; }
+}
 /* 旧开关项套上勾选格的样子：结构是 [隐藏的 checkbox][名字][记号][说明]，读写、保存都是它自己的。
    旧代码往它身上写了内联的内边距、底色（鼠标移上去时还会改），记号身上有内联的尺寸和颜色，这里逐项压过去；
    新写的地方一律用 NekoUI.createCheck()，不要照这个抄 */
@@ -1073,7 +1093,7 @@
   .nk-orbs-host, [data-neko-voice-session-quick-control-slot], .neko-mic-main-action-row, .mic-option, .speaker-option,
   :is(#live2d-lock-icon, #vrm-lock-icon, #mmd-lock-icon, #pngtuber-lock-icon),
   .nk-orb, .nk-orb::before, .nk-orb__face, .nk-orb__face::before, .nk-orb__face::after, .nk-orb__icon, .nk-orb__icon *, .nk-orb::after, .nk-orb-mini, .nk-switch-shim > div::after, .nk-switch-shim, .nk-switch-shim > div,
-  .nk.nk-set-scrim, .nk-set, .nk-set::after, .nk-set__frame::after, .nk-set .nk-titlebar::after, .nk-set__frame > .nk-ears, .nk-set__section, .nk-set__cards > *,
+  .nk.nk-set-scrim, .nk-set, .nk-set::after, .nk-set__frame::after, .nk-set .nk-titlebar::after, .nk-set__frame > .nk-ears, .nk-set__section, .nk-set__cards > *, .nk-setreveal,
   .nk.nk-quick > *, .nk-quick__head::after, .nk-quick__name .nk-star, .nk-quick__tiles > *, .nk-toggle-row, .nk-topic, .nk-topic .nk-pawmark,
   .nk-orbs-host :is([id^="live2d-popup-"], [id^="vrm-popup-"], [id^="mmd-popup-"], [id^="pngtuber-popup-"])::after, [data-neko-sidepanel]::after,
   [data-neko-voice-session-quick-control-slot] { transition-duration: .01ms !important; animation: none !important; }

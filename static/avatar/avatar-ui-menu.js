@@ -198,6 +198,47 @@
         return grid;
     }
 
+    // 跟着卡头总开关出现、收起的一块（带 nk-setreveal 类）。收起是 hidden（display: none），键盘和读屏都到不了。
+    // 窗口开着、这张卡看得见的时候状态变了才播过渡（样式里 is-revealing 那几条）；刚建好、刚打开窗口、
+    // 分区藏着、系统开了「减少动效」时直接到位。
+    // 用户的鼠标或键盘焦点正停在这一块里时先不收（刚点过的东西不能在手底下消失，总纲 3.5），离开后再调 resync 收起
+    function revealBlock(node, show, resync) {
+        if (!node._nkRevealWatch) {
+            node._nkRevealWatch = true;
+            node._nkPointerIn = false;
+            const settle = () => {
+                if (!node._nkRevealDeferred) return;
+                node._nkRevealDeferred = false;
+                resync();
+            };
+            node.addEventListener('pointerenter', () => { node._nkPointerIn = true; });
+            node.addEventListener('pointerleave', () => { node._nkPointerIn = false; settle(); });
+            node.addEventListener('focusout', (event) => { if (!node.contains(event.relatedTarget)) settle(); });
+        }
+        if (!show && !node.hidden && (node._nkPointerIn || node.querySelector(':focus-visible'))) {
+            node._nkRevealDeferred = true;
+            return;
+        }
+        node._nkRevealDeferred = false;
+        if (node.hidden === !show) return;
+        const card = node.parentElement;
+        const animate = node.isConnected && !!card && card.getClientRects().length > 0
+            && !(typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+        const token = (node._nkRevealToken || 0) + 1;
+        node._nkRevealToken = token;
+        node.classList.toggle('is-revealing', animate);
+        node.hidden = !show;
+        // 说明的长短要排出来才量得准：露出来的时候重新判断哪几格要自己占一行
+        if (show && window.NekoUI && typeof window.NekoUI.fitChecks === 'function') window.NekoUI.fitChecks(node);
+        if (!animate) return;
+        const done = () => { if (node._nkRevealToken === token) node.classList.remove('is-revealing'); };
+        if (window.NekoUI && typeof window.NekoUI.waitTransition === 'function') {
+            window.NekoUI.waitTransition(node, { property: 'height' }).then(done);
+        } else {
+            setTimeout(done, 600);
+        }
+    }
+
     // 小开关（勾选格）。opts 和 switchRow 一样：key（读写层里的键）或者自己写 get / set，titleKey/title、hintKey/hint、isDisabled、after
     function checkCell(options) {
         const opts = bound(options);
@@ -1242,8 +1283,13 @@
             return null;
         };
         const optimizationOn = () => (!independentAsrUnavailable() || slotActive()) && sget('voiceInputResourceOptimizationEnabled') !== false;
+        // 下面两项什么时候露出来：其中有一项能点就露出来，和两项各自的 isDisabled 对得上——
+        // 总开关开着；AI 服务里单独指定了识别（智能资源优化照常能调）；已经选了本地识别（随时能取消）。
+        // 都点不了（总开关关着、或者这条线路用不上）就整块收起，卡里只剩卡头
+        const subsOffered = () => asrOn() || slotActive() || localAsrChosen();
         const syncAsr = () => {
             asr.setAttribute('data-nk-off', asrOn() || slotActive() ? 'false' : 'true');
+            revealBlock(asrChecks, subsOffered(), syncAsr);
             master._nkSync();
             const hint = master.querySelector('.nk-setrow__hint');
             const status = asrStatus();
@@ -1281,6 +1327,7 @@
         master.classList.add('nk-setrow--head');
         asr.appendChild(master);
         const asrChecks = checkGrid(asr);
+        asrChecks.classList.add('nk-setreveal');
         optimization = checkCell({
             titleKey: 'microphone.voiceResourceOptimization', title: '智能资源优化',
             hintKey: 'microphone.voiceResourceOptimizationHintOn', hint: '空闲时减少连接和音频上传',

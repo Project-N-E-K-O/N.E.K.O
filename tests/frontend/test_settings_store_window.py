@@ -619,3 +619,176 @@ def test_changes_after_the_window_is_closed_reach_nothing_and_raise_nothing(page
     _open(page, "chat")
     assert _cell(page, "合并消息").locator("input").is_checked() is True
     assert errors == []
+
+
+# ── The two items under "独立语音识别" fold away when neither can be used ──
+# They show while at least one of them can be clicked: the master switch is on, the AI service
+# names its own recognizer (resource optimisation still works), or local recognition is chosen
+# (it can always be unchosen). Otherwise the card is just its head row.
+
+ASR_STATE = {
+    "supported": True, "slotActive": False, "slotUnavailable": False, "callActive": False,
+    "pendingNextCall": False, "blockedThisCall": False, "localAsrAvailable": True,
+}
+
+# Every transition the block under the head row starts, recorded from before the window opens.
+WATCH_ASR_BLOCK = """() => {
+    window.__revealRuns = [];
+    document.addEventListener('transitionrun', (event) => {
+        if (event.target.classList && event.target.classList.contains('nk-setreveal')) {
+            window.__revealRuns.push(event.propertyName);
+        }
+    }, true);
+}"""
+
+
+def _asr_block(page: Page) -> dict:
+    return page.evaluate(
+        """() => {
+            const node = document.querySelector('.nk-set__section:not([hidden]) .nk-setreveal');
+            const titles = Array.from(node.querySelectorAll('.nk-check__title'))
+                .filter((title) => title.getClientRects().length > 0).map((title) => title.textContent.trim());
+            return {
+                hidden: node.hidden,
+                display: getComputedStyle(node).display,
+                revealing: node.classList.contains('is-revealing'),
+                titles,
+                runs: (window.__revealRuns || []).slice().sort(),
+            };
+        }"""
+    )
+
+
+def _settled_block(page: Page) -> dict:
+    page.wait_for_function(
+        "() => !document.querySelector('.nk-set__section:not([hidden]) .nk-setreveal.is-revealing')"
+    )
+    return _asr_block(page)
+
+
+def _focus_lands_in_block(page: Page, presses: int = 4) -> bool:
+    """Tab onward from the master switch row and report whether focus ever lands in the folded block."""
+    _row(page, "独立语音识别").focus()
+    hits = False
+    for _ in range(presses):
+        page.keyboard.press("Tab")
+        hits = hits or page.evaluate(
+            "() => !!document.activeElement && !!document.activeElement.closest('.nk-setreveal')"
+        )
+    return hits
+
+
+@pytest.mark.frontend
+def test_asr_items_are_folded_away_while_the_master_switch_is_off(page: Page) -> None:
+    errors = _install(page, asrState=ASR_STATE, independentAsrEnabled=False)
+    page.evaluate(WATCH_ASR_BLOCK)
+    _open(page, "voice")
+    block = _asr_block(page)
+    assert block["hidden"] is True and block["display"] == "none", block
+    assert {"智能资源优化", "本地语音识别"}.isdisjoint(_titles(page))
+    assert _focus_lands_in_block(page) is False
+    # Drawn as it is when the window opens: no transition.
+    assert block["runs"] == [] and block["revealing"] is False
+    assert errors == []
+
+
+@pytest.mark.frontend
+def test_asr_items_unfold_with_a_transition_when_the_master_switch_is_turned_on(page: Page) -> None:
+    errors = _install(page, asrState=ASR_STATE, independentAsrEnabled=False)
+    page.evaluate(WATCH_ASR_BLOCK)
+    _open(page, "voice")
+    _row(page, "独立语音识别").click()
+    assert _writes(page) == [["independentAsrEnabled", True]]
+    block = _settled_block(page)
+    assert block["hidden"] is False and block["display"] != "none", block
+    assert block["titles"] == ["智能资源优化", "本地语音识别"]
+    assert {"height", "opacity"} <= set(block["runs"]), block
+    assert _focus_lands_in_block(page) is True
+
+    # And back: folds away with a transition, then nothing in it can be reached.
+    page.evaluate("window.__revealRuns = []")
+    page.mouse.move(0, 0)
+    _row(page, "独立语音识别").click()
+    assert _asr_block(page)["revealing"] is True
+    block = _settled_block(page)
+    assert block["hidden"] is True and block["display"] == "none", block
+    assert {"height", "opacity"} <= set(block["runs"]), block
+    assert _focus_lands_in_block(page) is False
+    assert errors == []
+
+
+@pytest.mark.frontend
+def test_asr_items_are_drawn_without_a_transition_when_the_window_opens_on(page: Page) -> None:
+    errors = _install(page, asrState=ASR_STATE, independentAsrEnabled=True)
+    page.evaluate(WATCH_ASR_BLOCK)
+    _open(page, "voice")
+    block = _asr_block(page)
+    assert block["hidden"] is False and block["titles"] == ["智能资源优化", "本地语音识别"], block
+    # Coming back to the section is not a change either.
+    page.locator(".nk-set__navbtn[data-nk-nav='chat']").click()
+    page.locator(".nk-set__navbtn[data-nk-nav='voice']").click()
+    page.wait_for_timeout(100)
+    block = _asr_block(page)
+    assert block["runs"] == [] and block["revealing"] is False, block
+    assert errors == []
+
+
+@pytest.mark.frontend
+def test_asr_items_are_folded_away_where_the_route_cannot_use_them(page: Page) -> None:
+    # The free route recognises on its own; even a stored "on" does not bring the items back.
+    errors = _install(page, asrState={**ASR_STATE, "supported": False}, independentAsrEnabled=True)
+    _open(page, "voice")
+    assert _asr_block(page)["hidden"] is True
+    assert _row(page, "独立语音识别").locator(".nk-setrow__hint").inner_text().strip() == "免费线路用不上这几项"
+    assert errors == []
+
+
+@pytest.mark.frontend
+def test_asr_items_stay_while_the_ai_service_names_its_own_recognizer(page: Page) -> None:
+    # The master switch does not apply then, but resource optimisation can still be changed.
+    errors = _install(page, asrState={**ASR_STATE, "slotActive": True}, independentAsrEnabled=False)
+    _open(page, "voice")
+    assert _asr_block(page)["hidden"] is False
+    assert _cell(page, "智能资源优化").locator("input").is_enabled()
+    assert errors == []
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("supported", [True, False])
+def test_chosen_local_recognition_stays_so_it_can_be_unchosen(page: Page, supported: bool) -> None:
+    errors = _install(
+        page, asrState={**ASR_STATE, "supported": supported},
+        independentAsrEnabled=False, independentAsrProviderPreference="faster_whisper",
+    )
+    page.evaluate(WATCH_ASR_BLOCK)
+    _open(page, "voice")
+    assert _asr_block(page)["hidden"] is False
+    local = _cell(page, "本地语音识别")
+    assert local.locator("input").is_checked() and local.locator("input").is_enabled()
+
+    local.click()
+    assert _writes(page) == [["independentAsrProviderPreference", "auto"]]
+    # Nothing can be clicked any more, but it does not vanish under the pointer that just clicked it.
+    page.wait_for_timeout(50)
+    assert _asr_block(page)["hidden"] is False
+    page.mouse.move(0, 0)
+    block = _settled_block(page)
+    assert block["hidden"] is True and "height" in block["runs"], block
+    assert errors == []
+
+
+@pytest.mark.frontend
+def test_asr_items_fold_at_once_when_motion_is_reduced(page: Page) -> None:
+    page.emulate_media(reduced_motion="reduce")
+    errors = _install(page, asrState=ASR_STATE, independentAsrEnabled=False)
+    page.evaluate(WATCH_ASR_BLOCK)
+    _open(page, "voice")
+    _row(page, "独立语音识别").click()
+    # Dimming the block when the switch goes off is an opacity change of its own; only the fold is checked here.
+    block = _asr_block(page)
+    assert block["hidden"] is False and block["revealing"] is False and "height" not in block["runs"], block
+    page.mouse.move(0, 0)
+    _row(page, "独立语音识别").click()
+    block = _asr_block(page)
+    assert block["hidden"] is True and block["display"] == "none" and "height" not in block["runs"], block
+    assert errors == []
