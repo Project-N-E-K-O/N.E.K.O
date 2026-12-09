@@ -2153,7 +2153,7 @@ class TaskAgentManager(
             return commission
         if commission.pr_auto_allowed:
             commission = await self._file_under_project(commission)
-            if commission.project and commission.workdir and await self.tree_possible(commission.project, commission.workdir):
+            if commission.project:
                 try:
                     commission, session = await self._give_pr_worktree_session(commission)
                 except RuntimeError:
@@ -2250,7 +2250,7 @@ class TaskAgentManager(
         return commission
 
     async def _give_pr_worktree_session(self, commission: Commission) -> tuple[Commission, Session]:
-        """Give an explicit PR task a branch member of a known project."""
+        """Give a PR task a worktree member of a known project."""
         from config.nekopower_settings import PROJECT_MEMBERS_MAX
         from nekopower.host.orchestrator import WORKING_PRESET
         from nekopower.host.paths import same_directory
@@ -2261,6 +2261,8 @@ class TaskAgentManager(
         project, readable = await self._space.read_project(commission.project)
         if not readable or project is None or not project.workdir or not await asyncio.to_thread(Path(project.workdir).is_dir):
             raise RuntimeError("Set the project's Git working directory before requesting PR delivery.")
+        if not commission.pr_delivery_requested and not await self.tree_possible(project.name, project.workdir):
+            raise RuntimeError("This project cannot currently make a PR worktree.")
 
         async with self.families.placing:
             members = [

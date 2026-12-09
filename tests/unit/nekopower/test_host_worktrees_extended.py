@@ -40,6 +40,7 @@ import config.nekopower_settings as settings
 from app.agent_server.api_console import TOKEN_HEADER, build_console_router
 from nekopower.host import _copy_trees, worktrees
 from nekopower.host._github_pull_requests import ReviewHeadChanged
+from nekopower.host.decision import Triage
 from nekopower.host.space import ProjectPRDelivery
 from nekopower.host.worktrees import (
     DIRECTORY_TOO_LARGE,
@@ -875,7 +876,7 @@ async def test_one_off_pr_followup_inherits_context_taint_before_opening(
         ("merged", "review_feedback"),
         ("closed", "finish_original"), ("merged", "finish_original"), ("merged", "one_off"),
         ("merged", "one_off_intent"), ("merged", "one_off_skip"), ("merged", "one_off_denied"),
-        ("merged", "one_off_ask"), ("merged", "one_off_clean"),
+        ("merged", "one_off_ask"), ("merged", "one_off_clean"), ("merged", "one_off_resume"),
     ],
 )
 async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
@@ -905,6 +906,7 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
         "one_off_denied": ("修复 Demo 登录", "修好 Demo 登录，提交 GitHub PR"),
         "one_off_ask": ("修复 Demo 登录", "修好 Demo 登录，提交 GitHub PR"),
         "one_off_clean": ("Fix Demo and open a PR", "Fix Demo. Open a PR."),
+        "one_off_resume": ("Finish the login fix", "Continue fixing the login and open a PR."),
     }.get(repair)
     one_off = one_off_request is not None
     remote_name = "origin" if one_off else "upstream"
@@ -1045,7 +1047,27 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
                 await host.set_landing_settings(mode="ask")
             if repair == "one_off_denied":
                 await host.permission_store.set_mode("github_pr", "deny")
-            await host.dispatch(dispatch_text, user_text=user_text, lanlan_name="Lan")
+            prior = None
+            if repair == "one_off_resume":
+                old_workdir = tmp_path / "previous-directory"
+                old_workdir.mkdir()
+                previous_session = await host.ledger.create_session(
+                    lanlan_name="Lan", name="Original", kind="line", project="Demo",
+                    workdir=str(old_workdir), preset="worker",
+                )
+                failed, _ = await host.ledger.create(
+                    lanlan_name="Lan", title="Fix the login", dispatch_text="Fix the login", source="dispatch",
+                    project="Demo", workdir=str(old_workdir), route="task_agent", session_id=previous_session.id,
+                )
+                assert (await host.ledger.transition(failed.id, "failed")).applied
+                prior = failed.id
+
+                async def triage(_request: Any) -> Triage:
+                    return Triage(kind="continue", targets=[failed.id])
+
+                monkeypatch.setattr(host.brain._decision, "triage", triage)
+            receipt = await host.dispatch(dispatch_text, user_text=user_text, lanlan_name="Lan")
+            assert receipt.kind == "accepted"
             await asyncio.wait_for(worker_started.wait(), timeout=20)
             (tree,) = await host.ledger.trees(project="Demo")
             await wait_status(host, tree.commission_id, "blocked", timeout=30)
@@ -1057,6 +1079,9 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
                 task_session = await host.ledger.get_session(commission.session_id)
                 assert commission.pr_auto_allowed == 1 and commission.pr_delivery_requested == 0
                 assert task_session.kind == "line"
+                if prior is not None:
+                    assert commission.continues == prior
+                    assert Path(task_session.workdir) == local and task_session.seat == "tree"
                 assert (await host.space.get_project("Demo")).pr_delivery is None
                 assert not leader.requests
                 assert "Draft PR delivery is available" in json.dumps(worker.requests)
