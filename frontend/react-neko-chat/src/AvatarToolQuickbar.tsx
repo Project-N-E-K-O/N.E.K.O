@@ -17,6 +17,8 @@ type AvatarToolQuickbarProps = {
   getToolVariant: (toolId: AvatarToolId) => AvatarToolVariantId;
   onToolClick: (tool: AvatarToolItem, event: ReactMouseEvent<HTMLButtonElement>) => void;
   onEditClick: (event: ReactMouseEvent<HTMLButtonElement>) => void;
+  // compact 聊天条的工具抽屉里：每颗道具下面带名字（和工具那一排一个样子）
+  showLabels?: boolean;
 };
 
 function getToolLabel(tool: AvatarToolItem): string {
@@ -31,6 +33,7 @@ export default function AvatarToolQuickbar({
   getToolVariant,
   onToolClick,
   onEditClick,
+  showLabels = false,
 }: AvatarToolQuickbarProps) {
   const availableById = new Map(availableTools.map(tool => [tool.id, tool]));
   const activeTools = activeToolIds
@@ -73,6 +76,7 @@ export default function AvatarToolQuickbar({
                 alt=""
                 aria-hidden="true"
               />
+              {showLabels ? <span className="avatar-tool-quickbar-label" aria-hidden="true">{label}</span> : null}
             </button>
           );
         }) : (
@@ -95,6 +99,11 @@ export default function AvatarToolQuickbar({
           alt=""
           aria-hidden="true"
         />
+        {showLabels ? (
+          <span className="avatar-tool-quickbar-label" aria-hidden="true">
+            {i18n('chat.avatarToolEdit', 'Edit quick tools')}
+          </span>
+        ) : null}
       </button>
     </div>
   );
