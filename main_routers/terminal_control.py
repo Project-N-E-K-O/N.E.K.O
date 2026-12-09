@@ -117,7 +117,9 @@ IDLE_POLL_S = 1.0
 RESERVATION_S = 10.0
 # How many more periods a lapsed reservation waits while only pages about to
 # reload are here. A page that never reloads (a throttled background tab) must
-# not keep the timer going: after these, anyone may ask for control again.
+# not keep the timer going: after these the reservation is dropped. Pages that
+# connected before the reload still cannot ask (see _request); once one has
+# reloaded, control goes as when nothing is reserved.
 RESERVATION_EXTENSIONS_MAX = 3
 VOICE_REPLY_WAIT_S = 10.0
 END_SESSION_WAIT_S = 5.0
