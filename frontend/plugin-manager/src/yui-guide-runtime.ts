@@ -4000,11 +4000,11 @@ class PluginDashboardLocalTutorialRunner {
 let activeLocalTutorialRunner: PluginDashboardLocalTutorialRunner | null = null
 let pluginDashboardRuntimeInitialized = false
 
-export function startPluginDashboardTutorial(options: StartPluginDashboardTutorialOptions) {
+export function startPluginDashboardTutorial(options: StartPluginDashboardTutorialOptions): Promise<void> {
   activeLocalTutorialRunner?.cleanup()
   const runner = new PluginDashboardLocalTutorialRunner()
   activeLocalTutorialRunner = runner
-  void runner.start(options).finally(() => {
+  return runner.start(options).finally(() => {
     if (activeLocalTutorialRunner === runner) {
       activeLocalTutorialRunner = null
     }
@@ -4088,6 +4088,7 @@ export function initPluginDashboardYuiGuideRuntime(queuedEvents: Event[] = [], o
 
     activeLocalTutorialRunner?.cleanup()
     receivedStartMessage = true
+    window.dispatchEvent(new CustomEvent('neko:sidebar:reveal-guide-targets'))
     runtime.run(sessionId, startPayload).catch(() => {
       if (!runtime.isCurrentRun(sessionId)) {
         return
@@ -4096,6 +4097,9 @@ export function initPluginDashboardYuiGuideRuntime(queuedEvents: Event[] = [], o
       runtime.cleanup()
     }).finally(() => {
       receivedStartMessage = false
+      if (!activeLocalTutorialRunner) {
+        window.dispatchEvent(new CustomEvent('neko:sidebar:restore-guide-targets'))
+      }
     })
   }
 

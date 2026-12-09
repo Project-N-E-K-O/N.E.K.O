@@ -2,23 +2,23 @@
   <nav
     ref="sidebar"
     class="sidebar"
-    :class="{ 'sidebar--collapsed': collapsed, 'sidebar--editing': editingLayout }"
+    :class="{ 'sidebar--collapsed': effectiveCollapsed, 'sidebar--editing': editingLayout }"
   >
     <!-- Middle seam tactile collapse/expand handle: hidden at rest, revealed when hovering the sidebar or focused -->
     <button
-      v-if="!narrow"
+      v-if="!narrow && !editingLayout"
       ref="sidebarToggle"
       class="sidebar-edge-toggle"
       type="button"
-      :aria-label="t(collapsed ? 'nav.expandSidebar' : 'nav.collapseSidebar')"
-      :title="t(collapsed ? 'nav.expandSidebar' : 'nav.collapseSidebar')"
-      :aria-expanded="!collapsed"
+      :aria-label="t(effectiveCollapsed ? 'nav.expandSidebar' : 'nav.collapseSidebar')"
+      :title="t(effectiveCollapsed ? 'nav.expandSidebar' : 'nav.collapseSidebar')"
+      :aria-expanded="!effectiveCollapsed"
       aria-controls="sidebar-navigation"
       @click="toggleCollapsed"
     >
       <svg
         class="sidebar-edge-toggle__icon"
-        :class="{ 'is-collapsed': collapsed }"
+        :class="{ 'is-collapsed': effectiveCollapsed }"
         viewBox="0 0 14 14"
         fill="none"
         stroke="currentColor"
@@ -34,182 +34,108 @@
 
     <template v-if="!editingLayout">
       <div id="sidebar-navigation" class="sidebar-nav">
-        <!-- Primary top-level modules with expandable tree submenus -->
-        <template v-for="group in primaryGroupList" :key="group.id">
-          <div class="nav-parent-row">
-            <router-link
-              :to="group.id"
-              custom
-              v-slot="{ isExactActive, navigate }"
-            >
-              <button
-                class="nav-item"
-                :class="{
-                  'nav-item--active nk-starcorner': isExactActive || isRouteActive(group.id),
-                  'nav-item--child-active': !isGroupExpanded(group) && isAnyChildActive(group),
-                  'nav-item--has-children': group.children.length > 0 && !collapsed,
-                }"
-                :aria-label="itemFor(group.id).label"
-                :title="collapsed ? itemFor(group.id).label : undefined"
-                :aria-current="isExactActive || isRouteActive(group.id) ? 'page' : undefined"
-                :data-yui-guide-id="itemFor(group.id).guideId || null"
-                @click="handleParentNavClick($event, group, isExactActive || isRouteActive(group.id), navigate)"
-              >
-                <el-icon class="nav-item__icon"><component :is="itemFor(group.id).icon" /></el-icon>
-                <span class="nav-item__label">{{ itemFor(group.id).label }}</span>
-              </button>
-            </router-link>
+        <!-- Primary top-level modules & collapsible "More" section share one group template -->
+        <template v-for="section in navSections" :key="section.key">
+          <template v-if="section.key === 'more'">
+            <div class="nav-divider" />
             <button
-              v-if="group.children.length > 0 && !collapsed"
+              :ref="setMoreToggleEl"
+              class="nav-group-toggle"
+              :class="{ 'nav-group-toggle--active': !moreExpandedEffective && isAnyMoreRouteActive }"
               type="button"
-              class="nav-parent-toggle"
-              :class="{
-                'is-open': isGroupExpanded(group),
-                'nav-parent-toggle--on-active': isRouteActive(group.id),
-              }"
-              :aria-label="t(isGroupExpanded(group) ? 'nav.collapseSubmenu' : 'nav.expandSubmenu', { name: itemFor(group.id).label })"
-              :aria-expanded="isGroupExpanded(group)"
-              :aria-controls="submenuId(group.id)"
-              :data-submenu-toggle="group.id"
-              @click.stop="toggleGroupExpanded(group)"
+              :aria-label="t('nav.moreGroup')"
+              :title="effectiveCollapsed ? t('nav.moreGroup') : undefined"
+              :aria-expanded="moreExpandedEffective"
+              aria-controls="sidebar-more-groups"
+              data-testid="sidebar-more-toggle"
+              @click="toggleMoreExpanded"
             >
-              <el-icon class="nav-group-chevron" :class="{ 'is-open': isGroupExpanded(group) }" aria-hidden="true">
-                <ArrowDown />
-              </el-icon>
+              <span class="nav-group-label">{{ t('nav.moreGroup') }}</span>
+              <span v-if="!effectiveCollapsed" class="nav-group-count" aria-hidden="true">{{ section.groups.length }}</span>
+              <el-icon class="nav-group-chevron" :class="{ 'is-open': moreExpandedEffective }" aria-hidden="true"><ArrowDown /></el-icon>
             </button>
-          </div>
-
+          </template>
           <div
-            v-if="group.children.length > 0 && isGroupExpanded(group)"
-            :id="submenuId(group.id)"
-            class="nav-sublist"
-            :data-submenu-for="group.id"
+            v-show="section.key !== 'more' || moreExpandedEffective"
+            :id="section.key === 'more' ? 'sidebar-more-groups' : undefined"
+            :ref="section.key === 'more' ? setMoreLinksEl : undefined"
+            :class="section.key === 'more' ? 'more-links' : 'primary-links'"
+            :inert="section.key === 'more' && !moreExpandedEffective"
+            :aria-hidden="section.key === 'more' && !moreExpandedEffective ? true : undefined"
           >
-            <router-link
-              v-for="childPath in group.children"
-              :key="childPath"
-              :to="childPath"
-              custom
-              v-slot="{ isExactActive, navigate }"
-            >
-              <button
-                class="nav-item nav-item--sub"
-                :class="{ 'nav-item--active nk-starcorner': isExactActive || isRouteActive(childPath) }"
-                :aria-label="itemFor(childPath).label"
-                :title="collapsed ? itemFor(childPath).label : undefined"
-                :aria-current="isExactActive || isRouteActive(childPath) ? 'page' : undefined"
-                :data-yui-guide-id="itemFor(childPath).guideId || null"
-                @click="handleNavClick($event, childPath, isExactActive || isRouteActive(childPath), navigate)"
-              >
-                <el-icon class="nav-item__icon"><component :is="itemFor(childPath).icon" /></el-icon>
-                <span class="nav-item__label">{{ itemFor(childPath).label }}</span>
-              </button>
-            </router-link>
-          </div>
-        </template>
-
-        <!-- Tucked-away top-level modules: always directly reachable in "More", even on narrow screens -->
-        <template v-if="moreGroupList.length > 0">
-          <div class="nav-divider" />
-          <button
-            ref="moreToggle"
-            class="nav-group-toggle"
-            :class="{ 'nav-group-toggle--active': !moreExpandedEffective && isAnyMoreRouteActive }"
-            type="button"
-            :aria-label="t('nav.moreGroup')"
-            :title="collapsed ? t('nav.moreGroup') : undefined"
-            :aria-expanded="moreExpandedEffective"
-            aria-controls="sidebar-more-groups"
-            data-testid="sidebar-more-toggle"
-            @click="toggleMoreExpanded"
-          >
-            <span class="nav-group-label">{{ t('nav.moreGroup') }}</span>
-            <span v-if="!collapsed" class="nav-group-count" aria-hidden="true">{{ moreGroupList.length }}</span>
-            <el-icon class="nav-group-chevron" :class="{ 'is-open': moreExpandedEffective }" aria-hidden="true"><ArrowDown /></el-icon>
-          </button>
-          <MotionTransition preset="quiet" mode="out-in">
-            <div
-              v-show="moreExpandedEffective"
-              id="sidebar-more-groups"
-              ref="moreLinks"
-              class="more-links"
-              :inert="!moreExpandedEffective"
-              :aria-hidden="!moreExpandedEffective"
-            >
-              <template v-for="group in moreGroupList" :key="group.id">
-                <div class="nav-parent-row">
-                  <router-link
-                    :to="group.id"
-                    custom
-                    v-slot="{ isExactActive, navigate }"
-                  >
-                    <button
-                      class="nav-item"
-                      :class="{
-                        'nav-item--active nk-starcorner': isExactActive || isRouteActive(group.id),
-                        'nav-item--child-active': !isGroupExpanded(group) && isAnyChildActive(group),
-                        'nav-item--has-children': group.children.length > 0 && !collapsed,
-                      }"
-                      :aria-label="itemFor(group.id).label"
-                      :title="collapsed ? itemFor(group.id).label : undefined"
-                      :aria-current="isExactActive || isRouteActive(group.id) ? 'page' : undefined"
-                      :data-yui-guide-id="itemFor(group.id).guideId || null"
-                      @click="handleParentNavClick($event, group, isExactActive || isRouteActive(group.id), navigate)"
-                    >
-                      <el-icon class="nav-item__icon"><component :is="itemFor(group.id).icon" /></el-icon>
-                      <span class="nav-item__label">{{ itemFor(group.id).label }}</span>
-                    </button>
-                  </router-link>
-                  <button
-                    v-if="group.children.length > 0 && !collapsed"
-                    type="button"
-                    class="nav-parent-toggle"
-                    :class="{
-                      'is-open': isGroupExpanded(group),
-                      'nav-parent-toggle--on-active': isRouteActive(group.id),
-                    }"
-                    :aria-label="t(isGroupExpanded(group) ? 'nav.collapseSubmenu' : 'nav.expandSubmenu', { name: itemFor(group.id).label })"
-                    :aria-expanded="isGroupExpanded(group)"
-                    :aria-controls="submenuId(group.id)"
-                    :data-submenu-toggle="group.id"
-                    @click.stop="toggleGroupExpanded(group)"
-                  >
-                    <el-icon class="nav-group-chevron" :class="{ 'is-open': isGroupExpanded(group) }" aria-hidden="true">
-                      <ArrowDown />
-                    </el-icon>
-                  </button>
-                </div>
-
-                <div
-                  v-if="group.children.length > 0 && isGroupExpanded(group)"
-                  :id="submenuId(group.id)"
-                  class="nav-sublist"
-                  :data-submenu-for="group.id"
+            <template v-for="group in section.groups" :key="group.id">
+              <div class="nav-parent-row">
+                <router-link
+                  :to="group.id"
+                  custom
+                  v-slot="{ isExactActive, navigate }"
                 >
-                  <router-link
-                    v-for="childPath in group.children"
-                    :key="childPath"
-                    :to="childPath"
-                    custom
-                    v-slot="{ isExactActive, navigate }"
+                  <button
+                    class="nav-item"
+                    :class="{
+                      'nav-item--active nk-starcorner': isExactActive || isRouteActive(group.id),
+                      'nav-item--child-active': !isGroupExpanded(group) && isAnyChildActive(group),
+                      'nav-item--has-children': group.children.length > 0 && !effectiveCollapsed,
+                    }"
+                    :aria-label="itemFor(group.id).label"
+                    :title="effectiveCollapsed ? itemFor(group.id).label : undefined"
+                    :aria-current="isExactActive || isRouteActive(group.id) ? 'page' : undefined"
+                    :data-yui-guide-id="itemFor(group.id).guideId || null"
+                    @click="handleParentNavClick($event, group, isExactActive || isRouteActive(group.id), navigate)"
                   >
-                    <button
-                      class="nav-item nav-item--sub"
-                      :class="{ 'nav-item--active nk-starcorner': isExactActive || isRouteActive(childPath) }"
-                      :aria-label="itemFor(childPath).label"
-                      :title="collapsed ? itemFor(childPath).label : undefined"
-                      :aria-current="isExactActive || isRouteActive(childPath) ? 'page' : undefined"
-                      :data-yui-guide-id="itemFor(childPath).guideId || null"
-                      @click="handleNavClick($event, childPath, isExactActive || isRouteActive(childPath), navigate)"
-                    >
-                      <el-icon class="nav-item__icon"><component :is="itemFor(childPath).icon" /></el-icon>
-                      <span class="nav-item__label">{{ itemFor(childPath).label }}</span>
-                    </button>
-                  </router-link>
-                </div>
-              </template>
-            </div>
-          </MotionTransition>
+                    <el-icon class="nav-item__icon"><component :is="itemFor(group.id).icon" /></el-icon>
+                    <span class="nav-item__label">{{ itemFor(group.id).label }}</span>
+                  </button>
+                </router-link>
+                <button
+                  v-if="group.children.length > 0 && !effectiveCollapsed"
+                  type="button"
+                  class="nav-parent-toggle"
+                  :class="{
+                    'is-open': isGroupExpanded(group),
+                    'nav-parent-toggle--on-active': isRouteActive(group.id),
+                  }"
+                  :aria-label="t(isGroupExpanded(group) ? 'nav.collapseSubmenu' : 'nav.expandSubmenu', { name: itemFor(group.id).label })"
+                  :aria-expanded="isGroupExpanded(group)"
+                  :aria-controls="submenuId(group.id)"
+                  :data-submenu-toggle="group.id"
+                  @click.stop="toggleGroupExpanded(group)"
+                >
+                  <el-icon class="nav-group-chevron" :class="{ 'is-open': isGroupExpanded(group) }" aria-hidden="true">
+                    <ArrowDown />
+                  </el-icon>
+                </button>
+              </div>
+
+              <div
+                v-if="group.children.length > 0 && isGroupExpanded(group)"
+                :id="submenuId(group.id)"
+                class="nav-sublist"
+                :data-submenu-for="group.id"
+              >
+                <router-link
+                  v-for="childPath in group.children"
+                  :key="childPath"
+                  :to="childPath"
+                  custom
+                  v-slot="{ isExactActive, navigate }"
+                >
+                  <button
+                    class="nav-item nav-item--sub"
+                    :class="{ 'nav-item--active nk-starcorner': isExactActive || isRouteActive(childPath) }"
+                    :aria-label="itemFor(childPath).label"
+                    :title="effectiveCollapsed ? itemFor(childPath).label : undefined"
+                    :aria-current="isExactActive || isRouteActive(childPath) ? 'page' : undefined"
+                    :data-yui-guide-id="itemFor(childPath).guideId || null"
+                    @click="handleNavClick($event, childPath, isExactActive || isRouteActive(childPath), navigate)"
+                  >
+                    <el-icon class="nav-item__icon"><component :is="itemFor(childPath).icon" /></el-icon>
+                    <span class="nav-item__label">{{ itemFor(childPath).label }}</span>
+                  </button>
+                </router-link>
+              </div>
+            </template>
+          </div>
         </template>
 
         <!-- Adapters group -->
@@ -296,7 +222,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { Component } from 'vue'
 import { useRoute, type NavigationFailure } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -313,7 +239,8 @@ const sidebar = ref<HTMLElement | null>(null)
 const sidebarToggle = ref<HTMLButtonElement | null>(null)
 const { collapsed, narrow, toggleCollapsed } = useSidebarState()
 const editingLayout = ref(false)
-const tutorialRevealActive = ref(false)
+const tutorialRevealCount = ref(0)
+const tutorialRevealActive = computed(() => tutorialRevealCount.value > 0)
 const route = useRoute()
 const { t } = useI18n()
 const pluginStore = usePluginStore()
@@ -329,22 +256,37 @@ const SidebarLayoutEditor = defineAsyncComponent({
   },
 })
 
+// Temporarily widen the sidebar while editing without mutating the saved desktop collapse preference.
+const effectiveCollapsed = computed(() => narrow.value || (collapsed.value && !editingLayout.value))
+
 watch(narrow, (value) => {
   if (value) {
+    const wasEditing = editingLayout.value
+    const shouldRescueFocus =
+      wasEditing ||
+      document.activeElement === sidebarToggle.value ||
+      Boolean(sidebar.value?.contains(document.activeElement) && document.activeElement?.closest('.nav-editor-shell'))
     editingLayout.value = false
-    if (document.activeElement === sidebarToggle.value) {
+    if (wasEditing) {
+      void nextTick(() => sidebar.value?.querySelector<HTMLButtonElement>('.nav-item')?.focus())
+    } else if (shouldRescueFocus) {
       sidebar.value?.querySelector<HTMLButtonElement>('.nav-item')?.focus()
     }
   }
 }, { flush: 'sync' })
-watch(collapsed, (value) => {
-  if (value) editingLayout.value = false
+watch(effectiveCollapsed, (value) => {
   emit('collapse-change', value)
 }, { immediate: true })
 
 const moreExpanded = ref(false)
 const moreToggle = ref<HTMLButtonElement | null>(null)
 const moreLinks = ref<HTMLElement | null>(null)
+function setMoreToggleEl(el: unknown) {
+  moreToggle.value = el instanceof HTMLButtonElement ? el : null
+}
+function setMoreLinksEl(el: unknown) {
+  moreLinks.value = el instanceof HTMLElement ? el : null
+}
 
 const adaptersExpanded = ref(true)
 const adapterToggle = ref<HTMLButtonElement | null>(null)
@@ -384,6 +326,16 @@ const {
   clearGroupExpandedOverride,
   resetLayout,
 } = useSidebarLayout(DEFAULT_NAV_GROUPS)
+
+const navSections = computed(() => {
+  const sections: Array<{ key: 'primary' | 'more'; groups: SidebarNavGroupDef[] }> = [
+    { key: 'primary', groups: primaryGroupList.value },
+  ]
+  if (moreGroupList.value.length > 0) {
+    sections.push({ key: 'more', groups: moreGroupList.value })
+  }
+  return sections
+})
 
 const navItems = computed<NavItem[]>(() => [
   { path: '/', icon: HomeFilled, label: t('power.nav.home') },
@@ -473,7 +425,16 @@ function toggleMoreExpanded() {
 }
 
 function enterEditMode() {
-  if (collapsed.value && !narrow.value) toggleCollapsed()
+  if (narrow.value) return
+  // Plugin config page forces a 64px compact rail below 760px; skip opening the full editor there.
+  if (
+    sidebar.value?.closest('.app-shell')?.querySelector('.config-layout-active') &&
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(max-width: 760px)').matches
+  ) {
+    return
+  }
   editingLayout.value = true
 }
 
@@ -520,11 +481,11 @@ async function handleParentNavClick(
 
 function handleRevealGuideTargets() {
   editingLayout.value = false
-  tutorialRevealActive.value = true
+  tutorialRevealCount.value += 1
 }
 
 function handleRestoreGuideTargets() {
-  tutorialRevealActive.value = false
+  tutorialRevealCount.value = Math.max(0, tutorialRevealCount.value - 1)
 }
 
 onMounted(() => {
@@ -603,6 +564,7 @@ onBeforeUnmount(() => {
 .nav-parent-toggle--on-active:hover { background: color-mix(in srgb, var(--nk-on-lit) 18%, transparent); color: var(--nk-on-lit); }
 .nav-parent-toggle--on-active .nav-group-chevron { color: inherit; }
 
+.primary-links,
 .nav-sublist,
 .more-links,
 .adapter-links { display: flex; flex-direction: column; gap: 4px; }

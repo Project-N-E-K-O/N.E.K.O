@@ -267,16 +267,27 @@ describe('Sidebar navigation', () => {
     expect(editGroups().length).toBe(8)
     expect(mounted.container.querySelectorAll('[data-child-path]').length).toBe(0)
 
-    // 键盘下移首组（首页与使魔空间互换）
+    // 键盘下移首组（首页与使魔空间互换），再在「运行记录」上连续两次 ↑ 验证焦点保留且连移两格
     editGroups()[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
     await nextTick()
     expect(editGroups()[1]!.getAttribute('data-group-id')).toBe('/')
 
-    // 将顶层模块「服务器日志」收纳进「更多」
+    const runsCard = () => mounted.container.querySelector<HTMLElement>('[data-group-id="/runs"]')!
+    runsCard().focus()
+    runsCard().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
+    await nextTick()
+    expect(document.activeElement).toBe(runsCard())
+    runsCard().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
+    await nextTick()
+    expect(document.activeElement).toBe(runsCard())
+    expect(editGroups()[4]!.getAttribute('data-group-id')).toBe('/runs')
+
+    // 将顶层模块「服务器日志」收纳进「更多」并验证焦点交接至相邻模块卡片
     mounted.container.querySelector<HTMLButtonElement>('[data-group-id="/logs/_server"] .nav-edit-btn--tuck')!.click()
     await nextTick()
     expect(editGroups().length).toBe(7)
     expect(mounted.container.querySelector('[data-more-group-id="/logs/_server"]')).toBeTruthy()
+    expect(document.activeElement?.getAttribute('data-group-id')).toBe('/model-api')
 
     // 完成编辑后：侧栏直接出现可点开的「更多」分组，无需再进编辑态即可访问「服务器日志」
     mounted.container.querySelector<HTMLButtonElement>('[data-testid="sidebar-customize-done"]')!.click()
@@ -309,6 +320,22 @@ describe('Sidebar navigation', () => {
     await nextTick()
     expect(mounted.container.querySelectorAll('.nav-edit-group')[0]!.getAttribute('data-group-id')).toBe('/')
     expect(mounted.container.querySelector('[data-more-group-id="/logs/_server"]')).toBeNull()
+    mounted.container.querySelector<HTMLButtonElement>('[data-testid="sidebar-customize-done"]')!.click()
+    await nextTick()
+
+    // 收起态进入编辑仅临时展宽，点完成后自动恢复用户的收起偏好且不覆写 localStorage
+    getByRole(mounted.container, 'button', { name: 'nav.collapseSidebar' }).click()
+    await nextTick()
+    expect(localStorage.getItem('neko-sidebar-collapsed')).toBe('true')
+    expect(mounted.container.querySelector('.sidebar')!.classList.contains('sidebar--collapsed')).toBe(true)
+    mounted.container.querySelector<HTMLButtonElement>('[data-testid="sidebar-customize-toggle"]')!.click()
+    await waitForEditor(mounted.container)
+    expect(mounted.container.querySelector('.sidebar')!.classList.contains('sidebar--collapsed')).toBe(false)
+    expect(localStorage.getItem('neko-sidebar-collapsed')).toBe('true')
+    mounted.container.querySelector<HTMLButtonElement>('[data-testid="sidebar-customize-done"]')!.click()
+    await nextTick()
+    expect(mounted.container.querySelector('.sidebar')!.classList.contains('sidebar--collapsed')).toBe(true)
+    expect(localStorage.getItem('neko-sidebar-collapsed')).toBe('true')
     mounted.unmount()
   })
 })

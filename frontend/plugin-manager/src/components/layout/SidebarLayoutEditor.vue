@@ -1,9 +1,9 @@
 <template>
   <div class="nav-editor-shell">
-    <div id="sidebar-navigation" class="nav-editor">
+    <div id="sidebar-navigation" ref="editorRef" class="nav-editor">
       <!-- Top-level modules: drag or ArrowUp/ArrowDown to reorder, or tuck infrequently used ones into "More". -->
       <div
-        v-for="group in primaryGroups"
+        v-for="(group, index) in primaryGroups"
         :key="group.id"
         class="nav-edit-group"
         :class="{
@@ -16,10 +16,11 @@
         :aria-label="itemFor(group.id)?.label"
         @dragstart="handleDragStart($event, group.id)"
         @dragover.prevent="handleDragOver(group.id)"
+        @dragleave="handleDragLeave($event, group.id)"
         @drop.prevent="handleDrop(group.id)"
         @dragend="handleDragEnd"
-        @keydown.up.self.prevent="$emit('move-group-by', group.id, -1)"
-        @keydown.down.self.prevent="$emit('move-group-by', group.id, 1)"
+        @keydown.up.self.prevent="handleMoveGroupBy(group.id, -1)"
+        @keydown.down.self.prevent="handleMoveGroupBy(group.id, 1)"
       >
         <div class="nav-edit-row">
           <span class="nav-edit-row__grip" aria-hidden="true">
@@ -42,7 +43,7 @@
             :disabled="primaryGroups.length <= 1"
             :aria-label="t('nav.customizeMoveToMore', { name: itemFor(group.id)?.label ?? '' })"
             :title="primaryGroups.length <= 1 ? t('nav.customizeMinOneHint') : t('nav.customizeMoveToMore', { name: itemFor(group.id)?.label ?? '' })"
-            @click.stop="$emit('move-to-more', group.id)"
+            @click.stop="handleMoveToMore(group.id, index)"
           >
             <svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
               <path d="M2.5 6h7" />
@@ -63,7 +64,7 @@
           :data-more-group-id="group.id"
           :aria-label="t('nav.customizeMoveToMain', { name: itemFor(group.id)?.label ?? '' })"
           :title="t('nav.customizeMoveToMain', { name: itemFor(group.id)?.label ?? '' })"
-          @click="$emit('move-to-main', group.id)"
+          @click="handleMoveToMain(group.id)"
         >
           <el-icon v-if="itemFor(group.id)" class="nav-edit-row__icon">
             <component :is="itemFor(group.id)!.icon" />
@@ -104,7 +105,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, type Component } from 'vue'
+import { nextTick, ref, type Component } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { SidebarNavGroupDef } from '@/composables/useSidebarLayout'
 
@@ -131,8 +132,40 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const editorRef = ref<HTMLElement | null>(null)
 const draggingGroupId = ref<string | null>(null)
 const dragOverGroupId = ref<string | null>(null)
+
+function focusGroupCard(groupId: string) {
+  const cards = editorRef.value?.querySelectorAll<HTMLElement>('.nav-edit-group')
+  if (!cards) return
+  for (const card of cards) {
+    if (card.getAttribute('data-group-id') === groupId) {
+      card.focus()
+      return
+    }
+  }
+}
+
+async function handleMoveGroupBy(groupId: string, delta: -1 | 1) {
+  emit('move-group-by', groupId, delta)
+  await nextTick()
+  // Moving a focused DOM node earlier via insertBefore drops focus to <body>; restore it.
+  focusGroupCard(groupId)
+}
+
+async function handleMoveToMore(groupId: string, index: number) {
+  const neighbor = props.primaryGroups[index + 1] ?? props.primaryGroups[index - 1]
+  emit('move-to-more', groupId)
+  await nextTick()
+  if (neighbor) focusGroupCard(neighbor.id)
+}
+
+async function handleMoveToMain(groupId: string) {
+  emit('move-to-main', groupId)
+  await nextTick()
+  focusGroupCard(groupId)
+}
 
 function itemFor(path: string): SidebarNavItemDescriptor | undefined {
   return props.itemMap.get(path)
@@ -149,6 +182,15 @@ function handleDragStart(event: DragEvent, groupId: string) {
 function handleDragOver(groupId: string) {
   if (draggingGroupId.value && draggingGroupId.value !== groupId) {
     dragOverGroupId.value = groupId
+  }
+}
+
+function handleDragLeave(event: DragEvent, groupId: string) {
+  const current = event.currentTarget as HTMLElement | null
+  const related = event.relatedTarget as Node | null
+  if (current && related && current.contains(related)) return
+  if (dragOverGroupId.value === groupId) {
+    dragOverGroupId.value = null
   }
 }
 

@@ -62,9 +62,12 @@ describe('useSidebarLayout (Option B: top-level order + More group + tree expans
 
     layout.movePrimaryGroupBy('/plugins', 1)
     expect(layout.primaryGroupList.value.map((g) => g.id)).toEqual(['/', '/plugins', '/knowledge', '/runs'])
+    expect(layout.isDefault.value).toBe(true)
 
+    // Manual submenu expand/collapse overrides alone mark the layout non-default so Reset stays enabled.
     layout.setGroupExpanded('/plugins', true)
     expect(layout.expandedGroups.value['/plugins']).toBe(true)
+    expect(layout.isDefault.value).toBe(false)
 
     expect(layout.moveToMore('/knowledge')).toBe(true)
     expect(layout.moveToMore('/runs')).toBe(true)

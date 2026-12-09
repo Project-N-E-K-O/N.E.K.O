@@ -133,6 +133,7 @@ export function useSidebarLayout(groups: readonly SidebarNavGroupDef[]) {
   const isDefault = computed(
     () =>
       moreGroups.value.length === 0 &&
+      Object.keys(expandedGroups.value).length === 0 &&
       groupOrder.value.length === defaultGroupIds.length &&
       groupOrder.value.every((id, idx) => id === defaultGroupIds[idx]),
   )

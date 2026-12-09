@@ -797,9 +797,11 @@ watch(
   :global(.app-shell:has(.config-layout-active) > .app-sidebar) {
     width: var(--sidebar-collapsed-width);
   }
-  :global(.app-shell:has(.config-layout-active) .sidebar-toolbar) {
-    justify-content: center;
-    padding-inline: 0;
+  :global(.app-shell:has(.config-layout-active) .sidebar-footer),
+  :global(.app-shell:has(.config-layout-active) .sidebar-edge-toggle),
+  :global(.app-shell:has(.config-layout-active) .nav-parent-toggle),
+  :global(.app-shell:has(.config-layout-active) .nav-group-count) {
+    display: none;
   }
   :global(.app-shell:has(.config-layout-active) .sidebar-nav) {
     padding: 10px 10px 16px;
@@ -814,7 +816,8 @@ watch(
     margin-inline: 6px;
   }
   :global(.app-shell:has(.config-layout-active) .nav-item__label),
-  :global(.app-shell:has(.config-layout-active) .nav-group-label) {
+  :global(.app-shell:has(.config-layout-active) .nav-group-label),
+  :global(.app-shell:has(.config-layout-active) .sidebar-customize-btn__label) {
     position: absolute;
     width: 1px;
     height: 1px;
