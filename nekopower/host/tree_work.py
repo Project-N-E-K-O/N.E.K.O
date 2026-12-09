@@ -2870,7 +2870,16 @@ class TreeWork:
             self._trees_in_hand.discard(tree_id)
             self._decided_for.pop(tree_id, None)
 
-    async def repair_pr(self, tree_id: str, *, still_wanted: Callable[[], bool]) -> None:
+    async def set_pr_auto_repair(self, tree_id: str, enabled: bool) -> None:
+        """Change permission to resume the familiar for this tracked pull request."""
+        async with self._tree_in_hand(tree_id, (TREE_WAITING_FOR_PR,)) as row:
+            if not row.pr_url or not row.pr_repository:
+                raise ValueError("pr_repair_unavailable")
+            await self._ledger.update_tree(row.id, was=(TREE_WAITING_FOR_PR,), pr_auto_repair=int(enabled))
+
+    async def repair_pr(
+        self, tree_id: str, *, still_wanted: Callable[[], bool], automatic_head: str = "",
+    ) -> None:
         """Continue the original commission after verifying its pull request needs work."""
         from nekopower.host.task_agents import _Found
 
@@ -2891,8 +2900,12 @@ class TreeWork:
                 )
                 if status is None or not head or not await self.worktrees.is_delivered_pr_head(handle, row.pr_url, head):
                     raise ValueError("pr_repair_unavailable")
+                if automatic_head and (
+                    head != automatic_head or not row.pr_auto_repair or row.pr_last_auto_repair_head == head
+                ):
+                    raise ValueError("pr_repair_unavailable")
                 findings = []
-                if status["checks"] == "checksFailed":
+                if status["checks"] == "checksFailed" and (not automatic_head or status.get("auto_repair_checks_failed")):
                     findings.append(
                         f"GitHub reported failing checks at https://{row.pr_repository}/pull/{status['number']}/checks. "
                         "Inspect the failed checks and fix their cause in this worktree."
@@ -2912,10 +2925,14 @@ class TreeWork:
                 if not findings:
                     raise ValueError("pr_review_feedback_unavailable" if feedback is None else "pr_repair_unavailable")
                 instruction = _Found(" ".join([
-                    f"Continue the work on pull request commit {head}.", *findings,
+                    ("GitHub triggered this repair. " if automatic_head else "")
+                    + f"Continue the work on pull request commit {head}.", *findings,
                     "Run the relevant tests and report when ready for the user's confirmation to push to the existing pull request.",
                 ]))
-                active = await self._ledger.update_tree(row.id, was=(TREE_WAITING_FOR_PR,), state="active", reason="")
+                active = await self._ledger.update_tree(
+                    row.id, was=(TREE_WAITING_FOR_PR,), state="active", reason="",
+                    pr_last_auto_repair_head=automatic_head or row.pr_last_auto_repair_head,
+                )
                 if active is None:
                     raise ValueError("busy")
 
@@ -2923,10 +2940,14 @@ class TreeWork:
             resumed = False
             try:
                 if still_wanted():
+                    if automatic_head:
+                        self._permissions.received_external_input(commission.id)
                     resumed = await self.tell(commission.id, instruction, human=False, still_wanted=still_wanted)
             finally:
                 if not resumed:
-                    await self._ledger.record_project_pr(active, row.pr_url)
+                    await self._ledger.record_project_pr(
+                        active, row.pr_url, last_auto_repair_head=row.pr_last_auto_repair_head,
+                    )
             return resumed
 
         # A disconnected request must leave either a resumed task or a worktree under review.
@@ -3921,17 +3942,17 @@ class TreeWork:
         finally:
             self._trees_in_hand.discard(name)
 
-    async def watch_pr_worktrees(self) -> None:
-        """Check open PRs for final states while the host is running."""
+    async def watch_pr_worktrees(self, *, still_wanted: Callable[[], bool]) -> None:
+        """Check open PRs and resume opted-in repairs while the host is running."""
         while not self._closed:
             await asyncio.sleep(_PR_STATUS_POLL_SECONDS)
             try:
-                await self.refresh_pr_worktrees()
+                await self.refresh_pr_worktrees(still_wanted=still_wanted)
             except Exception:  # noqa: BLE001 - retry a failed read on the next pass
                 logger.warning("checking worktree pull requests failed", exc_info=True)
 
-    async def refresh_pr_worktrees(self) -> None:
-        """Refresh repair availability and settle PRs that GitHub reports as merged or closed."""
+    async def refresh_pr_worktrees(self, *, still_wanted: Callable[[], bool] | None = None) -> None:
+        """Refresh PR states and resume one repair per delivered head when allowed."""
         for row in await self._ledger.trees(states=(TREE_WAITING_FOR_PR,)):
             try:
                 status = await self.worktrees.pull_request_status(row.pr_url)
@@ -3942,30 +3963,40 @@ class TreeWork:
                 head = open_pr_head(
                     status, repository=row.pr_repository, branch=f"nekopower/{row.id}", base_branch=row.pr_base_branch,
                 )
+                can_wake = bool(
+                    head and row.pr_auto_repair and row.pr_last_auto_repair_head != head
+                    and still_wanted is not None and still_wanted()
+                )
+                wake = False
                 commission = await self._ledger.get(row.commission_id) if head and row.commission_id else None
                 if commission is not None and commission.status in ("blocked", "failed") and self._stuck_over(row, commission):
                     if status.get("checks") == "checksFailed":
                         reason = PR_CHECKS_FAILED
-                    else:
+                        wake = can_wake and status.get("auto_repair_checks_failed") is True
+                    if not reason or (can_wake and not wake):
                         try:
                             feedback = await self.worktrees.pull_request_review_feedback(row.pr_url, head)
                         except ReviewHeadChanged:
                             feedback = ()
-                        if feedback or (feedback is None and row.reason == PR_REVIEW_FEEDBACK):
+                        if not reason and (feedback or (feedback is None and row.reason == PR_REVIEW_FEEDBACK)):
                             reason = PR_REVIEW_FEEDBACK
+                        wake = wake or (can_wake and bool(feedback))
                     if reason:
                         handle = await self._handle_of(row)
                         if handle is None or not await self.worktrees.is_delivered_pr_head(handle, row.pr_url, head):
                             reason = ""
-                if not terminal and reason == row.reason:
+                            wake = False
+                if not terminal and reason == row.reason and not wake:
                     continue
                 async with self._tree_in_hand(row.id, (TREE_WAITING_FOR_PR,)) as current:
                     if current.pr_url != row.pr_url or current.updated_at != row.updated_at:
                         continue
                     if terminal:
                         await self._finish_reviewed_pr(current, merged=status["state"] == "merged")
-                    else:
+                    elif reason != current.reason:
                         await self._ledger.update_tree(row.id, reason=reason)
+                if wake and still_wanted is not None:
+                    await self.repair_pr(row.id, still_wanted=still_wanted, automatic_head=head)
             except (LookupError, ValueError):
                 continue  # A decision about this worktree is already in progress.
             except Exception:  # noqa: BLE001 - preserve the row and retry if Git or the ledger is unavailable

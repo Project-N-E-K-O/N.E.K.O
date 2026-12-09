@@ -877,12 +877,14 @@ async def test_one_off_pr_followup_inherits_context_taint_before_opening(
         ("closed", "finish_original"), ("merged", "finish_original"), ("merged", "one_off"),
         ("merged", "one_off_intent"), ("merged", "one_off_skip"), ("merged", "one_off_denied"),
         ("merged", "one_off_ask"), ("merged", "one_off_clean"), ("merged", "one_off_resume"),
+        ("merged", "auto_ci"), ("merged", "auto_review"),
     ],
 )
 async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, final_pr_state: str, repair: str,
 ) -> None:
-    monkeypatch.setattr("nekopower.host.tree_work._PR_STATUS_POLL_SECONDS", 0.1)
+    auto_repair = repair in ("auto_ci", "auto_review")
+    monkeypatch.setattr("nekopower.host.tree_work._PR_STATUS_POLL_SECONDS", 60 if auto_repair else 0.1)
     monkeypatch.setattr(settings, "TASK_AGENT_FORK_CONTINUE_ENABLED", False)
     monkeypatch.setattr(settings, "TASK_AGENT_REVIEW_ENABLED", False)
     local, bare, other = _make_repo_with_remote(tmp_path, default_branch="develop")
@@ -989,7 +991,8 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
     failed_head = ""
     head_override = ""
     feedback_url = f"{pr_url}#discussion_r123"
-    review_open = repair == "review_feedback"
+    review_open = repair in ("review_feedback", "auto_review")
+    repairable_ci = False
     review_unavailable = False
     review_head_changed = False
 
@@ -999,7 +1002,8 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
         head = head_override or _git(bare, "rev-parse", f"refs/heads/{branch}").strip()
         return {
             "url": url, "number": 27, "state": remote_pr_state,
-            "checks": "checksFailed" if head == failed_head and repair != "review_feedback" else "checksPending",
+            "checks": "checksFailed" if head == failed_head and repair not in ("review_feedback", "auto_review") else "checksPending",
+            "auto_repair_checks_failed": repairable_ci and head == failed_head,
             "review": None,
             "head": {"repository": "github.com/example/demo", "branch": branch, "base_branch": "develop", "commit": head},
         }
@@ -1192,6 +1196,73 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
                 assert (await host.ledger.get_tree(tree.id)).state == "pr_open"
                 assert Path(review.path).is_dir()
                 assert (await host.ledger.get(tree.commission_id)).status == "blocked"
+
+            if auto_repair:
+                auto_url = f"/console/worktrees/{tree.id}/auto-repair-pr"
+                remote_pr_state = "open"
+                failed_head = _git(bare, "rev-parse", request.branch).strip()
+                assert listed_tree["pr_auto_repair"] is False
+
+                async def poll() -> None:
+                    await host.task_agents.refresh_pr_worktrees(still_wanted=host._pr_repair_wanted)
+
+                await poll()
+                assert (await host.ledger.get_tree(tree.id)).state == "pr_open"
+                assert not await host.ledger.has_event(tree.commission_id, "told")
+                invalid = await client.post(auto_url, headers=headers, json={"enabled": "false"})
+                assert invalid.status_code == 400
+                assert invalid.json()["detail"]["code"] == "bad_pr_auto_repair"
+                assert (await client.post(auto_url, headers=headers, json={"enabled": True})).status_code == 200
+                assert (await host.ledger.get_tree(tree.id)).pr_auto_repair
+                # A disabled host or a changed remote head must not start the familiar.
+                with monkeypatch.context() as disabled:
+                    disabled.setattr(host, "_task_agents_enabled", lambda: False)
+                    await poll()
+                head_override = "a" * 40
+                await poll()
+                head_override = ""
+                if repair == "auto_ci":
+                    # The status can show a cancelled check even though there is no failure worth repairing.
+                    await poll()
+                assert (await host.ledger.get_tree(tree.id)).state == "pr_open"
+                assert not await host.ledger.has_event(tree.commission_id, "told")
+                if repair == "auto_ci":
+                    repairable_ci = True
+                    worker.turns.append([
+                        call("write", {"file_path": "feature.txt", "content": "fixed CI\n"}),
+                        finish("tool_calls"),
+                    ])
+                worker.turns.append([call("report", {"status": "ready", "summary": "Repair complete"}), finish("tool_calls")])
+
+                async def repair_waits_for_confirmation() -> bool:
+                    current = await host.ledger.get_tree(tree.id)
+                    task = await host.ledger.get(tree.commission_id)
+                    return current is not None and current.state == "held" and task.status == "blocked"
+
+                await asyncio.gather(poll(), poll())
+                await wait_until(repair_waits_for_confirmation, what="the auto repair waiting for push confirmation")
+                current = await host.ledger.get_tree(tree.id)
+                assert (current.id, current.path, current.session_id, current.commission_id) == (
+                    tree.id, tree.path, tree.session_id, tree.commission_id,
+                )
+                assert current.pr_last_auto_repair_head == failed_head
+                assert len(pushes) == len(created) == 1
+                wakes = [e for e in await host.ledger.events(tree.commission_id) if e.type == "told"]
+                assert len(wakes) == 1 and wakes[0].payload["human"] is False
+                assert "GitHub triggered this repair." in wakes[0].payload["text"]
+                link = feedback_url if repair == "auto_review" else f"{pr_url}/checks"
+                assert link in wakes[0].payload["text"]
+
+                updated = await client.post(land_url, headers=headers, json={"strategy": "update_pr"})
+                assert updated.status_code == 200, updated.text
+                assert updated.json()["pr_url"] == pr_url and len(created) == 1
+                assert len(pushes) == (2 if repair == "auto_ci" else 1)
+                await poll()
+                assert (await host.ledger.get_tree(tree.id)).state == "pr_open"
+                assert len([e for e in await host.ledger.events(tree.commission_id) if e.type == "told"]) == 1
+                assert (await client.post(auto_url, headers=headers, json={"enabled": False})).status_code == 200
+                assert not (await host.ledger.get_tree(tree.id)).pr_auto_repair
+                return
 
             if repair and not one_off:
                 repair_url = f"/console/worktrees/{tree.id}/repair-pr"

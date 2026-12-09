@@ -224,6 +224,22 @@ async def test_a_project_is_given_its_leader_once(consoles, tmp_path):
 # ---------------------------------------------------------------------------
 
 
+async def test_replacing_a_tracked_pr_does_not_transfer_its_auto_repair_permission(consoles, tmp_path):
+    console = consoles(tmp_path)
+    earlier = "https://github.com/org/repo/pull/42"
+    replacement = "https://github.com/org/repo/pull/43"
+    ledger = console.host.ledger
+    row = await ledger.add_tree(
+        id="tree", state="pr_open", path=str(tmp_path), project_dir=str(tmp_path), workdir=str(tmp_path),
+        pr_url=earlier, pr_repository="github.com/org/repo", pr_auto_repair=1, pr_last_auto_repair_head="a" * 40,
+    )
+    await ledger.record_project_pr(row, replacement)
+
+    recorded = await ledger.get_tree(row.id)
+    assert recorded.pr_url == replacement
+    assert not recorded.pr_auto_repair and not recorded.pr_last_auto_repair_head
+
+
 async def test_the_last_github_delivery_still_has_a_status_after_the_worktree_is_gone(consoles, tmp_path, monkeypatch):
     console = consoles(tmp_path)
     session = await _project(console)
@@ -250,6 +266,12 @@ async def test_the_last_github_delivery_still_has_a_status_after_the_worktree_is
     assert (await console.get(path)).json()["pull_request"] == {
         "url": url, "number": 42, "state": "draft", "checks": "checksFailed", "review": "changesRequested",
     }
+
+    live = await console.host.task_agents.worktrees.pull_request_status(url)
+    assert live["auto_repair_checks_failed"] is True
+    data["statusCheckRollup"][0]["conclusion"] = "CANCELLED"
+    cancelled = await console.host.task_agents.worktrees.pull_request_status(url)
+    assert cancelled["checks"] == "checksFailed" and "auto_repair_checks_failed" not in cancelled
 
     head = "a" * 40
     data.update(headRefName="nekopower/copy", headRefOid=head, baseRefName="main", isCrossRepository=False)

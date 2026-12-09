@@ -19,6 +19,7 @@ _REVIEW_STATES = {
 _PASSED = {"SUCCESS", "NEUTRAL", "SKIPPED"}
 _FAILED = {"FAILURE", "ERROR", "ACTION_REQUIRED", "CANCELLED", "STARTUP_FAILURE", "STALE", "TIMED_OUT"}
 _PENDING = {"PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "REQUESTED", "WAITING"}
+_AUTO_REPAIR_FAILURES = {"FAILURE", "ERROR", "STARTUP_FAILURE", "TIMED_OUT"}
 _REVIEW_FRAGMENT = re.compile(r"(?:discussion_r|pullrequestreview-)[1-9][0-9]*", re.ASCII)
 _PUBLISHED_REVIEW = {"APPROVED", "CHANGES_REQUESTED", "COMMENTED"}
 _MAX_FEEDBACK_LINKS = 8
@@ -65,7 +66,7 @@ class ReviewHeadChanged(Exception):
     """Feedback no longer belongs to the open PR head being checked."""
 
 
-def _check_status(checks: Any) -> str | None:
+def _check_status(checks: Any, *, failed: set[str] = _FAILED) -> str | None:
     if not isinstance(checks, list) or not checks:
         return None
     states: set[str | None] = set()
@@ -77,7 +78,7 @@ def _check_status(checks: Any) -> str | None:
         else:
             result = check.get("status") or check.get("state")
         states.add(result if isinstance(result, str) else None)
-    if states & _FAILED:
+    if states & failed:
         return "checksFailed"
     if states & _PENDING:
         return "checksPending"
@@ -141,11 +142,14 @@ async def read_status(
         else None
     )
     review = data.get("reviewDecision")
+    checks = data.get("statusCheckRollup")
     return {
         **result,
         "state": state,
-        "checks": _check_status(data.get("statusCheckRollup")),
+        "checks": _check_status(checks),
         "review": _REVIEW_STATES.get(review) if isinstance(review, str) else None,
+        # Interrupted or superseded checks remain visible but do not start an automatic repair.
+        **({"auto_repair_checks_failed": True} if _check_status(checks, failed=_AUTO_REPAIR_FAILURES) == "checksFailed" else {}),
         **({"head": head} if head is not None else {}),
     }
 
