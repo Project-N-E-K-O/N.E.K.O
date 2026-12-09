@@ -943,3 +943,69 @@ def test_export_freezes_legacy_vote_before_native_evidence_grows_again():
                  {'id': 'target', 'text': 'Likes tea', '_sync_metadata': {'signalFactIds': ['old']}}]}}}
     meta = _find_by_id(export_document(views, 100)['entries'], 'target')['metadata']
     assert meta['signalVotes'] == [{'subject': 'master', 'factId': 'old', 'sourceMessageIds': ['first']}]
+
+
+@pytest.mark.asyncio
+async def test_confirmation_before_first_shared_vote_preserves_the_offline_fact_vote(tmp_path):
+    from memory.long_term_merge import merge_documents
+    from memory.long_term_sync import acknowledge_fact_votes, export_document, read_views, reconcile_fact_votes
+
+    _, _, _, engine, _ = _install(str(tmp_path))
+    target = {'id': 'r', 'entity': 'master', 'status': 'pending', 'text': 'Likes cycling',
+              'source_fact_ids': [], 'reinforcement': 0.5, 'created_at': '2026-04-22T10:00:00'}
+    observation = {'id': 'f', 'entity': 'master', 'source': 'user_observation', 'text': 'Goes cycling',
+                   'source_message_ids': ['original'], 'signal_processed': False}
+    for device in ('Local', 'Peer'):
+        await engine.asave_reflections(device, [dict(target)])
+        (tmp_path / device / 'facts.json').write_text(json.dumps([observation]))
+    start = export_document(read_views(tmp_path / 'Local'), 100)
+    base = {'document': start, 'nativeEntries': start['entries']}
+    for device in ('Local', 'Peer'):
+        (tmp_path / device / 'facts.json').write_text(json.dumps([{**observation, 'signal_processed': True}]))
+    assert await engine.aapply_signal('Local', 'r', {'reinforcement': 0.5, 'source_fact_id': 'f',
+                                     'source_fact_subject': 'master'}, source='user_fact')
+    assert await engine.amanual_review_reflection('Peer', 'r', 'confirm')
+    local = read_views(tmp_path / 'Local')
+    peer = export_document(read_views(tmp_path / 'Peer'), 101)
+    manual = _find_by_id(peer['entries'], 'r')['metadata']
+    assert manual['userConfirmCount'] == 1 and 'signalVotes' not in manual and 'signalFactIds' not in manual
+
+    repriced = {}
+    adjusted = reconcile_fact_votes(export_document(local, 101), local, base, peer, repriced=repriced)
+    merged = _find_by_id(merge_documents(base, adjusted, peer, 102)['entries'], 'r')['metadata']
+    acknowledge_fact_votes(local, peer, repriced, base_document=start)
+    assert merged['userFactReinforceCount'] == 1 and merged['userConfirmCount'] == 1
+    assert merged['signalVotes'] == [{'subject': 'master', 'factId': 'f', 'sourceMessageIds': ['original']}]
+    assert {v['id'] for v in local['reflections'][0]['_local_fact_votes'].values()} == {'f'}
+
+
+def test_source_less_native_vote_is_acknowledged_without_borrowing_later_chat():
+    from copy import deepcopy
+    from memory.long_term_sync import acknowledge_fact_votes, export_document, import_document, reconcile_fact_votes
+
+    known = {'subject': 'master', 'factId': 'known', 'sourceMessageIds': ['earlier-chat']}
+    native = {'persona': {}, 'archive': [], 'facts': [
+        {'id': 'f', 'entity': 'master', 'text': 'Cycling', 'source': 'user_observation',
+         'source_message_ids': ['later-chat'], 'signal_processed': True}],
+        'reflections': [{'id': 'r', 'entity': 'master', 'status': 'confirmed', 'text': 'Likes cycling',
+                         'source_fact_ids': [], '_sync_metadata': {'signalVotes': [known]},
+                         '_local_fact_votes': {'master:f': {'id': 'f', 'subject': 'master', 'at': 1,
+                                                            'field': 'reinforcement', 'amount': 0.5}}}]}
+    sent = export_document(native, 100)
+    expected = [known, {'subject': 'master', 'factId': 'f', 'sourceMessageIds': []}]
+    assert _find_by_id(sent['entries'], 'r')['metadata']['signalVotes'] == expected
+    # The same later chat may independently vote for a different fact on the other device.
+    base = deepcopy(sent)
+    target = _find_by_id(base['entries'], 'r')['metadata']
+    target.update(signalFactIds=['known'], signalVotes=[known])
+    peer = deepcopy(base)
+    _find_by_id(peer['entries'], 'r')['metadata']['signalVotes'].append({
+        'subject': 'master', 'factId': 'other-fact', 'sourceMessageIds': ['later-chat']})
+    adjusted = reconcile_fact_votes(sent, native, {'document': base, 'nativeEntries': base['entries']}, peer)
+    assert _find_by_id(adjusted['entries'], 'r')['metadata']['signalVotes'] == expected
+
+    saved = import_document(sent, native, merged=True, published=sent)
+    acknowledge_fact_votes(saved, sent)
+    assert '_local_fact_votes' not in saved['reflections'][0]
+    frozen = _find_by_id(export_document(saved, 101)['entries'], 'r')['metadata']['signalVotes']
+    assert sorted(frozen, key=lambda vote: vote['factId']) == sorted(expected, key=lambda vote: vote['factId'])

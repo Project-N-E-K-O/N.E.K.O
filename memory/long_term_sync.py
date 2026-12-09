@@ -639,9 +639,9 @@ def export_document(views, completed_at, *, source_evidence=None, projected_seed
             fact = rows.get(('fact', vote.get('subject') or key[1], vote['id']))
             if fact and fact['metadata'].get('source') != 'ai_disclosure':
                 judged.append(vote['id'])
-                if 'sourceMessageIds' in vote:
-                    proofs.append({'subject': fact['subject'], 'factId': vote['id'],
-                                   'sourceMessageIds': list(dict.fromkeys(vote['sourceMessageIds']))[-200:]})
+                # Older native journals can attest the vote without identifying its original chat.
+                proofs.append({'subject': fact['subject'], 'factId': vote['id'],
+                               'sourceMessageIds': list(dict.fromkeys(vote.get('sourceMessageIds', ())))[-200:]})
         if proofs:
             meta['signalVotes'] = merge_signal_votes(proofs, meta.get('signalVotes', []))
         if judged:
@@ -711,10 +711,11 @@ def _target_vote_receipts(document, judged, previous=None):
     result = {}
     for key, meta in targets.items():
         if legacy:
-            # Old writers had no target IDs. A newly completed fact needs a score change on this target.
+            # A button confirmation also changes reinforcement and its clock. Legacy fact
+            # supports increment their own counter; disputes have a separate score and clock.
             old = previous.get(key, {})
             if any(meta.get(field, 0) != old.get(field, 0) for field in
-                   ('reinforcement', 'disputation', 'userFactReinforceCount', 'reinLastSignalAt', 'dispLastSignalAt')):
+                   ('userFactReinforceCount', 'disputation', 'dispLastSignalAt')):
                 result[key] = judged
             continue
         proofs = {(v['subject'], v['factId']) for v in meta.get('signalVotes', [])}
@@ -825,12 +826,14 @@ def reconcile_fact_votes(current, views, base, remote, *, repriced=None):
         # The journal preserves acceptance order when multiple votes share a clock tick.
         ordered = sorted(votes.items(), key=lambda item: (1, item[1]['order']) if 'order' in item[1]
                          else (0, item[1]['at']))
+        frozen_sources = {(v['subject'], v['factId']): v['sourceMessageIds'] for v in meta.get('signalVotes', [])}
         for fid, vote in ordered:
             source = (vote.get('subject') or key[1], vote['id'])
             if source in published:
                 continue
             # A later reconfirmation extends the fact, but cannot retroactively change this decision's evidence.
-            messages = vote_message_ids(vote.get('sourceMessageIds', local_proof.get(source) or []))
+            sources = vote.get('sourceMessageIds', frozen_sources.get(source))
+            messages = vote_message_ids((local_proof.get(source) or []) if sources is None else sources)
             if fid not in discarded:
                 if not fresh.isdisjoint(messages) and seen.issuperset(messages):
                     discarded.add(fid)
