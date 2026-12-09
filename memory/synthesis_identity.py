@@ -92,22 +92,32 @@ def _referenced(documents):
 
 def merge_fallback_reflections(entries, local, remote, base=None):
     """Return absorbed IDs for native recovery. Never discard an ID still used by another row."""
-    if not any(key[0] == 'reflection' and _FALLBACK.fullmatch(key[2]) for key in entries):
-        return {}
     documents = (local, remote)
-    groups = []
+    if not any(row['kind'] == 'reflection' and _FALLBACK.fullmatch(row['id'])
+               for doc in documents for row in doc['entries']):
+        return {}
+    groups, identities = [], []
     for doc in documents:
         by_receipt = defaultdict(list)
+        present = set()
         for row in doc['entries']:
+            if row['kind'] != 'reflection':
+                continue
+            present.add((row['subject'], row['id']))
             receipt = row['metadata'].get('sourceSyncId')
-            if row['kind'] == 'reflection' and isinstance(receipt, str) and _RECEIPT.fullmatch(receipt):
+            if isinstance(receipt, str) and _RECEIPT.fullmatch(receipt):
                 by_receipt[receipt].append(row)
         groups.append(by_receipt)
+        identities.append(present)
     if base:
         documents += (base['document'], {'entries': base['nativeEntries']})
     cold = {(r['subject'], r['id']) for doc in documents for r in doc.get('cold', ()) if r['kind'] == 'reflection'}
     refs = _referenced(documents)
-    established = {(r['subject'], r['id']) for doc in documents[2:] for r in doc['entries'] if r['kind'] == 'reflection'}
+    established = defaultdict(list)
+    for doc in documents[2:]:
+        for row in doc['entries']:
+            if row['kind'] == 'reflection':
+                established[row['subject'], row['id']].append(row)
     owners = defaultdict(set)
     for doc in documents:
         for row in chain(doc['entries'], doc.get('cold', ())):
@@ -125,14 +135,26 @@ def merge_fallback_reflections(entries, local, remote, base=None):
         keys = [('reflection', r['subject'], r['id']) for r in (left, right)]
         if not any(_FALLBACK.fullmatch(k[2]) for k in keys):
             continue
-        if any(k not in entries or k[1:] in cold or len(owners[k[2]]) != 1 for k in keys):
+        if keys[1][1:] in identities[0] or keys[0][1:] in identities[1]:
             continue
-        candidates = (left, right, entries[keys[0]], entries[keys[1]])
+        if any(k[1:] in cold or len(owners[k[2]]) != 1 for k in keys):
+            continue
+        survivors = [k for k in keys if k in entries]
+        candidates = [left, right, *(entries[k] for k in survivors)]
+        if len(survivors) != 2:
+            # The peer may already have published the selection. Only transfer this
+            # installation's known receipt to its surviving counterpart.
+            if (survivors != [keys[1]] or keys[0][1:] not in established or keys[1][1:] in established):
+                continue
+            candidates.extend(established[keys[0][1:]])
         meaning = _meaning(left)
         if not all(_eligible(r) == receipt and _meaning(r) == meaning for r in candidates):
             continue
         markers = {r['metadata']['synthesisBatchId'] for r in candidates if r['metadata'].get('synthesisBatchId')}
         if len(markers) > 1:
+            continue
+        if len(survivors) == 1:
+            aliases[keys[0][1:]] = keys[1][2]
             continue
         # Prefer an already published or referenced ID. Two such IDs have independent histories.
         held = [k for k in keys if k[1:] in established or k[2] in refs or 'reflection.' + k[2] in refs]

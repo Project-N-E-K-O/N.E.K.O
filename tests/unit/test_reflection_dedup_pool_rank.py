@@ -2013,3 +2013,26 @@ async def test_matching_synthesis_survives_handoff_before_cold_archive_repair(tm
                 assert {ref[1] for ref in line['_synthesis_siblings']} == set(healthy.values())
         returned = export_document(received, 400)
         assert {r['id'] for r in returned['entries'] if r['kind'] == 'reflection'} == set(healthy.values())
+
+    # A already published its fallback rows. B accepts that snapshot, keeps its own
+    # matching IDs and publishes them. A must move its native receipts on download.
+    fallback, normal = snapshots
+    report = {}
+    chosen = merge_documents({'document': base, 'nativeEntries': base['entries']}, normal, fallback, 500, report=report)
+    applied = import_document(chosen, read_views(locations[1] / CHAR), merged=True, published=fallback, base_document=base,
+                              reflection_aliases=report['reflectionAliases'])
+    published = export_document(applied, 600)
+    report = {}
+    accepted = merge_documents({'document': fallback, 'nativeEntries': fallback['entries']}, fallback, published, 700, report=report)
+    assert {r['id'] for r in accepted['entries'] if r['kind'] == 'reflection'} == set(healthy.values())
+    native = read_views(locations[0] / CHAR)
+    transferred = import_document(accepted, native, merged=True, published=published, base_document=fallback,
+                                  reflection_aliases=report.get('reflectionAliases'))
+    prior = {r['text']: r for r in native['reflections']}
+    for row in transferred['reflections']:
+        assert row.get('_synthesis_sources') == prior[row['text']]['_synthesis_sources']
+        assert row.get('_synthesis_seed') == prior[row['text']]['_synthesis_seed']
+        if topics > 1:
+            assert {ref[1] for ref in row['_synthesis_siblings']} == set(healthy.values())
+    returned = export_document(transferred, 800)
+    assert {r['id'] for r in returned['entries'] if r['kind'] == 'reflection'} == set(healthy.values())

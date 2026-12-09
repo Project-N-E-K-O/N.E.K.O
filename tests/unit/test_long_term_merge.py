@@ -318,3 +318,52 @@ def test_preserves_proven_phone_batch_attribution_when_the_fallback_id_is_refere
         else:
             assert {r['id'] for r in result} == {ordinary, fallback}
         assert document(merged) == merged
+
+
+@pytest.mark.parametrize('fallback_first', [True, False])
+@pytest.mark.parametrize('case', ['equivalent', 'deleted', 'independent', 'new-words', 'old-peer', 'different-base',
+                                  'previously-separate', 'local-id-conflict', 'cold'])
+def test_transfer_only_a_proven_native_receipt_after_the_peer_removed_the_id(case, fallback_first):
+    from memory.synthesis_identity import synthesis_origin
+
+    original, kept = 'ref_fallback_' + 'a' * 32, 'ref_' + 'b' * 16
+    if not fallback_first:
+        original, kept = kept, original
+    text, cited = 'Prefers tea.', ['source']
+    receipt = synthesis_origin('f' * 64, 0, 'master', text, cited)
+    def row(rid):
+        return {'kind': 'reflection', 'subject': 'master', 'id': rid, 'text': text,
+                'metadata': {'status': 'pending', 'sourceFactIds': cited, 'sourceSyncId': receipt}}
+    def packet(*rows):
+        return {'schemaVersion': 3, 'completedAt': 100, 'entries': list(rows), 'evidence': {'retirements': [], 'confirmations': []},
+                'progress': {'a': [], 'b': []}}
+    mine, peer = packet(row(original)), packet(row(kept))
+    shared = deepcopy(mine)
+    if case == 'deleted':
+        peer['entries'].clear()
+    elif case == 'independent':
+        peer['entries'][0]['metadata']['sourceSyncId'] = synthesis_origin('1' * 64, 0, 'master', text, cited)
+    elif case == 'new-words':
+        peer['entries'][0]['text'] = 'The person no longer prefers tea.'
+    elif case == 'old-peer':
+        peer['entries'][0]['metadata'].pop('sourceSyncId')
+    elif case == 'different-base':
+        shared['entries'][0]['metadata'].pop('sourceSyncId')
+    elif case == 'previously-separate':
+        shared['entries'].append(row(kept))
+    elif case == 'local-id-conflict':
+        independent = row(kept)
+        independent['metadata']['sourceSyncId'] = 'local-manual'
+        mine['entries'].append(independent)
+    elif case == 'cold':
+        peer['cold'] = [{'kind': 'reflection', 'subject': 'master', 'id': original, 'status': 'archived', 'archivedAt': 5}]
+    report = {}
+    result = merge_documents({'document': shared, 'nativeEntries': shared['entries']}, mine, peer, 200, report=report)
+    assert original not in {r['id'] for r in result['entries']}
+    if case == 'equivalent':
+        assert result['entries'] == peer['entries']
+        assert report['reflectionAliases'] == {('master', original): kept}
+    else:
+        assert not report.get('reflectionAliases')
+    if case == 'deleted':
+        assert not result['entries']
