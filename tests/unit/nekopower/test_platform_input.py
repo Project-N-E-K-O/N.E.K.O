@@ -442,3 +442,177 @@ async def test_mentioned_group_media_chunks_keep_supplements_in_one_turn(ingress
     await _dispatch_stored(bridge, monkeypatch)
     assert len(bridge._channels.calls) == 1 and len(requests) == 2
     assert (await state_by_external(host.ledger, "m4"))["outcome"] == "silent"
+
+
+@pytest.mark.parametrize("outcome", ["failed", "unknown_delivery", "delivered"])
+async def test_write_ahead_delivery_fence_is_token_bound_and_not_reclaimable(ingress, outcome):
+    host, bridge, source, scheduled, send = ingress
+    await bridge.set_channel_policy(platform=source.platform, chat_type="group", external_chat_id="g",
+                                    authorized=True, lanlan_name="Cat")
+    await bridge.enqueue_outbound(channel_slug="test:g", plugin_id=source.binding_id,
+        platform=source.platform, external_chat_id="g", text="reply", semantic_key="fenced")
+    item, = (await bridge.pull_outbound(source.binding_id, {}))["items"]
+    assert not (await bridge.begin_outbound_delivery("other", item))["ok"]
+    assert not (await bridge.begin_outbound_delivery(source.binding_id, {**item, "attempt_token": "stale"}))["ok"]
+    assert (await bridge.begin_outbound_delivery(source.binding_id, item))["ok"]
+    assert not (await bridge.begin_outbound_delivery(source.binding_id, item))["ok"]
+    assert not (await bridge.ack_outbound(source.binding_id, {**item, "attempt_token": "stale", "status": "failed"}))["changed"]
+    await host.ledger.run(lambda c: c.execute("UPDATE channel_outbox SET next_attempt_at = 0"))
+    assert (await bridge.pull_outbound(source.binding_id, {}))["items"] == []
+    ack = await bridge.ack_outbound(source.binding_id, {**item, "status": outcome})
+    assert ack["changed"]
+    assert ack["status"] == ("pending" if outcome == "failed" else outcome)
+    assert not (await bridge.ack_outbound(source.binding_id, {**item, "status": "failed"}))["changed"]
+    await host.ledger.run(lambda c: c.execute("UPDATE channel_outbox SET next_attempt_at = 0"))
+    pulled = (await bridge.pull_outbound(source.binding_id, {}))["items"]
+    assert len(pulled) == (1 if outcome == "failed" else 0)
+    if pulled:
+        assert pulled[0]["attempt_token"] != item["attempt_token"]
+        assert not (await bridge.begin_outbound_delivery(source.binding_id, item))["ok"]
+        assert (await bridge.begin_outbound_delivery(source.binding_id, pulled[0]))["ok"]
+
+
+@pytest.mark.parametrize("oversized", [False, True])
+async def test_group_asr_overflow_defers_complete_messages_and_keeps_gate_local(ingress, monkeypatch, oversized):
+    from nekopower.host import platform_core_client
+    from tests.unit.nekopower.messenger_dispatch_helpers import state_by_external
+    host, bridge, source, scheduled, send = ingress
+    await bridge.set_channel_policy(platform=source.platform, chat_type="group", external_chat_id="g",
+                                    authorized=True, lanlan_name="Cat", respond_mode="mention_only")
+    audio = [{"type": "audio", "url": "https://cdn.example/voice.wav"}]
+    await send(text="FIRST_BODY", attachments=audio)
+    await send(external_message_id="m2", text="SECOND_BODY", attachments=audio, mentioned=False)
+    before = await host.ledger.run(lambda c: [tuple(r) for r in c.execute(
+        "SELECT external_message_id,content_json,mentioned FROM channel_messages ORDER BY id")])
+    words = {"m1": "FIRST_SPEECH " + "alpha " * (5000 if oversized else 2200) + "FIRST_END",
+             "m2": "SECOND_SPEECH " + "beta " * 2200 + "SECOND_END"}
+    resolutions = []
+    async def resolve(*, character, batch, allow_images):
+        resolutions.append([it["external_message_id"] for it in batch])
+        for item in batch:
+            item["speech"] = [words[item["external_message_id"]] if len(resolutions) == 1 else "CHANGED_ASR"]
+            item["media_text"] = "evidence"
+            item["media_image_count"] = 1
+        if len(resolutions) == 1:
+            # Arrives during ASR, outside the original admitted batch.
+            await send(external_message_id="m3", text="LATER_UNMENTIONED", mentioned=False)
+        return [{"marker": it["external_message_id"]} for it in batch]
+    monkeypatch.setattr(platform_core_client, "resolve_batch_media", resolve)
+    await _dispatch_stored(bridge, monkeypatch)
+    calls = bridge._channels.calls
+    assert len(calls) == (1 if oversized else 2)
+    if not oversized:
+        assert words["m1"] in calls[0]["prompt_text"]
+        assert "SECOND_SPEECH" not in calls[0]["prompt_text"]
+        assert calls[0]["images"] == [{"marker": "m1"}]
+    assert words["m2"] in calls[-1]["prompt_text"] and "CHANGED_ASR" not in calls[-1]["prompt_text"]
+    assert calls[-1]["images"] == [{"marker": "m2"}]
+    assert resolutions == [["m1", "m2"], ["m2"]]
+    assert (await state_by_external(host.ledger, "m3"))["outcome"] == "silent"
+    for mid in ("m1", "m2"):
+        assert (await state_by_external(host.ledger, mid))["outcome"] == "replied"
+    after = await host.ledger.run(lambda c: [tuple(r) for r in c.execute(
+        "SELECT external_message_id,content_json,mentioned FROM channel_messages WHERE direction = 'in' AND external_message_id != 'm3' ORDER BY id")])
+    assert after == before
+    outbox = await host.ledger.run(lambda c: [dict(r) for r in c.execute("SELECT * FROM channel_outbox ORDER BY id")])
+    assert [r["reply_to_message_id"] for r in outbox] == ["m1", "m2"]
+    assert all(not r["lease_token"] for r in await host.ledger.run(lambda c: [dict(r) for r in c.execute("SELECT * FROM channel_messages")]))
+
+
+async def test_group_asr_whole_message_split_through_real_media_http(ingress, monkeypatch):
+    import httpx
+    from fastapi import FastAPI
+    from main_routers import platform_dialogue_router as routes
+    from nekopower.host import platform_core_client
+    from tests.unit.test_platform_media_understanding import wav, png
+    from utils.platform_media import PlatformMediaResolver
+    host, bridge, source, scheduled, send = ingress
+    await bridge.set_channel_policy(platform=source.platform, chat_type="group", external_chat_id="g",
+                                    authorized=True, lanlan_name="Cat", respond_mode="mention_only")
+    words = ["FIRST_FULL " + "alpha " * 2200 + "FIRST_END",
+             "SECOND_FULL " + "beta " * 2200 + "SECOND_END"]
+    transcribe = AsyncMock(side_effect=words)
+    async def download(url, **kwargs):
+        return png() if url.endswith("png") else wav()
+    resolver = PlatformMediaResolver(transcribe, downloader=download)
+    app = FastAPI()
+    app.include_router(routes.router)
+    app.state.platform_media_resolver = resolver
+    monkeypatch.setattr(routes, "instance_key", lambda: "test-key")
+    monkeypatch.setattr(platform_core_client.instance_access, "instance_key", lambda: "test-key")
+    for index in range(2):
+        await send(external_message_id=f"m{index + 1}", text=f"BODY_{index}", mentioned=index == 0,
+            attachments=[{"type": "video"}] * 4 + [
+                {"type": "image", "url": f"https://cdn.example/{index}.png"},
+                {"type": "audio", "url": f"https://cdn.example/{index}.wav"}])
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:48911") as client:
+        monkeypatch.setattr(platform_core_client, "get_internal_http_client", lambda: client)
+        await _dispatch_stored(bridge, monkeypatch)
+    assert len(bridge._channels.calls) == 2
+    for call, speech in zip(bridge._channels.calls, words):
+        assert speech in call["prompt_text"]
+        assert len(call["images"]) == 1
+        # A tail gets a fresh image origin, not an index from the earlier turn.
+        assert '"image_index": 1' in call["prompt_text"]
+        assert '"image_index": 2' not in call["prompt_text"]
+    # Tail may need media extraction again with a reset image offset; its durable
+    # transcript survives even if a subsequent ASR call is unavailable.
+    stored = await host.ledger.run(lambda c: [json.loads(r[0]) for r in c.execute(
+        "SELECT media_batch_json FROM channel_messages WHERE direction = 'in' ORDER BY id")])
+    assert [row["speech"] for row in stored] == [[word] for word in words]
+
+
+async def test_deferred_media_gate_and_speech_survive_new_adapter(ingress, monkeypatch):
+    from nekopower.host import platform_core_client
+    from nekopower.host.channel_adapter import ExternalChannelAdapter
+    from tests.unit.nekopower.messenger_dispatch_helpers import state_by_external
+    host, bridge, source, scheduled, send = ingress
+    await bridge.set_channel_policy(platform=source.platform, chat_type="group", external_chat_id="g",
+                                    authorized=True, lanlan_name="Cat", respond_mode="mention_only")
+    for index in range(2):
+        await send(external_message_id=f"m{index + 1}", mentioned=index == 0,
+                   attachments=[{"type": "audio", "url": "https://cdn.example/voice.wav"}])
+    async def resolve(*, batch, **kwargs):
+        for item in batch:
+            item.update(speech=[item["external_message_id"] + " alpha" * 2200], media_text="", media_image_count=0)
+        return []
+    monkeypatch.setattr(platform_core_client, "resolve_batch_media", resolve)
+    slug = (await _latest_item(host, bridge))["channel_slug"]
+    claim = (await bridge._claim_next_batch(slug, debounced=True)).claim
+    plan = await bridge._admit_claim(claim)
+    assert await bridge._pass_group_gate(plan)
+    plan, _ = await bridge._prepare_group_media(plan)
+    assert len(plan.claim.items) == 1 and not bridge._channels.calls
+    await bridge.shutdown()  # Crash/restart before any model admission.
+    resumed = ExternalChannelAdapter(ledger=host.ledger, paths=host.paths, channels=bridge._channels,
+        memory_bridge=bridge._memory_bridge, debounce_seconds=0, default_lanlan_provider=lambda: "Cat")
+    resumed._host_instance = "restarted-host-instance"
+    monkeypatch.setattr(platform_core_client, "resolve_batch_media", AsyncMock(return_value=[]))
+    try:
+        await _dispatch_stored(resumed, monkeypatch)
+        assert len(resumed._channels.calls) == 2
+        for index, call in enumerate(resumed._channels.calls, 1):
+            assert f"m{index}" + " alpha" * 2200 in call["prompt_text"]
+        assert (await state_by_external(host.ledger, "m2"))["outcome"] == "replied"
+    finally:
+        await resumed.shutdown()
+
+
+@pytest.mark.parametrize("split", [False, True])
+async def test_group_media_revocation_before_generation_still_fails_closed(ingress, monkeypatch, split):
+    from nekopower.host import platform_core_client
+    host, bridge, source, scheduled, send = ingress
+    await bridge.set_channel_policy(platform=source.platform, chat_type="group", external_chat_id="g",
+                                    authorized=True, lanlan_name="Cat", respond_mode="mention_only")
+    for index in range(2):
+        await send(external_message_id=f"m{index + 1}", attachments=[{"type": "audio"}])
+    async def resolve(*, batch, **kwargs):
+        for item in batch:
+            item.update(speech=["alpha " * (2200 if split else 50)], media_text="")
+        await bridge.set_channel_policy(platform=source.platform, chat_type="group", external_chat_id="g",
+                                        authorized=False, lanlan_name="Cat", respond_mode="mention_only")
+        return []
+    monkeypatch.setattr(platform_core_client, "resolve_batch_media", resolve)
+    await _dispatch_stored(bridge, monkeypatch)
+    assert not bridge._channels.calls
+    assert not await host.ledger.run(lambda c: c.execute("SELECT id FROM channel_outbox").fetchall())

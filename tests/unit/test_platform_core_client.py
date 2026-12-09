@@ -357,6 +357,7 @@ async def test_scoped_chunked_media_http_keeps_global_image_indices_and_cache(mo
             assert '"image_index": 4' in enriched[1]["media_text"]
             assert '"reason": "image_count_limit"' in enriched[1]["media_text"]
             assert enriched[1]["speech"] == ["keep my speech"]
+            assert [row["media_image_count"] for row in enriched] == [2, 2]
             assert rows == original
     # Re-resolving the same chunks does not redownload/rebill successful work.
     assert download.await_count == 4

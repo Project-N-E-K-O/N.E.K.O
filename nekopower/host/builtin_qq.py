@@ -421,6 +421,13 @@ class BuiltinQQ:
             await asyncio.sleep(0.5)
 
     async def _send_item(self, connection: Any, item: dict) -> None:
+        # Commit the no-replay fence *before* QQ can receive anything. Ledger
+        # retries are safe here; after this point a lost ACK never enables resend.
+        begun = await self._bridge_retry(self.bridge.begin_outbound_delivery, PLUGIN_ID, item)
+        if not begun.get("ok"):
+            return
+        if not self.enabled() or asyncio.current_task().cancelling():
+            raise asyncio.CancelledError
         segments = [{"type": "reply", "data": {"id": item["reply_to_message_id"]}},
                     {"type": "text", "data": {"text": item["text"]}}]
         ack = {"outbox_id": item["outbox_id"], "attempt_token": item["attempt_token"],

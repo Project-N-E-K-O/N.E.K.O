@@ -178,7 +178,7 @@ _CLAIM_COLUMNS_SQL = (
     "m.external_message_id, m.direction, m.sender_id, m.sender_name, m.text, m.content_json, m.trust_tier, "
     "m.is_owner, m.mentioned, m.chat_type, m.lanlan_name, m.prefilter_passed, m.attempts, "
     "m.interruptions, m.turn_approved_by, m.prefilter_approved_by, m.lease_token, "
-    "m.prompt_taken_session, m.execution_backend "
+    "m.prompt_taken_session, m.execution_backend, m.media_batch_json "
     "FROM channel_messages m "
 )
 # The rows a channel runner can claim now (channel, now).
@@ -390,6 +390,7 @@ CREATE TABLE IF NOT EXISTS channel_messages (
     prefilter_approved_by TEXT NOT NULL DEFAULT '',
     prompt_taken_session TEXT NOT NULL DEFAULT '',
     execution_backend TEXT NOT NULL DEFAULT '',
+    media_batch_json TEXT NOT NULL DEFAULT '{}',
     UNIQUE (plugin_id, platform, external_chat_id, external_message_id)
 );
 CREATE INDEX IF NOT EXISTS channel_messages_by_slug ON channel_messages (channel_slug, created_at DESC, id DESC);
@@ -2518,6 +2519,7 @@ class ExternalChannelAdapter:
                 bool(item.get("is_system_wake")),
                 _wake_origins(item),
                 bool(item.get("prefilter_passed")),
+                (item.get("media_batch") or {}).get("id", ""),
                 # An explicit ingress verdict never gains owner privileges later.
                 ((item.get("trust_tier"), bool(item.get("is_owner")),
                   (item.get("content") or {}).get("owner_verification_pending") is True)
@@ -2778,6 +2780,7 @@ class ExternalChannelAdapter:
                     "prior_lease": str(r["lease_token"] or ""),
                     "prompt_taken_session": str(r["prompt_taken_session"] or ""),
                     "execution_backend": str(r["execution_backend"] or ""),
+                    "media_batch": json.loads(r["media_batch_json"] or "{}"),
                 }
             )
         return items
@@ -4501,15 +4504,94 @@ class ExternalChannelAdapter:
             return
         if not await self._pass_group_gate(plan):
             return
+        prepared_media = None
+        if plan.chat_type == "group" and not claim.interrupted and any(
+            (item.get("content") or {}).get("attachments") for item in claim.items
+        ):
+            plan, prepared_media = await self._prepare_group_media(plan)
+            if plan is None:
+                return
         if not await self._build_turn_policy(plan):
             return
         turn = self._prepare_turn(plan)
         if not await self._admit_dialogue_turn(plan, turn):
             return
-        result = await self._execute_turn(plan, turn)
+        result = await self._execute_turn(plan, turn, prepared_media=prepared_media)
         if result is None:
             return
         await self._finish_turn(plan, turn, result)
+
+    async def _resolve_scoped_media(self, plan: _TurnPlan) -> tuple[list[dict[str, Any]], list]:
+        from nekopower.host.platform_core_client import resolve_batch_media
+
+        allow_images = True
+        capabilities = getattr(self._channels, "capabilities", None)
+        if callable(capabilities):
+            try:
+                caps = await capabilities(lanlan_name=plan.lanlan_name, channel_kind=plan.channel_kind,
+                                          session_key=plan.session_key)
+                allow_images = caps.get("supports_images") is True
+            except Exception:
+                allow_images = False
+        batch = [dict(item) for item in plan.claim.items]
+        images = await resolve_batch_media(character=plan.lanlan_name, batch=batch, allow_images=allow_images)
+        for item in batch:
+            saved = item.get("media_batch") or {}
+            if "speech" in saved:
+                # A deferred complete utterance is stable even if later ASR fails
+                # or produces a different transcript. Canonical content stays intact.
+                item["speech"] = saved["speech"]
+                item.setdefault("media_text", "")
+        return batch, images
+
+    async def _prepare_group_media(self, plan: _TurnPlan) -> tuple[_TurnPlan | None, tuple[list, list]]:
+        """Resolve before dialogue admission; defer whole overflowing messages atomically."""
+        claim = plan.claim
+        batch, images = await self._resolve_scoped_media(plan)
+        fits = 0
+        for end in range(1, len(batch) + 1):
+            try:
+                self._render_incoming_section(batch[:end], chat_type=plan.chat_type,
+                                              platform=plan.platform, canonical_items=claim.items[:end])
+            except ValueError:
+                break
+            fits = end
+        # An individually oversized utterance gets its own explicit refusal, not
+        # a refusal for the valid messages behind it. Never clip canonical speech.
+        take = max(1, fits)
+        if take >= len(batch):
+            return plan, (batch, images)
+        context = {"id": claim.lease_token, "character": plan.lanlan_name, "mode": plan.respond_mode}
+        states = [{**context, **({"speech": item["speech"]} if "speech" in item else {})} for item in batch]
+
+        def split(conn: sqlite3.Connection) -> None:
+            self._require_lease_conn(conn, claim)
+            for index, item in enumerate(claim.items):
+                conn.execute("UPDATE channel_messages SET media_batch_json = ? WHERE id = ?",
+                             (json.dumps(states[index], ensure_ascii=False), item["id"]))
+                if index >= take:
+                    # Tail rows no longer share the executing lease, so finishing
+                    # the prefix cannot close them as piggybacked notices.
+                    conn.execute(
+                        "UPDATE channel_messages SET status = 'pending', stage = '', lease_token = '', "
+                        "lease_host = '', next_attempt_at = 0, attempts = MAX(0, attempts - 1) WHERE id = ?",
+                        (item["id"],),
+                    )
+        await self._ledger.run(split)
+        for item, state in zip(claim.items, states):
+            item["media_batch"] = state
+        claim.items = claim.items[:take]
+        # Counts are transport metadata, never inferred from untrusted media text.
+        # Older Core responses without ownership metadata fail closed on images.
+        owned = all("media_image_count" in item or not (item.get("content") or {}).get("attachments")
+                    for item in batch[:take])
+        prefix_images = images[:sum(item.get("media_image_count", 0) for item in batch[:take])] if owned else []
+        # Rebuild anchors, actors and policy from the prefix *before* reserving
+        # dialogue budget. Live authorization is checked again after media I/O.
+        plan = await self._admit_claim(claim)
+        if plan is not None and not await self._pass_group_gate(plan):
+            plan = None
+        return plan, (batch[:take], prefix_images)
 
     async def _admit_claim(self, claim: _Claim) -> _TurnPlan | None:
         """Live authorization, character, respond mode and budget actors of the batch (T2 / T7a on refusal)."""
@@ -4822,6 +4904,14 @@ class ExternalChannelAdapter:
             return True
         claim = plan.claim
         if any(bool(item.get("mentioned")) for item in claim.items):
+            return True
+        contexts = [item.get("media_batch") or {} for item in claim.items]
+        if contexts and contexts[0].get("id") and all(
+            ctx.get("id") == contexts[0]["id"] and ctx.get("character") == plan.lanlan_name
+            and ctx.get("mode") == plan.respond_mode for ctx in contexts
+        ):
+            # Only the exact members of a previously admitted batch inherit its
+            # gate. New arrivals have no token and cannot join at claim selection.
             return True
         if plan.respond_mode == "mention_only":
             await self._end_claim(claim, OUTCOME_SILENT, plan=plan)
@@ -5360,7 +5450,7 @@ class ExternalChannelAdapter:
             )
         ) else "scoped"
 
-    async def _execute_turn(self, plan: _TurnPlan, turn: _TurnRun) -> DialogueTurnResult | None:
+    async def _execute_turn(self, plan: _TurnPlan, turn: _TurnRun, *, prepared_media=None) -> DialogueTurnResult | None:
         """Run the dialogue turn (once more after a short pause if the session reported busy)."""
         policy = plan.policy
         # PROMPT-INTEGRATION: messenger.channel -- shared group/DM guidance,
@@ -5449,25 +5539,10 @@ class ExternalChannelAdapter:
                     if not media_resolved and any(
                         (item.get("content") or {}).get("attachments") for item in claim.items
                     ):
-                        from nekopower.host.platform_core_client import resolve_batch_media
                         from utils.tokenize import count_tokens
 
-                        allow_images = True
-                        capabilities = getattr(self._channels, "capabilities", None)
-                        if callable(capabilities):
-                            try:
-                                caps = await capabilities(
-                                    lanlan_name=plan.lanlan_name, channel_kind=plan.channel_kind,
-                                    session_key=plan.session_key,
-                                )
-                                allow_images = caps.get("supports_images") is True
-                            except Exception:
-                                allow_images = False
-                        # Preserve canonical input for recovery, quotes and owner memory.
-                        media_batch = [dict(item) for item in claim.items]
-                        media_images = await resolve_batch_media(
-                            character=plan.lanlan_name, batch=media_batch, allow_images=allow_images,
-                        )
+                        media_batch, media_images = (prepared_media if prepared_media is not None
+                                                     else await self._resolve_scoped_media(plan))
                         try:
                             turn.incoming_section = self._render_incoming_section(
                                 media_batch, chat_type=plan.chat_type, platform=plan.platform,
@@ -6314,6 +6389,33 @@ class ExternalChannelAdapter:
         items = await self._ledger.run(lease_and_retire)
         return {"items": items}
 
+    async def begin_outbound_delivery(self, from_plugin: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Durably fence a leased send before doing network I/O.
+
+        A lost ACK (including shutdown/database failure) must not make an already
+        attempted send reclaimable. Only a matching, definitive not-sent ACK may
+        reopen this fence; ambiguous sends remain terminal.
+        """
+        try:
+            outbox_id = int(payload.get("outbox_id"))
+        except (TypeError, ValueError):
+            return {"ok": False, "reason": "invalid_outbox_id"}
+        token = str(payload.get("attempt_token") or "").strip()
+        if not token:
+            return {"ok": False, "reason": "missing_attempt_token"}
+        now = self._clock()
+
+        def work(conn: sqlite3.Connection) -> dict[str, Any]:
+            cur = conn.execute(
+                "UPDATE channel_outbox SET status = 'unknown_delivery', last_error = 'delivery_started' "
+                "WHERE id = ? AND plugin_id = ? AND status = 'pending' "
+                "AND lease_token = ? AND next_attempt_at > ?",
+                (outbox_id, str(from_plugin or "").strip(), token, now),
+            )
+            return {"ok": cur.rowcount == 1}
+
+        return await self._ledger.run(work)
+
     async def ack_outbound(self, from_plugin: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Acknowledge delivery outcome for one outbox item owned by ``from_plugin``."""
         clean_plugin = str(from_plugin or "").strip()
@@ -6332,7 +6434,7 @@ class ExternalChannelAdapter:
 
         def work(conn: sqlite3.Connection) -> dict[str, Any]:
             row = conn.execute(
-                "SELECT id, plugin_id, status, attempts, lease_token FROM channel_outbox WHERE id = ?",
+                "SELECT id, plugin_id, status, attempts, lease_token, last_error FROM channel_outbox WHERE id = ?",
                 (outbox_id,),
             ).fetchone()
             if row is None or str(row["plugin_id"]) != clean_plugin:
@@ -6340,7 +6442,10 @@ class ExternalChannelAdapter:
             current_status = str(row["status"])
             if current_status in ("delivered", "expired"):
                 return {"ok": True, "status": current_status, "changed": False}
-            if current_status == "unknown_delivery" and status != "delivered":
+            fenced_attempt = (current_status == "unknown_delivery"
+                              and row["last_error"] == "delivery_started"
+                              and bool(attempt_token) and row["lease_token"] == attempt_token)
+            if current_status == "unknown_delivery" and status != "delivered" and not fenced_attempt:
                 return {"ok": True, "status": "unknown_delivery", "changed": False}
             if status == "delivered":
                 conn.execute(
@@ -6374,7 +6479,7 @@ class ExternalChannelAdapter:
             if attempts >= max_attempts:
                 cur = conn.execute(
                     "UPDATE channel_outbox SET status = 'failed', attempts = ?, last_error = ?, "
-                    "lease_token = '' WHERE id = ? AND status = 'pending' AND lease_token = ?",
+                    "lease_token = '' WHERE id = ? AND status IN ('pending', 'unknown_delivery') AND lease_token = ?",
                     (attempts, error_text, outbox_id, active_token),
                 )
                 if cur.rowcount == 0:
@@ -6389,7 +6494,7 @@ class ExternalChannelAdapter:
             backoff = min(3600.0, 15.0 * (2 ** (attempts - 1)))
             cur = conn.execute(
                 "UPDATE channel_outbox SET status = 'pending', attempts = ?, next_attempt_at = ?, "
-                "last_error = ?, lease_token = '' WHERE id = ? AND status = 'pending' AND lease_token = ?",
+                "last_error = ?, lease_token = '' WHERE id = ? AND status IN ('pending', 'unknown_delivery') AND lease_token = ?",
                 (attempts, now + backoff, error_text, outbox_id, active_token),
             )
             if cur.rowcount == 0:

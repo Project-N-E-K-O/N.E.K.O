@@ -272,7 +272,7 @@ class PlatformMediaResolver:
 
     async def _extract(self, character, contents, *, allow_images, image_offset):
         deadline = time.monotonic() + settings.PLATFORM_MEDIA_RESOLVE_SECONDS
-        images, messages, media_texts, transcripts, transcriptions = [], [], [], [], []
+        images, messages, media_texts, transcripts, transcriptions, image_counts = [], [], [], [], [], []
         byte_count = 0
         text_left = settings.PLATFORM_MEDIA_TEXT_CHARS
         attachment_count = 0
@@ -280,6 +280,7 @@ class PlatformMediaResolver:
         text_slots = sum(a.get("type", "file") not in {"image", "video"}
                          for a in attachments[:settings.PLATFORM_INPUT_MAX_ATTACHMENTS])
         for content in contents:
+            image_start = len(images)
             evidence, speech, recognized = [], [], {}
             for index, attachment in enumerate(content.get("attachments", [])):
                 attachment_count += 1
@@ -381,7 +382,8 @@ class PlatformMediaResolver:
             # derive history from instructions, URLs, reference text or files.
             transcripts.append(speech)
             transcriptions.append(recognized)
+            image_counts.append(len(images) - image_start)
             text = str(content.get("text") or "")
             messages.append(text + ("\n" + media_text if media_text else ""))
         return {"texts": messages, "media_texts": media_texts, "transcripts": transcripts,
-                "transcriptions": transcriptions, "images": images, "guidance": PLATFORM_MEDIA_GUIDANCE}
+                "transcriptions": transcriptions, "images": images, "image_counts": image_counts, "guidance": PLATFORM_MEDIA_GUIDANCE}

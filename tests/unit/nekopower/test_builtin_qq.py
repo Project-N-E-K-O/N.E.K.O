@@ -34,6 +34,7 @@ def bridge():
         handle_inbound=AsyncMock(return_value={"accepted": True}),
         handle_platform_inbound=AsyncMock(return_value={"accepted": True}),
         pull_outbound=AsyncMock(return_value={"items": []}),
+        begin_outbound_delivery=AsyncMock(return_value={"ok": True}),
         ack_outbound=AsyncMock(return_value={"ok": True}),
         kick_recovery=Mock(),
     )
@@ -1461,3 +1462,93 @@ async def test_stop_racing_confirmed_send_acks_then_exits(tmp_path, monkeypatch,
                 worker.cancel()
         await asyncio.gather(*stops, return_exceptions=True)
         await service.close()
+
+
+async def test_close_with_locked_confirmed_ack_never_resends_after_reconnect(tmp_path, monkeypatch):
+    import sqlite3
+    from memory import trust_store
+    from nekopower.host.channel_adapter import ExternalChannelAdapter
+    from tests.unit.nekopower.host_fakes import make_host
+    from tests.unit.nekopower.test_messenger_channel_and_notes import _FakeChannelService, _InMemoryScopedBridge
+
+    monkeypatch.setattr(trust_store, "pool_path", lambda: str(tmp_path / "trust.json"))
+    trust_store.reset_for_tests()
+    host = make_host(tmp_path)
+    adapter = ExternalChannelAdapter(ledger=host.ledger, paths=host.paths,
+        channels=_FakeChannelService(host.ledger), memory_bridge=_InMemoryScopedBridge(),
+        default_lanlan_provider=lambda: "Cat")
+    monkeypatch.setattr(adapter, "kick_recovery", Mock())
+    service = BuiltinQQ(lambda: tmp_path, adapter, factory=Connection)
+    replacement = None
+    lock = None
+    close_tasks = []
+    release_tasks = []
+    ready = asyncio.Event()
+    try:
+        await service.configure(app_id="123456", client_secret="test-secret", sandbox=True, revision=0)
+        await adapter.bind_plugin_platform(PLUGIN_ID, PLATFORM)
+        await adapter.set_channel_policy(platform=PLATFORM, chat_type="group", external_chat_id="g",
+                                         authorized=True, lanlan_name="Cat")
+        await adapter.enqueue_outbound(channel_slug="ext_qq_official_group:g", plugin_id=PLUGIN_ID,
+            platform=PLATFORM, external_chat_id="g", text="confirmed reply", semantic_key="close-fence")
+        db = await host.ledger.run(lambda c: c.execute("PRAGMA database_list").fetchone()[2])
+        lock = sqlite3.connect(db)
+
+        async def release_lock():
+            await asyncio.sleep(6.1)  # Longer than both final ACK grace and SQLite's busy timeout.
+            lock.rollback()
+
+        async def send(*args, **kwargs):
+            await ready.wait()
+            lock.execute("BEGIN IMMEDIATE")
+            release_tasks.append(asyncio.create_task(release_lock()))
+            close_tasks.append(asyncio.create_task(service.close()))
+            return "qq-confirmed-id"
+
+        def factory(**kwargs):
+            connection = Connection(**kwargs)
+            connection.send_group_message_segments.side_effect = send
+            return connection
+        service.factory = factory
+        await service.start()
+        await until(lambda: service.state == "connected")
+        connection = service.connection
+        ready.set()
+        await until(lambda: bool(close_tasks))
+        await asyncio.wait_for(close_tasks[0], 3)
+        assert service.sent == 1
+        connection.send_group_message_segments.assert_awaited_once()
+        await asyncio.gather(*release_tasks)
+        row = await host.ledger.run(lambda c: dict(c.execute("SELECT * FROM channel_outbox").fetchone()))
+        assert row["status"] == "unknown_delivery" and row["last_error"] == "delivery_started"
+        assert await adapter.bound_platform_for_plugin(PLUGIN_ID) == PLATFORM
+        # Expire the old lease, preserve binding, construct a new connection as on restart.
+        await host.ledger.run(lambda c: c.execute("UPDATE channel_outbox SET next_attempt_at = 0"))
+        replacement = BuiltinQQ(lambda: tmp_path, adapter, factory=Connection)
+        await replacement.start()
+        await until(lambda: replacement.state == "connected")
+        await asyncio.sleep(.6)
+        replacement.connection.send_group_message_segments.assert_not_awaited()
+        assert (await adapter.pull_outbound(PLUGIN_ID, {}))["items"] == []
+    finally:
+        if lock is not None:
+            lock.rollback()
+        await asyncio.gather(*release_tasks, return_exceptions=True)
+        await service.close()
+        if replacement is not None:
+            await replacement.close()
+        if lock is not None:
+            lock.close()
+        await adapter.shutdown()
+        await host.shutdown()
+        trust_store.reset_for_tests()
+
+
+async def test_delivery_fence_failure_never_calls_qq(tmp_path):
+    service = await configured(tmp_path)
+    service.bridge.begin_outbound_delivery.return_value = {"ok": False}
+    connection = Connection()
+    await service._send_item(connection, {"outbox_id": 1, "attempt_token": "stale"})
+    connection.send_private_message_segments.assert_not_awaited()
+    connection.send_group_message_segments.assert_not_awaited()
+    service.bridge.ack_outbound.assert_not_awaited()

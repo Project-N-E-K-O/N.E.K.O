@@ -160,11 +160,20 @@ async def resolve_batch_media(*, character, batch, allow_images=True):
                     isinstance(words, list) and all(isinstance(word, str) for word in words) for words in speech
                 )):
                     raise ValueError("invalid_media_speech")
+                image_counts = result.get("image_counts")
+                if image_counts is not None and (
+                    not isinstance(image_counts, list) or len(image_counts) != len(chunk)
+                    or any(type(n) is not int or n < 0 for n in image_counts)
+                    or sum(image_counts) != len(chunk_images)
+                ):
+                    raise ValueError("invalid_media_image_counts")
                 guidance = str(result.get("guidance") or "")
                 for index, ((item, _), text) in enumerate(zip(chunk, texts)):
                     # Enrich copies only: accepted content/IDs remain immutable.
                     item["media_text"] = (guidance + "\n" if not guidance_added else "") + text
                     guidance_added = True
+                    if image_counts is not None:
+                        item["media_image_count"] = image_counts[index]
                     if speech is not None:
                         item["speech"] = speech[index]
                 images.extend(chunk_images)

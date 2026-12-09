@@ -592,14 +592,14 @@ async def test_native_stranger_after_trust_retry_still_enters_approval_list(tmp_
 
 
 @pytest.mark.parametrize("count", [1, 7])
-async def test_scoped_asr_overflow_delivers_one_visible_reply_without_model(tmp_path, monkeypatch, count):
+async def test_scoped_asr_overflow_rejects_only_individual_oversize(tmp_path, monkeypatch, count):
     from unittest.mock import Mock
     from nekopower.host import platform_core_client
     async with setup(tmp_path) as (host, memory, source):
         adapter = host.channel_adapter
         monkeypatch.setattr(adapter, "_kick_channel", Mock())
         memory.owner = False
-        model = AsyncMock()
+        model = AsyncMock(return_value=DialogueTurnResult(ok=True, fallback=False, text="reply"))
         host.channels.run_dialogue_turn = model
         host.channels.capabilities = AsyncMock(return_value={"supports_images": False})
         async def resolve(**kwargs):
@@ -617,11 +617,19 @@ async def test_scoped_asr_overflow_delivers_one_visible_reply_without_model(tmp_
         claim = (await adapter._claim_next_batch(slug, debounced=True)).claim
         assert len(claim.items) == count
         await adapter._process_claim(claim)
-        model.assert_not_awaited()
+        while (next_claim := (await adapter._claim_next_batch(slug, debounced=True)).claim) is not None:
+            await adapter._process_claim(next_claim)
+        if count == 1:
+            model.assert_not_awaited()
+        else:
+            assert model.await_count == 2
         rows = await host.ledger.run(lambda c: c.execute("SELECT payload_json FROM channel_outbox").fetchall())
         from config.prompts.prompts_platform_input import get_platform_input_too_long_reply
         from utils.language_utils import get_global_language_full
-        assert len(rows) == 1 and json.loads(rows[0][0])["text"] == get_platform_input_too_long_reply(get_global_language_full())
+        if count == 1:
+            assert len(rows) == 1 and json.loads(rows[0][0])["text"] == get_platform_input_too_long_reply(get_global_language_full())
+        else:
+            assert len(rows) == 2 and all(json.loads(row[0])["text"] == "reply" for row in rows)
         assert await host.ledger.run(lambda c: c.execute("SELECT count(*) FROM channel_messages WHERE direction='in' AND status='done'").fetchone()[0]) == count
         assert (await adapter._claim_next_batch(slug, debounced=True)).claim is None
 
