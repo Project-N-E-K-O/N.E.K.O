@@ -1,9 +1,9 @@
-"""Voice panel entry rows: click toggles, hover grace, row surface, share check.
+"""Voice panel entry rows: click toggles, hover grace, row surface, order.
 
 The three entry rows (screen share, microphone device, playback device) open a
-subwindow on hover and toggle it on click. The screen-share row's leading check
-only shows while it can be used: during a voice call, or while a share is
-running or starting.
+subwindow on hover and toggle it on click. The screen-share row only picks a
+source: the panel has no share switch, and the row's summary follows the share
+state. The rows come first; the volumes and spatial audio follow below.
 """
 
 import pytest
@@ -11,11 +11,9 @@ from playwright.sync_api import Page
 
 from tests.frontend.voice_popover_harness import (
     APP_AUDIO_CAPTURE,
-    NEKO_UI_CSS,
     install_voice_popover_harness,
 )
 
-AVATAR_MENU_CSS = APP_AUDIO_CAPTURE.parents[1] / "css" / "neko-avatar-menu.css"
 HOVER = "var(--neko-popup-hover)"
 
 
@@ -248,191 +246,197 @@ def test_click_on_deferred_screen_panel_lists_sources_instead_of_closing(
 
 
 # ---------------------------------------------------------------------------
-# The screen-share row's leading check (the real createScreenShareToggleButton)
+# The screen-share row only picks a source: no share switch in the panel.
 
 
-def _install_share_check(page: Page) -> None:
-    source = APP_AUDIO_CAPTURE.read_text(encoding="utf-8")
-    start = source.index("// ======================== DOM 辅助 ========================")
-    end = source.index("// ======================== 游戏语音 STT Gate", start)
-    page.set_content(
-        '<button id="screenButton" hidden></button>'
-        '<button id="micButton" hidden></button>'
-        '<div class="nk-orbs-host">'
-        '<div id="row" class="neko-mic-main-action-row" '
-        'style="display:flex;width:320px;align-items:center"></div></div>'
-    )
-    page.add_style_tag(path=str(NEKO_UI_CSS))
-    page.add_style_tag(path=str(AVATAR_MENU_CSS))
-    page.add_script_tag(
-        content="""(() => {
-    'use strict';
-    window.__toasts = [];
-    window.showStatusToast = (...args) => window.__toasts.push(args);
-    window.__starts = 0;
-    window.startScreenSharing = async () => { window.__starts += 1; };
-    window.stopScreenSharing = async () => {};
-    window.isRecording = false;
-    window.t = (key) => key;
-"""
-        + source[start:end]
-        + """
-    const check = createScreenShareToggleButton({ check: true });
-    const main = document.createElement('button');
-    main.type = 'button';
-    main.dataset.nekoMicMainAction = 'screen';
-    main.style.padding = '9px 10px';
-    main.style.flex = '1 1 0%';
-    main.textContent = 'Screen';
-    document.getElementById('row').append(check, main);
-    window.__share = { check, main, sync: syncShareToggleButtons };
-})();"""
-    )
-
-
-def _check_state(page: Page) -> dict:
+def _screen_row_controls(page: Page) -> dict:
     return page.evaluate(
         """() => {
-            const { check, main } = window.__share;
-            const cs = getComputedStyle(check);
+            const t = window.__voicePopoverTest;
+            const row = t.actionRow('screen');
+            const popup = t.popup();
+            const nameLeft = (key) => Math.round(
+                t.action(key).querySelector('.neko-mic-action-text')
+                    .getBoundingClientRect().left
+            );
             return {
-                available: check.dataset.nkShareAvailable,
-                inert: check.inert,
-                ariaHidden: check.getAttribute('aria-hidden'),
-                visibility: cs.visibility,
-                width: Math.round(check.getBoundingClientRect().width),
-                namePadding: getComputedStyle(main).paddingLeft,
+                rowChildren: Array.from(row.children).map(
+                    (node) => node.dataset.nekoMicMainAction || node.tagName
+                ),
+                controlsInRow: row.querySelectorAll(
+                    'input, [role="switch"], [role="checkbox"], [aria-pressed]'
+                ).length,
+                shareSwitches: popup.querySelectorAll(
+                    '[data-neko-screen-share-action], .neko-share-toggle-btn'
+                ).length,
+                arrow: t.action('screen').lastElementChild.textContent,
+                // Its name lines up with the two device rows below.
+                nameOffsets: [nameLeft('device') - nameLeft('screen'),
+                    nameLeft('speaker-device') - nameLeft('screen')],
             };
         }"""
     )
 
 
-HIDDEN = {
-    "available": "false", "inert": True, "ariaHidden": "true",
-    "visibility": "hidden", "width": 0, "namePadding": "10px",
+NO_SHARE_SWITCH = {
+    "rowChildren": ["screen"],
+    "controlsInRow": 0,
+    "shareSwitches": 0,
+    "arrow": "\u203a",
+    "nameOffsets": [0, 0],
 }
-SHOWN = {
-    "available": "true", "inert": False, "ariaHidden": None,
-    "visibility": "visible", "width": 40, "namePadding": "0px",
-}
 
 
 @pytest.mark.frontend
-def test_share_check_follows_call_and_share_state(page: Page) -> None:
-    page.emulate_media(reduced_motion="reduce")
-    _install_share_check(page)
+def test_screen_row_has_no_share_switch_in_or_out_of_a_call(page: Page) -> None:
+    install_voice_popover_harness(page, deferred_permission=False)
+    _render(page)
+    assert _screen_row_controls(page) == NO_SHARE_SWITCH
 
-    # Not in a call: no check; the name lines up with the device rows.
-    assert _check_state(page) == HIDDEN
-
-    # The call starts: the existing mic-button / mic-lease notifications
-    # bring the check in without polling.
+    # In a call and sharing: still nothing to switch in the panel.
     page.evaluate(
-        """() => {
+        """async () => {
             window.isRecording = true;
-            document.getElementById('micButton').classList.add('active');
+            document.getElementById('screenButton').classList.add('active');
+            await window.renderFloatingMicList(window.__voicePopoverTest.popup());
         }"""
     )
-    page.wait_for_function("window.__share.check.dataset.nkShareAvailable === 'true'")
-    page.wait_for_timeout(50)
-    assert _check_state(page) == SHOWN
-
-    # Sharing, then the call ends: the check stays so the share can be stopped.
-    page.evaluate(
-        "() => document.getElementById('screenButton').classList.add('active')"
-    )
-    page.evaluate(
-        """() => {
-            window.isRecording = false;
-            document.getElementById('micButton').classList.remove('active');
-        }"""
-    )
-    page.wait_for_timeout(50)
-    assert _check_state(page) == SHOWN
-
-    # The share stops too: the check goes away.
-    page.evaluate(
-        "() => document.getElementById('screenButton').classList.remove('active')"
-    )
-    page.wait_for_function("window.__share.check.dataset.nkShareAvailable === 'false'")
-    page.wait_for_timeout(50)
-    assert _check_state(page) == HIDDEN
-
-    # A share that is still starting also keeps it.
-    page.evaluate(
-        """() => {
-            window.isScreenSharingStartPending = () => true;
-            window.__share.sync(false);
-        }"""
-    )
-    assert _check_state(page)["available"] == "true"
+    assert _screen_row_controls(page) == NO_SHARE_SWITCH
 
 
 @pytest.mark.frontend
-def test_share_check_follows_mic_lease_notification(page: Page) -> None:
-    page.emulate_media(reduced_motion="reduce")
-    _install_share_check(page)
-    # The flag flips without touching the mic button's classes; the mic lease
-    # notification that follows it is enough.
+def test_screen_row_summary_follows_share_state(page: Page) -> None:
+    install_voice_popover_harness(page, deferred_permission=False)
+    page.evaluate("() => { window.getSelectedScreenSourceLabel = () => 'Editor'; }")
+    _render(page)
+    summary = (
+        "() => window.__voicePopoverTest.action('screen')"
+        ".querySelector('.neko-mic-action-sub-label').textContent"
+    )
+    selected = "app.screenSource.selectedPrefixEditor"
+    sharing = "app.screenSource.sharingPrefixEditor"
+    assert page.evaluate(summary) == selected
+
+    # Sharing starts elsewhere (the orb's quick button, a hotkey): the hidden
+    # #screenButton turns active and the line follows without polling.
+    page.evaluate("() => document.getElementById('screenButton').classList.add('active')")
+    page.wait_for_function(f"({summary})() === {sharing!r}")
+    page.evaluate("() => document.getElementById('screenButton').classList.remove('active')")
+    page.wait_for_function(f"({summary})() === {selected!r}")
+
+    # A disposed panel stops watching.
     page.evaluate(
         """() => {
-            window.isRecording = true;
-            window.dispatchEvent(new CustomEvent('mic-lease-changed', { detail: { owner: 'core' } }));
+            const popup = window.__voicePopoverTest.popup();
+            window.__oldSummary = window.__voicePopoverTest.action('screen')
+                .querySelector('.neko-mic-action-sub-label');
+            popup.remove();
         }"""
     )
     page.wait_for_timeout(50)
-    assert _check_state(page) == SHOWN
-    page.evaluate(
-        """() => {
-            window.isRecording = false;
-            window.dispatchEvent(new CustomEvent('neko:voice-session-started'));
-        }"""
-    )
+    page.evaluate("() => document.getElementById('screenButton').classList.add('active')")
     page.wait_for_timeout(50)
-    assert _check_state(page) == HIDDEN
+    assert page.evaluate("window.__oldSummary.textContent") == selected
 
 
 @pytest.mark.frontend
-def test_share_check_appears_and_leaves_with_a_transition(page: Page) -> None:
-    _install_share_check(page)
-    # The panel has been on screen for a while (its hidden layout is computed)
-    # when a call starts.
-    page.evaluate(
-        "() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))"
-    )
-    assert _check_state(page)["width"] == 0
-    page.evaluate(
+def test_left_column_order(page: Page) -> None:
+    install_voice_popover_harness(page, deferred_permission=False)
+    _render(page)
+    order = page.evaluate(
         """() => {
-            window.isRecording = true;
-            window.__share.sync(false);
-        }"""
-    )
-    # Mid-transition the check is still on its way in.
-    mid = page.evaluate(
-        """() => new Promise((resolve) => requestAnimationFrame(() => {
-            const check = window.__share.check;
-            resolve({
-                width: check.getBoundingClientRect().width,
-                running: check.getAnimations().map((a) => a.transitionProperty).sort(),
+            const column = window.__voicePopoverTest.actionRow('screen').parentElement;
+            // The scroll hint (NekoUI.attachScrollHint) is an overlay, not a block.
+            return Array.from(column.children).filter(
+                (node) => !node.classList.contains('nk-scrollhint')
+            ).map((node) => {
+                if (node.dataset.nekoMicMainActionRow) return node.dataset.nekoMicMainActionRow;
+                if (node.classList.contains('neko-mic-panel-separator')) return '---';
+                if (node.classList.contains('neko-voice-check-block')) return 'spatial';
+                return node.className;
             });
-        }))"""
+        }"""
     )
-    assert 0 <= mid["width"] < 40
-    assert "width" in mid["running"] and "opacity" in mid["running"]
-    page.wait_for_timeout(900)
-    assert _check_state(page) == SHOWN
+    assert order == [
+        "screen", "device", "speaker-device",
+        "---",
+        "speaker-volume-container", "mic-gain-container", "mic-volume-container",
+        "---",
+        "spatial",
+    ]
 
 
 @pytest.mark.frontend
-def test_hidden_share_check_keeps_its_voice_guard(page: Page) -> None:
-    page.emulate_media(reduced_motion="reduce")
-    _install_share_check(page)
-    # Other entries (the browser panel's share button) still click the check
-    # programmatically; outside a call that keeps showing the existing toast.
-    page.evaluate("() => window.__share.check.click()")
-    page.wait_for_function("window.__toasts.length === 1")
-    assert page.evaluate("window.__toasts[0][0]") == "app.screenShareRequiresVoice"
-    assert page.evaluate("window.__starts") == 0
-    # And it is not reachable from the keyboard.
-    page.keyboard.press("Tab")
-    assert page.evaluate("document.activeElement === window.__share.main")
+@pytest.mark.parametrize("sharing", [False, True])
+def test_browser_panel_share_button_keeps_its_label(page: Page, sharing: bool) -> None:
+    install_voice_popover_harness(page, deferred_permission=False)
+    page.evaluate(
+        """async (sharing) => {
+            navigator.mediaDevices.getDisplayMedia = () => {};
+            document.getElementById('screenButton').classList.toggle('active', sharing);
+            await window.renderFloatingMicList(window.__voicePopoverTest.popup());
+        }""",
+        sharing,
+    )
+    x, y = _row_center(page, "screen")
+    page.mouse.move(x, y)
+    button = page.locator("[data-neko-browser-screen-share]")
+    button.wait_for(state="visible")
+    expected = "voiceControl.stopShare" if sharing else "buttons.screenShare"
+    assert button.inner_text().strip() == expected
+    button.click()
+    assert page.evaluate("window.__screenToggleCalls") == 1
+
+
+# ---------------------------------------------------------------------------
+# The browser panel's share button: the real toggleScreenSharingFromPanel
+
+
+def _install_share_action(page: Page) -> None:
+    source = APP_AUDIO_CAPTURE.read_text(encoding="utf-8")
+    start = source.index("// ======================== DOM 辅助 ========================")
+    end = source.index("// ======================== 游戏语音 STT Gate", start)
+    page.set_content('<button id="screenButton" hidden></button>')
+    page.add_script_tag(
+        content="""(() => {
+    'use strict';
+    window.__toasts = [];
+    window.showStatusToast = (...args) => window.__toasts.push(args);
+    window.__calls = [];
+    window.startScreenSharing = async () => { window.__calls.push('start'); };
+    window.stopScreenSharing = async () => { window.__calls.push('stop'); };
+    window.isRecording = false;
+    window.t = (key) => key;
+"""
+        + source[start:end]
+        + """
+    window.__toggle = toggleScreenSharingFromPanel;
+})();"""
+    )
+
+
+@pytest.mark.frontend
+def test_panel_share_action_keeps_its_voice_guard(page: Page) -> None:
+    _install_share_action(page)
+    # Outside a call: the existing toast, nothing starts.
+    page.evaluate("() => window.__toggle()")
+    assert page.evaluate("window.__toasts.map((args) => args[0])") == [
+        "app.screenShareRequiresVoice"
+    ]
+    assert page.evaluate("window.__calls") == []
+    # In a call it starts; while sharing it stops; a pending start is cancelled.
+    page.evaluate("() => { window.isRecording = true; return window.__toggle(); }")
+    page.evaluate(
+        """() => {
+            document.getElementById('screenButton').classList.add('active');
+            return window.__toggle();
+        }"""
+    )
+    page.evaluate(
+        """() => {
+            document.getElementById('screenButton').classList.remove('active');
+            window.isScreenSharingStartPending = () => true;
+            return window.__toggle();
+        }"""
+    )
+    assert page.evaluate("window.__calls") == ["start", "stop", "stop"]
