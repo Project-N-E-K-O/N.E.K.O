@@ -2984,6 +2984,10 @@ class PluginHost:
         # Delegate to the communication-resource manager.
         return await self.comm_manager.trigger(entry_id, args, timeout)
 
+    async def trigger_host_only(self, entry_id: str, args: dict, timeout: float) -> Any:
+        """Call a private entry on behalf of an authenticated host service."""
+        return await self.comm_manager.trigger(entry_id, args, timeout, host_only=True)
+
     async def cancel_run(self, run_id: str) -> None:
         """Propagate a run cancellation to the child process.
 

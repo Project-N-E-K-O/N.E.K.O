@@ -53,6 +53,7 @@ from nekopower.host.paths import DEFAULT_PROJECT, HostPaths
 from nekopower.host.permissions import DENIED_BY_SETTINGS, PermissionDecision, PermissionGate, SessionActionScope
 from nekopower.host.plugin_runs import PluginRunner
 from nekopower.host.preferences import PreferenceStore
+from nekopower.host.pull_requests import PullRequestProvider, PullRequestReader
 from nekopower.host.reports import CHANNEL_TASK_AGENT, Reporter
 from nekopower.host.runtimes import RUNTIME_BUILTIN, RUNTIME_DSH, Runtimes
 from nekopower.host.tree_work import PullRequestUnderReview, TreeWork
@@ -181,6 +182,8 @@ class TaskAgentManager(
         workbench: Any = None,
         on_doing: Callable[[str, str], None] | None = None,
         on_milestone: Callable[[str, str], None] | None = None,
+        pull_request_provider: PullRequestProvider | None = None,
+        pull_request_reader: PullRequestReader | None = None,
     ) -> None:
         self._meter = meter
         self._token_meter = token_meter
@@ -572,7 +575,7 @@ class TaskAgentManager(
         # a git worktree of its own is not among them.
         self._writes_in: dict[str, tuple[str, str]] = {}
         # The git worktrees members work in, and a leader's team (``tree_work.py``).
-        self._init_tree_work()
+        self._init_tree_work(pull_request_provider, pull_request_reader=pull_request_reader)
         # (One manager of worktrees for the host: its locks are its own.)
         self.families._worktrees = self.worktrees
         # What the user said to a commission while its leader was handing

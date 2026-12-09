@@ -40,8 +40,8 @@ from fastapi import FastAPI
 import config.nekopower_settings as settings
 from app.agent_server.api_console import TOKEN_HEADER, build_console_router
 from nekopower.host import _copy_trees, worktrees
-from nekopower.host._github_pull_requests import ReviewHeadChanged
 from nekopower.host.decision import Triage
+from nekopower.host.pull_requests import ReviewHeadChanged
 from nekopower.host.space import ProjectPRDelivery
 from nekopower.host.worktrees import (
     DIRECTORY_TOO_LARGE,
@@ -945,16 +945,9 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
     ])
     if repair == "one_off_denied":
         worker.turns.append([call("report", {"status": "ready", "summary": "permission denied"}), finish("tool_calls")])
-    host = make_host(
-        tmp_path / "data", None,
-        runtime_factory=scripted_runtime(lambda spec: leader if "hand_over" not in spec.disabled_tools else worker),
-        task_agent_model=fake_model, decision_llm=FakeDecisionLLM(),
-    )
-    manager = host.task_agents.worktrees
-    original_git = manager._git
     pushes: list[tuple[str, ...]] = []
     interrupt_push = False
-    created: list[tuple[str | None, PRRequest]] = []
+    created: list[tuple[str, PRRequest]] = []
     pr_url = "https://github.com/example/demo/pull/27"
 
     async def local_transport(root: Path, *args: str, **kwargs: Any) -> Any:
@@ -981,13 +974,6 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
             return worktrees._Run(1, b"", b"connection closed before receiving push status")
         return result
 
-    async def find_pr(_gh: str, _request: PRRequest, *, repo_selector: str | None = None) -> PRInfo | None:
-        return PRInfo(url=pr_url, number=27) if created else None
-
-    async def create_pr(_gh: str, request: PRRequest, *, repo_selector: str | None = None) -> PRInfo:
-        created.append((repo_selector, request))
-        return PRInfo(url=pr_url, number=27)
-
     remote_pr_state = "draft"
     failed_head = ""
     head_override = ""
@@ -998,31 +984,52 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
     review_unavailable = False
     review_head_changed = False
 
-    async def read_pr_status(url: str) -> dict[str, Any]:
-        assert url == pr_url
-        branch = created[0][1].branch
-        head = head_override or _git(bare, "rev-parse", f"refs/heads/{branch}").strip()
-        return {
-            "url": url, "number": 27, "state": remote_pr_state,
-            "checks": "checksFailed" if head == failed_head and repair not in ("review_feedback", "auto_review") else "checksPending",
-            "auto_repair_checks_failed": repairable_ci and head == failed_head,
-            "review": None,
-            "head": {"repository": "github.com/example/demo", "branch": branch, "base_branch": "develop", "commit": head},
-        }
+    class FakePullRequests:
+        async def find(self, repository: str, request: PRRequest) -> PRInfo | None:
+            assert repository == "github.com/example/demo"
+            assert request.base_branch == "develop"
+            return PRInfo(url=pr_url, number=27) if created else None
+
+        async def create(self, repository: str, request: PRRequest) -> PRInfo:
+            created.append((repository, request))
+            return PRInfo(url=pr_url, number=27)
+
+        async def status(self, url: str) -> dict[str, Any]:
+            assert url == pr_url
+            branch = created[0][1].branch
+            head = head_override or _git(bare, "rev-parse", f"refs/heads/{branch}").strip()
+            checks_failed = head == failed_head and repair not in ("review_feedback", "auto_review")
+            return {
+                "url": url, "number": 27, "state": remote_pr_state,
+                "checks": "checksFailed" if checks_failed else "checksPending",
+                "auto_repair_checks_failed": repairable_ci and head == failed_head,
+                "review": None,
+                "head": {"repository": "github.com/example/demo", "branch": branch, "base_branch": "develop", "commit": head},
+            }
+
+        async def review_feedback(self, url: str, head: str, *, trusted_only: bool = False) -> tuple[str, ...] | None:
+            assert url == pr_url
+            if review_unavailable:
+                return None
+            if review_head_changed:
+                raise ReviewHeadChanged
+            return (feedback_url,) if review_open and head == failed_head and (trusted_review or not trusted_only) else ()
+
+    provider = FakePullRequests()
+    host = make_host(
+        tmp_path / "data", None,
+        runtime_factory=scripted_runtime(lambda spec: leader if "hand_over" not in spec.disabled_tools else worker),
+        task_agent_model=fake_model, decision_llm=FakeDecisionLLM(),
+        pull_request_provider=provider,
+    )
+    manager = host.task_agents.worktrees
+    original_git = manager._git
+
+    async def unexpected_gh(*_args: Any, **_kwargs: Any) -> None:
+        pytest.fail("the injected pull-request provider should handle this operation")
 
     monkeypatch.setattr(manager, "_git", local_transport)
-    monkeypatch.setattr(manager, "_find_existing_pr_with_gh", find_pr)
-    monkeypatch.setattr(manager, "_create_pr_with_gh", create_pr)
-    async def read_feedback(url: str, head: str, *, trusted_only: bool = False) -> tuple[str, ...] | None:
-        assert url == pr_url
-        if review_unavailable:
-            return None
-        if review_head_changed:
-            raise ReviewHeadChanged
-        return (feedback_url,) if review_open and head == failed_head and (trusted_review or not trusted_only) else ()
-
-    monkeypatch.setattr(manager, "pull_request_status", read_pr_status)
-    monkeypatch.setattr(manager, "pull_request_review_feedback", read_feedback)
+    monkeypatch.setattr(manager, "_run_gh", unexpected_gh)
     token = "test-console-token"
     headers = {TOKEN_HEADER: token}
     app = FastAPI()
@@ -1395,7 +1402,7 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
                     async def held_feedback(url: str, head: str, *, trusted_only: bool = False) -> tuple[str, ...] | None:
                         reading.set()
                         await release_read.wait()
-                        return await read_feedback(url, head, trusted_only=trusted_only)
+                        return await provider.review_feedback(url, head, trusted_only=trusted_only)
 
                     with monkeypatch.context() as before_activation:
                         before_activation.setattr(manager, "pull_request_review_feedback", held_feedback)

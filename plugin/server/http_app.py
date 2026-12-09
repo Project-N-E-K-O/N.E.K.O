@@ -51,6 +51,7 @@ from plugin.server.routes import (
 )
 from plugin.server.application.plugins import capability_analysis_service
 from plugin.server.routes.frontend import mount_static_files
+from plugin.server.routes.github_pr import router as github_pr_router
 from plugin.server.routes.security import router as security_router
 from plugin.server.routes.plugin_projects import router as plugin_projects_router
 
@@ -427,6 +428,7 @@ def build_plugin_server_app(
 
     app.include_router(plugin_audit_router)
     app.include_router(runs_router)
+    app.include_router(github_pr_router)
     app.include_router(messages_router)
     app.include_router(metrics_router)
     app.include_router(config_router)

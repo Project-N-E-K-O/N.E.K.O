@@ -57,7 +57,6 @@ from pathlib import Path
 from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
-from nekopower.host._github_pull_requests import ReviewHeadChanged, open_pr_head
 from nekopower.host.ledger import (
     ACTIVE_STATUSES,
     ENDED_STATUSES,
@@ -72,6 +71,7 @@ from nekopower.host.ledger import (
 )
 from nekopower.host.paths import is_stray_scope, same_directory
 from nekopower.host.permissions import OPEN_SESSION
+from nekopower.host.pull_requests import PullRequestProvider, PullRequestReader, ReviewHeadChanged, open_pr_head
 
 if TYPE_CHECKING:
     from nekopower.host.space import ProjectPRDelivery
@@ -381,12 +381,17 @@ class PullRequestUnderReview(Exception):
 class TreeWork:
     """What ``TaskAgentManager`` does about git worktrees and teams; see the module docstring."""
 
-    def _init_tree_work(self) -> None:
+    def _init_tree_work(
+        self, pull_request_provider: PullRequestProvider | None = None, *,
+        pull_request_reader: PullRequestReader | None = None,
+    ) -> None:
         from nekopower.host.landing_settings import LandingStore
         from nekopower.host.worktrees import WorktreeManager
 
         # The one that makes and lands worktrees for this host: its locks are its own.
-        self.worktrees: Any = WorktreeManager()
+        self.worktrees: Any = WorktreeManager(
+            pull_request_provider=pull_request_provider, pull_request_reader=pull_request_reader,
+        )
         # What the user set about landing (``landing_settings.py``).
         self.landing = LandingStore(self._paths.landing_json)
         # Handles of the worktrees this process made or found again, by id.

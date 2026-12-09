@@ -286,10 +286,10 @@ async def test_the_last_github_delivery_still_has_a_status_after_the_worktree_is
         "url": url, "number": 42, "state": "merged", "checks": "checksPassed", "review": "approved",
     }
 
-    from nekopower.host.worktrees import WorktreeError
+    from nekopower.host.pull_requests import PullRequestError
 
     async def github_unavailable(*args, **kwargs):
-        raise WorktreeError("gh failed")
+        raise PullRequestError("gh failed")
 
     monkeypatch.setattr(console.host.task_agents.worktrees, "_run_gh", github_unavailable)
     assert (await console.get(path)).json()["pull_request"] == {

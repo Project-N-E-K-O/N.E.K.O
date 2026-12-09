@@ -109,6 +109,7 @@ from nekopower.host.delivery import ManagedDelivery
 from nekopower.host.permissions import PermissionGate, PermissionStore
 from nekopower.host.plugin_dev import Workbench
 from nekopower.host.plugin_runs import ClientFactory, PluginCatalog, PluginRunner
+from nekopower.host.pull_requests import PullRequestProvider, PullRequestReader
 from nekopower.host.preferences import PreferenceStore
 from nekopower.host.reports import CHANNEL_PLUGIN, CHANNEL_TASK_AGENT, Reporter
 from nekopower.host.short_descriptions import ShortDescriptions
@@ -207,6 +208,8 @@ class NekoPowerHost:
         downlink_pusher: DownlinkPusher | None = None,
         channel_prefilter: PrefilterFn | None = None,
         default_lanlan_provider: DefaultLanlanProvider | None = None,
+        pull_request_provider: PullRequestProvider | None = None,
+        pull_request_reader: PullRequestReader | None = None,
     ) -> None:
         self.paths = HostPaths(root)
         # What she and the user said lately, from which a commission that
@@ -306,6 +309,8 @@ class NekoPowerHost:
             workbench=self.workbench,
             on_doing=on_doing,
             on_milestone=on_milestone,
+            pull_request_provider=pull_request_provider,
+            pull_request_reader=pull_request_reader,
         )
         # How much the work on one commission may use before the user is
         # asked, where the user set a number of their own (``usage_limit.py``).

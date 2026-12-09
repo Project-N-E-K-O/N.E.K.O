@@ -465,6 +465,7 @@ class EntryExecutor:
         timeout: Any = UNSET_TIMEOUT,
         deadline: float | None = None,
         registered_only: bool = False,
+        host_only: bool = False,
     ) -> object:
         if not isinstance(args, dict) or not event_id:
             raise PluginExecutionError(
@@ -480,6 +481,10 @@ class EntryExecutor:
         label = f"{event_type}.{event_id}"
         # Resolved with the handler, not re-read after it returns.
         entry_meta = self._call_meta(event_type, event_id, method)
+        metadata = getattr(entry_meta, "metadata", None)
+        private = isinstance(metadata, Mapping) and metadata.get("host_only") is True
+        if private != host_only:
+            raise PluginEntryNotFoundError(self.plugin_id, event_id)
         budget = self._timeout(entry_meta, timeout)
         budget = remaining_budget(budget, deadline)
         if budget is not None and budget <= 0:
@@ -582,6 +587,7 @@ async def execute_entry_command(
                 timeout=message.get("timeout", UNSET_TIMEOUT),
                 deadline=deadline,
                 registered_only=message.get("type") == "TRIGGER_CUSTOM",
+                host_only=message.get("type") == "TRIGGER" and message.get("host_only") is True,
             )
         reply["success"] = True
     except asyncio.CancelledError:

@@ -1638,8 +1638,11 @@ def mount_nekopower_host(change_token: Optional[Callable[[], Any]] = None) -> No
                 return ""
             return her_name.strip() if isinstance(her_name, str) else ""
 
+        from app.agent_server.github_pr_plugin import GitHubPluginReader
+
         mount.configure(
             enabled=nekopower_on,
+            pull_request_reader=GitHubPluginReader(_plugins_enabled),
             plugins_enabled=_plugins_enabled,
             change_token=change_token,
             builtins=provider,

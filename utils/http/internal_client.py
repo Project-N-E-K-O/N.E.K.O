@@ -180,12 +180,13 @@ def _should_attach_internal_service_proof(
     request: httpx.Request,
     *,
     extra_trusted_ports: frozenset[int] = frozenset(),
+    sign_in_local_mode: bool = False,
 ) -> bool:
-    """Return True when a request targets a trusted loopback internal service under proxy/remote mode."""
+    """Check whether the request targets a trusted loopback service and should be signed."""
     from utils.deployment import is_behind_proxy, is_remote_backend_deployment
     from utils.instance_access import INTERNAL_SERVICE_HEADER
 
-    if not (is_behind_proxy() or is_remote_backend_deployment()):
+    if not (sign_in_local_mode or is_behind_proxy() or is_remote_backend_deployment()):
         return False
     if INTERNAL_SERVICE_HEADER in request.headers:
         return False
@@ -211,9 +212,12 @@ async def attach_internal_service_proof(
     request: httpx.Request,
     *,
     extra_trusted_ports: frozenset[int] = frozenset(),
+    sign_in_local_mode: bool = False,
 ) -> None:
-    """Attach port-bound signed internal-service header on loopback hops when proxy/remote mode is active."""
-    if not _should_attach_internal_service_proof(request, extra_trusted_ports=extra_trusted_ports):
+    """Sign a trusted loopback hop, optionally for routes requiring proof in local mode."""
+    if not _should_attach_internal_service_proof(
+        request, extra_trusted_ports=extra_trusted_ports, sign_in_local_mode=sign_in_local_mode,
+    ):
         return
     from filelock import Timeout as FileLockTimeout
     from utils.instance_access import INTERNAL_SERVICE_HEADER, instance_key, internal_service_proof

@@ -363,10 +363,12 @@ class PluginCommunicationResourceManager:
             self._send_command_and_wait_local(req_id, msg, timeout, error_context)
         )
 
-    async def trigger(self, entry_id: str, args: dict, timeout: float | None = PLUGIN_TRIGGER_TIMEOUT) -> Any:
+    async def trigger(
+        self, entry_id: str, args: dict, timeout: float | None = PLUGIN_TRIGGER_TIMEOUT, *, host_only: bool = False,
+    ) -> Any:
         # Read the call site's link on its own loop, then pass it explicitly.
         return await self._run_on_owner_loop(
-            self._trigger_local(entry_id, args, timeout, call_link=current_delivery_link())
+            self._trigger_local(entry_id, args, timeout, call_link=current_delivery_link(), host_only=host_only)
         )
 
     async def _trigger_local(
@@ -376,6 +378,7 @@ class PluginCommunicationResourceManager:
         timeout: float | None = PLUGIN_TRIGGER_TIMEOUT,
         *,
         call_link: CallLink | None = None,
+        host_only: bool = False,
     ) -> Any:
         req_id = str(uuid.uuid4())
         self.logger.debug(
@@ -383,6 +386,8 @@ class PluginCommunicationResourceManager:
             self.plugin_id, entry_id, req_id,
         )
         msg = {"type": "TRIGGER", "req_id": req_id, "entry_id": entry_id, "args": args, "timeout": timeout}
+        if host_only:
+            msg["host_only"] = True
         return await self._send_delivery(
             req_id, msg, timeout, f"entry {entry_id}",
             event_type="plugin_entry", event_id=entry_id, call_link=call_link,

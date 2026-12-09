@@ -467,6 +467,11 @@ def _internal_service_identity(request: Request, key: str) -> str | None:
     )
 
 
+def verify_internal_service_request(request: Request) -> bool:
+    """Require a signed internal hop even when native loopback bypasses the login guard."""
+    return bool(request.headers.get(INTERNAL_SERVICE_HEADER)) and _internal_service_identity(request, instance_key()) == "internal"
+
+
 def _market_internal_identity(request: Request, key: str) -> str | None:
     path = request.url.path
     if path != "/market" and not path.startswith("/market/"):

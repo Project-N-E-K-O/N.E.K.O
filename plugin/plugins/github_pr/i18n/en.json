@@ -1,0 +1,4 @@
+{
+  "plugin.name": "GitHub PR",
+  "plugin.description": "Read pull request, CI, and review status from GitHub."
+}

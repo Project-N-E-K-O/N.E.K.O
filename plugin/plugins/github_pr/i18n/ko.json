@@ -1,0 +1,4 @@
+{
+  "plugin.name": "GitHub PR",
+  "plugin.description": "GitHub PR, CI 및 리뷰 상태를 읽습니다."
+}
