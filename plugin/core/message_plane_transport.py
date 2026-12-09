@@ -17,6 +17,8 @@ try:
 except Exception:  # pragma: no cover
     pass
 
+from plugin.utils.rpc_error import format_rpc_error
+
 
 class MessagePlaneRpcClient:
     def __init__(self, *, plugin_id: str, endpoint: str) -> None:
@@ -418,21 +420,3 @@ class MessagePlaneRpcClient:
                 received.add(resp_id)
         
         return responses
-
-
-def format_rpc_error(err: Any) -> str:
-    if err is None:
-        return "message_plane error"
-    if isinstance(err, str):
-        return err
-    if isinstance(err, dict):
-        code = err.get("code")
-        msg = err.get("message")
-        if isinstance(code, str) and isinstance(msg, str):
-            return f"{code}: {msg}" if code else msg
-        if isinstance(msg, str):
-            return msg
-    try:
-        return str(err)
-    except Exception:
-        return "message_plane error"

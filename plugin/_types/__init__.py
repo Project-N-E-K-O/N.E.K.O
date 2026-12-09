@@ -12,8 +12,6 @@ Usage:
         PluginError, PluginNotFoundError, PluginTimeoutError,
         # Events
         EventMeta, EventHandler, EventType, EVENT_META_ATTR,
-        # Protocol
-        PluginContextProtocol,
         # Models
         PluginMeta, PluginAuthor, PluginDependency,
         # Version
@@ -57,11 +55,6 @@ from .events import (
     EventType,
     EventMeta,
     EventHandler,
-)
-
-# Protocol
-from .protocols import (
-    PluginContextProtocol,
 )
 
 # Models
@@ -129,8 +122,6 @@ __all__ = [
     "EventType",
     "EventMeta",
     "EventHandler",
-    # Protocol
-    "PluginContextProtocol",
     # Models
     "RunStatus",
     "RunCreateRequest",

@@ -234,9 +234,7 @@ class GlobalState:
         self.plugins: Dict[str, Dict[str, Any]] = {}
         self.plugin_instances: Dict[str, Any] = {}
         self.event_handlers: Dict[str, EventHandler] = {}
-        self.plugin_status: Dict[str, Dict[str, Any]] = {}
         self.plugin_hosts: Dict[str, Any] = {}
-        self.plugin_status_lock = threading.Lock()
         
         # Replace mutexes with reader/writer locks for concurrent reads.
         self._plugins_rwlock = RWLock()

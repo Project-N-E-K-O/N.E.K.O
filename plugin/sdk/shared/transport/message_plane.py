@@ -22,6 +22,7 @@ except Exception:  # pragma: no cover
 from plugin.sdk.shared.core.types import JsonObject, JsonValue, PluginContextProtocol
 from plugin.sdk.shared.models import Err, Ok, Result
 from plugin.sdk.shared.models.exceptions import CapabilityUnavailableError, InvalidArgumentError, SdkError, TransportError
+from plugin.utils.rpc_error import format_rpc_error
 
 MessagePlaneFacadeError = InvalidArgumentError | TransportError
 
@@ -337,24 +338,6 @@ class MessagePlaneRpcClient:
             args_obj = args if isinstance(args, dict) else {}
             results.append(await self.request(op=op, args=args_obj, timeout=timeout))
         return results
-
-
-def format_rpc_error(err: Any) -> str:
-    if err is None:
-        return "message_plane error"
-    if isinstance(err, str):
-        return err
-    if isinstance(err, dict):
-        code = err.get("code")
-        msg = err.get("message")
-        if isinstance(code, str) and isinstance(msg, str):
-            return f"{code}: {msg}" if code else msg
-        if isinstance(msg, str):
-            return msg
-    try:
-        return str(err)
-    except Exception:
-        return "message_plane error"
 
 
 _OK_NONE = Ok(None)
