@@ -37,6 +37,7 @@ from services.chat_sync.scheduler import ChatSyncScheduler, now_ms
 from services.chat_sync.trace import get_trace, route_class
 from services.chat_sync.profile_sync import DesktopProfileAdapter, DesktopProfileSync
 from utils import community_session as _community_session
+from utils.asyncio_executor import to_thread_through_cancellation
 
 
 SessionProvider = Callable[[], Awaitable[dict]]
@@ -1616,7 +1617,7 @@ class DesktopChatSyncRuntime:
                 async with character_config_mutation_lock:
                     characters = await config.aload_characters()
                     changed = stage_first_read(characters, character_uid, owner, bool(binding and binding["enabled"]))
-                    binding = await asyncio.to_thread(self._activate, *activate_args,
+                    binding = await to_thread_through_cancellation(self._activate, *activate_args,
                         save_consent=(lambda: config.save_characters(characters)) if changed else None)
             await self._recover_originals()
             self.wake_scheduler()

@@ -321,6 +321,68 @@ async def test_cancelled_binding_retains_only_possible_delivery(tmp_path, monkey
         await runtime.close()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('save_fails', [False, True], ids=['saved', 'save-failed'])
+async def test_cancelled_activation_finishes_before_a_profile_edit(tmp_path, save_fails):
+    from utils.character_memory import character_config_mutation_lock
+
+    runtime, _, _ = setup_runtime(tmp_path)
+    path = tmp_path / 'characters.json'
+    path.write_text(json.dumps({'猫娘': {'Neko': {'_reserved': {'character_uid': UID}}}}))
+    loop = asyncio.get_running_loop()
+    saving, editing = asyncio.Event(), asyncio.Event()
+    resume, finished = threading.Event(), threading.Event()
+
+    def save_consent(snapshot):
+        loop.call_soon_threadsafe(saving.set)
+        try:
+            assert resume.wait(5)
+            if save_fails:
+                raise OSError('synthetic save failure')
+            path.write_text(json.dumps(snapshot))
+        finally:
+            finished.set()
+
+    config = SimpleNamespace(aload_characters=AsyncMock(side_effect=lambda: json.loads(path.read_text())),
+                             save_characters=save_consent)
+    runtime.profiles.adapter = SimpleNamespace(config=config)
+
+    async def edit_profile():
+        editing.set()
+        async with character_config_mutation_lock:
+            snapshot = await config.aload_characters()
+            snapshot['主人'] = {'name': 'Changed'}
+            path.write_text(json.dumps(snapshot))
+
+    try:
+        await runtime.configure('https://sync.test')
+        enabling = asyncio.create_task(runtime.enable(UID, 'Neko'))
+        await asyncio.wait_for(saving.wait(), 5)
+        enabling.cancel('first cancellation')
+        await asyncio.sleep(0)
+        enabling.cancel('second cancellation')
+        await asyncio.sleep(0)
+        edit = asyncio.create_task(edit_profile())
+        await asyncio.wait_for(editing.wait(), 5)
+        edit_was_blocked = not edit.done()
+        resume.set()
+        with pytest.raises(asyncio.CancelledError, match='first cancellation'):
+            await enabling
+        await edit
+        assert await asyncio.to_thread(finished.wait, 5)
+        saved = json.loads(path.read_text())
+        assert saved['主人'] == {'name': 'Changed'}
+        assert edit_was_blocked
+        with closing(sqlite3.connect(runtime.state.path)) as reader:
+            enabled, = reader.execute('SELECT enabled FROM sync_bindings WHERE character_uid=?', (UID,)).fetchone()
+            assert bool(enabled) == (not save_fails)
+        reserved = saved['猫娘']['Neko']['_reserved']
+        assert bool(reserved.get('profile_sharing_receipt', {}).get('awaitingFirstRead')) == (not save_fails)
+    finally:
+        resume.set()
+        await runtime.close()
+
+
 @pytest.mark.parametrize(('generation', 'binding_id', 'old_marker'), [(1, None, None), (1, None, 0), (2, None, None), (2, 'existing', None)])
 def test_legacy_binding_history_protects_uncertain_rows_before_and_after_upgrade(tmp_path, generation, binding_id, old_marker):
     from services.chat_sync.runtime import DesktopSyncState
