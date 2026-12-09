@@ -22,12 +22,14 @@ _PENDING = {"PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "REQUESTED", "WAITIN
 _AUTO_REPAIR_FAILURES = {"FAILURE", "ERROR", "STARTUP_FAILURE", "TIMED_OUT"}
 _REVIEW_FRAGMENT = re.compile(r"(?:discussion_r|pullrequestreview-)[1-9][0-9]*", re.ASCII)
 _PUBLISHED_REVIEW = {"APPROVED", "CHANGES_REQUESTED", "COMMENTED"}
+_TRUSTED_REVIEW_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
+_TRUSTED_REVIEW_BOTS = {"coderabbitai", "chatgpt-codex-connector"}
 _MAX_FEEDBACK_LINKS = 8
 _REVIEW_COMMENT_FIELDS = """
 fragment ReviewThreadComments on PullRequestReviewCommentConnection {
   pageInfo { hasPreviousPage startCursor }
   nodes {
-    url author { login } replyTo { id }
+    url authorAssociation author { login __typename } replyTo { id }
     pullRequestReview { state submittedAt commit { oid } }
   }
 }
@@ -40,7 +42,7 @@ query($owner: String!, $repo: String!, $number: Int!,
       state isCrossRepository headRefOid author { login }
       latestOpinionatedReviews(last: 50, before: $reviewBefore) @include(if: $reviews) {
         pageInfo { hasPreviousPage startCursor }
-        nodes { state url commit { oid } }
+        nodes { state url commit { oid } authorAssociation author { login __typename } }
       }
       reviewThreads(last: 50, before: $threadBefore) @include(if: $threads) {
         pageInfo { hasPreviousPage startCursor }
@@ -173,7 +175,17 @@ def _previous_page(connection: dict[str, Any], seen: set[str]) -> str | None:
     return cursor
 
 
-def _thread_feedback(thread: dict[str, Any], head: str, author: str, base_url: str) -> str | None:
+def _trusted_reviewer(feedback: dict[str, Any]) -> bool:
+    actor = feedback.get("author") or {}
+    if actor.get("__typename") == "Bot":
+        login = (actor.get("login") or "").casefold().removesuffix("[bot]")
+        return login in _TRUSTED_REVIEW_BOTS
+    return actor.get("__typename") == "User" and feedback.get("authorAssociation") in _TRUSTED_REVIEW_ASSOCIATIONS
+
+
+def _thread_feedback(
+    thread: dict[str, Any], head: str, author: str, base_url: str, *, trusted_only: bool,
+) -> str | None:
     for comment in reversed(thread["comments"]["nodes"]):
         review = comment["pullRequestReview"]
         if (
@@ -186,6 +198,8 @@ def _thread_feedback(thread: dict[str, Any], head: str, author: str, base_url: s
         login = ((comment["author"] or {}).get("login") or "").casefold()
         if comment["replyTo"] is not None and (not login or login == author):
             continue
+        if trusted_only and not _trusted_reviewer(comment):
+            continue
         link = _feedback_link(comment["url"], base_url)
         if link is not None:
             return link
@@ -193,7 +207,7 @@ def _thread_feedback(thread: dict[str, Any], head: str, author: str, base_url: s
 
 
 async def read_review_feedback(
-    url: str, head: str, run: Callable[[list[str]], Awaitable[tuple[int, bytes, bytes]]],
+    url: str, head: str, run: Callable[[list[str]], Awaitable[tuple[int, bytes, bytes]]], *, trusted_only: bool = False,
 ) -> tuple[str, ...] | None:
     """Read explicit change requests and unresolved discussions, without review text.
 
@@ -229,7 +243,7 @@ async def read_review_feedback(
         thread_id = thread["id"]
         seen: set[str] = set()
         while thread and thread["isResolved"] is False and thread["isOutdated"] is False:
-            link = _thread_feedback(thread, head, author, base_url)
+            link = _thread_feedback(thread, head, author, base_url, trusted_only=trusted_only)
             if link is not None:
                 return link
             before = _previous_page(thread["comments"], seen)
@@ -256,7 +270,10 @@ async def read_review_feedback(
             if "reviewBefore" in pending:
                 reviews = pr["latestOpinionatedReviews"]
                 for review in reviews["nodes"]:
-                    if review["state"] == "CHANGES_REQUESTED" and (review["commit"] or {}).get("oid") == head:
+                    if (
+                        review["state"] == "CHANGES_REQUESTED" and (review["commit"] or {}).get("oid") == head
+                        and (not trusted_only or _trusted_reviewer(review))
+                    ):
                         link = _feedback_link(review["url"], base_url)
                         if link is not None:
                             links[link] = None

@@ -116,6 +116,7 @@ from nekopower.host.space import TaskAgentSpace
 from nekopower.host.space_keeper import SpaceKeeper
 from nekopower.host.storage import StorageManager
 from nekopower.host.task_brain import ProgressListener, QueryAnswer, Receipt, TaskBrain, TurnCheck
+from nekopower.host.tree_work import PRRepairGuard
 from nekopower.host.usage_limit import UsageLimitStore
 from nekopower.host.wakes import SessionWakes
 
@@ -2940,9 +2941,8 @@ class NekoPowerHost:
             and (self._task_agents_enabled is None or self._task_agents_enabled())
         )
 
-    def _pr_repair_guard(self) -> Callable[[], bool]:
-        not_stopped = self.wakes.stop_guard()
-        return lambda: not_stopped() and self._pr_repair_wanted()
+    def _pr_repair_guard(self) -> PRRepairGuard:
+        return PRRepairGuard(self._pr_repair_wanted, self.wakes.stop_guard())
 
     async def set_worktree_pr_auto_repair(self, tree_id: str, enabled: bool) -> None:
         """Set whether GitHub can wake the familiar for this pull request."""
@@ -2952,10 +2952,10 @@ class NekoPowerHost:
     async def repair_worktree_pr(self, tree_id: str) -> None:
         """Resume the familiar whose delivered PR has failing checks or review feedback."""
         self._first_use()
-        still_wanted = self._pr_repair_guard()
-        if not still_wanted():
+        guard = self._pr_repair_guard()
+        if not guard.wanted():
             raise ValueError("pr_repair_unavailable")
-        await self.task_agents.repair_pr(tree_id, still_wanted=still_wanted)
+        await self.task_agents.repair_pr(tree_id, guard=guard)
 
     async def latest_worktree_pull_request(self, session_id: str) -> dict[str, Any] | None:
         """Read the latest PR delivered by a familiar, using its persisted landing event."""

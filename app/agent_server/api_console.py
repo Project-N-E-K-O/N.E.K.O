@@ -1663,9 +1663,11 @@ def build_console_router(
         return {"success": True, **landed}
 
     @router.post("/worktrees/{tree_id}/auto-repair-pr")
-    async def set_worktree_pr_auto_repair(tree_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    async def set_worktree_pr_auto_repair(
+        tree_id: str, payload: dict[str, Any] | None = Body(default=None),
+    ) -> dict[str, Any]:
         """Set whether GitHub can resume a familiar in this worktree."""
-        enabled = payload.get("enabled")
+        enabled = (payload or {}).get("enabled")
         if not isinstance(enabled, bool):
             raise _refuse(400, "bad_pr_auto_repair")
         host = await get_host()
