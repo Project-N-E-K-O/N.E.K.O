@@ -709,7 +709,10 @@ onUnmounted(() => {
   min-width: max-content;
 }
 
-.knowledge-tabs :deep(.el-tabs__item) {
+.knowledge-tabs :deep(.el-tabs__item),
+.knowledge-tabs :deep(.el-tabs__nav .el-tabs__item.is-top),
+.knowledge-tabs :deep(.el-tabs__nav .el-tabs__item.is-top:nth-child(2)),
+.knowledge-tabs :deep(.el-tabs__nav .el-tabs__item.is-top:last-child) {
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -789,7 +792,10 @@ onUnmounted(() => {
     gap: var(--nk-s-3);
   }
 
-  .knowledge-tabs :deep(.el-tabs__item) {
+  .knowledge-tabs :deep(.el-tabs__item),
+  .knowledge-tabs :deep(.el-tabs__nav .el-tabs__item.is-top),
+  .knowledge-tabs :deep(.el-tabs__nav .el-tabs__item.is-top:nth-child(2)),
+  .knowledge-tabs :deep(.el-tabs__nav .el-tabs__item.is-top:last-child) {
     height: 36px;
     padding: 0 var(--nk-s-3);
   }
