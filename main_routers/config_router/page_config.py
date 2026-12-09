@@ -384,7 +384,9 @@ async def get_page_config(response: Response, lanlan_name: str = "", model_boot:
             # binding comes from the same registry that supplied the revision.
             # Looking up the name again can resolve a different profile after
             # a delete or rename reuses it, even when the asset is not a fallback.
-            model_response = await resolve_live2d_model_snapshot(target_name, live2d_item_id, {
+            # Page loads restore the saved model. An explicit item ID would select
+            # the workshop item's declared default even if this role uses another entry.
+            model_response = await resolve_live2d_model_snapshot(target_name, '', {
                 '当前猫娘': her_name, '猫娘': lanlan_basic_config,
             })
             model_json = json.loads(model_response.body.decode('utf-8'))

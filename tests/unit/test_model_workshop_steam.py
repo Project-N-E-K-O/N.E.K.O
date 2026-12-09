@@ -233,12 +233,10 @@ def test_declared_legacy_vrm_path_recovers_only_a_real_candidate(tmp_path):
     assert declared_entry(tmp_path, entries) is None
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("explicit_id", [ITEM, ""])
-async def test_snapshot_uses_declared_live2d_even_when_absent_from_catalog(installed, monkeypatch, explicit_id):
+@pytest.fixture
+def multi_model_item(installed, monkeypatch):
     from main_routers.characters_router import live2d_models as models
     from utils import frontend_utils
-    from urllib.parse import quote
     folder = installed("live2d")
     entry = "测试 model/Avatar.model3.json"
     (folder / "root.model3.json").write_text("{}")
@@ -250,11 +248,40 @@ async def test_snapshot_uses_declared_live2d_even_when_absent_from_catalog(insta
     ])
     from main_routers import workshop_router
     monkeypatch.setattr(workshop_router, "get_subscribed_workshop_items", AsyncMock(return_value={}))
+    return entry
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("explicit_id", [ITEM, ""])
+async def test_snapshot_uses_declared_live2d_even_when_absent_from_catalog(multi_model_item, explicit_id):
+    from main_routers.characters_router import live2d_models as models
+    from urllib.parse import quote
+    entry = multi_model_item
     profile = {"_reserved": {"avatar": {"asset_source": "steam_workshop", "asset_source_id": ITEM,
                                        "live2d": {"model_path": entry}}}}
     response = await models.resolve_live2d_model_snapshot(NAME, explicit_id, {"猫娘": {NAME: profile}})
     data = json.loads(response.body)
     assert data["success"] and data["model_info"]["path"] == f"/workshop/{ITEM}/" + quote(entry)
+
+
+@pytest.mark.asyncio
+async def test_page_boot_restores_saved_model_when_item_declares_another(multi_model_item, monkeypatch):
+    from main_routers.config_router import page_config
+    from main_routers.characters_router import live2d_models
+    from urllib.parse import quote
+
+    profile = {"_reserved": {"avatar": {"asset_source": "steam_workshop", "asset_source_id": ITEM,
+                                       "live2d": {"model_path": "root.model3.json"}}}}
+    profiles = {NAME: profile}
+    snapshot = (("master", NAME, {}, profiles), NAME, 1, 0)
+    monkeypatch.setattr(page_config, "get_config_manager", lambda: SimpleNamespace())
+    monkeypatch.setattr(page_config, "read_current_catgirl_snapshot", AsyncMock(return_value=snapshot))
+
+    page = await page_config.get_page_config(SimpleNamespace(headers={}), model_boot=True)
+    assert page["success"] and page["model_path"] == f"/workshop/{ITEM}/root.model3.json"
+
+    selected = await live2d_models.resolve_live2d_model_snapshot(NAME, ITEM, {"猫娘": profiles})
+    assert json.loads(selected.body)["model_info"]["path"] == f"/workshop/{ITEM}/" + quote(multi_model_item)
 
 
 def test_missing_install_directory_reports_changed(installed):
