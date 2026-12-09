@@ -4137,7 +4137,8 @@ function CompactChatApp({
   }, []);
 
   // ── 发出去以后：你的字往上淡出，她这一行直接出三个点（她上一句不回来），然后她的回复逐字出现 ──
-  const [compactAwaitingReply, setCompactAwaitingReply] = useState<{ baselineTurn: string; since: number } | null>(null);
+  // settled：等不到了（超时、这一轮她没出声就结束）——三个点收掉，但发送前那一轮的旧话照样不回来，换了新的一轮才清掉
+  const [compactAwaitingReply, setCompactAwaitingReply] = useState<{ baselineTurn: string; since: number; settled?: boolean } | null>(null);
   const [compactAfterSend, setCompactAfterSend] = useState(false);
   const compactAfterSendTimerRef = useRef<number | null>(null);
   // awaitReply: false 的（比如小游戏邀请的接受、拒绝）不是发出一句话：只挡误触，不出三个点等她回
@@ -4176,24 +4177,30 @@ function CompactChatApp({
   useEffect(() => () => {
     if (compactAfterSendTimerRef.current !== null) window.clearTimeout(compactAfterSendTimerRef.current);
   }, []);
-  // 她开口了（新的一轮有字了）就不再是三个点
+  // 她开口了（新的一轮有字了）就不再是三个点；已经停了的等待，换了新的一轮就不用再藏旧话
   useEffect(() => {
-    if (!compactAwaitingReply || !compactMessagePreview || !compactPreviewDisplayText) return;
+    if (!compactAwaitingReply || !compactMessagePreview) return;
     if ((compactMessagePreview.turnStartId || '') === compactAwaitingReply.baselineTurn) return;
-    if (!compactMessagePreview.isStreaming && !compactMessagePreview.isRichCompanion) return;
+    if (!compactAwaitingReply.settled) {
+      if (!compactPreviewDisplayText) return;
+      if (!compactMessagePreview.isStreaming && !compactMessagePreview.isRichCompanion) return;
+    }
     setCompactAwaitingReply(null);
   }, [
     compactAwaitingReply,
     compactMessagePreview,
     compactPreviewDisplayText,
   ]);
-  // 这一轮她没出声就结束了（或者一直不回）：三个点收掉
+  // 这一轮她没出声就结束了（或者一直不回）：三个点收掉，旧话不回来
+  const settleCompactAwaitingReply = (current: typeof compactAwaitingReply) => (
+    current && !current.settled ? { ...current, settled: true } : current
+  );
   useEffect(() => {
-    if (compactAssistantStreamingGap?.turnEnded) setCompactAwaitingReply(null);
+    if (compactAssistantStreamingGap?.turnEnded) setCompactAwaitingReply(settleCompactAwaitingReply);
   }, [compactAssistantStreamingGap]);
   useEffect(() => {
-    if (!compactAwaitingReply) return undefined;
-    const timer = window.setTimeout(() => setCompactAwaitingReply(null), COMPACT_AWAITING_REPLY_MAX_MS);
+    if (!compactAwaitingReply || compactAwaitingReply.settled) return undefined;
+    const timer = window.setTimeout(() => setCompactAwaitingReply(settleCompactAwaitingReply), COMPACT_AWAITING_REPLY_MAX_MS);
     return () => window.clearTimeout(timer);
   }, [compactAwaitingReply]);
   useEffect(() => {
@@ -4201,7 +4208,10 @@ function CompactChatApp({
   }, [catLocalTextOnly, composerHidden, isCompactSurface, theaterActive]);
 
   // ── 中间那一行：你在写显示你写的，没在写显示她说的 ──────────────────────
-  const compactSpeechDots = !!compactAwaitingReply && !compactAfterSend;
+  const compactSpeechDots = !!compactAwaitingReply && !compactAwaitingReply.settled && !compactAfterSend;
+  // 等不到她回了，条上还是发送前那一轮：旧话不回来，显示平时没话时的提示
+  const compactSpeechHidesOldTurn = !!compactAwaitingReply?.settled
+    && (compactMessagePreview?.turnStartId || '') === compactAwaitingReply.baselineTurn;
   // 「她正在说」：三个点，或者这句的字还在流、还没按语音的节奏露完。
   // compactPreviewIsStreaming 是「留着她最后那句」的模式，说完以后也一直为真，单拿它当「正在说」的话，
   // 你打字时上沿那行小字永远不淡出。
@@ -4227,10 +4237,11 @@ function CompactChatApp({
   }, [compactSpeechLingering]);
   const compactSpeechLive = compactSpeechSpeaking || compactSpeechLingering;
   const compactUserTyping = compactTextInputVisible && visibleDraft.length > 0;
-  const compactSpeechShowsEmptyState = !compactSpeechDots
-    && !!compactPreviewText
-    && compactPreviewText === compactEmptyStateText
-    && !compactMessagePreview?.text;
+  const compactSpeechShowsEmptyState = !compactSpeechDots && (compactSpeechHidesOldTurn
+    ? !!compactEmptyStateText
+    : (!!compactPreviewText
+      && compactPreviewText === compactEmptyStateText
+      && !compactMessagePreview?.text));
   const compactSpeechBlocked = composerHidden || audioMessageActive || compactTextEntryLocked;
   const [compactSpeechExpanded, setCompactSpeechExpanded] = useState(false);
   const [compactSpeechRows, setCompactSpeechRows] = useState(1);
@@ -5018,7 +5029,7 @@ function CompactChatApp({
             data-compact-preview-streaming={compactPreviewIsStreaming ? 'true' : 'false'}
             data-compact-preview-scrollable={compactPreviewAllowsScroll ? 'true' : 'false'}
           >
-            {compactPreviewDisplayContent}
+            {compactSpeechHidesOldTurn ? compactEmptyStateText : compactPreviewDisplayContent}
           </span>
         </span>
         <span
@@ -5032,7 +5043,9 @@ function CompactChatApp({
             view.style.setProperty('--compact-speech-fade-b', over && scroll.scrollTop + scroll.clientHeight < scroll.scrollHeight - 1 ? '10px' : '0px');
           }}
         >
-          <span className="compact-chat-speech-wrap" aria-hidden="true">{compactPreviewDisplayText}</span>
+          <span className="compact-chat-speech-wrap" aria-hidden="true">
+            {compactSpeechHidesOldTurn ? compactEmptyStateText : compactPreviewDisplayText}
+          </span>
         </span>
       </span>
       <span className="compact-chat-speech-dots" aria-hidden="true"><i /><i /><i /></span>
@@ -5809,7 +5822,7 @@ function CompactChatApp({
                           data-compact-hit-region="true"
                           data-compact-hit-region-id="capsule:text"
                           data-compact-hit-region-kind="capsule-text"
-                          aria-label={compactPreviewText || inputPlaceholder}
+                          aria-label={(compactSpeechHidesOldTurn ? compactEmptyStateText : compactPreviewText) || inputPlaceholder}
                           disabled={compactTextEntryLocked}
                           onClick={() => {
                             if (composerHidden) return;
@@ -5817,7 +5830,8 @@ function CompactChatApp({
                             requestCompactChatState('input');
                           }}
                         >
-                          {compactMessagePreview?.isAssistant && !compactSuppressAssistantFallback && compactPreviewDisplayText ? (
+                          {compactMessagePreview?.isAssistant && !compactSuppressAssistantFallback && compactPreviewDisplayText
+                            && !compactSpeechHidesOldTurn ? (
                             <ScreenObservationExposure messages={messages} turnId={compactMessagePreview.turnId}
                               onAction={onMessageAction} />
                           ) : null}

@@ -9738,6 +9738,75 @@ describe('compact composer behaviors kept from the design review', () => {
     expect(dotsHidesText).toContain('transition: none;');
   });
 
+  it('keeps her old line away even when the wait for her reply runs out', async () => {
+    vi.useFakeTimers();
+    // 露字靠 requestAnimationFrame 一帧一帧走，接到假时钟上
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(
+      callback => window.setTimeout(() => callback(Date.now()), 16) as unknown as number,
+    );
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(handle => window.clearTimeout(handle));
+    const said = (id: string, turnId: string, text: string, status: 'streaming' | 'sent') => parseChatMessage({
+      id,
+      role: 'assistant',
+      author: 'Neko',
+      time: '10:00',
+      createdAt: 1,
+      turnId,
+      blocks: [{ type: 'text', text }],
+      status,
+    });
+    const onComposerSubmit = vi.fn();
+    // 她先说完一句（边说边露字，说完收尾）：条上留着这句
+    const { container, rerender } = render(
+      <App
+        chatSurfaceMode="compact"
+        compactChatState="input"
+        messages={[said('assistant-old-line', 'turn-old', '这是她上一句旧话。', 'streaming')]}
+        onComposerSubmit={onComposerSubmit}
+      />,
+    );
+    await advance(4000);
+    const oldLine = said('assistant-old-line', 'turn-old', '这是她上一句旧话。', 'sent');
+    rerender(<App chatSurfaceMode="compact" compactChatState="input" messages={[oldLine]} onComposerSubmit={onComposerSubmit} />);
+    await advance(5000);
+    const speech = container.querySelector('.compact-chat-speech') as HTMLElement;
+    const shownText = () => container.querySelector('.compact-chat-speech-wrap')?.textContent ?? '';
+    expect(shownText()).toContain('这是她上一句旧话。');
+    const input = screen.getByPlaceholderText('Type a message...');
+    fireEvent.change(input, { target: { value: 'hi' } });
+    await advance(0);
+    fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' });
+    fireEvent.keyUp(input, { key: 'Enter', code: 'Enter' });
+    expect(onComposerSubmit).toHaveBeenCalledTimes(1);
+    await advance(1200);
+    expect(speech).toHaveAttribute('data-speech-content', 'dots');
+
+    // 一分钟都没等到：三个点收掉，但旧话不回来，条上是平时没话时的提示
+    await advance(60000);
+    expect(speech).not.toHaveAttribute('data-speech-content', 'dots');
+    expect(shownText()).not.toContain('这是她上一句旧话。');
+    expect(speech).toHaveAttribute('data-speech-tone', 'empty');
+    await advance(4000);
+    expect(shownText()).not.toContain('这是她上一句旧话。');
+
+    // 她终于开口了：新的一轮照常出来
+    rerender(
+      <App
+        chatSurfaceMode="compact"
+        compactChatState="input"
+        messages={[oldLine, said('assistant-new-line', 'turn-new', '刚才走神了，你说什么？', 'streaming')]}
+        onComposerSubmit={onComposerSubmit}
+      />,
+    );
+    await advance(2000);
+    // 新回复逐字露出来（露字快慢不在这里管）：条上是新的一轮，不再是提示
+    expect(shownText()).toMatch(/^刚/);
+    expect(shownText()).not.toContain('这是她上一句旧话。');
+    expect(speech).not.toHaveAttribute('data-speech-tone', 'empty');
+    // 等的那一轮已经了结：她这句算「正在说」（逐字露出时看句尾）
+    expect(speech).toHaveAttribute('data-speech-view', 'tail');
+  });
+
   describe('waiting dots follow what the host says about the send', () => {
     const sendAndSettle = async (onComposerSubmit: (payload: unknown) => unknown) => {
       vi.useFakeTimers();
