@@ -81,24 +81,74 @@
    - **严禁伪镂空**：绝不能用 `fill="white"` 盖在主体上冒充镂空——在晴窗白底上勉强糊弄，切换到星辉深底立刻变成刺眼白斑！
    - **顶层（`B` + 外围点缀）**：少量圆润腮红/宝石/心形点睛，以及画布外缘 `1–3` 枚轻量四芒星 `✦` 或圆点。
 2. **圆润瓷感与缩略可读性底线**（针对实际渲染宽度 `74–94px`）：
-   - 主体安全区：`x ∈ [24, 122]`、`y ∈ [14, 104]`，倾斜角通常在 `rotate(-15° ~ +15°)` 之间制造轻盈漂浮感。
+   - 主体安全区：`x ∈ [24, 122]`、`y ∈ [14, 104]`，常规物件倾斜角落在 `rotate(-15° ~ +15°)` 之间制造轻盈漂浮感；对角线构图长物（如魔杖 `crystal-wand`、斜向发带、钥匙等）可按视觉平衡放宽至 `±28° ~ ±32°`。
    - 镂空线条宽度 `>= 2.8`（细线会被抗锯齿吃掉）；实心描边宽度 `>= 3.4`；圆点半径 `>= 2.8`。
    - 轮廓多用平滑三次/二次贝塞尔曲线（`C` / `Q`）和圆角矩形（`rx`），拒绝尖锐锯齿与超细文字/复杂网格。
 3. **SVG `<mask>` 工程注意事项**：
    - 多张卡片同屏时，每个组件实例必须生成**全局唯一** `maskId`（如递增计数器 `nk-cm-${++uid}`），防止 `url(#id)` 互相串扰。
    - `<mask maskUnits="userSpaceOnUse" x="0" y="0" width="140" height="120">` 作用在引用它的元素**局部坐标系**（即 `<g :transform="spec.tx">` 旋转之前），因此蒙版坐标与主体坐标可直接 1:1 对齐；同时注意被遮罩路径不要超出 `[0, 140] × [0, 120]` 防止裁边。
-   - 多个图层共用同一 `<mask>` 时，只在需要挖空的 `<path>` 上挂 `mask="url(#...)"`（tuple 第 3 项 `masked = 1`）。
+   - 多个图层共用同一 `<mask>` 时，只在需要挖空的 `<path>` 上挂 `mask="url(#...)"`（tuple 第 3 项 `masked = 1`），且模板中用 `:mask="p[2] && hasMask ? \`url(#${maskId})\` : undefined"` 做防御。
+4. **独立纸雕数据结构与渲染参考**（与当前默认细线稿解耦）：
+   - ⚠️ 当前仓库的 [`pluginCardMotifs.ts`](../../../../frontend/plugin-manager/src/components/plugin/pluginCardMotifs.ts) 与 [`PluginCardMotif.vue`](../../../../frontend/plugin-manager/src/components/plugin/PluginCardMotif.vue) 默认实现的是**细线稿**（无 `<mask>`，字段为 `paths`/`rects`/`ellipses`/`circles`/`outerPaths`/`outerCircles`），**不能**直接把含 `<mask>` 剪纸字段的数据喂给现役细线稿 `MotifSpec`。
+   - 若在新页面落地双色纸雕风，请单独声明如下 `PaperCutMotifSpec` 与 `<mask>` 渲染模板：
+
+```ts
+export type PaperCutPathTuple = readonly [d: string, cls: string, masked?: 1, sw?: number]
+export type PaperCutRectTuple = readonly [x: number, y: number, w: number, h: number, rx: number, cls: string, masked?: 1, tx?: string]
+export type PaperCutDotTuple = readonly [cx: number, cy: number, r: number, cls: string]
+export type PaperCutMaskStrokeTuple = readonly [d: string, sw: number]
+
+export interface PaperCutMotifSpec {
+  id: string
+  tx?: string
+  maskFill?: readonly string[]
+  maskStrokes?: readonly PaperCutMaskStrokeTuple[]
+  maskCircles?: readonly (readonly [cx: number, cy: number, r: number])[]
+  rings?: readonly (readonly [cx: number, cy: number, r: number, sw: number, cls: string])[]
+  paths: readonly PaperCutPathTuple[]
+  rects?: readonly PaperCutRectTuple[]
+  ellipses?: readonly (readonly [cx: number, cy: number, rx: number, ry: number, cls: string, tx?: string])[]
+  dots?: readonly PaperCutDotTuple[]
+  outerPaths?: readonly (readonly [d: string, cls: string])[]
+  outerDots?: readonly PaperCutDotTuple[]
+}
+```
+
+```html
+<svg viewBox="0 0 140 120" aria-hidden="true">
+  <defs v-if="hasMask">
+    <mask :id="maskId" maskUnits="userSpaceOnUse" x="0" y="0" width="140" height="120">
+      <rect x="0" y="0" width="140" height="120" fill="white" />
+      <path v-for="(d, i) in spec.maskFill" :key="`mf${i}`" :d="d" fill="black" />
+      <path v-for="(s, i) in spec.maskStrokes" :key="`ms${i}`" :d="s[0]" fill="none" stroke="black" :stroke-width="s[1]" stroke-linecap="round" stroke-linejoin="round" />
+      <circle v-for="(c, i) in spec.maskCircles" :key="`mc${i}`" :cx="c[0]" :cy="c[1]" :r="c[2]" fill="black" />
+    </mask>
+  </defs>
+  <g :transform="spec.tx">
+    <path
+      v-for="(p, i) in spec.paths"
+      :key="`p${i}`"
+      :class="p[1]"
+      :d="p[0]"
+      :mask="p[2] && hasMask ? `url(#${maskId})` : undefined"
+      :stroke-width="p[3]"
+    />
+  </g>
+</svg>
+```
 
 ---
 
 ## 四、确定性分配与无破坏扩容协议
 
-参考实现：[`frontend/plugin-manager/src/components/plugin/pluginCardMotifs.ts`](../../../../frontend/plugin-manager/src/components/plugin/pluginCardMotifs.ts) 与 [`PluginCardMotif.vue`](../../../../frontend/plugin-manager/src/components/plugin/PluginCardMotif.vue)。
+槽位解析参考实现：[`frontend/plugin-manager/src/components/plugin/pluginCardMotifs.ts`](../../../../frontend/plugin-manager/src/components/plugin/pluginCardMotifs.ts) 的 `resolvePluginCardMotif` / `BUILTIN_PLUGIN_MOTIFS` / `hashPluginId`。
 
-1. **稳定伪随机**：对实体 ID（如 `plugin.id`）用参考实现 `hashPluginId` 计算确定性哈希，再按 `hash % MOTIFS.length` 映射——满屏错落丰富，但同一条目在刷新、筛选、启停后永远固定同一图案，形成视觉记忆。**编码注意**：`hashPluginId` 按 JS 的 UTF-16 码元（`charCodeAt`）逐位计算 CRC-32 多项式（`0xedb88320`），对纯 ASCII ID 与标准 IEEE CRC-32 等价，但对非 ASCII 字符（如中文 ID）与按 UTF-8 字节计算的标准 CRC-32 结果不同；因此扩容或脚本算槽位时**必须直接调用参考实现 `hashPluginId`**，不要用外部 UTF-8 `zlib.crc32` 替代。
-2. **无破坏扩容技巧**：从 `M` 款扩到 `N` 款时，先用参考实现 `hashPluginId(id) % N` 计算需要保图的关键案例 ID 在新总数下的槽位；只要这些槽位互不冲突，直接把原有图案放进对应的槽位索引即可——**零硬编码特判、新老全部等概率 `1/N`、所有关键案例 100% 保持原图**（如本仓 6 → 30 扩容中，6 个基准案例的 `mod 30` 恰好落在 `0, 7, 11, 15, 26, 28` 互不冲突）。
-3. **显式指定扩展口**：组件同时支持可选 `motifId` 属性；若上游配置或业务按类别指定了有效 ID 则直接命中，否则优雅回退到 CRC-32 哈希。
-4. **体积预算控制**：纹样数据表应放在按路由懒加载的子模块中（如插件页的 `pluginCardMotifs.ts`，30 款纯矢量元组压缩后仅约 `~8 KB` gzip），不进入应用冷启动入口 chunk。
+1. **三层解析优先级（获取实际图案请始终调用 `resolvePluginCardMotif`）**：
+   - **① 显式 `motifId` 属性**：组件支持可选 `motifId`；传入有效标识时直接命中，否则向下一级优雅回退。
+   - **② 官方内置实体语义映射（`BUILTIN_PLUGIN_MOTIFS`，优先于哈希）**：对官方内置插件固定语义绑定，确保不随扩容漂移——例如 `web_search` 的哈希槽位虽为 `#28`，但因内置映射优先，实际解析为 `#24 star-loupe`；同理 `lifekit` → `#19 sunny-umbrella`、`memo_reminder` → `#06 cat-alarm`、`mcp_adapter` → `#07 orbit-bridge`。因此排查或预计算真实展示图案时，**必须调用 `resolvePluginCardMotif(pluginId, motifId)`**，不要只凭 `hashPluginId(id) % N` 推断。
+   - **③ 第三方/动态实体稳定伪随机**：未命中前两层时，用 `hashPluginId(id) % MOTIFS.length` 映射——满屏错落丰富，但同一条目在刷新、筛选、启停后永远固定同一图案，形成视觉记忆。**编码注意**：`hashPluginId` 按 JS 的 UTF-16 码元（`charCodeAt`）逐位计算 CRC-32 多项式（`0xedb88320`），对纯 ASCII ID 与标准 IEEE CRC-32 等价，但对非 ASCII 字符（如中文 ID）与按 UTF-8 字节计算的标准 CRC-32 结果不同；脚本预计算第三方槽位时**必须直接调用参考实现 `hashPluginId`**，不要用外部 UTF-8 `zlib.crc32` 替代。
+2. **无破坏扩容技巧**：从 `M` 款扩到 `N` 款时，官方内置实体由 `BUILTIN_PLUGIN_MOTIFS` 天然保图；对希望保图的第三方案例 ID，可先用 `hashPluginId(id) % N` 计算新槽位，只要互不冲突即可把原图案放入对应索引——**无需为第三方案例写硬编码特判、新老全部等概率 `1/N`**（如 `neko_live`、`catgirl_games`、`rvc_voice` 在 30 槽位下固定落在 `#00 / #26 / #28`）。
+3. **体积预算控制**：纹样数据表应放在按路由懒加载的子模块中（如插件页的 `pluginCardMotifs.ts`，30 款纯矢量元组压缩后仅约 `~8 KB` gzip），不进入应用冷启动入口 chunk。
 
 ---
 
@@ -116,7 +166,7 @@
 ...
 
 ### 美术风格与几何约束（必须严格遵守）
-1. **统一画布**：`viewBox="0 0 140 120"`，主体落在 `x: 24..122, y: 14..104`，可配合轻盈微倾 `rotate(-14..14)`，外围配 1–3 枚小四芒星 `✦` 或圆点（半径 `>= 2.8`）。
+1. **统一画布**：`viewBox="0 0 140 120"`，主体落在 `x: 24..122, y: 14..104`，常规物件配合轻盈微倾 `rotate(-14..14)`（魔杖、钥匙等斜向长物可放宽至 `±28° ~ ±32°`），外围配 1–3 枚小四芒星 `✦` 或圆点（半径 `>= 2.8`）。
 2. **双层瓷感剪纸工艺**：
    - 采用「底层柔偏位叠影（`SS`/`S`）→ 主体圆润剪影（`P`，挂 `<mask>` 真镂空）→ 顶层腮红/星晶点缀（`B`）」三层结构。
    - 所有内部细节必须使用 SVG `<mask>`（`fill="black"` / `stroke="black"`）真正挖空透底，**严禁**用白色填充伪造镂空。
@@ -126,7 +176,8 @@
    - 仅使用 5 个语义色类：`m-p`（主色 `--nk-lit-a`）、`m-pt`（主色描边）、`m-s`（辅色 `color-mix(in srgb, var(--nk-pink) 65%, var(--nk-lit-b))`）、`m-st`（辅色描边）、`m-b`（腮红点缀 `--nk-pink`），叠加 `m-soft`（`opacity: 0.78`）制造纸层层次。
    - 每组图案色域配比控制在：主色 55–65%、辅色 25–32%、腮红点缀 5–12%。
 4. **工程输出格式**：
-   - 按 `MotifSpec` 紧凑元组数据结构输出（`id`、`tx`、`maskFill`/`maskStrokes`/`maskCircles`、`rings`/`paths`/`rects`/`ellipses`/`dots`、`outerPaths`/`outerDots`），参考 `frontend/plugin-manager/src/components/plugin/pluginCardMotifs.ts`。
+   - 按本手册第 3.4 节定义的专用 `PaperCutMotifSpec` 紧凑元组数据结构输出（`id`、`tx`、`maskFill`/`maskStrokes`/`maskCircles`、`rings`/`paths`/`rects`/`ellipses`/`dots`、`outerPaths`/`outerDots`），并配套使用带唯一 `maskId` 的 `<mask>` SVG 渲染组件（注意：当前插件页现役 `pluginCardMotifs.ts` 与 `PluginCardMotif.vue` 实现的是无 `<mask>` 的细线稿 `MotifSpec`，纸雕方案需按第 3.4 节单独实现类型与渲染层，切勿直接塞入细线稿 `MotifSpec`）。
+   - 若有官方内置实体，请单独写入语义映射表（优先级高于 `hashPluginId % N`），并通过统一解析函数（如 `resolvePluginCardMotif`）获取图案。
    - 对称花瓣/星芒/齿轮等形状请用数学三角函数计算精确路径，不要手估失真。
 
 ### 交付前强制目检（禁止盲交）
@@ -147,14 +198,14 @@
 
 ---
 
-## 七、N.E.K.O. 插件卡片现有 30 款纹样索引
+## 七、N.E.K.O. 插件卡片现有 30 款纹样槽位索引
 
-当前 [`pluginCardMotifs.ts`](../../../../frontend/plugin-manager/src/components/plugin/pluginCardMotifs.ts) 共内置 5 大系列 × 6 款 = 30 组纹样（标注 `★` 为 6 个基准案例插件的 CRC-32 `mod 30` 锚定槽位）：
+当前 [`pluginCardMotifs.ts`](../../../../frontend/plugin-manager/src/components/plugin/pluginCardMotifs.ts) 共内置 5 大系列 × 6 款 = 30 组主题槽位（现役为细线稿渲染；若需按同主题扩展双色纸雕版本，可直接沿用以下 30 个槽位与标识。标注 `★` 为官方内置插件显式语义映射，`◆` 为完整保留的 6 款经典图案）：
 
-| 系列 | 槽位与标识 |
+| 系列 | 槽位与标识（每系 6 款） |
 |---|---|
-| **猫娘与呆猫日常** | `#00 daimao`（★ `neko_live`）、`#01 cat-bell`、`#02 fish-cookie`、`#03 yarn-ball`、`#04 sleepy-cat`、`#05 cat-teacup` |
-| **萌饰与少女小物** | `#06 ribbon-bow`、`#07 cat-ears-rings`（★ `mcp_adapter`）、`#08 heart-wings`、`#09 crystal-wand`、`#10 cat-headphones` |
-| **晴窗天象与自然** | `#11 cloud-starlight`（★ `weather_brief`）、`#12 crescent-lantern`、`#13 sakura-blossom`、`#14 sunny-umbrella`、`#15 diamond-star`（★ `wechat_helper`）、`#16 paper-plane`、`#17 four-leaf-clover` |
-| **甜点与桌面小确幸** | `#18 strawberry-cake`、`#19 milk-boba`、`#20 music-note`、`#21 retro-gamepad`、`#22 envelope-heart`、`#23 pocket-camera` |
-| **星辉秘境与奇想** | `#24 hourglass-stars`、`#25 magic-potion`、`#26 cat-paw`（★ `catgirl_games`）、`#27 open-grimoire`、`#28 star-hairpin`（★ `rvc_voice` / `web_search`）、`#29 dream-key` |
+| **呆猫与猫娘日常** | `#00 daimao`（◆）、`#01 cat-bell`、`#02 fish-cookie`、`#03 yarn-ball`、`#04 sleepy-cat`、`#05 cat-teacup` |
+| **少女饰物与核心语义** | `#06 cat-alarm`（★ `memo_reminder` 备忘提醒）、`#07 orbit-bridge`（★ `mcp_adapter` MCP 适配器）、`#08 ears-hoops`（◆）、`#09 heart-wings`、`#10 crystal-wand`、`#11 cloud-moon` |
+| **晴窗天象与自然** | `#12 crescent-lantern`、`#13 sakura-blossom`、`#14 ribbon`（◆）、`#15 envelope-heart`、`#16 paper-plane`、`#17 four-leaf-clover` |
+| **生活工具与日常小确幸** | `#18 strawberry-cake`、`#19 sunny-umbrella`（★ `lifekit` 生活助手）、`#20 music-note`、`#21 retro-gamepad`、`#22 cat-headphones`、`#23 pocket-camera` |
+| **星辉探索与奇想** | `#24 star-loupe`（★ `web_search` 网络搜索）、`#25 magic-potion`、`#26 paw`（◆）、`#27 open-grimoire`、`#28 hairpin`（◆）、`#29 tail-star`（◆） |

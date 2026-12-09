@@ -75,7 +75,7 @@ import { resolvePluginCardMotif, type MotifId, type MotifSpec } from './pluginCa
 
 const props = defineProps<{
   pluginId: string
-  motifId?: MotifId | string
+  motifId?: MotifId
 }>()
 
 const spec = computed<MotifSpec>(() => resolvePluginCardMotif(props.pluginId, props.motifId))

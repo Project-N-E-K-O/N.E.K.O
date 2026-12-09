@@ -8,6 +8,7 @@ import {
   PLUGIN_CARD_MOTIFS,
   hashPluginId,
   resolvePluginCardMotif,
+  type MotifId,
 } from './pluginCardMotifs'
 
 const cleanups: Array<() => void> = []
@@ -18,7 +19,7 @@ afterEach(() => {
   }
 })
 
-function mountMotif(props: { pluginId: string; motifId?: string }): HTMLDivElement {
+function mountMotif(props: { pluginId: string; motifId?: MotifId }): HTMLDivElement {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const app = createApp({ render: () => h(PluginCardMotif, props) })
@@ -77,6 +78,18 @@ describe('PluginCardMotif', () => {
     expect(resolvePluginCardMotif('wechat_helper').id).toBe('envelope-heart')
     expect(resolvePluginCardMotif('lifekit', 'sakura-blossom').id).toBe('sakura-blossom')
     expect(resolvePluginCardMotif('lifekit', 'non-existent-id').id).toBe('sunny-umbrella')
+  })
+
+  it('covers all 30 hash slots across generated third-party plugin IDs', () => {
+    const hitSlots = new Set<number>()
+    const hitMotifIds = new Set<MotifId>()
+    for (let i = 0; i < 400; i += 1) {
+      const id = `community_plugin_${i}`
+      hitSlots.add(hashPluginId(id) % PLUGIN_CARD_MOTIFS.length)
+      hitMotifIds.add(resolvePluginCardMotif(id).id)
+    }
+    expect(hitSlots.size).toBe(PLUGIN_CARD_MOTIFS.length)
+    expect(hitMotifIds.size).toBe(PLUGIN_CARD_MOTIFS.length)
   })
 
   it('renders clean fine-line SVG markup with matching data-motif-id', () => {
