@@ -5,7 +5,9 @@
     @click="$emit('click')"
     @contextmenu.prevent="$emit('contextmenu', $event)"
   >
-    <div class="plugin-card__surface" data-reflow="surface" aria-hidden="true" />
+    <div class="plugin-card__surface" data-reflow="surface" aria-hidden="true">
+      <PluginCardMotif :plugin-id="plugin.id" />
+    </div>
     <div class="plugin-card__content" data-reflow="content">
       <header class="plugin-card-header">
         <div class="plugin-heading">
@@ -87,6 +89,7 @@ import { useI18n } from 'vue-i18n'
 import { ArrowRight } from '@element-plus/icons-vue'
 import StatusIndicator from '@/components/common/StatusIndicator.vue'
 import PluginAutoStartBadge from './PluginAutoStartBadge.vue'
+import PluginCardMotif from './PluginCardMotif.vue'
 import PluginMetricsInline from '@/components/plugin/PluginMetricsInline.vue'
 import SourceTag from '@/components/plugin/SourceTag.vue'
 import SourceDetailRow from '@/components/plugin/SourceDetailRow.vue'
@@ -187,6 +190,8 @@ const hasUpdate = computed<boolean>(() => {
 }
 
 .plugin-card__surface {
+  position: relative;
+  overflow: hidden;
   border-color: var(--nk-card-edge);
   box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
   transform-origin: 0 0;
@@ -222,6 +227,15 @@ const hasUpdate = computed<boolean>(() => {
   border-color: var(--nk-primary);
   filter: var(--nk-hover);
   box-shadow: var(--nk-hover-ring), 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
+}
+
+.plugin-card:hover .plugin-card__surface :deep(.plugin-card-motif),
+.plugin-card--selected .plugin-card__surface :deep(.plugin-card-motif) {
+  opacity: var(--motif-hover-opacity);
+}
+
+.plugin-card:hover .plugin-card__surface :deep(.plugin-card-motif) {
+  transform: scale(1.03);
 }
 
 .plugin-card--selected .plugin-card__surface,
@@ -509,6 +523,10 @@ const hasUpdate = computed<boolean>(() => {
   .plugin-card__content,
   .plugin-ui-action {
     transition: none;
+  }
+
+  .plugin-card:hover .plugin-card__surface :deep(.plugin-card-motif) {
+    transform: none;
   }
 }
 </style>
