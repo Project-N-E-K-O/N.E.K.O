@@ -503,7 +503,9 @@
                 const stops = Array.from(track.querySelectorAll(':scope > button')).filter((btn) => btn.getClientRects().length > 0);
                 if (stops.length < 2) return;
                 const ctl = track.closest('.nk-setrow__ctl');
-                let availW = Math.floor(row.clientWidth);
+                const rowStyle = getComputedStyle(row);
+                const rowPadX = (parseFloat(rowStyle.paddingLeft) || 0) + (parseFloat(rowStyle.paddingRight) || 0);
+                let availW = Math.floor(row.clientWidth - rowPadX);
                 if (ctl) {
                     const val = ctl.querySelector(':scope > .nk-setrow__value');
                     if (val && val.getClientRects().length > 0) {
@@ -1984,6 +1986,8 @@
             if (open) {
                 fitChecks(body);
                 fitTracks(body);
+            } else {
+                fitTracks(root);
             }
         };
         head.addEventListener('click', (event) => {

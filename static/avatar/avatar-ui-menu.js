@@ -228,9 +228,9 @@
         node._nkRevealToken = token;
         node.classList.toggle('is-revealing', animate);
         node.hidden = !show;
-        // 说明的长短和档位线的步距要排出来才量得准：露出来的时候重新对齐
-        if (show && window.NekoUI) {
-            if (typeof window.NekoUI.fitChecks === 'function') window.NekoUI.fitChecks(node);
+        // 说明的长短和档位线的步距要排出来才量得准：露出和收起时都重新对齐同卡档位线
+        if (window.NekoUI) {
+            if (show && typeof window.NekoUI.fitChecks === 'function') window.NekoUI.fitChecks(node);
             if (typeof window.NekoUI.fitTracks === 'function') window.NekoUI.fitTracks(node);
         }
         if (!animate) return;
@@ -368,8 +368,14 @@
             }
             // 值不在这几档里（在「进阶」里拖过滑条，或者她自己改过）：把实际的值写在线的左边
             const customText = !track.isPreset() && typeof opts.describeCustom === 'function' ? opts.describeCustom(current) : '';
-            custom.textContent = customText || '';
-            custom.style.display = customText ? '' : 'none';
+            const nextText = customText || '';
+            const nextDisplay = customText ? '' : 'none';
+            const customChanged = custom.textContent !== nextText || custom.style.display !== nextDisplay;
+            custom.textContent = nextText;
+            custom.style.display = nextDisplay;
+            if (customChanged && row.isConnected && window.NekoUI && typeof window.NekoUI.fitTracks === 'function') {
+                window.NekoUI.fitTracks(row);
+            }
         };
         ctl.appendChild(custom);
         ctl.appendChild(track.element);

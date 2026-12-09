@@ -1577,3 +1577,170 @@ def test_stacked_track_rows_align_every_column_and_keep_form_labels_single_line_
             for label in row["labels"]:
                 assert label["lines"] == 1, (available, row["title"], label)
     assert errors == []
+
+
+@pytest.mark.frontend
+def test_track_rows_refit_on_custom_value_and_collapse(page: Page) -> None:
+    ru_bundle = json.loads((ROOT / "static" / "locales" / "ru.json").read_text(encoding="utf-8"))
+    en_bundle = json.loads((ROOT / "static" / "locales" / "en.json").read_text(encoding="utf-8"))
+    errors = _install(page)
+    page.evaluate(
+        """(bundles) => {
+            window.__testBundles = bundles;
+            window.__testLang = 'ru';
+            const lookup = (obj, key) => key.split('.').reduce(
+                (acc, part) => (acc && typeof acc === 'object' ? acc[part] : undefined),
+                obj,
+            );
+            window.t = (key, fallback) => {
+                const hit = lookup(window.__testBundles[window.__testLang], key);
+                if (typeof hit === 'string') return hit;
+                if (typeof fallback === 'string') return fallback;
+                if (fallback && typeof fallback.defaultValue === 'string') return fallback.defaultValue;
+                return key;
+            };
+            window.__switchLang = (lang) => {
+                window.__testLang = lang;
+                document.documentElement.lang = lang;
+                document.querySelectorAll('[data-i18n]').forEach((node) => {
+                    const key = node.getAttribute('data-i18n');
+                    if (key) node.textContent = window.t(key, node.textContent);
+                });
+                window.dispatchEvent(new CustomEvent('localechange', { detail: { language: lang } }));
+            };
+            document.documentElement.lang = 'ru';
+        }""",
+        {"ru": ru_bundle, "en": en_bundle},
+    )
+    # 1. Narrow viewport: showing a non-preset custom value (e.g. "450 tokens") on a 4-stop track
+    # must re-run fitTracks() so the last stop label is not clipped off the right edge of its row.
+    page.set_viewport_size({"width": 520, "height": 760})
+    _open(page, "advanced")
+    before_custom = page.evaluate(
+        """() => {
+            const rows = Array.from(document.querySelectorAll('.nk-set__section:not([hidden]) .nk-setrow--track'));
+            const target = rows.find((r) => r.querySelectorAll('.nk-track > button').length === 4);
+            if (!target) return null;
+            const track = target.querySelector('.nk-track');
+            const val = target.querySelector('.nk-setrow__value');
+            return {
+                step: parseFloat(getComputedStyle(track).getPropertyValue('--nk-track-step')),
+                valVisible: !!val && val.getClientRects().length > 0,
+            };
+        }"""
+    )
+    assert before_custom is not None and before_custom["valVisible"] is False, before_custom
+    page.evaluate(
+        """() => {
+            if (window.NekoSettingsStore) {
+                window.NekoSettingsStore.set('textGuardMaxLength', 450);
+            }
+        }"""
+    )
+    page.wait_for_timeout(50)
+    after_custom = page.evaluate(
+        """() => {
+            const rows = Array.from(document.querySelectorAll('.nk-set__section:not([hidden]) .nk-setrow--track'));
+            const target = rows.find((r) => r.querySelectorAll('.nk-track > button').length === 4);
+            if (!target) return null;
+            const track = target.querySelector('.nk-track');
+            const ctl = target.querySelector('.nk-setrow__ctl');
+            const val = target.querySelector('.nk-setrow__value');
+            const lastSpan = track.querySelector('button:last-of-type > span');
+            const ctlRect = ctl.getBoundingClientRect();
+            const spanRect = lastSpan.getBoundingClientRect();
+            return {
+                step: parseFloat(getComputedStyle(track).getPropertyValue('--nk-track-step')),
+                valVisible: !!val && val.getClientRects().length > 0,
+                valText: val ? val.textContent.trim() : '',
+                lastSpanOverflow: Math.round((spanRect.right - ctlRect.right) * 100) / 100,
+            };
+        }"""
+    )
+    assert after_custom is not None and after_custom["valVisible"] is True, after_custom
+    assert "450" in after_custom["valText"], after_custom
+    assert after_custom["step"] < before_custom["step"], (before_custom, after_custom)
+    assert after_custom["lastSpanOverflow"] <= 1.0, after_custom
+
+    # 2. Hiding a wide track row (showWhen) or collapsing a disclosure refits remaining tracks in the same card.
+    page.set_viewport_size({"width": 1060, "height": 760})
+    page.evaluate("() => window.__switchLang('en')")
+    _go(page, "desktop")
+    _push(
+        page,
+        {
+            "startup": {
+                "selection": {"source": "custom"},
+                "media": {"asset": "wave.gif", "kind": "image", "width": 640, "height": 480, "animated": True},
+                "layout": {"aspectRatio": "custom"},
+            }
+        },
+    )
+    page.evaluate(
+        "() => document.querySelectorAll('.nk-set__section:not([hidden]) .nk-disclosure__head[aria-expanded=false]').forEach((h) => h.click())"
+    )
+    page.wait_for_timeout(40)
+    step_expanded = page.evaluate(
+        """() => {
+            const track = document.querySelector('.nk-set__section:not([hidden]) .nk-disclosure__body .nk-setrow--track .nk-track');
+            return track ? parseFloat(getComputedStyle(track).getPropertyValue('--nk-track-step')) : null;
+        }"""
+    )
+    assert step_expanded is not None and step_expanded >= 90, step_expanded
+    _push(
+        page,
+        {
+            "startup": {
+                "selection": {"source": "preset", "preset": "static"},
+                "media": None,
+            }
+        },
+    )
+    page.wait_for_timeout(40)
+    step_collapsed = page.evaluate(
+        """() => {
+            const track = document.querySelector('.nk-set__section:not([hidden]) .nk-disclosure__body .nk-setrow--track .nk-track');
+            return track ? parseFloat(getComputedStyle(track).getPropertyValue('--nk-track-step')) : null;
+        }"""
+    )
+    assert step_collapsed is not None and step_collapsed < step_expanded, (step_expanded, step_collapsed)
+
+    # 3. Collapsing a NekoUI.createDisclosure inside a .nk-groupcard shrinks remaining tracks back down.
+    disclosure_steps = page.evaluate(
+        """() => {
+            const section = document.querySelector('.nk-set__section:not([hidden])');
+            const card = document.createElement('div');
+            card.className = 'nk-groupcard';
+            const makeRow = (opts) => {
+                const row = document.createElement('div');
+                row.className = 'nk-setrow nk-setrow--track';
+                const ctl = document.createElement('div');
+                ctl.className = 'nk-setrow__ctl';
+                const trk = window.NekoUI.createTrack({ options: opts, value: opts[0].value, ordered: false });
+                ctl.appendChild(trk.element);
+                row.appendChild(ctl);
+                return { row, track: trk.element };
+            };
+            const shortRow = makeRow([{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }]);
+            const disc = window.NekoUI.createDisclosure({ title: 'More', open: false });
+            const wideRow = makeRow([
+                { value: '1', label: 'Ожидать на чёрном экране' },
+                { value: '2', label: 'Оставить последний кадр' },
+            ]);
+            disc.body.appendChild(wideRow.row);
+            card.appendChild(shortRow.row);
+            card.appendChild(disc.element);
+            section.appendChild(card);
+            window.NekoUI.fitTracks(card);
+            const initial = parseFloat(getComputedStyle(shortRow.track).getPropertyValue('--nk-track-step'));
+            disc.setOpen(true);
+            const opened = parseFloat(getComputedStyle(shortRow.track).getPropertyValue('--nk-track-step'));
+            disc.setOpen(false);
+            const closed = parseFloat(getComputedStyle(shortRow.track).getPropertyValue('--nk-track-step'));
+            card.remove();
+            return { initial, opened, closed };
+        }"""
+    )
+    assert disclosure_steps["opened"] > disclosure_steps["initial"], disclosure_steps
+    assert disclosure_steps["closed"] == disclosure_steps["initial"], disclosure_steps
+    assert errors == []
