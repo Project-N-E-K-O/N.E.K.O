@@ -112,15 +112,21 @@ def _snapshot(**overrides) -> dict:
 # The fake preload bridge. Same members as src/preload/entries/settings-window.js in the shell.
 # applyPatch behaves like the shell: the value really changes before it answers (unless told to refuse).
 FAKE_BRIDGE = """(initial) => {
+    let resolveReady;
+    const readyPromise = new Promise((resolve) => { resolveReady = resolve; });
     const shell = {
         snapshot: initial, patches: [], invokes: [], readyCalls: 0, refuse: false, listeners: [],
+        readyPromise,
         push(next) { shell.snapshot = next; shell.listeners.slice().forEach((fn) => fn(next)); },
     };
     const clone = (value) => JSON.parse(JSON.stringify(value));
     window.__shell = shell;
     window.nekoDesktopSettings = Object.freeze({
         version: 1,
-        getSnapshot: () => Promise.resolve(clone(shell.snapshot)),
+        getSnapshot: () => {
+            if (window.__snapshotGate) return window.__snapshotGate.then(() => clone(shell.snapshot));
+            return Promise.resolve(clone(shell.snapshot));
+        },
         applyPatch: (key, value) => {
             shell.patches.push([key, value]);
             if (shell.refuse) return Promise.resolve(false);
@@ -134,7 +140,10 @@ FAKE_BRIDGE = """(initial) => {
         invoke: (action, payload) => { shell.invokes.push([action, payload === undefined ? null : payload]); return Promise.resolve({ ok: true }); },
         onChanged: (listener) => { shell.listeners.push(listener); return () => { shell.listeners = shell.listeners.filter((fn) => fn !== listener); }; },
         onNotice: () => () => {},
-        ready: () => { shell.readyCalls += 1; },
+        ready: () => {
+            shell.readyCalls += 1;
+            resolveReady();
+        },
         importStartupMedia: () => Promise.resolve({ ok: false }),
     });
 }"""
@@ -494,24 +503,43 @@ def test_inset_shell_frame_and_enter_motion_follow_theme_contract(page: Page) ->
     assert rm_state == {"arming": False, "afterAnim": "none", "panelAnim": "none", "titleAnim": "none"}
 
 
-@pytest.mark.frontend
-def test_hidden_window_arms_enter_motion_until_visible_and_snapshot_push_does_not_replay(page: Page) -> None:
+def _open_with_paused_enter_clock(page: Page, snapshot: dict, visibility_script: str) -> list[str]:
+    """先让页面与 i18n 在自然时钟下加载完毕，再在安排入场定时器前暂停模拟时钟。"""
     errors: list[str] = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.set_viewport_size({"width": 900, "height": 680})
-    page.clock.install()
+    page.clock.install(time="2026-01-01T00:00:00Z")
     _serve(page)
-    page.add_init_script("""
-        window.__fakeHidden = true;
-        Object.defineProperty(document, 'hidden', { configurable: true, get: () => window.__fakeHidden });
-        Object.defineProperty(document, 'visibilityState', {
-            configurable: true,
-            get: () => (window.__fakeHidden ? 'hidden' : 'visible'),
-        });
-    """)
-    page.add_init_script(f"({FAKE_BRIDGE})({json.dumps(_snapshot(darkMode=True, appearanceMode='dark'))})")
+    page.add_init_script(visibility_script)
+    page.add_init_script("window.__snapshotGate = new Promise((resolve) => { window.__releaseSnapshot = resolve; });")
+    page.add_init_script(f"({FAKE_BRIDGE})({json.dumps(snapshot)})")
     page.goto(PAGE_URL)
-    page.wait_for_function("() => window.__shell && window.__shell.readyCalls === 1")
+    page.wait_for_function(
+        "() => window.i18n && window.i18n.isInitialized === true"
+        " && window.__shell && typeof window.__releaseSnapshot === 'function'"
+    )
+    page.clock.pause_at("2026-01-01T00:05:00Z")
+    page.evaluate("""async () => {
+        window.__releaseSnapshot();
+        await window.__shell.readyPromise;
+    }""")
+    return errors
+
+
+@pytest.mark.frontend
+def test_hidden_window_arms_enter_motion_until_visible_and_snapshot_push_does_not_replay(page: Page) -> None:
+    errors = _open_with_paused_enter_clock(
+        page,
+        _snapshot(darkMode=True, appearanceMode="dark"),
+        """
+            window.__fakeHidden = true;
+            Object.defineProperty(document, 'hidden', { configurable: true, get: () => window.__fakeHidden });
+            Object.defineProperty(document, 'visibilityState', {
+                configurable: true,
+                get: () => (window.__fakeHidden ? 'hidden' : 'visible'),
+            });
+        """,
+    )
 
     # 窗口尚未 show 时：所有入场动画暂停在起始帧（不先全亮再骤暗），且面板保持 opacity: 1
     armed = page.evaluate("""() => {
@@ -600,22 +628,20 @@ def test_hidden_window_arms_enter_motion_until_visible_and_snapshot_push_does_no
 
 @pytest.mark.frontend
 def test_hidden_window_enter_fallback_timer_releases_if_visibility_event_is_missed(page: Page) -> None:
-    errors: list[str] = []
-    page.on("pageerror", lambda error: errors.append(str(error)))
-    page.set_viewport_size({"width": 900, "height": 680})
-    page.clock.install()
-    _serve(page)
-    page.add_init_script("""
-        Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
-        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
-    """)
-    page.add_init_script(f"({FAKE_BRIDGE})({json.dumps(_snapshot(darkMode=True, appearanceMode='dark'))})")
-    page.goto(PAGE_URL)
-    page.wait_for_function("() => window.__shell && window.__shell.readyCalls === 1")
+    errors = _open_with_paused_enter_clock(
+        page,
+        _snapshot(darkMode=True, appearanceMode="dark"),
+        """
+            Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+            Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+        """,
+    )
     assert page.evaluate("document.body.classList.contains('nk-settings-window--arming')") is True
 
-    # 即使始终没收到 visibilitychange / focus，兜底定时器也必须释放暂缓态
-    page.clock.fast_forward(500)
+    # 400ms 时仍低于 450ms 隐藏态兜底，保持暂停；超过 450ms 即使没收到 visibilitychange / focus 也必须释放暂缓态
+    page.clock.fast_forward(400)
+    assert page.evaluate("document.body.classList.contains('nk-settings-window--arming')") is True
+    page.clock.fast_forward(100)
     assert page.evaluate("document.body.classList.contains('nk-settings-window--entered')") is True
     assert page.evaluate("document.body.classList.contains('nk-settings-window--arming')") is False
     assert errors == []
@@ -624,20 +650,16 @@ def test_hidden_window_enter_fallback_timer_releases_if_visibility_event_is_miss
 @pytest.mark.frontend
 def test_unfocused_initially_painted_window_waits_for_focus_and_replays_shell_only_after_late_focus(page: Page) -> None:
     # 模拟 Electron 默认 paintWhenInitiallyHidden:true 下的窗口：document.hidden === false 但尚未获焦
-    errors: list[str] = []
-    page.on("pageerror", lambda error: errors.append(str(error)))
-    page.set_viewport_size({"width": 900, "height": 680})
-    page.clock.install()
-    _serve(page)
-    page.add_init_script("""
-        window.__fakeFocused = false;
-        Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
-        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
-        document.hasFocus = () => window.__fakeFocused;
-    """)
-    page.add_init_script(f"({FAKE_BRIDGE})({json.dumps(_snapshot(darkMode=True, appearanceMode='dark'))})")
-    page.goto(PAGE_URL)
-    page.wait_for_function("() => window.__shell && window.__shell.readyCalls === 1")
+    errors = _open_with_paused_enter_clock(
+        page,
+        _snapshot(darkMode=True, appearanceMode="dark"),
+        """
+            window.__fakeFocused = false;
+            Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+            Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+            document.hasFocus = () => window.__fakeFocused;
+        """,
+    )
 
     # 200ms 时仍低于 300ms 未获焦兜底：保持暂停态等待真实 focus
     page.clock.fast_forward(200)
