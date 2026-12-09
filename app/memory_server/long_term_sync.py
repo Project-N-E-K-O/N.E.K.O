@@ -994,7 +994,7 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
             native_entries = export_document(import_document(
                 remote['document'], existing, merged=True, source_evidence=source_evidence,
                 keep_unpublished_retirements=False, base_document=base_document, base_seeds=base_seeds,
-                merged_seeds=report.get('synthesisSeeds'),
+                merged_seeds=report.get('synthesisSeeds'), reflection_aliases=report.get('reflectionAliases'),
             ), remote['completedAt'], source_evidence=source_evidence, projected_seeds=published_seeds)['entries']
             from memory.archive_shards import (
                 FACT_ARCHIVE_DIRNAME,

@@ -406,6 +406,60 @@ async def test_owner_uses_the_same_original_chronology_for_capture_and_apply(own
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('has_counts', [True, False], ids=['with-source-counts', 'without-source-counts'])
+async def test_accepted_synthesis_id_switch_keeps_the_native_publication_baseline(owner, has_counts):
+    import hashlib
+    from memory.synthesis_identity import synthesis_batch_digest, synthesis_origin
+
+    facts = [{'id': f'f{i}', 'entity': 'master', 'text': f'Preference {i}', 'importance': 7, 'source': 'user_observation', 'absorbed': True}
+             for i in range(5)]
+    ids = [f['id'] for f in facts]
+    text = 'Enjoys reading at night.'
+    proof = [['master', f['id'], hashlib.sha256(f['text'].encode()).hexdigest()] for f in facts]
+    local = {'id': 'ref_fallback_' + 'a' * 32, 'entity': 'master', 'text': text, 'status': 'pending',
+             'created_at': '2026-12-01T00:00:00', 'rein_last_signal_at': '2026-12-01T00:00:00',
+             'source_sync_id': synthesis_origin(synthesis_batch_digest(facts), 0, 'master', text, ids),
+             'source_fact_ids': ids, 'reinforcement': 0.2, 'synthesis_batch_id': 'ref_' + 'b' * 16,
+             '_synthesis_sources': proof, '_synthesis_coverage': [], '_synthesis_seed': {'ids': ids, 'points': 0.2}}
+    if has_counts:
+        local.update(fact_source_counts={'user': 5, 'ai': 0}, counted_fact_ids=ids)
+    atomic_write_json(owner.directory / FILES['facts'], facts)
+    atomic_write_json(owner.directory / FILES['reflections'], [local])
+
+    epoch = owner.runtime.writer.epoch()
+    fingerprint = (await owner.runtime._session())[1]
+
+    def accept(snapshot, revision):
+        head = {'ownerId': OWNER, 'characterSyncId': UID, 'revision': revision,
+                'completedAt': snapshot['completedAt'], 'document': snapshot}
+        assert owner.native._write_snapshot('Neko', {'binding': owner.binding, 'epoch': list(epoch),
+                                                     'head': head, 'sessionFingerprint': fingerprint})
+
+    assert owner.native._capture('Neko', True)
+    mine = local_state(owner)['pending']['document']
+    accept(mine, 1)
+    peer = deepcopy(mine)
+    peer['completedAt'] += 1
+    line = next(row for row in peer['entries'] if row['kind'] == 'reflection')
+    assert line['id'].startswith('ref_fallback_')
+    line['id'] = 'ref_' + 'b' * 16
+    accept(peer, 2)
+    actual = read_views(owner.directory)
+    assert actual['reflections'][0]['_synthesis_sources'] == proof
+    assert actual['reflections'][0]['id'] == line['id']
+    captured = export_document(actual, peer['completedAt'])
+    assert captured['entries'] == peer['entries']
+    assert not owner.native._capture('Neko', False)
+    assert local_state(owner)['base']['nativeEntries'] == peer['entries']
+
+    actual['facts'][0]['text'] = 'A later local correction'
+    atomic_write_json(owner.directory / FILES['facts'], actual['facts'])
+    assert owner.native._capture('Neko', False)
+    pending = local_state(owner)['pending']['document']
+    assert next(row for row in pending['entries'] if row['id'] == 'f0')['text'] == 'A later local correction'
+
+
+@pytest.mark.asyncio
 async def test_native_owner_captures_only_after_completion_and_applies_without_archive_changes(owner):
     raw = owner.raw.read_bytes()
     await stage(owner)
