@@ -549,6 +549,7 @@ class _ToolingMixin(_TurnContextMixin):
         *,
         before_retry=None,
         before_cache_retry=None,
+        make_cache_retry_guard=None,
         rounds_spent=None,
     ):
         """``self.llm.astream`` that survives an endpoint rejecting ``tools``.
@@ -566,24 +567,28 @@ class _ToolingMixin(_TurnContextMixin):
         retry, after ``before_retry`` (screen consent revalidation) ran, so a
         capture released while the refused request was pending is not resent.
 
-        ``before_cache_retry`` (the same revalidation, given while the request
-        carries screen captures) guards the client's own resend of the built
-        request after a ``cache_control`` rejection. If it releases the
-        captures, that resend is vetoed and the request is rebuilt (receipts
-        in place of the captures) and sent again here instead.
+        ``make_cache_retry_guard`` (preferred, called fresh on every pass right
+        before ``build_messages``) or ``before_cache_retry`` guards the client's
+        own resend of the built request after a ``cache_control`` rejection. If
+        it releases stale captures, that resend is vetoed and the request is
+        rebuilt (receipts in place of released captures, and a fresh guard over
+        any still-live captures that remain in the rebuilt request).
         """
         generation_is_active = _generation_check(self, response_generation)
 
         if not generation_is_active():
             return
+        active_cache_retry = (
+            make_cache_retry_guard() if make_cache_retry_guard is not None else before_cache_retry
+        )
         messages = build_messages()
         received_any = False
         cache_retry_vetoed = False
         cache_retry = {}
-        if before_cache_retry is not None:
+        if active_cache_retry is not None:
             async def guarded_cache_retry():
                 nonlocal cache_retry_vetoed
-                if await before_cache_retry():
+                if await active_cache_retry():
                     return True
                 cache_retry_vetoed = True
                 return False
@@ -598,8 +603,9 @@ class _ToolingMixin(_TurnContextMixin):
             return
         except Exception as exc:
             if cache_retry_vetoed and not received_any:
-                # The captures are receipts now; the rebuilt request carries
-                # none, so this second pass has nothing left to veto.
+                # Released captures are receipts now; pass ``make_cache_retry_guard``
+                # so the rebuilt request still guards any remaining live screen
+                # captures (and gets None when none remain).
                 logger.info(
                     "OmniOfflineClient: screen evidence was released while a "
                     "request was pending; resending it without the screen captures"
@@ -617,6 +623,8 @@ class _ToolingMixin(_TurnContextMixin):
                     retry_overrides,
                     response_generation,
                     before_retry=before_retry,
+                    make_cache_retry_guard=make_cache_retry_guard,
+                    rounds_spent=rounds_spent,
                 ):
                     yield chunk
                 return
@@ -646,12 +654,13 @@ class _ToolingMixin(_TurnContextMixin):
             if not generation_is_active():
                 return
         # The request rebuilt without tools; "tools" is gone from overrides,
-        # so this pass only keeps the cache-retry guard (veto and rebuild).
+        # so this pass only keeps a fresh cache-retry guard over still-live captures.
         async for chunk in self._astream_declining_tools(
             build_messages,
             overrides,
             response_generation,
             before_cache_retry=before_cache_retry,
+            make_cache_retry_guard=make_cache_retry_guard,
         ):
             # Same rule as the first attempt: the caller publishes what this
             # request delivered on its first chunk, then checks.
@@ -1892,7 +1901,7 @@ class _ToolingMixin(_TurnContextMixin):
                 before_retry=lambda: self._revalidate_screen_capture_slots(
                     tool_image_slots, tool_bus_frames
                 ),
-                before_cache_retry=self._screen_cache_retry_guard(
+                make_cache_retry_guard=lambda: self._screen_cache_retry_guard(
                     tool_image_slots, tool_bus_frames
                 ),
                 rounds_spent=lambda: self._tool_rounds_spent(
@@ -2133,7 +2142,7 @@ class _ToolingMixin(_TurnContextMixin):
             lambda: request_view(messages),
             final_overrides,
             response_generation=response_generation,
-            before_cache_retry=self._screen_cache_retry_guard(
+            make_cache_retry_guard=lambda: self._screen_cache_retry_guard(
                 tool_image_slots, tool_bus_frames
             ),
         ):

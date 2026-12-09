@@ -135,6 +135,21 @@ async def test_toolkit_screen_first_call_region_and_missing_snapshot_window():
     assert bad_region.is_error and bad_region.output["reason"] == "invalid_region"
     assert not calls
 
+    # Non-empty wrong-type optional args must be rejected rather than silently dropped into a capture.
+    bad_overview_region = await manager._on_tool_call(ToolCall(
+        call_id="o_bad", name=TOOLKIT_TOOL_NAME,
+        arguments={"component": "screen", "action": "overview", "region": "bottom-right"},
+    ), invoking_session=manager.session)
+    assert bad_overview_region.is_error and bad_overview_region.output["reason"] == "invalid_request"
+    assert not calls
+
+    bad_region_sid = await manager._on_tool_call(ToolCall(
+        call_id="r_bad_sid", name=TOOLKIT_TOOL_NAME,
+        arguments={"component": "screen", "action": "region", "snapshot_id": 123, "region": [0, 0, 0.5, 0.5]},
+    ), invoking_session=manager.session)
+    assert bad_region_sid.is_error and bad_region_sid.output["reason"] == "invalid_request"
+    assert not calls
+
     full_region = await manager._on_tool_call(ToolCall(
         call_id="r1", name=TOOLKIT_TOOL_NAME,
         arguments={"component": "screen", "action": "region", "region": [0, 0, 1, 1]},

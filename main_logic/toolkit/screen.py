@@ -79,6 +79,7 @@ async def region(manager: Any, params: dict, is_stale: Callable[[], bool]) -> Ac
 COMPONENT = ComponentSpec(
     name="screen",
     offline_only=True,
+    strict_optional=True,
     params=(
         ParamSpec("snapshot_id", {"type": "string"}),
         ParamSpec("window_id", {"type": "string"}),

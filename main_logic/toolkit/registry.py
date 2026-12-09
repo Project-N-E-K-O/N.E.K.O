@@ -79,6 +79,10 @@ class ComponentSpec:
     # Offline-only components (e.g. ``screen``) require the offline client's
     # multimodal tool-loop lifecycle and are omitted from realtime voice schemas.
     offline_only: bool = False
+    # Reject non-empty optional parameters of the wrong type instead of dropping
+    # them silently (prevents malformed screen continuation/region args from
+    # falling back to an unintended desktop capture).
+    strict_optional: bool = False
 
     def action(self, name: str) -> Optional[ActionSpec]:
         return next((a for a in self.actions if a.name == name), None)
@@ -257,7 +261,13 @@ def resolve_call(
     # A required string left blank (also after unwrapping ``[""]``) asks for nothing.
     if any(isinstance(params[name], str) and not params[name].strip() for name in action.required):
         return component, None, {}
-    # An optional parameter of the wrong type is dropped, not fatal.
+    # An optional parameter of the wrong type is rejected for strict components
+    # (e.g. ``screen``) and dropped for lenient ones (e.g. ``music``).
+    if component.strict_optional and any(
+        name not in action.required and not _matches_type(schemas.get(name, {}), value)
+        for name, value in params.items()
+    ):
+        return component, None, {}
     params = {
         name: value
         for name, value in params.items()

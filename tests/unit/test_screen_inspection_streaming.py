@@ -1317,3 +1317,67 @@ async def test_cache_downgrade_resend_rechecks_screen_consent(call, reenable, re
         if not task.done():
             task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+
+async def test_rebuilt_request_after_partial_release_still_guards_remaining_capture(monkeypatch):
+    """When one screen capture is released on cache retry veto while a newer
+    capture stays live in the rebuilt request, that rebuilt request still
+    receives a fresh cache-retry guard over the remaining live capture."""
+    from tests.unit.test_offline_turn_cancellation_e2e import _client, _text
+
+    monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", lambda: None)
+    client = _client("openai", cap=2)
+    valid_owners = {"tab-a", "tab-b"}
+
+    async def still_valid(owner):
+        return owner in valid_owners
+
+    client.screen_capture_still_valid = still_valid
+    msg_a = {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}}],
+             "metadata": {"screen_inspection_image": True}}
+    msg_b = {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,BBB"}}],
+             "metadata": {"screen_inspection_image": True}}
+    messages = [msg_a, msg_b]
+    slots = [
+        (messages, 0, msg_a, "released-a", "tab-a"),
+        (messages, 1, msg_b, "released-b", "tab-b"),
+    ]
+    attempts = []
+
+    def astream(request, before_cache_retry=None, **kwargs):
+        attempt = len(attempts)
+        attempts.append((copy.deepcopy(request), before_cache_retry is not None))
+
+        async def chunks():
+            if attempt == 0:
+                valid_owners.discard("tab-a")
+                assert before_cache_retry is not None
+                assert await before_cache_retry() is False
+                raise RuntimeError("400: unknown field cache_control")
+            if attempt == 1:
+                valid_owners.discard("tab-b")
+                assert before_cache_retry is not None, "rebuilt request with live tab-b must remain guarded"
+                assert await before_cache_retry() is False
+                raise RuntimeError("400: unknown field cache_control")
+            assert before_cache_retry is None, "once all captures are released, no guard remains"
+            yield _text("done")
+            yield _text("", "stop")
+
+        return chunks()
+
+    client.llm.astream = astream
+    chunks_out = []
+    async for chunk in client._astream_declining_tools(
+        lambda: copy.deepcopy(messages),
+        {},
+        make_cache_retry_guard=lambda: client._screen_cache_retry_guard(slots, []),
+    ):
+        if chunk.content:
+            chunks_out.append(chunk.content)
+
+    assert "".join(chunks_out) == "done"
+    assert [has_guard for _, has_guard in attempts] == [True, True, False]
+    assert "AAA" in str(attempts[0][0]) and "BBB" in str(attempts[0][0])
+    assert "AAA" not in str(attempts[1][0]) and "BBB" in str(attempts[1][0])
+    assert "AAA" not in str(attempts[2][0]) and "BBB" not in str(attempts[2][0])
