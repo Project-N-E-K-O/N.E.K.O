@@ -112,7 +112,7 @@ async def test_lifecycle_idempotent_and_inbound_flow(tmp_path):
         service.bridge.bind_plugin_platform.assert_awaited_once_with(PLUGIN_ID, PLATFORM)
         connection = service.connection
         await connection.messages.put({"message_type": "private", "user_id": "u1", "message_id": "m1", "content": "hello"})
-        await until(lambda: service.received == 1)
+        await until(lambda: service.received == 1 and service.inbound_pending == 0)
         service.bridge.handle_platform_inbound.assert_awaited_once()
         service.bridge.handle_inbound.assert_not_awaited()
         assert service.bridge.handle_platform_inbound.call_args.args[1]["chat_type"] == "dm"
@@ -1277,4 +1277,130 @@ async def test_cold_restore_starts_untouched_new_host(tmp_path, monkeypatch):
         await until(lambda: service.state == "connected")
         service.bridge.bind_plugin_platform.assert_awaited_once()
     finally:
+        await service.close()
+
+
+@pytest.mark.parametrize("permanent", [False, True])
+async def test_close_joins_ack_once_before_disconnect(tmp_path, monkeypatch, permanent):
+    service = await configured(tmp_path)
+    item = {"outbox_id": 1, "attempt_token": "lease", "reply_to_message_id": "incoming",
+            "text": "reply", "external_chat_id": "peer", "chat_type": "dm"}
+    service.bridge.pull_outbound.side_effect = [{"items": [item]}, {"items": []}]
+    entered, completed, receiver_started = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    ack_tasks = []
+
+    async def receive(connection):
+        receiver_started.set()
+        await asyncio.Event().wait()
+
+    async def ack(*args):
+        ack_tasks.append(asyncio.current_task())
+        if not entered.is_set() or permanent:
+            entered.set()
+            raise sqlite3.OperationalError("busy")
+        assert not service.connection.disconnected
+        completed.set()
+        return {"ok": True}
+
+    monkeypatch.setattr(service, "_receive", receive)
+    service.bridge.ack_outbound.side_effect = ack
+    await service.start()
+    try:
+        await asyncio.wait_for(receiver_started.wait(), 2)
+        await asyncio.wait_for(entered.wait(), 2)
+        connection = service.connection
+        await asyncio.wait_for(service.close(), 4)
+        assert completed.is_set() is not permanent
+        assert len(ack_tasks) >= 2
+        assert len(set(ack_tasks)) == 1 and ack_tasks[0].done()
+        assert ack_tasks[0].cancelled() is permanent
+        connection.send_private_message_segments.assert_awaited_once()
+        assert connection.disconnected
+        service.bridge.pull_outbound.assert_awaited_once()
+        acks = service.bridge.ack_outbound.call_args_list
+        assert all(call.args[1] is acks[0].args[1] for call in acks)
+        assert acks[-1].args[1]["status"] == "delivered"
+        assert acks[-1].args[1]["external_msg_id"] == "out-dm"
+        # Host shutdown preserves the binding; explicit stop alone retires it.
+        assert service.bridge.bind_plugin_platform.await_count == 1
+        count = len(acks)
+        await asyncio.sleep(.15)
+        assert service.bridge.ack_outbound.await_count == count
+    finally:
+        await service.close()
+
+
+@pytest.mark.parametrize("failed_worker", ["_receive", "_deliver"])
+async def test_worker_failure_cancels_and_joins_its_peer(tmp_path, monkeypatch, failed_worker):
+    service = await configured(tmp_path)
+    started, cleaned = asyncio.Event(), asyncio.Event()
+    peers = []
+    connections = []
+
+    async def peer(connection):
+        peers.append(asyncio.current_task())
+        connections.append(connection)
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await asyncio.sleep(.02)
+            assert not connection.disconnected
+            cleaned.set()
+
+    async def fail(connection):
+        await started.wait()
+        raise RuntimeError("worker failed")
+
+    monkeypatch.setattr(service, failed_worker, fail)
+    monkeypatch.setattr(service, "_deliver" if failed_worker == "_receive" else "_receive", peer)
+    await service.start()
+    try:
+        await asyncio.wait_for(service.task, 2)
+        assert cleaned.is_set() and peers[0].done() and peers[0].cancelling() == 1
+        assert connections[0].disconnected and service.state == "error"
+    finally:
+        await service.close()
+
+
+@pytest.mark.parametrize("blocked_chat", [False, True])
+async def test_buffered_transport_gives_ingest_a_turn_before_overload(tmp_path, blocked_chat):
+    from nekopower.host import builtin_qq
+    service = await configured(tmp_path)
+    release = asyncio.Event()
+    seen = []
+
+    class BufferedConnection(Connection):
+        async def receive_message(self, timeout=1):
+            # Mirrors a populated transport queue: no implicit event-loop yield.
+            return await self.messages.get()
+
+    connection = BufferedConnection()
+    size = builtin_qq.INBOUND_CHAT_LIMIT + 16
+
+    async def ingest(source, payload):
+        if payload["external_chat_id"] == "blocked" and not release.is_set():
+            raise sqlite3.OperationalError("busy")
+        seen.append(payload["external_message_id"])
+        return {"accepted": True}
+
+    service.bridge.handle_platform_inbound.side_effect = ingest
+    for chat in (["blocked", "healthy"] if blocked_chat else ["healthy"]):
+        for index in range(size):
+            connection.messages.put_nowait({"message_type": "private", "user_id": chat,
+                "message_id": f"{chat}-{index}", "content": "hi"})
+    worker = asyncio.create_task(service._receive(connection))
+    try:
+        await until(lambda: connection.messages.empty() and service.inbound_pending == (builtin_qq.INBOUND_CHAT_LIMIT if blocked_chat else 0))
+        assert seen == [f"healthy-{i}" for i in range(size)]
+        assert service.inbound_overloaded == (16 if blocked_chat else 0)
+        assert service.received == size + (builtin_qq.INBOUND_CHAT_LIMIT if blocked_chat else 0)
+        release.set()
+        await until(lambda: service.inbound_pending == 0)
+        if blocked_chat:
+            assert seen[size:] == [f"blocked-{i}" for i in range(builtin_qq.INBOUND_CHAT_LIMIT)]
+    finally:
+        release.set()
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
         await service.close()

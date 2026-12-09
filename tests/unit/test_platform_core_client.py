@@ -215,8 +215,9 @@ async def test_media_wire_split_preserves_durable_speech_and_immutable_proofs(mo
     monkeypatch.setattr(bridge, "get_internal_http_client", lambda: SimpleNamespace(post=post))
     rows = []
     for index in range(3):
-        attachments = [{"type": "audio" if a == 0 else "file", "url": "https://example.com/" + "x" * 6000}
-                       for a in range(4)]
+        # Stay within the attachment count cap so this exercises the wire cap alone.
+        attachments = [{"type": "audio" if a == 0 else "file", "url": "https://example.com/" + "x" * 8100}
+                       for a in range(3 if index < 2 else 2)]
         content = {"version": 1, "text": "hello", "attachments": attachments}
         PlatformContentBody(character="cat", contents=[content])  # Each message is individually valid.
         rows.append({"id": index + 1, "event_id": f"M{index + 1}", "sender_id": "owner",
@@ -258,3 +259,46 @@ async def test_unfittable_durable_speech_never_silently_uses_metadata_only(monke
     result = await bridge.run_owner_core_turn(**args)
     assert not result.ok and result.reason == "invalid_core_input" and not result.tool_used
     post.assert_not_awaited()
+
+
+@pytest.mark.parametrize("native_dm", [True, False])
+async def test_media_batch_counts_rejected_attachments_before_untranscribed_audio(native_dm):
+    import copy
+    from config import nekopower_settings as settings
+    from nekopower.host.channel_adapter import ExternalChannelAdapter
+    from utils.platform_media import PlatformMediaResolver
+    contents = [
+        {"text": "videos", "attachments": [{"type": "video", "url": f"https://example.com/{i}.mp4"}
+            for i in range(settings.PLATFORM_INPUT_MAX_ATTACHMENTS)]},
+        {"text": "voice", "attachments": [{"type": "audio", "url": "https://example.com/voice.wav"}]},
+        {"text": "afterwards"},
+    ]
+    rows = [{"id": i + 1, "event_id": f"M{i + 1}", "sender_id": "owner", "platform": "qq_official",
+             "plugin_id": "@host:qq_official" if native_dm else "plugin:qq",
+             "chat_type": "dm" if native_dm else "group", "trust_tier": "T1", "is_owner": True,
+             "text": content["text"], "content": content} for i, content in enumerate(contents)]
+    original = copy.deepcopy(rows)
+    chunk, remainder = ExternalChannelAdapter._split_fitting_batch(rows, max_tokens=100000)
+    assert chunk == rows[:1] and remainder == rows[1:]
+    next_chunk, tail = ExternalChannelAdapter._split_fitting_batch(remainder, max_tokens=100000)
+    assert next_chunk == rows[1:] and tail == []
+    assert chunk[0] is rows[0] and next_chunk[0] is rows[1]
+    assert rows == original
+    asr = AsyncMock(return_value="Please remember my spoken request.")
+    import io
+    import wave
+    audio = io.BytesIO()
+    with wave.open(audio, "wb") as stream:
+        stream.setnchannels(1)
+        stream.setsampwidth(2)
+        stream.setframerate(16000)
+        stream.writeframes(b"\x01\x00" * 16000)
+    download = AsyncMock(return_value=audio.getvalue())
+    resolver = PlatformMediaResolver(asr, downloader=download)
+    first = await resolver.resolve(character="cat", contents=[r["content"] for r in chunk], allow_images=False)
+    assert first["media_texts"][0].count('"reason": "video_unsupported"') == settings.PLATFORM_INPUT_MAX_ATTACHMENTS
+    download.assert_not_awaited()
+    result = await resolver.resolve(character="cat", contents=[r["content"] for r in next_chunk], allow_images=False)
+    assert result["transcripts"] == [["Please remember my spoken request."], []]
+    asr.assert_awaited_once()
+    download.assert_awaited_once()

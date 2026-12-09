@@ -308,7 +308,10 @@ class BuiltinQQ:
                 await asyncio.gather(*workers)
             finally:
                 for worker in workers:
-                    worker.cancel()
+                    # gather forwards parent cancellation; do not interrupt an
+                    # already-cancelling worker while it joins its final ACK.
+                    if not worker.done() and not worker.cancelling():
+                        worker.cancel()
                 await asyncio.gather(*workers, return_exceptions=True)
         except asyncio.CancelledError:
             raise
@@ -356,6 +359,9 @@ class BuiltinQQ:
                 if not self.enabled():
                     raise RuntimeError("nekopower_disabled")
                 message = await connection.receive_message(timeout=1.0)
+                # A buffered dequeue need not suspend. Give ingest workers a
+                # turn before judging capacity; a blocked chat still stays bounded.
+                await asyncio.sleep(0)
                 # A transport's nested wait_for can race a completed dequeue
                 # and swallow cancellation. Do not start more work in that case.
                 if asyncio.current_task().cancelling():

@@ -410,10 +410,16 @@ async def test_default_lookup_unavailable_is_not_revocation(tmp_path, default, e
 
 
 async def test_native_ingress_tier_and_media_count_are_batch_boundaries():
+    from config import nekopower_settings as settings
     from nekopower.host.channel_adapter import ExternalChannelAdapter
     rows = [{"id": i, "event_id": f"M{i}", "sender_id": "owner", "plugin_id": "@host:qq_official",
              "platform": "qq_official", "chat_type": "dm", "text": "hi", "trust_tier": "T1", "is_owner": True,
              "content": {"text": "hi", "attachments": [{"type": "audio", "url": "voice"}]}} for i in range(33)]
+    first, tail = ExternalChannelAdapter._split_fitting_batch(rows, max_tokens=100000)
+    limit = settings.PLATFORM_INPUT_MAX_ATTACHMENTS
+    assert first == rows[:limit] and tail == rows[limit:]
+    # With one attachment in the batch, the independent message-count cap applies.
+    rows = [row if i == 0 else {**row, "content": {"text": "hi"}} for i, row in enumerate(rows)]
     first, tail = ExternalChannelAdapter._split_fitting_batch(rows, max_tokens=100000)
     assert len(first) == 32 and tail == rows[32:]
     rows[1] = {**rows[1], "trust_tier": "T2", "is_owner": False}
