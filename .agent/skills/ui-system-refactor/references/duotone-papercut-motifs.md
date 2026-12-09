@@ -48,6 +48,13 @@
     transform var(--nk-t-base) var(--nk-ease);
 }
 
+.duotone-motif__svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
 /* 卡片悬停时仅微亮，严禁给卡片或纹样加 translateY 位移 */
 .card:hover .duotone-motif {
   opacity: var(--motif-hover-opacity);
@@ -93,7 +100,7 @@
    - 多个图层共用同一 `<mask>` 时，只在需要挖空的 `<path>` 上挂 `mask="url(#...)"`（tuple 第 3 项 `masked = 1`），且模板中用 `:mask="p[2] && hasMask ? \`url(#${maskId})\` : undefined"` 做防御。
 4. **纸雕数据结构与 `<mask>` 渲染参考**：
    - 现役实现位于 [`pluginCardPaperCutMotifs.ts`](../../../../frontend/plugin-manager/src/components/plugin/pluginCardPaperCutMotifs.ts) 与 [`PluginCardMotif.vue`](../../../../frontend/plugin-manager/src/components/plugin/PluginCardMotif.vue) 的日间层（`PLUGIN_CARD_PAPERCUT_MOTIFS: Readonly<Record<MotifId, PaperCutMotifSpec>>`，在编译期保证与夜间细线稿 `MotifId` 1:1 对齐）。
-   - 核心类型、模块级 `maskId`、`hasMask` 计算与全字段 SVG 渲染模板如下（注意 `motifMaskSeq` 必须放在普通 `<script lang="ts">` 模块作用域，避免多卡同屏时 `maskId` 冲突）：
+   - 核心类型、模块级 `motifMaskSeq`、组件实例 `maskId` / `hasMask` 与全字段 Vue SFC 渲染模板如下（`motifMaskSeq` 放普通 `<script lang="ts">` 模块作用域，`maskId` 在 `<script setup>` 内为每个实例单独生成，避免多卡同屏串扰）：
 
 ```ts
 export type PaperCutPathTuple = readonly [d: string, cls: string, masked?: 1, strokeWidth?: number]
@@ -118,35 +125,47 @@ export interface PaperCutMotifSpec {
   outerPaths?: readonly (readonly [d: string, cls: string])[]
   outerDots?: readonly PaperCutDotTuple[]
 }
+```
 
-// 模块级递增（Vue SFC 需放在 <script lang="ts"> 中）
+```vue
+<script lang="ts">
+// 模块作用域只放递增序号（每个组件实例共用同一计数器）
 let motifMaskSeq = 0
+</script>
+
+<script setup lang="ts">
+import { computed } from 'vue'
+
+// 在 <script setup> 内为每个组件实例生成全局唯一 maskId
 const maskId = `nk-cm-${++motifMaskSeq}`
 const hasMask = computed(() =>
   Boolean(spec.value.maskFill?.length || spec.value.maskStrokes?.length || spec.value.maskCircles?.length),
 )
-```
+</script>
 
-```html
-<svg viewBox="0 0 140 120" focusable="false" aria-hidden="true">
-  <defs v-if="hasMask">
-    <mask :id="maskId" maskUnits="userSpaceOnUse" x="0" y="0" width="140" height="120">
-      <rect x="0" y="0" width="140" height="120" fill="white" />
-      <path v-for="(d, i) in spec.maskFill" :key="`mf${i}`" :d="d" fill="black" />
-      <path v-for="(s, i) in spec.maskStrokes" :key="`ms${i}`" :d="s[0]" fill="none" stroke="black" :stroke-width="s[1]" stroke-linecap="round" stroke-linejoin="round" />
-      <circle v-for="(c, i) in spec.maskCircles" :key="`mc${i}`" :cx="c[0]" :cy="c[1]" :r="c[2]" :fill="c[3] ?? 'black'" />
-    </mask>
-  </defs>
-  <g :transform="spec.tx">
-    <circle v-for="(ring, i) in spec.rings" :key="`dr${i}`" :class="ring[3]" :cx="ring[0]" :cy="ring[1]" :r="ring[2]" :stroke-width="ring[4]" />
-    <path v-for="(p, i) in spec.paths" :key="`dp${i}`" :class="p[1]" :d="p[0]" :mask="p[2] && hasMask ? `url(#${maskId})` : undefined" :stroke-width="p[3]" />
-    <rect v-for="(r, i) in spec.rects" :key="`drc${i}`" :class="r[5]" :x="r[0]" :y="r[1]" :width="r[2]" :height="r[3]" :rx="r[4]" :transform="r[6]" :mask="r[7] && hasMask ? `url(#${maskId})` : undefined" />
-    <ellipse v-for="(e, i) in spec.ellipses" :key="`de${i}`" :class="e[5]" :cx="e[0]" :cy="e[1]" :rx="e[2]" :ry="e[3]" :transform="e[4]" />
-    <circle v-for="(dot, i) in spec.dots" :key="`dd${i}`" :class="dot[3]" :cx="dot[0]" :cy="dot[1]" :r="dot[2]" />
-  </g>
-  <path v-for="(p, i) in spec.outerPaths" :key="`dop${i}`" :class="p[1]" :d="p[0]" />
-  <circle v-for="(dot, i) in spec.outerDots" :key="`dod${i}`" :class="dot[3]" :cx="dot[0]" :cy="dot[1]" :r="dot[2]" />
-</svg>
+<template>
+  <span class="duotone-motif" aria-hidden="true">
+    <svg class="duotone-motif__svg" viewBox="0 0 140 120" focusable="false" aria-hidden="true">
+      <defs v-if="hasMask">
+        <mask :id="maskId" maskUnits="userSpaceOnUse" x="0" y="0" width="140" height="120">
+          <rect x="0" y="0" width="140" height="120" fill="white" />
+          <path v-for="(d, i) in spec.maskFill" :key="`mf${i}`" :d="d" fill="black" />
+          <path v-for="(s, i) in spec.maskStrokes" :key="`ms${i}`" :d="s[0]" fill="none" stroke="black" :stroke-width="s[1]" stroke-linecap="round" stroke-linejoin="round" />
+          <circle v-for="(c, i) in spec.maskCircles" :key="`mc${i}`" :cx="c[0]" :cy="c[1]" :r="c[2]" :fill="c[3] ?? 'black'" />
+        </mask>
+      </defs>
+      <g :transform="spec.tx">
+        <circle v-for="(ring, i) in spec.rings" :key="`dr${i}`" :class="ring[3]" :cx="ring[0]" :cy="ring[1]" :r="ring[2]" :stroke-width="ring[4]" />
+        <path v-for="(p, i) in spec.paths" :key="`dp${i}`" :class="p[1]" :d="p[0]" :mask="p[2] && hasMask ? `url(#${maskId})` : undefined" :stroke-width="p[3]" />
+        <rect v-for="(r, i) in spec.rects" :key="`drc${i}`" :class="r[5]" :x="r[0]" :y="r[1]" :width="r[2]" :height="r[3]" :rx="r[4]" :transform="r[6]" :mask="r[7] && hasMask ? `url(#${maskId})` : undefined" />
+        <ellipse v-for="(e, i) in spec.ellipses" :key="`de${i}`" :class="e[5]" :cx="e[0]" :cy="e[1]" :rx="e[2]" :ry="e[3]" :transform="e[4]" />
+        <circle v-for="(dot, i) in spec.dots" :key="`dd${i}`" :class="dot[3]" :cx="dot[0]" :cy="dot[1]" :r="dot[2]" />
+      </g>
+      <path v-for="(p, i) in spec.outerPaths" :key="`dop${i}`" :class="p[1]" :d="p[0]" />
+      <circle v-for="(dot, i) in spec.outerDots" :key="`dod${i}`" :class="dot[3]" :cx="dot[0]" :cy="dot[1]" :r="dot[2]" />
+    </svg>
+  </span>
+</template>
 ```
 
 ---
