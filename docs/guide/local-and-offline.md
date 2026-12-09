@@ -33,7 +33,7 @@ The internal name `OmniOfflineClient` refers to the **non-realtime text Chat Com
 | Shipped free profiles | Project-hosted remote service | Yes | No user API key, but not offline |
 | ASR, TTS, and voice registration | Depends on provider | Often | Selected local TTS or vLLM-Omni paths exist; requirements differ |
 | Steam, Workshop, and Steam Cloud | Steam services | Yes | Unavailable offline |
-| Cross-device chat and memory sync | N.E.K.O. sync service (`sync.nekotech.cn`) | When enabled | Disabled by default; requires Community OAuth login (`community.project-neko.cn`). Saving sync enabled in the character card sends `includeHistory: true` and includes existing recent-memory history (no separate UI history toggle; `includeHistory` defaults to `false` only on direct REST calls omitting it); separate from Steam Cloud |
+| Cross-device chat and memory sync | N.E.K.O. sync service (`sync.project-neko.cn`) | When enabled | Disabled by default; requires Community OAuth login (`community.project-neko.cn`). Saving sync enabled in the character card sends `includeHistory: true` and includes existing recent-memory history (no separate UI history toggle; `includeHistory` defaults to `false` only on direct REST calls omitting it); separate from Steam Cloud |
 | Browser, feeds, trends, and online content | External sources | Yes | The feature cannot fetch current external content without network access |
 | Remote Agent channels | Channel-specific services | Often | Keyboard-and-mouse and browser control act on the local machine, but every step is decided by a model call that can still be remote |
 
@@ -56,7 +56,7 @@ Local storage does not by itself determine where model processing occurs.
 - free API requests forwarded through the current N.E.K.O service path;
 - speech samples or text sent to a selected cloud ASR, TTS, or voice service;
 - user-triggered Steam Cloud or Workshop content;
-- chat originals, recent memory, learned-memory snapshots (`facts`, `persona`, `reflections`), and approved character profiles or model bindings sent to the N.E.K.O. sync service (`sync.nekotech.cn`) when Community OAuth login (`community.project-neko.cn`) and per-character cross-device sync are enabled;
+- chat originals, recent memory, learned-memory snapshots (`facts`, `persona`, `reflections`), and approved character profiles or model bindings sent to the N.E.K.O. sync service (`sync.project-neko.cn`) when Community OAuth login (`community.project-neko.cn`) and per-character cross-device sync are enabled;
 - screenshots of the desktop and the content of web pages, which the keyboard-and-mouse and browser tools return to the Agent model while a task uses them;
 - online feeds, browser requests, and remote Agent work.
 
