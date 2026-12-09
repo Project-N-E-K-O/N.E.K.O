@@ -994,7 +994,9 @@
             modelUnverified = true;
             return;
         }
-        if (now === before) return;
+        // Unverified: a reload still running when this page was locked again
+        // failed afterwards, so the snapshot may hold a model never shown.
+        if (now === before && !modelUnverified) return;
         // Changed, or the old model is unknown (its request failed): reload once.
         var name = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
         try {
@@ -1084,6 +1086,12 @@
                 setHandoverPending(false);
                 break;
             case 'queue':
+                if (message.state === 'cancelled') {
+                    // Withdrawn, here or in the other window of the desktop
+                    // app (its card). A request asked again since is kept.
+                    if (queueState === 'queued' || queueState === 'confirming') hideQueueCard();
+                    break;
+                }
                 if (role === 'readonly' && !requestCancelled) {
                     showQueueCard(message.state === 'confirming' ? 'confirming' : 'queued');
                 }

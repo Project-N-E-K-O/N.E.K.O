@@ -954,6 +954,24 @@ async def test_cancel_withdraws_the_request_and_clears_handover(monkeypatch) -> 
 
 
 @pytest.mark.asyncio
+async def test_cancel_is_said_back_to_the_terminal_that_cancelled(monkeypatch) -> None:
+    # A desktop pet window shares the connection with the chat window whose
+    # card was cancelled: it learns from this that it is no longer queued.
+    manager = _Manager()
+    manager.session = SimpleNamespace(_is_responding=True)
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch, manager)
+
+    _request(b)
+    await _until(lambda: b.control("queue"))
+    _request(b, "cancel")
+    await _until(lambda: b.control("queue")[-1]["state"] == "cancelled")
+    _request(b, "cancel")  # no longer queued: nothing more is said
+    await _settle()
+    assert [f["state"] for f in b.control("queue")].count("cancelled") == 1
+    await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
 async def test_theater_in_progress_denies_the_request(monkeypatch) -> None:
     import utils.theater_activity as theater_activity
 

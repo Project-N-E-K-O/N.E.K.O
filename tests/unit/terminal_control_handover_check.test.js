@@ -283,6 +283,36 @@ test('a model reload that failed is retried on the next promotion', async () => 
   }
 });
 
+test('a model reload that fails after the page was locked again is retried on the next promotion', async () => {
+  // The lock-time snapshot is taken while the promotion's reload still runs:
+  // it holds the backend's new model although that reload then fails.
+  const failing = deferred();
+  let firstCall = true;
+  const { control, reloads, stop } = loadModelHost(
+    [pageConfig('m1'), pageConfig('m2'), pageConfig('m2'), pageConfig('m2')],
+    async () => {
+      if (!firstCall) return true;
+      firstCall = false;
+      await failing.promise;
+      throw new Error('model load failed');
+    },
+  );
+  try {
+    setRole(control, 'readonly');
+    setRole(control, 'controller');
+    await until(() => reloads.length === 1);
+    setRole(control, 'readonly'); // snapshot: m2, never shown
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    failing.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    setRole(control, 'controller');
+    await until(() => reloads.length === 2);
+  } finally {
+    stop();
+  }
+});
+
 test('a model reload that ends up not applied is retried on the next promotion', async () => {
   // handleModelReload resolves false instead of throwing when it joined
   // another caller's reload that failed, or when a newer reload replaced it.
@@ -801,6 +831,25 @@ test('a queued request in the desktop pet window is told where it stands in a to
   control.receive({ event: 'queue', state: 'confirming' });
   assert.equal(toasts[1], '等待对方确认（对方有未保存的修改，需要对方处理后才能交接）');
   assert.equal(byId.get('neko-terminal-queue-card'), undefined);
+  stop();
+});
+
+test('a desktop pet window is no longer queued once the request is cancelled in its chat window', () => {
+  // Cancelled on the chat window's card: the backend says so on the shared
+  // connection, and a click in the pet window asks again.
+  const { control, stop, sent } = petWindow();
+  const requests = () => sent.filter((m) => m.op === 'request');
+  control.receive({ event: 'role', role: 'readonly' });
+  control.receive({ event: 'queue', state: 'queued' });
+  control.requestControl();
+  assert.equal(requests().length, 0, 'still queued: only told so');
+  control.receive({ event: 'queue', state: 'cancelled' });
+  control.requestControl();
+  assert.equal(requests().length, 1);
+  // An acknowledgement arriving after asking again keeps the new request.
+  control.receive({ event: 'queue', state: 'cancelled' });
+  control.requestControl();
+  assert.equal(requests().length, 1);
   stop();
 });
 

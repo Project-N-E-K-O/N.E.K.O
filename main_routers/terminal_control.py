@@ -1280,6 +1280,9 @@ def _cancel_request(roster: _Roster, terminal: Terminal) -> None:
     if terminal not in roster.waiting:
         return
     roster.waiting.remove(terminal)
+    # Said back on the connection: a desktop pet window shares it with the
+    # chat window whose card was cancelled, and is still queued otherwise.
+    _send_control(terminal, "queue", state="cancelled")
     if not roster.waiting:
         _end_cycle(roster, notify_holder=True)
 
