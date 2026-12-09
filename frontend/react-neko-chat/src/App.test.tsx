@@ -14,7 +14,22 @@ import { getChatCompanionEmptyStateFallback, getChatEmptyStateFallback } from '.
 import { parseChatMessage, parseChatWindowProps, type CompactChatState } from './message-schema';
 import compactChatStyles from './styles.css?raw';
 
+// 收放的动画在「减少动效」下直接到位：只关心点了球以后请没请宿主收起的用例用它，不等动画
+function foldInstantly() {
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query.includes('prefers-reduced-motion'),
+    media: query,
+    onchange: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => false,
+  }));
+}
+
 describe('App', () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
   const COMPACT_EXPORT_HISTORY_OPEN_STORAGE_KEY = 'neko.reactChatWindow.compactExportHistoryOpen';
   const COMPACT_HISTORY_HEIGHT_STORAGE_KEY = 'neko.reactChatWindow.compactHistorySlotHeight';
   const COMPACT_INPUT_TOOL_WHEEL_INDEX_STORAGE_KEY = 'neko.reactChatWindow.compactInputToolWheelIndex';
@@ -326,6 +341,7 @@ describe('App', () => {
   );
 
   it('keeps compact cat chat text-only and in input state after submit', () => {
+    foldInstantly();
     const onComposerSubmit = vi.fn();
     const onCompactMinimizeRequest = vi.fn();
     const { container } = renderInputApp({
@@ -6804,10 +6820,17 @@ describe('App', () => {
     expect(compactChatStyles).not.toContain('.compact-chat-refraction');
   });
 
-  it('clips the backdrop to the current frame corners while compact reveal masks are active', () => {
+  it('folds the glass by clipping its layers, never the frame that holds the ball and the round button', () => {
+    // 收放时玻璃的形状只裁它的几层底（::before、::after、斜光）；外框自己不裁，不然球和圆钮会被一起裁掉
     expect(compactChatStyles).toMatch(
-      /\.compact-chat-surface-shell\.neko-compact-collapsing > \.compact-chat-surface-frame,\s*\.compact-chat-surface-shell\.neko-compact-expanding > \.compact-chat-surface-frame\s*\{[\s\S]*?-webkit-clip-path: border-box;[\s\S]*?clip-path: border-box;/,
+      /\.compact-chat-surface-shell\[data-compact-yarn-rolling\] > \.compact-chat-surface-frame::before,\s*\.compact-chat-surface-shell\[data-compact-yarn-rolling\] > \.compact-chat-surface-frame::after,\s*\.compact-chat-surface-shell\[data-compact-yarn-rolling\] \.compact-chat-fold-sheen\s*\{\s*clip-path: var\(--compact-fold-clip, none\);/,
     );
+    const frameRule = compactChatStyles.match(/\.compact-chat-surface-shell\[data-compact-yarn-rolling\] > \.compact-chat-surface-frame\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(frameRule).toContain('border-color: transparent;');
+    expect(frameRule).not.toContain('clip-path');
+    // 原来那套左右擦除和按下挤压的序列帧都不用了
+    expect(compactChatStyles).not.toContain('neko-compact-collapse-wipe');
+    expect(compactChatStyles).not.toContain('compact-press');
   });
 
   it('keeps the compact surface free of per-theme selectors (two themes only swap variables)', () => {
@@ -7135,6 +7158,7 @@ describe('App', () => {
   });
 
   it('exposes a yarn-ball minimize entry in compact input and capsule states', () => {
+    foldInstantly();
     const onCompactMinimizeRequest = vi.fn();
     const { container, rerender } = render(
       <App chatSurfaceMode="compact" compactChatState="input" onCompactMinimizeRequest={onCompactMinimizeRequest} />,
@@ -7168,6 +7192,7 @@ describe('App', () => {
       expect(queryAvatarToolVisualOverlay()).not.toBeNull();
     });
 
+    foldInstantly();
     fireEvent.click(container.querySelector('.compact-chat-minimize-ball') as HTMLButtonElement);
 
     expect(onCompactMinimizeRequest).toHaveBeenCalledTimes(1);

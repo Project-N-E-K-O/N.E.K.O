@@ -125,10 +125,15 @@ test('a question waiting marks the ball, and the mark goes once it is answered o
     assert.equal(badges[0].parentNode, h.header);
     assert.equal(badges[0].tagName, 'SPAN');
     assert.equal(badges[0].getAttribute('aria-hidden'), 'true');
-    assert.equal(h.header.getAttribute('data-neko-tooltip'), 'A question waits');
+    // The task HUD's head mark for "waits for you": a lit circle with a question mark.
+    assert.equal(badges[0].getAttribute('data-kind'), 'ask');
+    assert.match(String(badges[0].innerHTML), /<svg viewBox="0 0 16 16"/);
+    // What waits is listed at the top of the preview bubble; a hover text would sit on top of it.
+    assert.equal(h.header.hasAttribute('data-neko-tooltip'), false);
 
     h.parts.handleNekoPowerAskWaitingChange(false);
     assert.equal(h.shell.hasAttribute('data-nekopower-ask-waiting'), false);
+    assert.equal(badges[0].getAttribute('data-kind'), '');
     assert.equal(h.header.hasAttribute('data-neko-tooltip'), false);
     // Waiting again: the same badge, not another beside it.
     h.parts.handleNekoPowerAskWaitingChange(true);
@@ -176,16 +181,15 @@ test('says so to the desktop shell once for each change, with the words its own 
     ]);
 });
 
-test('the ball says what waits when hovered only while it is a ball', () => {
+test('the ball never says what waits in a hover text, as a ball or as a bar', () => {
     const h = createHarness({ minimized: false, surfaceMode: 'compact' });
     h.parts.handleNekoPowerAskWaitingChange(true);
-    // The compact chat floats the question itself: nothing is said on hovering it.
     assert.equal(h.header.hasAttribute('data-neko-tooltip'), false);
     assert.equal(h.shell.getAttribute('data-nekopower-ask-waiting'), 'true');
 
     h.setSurface(true, 'minimized');
     h.parts.syncChatSurfaceModeUI();
-    assert.equal(h.header.getAttribute('data-neko-tooltip'), 'A question waits');
+    assert.equal(h.header.hasAttribute('data-neko-tooltip'), false);
 
     h.setSurface(false, 'compact');
     h.parts.syncChatSurfaceModeUI();
@@ -196,7 +200,7 @@ test('says it again in the new language when the language is changed while a que
     const h = createHarness();
     h.parts.handleNekoPowerAskWaitingChange(true);
     h.changeLocale('喵能力在等你回话');
-    assert.equal(h.header.getAttribute('data-neko-tooltip'), '喵能力在等你回话');
+    assert.equal(h.header.hasAttribute('data-neko-tooltip'), false);
     assert.deepEqual(JSON.parse(JSON.stringify(h.emitted.at(-1))), {
         type: 'react-chat-window:nekopower-ask-waiting-change',
         detail: {
@@ -224,12 +228,11 @@ test('leaves a hover text it did not put there alone', () => {
     assert.equal(h.header.getAttribute('data-neko-tooltip'), 'someone else');
 });
 
-test('puts back a hover text it covered while the ball said what waits', () => {
+test('leaves a hover text someone else put on the ball alone while a question waits', () => {
     const h = createHarness();
     h.header.setAttribute('data-neko-tooltip', 'someone else');
     h.parts.handleNekoPowerAskWaitingChange(true);
-    assert.equal(h.header.getAttribute('data-neko-tooltip'), 'A question waits');
-    // Said again (the language changed): what it covered is still the other one's.
+    assert.equal(h.header.getAttribute('data-neko-tooltip'), 'someone else');
     h.changeLocale('喵能力在等你回话');
     h.parts.handleNekoPowerAskWaitingChange(false);
     assert.equal(h.header.getAttribute('data-neko-tooltip'), 'someone else');
@@ -250,18 +253,17 @@ function cssRule(selector) {
     return CSS_SOURCE.slice(open, CSS_SOURCE.indexOf('}', open));
 }
 
-test('the badge is drawn only on the ball of a chat that has a question waiting, and takes no pointer', () => {
+test('the mark is drawn only on the ball of a chat that has something to say, and takes no pointer', () => {
     const hidden = cssRule('body.subtitle-web-host #react-chat-window-shell .react-chat-minimized-ask-badge');
     assert.match(hidden, /display:\s*none;/);
     const shown = cssRule(
-        'body.subtitle-web-host #react-chat-window-shell.is-minimized[data-nekopower-ask-waiting="true"] .react-chat-minimized-ask-badge'
+        'body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge[data-kind]:not([data-kind=""])'
     );
-    assert.match(shown, /display:\s*block;/);
+    assert.match(shown, /display:\s*grid;/);
     assert.match(shown, /position:\s*absolute;/);
-    assert.match(shown, /width:\s*14px;/);
-    assert.match(shown, /height:\s*14px;/);
-    assert.match(shown, /box-sizing:\s*border-box;/);
-    assert.match(shown, /border:\s*1px solid #fff;/);
+    assert.match(shown, /width:\s*16px;/);
+    assert.match(shown, /height:\s*16px;/);
     // Clicks and drags fall through to the ball under it.
     assert.match(shown, /pointer-events:\s*none;/);
 });
+

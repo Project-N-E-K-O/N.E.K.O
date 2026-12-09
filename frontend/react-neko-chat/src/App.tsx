@@ -34,6 +34,7 @@ import { useAvatarToolRuntime } from './avatar-tools/runtime';
 import { useLocalAvatarToolCatalog } from './avatar-tools/useLocalAvatarToolCatalog';
 import { useAvatarToolSurfaceSlots } from './avatar-tools/useAvatarToolSurfaceSlots';
 import CompactToolDrawer, { type CompactDrawerTool } from './CompactToolDrawer';
+import { CompactYarnFold } from './compactYarnFold';
 import { NekoIcon } from './NekoIcon';
 import { createCompactPointerGuard, type CompactPointerGuard } from './compactPointerGuard';
 import {
@@ -106,6 +107,7 @@ export type ChatWindowProps = ChatWindowSchemaProps & {
   onVisitBarAction?: (actionId: string) => void;
   onCompactChatStateChange?: (state: CompactChatState) => void;
   onCompactMinimizeRequest?: () => void;
+  onCompactUnfoldPainted?: () => void;
   // 注：compactMinimizeCancelSeq 在 message-schema.ts 的 chatWindowPropsSchema 里声明
   // （ChatWindowSchemaProps 已含），必须在 schema 里、否则 parse 会 strip 掉（Codex P2）。
 };
@@ -746,6 +748,8 @@ function CompactChatApp({
   compactHistoryOpenRequest = null,
   onCompactChatStateChange,
   onCompactMinimizeRequest,
+  onCompactUnfoldPainted,
+  compactUnfoldFrom = null,
   rollbackDraft,
   _rollbackKey,
   _avatarToolDeactivationKey,
@@ -903,12 +907,51 @@ function CompactChatApp({
   const [compactExportSelectedIds, setCompactExportSelectedIds] = useState<Set<string>>(() => new Set());
   const [compactExportAutoScrollToBottom, setCompactExportAutoScrollToBottom] = useState(true);
   const compactExportHistoryGeometryStateRef = useRef<{ mounted: boolean; open: boolean } | null>(null);
-  // 折叠进行中：点最小化时置 true → 蓝条（历史区开关）淡出（#2）+ 胶囊右→左擦除收走。mode 切到
-  // minimized 后由下方 useEffect 复位。展开进行中：minimized→compact 时置 true → 胶囊左→右展开 reveal。
-  // 这两个擦除/reveal 类必须由 React state 写进 className（而非 host/preload 用 classList 加）—— 否则
-  // React 重渲染会用 JSX className 覆盖、把类删掉，导致动画被打断、胶囊瞬跳（偶发"展开销毁闪一下"）。
+  // 条和毛线球之间的收起 / 展开（拉线头，见 compactYarnFold.ts）。compactCollapsing = 条里的字、把手、
+  // 小麦克风这些正藏着（往小球收的一路，和从小球放线还没放到头的一路）；历史把手按它淡出（#2）。
+  // 玻璃、线、圈、球的每一帧由控制器直接写 DOM，不经 React 渲染。
   const [compactCollapsing, setCompactCollapsing] = useState(false);
-  const [compactExpanding, setCompactExpanding] = useState(false);
+  const compactBallRef = useRef<HTMLButtonElement | null>(null);
+  const compactBallIconRef = useRef<HTMLSpanElement | null>(null);
+  const compactYarnUnderRef = useRef<SVGSVGElement | null>(null);
+  const compactYarnTailRef = useRef<SVGSVGElement | null>(null);
+  const compactBallHoveredRef = useRef(false);
+  const onCompactMinimizeRequestRef = useRef(onCompactMinimizeRequest);
+  onCompactMinimizeRequestRef.current = onCompactMinimizeRequest;
+  const onCompactUnfoldPaintedRef = useRef(onCompactUnfoldPainted);
+  onCompactUnfoldPaintedRef.current = onCompactUnfoldPainted;
+  const compactYarnFoldRef = useRef<CompactYarnFold | null>(null);
+  if (!compactYarnFoldRef.current) {
+    compactYarnFoldRef.current = new CompactYarnFold({
+      getElements: () => {
+        const shell = compactInputShellRef.current;
+        const frame = compactFrameRef.current;
+        const ball = compactBallRef.current;
+        const icon = compactBallIconRef.current;
+        const under = compactYarnUnderRef.current;
+        const tail = compactYarnTailRef.current;
+        if (!shell || !frame || !ball || !icon || !under || !tail) return null;
+        return { shell, frame, ball, icon, under, tail, orb: compactInputToolToggleRef.current };
+      },
+      desktop: () => typeof document !== 'undefined' && !!document.body?.classList.contains('electron-chat-window'),
+      onFolded: () => {
+        const request = onCompactMinimizeRequestRef.current;
+        if (!request) return false;
+        request();
+        return true;
+      },
+      onContentHidden: (hidden) => setCompactCollapsing(hidden),
+      onUnfoldPainted: () => onCompactUnfoldPaintedRef.current?.(),
+    });
+  }
+  const compactYarnFold = compactYarnFoldRef.current;
+  useEffect(() => () => compactYarnFold.dispose(), [compactYarnFold]);
+  useEffect(() => {
+    // 关窗时宿主只藏起聊天窗、不卸 React：收到一半的条不能留到下次打开
+    const onClosed = () => compactYarnFold.reset();
+    window.addEventListener('react-chat-window:closed', onClosed);
+    return () => window.removeEventListener('react-chat-window:closed', onClosed);
+  }, [compactYarnFold]);
   const prevChatSurfaceModeRef = useRef(chatSurfaceMode);
   // 折叠时若历史区是开的，记下「恢复后应重新打开历史区」。配合 closeCompactExportHistory
   // ({persist:false})：折叠只播收回动画、不写偏好，恢复（minimized→compact）时据此重开。
@@ -1408,12 +1451,9 @@ function CompactChatApp({
   useEffect(() => () => {
     clearCompactExportHistoryUnmountTimer();
   }, [clearCompactExportHistoryUnmountTimer]);
-  // 展开 reveal：minimized → compact（恢复）时置 compactExpanding → 胶囊左→右展开（React state 写
-   // className，不被覆盖）。~340ms 后复位。prev ref 仅在此 effect（deps 只 mode）更新，准确跟踪模式变化。
-   // 用 useLayoutEffect 而非 useEffect：passive effect 在首帧绘制后才置 compactExpanding，胶囊会先
-   // 无 mask 全显一帧再重启擦除（Codex P2）。Electron 路径有壳侧 opacity-0 稳定门挡着看不出，但 web
-   // compact 路径没有那道门，layout effect 让首帧绘制前就挂上 mask，消除 web 端首帧闪。仅提前 1 帧，
-   // 340ms 擦除时长不变，prev ref 无其它时序读者 → 无竞态。
+  // 从小球展开（minimized → compact）：条从小球的样子开始放线。用 useLayoutEffect：第一帧绘制前就摆成小球的样子，
+  // 不会先闪一下整条。宿主在换回条之前把小球钉在原地（compactUnfoldFrom），条画好第一帧后回调它拿掉。
+  // 离开 compact（收成了小球、切到 full、关窗）时把控制器复位，什么都不留。
   useLayoutEffect(() => {
     const prev = prevChatSurfaceModeRef.current;
     prevChatSurfaceModeRef.current = chatSurfaceMode;
@@ -1427,67 +1467,40 @@ function CompactChatApp({
       compactHistoryReopenAfterRestoreRef.current = false;
       openCompactExportHistory({ persist: false }); // restore 重开不持久化：manual-open OPEN_KEY 本就 true（幂等），教程临时展开不变成偏好
     }
-    // 方向性 reveal 擦除只在毛线球 minimized→compact 恢复时播（full→compact 不播）。~340ms 后复位。
-    // useLayoutEffect 让首帧绘制前就挂 mask，消除 web 端首帧闪（壳侧有 opacity-0 门、Electron 看不出）。
-    if (prev === 'minimized' && chatSurfaceMode === 'compact') {
-      setCompactExpanding(true);
-      const t = window.setTimeout(() => setCompactExpanding(false), 340);
-      return () => window.clearTimeout(t);
+    if (chatSurfaceMode !== 'compact') {
+      compactYarnFold.reset();
+      return;
     }
-    return undefined;
-  }, [chatSurfaceMode, openCompactExportHistory]);
-  // 折叠完成（mode→minimized）后复位 compactCollapsing：此刻蓝条/胶囊已随 isCompactSurface 卸载，
-  // 复位无视觉副作用，只为下次恢复干净。
+    if (prev === 'minimized') {
+      compactYarnFold.beginUnfold(compactUnfoldFrom ? [compactUnfoldFrom.x, compactUnfoldFrom.y] : null);
+    }
+    // compactUnfoldFrom 只在模式变化的这一刻读：它跟着同一次渲染进来
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chatSurfaceMode, openCompactExportHistory, compactYarnFold]);
+  // 往小球收到一半又点回来（条没收成小球）：折叠时临时关掉的历史区照旧开回来
+  useEffect(() => {
+    if (compactCollapsing || chatSurfaceMode !== 'compact' || !compactHistoryReopenAfterRestoreRef.current) return;
+    compactHistoryReopenAfterRestoreRef.current = false;
+    openCompactExportHistory({ persist: false });
+  }, [compactCollapsing, chatSurfaceMode, openCompactExportHistory]);
+  // 收成小球（mode→minimized）后复位 compactCollapsing：此刻条已随 isCompactSurface 卸载，只为下次恢复干净。
   useEffect(() => {
     if (chatSurfaceMode === 'minimized' && compactCollapsing) {
       setCompactCollapsing(false);
     }
   }, [chatSurfaceMode, compactCollapsing]);
-  // 展开被打断时复位 compactExpanding：展开 reveal 是「minimized→compact 置 expanding→true，340ms
-  // 后复位」。若这 340ms 内 mode 又被切走（如公开 setChatSurfaceMode('full') / setViewProps），上面
-  // 展开 effect 的 cleanup 取消了那次 setCompactExpanding(false)，而该转换不是从这里发起 → expanding
-  // 残留 true 带进后续 compact 渲染，令 full→compact 重放/保留展开 mask（Codex P2）。离开 compact 即复位。
-  useEffect(() => {
-    if (chatSurfaceMode !== 'compact' && compactExpanding) {
-      setCompactExpanding(false);
-    }
-  }, [chatSurfaceMode, compactExpanding]);
-  // 安全兜底：折叠流程是「compact 态置 collapsing→true，host 等擦除结束后把 mode 切 minimized，
-  // 上面的 minimized 复位 effect 清掉 collapsing」。但若这 280ms 内窗口被关闭 / 折叠被取消，
-  // mode 永远到不了 minimized，collapsing 会卡在 true；而 host 的 closeWindow 是隐藏而非卸载
-  // React 树，重开时复用同一组件 → 胶囊带着 neko-compact-collapsing 的 mask 卡在不可见末态
-  // （Codex P2）。这里的超时长于宿主等待擦除开始和结束的两个 380ms 超时：正常折叠会在
-  // mode→minimized 时先复位、cleanup 清掉本超时（永不触发）；仅在取消场景兜底，此时窗口已隐藏，
-  // 复位无可见副作用。
-  useEffect(() => {
-    if (!compactCollapsing) return undefined;
-    const t = window.setTimeout(() => {
-      setCompactCollapsing(false);
-      // 折叠被取消（mode 没到 minimized，故正常的 minimized→compact 重开路径不会触发）→ 若折叠时
-      // 用 persist:false 关掉了历史区，这里把它恢复回开，否则历史区会被一次未完成的折叠永久收起、
-      // 而持久化偏好其实仍是开的（Codex P2）。openCompactExportHistory 在非 compact 态仅置状态、
-      // 不渲染（受 isCompactSurface 门控），无副作用。正常折叠走 minimized→compact 重开、不到这里。
-      if (compactHistoryReopenAfterRestoreRef.current) {
-        compactHistoryReopenAfterRestoreRef.current = false;
-        openCompactExportHistory({ persist: false }); // restore 重开不持久化：manual-open OPEN_KEY 本就 true（幂等），教程临时展开不变成偏好
-      }
-    }, 850);
-    return () => window.clearTimeout(t);
-  }, [compactCollapsing, openCompactExportHistory]);
-  // host 折叠取消序号变化 = 一次进行中的折叠被取消（如 280ms 折叠延时内 closeWindow）。host 关窗
-  // 只隐藏 overlay、React 树与 state 存活；重开时该 prop 携新值到达。用 useLayoutEffect 在重开
-  // 首帧绘制前立即复位 compactCollapsing 并恢复历史区——否则要等上面的兜底超时，快速「关→重开」
-  // 会让 compact 表面带着擦除 mask 的不可见 forwards 末态 + 历史区临时关闭重新出现（Codex P2）。
-  // 兜底超时仍处理取消后一直没重开的情况。
+  // host 折叠取消序号变化 = 宿主取消了一次收起（如关窗）。host 关窗只隐藏 overlay、React 树与 state 存活；
+  // 重开时该 prop 携新值到达：条回到展开的样子，并恢复折叠时临时关掉的历史区（Codex P2）。
   useLayoutEffect(() => {
     if (compactMinimizeCancelSeq === prevCompactMinimizeCancelSeqRef.current) return;
     prevCompactMinimizeCancelSeqRef.current = compactMinimizeCancelSeq;
+    compactYarnFold.reset();
     setCompactCollapsing(false);
     if (compactHistoryReopenAfterRestoreRef.current) {
       compactHistoryReopenAfterRestoreRef.current = false;
       openCompactExportHistory({ persist: false }); // restore 重开不持久化：manual-open OPEN_KEY 本就 true（幂等），教程临时展开不变成偏好
     }
-  }, [compactMinimizeCancelSeq, openCompactExportHistory]);
+  }, [compactMinimizeCancelSeq, openCompactExportHistory, compactYarnFold]);
   const handleCompactHistoryVisibilityToggle = useCallback(() => {
     if (theaterActive) return;
     if (compactExportHistoryOpen) {
@@ -4765,57 +4778,77 @@ function CompactChatApp({
     </button>
   ) : null;
 
-  // compact 输入框/胶囊左侧毛绒球：点按=折叠为 minimized（毛绒球小窗口），按住拖>6px=拖动整个 surface。
-  // 复用与右侧工具轮盘原点对偶的 origin-drag 手势：data-compact-no-drag 让宿主被动 hit-test 不重复起拖，
+  // 聊天条左边的毛线球：点一下收成小球（拉线头，见 compactYarnFold.ts），收到一半再点就掉头；按住拖>6px=拖动整条。
+  // 复用与右侧圆钮对偶的 origin-drag 手势：data-compact-no-drag 让宿主被动 hit-test 不重复起拖，
   // 真正拖拽经 neko:compact-surface-drag-grab 交宿主接管（web: startDrag / Electron: preload 原生窗口拖拽）。
+  // 球本身的小动作：鼠标真的移上来时滚小半圈，按住捏扁一点，拖着整条走时朝拖的方向倾。
   const compactMinimizeLabel = i18n('chat.compactCollapseToBall', 'Collapse into a ball');
   const compactMinimizeButton = (
     <button
       type="button"
       className="compact-chat-minimize-ball"
+      ref={compactBallRef}
       aria-label={compactMinimizeLabel}
-      data-neko-tooltip={compactMinimizeLabel}
+      // 收放中不挂提示：球从小球放回条里时停在没动过的鼠标底下，浏览器会补一次移入，不能因此冒出「收成小球」
+      data-neko-tooltip={compactCollapsing ? undefined : compactMinimizeLabel}
       data-neko-tooltip-variant="compact-tool"
       data-neko-tooltip-placement="top"
       data-compact-no-drag="true"
       data-compact-hit-region="true"
       data-compact-hit-region-id="input:minimize"
       data-compact-hit-region-kind="input-minimize"
-      onPointerDown={beginCompactToolOriginDrag}
-      onPointerMove={updateCompactToolOriginDrag}
-      onPointerUp={endCompactToolOriginDrag}
-      onPointerCancel={endCompactToolOriginDrag}
+      onPointerDown={(event) => {
+        if (event.pointerType !== 'mouse' || event.button === 0) compactYarnFold.press(true);
+        beginCompactToolOriginDrag(event);
+      }}
+      onPointerMove={(event) => {
+        // 鼠标真的动了才算「移上来」：条从小球展开回来、球停在没动过的鼠标底下时不自己滚
+        if (event.pointerType === 'mouse' && !event.buttons && (event.movementX || event.movementY)
+          && !compactBallHoveredRef.current) {
+          compactBallHoveredRef.current = true;
+          compactYarnFold.hover();
+        }
+        updateCompactToolOriginDrag(event);
+      }}
+      onPointerLeave={() => { compactBallHoveredRef.current = false; }}
+      onPointerUp={(event) => {
+        compactYarnFold.press(false);
+        endCompactToolOriginDrag(event);
+      }}
+      onPointerCancel={(event) => {
+        compactYarnFold.press(false);
+        endCompactToolOriginDrag(event);
+      }}
       onClick={() => {
-        // 拖动后补发的 click 已在 origin-drag 里置位抑制，这里消费掉；仅「无拖动的纯点按」折叠。
+        // 拖动后补发的 click 已在 origin-drag 里置位抑制，这里消费掉；仅「无拖动的纯点按」收放。
         if (compactToolOriginSuppressClickRef.current) {
           compactToolOriginSuppressClickRef.current = false;
           return;
         }
-        // onCompactMinimizeRequest 是可选 prop：真正把 surfaceMode 切到 'minimized'
-        // 的是宿主回调，切回 minimized 后才会复位 compactCollapsing。宿主没传回调时
-        // 若仍 setCompactCollapsing(true)，模式永不变、collapsing 永不复位，蓝条/胶囊
-        // 会一直卡在折叠样式（CodeRabbit Major）。所以缺回调时直接早退、不进折叠态。
+        // onCompactMinimizeRequest 是可选 prop：真正把 surfaceMode 切到 'minimized' 的是宿主。
+        // 宿主没传回调时不收（不然条会卡在收了一半的样子，CodeRabbit Major）。
         if (!onCompactMinimizeRequest) {
           return;
         }
-        clearActiveAvatarToolSelection();
-        closeCompactToolDrawer();
-        // #3 折叠时若历史区已开，异步触发其收回动画（与折叠并行，不阻塞）。
-        // 用 persist:false：只播收回动画、不把「关闭」写进偏好；并记下恢复后重开，
-        // 这样 minimize→恢复后历史区按折叠前状态重新打开（不把临时折叠误当偏好变更）。
-        if (compactExportHistoryOpen) {
-          compactHistoryReopenAfterRestoreRef.current = true;
-          closeCompactExportHistory({ persist: false });
+        if (!compactYarnFold.busy) {
+          clearActiveAvatarToolSelection();
+          closeCompactToolDrawer();
+          // #3 折叠时若历史区已开，触发其收回动画（与折叠并行，不阻塞）。
+          // 用 persist:false：只播收回动画、不把「关闭」写进偏好；并记下恢复后重开。
+          if (compactExportHistoryOpen) {
+            compactHistoryReopenAfterRestoreRef.current = true;
+            closeCompactExportHistory({ persist: false });
+          }
         }
-        // #2 折叠时蓝条（历史区开关）淡出。compactCollapsing→true 给蓝条加 is-collapsing。
-        setCompactCollapsing(true);
-        onCompactMinimizeRequest();
+        compactYarnFold.toggle();
       }}
     >
       <span
         className="compact-chat-minimize-ball-icon"
+        ref={compactBallIconRef}
         aria-hidden="true"
       />
+      <svg className="compact-chat-minimize-ball-tail" ref={compactYarnTailRef} aria-hidden="true" focusable="false" width="1" height="1" />
     </button>
   );
 
@@ -5409,13 +5442,7 @@ function CompactChatApp({
             }}>
               {isCompactSurface ? (
                 <div
-                  className={`compact-chat-surface-shell${
-                    compactCollapsing
-                      ? ' neko-compact-collapsing'
-                      : compactExpanding
-                        ? ' neko-compact-expanding'
-                        : ''
-                  }`}
+                  className="compact-chat-surface-shell"
                   ref={compactInputShellRef}
                   data-compact-chat-state={effectiveCompactChatState}
                   data-compact-tool-layer-open={compactDrawerShown ? 'true' : 'false'}
@@ -5489,6 +5516,10 @@ function CompactChatApp({
                   >
                     {/* 玻璃里会被圆角裁掉的那一层：附件、抽屉、打字框（往上、往下长时由玻璃把它们露出来） */}
                     <span className="compact-chat-surface-refract" aria-hidden="true" />
+                    {/* 收放时晴窗玻璃鼓开的那一道斜光（星辉里 --nk-sheen-a 是 0，看不见） */}
+                    <span className="compact-chat-fold-sheen" aria-hidden="true" />
+                    {/* 收放时的线、线头末端的小圈、玻璃的描边（在球下面；每帧由 compactYarnFold 画） */}
+                    <svg className="compact-chat-yarn-fold" ref={compactYarnUnderRef} aria-hidden="true" focusable="false" width="1" height="1" />
                     <div className="compact-chat-surface-clip">
                     {composerAttachmentPreviewNode}
                     {compactToolDrawerNode}

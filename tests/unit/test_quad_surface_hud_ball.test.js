@@ -948,7 +948,7 @@ test('yarn-ball badge aggregates priority P1>P2>P3>P4, counts sub_questions, enf
         { id: 'c_done', type: 'task_agent', status: 'completed', terminal_at: Date.now(), outcome_brief: '全部完成', familiar: { title: '小码' } },
     ]);
     assert.equal(h.shell.getAttribute('data-neko-ball-badge-mode'), 'done');
-    assert.equal(h.shell.querySelector('.react-chat-minimized-ask-badge').textContent, '✓');
+    assert.equal(h.shell.querySelector('.react-chat-minimized-ask-badge').getAttribute('data-kind'), 'done');
     assert.equal(h.emitted.at(-1).detail.waiting, false);
     assert.equal(h.emitted.at(-1).detail.badge_text, '✓');
 
@@ -959,7 +959,7 @@ test('yarn-ball badge aggregates priority P1>P2>P3>P4, counts sub_questions, enf
         { id: 'c_done', type: 'task_agent', status: 'completed', terminal_at: Date.now(), outcome_brief: '完成', familiar: { title: '小码' } },
     ]);
     assert.equal(h.shell.getAttribute('data-neko-ball-badge-mode'), 'running');
-    assert.equal(h.shell.querySelector('.react-chat-minimized-ask-badge').textContent, '2');
+    assert.equal(h.shell.querySelector('.react-chat-minimized-ask-badge').getAttribute('data-kind'), '');
 
     // P2: failed_unread overrides running -> '!'
     h.parts.syncAgentTaskBadge([
@@ -967,7 +967,7 @@ test('yarn-ball badge aggregates priority P1>P2>P3>P4, counts sub_questions, enf
         { id: 'c_f1', type: 'task_agent', status: 'failed', terminal_at: Date.now(), outcome_brief: '编译失败', familiar: { title: '小码' } },
     ]);
     assert.equal(h.shell.getAttribute('data-neko-ball-badge-mode'), 'failed');
-    assert.equal(h.shell.querySelector('.react-chat-minimized-ask-badge').textContent, '!');
+    assert.equal(h.shell.querySelector('.react-chat-minimized-ask-badge').getAttribute('data-kind'), 'failed');
 
     // P1: waiting (including sub_questions.length!) overrides failed -> single digit '3'
     h.parts.syncAgentTaskBadge([
@@ -1102,7 +1102,7 @@ test('markBallBadgeSeen only marks failed/completed tasks for the active charact
     h.win.lanlan_config = { lanlan_name: 'CharB' };
     h.parts.syncAgentTaskBadge(tasks);
     assert.equal(h.shell.getAttribute('data-neko-ball-badge-mode'), 'failed');
-    assert.equal(h.shell.querySelector('.react-chat-minimized-ask-badge').textContent, '!');
+    assert.equal(h.shell.querySelector('.react-chat-minimized-ask-badge').getAttribute('data-kind'), 'failed');
 });
 
 test('closing ball hover preview with >3 failed tasks only marks the 3 displayed failures read and promotes the 4th unread failure first', () => {
@@ -1128,7 +1128,7 @@ test('closing ball hover preview with >3 failed tasks only marks the 3 displayed
     // 4th failure was NOT displayed -> badge must stay red '!' with failed_unread === 1,
     // and fail_4 must be promoted ahead of already-read failures on the next preview!
     assert.equal(web.shell.getAttribute('data-neko-ball-badge-mode'), 'failed');
-    assert.equal(web.shell.querySelector('.react-chat-minimized-ask-badge').textContent, '!');
+    assert.equal(web.shell.querySelector('.react-chat-minimized-ask-badge').getAttribute('data-kind'), 'failed');
     assert.equal(web.parts.ballBadgeState.counts.failed_unread, 1);
     assert.equal(web.parts.getBallTasksPreview()[0].id, 'fail_4');
 
@@ -1170,7 +1170,7 @@ test('a task shown as running in hover preview that later fails off-preview is n
         { id: 't_race', type: 'task_agent', status: 'failed', terminal_at: now, outcome_brief: '编译失败', familiar: { title: '小码' } },
     ]);
     assert.equal(web.shell.getAttribute('data-neko-ball-badge-mode'), 'failed');
-    assert.equal(web.shell.querySelector('.react-chat-minimized-ask-badge').textContent, '!');
+    assert.equal(web.shell.querySelector('.react-chat-minimized-ask-badge').getAttribute('data-kind'), 'failed');
     assert.equal(web.parts.getBallTasksPreview()[0].id, 't_race');
 });
 
@@ -1241,7 +1241,9 @@ test('goodbye mode suppresses page-in HUD while still publishing task updates fo
     assert.equal(taskEvents[0].detail.tasks[0].id, 'c_cat');
 });
 
-test('ball badge CSS enforces 14px geometry, 1px white inset border, 4 mode colors, animation hiding, legacy-full-ball offset, and no glow', () => {
+test('ball mark CSS draws the head marks of the task HUD above the ball, never takes a pointer, and hides while it morphs', () => {
+    // 小球头顶的记号和任务悬浮窗定稿的头顶记号同一套：等你回话 = 点亮的问号，出错 = 淡红圈里的感叹号，办完 = 点亮的圆里一个猫爪。
+    // 在办的使魔不挂记号（悬浮窗里也不挂）。颜色只引用样式库变量。
     const cssRules = [];
     const ruleRe = /([^{}@]+)\{([^}]*)\}/g;
     let m;
@@ -1253,51 +1255,29 @@ test('ball badge CSS enforces 14px geometry, 1px white inset border, 4 mode colo
             .filter(Boolean);
         cssRules.push({ selectors, body: m[2] });
     }
-    const assertNoOverflowGlow = (body, label) => {
-        const cleanBody = body.replace(/\/\*[\s\S]*?\*\//g, '');
-        for (const shadow of cleanBody.matchAll(/\bbox-shadow\s*:\s*([^;}]+)(?:;|$)/gi)) {
-            assert.equal(shadow[1].trim().toLowerCase(), 'none', `${label} must have no overflow box-shadow`);
-        }
-        assert.doesNotMatch(cleanBody, /\banimation\s*:/i, `${label} must have no animation`);
-    };
-    assert.throws(() => assertNoOverflowGlow('box-shadow: 0 0 4px red\n', 'unterminated shadow'));
-    assert.throws(() => assertNoOverflowGlow('box-shadow:\n  0 0 4px red\n', 'multiline shadow'));
-    assert.doesNotThrow(() => assertNoOverflowGlow('box-shadow:\n  none\n', 'multiline none shadow'));
+    const find = (selector) => cssRules.find((r) => r.selectors.includes(selector));
+    const base = find('body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge[data-kind]:not([data-kind=""])');
+    assert.ok(base, 'shared mark rule found');
+    assert.match(base.body, /\bwidth:\s*16px;/);
+    assert.match(base.body, /\bheight:\s*16px;/);
+    assert.match(base.body, /\bborder-radius:\s*50%;/);
+    assert.match(base.body, /\bpointer-events:\s*none;/);
+    assert.match(base.body, /\btop:\s*-8px;/);
+    assert.doesNotMatch(base.body, /#[0-9a-f]{3,8}\b/i, 'no literal colours');
+    const kind = (k) => find(`body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge[data-kind="${k}"]`);
+    assert.match(kind('ask').body, /background:\s*var\(--nk-lit\)/);
+    assert.match(kind('ask').body, /color:\s*var\(--nk-on-lit\)/);
+    assert.match(kind('done').body, /background:\s*var\(--nk-lit\)/);
+    const paw = find('body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge[data-kind="done"]::after');
+    assert.match(paw.body, /mask:\s*var\(--nk-paw-mask\)/);
+    assert.match(kind('failed').body, /color:\s*var\(--nk-danger\)/);
+    // running：没有 data-kind="running" 的规则，不画记号
+    assert.equal(kind('running'), undefined);
 
-    const baseRule = cssRules.find((r) =>
-        r.selectors.includes('body.subtitle-web-host #react-chat-window-shell.is-minimized[data-nekopower-ask-waiting="true"] .react-chat-minimized-ask-badge')
-        && r.selectors.includes('body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode="done"] .react-chat-minimized-ask-badge')
-    );
-    assert.ok(baseRule, 'shared 14px badge base rule found');
-    assert.match(baseRule.body, /\bwidth:\s*14px;?/);
-    assert.match(baseRule.body, /\bheight:\s*14px;?/);
-    assert.match(baseRule.body, /\bbox-sizing:\s*border-box;?/);
-    assert.match(baseRule.body, /\bborder:\s*1px solid #fff;?/);
-    assert.match(baseRule.body, /\bbackground:\s*#E8962A;?/);
-    assert.match(baseRule.body, /\boverflow:\s*hidden;?/);
-    assert.match(baseRule.body, /\btext-align:\s*center;?/);
-    assertNoOverflowGlow(baseRule.body, 'base badge');
-
-    const modeColors = [
-        ['waiting', '#E8962A'],
-        ['failed', '#DC3545'],
-        ['running', '#2A7BC4'],
-        ['done', '#1FA866'],
-    ];
-    for (const [mode, color] of modeColors) {
-        const exactSelector = `body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode="${mode}"] .react-chat-minimized-ask-badge`;
-        const modeRule = cssRules.find((r) => r.selectors.length === 1 && r.selectors[0] === exactSelector);
-        assert.ok(modeRule, `dedicated rule found for mode="${mode}"`);
-        assert.match(modeRule.body, new RegExp(`\\bbackground:\\s*${color};`));
-        assertNoOverflowGlow(modeRule.body, `${mode} badge`);
-    }
-
-    const legacyRule = cssRules.find((r) =>
-        r.selectors.includes('body.subtitle-web-host #react-chat-window-shell.is-minimized.is-legacy-full-ball[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge')
-    );
-    assert.ok(legacyRule, 'legacy-full-ball badge offset rule found');
-    assert.match(legacyRule.body, /\btop:\s*0;/);
-    assert.match(legacyRule.body, /\bright:\s*0;/);
+    const legacyRule = find('body.subtitle-web-host #react-chat-window-shell.is-minimized.is-legacy-full-ball[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge');
+    assert.ok(legacyRule, 'legacy-full-ball mark offset rule found');
+    assert.match(legacyRule.body, /\btop:\s*-2px;/);
+    assert.match(legacyRule.body, /\bright:\s*-2px;/);
 
     const hideRule = cssRules.find((r) =>
         r.selectors.includes('body.subtitle-web-host #react-chat-window-shell.is-minimized.is-collapsing[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge')
@@ -1305,6 +1285,13 @@ test('ball badge CSS enforces 14px geometry, 1px white inset border, 4 mode colo
     );
     assert.ok(hideRule, 'high-specificity collapsing/expanding hide rule found');
     assert.match(hideRule.body, /\bdisplay:\s*none;/);
+
+    // 记号的样子和任务悬浮窗是同一套：两个 SVG 的路径和悬浮窗的 MARKS 一字不差
+    const hud = fs.readFileSync(path.join(ROOT, 'static/agent-hud/agent-hud-view.js'), 'utf8');
+    for (const k of ['ask', 'failed']) {
+        const hudSvg = hud.match(new RegExp(`${k}: '(<svg[^']*</svg>)'`))[1];
+        assert.ok(DOCK_SOURCE.includes(`${k}: '${hudSvg}'`), `${k} mark matches the task HUD`);
+    }
 });
 
 // =========================================================================

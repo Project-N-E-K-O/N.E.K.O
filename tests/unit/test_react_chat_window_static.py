@@ -2209,9 +2209,14 @@ def test_compact_minimize_does_not_replay_full_shell_collapse_animation():
         "function handleMiniGameInviteChoice(option)",
         1,
     )[0]
+    # React 已经把条收成了小球（拉线头）才调这里：宿主当场换成小球，没有要等的擦除、没有兜底定时器
     assert request_block.count(
         "setChatSurfaceMode('minimized', { skipShellCollapseAnimation: true, fromCompactMinimizeButton: true });"
-    ) == 2
+    ) == 1
+    assert "rememberCompactMinimizeBallTargetAnchor();" in request_block
+    assert "setTimeout" not in request_block
+    assert "animationend" not in request_block
+    assert "neko-minimize-ball-pressing" not in script
 
     set_mode_block = script.split("function setChatSurfaceMode(nextMode)", 1)[1].split(
         "function cycleChatSurfaceMode()",
@@ -2264,20 +2269,23 @@ def test_web_compact_restore_does_not_replay_full_shell_expand_animation():
     assert "shell.classList.remove('is-mobile-content-capped', 'is-minimized');" in compact_restore
     assert "syncCompactSurfaceAnchor();" in compact_restore
     assert "scheduleMobileContentLayout();" in compact_restore
-    assert "COMPACT_EXPAND_WIPE_MS + COMPACT_EXPAND_TRANSITION_BUFFER_MS" in compact_restore
+    # 条自己从小球放线（compactYarnFold.ts）：宿主等它画出第一帧（onCompactUnfoldPainted）就放开形态锁，没等到按兜底时长放
+    assert "finishCompactUnfoldTakeover = finishCompactExpand;" in compact_restore
+    assert "COMPACT_UNFOLD_TAKEOVER_FALLBACK_MS" in compact_restore
     assert "shell.classList.add('is-expanding');" not in compact_restore
     assert "scale(" not in compact_restore
 
-    host_duration = re.search(r"var COMPACT_EXPAND_WIPE_MS = (\d+);", script)
-    css_duration = re.search(
-        r"\.compact-chat-surface-shell\.neko-compact-expanding\s*\{[^}]*"
-        r"animation:\s*neko-compact-expand-wipe\s+(\d+)ms",
-        styles,
-        re.DOTALL,
-    )
-    assert host_duration is not None
-    assert css_duration is not None
-    assert host_duration.group(1) == css_duration.group(1)
+    # 换回条之前先把小球钉在原地，告诉条从哪颗球放线；条画好第一帧回调宿主拿掉它
+    assert set_mode_block.index("pinMinimizedYarnGhost()") < set_mode_block.index("renderWindow();")
+    assert "compactUnfoldFrom = { x: pinnedBall.x, y: pinnedBall.y, seq: compactUnfoldSeq };" in set_mode_block
+    painted = script.split("handleCompactUnfoldPainted = function handleCompactUnfoldPainted()", 1)[1].split("};", 1)[0]
+    assert "releaseMinimizedYarnGhost()" in painted
+    assert "finishCompactUnfoldTakeover()" in painted
+    app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
+    assert "compactYarnFold.beginUnfold(compactUnfoldFrom ? [compactUnfoldFrom.x, compactUnfoldFrom.y] : null);" in app_source
+    # 旧的左右擦除不再有
+    assert "neko-compact-expand-wipe" not in styles
+    assert "COMPACT_EXPAND_WIPE_MS" not in script
 
 
 def test_queued_surface_mode_preserves_compact_transition_options():

@@ -23,8 +23,16 @@
     var pendingMinimizedSurfaceCommit = null;
     // A user request queued first must never grant Playground chat-restore ownership.
     var playgroundEntryMinimizeRejected = false;
-    var COMPACT_EXPAND_WIPE_MS = 300;
-    var COMPACT_EXPAND_TRANSITION_BUFFER_MS = 40;
+    // 从小球回到条：等条画出第一帧（onCompactUnfoldPainted）再放开形态锁；没等到就按这个时长兜底。
+    var COMPACT_UNFOLD_TAKEOVER_FALLBACK_MS = 400;
+    var compactUnfoldSeq = 0;
+    var finishCompactUnfoldTakeover = null;
+    I.compactUnfoldFrom = null;
+    I.handleCompactUnfoldPainted = function handleCompactUnfoldPainted() {
+        if (typeof I.releaseMinimizedYarnGhost === 'function') I.releaseMinimizedYarnGhost();
+        I.compactUnfoldFrom = null;
+        if (finishCompactUnfoldTakeover) finishCompactUnfoldTakeover();
+    };
     var electronIdleDockPlaygroundGeneration = 0;
 
     // ── Idle-dock: independent orchestration (Phase 4) ──────────
@@ -1381,7 +1389,11 @@
             // Glow only renders together with .is-minimized (see
             // full-chat-minimize.css); harmless while full is expanded.
             shell.classList.toggle('is-legacy-full-ball', legacyFull);
+            // yarn: body + vector tail (chat-yarn-ball.css); playground: centred tail-less ball the physics turns.
+            shell.setAttribute('data-neko-yarn-skin', legacyFull ? 'legacy'
+                : (I.idleCatPlaygroundYarnSkinActive ? 'playground' : 'yarn'));
         }
+        if (typeof I.syncMinimizedYarnBall === 'function') I.syncMinimizedYarnBall();
     }
 
     function ensureMinimizedBallIcon() {
@@ -1408,6 +1420,7 @@
                 shell.appendChild(icon);
             }
         }
+        if (typeof I.ensureMinimizedYarnParts === 'function') I.ensureMinimizedYarnParts(icon);
         return icon;
     }
 
@@ -1420,8 +1433,6 @@
     var NEKOPOWER_ASK_BADGE_CLASS = 'react-chat-minimized-ask-badge';
     var BALL_RECENT_DONE_TTL_MS = 30000;
     var BALL_PREVIEW_MAX_ITEMS = 3;
-    var nekoPowerAskBadgeTooltipShown = false;
-    var nekoPowerAskBadgeReplacedTooltip = null;
     var ballTrackedTasks = [];
     var ballReadFailedKeys = Object.create(null);
     var ballClearedDoneKeys = Object.create(null);
@@ -1799,36 +1810,39 @@
         return badge;
     }
 
+    // 小球头顶的记号：和任务悬浮窗定稿的头顶记号同一套（static/agent-hud/agent-hud-view.js 的 MARKS、
+    // static/css/agent-task-hud.css 的 .nkh-mark）。等你回话 = 点亮的问号，出错 = 淡红圈里的感叹号，
+    // 办完 = 点亮的圆里一个猫爪；在办的使魔不挂记号（悬浮窗里也不挂）。几件事、什么事写在预览气泡最上面，
+    // 记号本身不再弹悬停提示（以前那条提示会压在气泡上）。桌面壳的小球照旧收 badge_text。
+    var BALL_MARK_OF_MODE = { waiting: 'ask', failed: 'failed', done: 'done' };
+    var BALL_MARK_SVG = {
+        ask: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 6.1a2.1 2.1 0 1 1 3 1.9c-.6.3-1 .8-1 1.5v.3"/><path d="M8 12.2v.05"/></svg>',
+        failed: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 4.4v4.4"/><path d="M8 11.6v.05"/></svg>'
+    };
+
     function applyBallBadgeDom(state) {
         var shell = I.getShell();
         if (!shell) return;
+        var kind = BALL_MARK_OF_MODE[state.mode] || '';
         if (state.mode !== 'none') {
             var badge = ensureNekoPowerAskBadge(shell);
-            badge.textContent = state.badge_text;
+            if (badge.getAttribute('data-kind') !== kind) {
+                badge.setAttribute('data-kind', kind);
+                badge.innerHTML = BALL_MARK_SVG[kind] || '';
+            }
             shell.setAttribute('data-neko-ball-badge-mode', state.mode);
         } else {
             shell.removeAttribute('data-neko-ball-badge-mode');
             var existingBadge = shell.querySelector('.' + NEKOPOWER_ASK_BADGE_CLASS);
-            if (existingBadge) existingBadge.textContent = '';
+            if (existingBadge) {
+                existingBadge.setAttribute('data-kind', '');
+                existingBadge.innerHTML = '';
+            }
         }
         if (state.waiting) {
             shell.setAttribute('data-nekopower-ask-waiting', 'true');
         } else {
             shell.removeAttribute('data-nekopower-ask-waiting');
-        }
-        var handle = I.getHeader();
-        if (!handle) return;
-        if (state.mode !== 'none' && I.minimized && state.label) {
-            if (!nekoPowerAskBadgeTooltipShown) {
-                nekoPowerAskBadgeReplacedTooltip = handle.getAttribute('data-neko-tooltip');
-            }
-            handle.setAttribute('data-neko-tooltip', state.label);
-            nekoPowerAskBadgeTooltipShown = true;
-        } else if (nekoPowerAskBadgeTooltipShown) {
-            if (nekoPowerAskBadgeReplacedTooltip === null) handle.removeAttribute('data-neko-tooltip');
-            else handle.setAttribute('data-neko-tooltip', nekoPowerAskBadgeReplacedTooltip);
-            nekoPowerAskBadgeTooltipShown = false;
-            nekoPowerAskBadgeReplacedTooltip = null;
         }
     }
 
@@ -2129,6 +2143,18 @@
         }
 
         pendingMinimizedSurfaceCommit = null;
+        // 网页上从小球回到条：小球先钉在原地，条从这颗球开始放线（球被拖开过的话先滚回来）；
+        // 条画好第一帧后回调 handleCompactUnfoldPainted 拿掉它。桌面端小球是壳的另一个窗口，不走这里。
+        I.compactUnfoldFrom = null;
+        if (previousMinimized && normalized === 'compact'
+            && !I.isElectronChatWindow() && !window.__LANLAN_IS_ELECTRON_PET__
+            && typeof I.pinMinimizedYarnGhost === 'function') {
+            var pinnedBall = I.pinMinimizedYarnGhost();
+            if (pinnedBall) {
+                compactUnfoldSeq += 1;
+                I.compactUnfoldFrom = { x: pinnedBall.x, y: pinnedBall.y, seq: compactUnfoldSeq };
+            }
+        }
         I.state.chatSurfaceMode = normalized;
         I.persistChatSurfaceModePreference(normalized);
         if (normalized === 'compact') {
@@ -2327,30 +2353,22 @@
                 if (compactExpandHandled) return;
                 compactExpandHandled = true;
                 clearTimeout(compactExpandTimer);
+                finishCompactUnfoldTakeover = null;
                 activeAnimationCleanup = null;
                 I.isMinimizeTransitioning = false;
                 flushPendingChatSurfaceModeIfNeeded();
             };
-            var reduceCompactExpandMotion = false;
-            try {
-                reduceCompactExpandMotion = !!(
-                    window.matchMedia
-                    && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-                );
-            } catch (e) {}
-            if (reduceCompactExpandMotion) {
+            // React 的条从这一刻起自己放线（compactYarnFold.ts）；它画出第一帧就放开锁，之后再点球是它自己的事（掉头收回）。
+            finishCompactUnfoldTakeover = finishCompactExpand;
+            compactExpandTimer = window.setTimeout(function () {
+                if (typeof I.releaseMinimizedYarnGhost === 'function') I.releaseMinimizedYarnGhost();
                 finishCompactExpand();
-            } else {
-                // 与 React 的 neko-compact-expand-wipe 保持同步，并多留一帧余量后释放状态锁。
-                compactExpandTimer = window.setTimeout(
-                    finishCompactExpand,
-                    COMPACT_EXPAND_WIPE_MS + COMPACT_EXPAND_TRANSITION_BUFFER_MS
-                );
-                activeAnimationCleanup = function () {
-                    clearTimeout(compactExpandTimer);
-                    compactExpandHandled = true;
-                };
-            }
+            }, COMPACT_UNFOLD_TAKEOVER_FALLBACK_MS);
+            activeAnimationCleanup = function () {
+                clearTimeout(compactExpandTimer);
+                compactExpandHandled = true;
+                finishCompactUnfoldTakeover = null;
+            };
             return;
         }
 
@@ -2876,6 +2894,9 @@
         // surfacing stale A/B/C the next time the user opens the window.
         I.invalidatePendingGalgameRequest();
         cancelActiveAnimation(); // 清理进行中的折叠/展开回调
+        // 关窗只藏起聊天窗、不卸 React：让条在重开时丢掉收了一半的样子（React 也听 react-chat-window:closed）
+        I.compactMinimizeCancelSeq += 1;
+        if (typeof I.releaseMinimizedYarnGhost === 'function') I.releaseMinimizedYarnGhost();
         I.pendingChatSurfaceMode = null;
         I.clearIdleDockState();
         I.idleDockParkedRestore = null;
